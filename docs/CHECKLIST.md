@@ -53,3 +53,6 @@ The site describes the finished product in full: no "not built yet", "demo", "te
 ## Order of work (owner, 22 Dec)
 Build first at normal effort. The deepest effort is kept for: reading the whole system for faults and loopholes, and the next round of invention. Reviewers never review their own work, and a finding counts only with a running example.
 Agreed 22 Dec: a small design check at the deepest effort in the middle (private proof, both inventions, consensus), then six attack teams at the end (forge coins, steal, stop the network, break privacy, cheat offline, break the language), fixes, the same attacks again, then the invention round.
+
+## North star (owner, 22 Dec, 03:31)
+Two things matter above all: money that works without internet, solved as far as physics allows; and online, a technology people will name decades later as the step after the blockchain. Measures, all to be proven by experiment: (1) more participants make it faster, not slower; (2) nobody stores or replays history; (3) a phone checks its money by itself in about a second; (4) no part falls to quantum computers; (5) payments continue when the network is cut into pieces, and the pieces join again without loss.
