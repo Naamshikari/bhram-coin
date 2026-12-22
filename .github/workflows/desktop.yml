@@ -81,24 +81,29 @@ jobs:
           npm run check
           npm run build
           npm test
+      # One failure must not hide the next: every check below runs anyway.
       - name: Installer scripts
+        if: ${{ !cancelled() }}
         run: node --test "packaging/*.test.ts"
       - name: App
+        if: ${{ !cancelled() }}
         working-directory: apps/desktop/src-tauri
         run: |
           # Findings stop the run on one system; elsewhere they are shown.
           cargo clippy --locked --all-targets -- ${{ runner.os == 'Linux' && '-D warnings' || '' }}
           cargo test --locked
       - name: Known weaknesses in what we use
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           command -v cargo-audit || cargo install cargo-audit --version 0.23.0 --locked
           cargo audit
           cargo audit -f apps/desktop/src-tauri/Cargo.lock
           npm --prefix apps/desktop audit
       - name: Node program
+        if: ${{ !cancelled() }}
         run: cargo build --locked --release -p bhram-node
       - name: Two wallets start a network and pay each other
+        if: ${{ !cancelled() }}
         working-directory: apps/desktop/src-tauri
         run: |
           export BHRAM_PROGRAM="$(node -p 'require("path").resolve("../../../target/release/bhram" + (process.platform === "win32" ? ".exe" : ""))')"
@@ -110,7 +115,7 @@ jobs:
           export BHRAM_PROGRAM="$(node -p 'require("path").resolve("../../../target/release/bhram" + (process.platform === "win32" ? ".exe" : ""))')"
           cargo test --locked every_part -- --ignored
       - name: App against a network of four
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         working-directory: apps/desktop/src-tauri
         run: BHRAM_PROGRAM="$GITHUB_WORKSPACE/target/release/bhram" cargo test --locked real_network -- --ignored
 

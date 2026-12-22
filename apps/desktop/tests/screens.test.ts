@@ -48,6 +48,7 @@ test("first run: words first, then checked, then the password", () => open("", a
 
 test("a new wallet starts or joins a network before anything else, without typing the password twice", () => open("node=nonet&balance=none&net=none", async (p) => {
   await press(p, "Create a wallet");
+  await p.locator(".words li").first().waitFor();
   const words = await p.locator(".words li").allTextContents();
   await press(p, "I have written them down");
   for (const n of [4, 12, 20]) await p.getByLabel(`Word ${n}`).fill(words[n - 1] ?? "");
