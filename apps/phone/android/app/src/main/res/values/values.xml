@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="card">BHRAM offline payment</string>
+    <color name="void_black">#000000</color>
+    <style name="Void" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/void_black</item>
+        <item name="android:colorAccent">#F2EEE6</item>
+        <item name="android:navigationBarColor">@color/void_black</item>
+        <item name="android:statusBarColor">@color/void_black</item>
+    </style>
+</resources>
