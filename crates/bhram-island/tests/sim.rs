@@ -573,8 +573,8 @@ fn run(s: &Setup, seed: u64) -> Report {
         .sum();
     rep.short_bonded = owed.saturating_sub(got).saturating_sub(rep.short_final);
     // No honest keeper lost his bond; no honest payer was flagged.
-    for q in s.bad..7 {
-        let k: KeeperRec = read(&w.host, &keeper_key(&keys[q].id())).unwrap().unwrap();
+    for q in keys.iter().take(7).skip(s.bad) {
+        let k: KeeperRec = read(&w.host, &keeper_key(&q.id())).unwrap().unwrap();
         assert!(!k.slashed);
     }
     rep.times.sort_unstable();
