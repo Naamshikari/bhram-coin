@@ -3,7 +3,7 @@ not Rust. Kotlin and Swift use the same generator and the same calls.
 Run by ./check.sh"""
 import sys, time, unittest
 sys.path.insert(0, sys.argv.pop(1))
-import bhram_phone_proof as b
+import bhram_phone as b
 
 GENESIS = "11" * 32
 CODE = "4071958263"
@@ -40,7 +40,7 @@ class Proof(unittest.TestCase):
     def test_create_restart_unlock_and_words(self):
         s = Store(); w = wallet(s)
         self.assertEqual(w.presence(), b.PhonePresence.NONE)
-        address = w.create(CODE)
+        address = w.create(CODE).address
         self.assertTrue(address.startswith("bhr1"))
         words = w.reveal(CODE)
         self.assertEqual(len(words.split()), 24)
@@ -51,12 +51,12 @@ class Proof(unittest.TestCase):
         again = wallet(s)
         self.assertEqual(again.presence(), b.PhonePresence.LOCKED)
         self.code("LOCKED", again.reveal, CODE)
-        self.assertEqual(again.unlock(CODE), address)
+        self.assertEqual(again.unlock(CODE).address, address)
         self.code("WALLET_EXISTS", again.create, CODE)
-        self.assertEqual(wallet(Store()).restore(CODE, words), address)
+        self.assertEqual(wallet(Store()).restore(CODE, words).address, address)
 
     def test_delay_survives_restart(self):
-        s = Store(); address = wallet(s).create(CODE)
+        s = Store(); address = wallet(s).create(CODE).address
         for _ in range(3): self.code("WRONG_PASSWORD", wallet(s).unlock, "9999999999")
         # Even the right code has to wait, also in a freshly started app.
         self.assertIn("seconds", self.code("TRY_LATER", wallet(s).unlock, CODE))
@@ -64,7 +64,7 @@ class Proof(unittest.TestCase):
         self.code("WRONG_PASSWORD", wallet(s).unlock, "9999999999")
         self.assertRegex(self.code("TRY_LATER", wallet(s).unlock, CODE), r"\b(9|10) seconds")
         time.sleep(10.1)
-        self.assertEqual(wallet(s).unlock(CODE), address)
+        self.assertEqual(wallet(s).unlock(CODE).address, address)
 
     def test_weak_codes_are_refused(self):
         for bad in ("123456", "99999", "1234567890", "9876543210", "1111111111", "1212121212", "123123123123"):
@@ -82,6 +82,22 @@ class Proof(unittest.TestCase):
         s.broken = True
         self.assertIn("phone is locked", self.code("STORAGE", wallet(s).unlock, CODE))
         self.code("BAD_WORDS", wallet(Store()).restore, CODE, WORDS.replace("art", "zoo"))
+
+    def test_the_phone_key_is_not_in_a_backup(self):
+        s = Store(); w = wallet(s); w.create(CODE); name = b.DeviceKey.open(s).name()
+        file = w.export_backup(CODE, "backup password")
+        t = Store(); self.assertEqual(wallet(t).import_backup(file, "backup password", CODE), w.info().address)
+        self.assertNotIn(b.StoreSlot.DEVICE, t.data)
+        self.assertNotEqual(b.DeviceKey.open(t).name(), name)
+
+    def test_requests_and_amounts(self):
+        w = wallet(Store()); a = w.create(CODE).address
+        link = w.write_request(b.MoneyRequest(to=a, amount=1_500_000, note="tea"))
+        r = w.read_request(link); self.assertEqual((r.to, r.amount, r.note), (a, 1_500_000, "tea"))
+        self.assertEqual(w.read_request(" " + a).to, a)
+        self.code("BAD_ADDRESS", w.read_request, a[:-1] + ("q" if a[-1] != "q" else "p"))
+        self.assertEqual((b.parse_amount("12.5"), b.format_amount(12_500_000)), (12_500_000, "12.5"))
+        q = b.make_qr(link); self.assertEqual(len(q.dark), q.size ** 2)
 
 
 if __name__ == "__main__": unittest.main(verbosity=2)
