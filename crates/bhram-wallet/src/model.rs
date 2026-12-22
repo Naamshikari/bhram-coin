@@ -37,15 +37,17 @@ pub enum Action {
     Send { to: String, amount: u64, #[serde(default)] note: Option<String> },
     Stake { amount: u64 },
     Unstake { position: Id },
-    /// Lock a bond behind a validator. `validator` is the validator's own
-    /// signed consent, as produced by its node.
-    Bond { validator: String, amount: u64 },
-    Unbond { validator: Id, amount: u64 },
+    /// Put money behind the validator that belongs to these words.
+    Bond { amount: u64 },
+    Unbond { amount: u64 },
+    /// Take out a stake or bond whose waiting time is over.
     Withdraw { position: Id },
+    /// Free test money. Only exists on the test network.
+    Faucet { amount: u64 },
     /// Pay into a BHRAM Script template.
     LockUp { template: Template, amount: u64, #[serde(default)] note: Option<String> },
-    /// Take money out of a template.
-    Release { note: Id, #[serde(default)] with: Unlock },
+    /// Take money out of a template, to yourself or straight to `to`.
+    Release { note: Id, how: Unlock, #[serde(default)] to: Option<String> },
     /// Join small notes into one.
     Combine {},
     /// Give up on an unfinished payment by spending the same money back to
@@ -56,27 +58,33 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "template", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Template {
-    Timelock { to: String, after_ms: u64 },
-    Hashlock { to: String, hash: Id, refund_to: String, refund_after_ms: u64 },
+    /// `to` can use the money from this moment on.
+    Timelock { to: String, unlock_at_ms: u64 },
+    /// `to` can take it with the secret behind `hash` (SHA3-256); from
+    /// `refund_at_ms` on it goes back to `refund_to` (default: you).
+    Hashlock { to: String, hash: Id, #[serde(default)] refund_to: Option<String>, refund_at_ms: u64 },
+    /// Any `needed` of the members together.
     MultiKey { needed: u8, members: Vec<String> },
-    Allowance { to: String, per_period: u64, period_ms: u64 },
+    /// `to` may take up to `limit` per period; the rest stays locked.
+    Allowance { to: String, limit: u64, period_ms: u64, revocable: bool },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Unlock {
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub preimage: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub amount: Option<u64>,
-    /// Signatures collected from the other members of a multi-key lock.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub approvals: Vec<String>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Unlock {
+    /// Your signature is enough: a timelock that has run out, or taking
+    /// back a revocable allowance.
+    Key,
+    Claim { preimage: String },
+    Refund,
+    Draw { amount: u64 },
 }
 
 impl Action {
     /// Value that leaves the wallet's free notes, besides the fee.
     pub fn amount(&self) -> u64 {
         match self {
-            Self::Send { amount, .. } | Self::Stake { amount } | Self::Bond { amount, .. }
+            Self::Send { amount, .. } | Self::Stake { amount } | Self::Bond { amount }
             | Self::LockUp { amount, .. } => *amount,
             _ => 0,
         }
@@ -91,7 +99,14 @@ pub struct NoteFact {
     pub height: u64,
     /// Script lock in the chain's own encoding, hex.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub lock: Option<String>,
+    /// Address the note belongs to, if that is not this wallet: a shared or
+    /// refundable note this wallet has a say in.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub owner: Option<String>,
+    /// False: only the node says so. Epoch rewards appear without a
+    /// transaction, so there is no certified transaction to check.
+    #[serde(default = "yes")] pub proven: bool,
 }
+fn yes() -> bool { true }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,7 +128,8 @@ pub struct TxFact {
     pub height: u64,
     pub time_ms: u64,
     pub kind: String,
-    /// Every note it spent, whoever owned it.
+    /// Everything it used up that can be used only once: notes, finished
+    /// releases, faucet turns.
     pub spent: Vec<Id>,
     pub received: u64,
     pub sent: u64,
@@ -132,6 +148,16 @@ pub trait Protocol {
     fn address(&self, secret: &Secret) -> Result<String>;
     fn valid_address(&self, address: &str) -> bool;
     fn max_inputs(&self) -> usize;
+    /// What unlocking `note` would take out of it now, fee included, or
+    /// why it cannot be done.
+    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, now_ms: u64) -> Result<u64>;
+    /// Does this wallet have any say in a note it does not own?
+    fn concerns(&self, me: &str, note: &NoteFact) -> bool;
+    /// Address of a multi-key group, or the address whose notes to watch
+    /// after creating this lock.
+    fn watch_after(&self, me: &str, template: &Template) -> Result<Option<String>>;
+    /// One-time ids an action uses besides its notes.
+    fn claims(&self, me: &str, action: &Action, turn: u64) -> Vec<Id>;
     /// Exact fee of `action` with this many wallet notes.
     fn fee(&self, action: &Action, notes: usize, change: bool) -> Result<u64>;
     /// Signed transaction bytes. The same arguments must give a transaction
@@ -145,6 +171,13 @@ pub struct Plan<'a> {
     pub extra: Option<&'a NoteFact>,
     pub change: u64,
     pub fee: u64,
+    /// What `extra`, a release or the faucet brings in.
+    pub income: u64,
+    /// Faucet turn number.
+    pub turn: u64,
+    /// Last block that may contain it.
+    pub valid_until: u64,
+    pub now_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -164,6 +197,11 @@ pub trait Chain {
     async fn notes(&self, trust: &mut String, address: &str, known: &BTreeMap<Id, NoteFact>)
         -> Result<Vec<NoteFact>>;
     async fn positions(&self, trust: &mut String, address: &str) -> Result<Vec<Position>>;
+    /// How often this address has used the faucet.
+    async fn faucet_turn(&self, address: &str) -> Result<u64>;
+    /// Read every block after `from` up to `to`. True only if all of them
+    /// were checked and none contains the transaction.
+    async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
 }
 
@@ -174,8 +212,9 @@ pub enum Status {
     Draft,
     Pending,
     Final { height: u64, time_ms: u64 },
-    /// Proven impossible: another final transaction used the same money.
-    Refused { by: Id },
+    /// Proven impossible. `by`: another final transaction used the same
+    /// money. Without `by`: its last valid block has passed without it.
+    Refused { #[serde(default, skip_serializing_if = "Option::is_none")] by: Option<Id> },
 }
 
 impl Status {
@@ -189,6 +228,7 @@ pub struct Payment {
     pub id: Id,
     pub draft: String,
     pub action: Action,
+    /// Notes and one-time ids it uses.
     pub inputs: Vec<Id>,
     pub input_total: u64,
     pub change: u64,
@@ -196,6 +236,10 @@ pub struct Payment {
     /// The one and only signed transaction, hex. Resent, never rebuilt.
     pub raw: String,
     pub created_ms: u64,
+    /// Newest block when it was made, and the last one that may contain it
+    /// (0: no limit).
+    pub base_height: u64,
+    pub valid_until: u64,
     #[serde(flatten)] pub status: Status,
     pub sends: u32,
     pub last_send_ms: u64,
@@ -216,6 +260,8 @@ pub struct State {
     pub synced_height: u64,
     pub synced_ms: u64,
     pub trust: String,
+    /// Other addresses whose locked notes may concern this wallet.
+    #[serde(default)] pub watched: BTreeSet<String>,
 }
 
 impl State {
@@ -223,6 +269,7 @@ impl State {
     /// No payment is ever lost and none goes back to an earlier state.
     pub fn merge(&mut self, other: Self) {
         self.backed_up |= other.backed_up;
+        self.watched.extend(other.watched);
         for p in other.payments { self.merge_payment(p); }
         if other.synced_height > self.synced_height {
             self.notes = other.notes;
@@ -256,13 +303,14 @@ impl State {
     /// where a payment becomes final or refused.
     pub fn settle(&mut self) {
         let mut spent: BTreeMap<Id, &TxFact> = BTreeMap::new();
+        let known: BTreeMap<Id, &TxFact> = self.history.iter().map(|t| (t.id, t)).collect();
         for t in &self.history { for n in &t.spent { spent.insert(*n, t); } }
         for p in &mut self.payments {
             if p.status != Status::Pending { continue; }
-            if let Some(t) = p.inputs.iter().find_map(|i| spent.get(i)) {
+            if let Some(t) = known.get(&p.id).or_else(|| p.inputs.iter().find_map(|i| spent.get(i))) {
                 p.status = if t.id == p.id {
                     Status::Final { height: t.height, time_ms: t.time_ms }
-                } else { Status::Refused { by: t.id } };
+                } else { Status::Refused { by: Some(t.id) } };
                 p.node_said = None;
             }
         }
@@ -272,9 +320,8 @@ impl State {
         self.history.drain(..extra);
     }
 
-    /// (free, reserved by unfinished payments, script-locked)
     pub fn free_notes(&self) -> Vec<NoteFact> {
         let reserved = self.reserved();
-        self.notes.values().filter(|n| n.lock.is_none() && !reserved.contains(&n.id)).cloned().collect()
+        self.notes.values().filter(|n| n.lock.is_none() && n.owner.is_none() && !reserved.contains(&n.id)).cloned().collect()
     }
 }

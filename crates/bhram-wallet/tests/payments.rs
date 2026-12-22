@@ -22,7 +22,7 @@ fn h(parts: &[&[u8]]) -> Id {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-struct ToyTx { spends: Vec<Id>, pays: Vec<(String, u64)>, fee: u64, owner: String }
+struct ToyTx { spends: Vec<Id>, pays: Vec<(String, u64)>, fee: u64, owner: String, until: u64 }
 impl ToyTx { fn id(&self) -> Id { h(&[&serde_json::to_vec(self).unwrap()]) } }
 
 #[derive(Clone)]
@@ -34,7 +34,7 @@ struct Ledger { coins: BTreeMap<Id, Coin>, blocks: Vec<Vec<ToyTx>>, pool: Vec<To
 impl Ledger {
     fn mint(&mut self, to: &str, value: u64) {
         let height = self.blocks.len() as u64 + 1;
-        let t = ToyTx { spends: vec![], pays: vec![(to.into(), value)], fee: 0, owner: format!("mint{height}{}", self.minted) };
+        let t = ToyTx { spends: vec![], pays: vec![(to.into(), value)], fee: 0, owner: format!("mint{height}{}", self.minted), until: 0 };
         self.minted += value;
         self.blocks.push(vec![t.clone()]);
         self.coins.insert(h(&[&t.id().0, &[0]]), Coin { owner: to.into(), value, height });
@@ -42,7 +42,7 @@ impl Ledger {
     fn valid(&self, t: &ToyTx) -> bool {
         let mut total = 0;
         for s in &t.spends { match self.coins.get(s) { Some(c) if c.owner == t.owner => total += c.value, _ => return false } }
-        !t.spends.is_empty() && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
+        !t.spends.is_empty() && self.blocks.len() as u64 + 1 <= t.until && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
     }
     fn submit(&mut self, bytes: &[u8]) -> Submitted {
         self.seen.insert(bytes.to_vec());
@@ -134,9 +134,14 @@ impl Chain for ToyChain {
     async fn notes(&self, _: &mut String, a: &str, _: &BTreeMap<Id, NoteFact>) -> Result<Vec<NoteFact>> {
         if self.0.net.get() == Net::HideSpends { return Err(WalletError::Offline); }
         Ok(self.0.ledger.borrow().coins.iter().filter(|(_, c)| c.owner == a)
-            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None }).collect())
+            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
     }
     async fn positions(&self, _: &mut String, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
+    async fn faucet_turn(&self, _: &str) -> Result<u64> { Ok(0) }
+    async fn absent(&self, _: &mut String, id: Id, from: u64, to: u64) -> Result<bool> {
+        let l = self.0.ledger.borrow();
+        Ok(l.blocks.len() as u64 >= to && !l.blocks[from as usize..to as usize].iter().flatten().any(|t| t.id() == id))
+    }
     async fn submit(&self, bytes: &[u8]) -> Submitted {
         if self.0.step() { return Submitted::NoAnswer; }
         let r = match self.0.net.get() {
@@ -155,6 +160,10 @@ impl Protocol for Toy {
     fn network(&self) -> &str { "toy" }
     fn address(&self, s: &Secret) -> Result<String> { Ok(format!("a{}", &h(&[s.words()?.as_bytes()]).to_string()[..20])) }
     fn valid_address(&self, a: &str) -> bool { a.starts_with('a') }
+    fn release(&self, _: &str, _: &NoteFact, _: &Unlock, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
+    fn concerns(&self, _: &str, _: &NoteFact) -> bool { false }
+    fn watch_after(&self, _: &str, _: &Template) -> Result<Option<String>> { Ok(None) }
+    fn claims(&self, _: &str, _: &Action, _: u64) -> Vec<Id> { vec![] }
     fn max_inputs(&self) -> usize { 16 }
     fn fee(&self, _: &Action, _: usize, _: bool) -> Result<u64> { Ok(FEE) }
     fn sign(&self, s: &Secret, p: &Plan<'_>) -> Result<Signed> {
@@ -162,7 +171,7 @@ impl Protocol for Toy {
         let mut pays = vec![];
         if let Action::Send { to, amount, .. } = p.action { pays.push((to.clone(), *amount)); }
         if p.change > 0 { pays.push((me.clone(), p.change)); }
-        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me };
+        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me, until: p.valid_until };
         Ok(Signed { id: t.id(), bytes: serde_json::to_vec(&t).unwrap() })
     }
 }
@@ -296,7 +305,7 @@ fn two_devices_with_the_same_words() {
     block_on(a.sync()).unwrap();
     block_on(b.sync()).unwrap();
     assert!(matches!(a.payment(xa.id).unwrap().status, Status::Final { .. }));
-    assert_eq!(b.payment(xb.id).unwrap().status, Status::Refused { by: xa.id });
+    assert_eq!(b.payment(xb.id).unwrap().status, Status::Refused { by: Some(xa.id) });
     // Both now agree on what is left, and B can pay with it.
     assert_eq!(a.balance().unwrap(), b.balance().unwrap());
     assert_eq!(b.balance().unwrap().available, 60);
@@ -347,11 +356,31 @@ fn giving_up_on_a_payment_cannot_pay_twice() {
         block_on(a.sync()).unwrap();
         let (won, lost) = if original_wins { (x.id, y.id) } else { (y.id, x.id) };
         assert!(matches!(a.payment(won).unwrap().status, Status::Final { .. }));
-        assert_eq!(a.payment(lost).unwrap().status, Status::Refused { by: won });
+        assert_eq!(a.payment(lost).unwrap().status, Status::Refused { by: Some(won) });
         assert_eq!(w.ledger.borrow().has("abob"), if original_wins { 30 } else { 0 });
         assert_eq!(a.balance().unwrap().available, w.ledger.borrow().has(&me));
         assert!(block_on(a.prepare(Action::Cancel { payment: x.id })).is_err());
     }
+}
+
+#[test]
+fn a_payment_nobody_took_ends_after_its_last_block() {
+    let w = World::new();
+    let (mut a, _, me) = fresh(&w, &[100]);
+    w.net.set(Net::Refuse);
+    let p = block_on(a.prepare(send("abob", 30))).unwrap();
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    for _ in 0..240 { w.ledger.borrow_mut().mine(); }
+    block_on(a.sync()).unwrap();
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending, "its last block just passed");
+    w.ledger.borrow_mut().mine();
+    // A node that says nothing about old transactions proves nothing...
+    block_on(a.sync()).unwrap();
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: None });
+    assert_eq!(a.balance().unwrap().available, w.ledger.borrow().has(&me));
+    // ...and the bytes are dead for ever.
+    let raw = w.ledger.borrow().seen.iter().next().cloned();
+    if let Some(r) = raw { assert!(matches!(w.ledger.borrow_mut().submit(&r), Submitted::Rejected { .. })); }
 }
 
 #[test]
@@ -589,7 +618,7 @@ proptest! {
             for p in d.payments().unwrap() {
                 match p.status {
                     Status::Final { .. } => prop_assert!(on_chain.contains(&p.id)),
-                    Status::Refused { by } => prop_assert!(!on_chain.contains(&p.id) && on_chain.contains(&by)),
+                    Status::Refused { by } => prop_assert!(!on_chain.contains(&p.id) && by.is_none_or(|b| on_chain.contains(&b))),
                     s => prop_assert!(false, "still {:?}", s),
                 }
             }
