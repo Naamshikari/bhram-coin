@@ -84,7 +84,8 @@ fn issued(lock_at: Option<u64>) -> Issued {
         while c.ledger.time_ms() < at_ms - 30 * HOUR {
             c.block(HOUR, &[]);
         }
-        let votes: Vec<Tx> = (0..4)
+        // Three of four are enough; a fourth would come too late.
+        let votes: Vec<Tx> = (0..3)
             .map(|i| {
                 let v = key(1, i);
                 let p = Payload::EmergencyVote {
@@ -127,10 +128,10 @@ fn sum_of(c: &Chain, who: &OwnerCommit) -> u64 {
 }
 
 /// Under the emergency lock no hop can be settled, because anybody might
-/// have forged it. The value goes back to the wallet that made the note
-/// when its time is over, for the backup key to move.
+/// have forged it. When the note's time is over, value and bond go back to
+/// the offline account of the wallet that made it, and stay there.
 #[test]
-fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
+fn the_emergency_lock_stops_claims_and_the_value_stays() {
     let at_ms = T0 + 170 * HOUR;
     let Issued {
         mut c,
@@ -146,7 +147,17 @@ fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
         key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
         chip: None,
     };
-    let hop = steal_sign(&payer, &start, &lot, &lot, 1, shop.commit(), 1, c.ledger.time_ms()).hop;
+    let hop = steal_sign(
+        &payer,
+        &start,
+        &lot,
+        &lot,
+        1,
+        shop.commit(),
+        1,
+        c.ledger.time_ms(),
+    )
+    .hop;
     let hop = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
     let redeem = Call::Redeem {
         note: lot.id,
@@ -155,7 +166,6 @@ fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
     };
     let claim = call(&c, &helper, &redeem, 0, 0, &[]);
     c.ledger.check_tx(&claim).unwrap();
-    let before = sum_of(&c, &me);
     while c.ledger.time_ms() < at_ms {
         c.block(HOUR / 2, &[]);
     }
@@ -165,7 +175,15 @@ fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
         c.block(HOUR, &[]);
     }
     assert_eq!(sum_of(&c, &shop.commit()), 0);
-    assert_eq!(sum_of(&c, &me), before + lot.value.micro());
+    let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
+    let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
+    assert_eq!(account.free, bhram(125 + 25));
+    let out = Call::Withdraw {
+        owner: me,
+        amount: account.free,
+    };
+    let out = call(&c, &wallet, &out, 0, account.free.micro(), &[]);
+    assert!(c.why(&out).to_string().contains("only backup keys"));
     c.ledger.audit().unwrap();
 }
 
