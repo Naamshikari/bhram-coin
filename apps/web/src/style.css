@@ -57,24 +57,25 @@ button { cursor: pointer; }
 
 /* start page */
 .home main { overflow-x: clip; }
-.hero { position: relative; max-width: var(--wide); margin: auto; padding: clamp(28px, 7vh, 92px) var(--side) 0; min-height: min(860px, calc(100svh - 88px)); }
-.say { position: relative; z-index: 2; width: min(100%, 790px); }
+.hero { position: relative; max-width: var(--wide); margin: auto; padding: clamp(12px, 2.5vh, 36px) var(--side) 0; --d: min(45vw, 660px); display: grid; grid-template-columns: minmax(0, 1fr) var(--d); align-items: center; gap: 0 24px; }
+.hero h1 { font-size: clamp(46px, 5.9vw, 92px); }
+.say { padding-bottom: 64px; }
 .lede { font-size: clamp(18px, 1.5vw, 21px); line-height: 1.52; color: var(--soft); max-width: 33em; letter-spacing: -.014em; }
 .say .lede { margin: 34px 0 38px; max-width: 27em; }
 .say .status { margin-top: 34px; }
-.coin { --d: min(55vw, 860px); position: absolute; z-index: 1; top: 0; right: calc(var(--d) * -.12); width: var(--d); padding-top: var(--d); }
+.coin { position: relative; width: var(--d); padding-top: var(--d); }
 .coin img { position: absolute; left: calc(var(--d) * .054); top: calc(var(--d) * .054); width: calc(var(--d) * .892); max-width: none; }
 .ring { position: absolute; left: 0; top: 0; width: var(--d); height: var(--d); }
 .ring line { stroke: #ffffff38; stroke-width: 1.5; }
 .ring .lit { stroke: var(--gold); stroke-width: 2.4; }
-.coin figcaption { margin-top: 12px; padding-left: calc(var(--d) * .3); max-width: calc(var(--d) * .3 + 24em); font-size: 15px; line-height: 1.5; color: var(--soft); }
+.coin figcaption { margin: 12px auto 0; max-width: 25em; text-align: center; font-size: 15px; line-height: 1.5; color: var(--soft); }
 
 /* the lead story: a note folds its past */
-.story { max-width: var(--wide); margin: clamp(100px, 11vw, 170px) auto 0; padding: 0 var(--side); }
+.story { max-width: var(--wide); margin: clamp(64px, 6vw, 96px) auto 0; padding: 0 var(--side); }
 .tell { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: 28px clamp(24px, 5vw, 88px); align-items: end; }
 .tell h2 { font-size: clamp(38px, 5.2vw, 78px); line-height: .98; letter-spacing: -.048em; max-width: 9em; }
 .names { margin-top: 20px; color: var(--soft); max-width: 34em; }
-.folding { margin-top: clamp(44px, 6vw, 92px); }
+.folding { margin-top: clamp(36px, 4vw, 60px); }
 .folding svg { display: block; width: 100%; height: auto; }
 .folding .tall { display: none; }
 .folding path { stroke: #ffffff5c; stroke-width: 1; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
@@ -252,13 +253,14 @@ a.row:hover b, button.row:hover b { text-decoration: underline; text-decoration-
   .links { display: none; position: absolute; left: 0; right: 0; top: 100%; background: var(--night); border-bottom: 1px solid var(--line); padding: 4px var(--side) 22px; flex-direction: column; align-items: flex-start; gap: 0; }
   .links.open { display: flex; }
   .links a { font-size: 22px; padding: 12px 0; letter-spacing: -.025em; color: var(--white); }
-  .hero { min-height: 0; padding-top: 26px; }
+  .hero { --d: min(calc(100vw - 2 * var(--side)), 560px); grid-template-columns: minmax(0, 1fr); padding-top: 26px; }
+  .say { padding-bottom: 0; }
   .say .lede { margin: 24px 0 28px; }
   .say .status { margin-top: 24px; }
-  .coin { --d: 124vw; position: relative; right: auto; margin: 34px 0 0 calc(50% - 62vw); }
-  .coin figcaption { margin-top: 18px; padding: 0; max-width: 20em; margin-inline: auto; text-align: center; }
+  .coin { margin: 30px auto 0; }
+  .coin figcaption { max-width: 21em; }
   .band { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .story { margin-top: 84px; }
+  .story { margin-top: 64px; }
   .tell, .laws, .folding figcaption { grid-template-columns: minmax(0, 1fr); }
   .downloads { grid-template-columns: 1fr; }
   .platform { border-left: 0; border-top: 1px solid var(--line); padding: 22px 0 30px; min-height: 0; }

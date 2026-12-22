@@ -1,5 +1,7 @@
 declare const __DEMO__: boolean;
 declare const __PUBLIC_NODES__: string[];
+/** False until release.json says the network runs. */
+declare const __NETWORK_OPEN__: boolean;
 declare const __NETWORK_ID__: string;
 /** Hash of the first block's document, from release.json. */
 declare const __GENESIS__: string | null;

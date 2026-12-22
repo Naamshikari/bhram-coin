@@ -57,6 +57,35 @@ test("reading pages work without JavaScript", async () => {
   await ctx.close();
 });
 
+test("start page: the whole coin at every width, no coins claimed before the network runs, the story starts early", async () => {
+  for (const [width, height] of [[360, 780], [768, 1024], [861, 900], [1024, 768], [1440, 900], [2200, 1240]] as const) {
+    const s = await open("/", { width, node: true });
+    await s.page.setViewportSize({ width, height }); await s.page.waitForTimeout(1900);
+    const at = await s.page.evaluate(() => { const b = (q: string): { l: number; r: number; t: number; b: number } => { const x = document.querySelector(q)!.getBoundingClientRect(); return { l: x.left, r: x.right, t: x.top, b: x.bottom }; }; const range = document.createRange(); range.selectNodeContents(document.querySelector("h1")!); const w = range.getBoundingClientRect(); return { ring: b("#ring svg"), img: b(".coin img"), story: b(".story"), text: { r: w.right, b: w.bottom }, inner: innerWidth }; });
+    for (const o of [at.ring, at.img]) assert.ok(o.l >= 0 && o.r <= at.inner && o.t >= 0, `the coin is cut at ${width}: ${JSON.stringify(o)}`);
+    assert.ok(at.text.r <= at.ring.l || at.text.b <= at.ring.t, `the headline runs into the coin at ${width}`);
+    assert.ok(at.story.t < height * 1.5, `the story starts at ${at.story.t} of ${height} at ${width}`);
+    assert.equal(await s.page.locator("#ring .lit").count(), 0, "the node here claims 12 million coins, but the network is not open");
+    assert.match(await s.page.locator("#ring-note").innerText(), /None exist yet\.$/);
+    assert.ok(!s.page.url().includes("undefined")); assert.deepEqual(s.errors, []);
+    await s.ctx.close();
+  }
+});
+
+test("once the network runs, gold marks come only from a node of that network", async () => {
+  const genesis = ((await (await fetch(`${site.nodeUrl}/v1/status`)).json()) as { genesis: string }).genesis;
+  for (const [known, lit] of [[genesis, 12], ["0".repeat(64), 0]] as const) {
+    const dir = "dist-open", env = { ...process.env, BHRAM_DEMO: "", BHRAM_TEST_OPEN: "1", BHRAM_TEST_GENESIS: known };
+    execFileSync("npx", ["vite", "build", "--outDir", dir, "--logLevel", "error"], { cwd: root, env }); execFileSync("node", ["scripts/finish.ts", dir], { cwd: root, env, stdio: "ignore" });
+    const live = await serve(join(root, dir)), ctx = await browser.newContext({ serviceWorkers: "block" }), page = await ctx.newPage();
+    await page.addInitScript((u) => localStorage.setItem("bhram-node", u), live.nodeUrl);
+    const heard = page.waitForResponse((r) => r.url().endsWith("/v1/supply"));
+    await page.goto(live.url); await heard; await page.waitForTimeout(400);
+    assert.equal(await page.locator("#ring .lit").count(), lit);
+    await ctx.close(); live.close();
+  }
+});
+
 test("the fold: there without JavaScript, moves with the keyboard, and says it is a design", async () => {
   const off = await browser.newContext({ javaScriptEnabled: false }), plain = await off.newPage();
   await plain.goto(site.url + "/");

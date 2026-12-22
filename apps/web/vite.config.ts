@@ -23,7 +23,7 @@ function parts(): Plugin {
   const values: Record<string, () => string> = {
     downloads: () => downloadsHtml(release), releaseLine: () => releaseLine(release),
     networkLine: () => networkLine(release), networkId: () => release.network.id,
-    source: () => sourceHtml(release), csp: () => CSP_META, fold: foldHtml,
+    source: () => sourceHtml(release), csp: () => CSP_META, coinsLine: () => release.network.open ? "" : " None exist yet.", fold: foldHtml,
   };
   const fill = (html: string, args: Record<string, string>): string =>
     html.replace(/<!--part:(\w+)((?:\s+\w+="[^"]*")*)\s*-->/g, (_, name: string, rest: string) => {
@@ -57,6 +57,7 @@ export default defineConfig({
     __CORE_HASH__: JSON.stringify(coreHash), __GENESIS__: JSON.stringify(genesis),
     __DEMO__: JSON.stringify(demo),
     __PUBLIC_NODES__: JSON.stringify(release.network.publicNodes),
+    __NETWORK_OPEN__: JSON.stringify(process.env["BHRAM_TEST_OPEN"] === "1" || release.network.open),
     __NETWORK_ID__: JSON.stringify(release.network.id),
   },
   worker: { format: "es" },

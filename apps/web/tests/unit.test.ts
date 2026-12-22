@@ -36,7 +36,7 @@ test("a node's answer is checked field by field", async (t) => {
   const answer = (status: number, body: string): void => { t.mock.method(globalThis, "fetch", async () => new Response(body, { status })); };
   const c = new NodeClient("https://node.example");
   answer(200, JSON.stringify({ network: "bhram-testnet-4", height: -4, peers: "9", epoch: 1.5, block_time_ms: 5 }));
-  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", version: null, height: null, blockTimeMs: 5, peers: null, epoch: null, health: null, message: null });
+  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", genesis: null, version: null, height: null, blockTimeMs: 5, peers: null, epoch: null, health: null, message: null });
   answer(200, "<html>"); await assert.rejects(c.status(), (e: NodeError) => e.code === "UNREADABLE" && !e.answered);
   answer(503, '{"error":{"code":"BUSY","message":"x"}}'); await assert.rejects(c.supply(), (e: NodeError) => !e.answered, "a 503 decides nothing");
   answer(404, '{"error":{"code":"NOT_FOUND","message":"x"}}'); await assert.rejects(c.block(9), (e: NodeError) => e.answered);
