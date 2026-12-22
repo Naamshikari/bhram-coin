@@ -20,8 +20,12 @@ pub const MAX_UNBONDS_PER_VALIDATOR: usize = 16;
 pub const MAX_OLD_KEYS: usize = 8;
 /// Evidence is free, so a block carries only a few.
 pub const MAX_EVIDENCE_PER_BLOCK: u32 = 4;
-/// A validator that signed nothing in an epoch of at least this many
-/// blocks leaves the set, without loss, until it bonds again.
+/// A validator that signed nothing in this many epochs in a row leaves
+/// the set, without loss, until it bonds again; otherwise seats of
+/// machines that are gone for good would one day stop the network. Long
+/// on purpose: cutting honest validators off for an hour must not be a
+/// way to gain weight. An epoch counts only with enough blocks in it.
+pub const DORMANT_EPOCHS: u8 = 24;
 pub const DORMANT_MIN_BLOCKS: u64 = 10;
 
 /// Consecutive blocks are at least this far apart by timestamp.

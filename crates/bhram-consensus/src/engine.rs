@@ -1333,7 +1333,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 }
                 Input::ProposedValue(
                     ProposedValue {
-                        height: Height(block.header.height),
+                        // Not the height inside the block: a cheater's block may
+                        // say anything there, and it was logged all the same.
+                        height: Height(self.app.tip().height + 1),
                         round: at,
                         valid_round,
                         proposer,
