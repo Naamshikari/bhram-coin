@@ -456,7 +456,6 @@ impl Api for NodeApi {
                         number: v.chain.number,
                         first_height: v.chain.first_height,
                     }),
-                    need: needs.remove(&v.id),
                 });
             }
             for r in v.unbonding {
@@ -834,6 +833,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                         number: v.chain.number,
                         first_height: v.chain.first_height,
                     }),
+                    need: needs.remove(&v.id),
                 });
             }
         }
