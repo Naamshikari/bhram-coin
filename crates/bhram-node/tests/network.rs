@@ -98,6 +98,13 @@ fn seven_validators_through_good_and_bad_days() {
         let s = net.nodes[0].status()?;
         (s.epoch >= 1 && s.health == Health::Ok).then_some(s)
     });
+    // A block of the finished epoch, proved under the newest state root.
+    let p: bhram_rpc::BlockProof = net.nodes[1].get("/v1/block/1/proof").unwrap();
+    let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
+        &hex::decode(&p.raw).unwrap()).unwrap();
+    let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
+    proof.verify(&root.parse().unwrap()).unwrap();
+    assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
     assert!(supply.balanced && supply.issued.0 > 100_000_000, "{supply:?} {s:?}");
     for n in &net.nodes {

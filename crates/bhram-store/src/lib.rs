@@ -511,6 +511,16 @@ impl Store {
         }
         Ok(out)
     }
+    /// Hashes of `count` blocks from `from` on; fewer if there are fewer.
+    pub fn hashes(&self, from: u64, count: u64) -> Result<Vec<Hash>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(HASHES)?;
+        let out = t
+            .range(from..from.saturating_add(count))?
+            .map(|row| Ok(*row?.1.value()))
+            .collect();
+        out
+    }
     /// Index entries whose key starts with `prefix`, in key order, after
     /// `after`. Keys come back without the prefix.
     pub fn index_after(
