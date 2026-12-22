@@ -19,6 +19,8 @@ async function open(query: string, run: (p: Page) => Promise<void>, size = { wid
     await page.waitForSelector("h1");
     await run(page);
     assert.deepEqual(errors, []);
+    const broken = await page.evaluate(() => [...document.images].filter((i) => i.complete && !i.naturalWidth).map((i) => i.src));
+    assert.deepEqual(broken, [], "every picture is there");
   } finally { await page.close(); }
 }
 const go = (p: Page, name: string): Promise<void> => p.locator("nav").getByRole("button", { name, exact: true }).click();

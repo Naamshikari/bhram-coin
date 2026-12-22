@@ -33,7 +33,7 @@ p{text-wrap:pretty}
 .shell{height:100%;display:grid;grid-template-columns:212px minmax(0,1fr)}
 nav{display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);padding:20px 12px 12px;overflow-y:auto;scrollbar-width:none}
 .brand{display:flex;align-items:center;gap:11px;padding:0 10px 20px;font-weight:850;font-stretch:var(--wide);font-size:15.5px;letter-spacing:.01em}
-.brand img{width:32px;height:32px;border-radius:50%}
+.brand img{width:30px;height:30px}
 nav ul{list-style:none;padding:0;display:grid;gap:2px}
 nav li button{display:flex;align-items:center;gap:12px;width:100%;height:34px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--soft);font-weight:500;text-align:left;position:relative}
 nav li button:hover{color:var(--ink)}
@@ -222,8 +222,8 @@ section h2.top{margin-top:0!important}
 .pillars{display:block;margin:6px 0 20px;max-width:100%;overflow:visible}
 .pillar .bar{fill:none;stroke:#5d4a34;stroke-width:.8}
 .pillar .flute{fill:none;stroke:#4a3b2a;stroke-width:.7}
-.pillar.lit .bar{fill:url(#bar);stroke:var(--light)}
-.pillar.lit .flute,.drum .flute{fill:none;stroke:#5a4229;stroke-width:.8;opacity:.75}
+.pillar.on .bar{fill:url(#bar);stroke:var(--light)}
+.pillar.on .flute,.drum .flute{fill:none;stroke:#5a4229;stroke-width:.8;opacity:.75}
 .pillars .slab,.drums .slab{fill:url(#patina);stroke:url(#gold);stroke-width:.8}
 .pillars .enough{stroke:#c0393b;stroke-width:1.5}
 ul.zones li{gap:22px;padding:16px 0}

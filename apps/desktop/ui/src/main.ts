@@ -98,7 +98,7 @@ function render(typed?: string): void {
   const main = h("main", { tabindex: "-1" });
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
-      h("div", { class: "brand" }, h("img", { src: "coin-small.webp", alt: "" }), h("span", null, "BHRAM")),
+      h("div", { class: "brand" }, h("img", { src: "mark.svg", alt: "" }), h("span", null, "BHRAM")),
       h("ul", null, ...items),
       h("div", { class: "side-foot" }, foot, lockButton)),
     main));

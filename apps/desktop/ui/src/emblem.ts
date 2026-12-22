@@ -1,4 +1,4 @@
-// One family of thirteen emblems, one for each part of the app. Small ones
+// One family of emblems, one for each part of the app. Small ones
 // stand in the menu, large ones are struck as a medal at the top of a page.
 // Each is drawn on a square of 24. `line` is what is left at 20 pixels,
 // `body` is the raised metal behind it, `fine` is added only by the graver.
@@ -74,6 +74,9 @@ const DEVICES: Record<string, Device> = {
   // The second key, kept apart (page only, not in the menu).
   recovery: { turn: 45, line: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900) + "M12 11.400V22.500M12 16.300h3.600v2.500H12M12 20h2.800v2.500H12", body: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900),
     fine: rays(16, 3, 4).replace(/ (-?[\d.]+)(?=[ML]|$)/g, (_, y: string) => ` ${f(Number(y) - 5.300)}`) + "M10.900 12.400h2.200M10.900 13.700h2.200" },
+  // A signet, and the line it has just sealed (page only).
+  validator: { line: ring(12, 5, 3.200) + "M10.600 7.900 9.700 13.500h4.600l-.9-5.600M5 13.500h14v4.200H5ZM3 21.300h18", body: ring(12, 5, 3.200) + "M10.600 7.900 9.700 13.500h4.600l-.9-5.600ZM5 13.500h14v4.200H5Z",
+    fine: ring(12, 5, 1.500) + "M12 8.400v5.100M6.200 14.700h11.600M6.200 16.400h11.600M4.500 19.500h15" },
   settings: { line: gear + ring(12, 12, 3.200), body: gear + ring(12, 12, 3.200), fine: ring(12, 12, 5) + rays(24, 5, 6.200) },
 };
 
