@@ -921,6 +921,7 @@ fn a_device_never_signs_a_note_away_twice() {
     d.0.borrow_mut().down = false;
     assert!(matches!(block_on(a.prepare(Action::OfflineMake { amount: 7 * B })), Err(WalletError::NotAllowed(_))));
     sync(&mut a);
+    assert_eq!(block_on(a.resend(true)).unwrap(), 1);
     d.mine();
     sync(&mut a);
     act(&mut a, &d, Action::OfflineDeposit { amount: 50 * B });
@@ -1043,7 +1044,7 @@ fn five_neighbours_finish_a_payment_without_internet() {
     let s = heard(block_on(b.island_receive(&m)).unwrap().0);
     assert_eq!((s.id, s.state, s.votes), (early.id, SaleState::Waiting, 0));
     assert!(block_on(b.island_accept(s.id)).is_err(), "no bond stands behind it");
-    let before = k[1].storage().files.borrow().clone();
+    let before = k[1].storage().files.borrow()[&Slot::Keeper].clone();
     for (i, w) in k.iter_mut().take(5).enumerate() {
         // The till is closed and opened again in the middle.
         if i == 3 { b.lock(); block_on(b.open(PW)).unwrap(); }
@@ -1057,11 +1058,11 @@ fn five_neighbours_finish_a_payment_without_internet() {
     // An older copy of a keeper's file is never used again.
     let short = block_on(b.island_round(early.id)).unwrap().short;
     k[1].lock();
-    let now = std::mem::replace(&mut *k[1].storage().files.borrow_mut(), before);
+    let now = k[1].storage().files.borrow_mut().insert(Slot::Keeper, before).unwrap();
     block_on(k[1].open(PW)).unwrap();
     assert!(block_on(k[1].island_receive(&short)).is_err());
     k[1].lock();
-    *k[1].storage().files.borrow_mut() = now;
+    k[1].storage().files.borrow_mut().insert(Slot::Keeper, now);
     block_on(k[1].open(PW)).unwrap();
     assert!(matches!(block_on(k[1].island_receive(&short)).unwrap().0, Heard::Voted { .. }));
 
