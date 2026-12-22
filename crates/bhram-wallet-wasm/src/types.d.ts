@@ -8,9 +8,19 @@ export interface Info {
   address: string;
   /** For private payments, about 2,500 letters. null: this network has no pool. */
   private_address: string | null;
-  network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number }
+  network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number;
+  /** Not null: show it loudly on every screen. Somebody uses the backup key to
+   * take this wallet over. While `state` is "waiting", `cancel_recovery` stops it. */
+  taken_over: RecoveryView | null }
+/** none: nothing on chain (not there yet, or cancelled). in_force: the new owner holds every right. */
+export interface RecoveryView { address: string; state: "none" | "waiting" | "in_force"; new_owner: string | null; at_ms: number | null;
+  /** This wallet can sign for it now. */ mine: boolean; /** Its ordinary money, not brought here yet. */ left: Micro }
 export interface Balance {
   available: Micro; private: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro;
+  /** Of wallets taken over; `collect` brings it here. */
+  recovered: Micro;
+  /** Was this wallet's, but its rights passed to a new owner. */
+  passed_on: Micro;
   /** What the node claims but could not prove. Not usable. */
   reported: Micro;
 }
@@ -25,7 +35,7 @@ export type Action =
   | { do: "stake"; amount: Micro }
   | { do: "unstake"; position: Id }
   | { do: "bond"; amount: Micro }
-  | { do: "unbond"; amount: Micro }
+  | { do: "unbond"; amount: Micro; position?: Id }
   | { do: "withdraw"; position: Id }
   | { do: "faucet"; amount: Micro }
   | { do: "lock_up"; template: Template; amount: Micro; note?: string }
@@ -40,6 +50,10 @@ export type Action =
   | { do: "offline_register"; evidence?: string }
   | { do: "offline_make"; amount: Micro }
   | { do: "offline_claim"; note: Id }
+  | { do: "cancel_recovery" }
+  | { do: "collect"; from: string }
+  /** Only as an answer: made by `prepare_recovery`. */
+  | { do: "recover"; from: string }
   | { do: "cancel"; payment: Id };
 export interface Preview {
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
@@ -53,7 +67,7 @@ export interface Payment {
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
 }
 export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; private_received: Micro; private_sent: Micro; fee: Micro; with: string[] }
-export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number }
+export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number; /** A recovered wallet. */ owner?: string }
 export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }
   | { template: "hashlock"; to: string; hash: Id; refund_to: string; refund_at_ms: number }

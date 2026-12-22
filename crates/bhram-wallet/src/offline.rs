@@ -12,7 +12,7 @@
 use crate::error::{Result, WalletError};
 use crate::model::{Id, Status};
 use crate::words::random;
-use bhram_core::{Address, Amount, Decode, Encode, GenesisHash, Hash32, KeyPair, OwnerCommit};
+use bhram_core::{Address, Amount, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole, OwnerCommit};
 use bhram_ledger::ValidatorSet;
 use bhram_offline::ledger::KnownValidators;
 use bhram_offline::module::Call;
@@ -476,7 +476,7 @@ impl Phone {
     }
 }
 
-fn device_key(seed: &[u8; 32]) -> Result<KeyPair> { KeyPair::from_seed(seed).map_err(|_| WalletError::Internal("device key")) }
+fn device_key(seed: &[u8; 32]) -> Result<KeyPair> { KeyPair::from_seed(seed, KeyRole::Wallet).map_err(|_| WalletError::Internal("device key")) }
 fn micro(v: u64) -> Result<Amount> { Amount::from_micro(v).map_err(|_| WalletError::BadAmount("more than can ever exist")) }
 fn lot_of(m: &Made) -> Option<Lot> { read(m.lot.as_deref()?).ok() }
 fn proven(m: &Made) -> Result<ProvenLot> {

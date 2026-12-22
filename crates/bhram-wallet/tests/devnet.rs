@@ -1,7 +1,8 @@
 //! The wallet with real keys, the real ledger and real signatures, through
 //! the HTTP format, against an in-process chain that a test can corrupt.
 use bhram_core::*;
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, ValidatorSet};
+use bhram_core::keys::KeyRole;
+use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, ValidatorSet};
 use bhram_wallet::bhram::{secret_hash, shared_parse, Bhram};
 use bhram_wallet::host::{Clock, Expect, Node, Reply, Slot, Storage, StorageError, Swap, Unreachable};
 use bhram_wallet::model::{Action, Id, PositionKind, Status, Template, Unlock as How};
@@ -29,6 +30,13 @@ struct Net {
     watch_flags: Vec<OwnerCommit>,
 }
 
+/// Making a leader chain is a million hashes, so each is made once.
+fn leads(k: &KeyPair, number: u32, first: u64) -> std::sync::Arc<ChainSecret> {
+    type Made = BTreeMap<(OwnerCommit, u32, u64), std::sync::Arc<ChainSecret>>;
+    static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(Made::new());
+    MADE.lock().unwrap().entry((k.commit(), number, first)).or_insert_with(|| k.leader_chain(number, first).into()).clone()
+}
+
 fn modules() -> Vec<std::sync::Arc<dyn bhram_ledger::Module>> {
     vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default())]
 }
@@ -38,9 +46,9 @@ struct Dev(Rc<RefCell<Net>>);
 
 impl Dev {
     fn new(validators: u8) -> Self {
-        let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32]).unwrap()).collect();
-        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
-            .map(|k| GenesisValidator { keys: k.public().clone(), lottery_key: k.lottery_key(), owner: k.commit() }).collect() };
+        let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32], KeyRole::Validator).unwrap()).collect();
+        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, outside: 0, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
+            .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 1, 1).public(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
@@ -52,10 +60,12 @@ impl Dev {
         let mut n = self.0.borrow_mut();
         n.now += ms;
         let pool = std::mem::take(&mut n.pool);
-        let last = n.blocks.last().map(|b| b.1.clone());
+        let (last, sigs) = n.blocks.last().map(|b| b.1.split()).unzip();
         let proposer = n.sets.last().unwrap().proposer(&n.ledger.genesis_hash(), n.ledger.height() + 1, 0).id;
-        let lottery = n.keys.iter().find(|k| k.commit() == proposer).unwrap().lottery_prove(&n.ledger.lottery_message()).unwrap();
-        let (b, _) = n.ledger.build_block(n.now, proposer, lottery, last, &pool).unwrap();
+        let c = n.ledger.leader_chain(&proposer).unwrap();
+        let reveal = leads(n.keys.iter().find(|k| k.commit() == proposer).unwrap(), c.number, c.first_height)
+            .reveal(n.ledger.height() + 1).unwrap();
+        let (b, _) = n.ledger.build_block(n.now, proposer, reveal, None, last, &pool).unwrap();
         let Some(b) = b else { return };
         let h = b.header.height;
         let set = n.sets.last().unwrap().clone();
@@ -63,13 +73,18 @@ impl Dev {
         let votes: Vec<Vote> = n.keys.iter().filter(|k| set.get(&k.commit()).is_some())
             .map(|k| Vote::sign(k, &g, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap()).collect();
         let c = Commit::from_votes(h, 0, b.hash(), votes).unwrap();
-        let r = n.ledger.apply_block(&b).unwrap();
+        let r = n.ledger.apply_block(&b, Parent::Signed(sigs.as_ref())).unwrap();
         let next = (*n.ledger.validators_at(h + 1).unwrap()).clone();
         n.receipts.push(r);
         n.sets.push(next);
         n.blocks.push((b, c));
     }
     fn epochs(&self, k: u64) { for _ in 0..k { self.mine_after(EPOCH_MS); } }
+    /// Until money asked back now may leave.
+    fn released(&self) {
+        let end = { let n = self.0.borrow(); n.now + bhram_ledger::params::unbonding_ms(EPOCH_MS) + EPOCH_MS };
+        while self.0.borrow().now < end { self.mine_after(6 * 3_600_000); }
+    }
     fn tamper(&self, f: impl Fn(&str, Value) -> Value + 'static) { self.0.borrow_mut().tamper = Some(Box::new(f)); }
     fn honest(&self) { self.0.borrow_mut().tamper = None; }
 }
@@ -156,17 +171,23 @@ impl Net {
                 if let Some(x) = q.get("after") { f.retain(|i| i.0.as_str() > *x); }
                 json!({ "flags": f.iter().take(limit).map(|(k, w)| json!({ "key": k, "who": w })).collect::<Vec<_>>(), "next": null })
             }
+            ["address", a, "recovery"] => {
+                let me = a.parse::<Address>().ok()?.commit();
+                json!({ "address": a, "height": l.height(), "heir": Address(l.heir(&me)).to_string(), "raw": hx(&l.prove_recovery(&me)?) })
+            }
             ["address", a, "positions"] => {
                 let me = a.parse::<Address>().ok()?.commit();
-                let ready = |e: u64| self.genesis.time_ms + e * EPOCH_MS;
+                // The later of the two waits, as a node estimates it.
+                let ready = |(e, ms): (u64, u64)| ms.max(self.genesis.time_ms + e * EPOCH_MS);
                 let mut p = vec![];
                 for s in l.stake_info().into_iter().filter(|s| s.owner == me) {
-                    p.push(json!({ "id": s.id.to_string(), "kind": if s.ready_epoch.is_some() { "unbonding" } else { "stake" },
-                        "amount": s.amount.to_string(), "ready_ms": s.ready_epoch.map(ready) }));
+                    p.push(json!({ "id": s.id.to_string(), "kind": if s.ready.is_some() { "unbonding" } else { "stake" },
+                        "amount": s.amount.to_string(), "ready_ms": s.ready.map(ready) }));
                 }
                 for v in l.validator_info().into_iter().filter(|v| v.owner == me) {
-                    if v.bond > 0 { p.push(json!({ "id": v.id.to_string(), "kind": "bond", "amount": v.bond.to_string() })); }
-                    for (id, amount, e) in v.unbonding { p.push(json!({ "id": id.to_string(), "kind": "unbonding", "amount": amount.to_string(), "ready_ms": ready(e) })); }
+                    if v.bond > 0 { p.push(json!({ "id": v.id.to_string(), "kind": "bond", "amount": v.bond.to_string(),
+                        "chain": { "number": v.chain.number, "first_height": v.chain.first_height } })); }
+                    for u in v.unbonding { p.push(json!({ "id": u.id.to_string(), "kind": "unbonding", "amount": u.amount.to_string(), "ready_ms": ready((u.ready_epoch, u.ready_ms)) })); }
                 }
                 json!({ "positions": p, "faucet_turns": l.faucet_count(&me) })
             }
@@ -256,7 +277,7 @@ fn faucet_pay_stake_and_back() {
     let p = a.positions().unwrap()[0].clone();
     assert_eq!((p.kind, a.balance().unwrap().unbonding), (PositionKind::Unbonding, 20 * B));
     assert!(matches!(block_on(a.prepare(Action::Withdraw { position: p.id })), Err(WalletError::NotAllowed(_))));
-    d.epochs(6);
+    d.released();
     block_on(a.sync()).unwrap();
     let w = block_on(a.prepare(Action::Withdraw { position: p.id })).unwrap();
     assert_eq!((w.total, w.receives, w.fee), (0, 20 * B - fee, fee));
@@ -379,14 +400,14 @@ fn bonding_a_validator_and_following_the_new_set() {
     // What a node does with the exported seed.
     let seed = block_on(a.reveal_validator_seed(PW)).unwrap();
     let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
-    d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed).unwrap());
+    d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap());
     d.epochs(3);
     assert_eq!(d.0.borrow().sets.last().unwrap().members().len(), 2);
     block_on(a.sync()).unwrap();
     let b = a.balance().unwrap();
     assert_eq!((b.available, b.reported), (truth(&d, &aa), 0), "epoch rewards are proven from the state");
     assert!(b.available > 400 * B - 10_000 && a.notes().unwrap().iter().any(|n| !a.history(0, 99).unwrap().iter().any(|t| t.height == n.height)));
-    act(&mut a, &d, Action::Unbond { amount: 1_500 * B });
+    act(&mut a, &d, Action::Unbond { amount: 1_500 * B, position: None });
     assert_eq!(a.balance().unwrap().unbonding, 1_500 * B);
     // Rewards can be spent like anything else: this takes every note.
     let all = a.max_sendable().unwrap();
@@ -414,7 +435,7 @@ fn a_lying_node_is_caught() {
         let n = d.0.borrow();
         let (mut b, _) = n.blocks.last().unwrap().clone();
         change(&mut b);
-        b.header.body = Block::body_hash(&b.last_commit, &b.txs);
+        b.header.body = Block::body_hash(&b.parent_commit, &b.txs);
         let v = Vote::sign(&n.keys[0], &n.ledger.genesis_hash(), VoteKind::Precommit, b.header.height, 0, Some(b.hash()), None).unwrap();
         (hx(&b), hx(&Commit::from_votes(b.header.height, 0, b.hash(), [v]).unwrap()))
     };
@@ -431,7 +452,7 @@ fn a_lying_node_is_caught() {
                 let mut b = Block::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 24).unwrap()).unwrap();
                 let hash = b.hash();
                 b.txs.clear();
-                b.last_commit = None;
+                b.parent_commit = None;
                 assert_eq!(b.hash(), hash);
                 v["raw"] = json!(hx(&b));
             }
@@ -482,6 +503,103 @@ fn a_lying_node_is_caught() {
     let e = d.0.borrow().ledger.epoch();
     assert!(e > 100);
     assert_eq!(a.balance().unwrap().available, truth(&d, &aa));
+}
+
+// ---- recovery with the backup key ----
+
+use bhram_wallet::RecoveryState as Rs;
+fn words(w: &W) -> Secret { Secret::from_words(&block_on(w.reveal(PW)).unwrap()).unwrap() }
+fn recover(w: &mut W, d: &Dev, lost: Secret) -> Id {
+    let p = block_on(w.prepare_recovery(lost)).unwrap();
+    assert_eq!((p.amount, p.total, p.fee), (0, 0, 1_000));
+    let x = block_on(w.confirm(&p.draft)).unwrap();
+    assert_eq!(x.node_said, None);
+    assert_eq!(block_on(w.confirm(&p.draft)).unwrap().id, x.id, "a double click");
+    d.mine();
+    sync(w);
+    assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }));
+    x.id
+}
+
+#[test]
+fn a_recovery_is_seen_stopped_and_at_last_taken_over() {
+    let d = Dev::new(1);
+    let ((mut old, oa), (mut new, na)) = (wallet(&d), wallet(&d));
+    act(&mut old, &d, Action::Faucet { amount: 60 * B });
+    act(&mut old, &d, Action::Faucet { amount: 40 * B });
+    act(&mut old, &d, Action::Stake { amount: 5 * B });
+    let now = d.0.borrow().now;
+    act(&mut old, &d, Action::LockUp { template: Template::Timelock { to: oa.clone(), unlock_at_ms: now + HOUR }, amount: 3 * B, note: None });
+    assert_eq!((sync(&mut old).recovery_error, old.info().unwrap().taken_over), (None, None));
+
+    // Not into itself, not by an ordinary preview, not without a record.
+    let (own, lost) = (words(&new), words(&old));
+    assert!(matches!(block_on(new.prepare_recovery(own)), Err(WalletError::NotAllowed(_))));
+    assert!(block_on(new.prepare(Action::Recover { from: oa.clone() })).is_err());
+    assert!(block_on(old.prepare(Action::CancelRecovery {})).is_err(), "nothing to cancel");
+    recover(&mut new, &d, lost.clone());
+    let v = new.recoveries().unwrap();
+    assert_eq!((v.len(), v[0].address.as_str(), v[0].state, v[0].mine), (1, oa.as_str(), Rs::Waiting, false));
+    assert_eq!(new.balance().unwrap(), Default::default(), "nothing is ours yet");
+    assert!(block_on(new.prepare(Action::Collect { from: oa.clone() })).is_err());
+    assert!(block_on(new.prepare_recovery(lost.clone())).is_err(), "it is on its way already");
+
+    // The old wallet sees it, and a node cannot keep it quiet.
+    let warned = sync(&mut old).taken_over.unwrap();
+    assert_eq!((warned.state, warned.new_owner.as_deref()), (Rs::Waiting, Some(na.as_str())));
+    let empty = d.0.borrow().ledger.prove_recovery(&na.parse::<Address>().unwrap().commit()).map(|p| hx(&p)).unwrap();
+    d.tamper(move |p, mut v| { if p.ends_with("/recovery") { v["raw"] = json!(empty); } v });
+    let r = sync(&mut old);
+    assert!(r.recovery_error.is_some() && r.taken_over.is_some(), "the last warning stays");
+    d.tamper(|p, v| if p.ends_with("/recovery") { json!({ "error": 1 }) } else { v });
+    assert!(sync(&mut old).recovery_error.is_some());
+    d.honest();
+
+    // It still pays as before, and stops the recovery.
+    act(&mut old, &d, send(&na, B));
+    act(&mut old, &d, Action::CancelRecovery {});
+    assert_eq!((sync(&mut old).taken_over, sync(&mut new).recovery_error), (None, None));
+    assert_eq!(new.recoveries().unwrap()[0].state, Rs::None);
+
+    // The second time nobody stops it. After seven days the rights pass.
+    recover(&mut new, &d, lost);
+    for _ in 0..29 { d.mine_after(6 * HOUR); }
+    sync(&mut old); sync(&mut new);
+    let v = new.recoveries().unwrap();
+    assert_eq!((v[0].state, v[0].mine), (Rs::InForce, true));
+    let left = truth(&d, &oa) - 3 * B;
+    assert_eq!((v[0].left, new.balance().unwrap().recovered, new.balance().unwrap().locked), (left, left, 3 * B));
+    let o = old.balance().unwrap();
+    assert_eq!((o.passed_on, o.available), (left, 0));
+    assert_eq!(old.info().unwrap().taken_over.unwrap().state, Rs::InForce);
+    for a in [send(&na, B), Action::CancelRecovery {}, Action::Combine {}] { assert!(block_on(old.prepare(a)).is_err()); }
+
+    // Money, locks and stakes come over.
+    let before = new.balance().unwrap().available;
+    let p = block_on(new.prepare(Action::Collect { from: oa.clone() })).unwrap();
+    assert_eq!((p.receives, p.total), (left - 1_000, 0));
+    act(&mut new, &d, Action::Collect { from: oa.clone() });
+    assert_eq!((new.balance().unwrap().available, new.balance().unwrap().recovered), (before + left - 1_000, 0));
+    let l = new.locks().unwrap();
+    assert!(l.len() == 1 && l[0].mine);
+    act(&mut new, &d, Action::Release { note: l[0].id, how: How::Key, to: None });
+    let s = new.positions().unwrap();
+    assert_eq!((s.len(), s[0].owner.as_deref()), (1, Some(oa.as_str())));
+    act(&mut new, &d, Action::Unstake { position: s[0].id });
+    d.released();
+    sync(&mut new);
+    let s = new.positions().unwrap()[0].id;
+    act(&mut new, &d, Action::Withdraw { position: s });
+    assert_eq!(new.balance().unwrap().available, truth(&d, &na));
+    assert!(new.positions().unwrap().is_empty() && d.0.borrow().ledger.notes_of(&oa.parse::<Address>().unwrap().commit()).iter().all(|n| n.lock.is_none()));
+
+    // The new wallet restored from its own words knows it too.
+    let g = d.genesis_hash();
+    let mut again = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    block_on(again.restore(PW, words(&new))).unwrap();
+    sync(&mut again);
+    assert_eq!((again.recoveries().unwrap(), again.balance().unwrap()), (new.recoveries().unwrap(), new.balance().unwrap()));
+    d.0.borrow().ledger.audit().unwrap();
 }
 
 // ---- private pool ----

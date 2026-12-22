@@ -168,8 +168,8 @@ impl Protocol for Toy {
     fn unlock(&self, s: &Secret) -> Result<String> { Ok(format!("a{}", &h(&[s.words()?.as_bytes()]).to_string()[..20])) }
     fn address_of(&self, k: &String) -> String { k.clone() }
     fn valid_address(&self, a: &str) -> bool { a.starts_with('a') }
-    fn release(&self, _: &str, _: &NoteFact, _: &Unlock, _: Option<&str>, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
-    fn concerns(&self, _: &str, _: &NoteFact) -> bool { false }
+    fn release(&self, _: &[String], _: &NoteFact, _: &Unlock, _: Option<&str>, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
+    fn concerns(&self, _: &[String], _: &NoteFact) -> bool { false }
     fn watch_after(&self, _: &str, _: &Template) -> Result<Option<String>> { Ok(None) }
     fn claims(&self, _: &str, _: &Action, _: u64) -> Vec<Id> { vec![] }
     fn max_inputs(&self) -> usize { 16 }

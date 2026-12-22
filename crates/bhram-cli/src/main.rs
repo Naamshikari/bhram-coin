@@ -12,7 +12,7 @@ use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
 use bhram_wallet::offline::Step;
 use bhram_wallet::request::{qr, PaymentRequest};
-use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, Secret, Status, Template, Unlock, Wallet, WalletError};
+use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
 use http::Http;
 use pollster::block_on;
@@ -87,7 +87,19 @@ enum Cmd {
     Unstake { position: Id2, #[command(flatten)] go: Go },
     /// Put money behind the validator of these words.
     Bond { amount: String, #[command(flatten)] go: Go },
-    Unbond { amount: String, #[command(flatten)] go: Go },
+    Unbond { amount: String, /** A bond of a recovered wallet. */ #[arg(long)] position: Option<Id2>, #[command(flatten)] go: Go },
+    /// Take over another wallet with its 24 words (read from the keyboard
+    /// or standard input). It passes to this wallet after seven days,
+    /// unless that wallet stops it.
+    Recover { #[command(flatten)] go: Go },
+    /// Wallets this one takes over, and whether somebody takes over this one.
+    Recoveries,
+    /// Stop somebody from taking this wallet over.
+    CancelRecovery { #[command(flatten)] go: Go },
+    /// Bring the money of a recovered wallet here.
+    Collect { from: String, #[command(flatten)] go: Go },
+    /// Look for rights that this wallet passed to us earlier.
+    Adopt { address: String },
     /// Take out a stake or bond whose waiting time is over.
     Withdraw { position: Id2, #[command(flatten)] go: Go },
     /// Join small notes.
@@ -324,6 +336,7 @@ impl App {
         if block_on(self.w.presence())? == Presence::None { return Err(WalletError::NoWallet.into()); }
         let p = self.password("Password")?;
         block_on(self.w.open(&p))?;
+        self.alarm();
         Ok(p)
     }
     fn show<T: Serialize>(&self, v: &T, people: impl FnOnce(&T) -> String) -> Res<()> {
@@ -334,9 +347,34 @@ impl App {
 
     fn pay(&mut self, a: Action, go: Go) -> Res<()> {
         self.open()?;
-        // A fresh view first; without a node the last view may still do.
-        match block_on(self.w.sync()) { Ok(_) | Err(WalletError::Offline) => {} Err(e) => return Err(e.into()) }
+        self.news()?;
         let p = block_on(self.w.prepare(a))?;
+        self.agree(p, go)
+    }
+    /// A fresh view; without a node the last one may still do.
+    fn news(&mut self) -> Res<()> {
+        match block_on(self.w.sync()) {
+            Ok(r) => {
+                if let Some(e) = r.recovery_error { eprintln!("Whether somebody takes this wallet over could not be checked: {e}"); }
+                self.alarm();
+                Ok(())
+            }
+            Err(WalletError::Offline) => { self.alarm(); Ok(()) }
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// On standard error, so it is seen even when the answer goes elsewhere.
+    fn alarm(&self) {
+        let Ok(Some(t)) = self.w.info().map(|i| i.taken_over) else { return };
+        let who = t.new_owner.unwrap_or_default();
+        if t.state == RecoveryState::InForce {
+            eprintln!("!!! This wallet was taken over with its backup key. Its public money now belongs to {who}.");
+        } else {
+            eprintln!("!!! SOMEBODY IS TAKING THIS WALLET OVER with its backup key.\n!!! New owner: {who}\n!!! It happens at {} (ms since 1970). If this is not you, stop it now: bhram-wallet cancel-recovery", t.at_ms.unwrap_or(0));
+        }
+    }
+
+    fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
         if !go.yes {
             if !std::io::stdin().is_terminal() { return other("add --yes to pay without being asked"); }
             eprintln!("{}", preview(&p));
@@ -508,6 +546,7 @@ impl App {
             Cmd::Sync { all } => {
                 self.open()?;
                 let r = block_on(async { if all { self.w.resync().await } else { self.w.sync().await } })?;
+                self.alarm();
                 self.show(&r, |r| format!("Block {}. {} new, {} payments decided, {} sent again.", r.height, r.new_transactions,
                     r.finished.len(), r.resent))?;
             }
@@ -515,7 +554,7 @@ impl App {
                 self.open()?;
                 let b = self.w.balance()?;
                 self.show(&b, |b| [("Available", b.available), ("Private", b.private), ("Pending", b.pending), ("Staked", b.staked), ("Bonded", b.bonded),
-                    ("Coming back", b.unbonding), ("Locked", b.locked), ("Rewards, as the node reports them", b.reported)]
+                    ("Coming back", b.unbonding), ("Locked", b.locked), ("In recovered wallets", b.recovered), ("Passed to a new owner", b.passed_on), ("Rewards, as the node reports them", b.reported)]
                     .iter().filter(|(n, v)| *v > 0 || *n == "Available")
                     .map(|(n, v)| format!("{n}: {}", amount::format(*v))).collect::<Vec<_>>().join("\n"))?;
             }
@@ -559,7 +598,30 @@ impl App {
             Cmd::Stake { amount, go } => self.pay(Action::Stake { amount: coins(&amount)? }, go)?,
             Cmd::Unstake { position, go } => self.pay(Action::Unstake { position: position.0 }, go)?,
             Cmd::Bond { amount, go } => self.pay(Action::Bond { amount: coins(&amount)? }, go)?,
-            Cmd::Unbond { amount, go } => self.pay(Action::Unbond { amount: coins(&amount)? }, go)?,
+            Cmd::Unbond { amount, position, go } => self.pay(Action::Unbond { amount: coins(&amount)?, position: position.map(|p| p.0) }, go)?,
+            Cmd::Recover { go } => {
+                let t = read_text("The 24 words of the wallet to take over, in order (not shown):")?;
+                let lost = Secret::from_words(&t)?;
+                self.open()?;
+                self.news()?;
+                let p = block_on(self.w.prepare_recovery(lost))?;
+                self.agree(p, go)?;
+            }
+            Cmd::Recoveries => {
+                self.open()?;
+                self.news()?;
+                let (own, r) = (self.w.info()?.taken_over, self.w.recoveries()?);
+                #[derive(Serialize)]
+                struct Both { this_wallet: Option<RecoveryView>, others: Vec<RecoveryView> }
+                self.show(&Both { this_wallet: own, others: r }, |b| lines(b.others.iter().map(recovery)))?;
+            }
+            Cmd::CancelRecovery { go } => self.pay(Action::CancelRecovery {}, go)?,
+            Cmd::Collect { from, go } => self.pay(Action::Collect { from }, go)?,
+            Cmd::Adopt { address } => {
+                self.open()?;
+                block_on(self.w.adopt(&address))?;
+                self.show(&true, |_| "Added. Run sync.".into())?;
+            }
             Cmd::Withdraw { position, go } => self.pay(Action::Withdraw { position: position.0 }, go)?,
             Cmd::Combine { go } => self.pay(Action::Combine {}, go)?,
             Cmd::Cancel { payment, go } => self.pay(Action::Cancel { payment: payment.0 }, go)?,
@@ -684,10 +746,19 @@ fn numbered(words: &str) -> String {
     w.chunks(4).map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
 }
 fn preview(p: &Preview) -> String {
-    let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"), _ => String::new() };
+    let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"),
+        Action::Recover { from } => format!("Take over {from}\nIt can be stopped from there for seven days. That wallet pays the fee.\n"),
+        _ => String::new() };
     let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
     if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
     format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
+}
+fn recovery(r: &RecoveryView) -> String {
+    let what = match r.state { RecoveryState::None => "nothing on chain (not yet, or it was cancelled)".into(),
+        RecoveryState::Waiting => format!("waiting until {} (ms since 1970)", r.at_ms.unwrap_or(0)),
+        RecoveryState::InForce if r.mine => format!("ours; {} to collect", amount::format(r.left)),
+        RecoveryState::InForce => "went to somebody else".into() };
+    format!("{} {what}", r.address)
 }
 fn payment(p: &Payment) -> String {
     let s = match &p.status {
