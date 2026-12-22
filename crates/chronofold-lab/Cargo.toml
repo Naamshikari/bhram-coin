@@ -1,0 +1,13 @@
+[package]
+name = "chronofold-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Chronofold online, research: the smallest experiments that could kill the design (simulation, no cryptography)."
+
+[dependencies]
+
+[lints]
+workspace = true
