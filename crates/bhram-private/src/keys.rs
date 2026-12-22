@@ -156,7 +156,7 @@ impl PoolAddress {
 }
 
 /// `bhrp1` and hex with a checksum, about 2,500 letters: a post-quantum
-/// key does not fit in less. Meant for QR codes and copy-paste. The
+/// key does not fit in less. Meant for links and copy-paste. The
 /// checksum covers the network id.
 impl fmt::Display for PoolAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
