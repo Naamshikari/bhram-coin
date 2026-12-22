@@ -33,7 +33,7 @@ The proof absorbs the id the transaction would have with an empty proof and no s
 
 **Keys.** All from the 24 words. The spending key spends. The viewing key finds incoming notes and sees when they are spent, and cannot spend. Notes are encrypted with ML-KEM-768 and X25519 together. The one-byte view tag comes from the ML-KEM secret only, so it saves time without giving anything to someone who breaks X25519. An address is 1,248 bytes (2,517 characters as text): a post-quantum key does not get smaller, so it is for copy-paste and links, not for reading aloud. A wallet restored from the words finds its unspent notes by replaying the chain; whom it paid earlier is not recoverable.
 
-**Following the pool.** A wallet needs 2.5 KB of each payment (`Compact`), not the 136 KB with the proof, and keeps about 1 KB per own unspent note, however large the pool grows. The ledger's record holds a running hash over everything served this way; comparing it, proven against a final header, shows whether a node left out, reordered or altered anything, encrypted notes included.
+**Following the pool.** A wallet needs 2.5 KB of each payment (`Compact`), not the 160 KB with the proof, and keeps about 1 KB per own unspent note, however large the pool grows. The ledger's record holds a running hash over everything served this way; comparing it, proven against a final header, shows whether a node left out, reordered or altered anything, encrypted notes included.
 
 **Into the tree.** Only two things add a note: a transaction whose proof was accepted, or a deposit by another module with a public owner and value, where the pool computes the note itself and adds exactly that value. No interface takes a ready-made commitment (rule and reason: PRIVATE-SPEC.md, section 9).
 
@@ -64,23 +64,25 @@ Poseidon2 makes the smallest circuits. In 2026 new algebraic attacks lowered the
 | `p3-blake3-air`, one row per hash, hashes alone | 128 | 1,267 KB | 2.8 s | 592 MB |
 | **our BLAKE3 circuit, whole statement** | 64 | 134 KB | 3.0 s | 559 MB |
 
-So the ordinary hash costs 40% more bytes and a few seconds.
+So the ordinary hash costs 40% more bytes and a few seconds. (These three rows were measured at the earlier parameters, rate 1/64 and 28 queries; today's figures are under Measured.)
 
 The circuit is our own layout of BLAKE3, half a round per row: 333 columns, 2048 rows, 823 constraints of degree 3.
 
 ## Strength
 
-BabyBear field, degree-5 extension (154 bits), rate 1/64, 28 queries, 20 bits of grinding, masks as many as trace rows.
+BabyBear field, degree-5 extension (154 bits), rate 1/32, 36 queries, masks as many as trace rows. Proof of work: 20 bits before the queries, 14 before the challenge that batches all openings, 8 before each of the three folding challenges.
 
 | What is assumed | bits |
 |---|---|
-| nothing unproven, up to the Johnson bound | **103** |
-| nothing unproven, unique decoding only | 47 |
-| an unproven conjecture about random words (not relied on) | 126 |
+| nothing unproven, by the bound of 2020 ([BCIKS20](https://eprint.iacr.org/2020/654), Theorem 8.3, m = 3), the longest in review | **101.8** |
+| nothing unproven, up to the Johnson bound by Plonky3's calculator | 109 |
+| nothing unproven, unique decoding only | 54 |
+| an unproven conjecture about random words (not relied on) | 128 |
 
-These come from Plonky3's own calculator run on the real circuit; the test `proves_and_verifies_with_at_least_100_proven_bits` fails below 100. What to know about them:
+The test `proves_and_verifies_with_at_least_100_proven_bits` fails if either of the first two is below 100. What to know about them:
 
-- "Proven" rests on recent papers: the calculator uses [ePrint 2026/2056](https://eprint.iacr.org/2026/2056) (September 2026, partly machine-checked, little time in review). With the older linear bound of [ePrint 2025/2055](https://eprint.iacr.org/2025/2055) our own arithmetic gives about 101. With the original 2020 bound, quadratic in the domain, it would be below 100.
+- The 2020 figure is the weakest of its three terms put together: batching 106.4, each folding 107.2, the queries 102.0. Plonky3's calculator does not offer that bound, so it is our own arithmetic (`proof::security_2020`); for the earlier parameters it gives 89, the same as the independent design check (DESIGN-CHECK-1, P1), which is the check of the formula. The work before batching and folding costs the prover well under a second.
+- The 109 rests on recent papers: the calculator uses [ePrint 2026/2056](https://eprint.iacr.org/2026/2056) (September 2026, partly machine-checked, little time in review). The parameters were raised so that the claim of 100 bits no longer depends on it.
 - The stronger conjecture many STARKs used, up to capacity, was refuted in 2025 ([ePrint 2025/2046](https://eprint.iacr.org/2025/2046) and others). We do not use it.
 - The number is for each round of the proof, with BLAKE3 treated as a random function, as usual.
 - It is a classical number. No quantum attack on this structure is known beyond generic search, which can at best about halve the exponent. Commitments and tree have 256-bit digests.
@@ -88,18 +90,18 @@ These come from Plonky3's own calculator run on the real circuit; the test `prov
 
 ## Measured
 
-On the shared build machine (2 cores, about ten other jobs running, so wall time was 3 to 10 times the processor time). Single thread.
+On the shared build machine (2 cores, many other jobs running, so wall time was 3 to 10 times the processor time). Single thread. Rate 1/32, 36 queries, 22 Dec 2026, load average 15 to 19.
 
 | | |
 |---|---|
-| proof | 134 to 136 KB |
-| whole transaction | transfer 136 KB, unshield 138 KB, shield with one signer 143 KB |
-| make a proof and check it, native | 3.0 s of processor time, 559 MB |
-| the same in WebAssembly (Node 22, no SIMD) | 5.8 s of processor time, 556 MB, 1.4 MB module, no imports |
-| check a proof | 13 ms, up to 33 ms under load; 40 ms in WebAssembly |
-| look at someone else's note while scanning | 76 microseconds under load |
+| proof | 157 to 159 KB; at most about 164 KB (test `the_largest_proof_fits`), refused above 170 KB |
+| whole transaction | shield with one signer 159 to 161 KB (five measured) |
+| make a proof and check it, native, whole shield from the words | 1.5 s of processor time, 288 MB peak |
+| the same in WebAssembly (Node 22, no SIMD) | 3.1 s of processor time, 291 MB, 1.1 MB module, no imports |
+| check a proof | 25 to 61 ms under this load |
+| look at someone else's note while scanning | 76 microseconds under load (earlier measurement; scanning did not change) |
 
-No phone was available. 556 MB may be too much for a browser tab on an older one; the memory is almost all the 64-fold extension of the trace, and rate 1/32 would halve it for about 20% larger proofs.
+No phone was available. The memory halved with the rate; it is still almost all the extension of the trace.
 
 ## Limits
 

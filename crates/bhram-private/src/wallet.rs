@@ -7,7 +7,7 @@ use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::{self, Digest};
 use crate::keys::{PoolAddress, SpendingKey, ViewingKey};
-use crate::proof::{self, Proof};
+use crate::proof;
 use crate::sealed::{NoteSecret, Scanner, Sealed};
 use crate::state::Meta;
 use crate::trace::{InputWitness, OutputWitness, Witness};
@@ -509,7 +509,7 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
         inputs,
         outputs: [out_a, out_b],
     };
-    let mut body = Body {
+    let body = Body {
         root: plan.root,
         tree: plan.tree,
         nullifiers: [
@@ -522,7 +522,6 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
         ],
         sealed: [sealed_a, sealed_b],
         deposit: plan.deposit,
-        proof: Proof(Vec::new()),
     };
     let mut tx = plan.tx;
     tx.payload = Payload::Module {
@@ -532,10 +531,7 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
     let (_, moves) = body::parse(&tx)?;
     let mut masks = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(masks.as_mut_slice());
-    body.proof = proof::prove(&body::statement(&tx, &body, &moves), &witness, &masks)?;
-    tx.payload = Payload::Module {
-        kind: plan.kind,
-        body: body.to_bytes(),
-    };
+    let proof = proof::prove(&body::statement(&tx, &body, &moves), &witness, &masks)?;
+    tx.proof = bhram_core::ModuleProof::Raw(proof.0);
     Ok(tx)
 }

@@ -6,7 +6,7 @@
 use crate::body::KINDS;
 use crate::error::PoolError;
 use crate::state;
-use bhram_core::{Hash32, Tx};
+use bhram_core::{Amount, Hash32, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 
@@ -53,12 +53,17 @@ impl Module for PrivatePool {
     fn kinds(&self) -> &[u8] {
         &KINDS
     }
+    fn takes_proof(&self, kind: u8) -> bool {
+        KINDS.contains(&kind)
+    }
     fn quote(&self, view: &View<'_>, tx: &Tx, _kind: u8, _body: &[u8]) -> Result<Quote> {
         let moves = state::check(view.store(), tx)?.moves();
         Ok(Quote {
             verify_units: VERIFY_UNITS,
             deposit: moves.into_pool,
             release: moves.out_of_pool,
+            import: Amount::ZERO,
+            export: Amount::ZERO,
             evidence: false,
             ..Quote::default()
         })

@@ -3,7 +3,6 @@
 //! nullifier twice, or accept a root that never was.
 use super::*;
 use crate::hash::node;
-use crate::proof::Proof;
 use crate::sealed::Sealed;
 use crate::tree::{Path, CAPACITY};
 use crate::{SHIELD, TRANSFER, UNSHIELD};
@@ -47,7 +46,6 @@ fn a_body(n: u64, nullifiers: [u64; 2], tree: u32, root: [u8; 32], deposit: u64)
         commitments: [digest(2 * n), digest(2 * n + 1)],
         sealed: [sealed(), sealed()],
         deposit: amount(deposit),
-        proof: Proof(vec![0; 10]),
     }
 }
 /// Fresh nullifiers, for `apply` alone.

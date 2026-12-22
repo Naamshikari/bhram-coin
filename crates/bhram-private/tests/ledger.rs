@@ -7,7 +7,7 @@ mod common;
 use bhram_core::{Mnemonic, Payload, Tx, TxIn, TxOut, Unlock};
 use bhram_ledger::module::{ModuleId, ModuleVersion};
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Ledger};
+use bhram_ledger::{Error, Ledger, Parent};
 use bhram_private::body::{self, MIN_POOL_FEE_MICRO};
 use bhram_private::module::PrivatePool;
 use bhram_private::{shield, PoolWallet, SpendingKey, Terms};
@@ -28,6 +28,7 @@ fn shield_pay_unshield_in_blocks() {
     c.genesis.modules = vec![ModuleVersion {
         id: ModuleId::PrivatePool,
         version: 1,
+        params: vec![],
     }];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(PrivatePool)]).unwrap();
     let person =
@@ -160,7 +161,7 @@ fn shield_pay_unshield_in_blocks() {
     assert_eq!(refused.len(), 1);
     let mut block = block.unwrap();
     block.txs.push(b);
-    assert!(c.ledger.apply_block(&block).is_err());
+    assert!(c.ledger.apply_block(&block, Parent::Signed(c.sigs().as_ref())).is_err());
     assert_eq!(c.ledger.state_root(), root);
     assert!(matches!(pay.payload, Payload::Module { .. }));
 }
