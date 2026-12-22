@@ -93,7 +93,7 @@ fn thieves(runs: u64) {
 }
 /// More liars than a circle allows for: when does it break?
 fn liars(runs: u64) {
-    println!("\nLIARS IN THE CIRCLE, {runs} raids each, gang of 10, warnings lost. In notes: shops miss, mean and worst | his best gain before the liars' bonds");
+    println!("\nLIARS IN THE CIRCLE, {runs} raids each, gang of 10, warnings lost. In notes: shops miss, mean and worst, his best gain, of which the liars' bonds pay back at most; for no deposit, 3, 5");
     for (place, set) in places() {
         for bad in 0..=6 {
             let g = Gang {
@@ -105,7 +105,10 @@ fn liars(runs: u64) {
             let mut line = format!("  {place:<22} {bad} liars");
             for d in [0, 3, 5] {
                 let (m, w) = raids(set, Rule::Echo(d), &g, runs);
-                line += &format!(" | {:>5.2} {:>4.0} {:>+5.0}", m.lost, w.lost, w.net);
+                line += &format!(
+                    " | {:>5.2} {:>4.0} {:>+5.0} {:>3.0}",
+                    m.lost, w.lost, w.net, w.bonds
+                );
             }
             println!("{line}");
         }

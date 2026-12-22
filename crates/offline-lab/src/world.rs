@@ -314,7 +314,9 @@ impl World {
     pub fn law(&self, c: usize, j: usize, m: u32, heard: &[bool]) -> bool {
         let circle = &self.circles[c];
         let own = circle.members.contains(&j);
-        covered(circle.n(), m, own, self.others(c, j, heard), circle.s)
+        // A name is good only in the hands of the one who is named: a
+        // circle of one has no room for a liar.
+        (own || circle.s > 0) && covered(circle.n(), m, own, self.others(c, j, heard), circle.s)
     }
 
     /// What the bonds of circle `a` have set aside for circle `b`.

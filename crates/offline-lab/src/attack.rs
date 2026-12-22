@@ -42,7 +42,11 @@ pub struct Raid {
     pub net: f64,
     /// What honest shops miss at the end.
     pub lost: f64,
+    /// What the bonds of the note's circle pay to other circles.
+    pub bonds: f64,
 }
+/// The note, in BHRAM. Matters only for the shares of bonds.
+pub const NOTE: f64 = 10.0;
 
 /// Visitors carry word from shop to shop: every shop gets this many an
 /// hour from another shop near by.
@@ -92,6 +96,9 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
     let mut first: Vec<Option<u32>> = vec![None; n];
     let mut echoes: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut accepted: Vec<u32> = Vec::new();
+    // Taken by shops of other circles, on the bonds behind the note.
+    let mut on_bonds: BTreeSet<u32> = BTreeSet::new();
+    let mut used = Shares::new();
     let mut finals = 0;
     let mut bonded = 0;
     let steps = (g.hours * 10.0).ceil() as usize;
@@ -134,13 +141,21 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                     // Shops of other circles take it on the bonds behind
                     // it, if their own circle writes that down.
                     let known = w.takes[*j].contains(&circle);
-                    let stranger = w.set.bond > 0.0
-                        && w.own[*j].is_some_and(|b| w.law(b, *j, 1, &heard[k]));
+                    let behind = w.own[*j].filter(|b| {
+                        let gone = used.get(&(circle, *b)).copied().unwrap_or(0.0);
+                        !known && w.law(*b, *j, 1, &heard[k]) && w.share(circle, *b) - gone >= NOTE
+                    });
                     let c = &w.circles[circle];
-                    (known || stranger)
+                    let yes = (known || behind.is_some())
                         && own_free
                         && !warn
-                        && crate::law::covered(c.n(), terms.m(), own, others, c.s)
+                        && (own || c.s > 0)
+                        && crate::law::covered(c.n(), terms.m(), own, others, c.s);
+                    if let (true, Some(b)) = (yes, behind) {
+                        *used.entry((circle, b)).or_default() += NOTE;
+                        on_bonds.insert(id(k));
+                    }
+                    yes
                 }
                 Rule::Island => {
                     let five = got[k] >= 5 && keepers.len() == 7;
@@ -180,10 +195,13 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                     .map(|(_, v)| *v as f64 / 1_000.0)
                     .sum()
             };
+            let short = |o: &&u32| !out.paid.contains_key(*o);
+            let bonds = on_bonds.iter().filter(short).count() as f64;
             Raid {
                 sold,
                 net: sold + paid(false) - f64::from(terms.locked()),
-                lost: sold - paid(true),
+                lost: sold - paid(true) - bonds,
+                bonds,
             }
         }
         Rule::Plain | Rule::Chip => {
@@ -198,6 +216,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 // He need not claim if that is worse than going home.
                 net,
                 lost: if sold > 1.0 { sold } else { 0.0 },
+                bonds: 0.0,
             }
         }
         Rule::Island => {
@@ -210,12 +229,14 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 sold,
                 net,
                 lost: if orders > 1.0 { f64::from(bonded) } else { 0.0 },
+                bonds: 0.0,
             }
         }
         Rule::Shout | Rule::BrokenChip => Raid {
             sold,
             net: if sold > 1.0 { sold - 1.0 } else { 0.0 },
             lost: (sold - 1.0).max(0.0),
+            bonds: 0.0,
         },
     }
 }
@@ -236,9 +257,11 @@ pub fn raids(set: Setup, rule: Rule, g: &Gang, runs: u64) -> (Raid, Raid) {
         mean.sold += x.sold / runs as f64;
         mean.net += x.net / runs as f64;
         mean.lost += x.lost / runs as f64;
+        mean.bonds += x.bonds / runs as f64;
         worst.sold = worst.sold.max(x.sold);
         worst.net = worst.net.max(x.net);
         worst.lost = worst.lost.max(x.lost);
+        worst.bonds = worst.bonds.max(x.bonds);
     }
     (mean, worst)
 }
