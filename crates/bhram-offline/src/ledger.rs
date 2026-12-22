@@ -2,7 +2,7 @@
 //! internet that a bond lock is final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lot_key, Call, Host, Offline, KINDS};
+use crate::module::{held, lot_key, Call, Host, Offline, KINDS, VERSION};
 use crate::types::{Anchor, ProvenLot};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -69,7 +69,11 @@ impl Module for Offline {
         ModuleId::Offline
     }
     fn version(&self) -> u16 {
-        self.genesis_version()
+        VERSION
+    }
+    /// The chip settings; every node must have the same.
+    fn params(&self) -> Vec<u8> {
+        self.settings.clone()
     }
     fn kinds(&self) -> &[u8] {
         &KINDS
@@ -90,6 +94,7 @@ impl Module for Offline {
             deposit,
             release,
             evidence: matches!(call, Call::CopyProof { .. }),
+            ..Quote::default()
         })
     }
     fn apply(&self, cx: &mut Cx<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<()> {

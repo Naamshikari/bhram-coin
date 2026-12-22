@@ -378,3 +378,68 @@ fn the_copy_check_is_tied_to_the_session_on_every_carrier() {
         );
     }
 }
+
+#[test]
+fn only_a_passed_light_speed_check_says_near() {
+    use bhram_offline::proximity::*;
+    let (a, b) = (Phone::new(1, false), Phone::new(2, false));
+    let now = START + 60_000;
+    let (sa, sb) = open(&a, &b, now, 1);
+    let (_, other) = open(&a, &b, now, 5);
+    let good = Ranging {
+        session: sb.id(),
+        protection: Protection::SessionKey,
+        double_sided: true,
+        started_ms: now - 5_000,
+        ended_ms: now - 1_000,
+        samples_cm: vec![30; 20],
+    };
+    let see = |r: &Ranging| judge(&sb, Some(r), now);
+    assert_eq!(see(&good), Distance::Near);
+    assert_eq!(judge(&sa, Some(&good), now), Distance::Near);
+    assert_eq!(judge(&sb, None, now), Distance::NotChecked);
+    assert_eq!(
+        judge(&other, Some(&good), now),
+        Distance::NotChecked,
+        "other session"
+    );
+    let with = |f: &dyn Fn(&mut Ranging)| {
+        let mut r = good.clone();
+        f(&mut r);
+        see(&r)
+    };
+    assert_eq!(
+        with(&|r| r.protection = Protection::TokenFromSession),
+        Distance::Near
+    );
+    assert_eq!(
+        with(&|r| r.protection = Protection::Weak),
+        Distance::NotChecked
+    );
+    assert_eq!(with(&|r| r.double_sided = false), Distance::NotChecked);
+    assert_eq!(with(&|r| r.samples_cm.truncate(15)), Distance::NotChecked);
+    assert_eq!(
+        with(&|r| r.samples_cm = vec![1; 2_000]),
+        Distance::NotChecked
+    );
+    assert_eq!(with(&|r| r.started_ms = now - 16_000), Distance::NotChecked);
+    assert_eq!(with(&|r| r.ended_ms = now + 1), Distance::NotChecked);
+    assert_eq!(with(&|r| r.samples_cm = vec![1_200; 20]), Distance::Far);
+    // A few forged short pulses among far ones do not make it near.
+    assert_eq!(
+        with(&|r| {
+            r.samples_cm = vec![1_200; 20];
+            r.samples_cm[..3].fill(0)
+        }),
+        Distance::Far
+    );
+    assert_eq!(
+        with(&|r| r.samples_cm[..8].fill(1_200)),
+        Distance::NotChecked,
+        "unclear"
+    );
+    // The iPhone token goes through the session.
+    let (mut sa, mut sb) = (sa, sb);
+    let m = Message::RangingToken(vec![1; 200]);
+    assert_eq!(sb.open(&sa.seal(&m).unwrap()).unwrap(), m);
+}

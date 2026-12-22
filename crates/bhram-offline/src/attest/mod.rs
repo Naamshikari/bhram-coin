@@ -22,8 +22,9 @@
 //! hardware chain (only made-up chains could be tested, and one published
 //! chain that must be refused); and a way for the chain to learn Google's
 //! revocation list. Google serves it unsigned over HTTPS, so validators
-//! would have to vote on it. Without that, Android evidence stops being
-//! accepted seven days after the list in the genesis file was made.
+//! would have to vote on it. The genesis
+//! file has room for a few serial numbers only. Without votes, Android
+//! evidence stops being accepted seven days after the list in the genesis file was made.
 
 pub mod android;
 pub mod apple;
@@ -99,7 +100,7 @@ impl Attestor for ChipSettings {
     }
 }
 const MAX_NAME: usize = 256;
-const MAX_REVOKED: usize = 4_096;
+const MAX_REVOKED: usize = 200;
 fn text(r: &mut Reader<'_>, max: usize) -> std::result::Result<String, CoreError> {
     String::from_utf8(r.bytes(max, "text")?).map_err(|_| CoreError::Invalid("text"))
 }
@@ -135,7 +136,7 @@ impl Encode for ChipSettings {
     }
 }
 impl Decode for ChipSettings {
-    const MAX_BYTES: usize = 256 * 1024;
+    const MAX_BYTES: usize = bhram_ledger::module::MAX_PARAMS_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         let mut out = Self::default();
         if r.bool()? {

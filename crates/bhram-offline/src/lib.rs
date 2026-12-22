@@ -26,6 +26,7 @@ pub mod nearby;
 pub mod number;
 pub mod params;
 pub mod proof;
+pub mod proximity;
 pub mod session;
 pub mod testbed;
 mod types;

@@ -19,6 +19,15 @@ pub struct TierParams {
     pub penalty_ratio: u64,
 }
 
+/// How the limit falls after the first full hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decay {
+    /// Halves every so many milliseconds, like a radioactive substance.
+    HalfLife(u64),
+    /// The older rule, kept for the simulator's comparison.
+    Linear,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Params {
     // --- the owner's numbers ---
@@ -26,8 +35,12 @@ pub struct Params {
     pub plain: TierParams,
     /// A note is good for its full tier limit this long ...
     pub full_ms: u64,
-    /// ... and for nothing from here on; linear in between.
+    /// ... and for nothing from here on. In between it falls by `decay`.
     pub zero_ms: u64,
+    pub decay: Decay,
+    /// How often a note changes hands before somebody must go online.
+    /// With 1, relay lots cannot be made.
+    pub max_hops: usize,
     /// From the first claim, or from a proven copy, to the payout.
     pub settle_ms: u64,
     /// A receiver must have synced within this time.
@@ -62,6 +75,10 @@ impl Params {
         },
         full_ms: HOUR,
         zero_ms: 6 * HOUR,
+        // Proposal: with 30 minutes a cheat who reaches more than 7
+        // people an hour gains nothing by smaller notes that live longer.
+        decay: Decay::HalfLife(30 * MINUTE),
+        max_hops: 1,
         settle_ms: 6 * HOUR,
         fresh_ms: 24 * HOUR,
         wallet_age_ms: 7 * 24 * HOUR,
@@ -82,9 +99,17 @@ impl Params {
         if age_ms <= self.full_ms {
             return limit;
         }
-        let left = u128::from(self.zero_ms.saturating_sub(age_ms));
-        let span = u128::from(self.zero_ms.saturating_sub(self.full_ms).max(1));
-        u64::try_from(u128::from(limit) * left / span).unwrap_or(0)
+        if age_ms >= self.zero_ms {
+            return 0;
+        }
+        match self.decay {
+            Decay::HalfLife(half) => halve(limit, age_ms.saturating_sub(self.full_ms), half),
+            Decay::Linear => {
+                let left = u128::from(self.zero_ms.saturating_sub(age_ms));
+                let span = u128::from(self.zero_ms.saturating_sub(self.full_ms).max(1));
+                u64::try_from(u128::from(limit) * left / span).unwrap_or(0)
+            }
+        }
     }
     /// Last moment a claim on an undisputed note is taken.
     pub fn deadline(&self, issued_ms: u64) -> u64 {
@@ -107,6 +132,44 @@ impl Params {
     }
 }
 
+/// `2^(-1/2^k)` for k = 1 to 16, times 2^32, rounded down.
+const ROOTS: [u64; 16] = [
+    3_037_000_499,
+    3_611_622_602,
+    3_938_502_375,
+    4_112_874_773,
+    4_202_935_003,
+    4_248_701_964,
+    4_271_771_996,
+    4_283_353_945,
+    4_289_156_690,
+    4_292_061_009,
+    4_293_513_906,
+    4_294_240_539,
+    4_294_603_902,
+    4_294_785_595,
+    4_294_876_444,
+    4_294_921_870,
+];
+/// `floor(limit * 2^(-t/half))`, whole numbers only, the same on every
+/// machine. Exact at whole half-lives; in between the exponent is taken
+/// in steps of 1/65536 half-life.
+fn halve(limit: u64, t: u64, half: u64) -> u64 {
+    let (Some(whole), Some(rest)) = (t.checked_div(half), t.checked_rem(half)) else {
+        return 0;
+    };
+    let steps = (u128::from(rest) << 16) / u128::from(half);
+    let mut factor = 1u128 << 32;
+    for (k, root) in (1u32..).zip(ROOTS) {
+        if steps >> (16 - k) & 1 == 1 {
+            factor = (factor * u128::from(root)) >> 32;
+        }
+    }
+    let part = (u128::from(limit) * factor) >> 32;
+    let shift = u32::try_from(whole).unwrap_or(u32::MAX);
+    u64::try_from(part.checked_shr(shift).unwrap_or(0)).unwrap_or(0)
+}
+
 /// Length of one time slot of the moving number.
 pub const SLOT_MS: u64 = MINUTE;
 /// Two phones may disagree by this much, either way. A phone that is
@@ -114,7 +177,7 @@ pub const SLOT_MS: u64 = MINUTE;
 pub const CLOCK_TOLERANCE_MS: u64 = 2 * MINUTE;
 /// Longest time window a receiver may offer.
 pub const MAX_WINDOW_MS: u64 = 10 * MINUTE;
-/// Most times one note changes hands offline.
+/// Most hops any encoding can carry, whatever [`Params::max_hops`] says.
 pub const MAX_HOPS: usize = 4;
 /// Most claims one note can collect, so state stays bounded even if a
 /// note is copied without end.

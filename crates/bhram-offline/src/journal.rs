@@ -184,7 +184,7 @@ impl Journal {
     ) -> Result<Chain> {
         clock.check_fresh(p)?;
         ensure(
-            held.hops.len() < MAX_HOPS,
+            held.hops.len() < p.max_hops,
             "the note changed hands too often",
         )?;
         let chain = verify_held(p, genesis, held, anchor)?;

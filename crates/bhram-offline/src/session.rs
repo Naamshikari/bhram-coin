@@ -15,16 +15,15 @@
 //! between two far away phones. The session then still ends at exactly
 //! the two phones that signed, so the relay can neither redirect nor
 //! copy the money; but "the phone in front of me" is not proven. NFC
-//! and Bluetooth range is no proof of distance. Only UWB ranging keyed
-//! with [`Session::uwb_key`] measures it, and only as well as the
-//! phones' UWB chips do. The screens show [`Session::words`] so that two
+//! and Bluetooth range is no proof of distance. Only UWB ranging tied
+//! to this session measures it; see [`crate::proximity`]. The screens show [`Session::words`] so that two
 //! people can compare them.
 
 use crate::error::{Error, Result};
 use crate::journal::Invitation;
 use crate::params::MAX_WINDOW_MS;
 use crate::types::*;
-use bhram_core::encoding::{Decode, Encode, Reader};
+use bhram_core::encoding::{put_bytes, Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
 use bhram_core::{Amount, CoreError, GenesisHash, Hash32, OwnerCommit};
@@ -332,6 +331,9 @@ pub enum Message {
     Deliver(Box<SignedHop>),
     /// Digest of the hop the receiver now holds.
     Receipt(Hash32),
+    /// This phone's discovery token for UWB ranging, where the platform
+    /// allows no key of our own. See [`crate::proximity`].
+    RangingToken(Vec<u8>),
     /// Sent before the offer if the receiver may not know the validators
     /// who signed its certificates.
     Validators(Box<crate::ledger::Handover>),
@@ -365,6 +367,10 @@ impl Encode for Message {
                 o.push(4);
                 h.encode(o);
             }
+            Self::RangingToken(t) => {
+                o.push(6);
+                put_bytes(o, t);
+            }
             Self::Validators(v) => {
                 o.push(5);
                 v.encode(o);
@@ -386,6 +392,7 @@ impl Decode for Message {
             3 => Self::Deliver(Box::new(Decode::decode(r)?)),
             4 => Self::Receipt(Decode::decode(r)?),
             5 => Self::Validators(Box::new(Decode::decode(r)?)),
+            6 => Self::RangingToken(r.bytes(1_024, "ranging token")?),
             _ => return Err(CoreError::Invalid("message")),
         })
     }

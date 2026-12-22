@@ -43,8 +43,8 @@ fn act() -> impl Strategy<Value = Act> {
     ]
 }
 
-fn story(acts: Vec<Act>) {
-    let mut w = World::new(Params::V1);
+fn story(acts: Vec<Act>, params: Params) {
+    let mut w = World::new(params);
     let people: Vec<Phone> = (0..PEOPLE)
         .map(|i| Phone::new(i as u64, i % 2 == 0))
         .collect();
@@ -60,7 +60,7 @@ fn story(acts: Vec<Act>) {
         if i < NOTES {
             lots.push(w.issue(p, LotKind::Note, bhr(20), i as u64).unwrap());
         }
-        for n in 0..NOTES {
+        for n in 0..NOTES * usize::from(params.max_hops > 1) {
             relays.push((
                 i,
                 n,
@@ -76,7 +76,7 @@ fn story(acts: Vec<Act>) {
     // What each phone signed: receivers by note and index.
     let mut signed: BTreeMap<(usize, usize, u8), BTreeSet<OwnerCommit>> = BTreeMap::new();
     let chain =
-        |f: &(usize, Vec<SignedHop>)| verify_chain(&Params::V1, &GENESIS, &lots[f.0], &f.1, find);
+        |f: &(usize, Vec<SignedHop>)| verify_chain(&params, &GENESIS, &lots[f.0], &f.1, find);
     let mut nonce = 0;
     for a in acts {
         nonce += 1;
@@ -100,7 +100,9 @@ fn story(acts: Vec<Act>) {
                 let (lot, secret) = if at.next == 0 {
                     (&lots[n], n as u64)
                 } else {
-                    let l = relays.iter().find(|(i, m, _)| *i == me && *m == n).unwrap();
+                    let own = relays.iter().find(|(i, m, _)| *i == me && *m == n);
+                    // Without relay lots the note can only be claimed.
+                    let Some(l) = own else { continue };
                     (&l.2, (100 + me * 10 + n) as u64)
                 };
                 if w.host.time_ms - lot.issued_ms > 5 * HOUR {
@@ -324,8 +326,8 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
     #[test]
-    fn money_is_conserved_and_the_honest_are_safe(acts in prop::collection::vec(act(), 1..25)) {
-        story(acts);
+    fn money_is_conserved_and_the_honest_are_safe(acts in prop::collection::vec(act(), 1..25), many in any::<bool>()) {
+        story(acts, if many { FOUR_HOPS } else { Params::V1 });
     }
     #[test]
     fn receivers_never_get_more_than_the_bound(copies in 1usize..6, names in 0usize..6) {

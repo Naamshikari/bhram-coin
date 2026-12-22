@@ -25,6 +25,13 @@ pub fn bhr(n: u64) -> Amount {
     Amount::from_micro(n * MICRO_PER_BHRAM).unwrap()
 }
 
+/// The rules with up to four hops. The owner's rule is one; the code for
+/// more is kept working so that he can change his mind.
+pub const FOUR_HOPS: Params = Params {
+    max_hops: 4,
+    ..Params::V1
+};
+
 /// Ledger with one module. Money only moves through the bucket.
 #[derive(Clone)]
 pub struct MemHost {
@@ -407,7 +414,7 @@ pub fn claim_sign(p: &Phone, at: &Chain, note: &Hash32) -> SignedHop {
     SignedHop::sign_unchecked(&GENESIS, hop, &p.key, p.signer()).unwrap()
 }
 pub fn chain_of(note: &Lot, hops: &[SignedHop], relays: &[&Lot]) -> Chain {
-    verify_chain(&Params::V1, &GENESIS, note, hops, |id| {
+    verify_chain(&FOUR_HOPS, &GENESIS, note, hops, |id| {
         relays.iter().copied().find(|l| l.id == *id)
     })
     .unwrap()

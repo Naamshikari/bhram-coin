@@ -10,7 +10,7 @@
 
 use bhram_core::params::MICRO_PER_BHRAM;
 use bhram_offline::module;
-use bhram_offline::params::{Params, MAX_LEAVES};
+use bhram_offline::params::{Decay, Params, MAX_LEAVES};
 use bhram_offline::testbed::*;
 use bhram_offline::{LotKind, Tier};
 
@@ -200,6 +200,65 @@ fn town(shops: usize, visits_per_hour: u64, meetings_per_hour: u64, seed: u64) -
     k
 }
 
+/// Best a thief can do who reaches `rate` people an hour, over all note
+/// sizes: a smaller note may be passed for longer. Returns the gain, the
+/// note and the number of victims.
+fn best(p: &Params, tier: Tier, rate: u64) -> (i128, u64, u64) {
+    let limit = p.tier(tier).limit;
+    let mut out = (i128::MIN, 0, 0);
+    for value in (p.min_note..=limit).step_by(MICRO_PER_BHRAM as usize) {
+        // Last minute in which the note may still be given.
+        let minutes = (0..=p.zero_ms / 60_000)
+            .take_while(|m| p.age_limit(limit, m * 60_000) >= value)
+            .count()
+            .saturating_sub(1) as u64;
+        let k = rate * minutes / 60;
+        let g = formula(p, tier, value, k, None).gang;
+        if g > out.0 {
+            out = (g, value / MICRO_PER_BHRAM, k);
+        }
+    }
+    out
+}
+
+fn half_life(p: &Params) {
+    println!("\nHALF-LIFE AGAINST THE OLD LINEAR RULE");
+    println!("best gain of one chip note over all sizes, thief reaches r people an hour (note, victims)\n");
+    println!("   r |        linear         |      60 min half      |      45 min half      |      30 min half      |      15 min half");
+    for r in [2u64, 5, 10, 30, 60, 300] {
+        let mut line = format!("{r:>4}");
+        for d in [None, Some(60), Some(45), Some(30), Some(15)] {
+            let mut q = *p;
+            q.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
+            let (g, v, k) = best(&q, Tier::Chip, r);
+            line += &format!(" | {:>8} ({v:>3}, {k:>4})", show(g));
+        }
+        println!("{line}");
+    }
+    println!("\n  what an honest 100, 50, 25 and 10 note may be paid until (hours:minutes)");
+    for (name, d) in [
+        ("linear", None),
+        ("60 min", Some(60)),
+        ("45 min", Some(45)),
+        ("30 min", Some(30)),
+        ("15 min", Some(15)),
+    ] {
+        let mut q = *p;
+        q.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
+        let t: Vec<String> = [100u64, 50, 25, 10]
+            .iter()
+            .map(|v| {
+                let m = (0..360)
+                    .take_while(|m| q.age_limit(q.chip.limit, m * 60_000) >= v * MICRO_PER_BHRAM)
+                    .last()
+                    .unwrap_or(0);
+                format!("{}:{:02}", m / 60, m % 60)
+            })
+            .collect();
+        println!("  {name}: {}", t.join("  "));
+    }
+}
+
 fn main() {
     let p = Params::V1;
     println!("BHRAM offline cash: attack simulator. Test network, no value.\n");
@@ -254,6 +313,8 @@ fn main() {
         show(late.victims_lost),
         show(formula(&p, Tier::Chip, p.chip.limit, 3, Some(0)).victims_lost)
     );
+
+    half_life(&p);
 
     println!("\nCLOSED AREA, 300 shops, thief visits 60 an hour, 1 hour, mean of 200 runs");
     for m in [0u64, 1, 4, 12, 30] {

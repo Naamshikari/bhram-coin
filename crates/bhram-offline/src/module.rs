@@ -5,7 +5,7 @@
 //! [`held`] adds these up again from the records.
 //!
 //! Life of a note issued at time 0 (owner's numbers, see `params`):
-//! until 6 h it can change hands; until 30 h it can be claimed; an
+//! until 6 h it can be paid to one phone; until 30 h it can be claimed; an
 //! undisputed claim is paid 6 h after it was made; at 36 h the bond is
 //! free. A proven copy at any time until then cuts the bond at once:
 //! the penalty goes to insurance and fire immediately, the rest waits
@@ -517,19 +517,6 @@ impl Offline {
             attestor: Box::new(chips),
         }
     }
-    /// Version for the genesis file. Nodes with other chip settings would
-    /// judge phones differently, so the settings are mixed in: such a
-    /// node is refused at start instead of leaving the chain later.
-    pub fn genesis_version(&self) -> u16 {
-        if self.settings.is_empty() {
-            return VERSION;
-        }
-        let [a, b, ..] = tagged_hash(
-            "offline/settings",
-            &[&VERSION.to_le_bytes(), &self.settings],
-        );
-        u16::from_le_bytes([a, b]) | 0x8000
-    }
 }
 
 const GONE: Error = Error::Rule("no such note, or its time is over");
@@ -654,6 +641,10 @@ impl Offline {
         } else {
             Tier::Plain
         };
+        ensure(
+            kind == LotKind::Note || self.params.max_hops > 1,
+            "a note changes hands once, then somebody goes online",
+        )?;
         let t = self.params.tier(tier);
         ensure(
             (self.params.min_note..=t.limit).contains(&value.micro()),

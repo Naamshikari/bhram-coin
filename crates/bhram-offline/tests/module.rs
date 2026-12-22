@@ -200,7 +200,7 @@ fn copy_found_after_settlement_still_costs_the_bond() {
 /// A passes to B, B passes on to C and D: B's bond pays, A is clean.
 #[test]
 fn a_relay_answers_with_his_own_bond() {
-    let mut w = world();
+    let mut w = World::new(FOUR_HOPS);
     let a = ready(&mut w, 1, true, 300);
     let b = ready(&mut w, 2, true, 300);
     w.fund(&a.owner, bhr(100));
@@ -234,7 +234,7 @@ fn a_relay_answers_with_his_own_bond() {
 /// Someone shows an old state of the note; the real holder still wins.
 #[test]
 fn an_out_of_date_history_harms_nobody() {
-    let mut w = world();
+    let mut w = World::new(FOUR_HOPS);
     let a = ready(&mut w, 1, true, 300);
     let b = ready(&mut w, 2, true, 300);
     w.fund(&a.owner, bhr(100));

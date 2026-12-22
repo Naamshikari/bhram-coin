@@ -8,7 +8,7 @@ use bhram_offline::testbed::*;
 use bhram_offline::*;
 
 const DAY: u64 = 24 * HOUR;
-const P: Params = Params::V1;
+const P: Params = FOUR_HOPS;
 
 struct Scene {
     w: World,
@@ -386,8 +386,6 @@ fn receiver_rules_time_and_freshness() {
         ok(t + HOUR + 60_000, t).is_err(),
         "100 is only good for an hour"
     );
-    assert_eq!(P.age_limit(bhr(100).micro(), 210 * 60_000), bhr(50).micro());
-    assert_eq!(P.age_limit(bhr(100).micro(), 6 * HOUR), 0);
     // Clock error up to two minutes is fine, more is refused, and none
     // of it ever makes a proof.
     for (skew, good) in [
@@ -710,4 +708,78 @@ fn chains_are_bounded_and_every_link_is_checked() {
     // Same bytes on another chain: nothing.
     let other = bhram_core::GenesisHash([8; 32]);
     assert!(verify_chain(&P, &other, &s.note, &hops, find).is_err());
+}
+
+#[test]
+fn the_limit_halves_and_ends_at_zero() {
+    let p = Params::V1;
+    let full = bhr(100).micro();
+    let at = |m: u64| p.age_limit(full, m * 60_000);
+    assert_eq!((at(0), at(60)), (full, full));
+    for n in 1..10 {
+        assert_eq!(at(60 + 30 * n), full >> n, "{n} half-lives");
+    }
+    assert!(p.age_limit(full, 6 * HOUR - 1) > 0);
+    assert_eq!(at(360), 0);
+    assert_eq!(p.age_limit(full, u64::MAX), 0);
+    // Never rises, and is the real curve to within one part in 10,000.
+    let mut last = full;
+    for ms in (HOUR..6 * HOUR).step_by(1_009) {
+        let got = p.age_limit(full, ms);
+        assert!(got <= last);
+        last = got;
+        let real = full as f64 * 0.5f64.powf((ms - HOUR) as f64 / 1_800_000.0);
+        assert!((got as f64 - real).abs() <= real / 10_000.0 + 1.0, "{ms}");
+    }
+}
+
+/// The owner's rule: one hop, then somebody goes online.
+#[test]
+fn one_hop_is_all() {
+    let mut w = World::new(Params::V1);
+    let (a, b, c) = (
+        Phone::new(1, true),
+        Phone::new(2, true),
+        Phone::new(3, false),
+    );
+    for p in [&a, &b] {
+        w.join(p, bhr(300));
+    }
+    w.fund(&a.owner, bhr(100));
+    w.wait(7 * DAY);
+    assert!(w.issue(&b, LotKind::Relay, bhr(100), 2).is_err());
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let h1 = raw(&a, &start, &n, &n, 1, &invitation(&b, 1, now), now);
+    let at = chain_of(&n, &[h1.clone()], &[]);
+    // B passes it on with a relay lot he made up.
+    let lot = Lot {
+        id: Hash32([5; 32]),
+        kind: LotKind::Relay,
+        device: b.id(),
+        owner: b.owner,
+        chip: b.chip.as_ref().map(|k| k.key()),
+        ..n.clone()
+    };
+    let h2 = raw(&b, &at, &n, &lot, 1, &invitation(&c, 2, now), now);
+    let two = [h1.clone(), h2];
+    assert!(verify_chain(&FOUR_HOPS, &GENESIS, &n, &two, |_| Some(&lot)).is_ok());
+    assert!(verify_chain(&Params::V1, &GENESIS, &n, &two, |_| Some(&lot)).is_err());
+    // C's phone says no before B signs.
+    let r = Journal::new(c.id()).check_offer(
+        &Params::V1,
+        &GENESIS,
+        &clock(now),
+        &held(&n, &[h1.clone()], &[]),
+        &b.id(),
+        &TrustAll,
+        &FlagStore::default(),
+    );
+    assert!(r.is_err());
+    // On chain the one-hop note is claimed as always.
+    w.redeem(&n.id, &[h1], Some(claim_sign(&b, &at, &n.id)))
+        .unwrap();
+    w.wait(7 * HOUR);
+    assert_eq!(w.balance(&b.owner), bhr(100).micro());
 }

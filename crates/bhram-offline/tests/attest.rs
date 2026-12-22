@@ -216,7 +216,8 @@ fn evidence_encoding() {
 #[test]
 fn chip_settings_switch_each_family_and_bind_the_genesis() {
     use bhram_core::{GenesisHash, OwnerCommit};
-    use bhram_offline::module::{Offline, VERSION};
+    use bhram_ledger::module::ModuleVersion;
+    use bhram_offline::module::Offline;
     let apple = AppleApp {
         app_id: "TEAM.org.bhram.wallet".into(),
         development: false,
@@ -235,8 +236,8 @@ fn chip_settings_switch_each_family_and_bind_the_genesis() {
     for s in [&off, &on, &both] {
         assert_eq!(&ChipSettings::from_bytes(&s.to_bytes()).unwrap(), s);
     }
-    let v = |s: &ChipSettings| Offline::new(s.clone()).genesis_version();
-    assert_eq!(v(&off), VERSION);
+    let v = |s: &ChipSettings| ModuleVersion::of(&Offline::new(s.clone()));
+    assert!(v(&off).params.is_empty());
     assert_ne!(v(&on), v(&off));
     assert_ne!(v(&on), v(&both));
     // Switched off, and switched on with evidence for somebody else.

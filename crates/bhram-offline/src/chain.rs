@@ -31,7 +31,7 @@ pub fn verify_chain<'a>(
     lot_of: impl Fn(&Hash32) -> Option<&'a Lot>,
 ) -> Result<Chain> {
     ensure(note.kind == LotKind::Note, "this lot carries no value")?;
-    ensure(hops.len() <= MAX_HOPS, "the note changed hands too often")?;
+    ensure(hops.len() <= p.max_hops, "the note changed hands too often")?;
     let mut at = Chain {
         holder: note.device,
         tip: note.id,

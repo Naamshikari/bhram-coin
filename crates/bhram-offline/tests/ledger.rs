@@ -35,11 +35,17 @@ fn call(c: &Chain, from: &KeyPair, call: &Call, put: u64, take: u64, also: &[&Ke
 #[test]
 fn a_note_and_a_copy_on_the_real_ledger() {
     let mut c = Chain::new(4, 24 * HOUR);
-    c.genesis.modules = vec![ModuleVersion {
-        id: ModuleId::Offline,
-        version: module::VERSION,
-    }];
+    c.genesis.modules = vec![ModuleVersion::of(&Offline::default())];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::default())]).unwrap();
+    // A node with other chip settings is on another chain.
+    let other = attest::ChipSettings {
+        apple: Some(attest::apple::AppleApp {
+            app_id: "T.app".into(),
+            development: false,
+        }),
+        android: None,
+    };
+    assert!(Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::new(other))]).is_err());
     let net = c.net();
     let (wallet, phone) = (key(5, 1), key(6, 1));
     let (b, d) = (key(6, 2), key(6, 3));
