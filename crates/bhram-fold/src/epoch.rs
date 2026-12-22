@@ -259,9 +259,24 @@ impl Compactor {
         if payments.is_empty() || payments.len() > self.size || payments.len() != proofs.len() {
             return Err(FoldError::Count);
         }
-        let mut parts = Vec::new();
         for (i, (p, proof)) in payments.iter().zip(proofs).enumerate() {
             pool::verify(&p.statement, proof).map_err(|_| FoldError::BadRawProof(i))?;
+        }
+        self.run_unchecked(epoch, first, payments, proofs)
+    }
+
+    /// The same for raw proofs nobody checked. The circuit then holds
+    /// false values. For tests that play a dishonest compactor.
+    #[doc(hidden)]
+    pub fn run_unchecked(
+        &self,
+        epoch: u64,
+        first: u32,
+        payments: &[Payment],
+        proofs: &[&Proof],
+    ) -> Result<(Program, Values), FoldError> {
+        let mut parts = Vec::new();
+        for (i, proof) in proofs.iter().enumerate() {
             let raw: RawProof =
                 postcard::from_bytes(&proof.0).map_err(|_| FoldError::BadRawProof(i))?;
             parts.push(PoolProof::new(&self.shape, &raw).ok_or(FoldError::BadRawProof(i))?);

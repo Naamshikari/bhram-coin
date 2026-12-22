@@ -19,10 +19,10 @@ use p3_batch_stark::{prove_batch, verify_batch, ProverData, StarkInstance};
 use p3_challenger::DuplexChallenger;
 use p3_commit::ExtensionMmcs;
 use p3_dft::Radix2DitParallel;
-use p3_field::{Field, PrimeField32};
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField32};
 use p3_fri::{HidingFriPcs, TwoAdicFriPcs};
 use p3_merkle_tree::{MerkleTreeHidingMmcs, MerkleTreeMmcs};
-use p3_poseidon2_air::{Poseidon2Air, RoundConstants};
+use p3_poseidon2_air::{generate_trace_rows, Poseidon2Air, RoundConstants};
 use p3_symmetric::{PaddingFreeSponge, TruncatedPermutation};
 use p3_uni_stark::StarkConfig;
 use rand_chacha::ChaCha20Rng;
@@ -112,8 +112,15 @@ fn main() {
         BABYBEAR_POSEIDON2_RC_16_EXTERNAL_FINAL,
     );
     let air: Poseidon2Air<F, GenericPoseidon2LinearLayersBabyBear, 16, 7, 1, 4, 13> =
-        Poseidon2Air::new(constants);
-    let trace = air.generate_trace_rows(rows, settings.log_blowup);
+        Poseidon2Air::new(constants.clone());
+    let inputs = (0..rows)
+        .map(|i| core::array::from_fn(|j| F::from_u32((i * 16 + j) as u32)))
+        .collect();
+    let trace = generate_trace_rows::<F, GenericPoseidon2LinearLayersBabyBear, 16, 7, 1, 4, 13>(
+        inputs,
+        &constants,
+        settings.log_blowup,
+    );
     println!("permutations to verify it: {count}, table {rows} rows x {} columns", trace.width);
     let proof = timed("  proving that table", || {
         p3_uni_stark::prove(&outer, &air, trace, &[]).unwrap()
