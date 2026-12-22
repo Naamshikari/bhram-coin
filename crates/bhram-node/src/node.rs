@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::core::{voter_id, Core};
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
-use bhram_core::{Decode, Encode};
+use bhram_core::{Decode, Encode, KeyPair};
 use bhram_ledger::Genesis;
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
@@ -17,7 +17,12 @@ use tokio::sync::{mpsc, watch, Semaphore};
 
 pub const GENESIS: &str = "genesis.bhram";
 pub const BLOCKS: &str = "blocks";
-pub const VOTES: &str = "votes.log";
+/// What this node has voted for. Each key has its own: another key's
+/// record must never pass for this one's.
+fn votes(dir: &Path, key: Option<&KeyPair>) -> PathBuf {
+    let id = key.map(|k| k.commit().to_string()).unwrap_or_default();
+    dir.join(format!("votes-{}.log", id.get(..16).unwrap_or("none")))
+}
 pub const PEERS: &str = "peers.json";
 
 pub fn read_genesis(dir: &Path) -> Result<Genesis, String> {
@@ -101,11 +106,12 @@ pub async fn start(s: Start) -> Result<Running, String> {
     let (wake, woken) = mpsc::channel(1);
     shared.connect(net.clone(), wake);
 
+    let wal = votes(&s.dir, key.as_deref());
     let core = Core {
         shared: shared.clone(),
         net: net.clone(),
         key,
-        wal: s.dir.join(VOTES),
+        wal,
         inbox: rx.consensus,
         wake: woken,
         stop: stopped.clone(),
