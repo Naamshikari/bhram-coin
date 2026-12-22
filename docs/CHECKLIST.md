@@ -8,18 +8,18 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 2 | BFT finality 1 to 2 s, up to 100 validators, blocks as record | consensus | building | |
 | 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | open | |
 | 4 | New node syncs to the same state root | node | open | |
-| 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | |
+| 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | C4: 25% of bonds can stop a drawn chain about every 18 days; remedy being compared |
 | 6 | drand input to the lottery | ledger | open | |
 | 7 | Quantum beacon slot, on when a live source is proven | ledger | building | |
 | 8 | Slashing, bonds, evidence, no framing | ledger | building | open fault: a validator restored from an old backup can sign two votes (seed 1000019) |
-| 9 | Zones with main-stake security and reserve | zones | built | |
+| 9 | Zones with main-stake security and reserve | zones | building | BLOCKER C1: 5 of 7 zone witnesses can sign a false history and empty the reserve without penalty |
 | 10 | Old commits pruned, size measured | ledger, node | building | |
 | 11 | Wallet keys Ed25519 + ML-DSA-87, SLH-DSA backup, 7-day cancellable recovery | core, wallet | building | |
 | 12 | 24 words, encrypted file, split backup, light client | wallet | built | |
 | 13 | Agent budgets | script, wallet | built | |
-| 14 | Private pool: shield, transfer, unshield, turnstile | private | building | |
+| 14 | Private pool: shield, transfer, unshield, turnstile | private | building | design check found no break; margin being raised (P1) |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | open | |
+| 16 | Second independent proof verifier | verify2 | open | specification and 66 vectors exist (private 86cbec8) |
 | 17 | Proof compression per epoch | fold | building | |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
