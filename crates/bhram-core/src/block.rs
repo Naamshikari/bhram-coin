@@ -6,6 +6,7 @@ use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit};
 use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
 use crate::lock::strictly_ascending;
+use crate::lottery::LotteryProof;
 use crate::merkle::body_root;
 use crate::params::*;
 use crate::tx::Tx;
@@ -25,6 +26,9 @@ pub struct BlockHeader {
     pub state_root: Hash32,
     /// Validator set for the next height.
     pub next_validators: Hash32,
+    /// The proposer's share of the epoch's randomness. The ledger decides
+    /// its message and checks it against the proposer's registered key.
+    pub lottery: LotteryProof,
 }
 impl BlockHeader {
     pub fn hash(&self) -> BlockHash {
@@ -42,10 +46,11 @@ impl Encode for BlockHeader {
         self.body.encode(out);
         self.state_root.encode(out);
         self.next_validators.encode(out);
+        self.lottery.encode(out);
     }
 }
 impl Decode for BlockHeader {
-    const MAX_BYTES: usize = 2 + 8 + 8 + 6 * 32;
+    const MAX_BYTES: usize = 2 + 8 + 8 + 6 * 32 + LotteryProof::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         if r.u16()? != PROTOCOL_VERSION {
             return Err(CoreError::Invalid("block version"));
@@ -59,6 +64,7 @@ impl Decode for BlockHeader {
             body: Decode::decode(r)?,
             state_root: Decode::decode(r)?,
             next_validators: Decode::decode(r)?,
+            lottery: Decode::decode(r)?,
         })
     }
 }
