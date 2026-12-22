@@ -1,0 +1,334 @@
+//! The extension interface, driven by a small honest module and by one
+//! that tries to cheat the ledger.
+mod common;
+use bhram_core::*;
+use bhram_ledger::module::*;
+use bhram_ledger::params::*;
+use bhram_ledger::{Error, Ledger, ModuleProof, Result};
+use common::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// Kind 40: deposit for an owner. 41: the owner takes it out; the fee
+/// may come from the bucket. 42: "evidence". Anything left for two
+/// epochs is paid back by `on_epoch`.
+#[derive(Default)]
+struct Vault {
+    /// Set to make it misbehave.
+    fault: AtomicU32,
+    proofs: AtomicU32,
+}
+const PAY_TWICE: u32 = 1;
+const FORGET: u32 = 2;
+const FAIL_IN_BLOCK: u32 = 3;
+
+struct Rec(OwnerCommit, u64, u64);
+impl Encode for Rec {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.0.encode(o);
+        self.1.encode(o);
+        self.2.encode(o);
+    }
+}
+impl Decode for Rec {
+    const MAX_BYTES: usize = 48;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self(Decode::decode(r)?, r.u64()?, r.u64()?))
+    }
+}
+
+impl Module for Vault {
+    fn id(&self) -> ModuleId {
+        ModuleId::Offline
+    }
+    fn version(&self) -> u16 {
+        1
+    }
+    fn kinds(&self) -> &[u8] {
+        &[40, 41, 42]
+    }
+    fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
+        Ok(match kind {
+            40 => Quote {
+                verify_units: 100,
+                deposit: Amount::from_bytes(body)?,
+                ..Quote::default()
+            },
+            41 => {
+                let id = Hash32::from_bytes(body)?;
+                let r: Rec = v.store().read(&id)?.ok_or(Error::UnknownRecord)?;
+                Quote {
+                    release: Amount::from_micro(r.1)?,
+                    ..Quote::default()
+                }
+            }
+            _ => Quote {
+                evidence: true,
+                verify_units: 1,
+                ..Quote::default()
+            },
+        })
+        .inspect(|_| assert!(tx.payload.absorbs().is_zero()))
+    }
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
+        self.proofs.fetch_add(1, Ordering::Relaxed);
+        match kind {
+            40 => {
+                let amount = Amount::from_bytes(body)?;
+                let owner = *cx.signers().first().ok_or(Error::NotOwner)?;
+                let r = Rec(owner, amount.micro(), cx.epoch());
+                if self.fault.load(Ordering::Relaxed) != FORGET {
+                    cx.store_mut().write(Hash32(tx.hash().0), &r)?;
+                }
+            }
+            41 => {
+                let id = Hash32::from_bytes(body)?;
+                let r: Rec = cx.store().read(&id)?.ok_or(Error::UnknownRecord)?;
+                if !cx.signed_by(&r.0) {
+                    return Err(Error::NotOwner);
+                }
+                cx.store_mut().delete(&id);
+                if self.fault.load(Ordering::Relaxed) == PAY_TWICE {
+                    cx.pay(r.0, Amount::from_micro(r.1)?)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn on_block(&self, _: &mut Cx<'_>) -> Result<()> {
+        if self.fault.load(Ordering::Relaxed) == FAIL_IN_BLOCK {
+            return Err(Error::Module("stop".into()));
+        }
+        Ok(())
+    }
+    fn on_epoch(&self, cx: &mut Cx<'_>) -> Result<()> {
+        let old: Vec<(Hash32, Rec)> = cx
+            .store()
+            .iter()
+            .map(|(k, v)| Ok((*k, Rec::from_bytes(v)?)))
+            .collect::<Result<_>>()?;
+        for (k, r) in old {
+            if r.2 + 2 <= cx.epoch() {
+                cx.store_mut().delete(&k);
+                // A tenth burned, a tenth insured, the rest back.
+                let tenth = Amount::from_micro(r.1 / 10)?;
+                cx.burn(tenth)?;
+                cx.to_insurance(tenth)?;
+                cx.pay(r.0, Amount::from_micro(r.1 - 2 * (r.1 / 10))?)?;
+            }
+        }
+        Ok(())
+    }
+    fn held(&self, s: &Store) -> Result<u128> {
+        s.iter()
+            .map(|(_, v)| Ok(u128::from(Rec::from_bytes(v)?.1)))
+            .sum()
+    }
+}
+
+fn chain() -> (Chain, Arc<Vault>) {
+    let vault = Arc::new(Vault::default());
+    let mut c = Chain::new(4, 5 * HEARTBEAT_MS);
+    c.genesis.modules = vec![ModuleVersion {
+        id: ModuleId::Offline,
+        version: 1,
+    }];
+    c.ledger = Ledger::genesis_with(&c.genesis, vec![vault.clone()]).unwrap();
+    (c, vault)
+}
+fn module(kind: u8, body: Vec<u8>) -> Payload {
+    Payload::Module { kind, body }
+}
+/// Deposit `n` micro from the first note of `w`.
+fn deposit(c: &Chain, w: &KeyPair, n: u64) -> Tx {
+    let note = c.ledger.notes_of(&w.commit())[0].clone();
+    let left = note.value.micro() - n - MIN_FEE_MICRO;
+    c.signed(
+        module(40, amt(n).to_bytes()),
+        vec![note.id],
+        vec![(w.commit(), left)],
+        MIN_FEE_MICRO,
+        &[w],
+    )
+}
+fn take(c: &Chain, w: &KeyPair, id: Hash32, n: u64, fee: u64) -> Tx {
+    c.signed(
+        module(41, id.to_bytes()),
+        vec![],
+        vec![(w.commit(), n - fee)],
+        fee,
+        &[w],
+    )
+}
+
+#[test]
+fn money_goes_in_and_out_and_everything_still_adds_up() {
+    let (mut c, _) = chain();
+    let a = key(3, 0);
+    c.fund(&a, 2);
+    let tx = deposit(&c, &a, 5_000_000);
+    let id = Hash32(tx.hash().0);
+    let root = c.ledger.state_root();
+    c.block(MIN_BLOCK_MS, &[tx]);
+    assert_ne!(c.ledger.state_root(), root);
+    assert_eq!(c.ledger.module(ModuleId::Offline).unwrap().0, 5_000_000);
+    assert_eq!(
+        c.ledger.supply().modules,
+        vec![(ModuleId::Offline, 5_000_000)]
+    );
+    // Anyone can check the record from a final header alone.
+    let head = c.blocks.last().unwrap().0.header.clone();
+    let proof = c.ledger.prove_module(ModuleId::Offline, &id).unwrap();
+    let bytes = proof.to_bytes();
+    let got = ModuleProof::from_bytes(&bytes).unwrap();
+    let rec = Rec::from_bytes(got.verify(&head.state_root).unwrap()).unwrap();
+    assert_eq!((rec.0, rec.1), (a.commit(), 5_000_000));
+    assert!(got.verify(&root).is_err(), "not in the state before");
+    for i in 0..bytes.len() {
+        let mut bad = bytes.clone();
+        bad[i] ^= 1 << (i % 8);
+        if let Ok(p) = ModuleProof::from_bytes(&bad) {
+            assert!(p.verify(&head.state_root).is_err(), "byte {i}");
+        }
+    }
+    // No public input: the fee comes out of the bucket.
+    let before = c.balance(&a);
+    let tx = take(&c, &a, id, 5_000_000, 2_000);
+    c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    assert_eq!(c.balance(&a), before + 5_000_000 - 2_000);
+    assert_eq!(c.why(&tx), Error::UnknownRecord);
+}
+
+#[test]
+fn nobody_gets_free_or_unbounded_verification() {
+    let (mut c, v) = chain();
+    let a = key(3, 0);
+    c.fund(&a, 5);
+    let tx = deposit(&c, &a, 1_000_000);
+    let id = Hash32(tx.hash().0);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    let done = v.proofs.load(Ordering::Relaxed);
+    // No fee; claims more than it brings; more than the bucket holds.
+    let free = take(&c, &a, id, 1_000_000, 0);
+    let greedy = take(&c, &a, id, 1_500_000, 2_000);
+    let mut signed_free = c.signed(module(42, vec![]), vec![], vec![], 0, &[&a]);
+    assert!(matches!(c.why(&free), Error::Core(_)));
+    assert_eq!(c.why(&greedy), Error::Unbalanced);
+    assert!(matches!(c.why(&signed_free), Error::Module(_)));
+    assert_eq!(
+        v.proofs.load(Ordering::Relaxed),
+        done,
+        "refused before any proof work"
+    );
+
+    // Free evidence: four in a block, the rest waits.
+    signed_free.signers.clear();
+    let many: Vec<Tx> = (0..6)
+        .map(|i| c.signed(module(42, vec![i]), vec![], vec![], 0, &[]))
+        .collect();
+    let (b, refused) = c.build(MIN_BLOCK_MS, &many);
+    assert_eq!(
+        (b.unwrap().txs.len(), refused.len()),
+        (MAX_FREE_MODULE_TXS as usize, 0)
+    );
+
+    // Three deposits use up the proof budget of 300.
+    let notes = c.ledger.notes_of(&a.commit());
+    let four: Vec<Tx> = notes[..4]
+        .iter()
+        .map(|n| {
+            let left = n.value.micro() - 10_000 - MIN_FEE_MICRO;
+            c.signed(
+                module(40, amt(10_000).to_bytes()),
+                vec![n.id],
+                vec![(a.commit(), left)],
+                MIN_FEE_MICRO,
+                &[&a],
+            )
+        })
+        .collect();
+    let (b, refused) = c.build(MIN_BLOCK_MS, &four);
+    assert_eq!((b.unwrap().txs.len(), refused.len()), (3, 0));
+}
+
+#[test]
+fn a_faulty_module_cannot_create_a_coin() {
+    let (mut c, v) = chain();
+    let a = key(3, 0);
+    c.fund(&a, 2);
+    let tx = deposit(&c, &a, 4_000_000);
+    let id = Hash32(tx.hash().0);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    let before = c.ledger.snapshot();
+
+    v.fault.store(PAY_TWICE, Ordering::Relaxed);
+    let tx = take(&c, &a, id, 4_000_000, 1_000);
+    assert!(c.ledger.check_tx(&tx).is_err());
+    v.fault.store(FAIL_IN_BLOCK, Ordering::Relaxed);
+    let good = c.pay(&a, &key(3, 1), 5);
+    let p = c
+        .ledger
+        .validators_at(c.ledger.height() + 1)
+        .unwrap()
+        .members()[0]
+        .id;
+    let last = c.blocks.last().map(|b| b.1.clone());
+    assert!(c
+        .ledger
+        .build_block(c.ledger.time_ms() + MIN_BLOCK_MS, p, last, &[good])
+        .is_err());
+    assert_eq!(c.ledger.snapshot(), before, "nothing half done");
+
+    // Losing track of its own records stops the chain at the audit.
+    v.fault.store(FORGET, Ordering::Relaxed);
+    let tx = deposit(&c, &a, 1_000_000);
+    let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
+    let (after, _) = c.ledger.after_block(&b.unwrap()).unwrap();
+    assert!(matches!(after.audit(), Err(Error::Supply(_))));
+}
+
+#[test]
+fn epochs_reach_modules_and_snapshots_keep_them() {
+    let (mut c, v) = chain();
+    let a = key(3, 0);
+    c.fund(&a, 1);
+    let tx = deposit(&c, &a, 10_000_000);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    let bytes = c.ledger.snapshot();
+    let head = c.blocks.last().unwrap().0.header.clone();
+    let l = Ledger::restore_with(&c.genesis, vec![v.clone()], &bytes, &head).unwrap();
+    assert_eq!(l.module(ModuleId::Offline).unwrap().0, 10_000_000);
+    assert!(
+        Ledger::restore(&c.genesis, &bytes, &head).is_err(),
+        "not without the module"
+    );
+
+    let (burned, balance) = (c.ledger.supply().burned, c.balance(&a));
+    let mut made = Vec::new();
+    while c.ledger.epoch() < 2 {
+        made = c.beat().module_notes;
+    }
+    assert_eq!(made.len(), 1);
+    assert_eq!(c.balance(&a), balance + 8_000_000);
+    assert!(c.ledger.supply().burned >= burned + 1_000_000);
+    assert_eq!(c.ledger.module(ModuleId::Offline).unwrap().0, 0);
+}
+
+#[test]
+fn another_set_of_modules_is_another_chain() {
+    let (c, v) = chain();
+    let mut plain = c.genesis.clone();
+    plain.modules.clear();
+    assert_ne!(plain.hash(), c.genesis.hash());
+    let mut newer = c.genesis.clone();
+    newer.modules[0].version = 2;
+    assert_ne!(newer.hash(), c.genesis.hash());
+    assert!(Ledger::genesis(&c.genesis).is_err());
+    assert!(Ledger::genesis_with(&plain, vec![v.clone()]).is_err());
+    assert!(Ledger::genesis_with(&newer, vec![v]).is_err());
+    // A network without modules does not know the kind.
+    let c = Chain::new(1, 5 * HEARTBEAT_MS);
+    let tx = c.signed(module(42, vec![]), vec![], vec![], 0, &[]);
+    assert_eq!(c.why(&tx), Error::Core(CoreError::UnknownTxKind(42)));
+}
