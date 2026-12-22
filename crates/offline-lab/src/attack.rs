@@ -123,7 +123,11 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
         let mut got = vec![0u32; visit.len()];
         let mut asks: Vec<(usize, usize)> = Vec::new();
         for (k, h) in heard.iter().enumerate() {
-            let voters = if rule == Rule::Island { &keepers } else { members };
+            let voters = if rule == Rule::Island {
+                &keepers
+            } else {
+                members
+            };
             asks.extend(voters.iter().filter(|m| h[**m]).map(|m| (k, *m)));
         }
         r.shuffle(&mut asks);
@@ -143,7 +147,8 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 continue;
             }
             let own = members.contains(j);
-            let others = got[k] - u32::from(own && echoes.contains(&(place_of(members, *j), id(k))));
+            let others =
+                got[k] - u32::from(own && echoes.contains(&(place_of(members, *j), id(k))));
             let warn = warned[k] && !g.mute_warnings;
             let radio_knows = (0..n).any(|x| heard[k][x] && word.knows[x]) && !g.mute_warnings;
             let yes = match rule {
@@ -241,7 +246,11 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
             // itself; his false names draw nearly all of the rest.
             let orders = f64::from(finals + bonded);
             let rest = 2.0 - f64::from(finals.min(1));
-            let net = if orders > 1.0 { orders + rest - 6.0 } else { 0.0 };
+            let net = if orders > 1.0 {
+                orders + rest - 6.0
+            } else {
+                0.0
+            };
             Raid {
                 sold,
                 net,

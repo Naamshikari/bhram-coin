@@ -94,7 +94,7 @@ fn no_careful_shop_loses_and_no_thief_gains() {
                         liars,
                         mute_warnings: true,
                         hours: set.hours,
-                planted: false,
+                        planted: false,
                     };
                     let (_, worst) = raids(set, Rule::Echo(d), &g, 4);
                     assert!(worst.lost < 1e-9, "{kind:?} {people} {d} {liars}");
@@ -136,7 +136,10 @@ fn enough_payments_go_through() {
         assert!(ok >= least && ok > today && gap <= 10.0);
     }
     let (ok, _, _) = run(Kind::City, PHONES, 400);
-    assert!(ok < 60.0, "phones alone are enough now; update the document");
+    assert!(
+        ok < 60.0,
+        "phones alone are enough now; update the document"
+    );
 }
 
 /// Bonds never owe more than they are, even if a whole circle lies.
@@ -196,7 +199,11 @@ fn a_part_can_be_passed_on() {
             cheats += u32::from(copies > 1 || gave.contains(&from));
             let mut calls: Vec<(Step, u32)> = Vec::new();
             for _ in 0..copies {
-                let step = Step { hop, from, to: next };
+                let step = Step {
+                    hop,
+                    from,
+                    to: next,
+                };
                 next += 1;
                 orders.insert(step);
                 for shop in 0..n {

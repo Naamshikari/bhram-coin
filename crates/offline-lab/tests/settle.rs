@@ -94,8 +94,7 @@ fn signed_echoes_every_small_circle() {
                         names += out.paid.get(&p).copied().unwrap_or(0);
                     }
                 }
-                let net =
-                    (sold + names) as i64 - i64::from(t.locked()) * VALUE as i64;
+                let net = (sold + names) as i64 - i64::from(t.locked()) * VALUE as i64;
                 let best = -i64::from(t.lost) * VALUE as i64;
                 assert!(net <= best, "{n} {t:?} {report:?}");
             });

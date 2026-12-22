@@ -97,3 +97,62 @@ pub fn owner(
         at = real.to;
     }
 }
+
+/// Claim 9: all notes of one circle together, closed on the bonds of the
+/// liars. Payees are members. No number of liars is assumed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Closing {
+    /// By note and payee: what he gets, from the note or the bonds.
+    pub paid: BTreeMap<(u32, u32), u64>,
+    /// By note and payee: what he should get and the bonds do not cover.
+    pub short: BTreeMap<(u32, u32), u64>,
+    pub liars: BTreeSet<u32>,
+    /// Left of the liars' bonds.
+    pub rest: u64,
+}
+/// A payment of one note: `to` is the shop that is paid, `heard` the shops
+/// whose signed echo the chain has for it, his own included.
+#[derive(Debug, Clone)]
+pub struct Paid {
+    pub to: u32,
+    pub heard: BTreeSet<u32>,
+}
+/// `notes`: value and payments. A payment has a claim if at least `a`
+/// shops signed for it and the payee himself echoed no other payment of
+/// this note. The claim with the most echoes given once gets the note, the
+/// other claims the bonds of all shops that echoed twice.
+pub fn close(notes: &[(u64, Vec<Paid>)], a: u32, bond: u64) -> Closing {
+    let mut out = Closing::default();
+    let mut due: BTreeMap<(u32, u32), u64> = BTreeMap::new();
+    for (note, (value, pays)) in notes.iter().enumerate() {
+        let note = note as u32;
+        let times = |shop: u32| pays.iter().filter(|p| p.heard.contains(&shop)).count();
+        for p in pays {
+            out.liars.extend(p.heard.iter().filter(|s| times(**s) > 1));
+        }
+        let claim =
+            |p: &&Paid| p.heard.len() >= a as usize && p.heard.contains(&p.to) && times(p.to) == 1;
+        let count = |p: &Paid| p.heard.iter().filter(|s| times(**s) == 1).count();
+        let best = pays
+            .iter()
+            .max_by_key(|p| (claim(p), count(p), Reverse(p.to)));
+        if let Some(best) = best {
+            out.paid.insert((note, best.to), *value);
+            for p in pays.iter().filter(claim).filter(|p| p.to != best.to) {
+                due.insert((note, p.to), *value);
+            }
+        }
+    }
+    let pot = out.liars.len() as u64 * bond;
+    let all: u64 = due.values().sum();
+    for (who, value) in due {
+        // Equal shares if the bonds are too small.
+        let got = if all <= pot { value } else { value * pot / all };
+        out.paid.insert(who, got);
+        if got < value {
+            out.short.insert(who, value - got);
+        }
+    }
+    out.rest = pot - pot.min(all);
+    out
+}

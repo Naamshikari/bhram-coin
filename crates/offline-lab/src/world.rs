@@ -778,7 +778,8 @@ pub fn week(set: Setup, people: usize, pass_on: bool, r: &mut Rng) -> Vec<f64> {
         }
         for (j, held) in till.iter_mut().enumerate() {
             let heard = w.hearers(j, 0.0, &calm, r);
-            let Some(c) = w.own[j].filter(|c| w.circles[*c].n() > 1 && w.law(*c, j, 1, &heard)) else {
+            let Some(c) = w.own[j].filter(|c| w.circles[*c].n() > 1 && w.law(*c, j, 1, &heard))
+            else {
                 continue;
             };
             // Ten people get the shop's money of the day but a tenth.

@@ -64,7 +64,10 @@ fn honest(runs: u64) {
         };
         for radio in [PHONES, WIFI, LORA] {
             let s = with(Setup::new(Kind::Village, radio));
-            line(&format!("  village, {}", radio.name), &sum(s, 250, runs * 4));
+            line(
+                &format!("  village, {}", radio.name),
+                &sum(s, 250, runs * 4),
+            );
         }
         for radio in [PHONES, WIFI] {
             let s = with(Setup::new(Kind::Market, radio));
@@ -143,7 +146,11 @@ fn weeks(runs: u64) {
             println!(
                 "  {:<12} {} | {}",
                 radio.name,
-                if pass_on { "money goes on " } else { "one hop       " },
+                if pass_on {
+                    "money goes on "
+                } else {
+                    "one hop       "
+                },
                 text.join(" ")
             );
         }
@@ -189,7 +196,7 @@ fn thieves(runs: u64) {
                     liars: 0,
                     mute_warnings,
                     hours: set.hours,
-                planted: false,
+                    planted: false,
                 };
                 let w = if mute_warnings { "lost" } else { "heard" };
                 println!("{place}, gang of {people}, warnings {w}");

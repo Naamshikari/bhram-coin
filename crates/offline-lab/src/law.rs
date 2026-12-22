@@ -91,15 +91,30 @@ pub fn most_payees(n: u32, a: u32, p: u32, member: bool) -> Option<u32> {
 pub fn liars_for_a_copy(n: u32, a: u32) -> u32 {
     (2 * a).saturating_sub(n)
 }
-/// How much may be locked for one circle at a time, in units of one
-/// shop's bond, so that the bonds of the liars, whatever their number,
-/// pay every payee in the circle who held `a` echoes: the smallest
-/// `p / (k(p) - 1)` over all numbers of liars `p` that sell a copy.
+/// Claim 9: how much may be locked for one circle at a time, in units of
+/// one shop's bond, so that the bonds of the proven liars pay every payee
+/// in the circle who held `a` signed echoes, whatever the number of liars:
+/// the smallest `p / (k(p) - 1)`. Infinite if all `n` are asked for.
 pub fn safe_lock(n: u32, a: u32) -> f64 {
-    (liars_for_a_copy(n, a)..n)
+    (1..n)
         .filter_map(|p| {
             let k = most_payees(n, a, p, true)?;
             (k > 1).then(|| f64::from(p) / f64::from(k - 1))
         })
         .fold(f64::INFINITY, f64::min)
+}
+/// Chance that a circle of `n`, drawn from `all` shops of which `bad` are
+/// the thief's, holds at least `p` of his.
+pub fn drawn(all: u32, bad: u32, n: u32, p: u32) -> f64 {
+    let choose = |n: u32, k: u32| -> f64 {
+        if k > n {
+            return 0.0;
+        }
+        (0..k)
+            .map(|i| f64::from(n - i) / f64::from(k - i))
+            .product()
+    };
+    (p..=n)
+        .map(|x| choose(bad, x) * choose(all - bad, n - x) / choose(all, n))
+        .sum()
 }
