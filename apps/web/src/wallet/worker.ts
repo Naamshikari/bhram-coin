@@ -15,9 +15,9 @@ const own: Record<string, (...a: never[]) => unknown> = {
   ready: () => ready,
   set_node: (url: string | null) => { host.setNode(url); },
   erase: async () => { engine?.lock(); await host.erase(); },
-  can_faucet: () => typeof engine?.faucet === "function",
+  features: () => ({ faucet: typeof engine?.faucet === "function", private: typeof engine?.private_balance === "function" }),
 };
-const ENGINE = new Set(["presence", "create", "restore", "open", "lock", "info", "reveal", "confirm_backup", "change_password", "balance", "payments", "history", "positions", "sync", "resend", "prepare", "confirm", "max_sendable", "export_backup", "import_backup", "parse_amount", "write_request", "read_request", "qr", "faucet"]);
+const ENGINE = new Set(["presence", "create", "restore", "open", "lock", "info", "reveal", "confirm_backup", "change_password", "balance", "payments", "history", "positions", "locks", "watch", "private_balance", "sync", "resend", "prepare", "confirm", "max_sendable", "export_backup", "import_backup", "parse_amount", "write_request", "read_request", "qr", "faucet"]);
 
 // One command at a time, in order.
 let line: Promise<unknown> = Promise.resolve();

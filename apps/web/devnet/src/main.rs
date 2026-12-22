@@ -54,7 +54,7 @@ impl Net {
             ["block", h] => { let (b, c) = self.blocks.get(h.parse::<usize>().ok()?.checked_sub(1)?)?; json!({ "raw": hx(b), "commit": hx(c) }) }
             ["validators"] => json!({ "raw": hx(self.sets.get(q.get("height")?.parse::<usize>().ok()?.checked_sub(1)?)?) }),
             ["address", a, "notes"] => json!({ "address": a, "height": l.height(), "next": null, "notes": l.notes_of(&me(a)?).iter()
-                .map(|n| json!({ "id": n.id.to_string(), "owner": Address(n.owner).to_string(), "value": n.value.micro().to_string(), "lock": null })).collect::<Vec<_>>() }),
+                .map(|n| json!({ "id": n.id.to_string(), "owner": Address(n.owner).to_string(), "value": n.value.micro().to_string(), "lock": n.lock.as_ref().map(|k| json!({ "kind": "lock", "raw": hx(k) })) })).collect::<Vec<_>>() }),
             ["address", a, "history"] => {
                 let me = me(a)?;
                 let mut items = vec![];

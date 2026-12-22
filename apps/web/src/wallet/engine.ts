@@ -15,9 +15,22 @@ export type Action =
   | { do: "unstake"; position: string }
   | { do: "withdraw"; position: string }
   | { do: "combine" }
+  | { do: "lock_up"; template: Template; amount: Micro; note?: string }
+  | { do: "release"; note: string; how: Unlock }
+  // Not agreed with crates/bhram-private yet: names used by these screens only.
+  | { do: "private_in"; amount: Micro }
+  | { do: "private_send"; to: string; amount: Micro }
+  | { do: "private_out"; amount: Micro }
   | { do: "faucet"; amount: Micro }
   | { do: "cancel"; payment: string };
-export interface Preview { draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; change: Micro; notes_used: number; same_as_pending: string | null }
+/** A budget: `to` may take up to `limit` per period, the rest stays locked. */
+export type Template = { template: "allowance"; to: string; limit: Micro; period_ms: number; revocable: boolean };
+export type Unlock = { by: "key" } | { by: "draw"; amount: Micro };
+export type LockView =
+  | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; available_now: Micro; next_period_ms: number }
+  | { template: "timelock" | "hashlock" | "multi_key" };
+export interface LockedNote { id: string; value: Micro; mine: boolean; proven: boolean; lock: LockView }
+export interface Preview { draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; /** Comes in, after the fee. */ receives: Micro; change: Micro; notes_used: number; same_as_pending: string | null }
 /** pending: not decided. final: in a certified block. refused: proven impossible,
  * because its notes are spent or its last valid block has passed. */
 export type State = "pending" | "final" | "refused";
@@ -54,6 +67,11 @@ export interface Engine {
   payments(): Payment[];
   history(skip: number, limit: number): TxFact[];
   positions(): Position[];
+  locks(): LockedNote[];
+  /** Also look at the locked notes of another address: a budget stays the giver's note. */
+  watch(address: string): Promise<void>;
+  /** Only if this wallet core contains the private pool. */
+  private_balance?(): Micro;
   sync(): Promise<{ height: number }>;
   resend(all: boolean): Promise<number>;
   prepare(action: Action): Promise<Preview>;

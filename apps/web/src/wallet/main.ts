@@ -6,7 +6,7 @@ import { amount, count, groups, short, when, type Micro } from "../lib/format.ts
 import { NodeClient, NodeError, nodeUrl } from "../lib/rpc.ts";
 import { ring } from "../lib/ring.ts";
 import { call } from "./client.ts";
-import { WalletError, type Action, type Balance, type Info, type Payment, type Position, type Preview, type TxFact } from "./engine.ts";
+import { WalletError, type Action, type Balance, type Info, type Payment, type Position, type Preview, type TxFact, type LockedNote, type Unlock } from "./engine.ts";
 
 const root = byId("wallet");
 type Tab = "home" | "send" | "receive" | "stake" | "more";
@@ -102,7 +102,7 @@ function fromFile(): void {
     }, null, null, seal)));
 }
 function locked(): void {
-  info = null; balance = null; payments = []; facts = []; positions = [];
+  info = null; balance = null; payments = []; facts = []; positions = []; locks = []; hidden = null;
   const p = field("Password", OLD);
   screen(h("div", { class: "narrow" }, h("h1", null, "Locked"), lede("Your wallet is on this device. Enter its password to open it."),
     form("Unlock", [p.row], async () => { info = await call("open", p.input.value); opened(); }, p, h("button", { type: "button", class: "quiet", onclick: forgot }, "Forgot the password"), "Checking…")));
@@ -149,7 +149,7 @@ function purse(title: string, ...kids: Child[]): void {
 
 interface Line { id: string; title: string; sum: string; state: string; when: number | null; who: string }
 const KIND: Record<string, [string, string]> = { transfer: ["Sent", "Received"], faucet: ["Test coins", "Test coins"], stake: ["Staked", "Staked"], unstake: ["Unstaked", "Unstaked"], bond: ["Bond posted", "Bond posted"], withdraw: ["Bond returned", "Bond returned"], duty_answer: ["Node check", "Reward"] };
-const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Test coins", combine: "Combining notes", cancel: "Cancelling" };
+const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Test coins", lock_up: "Setting a budget", release: "Taking from a budget", private_in: "Making private", private_send: "Sending privately", private_out: "Making public", combine: "Combining notes", cancel: "Cancelling" };
 function lines(): Line[] {
   const open = payments.filter((p) => p.state !== "final").map((p): Line => ({ id: p.id, title: p.state === "refused" ? "Did not happen" : DOING[p.action.do], sum: "amount" in p.action ? amount(p.action.amount) : "", state: p.state, when: p.created_ms, who: p.action.do === "send" ? short(p.action.to) : "" }));
   const done = facts.map((f): Line => { const out = f.sent !== "0", k = KIND[f.kind]; return { id: f.id, title: k ? k[out ? 0 : 1] : "Entry", sum: f.kind === "transfer" ? `${out ? "−" : "+"}${amount(out ? f.sent : f.received)}` : amount(out ? f.sent : f.received), state: "final", when: f.time_ms, who: f.kind === "transfer" && f.with[0] ? short(f.with[0]) : "" }; });
@@ -167,7 +167,7 @@ function home(): void {
   let shown = 8;
   const draw = (): void => {
     sum.textContent = balance && synced ? amount(balance.available) : "…";
-    under.textContent = !balance || !synced ? (node === null ? "Balance unknown" : "Reading your coins") : ["test coins you can spend", balance.pending !== "0" ? `${amount(balance.pending)} tied up in pending payments` : "", balance.staked !== "0" ? `${amount(balance.staked)} staked` : "", balance.reported !== "0" ? `${amount(balance.reported)} more in rewards that only your node vouches for` : ""].filter(Boolean).join(", ");
+    under.textContent = !balance || !synced ? (node === null ? "Balance unknown" : "Reading your coins") : ["test coins you can spend", balance.pending !== "0" ? `${amount(balance.pending)} tied up in pending payments` : "", balance.staked !== "0" ? `${amount(balance.staked)} staked` : "", balance.reported !== "0" ? `${amount(balance.reported)} more in rewards that only your node vouches for` : "", balance.locked !== "0" ? `${amount(balance.locked)} set aside in budgets and locks` : "", hidden !== null && hidden !== "0" ? `${amount(hidden)} private` : ""].filter(Boolean).join(", ");
     put(say, nodeLine());
     put(words24, info && !info.backed_up ? h("p", { class: "warn after" }, h("strong", null, "Your words are not checked yet. "), "If this browser loses its data, the coins are gone. ", h("button", { type: "button", class: "quiet", onclick: () => askPassword("Show my words", async (p) => showWords((await call("reveal", p)).split(" "), true), () => go("home")) }, "Write them down now")) : null);
     const all = lines();
@@ -215,17 +215,20 @@ function send(prefill?: { to: string; amount: Micro | null }): void {
   }, sum, null, "Preparing…")));
 }
 
-const TITLE: Record<Action["do"], [string, string]> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], faucet: ["Get test coins", "Get them"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"] };
+const TITLE: Record<Action["do"], [string, string]> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], faucet: ["Get test coins", "Get them"], lock_up: ["Check the budget", "Set this budget"], release: ["Take the coins", "Take them"], private_in: ["Make coins private", "Make private"], private_send: ["Check and send privately", "Send privately"], private_out: ["Make coins public", "Make public"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"] };
 async function review(action: Action, edit: () => void = () => go("home")): Promise<void> {
   let p: Preview;
   try { p = await call("prepare", action); } catch (e) { if (action.do === "cancel") { screen(h("div", { class: "narrow" }, back(() => go("home")), h("h1", null, "Not possible"), lede(words(e)))); return; } throw e; }
+  const whom = action.do === "send" || action.do === "private_send" ? action.to : action.do === "lock_up" ? action.template.to : null;
   const [title, button] = TITLE[action.do], self = action.do === "send" && action.to === info?.address;
   purse(title, h("div", { class: "narrow after stack" },
     action.do === "cancel" ? lede("The wallet spends the same coins back to you. Only one of the two can ever become final, so if the first payment is already through, this one does nothing.") : null,
-    action.do === "send" ? h("div", null, h("p", { class: "label" }, "To"), h("p", { class: "addr" }, ...groups(action.to).map((g) => h("span", null, g))), h("p", { class: "hint" }, "Compare the first and last letters with what you were given.")) : null,
+    action.do === "lock_up" ? lede(`This address may take up to ${amount(action.template.limit)} ${every(action.template.period_ms)}. The network enforces it.${action.template.revocable ? " You can take the rest back at any time." : " You cannot take it back."}`) : null,
+    action.do === "private_in" ? lede("Everyone can see that you move this amount in. What you do with it afterwards is hidden.") : action.do === "private_out" ? lede("Everyone can see this amount arrive at your address. Moving the same amount in and out soon after each other gives you away.") : null,
+    whom !== null ? h("div", null, h("p", { class: "label" }, "To"), h("p", { class: "addr" }, ...groups(whom).map((g) => h("span", null, g))), h("p", { class: "hint" }, "Compare the first and last letters with what you were given.")) : null,
     self ? h("p", { class: "warn" }, "This is your own address. The only effect is the fee.") : null,
     p.same_as_pending ? h("p", { class: "warn" }, h("strong", null, "You already have a pending payment like this. "), "If you send this one too, you pay twice.") : null,
-    h("dl", { class: "pairs" }, ...([["Amount", p.amount !== "0" ? amount(p.amount) : null], ["Network fee", amount(p.fee)], [action.do === "stake" ? "Leaves your balance" : "Total", amount(p.total)]] as [string, string | null][]).filter(([, v]) => v).map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v)))),
+    h("dl", { class: "pairs" }, ...([["Amount", p.amount !== "0" ? amount(p.amount) : null], ["Network fee", amount(p.fee)], p.receives !== "0" ? ["You receive", amount(p.receives)] : [action.do === "stake" || action.do === "lock_up" ? "Leaves your balance" : "Total", amount(p.total)]] as [string, string | null][]).filter(([, v]) => v).map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v)))),
     form(button, [], async () => { const paid = await call("confirm", p.draft); payments = await call("payments"); detail(paid.id); void refresh(); }, null, h("button", { type: "button", class: "quiet", onclick: edit }, action.do === "send" ? "Change something" : "Back"), "Signing…")));
 }
 
@@ -258,6 +261,55 @@ function stake(): void {
   redraw = draw; draw();
 }
 
+const PERIODS: [string, number][] = [["an hour", 3_600_000], ["a day", 86_400_000], ["a week", 604_800_000], ["30 days", 2_592_000_000]];
+const every = (ms: number): string => { const p = PERIODS.find(([, n]) => n === ms); return p ? (p[0].startsWith("a") ? p[0] : `every ${p[0]}`) : `every ${count(Math.round(ms / 60_000))} minutes`; };
+
+/** Allowances: the network lets one address take a set amount per period. */
+function budgets(): void {
+  const list = h("div"), msg = h("p", { class: "msg", role: "alert" });
+  const act = (note: string, how: Unlock) => () => void review({ do: "release", note, how }, budgets).catch((e: unknown) => { msg.textContent = words(e); msg.dataset["kind"] = "bad"; });
+  const draw = (): void => {
+    const mine = locks.flatMap((l) => (l.lock.template === "allowance" ? [{ ...l, lock: l.lock }] : []));
+    put(list, mine.length ? h("ul", { class: "rows" }, ...mine.map(({ id, value, lock }) => { const giver = lock.from === info?.address; return h("li", null, h("div", { class: "row" },
+      h("b", null, `${amount(value)} left`), h("span", { class: "n" }, `${amount(lock.limit)} ${every(lock.period_ms)}`),
+      h("span", null, giver ? `For ${short(lock.to)}` : `From ${short(lock.from)}, ${amount(lock.available_now)} free now`),
+      h("span", { class: "r" }, giver ? (lock.revocable ? h("button", { type: "button", class: "quiet", onclick: act(id, { by: "key" }) }, "Take back") : "Cannot be taken back")
+        : lock.to === info?.address && lock.available_now !== "0" ? h("button", { type: "button", class: "quiet", onclick: act(id, { by: "draw", amount: lock.available_now }) }, "Take it") : ""))); }))
+      : h("p", { class: "empty" }, "No budgets yet."));
+  };
+  const to = field("Who may spend", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "bhr1…" }, "The address of the program's own wallet. Never give a program your 24 words.");
+  const all = field("Coins to set aside", { inputmode: "decimal", autocomplete: "off", placeholder: "0" }), limit = field("At most", { inputmode: "decimal", autocomplete: "off", placeholder: "0" });
+  const from = field("Whose budget", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "bhr1…" }, "The address that set it up for you.");
+  const id = "budget-period", period = h("select", { id }, ...PERIODS.map(([n, ms]) => h("option", { value: String(ms) }, n))); period.value = "86400000";
+  const undo = h("input", { type: "checkbox" }); undo.checked = true;
+  const micro = async (f: Field): Promise<Micro | null> => { try { return await call("parse_amount", f.input.value); } catch (e) { f.bad(words(e)); return null; } };
+  purse("Budgets", back(() => go("more")), h("div", { class: "narrow after" }, lede("Let a software agent or a person spend a little at a time. The network itself refuses more than you allow, even if the program goes wrong."), h("h2", { class: "form-title" }, "New budget"),
+    form("Review budget", [to.row, all.row, h("div", { class: "pair" }, limit.row, h("div", { class: "field" }, h("label", { for: id }, "In"), period)), h("label", { class: "check" }, undo, h("span", null, "I can take the rest back at any time."))], async () => {
+      let target: string;
+      try { target = (await call("read_request", to.input.value)).to; } catch (e) { to.bad(words(e)); return; }
+      const sum = await micro(all), max = sum === null ? null : await micro(limit);
+      if (sum === null || max === null) return;
+      await review({ do: "lock_up", amount: sum, template: { template: "allowance", to: target, limit: max, period_ms: Number(period.value), revocable: undo.checked } }, budgets);
+    }, all, null, "Preparing…")), h("section", null, h("h2", null, "Budgets now"), list, msg),
+    h("section", null, h("h2", null, "Someone gave you a budget"), h("div", { class: "narrow" }, form("Look for budgets", [from.row], async () => { try { await call("watch", (await call("read_request", from.input.value)).to); } catch (e) { from.bad(words(e)); return; } await refresh(); }, from, null, "Looking…"))));
+  redraw = draw; draw();
+}
+
+function privately(): void {
+  if (!hasPrivate) {
+    purse("Private coins", back(() => go("more")), h("div", { class: "narrow after stack" }, lede("The private pool is being built. In it you can pay without showing who paid whom or how much."),
+      h("p", { class: "warn" }, h("strong", null, "Not in this version yet. "), "Every payment you make here today is public.")));
+    return;
+  }
+  const sum = h("p", { class: "total" }), to = field("To", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "bhr1…" }), pay = field("Amount to send", { inputmode: "decimal", autocomplete: "off", placeholder: "0" }), move = field("Amount to move", { inputmode: "decimal", autocomplete: "off", placeholder: "0" });
+  const shift = (kind: "private_in" | "private_out") => async (): Promise<void> => { await review({ do: kind, amount: await call("parse_amount", move.input.value) }, privately); };
+  purse("Private coins", back(() => go("more")), sum, h("p", null, "private coins you can spend"), h("div", { class: "narrow after" },
+    h("h2", { class: "form-title" }, "Send privately"), form("Review payment", [to.row, pay.row], async () => { let target: string; try { target = (await call("read_request", to.input.value)).to; } catch (e) { to.bad(words(e)); return; } await review({ do: "private_send", to: target, amount: await call("parse_amount", pay.input.value) }, privately); }, pay, null, "Preparing…"),
+    h("h2", { class: "form-title" }, "Move coins in or out"), form("Make private", [move.row], shift("private_in"), move, h("button", { type: "button", class: "btn line", onclick: () => void shift("private_out")().catch((e: unknown) => move.bad(words(e))) }, "Make public"), "Preparing…"),
+    h("p", { class: "hint after" }, "Moving in and out is public, with the amount. The node you use still sees your internet address.")));
+  redraw = () => { sum.textContent = hidden === null ? "…" : amount(hidden); }; redraw();
+}
+
 function askPassword(title: string, then: (p: string) => Promise<void>, no: () => void = () => go("more")): void {
   const p = field("Password", OLD);
   screen(h("div", { class: "narrow" }, back(no), h("h1", null, title), lede("Enter your password to continue."), form("Continue", [p.row], () => then(p.input.value), p, null, "Checking…")));
@@ -266,12 +318,14 @@ function askPassword(title: string, then: (p: string) => Promise<void>, no: () =
 function more(): void {
   const item = (title: string, text: string, onclick: () => void): HTMLElement => h("li", null, h("button", { type: "button", class: "row", onclick }, h("b", null, title), h("span"), h("span", null, text)));
   purse("More", h("ul", { class: "rows after" },
+    item("Budgets", "Let a program or a person spend up to a limit.", budgets),
+    item("Private coins", hasPrivate ? "Pay without showing who, whom or how much." : "Not in this version yet.", privately),
     item("Lock now", "Locks by itself after 10 minutes without use.", () => void call("lock").then(locked)),
     item("Save a backup file", "Encrypted. Holds your words and payment list.", backup),
     item("Show my 24 words", "Only when nobody can see your screen.", () => askPassword("Show my words", async (p) => showWords((await call("reveal", p)).split(" "), false))),
     item("Node", node === null ? "None chosen" : node.replace("https://", ""), chooseNode),
     item("Change password", "For this browser only.", changePassword),
-    item("Remove from this browser", "Deletes the wallet here.", () => screen(h("div", { class: "narrow" }, back(() => go("more")), h("h1", null, "Remove wallet"), info?.backed_up ? null : h("p", { class: "warn after" }, h("strong", null, "Your words have not been checked. "), "Without them these coins are lost for good."), h("div", { class: "after" }, remove(() => go("more"))))))), trust());
+    item("Remove from this browser", "Deletes the wallet here.", () => screen(h("div", { class: "narrow" }, back(() => go("more")), h("h1", null, "Remove wallet"), info?.backed_up ? null : h("p", { class: "warn after" }, h("strong", null, "Your words have not been checked. "), "Without them these coins are lost for good."), h("div", { class: "after" }, remove(() => go("more"))))))), h("p", { class: "hint after" }, "Payments without internet are not possible here: a browser has no security chip and cannot talk to a phone next to you. They are planned for the phone and desktop apps."), trust());
 }
 function backup(): void {
   const p = field("Wallet password", OLD), n1 = field("Password for the backup file", NEW, "At least 8 characters; a few unrelated words are better. You need it to open the file."), n2 = field("Backup password again", NEW);
@@ -294,13 +348,13 @@ function chooseNode(): void {
     if (s.network !== __NETWORK_ID__) throw new NodeError("OTHER_NETWORK", `This node belongs to another network (${s.network}).`, true);
     saveNode(url); node = url; synced = false; nodeSays = ""; await call("set_node", url); go("home"); void refresh();
   };
-  screen(h("div", { class: "narrow" }, back(() => go(tab)), h("h1", null, "Choose a node"), lede("The wallet asks one node about your coins and hands your payments to it."),
+  screen(h("div", { class: "narrow" }, back(() => go(tab)), h("h1", null, "Choose a node"), lede("The wallet asks one node about your coins and hands your payments to it. A web page cannot hide your internet address through Tor or Nym."),
     form("Use this node", [u.row], () => use(u.input.value), u, h("button", { type: "button", class: "quiet", onclick: () => void use(LOCAL_NODE).catch((e: unknown) => u.bad(`${words(e)} ${localHelp()}`)) }, "Use the node on this computer"), "Asking the node…")));
 }
 
 // ---- keeping up ----
 
-let faucet = false, busy = false;
+let faucet = false, busy = false, hasPrivate = false, hidden: Micro | null = null, locks: LockedNote[] = [];
 async function refresh(): Promise<void> {
   if (busy || !info) return;
   busy = true;
@@ -310,7 +364,7 @@ async function refresh(): Promise<void> {
       catch (e) { if (e instanceof WalletError && e.code === "LOCKED") return; nodeSays = `${words(e)} ${synced ? "What you see may be old." : ""}`.trim(); }
       await call("resend", false);
     }
-    [info, balance, payments, facts, positions] = await Promise.all([call("info"), call("balance"), call("payments"), call("history", 0, 200), call("positions")]);
+    [info, balance, payments, facts, positions, locks, hidden] = await Promise.all([call("info"), call("balance"), call("payments"), call("history", 0, 200), call("positions"), call("locks"), hasPrivate ? call("private_balance") : null]);
     redraw?.();
   } catch { /* locked in the meantime */ }
   finally { busy = false; }
@@ -348,7 +402,7 @@ void (async () => {
       return;
     }
     try { node = startNode(); if (node) await call("set_node", node); } catch { node = null; saveNode(null); }
-    faucet = await call("can_faucet");
+    ({ faucet, private: hasPrivate } = await call("features"));
     const p = await call("presence");
     if (p === "none") enter(); else locked();
   } catch (e) { screen(h("div", { class: "narrow" }, h("h1", null, "The wallet could not start"), lede(words(e)))); }

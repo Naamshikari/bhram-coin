@@ -3,7 +3,7 @@ import { WalletError, type Engine } from "./engine.ts";
 import type { Answer } from "./worker.ts";
 import workerUrl from "./worker.ts?worker&url";
 
-type Own = { ready(): boolean; set_node(url: string | null): void; erase(): Promise<void>; can_faucet(): boolean };
+type Own = { ready(): boolean; set_node(url: string | null): void; erase(): Promise<void>; features(): { faucet: boolean; private: boolean } };
 type All = Required<Engine> & Own;
 type Back<K extends keyof All> = Awaited<ReturnType<All[K]>>;
 

@@ -172,6 +172,21 @@ test("a payment whose answer is lost is pending, is repeated unchanged, and happ
   await s.ctx.close();
 });
 
+test("budget and private screens: the review says what is public and what can be undone", async () => {
+  const s = await wallet({ width: 360 }), more = async (n: RegExp): Promise<void> => { await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await s.page.getByRole("button", { name: n }).click(); };
+  await button(s.page, "Get test coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
+  await more(/^Budgets/);
+  await s.page.getByLabel("Who may spend").fill(mockAddress("agent")); await s.page.getByLabel("Coins to set aside").fill("20"); await s.page.getByLabel("At most").fill("x");
+  await button(s.page, "Review budget").click(); await s.page.getByText("Not a valid amount").waitFor(); assert.equal(await s.page.getByLabel("At most").getAttribute("aria-invalid"), "true");
+  await s.page.getByLabel("At most").fill("2"); await button(s.page, "Review budget").click();
+  await s.page.getByText("may take up to 2 a day. The network enforces it. You can take the rest back at any time.").waitFor();
+  await button(s.page, "Set this budget").click(); await s.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 15_000 });
+  await more(/^Private coins/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
+  await s.page.getByText("Everyone can see that you move this amount in").waitFor();
+  assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(s.errors, []); await s.ctx.close();
+});
+
 test("wrong password, wrong address and too large an amount are explained next to the field", async () => {
   const s = await wallet();
   await s.page.reload();

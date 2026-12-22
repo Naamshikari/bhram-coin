@@ -45,8 +45,12 @@ export async function demoEngine(host: Host): Promise<Engine> {
     return JSON.parse(dec.decode(r.body)) as Record<string, unknown>;
   };
   const check = (p: string): void => { if (need().password !== p) throw new WalletError("WRONG_PASSWORD", "Wrong password."); };
-  const amountOf = (a: Action): bigint => ("amount" in a ? BigInt(a.amount) : a.do === "unstake" ? chain.staked : 0n);
-  const reserved = (): bigint => need().payments.filter((p) => p.state === "pending").reduce((t, p) => t + (p.action.do === "unstake" ? FEE : amountOf(p.action) + FEE), 0n);
+  const amountOf = (a: Action): bigint => ("amount" in a ? BigInt(a.amount) : a.do === "unstake" ? chain.staked : a.do === "release" ? BigInt(engine.locks().find((l) => l.id === a.note)?.value ?? "0") : 0n);
+  /** What an action takes from the public balance. */
+  const costs = (a: Action): bigint => (a.do === "unstake" ? FEE : ["release", "private_send", "private_out", "faucet"].includes(a.do) ? 0n : amountOf(a) + FEE);
+  const sumOf = (kinds: Action["do"][], states: string[]): bigint => need().payments.filter((p) => kinds.includes(p.action.do) && states.includes(p.state)).reduce((t, p) => t + amountOf(p.action) + (p.action.do === "private_in" ? 0n : FEE), 0n);
+  const hidden = (): bigint => sumOf(["private_in"], ["final"]) - sumOf(["private_send", "private_out"], ["final", "pending"]);
+  const reserved = (): bigint => need().payments.filter((p) => p.state === "pending").reduce((t, p) => t + costs(p.action), 0n);
   const send = async (p: Payment & { raw: string }): Promise<void> => {
     p.sends++;
     const r = await host.post("/v1/tx", JSON.stringify({ raw: p.raw }));
@@ -85,6 +89,10 @@ export async function demoEngine(host: Host): Promise<Engine> {
     payments: () => need().payments.slice().reverse().map(({ raw: _raw, ...p }) => p),
     history: (skip, limit) => chain.history.slice(skip, skip + limit),
     positions: (): Position[] => (chain.staked > 0n ? [{ id: "a".repeat(64), kind: "stake", amount: String(chain.staked) }] : []),
+    locks: () => { const w = need(), gone = new Set(w.payments.filter((p) => p.state !== "refused").map((p) => (p.action.do === "release" ? p.action.note : "")));
+      return w.payments.flatMap((p) => (p.action.do === "lock_up" && p.state === "final" && !gone.has(p.id) ? [{ id: p.id, value: p.action.amount, mine: true, proven: true, lock: { from: w.address, available_now: p.action.template.limit, next_period_ms: (p.time_ms ?? 0) + p.action.template.period_ms, ...p.action.template } }] : [])); },
+    async watch() { /* the demo has one wallet */ },
+    private_balance: () => String(hidden()),
     async sync() {
       const me = need().address, st = await ask("/v1/status"), n = (await ask(`/v1/address/${me}/notes`))["demo"] as Record<string, unknown>;
       const items = (n["txs"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
@@ -98,12 +106,14 @@ export async function demoEngine(host: Host): Promise<Engine> {
     },
     async resend() { const open = need().payments.filter((p) => p.state === "pending"); for (const p of open) await send(p); return open.length; },
     async prepare(action) {
-      if (action.do === "send" && !isAddress(action.to)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
-      const amount = amountOf(action), out = action.do === "unstake" ? 0n : amount, free = BigInt(engine.balance().available);
+      const to = action.do === "lock_up" ? action.template.to : "to" in action ? action.to : null;
+      if (to !== null && !isAddress(to)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
+      const amount = amountOf(action), secret = action.do === "private_send" || action.do === "private_out";
+      const need1 = secret ? amount + FEE : costs(action), free = secret ? hidden() : BigInt(engine.balance().available), brings = action.do === "release" || action.do === "private_out";
       if (amount <= 0n && action.do !== "cancel") throw new WalletError("BAD_AMOUNT", "Not a valid amount: must be more than zero.");
-      if (out + FEE > free) throw new WalletError("INSUFFICIENT", `Not enough money: ${Number(free) / 1e6} available, ${Number(out + FEE) / 1e6} needed including the fee.`);
+      if (need1 > free) throw new WalletError("INSUFFICIENT", `Not enough money: ${Number(free) / 1e6} available, ${Number(need1) / 1e6} needed including the fee.`);
       const same = action.do === "send" ? need().payments.find((p) => p.state === "pending" && p.action.do === "send" && p.action.to === action.to && p.action.amount === action.amount) : undefined;
-      const p: Preview = { draft: hex(crypto.getRandomValues(new Uint8Array(16))), action, amount: String(amount), fee: String(FEE), total: String(out + FEE), change: String(free - out - FEE), notes_used: 1, same_as_pending: same?.id ?? null };
+      const p: Preview = { draft: hex(crypto.getRandomValues(new Uint8Array(16))), action, amount: String(amount), fee: String(FEE), total: String(need1), receives: String(brings ? amount - (action.do === "release" ? FEE : 0n) : 0n), change: String(free - need1), notes_used: 1, same_as_pending: same?.id ?? null };
       drafts.set(p.draft, p);
       return p;
     },

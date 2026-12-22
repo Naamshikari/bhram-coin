@@ -97,6 +97,21 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await d.page.getByLabel("Password of the backup").fill("backup password"); await d.page.getByLabel("Password for this browser").fill("third password"); await d.page.getByLabel("Password again").fill("third password");
   await button(d.page, "Open backup").click(); await total(d.page, "92.999");
 
+  // A budget: B takes one period's share, the ledger refuses more, A takes the rest back.
+  const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Budgets/ }).click(); };
+  await budgets(a.page);
+  await a.page.getByLabel("Who may spend").fill(b.address); await a.page.getByLabel("Coins to set aside").fill("10"); await a.page.getByLabel("At most").fill("2");
+  await button(a.page, "Review budget").click(); await button(a.page, "Set this budget").click(); await a.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  await budgets(b.page); await b.page.getByLabel("Whose budget").fill(a.address); await button(b.page, "Look for budgets").click();
+  await button(b.page, "Take it").click(); await button(b.page, "Take them").click(); await b.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  assert.equal(await devnet(`/test/notes/${b.address}`), "8999000", "2 taken, less the fee");
+  await budgets(b.page); await b.page.getByText("0 free now").waitFor({ timeout: 20_000 }); assert.equal(await button(b.page, "Take it").count(), 0);
+  await budgets(a.page); await a.page.getByText("8 left").waitFor({ timeout: 40_000 }); await button(a.page, "Take back").click(); await button(a.page, "Take them").click(); await a.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  assert.equal(await devnet(`/test/notes/${a.address}`), "90997000");
+
+  // What this core does not have is said, not imitated.
+  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Private coins/ }).click(); await a.page.getByText("Not in this version yet.").waitFor();
+
   for (const s of [a, b, c, d]) { assert.deepEqual(s.errors, []); await s.ctx.close(); }
 });
 

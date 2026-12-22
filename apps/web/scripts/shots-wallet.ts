@@ -26,7 +26,13 @@ for (const [size, viewport] of [["desk", { width: 1400, height: 900 }], ["phone"
   site.node.fault = "none"; await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 }); await shot("final");
   await btn("Back").click(); await shot("home-after");
   await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Stake" }).click(); await shot("stake");
-  await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await shot("more");
+  await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await shot("more", true);
+  await page.getByRole("button", { name: /^Budgets/ }).click(); await page.getByLabel("Who may spend").fill(mockAddress("agent")); await page.getByLabel("Coins to set aside").fill("20"); await page.getByLabel("At most").fill("2"); await shot("budget-new", true);
+  await btn("Review budget").click(); await btn("Set this budget").waitFor(); await shot("budget-review"); await btn("Set this budget").click(); await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 });
+  const more = async (): Promise<void> => { await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); };
+  await more(); await page.getByRole("button", { name: /^Budgets/ }).click(); await btn("Take back").waitFor(); await shot("budgets", true);
+  await more(); await page.getByRole("button", { name: /^Private coins/ }).click(); await page.getByLabel("Amount to move").fill("30"); await btn("Make private").click(); await page.getByText("Everyone can see that you move").waitFor(); await shot("private-review"); await btn("Make private").click(); await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 });
+  await more(); await page.getByRole("button", { name: /^Private coins/ }).click(); await page.locator(".total", { hasText: "30" }).waitFor(); await shot("private", true);
   await ctx.close();
 }
 await browser.close(); site.close();

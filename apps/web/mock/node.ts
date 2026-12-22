@@ -49,7 +49,10 @@ export class MockNode {
       const a = BigInt(t.amount), fee = BigInt(t.fee), add = (m: Map<string, bigint>, k: string | null, v: bigint): void => { if (k) m.set(k, (m.get(k) ?? 0n) + v); };
       if (t.kind === "stake") { add(this.balances, t.from, -a - fee); add(this.staked, t.from, a); }
       else if (t.kind === "unstake") { add(this.balances, t.from, a - fee); add(this.staked, t.from, -a); }
-      else { add(this.balances, t.from, -a - fee); add(this.balances, t.to, a); }
+      else if (t.kind === "lock_up" || t.kind === "private_in") add(this.balances, t.from, -a - fee);
+      else if (t.kind === "release") add(this.balances, t.from, a - fee);
+      else if (t.kind === "private_out") add(this.balances, t.from, a);
+      else if (t.kind !== "private_send") { add(this.balances, t.from, -a - fee); add(this.balances, t.to, a); }
       return t;
     });
     this.blocks.push({ height, hash: sha(`block-${height}-${time_ms}`), prev_hash: last.hash, time_ms, proposer: this.validators[height % 7]!, votes: 6, txs });
