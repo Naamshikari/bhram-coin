@@ -96,8 +96,13 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           command -v cargo-audit || cargo install cargo-audit --version 0.23.0 --locked
-          cargo audit
-          cargo audit -f apps/desktop/src-tauri/Cargo.lock
+          # One exception, to be removed with the crate `schnorrkel`, which
+          # brings curve25519-dalek 4.1.3. RUSTSEC-2026-0620 affects that
+          # version only when a nightly compiler builds it, so the exception
+          # holds only as long as the compiler here is a stable one.
+          rustc --version | grep -qE '^rustc [0-9]+[.][0-9]+[.][0-9]+ ' || { echo "::error::not a stable compiler"; exit 1; }
+          cargo audit --ignore RUSTSEC-2026-0620
+          cargo audit --ignore RUSTSEC-2026-0620 -f apps/desktop/src-tauri/Cargo.lock
           npm --prefix apps/desktop audit
       - name: Node program
         if: ${{ !cancelled() }}
