@@ -12,7 +12,8 @@ use std::borrow::Cow;
 pub type Matrix = RowMajorMatrix<F>;
 /// Halves of the eight public words.
 pub const PUBLIC_VALUES: usize = 16;
-const MIN_LOG_ROWS: usize = 5;
+/// Above the 2^5 values of the final polynomial, or the prover refuses.
+const MIN_LOG_ROWS: usize = 6;
 
 #[derive(Clone)]
 pub enum FoldAir {

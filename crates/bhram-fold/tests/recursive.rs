@@ -1,6 +1,6 @@
 //! The circuit that checks compressed proofs, against real compressed
-//! proofs of a small program: no tree, few queries, all six tables, of
-//! five different heights.
+//! proofs of a small program: few queries, all six tables, of four
+//! different heights.
 #![cfg(not(debug_assertions))]
 use bhram_fold::check;
 use bhram_fold::hashing::{Blake3, Hashing};
@@ -8,12 +8,19 @@ use bhram_fold::inner::words_of;
 use bhram_fold::recursive::{self, ChildProof, Shape};
 use bhram_fold::system::{public_values, Key, Prover, Settings, Verifier};
 use bhram_fold::tables;
-use bhram_fold::wires::{Builder, Program, Values, Word, E};
+use bhram_fold::wires::{Builder, Program, Values, Word, E, F};
 use p3_field::PrimeCharacteristicRing;
 use std::sync::OnceLock;
 
-const SETTINGS: Settings =
-    Settings { log_blowup: 2, queries: 5, query_grinding: 6, commit_grinding: 3, batch_grinding: 4 };
+const SETTINGS: Settings = Settings {
+    log_blowup: 2,
+    queries: 5,
+    query_grinding: 6,
+    commit_grinding: 3,
+    batch_grinding: 4,
+    log_arity: 3,
+    log_final: 5,
+};
 const DOMAIN: [u8; 32] = [7; 32];
 
 /// Uses every table: hashing, arithmetic, packing, runs, splits. Makes
@@ -28,12 +35,12 @@ fn small(seed: u32, hashes: usize) -> (Program, Values) {
     let one = b.base_number_of(start[0]);
     let two = b.combine(&start, one);
     b.inverse(two);
-    let (_, bits) = b.split(d[0]);
+    let bits: Vec<_> = (0..4).flat_map(|i| b.split(d[i]).1).collect();
     let mut sum = two;
     for bit in bits {
         sum = b.mul_add(sum, bit, two);
     }
-    b.power_of_2(sum, 200);
+    b.power_of_2(sum, 400);
     assert!(b.value(sum) != E::ZERO);
     for w in d {
         b.publish(w);
@@ -42,6 +49,8 @@ fn small(seed: u32, hashes: usize) -> (Program, Values) {
 }
 
 struct Setup {
+    prover: Prover,
+    values: Values,
     key: Key,
     shape: Shape,
     public: [u32; 8],
@@ -62,7 +71,7 @@ fn setup() -> &'static Setup {
         let proof = prover.prove(&values).unwrap();
         Verifier::new(SETTINGS, &DOMAIN, &key).unwrap().verify(&public, &proof).unwrap();
         let shape = Shape::new(SETTINGS, DOMAIN, key.log_rows).unwrap();
-        Setup { key, shape, public, proof }
+        Setup { prover, values, key, shape, public, proof }
     })
 }
 
@@ -137,4 +146,42 @@ fn the_circuit_refuses_what_the_native_check_refuses() {
     }
     println!("{reached} damaged proofs reached the circuit and were refused, {unlucky} unlucky");
     assert!(reached >= 80 && unlucky <= 1);
+}
+
+/// Damage above changes the transcript and with it every check at once.
+/// Here the real prover runs on false tables, so the transcript is right
+/// and only the check that matters can refuse.
+#[test]
+fn proofs_of_false_tables_are_refused() {
+    let s = setup();
+    let native = Verifier::new(SETTINGS, &DOMAIN, &s.key).unwrap();
+    let program = s.prover.program();
+    let airs = tables::prover_side(program);
+    let honest = tables::traces(program, &s.values);
+    let public = public_values(&s.public);
+    let refused = |traces: &[tables::Matrix], what: &str| {
+        let proof = s.prover.prove_traces(traces, &public).unwrap();
+        assert!(native.verify(&s.public, &proof).is_err(), "{what}: native");
+        let proof = ChildProof::parse(&s.shape, &proof).expect("same sizes");
+        assert!(!circuit(s, &s.key.fixed, &s.public, &proof).is_some_and(|f| holds(&f)), "{what}: circuit");
+    };
+    // One cell of each table: a constraint, a bus, or both.
+    for table in 0..6 {
+        let mut t = honest.clone();
+        let width = t[table].width;
+        t[table].values[2 * width] += F::ONE;
+        refused(&t, airs[table].name());
+    }
+    // 0 = 0 * 0 where another product was read: every constraint holds,
+    // and only the sum over all buses shows it.
+    let zero = F::ZERO;
+    let product = |g: &bhram_fold::wires::Gate| {
+        (g.m, g.p, g.q, g.k, g.x) == (F::ONE, zero, zero, zero, zero)
+    };
+    let row = program.gates.iter().position(product).unwrap();
+    let mut t = honest.clone();
+    t[1].row_mut(row).fill(zero);
+    assert_eq!(check::constraints(&airs, &t, &public), None);
+    assert!(!check::buses(&airs, &t, &public));
+    refused(&t, "bus only");
 }

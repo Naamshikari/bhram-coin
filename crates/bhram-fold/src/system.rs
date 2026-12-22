@@ -36,14 +36,18 @@ pub struct Settings {
     pub commit_grinding: usize,
     /// Before the challenge that batches all columns.
     pub batch_grinding: usize,
+    /// Each folding divides the length by at most 2^this.
+    pub log_arity: usize,
+    /// Length of the final polynomial.
+    pub log_final: usize,
 }
 
 impl Settings {
     pub fn fri<M>(&self, mmcs: M) -> FriParameters<M> {
         FriParameters {
             log_blowup: self.log_blowup,
-            log_final_poly_len: 5,
-            max_log_arity: 3,
+            log_final_poly_len: self.log_final,
+            max_log_arity: self.log_arity,
             num_queries: self.queries,
             batch_proof_of_work_bits: self.batch_grinding,
             commit_proof_of_work_bits: self.commit_grinding,
@@ -151,14 +155,15 @@ pub fn security_2020(settings: &Settings, log_rows: &[usize; 6]) -> [f64; 4] {
     let field = 5.0 * f64::from(<F as p3_field::PrimeField32>::ORDER_U32).log2();
     let rate = -(settings.log_blowup as f64);
     let domain = (top + settings.log_blowup) as f64;
-    let rounds = top.saturating_sub(5).div_ceil(3) as f64;
+    let rounds = top.saturating_sub(settings.log_final).div_ceil(settings.log_arity) as f64;
+    let arity = 2f64.powi(settings.log_arity as i32);
     let batched = batched_openings(log_rows).saturating_sub(1).max(1) as f64;
     let mut best = [0.0; 4];
     for m in 1..64 {
         let m = f64::from(m);
         let gap = field - (7.0 * (m + 0.5).log2() - 3f64.log2() - 1.5 * rate + 2.0 * domain);
         let batch = gap - batched.log2() + settings.batch_grinding as f64;
-        let fold = gap - 7f64.log2() + settings.commit_grinding as f64;
+        let fold = gap - (arity - 1.0).log2() + settings.commit_grinding as f64;
         let agree = (1.0 + 1.0 / (2.0 * m)).log2() + rate / 2.0;
         let query = settings.queries as f64 * -agree + settings.query_grinding as f64;
         let sum = -(2f64.powf(-batch) + rounds * 2f64.powf(-fold) + 2f64.powf(-query)).log2();

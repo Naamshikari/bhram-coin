@@ -45,6 +45,8 @@ fn main() {
         query_grinding: 20,
         commit_grinding: 0,
         batch_grinding: 0,
+        log_arity: 3,
+        log_final: 5,
     };
     let mut c = Clock::new();
     let samples: Vec<_> = (0..n).map(|i| common::payment(i as u64)).collect();

@@ -74,6 +74,8 @@ fn main() {
         query_grinding: 20,
         commit_grinding: 0,
         batch_grinding: 0,
+        log_arity: 3,
+        log_final: 5,
     };
     let perm = default_babybear_poseidon2_16();
     let (leaf, node) = (Leaf::new(perm.clone()), Node::new(perm.clone()));

@@ -107,6 +107,8 @@ pub const SETTINGS: Settings = Settings {
     query_grinding: 24,
     commit_grinding: 12,
     batch_grinding: 20,
+    log_arity: 3,
+    log_final: 5,
 };
 
 /// Start of the transcript: system, version, settings and size.
