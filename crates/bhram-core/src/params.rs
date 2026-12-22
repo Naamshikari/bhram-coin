@@ -42,6 +42,13 @@ pub const MIN_FEE_MICRO: u64 = 1_000;
 /// empty the budget that way.
 pub const MAX_BUDGET_FEE_MICRO: u64 = 100 * MIN_FEE_MICRO;
 
+/// Time between a recovery entering the chain and taking effect, during
+/// which the normal keys can cancel it: 7 days.
+pub const RECOVERY_WAIT_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Most a recovery may give away in fees: 0.1 BHRAM. The backup key
+/// alone must not be able to spend anything else before the wait is over.
+pub const MAX_RECOVERY_FEE_MICRO: u64 = 100 * MIN_FEE_MICRO;
+
 pub const MAX_TX_INPUTS: usize = 64;
 pub const MAX_TX_OUTPUTS: usize = 64;
 pub const MAX_TX_SIGNERS: usize = 16;
