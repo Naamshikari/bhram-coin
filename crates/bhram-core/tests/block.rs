@@ -29,7 +29,7 @@ fn block(parent_commit: ParentCommit, txs: Vec<Tx>) -> Block {
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
-        lottery: val(1).lottery_prove(&[0; 32]).unwrap(),
+        reveal: Hash32([4; 32]),
         outside: None,
     };
     Block {
@@ -111,4 +111,67 @@ fn an_outside_value_is_part_of_the_block_id() {
         assert!(!ids.contains(&b.hash()));
         ids.push(b.hash());
     }
+}
+
+#[test]
+fn a_module_proof_stands_beside_the_id_and_can_be_dropped() {
+    let mut tx = module(1);
+    let id = tx.hash();
+    let bare = tx.full_hash();
+    tx.proof = ModuleProof::Raw(vec![5; 1000]);
+    tx.check(&NET).unwrap();
+    assert_eq!(tx.hash(), id);
+    assert_ne!(tx.full_hash(), bare);
+    assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
+    let mut other = tx.clone();
+    other.proof = ModuleProof::Raw(vec![6; 1000]);
+    assert_eq!(other.hash(), id);
+    assert_ne!(other.full_hash(), tx.full_hash());
+
+    // The block keeps its id, header and body when the proof is dropped.
+    let (kept, _) = commit(BlockHash([1; 32]), &[val(1)]).split();
+    let b = block(kept, vec![tx.clone(), module(2)]);
+    assert_eq!(Block::from_bytes(&b.to_bytes()).unwrap(), b);
+    let pruned = b.pruned();
+    assert!(pruned.to_bytes().len() + 900 < b.to_bytes().len());
+    let back = Block::from_bytes(&pruned.to_bytes()).unwrap();
+    assert_eq!(back.hash(), b.hash());
+    assert_eq!(back.txs[0].full_hash(), tx.full_hash());
+    assert_eq!(
+        back.txs[0].proof,
+        ModuleProof::Pruned(tx.proof.commitment().unwrap())
+    );
+    // But a pruned transaction is never checked as new.
+    assert!(back.txs[0].check(&NET).is_err());
+    // A changed proof changes the body.
+    let mut swapped = b.clone();
+    swapped.txs[0].proof = ModuleProof::Raw(vec![6; 1000]);
+    assert!(Block::from_bytes(&swapped.to_bytes()).is_err());
+}
+
+#[test]
+fn a_proof_has_one_encoding_and_only_modules_carry_one() {
+    let mut tx = module(1);
+    tx.proof = ModuleProof::Raw(vec![]);
+    assert!(Tx::from_bytes(&tx.to_bytes()).is_err());
+    let most = bhram_core::params::MAX_MODULE_PROOF_BYTES;
+    tx.proof = ModuleProof::Raw(vec![1; most]);
+    assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
+    tx.proof = ModuleProof::Raw(vec![1; most + 1]);
+    assert!(Tx::from_bytes(&tx.to_bytes()).is_err());
+    let none = module(1).to_bytes();
+    assert_eq!(*none.last().unwrap(), 0);
+    let mut bad = none.clone();
+    *bad.last_mut().unwrap() = 3;
+    assert!(Tx::from_bytes(&bad).is_err());
+    let v = val(9);
+    let payload = Payload::EmergencyVote {
+        validator: v.commit(),
+        at_ms: 1,
+    };
+    let mut vote = Tx::new(NET, payload, vec![], vec![], Amount::ZERO, 0);
+    vote.sign(&v).unwrap();
+    vote.check(&NET).unwrap();
+    vote.proof = ModuleProof::Raw(vec![1]);
+    assert!(vote.check(&NET).is_err());
 }

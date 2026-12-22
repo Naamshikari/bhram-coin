@@ -6,7 +6,6 @@ use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit, TxHash};
 use crate::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
 use crate::lock::strictly_ascending;
-use crate::lottery::LotteryProof;
 use crate::merkle::{body_root, tx_root, TxProof};
 use crate::params::*;
 use crate::tx::Tx;
@@ -28,9 +27,10 @@ pub struct BlockHeader {
     pub state_root: Hash32,
     /// Validator set for the next height.
     pub next_validators: Hash32,
-    /// The proposer's share of the epoch's randomness. The ledger decides
-    /// its message and checks it against the proposer's registered key.
-    pub lottery: LotteryProof,
+    /// The proposer's element of its leader chain for this height: its
+    /// share of the randomness. Checked by the ledger with
+    /// [`crate::LeaderChain::verify`].
+    pub reveal: Hash32,
     /// A value from an outside beacon, as the proposer saw it. Means
     /// nothing here: the ledger knows the sources and which one counts.
     pub outside: Option<OutsideValue>,
@@ -77,13 +77,12 @@ impl Encode for BlockHeader {
         self.tx_root.encode(out);
         self.state_root.encode(out);
         self.next_validators.encode(out);
-        self.lottery.encode(out);
+        self.reveal.encode(out);
         put_option(out, &self.outside);
     }
 }
 impl Decode for BlockHeader {
-    const MAX_BYTES: usize =
-        2 + 8 + 8 + 7 * 32 + LotteryProof::MAX_BYTES + 1 + OutsideValue::MAX_BYTES;
+    const MAX_BYTES: usize = 2 + 8 + 8 + 8 * 32 + 1 + OutsideValue::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         if r.u16()? != PROTOCOL_VERSION {
             return Err(CoreError::Invalid("block version"));
@@ -98,7 +97,7 @@ impl Decode for BlockHeader {
             tx_root: Decode::decode(r)?,
             state_root: Decode::decode(r)?,
             next_validators: Decode::decode(r)?,
-            lottery: Decode::decode(r)?,
+            reveal: Decode::decode(r)?,
             outside: r.option()?,
         })
     }
@@ -123,13 +122,30 @@ impl Block {
     pub fn body_hash(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Hash32 {
         body_root(&Self::body_bytes(parent_commit, txs))
     }
-    /// Everything in the block after its header, encoded.
-    /// [`crate::BodyProof`] proves pieces of it.
+    /// What the body commits to: the parent commit and each
+    /// transaction's [`Tx::committed_bytes`], in which a module proof
+    /// stands as its hash. [`crate::BodyProof`] proves pieces of it, so
+    /// duty answers still work after raw proofs were dropped.
     pub fn body_bytes(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Vec<u8> {
         let mut out = Vec::new();
         put_option(&mut out, parent_commit);
-        put_list(&mut out, txs);
+        u32::try_from(txs.len())
+            .unwrap_or(u32::MAX)
+            .encode(&mut out);
+        for tx in txs {
+            out.extend_from_slice(&tx.committed_bytes());
+        }
         out
+    }
+    /// The same block with every raw module proof replaced by its hash.
+    /// Same id, header and body; only for serving history, since no
+    /// ledger can apply it.
+    pub fn pruned(&self) -> Self {
+        let mut b = self.clone();
+        for tx in &mut b.txs {
+            tx.proof = tx.proof.pruned();
+        }
+        b
     }
     pub fn tx_root(txs: &[Tx]) -> Hash32 {
         tx_root(&Self::ids(txs))
@@ -184,7 +200,8 @@ impl Block {
 impl Encode for Block {
     fn encode(&self, out: &mut Vec<u8>) {
         self.header.encode(out);
-        out.extend_from_slice(&Self::body_bytes(&self.parent_commit, &self.txs));
+        put_option(out, &self.parent_commit);
+        put_list(out, &self.txs);
     }
 }
 impl Decode for Block {

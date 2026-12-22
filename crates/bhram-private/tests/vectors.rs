@@ -144,7 +144,7 @@ fn the_transaction_vector() {
     let (b, m) = body::parse(&tx).unwrap();
     let s = body::statement(&tx, &b, &m);
     assert_eq!(show(&s), t["statement"]);
-    assert_eq!(answer(&s, &b.proof.0), "ACCEPT");
+    assert_eq!(answer(&s, &body::proof(&tx).unwrap().0), "ACCEPT");
 }
 
 // ---- making them ----

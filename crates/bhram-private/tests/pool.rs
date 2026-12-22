@@ -1,7 +1,8 @@
 //! The whole pool, from 24 words to the turnstile.
 #![cfg(not(debug_assertions))] // Real proofs: run with --release.
 use bhram_core::{
-    Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, NoteId, Payload, Tx,
+    Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, ModuleProof, NoteId,
+    Payload, Tx,
     TxIn, TxOut, Unlock,
 };
 use bhram_private::body::{self, Body, Compact};
@@ -458,13 +459,26 @@ fn nothing_can_be_changed_in_transit() {
         &edit(pay, |b| b.tree += 1),
         PoolError::UnknownRoot,
     );
-    let foreign = body::parse(&s.steps[2].1).unwrap().0.proof;
-    refused(
-        "proof of another",
-        before,
-        &edit(pay, |b| b.proof = foreign),
-        bad,
-    );
+    // The proof is beside the signers, outside the id: it can be swapped
+    // or dropped in transit, and then the payment is refused.
+    let mut other = pay.clone();
+    other.proof = s.steps[2].1.proof.clone();
+    assert_eq!(other.hash(), pay.hash());
+    refused("proof of another", before, &other, bad);
+    let none = PoolError::Rule("a private payment carries its proof");
+    // A pruned proof is refused by the chain's own check already.
+    let pruned = PoolError::Encoding(bhram_core::CoreError::Rule("a pruned proof cannot be checked"));
+    for (proof, why) in [(ModuleProof::None, none), (pay.proof.pruned(), pruned)] {
+        let mut t = pay.clone();
+        t.proof = proof;
+        refused("no proof", before, &t, why);
+    }
+    let mut long = pay.clone();
+    long.proof = ModuleProof::Raw(vec![0; bhram_private::proof::MAX_PROOF_BYTES + 1]);
+    // The chain's own decoder stops it, at the pool's own limit.
+    assert_eq!(bhram_core::params::MAX_MODULE_PROOF_BYTES, bhram_private::proof::MAX_PROOF_BYTES);
+    let too_large = PoolError::Encoding(bhram_core::CoreError::TooLarge("module proof"));
+    refused("too long a proof", before, &long, too_large);
 
     let (before, out) = &s.steps[2];
     let with = |f: &dyn Fn(&mut Tx)| {
