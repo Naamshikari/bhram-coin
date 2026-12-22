@@ -107,14 +107,14 @@ pub const SETTINGS: Settings = Settings {
     batch_grinding: 16,
 };
 
-/// Start of the transcript: system, version, circuit and size.
-fn domain(size: usize) -> [u8; 32] {
+/// Start of the transcript: system, version, settings and size.
+fn domain(settings: &Settings, size: usize) -> [u8; 32] {
     let settings = [
-        SETTINGS.log_blowup,
-        SETTINGS.queries,
-        SETTINGS.query_grinding,
-        SETTINGS.commit_grinding,
-        SETTINGS.batch_grinding,
+        settings.log_blowup,
+        settings.queries,
+        settings.query_grinding,
+        settings.commit_grinding,
+        settings.batch_grinding,
         size,
     ]
     .map(|v| (v as u64).to_le_bytes());
@@ -206,6 +206,12 @@ pub struct Compactor {
 impl Compactor {
     /// For `size` payments a record; a power of two.
     pub fn new(size: usize) -> Result<Self, FoldError> {
+        Self::with_settings(size, SETTINGS)
+    }
+    /// The same with other settings of the compressed proof, for
+    /// measuring. Records made so are refused by a [`Checker::new`].
+    #[doc(hidden)]
+    pub fn with_settings(size: usize, settings: Settings) -> Result<Self, FoldError> {
         if !size.is_power_of_two() || size > 1024 {
             return Err(FoldError::Count);
         }
@@ -216,7 +222,7 @@ impl Compactor {
             .map(|_| ([0; 8], vec![0; bhram_private::circuit::public::LEN], &blank))
             .collect();
         let (program, _) = build(&shape, [0; 4], &items).map_err(|_| FoldError::Internal)?;
-        let prover = Prover::new(SETTINGS, domain(size), program)
+        let prover = Prover::new(settings, domain(&settings, size), program)
             .map_err(|_| FoldError::Internal)?;
         Ok(Self { shape, size, prover })
     }
@@ -312,9 +318,15 @@ pub struct Checker {
 impl Checker {
     /// `keys` are part of the program, never taken from a peer.
     pub fn new(keys: &[(usize, Key)]) -> Result<Self, FoldError> {
+        Self::with_settings(keys, SETTINGS)
+    }
+    #[doc(hidden)]
+    pub fn with_settings(keys: &[(usize, Key)], settings: Settings) -> Result<Self, FoldError> {
         let verifiers = keys
             .iter()
-            .map(|(size, key)| Ok((*size, Verifier::new(SETTINGS, &domain(*size), key)?)))
+            .map(|(size, key)| {
+                Ok((*size, Verifier::new(settings, &domain(&settings, *size), key)?))
+            })
             .collect::<Result<_, SystemError>>()
             .map_err(|_| FoldError::Internal)?;
         Ok(Self { verifiers })
