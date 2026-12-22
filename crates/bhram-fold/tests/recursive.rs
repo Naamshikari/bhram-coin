@@ -193,3 +193,31 @@ fn proofs_of_false_tables_are_refused() {
     assert!(!check::buses(&airs, &t, &public));
     refused(&t, "bus only");
 }
+
+/// The whole step once, with the settings of a record outside and the
+/// small child inside: a proof that a proof was checked.
+#[test]
+#[ignore = "half a minute of processor time; prints what it costs"]
+fn a_proof_of_a_proof() {
+    let s = setup();
+    let child = ChildProof::parse(&s.shape, &s.proof).unwrap();
+    let (program, values) = circuit(s, &s.key.fixed, &s.public, &child).unwrap();
+    let rows = tables::used_rows(&program);
+    let outer = bhram_fold::epoch::SETTINGS;
+    let prover = Prover::new(outer, DOMAIN, program).unwrap();
+    let key = prover.key().unwrap();
+    let t = std::time::Instant::now();
+    let proof = prover.prove(&values).unwrap();
+    println!("rows {rows:?} in {:?}, {} bytes, {:.1} s", key.log_rows, proof.len(), t.elapsed().as_secs_f64());
+    for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("VmHWM")) {
+        println!("{l}");
+    }
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let ticks: Vec<_> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+    println!("processor time of this test program so far: {} + {} hundredths", ticks[11], ticks[12]);
+    let check = Verifier::new(outer, &DOMAIN, &key).unwrap();
+    check.verify(&[0; 8], &proof).unwrap();
+    let mut bad = proof.clone();
+    bad[proof.len() / 2] ^= 1;
+    assert!(check.verify(&[0; 8], &bad).is_err());
+}
