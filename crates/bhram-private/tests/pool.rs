@@ -191,7 +191,7 @@ fn nothing_can_be_changed_in_transit() {
     let one = |v| TxOut { value: amount(v), owner: person(2).1.commit(), lock: None };
     refused("receiver", before, &with(&|t| t.outputs[0].owner = person(1).1.commit()), bad);
     refused("amount", before, &with(&|t| t.outputs[0].value = amount(1_000_001)), bad);
-    refused("lock", before, &with(&|t| t.outputs[0].lock = Some(Lock::Timelock { until_ms: 7 })), bad);
+    refused("lock", before, &with(&|t| t.outputs[0].lock = Some(Lock::Timelock { unlock_at_ms: 7 })), bad);
     refused("fee for output", before, &with(&|t| {
         t.fee = amount(1_000_000);
         t.outputs[0].value = amount(10_000);
