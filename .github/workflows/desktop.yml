@@ -59,6 +59,12 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+      - name: App against a real local network
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p bhram-node
+          cd apps/desktop/src-tauri
+          BHRAM_PROGRAM="$GITHUB_WORKSPACE/target/release/bhram" cargo test --locked real_network -- --ignored
 
   build:
     needs: test
