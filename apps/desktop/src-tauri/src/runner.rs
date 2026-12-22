@@ -210,8 +210,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let done = d.path().join("done");
         // Ends when its input closes, as after a crash of the app.
-        let mut r = runner(d.path(), &format!("trap '' TERM\ncat >/dev/null\necho bye > {}", done.display()));
+        let ready = d.path().join("ready");
+        let mut r = runner(d.path(), &format!("trap '' TERM\n: > {}\ncat >/dev/null\necho bye > {}", ready.display(), done.display()));
         r.start(&Settings::default()).unwrap();
+        // On a busy computer the script may need a while to get that far.
+        let began = Instant::now();
+        while !ready.exists() && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(r.alive());
         let began = Instant::now();
         r.stop();
