@@ -717,6 +717,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-verify2",
  "blake3",
  "chacha20poly1305 0.11.0",
  "ml-kem",
@@ -815,6 +816,16 @@ dependencies = [
  "sha3 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "bhram-verify2"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "serde_json",
+ "sha3 0.10.9",
 ]
 
 [[package]]

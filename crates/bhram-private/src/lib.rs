@@ -2,6 +2,7 @@
 //! inside it nobody but the two sides sees who paid whom or how much.
 //!
 //! * [`circuit`]: what is proven. [`proof`]: how.
+//! * [`second`]: the second, independent verifier; every proof needs both.
 //! * [`state`]: what every node keeps, including the turnstile: the pool
 //!   can never pay out more than was paid in, even if a proof lied.
 //! * [`wallet`], [`keys`], [`sealed`]: the owner's side.
@@ -20,6 +21,7 @@ pub mod keys;
 pub mod module;
 pub mod proof;
 pub mod sealed;
+pub mod second;
 pub mod state;
 pub mod trace;
 pub mod tree;
@@ -27,5 +29,6 @@ pub mod wallet;
 
 pub use body::{Body, Compact, KINDS, SHIELD, TRANSFER, UNSHIELD};
 pub use error::PoolError;
+pub use second::{Dispute, DISPUTE};
 pub use keys::{PoolAddress, SpendingKey, ViewingKey};
 pub use wallet::{shield, PoolWallet, Terms};

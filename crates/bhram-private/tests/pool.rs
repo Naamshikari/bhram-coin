@@ -473,12 +473,14 @@ fn nothing_can_be_changed_in_transit() {
         t.proof = proof;
         refused("no proof", before, &t, why);
     }
+    // The chain lets other modules have longer proofs; the pool keeps to
+    // its own limit.
+    const {
+        assert!(bhram_core::params::MAX_MODULE_PROOF_BYTES > bhram_private::proof::MAX_PROOF_BYTES)
+    };
     let mut long = pay.clone();
     long.proof = ModuleProof::Raw(vec![0; bhram_private::proof::MAX_PROOF_BYTES + 1]);
-    // The chain's own decoder stops it, at the pool's own limit.
-    assert_eq!(bhram_core::params::MAX_MODULE_PROOF_BYTES, bhram_private::proof::MAX_PROOF_BYTES);
-    let too_large = PoolError::Encoding(bhram_core::CoreError::TooLarge("module proof"));
-    refused("too long a proof", before, &long, too_large);
+    refused("too long a proof", before, &long, bad);
 
     let (before, out) = &s.steps[2];
     let with = |f: &dyn Fn(&mut Tx)| {
