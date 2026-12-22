@@ -167,7 +167,7 @@ function home(): void {
   let shown = 8;
   const draw = (): void => {
     sum.textContent = balance && synced ? amount(balance.available) : "…";
-    under.textContent = !balance || !synced ? (node === null ? "Balance unknown" : "Reading your coins") : ["test coins you can spend", balance.pending !== "0" ? `${amount(balance.pending)} tied up in pending payments` : "", balance.staked !== "0" ? `${amount(balance.staked)} staked` : ""].filter(Boolean).join(", ");
+    under.textContent = !balance || !synced ? (node === null ? "Balance unknown" : "Reading your coins") : ["test coins you can spend", balance.pending !== "0" ? `${amount(balance.pending)} tied up in pending payments` : "", balance.staked !== "0" ? `${amount(balance.staked)} staked` : "", balance.reported !== "0" ? `${amount(balance.reported)} more in rewards that only your node vouches for` : ""].filter(Boolean).join(", ");
     put(say, nodeLine());
     put(words24, info && !info.backed_up ? h("p", { class: "warn after" }, h("strong", null, "Your words are not checked yet. "), "If this browser loses its data, the coins are gone. ", h("button", { type: "button", class: "quiet", onclick: () => askPassword("Show my words", async (p) => showWords((await call("reveal", p)).split(" "), true), () => go("home")) }, "Write them down now")) : null);
     const all = lines();

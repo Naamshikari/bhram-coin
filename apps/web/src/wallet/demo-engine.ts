@@ -81,7 +81,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
       need().backed_up = true; await save();
     },
     async change_password(old, next) { checkNew(next); check(old); need().password = next; await save(); },
-    balance(): Balance { const r = reserved(), z = "0"; return { available: String(chain.available > r ? chain.available - r : 0n), pending: String(r), staked: String(chain.staked), bonded: z, unbonding: z, locked: z }; },
+    balance(): Balance { const r = reserved(), z = "0"; return { available: String(chain.available > r ? chain.available - r : 0n), pending: String(r), staked: String(chain.staked), bonded: z, unbonding: z, locked: z, reported: z }; },
     payments: () => need().payments.slice().reverse().map(({ raw: _raw, ...p }) => p),
     history: (skip, limit) => chain.history.slice(skip, skip + limit),
     positions: (): Position[] => (chain.staked > 0n ? [{ id: "a".repeat(64), kind: "stake", amount: String(chain.staked) }] : []),

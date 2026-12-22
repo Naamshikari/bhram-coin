@@ -6,7 +6,9 @@ import type { Micro } from "../lib/format.ts";
 
 export type Presence = "none" | "locked" | "open";
 export interface Info { address: string; network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number }
-export interface Balance { available: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro }
+export interface Balance { available: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro;
+  /** Rewards only the node vouches for. Spendable, not in `available`. */
+  reported: Micro }
 export type Action =
   | { do: "send"; to: string; amount: Micro; note?: string }
   | { do: "stake"; amount: Micro }
@@ -66,7 +68,7 @@ export interface Engine {
   /** Prepares and confirms a faucet action. Only in a test network build. */
   faucet?(): Promise<Payment>;
 }
-export type EngineFactory = (host: Host) => Promise<Engine>;
+export type EngineFactory = (host: Host) => Promise<Engine | null>;
 
 export class WalletError extends Error {
   readonly code: string;

@@ -8,7 +8,7 @@ export interface Release {
   version: string | null;
   date: string | null;
   source: string | null;
-  network: { id: string; open: boolean; publicNodes: string[] };
+  network: { id: string; open: boolean; genesis: string | null; publicNodes: string[] };
   files: ReleaseFile[];
 }
 
@@ -28,6 +28,9 @@ export function parseRelease(raw: unknown): Release {
   if (!isObject(net) || typeof net["id"] !== "string" || !/^[a-z0-9-]{3,40}$/.test(net["id"]) || typeof net["open"] !== "boolean" || !Array.isArray(net["publicNodes"]))
     throw new Error("release.json: network is not valid");
   const publicNodes = net["publicNodes"].map((n: unknown) => { if (!httpsUrl(n)) throw new Error("release.json: a public node must be an https address"); return n.replace(/\/+$/, ""); });
+  const genesis = net["genesis"] ?? null;
+  if (genesis !== null && (typeof genesis !== "string" || !/^[0-9a-f]{64}$/.test(genesis))) throw new Error("release.json: genesis is not a hash");
+  if (net["open"] && genesis === null) throw new Error("release.json: an open network needs its genesis hash");
   const version = raw["version"] ?? null, date = raw["date"] ?? null, source = raw["source"] ?? null;
   if (version !== null && (typeof version !== "string" || !/^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/.test(version))) throw new Error("release.json: version is not valid");
   if (date !== null && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))) throw new Error("release.json: date is not valid");
@@ -44,7 +47,7 @@ export function parseRelease(raw: unknown): Release {
     return { platform, name, url, bytes, sha256, what: typeof what === "string" ? what : "", signed: signed === true };
   });
   if (files.length && version === null) throw new Error("release.json: files without a version");
-  return { version, date, source, network: { id: net["id"], open: net["open"], publicNodes }, files };
+  return { version, date, source, network: { id: net["id"], open: net["open"], genesis, publicNodes }, files };
 }
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

@@ -23,6 +23,8 @@ const ENGINE = new Set(["presence", "create", "restore", "open", "lock", "info",
 let line: Promise<unknown> = Promise.resolve();
 self.addEventListener("message", (e: MessageEvent<Ask>) => {
   const { id, cmd, args } = e.data;
+  // Locking never waits behind a slow request.
+  if (cmd === "lock") { engine?.lock(); self.postMessage({ id, value: null } satisfies Answer); return; }
   line = line.then(async () => {
     let out: Answer;
     try {
@@ -35,7 +37,7 @@ self.addEventListener("message", (e: MessageEvent<Ask>) => {
       } else throw new WalletError("INTERNAL", "Unknown command.");
       out = { id, value: value ?? null };
     } catch (err) {
-      out = { id, error: { code: err instanceof WalletError ? err.code : "INTERNAL", message: err instanceof Error ? err.message : String(err) } };
+      out = { id, error: { code: typeof (err as { code?: unknown } | null)?.code === "string" ? (err as { code: string }).code : "INTERNAL", message: err instanceof Error ? err.message : String(err) } };
     }
     self.postMessage(out);
   });

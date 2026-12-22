@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import { downloadsHtml, networkLine, parseRelease, releaseLine, sourceHtml } from "./src/site/release.ts";
@@ -8,6 +9,13 @@ const root = import.meta.dirname;
 const demo = process.env["BHRAM_DEMO"] === "1";
 const read = (f: string): string => readFileSync(resolve(root, f), "utf8");
 export const release = parseRelease(JSON.parse(read("release.json")));
+
+// The wallet core, if scripts/core.sh has built it.
+const core = resolve(root, "core/bhram_wallet"), wasm = `${core}_bg.wasm`;
+const coreHash = existsSync(wasm) ? `sha256-${createHash("sha256").update(readFileSync(wasm)).digest("base64")}` : null;
+/** A test network of its own, for the browser tests only. */
+const genesis = process.env["BHRAM_TEST_GENESIS"] ?? release.network.genesis;
+const none = resolve(root, "src/wallet/no-core.ts");
 
 /** Shared head, header and footer, and values from release.json, at build time. */
 function parts(): Plugin {
@@ -43,7 +51,9 @@ export default defineConfig({
   base: "/",
   appType: "mpa",
   plugins: [parts()],
+  resolve: { alias: [{ find: "#core-js", replacement: coreHash ? `${core}.js` : none }, { find: "#core-wasm", replacement: coreHash ? wasm : none }] },
   define: {
+    __CORE_HASH__: JSON.stringify(coreHash), __GENESIS__: JSON.stringify(genesis),
     __DEMO__: JSON.stringify(demo),
     __PUBLIC_NODES__: JSON.stringify(release.network.publicNodes),
     __NETWORK_ID__: JSON.stringify(release.network.id),

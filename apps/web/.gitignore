@@ -1,2 +1,5 @@
 dist-demo/
 shots/
+core/
+dist-real/
+devnet/target/
