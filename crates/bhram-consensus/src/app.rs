@@ -155,9 +155,15 @@ pub trait App {
     /// Is this a valid next block? Runs it completely.
     fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool;
     /// Store block and commit durably, as one write, then move to the
-    /// state after it. An error means the node must stop.
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String>;
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)>;
+    /// state after it. An error means the node must stop. No commit: it
+    /// came from a peer that had dropped it, and a later one is proof.
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String>;
+    /// Commits of old blocks may be gone, but never for good stretches:
+    /// from any height the next one that is left must come within
+    /// [`crate::wire::MAX_SYNC_BLOCKS`] blocks and half of
+    /// `MAX_BLOCK_BYTES`, and the last commit of every validator set
+    /// stays. Otherwise peers cannot sync from here.
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
     fn evidence(&mut self, a: Vote, b: Vote);
 }
 
@@ -166,8 +172,8 @@ pub trait App {
 /// these and the genesis file.
 pub trait BlockStore {
     fn height(&self) -> u64;
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Commit)>;
-    fn save(&mut self, block: &Block, commit: &Commit) -> Result<(), String>;
+    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
+    fn save(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String>;
 }
 
 /// Waiting transactions.
@@ -252,7 +258,12 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
     ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => Some(self.store.load(h).ok_or("the last commit is missing")?.1),
+            h => match self.store.load(h).ok_or("the last block is missing")?.1 {
+                Some(c) => Some(c),
+                // Stopped in the middle of a run. The next block from
+                // the others brings the commit; until then it cannot lead.
+                None => return Ok(None),
+            },
         };
         let (kept, sigs) = last.map(|c| c.split()).unzip();
         let outside = self
@@ -294,7 +305,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
             Err(_) => false,
         }
     }
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String> {
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
         let (next, receipt) = match self.ready.remove(&block.hash()) {
             Some(r) => r,
             None => self
@@ -308,7 +319,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
         self.txs.on_final(block, &receipt, &self.ledger);
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         self.store.load(height)
     }
     fn evidence(&mut self, a: Vote, b: Vote) {
@@ -332,19 +343,19 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
 
 /// Blocks in memory, for tests and the simulator.
 #[derive(Default, Clone)]
-pub struct MemStore(pub Vec<(Arc<Block>, Commit)>);
+pub struct MemStore(pub Vec<(Arc<Block>, Option<Commit>)>);
 impl BlockStore for MemStore {
     fn height(&self) -> u64 {
         self.0.len() as u64
     }
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         self.0.get(height.checked_sub(1)? as usize).cloned()
     }
-    fn save(&mut self, b: &Block, c: &Commit) -> Result<(), String> {
+    fn save(&mut self, b: &Block, c: Option<&Commit>) -> Result<(), String> {
         if b.header.height != self.height() + 1 {
             return Err("not the next block".into());
         }
-        self.0.push((Arc::new(b.clone()), c.clone()));
+        self.0.push((Arc::new(b.clone()), c.cloned()));
         Ok(())
     }
 }
