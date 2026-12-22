@@ -222,6 +222,25 @@ async fn history(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Re
         .await
         .map(Json)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    height: Option<u64>,
+}
+async fn validators(
+    State(c): Shared,
+    q: Result<Query<At>, QueryRejection>,
+) -> Reply<Validators> {
+    let q = q.map_err(|_| bad("unknown or malformed query parameter"))?.0;
+    call(&c, move |a| a.validators(q.height)).await.map(Json)
+}
+async fn positions(State(c): Shared, Path(addr): Path<String>) -> Reply<Positions> {
+    call(&c, move |a| a.positions(&addr)).await.map(Json)
+}
+async fn note_proof(State(c): Shared, Path(id): Path<String>) -> Reply<NoteProof> {
+    let id = hash(&id, "note id")?;
+    call(&c, move |a| a.note_proof(id)).await.map(Json)
+}
 async fn submit(
     State(c): Shared,
     b: Result<Json<SubmitTx>, JsonRejection>,
@@ -387,7 +406,9 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/tx/{hash}", get(tx))
         .route("/v1/address/{addr}/notes", get(notes))
         .route("/v1/address/{addr}/history", get(history))
-        .route("/v1/validators", simple!(validators))
+        .route("/v1/address/{addr}/positions", get(positions))
+        .route("/v1/note/{id}/proof", get(note_proof))
+        .route("/v1/validators", get(validators))
         .route("/v1/supply", simple!(supply))
         .route("/v1/epoch", simple!(epoch))
         .route("/v1/peers", get(peers))

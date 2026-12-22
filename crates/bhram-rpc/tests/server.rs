@@ -56,7 +56,19 @@ impl Api for Fake {
             next: None,
         })
     }
-    fn validators(&self) -> ApiResult<Validators> {
+    fn positions(&self, a: &str) -> ApiResult<Positions> {
+        Ok(Positions {
+            address: a.into(),
+            height: 1,
+            positions: vec![],
+            faucet_turns: 2,
+        })
+    }
+    fn note_proof(&self, _: [u8; 32]) -> ApiResult<NoteProof> {
+        Err(ApiError::NotFound("note"))
+    }
+    fn validators(&self, h: Option<u64>) -> ApiResult<Validators> {
+        assert!(h.is_none_or(|h| h == 7));
         Err(ApiError::Unavailable("later".into()))
     }
     fn supply(&self) -> ApiResult<Supply> {
@@ -143,6 +155,9 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/tx/zz", 400, "BAD_REQUEST"),
         ("/v1/genesis", 500, "INTERNAL"),
         ("/v1/validators", 503, "UNAVAILABLE"),
+        ("/v1/validators?height=7", 503, "UNAVAILABLE"),
+        ("/v1/validators?height=x", 400, "BAD_REQUEST"),
+        ("/v1/note/00/proof", 400, "BAD_REQUEST"),
         ("/v1/fee", 405, "WRONG_METHOD"),
         ("/v1/address/a/notes?limit=0", 400, "BAD_REQUEST"),
         ("/v1/address/a/notes?limit=201", 400, "BAD_REQUEST"),

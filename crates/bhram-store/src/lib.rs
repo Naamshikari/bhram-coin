@@ -15,7 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod archive;
-pub use archive::{read_archive, ArchiveHeader, ArchiveSummary};
+pub use archive::{read_archive, ArchiveHeader, ArchiveSummary, ArchiveWriter};
 
 use redb::{
     Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, StorageBackend,
@@ -512,6 +512,20 @@ impl Store {
         Ok(out)
     }
 
+    /// Save the state after the newest block, for a quick next start.
+    pub fn save_checkpoint(&self, height: u64, state: &[u8]) -> Result<()> {
+        if !self.writable() {
+            return Err(StoreError::ReadOnly);
+        }
+        if state.len() > MAX_CHECKPOINT {
+            return Err(StoreError::TooLarge(state.len()));
+        }
+        if self.tip()?.map(|t| t.height) != Some(height) {
+            return Err(refused(height, "a checkpoint belongs to the newest block"));
+        }
+        self.check_space()?;
+        self.write(|w| put_checkpoint(w, height, state))
+    }
     /// Newest ledger checkpoint that reads back intact, with its height.
     pub fn checkpoint(&self) -> Result<Option<(u64, Vec<u8>)>> {
         let r = self.db.begin_read()?;

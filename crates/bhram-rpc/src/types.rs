@@ -110,6 +110,10 @@ api! {
         /// Validators whose signatures made it final.
         pub signers: Vec<String>,
         pub round: u32,
+        /// Canonical bytes of the block and of its commit, as hex: all
+        /// a wallet needs to check them itself.
+        pub raw: String,
+        pub commit: String,
     }
     pub struct TxSummary {
         pub hash: String,
@@ -173,21 +177,72 @@ api! {
         pub spent: Micro,
     }
 
+    /// The set that decides block `height`.
     pub struct Validators {
         pub height: u64,
         pub total_weight: Micro,
         /// Weight needed to finish a block: more than two thirds.
         pub quorum: Micro,
         pub validators: Vec<Validator>,
+        /// Canonical bytes of the set, as hex. Their hash is
+        /// `next_validators` in the header before `height`.
+        pub raw: String,
     }
     pub struct Validator {
         pub id: String,
         pub key: String,
         pub owner: String,
-        pub bond: Micro,
-        /// Weight in the set deciding the next block; 0 if not in it.
+        /// Missing for a past height, where only the set is known.
+        pub bond: Option<Micro>,
+        /// Weight in this set; 0 if bonded but not in it.
         pub weight: Micro,
         pub banned: bool,
+    }
+
+    #[derive(Copy)]
+    pub enum PositionKind {
+        /// Locked by the owner and earning; can be asked back.
+        Stake,
+        Bond,
+        /// On its way back; ready at `ready_ms`.
+        Unbonding,
+    }
+    pub struct Position {
+        pub kind: PositionKind,
+        /// Stake id, validator id or release id: what the matching
+        /// transaction names.
+        pub id: String,
+        pub amount: Micro,
+        pub ready_epoch: Option<u64>,
+        /// Estimate; the chain counts epochs, not hours.
+        pub ready_ms: Option<u64>,
+        /// Stakes only: this epoch's question, with the answer built
+        /// from this node's stored history, ready to be signed.
+        pub duty: Option<Duty>,
+    }
+    pub struct Duty {
+        pub epoch: u64,
+        /// Already answered in this epoch.
+        pub done: bool,
+        pub answer: Option<String>,
+    }
+    pub struct Positions {
+        pub address: String,
+        pub height: u64,
+        pub positions: Vec<Position>,
+        /// Faucet draws so far: the nonce of the next one.
+        pub faucet_turns: u64,
+    }
+
+    /// Proof that a note is unspent in the state of block `height`.
+    pub struct NoteProof {
+        pub id: String,
+        pub height: u64,
+        /// Compare with the header of that block after checking its
+        /// commit; the proof means nothing without that.
+        pub state_root: String,
+        /// Canonical bytes, as hex.
+        pub raw: String,
     }
 
     pub struct Supply {
@@ -199,9 +254,11 @@ api! {
         pub in_notes: Micro,
         pub in_bonds: Micro,
         pub in_stakes: Micro,
+        pub in_private_pool: Micro,
+        pub in_offline: Micro,
         pub insurance: Micro,
-        /// Fees collected and rewards not paid out yet.
-        pub in_transit: Micro,
+        /// Fees collected in the present epoch.
+        pub fees: Micro,
         /// The parts above add up to issued minus burned.
         pub balanced: bool,
     }
@@ -291,7 +348,8 @@ pub fn typescript() -> String {
     )* } }
     emit!(
         TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
-        Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator, Supply,
+        Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
+        PositionKind, Position, Duty, Positions, NoteProof, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
     );
     out

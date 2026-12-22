@@ -68,7 +68,7 @@ impl Rogue {
             .await
     }
     async fn dial_as(&self, n: &Network, alpn: &[u8]) -> Option<Connection> {
-        let at: SocketAddr = n.bound()[0];
+        let at: SocketAddr = n.seed().hosts[0].parse().unwrap();
         let to = EndpointAddr::new(n.id()).with_ip_addr(at);
         timeout(Duration::from_secs(5), self.0.connect(to, alpn))
             .await
@@ -342,4 +342,65 @@ async fn local_network_needs_no_configuration() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eprintln!("found each other on the local network");
+}
+
+/// Payments walk quietly first and still reach everyone. Often enough
+/// the one who tells everyone is not the one who made the payment.
+#[tokio::test(flavor = "multi_thread")]
+async fn payments_start_quietly_and_reach_everyone() {
+    let mut nets: Vec<(Network, Receivers)> = vec![];
+    for k in 1..=6u8 {
+        let mut c = cfg(k);
+        c.seeds = nets.iter().map(|(n, _)| n.seed()).collect();
+        nets.push(start(c).await);
+    }
+    until("mesh", || nets.iter().all(|(n, _)| n.peers().len() == 5)).await;
+    // The last node dialled all others, so it has outbound peers.
+    let (origin, _keep) = nets.pop().unwrap();
+    let me = origin.id();
+    const N: usize = 12;
+    let tasks: Vec<_> = nets
+        .into_iter()
+        .map(|(n, mut r)| {
+            tokio::spawn(async move {
+                let (mut walking, mut told) = (0, vec![]);
+                while told.len() < N {
+                    let m = recv(&mut r.txs).await;
+                    if m.from != n.id() {
+                        n.relay_tx(&m);
+                    }
+                    if m.quiet {
+                        walking += 1;
+                    } else {
+                        told.push(m.from);
+                    }
+                }
+                (walking, told)
+            })
+        })
+        .collect();
+    for i in 0..N {
+        origin.submit_tx(format!("payment {i}").as_bytes()).unwrap();
+    }
+    let (mut walking, mut by_others) = (0, 0);
+    for t in tasks {
+        let (w, told) = t.await.unwrap();
+        walking += w;
+        by_others += told.iter().filter(|p| **p != me).count();
+    }
+    assert!(walking >= N, "every payment walked at least one step");
+    assert!(by_others > 0);
+}
+
+/// A peer that swallows quiet payments only delays them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swallowed_payment_is_told_by_its_maker() {
+    let ((a, mut ra), (b, mut rb)) = pair(1, 2).await;
+    b.submit_tx(b"lost?").unwrap();
+    let first = recv(&mut ra.txs).await;
+    assert!(first.quiet, "and node A now drops it");
+    let _ = a;
+    let m = timeout(Duration::from_secs(25), ra.txs.recv()).await.unwrap().unwrap();
+    assert!(!m.quiet);
+    assert_eq!(recv(&mut rb.txs).await.from, b.id(), "our own node is told too");
 }
