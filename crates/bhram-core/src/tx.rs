@@ -4,12 +4,14 @@
 //! nobody but the signers can change it, and it is what every signer
 //! signs. The block commits to the full bytes, signatures included.
 
+use crate::backup::{BackupKeyPair, BackupPublic, BackupSig};
 use crate::block::Vote;
 use crate::encoding::{put_bytes, put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
-use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
+use crate::keys::{wallet_commit, HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
 use crate::lock::{strictly_ascending, Lock, Unlock};
+use crate::lottery::LotteryKey;
 use crate::params::*;
 use crate::Amount;
 use alloc::{boxed::Box, vec::Vec};
@@ -103,6 +105,8 @@ pub enum TxKind {
     DutyAnswer,
     Stake,
     Unstake,
+    Recover,
+    CancelRecovery,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -120,6 +124,8 @@ impl TxKind {
             Self::DutyAnswer => 7,
             Self::Stake => 8,
             Self::Unstake => 9,
+            Self::Recover => 10,
+            Self::CancelRecovery => 11,
             Self::Module(kind) => kind,
         }
     }
@@ -149,6 +155,7 @@ pub enum Payload {
         validator: OwnerCommit,
         owner: OwnerCommit,
         amount: Amount,
+        lottery_key: LotteryKey,
     },
     /// Start releasing bond money. The ledger requires its owner to sign.
     Unbond {
@@ -166,6 +173,7 @@ pub enum Payload {
     RotateKey {
         validator: OwnerCommit,
         new_validator: OwnerCommit,
+        lottery_key: LotteryKey,
     },
     /// Two votes by one validator that contradict each other, in the
     /// order [`Payload::evidence`] puts them. Carries nothing else: no
@@ -189,6 +197,19 @@ pub enum Payload {
     Unstake {
         id: Hash32,
     },
+    /// Hand everything of a wallet to `new_owner`, with the backup key.
+    /// Takes effect [`RECOVERY_WAIT_MS`] after it enters the chain,
+    /// unless the wallet's normal keys cancel it first.
+    ///
+    /// It spends plain notes of the recovered wallet, only to pay the
+    /// fee and to be unique: all the rest goes back to the same wallet.
+    /// `new_owner` signs, so a mistyped address cannot be the target.
+    Recover(Box<Recovery>),
+    /// Stop a waiting recovery of `owner`, which signs with its normal
+    /// keys.
+    CancelRecovery {
+        owner: OwnerCommit,
+    },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
     /// and the module defines what `body` means.
@@ -201,6 +222,43 @@ pub enum Payload {
         kind: u8,
         body: Vec<u8>,
     },
+}
+
+/// See [`Payload::Recover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    /// [`PublicKeys::normal_hash`] of the wallet's normal keys.
+    pub normal: Hash32,
+    pub backup: BackupPublic,
+    pub new_owner: OwnerCommit,
+    /// By the backup key over the whole transaction, see
+    /// [`Tx::recover`].
+    pub sig: BackupSig,
+}
+impl Recovery {
+    /// The wallet being recovered. Follows from the revealed keys.
+    pub fn owner(&self) -> OwnerCommit {
+        wallet_commit(&self.normal, &self.backup.hash())
+    }
+}
+impl Encode for Recovery {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.normal.encode(out);
+        self.backup.encode(out);
+        self.new_owner.encode(out);
+        self.sig.encode(out);
+    }
+}
+impl Decode for Recovery {
+    const MAX_BYTES: usize = 64 + BackupPublic::MAX_BYTES + BackupSig::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            normal: Decode::decode(r)?,
+            backup: Decode::decode(r)?,
+            new_owner: Decode::decode(r)?,
+            sig: Decode::decode(r)?,
+        })
+    }
 }
 
 impl Payload {
@@ -224,6 +282,8 @@ impl Payload {
             Self::DutyAnswer { .. } => TxKind::DutyAnswer,
             Self::Stake { .. } => TxKind::Stake,
             Self::Unstake { .. } => TxKind::Unstake,
+            Self::Recover(_) => TxKind::Recover,
+            Self::CancelRecovery { .. } => TxKind::CancelRecovery,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -244,8 +304,17 @@ impl Payload {
                 validator, owner, ..
             } => Vec::from([*validator, *owner]),
             Self::RotateKey { new_validator, .. } => Vec::from([*new_validator]),
-            Self::Stake { owner, .. } => Vec::from([*owner]),
+            Self::Stake { owner, .. } | Self::CancelRecovery { owner } => Vec::from([*owner]),
+            Self::Recover(r) => Vec::from([r.new_owner]),
             _ => Vec::new(),
+        }
+    }
+    /// The key a payload registers as a validator.
+    fn new_validator(&self) -> Option<&OwnerCommit> {
+        match self {
+            Self::Bond { validator, .. } => Some(validator),
+            Self::RotateKey { new_validator, .. } => Some(new_validator),
+            _ => None,
         }
     }
     fn is_faucet(&self) -> bool {
@@ -270,10 +339,12 @@ impl Encode for Payload {
                 validator,
                 owner,
                 amount,
+                lottery_key,
             } => {
                 validator.encode(out);
                 owner.encode(out);
                 amount.encode(out);
+                lottery_key.encode(out);
             }
             Self::Unbond { validator, amount } => {
                 validator.encode(out);
@@ -283,9 +354,11 @@ impl Encode for Payload {
             Self::RotateKey {
                 validator,
                 new_validator,
+                lottery_key,
             } => {
                 validator.encode(out);
                 new_validator.encode(out);
+                lottery_key.encode(out);
             }
             Self::Evidence(pair) => {
                 pair.0.encode(out);
@@ -304,6 +377,8 @@ impl Encode for Payload {
                 owner.encode(out);
                 amount.encode(out);
             }
+            Self::Recover(r) => r.encode(out),
+            Self::CancelRecovery { owner } => owner.encode(out),
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -324,6 +399,7 @@ impl Decode for Payload {
                 validator: Decode::decode(r)?,
                 owner: Decode::decode(r)?,
                 amount: Decode::decode(r)?,
+                lottery_key: Decode::decode(r)?,
             },
             3 => Self::Unbond {
                 validator: Decode::decode(r)?,
@@ -335,6 +411,7 @@ impl Decode for Payload {
             5 => Self::RotateKey {
                 validator: Decode::decode(r)?,
                 new_validator: Decode::decode(r)?,
+                lottery_key: Decode::decode(r)?,
             },
             6 => Self::Evidence(Box::new((Decode::decode(r)?, Decode::decode(r)?))),
             7 => Self::DutyAnswer {
@@ -348,6 +425,10 @@ impl Decode for Payload {
             },
             9 => Self::Unstake {
                 id: Decode::decode(r)?,
+            },
+            10 => Self::Recover(Box::new(Decode::decode(r)?)),
+            11 => Self::CancelRecovery {
+                owner: Decode::decode(r)?,
             },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
@@ -371,7 +452,7 @@ impl Encode for Signer {
     }
 }
 impl Decode for Signer {
-    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + HybridSig::BYTES;
+    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + HybridSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             keys: Decode::decode(r)?,
@@ -417,6 +498,41 @@ impl Tx {
             signers: Vec::new(),
         }
     }
+    /// A recovery signed by the backup key. `new_owner` still has to
+    /// [`Tx::sign`] it. `inputs` are plain notes of the lost wallet and
+    /// `returned` is their value less the fee.
+    #[allow(clippy::too_many_arguments)]
+    pub fn recover(
+        network: GenesisHash,
+        normal: Hash32,
+        backup: &BackupKeyPair,
+        new_owner: OwnerCommit,
+        inputs: Vec<TxIn>,
+        returned: Amount,
+        fee: Amount,
+        valid_until: u64,
+    ) -> Result<Self> {
+        let recovery = Recovery {
+            normal,
+            backup: *backup.public(),
+            new_owner,
+            sig: BackupSig::blank(),
+        };
+        let back = TxOut {
+            value: returned,
+            owner: recovery.owner(),
+            lock: None,
+        };
+        let payload = Payload::Recover(Box::new(recovery));
+        let outputs = Vec::from([back]);
+        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until);
+        tx.check_shape(&network)?;
+        let sig = backup.sign(&tx.recovery_digest())?;
+        if let Payload::Recover(r) = &mut tx.payload {
+            r.sig = sig;
+        }
+        Ok(tx)
+    }
     pub fn kind(&self) -> TxKind {
         self.payload.kind()
     }
@@ -434,6 +550,16 @@ impl Tx {
         let mut bytes = Vec::new();
         self.encode_unsigned(&mut bytes);
         TxHash(tagged_hash("tx", &[&bytes]))
+    }
+    /// What the backup key signs: the transaction id as it would be with
+    /// a signature of zeros.
+    fn recovery_digest(&self) -> [u8; 32] {
+        let mut blank = self.clone();
+        blank.signers.clear();
+        if let Payload::Recover(r) = &mut blank.payload {
+            r.sig = BackupSig::blank();
+        }
+        blank.hash().0
     }
     /// Hash of the complete bytes, for the block body.
     pub fn full_hash(&self) -> [u8; 32] {
@@ -575,6 +701,7 @@ impl Tx {
             Payload::RotateKey {
                 validator,
                 new_validator,
+                ..
             } => rule(
                 validator != new_validator,
                 "new validator key equals the old one",
@@ -584,7 +711,29 @@ impl Tx {
                 (1..=MAX_DUTY_ANSWER_BYTES).contains(&answer.len()),
                 "duty answer must be 1 to 4096 bytes",
             ),
-            Payload::Unstake { .. } | Payload::Module { .. } => Ok(()),
+            Payload::Unstake { .. } | Payload::CancelRecovery { .. } | Payload::Module { .. } => {
+                Ok(())
+            }
+            Payload::Recover(r) => {
+                let owner = r.owner();
+                rule(
+                    !r.new_owner.is_zero() && r.new_owner != owner,
+                    "recovery needs a different new owner",
+                )?;
+                rule(
+                    !self.outputs.is_empty()
+                        && self
+                            .outputs
+                            .iter()
+                            .all(|o| o.owner == owner && o.lock.is_none())
+                        && self.inputs.iter().all(|i| i.unlock == Unlock::Key),
+                    "a recovery returns its notes to the same wallet",
+                )?;
+                rule(
+                    self.fee.micro() <= MAX_RECOVERY_FEE_MICRO,
+                    "recovery fee is too high",
+                )
+            }
         }
     }
 
@@ -606,11 +755,22 @@ impl Tx {
             return Err(missing);
         }
         for needed in self.payload.required_signers() {
-            commits.binary_search(&needed).map_err(|_| missing)?;
+            let at = commits.binary_search(&needed).map_err(|_| missing)?;
+            let expected = if self.payload.new_validator() == Some(&needed) {
+                KeyRole::Validator
+            } else {
+                KeyRole::Wallet
+            };
+            if self.signers.get(at).map(|s| s.keys.role()) != Some(expected) {
+                return Err(CoreError::Rule("a signer has the wrong type of key"));
+            }
         }
         let id = self.hash();
         for s in &self.signers {
             s.keys.verify(SigPurpose::Transaction, &id.0, &s.sig)?;
+        }
+        if let Payload::Recover(r) = &self.payload {
+            r.backup.verify(&self.recovery_digest(), &r.sig)?;
         }
         Ok(())
     }

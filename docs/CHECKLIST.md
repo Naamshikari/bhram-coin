@@ -11,7 +11,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | |
 | 6 | drand input to the lottery | ledger | open | |
 | 7 | Quantum beacon slot, on when a live source is proven | ledger | building | |
-| 8 | Slashing, bonds, evidence, no framing | ledger | built | |
+| 8 | Slashing, bonds, evidence, no framing | ledger | building | open fault: a validator restored from an old backup can sign two votes (seed 1000019) |
 | 9 | Zones with main-stake security and reserve | zones | built | |
 | 10 | Old commits pruned, size measured | ledger, node | building | |
 | 11 | Wallet keys Ed25519 + ML-DSA-87, SLH-DSA backup, 7-day cancellable recovery | core, wallet | building | |
@@ -41,8 +41,15 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 35 | Visual identity and motion at studio level, one system everywhere | design | building | |
 | 36 | GitHub builds all installers | desktop | building | |
 | 37 | Independent attack review of every crate | review | open | |
-| 38 | First coin without a faucet: how a real launch starts | ledger | open | needs owner's answer |
+| 38 | First coin without a faucet: the paper's rule (named starting keys, no bond below 100,000 minted, ends by itself at 1,000,000) | ledger | open | |
 | 39 | Old code removed from the PC after his yes on the list | coordinator | open | |
+| 40 | Lottery randomness safe against quantum computers (hash-chain reveals in place of the Ristretto VRF) | core, ledger | open | |
+| 41 | Emergency lock (canary proof of both breaks, or 2/3 validator vote with 24 h notice): only the backup key signs | core, ledger | open | owner said yes 22 Dec |
+| 42 | Recovery wait, takeover and cancel in the ledger; private and offline notes of a recovered wallet | ledger, private, offline | building | |
 
 ## Website rule
 The site describes the finished product in full: no "not built yet", "demo", "test" or "no value" labels. In return the public build is blocked until every feature it describes is `checked` here, so that what it says is true on the day it is published. It never promises price, profit or safety beyond the evidence. The network name shown in the apps comes from the node.
+
+## Order of work (owner, 22 Dec)
+Build first at normal effort. The deepest effort is kept for: reading the whole system for faults and loopholes, and the next round of invention. Reviewers never review their own work, and a finding counts only with a running example.
+Agreed 22 Dec: a small design check at the deepest effort in the middle (private proof, both inventions, consensus), then six attack teams at the end (forge coins, steal, stop the network, break privacy, cheat offline, break the language), fixes, the same attacks again, then the invention round.

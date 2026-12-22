@@ -21,7 +21,11 @@ fuzz_target!(|data: &[u8]| {
         }
         1 => drop(canonical::<Block>(bytes)),
         2 => drop(canonical::<Vote>(bytes)),
-        3 => drop(canonical::<Commit>(bytes)),
+        3 => {
+            canonical::<Commit>(bytes);
+            canonical::<CommitSigs>(bytes);
+            canonical::<TxProof>(bytes);
+        }
         4 => {
             if let Some(p) = canonical::<BodyProof>(bytes) {
                 let _ = p.verify(&Hash32::ZERO);
