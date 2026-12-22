@@ -140,10 +140,14 @@ class Http(b.NodeLink):
 
 class Person:
     def __init__(self, base, genesis):
-        self.store, self.link = Store(), Http(base)
+        self.store, self.link, self.w_genesis = Store(), Http(base), genesis
         self.w = b.PhoneWallet(self.store, self.link, genesis)
         self.address = self.w.create(CODE).address
         self.w.offline()
+    def twin(self):
+        """A thief's second phone: every byte of this one, opened again."""
+        s = Store(); s.data = dict(self.store.data); link = Http(self.link.base); link.up = False
+        w = b.PhoneWallet(s, link, self.w_genesis); w.unlock(CODE); w.offline(); return w
     def act(self, action):
         p = self.w.confirm(self.w.prepare(action).draft)
         end = time.time() + 90
@@ -224,6 +228,13 @@ class RealLedger(unittest.TestCase):
             self.assertEqual((far(40), far(900), far(40, False), far(40, True, b.RangingKey.UNKNOWN), giver.how_far(None)),
                 (b.HowFar.NEAR, b.HowFar.FAR, b.HowFar.NOT_CHECKED, b.HowFar.NOT_CHECKED, b.HowFar.NOT_CHECKED))
             with self.assertRaises(b.PhoneError): giver.give()  # they have not said yes
+            # Is there a second phone with this note? The giver's own stays
+            # silent, a stranger's too, a copy of it gives itself away.
+            q = taker.nearby_question(); self.assertEqual((len(q), giver.nearby_question()), (48, None))
+            self.assertEqual((a.w.nearby_reply(q), c.w.nearby_reply(q), a.w.nearby_reply(b"junk")), (None, None, None))
+            twin = a.twin(); r = twin.nearby_reply(q)
+            self.assertFalse(taker.nearby_is_copy(r[:-1])); self.assertFalse(taker.meeting().warned)
+            self.assertTrue(taker.nearby_is_copy(r)); self.assertTrue(taker.meeting().warned)
             if seed == 1:
                 taker.decide(False); until(lambda e: any(x.is_refused() for x in e[0]))
                 self.assertEqual(a.w.offline().notes[0].role, b.NoteRole.READY)

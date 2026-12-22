@@ -16,6 +16,7 @@ use bhram_core::{Address, Amount, Decode, Encode, GenesisHash, Hash32, KeyPair, 
 use bhram_ledger::ValidatorSet;
 use bhram_offline::ledger::KnownValidators;
 use bhram_offline::module::Call;
+use bhram_offline::nearby::{self, Answer, Ask, Nearby};
 use bhram_offline::number::Ladder;
 use bhram_offline::proximity::{self, Distance, Ranging};
 use bhram_offline::session::{self, Hello, Invite, Message, Session, Waiting};
@@ -31,6 +32,7 @@ const KEEP_MS: u64 = 60 * 24 * 3_600_000;
 const MAX_ENTRIES: usize = 512;
 /// An invitation is good for this long.
 const WINDOW_MS: u64 = 5 * 60_000;
+const MAX_OWN_ASKS: usize = 32;
 
 fn off(e: bhram_offline::Error) -> WalletError { WalletError::NotAllowed(e.to_string()) }
 fn broken() -> WalletError { WalletError::BadFile("the offline data of this device is damaged") }
@@ -197,6 +199,9 @@ pub struct Phone {
     pub(crate) disk: Option<[u8; 32]>,
     talk: Option<Talk>,
     chip: Option<Box<dyn ChipSigner>>,
+    /// Questions about notes this device offered itself. It never answers
+    /// those: it would call itself a second phone.
+    own_asks: Vec<Ask>,
 }
 
 /// Collects the journal; the caller writes the file before anything that
@@ -211,7 +216,7 @@ impl Phone {
         let journal = Journal::new(key.commit());
         let data = Data { version: VERSION, seed: hex::encode(*seed), journal: put(&journal), made: vec![], got: vec![],
             sets: vec![], synced_ms: 0, flagged: vec![], flags_after: None };
-        Ok(Self { genesis, key, journal, data, disk: None, talk: None, chip: None })
+        Ok(Self { genesis, key, journal, data, disk: None, talk: None, chip: None, own_asks: vec![] })
     }
 
     pub fn load(genesis: GenesisHash, plain: &[u8], disk: [u8; 32]) -> Result<Self> {
@@ -221,7 +226,7 @@ impl Phone {
         let key = device_key(seed.as_slice().try_into().map_err(|_| broken())?)?;
         let journal: Journal = read(&data.journal)?;
         if journal.diary().device != key.commit() { return Err(broken()); }
-        Ok(Self { genesis, key, journal, data, disk: Some(disk), talk: None, chip: None })
+        Ok(Self { genesis, key, journal, data, disk: Some(disk), talk: None, chip: None, own_asks: vec![] })
     }
 
     pub fn save(&mut self) -> Result<Zeroizing<Vec<u8>>> {
@@ -380,6 +385,8 @@ impl Phone {
         let (hello, mut s) = session::hello(&self.genesis, &self.key, &i, &Zeroizing::new(random::<80>()?)).map_err(off)?;
         let offer = s.seal(&Message::Offer { held: Box::new(held), relay: None, warned: false }).map_err(off)?;
         let v = JoinView { to, amount: value, words: s.words(), note };
+        if self.own_asks.len() >= MAX_OWN_ASKS { self.own_asks.remove(0); }
+        self.own_asks.push(s.ask(&Hash32(note.0)));
         self.talk = Some(Talk::Giver { s: Box::new(s), made: note, agreed: false });
         Ok((v, vec![hello.to_bytes(), offer]))
     }
@@ -480,6 +487,31 @@ impl Phone {
     }
 
     pub fn hang_up(&mut self) { self.talk = None; }
+
+    // ---- a second phone with the same note ----
+
+    /// Receiver, once there is an offer: ask this into the room.
+    pub fn nearby_question(&self) -> Option<Vec<u8>> {
+        match &self.talk { Some(Talk::Receiver { s, offer: Some(h), .. }) => Some(s.ask(&h.note.lot.id).to_bytes()), _ => None }
+    }
+    /// Any phone: what to say to such a question. None: not about a note
+    /// made here, or asked by the very person this device gives it to.
+    pub fn nearby_reply(&self, question: &[u8]) -> Result<Option<Vec<u8>>> {
+        let Ok(ask) = Ask::from_bytes(question) else { return Ok(None) };
+        if self.own_asks.contains(&ask) { return Ok(None); }
+        // Also for a note that was already given: whoever offers it now has
+        // a copy.
+        let Some(l) = self.data.made.iter().filter_map(lot_of).find(|l| ask.is_about(&l.id)) else { return Ok(None) };
+        Ok(Some(nearby::answer(&l.id, &ask, random::<16>()?, &self.key).map_err(off)?.to_bytes()))
+    }
+    /// Receiver: does this answer prove that another phone holds the
+    /// giver's key for this note?
+    pub fn nearby_is_copy(&self, answer: &[u8]) -> bool {
+        let (Some(Talk::Receiver { s, offer: Some(h), .. }), Ok(a)) = (&self.talk, Answer::from_bytes(answer)) else { return false };
+        let id = &h.note.lot.id;
+        nearby::judge(id, &s.ask(id), &s.giver, &s.givers_phone, &[a]) == Nearby::SecondPhone
+    }
+
     fn session(&self) -> Option<&Session> {
         match &self.talk { Some(Talk::Giver { s, .. } | Talk::Receiver { s, .. }) => Some(s), _ => None }
     }

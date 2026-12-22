@@ -242,6 +242,16 @@ impl Talk {
         });
         Ok(match self.wallet.w()?.offline_how_far(r) { Distance::Near => HowFar::Near, Distance::Far => HowFar::Far, Distance::NotChecked => HowFar::NotChecked })
     }
+    /// Receiver, after `Met`: 48 bytes to ask into the room, whether another
+    /// phone holds the same note. For a radio that reaches every phone near.
+    pub fn nearby_question(&self) -> Result<Option<Vec<u8>>> { Ok(self.wallet.w()?.offline_nearby_question()) }
+    /// Receiver: what a phone near here said to it. True: there is a second
+    /// phone with this note, do not take it. False proves nothing.
+    pub fn nearby_is_copy(&self, answer: Vec<u8>) -> Result<bool> {
+        let copy = self.wallet.w()?.offline_nearby_is_copy(&answer);
+        if copy { if let Some(m) = self.lock()?.meeting.as_mut() { m.warned = true; } }
+        Ok(copy)
+    }
     /// Ends it. What was given stays given.
     pub fn stop(&self) -> Result<()> {
         let mut i = self.lock()?;

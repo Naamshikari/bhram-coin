@@ -121,6 +121,10 @@ impl PhoneWallet {
         Ok(block_on(self.w()?.import_backup(&file, &b, &n))?.address)
     }
 
+    /// Any open wallet, also one that is not paying right now: the answer to
+    /// a question another phone asked into the room. None: say nothing.
+    pub fn nearby_reply(&self, question: Vec<u8>) -> Result<Option<Vec<u8>>> { Ok(self.w()?.offline_nearby_reply(&question)?) }
+
     // ---- looking ----
     pub fn balance(&self) -> Result<WalletBalance> { Ok(self.w()?.balance()?.into()) }
     pub fn payments(&self) -> Result<Vec<WalletPayment>> { Ok(all(self.w()?.payments()?)) }
