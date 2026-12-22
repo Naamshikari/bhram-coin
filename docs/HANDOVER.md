@@ -11,5 +11,21 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 - Worktree /home/claude/v2wt/<branch>, own branch only, commit small and often (a stop can come at any time), merge main and the branches you build on, never push, never touch the owner's computers, contact nobody outside. The coordinator merges, pushes and talks to the owner.
 - Machine: 2 CPUs, 7 GB, about 14 workers. RUSTUP_TOOLCHAIN=stable, cargo -j 1, CARGO_INCREMENTAL=0, target dir /home/claude/tgt2/<branch>, own scratch subfolder. Write and think first, compile rarely, no long sweeps here: those go to .github/workflows/heavy-tests.yml, started by the coordinator. Do not work around blocked hosts.
 - Never stop other workers' processes. Clean up your own.
-- Talk to other workers by agent id with SendMessage for interface points only; ids are in docs/HANDOVER.md once filled in.
+- Talk to other workers by agent id with SendMessage for interface points only; ids are at the end of this file.
 - Final report 400 words or fewer: what works with the test that proves it, what does not, what you did not verify.
+
+## Workers
+| Part | Branches | id |
+|---|---|---|
+| Chain (core, ledger, consensus, zones) | core, ledger | affc70449b9ce1e9e |
+| Node, network, API | nodes | a31f54a2cfb4730d6 |
+| Wallet, CLI | money | a09aae71d2539d4f0 |
+| Desktop, installers, workflows | desktop | a3b738a03864a1d3e |
+| Private pool, compression | private, fold | ab405dc00f4fb2696 |
+| Offline, self-naming, island | offline, selfname, island | ac14c831e7c2039f4 |
+| Language | lang | a472fe06694c37d19 |
+| Design, public site | design | ae634d6bdff417646 |
+| Web wallet, phone apps | web | ad9d0f1154c5402f4 |
+| Tor, Nym | privnet | a023fa3699e51f317 |
+| Online invention | beyond | a764d5b707571ec89 |
+| Offline invention | beyond-offline | abb4276e57e582cb4 |
