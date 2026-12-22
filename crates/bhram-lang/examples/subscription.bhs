@@ -15,7 +15,11 @@ contract Subscription {
   state { taken: Int }
   holds { budget: Coin<BHRAM> }
 
+  // Otherwise `cancel` would count one payment twice, and be refused.
+  invariant customer != shop;
+
   create(customer: Key, shop: Key, price: Amount<BHRAM>, period: Int, budget: Coin<BHRAM>)
+    needs customer != shop
     needs price > 0.0 BHRAM
     needs period >= 1 hours
   {

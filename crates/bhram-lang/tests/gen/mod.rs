@@ -73,6 +73,7 @@ struct Gen<'r> {
     loops: u32,
     /// Coins below this place must stay as they are.
     floor: usize,
+    promises: bool,
     funcs: Vec<(String, Vec<&'static str>, &'static str)>,
     out: String,
 }
@@ -89,6 +90,10 @@ const HEAD: &str = r#"
 "#;
 
 pub fn program(r: &mut Rng) -> String {
+    with_promises(r, false)
+}
+/// With `promises`, actions promise random things that are often false.
+pub fn with_promises(r: &mut Rng, promises: bool) -> String {
     let mut g = Gen {
         r,
         vars: vec![],
@@ -98,6 +103,7 @@ pub fn program(r: &mut Rng) -> String {
         action: false,
         loops: 0,
         floor: 0,
+        promises,
         funcs: vec![],
         out: format!("language 1;\nuse std.math;\ncontract Random<X> {{{HEAD}"),
     };
@@ -260,6 +266,21 @@ impl Gen<'_> {
         if self.r.chance(30) {
             self.out
                 .push_str("    ensures supply(G) >= value(h3) or old(supply(G)) > supply(G)\n");
+        }
+        if self.promises {
+            // Only names that still mean something at the end.
+            let old = std::mem::take(&mut self.vars);
+            self.vars = old
+                .iter()
+                .filter(|v| v.name.starts_with(['s', 't']))
+                .cloned()
+                .collect();
+            let (a, b) = (self.expr("Bool", 2), self.expr("Int", 2));
+            let (c, d) = (self.expr("Int", 1), self.expr("Amount<X>", 1));
+            self.vars = old;
+            self.out.push_str(&format!(
+                "    ensures {a}\n    ensures {b} >= old({c})\n    ensures value(h2) >= {d} or s1 == old(s1)\n    ensures value(h1) >= old(value(h1))\n"
+            ));
         }
         self.out.push_str("  {\n");
         for _ in 0..1 + self.r.below(9) {
