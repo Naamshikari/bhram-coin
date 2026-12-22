@@ -240,7 +240,7 @@ class RealLedger(unittest.TestCase):
         with self.assertRaises(b.PhoneError): carry(again, other, [(1400, 0)], rng)(lambda e: e[0])
         # Back online: it settles by itself.
         c.link.up = True; c.w.sync()
-        self.assertEqual(c.w.settle_offline(), 1); self.assertEqual(c.w.settle_offline(), 0)
+        self.assertEqual(c.w.settle_offline(False), b.Settled(sent=1, waiting=0)); self.assertEqual(c.w.settle_offline(False), b.Settled(sent=0, waiting=0))
         end = time.time() + 60
         while c.w.offline().notes[0].state != b.PaymentState.SETTLING:
             self.assertLess(time.time(), end); c.w.sync(); time.sleep(0.3)

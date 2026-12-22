@@ -72,8 +72,10 @@ pub fn android_evidence(chain: Vec<Vec<u8>>) -> Result<Vec<u8>> {
 #[uniffi::export]
 impl PhoneWallet {
     /// Call after every unlock on a phone with a registered chip key.
+    /// It signs only for notes that were made with it.
     pub fn use_chip(&self, chip: Option<Arc<dyn SecurityChip>>) -> Result<()> {
-        Ok(block_on(self.w()?.set_chip(chip.map(|c| Box::new(Signer(c)) as Box<dyn ChipSigner>)))?)
+        *self.chip.lock().map_err(crate::broken)? = chip;
+        Ok(block_on(self.w()?.set_chip(self.signer()?))?)
     }
     /// The 32 bytes the chip's evidence must contain. Changes every epoch.
     pub fn chip_challenge(&self) -> Result<Vec<u8>> {
@@ -87,6 +89,12 @@ impl PhoneWallet {
         let (me, device) = (w.info()?.address, block_on(w.offline_info())?.device);
         let s = Subject { genesis: self.genesis, owner: owner(&me)?, device: owner(&device)?, epoch: now.epoch, now_ms: 0 };
         Ok(s.challenge(now.epoch).to_vec())
+    }
+}
+
+impl PhoneWallet {
+    pub(crate) fn signer(&self) -> Result<Option<Box<dyn ChipSigner>>> {
+        Ok(self.chip.lock().map_err(crate::broken)?.clone().map(|c| Box::new(Signer(c)) as Box<dyn ChipSigner>))
     }
 }
 

@@ -35,6 +35,8 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
         if (ask == "accept") sum("Ask for it", "They need a prepared note of exactly this amount.") { Over.Hand(it) }
 
         Section("Notes")
+        if (s.waiting > 0) { Text(if (s.waiting == 1) "One received note waits to be settled." else "${s.waiting} received notes wait to be settled."); Problem(problem)
+            Buttons { Primary("Settle now") { activity.askOwner("Settle what you received", null) { r -> r.fold({ app.model.settleNow(app.onMain { x -> x.onFailure { problem = words(it) } }) }, { problem = it.message }) } } } }
         if (o.notes.isEmpty()) Soft("None.")
         for (n in o.notes) Line(name(n), under(n), money(n.value), n.contested, if (n.role == NoteRole.READY && n.state == PaymentState.DRAFT) ({
             nav.open(Over.Confirm("Take the note back", WalletAction.OfflineClaim(n.id), emptyList(), "The coins return after the six hours every note waits.", "Take back")) }) else null)

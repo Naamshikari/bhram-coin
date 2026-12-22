@@ -264,6 +264,6 @@ test("the build for real use contains no demo wallet and says the wallet is miss
   if (existsSync(join(root, "../../crates/bhram-wallet-wasm/Cargo.toml"))) return; // the real wallet has its own test
   const real = await serve(join(root, "dist")), ctx = await browser.newContext({ serviceWorkers: "block" }), page = await ctx.newPage();
   await page.goto(real.url + "/wallet/");
-  await page.getByText("not part of this site yet").waitFor();
+  await page.getByText("built without the wallet program").waitFor();
   await ctx.close(); real.close();
 });

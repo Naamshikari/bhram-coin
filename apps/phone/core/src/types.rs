@@ -16,9 +16,32 @@ impl From<Presence> for PhonePresence {
 pub struct WalletInfo { pub address: String,
     /// For private payments, about 2,500 letters. None: no pool here.
     pub private_address: Option<String>,
-    pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64 }
+    pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64,
+    /// Somebody uses the backup key to take this wallet over. Show it on
+    /// every screen.
+    pub taken_over: Option<Takeover> }
 impl From<wallet::Info> for WalletInfo {
-    fn from(i: wallet::Info) -> Self { Self { address: i.address, private_address: i.private_address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms } }
+    fn from(i: wallet::Info) -> Self { Self { address: i.address, private_address: i.private_address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms, taken_over: i.taken_over.map(Into::into) } }
+}
+
+/// `Nothing`: not on chain yet, or cancelled. `Waiting`: the seven days are
+/// running. `InForce`: the new owner holds every right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TakeoverState { Nothing, Waiting, InForce }
+/// One wallet passing to another by its backup key.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Takeover {
+    pub address: String, pub state: TakeoverState, pub new_owner: Option<String>, pub at_ms: Option<u64>,
+    /// This wallet can sign for it now.
+    pub mine: bool,
+    /// Its ordinary money, not brought here yet.
+    pub left: u64,
+}
+impl From<wallet::RecoveryView> for Takeover {
+    fn from(r: wallet::RecoveryView) -> Self {
+        let state = match r.state { wallet::RecoveryState::None => TakeoverState::Nothing, wallet::RecoveryState::Waiting => TakeoverState::Waiting, wallet::RecoveryState::InForce => TakeoverState::InForce };
+        Self { address: r.address, state, new_owner: r.new_owner, at_ms: r.at_ms, mine: r.mine, left: r.left }
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -27,11 +50,15 @@ pub struct WalletBalance {
     /// In the private pool.
     pub private: u64,
     pub pending: u64, pub staked: u64, pub bonded: u64, pub unbonding: u64, pub locked: u64,
+    /// Of wallets taken over; `Collect` brings it here.
+    pub recovered: u64,
+    /// Was this wallet's, but its rights passed to a new owner.
+    pub passed_on: u64,
     /// Claimed by the node without proof. Cannot be spent.
     pub reported: u64,
 }
 impl From<wallet::Balance> for WalletBalance {
-    fn from(b: wallet::Balance) -> Self { Self { available: b.available, private: b.private, pending: b.pending, staked: b.staked, bonded: b.bonded, unbonding: b.unbonding, locked: b.locked, reported: b.reported } }
+    fn from(b: wallet::Balance) -> Self { Self { available: b.available, private: b.private, pending: b.pending, staked: b.staked, bonded: b.bonded, unbonding: b.unbonding, locked: b.locked, recovered: b.recovered, passed_on: b.passed_on, reported: b.reported } }
 }
 
 /// A budget: `to` may take up to `limit` per period.
@@ -62,6 +89,10 @@ pub enum WalletAction {
     OfflineMake { amount: u64 },
     /// Settle a received note, or take back one that was never given.
     OfflineClaim { note: String },
+    /// Stop somebody from taking this wallet over.
+    CancelRecovery,
+    /// Bring the ordinary money of a wallet taken over here.
+    Collect { from: String },
     Cancel { payment: String },
     Faucet { amount: u64 },
 }
@@ -87,6 +118,8 @@ impl TryFrom<WalletAction> for Action {
             WalletAction::OfflineRegister { evidence } => Self::OfflineRegister { evidence: evidence.map(|e| bhram_core::hash::to_hex(&e)) },
             WalletAction::OfflineMake { amount } => Self::OfflineMake { amount },
             WalletAction::OfflineClaim { note } => Self::OfflineClaim { note: id(&note)? },
+            WalletAction::CancelRecovery => Self::CancelRecovery {},
+            WalletAction::Collect { from } => Self::Collect { from },
             WalletAction::Cancel { payment } => Self::Cancel { payment: id(&payment)? },
             WalletAction::Faucet { amount } => Self::Faucet { amount },
         })
@@ -148,9 +181,12 @@ impl From<model::Payment> for WalletPayment {
             Action::OfflineRegister { .. } => ("offline_register", None),
             Action::OfflineMake { .. } => ("offline_make", None),
             Action::OfflineClaim { .. } => ("offline_claim", None),
+            Action::CancelRecovery {} => ("cancel_recovery", None),
+            Action::Collect { from } => ("collect", Some(from.clone())),
+            Action::Recover { from } => ("recover", Some(from.clone())),
             Action::Cancel { .. } => ("cancel", None),
         };
-        let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount } | Action::OfflineWithdraw { amount } => *amount, a => a.amount() };
+        let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount, .. } | Action::OfflineWithdraw { amount } => *amount, a => a.amount() };
         let state = PaymentState::from(&p.status);
         let (height, time_ms) = match p.status { Status::Final { height, time_ms } => (Some(height), time_ms), _ => (None, p.created_ms) };
         Self { id: p.id.to_string(), kind: kind.into(), to, amount, fee: p.fee, state, height, time_ms, sends: p.sends, node_said: p.node_said }
@@ -200,7 +236,9 @@ pub struct MoneyRequest { pub to: String, pub private: bool, pub amount: Option<
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct SyncResult { pub height: u64,
     /// Why private or offline money could not be refreshed. The rest was.
-    pub private_error: Option<String>, pub offline_error: Option<String> }
+    pub private_error: Option<String>, pub offline_error: Option<String>,
+    /// Why nobody could say whether a recovery is running.
+    pub recovery_error: Option<String> }
 
 /// `dark`: row by row, true is dark.
 #[derive(Clone, Debug, uniffi::Record)]

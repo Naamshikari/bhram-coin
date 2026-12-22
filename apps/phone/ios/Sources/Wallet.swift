@@ -3,7 +3,7 @@ import SwiftUI
 /// A page above the tabs.
 enum Over: Hashable {
     case send(MoneyRequest?, hidden: Bool), receive(hidden: Bool), entry(String), confirm(Ask), hand(UInt64?)
-    case budgets, backup, node, code, history, about
+    case budgets, backup, node, code, history, recovery, about
 }
 /// Something to be signed, with what the person should know before.
 struct Ask: Hashable {
@@ -38,12 +38,13 @@ struct WalletView: View {
                     case .entry(let id): EntryView(id: id)
                     case .confirm(let a): ConfirmView(ask: a)
                     case .hand(let amount): HandView(amount: amount).navigationBarBackButtonHidden()
-                    case .budgets: BudgetsView(); case .backup: BackupView(); case .node: NodeView(); case .code: CodeView(); case .history: HistoryView(); case .about: AboutView()
+                    case .budgets: BudgetsView(); case .backup: BackupView(); case .node: NodeView(); case .code: CodeView(); case .history: HistoryView(); case .recovery: RecoveryPage(); case .about: AboutView()
                     }
                 }.toolbarBackground(C.void, for: .navigationBar)
             }
         }
         .tint(C.bone).environmentObject(nav)
+        .safeAreaInset(edge: .top, spacing: 0) { Alarm(t: model.shown.view?.info.takenOver) { nav.path = [.confirm(Ask(title: "Stop the recovery", action: .cancelRecovery, note: "The recovery ends at once. Whoever started it has your 24 words and can start again, so move your coins to a new wallet afterwards.", verb: "Stop it now"))] } }
         .overlay(alignment: .bottom) { if let t = nav.said { Plain(t).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(C.field).padding(.bottom, 50).task(id: t) { try? await Task.sleep(for: .seconds(5)); nav.said = nil } } }
         .simultaneousGesture(TapGesture().onEnded { model.touch() })
         .onChange(of: home.link, initial: true) { _, l in

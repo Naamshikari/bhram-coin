@@ -46,6 +46,8 @@ pub struct PhoneWallet {
     network: String,
     pub(crate) genesis: bhram_core::GenesisHash,
     pub(crate) link: Link,
+    /// What the app gave us; the wallet forgets it when it is locked.
+    pub(crate) chip: Mutex<Option<Arc<dyn crate::SecurityChip>>>,
 }
 
 impl PhoneWallet {
@@ -65,7 +67,7 @@ impl PhoneWallet {
         let rules = Bhram::new(g);
         let network = rules.network().to_string();
         let link = Link(node);
-        Ok(Self { inner: Mutex::new(Wallet::new(Store(store), HttpChain::new(link.clone(), g), rules, SystemClock)), network, genesis: g, link })
+        Ok(Self { inner: Mutex::new(Wallet::new(Store(store), HttpChain::new(link.clone(), g), rules, SystemClock)), network, genesis: g, link, chip: Mutex::new(None) })
     }
     pub fn network(&self) -> String { self.network.clone() }
 
@@ -131,7 +133,7 @@ impl PhoneWallet {
     // ---- network ----
     pub fn sync(&self) -> Result<SyncResult> {
         let r = block_on(self.w()?.sync())?;
-        Ok(SyncResult { height: r.height, private_error: r.private_error, offline_error: r.offline_error })
+        Ok(SyncResult { height: r.height, private_error: r.private_error, offline_error: r.offline_error, recovery_error: r.recovery_error })
     }
     /// Forget what was read from the chain and read it again.
     pub fn resync(&self) -> Result<u64> { Ok(block_on(self.w()?.resync())?.height) }
@@ -143,6 +145,17 @@ impl PhoneWallet {
     pub fn max_sendable(&self) -> Result<u64> { Ok(self.w()?.max_sendable()?) }
     /// The most one private payment can carry.
     pub fn max_private(&self) -> Result<u64> { Ok(self.w()?.max_private()?) }
+
+    // ---- recovery with the backup key ----
+    /// Works out taking over the wallet of these words. Confirm it like any
+    /// other preview. That wallet needs a little public money for the fee.
+    pub fn prepare_recovery(&self, words: String) -> Result<PaymentPreview> {
+        let w = Zeroizing::new(words);
+        let s = Secret::from_words(&w)?;
+        Ok(block_on(self.w()?.prepare_recovery(s))?.into())
+    }
+    /// Look for rights another wallet passed to this one.
+    pub fn adopt(&self, address: &str) -> Result<()> { Ok(block_on(self.w()?.adopt(address))?) }
 
     // ---- requests ----
     pub fn valid_address(&self, text: &str) -> Result<bool> { Ok(self.w()?.protocol().valid_address(text)) }

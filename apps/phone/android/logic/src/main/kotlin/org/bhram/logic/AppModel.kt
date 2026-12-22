@@ -15,6 +15,8 @@ data class AppState(
     /** Null until a node has answered since the wallet was opened. */
     val height: ULong? = null,
     val trouble: String? = null,
+    /** Received notes whose settlement needs the chip, so the owner. */
+    val waiting: Int = 0,
 )
 
 /** What a person reads when something went wrong. */
@@ -96,13 +98,16 @@ class AppModel(
         sent
     }, done)
 
+    /** After the owner showed himself: the chip signs what is waiting. */
+    fun settleNow(done: (Result<Unit>) -> Unit) = run({ it.settleOffline(true); set(state.copy(waiting = 0)); read() }, done)
+
     private fun refresh() {
         val trouble = if (node.address == null) "Choose a node to see your coins." else try {
             val r = wallet.sync(); wallet.resend(false)
             set(state.copy(height = r.height))
-            if (r.offlineError == null) wallet.settleOffline()
+            if (r.offlineError == null) set(state.copy(waiting = wallet.settleOffline(false).waiting.toInt()))
             if (System.nanoTime() - accountAt > ACCOUNT_NS || accountAt == 0L) { set(state.copy(account = wallet.offlineAccount())); accountAt = System.nanoTime() }
-            r.privateError ?: r.offlineError
+            r.recoveryError?.let { "Nobody could say whether a recovery of this wallet is running: $it" } ?: r.privateError ?: r.offlineError
         } catch (e: Exception) { words(e) }
         try { read(); set(state.copy(trouble = trouble)) } catch (e: Exception) { set(state.copy(trouble = words(e))) }
     }

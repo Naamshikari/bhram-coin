@@ -7,8 +7,9 @@
 //! `BHRAM_DEVNET_DAYS_AGO=n` lets its clock start n days in the past;
 //! `POST /test/today {}` jumps to the present. So a test can have an offline
 //! account that is older than seven days.
+use bhram_core::keys::KeyRole;
 use bhram_core::*;
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, Receipt, ValidatorSet};
+use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, Receipt, ValidatorSet};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const EPOCH_MS: u64 = 3_600_000;
 struct Net {
-    key: KeyPair, genesis: Genesis, ledger: Ledger, blocks: Vec<(Block, Commit)>,
+    key: KeyPair, leads: ChainSecret, genesis: Genesis, ledger: Ledger, blocks: Vec<(Block, Commit)>,
     sets: Vec<ValidatorSet>, receipts: Vec<Receipt>, pool: Vec<Tx>, drop: u64, posts: Vec<String>,
     /// How far its clock is behind.
     behind: u64,
@@ -30,25 +31,26 @@ fn modules() -> Vec<Arc<dyn bhram_ledger::Module>> {
 
 impl Net {
     fn new(behind: u64) -> Self {
-        let key = KeyPair::from_seed(&[100; 32]).unwrap();
+        let key = KeyPair::from_seed(&[100; 32], KeyRole::Validator).unwrap();
+        let leads = key.leader_chain(1, 1);
         let time_ms = now() - behind - 10_000;
-        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, time_ms, epoch_ms: EPOCH_MS,
-            validators: vec![GenesisValidator { keys: key.public().clone(), lottery_key: key.lottery_key(), owner: key.commit() }] };
+        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, outside: 0, time_ms, epoch_ms: EPOCH_MS,
+            validators: vec![GenesisValidator { keys: key.public().clone(), chain: *leads.public(), owner: key.commit() }] };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
-        Self { key, genesis, ledger, blocks: vec![], sets, receipts: vec![], pool: vec![], drop: 0, posts: vec![], behind }
+        Self { key, leads, genesis, ledger, blocks: vec![], sets, receipts: vec![], pool: vec![], drop: 0, posts: vec![], behind }
     }
     /// `always`: also without payments, so that the chain's clock moves.
     fn mine(&mut self, always: bool) {
         if self.pool.is_empty() && !always { return; }
         let pool = std::mem::take(&mut self.pool);
-        let last = self.blocks.last().map(|b| b.1.clone());
-        let lottery = self.key.lottery_prove(&self.ledger.lottery_message()).unwrap();
-        let Some(b) = self.ledger.build_block(now() - self.behind, self.key.commit(), lottery, last, &pool).unwrap().0 else { return };
+        let (last, sigs) = self.blocks.last().map(|b| b.1.split()).unzip();
+        let reveal = self.leads.reveal(self.ledger.height() + 1).unwrap();
+        let Some(b) = self.ledger.build_block(now() - self.behind, self.key.commit(), reveal, None, last, &pool).unwrap().0 else { return };
         let (h, g) = (b.header.height, self.ledger.genesis_hash());
         let vote = Vote::sign(&self.key, &g, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap();
         let commit = Commit::from_votes(h, 0, b.hash(), vec![vote]).unwrap();
-        self.receipts.push(self.ledger.apply_block(&b).unwrap());
+        self.receipts.push(self.ledger.apply_block(&b, Parent::Signed(sigs.as_ref())).unwrap());
         self.sets.push((*self.ledger.validators_at(h + 1).unwrap()).clone());
         self.blocks.push((b, commit));
     }
@@ -157,17 +159,23 @@ impl Net {
                 if let Some(x) = q.get("after") { f.retain(|i| i.0.as_str() > *x); }
                 json!({ "flags": f.iter().take(limit).map(|(k, w)| json!({ "key": k, "who": w })).collect::<Vec<_>>(), "next": null })
             }
+            ["address", a, "recovery"] => {
+                let me = a.parse::<Address>().ok()?.commit();
+                json!({ "address": a, "height": l.height(), "heir": Address(l.heir(&me)).to_string(), "raw": hx(&l.prove_recovery(&me)?) })
+            }
             ["address", a, "positions"] => {
                 let me = a.parse::<Address>().ok()?.commit();
-                let ready = |e: u64| self.genesis.time_ms + e * EPOCH_MS;
+                // The later of the two waits, as a node estimates it.
+                let ready = |(e, ms): (u64, u64)| ms.max(self.genesis.time_ms + e * EPOCH_MS);
                 let mut p = vec![];
                 for s in l.stake_info().into_iter().filter(|s| s.owner == me) {
-                    p.push(json!({ "id": s.id.to_string(), "kind": if s.ready_epoch.is_some() { "unbonding" } else { "stake" },
-                        "amount": s.amount.to_string(), "ready_ms": s.ready_epoch.map(ready) }));
+                    p.push(json!({ "id": s.id.to_string(), "kind": if s.ready.is_some() { "unbonding" } else { "stake" },
+                        "amount": s.amount.to_string(), "ready_ms": s.ready.map(ready) }));
                 }
                 for v in l.validator_info().into_iter().filter(|v| v.owner == me) {
-                    if v.bond > 0 { p.push(json!({ "id": v.id.to_string(), "kind": "bond", "amount": v.bond.to_string() })); }
-                    for (id, amount, e) in v.unbonding { p.push(json!({ "id": id.to_string(), "kind": "unbonding", "amount": amount.to_string(), "ready_ms": ready(e) })); }
+                    if v.bond > 0 { p.push(json!({ "id": v.id.to_string(), "kind": "bond", "amount": v.bond.to_string(),
+                        "chain": { "number": v.chain.number, "first_height": v.chain.first_height } })); }
+                    for u in v.unbonding { p.push(json!({ "id": u.id.to_string(), "kind": "unbonding", "amount": u.amount.to_string(), "ready_ms": ready((u.ready_epoch, u.ready_ms)) })); }
                 }
                 json!({ "positions": p, "faucet_turns": l.faucet_count(&me) })
             }

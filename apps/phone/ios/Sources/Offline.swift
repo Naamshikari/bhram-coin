@@ -35,6 +35,8 @@ struct OfflineTab: View {
             if !fresh { Small("Go online first. This phone has not been up to date for a day, so it could not recognise a known cheat.") }
             if form == .accept { sum("Ask for it", "They need a prepared note of exactly this amount.") { .hand($0) } }
             Section_("Notes")
+            let w = model.shown.waiting
+            if w > 0 { Plain(w == 1 ? "One received note waits to be settled." : "\(w) received notes wait to be settled."); Problem(problem); Press("Settle now", .primary) { model.settleNow { r in if case .failure(let e) = r { problem = words(e) } } } }
             if o.notes.isEmpty { Soft("None.") }
             VStack(spacing: 0) { ForEach(o.notes, id: \.id) { n in Row(title: name(n), under: under(n), figure: money(n.value), bad: n.contested, go: n.role == .ready && n.state == .draft ? {
                 nav.open(.confirm(Ask(title: "Take the note back", action: .offlineClaim(note: n.id), note: "The coins return after the six hours every note waits.", verb: "Take back"))) } : nil) } }

@@ -12,6 +12,7 @@ struct MoreTab: View {
             VStack(spacing: 0) {
                 Row(title: "Budgets", under: "Let someone take a fixed amount, again and again") { nav.open(.budgets) }
                 Row(title: "Backup", under: safe ? "Your 24 words, a split backup, a file" : "Your 24 words are not checked yet", bad: !safe) { nav.open(.backup) }
+                Row(title: "Recovery", under: "Take a wallet over with its backup key", figure: s.view.map { $0.recoveries.isEmpty ? "" : "\($0.recoveries.count)" } ?? "") { nav.open(.recovery) }
                 Row(title: "Node", under: s.node.map { $0.components(separatedBy: "://").last ?? $0 } ?? "None chosen", figure: s.height.map { "\($0)" } ?? "") { nav.open(.node) }
                 Row(title: "Change code", under: "The code that opens the wallet on this phone") { nav.open(.code) }
                 Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(title: "Coins from the network", action: .faucet(amount: 100_000_000), verb: "Take them"))) }
@@ -115,5 +116,41 @@ struct AboutView: View {
         Term("Two signatures", "Every payment is signed twice, by a classical key and by one built to withstand quantum computers. Both must be right.")
         Term("What it cannot stop", "Someone who has your 24 words, someone who watches you type the code and has your phone, or a phone that is already taken over.")
         Term("Checked by whom", "No outside expert has reviewed this app or the network yet.")
+    } }
+}
+
+/// Somebody uses the backup key of this wallet. Loud, above every page.
+struct Alarm: View {
+    let t: Takeover?, stop: () -> Void
+    var body: some View {
+        if let t, t.state != .nothing {
+            let to = t.newOwner.map(short) ?? ""
+            VStack(alignment: .leading, spacing: 8) {
+                if t.state == .inForce { Problem("This wallet has a new owner. Its rights passed to \(to). The keys here open nothing any more.") }
+                else { Problem("Someone is taking this wallet over. On \(t.atMs.map(date) ?? "") everything in it passes to \(to). If this is not you, stop it now, then move your coins to a new wallet: whoever did this has your 24 words."); Press("Stop it", .primary, go: stop) }
+            }.padding(.horizontal, 20).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(C.field)
+        }
+    }
+}
+struct RecoveryPage: View {
+    @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
+    @State private var phrase = "", from = ""; @State private var problem: String?; @State private var busy = false; @State private var p: PaymentPreview?
+    private func under(_ r: Takeover) -> String { switch r.state { case .nothing: return "Not on the network yet, or stopped"; case .waiting: return "Yours on \(r.atMs.map(date) ?? "")"; case .inForce: return r.mine && r.left > 0 ? "Yours. Touch to bring the coins here" : "Yours" } }
+    var body: some View { Page {
+        Title("Recovery"); Soft("Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")
+        ForEach(model.shown.view?.recoveries ?? [], id: \.address) { r in Row(title: short(r.address), under: under(r), figure: r.left > 0 ? money(r.left) : "", go: r.mine && r.left > 0 ? {
+            nav.open(.confirm(Ask(title: "Bring the coins here", action: .collect(from: r.address), facts: [["From", short(r.address)]], verb: "Bring them here"))) } : nil) }
+        Section_("Take a wallet over")
+        if let d = p {
+            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, budgets and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
+            Buttons { Press(busy ? "One moment" : "Start the recovery", .primary) { busy = true; model.run({ try $0.confirm(draft: d.draft) }) { r in busy = false; switch r { case .success: model.refreshSoon(); nav.done("The seven days start when it is final."); case .failure(let e): problem = words(e); p = nil } } }.disabled(busy); Press("Not now", .quiet) { p = nil } }
+        } else {
+            Field("The 24 words of the other wallet", $phrase, hint: "They are never stored here. That wallet needs a little public money for the fee.", lines: 4); Problem(problem)
+            Buttons { Press(busy ? "One moment" : "Review", .primary) { busy = true; problem = nil; let t = phrase.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                model.run({ try $0.prepareRecovery(words: t) }) { r in busy = false; switch r { case .success(let d): phrase = ""; p = d; case .failure(let e): problem = words(e) } } }.disabled(busy) }
+        }
+        Section_("Started somewhere else"); Field("Address of the other wallet", $from, lines: 2)
+        Press("Look for it") { let a = from.trimmingCharacters(in: .whitespaces); model.run({ try $0.adopt(address: a) }) { r in switch r { case .success: from = ""; model.refreshSoon(); case .failure(let e): problem = words(e) } } }
+        Section_("How it works"); Small("It takes seven days, and the normal keys can stop it in that time, so a stolen backup key alone takes nothing in silence. If your 24 words are stolen, a recovery does not help: the thief has the same keys. Move your coins to a new wallet at once.")
     } }
 }

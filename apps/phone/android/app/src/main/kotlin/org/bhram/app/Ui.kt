@@ -114,3 +114,5 @@ fun type(size: TextUnit, color: Color = C.bone, weight: Int = 400, line: Float =
     modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).imePadding()
         .padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 32.dp).widthIn(max = 560.dp), content = content)
 @Composable fun Buttons(content: @Composable FlowRowScope.() -> Unit) = FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+/** The strip above every page that must not be overlooked. */
+@Composable fun Modifier.alarm() = this.fillMaxWidth().background(C.field).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(20.dp, 8.dp)

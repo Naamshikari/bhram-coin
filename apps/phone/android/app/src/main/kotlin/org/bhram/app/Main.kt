@@ -29,7 +29,7 @@ sealed interface Over {
     data class Entry(val id: String) : Over
     data class Confirm(val title: String, val action: WalletAction, val facts: List<Pair<String, String>>, val note: String?, val verb: String) : Over
     data class Hand(val amount: ULong?) : Over
-    data object Budgets : Over; data object Backup : Over; data object Node : Over; data object Code : Over; data object History : Over; data object About : Over
+    data object Budgets : Over; data object Backup : Over; data object Node : Over; data object Code : Over; data object History : Over; data object Recovery : Over; data object About : Over
 }
 
 @Composable
@@ -63,6 +63,7 @@ private fun Wallet(activity: MainActivity) {
     LaunchedEffect(said) { if (said != null) { kotlinx.coroutines.delay(5_000); said = null } }
     val top = over.lastOrNull()
     Column(Modifier.fillMaxSize()) {
+        Alarm(app.state.view?.info?.takenOver) { over.clear(); over.add(Over.Confirm("Stop the recovery", WalletAction.CancelRecovery, emptyList(), "The recovery ends at once. Whoever started it has your 24 words and can start again, so move your coins to a new wallet afterwards.", "Stop it now")) }
         Box(Modifier.weight(1f)) {
             key(top ?: tab) {
                 when (top) {
@@ -73,7 +74,7 @@ private fun Wallet(activity: MainActivity) {
                     is Over.Confirm -> Confirm(activity, nav, top)
                     is Over.Hand -> Hand(activity, nav, top.amount)
                     Over.Budgets -> Budgets(activity, nav); Over.Backup -> Backup(activity, nav); Over.Node -> NodePage(activity, nav)
-                    Over.Code -> ChangeCode(activity, nav); Over.History -> History(activity, nav); Over.About -> About(nav)
+                    Over.Code -> ChangeCode(activity, nav); Over.History -> History(activity, nav); Over.Recovery -> RecoveryPage(activity, nav); Over.About -> About(nav)
                 }
             }
             said?.let { Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(C.field).padding(20.dp, 8.dp)) { Text(it) } }

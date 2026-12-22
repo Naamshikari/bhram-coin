@@ -76,6 +76,8 @@ pub struct Overview {
     pub lines: Vec<PaymentLine>,
     pub positions: Vec<StakePosition>,
     pub budgets: Vec<BudgetView>,
+    /// Wallets this one takes over or has taken over.
+    pub recoveries: Vec<Takeover>,
 }
 
 /// "bhr1qqqqqq…xyzabc"
@@ -105,6 +107,10 @@ fn title(kind: &str, gained: bool) -> &'static str {
         "release" => "From a budget",
         "combine" => "Notes combined",
         "cancel" => "Cancelled",
+        "cancel_recovery" | "cancelrecovery" => "Recovery stopped",
+        "recover" | "recovery_started" => "Recovery started",
+        "recovery_of_this_wallet" => "Someone started to take this wallet over",
+        "collect" => "Brought here",
         "faucet" => "Coins from the network",
         "duty_answer" | "dutyanswer" => "Node check",
         "lock_up" => "Locked",
@@ -158,6 +164,7 @@ impl PhoneWallet {
             lines: lines(all(w.payments()?), all(w.history(0, 200)?)),
             positions: all(w.positions()?),
             budgets: w.locks()?.into_iter().filter_map(BudgetView::of).collect(),
+            recoveries: all(w.recoveries()?),
         })
     }
     /// This phone's offline notes. Works without the network.
@@ -174,21 +181,39 @@ impl PhoneWallet {
             chip: a.chip, flagged: a.flagged, note_limit: t.limit, bond_times: t.bond_ratio, note_life_ms: t.zero_ms })
     }
     /// Settles every received note the network does not know yet. Call after
-    /// a successful sync. Returns how many were sent.
-    pub fn settle_offline(&self) -> Result<u32> {
+    /// a successful sync.
+    ///
+    /// A phone registered with a chip key must sign with it, and the chip
+    /// asks for its owner. So without `owner_present` such a phone only
+    /// counts what is waiting; the screen then offers a button.
+    pub fn settle_offline(&self, owner_present: bool) -> Result<Settled> {
         let mut w = self.w()?;
         let notes = block_on(w.offline_info())?.notes;
-        let busy: Vec<String> = w.payments()?.into_iter().filter(|p| p.status == bhram_wallet::Status::Pending)
-            .filter_map(|p| match p.action { bhram_wallet::Action::OfflineClaim { note } => Some(note.to_string()), _ => None }).collect();
-        let mut sent = 0;
-        for n in notes.into_iter().filter(|n| n.role == Role::Received && n.status == bhram_wallet::Status::Bonded) {
-            if busy.contains(&n.id.to_string()) { continue; }
-            let d = block_on(w.prepare(bhram_wallet::Action::OfflineClaim { note: n.id }))?;
-            match block_on(w.confirm(&d.draft)) { Ok(_) => sent += 1, Err(WalletError::NoteUsed) => {}, Err(e) => return Err(e.into()) }
+        let payments = w.payments()?;
+        let pending = |a: &dyn Fn(&bhram_wallet::Action) -> bool| payments.iter().any(|p| p.status == bhram_wallet::Status::Pending && a(&p.action));
+        let open: Vec<_> = notes.into_iter().filter(|n| n.role == Role::Received && n.status == bhram_wallet::Status::Bonded)
+            .filter(|n| !pending(&|a| matches!(a, bhram_wallet::Action::OfflineClaim { note } if *note == n.id))).collect();
+        let waiting = u32::try_from(open.len()).unwrap_or(u32::MAX);
+        // While the registration is undecided nobody knows whether the claim
+        // needs the chip's signature, and a claim is signed only once.
+        if open.is_empty() || pending(&|a| matches!(a, bhram_wallet::Action::OfflineRegister { .. })) { return Ok(Settled { sent: 0, waiting: 0 }); }
+        let with_chip = block_on(w.offline_account())?.chip;
+        if with_chip && !owner_present { return Ok(Settled { sent: 0, waiting }); }
+        block_on(w.set_chip(if with_chip { self.signer()? } else { None }))?;
+        let mut done = Settled { sent: 0, waiting: 0 };
+        let mut result = Ok(());
+        for n in open {
+            let d = match block_on(w.prepare(bhram_wallet::Action::OfflineClaim { note: n.id })) { Ok(d) => d, Err(e) => { result = Err(e); break } };
+            match block_on(w.confirm(&d.draft)) { Ok(_) => done.sent = done.sent.saturating_add(1), Err(WalletError::NoteUsed) => {}, Err(e) => { result = Err(e); break } }
         }
-        Ok(sent)
+        block_on(w.set_chip(self.signer()?))?;
+        result?;
+        Ok(done)
     }
 }
+/// `waiting`: notes that need the owner in front of the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Settled { pub sent: u32, pub waiting: u32 }
 
 #[cfg(test)]
 mod tests {

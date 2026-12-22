@@ -12,6 +12,8 @@ struct AppState {
     /// Nil until a node has answered since the wallet was opened.
     var height: UInt64?
     var trouble: String?
+    /// Received notes whose settlement needs the chip, so the owner.
+    var waiting: UInt32 = 0
 }
 
 /// What a person reads when something went wrong.
@@ -108,15 +110,18 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         }, done)
     }
 
+    /// The chip asks for its owner and signs what is waiting.
+    func settleNow(_ done: @escaping (Result<Void, Error>) -> Void) { run({ _ = try $0.settleOffline(ownerPresent: true); self.state.waiting = 0; try self.read() }, done) }
+
     private func refresh() {
         var trouble: String?
         if node.address == nil { trouble = "Choose a node to see your coins." } else {
             do {
                 let r = try wallet.sync(); _ = try wallet.resend(all: false)
                 state.height = r.height
-                if r.offlineError == nil { _ = try wallet.settleOffline() }
+                if r.offlineError == nil { state.waiting = try wallet.settleOffline(ownerPresent: false).waiting }
                 if Date().timeIntervalSince(accountAt) > 15 { state.account = try wallet.offlineAccount(); accountAt = Date() }
-                trouble = r.privateError ?? r.offlineError
+                trouble = r.recoveryError.map { "Nobody could say whether a recovery of this wallet is running: \($0)" } ?? r.privateError ?? r.offlineError
             } catch { trouble = words(error) }
         }
         do { try read(); state.trouble = trouble } catch { state.trouble = words(error) }
