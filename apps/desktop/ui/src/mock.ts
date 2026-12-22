@@ -46,7 +46,7 @@ const view: View = {
   ready: { private: all, offline: all, budgets: true, zones: all, nym: all },
   hidden: all ? { balance: "812250000", address: "bhrp1x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u", pool: "48210000000000", proofSecs: 4 } : null,
   offline: all ? { limit: "25000000", bondTimes: 5, freeBond: "2400000000", fromMs: null, lastSyncMs: now - 3 * min, fresh: q.get("fresh") !== "0", notes: [
-    { id: "o1", amount: "20000000", mine: true, state: "bonded", worth: "20000000", untilMs: now + 338 * min },
+    { id: "o1", amount: "20000000", mine: true, state: "bonded", worth: "20000000", untilMs: now + 24 * min },
     { id: "o2", amount: "10000000", mine: false, state: "bonded", worth: "7200000", untilMs: now + 216 * min },
     { id: "o3", amount: "5000000", mine: false, state: "settling", worth: "5000000", untilMs: now + 290 * min },
     { id: "o4", amount: "15000000", mine: false, state: "copied", worth: "15000000", untilMs: null }] } : null,

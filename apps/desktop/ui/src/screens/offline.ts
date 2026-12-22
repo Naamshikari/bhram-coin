@@ -29,7 +29,7 @@ export function offline(ctx: Ctx): Screen {
   const limits = h("dl", { class: "terms" },
     h("div", null, h("dt", null, "The promise"), h("dd", null, h("p", null, "For each note you lock a bond of several times its amount. If you hand the same note to two people, the bond pays them and this wallet is marked for good."))),
     h("div", null, h("dt", null, "The limit"), h("dd", null, h("p", null, "Any offline note can be copied; the bond only makes it expensive. Someone who hands out six or more copies made on a computer could still gain. From strangers, take only what you can afford to lose."))),
-    h("div", null, h("dt", null, "The clock"), h("dd", null, h("p", null, "A note is worth its full amount for one hour and nothing after six. Once one of you is online it settles for six hours and is then final."), h("p", null, UNREVIEWED))));
+    h("div", null, h("dt", null, "The clock"), h("dd", null, h("p", null, "A note made on a computer lives for 30 minutes. One from a phone with a security chip keeps its full amount for an hour, then falls to nothing at six hours. Once one of you is online it settles for six hours and is then final."), h("p", null, UNREVIEWED))));
   if (!ctx.view().ready.offline) {
     el.append(notReady("Notes cannot be made or accepted yet."), limits);
     return { el };
@@ -43,7 +43,7 @@ export function offline(ctx: Ctx): Screen {
     const sum = amountField("Amount", o ? `Up to ${amount(o.limit)} BHRAM. ${o.bondTimes} times as much stays locked as your promise until the note is settled.` : undefined);
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: { do: "offline", amount: sum.input.value } });
-      close(); review("Prepare a note", d, "Prepare", "Do this while you are online, shortly before you need it. The clock starts now.");
+      close(); review("Prepare a note", d, "Prepare", "Do this while you are online, just before you need it. It lives for 30 minutes from now.");
     }, oops);
     const form = h("div", null, sum.el, oops.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);

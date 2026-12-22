@@ -113,7 +113,7 @@ export interface OfflineNote {
   amount: Micro;
   mine: boolean;
   state: "bonded" | "settling" | "final" | "copied";
-  /** Falls from the full amount to zero between one and six hours. */
+  /** What it is worth now; falls with age. */
   worth: Micro;
   /** When it is worth nothing, or when it becomes final. */
   untilMs: number | null;
