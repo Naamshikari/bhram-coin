@@ -23,7 +23,7 @@ Every transaction spends two notes and makes two (missing ones are dummies worth
 
 1. each spent note's commitment opens to an owner derived from a spend key and nullifier key the prover knows;
 2. each spent note is in the tree with the given root, or has value 0;
-3. each nullifier is the only possible one for that note;
+3. each nullifier is the only possible one for that note, if the note is worth more than 0 (for a note of value 0: PRIVATE-SPEC.md, section 9);
 4. every value is below 2^49 (the cap needs 48.4 bits);
 5. spent + entering = made + leaving + fee, over the integers.
 
