@@ -168,10 +168,11 @@ export interface IslandView {
 }
 
 export interface SafeView {
+  id: string;
   amount: Micro;
   recovery: string;
   waitMs: number;
-  leaving: { id: string; amount: Micro; to: string; readyMs: number }[];
+  leaving: { amount: Micro; to: string; readyMs: number }[];
 }
 
 /** One thing a contract can be asked to do. */
@@ -291,6 +292,8 @@ export interface View {
   offline: OfflineView | null;
   island: IslandView | null;
   safe: SafeView | null;
+  /** The vault's rules are on this network. */
+  safeRules: boolean;
   programs: ProgramView[];
   /** Code published by this wallet: number and name. */
   codes: [string, string][];
@@ -337,7 +340,7 @@ export type Act =
   | { do: "settle"; id: string }
   | { do: "safein"; amount: string; recovery: string }
   | { do: "safeout"; amount: string; to: string }
-  | { do: "safestop"; id: string }
+  | { do: "saferules" } | { do: "safefinish" } | { do: "safekeep" } | { do: "safestop" }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
   | { do: "collect"; from: string }

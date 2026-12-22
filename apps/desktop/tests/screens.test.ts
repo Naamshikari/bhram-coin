@@ -155,6 +155,22 @@ test("both sides compare the same number before money moves", () => open("wallet
   await p.getByText("They have it.").waitFor();
 }));
 
+test("a contract is opened, tried and used only after its effects are shown", () => open("wallet=open&pays=1&all=1", async (p) => {
+    await go(p, "Contracts");
+    await p.locator("main").getByRole("button", { name: "Open", exact: true }).nth(1).click();
+    await p.getByText("Its rules can be replaced after a public waiting time.").waitFor();
+    await p.getByRole("button", { name: "Give", exact: true }).click();
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.getByText('Fill in "To".').waitFor();
+    await p.getByLabel("To", { exact: true }).fill(OTHER);
+    await p.getByLabel("N", { exact: true }).fill("12");
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.getByText("You give at most").waitFor();
+    await p.getByText("You get at least").waitFor();
+    await p.getByRole("button", { name: "Confirm", exact: true }).click();
+    await p.locator("dialog").waitFor({ state: "detached" });
+}));
+
 test("someone taking the wallet over is seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&taken=waiting", async (p) => {
   for (const name of ["Core", "Send", "Settings"]) { await go(p, name); await p.getByText("Someone is taking this wallet over.").waitFor(); }
   await press(p, "Open recovery");

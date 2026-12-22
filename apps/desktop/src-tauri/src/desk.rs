@@ -46,6 +46,13 @@ pub enum Act {
     Collect { from: String },
     StopRecovery,
     Program { act: ProgramAct },
+    /// Publish the vault's rules, once for the whole network.
+    SafeRules,
+    SafeIn { amount: String, recovery: String },
+    SafeOut { amount: String, to: String },
+    SafeFinish,
+    SafeKeep,
+    SafeStop,
 }
 
 /// `code` and `program` are numbers; `values` are written as in BHRAM
@@ -83,6 +90,10 @@ pub struct Desk<C> {
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
+    vault: Option<SafeView>,
+    vault_rules: bool,
+    /// Contracts that are not this wallet's vault, and never will be.
+    no_vault: std::collections::BTreeSet<Id>,
     /// Code from a file, not published yet.
     opened: Option<bhram_wallet::programs::Code>,
 }
@@ -128,7 +139,8 @@ fn id(text: &str) -> Answer<Id> {
 
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), opened: None }
+        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
+            no_vault: Default::default(), opened: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -246,6 +258,9 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
+        self.vault = None;
+        self.vault_rules = false;
+        self.no_vault.clear();
         self.opened = None;
         self.wallet.lock();
         self.fresh = None;
@@ -389,6 +404,7 @@ impl<C: Chain> Desk<C> {
             Act::Collect { from } => Action::Collect { from: self.recipient(from)?.address },
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
+            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish | Act::SafeKeep | Act::SafeStop => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }

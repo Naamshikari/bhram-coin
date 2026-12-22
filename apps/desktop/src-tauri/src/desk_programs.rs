@@ -9,6 +9,38 @@ const SHOWN: usize = 30;
 /// Largest file read as a contract.
 pub const MAX_CODE: usize = 1024 * 1024;
 
+/// The contract behind the Vault screen.
+fn savings() -> Answer<&'static Code> {
+    static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let (_, source) = bhram_lang::TEMPLATES.iter().find(|t| t.0 == "savings")?;
+        Code::read(bhram_lang::compile(source).ok()?.bytes).ok()
+    }).as_ref().ok_or_else(|| "The vault's rules are missing from this build.".into())
+}
+/// The vault as its contract says it, if `me` owns it.
+fn safe_view(c: &ContractView, me: &str) -> Option<SafeView> {
+    if savings().ok()?.id != c.package {
+        return None;
+    }
+    let get = |list: &[Named], n: &str| list.iter().find(|x| x.name == n).and_then(|x| x.value.clone());
+    let address = |list: &[Named], n: &str| get(list, n).and_then(|v| v.strip_prefix('@').map(str::to_owned));
+    let sum = |list: &[Named], n: &str| get(list, n).and_then(|v| amount::parse(v.strip_suffix(" BHRAM")?).ok()).map(Micro);
+    if address(&c.terms, "owner")? != me {
+        return None;
+    }
+    let mut leaving = Vec::new();
+    if get(&c.state, "asked")? == "true" {
+        leaving.push(SafeLeaving {
+            amount: sum(&c.state, "sum")?,
+            to: address(&c.state, "target")?,
+            ready_ms: get(&c.state, "ready")?.strip_suffix(" ms")?.parse().ok()?,
+        });
+    }
+    Some(SafeView { id: c.contract.to_string(), amount: sum(&c.holds, "money")?, recovery: address(&c.terms, "recovery")?, wait_ms: DAY_MS, leaving })
+}
+/// As written in savings.bhs; a test compares them.
+const DAY_MS: u64 = 24 * 3_600_000;
+
 fn action(a: &ActionView) -> ProgramAction {
     ProgramAction { name: a.name.clone(), needs: a.params.iter().map(|p| (p.name.clone(), p.kind.clone())).collect(), fee: Micro(a.fee) }
 }
@@ -72,26 +104,50 @@ impl<C: Chain> Desk<C> {
             return;
         }
         let ids = self.wallet.contracts().unwrap_or_default();
+        let me = self.address().unwrap_or_default();
         let mut whole = true;
         let mut now = Vec::new();
-        for id in ids.into_iter().take(SHOWN) {
+        let mut vault = None;
+        for (n, id) in ids.into_iter().enumerate() {
+            // An old vault is still found; what else is old is not asked again.
+            if n >= SHOWN && (vault.is_some() || self.no_vault.contains(&id)) {
+                continue;
+            }
             match block_on(self.wallet.contract(id)) {
-                Ok(c) => now.push(view(&c)),
+                Ok(c) => {
+                    let safe = safe_view(&c, &me);
+                    if safe.is_none() {
+                        self.no_vault.insert(id);
+                    }
+                    if n < SHOWN && safe.is_none() {
+                        now.push(view(&c));
+                    }
+                    vault = vault.or(safe);
+                }
                 // It ended: the network has no record of it any more.
-                Err(WalletError::NotAllowed(_)) => {}
+                Err(WalletError::NotAllowed(_)) => {
+                    self.no_vault.insert(id);
+                }
                 Err(_) => {
                     whole = false;
+                    vault = vault.or_else(|| self.vault.clone().filter(|v| v.id == id.to_string()));
                     now.extend(self.programs.iter().find(|p| p.id == id.to_string()).cloned());
                 }
             }
         }
         self.programs = now;
+        self.vault = vault;
+        if !self.vault_rules {
+            self.vault_rules = savings().is_ok_and(|c| block_on(self.wallet.package(c.id)).is_ok());
+        }
         self.codes = self.published();
         self.programs_at = whole.then_some(height);
     }
     pub(super) fn programs_show(&self, v: &mut View) {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
+        v.safe = self.vault.clone();
+        v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }
 
@@ -99,6 +155,38 @@ impl<C: Chain> Desk<C> {
     pub fn program(&self, number: &str) -> Answer<ProgramView> {
         block_on(self.wallet.contract(number_of(number)?)).map(|c| view(&c)).map_err(say)
     }
+    pub(super) fn safe_action(&self, act: &Act) -> Answer<Action> {
+        let code = savings()?;
+        let coins = |t: &str| Self::money(t).map(|n| format!("{} BHRAM", format_units(n, 6)));
+        let vault = || self.vault.as_ref().ok_or("There is no vault yet.");
+        let ask = |call: &str, values: Vec<String>| -> Answer<Action> {
+            Ok(Action::ProgramCall { contract: number_of(&vault()?.id)?, call: call.into(), values, budget: None, slip_bps: 0 })
+        };
+        match act {
+            Act::SafeRules => Ok(Action::ProgramPublish { package: bhram_core::hash::to_hex(&code.bytes) }),
+            Act::SafeIn { amount, .. } if self.vault.is_some() => ask("deposit", vec![coins(amount)?]),
+            Act::SafeIn { amount, recovery } => {
+                let (me, back) = (self.address()?, self.recipient(recovery)?.address);
+                if me == back {
+                    return Err("The recovery address has to belong to another wallet, kept somewhere else.".into());
+                }
+                Ok(Action::ProgramStart { package: code.id, assets: Vec::new(), values: vec![format!("@{me}"), format!("@{back}"), coins(amount)?], budget: None })
+            }
+            Act::SafeOut { amount, to } => {
+                let v = vault()?;
+                let n = Self::money(amount)?;
+                if n > v.amount.0 {
+                    return Err(format!("The vault holds {}.", amount::format(v.amount.0)));
+                }
+                let to = if to.trim().is_empty() { self.address()? } else { self.recipient(to)?.address };
+                ask("ask", vec![format!("{} BHRAM", format_units(n, 6)), format!("@{to}")])
+            }
+            Act::SafeFinish => ask("finish", Vec::new()),
+            Act::SafeKeep => ask("take_request_back", Vec::new()),
+            _ => ask("rescue", Vec::new()),
+        }
+    }
+
     /// Published code, by its number.
     pub fn code(&self, number: &str) -> Answer<CodeView> {
         block_on(self.wallet.package(number_of(number)?)).map(|c| code(&c)).map_err(say)
@@ -229,6 +317,27 @@ mod tests {
             let got = write_value(kind, typed, open);
             assert!(if want == "@" { got == format!("@{to}") } else { got == want }, "{kind} {typed}: {got}");
         }
+    }
+
+    #[test]
+    fn the_vault_is_read_from_its_contract() {
+        let c = savings().unwrap();
+        let source = bhram_lang::TEMPLATES.iter().find(|t| t.0 == "savings").unwrap().1;
+        assert!(source.contains("const WAIT: Int = 24 hours;"));
+        assert!(bhram_lang::compile(source).unwrap().test().iter().all(|r| r.failed.is_none()));
+        let named = |n: &str, v: &str| Named { name: n.into(), kind: String::new(), value: Some(v.into()) };
+        let mut v = ContractView {
+            contract: Id([1; 32]), package: c.id, name: "Savings".into(), promises: vec![], terms: vec![named("owner", "@me"), named("recovery", "@cold")],
+            state: vec![named("asked", "false"), named("sum", "0.000000 BHRAM"), named("target", "@cold"), named("ready", "5 ms")],
+            holds: vec![named("money", "90.500000 BHRAM")], assets: vec![], actions: vec![], changes_so_far: 0, can_change: false, pending: None,
+        };
+        let s = safe_view(&v, "me").unwrap();
+        assert_eq!((s.amount, s.recovery.as_str(), s.leaving.len()), (Micro(90_500_000), "cold", 0));
+        assert_eq!(safe_view(&v, "cold"), None);
+        v.state = vec![named("asked", "true"), named("sum", "1.000000 BHRAM"), named("target", "@shop"), named("ready", "99 ms")];
+        assert_eq!(safe_view(&v, "me").unwrap().leaving, [SafeLeaving { amount: Micro(1_000_000), to: "shop".into(), ready_ms: 99 }]);
+        v.package = Id([2; 32]);
+        assert_eq!(safe_view(&v, "me"), None);
     }
 
     /// The language itself takes what is written here, with the ready
