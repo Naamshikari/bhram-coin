@@ -48,6 +48,7 @@ pub enum ModuleId {
     Offline = 2,
     Zones = 3,
     Programs = 4,
+    Island = 5,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
@@ -56,6 +57,7 @@ impl ModuleId {
             Self::Offline,
             Self::Zones,
             Self::Programs,
+            Self::Island,
         ]
         .into_iter()
         .find(|m| *m as u8 == n)
@@ -88,7 +90,7 @@ pub trait Module: Send + Sync {
     fn params(&self) -> Vec<u8> {
         Vec::new()
     }
-    /// Transaction kinds it handles, within 32 to 63.
+    /// Transaction kinds it handles, within `MODULE_KINDS`.
     fn kinds(&self) -> &[u8];
     /// Must a transaction of this kind carry a proof beside its signers
     /// (`Tx::proof`), which `apply` verifies? The proof is outside the
@@ -494,6 +496,7 @@ impl fmt::Display for ModuleId {
             Self::Offline => "offline cash",
             Self::Zones => "zones",
             Self::Programs => "programs",
+            Self::Island => "island",
         })
     }
 }

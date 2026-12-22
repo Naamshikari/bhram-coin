@@ -370,7 +370,7 @@ impl Ledger {
             .leads_at(height, self.epoch)
             .ok_or(Error::LeaderChain("no chain for this height"))?;
         let gap = c.gap(height).ok_or(Error::LeaderChain("already shown"))?;
-        if gap < CATCH_UP_MIN || gap > CHAIN_MAX_GAP {
+        if !(CATCH_UP_MIN..=CHAIN_MAX_GAP).contains(&gap) {
             return Err(Error::LeaderChain("too small or too large a step"));
         }
         Ok((name, next))
