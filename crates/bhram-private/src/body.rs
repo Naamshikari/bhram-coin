@@ -2,9 +2,9 @@
 
 use crate::circuit::Statement;
 use crate::error::PoolError;
-use crate::hash::Digest;
+use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
-use crate::sealed::Sealed;
+use crate::sealed::{NoteSecret, Sealed};
 use bhram_core::encoding::put_bytes;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
@@ -50,9 +50,6 @@ impl Encode for Body {
 impl Decode for Body {
     const MAX_BYTES: usize = 5 * 32 + 4 + 2 * Sealed::BYTES + 8 + 4 + MAX_PROOF_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
-        fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
-            Sealed::from_bytes(r.take(Sealed::BYTES)?).map_err(|_| CoreError::Invalid("note"))
-        }
         Ok(Self {
             root: r.array()?,
             tree: r.u32()?,
@@ -61,6 +58,97 @@ impl Decode for Body {
             sealed: [sealed(r)?, sealed(r)?],
             deposit: Decode::decode(r)?,
             proof: Proof(r.bytes(MAX_PROOF_BYTES, "proof")?),
+        })
+    }
+}
+
+/// What a wallet needs of a payment to find its notes: everything but the
+/// proof, 2.5 KB instead of 137. Nodes serve these in chain order; the
+/// pool's record keeps a running hash of them ([`Compact::chain`]), so a
+/// wallet notices if one was left out, reordered or altered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compact {
+    pub nullifiers: [Digest; 2],
+    pub commitments: [Digest; 2],
+    pub sealed: [Sealed; 2],
+}
+
+impl Compact {
+    pub const BYTES: usize = 4 * 32 + 2 * Sealed::BYTES;
+
+    pub fn of(body: &Body) -> Self {
+        Self {
+            nullifiers: body.nullifiers,
+            commitments: body.commitments,
+            sealed: body.sealed.clone(),
+        }
+    }
+    /// A deposit whose owner and value are public, see
+    /// [`crate::state::deposit_public`]. It has the same form: no
+    /// nullifiers, the note's commitment, an empty leaf where the second
+    /// would be, and in place of the first encrypted note its contents in
+    /// the clear.
+    pub fn public(owner: &Digest, value: Amount, blinding: &[u8; 24]) -> Self {
+        let mut open = Box::new([0u8; Sealed::BYTES]);
+        for (to, from) in open.iter_mut().zip(
+            owner
+                .iter()
+                .chain(&value.micro().to_le_bytes())
+                .chain(blinding),
+        ) {
+            *to = *from;
+        }
+        let commitment = hash::hash(
+            Role::Note,
+            &hash::note_block(owner, value.micro(), blinding),
+        );
+        Self {
+            nullifiers: [[0; 32]; 2],
+            commitments: [commitment, [0; 32]],
+            sealed: [Sealed(open), Sealed(Box::new([0; Sealed::BYTES]))],
+        }
+    }
+    /// Owner and note, if this is exactly what [`Self::public`] makes. A
+    /// proven payment never is: nobody knows a note that hashes to zero.
+    pub fn as_public(&self) -> Option<(Digest, NoteSecret)> {
+        let (owner, rest) = self.sealed[0].as_bytes().split_first_chunk()?;
+        let (value, rest) = rest.split_first_chunk()?;
+        let (blinding, _) = rest.split_first_chunk()?;
+        let value = Amount::from_micro(u64::from_le_bytes(*value)).ok()?;
+        (*self == Self::public(owner, value, blinding)).then(|| {
+            let note = NoteSecret {
+                value: value.micro(),
+                blinding: *blinding,
+            };
+            (*owner, note)
+        })
+    }
+    /// The running hash after this payment, given the one before it. It
+    /// starts at zero.
+    pub fn chain(&self, before: &Digest) -> Digest {
+        bhram_core::hash::tagged_hash("pool-feed", &[before, &self.to_bytes()])
+    }
+}
+impl Encode for Compact {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for d in self.nullifiers.iter().chain(&self.commitments) {
+            out.extend_from_slice(d);
+        }
+        for s in &self.sealed {
+            out.extend_from_slice(s.as_bytes());
+        }
+    }
+}
+fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
+    Sealed::from_bytes(r.take(Sealed::BYTES)?).map_err(|_| CoreError::Invalid("note"))
+}
+impl Decode for Compact {
+    const MAX_BYTES: usize = Self::BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            nullifiers: [r.array()?, r.array()?],
+            commitments: [r.array()?, r.array()?],
+            sealed: [sealed(r)?, sealed(r)?],
         })
     }
 }

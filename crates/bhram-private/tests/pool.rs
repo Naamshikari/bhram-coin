@@ -4,13 +4,14 @@ use bhram_core::{
     Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, NoteId, Payload, Tx,
     TxIn, TxOut, Unlock,
 };
-use bhram_private::body::{self, Body};
+use bhram_private::body::{self, Body, Compact};
 use bhram_private::sealed::{Scanner, Sealed};
 use bhram_private::state::{self, MemoryStore};
 use bhram_private::{
     shield, PoolAddress, PoolError, PoolWallet, SpendingKey, Terms, ViewingKey, SHIELD, TRANSFER,
     UNSHIELD,
 };
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 const CHAIN: GenesisHash = GenesisHash([5; 32]);
@@ -30,6 +31,12 @@ fn person(n: u8) -> (SpendingKey, KeyPair) {
     (SpendingKey::from_mnemonic(&words, "", 0), ordinary)
 }
 
+/// The notes to pay `need` with.
+fn pick(w: &PoolWallet, need: u64) -> Vec<[u8; 32]> {
+    let notes = w.choose(amount(need), &BTreeSet::new()).unwrap();
+    notes.iter().map(|n| n.nullifier).collect()
+}
+
 /// A node's side of one transaction.
 fn node(store: &mut MemoryStore, tx: &Tx) -> Result<Body, PoolError> {
     // As it arrives from the network.
@@ -37,10 +44,9 @@ fn node(store: &mut MemoryStore, tx: &Tx) -> Result<Body, PoolError> {
     tx.check(&CHAIN)?;
     let before = store.clone();
     let result = (|| {
-        let (body, moves) = state::check(store, &tx)?;
-        state::verify(&tx, &body, &moves)?;
-        state::apply(store, &body, &moves)?;
-        Ok(body)
+        let proven = state::check(store, &tx)?.verify()?;
+        state::apply(store, &proven)?;
+        Ok(body::parse(&tx)?.0)
     })();
     if result.is_err() {
         assert_eq!(*store, before, "a refused transaction left a trace");
@@ -73,6 +79,7 @@ fn story() -> &'static Story {
             // Wallet and node agree on the tree.
             let m = state::meta(&store).unwrap();
             assert_eq!(wa.root().1, m.frontier.root);
+            assert!(wa.agrees(&m) && wb.agrees(&m));
             m.balance
         };
 
@@ -103,6 +110,7 @@ fn story() -> &'static Story {
                 &terms(),
                 &bob.address(),
                 amount(2_000_000),
+                &pick(&wa, 2_010_000),
                 &[2; 32],
             )
             .unwrap();
@@ -115,7 +123,9 @@ fn story() -> &'static Story {
             owner: bob_public.commit(),
             lock: None,
         };
-        let tx = wb.unshield(&bob, &terms(), vec![out], &[3; 32]).unwrap();
+        let tx = wb
+            .unshield(&bob, &terms(), vec![out], &pick(&wb, 1_010_000), &[3; 32])
+            .unwrap();
         let pool = run(tx, &mut wa, &mut wb);
         assert_eq!(wb.balance().unwrap(), amount(990_000));
         assert_eq!(pool, 2_990_000 + 990_000);
@@ -137,6 +147,147 @@ fn shield_pay_and_take_out() {
     }
 }
 
+/// A saved wallet goes on where it stopped, whatever the moment.
+#[test]
+fn saved_and_loaded_at_every_step() {
+    let s = story();
+    let (alice, _) = person(1);
+    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    let mut feed = vec![];
+    for (_, tx) in &s.steps {
+        let c = Compact::of(&body::parse(tx).unwrap().0);
+        assert_eq!(c.to_bytes().len(), Compact::BYTES);
+        assert_eq!(Compact::from_bytes(&c.to_bytes()).unwrap(), c);
+        w.apply_compact(&c);
+        feed.push(c);
+        let saved = w.to_bytes();
+        w = PoolWallet::from_bytes(&saved, alice.viewing_key().clone()).unwrap();
+        assert_eq!(*w.to_bytes(), *saved);
+        assert!(saved.len() < 2100, "{}", saved.len());
+        // Someone else's key, and damage at every place.
+        assert!(PoolWallet::from_bytes(&saved, person(2).0.viewing_key().clone()).is_err());
+        for at in 0..saved.len() {
+            let mut bad = saved.to_vec();
+            bad[at] ^= 0x41;
+            let _ = PoolWallet::from_bytes(&bad, alice.viewing_key().clone());
+            assert!(PoolWallet::from_bytes(&saved[..at], alice.viewing_key().clone()).is_err());
+        }
+    }
+    let end = state::meta(&s.end).unwrap();
+    assert!(w.agrees(&end));
+    assert_eq!(w.balance().unwrap(), amount(2_990_000));
+    // It still pays: the path survived.
+    let tx = w
+        .transfer(
+            &alice,
+            &terms(),
+            &alice.address(),
+            amount(1),
+            &pick(&w, 10_001),
+            &[7; 32],
+        )
+        .unwrap();
+    node(&mut s.end.clone(), &tx).unwrap();
+
+    // A node that leaves out, repeats, reorders or garbles is noticed.
+    let follow = |feed: &[Compact]| {
+        let mut w = PoolWallet::new(alice.viewing_key().clone());
+        feed.iter().for_each(|c| w.apply_compact(c));
+        w.agrees(&end)
+    };
+    assert!(follow(&feed));
+    assert!(!follow(&feed[..2]));
+    assert!(!follow(&[feed.clone(), vec![feed[0].clone()]].concat()));
+    let mut moved = feed.clone();
+    moved.swap(1, 2);
+    assert!(!follow(&moved));
+    let mut garbled = feed.clone();
+    let mut raw = garbled[1].sealed[0].as_bytes().to_vec();
+    raw[5] ^= 1;
+    garbled[1].sealed[0] = Sealed::from_bytes(&raw).unwrap();
+    assert!(!follow(&garbled));
+}
+
+/// The last note of a tree and the first of the next, in a wallet.
+#[test]
+fn a_wallet_crosses_into_the_next_tree() {
+    use bhram_private::tree::CAPACITY;
+    let s = story();
+    let (alice, _) = person(1);
+    let compact = |i: usize| Compact::of(&body::parse(&s.steps[i].1).unwrap().0);
+    // As if 2^28 - 2 notes were there: the count in the saved bytes.
+    let mut saved = PoolWallet::new(alice.viewing_key().clone())
+        .to_bytes()
+        .to_vec();
+    saved[37..41].copy_from_slice(&(CAPACITY - 2).to_le_bytes());
+    let mut w = PoolWallet::from_bytes(&saved, alice.viewing_key().clone()).unwrap();
+    w.apply_compact(&compact(0));
+    let full = w.root();
+    assert_eq!(full.0, 0);
+    let note = w.notes().next().unwrap().clone();
+    assert!(note.tree == 0 && note.path.position >= CAPACITY - 2);
+    assert_eq!(note.path.root(&note.commitment), full.1);
+    // Unrelated payments fill the next tree; the note's path stands still.
+    let mut other = compact(2);
+    other.nullifiers = [[1; 32], [2; 32]];
+    w.apply_compact(&other);
+    assert_eq!((w.root().0, w.payments()), (1, 2));
+    let still = w.notes().find(|n| n.tree == 0).unwrap();
+    assert!(still.path == note.path);
+}
+
+/// What is previewed is what is paid with, and notes under way stay out.
+#[test]
+fn the_wallet_spends_the_notes_it_was_told() {
+    let s = story();
+    let (alice, _) = person(1);
+    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    let first = Compact::of(&body::parse(&s.steps[0].1).unwrap().0);
+    w.apply_compact(&first);
+    let note = pick(&w, 5_000_000)[0];
+    assert!(w.choose(amount(1), &BTreeSet::from([note])).is_none());
+    assert!(w.choose(amount(5_000_001), &BTreeSet::new()).is_none());
+    let pay = |notes: &[[u8; 32]], v| {
+        w.transfer(
+            &alice,
+            &terms(),
+            &alice.address(),
+            amount(v),
+            notes,
+            &[1; 32],
+        )
+        .err()
+    };
+    assert_eq!(pay(&[[9; 32]], 1), Some(PoolError::Spent));
+    assert!(matches!(pay(&[], 1), Some(PoolError::Rule(_))));
+    assert!(matches!(pay(&[note, note], 1), Some(PoolError::Rule(_))));
+    assert!(matches!(pay(&[note; 3], 1), Some(PoolError::Rule(_))));
+    assert_eq!(pay(&[note], 4_990_001), Some(PoolError::NotEnough));
+    let tx = w
+        .transfer(
+            &alice,
+            &terms(),
+            &alice.address(),
+            amount(4_990_000),
+            &[note],
+            &[1; 32],
+        )
+        .unwrap();
+    assert!(body::parse(&tx).unwrap().0.nullifiers.contains(&note));
+
+    // A new wallet may begin at the record of the day; it sees what comes.
+    let day = state::meta(&s.steps[1].0).unwrap();
+    let (bob, _) = person(2);
+    let mut late = PoolWallet::starting_at(bob.viewing_key().clone(), &day);
+    assert!(late.agrees(&day));
+    let copy = late.clone();
+    for (_, tx) in &s.steps[1..] {
+        late.apply(&body::parse(tx).unwrap().0);
+    }
+    assert!(late.agrees(&state::meta(&s.end).unwrap()) && copy.agrees(&day));
+    assert_eq!(late.balance().unwrap(), amount(990_000));
+}
+
 #[test]
 fn a_viewing_key_sees_but_cannot_spend() {
     let s = story();
@@ -151,7 +302,14 @@ fn a_viewing_key_sees_but_cannot_spend() {
     assert_eq!(w.balance().unwrap(), amount(2_990_000));
     // With any other spending key the wallet cannot make a transaction.
     let (bob, _) = person(2);
-    let made = w.transfer(&bob, &terms(), &bob.address(), amount(1), &[9; 32]);
+    let made = w.transfer(
+        &bob,
+        &terms(),
+        &bob.address(),
+        amount(1),
+        &pick(&w, 10_001),
+        &[9; 32],
+    );
     assert_eq!(made.err(), Some(PoolError::BadProof));
 }
 
@@ -317,11 +475,9 @@ fn nothing_can_be_changed_in_transit() {
 
     // A signature covers a deposit, but the proof alone does too.
     let (before, deposit) = &s.steps[0];
-    let (body, moves) = body::parse(deposit).unwrap();
-    assert_eq!(state::verify(deposit, &body, &moves), Ok(()));
+    assert!(state::check(before, deposit).unwrap().verify().is_ok());
     let t = edit(deposit, |b| b.deposit = amount(6_000_000));
-    let (b, m) = state::check(before, &t).unwrap();
-    assert_eq!(state::verify(&t, &b, &m), Err(bad));
+    assert_eq!(state::check(before, &t).unwrap().verify().err(), Some(bad));
 }
 
 #[test]
@@ -340,6 +496,7 @@ fn no_replay_and_no_double_spend() {
             &terms(),
             &alice.address(),
             amount(4_000_000),
+            &pick(&w, 4_010_000),
             &[8; 32],
         )
         .unwrap();
@@ -355,8 +512,10 @@ fn no_replay_and_no_double_spend() {
         network: GenesisHash([6; 32]),
         ..pay.clone()
     };
-    let (b, m) = state::check(before, &t).unwrap();
-    assert_eq!(state::verify(&t, &b, &m), Err(PoolError::BadProof));
+    assert_eq!(
+        state::check(before, &t).unwrap().verify().err(),
+        Some(PoolError::BadProof)
+    );
 }
 
 #[test]

@@ -14,6 +14,10 @@ use bhram_private::{shield, PoolWallet, SpendingKey, Terms};
 use common::*;
 use std::sync::Arc;
 
+fn pick(w: &PoolWallet, need: u64) -> Vec<[u8; 32]> {
+    let notes = w.choose(amt(need), &Default::default()).unwrap();
+    notes.iter().map(|n| n.nullifier).collect()
+}
 fn pool(c: &Chain) -> u64 {
     c.ledger.module(ModuleId::PrivatePool).unwrap().0
 }
@@ -73,7 +77,14 @@ fn shield_pay_unshield_in_blocks() {
     // Private payment, right on the newest state: no public trace but
     // the fee, which the pool pays.
     let pay = wallets[0]
-        .transfer(&alice, &terms, &bob.address(), amt(25_000_000), &[2; 32])
+        .transfer(
+            &alice,
+            &terms,
+            &bob.address(),
+            amt(25_000_000),
+            &pick(&wallets[0], 25_010_000),
+            &[2; 32],
+        )
         .unwrap();
     let mut cheaper = pay.clone();
     cheaper.fee = amt(MIN_POOL_FEE_MICRO + 1);
@@ -99,7 +110,13 @@ fn shield_pay_unshield_in_blocks() {
         lock: None,
     };
     let take = wallets[1]
-        .unshield(&bob, &terms, vec![out], &[3; 32])
+        .unshield(
+            &bob,
+            &terms,
+            vec![out],
+            &pick(&wallets[1], 24_010_000),
+            &[3; 32],
+        )
         .unwrap();
     let mut stolen = take.clone();
     stolen.outputs[0].owner = public.commit();
@@ -119,10 +136,24 @@ fn shield_pay_unshield_in_blocks() {
     // A block that spends one note twice is refused whole.
     let root = c.ledger.state_root();
     let a = wallets[0]
-        .transfer(&alice, &terms, &bob.address(), amt(1), &[4; 32])
+        .transfer(
+            &alice,
+            &terms,
+            &bob.address(),
+            amt(1),
+            &pick(&wallets[0], 10_001),
+            &[4; 32],
+        )
         .unwrap();
     let b = wallets[0]
-        .transfer(&alice, &terms, &bob.address(), amt(2), &[5; 32])
+        .transfer(
+            &alice,
+            &terms,
+            &bob.address(),
+            amt(2),
+            &pick(&wallets[0], 10_002),
+            &[5; 32],
+        )
         .unwrap();
     let (block, refused) = c.build(MIN_BLOCK_MS, &[a, b.clone()]);
     assert_eq!(refused.len(), 1);

@@ -239,6 +239,7 @@ dependencies = [
  "proptest",
  "rand_chacha",
  "rand_core 0.10.1",
+ "serde_json",
  "x25519-dalek",
  "zeroize",
 ]
