@@ -1,5 +1,6 @@
 //! Behaviour of the public API with real signatures.
-use bhram_core::hash::{merkle_root, sha3_256};
+use bhram_core::hash::sha3_256;
+use bhram_core::merkle::{body_root, merkle_path, merkle_root, merkle_root_from_path};
 use bhram_core::params::*;
 use bhram_core::*;
 
@@ -539,4 +540,119 @@ fn one_phrase_gives_unrelated_keys() {
     let again = Mnemonic::parse(&format!("  {}\n", m.phrase().to_uppercase())).unwrap();
     let k2 = KeyPair::from_mnemonic(&again, "", KeyRole::Wallet, 0).unwrap();
     assert_eq!(k2.commit(), all[0]);
+}
+
+#[test]
+fn merkle_paths_prove_exactly_one_position() {
+    for count in 1..=9usize {
+        let leaves: Vec<[u8; 32]> = (0..count).map(|i| [i as u8 / 2; 32]).collect();
+        let root = merkle_root("t", &leaves);
+        for i in 0..count {
+            let path = merkle_path(&leaves, i).unwrap();
+            let from = |c: usize, i: usize, p: &[Hash32]| {
+                merkle_root_from_path("t", c as u64, i as u64, &leaves[0], p)
+            };
+            let good =
+                merkle_root_from_path("t", count as u64, i as u64, &leaves[i], &path).unwrap();
+            assert_eq!(good, root);
+            // Another count, a longer path or a node passed as a leaf.
+            for other in (1..12).filter(|c| *c != count && i < *c) {
+                assert_ne!(from(other, i, &path), Ok(root));
+            }
+            let mut long = path.clone();
+            long.push(Hash32::ZERO);
+            assert!(from(count, i, &long).is_err());
+            assert!(from(count, count, &path).is_err());
+        }
+        assert!(merkle_path(&leaves, count).is_err());
+    }
+}
+
+#[test]
+fn body_pieces() {
+    for len in [1usize, 1023, 1024, 1025, 5000] {
+        let body: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let root = body_root(&body);
+        let count = BodyProof::chunk_count(len as u64);
+        for i in 0..count {
+            let p = BodyProof::build(&body, i).unwrap();
+            p.verify(&root).unwrap();
+            assert_eq!(BodyProof::from_bytes(&p.to_bytes()).unwrap(), p);
+            let bad: Vec<fn(&mut BodyProof)> = vec![
+                |p| p.chunk[0] ^= 1,
+                |p| p.body_len += 1,
+                |p| p.body_len += 1024,
+                |p| p.index += 1,
+                |p| p.index = u64::MAX,
+                |p| p.path.push(Hash32::ZERO),
+                |p| {
+                    p.chunk.pop();
+                },
+            ];
+            for edit in bad {
+                let mut q = p.clone();
+                edit(&mut q);
+                assert!(q.verify(&root).is_err());
+            }
+        }
+        assert!(BodyProof::build(&body, count).is_err());
+    }
+    // The largest block's proof fits into a duty answer.
+    let body = vec![1u8; MAX_BLOCK_BYTES];
+    let p = BodyProof::build(&body, 4095).unwrap();
+    assert!(p.to_bytes().len() <= MAX_DUTY_ANSWER_BYTES);
+    p.verify(&body_root(&body)).unwrap();
+}
+
+#[test]
+fn duty_answers_are_bounded() {
+    let duty = |n| Payload::DutyAnswer {
+        stake: Hash32([1; 32]),
+        epoch: 1,
+        answer: vec![7; n],
+    };
+    let full = duty(MAX_DUTY_ANSWER_BYTES);
+    assert_eq!(Payload::from_bytes(&full.to_bytes()).unwrap(), full);
+    assert!(Payload::from_bytes(&duty(MAX_DUTY_ANSWER_BYTES + 1).to_bytes()).is_err());
+    let mut tx = transfer();
+    tx.payload = duty(0);
+    assert!(tx.check_shape(&NET).is_err());
+}
+
+#[test]
+fn evidence_has_one_form() {
+    let k = key(1);
+    let vote = |b| Vote::sign(&k, &NET, VoteKind::Prevote, 5, 0, b, None).unwrap();
+    let (a, b) = (vote(Some(BlockHash([1; 32]))), vote(Some(BlockHash([2; 32]))));
+    let tx = |p| Tx::new(NET, p, vec![], vec![], Amount::ZERO, 0);
+    let one = tx(Payload::evidence(a.clone(), b.clone()).unwrap());
+    let two = tx(Payload::evidence(b.clone(), a.clone()).unwrap());
+    assert_eq!(one.to_bytes(), two.to_bytes());
+    one.check(&NET).unwrap();
+    assert_eq!(Tx::from_bytes(&one.to_bytes()).unwrap(), one);
+    assert!(Payload::evidence(a.clone(), a.clone()).is_err());
+    let wrong_order = tx(Payload::Evidence(Box::new((b.clone(), a.clone()))));
+    assert!(wrong_order.check(&NET).is_err());
+
+    let edits: Vec<fn(&mut Tx)> = vec![
+        |t| t.inputs.push(input(1)),
+        |t| t.outputs.push(pay(OwnerCommit([1; 32]), 1)),
+        |t| t.fee = amt(MIN_FEE_MICRO),
+        |t| t.valid_until = 1,
+        |t| t.sign(&key(3)).unwrap(),
+    ];
+    for edit in edits {
+        let mut t = one.clone();
+        edit(&mut t);
+        assert!(t.check(&NET).is_err());
+    }
+    Vote::verify_conflict(&a, &b, &NET, k.public()).unwrap();
+    let mut forged = b.clone();
+    forged.sig = a.sig.clone();
+    assert!(Vote::verify_conflict(&a, &forged, &NET, k.public()).is_err());
+    assert!(Vote::verify_conflict(&a, &b, &GenesisHash::ZERO, k.public()).is_err());
+    // A third conflicting vote is the same offence.
+    assert_eq!(a.offence_id(), vote(None).offence_id());
+    let precommit = Vote::sign(&k, &NET, VoteKind::Precommit, 5, 0, None, None).unwrap();
+    assert_ne!(a.offence_id(), precommit.offence_id());
 }

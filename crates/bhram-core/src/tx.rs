@@ -5,7 +5,7 @@
 //! signs. The block commits to the full bytes, signatures included.
 
 use crate::block::Vote;
-use crate::encoding::{put_list, put_option, Decode, Encode, Reader};
+use crate::encoding::{put_bytes, put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
 use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
@@ -105,8 +105,8 @@ pub enum TxKind {
     Unstake = 9,
 }
 
-/// What a transaction does, beyond moving notes. Every kind except the
-/// faucet spends notes and pays a fee.
+/// What a transaction does, beyond moving notes. Every kind except
+/// faucet and evidence spends notes and pays a fee.
 ///
 /// Where a payload names a key by commitment and that key must consent,
 /// it signs the whole transaction like any other signer; its public
@@ -145,14 +145,17 @@ pub enum Payload {
         validator: OwnerCommit,
         new_validator: OwnerCommit,
     },
-    /// Two votes by one validator that contradict each other.
+    /// Two votes by one validator that contradict each other, in the
+    /// order [`Payload::evidence`] puts them. Carries nothing else: no
+    /// notes, fee, height limit or signers, so it has one form.
     Evidence(Box<(Vote, Vote)>),
-    /// Answer to the duty challenge of `epoch`. The ledger requires the
-    /// owner of `stake` to sign.
+    /// Answer to the duty challenge of `epoch`, an encoded
+    /// [`crate::BodyProof`]. The ledger requires the owner of `stake` to
+    /// sign.
     DutyAnswer {
         stake: Hash32,
         epoch: u64,
-        answer: Hash32,
+        answer: Vec<u8>,
     },
     /// Move `amount` from the inputs into a new stake of `owner`, which
     /// signs.
@@ -162,6 +165,13 @@ pub enum Payload {
 }
 
 impl Payload {
+    /// Evidence in canonical order, or an error if the votes do not
+    /// conflict.
+    pub fn evidence(a: Vote, b: Vote) -> Result<Self> {
+        let (a, b) = if a.block <= b.block { (a, b) } else { (b, a) };
+        Vote::check_conflict(&a, &b)?;
+        Ok(Self::Evidence(Box::new((a, b))))
+    }
     pub fn kind(&self) -> TxKind {
         match self {
             Self::Transfer => TxKind::Transfer,
@@ -248,7 +258,7 @@ impl Encode for Payload {
             } => {
                 stake.encode(out);
                 epoch.encode(out);
-                answer.encode(out);
+                put_bytes(out, answer);
             }
             Self::Stake { owner, amount } => {
                 owner.encode(out);
@@ -258,6 +268,7 @@ impl Encode for Payload {
     }
 }
 impl Decode for Payload {
+    // Evidence is the largest payload.
     const MAX_BYTES: usize = 1 + 2 * Vote::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
@@ -288,7 +299,7 @@ impl Decode for Payload {
             7 => Self::DutyAnswer {
                 stake: Decode::decode(r)?,
                 epoch: r.u64()?,
-                answer: Decode::decode(r)?,
+                answer: r.bytes(MAX_DUTY_ANSWER_BYTES, "duty answer")?,
             },
             8 => Self::Stake {
                 owner: Decode::decode(r)?,
@@ -471,6 +482,15 @@ impl Tx {
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
                 "a faucet claim carries no notes and no fee",
             )?;
+        } else if self.kind() == TxKind::Evidence {
+            rule(
+                self.inputs.is_empty()
+                    && self.outputs.is_empty()
+                    && self.fee.is_zero()
+                    && self.valid_until == 0
+                    && self.signers.is_empty(),
+                "evidence carries only the two votes",
+            )?;
         } else {
             rule(
                 self.fee.micro() >= MIN_FEE_MICRO,
@@ -501,18 +521,27 @@ impl Tx {
                 "new validator key equals the old one",
             ),
             Payload::Evidence(pair) => Vote::check_conflict(&pair.0, &pair.1),
-            Payload::DutyAnswer { .. } | Payload::Unstake { .. } => Ok(()),
+            Payload::DutyAnswer { answer, .. } => rule(
+                (1..=MAX_DUTY_ANSWER_BYTES).contains(&answer.len()),
+                "duty answer must be 1 to 4096 bytes",
+            ),
+            Payload::Unstake { .. } => Ok(()),
         }
     }
 
     /// Every listed signature is valid, and every signer the payload
-    /// names is there.
+    /// names is there. The votes inside evidence are verified by the
+    /// ledger with [`Vote::verify_conflict`], since only it knows the
+    /// validator's keys.
     pub fn check_signatures(&self) -> Result<()> {
         let commits = self.signer_commits();
         if !strictly_ascending(&commits) {
             return Err(CoreError::Rule("signers must be distinct and sorted"));
         }
         let missing = CoreError::Rule("a required signature is missing");
+        if self.kind() == TxKind::Evidence && commits.is_empty() {
+            return Ok(());
+        }
         if commits.is_empty() {
             return Err(missing);
         }
