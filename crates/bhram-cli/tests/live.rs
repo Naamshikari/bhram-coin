@@ -76,7 +76,8 @@ impl Person<'_> {
     fn say(&self, args: &[&str], stdin: &str) -> (Option<i32>, Value) { self.call(PORT, args, stdin) }
     fn command(&self, node: u16, args: &[&str]) -> Command {
         let pw = self.dir.join("pw");
-        std::fs::write(&pw, "test password\n").unwrap();
+        // Once: another command may be reading it.
+        if !pw.exists() { std::fs::write(&pw, "test password\n").unwrap(); }
         let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet"));
         c.arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
