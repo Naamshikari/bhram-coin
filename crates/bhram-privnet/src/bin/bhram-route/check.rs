@@ -96,8 +96,16 @@ async fn nym(to: Option<Target>) -> Result<(), Bad> {
         return wallet(c, to, None, since).await;
     }
     let dir = std::env::temp_dir().join("bhram-route-check").join("nym-node");
+    let (first, door) = open_door(&dir).await?;
+    println!("[nym {:>4} s] test node at {first}", since.elapsed().as_secs());
+    // A node that starts again must be found at the same address. Only a
+    // real gateway can show that.
+    drop(door);
     let (to, door) = open_door(&dir).await?;
-    println!("[nym {:>4} s] test node at {to}", since.elapsed().as_secs());
+    if to != first {
+        return Err("the node's Nym address changed when it started again".into());
+    }
+    println!("[nym {:>4} s] started again, same address", since.elapsed().as_secs());
     wallet(c, to, Some(host(door)), since).await
 }
 

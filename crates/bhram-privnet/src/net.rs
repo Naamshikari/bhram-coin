@@ -163,13 +163,19 @@ impl Privnet {
     pub async fn keep(&self) {
         let mut pause = self.0.limits.again;
         loop {
-            if self.start().await.is_ok() {
-                pause = self.0.limits.again;
-                let mut state = self.watch();
-                // The carrier reconnects by itself unless it says failed.
-                let over = |s: &State| matches!(s, State::Failed(_) | State::Off);
-                if state.wait_for(over).await.is_err() {
-                    return;
+            let way = self.route();
+            match self.start().await {
+                Err(e) => tracing::warn!(%way, error = %e, "not connected, trying again"),
+                Ok(()) => {
+                    tracing::info!(%way, "connected");
+                    pause = self.0.limits.again;
+                    let mut state = self.watch();
+                    // The carrier reconnects by itself unless it says failed.
+                    let over = |s: &State| matches!(s, State::Failed(_) | State::Off);
+                    if state.wait_for(over).await.is_err() {
+                        return;
+                    }
+                    tracing::warn!(%way, "the connection was lost");
                 }
             }
             tokio::time::sleep(pause).await;

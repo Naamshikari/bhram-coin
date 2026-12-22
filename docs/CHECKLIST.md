@@ -33,7 +33,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 27 | Peer network: node to node, no central server | net | building | |
 | 28 | Adaptive (fungal) links with eclipse protection | net | open | |
 | 29 | Stem routing | net | open | |
-| 30 | Tor and Nym routes in the apps | privnet | open | |
+| 30 | Tor and Nym routes in the apps | privnet | building | |
 | 31 | Faucet with limits, impossible in a mainnet build | core | built | |
 | 32 | Website, network explorer, web wallet | web | building | |
 | 33 | Desktop app Windows, macOS (DMG), Linux | desktop | building | |

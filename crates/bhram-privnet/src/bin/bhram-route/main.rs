@@ -196,8 +196,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let filter = std::env::var("BHRAM_LOG").unwrap_or_else(|_| "warn,bhram_route=info,bhram_privnet=info".into());
-    let filter = tracing_subscriber::EnvFilter::try_new(filter).unwrap_or_else(|_| "warn".into());
+    let filter = std::env::var("BHRAM_LOG").unwrap_or_else(|_| "error,bhram_route=info,bhram_privnet=info".into());
+    let filter = tracing_subscriber::EnvFilter::try_new(filter).unwrap_or_else(|_| "error".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let r = rt.block_on(async {
         tokio::select! { r = run(dir) => r, () = asked_to_stop(stdin) => Ok(()) }
