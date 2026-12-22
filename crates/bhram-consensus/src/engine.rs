@@ -23,7 +23,7 @@ use arc_malachitebft_core_types as mc;
 use bhram_core::encoding::put_option;
 use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
 use bhram_core::{
-    Block, BlockHash, Commit, Decode, Encode, GenesisHash, OwnerCommit, Reader,
+    Block, BlockHash, Commit, CommitSig, Decode, Encode, GenesisHash, OwnerCommit, Reader,
     SigPurpose, Vote, VoteKind,
 };
 use bhram_ledger::params::MIN_BLOCK_MS;
@@ -497,7 +497,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             .ok_or(Fatal::Engine("decided a block it does not have".into()))?;
         // Everything that led here is on disk before the block is.
         self.wal.sync().map_err(io)?;
-        self.apply_final(&block.block, &commit)
+        self.apply_final(&block.block, Some(&commit))
     }
 
     /// The one way forward: store, move the ledger, start clean.

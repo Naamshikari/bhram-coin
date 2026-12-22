@@ -6,6 +6,7 @@ use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
 use bhram_rpc::*;
+use bhram_rpc::{ModuleProof, Recovery};
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;

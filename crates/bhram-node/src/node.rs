@@ -208,10 +208,10 @@ async fn watch_peers(shared: Arc<Shared>, net: Network, mut stop: watch::Receive
     let mut known: HashSet<PeerId> = HashSet::new();
     loop {
         let now: HashMap<PeerId, bool> = net.peers().iter().map(|p| (p.id, p.inbound)).collect();
-        for id in known.iter().filter(|id| !now.contains_key(id)) {
+        for id in known.iter().filter(|id| !now.contains_key(*id)) {
             shared.feed.peer(id.to_string(), None);
         }
-        for (id, inbound) in now.iter().filter(|(id, _)| !known.contains(id)) {
+        for (id, inbound) in now.iter().filter(|(id, _)| !known.contains(*id)) {
             shared.feed.peer(id.to_string(), Some(*inbound));
         }
         known = now.into_keys().collect();

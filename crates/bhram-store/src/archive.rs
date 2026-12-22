@@ -5,7 +5,7 @@
 //! No keys and no derived state are in it. Restoring means verifying
 //! and replaying every block, so a tampered backup cannot change a
 //! balance; at worst it is refused.
-use crate::{FinalBlock, Hash, Result, Store, StoreError, StoredBlock, MAX_RECORD};
+use crate::{Hash, Result, Store, StoreError, StoredBlock, MAX_RECORD};
 use sha3::{Digest, Sha3_256};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};

@@ -6,7 +6,7 @@
 use crate::body::KINDS;
 use crate::error::PoolError;
 use crate::state;
-use bhram_core::{Amount, Hash32, Tx};
+use bhram_core::{Hash32, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 

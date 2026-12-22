@@ -2,7 +2,7 @@
 //! about them for its API.
 use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
 use bhram_offline::module::{self as offline, Call};
-use bhram_offline::Offline;
+use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
 use bhram_private::state::{meta_key, Meta};
 use bhram_private::Compact;
