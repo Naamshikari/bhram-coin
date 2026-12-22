@@ -139,7 +139,7 @@ bytes, send, receive). One `frames::Sender` feeds them all.
 
 The bundle is spread over all carriers, and any large enough mix of packets
 rebuilds it, so a carrier that is missing or drops out does not stop the
-transfer. This is for speed and safety against loss, not secrecy: one carrier
+transfer. No carrier is required (decided). This is for speed and safety against loss, not secrecy: one carrier
 alone can be enough. QR alone must always work. ML-DSA signatures are
 about 3.3 KB each or more, so QR needs moving frames. Which pairs of phones
 really work together is unknown until tested.

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import { downloadsHtml, networkLine, parseRelease, releaseLine, sourceHtml } from "./src/site/release.ts";
+import { foldHtml } from "./src/lib/fold.ts";
 import { CSP_META } from "./scripts/csp.ts";
 
 const root = import.meta.dirname;
@@ -22,7 +23,7 @@ function parts(): Plugin {
   const values: Record<string, () => string> = {
     downloads: () => downloadsHtml(release), releaseLine: () => releaseLine(release),
     networkLine: () => networkLine(release), networkId: () => release.network.id,
-    source: () => sourceHtml(release), csp: () => CSP_META,
+    source: () => sourceHtml(release), csp: () => CSP_META, fold: foldHtml,
   };
   const fill = (html: string, args: Record<string, string>): string =>
     html.replace(/<!--part:(\w+)((?:\s+\w+="[^"]*")*)\s*-->/g, (_, name: string, rest: string) => {

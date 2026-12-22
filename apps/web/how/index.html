@@ -8,6 +8,12 @@
 <main id="main" class="doc">
   <header class="page"><h1>How it works</h1><p class="lede">One program, run by anyone who wants to. All copies talk to each other and all of them keep the same record.</p></header>
 
+  <section class="band"><h2>Chronofold and BHRAM</h2><div class="prose">
+    <p>Chronofold is the technology. BHRAM is the coin that runs on it. The letters stand for Bearer <span class="nb">Hash-proven</span> Recursive Autonomous Matter.</p>
+    <p>The idea is that money should follow the rules a solid thing follows. It does not come from nothing, it is not in two places, and what has happened to it stays happened. Each note is meant to carry the proof of its own past, folded small, so that checking a note does not mean reading everything that came before.</p>
+    <p>The three rules work today. The folding does not yet: every node still keeps and checks the whole history.</p>
+  </div></section>
+
   <section class="band"><h2>Your coins are notes</h2><div class="prose">
     <p>A balance here is a set of notes, like the notes in a purse. Each note has a value and names the keys that may spend it. When you pay, your wallet hands in one or more notes and the network writes new ones: one for the other person, one with your change.</p>
     <p>A note can be spent once. Every node remembers which notes are gone, so a copy is worthless.</p>
@@ -44,6 +50,7 @@
   <section class="band last"><h2>Being built now</h2><div>
     <p class="big">These parts are decided and being built. Unless it says otherwise, they do not work yet and the network refuses them.</p>
     <dl class="facts gap">
+      <div><dt>Folded proofs</dt><dd>Many proofs become one, and that one can be folded again with the next. A node could then check a note without the whole history behind it.</dd></div>
       <div><dt>Private payments</dt><dd>You move coins into a shared pool. Payments inside it carry a STARK proof that they are right, without showing who paid whom or how much. Moving in and out stays public, so everyone can check that the pool never holds more than was put in.</dd></div>
       <div><dt>Budgets for software agents</dt><dd>Give a program its own limit per hour or day. The network refuses anything above it, whatever the program does. This part works: it is the allowance above. Ready-made tools for agents are still missing.</dd></div>
       <div><dt>Payments without internet</dt><dd>Two phones pay each other directly. Without a network a copy cannot be ruled out, so the payer locks a bond first and loses it if a copy turns up. A note can change hands once this way; then it has to go online. Small amounts, and final only after one side has been online.</dd></div>

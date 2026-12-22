@@ -36,7 +36,7 @@ async function wallet(o: { width?: number } = {}): Promise<Seen> {
 }
 
 test("every page: no errors, no outside requests, no sideways scroll from 360 px up, one h1", async () => {
-  for (const path of PAGES) for (const width of [360, 390, 768, 1400, 2200]) {
+  for (const path of PAGES) for (const width of [360, 390, 768, 1440, 2200]) {
     const s = await open(path, { width, node: path === "/network/" });
     await s.page.locator("h1").first().waitFor();
     await s.page.waitForTimeout(150);
@@ -55,6 +55,28 @@ test("reading pages work without JavaScript", async () => {
   await page.goto(site.url + "/wallet/");
   assert.match(await page.locator("main").innerText(), /needs JavaScript/);
   await ctx.close();
+});
+
+test("the fold: there without JavaScript, moves with the keyboard, and says it is a design", async () => {
+  const off = await browser.newContext({ javaScriptEnabled: false }), plain = await off.newPage();
+  await plain.goto(site.url + "/");
+  assert.equal(await plain.locator("#fold svg.wide .face, #fold svg.wide .back").count(), 16);
+  assert.equal(await plain.locator("#past").isVisible(), false);
+  assert.ok(await plain.getByText("Folding is being built and does not work yet").isVisible());
+  await off.close();
+  for (const width of [360, 768, 1440, 2200]) {
+    const s = await open("/", { width }), slider = s.page.getByLabel(/Payments in its past/), shown = s.page.locator(`#fold svg.${width < 620 ? "tall" : "wide"}`);
+    const proof = async (): Promise<number> => (await shown.locator(".proof").boundingBox())!.width;
+    const before = await proof();
+    await slider.focus(); await s.page.keyboard.press("End");
+    assert.equal(await shown.locator(".face, .back").count(), 60);
+    assert.equal(await s.page.locator("#past-out").textContent(), "60");
+    assert.ok(Math.abs(await proof() - before) < 1.5, `the proof keeps its size at ${width}`);
+    assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(s.errors, []);
+    if (process.env["SHOT"]) await s.page.locator(".folding").screenshot({ path: `${process.env["SHOT"]}/fold60-${width}.png` });
+    await s.ctx.close();
+  }
 });
 
 test("every control has a name and can be reached with the keyboard", async () => {

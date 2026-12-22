@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { amount, millions } from "../src/lib/format.ts";
+import { fold, PAST } from "../src/lib/fold.ts";
 import { isAddress, NodeClient, NodeError, nodeUrl, readTx } from "../src/lib/rpc.ts";
 import { downloadsHtml, networkLine, parseRelease } from "../src/site/release.ts";
 import { CSP_HEADER } from "../scripts/csp.ts";
@@ -58,6 +59,23 @@ test("the fields read here exist in the node's generated types", (t) => {
   const types = readFileSync(file, "utf8"), used = [...read("src/lib/rpc.ts").matchAll(/\bo\["(\w+)"\]|\bi\["(\w+)"\]/g)].map((m) => m[1] ?? m[2]!);
   assert.ok(used.length > 25);
   for (const f of new Set(used)) assert.match(types, new RegExp(`\\b${f}: `), f);
+});
+
+test("the folded strip: one panel per payment, all the same length, the proof never grows", () => {
+  const proof = (n: number, turned: boolean): string => { const f = fold(n, turned), d = f.shapes.find((s) => s.at["class"] === "proof")!.at["d"]!, v = [...d.matchAll(/-?[\d.]+/g)].map(Number); return `${(v[2]! - v[0]!).toFixed(0)} ${(v[5]! - v[3]!).toFixed(0)}`; };
+  for (const n of [PAST.least, 16, 33, PAST.most]) for (const turned of [false, true]) {
+    const f = fold(n, turned), panels = f.shapes.filter((s) => s.at["class"] === "face" || s.at["class"] === "back");
+    assert.equal(panels.length, n);
+    assert.ok(!JSON.stringify(f).includes("NaN"));
+    const [x0, y0, w, height] = f.box.split(" ").map(Number) as [number, number, number, number];
+    for (const p of f.shapes) for (const m of (p.at["d"] ?? "").matchAll(/(-?[\d.]+) (-?[\d.]+)/g)) { assert.ok(Number(m[1]) >= x0 && Number(m[1]) <= x0 + w, `${n} ${m[0]}`); assert.ok(Number(m[2]) >= y0 && Number(m[2]) <= y0 + height, `${n} ${m[0]}`); }
+    assert.equal(proof(n, turned), proof(PAST.least, turned));
+  }
+  assert.match(read("index.html"), /Folding is being built and does not work yet/, "until bhram-fold runs in the network");
+});
+
+test("no claim to be first, best or unbeatable", () => {
+  for (const f of ["index.html", "how/index.html", "run/index.html", "limits/index.html"]) assert.doesNotMatch(read(f), /world.s (first|best)|first in the world|no competitor|unbeatable|better than|revolution|next.gen/i, f);
 });
 
 test("release file: missing means not yet available, broken stops the build", () => {

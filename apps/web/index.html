@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<!--part:head title="BHRAM: cash that needs no owner" about="Electronic cash with a fixed supply of 369,000,000. Every computer that runs it checks every payment. Test network, no value."-->
+<!--part:head title="BHRAM: cash that needs no owner" about="BHRAM is electronic cash built on Chronofold, with a fixed supply of 369,000,000. Every computer that runs it checks every payment. Test network, no value."-->
 </head>
 <body class="home">
 <!--part:header-->
@@ -20,10 +20,33 @@
     </figure>
   </section>
 
+  <section class="story" aria-labelledby="matter">
+    <div class="tell">
+      <h2 id="matter">Money that behaves like matter</h2>
+      <div>
+        <p class="big">A BHRAM note is designed to fold its own past into one small proof and carry it along. Whoever receives the note checks the proof. The network only has to remember that a note was spent.</p>
+        <p class="names">The technology is called Chronofold. The coin is BHRAM: Bearer <span class="nb">Hash-proven</span> Recursive Autonomous Matter.</p>
+      </div>
+    </div>
+    <figure class="folding">
+      <div id="fold" role="img" aria-label="A long strip of paper, one panel for each past payment, folds tighter and tighter until it meets a single note. The note carries one small gold square: the proof.">{{fold}}</div>
+      <figcaption>
+        <p>One panel for each payment in the note's past. The gold square is the proof it carries.</p>
+        <div class="past" id="past" hidden><label for="past-n">Payments in its past: <output id="past-out" for="past-n">16</output></label><input type="range" id="past-n" min="6" max="60" value="16"></div>
+        <p class="status"><i class="dot"></i>This is the design. Folding is being built and does not work yet. In this version every node keeps the whole history.</p>
+      </figcaption>
+    </figure>
+    <dl class="laws">
+      <div><dt>Nothing comes from nothing</dt><dd>No more than 369,000,000 coins can ever exist. Every computer adds up the whole supply again with each block, and a block that does not add up is refused.</dd></div>
+      <div><dt>One thing is not in two places</dt><dd>A note can be spent once. The network refuses the second try. For payments without internet, which are still being built, a proven copy costs the bond and marks the wallet for good.</dd></div>
+      <div><dt>Time goes one way</dt><dd>A final payment stays final. Nobody can turn it back, not even the validators who approved it.</dd></div>
+    </dl>
+  </section>
+
   <section class="band" aria-labelledby="fixed">
-    <h2 id="fixed">What cannot change</h2>
+    <h2 id="fixed">What is fixed</h2>
     <dl class="facts">
-      <div><dt>Supply</dt><dd>There can never be more than 369,000,000 coins. New ones appear at 3.69% a year of what is left, so the flow keeps getting smaller.</dd></div>
+      <div><dt>Supply</dt><dd>New coins appear at 3.69% a year of what is left, so the flow keeps getting smaller and never passes the limit.</dd></div>
       <div><dt>No head start</dt><dd>No coins were set aside for a founder. No key can create coins, freeze a wallet or pause the network.</dd></div>
       <div><dt>Fees</dt><dd>Half of every fee is destroyed. 40% goes to the computers that approve payments and 10% to an insurance pool.</dd></div>
       <div><dt>Two signatures</dt><dd>Every payment is signed twice, with Ed25519 and with ML-DSA-65, which is built to withstand quantum computers. Both have to be right.</dd></div>
