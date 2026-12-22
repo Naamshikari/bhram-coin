@@ -6,11 +6,13 @@ use crate::emission::{epoch_pool, open_part, share, split};
 use crate::error::Result;
 use crate::light::hashes_root;
 use crate::params::*;
+use crate::seats::{draw, SEATS};
 use crate::state::{add, sub, EpochSummary, Ledger, Payout, PayoutReason, Validator};
 use crate::table::Table;
 use crate::validators::{Member, ValidatorSet};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, NoteId, OwnerCommit};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 impl Ledger {
@@ -25,6 +27,7 @@ impl Ledger {
         let record = EpochRecord {
             epoch: closed,
             first_height: self.epoch_first,
+            opened_ms: self.epoch_opened_ms,
             blocks: self.epoch_bodies.len() as u64,
             root: epoch_root(&self.epoch_bodies),
             hashes: hashes_root(&self.epoch_hashes),
@@ -37,10 +40,17 @@ impl Ledger {
         self.epoch_hashes = Arc::new(Vec::new());
         self.epoch = add(closed, 1)?;
         self.epoch_first = self.height;
+        self.epoch_opened_ms = self.time_ms;
+        let min = min_bond(self.totals.minted);
+        if min > self.min_bond {
+            self.old_min_bond = std::mem::replace(&mut self.min_bond, min);
+            self.raised_ms = self.time_ms;
+        }
         self.seed = None;
 
         self.choose_validators(record.blocks)?;
         self.signed.clear();
+        self.emergency.votes.clear();
         self.answered = Table::new();
         self.audit()?;
         Ok(summary)
@@ -49,9 +59,14 @@ impl Ledger {
     fn pay_epoch(&mut self, closed: u64) -> Result<EpochSummary> {
         // Voters of the closed epoch, cheaters left out.
         let mut voters: Vec<(OwnerCommit, u64)> = Vec::new();
+        // A starter without the present minimum saves up for it first.
+        let mut saving: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, votes) in &self.signed {
             if let Some(v) = self.validators.get(id).filter(|v| !v.banned) {
-                voters.push((v.owner, *votes));
+                voters.push((self.heir(&v.owner), *votes));
+                let short = self.min_bond.saturating_sub(v.bond);
+                let saves = v.founding && self.starting();
+                saving.push((*id, if saves { short } else { 0 }));
             }
         }
         let votes: Vec<u64> = voters.iter().map(|v| v.1).collect();
@@ -81,7 +96,7 @@ impl Ledger {
         let mut duty: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, weight) in self.answered.iter() {
             if let Some(s) = self.stakes.get(id) {
-                duty.push((s.owner, *weight));
+                duty.push((self.heir(&s.owner), *weight));
             }
         }
         let weights: Vec<u64> = duty.iter().map(|d| d.1).collect();
@@ -89,18 +104,40 @@ impl Ledger {
 
         let new_units = add(vote_pay.iter().sum(), duty_pay.iter().sum())?;
         self.totals.issued = add(self.totals.issued, new_units)?;
+        self.totals.minted = add(self.totals.minted, new_units)?;
 
         let mut payouts = Vec::new();
+        let mut into_bonds: Vec<(OwnerCommit, u64)> = Vec::new();
         let rows = voters
             .iter()
             .zip(vote_pay.iter().zip(&fee_pay))
-            .map(|(v, (a, b))| (v.0, add(*a, *b), PayoutReason::Votes))
+            .zip(&saving)
+            .map(|((v, (a, b)), s)| {
+                let all = add(*a, *b);
+                let kept = all.as_ref().map_or(0, |a| s.1.min(*a));
+                if kept > 0 {
+                    into_bonds.push((s.0, kept));
+                }
+                (
+                    v.0,
+                    all.and_then(|a| sub(a, kept, "savings")),
+                    PayoutReason::Votes,
+                )
+            })
             .chain(
                 duty.iter()
                     .zip(&duty_pay)
                     .map(|(d, a)| (d.0, Ok(*a), PayoutReason::Duty)),
             );
-        for (i, (owner, amount, reason)) in rows.enumerate() {
+        let rows: Vec<_> = rows.collect();
+        for (name, amount) in into_bonds {
+            if let Some(mut v) = self.validators.get(&name).cloned() {
+                v.bond = add(v.bond, amount)?;
+                self.totals.bonded = add(self.totals.bonded, amount)?;
+                self.validators.insert(name, v);
+            }
+        }
+        for (i, (owner, amount, reason)) in rows.into_iter().enumerate() {
             let amount = amount?;
             if amount == 0 {
                 continue;
@@ -128,14 +165,14 @@ impl Ledger {
         })
     }
 
-    /// Voting validators with real money behind them.
+    /// Voting validators with real money behind them, or starters.
     fn bonded_members(&self) -> usize {
         self.last_set
             .members()
             .iter()
             .filter(|m| {
                 self.record_of(&m.id)
-                    .is_some_and(|v| !v.banned && v.bond >= MIN_BOND)
+                    .is_some_and(|v| !v.banned && self.has_bond(v))
             })
             .count()
     }
@@ -151,9 +188,13 @@ impl Ledger {
         if self.genesis.zone.is_some() {
             // The main network knows a zone's witnesses from its opening
             // and checks certificates against exactly those.
+            let same = self.next_set.members().to_vec();
+            self.next_set = Arc::new(ValidatorSet::new(same, self.mix)?);
             return Ok(());
         }
         let oldest = self.oldest_evidence();
+        // The first height the new set decides.
+        let next = add(self.height, 1)?;
         let changed: Vec<(OwnerCommit, Validator)> = self
             .validators
             .iter()
@@ -167,7 +208,15 @@ impl Ledger {
                     n.silent_epochs = n.silent_epochs.saturating_add(1);
                     n.dormant = n.silent_epochs >= DORMANT_EPOCHS;
                 }
-                if let Some(k) = n.next_keys.take() {
+                // A new key waits for its leader chain, or the validator
+                // would lose its seat in between.
+                if n.next_keys
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.leads(next, self.epoch))
+                {
+                    let (k, chain) = n.next_keys.take()?;
+                    n.chain = chain;
+                    n.next_chain = None;
                     let old = std::mem::replace(&mut n.keys, k);
                     n.old_keys.push((self.height, old));
                 }
@@ -179,30 +228,36 @@ impl Ledger {
             self.validators.insert(id, v);
         }
 
-        let usable = |v: &Validator| !v.banned && !v.dormant;
+        // Who cannot show an element cannot lead, and a set of such
+        // members would stand still: enough blocks for a whole epoch.
+        let blocks = self.genesis.epoch_ms / MIN_BLOCK_MS + 2;
+        let (epoch, last) = (self.epoch, next.saturating_add(blocks));
+        let usable = move |v: &Validator| {
+            !v.banned && !v.dormant && v.chain_at(next, epoch) && v.chain_at(last, epoch)
+        };
         let member = |v: &Validator, weight| Member {
             id: v.keys.commit(),
             keys: v.keys.clone(),
             weight,
         };
-        let mut chosen: Vec<Member> = self
-            .validators
-            .iter()
-            .filter(|(_, v)| usable(v) && v.bond >= MIN_BOND)
-            .map(|(_, v)| member(v, v.bond))
-            .collect();
-        if chosen.len() < FULL_PAYOUT_MIN_VALIDATORS {
-            // Too few real bonds yet: the validators from the genesis
-            // file keep a seat with the weight of a minimum bond.
-            chosen.extend(
-                self.validators
-                    .iter()
-                    .filter(|(_, v)| usable(v) && v.founding && v.bond < MIN_BOND)
-                    .map(|(_, v)| member(v, MIN_BOND)),
-            );
-        }
-        chosen.sort_by(|a, b| b.weight.cmp(&a.weight).then(a.id.cmp(&b.id)));
-        chosen.truncate(MAX_VALIDATORS);
+        let due = self.weights(&usable)?;
+        let chosen_by = |seats: &BTreeMap<OwnerCommit, u64>| -> Vec<Member> {
+            seats
+                .iter()
+                .filter(|(name, _)| due.contains_key(*name))
+                .filter_map(|(name, w)| self.validators.get(name).map(|v| member(v, *w)))
+                .collect()
+        };
+        let drawn = if due.len() > MAX_VALIDATORS {
+            self.seats(&due)?
+        } else {
+            None
+        };
+        let mut chosen = match &drawn {
+            Some((_, seats)) => chosen_by(seats),
+            None => chosen_by(&due),
+        };
+        (self.drawn_day, self.drawn) = drawn.unwrap_or_default();
         if chosen.is_empty() {
             // Nobody eligible: keep the present set, with fresh keys,
             // rather than stop for ever.
@@ -213,7 +268,142 @@ impl Ledger {
                 .filter_map(|m| self.record_of(&m.id).map(|v| member(v, m.weight)))
                 .collect();
         }
-        self.next_set = Arc::new(ValidatorSet::new(chosen)?);
+        self.settle(due);
+        self.next_set = Arc::new(ValidatorSet::new(chosen, self.mix)?);
         Ok(())
+    }
+
+    /// Does the start still last? By what was minted when the epoch
+    /// began, so nothing changes in the middle of one.
+    pub(crate) fn starting(&self) -> bool {
+        self.genesis.zone.is_none() && self.min_bond < min_bond(START_ENDS)
+    }
+
+    /// Enough of its own at stake to count, for a seat and for how much
+    /// of the pool is paid.
+    fn has_bond(&self, v: &Validator) -> bool {
+        // A starter counts without any while the start lasts. Asking it for
+        // a bond once the minimum rises would end the emission: nobody
+        // counts, so nothing is paid, so nobody can ever save one.
+        if v.founding && self.starting() {
+            return true;
+        }
+        let grace =
+            self.raised_ms > 0 && self.time_ms < self.raised_ms.saturating_add(RAISE_GRACE_MS);
+        let least = if grace {
+            self.old_min_bond
+        } else {
+            self.min_bond
+        };
+        v.bond >= least.max(START_BOND)
+    }
+
+    /// Everybody who may vote, by name, with the weight they are due.
+    ///
+    /// Bonds weigh what they are. During the start, starters weigh the
+    /// same as each other, and together at least as much as all others
+    /// together: newcomers cannot take a chain over in its first weeks
+    /// for the price of a few small bonds. Nor can the starters go on alone
+    /// once the others have bonded as much as they weigh at least: then
+    /// neither side reaches two thirds without the other.
+    fn weights(&self, usable: &impl Fn(&Validator) -> bool) -> Result<BTreeMap<OwnerCommit, u64>> {
+        let start = self.starting();
+        let mut due = BTreeMap::new();
+        let mut starters = Vec::new();
+        let mut others = 0u64;
+        for (name, v) in self.validators.iter().filter(|(_, v)| usable(v)) {
+            if start && v.founding {
+                starters.push((*name, v.bond));
+            } else if self.has_bond(v) {
+                others = add(others, v.bond)?;
+                due.insert(*name, v.bond);
+            }
+        }
+        let n = starters.len() as u64;
+        let most = starters.iter().map(|s| s.1).max().unwrap_or(0);
+        let each = others.div_ceil(n.max(1)).max(START_BOND).max(most);
+        due.extend(starters.into_iter().map(|(name, _)| (name, each)));
+        // Rather the largest of the small bonds than a handful of people:
+        // a rise of the minimum must not empty the set.
+        if due.len() < FULL_PAYOUT_MIN_VALIDATORS {
+            let mut small: Vec<(u64, OwnerCommit)> = self
+                .validators
+                .iter()
+                .filter(|(name, v)| usable(v) && v.bond > 0 && !due.contains_key(*name))
+                .map(|(name, v)| (v.bond, *name))
+                .collect();
+            small.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let free = FULL_PAYOUT_MIN_VALIDATORS - due.len();
+            due.extend(small.into_iter().take(free).map(|(b, name)| (name, b)));
+        }
+        Ok(due)
+    }
+
+    /// Day of the draw and who sits, by name. Drawn once a day; between
+    /// draws the same people stay, less those who left, unless a third of
+    /// the seats is empty.
+    #[allow(clippy::type_complexity)]
+    fn seats(
+        &self,
+        due: &BTreeMap<OwnerCommit, u64>,
+    ) -> Result<Option<(u64, BTreeMap<OwnerCommit, u64>)>> {
+        let day = self.time_ms / DRAW_MS;
+        let left: u64 = self
+            .drawn
+            .iter()
+            .filter(|(name, _)| due.contains_key(*name))
+            .map(|(_, seats)| seats)
+            .sum();
+        if day == self.drawn_day && left > SEATS * 2 / 3 {
+            return Ok(Some((day, self.drawn.clone())));
+        }
+        // By the weights of an epoch ago and the validators' first names.
+        // Whoever left since then keeps its place on the line and loses
+        // the seat afterwards: taking it off the line would move the
+        // others, and that would be a way to choose.
+        let line: Vec<(OwnerCommit, u64)> = self
+            .validators
+            .iter()
+            .filter(|(_, v)| v.settled > 0)
+            .map(|(name, v)| (*name, v.settled))
+            .collect();
+        if line.len() <= MAX_VALIDATORS {
+            // The first epoch above a hundred: too early for a draw by
+            // settled weights, so those who sat stay one more epoch.
+            return Ok(Some((0, self.sitting()?)));
+        }
+        let seed = tagged_hash("lottery-draw", &[&self.mix.0, &day.to_le_bytes()]);
+        let seats = draw(&seed, &line)?
+            .into_iter()
+            .filter_map(|(i, seats)| line.get(i).map(|c| (c.0, seats)))
+            .collect();
+        Ok(Some((day, seats)))
+    }
+
+    fn sitting(&self) -> Result<BTreeMap<OwnerCommit, u64>> {
+        Ok(self
+            .last_set
+            .members()
+            .iter()
+            .filter_map(|m| self.key_owner.get(&m.id).map(|name| (*name, m.weight)))
+            .collect())
+    }
+
+    fn settle(&mut self, due: BTreeMap<OwnerCommit, u64>) {
+        let changed: Vec<(OwnerCommit, Validator)> = self
+            .validators
+            .iter()
+            .filter_map(|(name, v)| {
+                let now = due.get(name).copied().unwrap_or(0);
+                (v.settled != now).then(|| {
+                    let mut v = v.clone();
+                    v.settled = now;
+                    (*name, v)
+                })
+            })
+            .collect();
+        for (name, v) in changed {
+            self.validators.insert(name, v);
+        }
     }
 }

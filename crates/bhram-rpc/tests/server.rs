@@ -1,11 +1,16 @@
 use bhram_rpc::*;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-struct Fake;
+#[derive(Default)]
+struct Fake {
+    came: Arc<std::sync::atomic::AtomicBool>,
+}
 impl Api for Fake {
     fn status(&self) -> ApiResult<Status> {
         Ok(Status {
@@ -28,6 +33,7 @@ impl Api for Fake {
                 active: true,
                 silent_because: None,
             }),
+            private_pool_stopped: None,
         })
     }
     fn genesis(&self) -> ApiResult<Genesis> {
@@ -86,6 +92,55 @@ impl Api for Fake {
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
         Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
     }
+    fn asset_notes(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
+        Ok(AssetNotes { notes: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
+        let units = format!("-{}", raw.len());
+        Ok(Tried { fee: Micro(5), changes: signers.into_iter().map(|account| AssetChange { account, asset: "00".into(), units: units.clone() }).collect() })
+    }
+    fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
+        Ok(PrivateFeed { count: after + limit as u64, items: vec![] })
+    }
+    /// One event, number 7; everything before it is forgotten. The next
+    /// one comes 300 ms after someone asks for it.
+    fn events(&self, after: u64) -> ApiResult<Events> {
+        let what = EventKind::Vote {
+            height: 4,
+            round: 0,
+            step: "prevote".into(),
+            validator: "v".into(),
+            weight: Micro(9),
+            block: None,
+        };
+        let came = self.came.load(std::sync::atomic::Ordering::SeqCst);
+        let events = (7..=7 + u64::from(came)).filter(|n| *n > after);
+        Ok(Events {
+            next: 7 + u64::from(came),
+            gap: after < 6,
+            events: events.map(|seq| Event { seq, ms: 1, what: what.clone() }).collect(),
+        })
+    }
+    fn event_after(&self, after: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let came = self.came.clone();
+        Box::pin(async move {
+            if after == 7 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                came.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                std::future::pending().await
+            }
+        })
+    }
+    fn recovery(&self, a: &str) -> ApiResult<Recovery> {
+        Ok(Recovery {
+            address: a.into(),
+            height: 1,
+            waiting: Some(WaitingRecovery { new_owner: "n".into(), at_ms: 5 }),
+            heir: a.into(),
+            raw: String::new(),
+        })
+    }
     fn supply(&self) -> ApiResult<Supply> {
         Err(ApiError::Internal)
     }
@@ -125,7 +180,7 @@ impl Api for Fake {
 async fn start(opts: Options) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = l.local_addr().unwrap();
-    tokio::spawn(serve(l, Arc::new(Fake), opts, std::future::pending()));
+    tokio::spawn(serve(l, Arc::new(Fake::default()), opts, std::future::pending()));
     at
 }
 async fn raw(at: SocketAddr, bytes: &[u8]) -> String {
@@ -178,6 +233,12 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?limit=201", 400, "BAD_REQUEST"),
+        ("/v1/programs/preview", 405, "WRONG_METHOD"),
+        ("/v1/private/feed?after=x", 400, "BAD_REQUEST"),
+        ("/v1/private/feed?after=-1", 400, "BAD_REQUEST"),
+        ("/v1/private/feed?limit=201", 400, "BAD_REQUEST"),
         ("/v1/fee", 405, "WRONG_METHOD"),
         ("/v1/address/a/notes?limit=0", 400, "BAD_REQUEST"),
         ("/v1/address/a/notes?limit=201", 400, "BAD_REQUEST"),
@@ -197,8 +258,20 @@ async fn answers_and_errors_have_the_documented_shape() {
     let r = get(at, "/v1/offline/flags", "").await;
     assert!(r.contains("None50"), "{r}");
     assert_eq!(code(&get(at, "/v1/offline/address/bhr1q", "").await), 200);
+    let r = get(at, "/v1/private/feed?after=7&limit=3", "").await;
+    assert!(r.ends_with(r#"{"count":10,"items":[]}"#), "{r}");
+    let r = get(at, "/v1/address/bhr1q/recovery", "").await;
+    assert!(r.contains(r#""waiting":{"new_owner":"n","at_ms":5},"heir":"bhr1q""#), "{r}");
     let r = send(at, "/v1/tx", r#"{"raw":"00ff"}"#).await;
     assert!(r.contains(r#""state":"pending""#), "{r}");
+    let r = send(at, "/v1/programs/preview", r#"{"raw":"00ff","signers":["bhr1q"]}"#).await;
+    assert!(r.ends_with(r#"{"fee":"5","changes":[{"account":"bhr1q","asset":"00","units":"-2"}]}"#), "{r}");
+    let many = format!(r#"{{"raw":"00","signers":[{}"a"]}}"#, r#""a","#.repeat(64));
+    for wrong in [r#"{"raw":"","signers":[]}"#, r#"{"raw":"0g","signers":[]}"#, r#"{"raw":"00"}"#, many.as_str()] {
+        assert_eq!(code(&send(at, "/v1/programs/preview", wrong).await), 400, "{wrong}");
+    }
+    let r = get(at, "/v1/programs/address/bhr1q/notes", "").await;
+    assert!(r.contains("None50"), "{r}");
     let r = send(at, "/v1/fee", "{}").await;
     assert!(r.contains(r#""fee":"1000""#), "{r}");
 }
@@ -345,4 +418,31 @@ async fn slow_work_is_bounded_and_times_out_honestly() {
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(code(&get(at, "/v1/status", "").await), 200);
+}
+
+#[tokio::test]
+async fn events_are_waited_for_and_never_public() {
+    let at = start(Options::default()).await;
+    let r = get(at, "/v1/events", "").await;
+    assert_eq!(code(&r), 200);
+    assert!(
+        r.ends_with(
+            r#"{"next":7,"gap":true,"events":[{"seq":7,"ms":1,"kind":"vote","height":4,"round":0,"step":"prevote","validator":"v","weight":"9","block":null}]}"#
+        ),
+        "{r}"
+    );
+    let r = get(at, "/v1/events?after=7", "").await;
+    assert!(r.ends_with(r#"{"next":7,"gap":false,"events":[]}"#), "no waiting unless asked: {r}");
+    let t = std::time::Instant::now();
+    let r = get(at, "/v1/events?after=7&wait=20", "").await;
+    assert!(r.contains(r#""seq":8"#), "{r}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "told as soon as it happened");
+    let t = std::time::Instant::now();
+    let r = get(at, "/v1/events?after=8&wait=1", "").await;
+    assert!(r.ends_with(r#""events":[]}"#) && t.elapsed().as_millis() >= 900, "{r}");
+    for bad in ["wait=21", "after=-1", "after=x", "since=3"] {
+        assert_eq!(code(&get(at, &format!("/v1/events?{bad}"), "").await), 400, "{bad}");
+    }
+    let public = start(Options { access: Access::Public, ..Options::default() }).await;
+    assert_eq!(code(&get(public, "/v1/events", "").await), 404);
 }

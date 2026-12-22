@@ -1,12 +1,12 @@
 use crate::disk::{Disk, Files, Pool};
 use crate::Rng;
-use bhram_consensus::wire::{ProbeReply, Votes};
+use bhram_consensus::wire::{Here, ProbeReply, Sealed, Votes};
 use bhram_consensus::{Config, Engine, Fatal, KeySigner, LedgerApp, Msg, Now, Output, PeerId};
 use bhram_core::{
-    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, NoteId, Payload, SigPurpose, Tx, TxIn,
-    TxOut, Unlock, Vote, VoteKind,
+    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, KeyRole, NoteId, Payload, SigPurpose, Tx,
+    TxIn, TxOut, Unlock, Vote, VoteKind,
 };
-use bhram_ledger::{Genesis, GenesisValidator, Ledger};
+use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -42,6 +42,8 @@ pub struct Plan {
     /// Validators that bond while the network runs and join the set at
     /// the next epoch.
     pub joiners: usize,
+    /// Everybody drops old commits.
+    pub prunes: bool,
     /// Fixed events for scenario tests: turn an instance off or on, stop
     /// or start the flow of transactions.
     pub script: Vec<(u64, Step)>,
@@ -53,6 +55,12 @@ pub enum Step {
     On(usize),
     NoTxs,
     Txs,
+    Backup(usize),
+    /// Back to a copy made earlier, and start again.
+    Restore(usize),
+    /// Cut the instances whose bit is set off from the others.
+    Split(u32),
+    Join,
 }
 
 impl Plan {
@@ -83,6 +91,7 @@ impl Plan {
             blocks_after: 3,
             bytes: r.chance(10),
             joiners,
+            prunes: true,
             script: vec![],
         }
     }
@@ -105,6 +114,7 @@ impl Plan {
             blocks_after: 1,
             bytes: true,
             joiners: 0,
+            prunes: false,
             script: vec![],
         }
     }
@@ -162,6 +172,7 @@ type Node = Engine<LedgerApp<Disk, Pool>, KeySigner, Disk>;
 /// ("twins"): every double vote a real node could send appears.
 struct Instance {
     key: Option<Arc<KeyPair>>,
+    signer: Option<KeySigner>,
     honest: bool,
     engine: Option<Node>,
     disk: Disk,
@@ -171,7 +182,8 @@ struct Instance {
     /// Peers this instance can talk to; twins see different halves.
     sees: Vec<bool>,
     liar: bool,
-    backup: Option<Files>,
+    /// Copies of the disk, oldest first.
+    backups: Vec<Files>,
     restored: bool,
 }
 
@@ -217,21 +229,28 @@ impl Ord for Queued {
 /// once: key generation is slow.
 pub struct Fixture {
     pub keys: Vec<Arc<KeyPair>>,
+    /// The same keys with their leader chains, which are slow to make.
+    signers: Vec<KeySigner>,
     pub claims: Vec<Arc<KeyPair>>,
 }
 impl Default for Fixture {
     fn default() -> Self {
-        let make = |a: u8, i: u8| {
+        let make = |a: u8, i: u8, role| {
             let mut s = [a; 32];
             s[1] = i;
-            Arc::new(KeyPair::from_seed(&s).expect("key"))
+            Arc::new(KeyPair::from_seed(&s, role).expect("key"))
         };
+        let keys: Vec<_> = (0..20).map(|i| make(1, i, KeyRole::Validator)).collect();
         Self {
-            keys: (0..20).map(|i| make(1, i)).collect(),
-            claims: (0..60).map(|i| make(3, i)).collect(),
+            signers: keys.iter().cloned().map(KeySigner::new).collect(),
+            keys,
+            claims: (0..60).map(|i| make(3, i, KeyRole::Wallet)).collect(),
         }
     }
 }
+
+/// First height of a joiner's leader chain.
+const JOIN_HEIGHT: u64 = 72;
 
 struct World<'a> {
     plan: Plan,
@@ -254,6 +273,7 @@ struct World<'a> {
     /// Transactions sent again until they are final, in order.
     wanted: Vec<Tx>,
     tx_flow: bool,
+    tracing: bool,
 }
 
 /// Run one seed.
@@ -269,15 +289,18 @@ impl<'a> World<'a> {
         let genesis = Genesis {
             time_ms: T0,
             epoch_ms: plan.epoch_ms,
-            validators: fix.keys[..plan.n]
+            validators: fix.signers[..plan.n]
                 .iter()
-                .map(|k| GenesisValidator {
-                    keys: k.public().clone(),
-                    owner: k.commit(),
+                .enumerate()
+                .map(|(i, k)| GenesisValidator {
+                    keys: k.key.public().clone(),
+                    chain: *k.chain(1, 1).public(),
+                    owner: fix.claims[i].commit(),
                 })
                 .collect(),
             modules: vec![],
             zone: None,
+            outside: 0,
         };
         let mut nodes = Vec::new();
         for i in 0..plan.n + plan.joiners + plan.followers {
@@ -296,7 +319,9 @@ impl<'a> World<'a> {
             };
             for _ in 0..copies {
                 let disk = Disk::default();
+                disk.0.borrow_mut().prunes = plan.prunes && !cheat;
                 nodes.push(Instance {
+                    signer: key.is_some().then(|| fix.signers[i].clone()),
                     key: key.clone(),
                     honest: !cheat,
                     engine: None,
@@ -310,7 +335,7 @@ impl<'a> World<'a> {
                     wake: u64::MAX,
                     sees: vec![],
                     liar: style == 2,
-                    backup: None,
+                    backups: vec![],
                     restored: false,
                 });
             }
@@ -347,6 +372,7 @@ impl<'a> World<'a> {
             lies: vec![],
             wanted: vec![],
             tx_flow: true,
+            tracing: std::env::var_os("BHRAM_SIM_TRACE").is_some(),
         }
     }
 
@@ -391,8 +417,14 @@ impl<'a> World<'a> {
             .filter(|i| self.nodes[*i].key.is_some())
             .collect();
         for i in voters.into_iter().take(self.plan.restores) {
-            let copy = self.r.between(500, end * 2 / 3);
-            let t = self.r.between(copy + 1_000, end);
+            let t = self.r.between(2_000, end);
+            self.at(0, Event::Backup(i));
+            for _ in 0..3 {
+                let copy = self.r.below(t);
+                self.at(copy, Event::Backup(i));
+            }
+            // Moments before is the hardest case: same height, votes gone.
+            let copy = t.saturating_sub(self.r.below(6_000));
             self.at(copy, Event::Backup(i));
             self.at(t, Event::Restore(i));
         }
@@ -445,6 +477,9 @@ impl<'a> World<'a> {
                 validator: validator.commit(),
                 owner: owner.commit(),
                 amount: Amount::from_micro(1_000_000_000).expect("amount"),
+                chain: *self.fix.signers[self.plan.n + j]
+                    .chain(1, JOIN_HEIGHT)
+                    .public(),
             };
             let change = TxOut {
                 value: Amount::from_micro(99_000_000).expect("amount"),
@@ -480,7 +515,7 @@ impl<'a> World<'a> {
             .nodes
             .iter()
             .map(|n| match &n.engine {
-                Some(e) => format!("{:?} from {}", e.status(), e.sign_from()),
+                Some(e) => format!("{:?} mute {:?}", e.status(), e.mute()),
                 None => "off".into(),
             })
             .collect();
@@ -525,7 +560,9 @@ impl<'a> World<'a> {
             .ok_or(Failure::StateDiffers)?;
         let blocks = any.disk.0.borrow().blocks[..common].to_vec();
         for (b, _) in &blocks {
-            replay.apply_block(b).map_err(|_| Failure::StateDiffers)?;
+            replay
+                .apply_block(b, Parent::Proven)
+                .map_err(|_| Failure::StateDiffers)?;
         }
         replay.audit().map_err(|_| Failure::StateDiffers)?;
         for n in self.nodes.iter().filter(|n| n.honest) {
@@ -582,6 +619,22 @@ impl<'a> World<'a> {
                 } else {
                     (*msg).clone()
                 };
+                match &msg {
+                    Msg::ProbeReply(r) => self.trace(|| {
+                        let seen = r.seen.as_ref().map(|v| (v.height, v.round, v.kind));
+                        format!("{to} hears from {from}: height {}, saw {seen:?}", r.height)
+                    }),
+                    Msg::Vote(v) | Msg::Proposal(v, _) => self.trace(|| {
+                        format!(
+                            "{to} gets {:?} h{} r{} of {from}",
+                            v.kind, v.height, v.round
+                        )
+                    }),
+                    _ => {}
+                }
+                if let (true, Msg::Probe { nonce, .. }) = (self.nodes[to].liar, &msg) {
+                    self.lie_about_place(to, from, *nonce);
+                }
                 self.call(to, |e, now| e.handle(now, peer(from), msg))
             }
             Event::Wake(i) => {
@@ -611,11 +664,18 @@ impl<'a> World<'a> {
                 Ok(())
             }
             Event::Backup(i) => {
-                self.nodes[i].backup = Some(self.nodes[i].disk.copy());
+                self.trace(|| format!("{i} backup"));
+                let copy = self.nodes[i].disk.copy();
+                self.nodes[i].backups.push(copy);
                 Ok(())
             }
             Event::Restore(i) => {
-                if let Some(old) = self.nodes[i].backup.take() {
+                let copies = self.nodes[i].backups.len() as u64;
+                if copies > 0 {
+                    // Any age: often the newest, sometimes an empty disk.
+                    let k = self.r.below(copies) as usize;
+                    let old = self.nodes[i].backups[k].clone();
+                    self.trace(|| format!("{i} disk set back to height {}", old.blocks.len()));
                     self.crash(i);
                     let disk = Disk::from(old);
                     self.nodes[i].pool.disk = disk.clone();
@@ -662,6 +722,14 @@ impl<'a> World<'a> {
             }
             Event::Script(step) => {
                 match step {
+                    Step::Backup(i) => return self.event(Event::Backup(i)),
+                    Step::Restore(i) => return self.event(Event::Restore(i)),
+                    Step::Split(a) => {
+                        self.group = (0..self.nodes.len())
+                            .map(|i| u8::from(a >> i & 1 == 1))
+                            .collect();
+                    }
+                    Step::Join => self.group.iter_mut().for_each(|g| *g = 0),
                     Step::Off(i) => self.crash(i),
                     Step::On(i) => self.start(i)?,
                     Step::NoTxs => self.tx_flow = false,
@@ -704,6 +772,10 @@ impl<'a> World<'a> {
         if node.engine.take().is_some() {
             self.report.crashes += 1;
         }
+        let now = self.now;
+        if self.tracing {
+            eprintln!("{now:>7} {i} stops");
+        }
         node.disk.power_loss(&mut self.r);
         node.pool.txs.borrow_mut().clear();
         node.wake = u64::MAX;
@@ -725,13 +797,19 @@ impl<'a> World<'a> {
         let app = app.map_err(fail)?;
         let e = Engine::new(
             app,
-            n.key.clone().map(KeySigner),
+            n.signer.clone(),
             n.disk.clone(),
             Config::default(),
             now,
             entropy,
         )
         .map_err(|e| fail(e.to_string()))?;
+        self.trace(|| {
+            format!(
+                "{i} starts at height {}",
+                self.nodes[i].disk.0.borrow().blocks.len()
+            )
+        });
         self.nodes[i].engine = Some(e);
         self.call(i, |e, now| e.tick(now))
     }
@@ -745,10 +823,10 @@ impl<'a> World<'a> {
         let Some(engine) = self.nodes[i].engine.as_mut() else {
             return Ok(());
         };
-        let quiet = engine.sign_from();
+        let quiet = engine.mute();
         let out = f(engine, now);
         let next = engine.next_deadline().max(self.now + 1);
-        if engine.sign_from() > quiet && self.nodes[i].restored {
+        if engine.mute() > quiet && self.nodes[i].restored {
             self.report.silenced += 1;
         }
         let out = match out {
@@ -765,6 +843,7 @@ impl<'a> World<'a> {
                 self.nodes[i].engine = None;
                 return Ok(());
             }
+            Err(Fatal::TwoFinalBlocks { height }) => return Err(Failure::TwoBlocks { height }),
             Err(e) => {
                 return Err(Failure::Stopped {
                     node: i,
@@ -814,6 +893,13 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// What happened, on stderr, when `BHRAM_SIM_TRACE` is set.
+    fn trace(&self, what: impl FnOnce() -> String) {
+        if self.tracing {
+            eprintln!("{:>7} {}", self.now, what());
+        }
+    }
+
     /// No honest node ever sends two different votes for one step, not
     /// even after a crash or an old backup.
     fn watch(&mut self, i: usize, m: &Msg) -> Result<(), Failure> {
@@ -824,6 +910,10 @@ impl<'a> World<'a> {
         if !self.nodes[i].honest {
             return Ok(());
         }
+        self.trace(|| {
+            let b = v.block.map(|b| b.to_string());
+            format!("{i} votes {:?} h{} r{} {b:?}", v.kind, v.height, v.round)
+        });
         let step = (i, v.height, v.round, v.kind);
         if *self.votes.entry(step).or_insert(v.block) != v.block {
             return Err(Failure::HonestDoubleVote {
@@ -907,6 +997,31 @@ impl<'a> World<'a> {
 
     /// A liar runs a real engine and also says whatever it likes under
     /// its own key.
+    /// Answers a probe with a round nobody can have reached, to silence
+    /// the one who asks.
+    fn lie_about_place(&mut self, i: usize, to: usize, nonce: [u8; 32]) {
+        let (Some(key), Some(asks)) = (self.nodes[i].key.clone(), self.nodes[to].key.clone())
+        else {
+            return;
+        };
+        let g = self.genesis.hash();
+        let height = self.finals.keys().next_back().copied().unwrap_or(0);
+        let round = Some(u32::MAX - self.r.below(9) as u32);
+        let digest = ProbeReply::digest(&g, &nonce, &asks.commit(), height, round, &None);
+        if let Ok(sig) = key.sign(SigPurpose::Handshake, &digest) {
+            let reply = ProbeReply {
+                nonce,
+                from: key.commit(),
+                height,
+                round,
+                seen: None,
+                sig,
+                proof: vec![],
+            };
+            self.carry(i, to, Arc::new(Msg::ProbeReply(reply)));
+        }
+    }
+
     fn lie(&mut self, i: usize) {
         let Some(key) = self.nodes[i].key.clone() else {
             return;
@@ -952,9 +1067,20 @@ impl<'a> World<'a> {
                 votes: Votes(some),
             });
         }
+        // Says it stands where it does not.
+        if let Ok(sig) = key.sign(SigPurpose::Handshake, &Here::digest(&g, height, round)) {
+            lies.push(Msg::Here(Here {
+                height,
+                round,
+                validator: key.commit(),
+                sig,
+            }));
+        }
         // A block that breaks the rules, or a time far off.
         let known = self.nodes[i].disk.0.borrow().blocks.last().cloned();
-        if let Some((b, c)) = known {
+        let before = self.nodes[i].disk.0.borrow().blocks.len().checked_sub(2);
+        let parent = before.and_then(|k| self.nodes[i].disk.0.borrow().blocks[k].1.clone());
+        if let Some((b, Some(c))) = known {
             let mut bad = (*b).clone();
             match self.r.below(3) {
                 0 => bad.header.state_root = Hash32([1; 32]),
@@ -971,14 +1097,19 @@ impl<'a> World<'a> {
                 Some(id),
                 None,
             ) {
-                lies.push(Msg::Proposal(v, Arc::new(bad.clone())));
+                let sigs = parent.clone().map(|c| c.split().1);
+                let sealed = Sealed {
+                    block: bad.clone(),
+                    sigs,
+                };
+                lies.push(Msg::Proposal(v, Arc::new(sealed)));
             }
             let mut cert = c.clone();
             cert.block = id;
             cert.height = bad.header.height;
             lies.push(Msg::Blocks {
                 tip: u64::MAX,
-                blocks: vec![(Arc::new(bad), cert)],
+                blocks: vec![(Arc::new(bad), Some(cert))],
             });
         }
         // What cannot be written as bytes cannot be sent.
@@ -999,14 +1130,16 @@ impl<'a> World<'a> {
                 .as_ref()
                 .map(|k| k.commit())
                 .unwrap_or_default();
-            let digest = ProbeReply::digest(&g, &nonce, &to, u64::MAX, &None);
+            let digest = ProbeReply::digest(&g, &nonce, &to, u64::MAX, None, &None);
             if let Ok(sig) = key.sign(SigPurpose::Handshake, &digest) {
                 let r = ProbeReply {
                     nonce,
                     from: key.commit(),
                     height: u64::MAX,
+                    round: None,
                     seen: None,
                     sig,
+                    proof: vec![],
                 };
                 self.carry(i, j, Arc::new(Msg::ProbeReply(r)));
             }

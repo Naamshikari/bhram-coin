@@ -31,6 +31,8 @@ pub type Hash = [u8; 32];
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
 const COMMITS: TableDefinition<u64, &[u8]> = TableDefinition::new("commits");
+/// Digests of the certificates that were dropped.
+const DROPPED: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("dropped_commits");
 const HASHES: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("hashes");
 const DIGESTS: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("digests");
 const TXS: TableDefinition<&[u8; 32], (u64, u32)> = TableDefinition::new("txs");
@@ -46,7 +48,10 @@ const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("index");
 /// Checkpoint pieces: (height, piece number).
 const CHECKPOINTS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("checkpoints");
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
+/// Of old certificates one in this many stays, so that a run of blocks
+/// between two of them fits one answer to a peer.
+pub const COMMIT_EVERY: u64 = 32;
 const PIECE: usize = 256 * 1024;
 /// Largest single block or certificate the store accepts.
 pub const MAX_RECORD: usize = 16 * 1024 * 1024;
@@ -70,6 +75,8 @@ pub enum StoreError {
     WrongNetwork,
     #[error("this data was written by a newer version (schema {0})")]
     NewerSchema(u32),
+    #[error("this data was written by an older test version; start with a new folder")]
+    OlderSchema,
     #[error("expected block {expected}, got {got}")]
     NotNext { expected: u64, got: u64 },
     #[error("record is too large ({0} bytes)")]
@@ -118,7 +125,8 @@ pub struct FinalBlock {
     pub height: u64,
     pub hash: Hash,
     pub block: Vec<u8>,
-    pub commit: Vec<u8>,
+    /// `None` when copied from someone who had dropped it.
+    pub commit: Option<Vec<u8>>,
     /// Transactions in block order, then other events (rewards).
     pub items: Vec<Item>,
     /// (owner, item index) pairs for address history.
@@ -148,7 +156,9 @@ pub struct StoredBlock {
     pub height: u64,
     pub hash: Hash,
     pub block: Vec<u8>,
-    pub commit: Vec<u8>,
+    /// `None` if it was dropped: a later one that is still here proves
+    /// this block through the hashes between them.
+    pub commit: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +172,16 @@ pub struct HistoryItem {
     pub height: u64,
     pub index: u32,
     pub id: Hash,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizes {
+    pub blocks: u64,
+    pub commits: u64,
+    pub checkpoints: u64,
+    pub indexes: u64,
+    /// The whole file, with the room it keeps for growing.
+    pub file: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -192,15 +212,22 @@ pub struct Store {
 
 /// Digest of one record, chained to the one before it, so a changed,
 /// swapped or missing record is noticed.
-fn record_digest(prev: &Hash, height: u64, hash: &Hash, block: &[u8], commit: &[u8]) -> Hash {
+fn record_digest(prev: &Hash, height: u64, hash: &Hash, block: &[u8], commit: &Hash) -> Hash {
     let mut h = Sha3_256::new();
-    h.update(b"bhram-store/record/1");
+    h.update(b"bhram-store/record/2");
     h.update(prev);
     h.update(height.to_le_bytes());
     h.update(hash);
     h.update((block.len() as u64).to_le_bytes());
     h.update(block);
-    h.update((commit.len() as u64).to_le_bytes());
+    h.update(commit);
+    h.finalize().into()
+}
+/// A certificate enters the chain of digests by its own digest, which
+/// stays when the certificate is dropped.
+fn commit_digest(commit: &[u8]) -> Hash {
+    let mut h = Sha3_256::new();
+    h.update(b"bhram-store/commit/1");
     h.update(commit);
     h.finalize().into()
 }
@@ -283,6 +310,9 @@ impl Store {
                     let same = |key: &str, want: &[u8]| -> Result<bool> {
                         Ok(meta.get(key)?.is_some_and(|v| v.value() == want))
                     };
+                    if found < SCHEMA {
+                        return Err(StoreError::OlderSchema);
+                    }
                     if !same("network", network.as_bytes())? || !same("genesis", &genesis)? {
                         return Err(StoreError::WrongNetwork);
                     }
@@ -290,6 +320,7 @@ impl Store {
             }
             w.open_table(BLOCKS)?;
             w.open_table(COMMITS)?;
+            w.open_table(DROPPED)?;
             w.open_table(HASHES)?;
             w.open_table(DIGESTS)?;
             w.open_table(TXS)?;
@@ -341,7 +372,7 @@ impl Store {
         if !self.writable() {
             return Err(StoreError::ReadOnly);
         }
-        for bytes in [&b.block, &b.commit] {
+        for bytes in [Some(&b.block), b.commit.as_ref()].into_iter().flatten() {
             if bytes.len() > MAX_RECORD {
                 return Err(StoreError::TooLarge(bytes.len()));
             }
@@ -370,11 +401,18 @@ impl Store {
                     .value(),
                 _ => self.genesis,
             };
-            let digest = record_digest(&prev, b.height, &b.hash, &b.block, &b.commit);
+            let commit = commit_digest(b.commit.as_deref().unwrap_or(&[]));
+            let digest = record_digest(&prev, b.height, &b.hash, &b.block, &commit);
             w.open_table(DIGESTS)?.insert(b.height, &digest)?;
             w.open_table(BLOCKS)?.insert(b.height, b.block.as_slice())?;
-            w.open_table(COMMITS)?
-                .insert(b.height, b.commit.as_slice())?;
+            match &b.commit {
+                Some(c) => {
+                    w.open_table(COMMITS)?.insert(b.height, c.as_slice())?;
+                }
+                None => {
+                    w.open_table(DROPPED)?.insert(b.height, &commit)?;
+                }
+            }
             w.open_table(HASHES)?.insert(b.height, &b.hash)?;
             {
                 let mut txs = w.open_table(TXS)?;
@@ -452,9 +490,9 @@ impl Store {
     }
     pub fn block(&self, height: u64) -> Result<Option<StoredBlock>> {
         let r = self.db.begin_read()?;
-        let (Some(block), Some(commit), Some(hash)) = (
+        let commit = r.open_table(COMMITS)?.get(height)?.map(|v| v.value().to_vec());
+        let (Some(block), Some(hash)) = (
             r.open_table(BLOCKS)?.get(height)?.map(|v| v.value().to_vec()),
-            r.open_table(COMMITS)?.get(height)?.map(|v| v.value().to_vec()),
             r.open_table(HASHES)?.get(height)?.map(|v| *v.value()),
         ) else {
             return Ok(None);
@@ -537,7 +575,7 @@ impl Store {
             None => Bound::Included(from.as_slice()),
         };
         let mut out = Vec::new();
-        for row in t.range::<&[u8]>((start, Bound::Unbounded))?.take(limit) {
+        for row in t.range((start, Bound::<&[u8]>::Unbounded))?.take(limit) {
             let (k, v) = row?;
             let Some(k) = k.value().strip_prefix(prefix) else {
                 break;
@@ -553,7 +591,7 @@ impl Store {
         // Keys go on for less than this after a prefix.
         let end = [prefix, &[0xff; 64]].concat();
         let mut out = Vec::new();
-        for row in t.range::<&[u8]>(prefix..=end.as_slice())?.rev().take(limit) {
+        for row in t.range(prefix..=end.as_slice())?.rev().take(limit) {
             let (k, v) = row?;
             let Some(k) = k.value().strip_prefix(prefix) else {
                 break;
@@ -668,9 +706,11 @@ impl Store {
             self.write(|w| {
                 let mut b = w.open_table(BLOCKS)?;
                 let mut c = w.open_table(COMMITS)?;
+                let mut d = w.open_table(DROPPED)?;
                 for h in first..end {
                     b.remove(h)?;
                     c.remove(h)?;
+                    d.remove(h)?;
                 }
                 Ok(())
             })?;
@@ -679,12 +719,96 @@ impl Store {
         Ok(dropped)
     }
 
+    /// Drop the certificates of blocks below `below` that nobody needs
+    /// any more. These stay: the last one of every validator set, one in
+    /// [`COMMIT_EVERY`], and one after every `max_run` bytes of blocks.
+    /// Returns how many were dropped and their size.
+    pub fn prune_commits(&self, below: u64, max_run: usize) -> Result<(u64, u64)> {
+        if !self.writable() {
+            return Err(StoreError::ReadOnly);
+        }
+        let tip = self.tip()?.map_or(0, |t| t.height);
+        let below = below.min(tip);
+        let from = {
+            let r = self.db.begin_read()?;
+            let meta = r.open_table(META)?;
+            let done = meta.get("commits_to")?.map(|v| read_u64(v.value(), "commits_to"));
+            done.transpose()?.unwrap_or(1)
+        };
+        let (mut count, mut size) = (0u64, 0u64);
+        let mut run = 0usize;
+        let mut at = from;
+        // Only whole stretches, so that a run is always counted from its
+        // beginning.
+        while let Some(end) = at.checked_add(COMMIT_EVERY).filter(|e| *e <= below) {
+            self.write(|w| {
+                let blocks = w.open_table(BLOCKS)?;
+                let sets = w.open_table(SETS)?;
+                let mut commits = w.open_table(COMMITS)?;
+                let mut dropped = w.open_table(DROPPED)?;
+                for h in at..end {
+                    run = run.saturating_add(blocks.get(h)?.map_or(0, |b| b.value().len()));
+                    let next = blocks.get(h.saturating_add(1))?.map_or(0, |b| b.value().len());
+                    let last_of_set = sets.get(h.saturating_add(1))?.is_some();
+                    let full = run.saturating_add(next) > max_run;
+                    if last_of_set || full || h.saturating_add(1) == end {
+                        run = 0;
+                        continue;
+                    }
+                    let Some(digest) = commits.get(h)?.map(|c| {
+                        size = size.saturating_add(c.value().len() as u64);
+                        commit_digest(c.value())
+                    }) else {
+                        continue;
+                    };
+                    dropped.insert(h, &digest)?;
+                    commits.remove(h)?;
+                    count = count.saturating_add(1);
+                }
+                w.open_table(META)?.insert("commits_to", end.to_le_bytes().as_slice())?;
+                Ok(())
+            })?;
+            at = end;
+        }
+        Ok((count, size))
+    }
+
+    /// Bytes stored for each kind of record, for whoever plans a disk.
+    pub fn sizes(&self) -> Result<Sizes> {
+        let r = self.db.begin_read()?;
+        let of = |s: redb::TableStats| s.stored_bytes();
+        let mut all = Sizes {
+            blocks: of(r.open_table(BLOCKS)?.stats()?),
+            commits: of(r.open_table(COMMITS)?.stats()?),
+            checkpoints: of(r.open_table(CHECKPOINTS)?.stats()?),
+            indexes: of(r.open_table(ITEMS)?.stats()?),
+            file: 0,
+        };
+        for n in [
+            of(r.open_table(HASHES)?.stats()?),
+            of(r.open_table(DIGESTS)?.stats()?),
+            of(r.open_table(DROPPED)?.stats()?),
+            of(r.open_table(TXS)?.stats()?),
+            of(r.open_table(HISTORY)?.stats()?),
+            of(r.open_table(OWNED)?.stats()?),
+            of(r.open_table(SETS)?.stats()?),
+            of(r.open_table(INDEX)?.stats()?),
+        ] {
+            all.indexes = all.indexes.saturating_add(n);
+        }
+        if let Some(dir) = &self.dir {
+            all.file = std::fs::metadata(dir.join(Self::FILE)).map_or(0, |m| m.len());
+        }
+        Ok(all)
+    }
+
     /// Re-read the newest `last` blocks (or all of them) and check the
     /// digest chain. Returns how many were checked.
     pub fn verify(&self, last: Option<u64>) -> Result<u64> {
         let r = self.db.begin_read()?;
         let blocks = r.open_table(BLOCKS)?;
         let commits = r.open_table(COMMITS)?;
+        let dropped = r.open_table(DROPPED)?;
         let hashes = r.open_table(HASHES)?;
         let digests = r.open_table(DIGESTS)?;
         let Some(tip) = hashes.last()?.map(|(h, _)| h.value()) else {
@@ -713,9 +837,13 @@ impl Store {
                     .value(),
                 _ => self.genesis,
             };
-            let ok = match (blocks.get(h)?, commits.get(h)?, hashes.get(h)?, digests.get(h)?) {
+            let commit = match commits.get(h)? {
+                Some(c) => Some(commit_digest(c.value())),
+                None => dropped.get(h)?.map(|d| *d.value()),
+            };
+            let ok = match (blocks.get(h)?, commit, hashes.get(h)?, digests.get(h)?) {
                 (Some(b), Some(c), Some(hash), Some(d)) => {
-                    record_digest(&prev, h, hash.value(), b.value(), c.value()) == *d.value()
+                    record_digest(&prev, h, hash.value(), b.value(), &c) == *d.value()
                 }
                 _ => false,
             };

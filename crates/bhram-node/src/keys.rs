@@ -6,7 +6,7 @@
 //! system's key store, a file, the environment or the keyboard. There is
 //! no unencrypted form and no fallback to one.
 use argon2::{Algorithm, Argon2, Params, Version};
-use bhram_core::KeyPair;
+use bhram_core::{KeyPair, KeyRole};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ impl Secrets {
     pub fn voting_key(&self) -> Result<Option<KeyPair>> {
         self.validator
             .as_ref()
-            .map(|s| KeyPair::from_seed(s).map_err(|_| KeyError::BadFile("voting key")))
+            .map(|s| KeyPair::from_seed(s, KeyRole::Validator).map_err(|_| KeyError::BadFile("voting key")))
             .transpose()
     }
 }
@@ -467,7 +467,7 @@ mod tests {
         assert!(!d.path().join(FILE).exists());
         import(d.path(), &format!("{a}\n"), false, &from).unwrap();
         let key = || load(d.path(), &from).unwrap();
-        let commit = |s: [u8; 32]| KeyPair::from_seed(&s).unwrap().commit();
+        let commit = |s: [u8; 32]| KeyPair::from_seed(&s, KeyRole::Validator).unwrap().commit();
         assert_eq!(key().voting_key().unwrap().unwrap().commit(), commit([7; 32]));
         let node = *key().node;
         import(d.path(), &a, false, &from).unwrap();

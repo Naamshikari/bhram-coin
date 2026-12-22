@@ -2,10 +2,12 @@
 //! writer of blocks. Everything reaches it through one queue.
 use crate::app::{NodeApp, WalFile};
 use crate::shared::{Shared, Trouble};
-use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Signer, Status};
-use bhram_core::{Decode, Encode, KeyPair};
-use bhram_net::{Message, Network, Offence};
+use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Status};
+use bhram_consensus::wire::Here;
+use bhram_core::{Decode, Encode, OwnerCommit, SigPurpose};
+use bhram_net::{Message, Network, Offence, PeerId};
 use lru::LruCache;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ type Voter = Engine<NodeApp, KeySigner, WalFile>;
 pub struct Core {
     pub shared: Arc<Shared>,
     pub net: Network,
-    pub key: Option<Arc<KeyPair>>,
+    pub signer: Option<KeySigner>,
     pub wal: PathBuf,
     pub inbox: mpsc::Receiver<Message>,
     pub wake: mpsc::Receiver<()>,
@@ -44,6 +46,62 @@ impl Clock {
                 .saturating_add(1_000),
             wall_ms: wall.saturating_add_signed(self.offset_ms),
         }
+    }
+}
+
+/// A validator that starts asks all others where they stand, and is
+/// linked to a few of them only. Questions are passed on; each answer
+/// goes back the way its question came.
+struct Paths {
+    came_from: LruCache<[u8; 32], Path>,
+    asked: LruCache<PeerId, (f64, Instant)>,
+}
+struct Path {
+    from: PeerId,
+    since: Instant,
+    answered: HashSet<OwnerCommit>,
+}
+impl Paths {
+    /// Questions one neighbour may have passed on: a few at once, then
+    /// one in two seconds. A question costs one answer per validator.
+    const BURST: f64 = 8.0;
+    const PER_SEC: f64 = 0.5;
+
+    fn new() -> Self {
+        let n = |n| NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN);
+        Self {
+            came_from: LruCache::new(n(1_024)),
+            asked: LruCache::new(n(1_024)),
+        }
+    }
+    /// Pass this question on?
+    fn question(&mut self, nonce: &[u8; 32], from: PeerId, now: Instant) -> bool {
+        // Asked again after a while: something was lost on the way.
+        let again = Duration::from_secs(4);
+        if self.came_from.peek(nonce).is_some_and(|p| now.duration_since(p.since) < again) {
+            return false;
+        }
+        let (level, at) = self.asked.get_or_insert_mut(from, || (Self::BURST, now));
+        let gained = now.duration_since(*at).as_secs_f64() * Self::PER_SEC;
+        *level = (*level + gained).min(Self::BURST);
+        *at = now;
+        if *level < 1.0 {
+            return false;
+        }
+        *level -= 1.0;
+        let path = Path {
+            from,
+            since: now,
+            answered: HashSet::new(),
+        };
+        self.came_from.put(*nonce, path);
+        true
+    }
+    /// Who gets this answer, if anyone still waits for it.
+    fn answer(&mut self, nonce: &[u8; 32], who: OwnerCommit) -> Option<PeerId> {
+        let p = self.came_from.get_mut(nonce)?;
+        let room = p.answered.len() < bhram_core::params::MAX_VALIDATORS;
+        (room && p.answered.insert(who)).then_some(p.from)
     }
 }
 
@@ -102,7 +160,7 @@ impl Core {
         }
         let engine = Engine::new(
             NodeApp::new(self.shared.clone()),
-            self.key.clone().map(KeySigner),
+            self.signer.clone(),
             WalFile::new(self.wal.clone()),
             Config::default(),
             clock.now(),
@@ -113,6 +171,7 @@ impl Core {
             Err(f) => return End::Failed(f),
         };
         let mut checked = LruCache::new(NonZeroUsize::new(8_192).unwrap_or(NonZeroUsize::MIN));
+        let mut paths = Paths::new();
         self.publish(&e);
         loop {
             let now = clock.now();
@@ -143,7 +202,7 @@ impl Core {
                         self.net.report(m.from, Offence::Forged);
                         continue;
                     };
-                    self.pass_on(&e, &m, &msg, &mut checked);
+                    self.pass_on(&e, &m, &msg, &mut checked, &mut paths);
                     let r = e.handle(now, *m.from.as_bytes(), msg);
                     // Its memory is released before the next one.
                     drop(m);
@@ -151,7 +210,16 @@ impl Core {
                 }
             };
             match out {
-                Ok(out) => self.send(out),
+                Ok(out) => {
+                    for o in &out {
+                        match o {
+                            Output::Broadcast(m) => self.show(&e, m),
+                            Output::Final { height, .. } => self.shared.feed.settle(*height),
+                            Output::Send(..) => {}
+                        }
+                    }
+                    self.send(out);
+                }
                 Err(f) => return End::Failed(f),
             }
             self.publish(&e);
@@ -167,7 +235,41 @@ impl Core {
         m: &Message,
         msg: &Msg,
         checked: &mut LruCache<[u8; 32], ()>,
+        paths: &mut Paths,
     ) {
+        let next = e.app.ledger.height().saturating_add(1);
+        match msg {
+            Msg::Probe { validator, nonce } => {
+                let set = e.app.ledger.validators_at(next);
+                let known = set.is_some_and(|s| s.get(validator).is_some());
+                let mine = self.shared.voter == Some(*validator);
+                if known && !mine && paths.question(nonce, m.from, Instant::now()) {
+                    self.net.relay_consensus(m);
+                }
+                return;
+            }
+            Msg::ProbeReply(r) => {
+                let genuine = e.app.ledger.validators_at(next).is_some_and(|s| s.get(&r.from).is_some());
+                if let Some(to) = genuine.then(|| paths.answer(&r.nonce, r.from)).flatten() {
+                    let _ = self.net.send_consensus(to, &m.bytes);
+                }
+                return;
+            }
+            Msg::Here(h) => {
+                let key = bhram_core::hash::sha3_256(&m.bytes);
+                if checked.put(key, ()).is_some() || h.height != next {
+                    return;
+                }
+                let d = Here::digest(&e.app.ledger.genesis_hash(), h.height, h.round);
+                let set = e.app.ledger.validators_at(next);
+                let keys = set.as_ref().and_then(|s| s.get(&h.validator)).map(|v| &v.keys);
+                if keys.is_some_and(|k| k.verify(SigPurpose::Handshake, &d, &h.sig).is_ok()) {
+                    self.net.relay_consensus(m);
+                }
+                return;
+            }
+            _ => {}
+        }
         let (vote, rest) = match msg {
             Msg::Proposal(v, _) | Msg::Vote(v) => (v, false),
             Msg::Polka(v) | Msg::Round { votes: v, .. } => match v.0.first() {
@@ -190,9 +292,23 @@ impl Core {
             self.net.relay_consensus(m);
             if !rest {
                 self.net.thank(m.from);
+                self.show(e, msg);
             }
         } else if vote.height > e.app.ledger.height() {
             self.net.report(m.from, Offence::Invalid);
+        }
+    }
+
+    /// Tell the app about a proposal or vote known to be genuine.
+    fn show(&self, e: &Voter, msg: &Msg) {
+        match msg {
+            Msg::Proposal(v, b) => self.shared.feed.proposed(v, &b.block),
+            Msg::Vote(v) => {
+                if let Some(set) = e.app.ledger.validators_at(v.height) {
+                    self.shared.feed.vote(v, &set);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -219,13 +335,19 @@ impl Core {
     }
 
     fn publish(&self, e: &Voter) {
+        // Also blocks that came whole from a peer.
+        self.shared.feed.settle(e.app.ledger.height());
         let mut v = self.shared.voting.lock().unwrap_or_else(|p| p.into_inner());
         v.asking_peers = e.status() == Status::Probing;
-        v.sign_from = e.sign_from();
+        v.mute = e.mute();
         v.round = match e.status() {
             Status::Deciding { round } => round,
             _ => 0,
         };
+        let round = v.round;
+        drop(v);
+        let next = e.app.ledger.height().saturating_add(1);
+        self.shared.feed.round(next, round);
     }
 
     fn save_state(&self, e: &Voter) {
@@ -239,7 +361,35 @@ impl Core {
     }
 }
 
-/// So that `KeySigner` and its trait stay in use on follower builds.
-pub fn voter_id(k: &Arc<KeyPair>) -> bhram_core::OwnerCommit {
-    KeySigner(k.clone()).id()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn peer(n: u8) -> PeerId {
+        bhram_net::peer_id(&[n; 32])
+    }
+
+    #[test]
+    fn answers_go_back_once_and_questions_are_rationed() {
+        let mut p = Paths::new();
+        let t = Instant::now();
+        let who = |n| OwnerCommit([n; 32]);
+        assert!(p.question(&[1; 32], peer(1), t));
+        assert!(!p.question(&[1; 32], peer(2), t), "seen before");
+        assert_eq!(p.answer(&[1; 32], who(5)), Some(peer(1)));
+        assert_eq!(p.answer(&[1; 32], who(5)), None, "once for each validator");
+        assert_eq!(p.answer(&[2; 32], who(5)), None, "nobody asked that");
+        let passed = (2..100u8).filter(|n| p.question(&[*n; 32], peer(1), t)).count();
+        assert_eq!(passed, 7);
+        assert!(p.question(&[100; 32], peer(2), t), "others are not affected");
+        assert!(p.question(&[101; 32], peer(1), t + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn when_a_validator_holds_back() {
+        let v = |mute, round| crate::shared::Voting { asking_peers: false, mute, round };
+        assert!(!v((5, Some(1)), 0).may_sign(4));
+        assert!(!v((5, Some(1)), 2).may_sign(5) && v((5, Some(1)), 3).may_sign(5));
+        assert!(!v((5, None), 0).may_sign(6) && v((5, None), 1).may_sign(6));
+        assert!(v((5, None), 0).may_sign(7));
+    }
 }

@@ -24,7 +24,7 @@ pub struct Net {
     pub nodes: Vec<Node>,
 }
 
-fn free_base(n: u16) -> u16 {
+pub fn free_base(n: u16) -> u16 {
     // A run of free ports for the API and, 1000 higher, for peers.
     for _ in 0..200 {
         let p = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -97,7 +97,10 @@ impl Net {
         self.nodes.iter().map(|n| n.status().map(|s| s.height)).collect()
     }
     pub fn genesis(&self) -> GenesisHash {
-        GenesisHash::from_str(&self.nodes[0].status().unwrap().genesis).unwrap()
+        self.genesis_of(0)
+    }
+    pub fn genesis_of(&self, i: usize) -> GenesisHash {
+        GenesisHash::from_str(&self.nodes[i].status().unwrap().genesis).unwrap()
     }
 }
 
@@ -216,7 +219,7 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
 pub struct Person(pub KeyPair);
 impl Person {
     pub fn new(n: u8) -> Self {
-        Self(KeyPair::from_seed(&[n; 32]).unwrap())
+        Self(KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap())
     }
     pub fn address(&self) -> String {
         self.0.address().to_string()

@@ -24,7 +24,26 @@ impl Rng {
 pub fn key(kind: u8, i: u8) -> Arc<KeyPair> {
     let mut s = [kind; 32];
     s[1] = i;
-    Arc::new(KeyPair::from_seed(&s).unwrap())
+    Arc::new(KeyPair::from_seed(&s, role(kind)).unwrap())
+}
+/// Kinds 1, 5 and 8 are voting keys, all others wallets.
+fn role(kind: u8) -> KeyRole {
+    match kind {
+        1 | 5 | 8 => KeyRole::Validator,
+        _ => KeyRole::Wallet,
+    }
+}
+type Chains = std::collections::BTreeMap<(OwnerCommit, u32, u64), Arc<ChainSecret>>;
+/// Making one costs a million hashes, so each is made once.
+pub fn secret(k: &KeyPair, number: u32, first: u64) -> Arc<ChainSecret> {
+    static MADE: std::sync::Mutex<Chains> = std::sync::Mutex::new(Chains::new());
+    let id = (k.commit(), number, first);
+    if let Some(c) = MADE.lock().unwrap().get(&id) {
+        return c.clone();
+    }
+    let c = Arc::new(k.leader_chain(number, first));
+    MADE.lock().unwrap().insert(id, c.clone());
+    c
 }
 pub fn amt(micro: u64) -> Amount {
     Amount::from_micro(micro).unwrap()
@@ -54,11 +73,13 @@ impl Chain {
             validators: (0..n)
                 .map(|i| GenesisValidator {
                     keys: signers[i as usize].public().clone(),
+                    chain: *secret(&signers[i as usize], 1, 1).public(),
                     owner: key(2, i).commit(),
                 })
                 .collect(),
             modules: vec![],
             zone: None,
+            outside: 0,
         };
         let ledger = Ledger::genesis(&genesis).unwrap();
         Self {
@@ -102,10 +123,68 @@ impl Chain {
             .build_block(
                 self.ledger.time_ms() + gap_ms,
                 p,
-                self.blocks.last().map(|b| b.1.clone()),
+                self.reveal(&p),
+                None,
+                self.parent(),
                 txs,
             )
             .unwrap()
+    }
+    /// The leader's element for the next block.
+    pub fn reveal(&self, leader: &OwnerCommit) -> Hash32 {
+        let k = self.signers.iter().find(|k| k.commit() == *leader);
+        let c = self.ledger.leader_chain(leader).expect("a chain");
+        secret(k.expect("the leader's key"), c.number, c.first_height)
+            .reveal(self.ledger.height() + 1)
+            .unwrap()
+    }
+    pub fn parent(&self) -> Option<ParentCommit> {
+        self.blocks.last().map(|b| b.1.split().0)
+    }
+    pub fn sigs(&self) -> Option<CommitSigs> {
+        self.blocks.last().map(|b| b.1.split().1)
+    }
+    pub fn try_block(&mut self, b: &Block) -> bhram_ledger::Result<Receipt> {
+        let sigs = self.sigs();
+        self.ledger.apply_block(b, Parent::Signed(sigs.as_ref()))
+    }
+    /// A chain this key can register now.
+    pub fn chain_for(&self, k: &KeyPair) -> LeaderChain {
+        let known = self.ledger.validator_info();
+        if let Some(v) = known.iter().find(|v| v.key == k.commit()) {
+            return v.chain;
+        }
+        // Rounded, so tests can share the work.
+        let first = (self.ledger.height() + CHAIN_LEAD_HEIGHTS + 2).next_multiple_of(64);
+        let zone = self.genesis.zone.is_some();
+        *secret(k, 1 + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
+    }
+    /// Six-hour steps until what was asked for by now may leave.
+    pub fn until_released(&mut self) {
+        let epoch = self.ledger.epoch() + UNBONDING_EPOCHS;
+        let ms = self.ledger.time_ms() + unbonding_ms(self.genesis.epoch_ms);
+        while self.ledger.epoch() < epoch || self.ledger.time_ms() < ms {
+            self.block(DAY_MS / 4, &[]);
+        }
+    }
+    pub fn seated(&self, k: &KeyPair) -> bool {
+        let set = self.ledger.validators_at(self.ledger.height() + 1).unwrap();
+        set.get(&k.commit()).is_some()
+    }
+    /// Heartbeats until every registered leader chain has begun: up to a
+    /// hundred blocks, which would be months at a block a day.
+    pub fn until_chains_begin(&mut self) {
+        let all = self.ledger.validator_info();
+        let last = all.iter().map(|v| v.chain.first_height).max().unwrap();
+        while self.ledger.height() < last {
+            self.beat();
+        }
+    }
+    /// Heartbeats until this validator votes.
+    pub fn until_seated(&mut self, k: &KeyPair) {
+        while !self.seated(k) {
+            self.beat();
+        }
     }
     /// Apply one block with exactly these transactions; panics if any is
     /// refused.
@@ -116,7 +195,7 @@ impl Chain {
     }
     pub fn push(&mut self, b: Block) -> Receipt {
         let c = self.commit_for(&b);
-        let r = self.ledger.apply_block(&b).unwrap();
+        let r = self.try_block(&b).unwrap();
         self.ledger.audit().unwrap();
         self.blocks.push((b, c));
         self.last_receipt = Some(r.clone());
@@ -231,6 +310,7 @@ impl Chain {
             validator: validator.commit(),
             owner: owner.commit(),
             amount,
+            chain: self.chain_for(validator),
         };
         self.act(owner, p, &[], &[validator])
     }
@@ -284,7 +364,7 @@ impl Chain {
             .map(|h| at(h).header.body)
             .collect();
         let b = at(c.height);
-        let answer = c.answer(&Block::body_bytes(&b.last_commit, &b.txs), &bodies)?;
+        let answer = c.answer(&Block::body_bytes(&b.parent_commit, &b.txs), &bodies)?;
         let p = Payload::DutyAnswer {
             stake,
             epoch: self.ledger.epoch(),

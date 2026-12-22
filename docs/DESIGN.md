@@ -29,3 +29,13 @@ Floor: 60 fps on a normal laptop and a recent phone, still pictures for reduced 
 - The coin is modelled anew, cleanly, not derived from the AI-made picture, whose muddled details caused the mess. Same figure, same pose, same order of parts; every symbol readable, deliberate, perfect up close.
 - Symbols of the mysteries of earth and universe: atom, pyramids of Giza, pyramid with the eye (the only eye; the hood stays empty), and others of that kind.
 - On scroll the rings turn: one clockwise, the next counter-clockwise; the figure stands still.
+
+## Desktop app, after the owner's answer of 22 Dec (branch gui)
+- Theme: black, the painted coin's aged gold, its dark brown patina, and the deep red of its enamel. No blue, no Egyptian numerals.
+- Names: Core, Send, Receive, Ledger, Shielded, Offline, Zones, Limits, Vault, Contracts, Staking, Nodes, Settings. Money words (Send 40 BHRAM, Fee, Total, warnings, 24 words) stay plain.
+- One family of emblems (`ui/src/emblem.ts`): a line drawing at 20 px in the menu, the same device struck as a medal at the top of its page.
+- Figures drawn as architecture (`ui/src/figures.ts`): a pillar for each keeper or each day of a recovery, a ring of stones for a zone's validators, a column whose drums are the stakes. Every line stands for a number the network gave.
+- App icons (`scripts/icons.py`): the coin from 128 px up, the mark below that.
+- Pictures move only on real entries (`ui/src/live.ts`). What was not reported is not drawn. Words such as Sent never wait for a picture; entries that arrive together are shown in their real order, and "Play slowly" repeats them at their real proportions.
+- Where the entries come from: Tauri commands `live_steps {payment}` and `live_pulse {}` for the list so far, events `step {payment, step}` and `pulse` for each new one. Without them every screen still works and shows only the payment's own state.
+- `ui/src/recorded.ts` is one recorded run of seven validators, used by previews only.

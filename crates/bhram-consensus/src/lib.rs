@@ -14,7 +14,9 @@
 
 pub mod app;
 mod ctx;
+pub mod drand;
 mod engine;
+pub mod sync;
 pub mod wal;
 pub mod wire;
 

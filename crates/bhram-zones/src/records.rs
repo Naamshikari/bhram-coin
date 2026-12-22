@@ -1,7 +1,9 @@
 //! Transaction bodies and stored records. Canonical bytes.
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::error::Result;
-use bhram_core::{Amount, BlockHeader, Commit, Decode, Encode, Hash32, OwnerCommit, Reader, Vote};
+use bhram_core::{
+    Amount, BlockHeader, Commit, Decode, Encode, Hash32, LeaderChain, OwnerCommit, Reader, Vote,
+};
 use bhram_ledger::{Genesis, ModuleProof, NoteProof};
 
 macro_rules! record {
@@ -55,6 +57,8 @@ pub struct Open {
     pub reserve: Amount,
     /// Strictly ascending.
     pub witnesses: Vec<OwnerCommit>,
+    /// Their leader chains inside the zone, in the same order.
+    pub chains: Vec<LeaderChain>,
 }
 impl Encode for Open {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -62,16 +66,18 @@ impl Encode for Open {
         self.owner.encode(o);
         self.reserve.encode(o);
         put_list(o, &self.witnesses);
+        put_list(o, &self.chains);
     }
 }
 impl Decode for Open {
-    const MAX_BYTES: usize = 64 + 32 * crate::MAX_WITNESSES;
+    const MAX_BYTES: usize = 68 + (32 + LeaderChain::MAX_BYTES) * crate::MAX_WITNESSES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             epoch_ms: r.u64()?,
             owner: Decode::decode(r)?,
             reserve: Decode::decode(r)?,
             witnesses: r.list(crate::MAX_WITNESSES, "witnesses")?,
+            chains: r.list(crate::MAX_WITNESSES, "leader chains")?,
         })
     }
 }
@@ -204,8 +210,9 @@ pub enum Record {
     Zone(Box<Zone>),
     Entry(Entry),
     Pending(Pending),
-    /// Where a validator is a witness.
-    Seat(Hash32),
+    /// Where a validator is a witness, and the number of its leader chain
+    /// there.
+    Seat(Hash32, u32),
     /// A note claimed from a closed zone.
     Note,
 }
@@ -236,9 +243,10 @@ impl Encode for Record {
                 p.ready_epoch.encode(o);
                 o.push(u8::from(p.done));
             }
-            Record::Seat(z) => {
+            Record::Seat(z, n) => {
                 o.push(3);
                 z.encode(o);
+                n.encode(o);
             }
             Record::Note => o.push(4),
         }
@@ -269,7 +277,7 @@ impl Decode for Record {
                 ready_epoch: r.u64()?,
                 done: r.bool()?,
             }),
-            3 => Record::Seat(Decode::decode(r)?),
+            3 => Record::Seat(Decode::decode(r)?, r.u32()?),
             4 => Record::Note,
             _ => return Err(bhram_core::CoreError::Invalid("zone record")),
         })

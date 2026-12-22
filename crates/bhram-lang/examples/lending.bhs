@@ -1,0 +1,281 @@
+language 1;
+use std.math;
+
+// Lending of BHRAM against one other asset.
+//
+// Lenders own shares of everything the pool has: cash plus debts.
+// A borrower's debt is a number of parts of the total debt, so interest
+// is added in one place. Parts of a debt round up, shares and payouts
+// round down.
+//
+// The price comes from one key. The contract refuses old prices and big
+// jumps; it cannot know whether the price is true.
+contract Lending<C> {
+  asset Share { decimals 6, cap 1_000_000_000_000.0 }
+  struct Position { deposit: Amount<C>, parts: Int }
+
+  const LOCKED: Int = 1_000;
+  // Micro-BHRAM for this many units of C.
+  const SCALE: Int = 1_000_000;
+  const YEAR: Int = 31_536_000_000;
+  const MAX_AGE: Int = 3_600_000;
+  // A loan may reach 60 % of the deposit's worth; from 75 % on anyone
+  // may close it and keep 5 %.
+  const BORROW_BPS: Int = 6_000;
+  const CLOSE_BPS: Int = 7_500;
+  const REWARD_BPS: Int = 500;
+
+  terms { oracle: Key, rate_bps: Int }
+  state {
+    debt: Amount<BHRAM>,
+    parts: Int,
+    counted: Time,
+    price: Int,
+    priced: Time,
+  }
+  map loans: Key => Position;
+  holds {
+    cash: Coin<BHRAM>,
+    deposits: Coin<C>,
+    locked: Coin<Share>,
+    right: MintRight<Share>,
+  }
+
+  invariant units(value(locked)) == LOCKED;
+  invariant parts > 0 or debt == 0.0 BHRAM;
+
+  // Interest since `from`, rounded up.
+  fn interest(owed: Amount<BHRAM>, rate: Int, from: Time) -> Amount<BHRAM> uses time {
+    let share = mul_div_up(now() - from, rate, 10_000);
+    return mul_div_up(owed, share, YEAR);
+  }
+  fn worth(n: Amount<C>, price: Int) -> Amount<BHRAM> {
+    return amount<BHRAM>(mul_div_down(units(n), price, SCALE));
+  }
+
+  create(oracle: Key, rate_bps: Int, price: Int, cash: Coin<BHRAM>, to: Key)
+    needs signed(oracle)
+    needs rate_bps <= 10_000 and price > 0
+    needs units(value(cash)) > LOCKED
+  {
+    debt = 0.0 BHRAM;
+    parts = 0;
+    counted = now();
+    priced = now();
+    deposits = zero<C>();
+    locked = mint(right, amount<Share>(LOCKED));
+    pay(mint(right, amount<Share>(units(value(cash)) - LOCKED)), to);
+    keep;
+  }
+
+  // At most 20 % up or down at once, and not more than once a minute.
+  action set_price(new: Int)
+    needs signed(oracle)
+    needs after(priced + 1 minutes)
+    needs new >= mul_div_up(price, 8, 10) and new <= mul_div_down(price, 12, 10)
+    needs new > 0
+  {
+    price = new;
+    priced = now();
+    keep;
+  }
+
+  action lend(money: Coin<BHRAM>, least: Amount<Share>, to: Key)
+    ensures paid<Share>(to) >= least
+  {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    let n = mul_div_down(supply(Share), value(money), value(cash) + debt);
+    check n > 0.0 Share, "too small for one share";
+    put(cash, money);
+    pay(mint(right, n), to);
+    keep;
+  }
+
+  action withdraw(shares: Coin<Share>, least: Amount<BHRAM>, to: Key)
+    needs value(shares) > 0.0 Share
+    ensures paid<BHRAM>(to) >= least
+  {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    let n = mul_div_down(value(cash) + debt, value(shares), supply(Share));
+    burn(shares);
+    pay(take(cash, n), to);
+    keep;
+  }
+
+  action deposit(who: Key, more: Coin<C>)
+    needs value(more) > amount<C>(0)
+  {
+    var p = Position(deposit: amount<C>(0), parts: 0);
+    if has(loans, who) { p = loans[who]; }
+    p.deposit += value(more);
+    loans[who] = p;
+    put(deposits, more);
+    keep;
+  }
+
+  action borrow(who: Key, n: Amount<BHRAM>)
+    needs signed(who)
+    needs n > 0.0 BHRAM
+    needs before(priced + MAX_AGE)
+    ensures paid<BHRAM>(who) == n
+  {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    var new = units(n);
+    if parts > 0 { new = mul_div_up(parts, n, debt); }
+    debt += n;
+    parts += new;
+    loans[who].parts += new;
+    let mine = mul_div_up(debt, loans[who].parts, parts);
+    check mine <= mul_div_down(worth(loans[who].deposit, price), BORROW_BPS, 10_000), "the deposit is too small for this loan";
+    pay(take(cash, n), who);
+    keep;
+  }
+
+  // Anyone may pay a debt. What is too much comes back to `change`.
+  action repay(who: Key, money: Coin<BHRAM>, change: Key) {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    var p = loans[who];
+    let owed = mul_div_up(debt, p.parts, parts);
+    if value(money) >= owed {
+      put(cash, take(money, owed));
+      debt = amount<BHRAM>(less(units(debt), units(owed)));
+      parts -= p.parts;
+      p.parts = 0;
+    } else {
+      // Rounded down: a payment never removes more than it is worth.
+      let gone = mul_div_down(parts, value(money), debt);
+      check gone > 0, "too small to change the debt";
+      debt -= value(money);
+      parts -= gone;
+      p.parts -= gone;
+      put(cash, take(money, value(money)));
+    }
+    if parts == 0 { debt = 0.0 BHRAM; }
+    loans[who] = p;
+    pay(money, change);
+    keep;
+  }
+
+  action take_back(who: Key, n: Amount<C>)
+    needs signed(who)
+    ensures paid<C>(who) == n
+  {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    var p = loans[who];
+    p.deposit -= n;
+    if p.parts > 0 {
+      check before(priced + MAX_AGE), "the price is too old";
+      let mine = mul_div_up(debt, p.parts, parts);
+      check mine <= mul_div_down(worth(p.deposit, price), BORROW_BPS, 10_000), "the deposit is needed for the loan";
+    }
+    if p.parts == 0 and p.deposit == amount<C>(0) {
+      remove(loans, who);
+    } else {
+      loans[who] = p;
+    }
+    pay(take(deposits, n), who);
+    keep;
+  }
+
+  // Close a loan that is no longer safe. The caller pays the debt and
+  // receives its worth plus the reward from the deposit. If even the
+  // whole deposit is not enough, the lenders carry the difference.
+  action liquidate(who: Key, money: Coin<BHRAM>, to: Key)
+    needs before(priced + MAX_AGE)
+  {
+    debt += interest(debt, rate_bps, counted);
+    counted = now();
+    var p = loans[who];
+    check p.parts > 0, "there is no loan";
+    let owed = mul_div_up(debt, p.parts, parts);
+    let all = worth(p.deposit, price);
+    check owed > mul_div_down(all, CLOSE_BPS, 10_000), "this loan is safe";
+    let enough = mul_div_up(all, 10_000, 10_000 + REWARD_BPS);
+    var pays = owed;
+    var gets = p.deposit;
+    if owed < enough {
+      let with_reward = mul_div_down(owed, 10_000 + REWARD_BPS, 10_000);
+      gets = mul_div_down(p.deposit, with_reward, all);
+    } else {
+      pays = enough;
+    }
+    put(cash, take(money, pays));
+    debt = amount<BHRAM>(less(units(debt), units(owed)));
+    parts -= p.parts;
+    if parts == 0 { debt = 0.0 BHRAM; }
+    p.parts = 0;
+    p.deposit -= gets;
+    if p.deposit == amount<C>(0) {
+      remove(loans, who);
+    } else {
+      loans[who] = p;
+    }
+    pay(take(deposits, gets), to);
+    pay(money, to);
+    keep;
+  }
+}
+
+test "borrow, pay interest, repay" {
+  let lender = key("lender");
+  let ana = key("ana");
+  let feed = key("feed");
+  create(feed, 1_000, 2_000_000, 1_000.0 BHRAM, lender) by feed;
+  call deposit(ana, amount<C>(100_000_000));
+  fails call borrow(ana, 120.000001 BHRAM) by ana: "too small";
+  fails call borrow(ana, 1.0 BHRAM) by key("eve");
+  call borrow(ana, 120.0 BHRAM) by ana;
+  expect paid<BHRAM>(ana) == 120.0 BHRAM;
+  fails call take_back(ana, amount<C>(1)) by ana;
+  wait 365 days;
+  fails call borrow(ana, 1.0 BHRAM) by ana: "before(priced";
+  call repay(ana, 200.0 BHRAM, ana);
+  expect paid<BHRAM>(ana) == 68.0 BHRAM;
+  call take_back(ana, amount<C>(100_000_000)) by ana;
+  expect value(cash) == 1_012.0 BHRAM;
+  fails call take_back(ana, amount<C>(0)) by ana;
+}
+
+test "an unsafe loan is closed, a safe one is not" {
+  let feed = key("feed");
+  let ana = key("ana");
+  let bot = key("bot");
+  create(feed, 0, 2_000_000, 1_000.0 BHRAM, key("lender")) by feed;
+  call deposit(ana, amount<C>(100_000_000));
+  call borrow(ana, 120.0 BHRAM) by ana;
+  fails call liquidate(ana, 200.0 BHRAM, bot): "safe";
+  wait 1 minutes;
+  fails call set_price(1_000_000) by feed;
+  call set_price(1_600_000) by feed;
+  fails call liquidate(ana, 200.0 BHRAM, bot): "safe";
+  wait 1 minutes;
+  call set_price(1_500_000) by feed;
+  call liquidate(ana, 200.0 BHRAM, bot);
+  expect paid<BHRAM>(bot) == 80.0 BHRAM;
+  expect paid<C>(bot) == amount<C>(84_000_000);
+  expect value(cash) == 1_000.0 BHRAM;
+}
+
+test "a loss is shared by the lenders and the pool goes on" {
+  let feed = key("feed");
+  let ana = key("ana");
+  create(feed, 0, 2_000_000, 1_000.0 BHRAM, key("lender")) by feed;
+  call deposit(ana, amount<C>(100_000_000));
+  call borrow(ana, 120.0 BHRAM) by ana;
+  wait 1 minutes;
+  call set_price(1_600_000) by feed;
+  wait 1 minutes;
+  call set_price(1_280_000) by feed;
+  wait 1 minutes;
+  call set_price(1_024_000) by feed;
+  call liquidate(ana, 200.0 BHRAM, key("bot"));
+  expect paid<C>(key("bot")) == amount<C>(100_000_000);
+  expect debt == 0.0 BHRAM and parts == 0;
+  expect value(cash) < 1_000.0 BHRAM;
+  call withdraw(amount<Share>(1_000_000), 0.9 BHRAM, key("lender"));
+}

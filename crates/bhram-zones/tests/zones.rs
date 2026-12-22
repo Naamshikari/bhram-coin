@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Ledger};
+use bhram_ledger::{Error, Ledger, Parent};
 use bhram_zones::*;
 use common::*;
 use std::sync::Arc;
@@ -55,16 +55,15 @@ impl World {
             main.block(MIN_BLOCK_MS, &[tx]);
         }
         main.signers.extend(witnesses.iter().cloned());
+        for w in &witnesses {
+            main.until_seated(w);
+        }
         main.beat();
-        main.beat();
-        assert_eq!(
-            main.ledger
-                .validators_at(main.ledger.height() + 1)
-                .unwrap()
-                .members()
-                .len(),
-            n as usize
-        );
+        // Every witness has a seat, and the four starters keep theirs until
+        // a million is minted.
+        let set = main.ledger.validators_at(main.ledger.height() + 1).unwrap();
+        assert!(witnesses.iter().all(|w| set.get(&w.commit()).is_some()));
+        assert_eq!(set.members().len(), n as usize + 4);
         Self {
             main,
             rich,
@@ -84,13 +83,23 @@ impl World {
             .signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
     }
     fn open_tx(&self, who: &[Arc<KeyPair>], reserve: u64) -> Tx {
+        self.open_with(who, reserve, ZONE_CHAIN_NUMBERS)
+    }
+    /// With leader chains of this number.
+    fn open_with(&self, who: &[Arc<KeyPair>], reserve: u64, number: u32) -> Tx {
         let mut witnesses: Vec<_> = who.iter().map(|k| k.commit()).collect();
         witnesses.sort();
+        let by_id = |id| who.iter().find(|k| k.commit() == id).unwrap();
+        let chains = witnesses
+            .iter()
+            .map(|w| *secret(by_id(*w), number, 1).public())
+            .collect();
         let o = Open {
             epoch_ms: EPOCH,
             owner: self.rich.commit(),
             reserve: amt(reserve),
             witnesses,
+            chains,
         };
         let by: Vec<&KeyPair> = who.iter().map(|k| k.as_ref()).collect();
         self.paid(OPEN, o.to_bytes(), reserve, &by)
@@ -399,7 +408,9 @@ fn who_may_open_and_how_much_fits() {
     says(w.main.why(&unsigned), "every witness must sign");
     // Seven bonds of 1000 cover 2333.
     let z = w.open(0..7, 900_000_000);
-    says(w.main.why(&w.open_tx(&ws[1..8], 1_000_000)), "another zone");
+    says(w.main.why(&w.open_tx(&ws[1..8], 1_000_000)), "used before");
+    let second = w.open_with(&ws[1..8], 1_000_000, ZONE_CHAIN_NUMBERS + 1_000);
+    says(w.main.why(&second), "another zone");
     // One leaves: six are left, nothing more goes in.
     let p = Payload::Unbond {
         validator: ws[0].commit(),
@@ -602,7 +613,7 @@ fn witnesses_who_cheat_together_get_nothing() {
     good.chain.ledger = Ledger::genesis_with(&z.chain.genesis, vec![Arc::new(ZoneSide)]).unwrap();
     good.chain.blocks.truncate(split as usize);
     for (b, _) in &good.chain.blocks {
-        good.chain.ledger.apply_block(b).unwrap();
+        good.chain.ledger.apply_block(b, Parent::Proven).unwrap();
     }
     let tx = w.note_claim(&good, &a);
     w.main.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));

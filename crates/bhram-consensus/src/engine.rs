@@ -12,8 +12,9 @@
 
 use crate::app::{App, Signer, Tip};
 use crate::ctx::*;
+use crate::sync::{follows, verify_run};
 use crate::wal::{decode, tagged, Read, Wal, WalStore};
-use crate::wire::{same_target, Msg, ProbeReply, Votes, MAX_SYNC_BLOCKS};
+use crate::wire::{same_target, Here, Msg, ProbeReply, Sealed, Trace, Votes, MAX_SYNC_BLOCKS};
 use arc_malachitebft_core_consensus::{
     self as mcc, Effect, Input, LivenessMsg, LocallyProposedValue, Params, ProposedValue,
     RecordKind, Resumable, Resume, SignedConsensusMsg, State, ThresholdParams,
@@ -26,7 +27,7 @@ use bhram_core::{
     SigPurpose, Vote, VoteKind,
 };
 use bhram_ledger::params::MIN_BLOCK_MS;
-use bhram_ledger::ValidatorSet;
+use bhram_ledger::{Parent, ValidatorSet};
 use mc::{LinearTimeouts, NilOrVal, Round, Timeout, TimeoutKind, Validity, ValueOrigin, VoteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -70,6 +71,9 @@ pub struct Config {
     pub max_behind_ms: u64,
     pub status_ms: u64,
     pub probe_ms: u64,
+    /// After a start a validator listens at least this long before it
+    /// signs anything new: longer than a message can be on its way.
+    pub listen_ms: u64,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -89,6 +93,7 @@ impl Default for Config {
             max_behind_ms: 10_000,
             status_ms: 1_000,
             probe_ms: 500,
+            listen_ms: 5_000,
         }
     }
 }
@@ -130,18 +135,35 @@ pub enum Status {
     Deciding { round: u32 },
 }
 
+/// Rounds `pace` may leave within `STEPS_MS`. An honest network never runs
+/// that fast. Validators with more than a third of the weight can claim to
+/// stand in round four billion, and following them there in one go would
+/// stop this node and fill its disk.
+const STEPS: u32 = 32;
+const STEPS_MS: u64 = 10_000;
+
 type Step = (u64, u32, VoteKind);
+
+/// A height being decided and a round in it; `None`: not even round 0.
+type Place = (u64, Option<u32>);
 
 struct Probing {
     nonce: [u8; 32],
-    /// Validator and the height it said it had.
-    replies: BTreeMap<OwnerCommit, u64>,
+    /// Where each validator that answered says it stands. An answer
+    /// counts once we have every block it has.
+    replies: BTreeMap<OwnerCommit, Place>,
     first_tip: u64,
     /// Our votes from the log at the start. Kept here because syncing a
     /// block starts a new log.
     logged: BTreeMap<Step, Option<BlockHash>>,
-    /// Newest vote of ours that we have no record of.
-    unknown: Option<u64>,
+    /// The furthest place our own log or a vote of ours shows us at.
+    own: Place,
+    /// Something of ours turned up that the log does not know, or the
+    /// log is damaged: this disk is certainly not the latest one.
+    old_disk: bool,
+    since: u64,
+    /// When the chain last grew without us.
+    moved: u64,
     resend_at: u64,
 }
 
@@ -157,15 +179,16 @@ pub struct Engine<A, S, W> {
 
     probing: Option<Probing>,
     probed: bool,
-    /// Votes below this height are refused: see `end_probe`.
-    sign_from: u64,
+    /// The furthest place anybody stood at when we asked. What follows
+    /// from it for our own signature: see `may_sign`.
+    mute: Place,
     /// Records read at start, replayed when the height starts.
     recovered: Vec<Vec<u8>>,
 
     core: Option<State<Ctx>>,
     replaying: bool,
     timers: Vec<(u64, Timeout)>,
-    blocks: BTreeMap<BlockHash, Arc<Block>>,
+    blocks: BTreeMap<BlockHash, Arc<Sealed>>,
     logged_blocks: BTreeSet<BlockHash>,
     want_proposal: Option<Round>,
     decided: Option<Commit>,
@@ -180,6 +203,14 @@ pub struct Engine<A, S, W> {
 
     /// Latest vote seen of each validator: a restarting peer asks.
     last_votes: BTreeMap<OwnerCommit, Vote>,
+    /// The latest round of this height each validator signed anything in.
+    traces: BTreeMap<OwnerCommit, Trace>,
+    /// The latest round each validator said it does not vote in.
+    silent: BTreeMap<OwnerCommit, u32>,
+    round_since: u64,
+    here_at: u64,
+    /// When we last began to count the rounds left by `pace`, and how many.
+    steps: (u64, u32),
     served: BTreeMap<PeerId, (u64, u64)>,
     status_at: u64,
     out: Vec<Output>,
@@ -215,7 +246,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             set,
             probing: None,
             probed: false,
-            sign_from: 0,
+            mute: (0, None),
             recovered: Vec::new(),
             core: None,
             replaying: false,
@@ -230,17 +261,20 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             later: BTreeMap::new(),
             proposals_seen: BTreeSet::new(),
             last_votes: BTreeMap::new(),
+            traces: BTreeMap::new(),
+            silent: BTreeMap::new(),
+            round_since: now.mono_ms,
+            here_at: now.mono_ms,
+            steps: (now.mono_ms, 0),
             served: BTreeMap::new(),
             status_at: now.mono_ms,
             out: Vec::new(),
         };
-        let mut damaged = None;
-        match read {
-            Read::Empty => {}
-            Read::Records(r) => e.recovered = r,
-            // Votes may be missing from the log: same case as an old
-            // backup.
-            Read::Damaged => damaged = Some(next),
+        // Votes may be missing from a damaged log: same case as an old
+        // backup.
+        let damaged = read == Read::Damaged;
+        if let Read::Records(r) = read {
+            e.recovered = r;
         }
         // Remember our own recorded votes and what others said.
         for rec in &e.recovered.clone() {
@@ -251,11 +285,16 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                         e.signed.insert((v.height, v.round, v.kind), v.block);
                     }
                     e.remember(&v);
+                    e.trace(Trace::Vote(v));
+                }
+            } else if let Some((7, h)) = rec.split_first().map(|(t, b)| (*t, b)) {
+                if let Some(h) = decode::<Here>(h) {
+                    e.trace(Trace::Here(h));
                 }
             }
         }
         for h in tip.height.saturating_sub(1)..=tip.height {
-            if let Some((_, c)) = e.app.stored(h) {
+            if let Some((_, Some(c))) = e.app.stored(h) {
                 e.remember_commit(&c);
             }
         }
@@ -279,9 +318,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             Status::Waiting
         }
     }
-    /// First height this node will sign for (0: no restriction).
-    pub fn sign_from(&self) -> u64 {
-        self.sign_from
+    /// The place up to which this node holds back its signature.
+    pub fn mute(&self) -> (u64, Option<u32>) {
+        self.mute
     }
     pub fn into_parts(self) -> (A, W) {
         (self.app, self.wal.into_store())
@@ -340,6 +379,17 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     /// Monotonic time of the next thing to do.
     pub fn next_deadline(&self) -> u64 {
         let mut at = self.status_at;
+        if self.core.is_some() {
+            let rest = self.steps.0.saturating_add(STEPS_MS);
+            if self.steps.1 >= STEPS && self.now.mono_ms < rest {
+                at = at.min(rest);
+            } else if let Some(t) = self.pace_at() {
+                at = at.min(t);
+            }
+            if self.muted_now().is_some() {
+                at = at.min(self.here_at);
+            }
+        }
         for (t, _) in &self.timers {
             at = at.min(*t);
         }
@@ -379,7 +429,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                             &self.now.wall_ms.to_le_bytes(),
                         ],
                     );
-                    self.start_probe(nonce, None);
+                    self.start_probe(nonce, false);
                     continue;
                 }
                 if !self.due() {
@@ -388,6 +438,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 self.start_height()?;
                 continue;
             }
+            self.pace()?;
             self.try_propose()?;
             if self.decided.is_none() {
                 return Ok(());
@@ -410,9 +461,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         for m in &self.early {
             match m {
                 Msg::Proposal(..) | Msg::Polka(_) | Msg::Round { .. } => return true,
-                Msg::Vote(v) => {
-                    let w = self.set.get(&v.validator).map_or(0, |m| m.weight);
-                    weight.insert(v.validator, u128::from(w));
+                Msg::Vote(Vote { validator, .. }) | Msg::Here(Here { validator, .. }) => {
+                    let w = self.set.get(validator).map_or(0, |m| m.weight);
+                    weight.insert(*validator, u128::from(w));
                 }
                 _ => {}
             }
@@ -459,11 +510,11 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             .ok_or(Fatal::Engine("decided a block it does not have".into()))?;
         // Everything that led here is on disk before the block is.
         self.wal.sync().map_err(io)?;
-        self.apply_final(&block, &commit)
+        self.apply_final(&block.block, Some(&commit))
     }
 
     /// The one way forward: store, move the ledger, start clean.
-    fn apply_final(&mut self, block: &Block, commit: &Commit) -> Res {
+    fn apply_final(&mut self, block: &Block, commit: Option<&Commit>) -> Res {
         if let Some(c) = &mut self.core {
             let mut found = pairs!(c.driver.take_vote_evidence(), ballot_to_vote);
             found.extend(pairs!(c.driver.take_proposal_evidence(), proposal_to_vote));
@@ -472,11 +523,25 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.app.commit(block, commit).map_err(Fatal::Storage)?;
         let tip = self.app.tip();
         self.wal.reset(tip.height + 1).map_err(io)?;
-        self.set = self
+        let set = self
             .app
             .validators_at(tip.height + 1)
             .ok_or(Fatal::Engine("no validators for the next height".into()))?;
-        self.remember_commit(commit);
+        // The answers came from the old set. While we are still near the
+        // place they spoke of, the new one has to be asked as well.
+        let same = |a: &ValidatorSet, b: &ValidatorSet| {
+            let row = |s: &ValidatorSet| -> Vec<_> {
+                s.members().iter().map(|m| (m.id, m.weight)).collect()
+            };
+            row(a) == row(b)
+        };
+        if tip.height < self.mute.0.saturating_add(3) && !same(&set, &self.set) {
+            self.probed = self.signer.is_none();
+        }
+        self.set = set;
+        if let Some(c) = commit {
+            self.remember_commit(c);
+        }
         self.core = None;
         self.timers.clear();
         self.blocks.clear();
@@ -485,6 +550,11 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.early.clear();
         self.recovered.clear();
         self.proposals_seen.clear();
+        self.traces.clear();
+        self.silent.clear();
+        if let Some(p) = &mut self.probing {
+            p.moved = self.now.mono_ms;
+        }
         self.want_proposal = None;
         self.decided = None;
         for (a, b) in std::mem::take(&mut self.double_votes) {
@@ -505,71 +575,281 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
 
     // ---- starting from an unknown past ----
     //
-    // A backup restored over a validator's disk forgets votes that were
-    // sent after it was made. Signing again could contradict them. Such
-    // a node cannot notice by itself, so every validator asks first:
+    // A disk can be an old copy. The node cannot see that, and votes it
+    // sent after the copy was made may be known to nobody who answers
+    // now. So it does not ask what others remember of it, but where they
+    // stand, and works out how far it can possibly have come:
     //
-    // - Validators with a quorum of weight (itself included) must have
-    //   answered, and it must have every block they had. Anything it
-    //   ever voted on is then at most two heights away.
-    // - If one of them shows a vote of ours that is not in our log, or a
-    //   commit with our signature turns up that we could not have made
-    //   from what we remember, our memory is incomplete. The node then
-    //   follows silently until the height is safely past everything it
-    //   may have signed.
+    // - It entered round R > 0 of a height only after a quorum had signed
+    //   something in round R - 1 or later of that height (`pace`, and
+    //   Tendermint's own rule), or after more than a third had in round
+    //   R, and the first honest one of those needed the quorum.
+    // - It entered a new height only after a quorum had signed for the
+    //   height before.
+    // - Everybody writes down where it signed before it signs. So among a
+    //   quorum that answers there is an honest one with an intact log
+    //   that knows a place at most one round, or one height, behind.
     //
-    // Asking costs no liveness: without a quorum in reach nothing could
-    // be decided anyway.
+    // It then signs nothing new up to one round past the furthest place
+    // reported, nor in round 0 of the height after it. What is in the log
+    // was signed before and may be repeated.
+    //
+    // A node that holds back says where it stands (`Here`). That counts
+    // for moving on to the next round, never for a block, so any number
+    // of nodes can start at once without stopping the network.
 
-    fn start_probe(&mut self, nonce: [u8; 32], damaged: Option<u64>) {
+    fn may_sign(&self, height: u64, round: u32) -> bool {
+        let (h, r) = self.mute;
+        match height.checked_sub(h) {
+            None => false,
+            Some(0) => u64::from(round) > r.map_or(0, |r| u64::from(r) + 1),
+            Some(1) => round > 0,
+            Some(_) => true,
+        }
+    }
+
+    fn start_probe(&mut self, nonce: [u8; 32], old_disk: bool) {
+        let tip = self.app.tip().height;
+        let logged = (tip + 1, self.my_round());
+        // What the signer itself remembers, apart from this disk.
+        let signed = self.signer.as_ref().and_then(Signer::last_signed);
+        let signed: Place = signed.map_or((0, None), |(h, r)| (h, Some(r)));
         self.probing = Some(Probing {
             nonce,
             replies: BTreeMap::new(),
-            first_tip: self.app.tip().height,
+            first_tip: tip,
             logged: self.signed.clone(),
-            unknown: damaged,
+            own: logged.max(signed),
+            old_disk: old_disk || signed > logged,
+            since: self.now.mono_ms,
+            moved: self.now.mono_ms,
             resend_at: self.now.mono_ms,
         });
+    }
+
+    /// The highest round of this height we signed anything in.
+    fn my_round(&self) -> Option<u32> {
+        self.traces.get(&self.me).map(|t| t.at().1)
     }
 
     fn end_probe(&mut self) {
         let Some(p) = &self.probing else { return };
         let tip = self.app.tip().height;
+        let mut place = p.own.max(self.mute);
         if self.active() {
-            let mut weight = self.set.get(&self.me).map_or(0, |m| m.weight);
-            for (id, height) in &p.replies {
-                if *height <= tip && *id != self.me {
-                    weight = weight.saturating_add(self.set.get(id).map_or(0, |m| m.weight));
+            let mut weight = 0u64;
+            let mut all = true;
+            for m in self.set.members() {
+                let reply = p.replies.get(&m.id).filter(|r| r.0 <= tip + 1);
+                if m.id == self.me || reply.is_some() {
+                    weight = weight.saturating_add(m.weight);
+                } else {
+                    all = false;
                 }
+                place = place.max(reply.copied().unwrap_or_default());
             }
-            if weight < self.set.quorum() {
+            let waited = self.now.mono_ms.saturating_sub(p.since);
+            let still = self.now.mono_ms.saturating_sub(p.moved);
+            // Whoever is missing may know more. So we wait for everybody,
+            // or until the others have left that place behind without us.
+            // Only if the chain stands still, perhaps for want of our
+            // vote, does a quorum's answer do; never if we know that this
+            // disk is an old one.
+            let enough = all
+                || tip >= place.0.saturating_add(2)
+                || (!p.old_disk && still >= 4 * self.cfg.listen_ms);
+            if weight < self.set.quorum() || waited < self.cfg.listen_ms || !enough {
                 return;
             }
         }
-        // A validator that is a quorum by itself has nobody to ask and
-        // nobody to wait for: silence would stop its network for good.
-        // Restoring its backup can fork it; docs/CONSENSUS.md says so.
-        let alone = self
-            .set
-            .get(&self.me)
-            .is_some_and(|m| m.weight >= self.set.quorum());
-        if let (Some(h), false) = (p.unknown, alone) {
-            self.sign_from = h.max(tip).saturating_add(3);
-        }
+        self.mute = place;
         self.probing = None;
         self.probed = true;
     }
 
     /// A vote of ours turned up. Do we remember it?
     fn own_vote_seen(&mut self, v: &Vote) {
+        self.own_step_seen(v.height, v.round, v.kind, v.block);
+    }
+    fn own_step_seen(&mut self, height: u64, round: u32, kind: VoteKind, block: Option<BlockHash>) {
         let Some(p) = &mut self.probing else { return };
-        let known = v.height <= p.first_tip
+        let known = height <= p.first_tip
             || p.logged
-                .get(&(v.height, v.round, v.kind))
-                .is_some_and(|b| *b == v.block);
+                .get(&(height, round, kind))
+                .is_some_and(|b| *b == block);
         if !known {
-            p.unknown = Some(p.unknown.unwrap_or(0).max(v.height));
+            p.old_disk = true;
+            p.own = p.own.max((height, Some(round)));
         }
+    }
+
+    // ---- where everybody stands ----
+
+    fn trace(&mut self, t: Trace) {
+        let (height, round) = t.at();
+        if height != self.app.tip().height + 1 {
+            return;
+        }
+        if let Trace::Here(h) = &t {
+            let r = self.silent.entry(h.validator).or_insert(round);
+            *r = round.max(*r);
+        }
+        if self.traces.get(&t.who()).is_none_or(|o| o.at().1 < round) {
+            self.traces.insert(t.who(), t);
+        }
+    }
+    fn weight_of<'a>(&self, who: impl Iterator<Item = &'a OwnerCommit>) -> u64 {
+        who.filter_map(|w| self.set.get(w)).map(|m| m.weight).sum()
+    }
+    /// Weight that signed something in this round or later.
+    fn standing(&self, round: u32) -> u64 {
+        let there = self.traces.iter().filter(|(_, t)| t.at().1 >= round);
+        self.weight_of(there.map(|(w, _)| w))
+    }
+    /// Is that enough for someone to be in `round`?
+    fn justified<'a>(&self, round: u32, by: impl Iterator<Item = &'a Trace> + Clone) -> bool {
+        let Some(before) = round.checked_sub(1) else {
+            return true;
+        };
+        let sum = |from: u32| {
+            let who: BTreeSet<OwnerCommit> = by
+                .clone()
+                .filter(|t| t.at().1 >= from)
+                .map(Trace::who)
+                .collect();
+            self.weight_of(who.iter())
+        };
+        sum(before) >= self.set.quorum()
+            || u128::from(sum(round)) * 3 > u128::from(self.set.total())
+    }
+    fn proof_of(&self, round: Option<u32>) -> Vec<Trace> {
+        let from = round.unwrap_or(0).saturating_sub(1);
+        self.traces
+            .values()
+            .filter(|t| round.is_some_and(|r| r > 0) && t.at().1 >= from)
+            .cloned()
+            .collect()
+    }
+    fn genuine_trace(&self, t: &Trace) -> bool {
+        match t {
+            Trace::Vote(v) => self.set.verify_vote(&self.genesis, v).is_ok(),
+            Trace::Here(h) => self.set.get(&h.validator).is_some_and(|m| {
+                let d = Here::digest(&self.genesis, h.height, h.round);
+                m.keys.verify(SigPurpose::Handshake, &d, &h.sig).is_ok()
+            }),
+        }
+    }
+
+    fn round_now(&self) -> Option<u32> {
+        self.core.as_ref()?.round().as_u32()
+    }
+    /// The present round, if we may not sign in it.
+    fn muted_now(&self) -> Option<u32> {
+        let r = self.round_now()?;
+        let next = self.app.tip().height + 1;
+        (self.active() && !self.may_sign(next, r)).then_some(r)
+    }
+    /// When to give up on the present round, if a quorum stands in it.
+    fn pace_at(&self) -> Option<u64> {
+        let r = self.round_now()?;
+        if self.standing(r) < self.set.quorum() {
+            return None;
+        }
+        let silent = self.silent.iter().filter(|(_, at)| **at >= r);
+        let silent = self.weight_of(silent.map(|(w, _)| w));
+        if silent > self.set.total().saturating_sub(self.set.quorum()) {
+            // Nothing can be decided here any more.
+            return Some(self.now.mono_ms);
+        }
+        let at = round(r);
+        let t = &self.cfg.timeouts;
+        let long = [
+            Timeout::propose(at),
+            Timeout::prevote(at),
+            Timeout::precommit(at),
+        ]
+        .map(|x| t.duration_for(x).as_millis() as u64)
+        .iter()
+        .sum::<u64>();
+        Some(self.round_since.saturating_add(long))
+    }
+
+    /// Say where we stand while we may not vote, and move on to the next
+    /// round when a quorum stands in this one but does not vote. That a
+    /// round may be left early is safe: what Tendermint's safety needs
+    /// are the locks and one vote per step, not how rounds begin.
+    fn pace(&mut self) -> Res {
+        loop {
+            if self.replaying || self.decided.is_some() {
+                return Ok(());
+            }
+            let Some(r) = self.round_now() else {
+                return Ok(());
+            };
+            if self.muted_now().is_some()
+                && (self.now.mono_ms >= self.here_at || self.silent.get(&self.me) < Some(&r))
+            {
+                self.here_at = self
+                    .now
+                    .mono_ms
+                    .saturating_add(self.cfg.timeouts.rebroadcast.as_millis() as u64);
+                self.say_here(r)?;
+            }
+            let ahead = self
+                .traces
+                .values()
+                .map(|t| t.at().1)
+                .filter(|x| *x > r)
+                .any(|x| u128::from(self.standing(x)) * 3 > u128::from(self.set.total()));
+            let late = self.pace_at().is_some_and(|t| self.now.mono_ms >= t);
+            if !ahead && !late {
+                return Ok(());
+            }
+            if self.now.mono_ms >= self.steps.0.saturating_add(STEPS_MS) {
+                self.steps = (self.now.mono_ms, 0);
+            }
+            if self.steps.1 >= STEPS {
+                return Ok(());
+            }
+            self.steps.1 += 1;
+            // What justifies the step is on disk before we take it.
+            self.wal.sync().map_err(io)?;
+            self.feed(Input::TimeoutElapsed(Timeout::precommit(round(r))))?;
+            if self.round_now() == Some(r) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn say_here(&mut self, round: u32) -> Res {
+        let height = self.app.tip().height + 1;
+        let digest = Here::digest(&self.genesis, height, round);
+        let Some(sig) = self.signer.as_mut().and_then(|s| s.sign_probe(&digest)) else {
+            return Ok(());
+        };
+        let h = Here {
+            height,
+            round,
+            validator: self.me,
+            sig,
+        };
+        if self.silent.get(&self.me) < Some(&round) {
+            self.wal.append(&tagged(7, &h)).map_err(io)?;
+        }
+        self.trace(Trace::Here(h.clone()));
+        self.wal.sync().map_err(io)?;
+        self.broadcast(Msg::Here(h));
+        Ok(())
+    }
+
+    fn on_here(&mut self, h: Here) -> Res {
+        let known = self.silent.get(&h.validator) >= Some(&h.round);
+        if known || h.validator == self.me || !self.genuine_trace(&Trace::Here(h.clone())) {
+            return Ok(());
+        }
+        self.wal.append(&tagged(7, &h)).map_err(io)?;
+        self.trace(Trace::Here(h));
+        Ok(())
     }
 
     fn remember(&mut self, v: &Vote) {
@@ -611,8 +891,14 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 blocks,
             } => {
                 let before = tip.height;
+                // The list is short and the message bounded (`wire.rs`),
+                // so what is collected here is too.
+                let mut run = Vec::new();
                 for (b, c) in blocks {
-                    self.on_final_block(&b, &c)?;
+                    run.push(b);
+                    if let Some(c) = c {
+                        self.on_final_run(std::mem::take(&mut run), &c)?;
+                    }
                 }
                 let now = self.app.tip().height;
                 if now > before && now < theirs {
@@ -620,24 +906,39 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 }
             }
             Msg::Probe { validator, nonce } => {
-                let seen = self.last_votes.get(&validator).cloned();
-                let digest =
-                    ProbeReply::digest(&self.genesis, &nonce, &validator, tip.height, &seen);
                 if self.set.get(&validator).is_none() || validator == self.me {
                     return Ok(());
                 }
-                if let Some(sig) = self.signer.as_mut().and_then(|s| s.sign_probe(&digest)) {
+                let seen = self.last_votes.get(&validator).cloned();
+                let round = self.my_round();
+                let g = &self.genesis;
+                let digest = ProbeReply::digest(g, &nonce, &validator, tip.height, round, &seen);
+                let signed = self
+                    .active()
+                    .then(|| self.signer.as_mut()?.sign_probe(&digest));
+                if let Some(sig) = signed.flatten() {
                     let reply = ProbeReply {
                         nonce,
                         from: self.me,
                         height: tip.height,
+                        round,
                         seen,
                         sig,
+                        proof: self.proof_of(round),
                     };
                     self.send(from, Msg::ProbeReply(reply));
+                } else if let Some(v) = seen {
+                    // No voice of our own, but its own vote speaks for
+                    // itself.
+                    self.send(from, Msg::Yours(v));
                 }
             }
             Msg::ProbeReply(r) => self.on_probe_reply(r),
+            Msg::Yours(v) | Msg::Vote(v) if v.validator == self.me => {
+                if self.probing.is_some() && self.set.verify_vote(&self.genesis, &v).is_ok() {
+                    self.own_vote_seen(&v);
+                }
+            }
             other => self.consensus_msg(other)?,
         }
         Ok(())
@@ -650,7 +951,19 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         let Some(m) = self.set.get(&r.from) else {
             return;
         };
-        let digest = ProbeReply::digest(&self.genesis, &r.nonce, &self.me, r.height, &r.seen);
+        // Who is ahead of us sends its blocks first and answers again.
+        let tip = self.app.tip().height;
+        if r.height > tip {
+            return;
+        }
+        let digest = ProbeReply::digest(
+            &self.genesis,
+            &r.nonce,
+            &self.me,
+            r.height,
+            r.round,
+            &r.seen,
+        );
         if m.keys
             .verify(SigPurpose::Handshake, &digest, &r.sig)
             .is_err()
@@ -664,8 +977,24 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 self.own_vote_seen(v);
             }
         }
+        // A round only counts with proof, or one liar could silence us at
+        // this height for good. For a height already behind us the round
+        // makes no difference.
+        if r.height == tip {
+            let fits = |t: &Trace| t.at().0 == tip + 1 && self.genuine_trace(t);
+            if r.round.is_some_and(|x| x > 0) {
+                let mut who = BTreeSet::new();
+                let once = r.proof.iter().all(|t| who.insert(t.who()));
+                let round = r.round.unwrap_or(0);
+                if !once || !self.justified(round, r.proof.iter()) || !r.proof.iter().all(fits) {
+                    return;
+                }
+            }
+        }
         if let Some(p) = &mut self.probing {
-            p.replies.insert(r.from, r.height);
+            // The first answer is enough: it was given after we had
+            // stopped. Later ones only show how the others move on.
+            p.replies.entry(r.from).or_insert((r.height + 1, r.round));
         }
     }
 
@@ -688,11 +1017,15 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             let Some((b, c)) = self.app.stored(h) else {
                 break;
             };
-            size += b.to_bytes().len() + c.to_bytes().len();
+            size += b.to_bytes().len() + c.as_ref().map_or(0, |c| c.to_bytes().len());
             if !blocks.is_empty() && (size > MAX_BLOCK_BYTES || blocks.len() >= MAX_SYNC_BLOCKS) {
                 break;
             }
             blocks.push((b, c));
+        }
+        // What nothing here proves is of no use to the other side.
+        while blocks.last().is_some_and(|(_, c)| c.is_none()) {
+            blocks.pop();
         }
         if !blocks.is_empty() {
             self.send(
@@ -705,8 +1038,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
     }
 
-    /// A block somebody claims is final. Believed only for its commit.
-    fn on_final_block(&mut self, b: &Arc<Block>, c: &Commit) -> Res {
+    /// Blocks somebody claims are final. Believed only for the commit of
+    /// the last one, and all or none of them.
+    fn on_final_run(&mut self, mut run: Vec<Arc<Block>>, c: &Commit) -> Res {
         let tip = self.app.tip();
         if c.height == tip.height && c.block != tip.hash {
             let set = self.app.validators_at(tip.height);
@@ -714,41 +1048,59 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 return Err(Fatal::TwoFinalBlocks { height: tip.height });
             }
         }
-        if c.height != tip.height + 1 || c.block != b.hash() {
+        // Another peer, or our own vote, may have brought the first ones.
+        run.retain(|b| b.header.height > tip.height);
+        let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
+        let Some(first) = headers.first() else {
+            return Ok(());
+        };
+        if first.height != tip.height + 1
+            || verify_run(&self.genesis, &self.set, c, &headers).is_err()
+        {
             return Ok(());
         }
-        if self.set.verify_commit(&self.genesis, c).is_err() {
-            return Ok(());
+        if !follows(first, tip.height, tip.hash) {
+            return Err(Fatal::TwoFinalBlocks { height: tip.height });
         }
-        if self.probing.is_some() {
-            let own = c.sigs.iter().find(|s| s.validator == self.me).cloned();
-            if let Some(CommitSig { sig, .. }) = own {
-                self.own_vote_seen(&Vote {
-                    kind: VoteKind::Precommit,
-                    height: c.height,
-                    round: c.round,
-                    block: Some(c.block),
-                    pol_round: None,
-                    validator: self.me,
-                    sig,
-                });
+        // Our own signatures among them, those named inside the run too.
+        let me = self.me;
+        let named = run.iter().filter_map(|b| b.parent_commit.as_ref());
+        let own: Vec<_> = named
+            .filter(|p| p.signers.contains(&me))
+            .map(|p| (p.height, p.round, p.block))
+            .chain(
+                c.sigs
+                    .iter()
+                    .filter(|s| s.validator == me)
+                    .map(|_| (c.height, c.round, c.block)),
+            )
+            .collect();
+        for (height, round, block) in own {
+            self.own_step_seen(height, round, VoteKind::Precommit, Some(block));
+        }
+        for b in &run {
+            let h = b.header.height;
+            // Going on from the block before may have decided this one.
+            if h <= self.app.tip().height {
+                continue;
             }
+            if !self.app.check(b, Parent::Proven) {
+                // Final for the others, impossible for us: our rules or
+                // our state differ. Continuing would mean guessing.
+                return Err(Fatal::Engine(format!(
+                    "final block {h} does not apply here"
+                )));
+            }
+            self.apply_final(b, (h == c.height).then_some(c))?;
         }
-        if !self.app.check(b) {
-            // Final for the others, impossible for us: our rules or our
-            // state differ. Continuing would mean guessing.
-            return Err(Fatal::Engine(format!(
-                "final block {} does not apply here",
-                c.height
-            )));
-        }
-        self.apply_final(b, c)
+        Ok(())
     }
 
     /// Height of a consensus message and who must have made it.
     fn about(m: &Msg) -> Option<(u64, OwnerCommit)> {
         match m {
             Msg::Proposal(v, _) | Msg::Vote(v) => Some((v.height, v.validator)),
+            Msg::Here(h) => Some((h.height, h.validator)),
             Msg::Polka(v) | Msg::Round { votes: v, .. } => {
                 v.0.first().map(|v| (v.height, v.validator))
             }
@@ -792,6 +1144,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 Some(b) => self.feed(Input::Vote(b)),
                 None => Ok(()),
             },
+            Msg::Here(h) => self.on_here(h),
             Msg::Polka(v) => {
                 let Some((h, r, block)) = same_target(&v.0) else {
                     return Ok(());
@@ -822,6 +1175,11 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 } else {
                     mc::RoundCertificateType::Skip
                 };
+                // One by one first, so each vote is in our log: we may
+                // have to show later why we were in the next round.
+                for b in &ballots {
+                    self.feed(Input::Vote(b.clone()))?;
+                }
                 self.feed(Input::RoundCertificate(
                     mc::RoundCertificate::new_from_votes(Height(at.0), round(at.1), kind, ballots),
                 ))
@@ -838,6 +1196,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 self.set.proposer(&self.genesis, v.height, v.round).id == v.validator && ok(v)
             }
             Msg::Vote(v) => ok(v),
+            Msg::Here(h) => self.genuine_trace(&Trace::Here(h.clone())),
             Msg::Polka(v) | Msg::Round { votes: v, .. } => {
                 let mut who = BTreeSet::new();
                 let weight: u128 =
@@ -852,7 +1211,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
     }
 
-    fn on_proposal(&mut self, v: Vote, block: Arc<Block>) -> Res {
+    fn on_proposal(&mut self, v: Vote, block: Arc<Sealed>) -> Res {
         let id = block.hash();
         let round = v.round;
         let now = self.core.as_ref().map_or(Round::Nil, |c| c.round());
@@ -863,15 +1222,17 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             || v.block != Some(id)
             // Decoding refuses such a block too; a caller that skips it
             // must not get a block into the log that cannot be read back.
-            || block.check_shape().is_err()
+            || block.block.check_shape().is_err()
+            || !block.fits()
             || !self.genuine(&Msg::Proposal(v.clone(), block.clone()))
         {
             return Ok(());
         }
         self.proposals_seen.insert((round, id));
         let fresh = v.pol_round.is_none();
-        let valid = self.app.check(&block)
-            && (!fresh || (block.header.proposer == v.validator && self.timely(&block, round)));
+        let body = &block.block;
+        let valid = self.app.check(body, Parent::Signed(block.sigs.as_ref()))
+            && (!fresh || (body.header.proposer == v.validator && self.timely(body, round)));
         self.blocks.insert(id, block.clone());
         let Some(p) = vote_to_proposal(&v, block.clone()) else {
             return Ok(());
@@ -915,18 +1276,32 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
         let tip = self.app.tip();
         let earliest = tip.time_ms.saturating_add(MIN_BLOCK_MS);
+        let mine = r.as_u32().is_some_and(|r| self.may_sign(height.0, r));
+        if !mine {
+            self.want_proposal = None;
+            return Ok(());
+        }
         // Never sign a timestamp our own rule would call untimely.
-        if height.0 < self.sign_from
-            || earliest > self.now.wall_ms.saturating_add(self.cfg.max_ahead_ms)
-        {
+        if earliest > self.now.wall_ms.saturating_add(self.cfg.max_ahead_ms) {
             return Ok(());
         }
         let time = self.now.wall_ms.max(earliest);
-        let Some(block) = self.app.propose(self.me, time).map_err(Fatal::Engine)? else {
+        let reveal = self
+            .app
+            .leader_chain(&self.me)
+            .and_then(|c| self.signer.as_mut()?.reveal(&c, height.0));
+        let Some(reveal) = reveal else {
+            // No element, no proposal: the next leader's turn.
+            self.want_proposal = None;
+            return Ok(());
+        };
+        let built = self.app.propose(self.me, reveal, time);
+        let Some(block) = built.map_err(Fatal::Engine)? else {
             return Ok(());
         };
         self.want_proposal = None;
-        if !self.app.check(&block) {
+        let parent = Parent::Signed(block.sigs.as_ref());
+        if !self.app.check(&block.block, parent) {
             return Err(Fatal::Engine("built a block that does not apply".into()));
         }
         let block = Arc::new(block);
@@ -991,6 +1366,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             }
             Effect::StartRound(_, _, _, _, _, r) => {
                 self.want_proposal = None;
+                self.round_since = self.now.mono_ms;
                 check(self.wal.sync());
                 r.resume_with(())
             }
@@ -1097,6 +1473,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 let ok = v.filter(|v| v.verify(&self.genesis, &key.0).is_ok());
                 if let Some(v) = &ok {
                     self.remember(v);
+                    self.trace(Trace::Vote(v.clone()));
                 }
                 r.resume_with(ok.is_some())
             }
@@ -1199,21 +1576,27 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         block: Option<BlockHash>,
         pol: Round,
     ) -> Option<Vote> {
-        if height < self.sign_from || self.probing.is_some() || !self.probed {
+        if self.probing.is_some() || !self.probed {
             return None;
         }
         let round = round.as_u32()?;
         let step = (height, round, kind);
-        if self.signed.get(&step).is_some_and(|b| *b != block) {
-            return None;
+        match self.signed.get(&step) {
+            Some(b) if *b != block => return None,
+            None if !self.may_sign(height, round) => return None,
+            _ => {}
         }
         let pol = pol.as_u32();
+        if !self.signer.as_mut()?.will_sign(height, round) {
+            return None;
+        }
         let v = self
             .signer
             .as_mut()?
             .sign_vote(&self.genesis, kind, height, round, block, pol)?;
         self.signed.insert(step, block);
         self.remember(&v);
+        self.trace(Trace::Vote(v.clone()));
         Some(v)
     }
 
@@ -1231,6 +1614,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     // 2 timeout: kind, round            3 abstained: kind, round
     // 4 proposed value: block hash, round, valid round, proposer, valid
     // 5 polka: votes                    6 block bytes, before first use
+    // 7 somebody's `Here`
 
     fn records(&mut self, i: &Input<Ctx>) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
@@ -1336,7 +1720,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 let valid = r.bool().ok()?;
                 // The block was valid before the crash and the state is
                 // the same, so it is valid now; run it to have its state.
-                if valid && !self.app.check(&block) {
+                let parent = Parent::Signed(block.sigs.as_ref());
+                if valid && !self.app.check(&block.block, parent) {
                     return None;
                 }
                 Input::ProposedValue(
@@ -1368,11 +1753,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 })
             }
             6 => {
-                let b: Block = decode(body)?;
+                let b: Sealed = decode(body)?;
                 self.logged_blocks.insert(b.hash());
                 self.blocks.insert(b.hash(), Arc::new(b));
                 return Some(None);
             }
+            // Read at the start.
+            7 => return decode::<Here>(body).map(|_| None),
             _ => return None,
         };
         Some(Some(input))

@@ -1,4 +1,5 @@
-//! The backup key of a wallet: SLH-DSA-SHA2-256s (FIPS 205, category 5).
+//! The backup key of a wallet or validator: SLH-DSA-SHA2-256s (FIPS 205,
+//! category 5).
 //!
 //! Its safety rests on SHA-2 alone, so it holds even if both normal
 //! signature schemes fall. An address commits to its hash; the key
@@ -90,17 +91,18 @@ pub struct BackupKeyPair {
     public: BackupPublic,
 }
 impl BackupKeyPair {
-    /// The backup of wallet key `index` of the same recovery phrase.
-    pub fn from_mnemonic(phrase: &Mnemonic, passphrase: &str, index: u32) -> Result<Self> {
-        Self::derive(
-            phrase.seed(passphrase).as_slice(),
-            KeyRole::Wallet.tag(),
-            index,
-        )
+    /// The backup of key `index` of `role` of the same recovery phrase.
+    pub fn from_mnemonic(
+        phrase: &Mnemonic,
+        passphrase: &str,
+        role: KeyRole,
+        index: u32,
+    ) -> Result<Self> {
+        Self::derive(phrase.seed(passphrase).as_slice(), role.tag(), index)
     }
     /// The backup of [`crate::KeyPair::from_seed`] with the same seed.
-    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
-        Self::derive(seed, KeyRole::Wallet.raw_tag(), 0)
+    pub fn from_seed(seed: &[u8; 32], role: KeyRole) -> Result<Self> {
+        Self::derive(seed, role.raw_tag(), 0)
     }
     pub(crate) fn derive(secret: &[u8], role: &[u8], index: u32) -> Result<Self> {
         let part = |name: &str| {

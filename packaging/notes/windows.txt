@@ -1,0 +1,34 @@
+BHRAM FOR WINDOWS
+
+1. Open the file ending in -setup.exe. It installs for you only and needs no
+   administrator.
+
+2. Windows may show a blue window: "Windows protected your PC".
+   It appears because this installer does not carry a paid publisher
+   certificate, so Windows does not know who made it. It says nothing about
+   what is inside. Check the file yourself first:
+
+     - Hold Shift, right-click the folder, choose "Open PowerShell window here"
+       (Windows 11: "Open in Terminal").
+     - Type:  Get-FileHash *-setup.exe
+     - Compare the result with the line in SHA256SUMS. Every letter and
+       number must be the same. If one is different, delete the file.
+
+   Then press "More info" and "Run anyway".
+   If your browser holds the download back, choose "Keep".
+
+3. When BHRAM starts, Windows may ask whether bhram.exe may use your network.
+   "Allow" lets other computers reach yours directly. BHRAM also works if you
+   choose "Cancel".
+
+4. Write down the 24 words BHRAM shows you. They are the wallet.
+
+TWO COMPUTERS, ONE NETWORK
+  First computer:  Start a new network. Then open Network and press
+                   "Copy invitation".
+  Second computer: I have an invitation. Paste it.
+  Keep the first computer switched on: it approves the payments.
+
+REMOVING BHRAM
+  Settings, Apps, BHRAM, Uninstall. Your wallet file stays on the computer in
+  %LOCALAPPDATA%\org.bhram.desktop and opens again after a new installation.

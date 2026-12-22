@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Result};
+use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Parent, Result};
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -21,6 +21,8 @@ struct Vault {
 const PAY_TWICE: u32 = 1;
 const FORGET: u32 = 2;
 const FAIL_IN_BLOCK: u32 = 3;
+/// Does the expensive work of a deposit, then refuses it.
+const REFUSE: u32 = 4;
 
 struct Rec(OwnerCommit, u64, u64);
 impl Encode for Rec {
@@ -45,7 +47,10 @@ impl Module for Vault {
         1
     }
     fn kinds(&self) -> &[u8] {
-        &[40, 41, 42]
+        &[40, 41, 42, 43]
+    }
+    fn takes_proof(&self, kind: u8) -> bool {
+        kind == 43
     }
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         Ok(match kind {
@@ -62,6 +67,7 @@ impl Module for Vault {
                     ..Quote::default()
                 }
             }
+            43 => Quote::default(),
             _ => Quote {
                 evidence: true,
                 verify_units: 1,
@@ -72,6 +78,9 @@ impl Module for Vault {
     }
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         self.proofs.fetch_add(1, Ordering::Relaxed);
+        if self.fault.load(Ordering::Relaxed) == REFUSE && kind == 40 {
+            return Err(Error::Module("no".into()));
+        }
         match kind {
             40 => {
                 let amount = Amount::from_bytes(body)?;
@@ -250,6 +259,40 @@ fn nobody_gets_free_or_unbounded_verification() {
 }
 
 #[test]
+fn refused_work_cannot_stall_a_proposer() {
+    let (mut c, v) = chain();
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 9);
+    c.fund(&b, 1);
+    let val = key(1, 3);
+    // Two different blocks of one height, signed by validator 3.
+    let double = c.double(&val, c.ledger.height());
+    let mut txs: Vec<Tx> = c.ledger.notes_of(&a.commit())[..8]
+        .iter()
+        .map(|n| {
+            let left = n.value.micro() - 10_000 - MIN_FEE_MICRO;
+            c.signed(
+                module(40, amt(10_000).to_bytes()),
+                vec![n.id],
+                vec![(a.commit(), left)],
+                MIN_FEE_MICRO,
+                &[&a],
+            )
+        })
+        .collect();
+    let payment = c.pay(&b, &a, 5);
+    txs.extend([payment.clone(), double.clone()]);
+    v.fault.store(REFUSE, Ordering::Relaxed);
+    let done = v.proofs.load(Ordering::Relaxed);
+    let (block, refused) = c.build(MIN_BLOCK_MS, &txs);
+    // 100 units each: the fourth passes the limit of 300, the other
+    // four are not tried and stay in the pool.
+    assert_eq!(v.proofs.load(Ordering::Relaxed) - done, 4);
+    assert_eq!(refused.len(), 4);
+    assert_eq!(block.unwrap().txs, vec![payment, double]);
+}
+
+#[test]
 fn a_faulty_module_cannot_create_a_coin() {
     let (mut c, v) = chain();
     let a = key(3, 0);
@@ -270,10 +313,16 @@ fn a_faulty_module_cannot_create_a_coin() {
         .unwrap()
         .members()[0]
         .id;
-    let last = c.blocks.last().map(|b| b.1.clone());
     assert!(c
         .ledger
-        .build_block(c.ledger.time_ms() + MIN_BLOCK_MS, p, last, &[good])
+        .build_block(
+            c.ledger.time_ms() + MIN_BLOCK_MS,
+            p,
+            c.reveal(&p),
+            None,
+            c.parent(),
+            &[good]
+        )
         .is_err());
     assert_eq!(c.ledger.snapshot(), before, "nothing half done");
 
@@ -281,7 +330,10 @@ fn a_faulty_module_cannot_create_a_coin() {
     v.fault.store(FORGET, Ordering::Relaxed);
     let tx = deposit(&c, &a, 1_000_000);
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
-    let (after, _) = c.ledger.after_block(&b.unwrap()).unwrap();
+    let (after, _) = c
+        .ledger
+        .after_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
+        .unwrap();
     assert!(matches!(after.audit(), Err(Error::Supply(_))));
 }
 
@@ -374,4 +426,142 @@ fn settings_are_part_of_the_genesis() {
     let big = with(vec![0; MAX_PARAMS_BYTES + 1]);
     assert!(big.validate().is_err());
     assert!(Genesis::from_bytes(&big.to_bytes()).is_err());
+}
+
+/// The proof stands outside the id, so only a kind that asks for one may
+/// carry one, and a kind that asks may not come without.
+#[test]
+fn a_proof_only_where_the_module_wants_one() {
+    use bhram_core::ModuleProof as Proof;
+    let (mut c, _) = chain();
+    let (w, z) = (key(3, 0), key(3, 1));
+    c.fund(&w, 1);
+    c.fund(&z, 1);
+    let no = Error::Module("a proof is missing or not wanted".into());
+    let plain = deposit(&c, &z, 5_000);
+    let mut waste = plain.clone();
+    waste.proof = Proof::Raw(vec![7; 9]);
+    assert_eq!(waste.hash(), plain.hash());
+    assert_eq!(c.why(&waste), no);
+    let bare = c.act(&w, module(43, vec![]), &[], &[]);
+    assert_eq!(c.why(&bare), no);
+    let mut good = bare.clone();
+    good.proof = Proof::Raw(vec![7; 9]);
+    let mut dropped = good.clone();
+    dropped.proof = good.proof.pruned();
+    assert!(matches!(c.why(&dropped), Error::Core(_)));
+    let r = c.block(MIN_BLOCK_MS, &[good, plain]);
+    assert_eq!(r.txs.len(), 2);
+}
+
+// ---- money between modules ----
+
+/// Kind 44: send this many micro of a record to the other module, by
+/// `data`. As a receiver: keeps it, unless `data` says otherwise.
+struct Desk(ModuleId, &'static [u8]);
+fn other(id: ModuleId) -> ModuleId {
+    match id {
+        ModuleId::PrivatePool => ModuleId::Zones,
+        _ => ModuleId::PrivatePool,
+    }
+}
+const TILL: Hash32 = Hash32([1; 32]);
+fn till(s: &Store) -> Result<u64> {
+    Ok(s.read::<Amount>(&TILL)?.map_or(0, |a| a.micro()))
+}
+impl Module for Desk {
+    fn id(&self) -> ModuleId {
+        self.0
+    }
+    fn version(&self) -> u16 {
+        1
+    }
+    fn kinds(&self) -> &[u8] {
+        self.1
+    }
+    fn quote(&self, _: &View<'_>, _: &Tx, _: u8, body: &[u8]) -> Result<Quote> {
+        let deposit = Amount::from_bytes(body.get(..8).ok_or(Error::UnknownRecord)?)?;
+        Ok(Quote {
+            deposit,
+            ..Quote::default()
+        })
+    }
+    fn apply(&self, cx: &mut Cx<'_>, _: &Tx, _: u8, body: &[u8]) -> Result<()> {
+        let amount = Amount::from_bytes(&body[..8])?;
+        let sent = cx.send_to(other(self.0), amount, &body[8..]);
+        match body.get(8) {
+            // Swallows the refusal and keeps the money itself.
+            Some(b'k') => {
+                assert!(sent.is_err());
+                let sum = Amount::from_micro(till(cx.store())? + amount.micro())?;
+                cx.store_mut().write(TILL, &sum)
+            }
+            _ => sent,
+        }
+    }
+    fn receive(&self, cx: &mut Cx<'_>, from: ModuleId, amount: Amount, data: &[u8]) -> Result<()> {
+        assert_eq!(from, other(self.0));
+        let sum = Amount::from_micro(till(cx.store())? + amount.micro())?;
+        cx.store_mut().write(TILL, &sum)?;
+        match data.first() {
+            Some(b'r' | b'k') => {
+                // Changes everything it can reach, then refuses.
+                cx.to_insurance(amount)?;
+                Err(Error::Module("no".into()))
+            }
+            Some(b'b') => cx.send_to(from, amount, b""),
+            // Forgets to write down a part of it.
+            Some(b'f') => cx.store_mut().write(TILL, &Amount::from_micro(1)?),
+            _ => Ok(()),
+        }
+    }
+    fn held(&self, s: &Store) -> Result<u128> {
+        till(s).map(u128::from)
+    }
+}
+
+#[test]
+fn money_moves_between_modules_whole_or_not_at_all() {
+    let mods: Vec<Arc<dyn Module>> = vec![
+        Arc::new(Desk(ModuleId::PrivatePool, &[32])),
+        Arc::new(Desk(ModuleId::Zones, &[48])),
+    ];
+    let mut c = Chain::new(4, 5 * HEARTBEAT_MS);
+    c.genesis.modules = mods.iter().map(|m| ModuleVersion::of(m.as_ref())).collect();
+    c.ledger = Ledger::genesis_with(&c.genesis, mods).unwrap();
+    let w = key(3, 0);
+    c.fund(&w, 1);
+    let send = |c: &Chain, how: &[u8]| {
+        let mut body = amt(7_000).to_bytes();
+        body.extend_from_slice(how);
+        let note = c.ledger.notes_of(&w.commit())[0].clone();
+        let left = note.value.micro() - 7_000 - MIN_FEE_MICRO;
+        let outs = vec![(w.commit(), left)];
+        c.signed(module(32, body), vec![note.id], outs, MIN_FEE_MICRO, &[&w])
+    };
+    let held = |c: &Chain, id| c.ledger.module(id).unwrap().0;
+    let tx = send(&c, b"");
+    c.block(MIN_BLOCK_MS, &[tx]);
+    assert_eq!(held(&c, ModuleId::PrivatePool), 0);
+    assert_eq!(held(&c, ModuleId::Zones), 7_000);
+    // Refused: the transaction fails and nothing has moved.
+    assert_eq!(c.why(&send(&c, b"r")), Error::Module("no".into()));
+    // Money cannot be sent back into a module that is still at work.
+    assert!(matches!(c.why(&send(&c, b"b")), Error::Module(_)));
+    // Refused, but the sender goes on: all of it is still there, and the
+    // insurance the receiver touched is untouched.
+    let insured = c.ledger.supply().insurance;
+    let tx = send(&c, b"k");
+    c.block(MIN_BLOCK_MS, &[tx]);
+    assert_eq!(held(&c, ModuleId::PrivatePool), 7_000);
+    assert_eq!(held(&c, ModuleId::Zones), 7_000);
+    assert_eq!(c.ledger.supply().insurance, insured);
+    // A receiver that loses track is found by the audit, not by users.
+    let tx = send(&c, b"f");
+    let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
+    let mut l = c.ledger.clone();
+    let sigs = c.sigs();
+    l.apply_block(&b.unwrap(), Parent::Signed(sigs.as_ref()))
+        .unwrap();
+    assert!(matches!(l.audit(), Err(Error::Supply(_))));
 }

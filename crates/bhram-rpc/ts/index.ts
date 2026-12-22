@@ -22,7 +22,11 @@ claimed_height: number,
 /**
  * First block whose contents are still stored.
  */
-first_block: number, pending_txs: number, validator: OwnValidator | null, };
+first_block: number, pending_txs: number, validator: OwnValidator | null, 
+/**
+ * Set while the private pool is stopped, at every node alike.
+ */
+private_pool_stopped: PoolStop | null, };
 export type OwnValidator = { key: string, 
 /**
  * In the set that decides the next block.
@@ -32,6 +36,22 @@ active: boolean,
  * Why this node is not voting, if it is not.
  */
 silent_because: string | null, };
+
+/**
+ * The two independent checkers of private proofs disagreed about
+ * one. Nothing goes in or out of the pool until that is settled;
+ * the money in it stays where it is.
+ */
+export type PoolStop = { height: number, 
+/**
+ * The transaction with the disputed proof.
+ */
+dispute: string, 
+/**
+ * The checker that accepted it, while the other refused.
+ */
+accepted: Checker, };
+export type Checker = "first" | "second";
 export type Genesis = { network: string, hash: string, time_ms: number, epoch_ms: number, validators: Array<GenesisValidator>, 
 /**
  * The exact file, as hex.
@@ -47,7 +67,12 @@ signers: Array<string>, round: number,
  * Canonical bytes of the block and of its commit, as hex: all
  * a wallet needs to check them itself.
  */
-raw: string, commit: string, };
+raw: string, 
+/**
+ * Missing for an old block whose certificate was dropped: the
+ * next one that is still here proves it through the hashes.
+ */
+commit: string | null, };
 export type TxSummary = { hash: string, kind: string, fee: Micro, amount_out: Micro, };
 export type Tx = { hash: string, state: TxState, 
 /**
@@ -82,10 +107,10 @@ items: Array<HistoryItem>,
  * Pass as `before` to get older ones.
  */
 next: string | null, };
-export type HistoryKind = "tx" | "vote_reward" | "duty_reward";
+export type HistoryKind = "tx" | "vote_reward" | "duty_reward" | "module_payout";
 export type HistoryItem = { kind: HistoryKind, 
 /**
- * Transaction hash, or the note id of a reward.
+ * Transaction hash, or the note id of a payout.
  */
 id: string, height: number, time_ms: number, 
 /**
@@ -114,7 +139,12 @@ bond: Micro | null,
 /**
  * Weight in this set; 0 if bonded but not in it.
  */
-weight: Micro, banned: boolean, };
+weight: Micro, banned: boolean, 
+/**
+ * Its leader chain. More bond has to name the same one. Missing
+ * for a past height.
+ */
+chain: BondChain | null, };
 export type PositionKind = "stake" | "bond" | "unbonding";
 export type Position = { kind: PositionKind, 
 /**
@@ -123,14 +153,20 @@ export type Position = { kind: PositionKind,
  */
 id: string, amount: Micro, ready_epoch: number | null, 
 /**
- * Estimate; the chain counts epochs, not hours.
+ * Not before this time, and not before that epoch opened.
  */
 ready_ms: number | null, 
 /**
  * Stakes only: this epoch's question, with the answer built
  * from this node's stored history, ready to be signed.
  */
-duty: Duty | null, };
+duty: Duty | null, 
+/**
+ * Bonds only: the leader chain registered for this validator.
+ * Adding to the bond must repeat it.
+ */
+chain: BondChain | null, };
+export type BondChain = { number: number, first_height: number, };
 export type Duty = { epoch: number, 
 /**
  * Already answered in this epoch.
@@ -155,7 +191,152 @@ state_root: string,
  * Canonical bytes, as hex.
  */
 raw: string, };
-export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, insurance: Micro, 
+
+/**
+ * One record of a ledger module, proved against the state root in
+ * the header of block `height`. Check that block's commit first.
+ */
+export type ModuleProof = { height: number, 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
+
+/**
+ * That the chain contains a block of a finished epoch, proved
+ * against the state root in the header of block `height`.
+ */
+export type BlockProof = { height: number, 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
+
+/**
+ * What a wallet has registered for offline cash. Ids as hex.
+ */
+export type OfflineAccount = { account: string, devices: Array<string>, 
+/**
+ * Newest first.
+ */
+lots: Array<string>, 
+/**
+ * There are more than fit in one answer.
+ */
+more: boolean, };
+
+/**
+ * A wallet or phone that was proved to have copied a note.
+ */
+export type OfflineFlag = { 
+/**
+ * Key of the ledger record that says so; prove it with
+ * `/v1/module/2/record/{key}/proof`.
+ */
+key: string, 
+/**
+ * Address of the wallet or the phone.
+ */
+who: string, };
+
+/**
+ * In key order.
+ */
+export type OfflineFlags = { flags: Array<OfflineFlag>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+
+/**
+ * An unspent note of an asset that a contract made.
+ */
+export type AssetNote = { id: string, asset: string, 
+/**
+ * The asset's smallest units, as a decimal string.
+ */
+units: string, };
+
+/**
+ * In the order of their ids.
+ */
+export type AssetNotes = { notes: Array<AssetNote>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+
+/**
+ * `raw` is a transaction with a contract call, signed or not;
+ * `signers` are the addresses that will sign it.
+ */
+export type TryRun = { raw: string, signers: Array<string>, };
+export type AssetChange = { account: string, 
+/**
+ * All zeros: BHRAM.
+ */
+asset: string, 
+/**
+ * Smallest units as a decimal string, below zero if it gives.
+ */
+units: string, };
+
+/**
+ * What a call would do now. Nothing is kept or sent on.
+ */
+export type Tried = { fee: Micro, changes: Array<AssetChange>, };
+
+/**
+ * Payments of the private pool in chain order, for wallets that
+ * look for their own. A wallet asks for all of them, so a node
+ * learns nothing from the question. The pool's record on the chain
+ * carries a running hash, so nothing can be left out unnoticed.
+ */
+export type PrivateFeed = { 
+/**
+ * Payments of the pool so far.
+ */
+count: number, 
+/**
+ * Those after the first `after`.
+ */
+items: Array<PrivatePayment>, };
+export type PrivatePayment = { height: number, time_ms: number, 
+/**
+ * The transaction it came in.
+ */
+tx: string, 
+/**
+ * The payment without its proof, canonical bytes as hex.
+ */
+raw: string, };
+
+/**
+ * Whether the rights of an address are passing, or have passed, to
+ * another by recovery with the backup key.
+ */
+export type Recovery = { address: string, height: number, 
+/**
+ * A recovery still inside its waiting time. The normal keys can
+ * cancel it until then.
+ */
+waiting: WaitingRecovery | null, 
+/**
+ * Who holds the rights now; the address itself if nobody else.
+ */
+heir: string, 
+/**
+ * What the ledger says about this address, a missing recovery
+ * included, proved against the state root in the header of
+ * block `height`. Canonical bytes, as hex.
+ */
+raw: string, };
+export type WaitingRecovery = { new_owner: string, 
+/**
+ * From this block time on it is in force.
+ */
+at_ms: number, };
+export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */
@@ -196,6 +377,28 @@ export type FeeRequest = {
  */
 bytes: number | null, };
 export type Fee = { fee: Micro, minimum: Micro, };
+
+/**
+ * What this node saw happen, oldest first. Only on this computer's
+ * own node, only from memory, gone after a restart. Payments are
+ * named only if they were handed in through this API.
+ */
+export type Events = { 
+/**
+ * The `after` for the next question.
+ */
+next: number, 
+/**
+ * Some events before these were missed (too long ago, or the
+ * node restarted): read the present state again.
+ */
+gap: boolean, events: Array<Event>, };
+export type Event = { seq: number, 
+/**
+ * This computer's clock when the node saw it.
+ */
+ms: number, } & ({ "kind": "tx_handed", tx: string, peers: number, quiet: boolean, } | { "kind": "tx_seen_back", tx: string, } | { "kind": "proposed", height: number, round: number, proposer: string, block: string, txs: Array<string>, } | { "kind": "vote", height: number, round: number, step: string, validator: string, weight: Micro, block: string | null, } | { "kind": "quorum", height: number, round: number, step: string, weight: Micro, needed: Micro, total: Micro, } | { "kind": "final", height: number, round: number | null, block: string, txs: Array<string>, took_ms: number | null, } | { "kind": "round_failed", height: number, round: number, } | { "kind": "peer_joined", id: string, inbound: boolean, } | { "kind": "peer_left", id: string, });
+export type EventKind = { "kind": "tx_handed", tx: string, peers: number, quiet: boolean, } | { "kind": "tx_seen_back", tx: string, } | { "kind": "proposed", height: number, round: number, proposer: string, block: string, txs: Array<string>, } | { "kind": "vote", height: number, round: number, step: string, validator: string, weight: Micro, block: string | null, } | { "kind": "quorum", height: number, round: number, step: string, weight: Micro, needed: Micro, total: Micro, } | { "kind": "final", height: number, round: number | null, block: string, txs: Array<string>, took_ms: number | null, } | { "kind": "round_failed", height: number, round: number, } | { "kind": "peer_joined", id: string, inbound: boolean, } | { "kind": "peer_left", id: string, };
 export type ErrorBody = { error: ErrorInfo, };
 export type ErrorInfo = { 
 /**

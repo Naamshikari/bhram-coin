@@ -1,0 +1,12 @@
+// The part of `total` that is free at `at`, growing evenly from `start`
+// to `end`. Rounded down.
+fn vested(total: Int, start: Time, end: Time, at: Time) -> Int {
+  if at <= start { return 0; }
+  if at >= end { return total; }
+  return mul_div_down(total, at - start, end - start);
+}
+// How many whole periods have passed since `start`.
+fn periods(start: Time, length: Int, at: Time) -> Int {
+  if at <= start { return 0; }
+  return div_down(at - start, length);
+}
