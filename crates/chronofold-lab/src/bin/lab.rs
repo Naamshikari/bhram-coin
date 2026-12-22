@@ -1,9 +1,13 @@
 //! Runs every experiment and prints the tables used in docs/INVENTION-ONLINE.md.
 //! Usage: lab [seeds per cell, default 30]
 
-use chronofold_lab::{cost, eras, latency, pay, rivals, rng::Rng};
+use chronofold_lab::{cost, eras, latency, pay, rivals, rng::Rng, sample};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("sample") {
+        println!("{}", sample::table());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("latency") {
         let trials = std::env::args()
             .nth(2)
@@ -146,6 +150,8 @@ fn main() {
 
     println!("\n## Time to final for the payee (Monte Carlo, inputs in latency.rs)\n");
     println!("{}", latency::table(400));
+    println!("\n## Sampled certificates against lying aggregators (sample.rs)\n");
+    println!("{}", sample::table());
     println!("\n## Costs by number of validators (inputs cited in cost.rs)\n");
     println!("{}", cost::table());
 }

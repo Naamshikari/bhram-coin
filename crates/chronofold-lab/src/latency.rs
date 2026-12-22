@@ -78,6 +78,23 @@ pub struct Design {
     pub payee: Device,
     /// Idealised: no jitter, vacuum light between region centroids.
     pub vacuum: bool,
+    /// Sampled certificate (sample.rs): the payee waits until an aggregator in
+    /// its region holds votes of this share of all weight, then checks only the
+    /// drawn votes.
+    pub sample: Option<Sampled>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sampled {
+    /// Share of all weight the payee waits for (above 2/3).
+    pub share: f64,
+    /// Target bits (128 interactive; 192 or 256 with Fiat-Shamir).
+    pub bits: f64,
+    /// Interactive: one more round trip to the aggregator, inside the region.
+    pub interactive: bool,
+    /// Bytes per drawn vote beyond the signature: Merkle paths (aggregator
+    /// root, the validator's own decision batch).
+    pub path_bytes: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -206,9 +223,23 @@ pub fn time_to_final(n: u32, spread: &[f64; 9], d: &Design, trials: u32, seed: u
             .zip(round1.iter())
             .map(|(&r, &t)| t + hop(&mut rng, r, payee, d.vacuum))
             .collect();
-        let quorum_at = quantile(&mut at_payee, quorum_q);
+        let payee_q = d.sample.map_or(quorum_q, |s| s.share.max(quorum_q));
+        let quorum_at = quantile(&mut at_payee, payee_q);
         let (download, verify) = if d.vacuum {
             (0.0, 0.0)
+        } else if let Some(sm) = d.sample {
+            let k = crate::sample::draws(sm.share, 2.0 / 3.0, sm.bits) as f64;
+            let rtt = if sm.interactive {
+                hop(&mut rng, payee, payee, false) + hop(&mut rng, payee, payee, false)
+            } else {
+                0.0
+            };
+            // Root, weight and signer bitmap (n bits), then the drawn votes.
+            let bytes = 64.0 + n as f64 / 8.0 + k * (d.vote_bytes + sm.path_bytes);
+            (
+                rtt + bytes / 1e6 / payee_mb_s * 1000.0,
+                k * d.vote_verify_ms * payee_slow / payee_cores,
+            )
         } else if d.fold_s.is_some() {
             (220.0 / 1000.0 / payee_mb_s * 1000.0, 9.2 * payee_slow)
         } else {
@@ -261,6 +292,22 @@ pub fn designs(n: u32) -> Vec<Design> {
         fold_s: None,
         payee: Device::Phone,
         vacuum: false,
+        sample: None,
+    };
+    // Aggregator path ~ log2(n) levels (shared levels ignored, an upper bound),
+    // validator's own decision batch ~ 10 levels.
+    let path = 32.0 * ((n as f64).log2().ceil() + 10.0);
+    let interactive = Sampled {
+        share: 0.8,
+        bits: 128.0,
+        interactive: true,
+        path_bytes: path,
+    };
+    let fiat = Sampled {
+        share: 0.8,
+        bits: 256.0,
+        interactive: false,
+        path_bytes: path,
     };
     vec![
         Design {
@@ -346,6 +393,54 @@ pub fn designs(n: u32) -> Vec<Design> {
             rounds: 2,
             vote_bytes: SIG_ED_FALCON.0,
             vote_verify_ms: SIG_ED_FALCON.1,
+            ..base.clone()
+        },
+        Design {
+            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (interactive, 128 bits, wait for 80%)",
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            sample: Some(interactive),
+            ..base.clone()
+        },
+        Design {
+            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (Fiat-Shamir, 256 bits, wait for 80%)",
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            sample: Some(fiat),
+            ..base.clone()
+        },
+        Design {
+            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (interactive, 128 bits, wait for 90%)",
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            sample: Some(Sampled {
+                share: 0.9,
+                ..interactive
+            }),
+            ..base.clone()
+        },
+        Design {
+            name: "private, pre-proven notes (whole proof sent ahead, tap = KEM + one-time signatures), one round, Falcon, sampled (interactive, 128 bits, 80%), payee phone",
+            proof_ms: 4.0,
+            upload_kb: 8.0,
+            batch_ms: 0.0,
+            check_ms: 2.0,
+            rounds: 1,
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            sample: Some(interactive),
+            ..base.clone()
+        },
+        Design {
+            name: "private, split proof (heavy part ahead), one round, Falcon, sampled (interactive, 128 bits, 80%), payee phone",
+            proof_ms: 150.0,
+            upload_kb: 125.0,
+            batch_ms: 0.0,
+            check_ms: 2.0,
+            rounds: 1,
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            sample: Some(interactive),
             ..base
         },
     ]

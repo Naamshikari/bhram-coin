@@ -12,3 +12,4 @@ pub mod latency;
 pub mod pay;
 pub mod rivals;
 pub mod rng;
+pub mod sample;
