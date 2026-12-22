@@ -28,7 +28,7 @@ fn shield_pay_unshield_in_blocks() {
     c.fund(&public, 1);
     let terms = Terms { network: c.net(), fee: amt(MIN_POOL_FEE_MICRO), valid_until: 0 };
     let mut wallets = [PoolWallet::new(alice.viewing_key().clone()), PoolWallet::new(bob.viewing_key().clone())];
-    let mut follow = |tx: &Tx, wallets: &mut [PoolWallet; 2]| {
+    let follow = |tx: &Tx, wallets: &mut [PoolWallet; 2]| {
         let (b, _) = body::parse(tx).unwrap();
         wallets.iter_mut().for_each(|w| w.apply(&b));
     };

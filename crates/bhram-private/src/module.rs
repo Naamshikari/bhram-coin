@@ -12,7 +12,7 @@ use bhram_ledger::{Error, Result};
 
 /// What one proof costs against the block's budget: milliseconds on one
 /// core of an ordinary computer, measured and rounded up.
-pub const VERIFY_UNITS: u32 = 30;
+pub const VERIFY_UNITS: u32 = 20;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PrivatePool;
