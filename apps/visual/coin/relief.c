@@ -211,3 +211,35 @@ void metal(const f *h, const f *mark, const uint8_t *skin, int n, const f *cam, 
   }
   for (int l = 0; l < 3; l++) free(F.up[l]);
 }
+
+/* ---- satin: metal without noise, seen straight from the front ------------------------------------------------------------
+   For every point the horizon is followed in 16 directions: that gives how much light reaches it, what shades it and what its
+   mirror direction can see. skin: metal r g b, roughness, dirt r g b, share of dirt (all 0..255; colours are square roots). */
+void satin(const f *h, const f *mark, const uint8_t *skin, int n, const f *boxes, int nb, const f *key, f *rgb) {
+  enum { A = 16, S = 13 }; f cs[A], sn[A], st[S]; for (int i = 0; i < A; i++) { cs[i] = cosf(i * 6.2831853f / A); sn[i] = sinf(i * 6.2831853f / A); }
+  f u = n / 2560.f; for (int i = 0; i < S; i++) st[i] = 1.2f * u * powf(1.43f, i) ;
+  V kd = unit(v(key[0], key[1], key[2])); f kl = sqrtf(kd.x * kd.x + kd.y * kd.y), ke = kd.z / kl, soft = key[3];
+#pragma omp parallel for schedule(dynamic, 8)
+  for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+    size_t at = (size_t)j * n + i; f *c = rgb + at * 3; c[0] = c[1] = c[2] = 0; if (mark[at] < .5f || mark[at] > 9.5f) continue;
+    Field F = {n}; F.h = h; V N = normal(&F, i, j); const uint8_t *K = skin + at * 8; f z = h[at], hor[A], open = 0;
+    for (int a = 0; a < A; a++) {
+      f m = -.2f; for (int k = 0; k < S; k++) { int x = (int)(i + cs[a] * st[k] + .5f), y = (int)(j + sn[a] * st[k] + .5f); if (x < 0 || y < 0 || x >= n || y >= n) break; f t = (h[(size_t)y * n + x] - z - .3f * u) / st[k]; if (t > m) m = t; }
+      hor[a] = m; f e = MAX(m, 0); open += 1 - e / sqrtf(1 + e * e);
+    }
+    open /= A;
+#define HOR(dx, dy) ({ f t_ = atan2f(dy, dx) * (A / 6.2831853f); if (t_ < 0) t_ += A; int i_ = (int)t_; f g_ = t_ - i_; hor[i_ % A] * (1 - g_) + hor[(i_ + 1) % A] * g_; })
+    f d = K[7] / 255.f, a = K[3] / 255.f; V m0 = v(K[0] / 255.f, K[1] / 255.f, K[2] / 255.f), dirt = v(K[4] / 255.f, K[5] / 255.f, K[6] / 255.f); m0 = v(m0.x * m0.x, m0.y * m0.y, m0.z * m0.z); dirt = v(dirt.x * dirt.x, dirt.y * dirt.y, dirt.z * dirt.z);
+    V R = v(2 * N.z * N.x, 2 * N.z * N.y, 2 * N.z * N.z - 1); f rl = sqrtf(R.x * R.x + R.y * R.y) + 1e-4f, see = 1; if (rl > .02f) { f q = R.z / rl - HOR(R.x, R.y); q = (q + .30f) / .60f; see = q < 0 ? 0 : q > 1 ? 1 : q; see = see * see * (3 - 2 * see); }
+    f lit = (ke - HOR(kd.x, kd.y)) / soft + .5f; lit = lit < 0 ? 0 : lit > 1 ? 1 : lit; lit = lit * lit * (3 - 2 * lit);
+    V spec = {0, 0, 0}, wash = {0, 0, 0};
+    for (int l = 0; l < nb; l++) {
+      f b[9]; memcpy(b, boxes + l * 9, sizeof b); f grow = b[5] + a * a * 2.4f, k = b[3] * b[4] / ((b[3] + grow * .5f) * (b[4] + grow * .5f)); b[5] = grow; V s = sky_of(b, 1, R); f w = l == 0 ? lit * .75f + see * .25f : see; spec = add(spec, mul(s, w * (.35f + .65f * k)));
+      f nl = MAX(0, N.x * b[0] + N.y * b[1] + N.z * b[2]) * b[3] * b[4] * 1.1f * (l == 0 ? lit : open); wash = add(wash, v(b[6] * nl, b[7] * nl, b[8] * nl));
+    }
+    f g = 1 - N.z, g5 = g * g * g * g * g * (1 - a) * .6f, oo = open * open; V amb = v(key[4] * oo, key[5] * oo, key[6] * oo);
+    c[0] = (spec.x + amb.x) * (m0.x + (1 - m0.x) * g5) * (1 - d) + (wash.x + amb.x) * dirt.x * (.25f + .75f * d) + (1 - open) * .05f * m0.x * m0.x * (1 - d) * (.4f + see);
+    c[1] = (spec.y + amb.y) * (m0.y + (1 - m0.y) * g5) * (1 - d) + (wash.y + amb.y) * dirt.y * (.25f + .75f * d) + (1 - open) * .05f * m0.y * m0.y * (1 - d) * (.4f + see);
+    c[2] = (spec.z + amb.z) * (m0.z + (1 - m0.z) * g5) * (1 - d) + (wash.z + amb.z) * dirt.z * (.25f + .75f * d) + (1 - open) * .05f * m0.z * m0.z * (1 - d) * (.4f + see);
+  }
+}
