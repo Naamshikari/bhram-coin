@@ -77,7 +77,9 @@ export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boole
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
 export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number;
   /** Why private or offline money could not be refreshed. The rest was. */
-  private_error: string | null; offline_error: string | null }
+  private_error: string | null; offline_error: string | null;
+  /** The warning of `Info.taken_over`, and why it could not be checked. */
+  taken_over: RecoveryView | null; recovery_error: string | null }
 /** draft: ready to give. bonded: handed over, the chain does not know yet. settling: shown to the chain. */
 export type OfflineState = { state: "draft" } | { state: "bonded" } | { state: "settling"; until_ms: number }
   | { state: "final"; height: number; time_ms: number } | { state: "refused" };
@@ -93,7 +95,7 @@ export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms
 export interface JoinView { to: string; amount: Micro; words: number; note: Id }
 export interface OfferView { from: string; amount: Micro; words: number; note: Id; claim_before_ms: number; warned: boolean; chip: boolean }
 export type OfflineStep = { step: "connected"; words: number } | ({ step: "offered" } & OfferView) | { step: "accepted" } | { step: "refused" }
-  | ({ step: "received" } & OfflineNote) | { step: "delivered" } | { step: "noted" };
+  | ({ step: "received" } & OfflineNote) | { step: "delivered" } | { step: "token"; token: number[] } | { step: "noted" };
 export interface ImportReport {
   address: string; created_ms: number; new_on_this_device: boolean; payments_added: number; payments_already_here: number;
   unfinished_payments: number; history_entries: number; recovery_secret: boolean;
