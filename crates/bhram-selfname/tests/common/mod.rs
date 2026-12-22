@@ -305,15 +305,20 @@ impl World {
     }
 }
 
-/// Another device or a copied disk: same secrets and journal, hardware
-/// that has seen nothing. What a cheat does on purpose.
+/// What a cheat makes on purpose: another device with the same secrets, a
+/// journal without a word about earlier payments, and hardware that has
+/// seen nothing. It takes every note for one of its own.
 pub fn copy_of(w: &Wallet) -> Wallet {
-    Payer {
+    let mut copy = Payer {
         s: w.s,
         journal: MemStore::default(),
         guard: Chip::default(),
         vault: clone_vault(&w.vault),
+    };
+    for note in copy.vault.0.keys() {
+        copy.guard.mint(&mut copy.journal, note).unwrap();
     }
+    copy
 }
 pub fn clone_vault(v: &Vault) -> Vault {
     Vault(v.0.iter().map(|(k, n)| (*k, n.clone())).collect())
