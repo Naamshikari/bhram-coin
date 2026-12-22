@@ -256,6 +256,19 @@ test("wrong password, wrong address and too large an amount are explained next t
   await s.ctx.close();
 });
 
+test("programs, with the real compiler: programs are checked, tested and faults are explained", { skip: (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
+  const a = await wallet();
+  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await a.page.getByRole("button", { name: /^Programs/ }).click();
+  await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
+  for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
+    await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();
+    await button(a.page, "Run tests").click(); await a.page.getByRole("heading", { name: /^All \d+ tests pass$/ }).waitFor({ timeout: 30_000 });
+  }
+  await a.page.getByLabel("Program", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
+  await a.page.getByText("did you mean `action`?").waitFor();
+  assert.deepEqual(a.errors, []); await a.ctx.close();
+});
+
 test("the build for real use contains no demo wallet and says the wallet is missing", async () => {
   execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, env: { ...process.env, BHRAM_DEMO: "" } });
   execFileSync("node", ["scripts/finish.ts"], { cwd: root, stdio: "ignore" });

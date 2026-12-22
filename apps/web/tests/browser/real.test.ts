@@ -155,16 +155,3 @@ test("real wallet: a changed core is not run", { skip }, async () => {
   assert.ok((await page.locator("main").innerText()).length > 20, "the page says something");
   await ctx.close();
 });
-
-test("real compiler: programs are checked, tested and faults are explained", { skip: skip || (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
-  const a = await create();
-  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Programs/ }).click();
-  await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
-  for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
-    await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();
-    await button(a.page, "Run tests").click(); await a.page.getByRole("heading", { name: /^All \d+ tests pass$/ }).waitFor({ timeout: 30_000 });
-  }
-  await a.page.getByLabel("Program", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
-  await a.page.getByText("did you mean `action`?").waitFor();
-  assert.deepEqual(a.errors, []); await a.ctx.close();
-});

@@ -35,7 +35,8 @@ export function playground(box: HTMLElement): void {
   const out = h("div", { class: "answer", role: "status" }), say = (t: string, bad = false): void => put(out, h("p", { class: bad ? "msg note-bad" : "msg" }, t));
   let templates: { name: string; source: string }[] = [];
   const fault = (f: Fault): void => {
-    put(out, h("p", { class: "note-bad" }, `${f.error.line ? `Line ${f.error.line}: ` : ""}${f.error.message}`), f.error.help ? h("p", null, f.error.help) : null, f.error.text ? h("pre", null, f.error.text) : null);
+    // `text` already holds the message, the line and the advice.
+    put(out, h("h2", null, f.error.line ? `Look at line ${f.error.line}` : "This does not work"), f.error.text ? h("pre", null, f.error.text) : h("p", { class: "note-bad" }, [f.error.message, f.error.help].filter(Boolean).join(". ")));
     if (!f.error.line) return;
     // Puts the cursor where the fault is.
     const lines = area.value.split("\n"), at = lines.slice(0, f.error.line - 1).reduce((t, l) => t + l.length + 1, 0) + (f.error.col ?? 1) - 1;
