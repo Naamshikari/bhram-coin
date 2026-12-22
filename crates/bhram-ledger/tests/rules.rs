@@ -105,14 +105,14 @@ fn every_bond_opens_a_seventh_of_the_pool() {
             .unwrap()
             .0
     };
-    // Founding validators without a bond open nothing.
+    // The minimum is still 0, so the one starter counts as it is.
     let pool = expect(&c);
     while c.ledger.epoch() == 0 {
         c.beat();
     }
     let e = c.last_receipt.clone().unwrap().epoch.unwrap();
     assert_eq!(e.pool, pool);
-    assert_eq!(e.issued, 0);
+    assert_eq!(e.issued, pool / 7 - pool / 7 / 5);
 
     for i in 0..7 {
         let (w, v) = (key(4, i), key(5, i));
@@ -130,16 +130,16 @@ fn every_bond_opens_a_seventh_of_the_pool() {
         c.until_epoch(now + 1);
         let e = c.last_receipt.clone().unwrap().epoch.unwrap();
         // The duty fifth stays unissued because nobody answered.
-        let part = (e.pool as u128 * (i as u128 + 1) / 7) as u64;
-        assert_eq!(e.issued, part - part / 5, "{} bonds", i + 1);
+        let part = (e.pool as u128 * (i as u128 + 2).min(7) / 7) as u64;
+        assert_eq!(e.issued, part - part / 5, "{} newcomers", i + 1);
     }
     let set = c.ledger.validators_at(c.ledger.height() + 1).unwrap();
     assert_eq!(
         set.members().len(),
-        7,
-        "founding seat without a bond is gone"
+        8,
+        "the starter stays while the start lasts"
     );
-    assert_eq!(set.quorum(), 2 * 7_000_000_000 / 3 + 1);
+    assert_eq!(set.quorum(), 2 * 14_000_000_000 / 3 + 1);
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn set_changes_only_at_the_epoch_boundary() {
     let tx = c.pay(&extra, &w, MICRO_PER_BHRAM);
     c.block(MIN_BLOCK_MS, &[tx]);
     assert_eq!(
-        c.ledger.check_tx(&c.bond(&w, &v, bhram(999))),
+        c.ledger.check_tx(&c.bond(&w, &v, bhram(99))),
         Err(Error::TooSmall)
     );
     let tx = c.bond(&w, &v, bhram(1000));
@@ -195,7 +195,7 @@ fn set_changes_only_at_the_epoch_boundary() {
         &w,
         Payload::Unbond {
             validator: v.commit(),
-            amount: bhram(500),
+            amount: bhram(950),
         },
         &[],
         &[],
@@ -232,7 +232,10 @@ fn set_changes_only_at_the_epoch_boundary() {
             epoch: asked + UNBONDING_EPOCHS
         }
     );
+    // Four epochs are over, the week is not.
     c.until_epoch(asked + UNBONDING_EPOCHS);
+    assert!(matches!(c.why(&withdraw(&c)), Error::NotYetTime { .. }));
+    c.until_released();
     let before = c.balance(&w);
     let tx = withdraw(&c);
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
@@ -341,12 +344,15 @@ fn a_leaving_cheater_cannot_save_its_bond() {
     // For every epoch from now on: either the proof still works and the
     // money cannot leave in the same block, or the proof is too old.
     let mut overlap = 0;
-    while c.ledger.epoch() <= asked + UNBONDING_EPOCHS {
+    let start = c.ledger.time_ms();
+    let mut last_proof = 0;
+    while c.ledger.check_tx(&withdraw).is_err() {
         let can_prove = c.ledger.check_tx(&proof).is_ok();
         let can_leave = c.ledger.check_tx(&withdraw).is_ok();
         assert!(!(can_prove && can_leave), "epoch {}", c.ledger.epoch());
         if can_prove {
             overlap += 1;
+            last_proof = c.ledger.time_ms() - start;
             for (first, order) in [[&proof, &withdraw], [&withdraw, &proof]]
                 .iter()
                 .enumerate()
@@ -365,9 +371,11 @@ fn a_leaving_cheater_cannot_save_its_bond() {
                 assert_eq!(hashes, gone, "{refused:?}");
             }
         }
-        c.beat();
+        c.block(DAY_MS / 8, &[]);
     }
     assert!(overlap > 10);
+    // Seen days later by somebody who was offline: still good.
+    assert!(last_proof > 6 * DAY_MS, "{last_proof}");
     // Same story, slashed in time.
     let (mut c, w, v) = with_bonded();
     let tx = c.act(
@@ -383,7 +391,7 @@ fn a_leaving_cheater_cannot_save_its_bond() {
     let proof = c.double(&v, c.ledger.height());
     c.block(MIN_BLOCK_MS, &[tx, proof]);
     assert_eq!(c.ledger.supply().bonded, 0);
-    c.until_epoch(c.ledger.epoch() + UNBONDING_EPOCHS + 1);
+    c.until_released();
     let withdraw = c.signed(
         Payload::Withdraw { id },
         vec![],
@@ -554,7 +562,8 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
         .map(|p| (p.note.owner, p.note.value.micro()))
         .collect();
     let of = |k: &KeyPair| duty.iter().find(|d| d.0 == k.commit()).unwrap().1;
-    assert_eq!(of(&a) + of(&b), e.pool / 7 / 5, "one bond");
+    let open = (e.pool as u128 * 5 / 7) as u64;
+    assert_eq!(of(&a) + of(&b), open / 5, "four starters, one bond");
     assert!(of(&a).abs_diff(3 * of(&b)) <= 3);
     // An answer from an earlier epoch is worthless.
     assert_eq!(c.why(&again), Error::Duty("wrong epoch"));
@@ -570,7 +579,7 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
         &[&a],
     );
     assert!(matches!(c.why(&back), Error::NotYet { .. }));
-    c.until_epoch(c.ledger.epoch() + UNBONDING_EPOCHS);
+    c.until_released();
     c.block(MIN_BLOCK_MS, &[back]);
 }
 

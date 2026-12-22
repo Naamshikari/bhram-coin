@@ -5,17 +5,54 @@ pub use bhram_core::params::*;
 
 pub const YEAR_MS: u64 = 365 * 24 * 3600 * 1000;
 
-pub const MIN_BOND: u64 = 1_000 * MICRO_PER_BHRAM;
+/// The start, from the owner's paper: the genesis file names one to seven
+/// starters who vote without a bond, all with equal weight. How large a
+/// bond must be grows with what the emission has minted. Test coins from
+/// the faucet do not count, or anybody could end the start with them.
+///
+/// Seven starting keys can be one person. Nothing on a chain can tell.
+pub const BOND_LEVELS: [(u64, u64); 4] = [
+    (0, 0),
+    (100_000 * MICRO_PER_BHRAM, 100 * MICRO_PER_BHRAM),
+    (START_ENDS, 1_000 * MICRO_PER_BHRAM),
+    (10_000_000 * MICRO_PER_BHRAM, 10_000 * MICRO_PER_BHRAM),
+];
+/// Minted by then, the starters' privilege is over by itself.
+pub const START_ENDS: u64 = 1_000_000 * MICRO_PER_BHRAM;
+/// A starter's weight at least, and the least a newcomer must bond even
+/// while the minimum is 0: seats for nothing would let one person take
+/// as many as it likes.
+pub const START_BOND: u64 = 100 * MICRO_PER_BHRAM;
+/// After the minimum rises, those who met the old one keep their seat
+/// this long.
+pub const RAISE_GRACE_MS: u64 = 7 * DAY_MS;
+pub const DAY_MS: u64 = 24 * 3600 * 1000;
+
+/// The minimum bond when this much has been minted.
+pub fn min_bond(minted: u64) -> u64 {
+    let level = BOND_LEVELS.iter().rev().find(|(from, _)| minted >= *from);
+    level.map_or(0, |l| l.1)
+}
+
 pub const MIN_STAKE: u64 = 10 * MICRO_PER_BHRAM;
-/// Evidence is accepted for votes of the current epoch and this many
-/// epochs before it.
+/// Evidence is accepted for votes of the last seven days, and at least of
+/// the current epoch and this many before it: a network that stood still
+/// for a week still punishes what happened just before.
+///
+/// Seven days, because somebody who pays or is paid offline, or a wallet
+/// that was away, may see the second of two votes only days later. A
+/// wallet must not start from a validator set older than this.
+pub const EVIDENCE_MS: u64 = 7 * DAY_MS;
 pub const EVIDENCE_EPOCHS: u64 = 2;
-/// Epochs between asking for a bond or stake back and getting it. A
-/// leaving validator still decides the block that opens the next epoch,
-/// so its last possible vote is in epoch `asked + 1`. Two more epochs of
-/// evidence, plus one, and no evidence against it can still be accepted
-/// on the day the money can leave.
+/// Between asking for a bond or stake back and getting it: both of these
+/// must have passed. A leaving validator still decides the block that
+/// opens the next epoch, so its last possible vote is in epoch
+/// `asked + 1`. While evidence against it could still arrive, the money
+/// is still there.
 pub const UNBONDING_EPOCHS: u64 = EVIDENCE_EPOCHS + 2;
+pub fn unbonding_ms(epoch_ms: u64) -> u64 {
+    EVIDENCE_MS.saturating_add(epoch_ms.saturating_mul(3))
+}
 pub const MAX_UNBONDS_PER_VALIDATOR: usize = 16;
 pub const MAX_OLD_KEYS: usize = 8;
 /// Evidence is free, so a block carries only a few.

@@ -192,7 +192,8 @@ impl Ledger {
         v.bond = add(v.bond, amount)?;
         // A founding validator that fell asleep may wake with any
         // amount; everyone else needs the minimum.
-        if v.bond < MIN_BOND && !v.founding {
+        // A starter may put in any amount while the start lasts.
+        if v.bond < self.min_bond() && !(v.founding && self.starting()) {
             return Err(Error::TooSmall);
         }
         v.dormant = false;
@@ -227,16 +228,18 @@ impl Ledger {
     ) -> Result<()> {
         let (name, mut v) = self.own_validator(signers, key)?;
         v.bond = v.bond.checked_sub(amount).ok_or(Error::TooSmall)?;
-        if v.bond != 0 && v.bond < MIN_BOND && !v.founding {
+        if v.bond != 0 && v.bond < self.min_bond() {
             return Err(Error::TooSmall);
         }
         if v.unbonding.len() >= MAX_UNBONDS_PER_VALIDATOR {
             return Err(Error::TooMany("releases waiting"));
         }
+        let (ready_epoch, ready_ms) = self.release_at()?;
         v.unbonding.push(Unbonding {
             id,
             amount,
-            ready_epoch: add(self.epoch, UNBONDING_EPOCHS)?,
+            ready_epoch,
+            ready_ms,
         });
         self.validators.insert(name, v);
         self.unbond_of.insert(id, name);
@@ -317,6 +320,21 @@ impl Ledger {
             self.validators.insert(name, v);
         }
         self.chains_block = self.chains_block.saturating_add(1);
+        Ok(())
+    }
+
+    /// Epoch and time at which money asked for now can leave.
+    fn release_at(&self) -> Result<(u64, u64)> {
+        let wait = unbonding_ms(self.genesis.epoch_ms);
+        Ok((add(self.epoch, UNBONDING_EPOCHS)?, add(self.time_ms, wait)?))
+    }
+    fn ready(&self, (epoch, at_ms): (u64, u64)) -> Result<()> {
+        if self.epoch < epoch {
+            return Err(Error::NotYet { epoch });
+        }
+        if self.time_ms < at_ms {
+            return Err(Error::NotYetTime { at_ms });
+        }
         Ok(())
     }
 
@@ -404,13 +422,20 @@ impl Ledger {
 
     /// First height evidence is still accepted for.
     pub(crate) fn oldest_evidence(&self) -> u64 {
-        let oldest = self.epoch.saturating_sub(EVIDENCE_EPOCHS);
-        self.epochs
-            .iter()
-            .rev()
-            .take_while(|(_, e)| e.epoch >= oldest)
-            .last()
-            .map_or(self.epoch_first, |(_, e)| e.first_height)
+        let epoch = self.epoch.saturating_sub(EVIDENCE_EPOCHS);
+        let since = self.time_ms.saturating_sub(EVIDENCE_MS);
+        // An epoch counts whole if any of it is young enough: it lasted
+        // until the next one opened.
+        let mut next_opened = self.epoch_opened_ms;
+        let mut oldest = self.epoch_first;
+        for (_, e) in self.epochs.iter().rev() {
+            if e.epoch < epoch && next_opened < since {
+                break;
+            }
+            next_opened = e.opened_ms;
+            oldest = e.first_height;
+        }
+        oldest
     }
 
     // ---- stakes ----
@@ -425,7 +450,7 @@ impl Ledger {
                 owner,
                 amount,
                 from_epoch: add(self.epoch, 1)?,
-                ready_epoch: None,
+                ready: None,
             },
         );
         self.totals.staked = add(self.totals.staked, amount)?;
@@ -440,10 +465,10 @@ impl Ledger {
 
     fn unstake(&mut self, signers: &[OwnerCommit], id: &Hash32) -> Result<()> {
         let mut s = self.own_stake(signers, id)?;
-        if s.ready_epoch.is_some() {
+        if s.ready.is_some() {
             return Err(Error::AlreadyLeaving);
         }
-        s.ready_epoch = Some(add(self.epoch, UNBONDING_EPOCHS)?);
+        s.ready = Some(self.release_at()?);
         self.stakes.insert(*id, s);
         Ok(())
     }
@@ -483,14 +508,14 @@ impl Ledger {
                 .position(|u| u.id == *id)
                 .ok_or(Error::UnknownRecord)?;
             let u = v.unbonding.remove(at);
-            ready(self.epoch, u.ready_epoch)?;
+            self.ready((u.ready_epoch, u.ready_ms))?;
             self.validators.insert(name, v);
             self.unbond_of.remove(id);
             self.totals.bonded = sub(self.totals.bonded, u.amount, "bonded")?;
             Ok(u.amount)
         } else {
             let s = self.own_stake(signers, id)?;
-            ready(self.epoch, s.ready_epoch.unwrap_or(u64::MAX))?;
+            self.ready(s.ready.ok_or(Error::NotYet { epoch: u64::MAX })?)?;
             self.stakes.remove(id);
             self.totals.staked = sub(self.totals.staked, s.amount, "staked")?;
             Ok(s.amount)
@@ -529,11 +554,4 @@ impl Ledger {
         self.faucet.insert(to, f);
         Ok(())
     }
-}
-
-fn ready(epoch: u64, at: u64) -> Result<()> {
-    if epoch < at {
-        return Err(Error::NotYet { epoch: at });
-    }
-    Ok(())
 }

@@ -68,6 +68,8 @@ impl Ledger {
         }
         let (height, time_ms, epoch) = (r.u64()?, r.u64()?, r.u64()?);
         let (epoch_ends_ms, epoch_first) = (r.u64()?, r.u64()?);
+        let (epoch_opened_ms, min_bond) = (r.u64()?, r.u64()?);
+        let (old_min_bond, raised_ms) = (r.u64()?, r.u64()?);
         let seed = r.option()?;
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
@@ -93,6 +95,10 @@ impl Ledger {
             epoch,
             epoch_ends_ms,
             epoch_first,
+            epoch_opened_ms,
+            min_bond,
+            old_min_bond,
+            raised_ms,
             seed,
             totals,
             notes: Table::read(r)?,

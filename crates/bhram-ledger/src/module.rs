@@ -221,6 +221,10 @@ impl View<'_> {
     pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         self.ledger.heir(who)
     }
+    /// The least a new validator must bond now.
+    pub fn min_bond(&self) -> u64 {
+        self.ledger.min_bond()
+    }
     /// Where this chain belongs, if it is a zone.
     pub fn origin(&self) -> Option<crate::ZoneOrigin> {
         self.ledger.genesis.zone

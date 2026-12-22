@@ -4,7 +4,7 @@ use crate::zone_side::check_exit;
 use crate::*;
 use bhram_core::{Amount, Decode, GenesisHash, Hash32, OwnerCommit, Tx, Vote};
 use bhram_ledger::module::*;
-use bhram_ledger::params::{MIN_BOND, MIN_EPOCH_MS, ZONE_CHAIN_NUMBERS};
+use bhram_ledger::params::{MIN_EPOCH_MS, START_BOND, ZONE_CHAIN_NUMBERS};
 use bhram_ledger::{Error, Genesis, GenesisValidator, Member, Result, ValidatorSet, ZoneOrigin};
 
 pub struct MainSide;
@@ -60,7 +60,7 @@ impl Zone {
         let member = |v: &GenesisValidator| Member {
             id: v.keys.commit(),
             keys: v.keys.clone(),
-            weight: MIN_BOND,
+            weight: START_BOND,
         };
         // The seed only decides who leads, which does not matter here.
         let members = self.genesis.validators.iter().map(member).collect();
@@ -112,7 +112,7 @@ impl MainSide {
         let (mut live, mut bonds) = (0, 0u64);
         for w in &z.genesis.validators {
             if let Some(b) = v.bonded(&w.keys.commit()) {
-                if !b.banned && b.bond >= MIN_BOND {
+                if !b.banned && b.bond >= v.min_bond() {
                     live += 1;
                     bonds = bonds.checked_add(b.bond).ok_or(Error::Overflow)?;
                 }
@@ -280,7 +280,7 @@ impl Module for MainSide {
                         return refuse("every witness must sign");
                     }
                     let b = v.bonded(w).ok_or(Error::UnknownValidator)?;
-                    if b.keys.commit() != *w || b.banned || b.bond < MIN_BOND {
+                    if b.keys.commit() != *w || b.banned || b.bond < v.min_bond() {
                         return refuse("a witness has no bond or another key");
                     }
                     if chain.first_height != 1 || chain.number < ZONE_CHAIN_NUMBERS {
