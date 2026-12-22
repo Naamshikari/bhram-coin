@@ -46,3 +46,54 @@ Plonky3 0.8 reads only the first root of a cap. Before a1ccbc8 the same payment 
 ### Not judged here
 - The ePrint 2026/2056 Johnson bound and Plonky3's hiding FRI (ePrint 2024/1037) as implemented: a STARK soundness specialist.
 - Constant-time behaviour and memory wiping of the prover (documented as absent).
+
+---
+
+## 2. Self-naming note (`selfname` 63dce5c, docs/SELFNAME.md; crate `bhram-selfname` read as it stood uncommitted on 22 Dec, about 03:20)
+
+### Verdict
+The core idea holds: the arming circuit forces all 64 pairs to share one `s` under a real bond, two openings for different challenges give `s` exactly, and one opening is uniform. Two faults let money be stolen, both in the protocol text and in the code; they were reported to the coordinator at once. A third quietly removes the protection for victims of a copy. All three are local repairs.
+
+### Findings
+
+**S1 (D and C, critical). Anyone who sees a claim can take its money.**
+The claim is `(N, k_p, n, t, O, payout)` (section 2), and nothing ties `payout` to the payee: `state.rs::claim` never calls `signed_by` and never compares `payout` with `req.payee`.
+Run: payee P broadcasts `claim(N, req, O, payout = P)`. Mallory (any node relaying it, or the block producer) sends `claim(N, req, O, payout = Mallory)` with a higher fee. Mallory's lands first: `first = None`, so `pay_ms` is set. P's claim fails with "this payment was claimed already" because `c` is equal. After `settle_ms`, `tick` pays Mallory `v`. A second payee of a copy loses its harmed share the same way. The same works for a radio eavesdropper at the tap, or for a second "payee" who replays P's request.
+Smallest fix: the claim transaction is signed by the key committed in `req.payee`, and the money goes to `req.payee` (or the signature covers `payout`). That is one `h.signed_by(&req.payee)` in `claim` and one line in section 2. Built work changed: none committed.
+
+**S2 (D and C, critical once wired). The refund commitment is not proven, so it can mint money in the private pool.**
+`NoteRecord.refund` is a pool commitment chosen by the payer, and `Host::to_pool` is specified as "back into the private pool as the note `commitment`". Neither the arming circuit nor `arm` checks that it commits to `record.value`; it is only absorbed through the context.
+Run: arm a 1 BHRAM note whose `refund` is H_note(own owner, 1,000,000 BHRAM, r). Never open it. After `deadline`, the refund lands in the pool tree and 1 BHRAM is added to the pool's bucket. Spend that note in a pool transfer (the pool circuit balances 1,000,000 in against 1,000,000 out), then unshield in steps until the pool's bucket, which is everyone else's money, is empty. The turnstile stops only at zero. The doc's own version ("back to an address given at arming") avoids this, but it names the payer on chain, which breaks game 3.
+Smallest fix: compute `refund = H_note(owner_r || v || blinding_r)` in the arming circuit with `v` public, which is one more compression (214 used slots become 215, still 256), and add `value` and `refund` to `Statement`. The alternative is to refund only through a pool transaction that proves its value. Changes: `circuit.rs`, `trace.rs`, `Statement`, `arm`; nothing in bhram-private.
+
+**S3 (D, high). After a copy is proven, anyone can forge claims and take the victims' share.**
+Once `s` is public and one opening of a note is on chain (every first claim is), anyone can compute `x[i, 1 - c_i] = x[i, c_i] ± s` and open that note for any new challenge. `claim` then adds `(payout, value)` to `harmed` for each forged claim, up to `MAX_CLAIMS` (1024) per note.
+Run (code parameters, plain tier): bond 750, penalty 600, harmed pool 150. Take one real victim and an outsider who sends 1,023 forged claims, costing about 1,023 times the minimum fee. Each claimant gets 150/1024 BHRAM, so the outsider takes 99.9% of the 150. Section 8 names only "the cheat claiming his own bond back", but anyone can do it. OFFLINE.md's promise that harmed receivers are paid first therefore does not hold here.
+Smallest fix: (a) at arming, also commit in the record to a per-note signing key (ML-DSA-44, 1.3 KB) that is independent of `s`. The payer signs `(N, c, req)` at the tap (2.4 KB), and a claim without that signature is refused, so outsiders can forge nothing. (b) Pay claims made before the flag in full, up to their value, before later claims share the rest. The cheat can still dilute; say so. Changes: sections 2 and 8, `NoteRecord`, `Opening`, `claim`.
+
+**S4 (D, medium, feasibility). The arming proof is probably too large for a phone, and the design requires arming on the paying phone.**
+The trace is 8,192 rows x 377 columns, 4.5 times the pool's 2,048 x 333. The main low-degree extension alone is 16,384 x 64 x 377 x 4 bytes, about 1.6 GB. Scaled from the pool's measured 559 MB, the whole prover needs about 2.5 GB. Section 6 keeps `x` on the device that pays, so arming cannot move to a computer. Knobs: at most 35 pairs gives 128 slots and half the memory, with an escape chance of 2^-35 per pair of payees (the cheat cannot steer `c`); rate 1/32 halves it again for a larger proof. Measure first (section 10).
+
+**S5 (C, medium). Every unbond or slash clears the list of accepted bond roots.**
+`remove_from_tree` calls `new_root(tier, true)`, so every arming proof being made against an older root fails. With many users this happens often, and anyone holding bonds can do it on purpose. A slash needs no reset at all: the flagged `s` is known and its tags are refused.
+Smallest fix: let roots expire by time, not by removal, and on unbond set `leaving_ms = now + root lifetime + drain_ms`, so a bond stays locked as long as any root that contains it can arm.
+
+**S6 (D, medium, framing on plain devices).** Section 6 admits that restoring an older copy of the same storage frames an honest payer. On computers in the plain tier this is common, not exotic: system restore, VM snapshots, and folder sync (two machines with one app folder) all do it, and a key that "cannot leave the device" is weak on a computer without a TPM or Secure Enclave. One such restore and a re-tap costs an honest user 750 BHRAM and a permanent flag. Fix: offer the self-naming note only with a hardware-bound key and counter (chip phones, TPM 2.0, Secure Enclave), and keep the linkable bonded note for the rest.
+
+**S7 (C, low).** `tick` walks every note and every bond in every block, although the ledger asks for bounded `on_block` work. A tier's tree is full after 2^20 deposits ever, because freed positions are not reused; after that, waiting bonds are retried every block and never enter. Fix: queues by due time, and reuse of freed positions. Also, the doc says a 30-minute plain window and a 500 bond, while the code uses a 10-minute window, three live windows and a 750 bond. Section 7's metadata argument depends on the window.
+
+### Worth keeping once repaired? Yes, as the private option for devices with a hardware key
+It is the only design in the project where an offline payment does not reveal the payer, and S1-S3 and S5 are small, local repairs. The principle (a second spend reveals the spender) is Chaum-Fiat-Naor 1988, which the doc already cites in section 9. What is new is the form without an issuer, using only hashes, so claims of a first must stay out.
+
+**Simplest sound version:** the protocol as written, plus a signed claim paid to `req.payee` (S1), a refund commitment computed in the circuit with public value (S2), a per-note tap signature key with pre-flag claims paid first (S3), and roots that expire by time with unbond waiting for them (S5). Offer it only on devices with a hardware-bound key (S6); elsewhere the linkable bonded note stays. Build it only if the arming proof fits a phone (S4); otherwise build section 9's split variant, to which every one of these fixes applies unchanged.
+
+### Checked and sound (do not repeat)
+- **Arming circuit links.** `x1 = x0 + s` per 16-bit limb, through a boolean carry at the end of LEAF(i,0). `s` is one constant column, pinned to BOND's message (`s || 0`, range checked) and reused by TAG. Leaf words `i` and `b` and the zero tail are pinned. CHAIN(0) is keyed by the start key, CHAIN(i) by the previous digest (NK), and the last digest equals `R`. The bond path ends at the public root, and TAG carries the public window with `j < 2`. Padding slots feed nothing, and nothing runs through the last row. The BLAKE3 core is bhram-private's, checked in section 1.
+- **Extraction.** The first differing bit gives `s = x[i,1] - x[i,0]` mod 2^16 per limb, with no field wrap. A cheat cannot steer `c`, because it is a hash of the payee's request.
+- **One hop and framing by payees.** A payee knows one `x` per pair, so it can neither reopen nor frame. Under the journal rule, an honest payer opens one `c` per note.
+- **Game 3, cryptographic part.** Every revealed `x[i, c_i]` is uniform, two notes of one bond share nothing visible, and tags are a PRF of `s`.
+- **Timing of money.** `drain_ms` (window + life + grace + settle) covers every claim on notes armed before an unbond. A slashed bond cannot be withdrawn, and flagged tags are refused in later windows.
+
+### Not judged here
+- Arming funding and fee from the pool are not wired. It must be one atomic transaction, or the arming fee names the payer.
+- Chip attestation and the monotonic counter that would close the rollback hole: a mobile-platform security specialist.
