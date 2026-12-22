@@ -57,23 +57,25 @@ pub trait Guard {
 /// Makes one request the only one a note can ever be opened for, whatever
 /// happens to the disk.
 pub trait Lock<D: Durable> {
-    /// A note is being made.
-    fn mint(&mut self, note: &Digest) -> Result<()>;
+    /// A note is being made on this disk.
+    fn mint(&mut self, journal: &mut D, note: &Digest) -> Result<()>;
     /// `Ok` only if `req` is on file for `note` and no other request ever
     /// got or will get `Ok`, from this copy of the disk or another.
     fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()>;
     /// The note was never armed, or is given up.
     fn forget(&mut self, note: &Digest) -> Result<()>;
-    /// Every armed note was given up; make the journal usable again.
+    /// Every armed note was given up; make the journal usable again, for
+    /// notes made from now on only.
     fn renew(&mut self, journal: &mut D) -> Result<()>;
 }
 
 impl<D: Durable, G: Guard> Lock<D> for G {
-    fn mint(&mut self, _: &Digest) -> Result<()> {
-        Ok(())
+    fn mint(&mut self, journal: &mut D, note: &Digest) -> Result<()> {
+        born(journal, note)
     }
     fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
         let prev = settle_journal(self, journal)?;
+        of_this_journal(journal, note)?;
         let k = key(b'j', note);
         match journal.get(&k) {
             Some(old) if old != req.to_bytes() => Err(Error::Reserved),
@@ -93,11 +95,32 @@ impl<D: Durable, G: Guard> Lock<D> for G {
         Ok(())
     }
     fn renew(&mut self, journal: &mut D) -> Result<()> {
+        // A new head for the new journal, so that its name is new too.
+        let old = self.head();
+        let head = tagged_hash("selfname new journal", &[&old]);
+        self.advance(&old, head)?;
+        journal.put(LINE, &head)?;
         let step = Step {
-            prev: self.head(),
+            prev: head,
             entry: None,
         };
         journal.put(STEP, &step.to_bytes())
+    }
+}
+
+/// Name of the journal, new with every fresh start. A journal that started
+/// again does not know what the lost one or a parallel one opened, so it
+/// answers only for notes made under its own name. This also covers a
+/// restore of the notes' file without the journal's.
+const LINE: &[u8] = b"line";
+fn born<D: Durable>(journal: &mut D, note: &Digest) -> Result<()> {
+    let line = journal.get(LINE).unwrap_or_default();
+    journal.put(&key(b'b', note), &line)
+}
+fn of_this_journal<D: Durable>(journal: &D, note: &Digest) -> Result<()> {
+    match journal.get(&key(b'b', note)) {
+        Some(line) if line == journal.get(LINE).unwrap_or_default() => Ok(()),
+        _ => Err(Error::Spent),
     }
 }
 
@@ -150,7 +173,7 @@ pub trait OneUseKeys {
 #[derive(Default, Clone)]
 pub struct OneUse<K>(pub K);
 impl<D: Durable, K: OneUseKeys> Lock<D> for OneUse<K> {
-    fn mint(&mut self, note: &Digest) -> Result<()> {
+    fn mint(&mut self, _: &mut D, note: &Digest) -> Result<()> {
         self.0.make(note)
     }
     fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
@@ -219,8 +242,8 @@ impl Decode for Used {
 }
 const USED: &[u8] = b"used";
 impl<D: Durable, K: CountingKey> Lock<D> for Counted<K> {
-    fn mint(&mut self, _: &Digest) -> Result<()> {
-        Ok(())
+    fn mint(&mut self, journal: &mut D, note: &Digest) -> Result<()> {
+        born(journal, note)
     }
     fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
         let last = match journal.get(USED) {
@@ -234,6 +257,7 @@ impl<D: Durable, K: CountingKey> Lock<D> for Counted<K> {
         if let Some((id, old)) = &last.entry {
             journal.put(&key(b'j', id), &old.to_bytes())?;
         }
+        of_this_journal(journal, note)?;
         let k = key(b'j', note);
         match journal.get(&k) {
             Some(old) if old != req.to_bytes() => Err(Error::Reserved),
@@ -256,10 +280,13 @@ impl<D: Durable, K: CountingKey> Lock<D> for Counted<K> {
         Ok(())
     }
     fn renew(&mut self, journal: &mut D) -> Result<()> {
-        let used = Used {
-            count: self.0.count()?,
-            entry: None,
-        };
+        let count = self.0.count()?;
+        let mut line = [0; 32];
+        for (to, from) in line.iter_mut().zip(count.to_le_bytes()) {
+            *to = from;
+        }
+        journal.put(LINE, &line)?;
+        let used = Used { count, entry: None };
         journal.put(USED, &used.to_bytes())
     }
 }
@@ -436,7 +463,7 @@ impl<D: Durable, G: Lock<D>> Payer<D, G> {
             tap_key: fresh.tap_key.commit(),
             refund_owner: fresh.refund_owner,
         };
-        self.guard.mint(&record.id())?;
+        self.guard.mint(&mut self.journal, &record.id())?;
         self.vault.0.insert(
             record.id(),
             ArmedNote {

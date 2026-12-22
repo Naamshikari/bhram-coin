@@ -565,10 +565,11 @@ fn s6_no_lock_opens_twice_on_random_histories() {
             })
         }
     }
-    /// Payments made, refusals of an old disk, tries cut off by a crash.
-    fn run<L: Lock<Disk> + Clone>(new: impl Fn(Fuse) -> L, seed: u64) -> [u32; 3] {
+    /// Payments made, refusals of an old disk, tries cut off by a crash,
+    /// payments of notes made after a fresh start.
+    fn run<L: Lock<Disk> + Clone>(new: impl Fn(Fuse) -> L, seed: u64) -> [u32; 4] {
         let mut w = World::new(seed);
-        let mut seen = [0; 3];
+        let mut seen = [0; 4];
         for _ in 0..60 {
             let fuse = Fuse::default();
             let lock = new(fuse.clone());
@@ -611,20 +612,28 @@ fn s6_no_lock_opens_twice_on_random_histories() {
                 }
                 fuse.0
                     .set((r[1] < 100).then_some((u32::from(r[2] % 4), r[3] % 2 == 0)));
-                let (note, req) = (notes[r[4] as usize % 2], &reqs[r[5] as usize % 3]);
+                let (note, req) = (notes[r[4] as usize % notes.len()], &reqs[r[5] as usize % 3]);
                 match disks[i].pay(&note, req) {
                     Ok(_) => {
                         seen[0] += 1;
+                        seen[3] += u32::from(!notes[..2].contains(&note));
                         let first = opened.entry(note).or_insert_with(|| req.to_bytes());
                         assert_eq!(*first, req.to_bytes(), "opened for two");
                     }
                     Err(Error::RolledBack | Error::Spent) => {
                         seen[1] += 1;
                         if r[6] < 60 {
-                            let _ = disks[i].abandon_armed();
+                            if disks[i].abandon_armed().is_err() {
+                                continue;
+                            }
+                            fuse.0.set(None);
+                            let fresh = w.rng.fresh();
+                            let new = disks[i].prepare(COIN, (rules::epoch_of(w.now), 0), fresh);
+                            notes.push(new.unwrap().id());
                             // What an even older copy still has.
                             if r[7] < 128 {
-                                disks[i].vault = clone_vault(&disks[0].vault);
+                                let old = clone_vault(&disks[0].vault);
+                                disks[i].vault.0.extend(old.0);
                             }
                         }
                     }
@@ -648,8 +657,8 @@ fn s6_no_lock_opens_twice_on_random_histories() {
         ),
     ] {
         println!(
-            "{name}: paid {}, refused as old {}, cut off {}",
-            seen[0], seen[1], seen[2]
+            "{name}: paid {} ({} after a fresh start), refused as old {}, cut off {}",
+            seen[0], seen[3], seen[1], seen[2]
         );
         assert!(seen.iter().all(|n| *n > 50), "{name}: {seen:?}");
     }
