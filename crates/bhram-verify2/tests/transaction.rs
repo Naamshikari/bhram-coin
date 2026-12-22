@@ -22,8 +22,16 @@ fn arr32(b: &[u8], at: usize) -> [u8; 32] {
     b[at..at + 32].try_into().unwrap()
 }
 
-/// unsigned(tx) of a shield -> (statement, proof bytes).
+/// A whole shield transaction -> (statement, proof bytes).
+///
+/// Section 9 (85da435): the body ends with the deposit; the proof is
+/// outside the id, beside the signers. The text does not give the layout
+/// of the whole transaction after unsigned(tx); in shield.tx it is
+/// signers (u32 count, here 0) | proof form (u8, 1 = raw) | length (u32) |
+/// the proof, at the end of the file (VERIFY2-QUESTIONS.md, Q9). The end
+/// of unsigned(tx) is found from that, since inputs are not parsed here.
 fn shield(tx: &[u8]) -> (Statement, Vec<u8>) {
+    assert_eq!(u16::from_le_bytes([tx[0], tx[1]]), 2, "version 2");
     let kind = tx[34];
     assert_eq!(kind, 32, "a shield");
     let body_len = u32_at(tx, 35);
@@ -40,25 +48,24 @@ fn shield(tx: &[u8]) -> (Statement, Vec<u8>) {
     at += 128 + 2 * SEALED;
     let deposit = u64::from_le_bytes(tx[at..at + 8].try_into().unwrap());
     at += 8;
-    let proof_len = u32_at(tx, at);
-    let proof_at = at + 4;
-    assert_eq!(proof_at + proof_len, body + body_len);
-    let proof = tx[proof_at..proof_at + proof_len].to_vec();
+    assert_eq!(at, body + body_len, "the body ends with the deposit");
 
-    // The same transaction with an empty proof: body shortened, length 0.
-    let mut empty = Vec::new();
-    empty.extend_from_slice(&tx[..35]);
-    empty.extend_from_slice(&((body_len - proof_len) as u32).to_le_bytes());
-    empty.extend_from_slice(&tx[body..at]);
-    empty.extend_from_slice(&0u32.to_le_bytes());
-    // The file is a whole transaction: unsigned(tx) and then a list of
-    // signatures, here empty (u32 count 0). Section 9 does not say so;
-    // found by trying (VERIFY2-QUESTIONS.md, Q9).
-    let rest = &tx[body + body_len..];
-    assert_eq!(&rest[rest.len() - 4..], &[0u8; 4], "no signatures yet");
-    empty.extend_from_slice(&rest[..rest.len() - 4]);
-    let inner = tagged(b"tx", &[&empty]);
-    let context = tagged(b"pool-context", &[&inner]);
+    // From the end: the proof, its u32 length, form 1, no signers.
+    let n = tx.len();
+    let mut proof_len = None;
+    for cand in (0..n.saturating_sub(9)).rev() {
+        let len_at = n - cand - 4;
+        if u32_at(tx, len_at) == cand && tx[len_at - 1] == 1 && u32_at(tx, len_at - 5) == 0 {
+            proof_len = Some(cand);
+            break;
+        }
+    }
+    let proof_len = proof_len.expect("a raw proof at the end");
+    let unsigned_end = n - proof_len - 4 - 1 - 4;
+    assert!(unsigned_end > body + body_len);
+    let proof = tx[n - proof_len..].to_vec();
+    let id = tagged(b"tx", &[&tx[..unsigned_end]]);
+    let context = tagged(b"pool-context", &[&id]);
     let st = Statement {
         root,
         tree,
