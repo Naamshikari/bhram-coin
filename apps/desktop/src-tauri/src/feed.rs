@@ -286,7 +286,7 @@ impl Inner {
                 if height != self.height {
                     return;
                 }
-                let needed = Some(self.set.needed).filter(|_| !self.set.list.is_empty());
+                let needed = (!self.set.list.is_empty()).then_some(self.set.needed);
                 let early: Vec<Step> = self.votes.iter().filter(|v| v.0 == round && v.1 == block).map(|v| v.2.clone())
                     .chain(self.passed.iter().filter(|p| p.0 == round).map(|p| p.1.clone())).collect();
                 for t in &txs {
