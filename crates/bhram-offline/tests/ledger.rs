@@ -274,6 +274,9 @@ fn a_recovered_wallet_on_the_real_ledger() {
         evidence: None,
     };
     c.block(2_000, &[call(&c, &wallet, &reg, 0, 0, &[&phone])]);
+    // An hour later, so that the account's own seven days are over while
+    // the old keys still count.
+    c.block(HOUR, &[]);
     // The backup key names the new wallet; this takes seven days.
     let notes = c.ledger.notes_of(&me);
     let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
