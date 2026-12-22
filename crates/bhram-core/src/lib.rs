@@ -30,7 +30,7 @@ pub use encoding::{Decode, Encode, Reader};
 pub use error::{CoreError, Result};
 pub use hash::{BlockHash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
 pub use keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
-pub use lock::{Lock, Unlock};
+pub use lock::{Allowance, Lock, Unlock};
 pub use merkle::BodyProof;
 pub use mnemonic::Mnemonic;
 pub use params::NETWORK_ID;

@@ -106,9 +106,14 @@ fn a_half_cannot_be_reused_with_another_partner_key() {
     let mixed = PublicKeys::new(a.public().ed25519(), b.public().ml_dsa()).unwrap();
     let d = [3; 32];
     let sig = a.sign(SigPurpose::Transaction, &d).unwrap();
-    a.public().verify(SigPurpose::Transaction, &d, &sig).unwrap();
+    a.public()
+        .verify(SigPurpose::Transaction, &d, &sig)
+        .unwrap();
     assert!(mixed.verify(SigPurpose::Transaction, &d, &sig).is_err());
-    assert!(b.public().verify(SigPurpose::Transaction, &d, &sig).is_err());
+    assert!(b
+        .public()
+        .verify(SigPurpose::Transaction, &d, &sig)
+        .is_err());
 }
 
 #[test]
@@ -190,11 +195,14 @@ fn shape_rules() {
     assert!(shape(&|t| t.outputs[0].value = Amount::ZERO).contains("no value"));
     assert!(shape(&|t| t.outputs[0].owner = OwnerCommit::ZERO).contains("no owner"));
     assert!(shape(&|t| t.fee = amt(MIN_FEE_MICRO - 1)).contains("minimum"));
-    assert!(shape(&|t| t.outputs = vec![pay(key(2).commit(), SUPPLY_CAP_MICRO); 2])
-        .contains("supply cap"));
+    assert!(
+        shape(&|t| t.outputs = vec![pay(key(2).commit(), SUPPLY_CAP_MICRO); 2])
+            .contains("supply cap")
+    );
     // The fee is part of the total that may not pass the cap.
-    assert!(shape(&|t| t.outputs = vec![pay(key(2).commit(), SUPPLY_CAP_MICRO)])
-        .contains("supply cap"));
+    assert!(
+        shape(&|t| t.outputs = vec![pay(key(2).commit(), SUPPLY_CAP_MICRO)]).contains("supply cap")
+    );
     assert!(shape(&|t| t.outputs = vec![pay(key(2).commit(), 1); 65]).contains("size limit"));
 }
 
@@ -281,13 +289,19 @@ fn faucet_claims_carry_nothing_and_are_signed_by_the_receiver() {
 #[cfg(not(feature = "testnet"))]
 #[test]
 fn a_mainnet_build_has_no_faucet() {
-    assert_eq!(Payload::from_bytes(&[1; 49]), Err(CoreError::UnknownTxKind(1)));
+    assert_eq!(
+        Payload::from_bytes(&[1; 49]),
+        Err(CoreError::UnknownTxKind(1))
+    );
 }
 
 #[test]
 fn unknown_and_reserved_kinds_are_refused() {
     for k in 10..=255u8 {
-        assert_eq!(Payload::from_bytes(&[k; 100]), Err(CoreError::UnknownTxKind(k)));
+        assert_eq!(
+            Payload::from_bytes(&[k; 100]),
+            Err(CoreError::UnknownTxKind(k))
+        );
     }
 }
 
@@ -326,7 +340,9 @@ fn locks_nobody_could_spend_are_refused() {
     assert!(multi(0, &m).check(&Lock::multi_key_owner(0, &m)).is_err());
     assert!(multi(4, &m).check(&Lock::multi_key_owner(4, &m)).is_err());
     let dup = vec![m[0], m[0]];
-    assert!(multi(2, &dup).check(&Lock::multi_key_owner(2, &dup)).is_err());
+    assert!(multi(2, &dup)
+        .check(&Lock::multi_key_owner(2, &dup))
+        .is_err());
     assert!(Lock::Timelock { unlock_at_ms: 0 }.check(&me).is_err());
     // Seconds-versus-nanoseconds mistakes would lock money for ages.
     assert!(Lock::Timelock {
@@ -334,15 +350,40 @@ fn locks_nobody_could_spend_are_refused() {
     }
     .check(&me)
     .is_err());
-    let allowance = |limit, period_ms, spent| Lock::Allowance {
+    let base = Allowance {
         spender: key(2).commit(),
-        limit: amt(limit),
-        period_ms,
+        limit: amt(5),
+        period_ms: 60_000,
         start_ms: 1,
-        period: 0,
-        spent: amt(spent),
+        expires_at_ms: None,
+        payees: vec![],
         revocable: false,
+        period: 0,
+        spent: Amount::ZERO,
     };
+    let allowance = |limit, period_ms, spent| {
+        Lock::Allowance(Allowance {
+            limit: amt(limit),
+            period_ms,
+            spent: amt(spent),
+            ..base.clone()
+        })
+    };
+    for (expires_at_ms, payees, ok) in [
+        (Some(2), vec![], true),
+        (Some(1), vec![], false),
+        (None, m.clone(), true),
+        (None, vec![m[1], m[0]], false),
+        (None, vec![m[0], m[0]], false),
+        (None, (0..17).map(|i| OwnerCommit([i; 32])).collect(), false),
+    ] {
+        let l = Lock::Allowance(Allowance {
+            expires_at_ms,
+            payees,
+            ..base.clone()
+        });
+        assert_eq!(l.check(&me).is_ok(), ok, "{l:?}");
+    }
     allowance(5, 60_000, 5).check(&me).unwrap();
     for bad in [
         allowance(0, 60_000, 0),
@@ -391,11 +432,7 @@ fn commits_count_each_validator_once() {
     let b = BlockHash([1; 32]);
     let v = |k: &KeyPair| Vote::sign(k, &NET, VoteKind::Precommit, 5, 1, Some(b), None).unwrap();
     let commit = Commit::from_votes(5, 1, b, keys.iter().map(v)).unwrap();
-    let known = |c: &OwnerCommit| {
-        keys.iter()
-            .map(KeyPair::public)
-            .find(|k| k.commit() == *c)
-    };
+    let known = |c: &OwnerCommit| keys.iter().map(KeyPair::public).find(|k| k.commit() == *c);
     assert_eq!(commit.verify_signatures(&NET, known), Ok(4));
     assert_eq!(Commit::from_bytes(&commit.to_bytes()).unwrap(), commit);
     assert!(Commit::from_votes(5, 1, b, [v(&keys[0]), v(&keys[0])]).is_err());
@@ -473,7 +510,14 @@ fn addresses() {
     }
     let mut mixed = text.clone();
     mixed.replace_range(0..1, "B");
-    for bad in ["", "bhr1", "नमस्ते", &mixed, &text.replace("bhr", "bc"), &"q".repeat(5000)] {
+    for bad in [
+        "",
+        "bhr1",
+        "नमस्ते",
+        &mixed,
+        &text.replace("bhr", "bc"),
+        &"q".repeat(5000),
+    ] {
         assert!(bad.parse::<Address>().is_err());
     }
 }
@@ -491,8 +535,19 @@ fn amounts() {
     }
     assert_eq!("007.10".parse::<Amount>().unwrap().to_string(), "7.1");
     for bad in [
-        "", ".", "1.", ".5", "-1", "+1", "1e3", "1,5", " 1", "1.0000001", "369000000.000001",
-        "99999999999999999999", "१",
+        "",
+        ".",
+        "1.",
+        ".5",
+        "-1",
+        "+1",
+        "1e3",
+        "1,5",
+        " 1",
+        "1.0000001",
+        "369000000.000001",
+        "99999999999999999999",
+        "१",
     ] {
         assert!(bad.parse::<Amount>().is_err(), "{bad:?}");
     }
@@ -506,7 +561,14 @@ fn amounts() {
 #[test]
 fn hex_ids_never_panic() {
     assert!("ab".repeat(32).parse::<Hash32>().is_ok());
-    for bad in ["", "+f", "AB", &"नम".repeat(16), &"+f".repeat(32), &"a".repeat(63)] {
+    for bad in [
+        "",
+        "+f",
+        "AB",
+        &"नम".repeat(16),
+        &"+f".repeat(32),
+        &"a".repeat(63),
+    ] {
         assert!(bad.parse::<Hash32>().is_err());
     }
 }
@@ -623,7 +685,10 @@ fn duty_answers_are_bounded() {
 fn evidence_has_one_form() {
     let k = key(1);
     let vote = |b| Vote::sign(&k, &NET, VoteKind::Prevote, 5, 0, b, None).unwrap();
-    let (a, b) = (vote(Some(BlockHash([1; 32]))), vote(Some(BlockHash([2; 32]))));
+    let (a, b) = (
+        vote(Some(BlockHash([1; 32]))),
+        vote(Some(BlockHash([2; 32]))),
+    );
     let tx = |p| Tx::new(NET, p, vec![], vec![], Amount::ZERO, 0);
     let one = tx(Payload::evidence(a.clone(), b.clone()).unwrap());
     let two = tx(Payload::evidence(b.clone(), a.clone()).unwrap());

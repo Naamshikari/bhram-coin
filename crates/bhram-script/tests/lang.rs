@@ -24,10 +24,16 @@ fn exec(src: &str) -> Result<Outcome, String> {
 }
 /// Run `body` in a main that sends the note on; `body` must assert.
 fn ok(body: &str) {
-    exec(&format!("fn main(note: coin) {{ {body} transfer(note, \"x\"); }}")).unwrap();
+    exec(&format!(
+        "fn main(note: coin) {{ {body} transfer(note, \"x\"); }}"
+    ))
+    .unwrap();
 }
 fn err(body: &str) -> String {
-    exec(&format!("fn main(note: coin) {{ {body} transfer(note, \"x\"); }}")).unwrap_err()
+    exec(&format!(
+        "fn main(note: coin) {{ {body} transfer(note, \"x\"); }}"
+    ))
+    .unwrap_err()
 }
 /// The whole body of main, which must be refused before running.
 fn refused(body: &str) -> String {
@@ -67,7 +73,10 @@ fn a_side_that_may_not_run_cannot_use_a_coin() {
     let f = "fn eat(c: coin) -> bool { burn(c); return true; }";
     for op in ["||", "&&"] {
         let src = format!("{f} fn main(note: coin) {{ assert(true {op} eat(note)); }}");
-        assert!(check_program(&src).unwrap_err().message.contains("may not run"));
+        assert!(check_program(&src)
+            .unwrap_err()
+            .message
+            .contains("may not run"));
     }
     let src = format!("{f} fn main(note: coin) {{ assert(eat(note) && true); }}");
     assert_eq!(exec(&src).unwrap().burned, 100);
@@ -85,7 +94,9 @@ fn coins_in_equal_coins_out() {
     assert_eq!(out.burned, 10);
     assert_eq!(out.transfers, [("savings".into(), 50), ("shop".into(), 40)]);
     for part in ["0", "-1", "100", "101"] {
-        let src = format!("fn main(note: coin) {{ let (a, b) = split(note, {part}); burn(a); burn(b); }}");
+        let src = format!(
+            "fn main(note: coin) {{ let (a, b) = split(note, {part}); burn(a); burn(b); }}"
+        );
         assert!(exec(&src).unwrap_err().contains("split amount"));
     }
 }
@@ -99,7 +110,10 @@ fn arithmetic() {
     assert!(err("let z = 0; assert(1 % z == 0);").contains("division by zero"));
     let min = "let m = -9_223_372_036_854_775_807 - 1; let n = -1;";
     for e in ["m / n", "m % n", "m * n", "m - 1", "-m"] {
-        assert!(err(&format!("{min} assert({e} == 0);")).contains("too large"), "{e}");
+        assert!(
+            err(&format!("{min} assert({e} == 0);")).contains("too large"),
+            "{e}"
+        );
     }
     assert!(err("assert(9223372036854775808 > 0);").contains("64-bit"));
     assert!(err("assert(1 < 2 < 3);").contains("chain"));
@@ -137,7 +151,9 @@ fn programs_always_end() {
         "fn f() { g(); } fn g() { }",
         "fn f() -> int { let x = 0; x = f(); return x; }",
     ] {
-        assert!(exec(&format!("{f} {main}")).unwrap_err().contains("no recursion"));
+        assert!(exec(&format!("{f} {main}"))
+            .unwrap_err()
+            .contains("no recursion"));
     }
     // Each function calls the one above twice: 2^40 calls.
     let mut src = String::from("fn f0() { }");
@@ -223,7 +239,14 @@ fn gate_says(
         note: note.id,
         unlock,
     };
-    let mut tx = Tx::new(NET, Payload::Transfer, vec![input], outputs, Amount::ZERO, 0);
+    let mut tx = Tx::new(
+        NET,
+        Payload::Transfer,
+        vec![input],
+        outputs,
+        Amount::ZERO,
+        0,
+    );
     tx.signers = signers.to_vec();
     let block = BlockContext { height: 1, time_ms };
     check_spends(&tx, std::slice::from_ref(note), &block).is_ok()
@@ -272,17 +295,25 @@ fn any_lock() -> impl Strategy<Value = Option<Lock>> {
                 members,
             }))
         }),
-        (who, 1..50u64, 1..60u64, 1..100u64, 0..4u64, 0..50u64).prop_map(
-            |(w, limit, period_ms, start_ms, period, spent)| Some(Lock::Allowance {
-                spender: cast().commits[w],
-                limit: amt(limit),
-                period_ms,
-                start_ms,
-                period,
-                spent: amt(spent.min(limit)),
-                revocable: false,
-            })
-        ),
+        (
+            (who, 1..50u64, 1..60u64, 1..100u64, 0..4u64, 0..50u64),
+            prop::option::of(1..200u64),
+        )
+            .prop_map(
+                |((w, limit, period_ms, start_ms, period, spent), life)| Some(Lock::Allowance(
+                    Allowance {
+                        spender: cast().commits[w],
+                        limit: amt(limit),
+                        period_ms,
+                        start_ms,
+                        expires_at_ms: life.map(|l| start_ms + l),
+                        payees: vec![],
+                        revocable: false,
+                        period,
+                        spent: amt(spent.min(limit)),
+                    }
+                ))
+            ),
     ]
 }
 
@@ -303,7 +334,7 @@ proptest! {
         let edge = match &lock {
             Some(Lock::Timelock { unlock_at_ms: t })
             | Some(Lock::Hashlock { refund_at_ms: t, .. })
-            | Some(Lock::Allowance { start_ms: t, .. }) => *t,
+            | Some(Lock::Allowance(Allowance { start_ms: t, .. })) => *t,
             _ => 1,
         };
         let time = if near_edge < 3 { edge + near_edge - 1 } else { random_time };
@@ -329,7 +360,7 @@ proptest! {
         });
         let out = |v| TxOut { value: amt(v), owner: cast().commits[3], lock: None };
 
-        if let Some(Lock::Allowance { .. }) = &note.lock {
+        if let Some(Lock::Allowance(_)) = &note.lock {
             // The program draws the most it can; so may the gate, and
             // not one micro more.
             let most = drawable(&note, time).micro();

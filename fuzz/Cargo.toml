@@ -1,0 +1,38 @@
+# Coverage-guided fuzzing. Needs a nightly compiler and cargo-fuzz:
+#   cargo +nightly fuzz run decode
+#   cargo +nightly fuzz run script
+# The same properties run on stable as proptest suites.
+# Also builds on stable: cargo build --release --target <host triple> with
+#   RUSTFLAGS="--cfg fuzzing -Cpasses=sancov-module
+#     -Cllvm-args=-sanitizer-coverage-level=4
+#     -Cllvm-args=-sanitizer-coverage-inline-8bit-counters
+#     -Cllvm-args=-sanitizer-coverage-pc-table
+#     -Cllvm-args=-sanitizer-coverage-trace-compares
+#     -Ccodegen-units=1 -Cdebug-assertions -Coverflow-checks"
+[package]
+name = "bhram-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bhram-core = { path = "../crates/bhram-core" }
+bhram-script = { path = "../crates/bhram-script" }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "script"
+path = "fuzz_targets/script.rs"
+test = false
+doc = false

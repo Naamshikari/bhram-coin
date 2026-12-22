@@ -13,7 +13,8 @@ fn who(c: &OwnerCommit) -> String {
 /// The program that says when `note` may be spent. It ends normally
 /// exactly when the gate allows the spend. For a hashlock both ways out
 /// are in the one program; an allowance program draws everything that is
-/// allowed at that moment. The owner's right to revoke is not in it.
+/// allowed at that moment. The owner's right to
+/// take the money back is not in it.
 pub fn source(note: &Note) -> String {
     let owner = who(&note.owner);
     let body = match &note.lock {
@@ -53,21 +54,23 @@ pub fn source(note: &Note) -> String {
             ));
             s
         }
-        Some(Lock::Allowance {
-            spender,
-            limit,
-            period_ms,
-            start_ms,
-            period,
-            spent,
-            ..
-        }) => format!(
-            "    assert(signed(\"{}\"));
-    assert(block_time() >= {start_ms});
-    let period = (block_time() - {start_ms}) / {period_ms};
-    assert(period >= {period});
-    let room = {};
-    if period == {period} {{ room = room - {}; }}
+        Some(Lock::Allowance(a)) => {
+            let mut s = format!("    assert(signed(\"{}\"));\n", who(&a.spender));
+            if let Some(t) = a.expires_at_ms {
+                s.push_str(&format!("    assert(block_time() < {t});\n"));
+            }
+            if !a.payees.is_empty() {
+                s.push_str("    // \"out\" below may only be:\n");
+                for p in &a.payees {
+                    s.push_str(&format!("    // {}\n", who(p)));
+                }
+            }
+            s.push_str(&format!(
+                "    assert(block_time() >= {start});
+    let period = (block_time() - {start}) / {length};
+    assert(period >= {last});
+    let room = {limit};
+    if period == {last} {{ room = room - {spent}; }}
     assert(room > 0);
     if amount(note) <= room {{
         transfer(note, \"out\");
@@ -77,10 +80,14 @@ pub fn source(note: &Note) -> String {
         transfer(rest, \"same allowance\");
     }}
 ",
-            who(spender),
-            limit.micro(),
-            spent.micro(),
-        ),
+                start = a.start_ms,
+                length = a.period_ms,
+                last = a.period,
+                limit = a.limit.micro(),
+                spent = a.spent.micro(),
+            ));
+            s
+        }
     };
     format!("fn main(note: coin) {{\n{body}}}\n")
 }
