@@ -1,0 +1,163 @@
+/* The engraver's tools, on a height field of n by n pixels. Loaded by relief.py.
+   ridges  raised strokes with their own width left and right; where two meet a crease stays
+   tubes   round bodies lying in or across the plane
+   solids  round cones melted together (hands), seen from the front
+   trace   light: a path tracer for one height field, any camera, clay or metal */
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+typedef float f;
+
+/* p: count points of (x, y, left, right, height); out: smooth maximum; power shapes the top; soft rounds the crease */
+void ridge(f *out, int n, const f *p, int count, f power, f soft, f *dist, f *val) {
+  int X0 = n, X1 = 0, Y0 = n, Y1 = 0;
+  for (int i = 0; i < count; i++) {
+    f w = MAX(p[i * 5 + 2], p[i * 5 + 3]) + 2;
+    X0 = MIN(X0, (int)(p[i * 5] - w)); X1 = MAX(X1, (int)(p[i * 5] + w) + 1); Y0 = MIN(Y0, (int)(p[i * 5 + 1] - w)); Y1 = MAX(Y1, (int)(p[i * 5 + 1] + w) + 1);
+  }
+  X0 = MAX(0, X0); Y0 = MAX(0, Y0); X1 = MIN(n - 1, X1); Y1 = MIN(n - 1, Y1);
+  if (X1 < X0 || Y1 < Y0) return;
+  for (int y = Y0; y <= Y1; y++) for (int x = X0; x <= X1; x++) { dist[y * n + x] = 1e18f; val[y * n + x] = 0; }
+  for (int i = 0; i + 1 < count; i++) {
+    const f *a = p + i * 5, *b = a + 5; f ex = b[0] - a[0], ey = b[1] - a[1], l = ex * ex + ey * ey; if (l < 1e-9f) continue;
+    f w = MAX(MAX(a[2], a[3]), MAX(b[2], b[3])) + 1;
+    int x0 = MAX(X0, (int)(MIN(a[0], b[0]) - w)), x1 = MIN(X1, (int)(MAX(a[0], b[0]) + w) + 1), y0 = MAX(Y0, (int)(MIN(a[1], b[1]) - w)), y1 = MIN(Y1, (int)(MAX(a[1], b[1]) + w) + 1);
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+      f px = x - a[0], py = y - a[1], t = (px * ex + py * ey) / l; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      f qx = px - ex * t, qy = py - ey * t, d = qx * qx + qy * qy; size_t k = (size_t)y * n + x;
+      if (d >= dist[k]) continue;
+      dist[k] = d; f side = ex * py - ey * px > 0 ? a[3] + (b[3] - a[3]) * t : a[2] + (b[2] - a[2]) * t, u = d / (side * side);
+      val[k] = u < 1 ? (a[4] + (b[4] - a[4]) * t) * powf(1 - u, power) : 0;
+    }
+  }
+  for (int y = Y0; y <= Y1; y++) for (int x = X0; x <= X1; x++) {
+    size_t k = (size_t)y * n + x; f v = val[k]; if (v == 0) continue; f o = out[k];
+    if (v < 0) { out[k] = o + v; continue; }
+    f s = soft > 0 ? MAX(0, soft - fabsf(o - v)) / soft : 0; out[k] = MAX(o, v) + s * s * soft * .25f * MIN(1, MIN(o, v) / (soft + 1e-6f));
+  }
+}
+/* p: (x, y, z, r); z is the axis height. Writes the front of the body and its mark where it is in front. */
+void tube(f *h, f *mark, int n, const f *p, int count, f flat, f m) {
+  for (int i = 0; i + 1 < count; i++) {
+    const f *a = p + i * 4, *b = a + 4; f ex = b[0] - a[0], ey = b[1] - a[1], l = ex * ex + ey * ey + 1e-9f, w = MAX(a[3], b[3]) + 1;
+    int x0 = MAX(0, (int)(MIN(a[0], b[0]) - w)), x1 = MIN(n - 1, (int)(MAX(a[0], b[0]) + w) + 1), y0 = MAX(0, (int)(MIN(a[1], b[1]) - w)), y1 = MIN(n - 1, (int)(MAX(a[1], b[1]) + w) + 1);
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+      f t = ((x - a[0]) * ex + (y - a[1]) * ey) / l; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      f qx = x - a[0] - ex * t, qy = y - a[1] - ey * t, r = a[3] + (b[3] - a[3]) * t, u = r * r - qx * qx - qy * qy; if (u <= 0) continue;
+      f z = a[2] + (b[2] - a[2]) * t + flat * sqrtf(u); size_t k = (size_t)y * n + x; if (z > h[k]) { h[k] = z; if (mark) mark[k] = m; }
+    }
+  }
+}
+/* q: count cones of (ax ay az ra  bx by bz rb  k), melted one into the next by k; looks down -z */
+static f cones(const f *q, int c, f x, f y, f z) {
+  f D = 1e9f;
+  for (int i = 0; i < c; i++, q += 9) {
+    f ax = x - q[0], ay = y - q[1], az = z - q[2], bx = q[4] - q[0], by = q[5] - q[1], bz = q[6] - q[2];
+    f t = (ax * bx + ay * by + az * bz) / (bx * bx + by * by + bz * bz + 1e-9f); t = t < 0 ? 0 : t > 1 ? 1 : t;
+    f dx = ax - bx * t, dy = ay - by * t, dz = az - bz * t, d = sqrtf(dx * dx + dy * dy + dz * dz) - (q[3] + (q[7] - q[3]) * t), k = q[8];
+    f h = .5f + .5f * (D - d) / k; h = h < 0 ? 0 : h > 1 ? 1 : h; D = D + (d - D) * h - k * h * (1 - h);
+  }
+  return D;
+}
+void solids(f *h, int n, const f *q, int c, int x0, int y0, int x1, int y1, f top, f bottom) {
+  x0 = MAX(0, x0); y0 = MAX(0, y0); x1 = MIN(n - 1, x1); y1 = MIN(n - 1, y1);
+#pragma omp parallel for schedule(dynamic, 8)
+  for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+    f z = top; int hit = 0;
+    for (int i = 0; i < 160 && z > bottom; i++) { f d = cones(q, c, x, y, z); if (d < .02f) { hit = 1; break; } z -= MAX(d * .8f, .02f); }
+    if (hit && z > h[(size_t)y * n + x]) h[(size_t)y * n + x] = z;
+  }
+}
+
+/* ---- light ------------------------------------------------------------- */
+typedef struct { f x, y, z; } V;
+static V v(f x, f y, f z) { V a = {x, y, z}; return a; }
+static V add(V a, V b) { return v(a.x + b.x, a.y + b.y, a.z + b.z); }
+static V mul(V a, f s) { return v(a.x * s, a.y * s, a.z * s); }
+static f dot(V a, V b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static V unit(V a) { return mul(a, 1 / sqrtf(dot(a, a) + 1e-20f)); }
+static V cross(V a, V b) { return v(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+static f rnd(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return (*s >> 8) * (1.f / 16777216.f); }
+typedef struct { int n, m[3]; const f *h; f *up[3]; f top; } Field;
+static const int CELL[3] = {4, 16, 64};
+static f sample(const Field *F, f x, f y) {
+  int i = (int)x, j = (int)y; if (x < 0 || y < 0 || i >= F->n - 1 || j >= F->n - 1) return -1e9f;
+  f a = x - i, b = y - j; const f *p = F->h + (size_t)j * F->n + i, *q = p + F->n; return (p[0] * (1 - a) + p[1] * a) * (1 - b) + (q[0] * (1 - a) + q[1] * a) * b;
+}
+static int march(const Field *F, V o, V d, f far, V *hit) {
+  f t = 0, n = F->n;
+  if (o.z > F->top) { if (d.z >= 0) return 0; t = (F->top - o.z) / d.z; }
+  f lat = sqrtf(d.x * d.x + d.y * d.y), fine = 1.f / MAX(lat, .25f), last = t;
+  for (int i = 0; i < 4000; i++) {
+    if (t > far) return 0;
+    f x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
+    if (z > F->top + .01f && d.z >= 0) return 0;
+    if (x < 0 || y < 0 || x >= n - 1 || y >= n - 1) {
+      if ((x < 0 && d.x <= 0) || (y < 0 && d.y <= 0) || (x >= n - 1 && d.x >= 0) || (y >= n - 1 && d.y >= 0)) return 0;
+      last = t; t += fine; continue;
+    }
+    int jumped = 0;
+    for (int l = 2; l >= 0; l--) {
+      int c = CELL[l], i = (int)x / c, j = (int)y / c; f mx = F->up[l][(size_t)j * F->m[l] + i];
+      f tx = d.x > 1e-9f ? ((i + 1) * c - x) / d.x : d.x < -1e-9f ? (i * c - x) / d.x : 1e9f, ty = d.y > 1e-9f ? ((j + 1) * c - y) / d.y : d.y < -1e-9f ? (j * c - y) / d.y : 1e9f, e = MIN(tx, ty) + 1e-3f;
+      f low = d.z < 0 ? z + d.z * e : z;
+      if (low > mx) { last = t; t += e; jumped = 1; break; }
+      if (d.z < 0 && z > mx + .001f) { f e2 = (mx - z) / d.z; if (e2 > .01f) { last = t; t += e2; jumped = 1; break; } }
+    }
+    if (jumped) continue;
+    if (z < sample(F, x, y)) {
+      f a = last, b = t; for (int k = 0; k < 10; k++) { f m = (a + b) / 2; if (o.z + d.z * m < sample(F, o.x + d.x * m, o.y + d.y * m)) b = m; else a = m; }
+      if (hit) *hit = v(o.x + d.x * a, o.y + d.y * a, o.z + d.z * a); return 1;
+    }
+    last = t; t += fine * .7f;
+  }
+  return 0;
+}
+static V normal(const Field *F, f x, f y) {
+  int i = MIN(MAX((int)(x), 2), F->n - 4), j = MIN(MAX((int)(y), 2), F->n - 4); f a = x - i, b = y - j, gx[4], gy[4];
+  for (int k = 0; k < 4; k++) {
+    const f *p = F->h + (size_t)(j + (k >> 1)) * F->n + i + (k & 1); int n = F->n;
+#define D(q, s) ((-q[2 * s] + 8 * q[s] - 8 * q[-s] + q[-2 * s]) / 12)
+    gx[k] = D(p, 1) ; gy[k] = D(p, n);
+  }
+  f u = (gx[0] * (1 - a) + gx[1] * a) * (1 - b) + (gx[2] * (1 - a) + gx[3] * a) * b, w = (gy[0] * (1 - a) + gy[1] * a) * (1 - b) + (gy[2] * (1 - a) + gy[3] * a) * b;
+  return unit(v(-u, -w, 1));
+}
+static void basis(V n, V *a, V *b) { *a = unit(fabsf(n.x) > .5f ? cross(n, v(0, 1, 0)) : cross(n, v(1, 0, 0))); *b = cross(n, *a); }
+/* lights: count of (x y z  radius  r g b); a light is a disc facing the middle; sky: r g b.
+   mark: 0 is the empty hood (black), 1 clay. cam: position, aim, up, tan of half the view (negative: parallel, half width). */
+void trace(const f *h, const f *mark, int n, const f *cam, const f *lights, int nl, const f *sky, f clay, f *rgb, int w, int H, int spp, uint32_t seed) {
+  Field F = {n}; F.h = h; F.top = -1e9f;
+  for (size_t i = 0; i < (size_t)n * n; i++) F.top = MAX(F.top, h[i]);
+  for (int l = 0; l < 3; l++) {
+    int c = CELL[l], m = F.m[l] = n / c + 1; F.up[l] = malloc((size_t)m * m * sizeof(f)); for (int i = 0; i < m * m; i++) F.up[l][i] = -1e9f;
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { f z = h[(size_t)y * n + x]; for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) { int i = MAX(0, x - a) / c, j = MAX(0, y - b) / c; f *q = F.up[l] + (size_t)j * m + i; if (z > *q) *q = z; } }
+  }
+  V eye = v(cam[0], cam[1], cam[2]), aim = v(cam[3], cam[4], cam[5]), fw = unit(add(aim, mul(eye, -1))), rt = unit(cross(v(cam[6], cam[7], cam[8]), fw)), up = cross(fw, rt); f half = cam[9]; f mid = n * .5f;
+  /* y points down on the picture, so 'up' given as (0,-1,0) */
+#pragma omp parallel for schedule(dynamic, 4)
+  for (int j = 0; j < H; j++) for (int i = 0; i < w; i++) {
+    uint32_t s = (uint32_t)(i * 73856093u ^ j * 19349663u ^ seed * 83492791u) | 1; for (int k = 0; k < 4; k++) rnd(&s); f R = 0, G = 0, B = 0;
+    for (int q = 0; q < spp; q++) {
+      f u = ((i + rnd(&s)) / w - .5f) * 2, t = (.5f - (j + rnd(&s)) / H) * 2 * H / w; V o, d;
+      if (half < 0) { o = add(eye, add(mul(rt, -u * half), mul(up, -t * half))); d = fw; } else { o = eye; d = unit(add(fw, add(mul(rt, u * half), mul(up, t * half)))); }
+      f tr = 1;
+      for (int b = 0; b < 3; b++) {
+        V p; if (!march(&F, o, d, 1e6f, &p)) { if (b) { R += tr * sky[0]; G += tr * sky[1]; B += tr * sky[2]; } else { R += .012f; G += .012f; B += .013f; } break; }
+        int mx = MIN(n - 1, MAX(0, (int)(p.x + .5f))), my = MIN(n - 1, MAX(0, (int)(p.y + .5f))); if (mark && mark[(size_t)my * n + mx] < .5f) break;
+        V N = normal(&F, p.x, p.y); if (dot(N, d) > 0) N = unit(add(N, mul(d, -1.02f * dot(N, d)))); tr *= clay; o = add(p, mul(N, .15f)); o.z += .05f;
+        for (int l = 0; l < nl; l++) {
+          const f *L = lights + l * 7; V c = v(L[0], L[1], L[2]), ax = unit(add(v(mid, mid, 0), mul(c, -1))), e1, e2; basis(ax, &e1, &e2); f r = L[3] * sqrtf(rnd(&s)), a = 6.2831853f * rnd(&s);
+          V q2 = add(c, add(mul(e1, r * cosf(a)), mul(e2, r * sinf(a)))), D2 = add(q2, mul(o, -1)); f d2 = dot(D2, D2), len = sqrtf(d2); D2 = mul(D2, 1 / len); f nd = dot(N, D2); if (nd <= 0) continue;
+          if (march(&F, o, D2, len, 0)) continue; f e = tr * nd * dot(D2, mul(ax, -1)) / d2; R += e * L[4]; G += e * L[5]; B += e * L[6];
+        }
+        V e1, e2; basis(N, &e1, &e2); f r = sqrtf(rnd(&s)), a = 6.2831853f * rnd(&s); d = unit(add(add(mul(e1, r * cosf(a)), mul(e2, r * sinf(a))), mul(N, sqrtf(MAX(0, 1 - r * r)))));
+      }
+    }
+    f *c = rgb + ((size_t)j * w + i) * 3; c[0] = R / spp; c[1] = G / spp; c[2] = B / spp;
+  }
+  for (int l = 0; l < 3; l++) free(F.up[l]);
+}
