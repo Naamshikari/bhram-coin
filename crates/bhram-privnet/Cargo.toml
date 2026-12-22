@@ -12,9 +12,9 @@ workspace = true
 [features]
 default = []
 # Tor inside the program (Arti). About 250 more crates.
-tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-proto", "dep:futures", "dep:rustls", "dep:async-trait"]
+tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-proto", "dep:futures", "dep:rustls", "dep:safelog"]
 # The Nym mixnet inside the program. About 400 more crates.
-nym = ["dep:nym-sdk", "dep:nym-client-core-gateways-storage", "dep:async-trait"]
+nym = ["dep:nym-sdk", "dep:nym-client-core", "dep:nym-client-core-gateways-storage", "dep:nym-gateway-requests", "dep:async-trait"]
 # For nodes: answer visitors that come through Tor or Nym.
 host = ["dep:axum", "dep:tower-service", "hyper/server"]
 
@@ -30,10 +30,13 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # Without "credentials" and "fs-storage": those bring a second SQLite,
 # which cannot be linked into one program with Arti's.
+nym-client-core = { version = "=4.0.0", default-features = false, optional = true }
 nym-client-core-gateways-storage = { version = "=4.0.0", optional = true }
+nym-gateway-requests = { version = "=4.0.0", optional = true }
 nym-sdk = { version = "=4.0.0", default-features = false, features = ["stream", "tls-ring"], optional = true }
 # aws-lc-rs because it offers the hybrid post-quantum key exchange.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
+safelog = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha3 = "0.10"
