@@ -47,6 +47,8 @@ pub enum SigPurpose {
     Precommit,
     /// Peer network handshake.
     Handshake,
+    /// Offline cash: hops, invitations, session messages.
+    Offline,
 }
 impl SigPurpose {
     fn tag(self) -> &'static str {
@@ -56,6 +58,7 @@ impl SigPurpose {
             Self::Prevote => "sign/prevote",
             Self::Precommit => "sign/precommit",
             Self::Handshake => "sign/handshake",
+            Self::Offline => "sign/offline",
         }
     }
 }
