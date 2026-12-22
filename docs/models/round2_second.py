@@ -12,7 +12,7 @@ europe = np.array([9.5,4,.7,8.7,67,0,.2,3.8,5.4,.7], float); europe /= europe.su
 def ln(med, p99, size=1): return med*np.exp(rng.standard_normal(size)*np.log(p99/med)/2.326)
 J = lambda size: ln(1.03, 1.4, size)                       # [a] queues on long lines
 NAMES = ['tap proof', 'phone to stream', 'wait for the list', 'spread, 2 hops', 'check, write down', 'wait to vote', 'votes travel', 'count, pick pages', 'to the members, pages', 'wait to confirm', 'confirmations travel', 'count, pick pages', 'to the phone, check']
-def run(spread=world, trials=1500, M=1500, silent=.05, target=.80, vote=100., lst=20., home=(6,40), phone=(18,110), tap=(80,200), down=60., hops=1, rounds=2, pages=487, cpu=1.0, retry=0.):
+def run(spread=world, trials=1500, M=1500, silent=.05, target=.80, vote=100., lst=20., home=(6,40), phone=(18,110), tap=(80,200), down=60., hops=1, rounds=2, pages=487, cpu=1.0, retry=0., heavy=0., line=20.):
     tot, parts = [], []
     for _ in range(trials):
         p = rng.choice(n, p=world); reg = rng.choice(n, size=M, p=spread); H = lambda: ln(*home, M)
@@ -23,7 +23,8 @@ def run(spread=world, trials=1500, M=1500, silent=.05, target=.80, vote=100., ls
             parts_.append(float(np.median(name_at))-start); return float(np.median(name_at))
         parts_ = list(s); base = t
         got = t + D[p, reg]*J(M) + hops*H() + H() + 8; m = stage(got, base)      # list in coded pieces through relays
-        w = got + ln(2, 12, M) + 1; m = stage(w, m)                              # check two slips, write to disk
+        got = got + heavy*8*1.35/ln(line, line/4, M) if heavy else got   # heavy: KB every member must have before he signs
+        w = got + ln(2, 12, M) + 1 + (30 if heavy else 0); m = stage(w, m)                              # check two slips, write to disk
         v = w + rng.uniform(0, vote, M); m = stage(v, m)
         def collect(v, at):                                # votes to the collectors of region `at`, checked there, sums to the counter
             return q(v + H() + D[reg, at]*J(M) + H() + 15*cpu) + 6
@@ -78,3 +79,7 @@ if __name__ == '__main__':
     show("   one stream in ten is dead, two asked at once (both dead: 1 in 100)", retry=1/100, **o)
     show("   slow phone: proof 200 ms, 15 Mbit/s", tap=(200,500), down=15., **o)
     show("   slow phone, count stops at 90%", tap=(200,500), down=15., target=.90, pages=296, **o)
+    print("Private payment with both proofs (158 + 135 KB) shown at the tap, every member reads and checks them")
+    show("   members with 20 Mbit/s", heavy=293., **o)
+    show("   members with 100 Mbit/s", heavy=293., line=100., **o)
+    show("   first proof sent and checked before the tap, 20 Mbit/s", heavy=135., **o)
