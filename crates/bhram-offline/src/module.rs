@@ -315,13 +315,38 @@ impl<T: Encode + Decode> Field for Option<T> {
         r.option()
     }
 }
-record!(Account { opened_ms, free, issued });
-record!(Device { owner, chip, attested_ms });
+record!(Account {
+    opened_ms,
+    free,
+    issued
+});
+record!(Device {
+    owner,
+    chip,
+    attested_ms
+});
 record!(LotState {
-    bond, value, pool, contested, closed, settle_ms, leaves, live, hops, paying, cleaned
+    bond,
+    value,
+    pool,
+    contested,
+    closed,
+    settle_ms,
+    leaves,
+    live,
+    hops,
+    paying,
+    cleaned
 });
 record!(Paying { share, next });
-record!(Leaf { holder, index, payout, claimed, live, paid });
+record!(Leaf {
+    holder,
+    index,
+    payout,
+    claimed,
+    live,
+    paid
+});
 
 fn key(what: &str, parts: &[&[u8]]) -> Hash32 {
     Hash32(tagged_hash(&["offline/key/", what].concat(), parts))
@@ -610,7 +635,11 @@ impl Offline {
             issued_ms: now,
             beacon: Hash32(tagged_hash(
                 "offline/beacon",
-                &[&h.genesis().0, &h.height().to_le_bytes(), &now.to_le_bytes()],
+                &[
+                    &h.genesis().0,
+                    &h.height().to_le_bytes(),
+                    &now.to_le_bytes(),
+                ],
             )),
             ladder: *ladder,
         };
@@ -995,9 +1024,7 @@ impl Offline {
             self.credit(h, &l.owner, s.value)?;
             s.value = Amount::ZERO;
         }
-        let release = self
-            .params
-            .release(l.issued_ms, l.kind == LotKind::Relay);
+        let release = self.params.release(l.issued_ms, l.kind == LotKind::Relay);
         if now < release || s.settle_ms != 0 {
             if s.settle_ms == 0 && now >= self.params.deadline(l.issued_ms) {
                 // Paid late: the release event may have passed already.

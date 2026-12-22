@@ -173,12 +173,7 @@ pub fn google_roots() -> Result<Vec<[u8; 32]>> {
 }
 
 impl AndroidApp {
-    pub fn check(
-        &self,
-        chain: &[Vec<u8>],
-        challenge: &[u8; 32],
-        now_ms: u64,
-    ) -> Result<ChipKey> {
+    pub fn check(&self, chain: &[Vec<u8>], challenge: &[u8; 32], now_ms: u64) -> Result<ChipKey> {
         self.check_with_roots(chain, challenge, now_ms, &google_roots()?)
     }
     /// For tests, which cannot sign as Google.
@@ -252,9 +247,7 @@ impl AndroidApp {
         let app = d.software.application.as_ref().or(hw.application.as_ref());
         let (packages, signers) = application(app.ok_or(bad("no app named"))?)?;
         let ours = match packages.as_slice() {
-            [(name, version)] => {
-                name == self.package.as_bytes() && *version >= self.min_version
-            }
+            [(name, version)] => name == self.package.as_bytes() && *version >= self.min_version,
             _ => false,
         };
         let signed = !signers.is_empty()

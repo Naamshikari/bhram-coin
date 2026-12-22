@@ -152,7 +152,9 @@ pub fn pin(spki: &[u8]) -> [u8; 32] {
 pub fn check_path(chain: &[Cert], roots: &[[u8; 32]], now_ms: u64) -> Result<()> {
     let root = chain.last().ok_or(BAD)?;
     if !roots.contains(&pin(&root.spki()?)) {
-        return Err(Error::Attest("the certificate chain ends in an unknown root"));
+        return Err(Error::Attest(
+            "the certificate chain ends in an unknown root",
+        ));
     }
     if chain.iter().any(|c| !c.valid_at(now_ms)) {
         return Err(Error::Attest("a certificate has expired"));

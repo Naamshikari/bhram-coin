@@ -183,7 +183,10 @@ impl Journal {
         flags: &FlagStore,
     ) -> Result<Chain> {
         clock.check_fresh(p)?;
-        ensure(held.hops.len() < MAX_HOPS, "the note changed hands too often")?;
+        ensure(
+            held.hops.len() < MAX_HOPS,
+            "the note changed hands too often",
+        )?;
         let chain = verify_held(p, genesis, held, anchor)?;
         ensure(chain.holder == *giver, "the giver does not hold this note")?;
         self.check_known(p, clock, held, &chain, flags)?;
@@ -308,9 +311,8 @@ impl Journal {
     /// Note issue times are not in the signed list, so it is pruned by
     /// the caller's knowledge: pass every note issued before the cutoff.
     pub fn prune(&mut self, now_ms: u64, issued_ms_of: impl Fn(&Hash32) -> Option<u64>) {
-        let old = |note: &Hash32| {
-            issued_ms_of(note).is_some_and(|t| now_ms.saturating_sub(t) > KEEP_MS)
-        };
+        let old =
+            |note: &Hash32| issued_ms_of(note).is_some_and(|t| now_ms.saturating_sub(t) > KEEP_MS);
         self.signed.retain(|(n, _), _| !old(n));
         self.held
             .retain(|_, (_, t)| now_ms.saturating_sub(*t) <= KEEP_MS);

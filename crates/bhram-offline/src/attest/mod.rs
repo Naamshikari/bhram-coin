@@ -52,11 +52,10 @@ impl Subject {
         )
     }
     fn any_challenge(&self, ok: impl Fn(&[u8; 32]) -> Result<ChipKey>) -> Result<ChipKey> {
-        ok(&self.challenge(self.epoch))
-            .or_else(|e| match self.epoch.checked_sub(1) {
-                Some(last) => ok(&self.challenge(last)),
-                None => Err(e),
-            })
+        ok(&self.challenge(self.epoch)).or_else(|e| match self.epoch.checked_sub(1) {
+            Some(last) => ok(&self.challenge(last)),
+            None => Err(e),
+        })
     }
 }
 

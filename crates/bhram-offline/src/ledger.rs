@@ -130,22 +130,76 @@ impl Decode for Certificate {
     }
 }
 
+/// Shows an offline phone the next validator set: the old set signed the
+/// header that names it. The giver sends it when the set changed since
+/// the receiver's last sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handover {
+    pub header: BlockHeader,
+    pub commit: Commit,
+    pub next: ValidatorSet,
+}
+impl Encode for Handover {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.header.encode(o);
+        self.commit.encode(o);
+        self.next.encode(o);
+    }
+}
+impl Decode for Handover {
+    const MAX_BYTES: usize = 2 * crate::params::MAX_LOT_PROOF_BYTES;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            header: Decode::decode(r)?,
+            commit: Decode::decode(r)?,
+            next: Decode::decode(r)?,
+        })
+    }
+}
+
+/// Most validator sets a phone keeps.
+pub const MAX_SETS: usize = 4;
+
 /// Checks certificates against the validator sets the phone learned at
-/// its last sync. When the network's set has changed since, a newer
-/// certificate is refused: the phone must go online first.
+/// its last sync, and those handed over since.
 pub struct KnownValidators {
     pub genesis: GenesisHash,
     pub sets: Vec<ValidatorSet>,
 }
+impl KnownValidators {
+    /// Take the next set from another phone.
+    pub fn learn(&mut self, h: &Handover) -> Result<()> {
+        ensure(
+            h.header.next_validators == h.next.hash(),
+            "the header names another validator set",
+        )?;
+        self.check_final(&h.header, &h.commit)?;
+        if !self.sets.contains(&h.next) {
+            if self.sets.len() >= MAX_SETS {
+                self.sets.remove(0);
+            }
+            self.sets.push(h.next.clone());
+        }
+        Ok(())
+    }
+    fn check_final(&self, header: &BlockHeader, commit: &Commit) -> Result<()> {
+        ensure(
+            header.genesis == self.genesis
+                && commit.block == header.hash()
+                && commit.height == header.height,
+            "the certificate does not fit together",
+        )?;
+        ensure(
+            self.sets
+                .iter()
+                .any(|s| s.verify_commit(&self.genesis, commit).is_ok()),
+            "not signed by the validators this phone knows",
+        )
+    }
+}
 impl Anchor for KnownValidators {
     fn check(&self, p: &ProvenLot) -> Result<()> {
         let c = Certificate::from_bytes(&p.proof)?;
-        ensure(
-            c.header.genesis == self.genesis
-                && c.commit.block == c.header.hash()
-                && c.commit.height == c.header.height,
-            "the certificate does not fit together",
-        )?;
         ensure(
             c.record.module == ModuleId::Offline
                 && c.record.key == lot_key(&p.lot.id)
@@ -153,11 +207,6 @@ impl Anchor for KnownValidators {
             "the certificate is about another bond",
         )?;
         c.record.verify(&c.header.state_root).map_err(down)?;
-        ensure(
-            self.sets
-                .iter()
-                .any(|s| s.verify_commit(&self.genesis, &c.commit).is_ok()),
-            "not signed by the validators this phone knows",
-        )
+        self.check_final(&c.header, &c.commit)
     }
 }

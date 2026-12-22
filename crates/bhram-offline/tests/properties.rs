@@ -16,11 +16,23 @@ const NOTES: usize = 2;
 enum Act {
     /// Holder of a random history gives it to somebody. `cheat`: even if
     /// he gave it away before.
-    Give { from: usize, to: usize, cheat: bool },
+    Give {
+        from: usize,
+        to: usize,
+        cheat: bool,
+    },
     /// Shown on chain, claimed by the holder or only shown by somebody.
-    Show { which: usize, claim: bool, cheat: bool },
-    Proof { which: usize },
-    Wait { minutes: u64 },
+    Show {
+        which: usize,
+        claim: bool,
+        cheat: bool,
+    },
+    Proof {
+        which: usize,
+    },
+    Wait {
+        minutes: u64,
+    },
 }
 fn act() -> impl Strategy<Value = Act> {
     prop_oneof![
@@ -33,7 +45,9 @@ fn act() -> impl Strategy<Value = Act> {
 
 fn story(acts: Vec<Act>) {
     let mut w = World::new(Params::V1);
-    let people: Vec<Phone> = (0..PEOPLE).map(|i| Phone::new(i as u64, i % 2 == 0)).collect();
+    let people: Vec<Phone> = (0..PEOPLE)
+        .map(|i| Phone::new(i as u64, i % 2 == 0))
+        .collect();
     for p in &people {
         w.join(p, bhr(1000));
         w.fund(&p.owner, bhr(1000));
@@ -47,7 +61,12 @@ fn story(acts: Vec<Act>) {
             lots.push(w.issue(p, LotKind::Note, bhr(20), i as u64).unwrap());
         }
         for n in 0..NOTES {
-            relays.push((i, n, w.issue(p, LotKind::Relay, bhr(20), (100 + i * 10 + n) as u64).unwrap()));
+            relays.push((
+                i,
+                n,
+                w.issue(p, LotKind::Relay, bhr(20), (100 + i * 10 + n) as u64)
+                    .unwrap(),
+            ));
         }
     }
     let find = |id: &Hash32| relays.iter().map(|(_, _, l)| l).find(|l| l.id == *id);
@@ -56,7 +75,8 @@ fn story(acts: Vec<Act>) {
     let mut field: Vec<(usize, Vec<SignedHop>)> = (0..NOTES).map(|n| (n, vec![])).collect();
     // What each phone signed: receivers by note and index.
     let mut signed: BTreeMap<(usize, usize, u8), BTreeSet<OwnerCommit>> = BTreeMap::new();
-    let chain = |f: &(usize, Vec<SignedHop>)| verify_chain(&Params::V1, &GENESIS, &lots[f.0], &f.1, find);
+    let chain =
+        |f: &(usize, Vec<SignedHop>)| verify_chain(&Params::V1, &GENESIS, &lots[f.0], &f.1, find);
     let mut nonce = 0;
     for a in acts {
         nonce += 1;
@@ -86,7 +106,16 @@ fn story(acts: Vec<Act>) {
                 if w.host.time_ms - lot.issued_ms > 5 * HOUR {
                     continue;
                 }
-                let hop = steal_sign(&people[me], &at, &lots[n], lot, secret, to, nonce, w.host.time_ms);
+                let hop = steal_sign(
+                    &people[me],
+                    &at,
+                    &lots[n],
+                    lot,
+                    secret,
+                    to,
+                    nonce,
+                    w.host.time_ms,
+                );
                 let mut g = f.clone();
                 g.1.push(hop);
                 if chain(&g).is_err() {
@@ -95,11 +124,18 @@ fn story(acts: Vec<Act>) {
                 mine.insert(to);
                 field.push(g);
             }
-            Act::Show { which, claim, cheat } => {
+            Act::Show {
+                which,
+                claim,
+                cheat,
+            } => {
                 let f = field[which % field.len()].clone();
                 let at = chain(&f).unwrap();
                 let me = who(&at.holder);
-                let the_chain = Target::Redeem { payout: people[me].owner }.receiver();
+                let the_chain = Target::Redeem {
+                    payout: people[me].owner,
+                }
+                .receiver();
                 let mine = signed.entry((me, f.0, at.next)).or_default();
                 let fair = mine.is_empty() || mine.contains(&the_chain);
                 let claim = (claim && (fair || cheat)).then(|| {
@@ -114,10 +150,16 @@ fn story(acts: Vec<Act>) {
                     let i = a.1.iter().zip(&b.1).position(|(x, y)| {
                         x.signer() == y.signer() && x.hop.to.receiver() != y.hop.to.receiver()
                     })?;
-                    Some((a.1[..i].to_vec(), CopyProof::new(a.1[i].clone(), b.1[i].clone()).unwrap()))
+                    Some((
+                        a.1[..i].to_vec(),
+                        CopyProof::new(a.1[i].clone(), b.1[i].clone()).unwrap(),
+                    ))
                 });
                 if let Some((history, proof)) = hit {
-                    let call = Call::CopyProof { proof: Box::new(proof), history };
+                    let call = Call::CopyProof {
+                        proof: Box::new(proof),
+                        history,
+                    };
                     let _ = w.run(&[], &people[0].owner, &call);
                 }
             }
@@ -128,17 +170,37 @@ fn story(acts: Vec<Act>) {
     w.wait(300 * HOUR);
     assert_eq!(w.host.total(), all, "conservation");
     // Only cheats are ever flagged.
-    let cheats: BTreeSet<usize> = signed.iter().filter(|(_, r)| r.len() > 1).map(|((p, _, _), _)| *p).collect();
+    let cheats: BTreeSet<usize> = signed
+        .iter()
+        .filter(|(_, r)| r.len() > 1)
+        .map(|((p, _, _), _)| *p)
+        .collect();
     for (i, p) in people.iter().enumerate() {
         assert_eq!(w.flagged(&p.owner), w.flagged(&p.id()));
-        assert!(!w.flagged(&p.id()) || cheats.contains(&i), "an honest phone was flagged");
-        let free = module::account(&w.host, &p.owner).unwrap().unwrap().free.micro();
+        assert!(
+            !w.flagged(&p.id()) || cheats.contains(&i),
+            "an honest phone was flagged"
+        );
+        let free = module::account(&w.host, &p.owner)
+            .unwrap()
+            .unwrap()
+            .free
+            .micro();
         if !cheats.contains(&i) {
             assert!(free >= bhr(1000).micro(), "an honest bond was cut");
         }
     }
     // Every bond and note is resolved: only free deposits are left.
-    let free: u64 = people.iter().map(|p| module::account(&w.host, &p.owner).unwrap().unwrap().free.micro()).sum();
+    let free: u64 = people
+        .iter()
+        .map(|p| {
+            module::account(&w.host, &p.owner)
+                .unwrap()
+                .unwrap()
+                .free
+                .micro()
+        })
+        .sum();
     assert_eq!(w.host.bucket, free);
     for l in &lots {
         assert!(module::lot(&w.host, &l.id).unwrap().is_none());
@@ -160,10 +222,13 @@ fn payout_bound(copies: usize, names: usize) {
             w.wait(3 * HOUR);
         }
         let to = OwnerCommit([i as u8 + 1; 32]);
-        w.redeem(&n.id, &[steal_sign(&a, &at, &n, &n, 1, to, 1, now)], None).unwrap();
+        w.redeem(&n.id, &[steal_sign(&a, &at, &n, &n, 1, to, 1, now)], None)
+            .unwrap();
     }
     w.wait(100 * HOUR);
-    let paid: u64 = (0..copies + names).map(|i| w.balance(&OwnerCommit([i as u8 + 1; 32]))).sum();
+    let paid: u64 = (0..copies + names)
+        .map(|i| w.balance(&OwnerCommit([i as u8 + 1; 32])))
+        .sum();
     let bound = if copies + names > 1 { bhr(50) } else { bhr(25) };
     assert!(paid <= bound.micro());
 }
@@ -210,18 +275,43 @@ fn seeds() -> &'static Vec<Vec<u8>> {
         let at = chain_of(&n, &[], &[]);
         let x = steal_sign(&a, &at, &n, &n, 1, OwnerCommit([1; 32]), 1, w.host.time_ms);
         let y = steal_sign(&a, &at, &n, &n, 1, OwnerCommit([2; 32]), 1, w.host.time_ms);
-        let lot = ProvenLot { lot: n.clone(), proof: vec![1; 50] };
+        let lot = ProvenLot {
+            lot: n.clone(),
+            proof: vec![1; 50],
+        };
         let proof = CopyProof::new(x.clone(), y).unwrap();
-        let held = HeldNote { note: lot.clone(), hops: vec![x.clone()], relays: vec![] };
+        let held = HeldNote {
+            note: lot.clone(),
+            hops: vec![x.clone()],
+            relays: vec![],
+        };
         let mut all = vec![
             n.to_bytes(),
             x.to_bytes(),
             proof.to_bytes(),
-            Flag { proof: proof.clone(), lot }.to_bytes(),
+            Flag {
+                proof: proof.clone(),
+                lot,
+            }
+            .to_bytes(),
             held.to_bytes(),
-            Message::Offer { held: Box::new(held), relay: None, warned: true }.to_bytes(),
-            Call::CopyProof { proof: Box::new(proof), history: vec![] }.body(),
-            Call::Redeem { note: n.id, hops: vec![x.clone()], claim: Some(Box::new(x)) }.body(),
+            Message::Offer {
+                held: Box::new(held),
+                relay: None,
+                warned: true,
+            }
+            .to_bytes(),
+            Call::CopyProof {
+                proof: Box::new(proof),
+                history: vec![],
+            }
+            .body(),
+            Call::Redeem {
+                note: n.id,
+                hops: vec![x.clone()],
+                claim: Some(Box::new(x)),
+            }
+            .body(),
         ];
         for l in include_str!("data/android-made-up.txt").lines().take(4) {
             all.push(bhram_core::hash::from_hex(l.split_once(' ').unwrap().1, 9999).unwrap());

@@ -323,7 +323,12 @@ impl World {
             })
             .collect()
     }
-    pub fn redeem(&mut self, note: &Hash32, hops: &[SignedHop], claim: Option<SignedHop>) -> Result<()> {
+    pub fn redeem(
+        &mut self,
+        note: &Hash32,
+        hops: &[SignedHop],
+        claim: Option<SignedHop>,
+    ) -> Result<()> {
         let nobody = OwnerCommit([1; 32]);
         self.run(
             &[],

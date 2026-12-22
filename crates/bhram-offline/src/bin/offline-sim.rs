@@ -29,7 +29,10 @@ struct Outcome {
 fn formula(p: &Params, tier: Tier, value: u64, k: u64, s: Option<u64>) -> Outcome {
     let t = p.tier(tier);
     let v = i128::from(value);
-    let (bond, penalty) = (v * i128::from(t.bond_ratio), v * i128::from(t.penalty_ratio));
+    let (bond, penalty) = (
+        v * i128::from(t.bond_ratio),
+        v * i128::from(t.penalty_ratio),
+    );
     let pot = v + bond - penalty;
     let k = i128::from(k);
     let (own, real) = match s {
@@ -42,7 +45,10 @@ fn formula(p: &Params, tier: Tier, value: u64, k: u64, s: Option<u64>) -> Outcom
     };
     // One receiver is no copy: he is paid the note, the bond returns.
     if k + i128::from(s.unwrap_or(2)) <= 1 {
-        return Outcome { gang: k * v - v, victims_lost: 0 };
+        return Outcome {
+            gang: k * v - v,
+            victims_lost: 0,
+        };
     }
     Outcome {
         gang: k * v + own - v - bond,
@@ -63,7 +69,8 @@ fn ledger(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outc
     let start = w.host.total();
     let note = w.issue(&thief, LotKind::Note, v, 1).unwrap();
     let from = chain_of(&note, &[], &[]);
-    let name = |i: u64| bhram_core::OwnerCommit(bhram_core::hash::tagged_hash("sim", &[&i.to_le_bytes()]));
+    let name =
+        |i: u64| bhram_core::OwnerCommit(bhram_core::hash::tagged_hash("sim", &[&i.to_le_bytes()]));
     let now = w.host.time_ms;
     let give = |w: &mut World, i: u64| {
         let hop = steal_sign(&thief, &from, &note, &note, 1, name(i), i, now);
@@ -83,7 +90,10 @@ fn ledger(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outc
     w.wait(72 * HOUR);
     assert_eq!(w.host.total(), start, "money appeared or vanished");
     let got = |i| i128::from(w.balance(&name(i)));
-    let free = module::account(&w.host, &thief.owner).unwrap().unwrap().free;
+    let free = module::account(&w.host, &thief.owner)
+        .unwrap()
+        .unwrap()
+        .free;
     let own: i128 = (0..s).map(|i| got(1_000_000 + i)).sum();
     let real: i128 = (0..k).map(got).sum();
     let goods = i128::from(k) * i128::from(value);
@@ -115,14 +125,31 @@ fn copies(p: &Params) {
         let (pa, pb) = (f(Tier::Plain, Some(0)), f(Tier::Plain, None));
         println!(
             "{k:>6} | {:>12} | {:>8} | {:>8} | {:>12} | {:>8} | {:>8}",
-            show(ca.gang), show(cb.gang), show(cb.victims_lost),
-            show(pa.gang), show(pb.gang), show(pb.victims_lost)
+            show(ca.gang),
+            show(cb.gang),
+            show(cb.victims_lost),
+            show(pa.gang),
+            show(pb.gang),
+            show(pb.victims_lost)
         );
     }
     println!("\nLEDGER AGAINST FORMULA (real rules, real signatures)");
     for tier in [Tier::Chip, Tier::Plain] {
         let v = p.tier(tier).limit;
-        for (k, s) in [(1, 0), (2, 0), (3, 0), (4, 0), (6, 0), (1, 30), (2, 30), (3, 30), (5, 30), (64, 30), (1000, 0), (20, 1000)] {
+        for (k, s) in [
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (6, 0),
+            (1, 30),
+            (2, 30),
+            (3, 30),
+            (5, 30),
+            (64, 30),
+            (1000, 0),
+            (20, 1000),
+        ] {
             let real = ledger(p, tier, v, k, s, 0);
             // The ledger keeps at most MAX_LEAVES claims.
             let seen = (k + s).min(u64::from(MAX_LEAVES));
@@ -130,7 +157,11 @@ fn copies(p: &Params) {
             let extra = i128::from(k + s - seen) * i128::from(v);
             let want = f.gang + extra;
             let dust = (real.gang - want).abs();
-            println!("  {tier:?} k={k} names={s}: ledger {} formula {}", show(real.gang), show(want));
+            println!(
+                "  {tier:?} k={k} names={s}: ledger {} formula {}",
+                show(real.gang),
+                show(want)
+            );
             assert!(dust <= 2_000, "ledger and formula differ by {dust}");
         }
     }
@@ -193,14 +224,20 @@ fn main() {
         let v = p.tier(tier).limit;
         for s in [2u64, 10, 200] {
             let r = ledger(&p, tier, v, 0, s, 0);
-            println!("  farming compensation, {tier:?}, {s} own names, nobody real: {}", show(r.gang));
+            println!(
+                "  farming compensation, {tier:?}, {s} own names, nobody real: {}",
+                show(r.gang)
+            );
             assert!(r.gang < 0);
         }
     }
     let whole = i128::from(p.chip.limit) * i128::from(1 + p.chip.bond_ratio);
     for apr in [10i128, 100] {
         let cost = whole * apr * 36 / (100 * 8_760);
-        println!("  borrowed bond, chip, {apr}% a year for 36 h: costs {:.2} more; it changes nothing", cost as f64 / 1e6);
+        println!(
+            "  borrowed bond, chip, {apr}% a year for 36 h: costs {:.2} more; it changes nothing",
+            cost as f64 / 1e6
+        );
     }
     println!("  borrower runs away with the loan unpaid: gang keeps k notes, the lender loses 400");
     println!("  insurance drain: 0. The pool only receives. By the owner's own bound (paid out");
@@ -212,19 +249,30 @@ fn main() {
     );
     let late = ledger(&p, Tier::Chip, p.chip.limit, 3, 0, 1);
     println!("  late victims: 3 copies, one comes online after the payout and gets nothing;");
-    println!("    victims miss {} together (on time: {})", show(late.victims_lost), show(formula(&p, Tier::Chip, p.chip.limit, 3, Some(0)).victims_lost));
+    println!(
+        "    victims miss {} together (on time: {})",
+        show(late.victims_lost),
+        show(formula(&p, Tier::Chip, p.chip.limit, 3, Some(0)).victims_lost)
+    );
 
     println!("\nCLOSED AREA, 300 shops, thief visits 60 an hour, 1 hour, mean of 200 runs");
     for m in [0u64, 1, 4, 12, 30] {
         let sum: u64 = (0..200).map(|i| town(300, 60, m, 7 + i * 1_001)).sum();
-        println!("  each shop meets {m:>2} others an hour: {:.1} victims", sum as f64 / 200.0);
+        println!(
+            "  each shop meets {m:>2} others an hour: {:.1} victims",
+            sum as f64 / 200.0
+        );
     }
 
     println!("\nNO-CHIP LIMIT: 25 (proposed) against 100");
     println!("     k | gang at 25 | gang at 100 | worst loss of one receiver");
     for k in [4u64, 5, 10, 20, 100] {
         let g = |v: u64| formula(&p, Tier::Plain, v * MICRO_PER_BHRAM, k, None).gang;
-        println!("{k:>6} | {:>10} | {:>11} | 25 against 100", show(g(25)), show(g(100)));
+        println!(
+            "{k:>6} | {:>10} | {:>11} | 25 against 100",
+            show(g(25)),
+            show(g(100))
+        );
     }
     println!("  25 does not move the break-even; it makes every victim's loss and the gain per");
     println!("  victim four times smaller, and an honest user locks 125 instead of 500 for 36 h.");
@@ -241,14 +289,27 @@ fn main() {
     for r in [10u64, 20, 50] {
         let mut q = p;
         (q.chip.bond_ratio, q.chip.penalty_ratio) = (r, r - 1);
-        println!("  B. bond {r} times: profit starts at {} victims; an honest 100 note locks {}", first_profit(&q, Tier::Chip, true), (r + 1) * 100);
+        println!(
+            "  B. bond {r} times: profit starts at {} victims; an honest 100 note locks {}",
+            first_profit(&q, Tier::Chip, true),
+            (r + 1) * 100
+        );
     }
     println!("  C. note names its possible receivers when it is issued online, at most as many as");
-    println!("     the penalty has notes (chip {}, plain {}): then k cannot be larger and", p.chip.penalty_ratio, p.plain.penalty_ratio);
+    println!(
+        "     the penalty has notes (chip {}, plain {}): then k cannot be larger and",
+        p.chip.penalty_ratio, p.plain.penalty_ratio
+    );
     for tier in [Tier::Chip, Tier::Plain] {
         let m = p.tier(tier).penalty_ratio;
-        let best = (1..=m).map(|k| formula(&p, tier, p.tier(tier).limit, k, None).gang).max().unwrap();
-        println!("     the best gain is {} for {tier:?}. This closes it for any thief.", show(best));
+        let best = (1..=m)
+            .map(|k| formula(&p, tier, p.tier(tier).limit, k, None).gang)
+            .max()
+            .unwrap();
+        println!(
+            "     the best gain is {} for {tier:?}. This closes it for any thief.",
+            show(best)
+        );
         assert!(best <= 0);
     }
 }

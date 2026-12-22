@@ -294,7 +294,8 @@ impl SignedHop {
     /// Both signatures, and the chip's if the signer has one.
     pub fn verify(&self, genesis: &GenesisHash, chip: Option<&ChipKey>) -> Result<Hash32> {
         let digest = self.hop.digest(genesis);
-        self.keys.verify(SigPurpose::Offline, &digest.0, &self.sig)?;
+        self.keys
+            .verify(SigPurpose::Offline, &digest.0, &self.sig)?;
         match (chip, &self.chip) {
             (Some(key), Some(sig)) => key.verify(&digest.0, sig)?,
             (Some(_), None) => return Err(Error::Rule("the chip did not sign")),

@@ -40,21 +40,33 @@ fn a_real_app_attest_object_passes_and_any_change_fails() {
     let object = b64(lines.next().unwrap());
     let hash: [u8; 32] = Sha256::digest(b64(lines.next().unwrap())).into();
     let key_id = b64(lines.next().unwrap());
-    let app = AppleApp { app_id: "V8H6LQ9448.io.uebelacker.AppAttestExample".into(), development: false };
+    let app = AppleApp {
+        app_id: "V8H6LQ9448.io.uebelacker.AppAttestExample".into(),
+        development: false,
+    };
     let key = app.verify(&object, &hash, THEN).unwrap();
     assert_eq!(Sha256::digest(&key).as_slice(), key_id);
     // Other app, other challenge, other time.
-    let other = AppleApp { app_id: "V8H6LQ9448.org.bhram.wallet".into(), development: false };
+    let other = AppleApp {
+        app_id: "V8H6LQ9448.org.bhram.wallet".into(),
+        development: false,
+    };
     assert!(other.verify(&object, &hash, THEN).is_err());
     assert!(app.verify(&object, &[0; 32], THEN).is_err());
     assert!(app.verify(&object, &hash, 1_600_000_000_000).is_err());
-    assert!(app.verify(&object, &hash, 1_800_000_000_000).is_err(), "expired");
+    assert!(
+        app.verify(&object, &hash, 1_800_000_000_000).is_err(),
+        "expired"
+    );
     // The receipt is for Apple's fraud service and not covered; every
     // other byte is.
     let receipt = object.windows(7).position(|w| w == b"receipt").unwrap();
     let auth = object.windows(8).position(|w| w == b"authData").unwrap();
     let mut survived = 0;
-    for i in (0..object.len()).filter(|i| *i < receipt || *i >= auth).step_by(3) {
+    for i in (0..object.len())
+        .filter(|i| *i < receipt || *i >= auth)
+        .step_by(3)
+    {
         let mut o = object.clone();
         o[i] ^= 1;
         survived += usize::from(app.verify(&o, &hash, THEN).is_ok_and(|k| k == key));
@@ -91,19 +103,34 @@ fn app() -> AndroidApp {
 
 #[test]
 fn android_rules_on_made_up_chains() {
-    let roots = [x509::pin(&x509::Cert::parse(&get("root")).unwrap().spki().unwrap())];
+    let roots = [x509::pin(
+        &x509::Cert::parse(&get("root")).unwrap().spki().unwrap(),
+    )];
     let try_with = |app: &AndroidApp, chain: &[&str], roots: &[[u8; 32]]| {
         let chain: Vec<Vec<u8>> = chain.iter().map(|n| get(n)).collect();
         app.check_with_roots(&chain, &[0x11; 32], NOW, roots)
     };
     try_with(&app(), &["good", "mid", "root"], &roots).unwrap();
     for bad in [
-        "software", "software-attested", "unlocked", "yellow", "imported", "decrypts-too",
-        "other-app", "repackaged", "old-version", "old-patch", "other-challenge",
+        "software",
+        "software-attested",
+        "unlocked",
+        "yellow",
+        "imported",
+        "decrypts-too",
+        "other-app",
+        "repackaged",
+        "old-version",
+        "old-patch",
+        "other-challenge",
     ] {
         let e = try_with(&app(), &[bad, "mid", "root"], &roots).unwrap_err();
         println!("{bad}: {e}");
-        assert_ne!(e.to_string(), "certificate chain refused", "{bad} fails for its own reason");
+        assert_ne!(
+            e.to_string(),
+            "certificate chain refused",
+            "{bad} fails for its own reason"
+        );
     }
     // Chain tricks.
     for chain in [
@@ -117,10 +144,16 @@ fn android_rules_on_made_up_chains() {
         assert!(try_with(&app(), chain, &roots).is_err(), "{chain:?}");
     }
     // Google's pinned roots do not vouch for our made-up root.
-    assert!(try_with(&app(), &["good", "mid", "root"], &android::google_roots().unwrap()).is_err());
+    assert!(try_with(
+        &app(),
+        &["good", "mid", "root"],
+        &android::google_roots().unwrap()
+    )
+    .is_err());
     // Revoked, or a list nobody refreshed.
     let mut a = app();
-    a.revoked.insert(x509::Cert::parse(&get("mid")).unwrap().serial_hex());
+    a.revoked
+        .insert(x509::Cert::parse(&get("mid")).unwrap().serial_hex());
     assert!(try_with(&a, &["good", "mid", "root"], &roots).is_err());
     let mut a = app();
     a.revoked_as_of_ms = NOW - 8 * 24 * 3_600_000;
@@ -135,7 +168,10 @@ fn a_published_software_attestation_is_understood_and_refused() {
     let mut d = minicbor::Decoder::new(&object);
     let mut chain: Vec<Vec<u8>> = vec![];
     d.map().unwrap();
-    assert_eq!((d.str().unwrap(), d.str().unwrap(), d.str().unwrap()), ("fmt", "android-key", "attStmt"));
+    assert_eq!(
+        (d.str().unwrap(), d.str().unwrap(), d.str().unwrap()),
+        ("fmt", "android-key", "attStmt")
+    );
     for _ in 0..d.map().unwrap().unwrap() {
         if d.str().unwrap() == "x5c" {
             for _ in 0..d.array().unwrap().unwrap() {
@@ -152,7 +188,10 @@ fn a_published_software_attestation_is_understood_and_refused() {
     assert_eq!(says.attestation_level, 0, "made in software, and says so");
     assert!(says.software.application.is_some() || says.hardware.application.is_some());
     let then = 1_738_810_009_000;
-    let a = AndroidApp { revoked_as_of_ms: then, ..app() };
+    let a = AndroidApp {
+        revoked_as_of_ms: then,
+        ..app()
+    };
     let e = a.check(&chain, &[0; 32], then).unwrap_err();
     assert!(e.to_string().contains("unknown root"), "{e}");
 }
@@ -160,8 +199,13 @@ fn a_published_software_attestation_is_understood_and_refused() {
 #[test]
 fn evidence_encoding() {
     for e in [
-        Evidence::Apple { attestation: vec![1, 2, 3], key: SoftChip::new(1).key() },
-        Evidence::Android { chain: vec![vec![1], vec![], vec![2; 3000]] },
+        Evidence::Apple {
+            attestation: vec![1, 2, 3],
+            key: SoftChip::new(1).key(),
+        },
+        Evidence::Android {
+            chain: vec![vec![1], vec![], vec![2; 3000]],
+        },
     ] {
         assert_eq!(Evidence::from_bytes(&e.to_bytes()).unwrap(), e);
     }

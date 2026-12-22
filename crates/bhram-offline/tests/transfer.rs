@@ -9,15 +9,30 @@ use zeroize::Zeroizing;
 const P: Params = Params::V1;
 
 fn open(a: &Phone, b: &Phone, now: u64, n: u8) -> (Session, Session) {
-    let w: Waiting = invite(&GENESIS, &b.key, bhr(100), now, now + 60_000, &Zeroizing::new([n; 128])).unwrap();
+    let w: Waiting = invite(
+        &GENESIS,
+        &b.key,
+        bhr(100),
+        now,
+        now + 60_000,
+        &Zeroizing::new([n; 128]),
+    )
+    .unwrap();
     let inv = Invite::from_bytes(&w.invite().to_bytes()).unwrap();
     let (h, s) = hello(&GENESIS, &a.key, &inv, &Zeroizing::new([n + 1; 80])).unwrap();
-    let r = w.finish(&GENESIS, &Hello::from_bytes(&h.to_bytes()).unwrap()).unwrap();
+    let r = w
+        .finish(&GENESIS, &Hello::from_bytes(&h.to_bytes()).unwrap())
+        .unwrap();
     (s, r)
 }
 
 /// Sends one bundle over all channels at once until it is there.
-fn carry(key: &[u8; 32], stream: u64, bundle: &[u8], links: &mut [(memory::Lossy, memory::Lossy)]) -> (Vec<u8>, usize) {
+fn carry(
+    key: &[u8; 32],
+    stream: u64,
+    bundle: &[u8],
+    links: &mut [(memory::Lossy, memory::Lossy)],
+) -> (Vec<u8>, usize) {
     let mut tx = Sender::new(key, stream, bundle).unwrap();
     let mut rx = Receiver::new(key, stream);
     let mut sent = 0;
@@ -58,7 +73,10 @@ fn a_payment_over_five_bad_channels() {
     w.wait(168 * HOUR);
     let note = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
     let now = w.host.time_ms;
-    let clock = ReceiverClock { now_ms: now, last_sync_ms: now - HOUR };
+    let clock = ReceiverClock {
+        now_ms: now,
+        last_sync_ms: now - HOUR,
+    };
     let (mut sa, mut sb) = open(&a, &b, now, 1);
     assert_eq!(sa.words(), sb.words());
     assert_eq!(sa.uwb_key(), sb.uwb_key());
@@ -74,31 +92,83 @@ fn a_payment_over_five_bad_channels() {
     };
     // A pretends a proof as large as one from 100 validators.
     let mut held = HeldNote {
-        note: ProvenLot { lot: note.clone(), proof: vec![7; 230_000] },
+        note: ProvenLot {
+            lot: note.clone(),
+            proof: vec![7; 230_000],
+        },
         hops: vec![],
         relays: vec![],
     };
-    let offer = Message::Offer { held: Box::new(held.clone()), relay: None, warned: false };
-    let Message::Offer { held: seen, .. } = send(&mut sa, &mut sb, &offer) else { panic!() };
+    let offer = Message::Offer {
+        held: Box::new(held.clone()),
+        relay: None,
+        warned: false,
+    };
+    let Message::Offer { held: seen, .. } = send(&mut sa, &mut sb, &offer) else {
+        panic!()
+    };
     let mut jb = Journal::new(b.id());
     let flags = FlagStore::default();
-    let chain = jb.check_offer(&P, &GENESIS, &clock, &seen, &sb.giver.commit(), &TrustAll, &flags).unwrap();
+    let chain = jb
+        .check_offer(
+            &P,
+            &GENESIS,
+            &clock,
+            &seen,
+            &sb.giver.commit(),
+            &TrustAll,
+            &flags,
+        )
+        .unwrap();
     assert_eq!(seen.note.lot.value, sb.value());
     assert_eq!(send(&mut sb, &mut sa, &Message::Accept), Message::Accept);
     let mut ja = Journal::new(a.id());
     let hop = ja
-        .pay(&GENESIS, &chain, &note.id, &note, &ladder_of(1), sa.invitation(), now, &a.key, a.signer(), &mut Disk::default())
+        .pay(
+            &GENESIS,
+            &chain,
+            &note.id,
+            &note,
+            &ladder_of(1),
+            sa.invitation(),
+            now,
+            &a.key,
+            a.signer(),
+            &mut Disk::default(),
+        )
         .unwrap();
-    let Message::Deliver(got) = send(&mut sa, &mut sb, &Message::Deliver(Box::new(hop))) else { panic!() };
+    let Message::Deliver(got) = send(&mut sa, &mut sb, &Message::Deliver(Box::new(hop))) else {
+        panic!()
+    };
     held.hops.push(*got);
     let done = jb
-        .accept(&P, &GENESIS, &clock, &held, sb.invitation(), &TrustAll, &flags, &mut Disk::default())
+        .accept(
+            &P,
+            &GENESIS,
+            &clock,
+            &held,
+            sb.invitation(),
+            &TrustAll,
+            &flags,
+            &mut Disk::default(),
+        )
         .unwrap();
     let Accepted::New(at) = done else { panic!() };
-    assert_eq!(send(&mut sb, &mut sa, &Message::Receipt(at.tip)), Message::Receipt(at.tip));
+    assert_eq!(
+        send(&mut sb, &mut sa, &Message::Receipt(at.tip)),
+        Message::Receipt(at.tip)
+    );
     // B online: paid.
     let claim = jb
-        .redeem(&GENESIS, &at, &note.id, b.owner, &b.key, None, &mut Disk::default())
+        .redeem(
+            &GENESIS,
+            &at,
+            &note.id,
+            b.owner,
+            &b.key,
+            None,
+            &mut Disk::default(),
+        )
         .unwrap();
     w.redeem(&note.id, &held.hops, Some(claim)).unwrap();
     w.wait(7 * HOUR);
@@ -107,7 +177,11 @@ fn a_payment_over_five_bad_channels() {
 
 #[test]
 fn a_session_belongs_to_its_two_phones() {
-    let (a, b, m) = (Phone::new(1, false), Phone::new(2, false), Phone::new(3, false));
+    let (a, b, m) = (
+        Phone::new(1, false),
+        Phone::new(2, false),
+        Phone::new(3, false),
+    );
     let now = START;
     let (mut sa, mut sb) = open(&a, &b, now, 1);
     let msg = sa.seal(&Message::Accept).unwrap();
@@ -125,7 +199,15 @@ fn a_session_belongs_to_its_two_phones() {
     assert_ne!(left.words(), right.words());
     assert_ne!(left.invitation().receiver, b.id());
     // Changing the invitation breaks it.
-    let wait = invite(&GENESIS, &b.key, bhr(1), now, now + 1, &Zeroizing::new([1; 128])).unwrap();
+    let wait = invite(
+        &GENESIS,
+        &b.key,
+        bhr(1),
+        now,
+        now + 1,
+        &Zeroizing::new([1; 128]),
+    )
+    .unwrap();
     let mut inv = wait.invite().clone();
     inv.value = bhr(2);
     assert!(hello(&GENESIS, &a.key, &inv, &Zeroizing::new([2; 80])).is_err());
@@ -134,11 +216,35 @@ fn a_session_belongs_to_its_two_phones() {
     assert!(hello(&GENESIS, &a.key, &inv, &Zeroizing::new([2; 80])).is_err());
     // A hello for one invitation does not fit another.
     let (h, _) = hello(&GENESIS, &a.key, wait.invite(), &Zeroizing::new([2; 80])).unwrap();
-    let second = invite(&GENESIS, &b.key, bhr(1), now, now + 1, &Zeroizing::new([4; 128])).unwrap();
+    let second = invite(
+        &GENESIS,
+        &b.key,
+        bhr(1),
+        now,
+        now + 1,
+        &Zeroizing::new([4; 128]),
+    )
+    .unwrap();
     assert!(second.finish(&GENESIS, &h).is_err());
     // Too long a window, and talking to oneself.
-    assert!(invite(&GENESIS, &b.key, bhr(1), now, now + 601_000, &Zeroizing::new([4; 128])).is_err());
-    let own = invite(&GENESIS, &b.key, bhr(1), now, now + 1, &Zeroizing::new([4; 128])).unwrap();
+    assert!(invite(
+        &GENESIS,
+        &b.key,
+        bhr(1),
+        now,
+        now + 601_000,
+        &Zeroizing::new([4; 128])
+    )
+    .is_err());
+    let own = invite(
+        &GENESIS,
+        &b.key,
+        bhr(1),
+        now,
+        now + 1,
+        &Zeroizing::new([4; 128]),
+    )
+    .unwrap();
     assert!(hello(&GENESIS, &b.key, own.invite(), &Zeroizing::new([2; 80])).is_err());
 }
 

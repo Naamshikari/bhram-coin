@@ -318,6 +318,9 @@ pub enum Message {
     Deliver(Box<SignedHop>),
     /// Digest of the hop the receiver now holds.
     Receipt(Hash32),
+    /// Sent before the offer if the receiver may not know the validators
+    /// who signed its certificates.
+    Validators(Box<crate::ledger::Handover>),
 }
 impl Encode for Message {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -348,6 +351,10 @@ impl Encode for Message {
                 o.push(4);
                 h.encode(o);
             }
+            Self::Validators(v) => {
+                o.push(5);
+                v.encode(o);
+            }
         }
     }
 }
@@ -364,6 +371,7 @@ impl Decode for Message {
             2 => Self::Refuse,
             3 => Self::Deliver(Box::new(Decode::decode(r)?)),
             4 => Self::Receipt(Decode::decode(r)?),
+            5 => Self::Validators(Box::new(Decode::decode(r)?)),
             _ => return Err(CoreError::Invalid("message")),
         })
     }
