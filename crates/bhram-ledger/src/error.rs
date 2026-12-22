@@ -1,0 +1,101 @@
+use bhram_core::{CoreError, NoteId};
+use bhram_script::GateError;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// A rule that needs no ledger state was broken.
+    Core(CoreError),
+    Genesis(&'static str),
+    UnknownNote(NoteId),
+    NotOwner,
+    /// Value in does not equal value out plus fee.
+    Unbalanced,
+    Expired,
+    /// The gate every spend passes said no.
+    Spend(GateError),
+    UnknownValidator,
+    UnknownRecord,
+    ValidatorBanned,
+    KeyInUse,
+    TooSmall,
+    TooMany(&'static str),
+    /// No room for more of this in one block; try the next one.
+    BlockFull(&'static str),
+    /// A module refused.
+    Module(String),
+    NotYet {
+        epoch: u64,
+    },
+    AlreadyLeaving,
+    Evidence(&'static str),
+    Duty(&'static str),
+    Faucet(&'static str),
+    /// A faucet claim whose predecessor is not in a block yet.
+    EarlierClaimMissing,
+    Block(&'static str),
+    Commit(&'static str),
+    StateRootMismatch,
+    Overflow,
+    /// The money no longer adds up. Never expected; the node must stop.
+    Supply(&'static str),
+    Snapshot(&'static str),
+}
+impl Error {
+    /// The transaction may still be valid in a later block; a mempool
+    /// should keep it.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            Error::BlockFull(_)
+                | Error::NotYet { .. }
+                | Error::EarlierClaimMissing
+                | Error::Spend(GateError::TooEarly)
+        )
+    }
+}
+impl From<CoreError> for Error {
+    fn from(e: CoreError) -> Self {
+        Error::Core(e)
+    }
+}
+impl From<GateError> for Error {
+    fn from(e: GateError) -> Self {
+        Error::Spend(e)
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Core(e) => write!(f, "{e}"),
+            Error::Genesis(w) => write!(f, "genesis file refused: {w}"),
+            Error::UnknownNote(_) => f.write_str("a note does not exist or was already spent"),
+            Error::NotOwner => f.write_str("the owner did not sign"),
+            Error::Unbalanced => f.write_str("the money in does not equal the money out"),
+            Error::Expired => f.write_str("too late: the last allowed block has passed"),
+            Error::Spend(e) => write!(f, "{e}"),
+            Error::UnknownValidator => f.write_str("unknown validator"),
+            Error::UnknownRecord => f.write_str("no such stake or release"),
+            Error::ValidatorBanned => f.write_str("this validator was caught cheating"),
+            Error::KeyInUse => f.write_str("a validator already used this key"),
+            Error::TooSmall => f.write_str("below the minimum amount"),
+            Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
+            Error::Module(w) => f.write_str(w),
+            Error::TooMany(w) => write!(f, "too many {w}"),
+            Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),
+            Error::AlreadyLeaving => f.write_str("already on its way out"),
+            Error::Evidence(w) => write!(f, "evidence refused: {w}"),
+            Error::Duty(w) => write!(f, "duty answer refused: {w}"),
+            Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
+            Error::Faucet(w) => write!(f, "faucet: {w}"),
+            Error::Block(w) => write!(f, "block refused: {w}"),
+            Error::Commit(w) => write!(f, "commit refused: {w}"),
+            Error::StateRootMismatch => f.write_str("block refused: wrong state root"),
+            Error::Overflow => f.write_str("number out of range"),
+            Error::Supply(w) => write!(f, "SUPPLY EQUATION BROKEN: {w}"),
+            Error::Snapshot(w) => write!(f, "snapshot refused: {w}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,463 @@
+//! Parts that plug into the ledger: the private pool, offline cash,
+//! zones.
+//!
+//! A module owns one bucket of the supply and one key-value table. It
+//! decides what its transactions mean; the ledger decides about money.
+//! Every unit that enters or leaves the bucket goes through the few
+//! moves below, each checked against the bucket, so a faulty module can
+//! at worst lose track of its own bucket, never create a coin.
+//!
+//! Everything runs on the working copy of the block. An error refuses
+//! the whole transaction (or, from `on_block` and `on_epoch`, the whole
+//! block) and leaves no trace.
+//!
+//! A module transaction may come without any signature, paid from the
+//! bucket. Nothing then ties its contents to its author except the
+//! module's own proof, so that proof must cover the outputs, the fee,
+//! `valid_until` and the genesis hash, and `apply` must record something
+//! that makes a second copy fail (a nullifier, a claim number). The
+//! ledger cannot check this for a module. Notes spent as inputs are the
+//! exception: they need their owners' signatures here as everywhere.
+//!
+//! The list of modules with their versions is part of the genesis file:
+//! a node that lacks one, or has another version, is on another chain
+//! and refuses to start.
+
+use crate::error::{Error, Result};
+use crate::state::{add, sub, Ledger};
+use crate::table::Table;
+use bhram_core::encoding::put_bytes;
+use bhram_core::hash::tagged_hash;
+use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
+use bhram_core::{OwnerCommit, Reader, Tx};
+use std::fmt;
+
+/// Work units for expensive proofs one block may ask for. One unit is
+/// about a millisecond on an ordinary computer; a STARK proof should
+/// state what it really costs.
+pub const MAX_VERIFY_UNITS: u32 = 300;
+/// Module transactions that carry evidence are free, so few per block.
+pub const MAX_FREE_MODULE_TXS: u32 = 4;
+/// Largest value in a module's table.
+pub const MAX_VALUE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ModuleId {
+    PrivatePool = 1,
+    Offline = 2,
+    Zones = 3,
+}
+impl ModuleId {
+    pub fn from_u8(n: u8) -> Option<Self> {
+        [Self::PrivatePool, Self::Offline, Self::Zones]
+            .into_iter()
+            .find(|m| *m as u8 == n)
+    }
+}
+
+/// What a module says about a transaction before any expensive work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Quote {
+    /// Verification work, in units; counted against the block.
+    pub verify_units: u32,
+    /// From the transaction's inputs into the bucket.
+    pub deposit: Amount,
+    /// From the bucket to the transaction's outputs and fee.
+    pub release: Amount,
+    /// Proof of cheating: may be free and unsigned, a few per block.
+    pub evidence: bool,
+}
+
+pub trait Module: Send + Sync {
+    fn id(&self) -> ModuleId;
+    /// Raise it with every change of behaviour.
+    fn version(&self) -> u16;
+    /// Transaction kinds it handles, within 32 to 63.
+    fn kinds(&self) -> &[u8];
+
+    /// Cheap checks only: decode, look things up, state the money. The
+    /// ledger refuses the transaction here if it does not pay, does not
+    /// balance or does not fit the block, before `apply` may spend time
+    /// on proofs. Signatures are not verified yet.
+    fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote>;
+
+    /// Everything else. Signatures are verified, inputs are gone, and
+    /// the deposit is already in the bucket; the quoted release is taken
+    /// out afterwards.
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()>;
+
+    /// Before the transactions of every block. Bounded work: whatever is
+    /// left over must wait for the next block.
+    fn on_block(&self, _cx: &mut Cx<'_>) -> Result<()> {
+        Ok(())
+    }
+    /// After an epoch was paid and closed; `cx.epoch()` is the new one.
+    fn on_epoch(&self, _cx: &mut Cx<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Recount from its own records. Must equal the bucket; checked at
+    /// every epoch and by `Ledger::audit`.
+    fn held(&self, store: &Store) -> Result<u128>;
+}
+
+/// A module's table. Part of the state root and of snapshots.
+#[derive(Clone)]
+pub struct Store(pub(crate) Table<Hash32, Blob>);
+#[derive(Clone)]
+pub(crate) struct Blob(Vec<u8>);
+impl Blob {
+    /// The bytes a table stores for a value.
+    pub fn bytes_of(value: &[u8]) -> Vec<u8> {
+        let mut o = Vec::with_capacity(value.len() + 4);
+        put_bytes(&mut o, value);
+        o
+    }
+}
+impl Encode for Blob {
+    fn encode(&self, o: &mut Vec<u8>) {
+        put_bytes(o, &self.0);
+    }
+}
+impl Decode for Blob {
+    const MAX_BYTES: usize = MAX_VALUE_BYTES + 4;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        r.bytes(MAX_VALUE_BYTES, "module value").map(Self)
+    }
+}
+impl Store {
+    pub fn get(&self, k: &Hash32) -> Option<&[u8]> {
+        self.0.get(k).map(|b| b.0.as_slice())
+    }
+    /// Decode a record; `None` if absent.
+    pub fn read<T: Decode>(&self, k: &Hash32) -> Result<Option<T>> {
+        self.get(k)
+            .map(|b| T::from_bytes(b).map_err(Error::from))
+            .transpose()
+    }
+    pub fn contains(&self, k: &Hash32) -> bool {
+        self.0.contains(k)
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// All records in key order. Linear: not for every block.
+    pub fn iter(&self) -> impl Iterator<Item = (&Hash32, &[u8])> {
+        self.0.iter().map(|(k, b)| (k, b.0.as_slice()))
+    }
+    /// Records from `from` on, in key order.
+    pub fn from(&self, from: &Hash32) -> impl Iterator<Item = (&Hash32, &[u8])> {
+        self.0.from(from).map(|(k, b)| (k, b.0.as_slice()))
+    }
+    pub fn put(&mut self, k: Hash32, v: Vec<u8>) -> Result<()> {
+        if v.len() > MAX_VALUE_BYTES {
+            return Err(Error::Module("value too large".into()));
+        }
+        self.0.insert(k, Blob(v));
+        Ok(())
+    }
+    pub fn write<T: Encode>(&mut self, k: Hash32, v: &T) -> Result<()> {
+        self.put(k, v.to_bytes())
+    }
+    pub fn delete(&mut self, k: &Hash32) {
+        self.0.remove(k);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ModuleState {
+    pub bucket: u64,
+    pub store: Store,
+}
+impl ModuleState {
+    pub fn new() -> Self {
+        Self {
+            bucket: 0,
+            store: Store(Table::new()),
+        }
+    }
+}
+
+/// Reading only.
+pub struct View<'a> {
+    pub(crate) ledger: &'a Ledger,
+    pub(crate) mine: &'a ModuleState,
+}
+impl View<'_> {
+    pub fn store(&self) -> &Store {
+        &self.mine.store
+    }
+    pub fn bucket(&self) -> u64 {
+        self.mine.bucket
+    }
+    pub fn height(&self) -> u64 {
+        self.ledger.height
+    }
+    /// Block time, unix milliseconds: the only clock.
+    pub fn time_ms(&self) -> u64 {
+        self.ledger.time_ms
+    }
+    pub fn epoch(&self) -> u64 {
+        self.ledger.epoch
+    }
+    pub fn genesis_hash(&self) -> GenesisHash {
+        self.ledger.genesis_hash
+    }
+    /// The network's validators, for certificates about them.
+    pub fn validators(&self) -> &crate::ValidatorSet {
+        &self.ledger.next_set
+    }
+}
+
+/// What a module may do.
+pub struct Cx<'a> {
+    pub(crate) ledger: &'a mut Ledger,
+    pub(crate) mine: ModuleState,
+    pub(crate) id: ModuleId,
+    pub(crate) signers: Vec<OwnerCommit>,
+    pub(crate) created: Vec<Note>,
+}
+impl Cx<'_> {
+    pub fn view(&self) -> View<'_> {
+        View {
+            ledger: self.ledger,
+            mine: &self.mine,
+        }
+    }
+    pub fn height(&self) -> u64 {
+        self.ledger.height
+    }
+    pub fn time_ms(&self) -> u64 {
+        self.ledger.time_ms
+    }
+    pub fn epoch(&self) -> u64 {
+        self.ledger.epoch
+    }
+    pub fn genesis_hash(&self) -> GenesisHash {
+        self.ledger.genesis_hash
+    }
+    /// Who signed this transaction; empty outside one.
+    pub fn signers(&self) -> &[OwnerCommit] {
+        &self.signers
+    }
+    pub fn signed_by(&self, who: &OwnerCommit) -> bool {
+        self.signers.contains(who)
+    }
+    pub fn bucket(&self) -> u64 {
+        self.mine.bucket
+    }
+    pub fn store(&self) -> &Store {
+        &self.mine.store
+    }
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.mine.store
+    }
+
+    fn take(&mut self, amount: Amount) -> Result<()> {
+        self.mine.bucket = self
+            .mine
+            .bucket
+            .checked_sub(amount.micro())
+            .ok_or_else(|| Error::Module("not enough in the module's bucket".into()))?;
+        Ok(())
+    }
+    /// From the bucket to a new note.
+    pub fn pay(&mut self, owner: OwnerCommit, amount: Amount) -> Result<Note> {
+        if amount.is_zero() || owner.is_zero() {
+            return Err(Error::Module("empty payment".into()));
+        }
+        self.take(amount)?;
+        let l = &mut *self.ledger;
+        l.module_notes = l.module_notes.checked_add(1).ok_or(Error::Overflow)?;
+        let id = NoteId(tagged_hash(
+            "module-note",
+            &[
+                &l.genesis_hash.0,
+                &[self.id as u8],
+                &l.height.to_le_bytes(),
+                &l.module_notes.to_le_bytes(),
+            ],
+        ));
+        let note = l.create_note(id, amount, owner, None)?;
+        self.created.push(note.clone());
+        Ok(note)
+    }
+    /// From the bucket out of existence.
+    pub fn burn(&mut self, amount: Amount) -> Result<()> {
+        self.take(amount)?;
+        let t = &mut self.ledger.totals;
+        t.burned = add(t.burned, amount.micro())?;
+        Ok(())
+    }
+    pub fn to_insurance(&mut self, amount: Amount) -> Result<()> {
+        self.take(amount)?;
+        let t = &mut self.ledger.totals;
+        t.insurance = add(t.insurance, amount.micro())?;
+        Ok(())
+    }
+    /// From the insurance pool into the bucket. How much a module may
+    /// ask for is the module's rule to state and keep.
+    pub fn from_insurance(&mut self, amount: Amount) -> Result<()> {
+        let t = &mut self.ledger.totals;
+        t.insurance = t
+            .insurance
+            .checked_sub(amount.micro())
+            .ok_or_else(|| Error::Module("not enough insurance".into()))?;
+        self.mine.bucket = add(self.mine.bucket, amount.micro())?;
+        Ok(())
+    }
+    pub fn insurance(&self) -> u64 {
+        self.ledger.totals.insurance
+    }
+}
+
+/// Entry in the genesis file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModuleVersion {
+    pub id: ModuleId,
+    pub version: u16,
+}
+impl Encode for ModuleVersion {
+    fn encode(&self, o: &mut Vec<u8>) {
+        o.push(self.id as u8);
+        self.version.encode(o);
+    }
+}
+impl Decode for ModuleVersion {
+    const MAX_BYTES: usize = 3;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            id: ModuleId::from_u8(r.u8()?).ok_or(CoreError::Invalid("module"))?,
+            version: r.u16()?,
+        })
+    }
+}
+impl fmt::Display for ModuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PrivatePool => "private pool",
+            Self::Offline => "offline cash",
+            Self::Zones => "zones",
+        })
+    }
+}
+
+impl Ledger {
+    /// Run `f` with the module's own state taken out, so the module and
+    /// the rest of the ledger can be changed at the same time.
+    fn with_module<R>(
+        &mut self,
+        id: ModuleId,
+        signers: Vec<OwnerCommit>,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
+    ) -> Result<(R, Vec<Note>)> {
+        let mine = self
+            .modules
+            .remove(&id)
+            .ok_or_else(|| Error::Module(format!("{id} is not part of this network")))?;
+        let mut cx = Cx {
+            ledger: self,
+            mine,
+            id,
+            signers,
+            created: Vec::new(),
+        };
+        let r = f(&mut cx)?;
+        let Cx { mine, created, .. } = cx;
+        self.modules.insert(id, mine);
+        Ok((r, created))
+    }
+
+    /// A module transaction, up to but without the outputs. Returns what
+    /// it released to them, what it kept, and the notes the module made.
+    pub(crate) fn module_tx(&mut self, tx: &Tx, spent: &[Note]) -> Result<(u64, u64, Vec<Note>)> {
+        let bhram_core::Payload::Module { kind, body } = &tx.payload else {
+            return Err(Error::Module("not a module transaction".into()));
+        };
+        let module = self
+            .running
+            .iter()
+            .find(|m| m.kinds().contains(kind))
+            .cloned()
+            .ok_or(Error::Core(CoreError::UnknownTxKind(*kind)))?;
+        let id = module.id();
+        let mine = self
+            .modules
+            .get(&id)
+            .ok_or_else(|| Error::Module(format!("{id} is not part of this network")))?;
+        let quote = module.quote(&View { ledger: self, mine }, tx, *kind, body)?;
+
+        // No work for those who do not pay, balance or fit.
+        if quote.evidence && tx.fee.is_zero() {
+            let bare = tx.inputs.is_empty() && tx.outputs.is_empty() && tx.signers.is_empty();
+            if !bare || !quote.deposit.is_zero() || !quote.release.is_zero() {
+                return Err(Error::Module("free evidence carries nothing else".into()));
+            }
+            self.free_module_txs = self.free_module_txs.saturating_add(1);
+            if self.free_module_txs > MAX_FREE_MODULE_TXS {
+                return Err(Error::BlockFull("evidence"));
+            }
+        } else if tx.fee.micro() < bhram_core::params::MIN_FEE_MICRO {
+            return Err(Error::Core(CoreError::Rule("fee is below the minimum")));
+        }
+        let value_in = spent
+            .iter()
+            .try_fold(quote.release.micro(), |s, n| add(s, n.value.micro()))?;
+        if value_in != add(tx.total_out()?.micro(), quote.deposit.micro())? {
+            return Err(Error::Unbalanced);
+        }
+        if quote.release.micro() > mine.bucket {
+            return Err(Error::Module("not enough in the module's bucket".into()));
+        }
+        self.verify_units = self.verify_units.saturating_add(quote.verify_units);
+        if self.verify_units > MAX_VERIFY_UNITS {
+            return Err(Error::BlockFull("proof work"));
+        }
+        tx.check_signatures()?;
+
+        let (_, created) = self.with_module(id, tx.signer_commits(), |cx| {
+            cx.mine.bucket = add(cx.mine.bucket, quote.deposit.micro())?;
+            module.apply(cx, tx, *kind, body)?;
+            cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
+            Ok(())
+        })?;
+        Ok((quote.release.micro(), quote.deposit.micro(), created))
+    }
+
+    pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
+        let mut notes = Vec::new();
+        for m in self.running.clone().iter() {
+            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_block(cx))?;
+            notes.extend(made);
+        }
+        Ok(notes)
+    }
+    pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
+        let mut notes = Vec::new();
+        for m in self.running.clone().iter() {
+            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_epoch(cx))?;
+            notes.extend(made);
+        }
+        Ok(notes)
+    }
+    pub(crate) fn audit_modules(&self) -> Result<()> {
+        for m in self.running.iter() {
+            let s = self
+                .modules
+                .get(&m.id())
+                .ok_or(Error::Supply("module state missing"))?;
+            if m.held(&s.store)? != u128::from(s.bucket) {
+                return Err(Error::Supply("a module's records do not match its bucket"));
+            }
+        }
+        Ok(())
+    }
+    /// A module's bucket and records, for reading from outside.
+    pub fn module(&self, id: ModuleId) -> Option<(u64, &Store)> {
+        self.modules.get(&id).map(|m| (m.bucket, &m.store))
+    }
+}
