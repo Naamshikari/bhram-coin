@@ -34,6 +34,11 @@ pub struct Gang {
     /// Honest warnings are lost, echoes are not: the worst radio.
     pub mute_warnings: bool,
     pub hours: f64,
+    /// The liars are shops the thief planted in the circle: boxes that
+    /// stood in drawers long enough to be signed in, and that the gang
+    /// now carries along. Every victim hears them, and they are never
+    /// paid themselves.
+    pub planted: bool,
 }
 /// In notes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -105,7 +110,14 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
     for (step, visit) in route.chunks(g.people.max(1)).take(steps).enumerate() {
         let t = step as f64 * 0.1;
         // Everybody of the gang pays in the same moment.
-        let heard: Vec<Vec<bool>> = visit.iter().map(|j| w.hearers(*j, t, &calm, r)).collect();
+        let mut heard: Vec<Vec<bool>> = visit.iter().map(|j| w.hearers(*j, t, &calm, r)).collect();
+        if g.planted {
+            for h in heard.iter_mut() {
+                for m in members.iter().take(g.liars) {
+                    h[*m] = true;
+                }
+            }
+        }
         let id = |k: usize| (step * g.people.max(1) + k) as u32;
         let mut warned = vec![false; visit.len()];
         let mut got = vec![0u32; visit.len()];
@@ -127,7 +139,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
             }
         }
         for (k, j) in visit.iter().enumerate() {
-            if t > w.shops[*j].dies {
+            if t > w.shops[*j].dies || (g.planted && members.iter().take(g.liars).any(|x| x == j)) {
                 continue;
             }
             let own = members.contains(j);

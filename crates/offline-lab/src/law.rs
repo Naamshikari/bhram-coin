@@ -72,3 +72,34 @@ pub fn clear(n: u32, m: u32, s: u32) -> u32 {
 pub fn proven_liars(n: u32, a: u32) -> u32 {
     (2 * a).saturating_sub(n)
 }
+
+/// Most payees of one note who can each hold `a` signed echoes when `p`
+/// shops of the circle lie to everybody (Claim 9). An honest shop echoes
+/// once, so every payee needs `a - p` honest shops of his own. A payee in
+/// the circle is one of them himself, so even when the liars alone reach
+/// `a` there are no more such payees than honest shops. `None`: no bound,
+/// for payees outside the circle when `p >= a`.
+pub fn most_payees(n: u32, a: u32, p: u32, member: bool) -> Option<u32> {
+    match (p < a, member) {
+        (true, _) => Some((n - p) / (a - p)),
+        (false, true) => Some(n - p),
+        (false, false) => None,
+    }
+}
+/// The fewest liars who can sell a note twice to payees who each hold
+/// `a` echoes: `2a - n`. With fewer, Claim 2 leaves one payee.
+pub fn liars_for_a_copy(n: u32, a: u32) -> u32 {
+    (2 * a).saturating_sub(n)
+}
+/// How much may be locked for one circle at a time, in units of one
+/// shop's bond, so that the bonds of the liars, whatever their number,
+/// pay every payee in the circle who held `a` echoes: the smallest
+/// `p / (k(p) - 1)` over all numbers of liars `p` that sell a copy.
+pub fn safe_lock(n: u32, a: u32) -> f64 {
+    (liars_for_a_copy(n, a)..n)
+        .filter_map(|p| {
+            let k = most_payees(n, a, p, true)?;
+            (k > 1).then(|| f64::from(p) / f64::from(k - 1))
+        })
+        .fold(f64::INFINITY, f64::min)
+}

@@ -189,6 +189,7 @@ fn thieves(runs: u64) {
                     liars: 0,
                     mute_warnings,
                     hours: set.hours,
+                planted: false,
                 };
                 let w = if mute_warnings { "lost" } else { "heard" };
                 println!("{place}, gang of {people}, warnings {w}");
@@ -213,6 +214,7 @@ fn liars(runs: u64) {
                 liars: bad,
                 mute_warnings: true,
                 hours: set.hours,
+                planted: false,
             };
             let mut line = format!("  {place:<22} {bad} liars");
             for d in [0, 3, 5] {
@@ -241,6 +243,40 @@ fn liars(runs: u64) {
     }
 }
 
+/// Shops the thief got into the circle and carries along (Claim 9).
+fn planted(runs: u64) {
+    use offline_lab::law::{most_payees, needed};
+    println!("\nPLANTED SHOPS, {runs} raids each, gang of 10, one note, no deposit. In notes: copies sold, mean and most | his gain, mean and best | bound k(p) | bonds he loses | notes he must lock before planting pays");
+    for (place, set) in places() {
+        for mute_warnings in [true, false] {
+            let w = if mute_warnings { "lost" } else { "heard" };
+            println!("{place}, warnings {w}");
+            for p in [0, 2, 3, 4, 5, 6, 7, 8] {
+                let g = Gang {
+                    people: 10,
+                    liars: p,
+                    mute_warnings,
+                    hours: set.hours,
+                    planted: true,
+                };
+                let (m, best) = raids(set, Rule::Echo(0), &g, runs);
+                let a = needed(12, 1, 2).unwrap_or(12);
+                let k = most_payees(12, a, p as u32, true).map_or("-".into(), |k| k.to_string());
+                let bonds = p as f64 * set.bond / NOTE;
+                let even = if m.net > 0.0 {
+                    format!("{:.0}", bonds / m.net)
+                } else {
+                    "never".into()
+                };
+                println!(
+                    "  {p} planted | {:>5.2} {:>3.0} | {:>+6.2} {:>+4.0} | {k:>2} | {bonds:>4.0} | {even}",
+                    m.sold, best.sold, m.net, best.net
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let runs: u64 = std::env::args()
         .nth(1)
@@ -262,5 +298,8 @@ fn main() {
     }
     if on("liars") {
         liars(runs * 4);
+    }
+    if on("planted") {
+        planted(runs * 4);
     }
 }

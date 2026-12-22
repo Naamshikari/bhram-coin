@@ -94,6 +94,7 @@ fn no_careful_shop_loses_and_no_thief_gains() {
                         liars,
                         mute_warnings: true,
                         hours: set.hours,
+                planted: false,
                     };
                     let (_, worst) = raids(set, Rule::Echo(d), &g, 4);
                     assert!(worst.lost < 1e-9, "{kind:?} {people} {d} {liars}");
