@@ -261,6 +261,7 @@ impl Core {
             v.node = NodeView { phase: Phase::Nonet, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
         }
         v.update = self.updates.clone();
+        v.ready.budgets = true;
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
         if let (Some(e), Some(earn)) = (&self.seen.epoch, &mut v.earn) {

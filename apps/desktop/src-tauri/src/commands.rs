@@ -206,7 +206,7 @@ pub fn receive_code(s: St<'_>, amount: String) -> Answer<Code> {
     on(&s, move |c| c.desk.receive_code(&amount).map(|(uri, size, dark)| Code { uri, size, dark }))
 }
 
-/// Offline notes and budgets are not connected yet. The window does not
+/// Offline notes are not connected yet. The window does not
 /// offer them; if it asks anyway the answer is a plain no.
 const NOT_READY: &str = "This is not ready in this version. Nothing was done.";
 #[tauri::command(async)]

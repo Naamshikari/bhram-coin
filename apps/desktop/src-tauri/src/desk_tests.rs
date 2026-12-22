@@ -224,7 +224,27 @@ fn the_window_sends_actions_in_this_shape() {
     for j in [
         r#"{"do":"send","to":"a","amount":"1"}"#, r#"{"do":"unbond"}"#, r#"{"do":"lock","to":"","amount":"1","untilMs":5}"#,
         r#"{"do":"claim","id":"x"}"#, r#"{"do":"cancel","payment":"x"}"#, r#"{"do":"unstake","position":"x"}"#,
+        r#"{"do":"budget","name":"n","to":"a","limit":"1","total":"2","periodMs":60000,"endsMs":null,"only":""}"#, r#"{"do":"stopbudget","id":"x"}"#,
     ] {
         serde_json::from_str::<Act>(j).unwrap();
     }
+}
+
+#[test]
+fn a_budget_is_checked_before_it_is_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, t) = desk(dir.path());
+    make(&mut d);
+    fund(&mut d, &t, 100_000_000);
+    let me = state(&d).wallet.address.unwrap();
+    let b = |to: &str, limit: &str, total: &str, ends_ms, only: &str| Act::Budget {
+        name: "Assistant".into(), to: to.into(), limit: limit.into(), total: total.into(), period_ms: 86_400_000, ends_ms, only: only.into() };
+    assert!(d.prepare(&b(&me, "1", "5", None, "")).unwrap_err().contains("your own address"));
+    assert!(d.prepare(&b(&someone(), "6", "5", None, "")).unwrap_err().contains("at least as much"));
+    assert!(d.prepare(&b(&someone(), "1", "5", Some(1), "")).unwrap_err().contains("future"));
+    assert!(d.prepare(&b(&someone(), "1", "5", None, "bhr1x")).unwrap_err().contains("not a BHRAM address"));
+    assert!(d.prepare(&b(&someone(), "1", "500", None, "")).is_err());
+    let p = d.prepare(&b(&someone(), "1", "5", None, &me)).unwrap();
+    assert_eq!((p.amount, p.total.0), (Micro(5_000_000), 5_000_000 + p.fee.0));
+    assert!(d.prepare(&Act::StopBudget { id: "00".repeat(32) }).is_err());
 }

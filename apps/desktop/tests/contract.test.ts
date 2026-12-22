@@ -32,7 +32,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "LockView", "UpdateView", "Payment", "Preview"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "LockView", "BudgetView", "Ready", "UpdateView", "Payment", "Preview"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));

@@ -1,64 +1,55 @@
 // Spending limits for programs that act for you, enforced by the network.
-import { type BudgetView, call } from "../api.ts";
+// The program has its own wallet, so no key of yours is ever handed out.
+import { call } from "../api.ts";
 import { h, put } from "../dom.ts";
-import { amount, fullDate, span } from "../format.ts";
-import { type Ctx, type Screen, UNREVIEWED, amountField, button, copy, dialog, field, head, notReady, onEnter, problem } from "../ui.ts";
+import { amount, fullDate, short, span } from "../format.ts";
+import { type Ctx, type Screen, UNREVIEWED, amountField, button, dialog, field, head, onEnter, problem } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
 const DAY = 86_400_000;
 
-async function key(b: BudgetView): Promise<void> {
-  const c = await call("handover", { id: b.id });
-  dialog(`Key for ${b.name}`, (close) => [
-    h("p", null, "Give this to the program and to nobody else. Whoever has it can spend this budget, but never more than its limit and nothing else of yours."),
-    h("p", { class: "secret" }, c.text),
-    h("div", { class: "actions" }, button("Copy key", "primary", () => copy(c.text, "Key copied")), button("Done", "quiet", close)),
-  ]);
-}
-
-export function budgets(ctx: Ctx): Screen {
-  const el = h("section", { "aria-label": "Budgets" },
-    head("Budgets", "Let an AI agent or another program pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it."));
-  const limits = h("dl", { class: "terms" },
-    h("div", null, h("dt", null, "It can"), h("dd", null, h("p", null, "Pay anyone it likes, up to the limit in each period. It does not ask you first."))),
-    h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."), h("p", null, UNREVIEWED))));
-  if (!ctx.view().ready.budgets) {
-    el.append(notReady("Budgets cannot be made yet."), limits);
-    return { el };
-  }
+export function budgets(_: Ctx): Screen {
   const bad = problem(), list = h("div");
   bad.el.classList.add("free");
   const make = button("New budget", "primary", () => dialog("New budget", (close) => {
-    const oops = problem(), name = field("Name", { placeholder: "Travel assistant", maxlength: "40" }), sum = amountField("Limit");
+    const oops = problem(), name = field("Name", { placeholder: "Travel assistant", maxlength: "40" });
+    const to = field("The program's address", { placeholder: "bhr1…", class: "address-in", spellcheck: "false" }, "The program has its own BHRAM wallet. Your keys stay with you.");
+    const limit = amountField("Limit"), total = amountField("Set aside in all");
     const period = h("select", { id: "period" }, h("option", { value: String(DAY) }, "Every day"),
       h("option", { value: String(7 * DAY) }, "Every week"), h("option", { value: String(30 * DAY) }, "Every 30 days"));
-    const ends = field("Stops by itself on", { type: "date" }, "Leave empty for no end.");
+    const ends = field("Last day", { type: "date" }, "Leave empty for no end.");
+    const only = field("May only pay", { placeholder: "Anyone", class: "address-in", spellcheck: "false" }, "To restrict it, enter one or more addresses with spaces between them.");
     const go = button("Review", "primary", async () => {
-      if (!name.input.value.trim()) throw new Error("Give it a name, so you recognise it later.");
       const at = ends.input.value ? new Date(`${ends.input.value}T23:59:59`).getTime() : null;
-      const d = await call("prepare", { act: { do: "budget", name: name.input.value.trim(), amount: sum.input.value, periodMs: Number(period.value), endsMs: at } });
-      close(); review("New budget", d, "Create budget", "The limit is set aside from your balance now and filled up again each period.");
+      const d = await call("prepare", { act: { do: "budget", name: name.input.value, to: to.input.value, limit: limit.input.value,
+        total: total.input.value, periodMs: Number(period.value), endsMs: at, only: only.input.value } });
+      close(); review("New budget", d, "Create budget", "This amount leaves your balance now. Stop the budget at any time to get back what is left.");
     }, oops);
-    const form = h("div", null, name.el, sum.el, h("div", { class: "field" }, h("label", { for: "period" }, "Renews"), period), ends.el, oops.el, h("div", { class: "actions" }, go));
+    const form = h("div", null, name.el, to.el, h("div", { class: "pair" }, limit.el, h("div", { class: "field" }, h("label", { for: "period" }, "Renews"), period)),
+      total.el, h("div", { class: "pair" }, ends.el, only.el), oops.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
     return [form];
   }));
   let last = "";
-  el.append(h("div", { class: "actions first" }, make), h("h2", null, "Your budgets"), list, bad.el, h("h2", null, "What a program can do"), limits);
   return {
-    el,
+    el: h("section", { "aria-label": "Budgets" },
+      head("Budgets", "Let an AI agent or another program pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it."),
+      h("div", { class: "actions first" }, make), h("h2", null, "Your budgets"), list, bad.el, h("h2", null, "What a program can do"),
+      h("dl", { class: "terms" },
+        h("div", null, h("dt", null, "It can"), h("dd", null, h("p", null, "Pay up to the limit in each period, without asking you first. Unless you name who it may pay, it can pay anyone, itself included."))),
+        h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."), h("p", null, UNREVIEWED))))),
     update(v) {
       const k = JSON.stringify(v.budgets);
       if (k === last) return;
       last = k;
       put(list, v.budgets.length ? h("ul", { class: "locks" }, ...v.budgets.map((b) => {
-        // Only a drawing; the sum itself is made by the network.
-        const share = Number((BigInt(b.spent) * 1000n) / (BigInt(b.limit) || 1n)) / 10;
-        return h("li", null, h("div", null, h("strong", null, b.name),
-          h("div", { class: "meter", role: "img", "aria-label": `${Math.round(share)}% of the limit used` }, h("i", { style: `width:${Math.min(100, share)}%` })),
-          h("p", null, b.stopped ? "Stopped" : `${amount(b.spent)} of ${amount(b.limit)} used, renews every ${span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}`)),
-        b.stopped ? null : button("Key", "plain", () => key(b), bad),
-        b.stopped ? null : ask("Stop", () => ({ do: "stopbudget", id: b.id }), "Stop", "It can no longer pay anyone. What is left comes back to your balance.", bad));
+        // Only a drawing; the sum itself comes from the network's rules.
+        const share = b.ended ? 0 : Math.min(100, Number((BigInt(b.left) * 1000n) / (BigInt(b.limit) || 1n)) / 10);
+        return h("li", null, h("div", null, h("strong", null, b.name || short(b.to)),
+          h("div", { class: "meter", role: "img", "aria-label": `${Math.round(share)}% of the limit left` }, h("i", { style: `width:${share}%` })),
+          h("p", null, b.ended ? "Ended. Take back what is left." : `${amount(b.left)} of ${amount(b.limit)} left, renews every ${span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}${b.payees ? `, pays only ${b.payees === 1 ? "one address" : `${b.payees} addresses`}` : ""}`)),
+        h("span", { class: "sum" }, amount(b.total)),
+        ask(b.ended ? "Take back" : "Stop", () => ({ do: "stopbudget", id: b.id }), b.ended ? "Take back" : "Stop", "It can no longer pay anyone. What is left comes back to your balance.", bad));
       })) : h("p", { class: "quiet" }, "None yet."));
     },
   };

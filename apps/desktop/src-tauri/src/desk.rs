@@ -27,6 +27,8 @@ pub enum Act {
     Lock { to: String, amount: String, until_ms: u64 },
     Claim { id: String },
     Cancel { payment: String },
+    Budget { name: String, to: String, limit: String, total: String, period_ms: u64, ends_ms: Option<u64>, only: String },
+    StopBudget { id: String },
 }
 
 /// Words that were shown and are not a wallet yet.
@@ -43,6 +45,7 @@ pub struct Desk<C> {
 }
 
 const HISTORY_PAGE: usize = 50;
+const NAMES: &str = "names.json";
 
 fn say(e: WalletError) -> String {
     match e {
@@ -283,6 +286,33 @@ impl<C: Chain> Desk<C> {
                 let how = self.way_out(n, &self.address()?).ok_or("This cannot be taken yet.")?;
                 Action::Release { note, how, to: None }
             }
+            Act::Budget { name, to, limit, total, period_ms, ends_ms, only } => {
+                let to = self.recipient(to)?.address;
+                if to == self.address()? {
+                    return Err("That is your own address. Paste the address of the program's wallet.".into());
+                }
+                let (limit, total) = (Self::money(limit)?, Self::money(total)?);
+                if limit > total {
+                    return Err("Set aside at least as much as the limit for one period.".into());
+                }
+                if ends_ms.is_some_and(|t| t <= SystemClock.now_ms()) {
+                    return Err("The last day has to be in the future.".into());
+                }
+                let payees = only.split_whitespace().map(|a| Ok(self.recipient(a)?.address)).collect::<Answer<Vec<_>>>()?;
+                self.remember_name(&to, name)?;
+                Action::LockUp {
+                    template: Template::Allowance { to, limit, period_ms: *period_ms, revocable: true, expires_at_ms: *ends_ms, payees },
+                    amount: total,
+                    note: None,
+                }
+            }
+            Act::StopBudget { id: note } => {
+                let note = id(note)?;
+                if !self.wallet.notes().map_err(say)?.iter().any(|n| n.id == note) {
+                    return Err("This budget paid someone a moment ago. Close this and press Stop again.".into());
+                }
+                Action::Release { note, how: Unlock::Key, to: None }
+            }
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -360,7 +390,53 @@ impl<C: Chain> Desk<C> {
                 ways.insert(0, Unlock::Draw { amount: available_now });
             }
         }
-        ways.into_iter().find(|w| bhram_wallet::model::Protocol::release(rules, me, n, w, now).is_ok())
+        ways.into_iter().find(|w| bhram_wallet::model::Protocol::release(rules, me, n, w, None, now).is_ok())
+    }
+
+    /// Names the person gave to programs. Only for this computer's screen;
+    /// losing the file loses no money.
+    fn names(&self) -> std::collections::BTreeMap<String, String> {
+        std::fs::read(self.dir.join(NAMES)).ok().filter(|b| b.len() < 100_000)
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    fn remember_name(&self, address: &str, name: &str) -> Answer<()> {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if name.is_empty() {
+            return Err("Give it a name, so you recognise it later.".into());
+        }
+        let mut all = self.names();
+        if all.len() >= 500 && !all.contains_key(address) {
+            all.pop_first();
+        }
+        all.insert(address.into(), name);
+        let b = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
+        crate::settings::write_atomic(&self.dir.join(NAMES), &b).map_err(|e| format!("The name could not be saved: {e}"))
+    }
+
+    fn budgets(&self, me: &str) -> Vec<BudgetView> {
+        let now = SystemClock.now_ms();
+        let names = self.names();
+        self.wallet.notes().unwrap_or_default().iter().filter_map(|n| {
+            match self.wallet.protocol().describe(n, me, now).ok()?? {
+                Terms::Allowance { from, to, limit, period_ms, expires_at_ms, payees, available_now, next_period_ms, .. } if from == me => {
+                    let ended = expires_at_ms.is_some_and(|t| t <= now);
+                    Some(BudgetView {
+                        id: n.id.to_string(),
+                        name: names.get(&to).cloned().unwrap_or_default(),
+                        to,
+                        limit: Micro(limit),
+                        left: Micro(if ended { 0 } else { available_now }),
+                        total: Micro(n.value),
+                        period_ms,
+                        renews_ms: next_period_ms,
+                        ends_ms: expires_at_ms,
+                        ended,
+                        payees: payees.len(),
+                    })
+                }
+                _ => None,
+            }
+        }).collect()
     }
 
     fn locks(&self, me: &str) -> Vec<LockView> {
@@ -370,6 +446,9 @@ impl<C: Chain> Desk<C> {
             .iter()
             .filter_map(|n| {
                 let terms = self.wallet.protocol().describe(n, me, now).ok()??;
+                if matches!(&terms, Terms::Allowance { from, .. } if from == me) {
+                    return None; // Shown under Budgets.
+                }
                 let mut v = LockView {
                     id: n.id.to_string(),
                     template: "timelock",
@@ -474,6 +553,7 @@ impl<C: Chain> Desk<C> {
         v.payments = self.payments().unwrap_or_default();
         v.payments.truncate(HISTORY_PAGE);
         v.locks = self.locks(&info.address);
+        v.budgets = self.budgets(&info.address);
         let now = SystemClock.now_ms();
         let positions = self.wallet.positions().unwrap_or_default();
         let of = |k: PositionKind| positions.iter().filter(move |p| p.kind == k);

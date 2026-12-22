@@ -174,7 +174,24 @@ pub struct LockView {
     pub now: Micro,
 }
 
-/// Parts whose other half is connected. All off until it is: the window
+/// Money set aside for a program, as the giver sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetView {
+    pub id: String,
+    pub name: String,
+    pub to: String,
+    pub limit: Micro,
+    pub left: Micro,
+    pub total: Micro,
+    pub period_ms: u64,
+    pub renews_ms: u64,
+    pub ends_ms: Option<u64>,
+    pub ended: bool,
+    pub payees: usize,
+}
+
+/// Parts whose other half is connected. Off until it is: the window
 /// then explains the part and offers nothing to press.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Ready {
@@ -206,7 +223,7 @@ pub struct View {
     // Filled by the crates that provide them; see `ready`.
     pub hidden: Option<()>,
     pub offline: Option<()>,
-    pub budgets: [(); 0],
+    pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
     pub update: UpdateView,
     pub faucet: bool,

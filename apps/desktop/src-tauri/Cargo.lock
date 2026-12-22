@@ -360,6 +360,7 @@ dependencies = [
 name = "bhram-rpc"
 version = "0.2.0"
 dependencies = [
+ "bhram-core",
  "serde",
  "serde_json",
  "ts-rs",

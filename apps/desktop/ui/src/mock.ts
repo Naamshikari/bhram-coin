@@ -43,17 +43,17 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
-  ready: { private: all, offline: all, budgets: all, zones: all, nym: all },
+  ready: { private: all, offline: all, budgets: true, zones: all, nym: all },
   hidden: all ? { balance: "812250000", address: "bhrp1x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u", pool: "48210000000000", proofSecs: 4 } : null,
   offline: all ? { limit: "25000000", bondTimes: 5, freeBond: "2400000000", fromMs: null, lastSyncMs: now - 3 * min, fresh: q.get("fresh") !== "0", notes: [
     { id: "o1", amount: "20000000", mine: true, state: "bonded", worth: "20000000", untilMs: now + 338 * min },
     { id: "o2", amount: "10000000", mine: false, state: "bonded", worth: "7200000", untilMs: now + 216 * min },
     { id: "o3", amount: "5000000", mine: false, state: "settling", worth: "5000000", untilMs: now + 290 * min },
     { id: "o4", amount: "15000000", mine: false, state: "copied", worth: "15000000", untilMs: null }] } : null,
-  budgets: all ? [
-    { id: "g1", name: "Travel assistant", limit: "50000000", spent: "18400000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, stopped: false },
-    { id: "g2", name: "Server costs", limit: "200000000", spent: "191500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, stopped: false },
-    { id: "g3", name: "Old shopping bot", limit: "20000000", spent: "0", periodMs: 1440 * min, renewsMs: now, endsMs: null, stopped: true }] : [],
+  budgets: q.get("pays") ? [
+    { id: "g1", name: "Travel assistant", to: "bhr1q9x7m2kd4w0s5tz8yvc3hr6nju4eflap2g7qx5kd8w3mz9t4", limit: "50000000", left: "31600000", total: "412000000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, ended: false, payees: 0 },
+    { id: "g2", name: "Server costs", to: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", limit: "200000000", left: "8500000", total: "608500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, ended: false, payees: 2 },
+    { id: "g3", name: "", to: "bhr1h6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4z8yvc3r", limit: "20000000", left: "0", total: "14000000", periodMs: 1440 * min, renewsMs: now, endsMs: now - 90 * min, ended: true, payees: 0 }] : [],
   zones: all ? [
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],

@@ -102,6 +102,30 @@ fn real_network() {
     other.show(&mut o);
     assert_eq!(spendable(&o), Some(13_500_000));
 
+    // A budget: the other wallet takes at most its limit, and stopping
+    // brings the rest back.
+    let act = Act::Budget { name: "Assistant".into(), to: to.clone(), limit: "2".into(), total: "6".into(),
+        period_ms: 86_400_000, ends_ms: None, only: String::new() };
+    let made = c.prepare(&act).unwrap();
+    c.desk.confirm(&made.draft).unwrap();
+    let v = until(&mut c, "the budget", |v| v.budgets.len() == 1);
+    let left = left - 6_000_000 - made.fee.0;
+    assert_eq!((v.budgets[0].name.as_str(), v.budgets[0].left, v.budgets[0].total), ("Assistant", Micro(2_000_000), Micro(6_000_000)));
+    assert!(v.locks.is_empty());
+    other.sync().unwrap();
+    let mut o = View::default();
+    other.show(&mut o);
+    assert_eq!((o.locks.len(), o.locks[0].now), (1, Micro(2_000_000)));
+    let draw = other.prepare(&Act::Claim { id: o.locks[0].id.clone() }).unwrap();
+    other.confirm(&draw.draft).unwrap();
+    let v = until(&mut c, "the program's payment", |v| v.budgets.first().is_some_and(|b| b.total.0 == 4_000_000));
+    assert_eq!(v.budgets[0].left, Micro(0), "nothing more in this period");
+    let stop = c.prepare(&Act::StopBudget { id: v.budgets[0].id.clone() }).unwrap();
+    c.desk.confirm(&stop.draft).unwrap();
+    let v = until(&mut c, "the budget's end", |v| v.budgets.is_empty());
+    let left = left + 4_000_000 - stop.fee.0;
+    assert_eq!(spendable(&v), Some(left));
+
     // Voting: no bond before the key is here; the node comes back with it.
     let bond = Act::Bond { amount: "50".into() };
     assert!(c.prepare(&bond).unwrap_err().contains("voting key"));

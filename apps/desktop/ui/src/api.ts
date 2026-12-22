@@ -134,13 +134,20 @@ export interface OfflineView {
 
 export interface BudgetView {
   id: string;
+  /** Given by the person, kept on this computer. May be empty. */
   name: string;
+  to: string;
   limit: Micro;
-  spent: Micro;
+  /** What it can still spend in this period. */
+  left: Micro;
+  /** Everything still set aside. */
+  total: Micro;
   periodMs: number;
   renewsMs: number;
   endsMs: number | null;
-  stopped: boolean;
+  ended: boolean;
+  /** How many addresses it may pay. 0 = anyone. */
+  payees: number;
 }
 
 export interface ZoneView {
@@ -209,11 +216,11 @@ export type Act =
   | { do: "reveal"; amount: string }
   | { do: "offline"; amount: string }
   | { do: "takeback"; id: string }
-  | { do: "budget"; name: string; amount: string; periodMs: number; endsMs: number | null }
+  | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
   | { do: "zone"; from: string; to: string; amount: string };
 
-/** What a prepared offline note or a budget hands over. Shown once. */
+/** What a prepared offline note hands over. */
 export interface Handover { text: string; size: number; dark: string }
 
 /** The exact cost. Nothing is signed until this draft is confirmed. */

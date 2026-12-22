@@ -80,7 +80,7 @@ test("numbers that are not known are never shown", () => open("wallet=open&node=
 }));
 
 test("a part that is not connected explains itself and offers nothing to press", () => open("wallet=open&pays=1", async (p) => {
-  for (const name of ["Private", "Offline cash", "Budgets", "Zones"]) {
+  for (const name of ["Private", "Offline cash", "Zones"]) {
     await go(p, name);
     await p.getByText("Not ready in this version.").waitFor();
     assert.equal(await p.locator("main button, main input").count(), 0, name);
