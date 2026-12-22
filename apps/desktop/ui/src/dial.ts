@@ -17,12 +17,12 @@ const at = (r: number, turn: number): [string, string] => {
 export function dial(): { el: HTMLElement; set(n: NodeView): void; stop(): void } {
   const ticks: SVGElement[] = [];
   for (let i = 0; i < 240; i++) {
-    const [x1, y1] = at(278, i / 240), [x2, y2] = at(i % 40 === 0 ? 257 : i % 20 === 0 ? 263 : i % 4 === 0 ? 268 : 273, i / 240);
+    const [x1, y1] = at(278, i / 240), [x2, y2] = at(i % 40 === 0 ? 260 : i % 20 === 0 ? 263 : i % 4 === 0 ? 268 : 273, i / 240);
     ticks.push(s("line", { class: i % 4 === 0 ? "whole" : "", x1, y1, x2, y2 }));
   }
   const tens = [1, 2, 3, 4, 5, 6].map((n) => {
-    const g = numerals(String(n * 10)) as SVGElement;
-    const [x, y] = at(241, n / 6), tall = n > 4 ? 19 : 15;
+    const g = numerals(String(n * 10), 3) as SVGElement;
+    const [x, y] = at(242, n / 6), tall = n > 3 ? 21 : 15;
     const [, , w = 1, hgt = 1] = (g.getAttribute("viewBox") ?? "").split(" ").map(Number);
     const wide = (tall * w) / hgt;
     for (const [k, v] of [["x", Number(x) - wide / 2], ["y", Number(y) - tall / 2], ["width", wide], ["height", tall]] as const) g.setAttribute(k, v.toFixed(1));

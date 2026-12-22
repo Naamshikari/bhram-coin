@@ -47,7 +47,7 @@ export function send(ctx: Ctx): Screen {
     const sum = split(p.amount), have = Number(p.total) + Number(p.left);
     const leaves = have > 0 ? Math.min(100, (Number(p.total) / have) * 100) : 0;
     put(el, head("Check and send"),
-      h("div", { class: "bill" }, plate(1076, 336, p.to, 0.79, "live"),
+      h("div", { class: "bill" }, plate(1076, 384, p.to, 0.81, "live"),
         h("div", { class: "bill-sum" },
           h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null, h("span", { class: "unit" }, " BHRAM")),
           numerals(sum.whole),

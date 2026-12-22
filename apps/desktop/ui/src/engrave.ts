@@ -4,7 +4,7 @@
 import { s } from "./dom.ts";
 
 const TAU = Math.PI * 2;
-const f = (n: number): string => n.toFixed(1);
+const f = (n: number): string => n.toFixed(2);
 
 /** A closed or open curve through points given by an angle or a position. */
 function curve(n: number, at: (i: number) => [number, number], close: boolean): string {
@@ -52,7 +52,7 @@ const TENS: [number, string][] = [
 
 /** A whole number in Egyptian numerals. null when it needs a sign that
  * never existed (ten million and up). `whole` may carry commas. */
-export function numerals(whole: string): SVGElement | null {
+export function numerals(whole: string, inRow = 4): SVGElement | null {
   const digits = whole.replaceAll(",", "");
   if (!/^\d{1,7}$/.test(digits) || /^0+$/.test(digits)) return null;
   const marks: SVGElement[] = [];
@@ -60,7 +60,7 @@ export function numerals(whole: string): SVGElement | null {
   [...digits].forEach((d, i) => {
     const n = Number(d), [w, path] = TENS[digits.length - 1 - i] as [number, string];
     if (!n) return;
-    const rows = n > 4 ? 2 : 1, top = Math.ceil(n / rows), k = 1 / rows, step = (w + (rows === 1 ? 1.5 : 3)) * k;
+    const rows = n > inRow ? 2 : 1, top = Math.ceil(n / rows), k = 1 / rows, step = (w + (rows === 1 ? 1.5 : 3)) * k;
     for (let j = 0; j < n; j++) {
       const r = j < top ? 0 : 1, c = r ? j - top : j;
       marks.push(s("path", { d: path, transform: `translate(${f(x + c * step)} ${f(r * 12.400)}) scale(${rows === 1 ? 1 : 0.48})` }));
@@ -84,7 +84,7 @@ const SIGNS: string[] = [
   "M12 16.500a4.500 4.500 0 1 0 0-9 4.500 4.500 0 0 0 0 9ZM12 12h.01M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2", // sun
   "M15.500 3.500a9 9 0 1 0 5 12.500 7.500 7.500 0 0 1-5-12.500Z", // moon
   "M12 2.500V12M12 12l9-2.800M12 12l5.600 8M12 12l-5.600 8M12 12 3 9.200", // star, as painted in tombs
-  "M12 3.500 22 20H2zM12 3.500 15.500 20M7.200 11.500h7M4.700 15.700h9.900", // pyramid
+  "M12 3.500 22 20H2zM12 3.500 15.500 20M9.300 8h3.650M6.850 12h6.950M4.420 16h10.230", // pyramid
   "M8.500 21.500C8.500 13 10 6 15 2.500c1.500 5 0 9.500-3.500 11.500M8.500 21.500h6", // reed
   "M3 17c3 0 3-4 6-4s3 4 6 4 5-2 5-5-2-4-3.500-4S14 9 14 10.500M16.500 8l-1-3M18.500 8.300l1-3", // horned viper
   "M12 21.500V13M12 13C8 12 5 8.500 3.500 3.500 7.500 4 10.500 7 12 13ZM12 13c4-1 7-4.500 8.500-9.500C16.500 4 13.500 7 12 13ZM12 13c-2.400-4-2.400-8 0-10.500 2.400 2.500 2.400 6.500 0 10.500Z", // lotus
@@ -115,14 +115,14 @@ function spread(text: string): number[] {
 }
 
 const lobed = (R: number, lobes: number, depth: number, phase: number, turn: number): string =>
-  curve(lobes * 14, (i) => {
-    const a = (i / (lobes * 14)) * TAU, r = R * (1 - depth / 2 + (depth / 2) * Math.cos(lobes * a + phase));
+  curve(lobes * 26, (i) => {
+    const a = (i / (lobes * 26)) * TAU, r = R * (1 - depth / 2 + (depth / 2) * Math.cos(lobes * a + phase));
     return [r * Math.cos(a + turn), r * Math.sin(a + turn)];
   }, true);
 
 /**
- * A seal that belongs to one address. One changed letter changes its sign,
- * its petals and the code around its edge. Small seals keep only what can
+ * A seal that belongs to one address. One changed letter redraws all of it:
+ * the petals, the code around the edge and, nearly always, the sign. Small seals keep only what can
  * still be told apart at that size: the outline and the sign.
  */
 export function seal(address: string, small = false): SVGElement {
@@ -167,7 +167,7 @@ export function plate(w: number, hgt: number, seed: string, focus: number, layer
     field += curve(Math.round(w / 7), (i) => {
       const x = 14 + ((w - 28) * i) / Math.round(w / 7), dx = x - cx, dy = y0 - cy, q = Math.hypot(dx, dy) / R;
       // Lines swell apart around the seal, like relief under raking light.
-      const push = Math.exp(-q * q * 0.900) * dy * 0.550;
+      const push = Math.exp(-q * q * 0.900) * dy * 0.550 * Math.max(0, 1 - (Math.abs(dy) / (hgt / 2 - 15)) ** 2);
       return [x, y0 + push + 3.400 * Math.sin((x / p1) * TAU + ph + r * 0.220) + 2.600 * Math.sin((x / p2) * TAU - r * 0.130)];
     }, false);
   }
@@ -184,13 +184,17 @@ export function plate(w: number, hgt: number, seed: string, focus: number, layer
     s("rect", { class: "rule faint", x: 15, y: 15, width: w - 30, height: hgt - 30 }));
 }
 
-/** An uneven edge at `part` of the width, as paper leaves when it burns. */
-export function burnt(part: number, seed: string): string {
-  const b = spread(seed), pts: string[] = [];
-  const steps = 26;
+/** What is left of a note after `part` of it burned from the right: the shape
+ * to keep, and the edge that still glows. Uneven, as paper leaves it. */
+export function burnt(part: number, seed: string): { keep: string; edge: SVGElement } {
+  const b = spread(seed), pts: [number, number][] = [], steps = 44, whole = part >= 1 || part <= 0;
   for (let i = 0; i <= steps; i++) {
-    const v = (((b[i % 32] ?? 0) & 31) / 31 - 0.500) * 2.200 + Math.sin(i * 0.700 + (b[3] ?? 0)) * 0.900;
-    pts.push(`${(part * 100 + (part >= 1 || part <= 0 ? 0 : v)).toFixed(2)}% ${((i / steps) * 100).toFixed(1)}%`);
+    const v = whole ? 0 : (((b[i % 32] ?? 0) & 31) / 31 - 0.500) * 1.300 + Math.sin(i * 0.430 + (b[3] ?? 0)) * 1.100;
+    pts.push([part * 100 + v, (i / steps) * 100]);
   }
-  return `polygon(0 0,${pts.join(",")},0 100%)`;
+  return {
+    keep: `polygon(0 0,${pts.map(([x, y]) => `${f(x)}% ${f(y)}%`).join(",")},0 100%)`,
+    edge: s("svg", { class: "plate glow", viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" },
+      whole ? null : s("path", { d: pts.map(([x, y], i) => `${i ? "L" : "M"}${f(x)} ${f(y)}`).join("") })),
+  };
 }

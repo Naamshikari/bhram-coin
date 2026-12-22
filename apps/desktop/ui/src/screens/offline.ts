@@ -137,7 +137,7 @@ export function offline(ctx: Ctx): Screen {
       const key = JSON.stringify([o.notes, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;
       last = key;
-      put(list, o.notes.length ? h("ul", { class: "notes" }, ...o.notes.map((n) => note(n, o.lifeMs, bad)))
+      put(list, o.notes.length ? h("ul", { class: "notes" }, ...o.notes.map((n) => note(n, o.lifeMs, x.wallet.address ?? "", bad)))
         : h("p", { class: "quiet" }, "None."));
     },
   };
@@ -158,20 +158,22 @@ function whole(n: OfflineNote, lifeMs: number, now: number): number {
 }
 
 /** One note as an object. It burns from the right while its time runs out;
- * a settling note is engraved from the left as it becomes final. A note that
+ * a settling note is engraved outward from the giver's seal until it is final. A note that
  * was given twice shows its copy behind it. */
-function note(n: OfflineNote, lifeMs: number, bad: Problem): HTMLElement {
+function note(n: OfflineNote, lifeMs: number, mine: string, bad: Problem): HTMLElement {
   const part = whole(n, lifeMs, Date.now()), sum = split(n.amount);
   const live = plate(530, 176, n.id + n.amount, 0.8, "live"), gone = plate(530, 176, n.id + n.amount, 0.8, "gone");
-  live.style.clipPath = burnt(part, n.id);
+  const settling = n.state === "settling" && !n.contested, fire = burnt(settling ? 1 : part, n.id);
+  // Settling spreads out from the giver's seal until it reaches the far corner.
+  live.style.clipPath = settling ? `circle(${(14 + 70 * part).toFixed(1)}% at 81% 50%)` : fire.keep;
   const kind = n.contested ? "copied" : n.state === "settling" ? "settling" : n.state;
   return h("li", { class: `bill cash ${kind}` },
-    n.contested ? h("span", { class: "copy", "aria-hidden": "true" }) : null, h("span", { class: "paper", "aria-hidden": "true" }), gone, live,
+    n.contested ? h("span", { class: "copy", "aria-hidden": "true" }) : null, h("span", { class: "paper", "aria-hidden": "true" }), gone, live, fire.edge,
     h("div", { class: "bill-sum" },
       h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null), numerals(sum.whole)),
-    h("div", { class: "bill-seal" }, n.with ? seal(n.with) : null,
-      n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null),
-    h("div", { class: "bill-words" }, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))));
+    h("div", { class: "bill-seal" }, seal(n.role === "ready" ? mine : n.with ?? mine)),
+    h("div", { class: "bill-words" }, h("div", null, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))),
+      n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null));
 }
 
 function line(n: OfflineNote): string {

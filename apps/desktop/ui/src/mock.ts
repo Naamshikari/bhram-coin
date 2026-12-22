@@ -6,6 +6,7 @@ import type { Act, Commands, OfflineStep, Payment, Preview, Settings, View } fro
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
 const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
+const SHOP = "bhr1m2ytd6kq0e7xw4gc9rz5hv8pn3sjulaf6wk2d0y4e8xq7mtzr5c3h9vnspg";
 const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
 const now = Date.now(), min = 60_000;
@@ -19,7 +20,7 @@ const view: View = {
   balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
   payments: q.get("pays") ? [
     pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
-    pay({ kind: "received", amount: "125500000", timeMs: now - 42 * min }),
+    pay({ kind: "received", amount: "125500000", other: SHOP, timeMs: now - 42 * min }),
     pay({ kind: "sent", amount: "300000000", state: "refused", height: null, timeMs: now - 3 * 60 * min, reason: "The network refused it because these coins were already spent from another computer." }),
     pay({ kind: "reward", amount: "4181250", other: "", timeMs: now - 26 * 60 * min }),
     pay({ kind: "staked", amount: "1000000000", other: "", timeMs: now - 3 * 1440 * min }),
@@ -46,8 +47,8 @@ const view: View = {
   hidden: all ? { balance: "812250000", address: "bhrp1" + "x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u".repeat(42), problem: null } : null,
   offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
     { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
-    { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 216 * min, settlesMs: null, contested: false },
-    { id: "o3", amount: "5000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 290 * min, contested: false },
+    { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 520 * min, settlesMs: null, contested: false },
+    { id: "o3", amount: "5000000", role: "received", state: "settling", with: SHOP, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 210 * min, contested: false },
     { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
   island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
   safe: all ? { amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ id: "s1", amount: "250000000", to: ADDRESS, readyMs: now + 19 * 60 * min }] } : null,

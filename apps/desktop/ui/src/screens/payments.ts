@@ -21,7 +21,7 @@ export function row(p: Payment): HTMLElement {
 }
 /** What stands where the other side's seal would, when there is no other side. */
 const OWN: Partial<Record<Payment["kind"], string>> = {
-  reward: "sun", staked: "pyramid", unstaked: "pyramid", bonded: "pyramid", unbonded: "pyramid", locked: "lock",
+  reward: "sun", staked: "pillar", unstaked: "pillar", bonded: "pillar", unbonded: "pillar", locked: "lock",
   hidden: "private", senthidden: "private", gothidden: "private", revealed: "private", deposit: "offline", note: "offline",
 };
 
