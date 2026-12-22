@@ -148,7 +148,7 @@ void trace(const f *h, const f *mark, int n, const f *cam, const f *lights, int 
       for (int b = 0; b < 3; b++) {
         V p; if (!march(&F, o, d, 1e6f, &p)) { if (b) { R += tr * sky[0]; G += tr * sky[1]; B += tr * sky[2]; } else { R += .012f; G += .012f; B += .013f; } break; }
         int mx = MIN(n - 1, MAX(0, (int)(p.x + .5f))), my = MIN(n - 1, MAX(0, (int)(p.y + .5f))); if (mark && mark[(size_t)my * n + mx] < .5f) break;
-        V N = normal(&F, p.x, p.y); if (dot(N, d) > 0) N = unit(add(N, mul(d, -1.02f * dot(N, d)))); tr *= clay; o = add(p, mul(N, .15f)); o.z += .05f;
+        V N = normal(&F, p.x, p.y); if (dot(N, d) > 0) N = unit(add(N, mul(d, -1.02f * dot(N, d)))); tr *= clay; o = add(p, mul(N, .6f)); o.z += .1f;
         for (int l = 0; l < nl; l++) {
           const f *L = lights + l * 7; V c = v(L[0], L[1], L[2]), ax = unit(add(v(mid, mid, 0), mul(c, -1))), e1, e2; basis(ax, &e1, &e2); f r = L[3] * sqrtf(rnd(&s)), a = 6.2831853f * rnd(&s);
           V q2 = add(c, add(mul(e1, r * cosf(a)), mul(e2, r * sinf(a)))), D2 = add(q2, mul(o, -1)); f d2 = dot(D2, D2), len = sqrtf(d2); D2 = mul(D2, 1 / len); f nd = dot(N, D2); if (nd <= 0) continue;

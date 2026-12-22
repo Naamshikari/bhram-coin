@@ -44,9 +44,9 @@ class Relief:
         """A calm surface through a few heights (x, y, h)."""
         p = np.array(points, float); c = p[:, :2] / 400; r = np.linalg.norm(c[:, None] - c[None], axis=2); phi = lambda q: np.where(q > 1e-9, q * q * np.log(np.maximum(q, 1e-9)), 0)
         m = len(p); A = np.zeros((m + 3, m + 3)); A[:m, :m] = phi(r) + np.eye(m) * stiff; A[:m, m] = 1; A[:m, m + 1:] = c; A[m, :m] = 1; A[m + 1:, :m] = c.T; w = np.linalg.solve(A, np.concatenate([p[:, 2], [0, 0, 0]]))
-        g = 200; yy, xx = np.mgrid[0:g + 1, 0:g + 1] * (1600 / g) / 400; z = w[m] + w[m + 1] * xx + w[m + 2] * yy
+        g = 200; yy, xx = (np.mgrid[0:g, 0:g] + .5) * (1600 / g) / 400; z = w[m] + w[m + 1] * xx + w[m + 2] * yy
         for i in range(m): z += w[i] * phi(np.hypot(xx - c[i, 0], yy - c[i, 1]))
-        return cv2.remap(z.astype(np.float32), s.x / (1600 / g), s.y / (1600 / g), cv2.INTER_CUBIC)
+        z = cv2.resize(z.astype(np.float32), (s.n, s.n), interpolation=cv2.INTER_LINEAR); return cv2.GaussianBlur(z, (0, 0), 6 * s.k)     # bicubic bends straight slopes and leaves a comb
     def folds(s, strokes, power=1.35, soft=2.5):
         """Strokes: list of points (x, y, left, right, height)."""
         F = np.zeros((s.n, s.n), np.float32)
@@ -56,7 +56,7 @@ class Relief:
         p = spline(q, 2.5) * s.k; p[:, :2] -= .5; p[:, 2:4] = np.maximum(p[:, 2:4], .6); p = f32(p); lib.ridge(ptr(F), s.n, ptr(p), len(p), C.c_float(power), C.c_float(soft * s.k), ptr(s.a), ptr(s.b))
     def lay(s, z, m, round_=7, drop=7, mark=None, over=True):
         """Puts a piece on the work; its edge turns down over 'round_'."""
-        d = cv2.distanceTransform(np.pad(m.astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1] / s.k; e = np.clip(1 - d / round_, 0, 1); z = z * s.k if z.max() < 1e8 else z
+        d = cv2.distanceTransform(np.pad(m.astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1] / s.k; e = np.clip(1 - d / round_, 0, 1); z = z * s.k if z.max() < 1e8 else z
         z = z - drop * s.k * (1 - np.sqrt(np.maximum(0, 1 - e * e))); w = m & (z > s.h) if not over else m; s.h[w] = z[w]
         if mark is not None: s.mark[w] = mark
         return w
