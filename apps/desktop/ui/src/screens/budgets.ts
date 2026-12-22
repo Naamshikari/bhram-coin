@@ -48,8 +48,8 @@ export function budgets(_: Ctx): Screen {
         const share = b.ended ? 0 : Math.min(100, Number((BigInt(b.left) * 1000n) / (BigInt(b.limit) || 1n)) / 10);
         return h("li", null, h("div", null, h("strong", null, b.name || short(b.to)),
           h("div", { class: "meter", role: "img", "aria-label": `${Math.round(share)}% of the limit left` }, h("i", { style: `width:${share}%` })),
-          h("p", null, b.ended ? "Ended. Take back what is left." : `${amount(b.left)} of ${amount(b.limit)} left, renews every ${span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}${b.payees ? `, pays only ${b.payees === 1 ? "one address" : `${b.payees} addresses`}` : ""}`)),
-        h("span", { class: "sum" }, amount(b.total)),
+          h("p", null, b.ended ? "Ended. Take back what is left." : `${amount(b.left)} of ${amount(b.limit)} left, renews every ${b.periodMs === DAY ? "day" : span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}${b.payees ? `, pays only ${b.payees === 1 ? "one address" : `${b.payees} addresses`}` : ""}`)),
+        h("span", { class: "sum" }, amount(b.total), h("small", null, " set aside")),
         ask(b.ended ? "Take back" : "Stop", () => ({ do: "stopbudget", id: b.id }), b.ended ? "Take back" : "Stop", "It can no longer pay anyone. What is left comes back to your balance.", bad));
       })) : h("p", { class: "quiet" }, "None yet."));
     },

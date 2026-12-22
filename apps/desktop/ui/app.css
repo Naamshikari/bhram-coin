@@ -193,6 +193,7 @@ ul.plain li span{overflow-wrap:anywhere}
 ul.plain .btn{margin-right:-12px}
 ul.locks li{max-width:none;padding:14px 0;min-height:66px}
 ul.locks li div{flex:1}
+.sum small{font-size:12.5px;font-weight:400;color:var(--soft)}
 .actions.first{margin-top:0}
 ul.locks p.bad{color:var(--bad)}
 .meter{height:2px;background:var(--line-strong);margin:9px 0 7px;max-width:340px}
@@ -200,7 +201,8 @@ ul.locks p.bad{color:var(--bad)}
 .secret{font-weight:500;overflow-wrap:anywhere;user-select:text;border-block:1px solid var(--line);padding:16px 0;margin-top:18px}
 dialog p.secret{color:var(--ink)}
 dialog .qr{width:220px;margin:6px 0 4px}
-.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:20px}
+.pair select{height:58px}
 .pair .field{margin:0}
 section>.notice{margin:0 0 30px;justify-content:flex-start}
 .notice strong{color:var(--ink);font-weight:600}
