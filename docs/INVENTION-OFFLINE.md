@@ -1,7 +1,7 @@
 # Money without internet: the echo note (22 Dec 2026)
 
 [S] sourced, [D] derived here, [O] opinion, [U] could not be read. Web pages were read through a summarising fetcher; DECaMeL from the PDF the owner supplied. Working name; no trademark check (a crypto project called Echo Protocol exists).
-Status: design, proofs on paper, settlement rule and three simulated places (crate `offline-lab`). Not built into the offline, island or self-naming crates, not tried on a phone. Two people attacked it so far: its author and the worker of `bhram-offline`, who broke one claim.
+Status: design, proofs on paper, settlement rule and three simulated places (crate `offline-lab`). Not built into the offline, island or self-naming crates, not tried on a phone. Two workers attacked it so far: its author, who broke it three times, and the worker of `bhram-offline`, who broke it once.
 
 ## 1. One page
 
@@ -20,7 +20,7 @@ How many echoes does Ben need? More than half of the twelve. Each shop echoes a 
 
 **What if Anna brings her own false shops?** They are not in Ben's circle. Ben takes only notes of circles he belongs to or has chosen himself.
 
-**What if Anna's circle is in the next street, and Ben does not know those shops?** They have put down money that stands behind their word, a fixed part of it for each circle around them. Ben's own circle writes down how much of that part is used. If the other circle lied, Ben is paid from it.
+**What if Anna's circle is in the next street, and Ben does not know those shops?** They have put down money that stands behind their word, a fixed part of it for each circle around them. Ben's own circle writes down how much of that part is used. If those shops lied, Ben is paid from the liars' money.
 
 **What if somebody jams the radio?** Ben hears nothing, and silence is never a yes. He can still take a note that was made out to him, or a small amount from a phone with a chip.
 
@@ -65,8 +65,8 @@ There is no limit on liars in the rest of the circle.
 
 **Claim 6, a jammer cannot steal. [D]** Losing messages only makes `a` smaller, and the law is monotone in `a`. ∎
 
-**Claim 7, strangers' circles. [D]** Each circle A splits its bonds on the chain into fixed parts, some for each partner circle B. A shop of B takes a note of A only if (i) the law holds for *signed* echoes of A, and (ii) B echoes, by the law without deposit, that this shop uses certain of A's parts. Then the shop is paid in full if at most `s` of the B shops it heard lie, **whatever the shops of A do, even if all are crooks.**
-*Proof.* If A's note does not pay him, then by Claim 2 more than `s` of the A shops whose signatures he holds echoed twice. The chain sees that, because that is why their echoes do not count. A's parts then pay, and by Claim 2 for B he is the only one who can hold these parts. ∎ The whole circle answers for its members, not only the liars.
+**Claim 7, strangers' circles. [D]** Behind the notes of circle A stand `2a - n` of its bonds (four of twelve), split on the chain into fixed parts, some for each partner circle B. A shop of B takes a note of A only if (i) it holds `a` *signed* echoes of A with `2a > n + s`, and (ii) B echoes, by the same law, that this shop uses certain of these parts. Then the shop is paid in full if at most `s` of the B shops it heard lie, **whatever the shops of A do, even if all are crooks. Only proven liars pay.**
+*Proof.* Say A's note does not pay him. Then a rival has at least as many counted echoes as he, and they come from the `n - a` shops outside his `a`. So his own count fell to `n - a` or less: at least `2a - n` of the shops that signed for him signed for somebody else as well. The chain holds both signatures, because that is why these echoes do not count. The bonds of these liars are forfeit, and they cover all of A's parts together. By Claim 2 for B, he is the only one who holds his parts. ∎ My first version let the whole circle answer for its liars. Then four crooks among twelve could make two payments look covered to two friends, and draw the bonds of the eight honest shops (test `crooks_inside_cannot_reach_honest_bonds`).
 
 **Claim 8, passing on. [D]** With `m = 1` a part can be paid on from hand to hand inside a circle: at each step the order with the most counted echoes is the real one. A covered holder who has not passed it on owns it, if no more than the circle's `s` shops lie in all. *Reason:* at each step Claim 2 leaves one winner. Tested, not written out as a full proof.
 
@@ -98,7 +98,7 @@ The deposit columns looked like the invention. The experiment showed that they a
 
 One kind of note with two locks. The first is the circle or the name. The second, optional, is the payer's chip.
 
-**Form a circle, online.** Up to 12 members sign one roster together: all keys, `s`, a coarse region, partner circles and what part of the bonds stands behind notes there. A new member needs every member's signature. Each puts up a bond. Nobody else is asked, and nobody can add himself.
+**Form a circle, online.** Up to 12 members sign one roster together: all keys, `s`, a coarse region, and the partner circles. A new member needs every member's signature. Each puts up a bond. Nobody else is asked, and nobody can add himself.
 
 **Lock, online, minutes to months before.** One chain record per part (1, 2, 5, 10, 20 ...): circle, or a hidden name (hash of a key and a random number); the money; the payer's key as a hash; last day to pay `t1`. The money can come from the private pool, so the record names nobody. Every device keeps one 32-byte root per epoch for all locks; the payer keeps a path of about 1 KB to it.
 
@@ -200,9 +200,9 @@ Every one was asked for the owner's case first: a note made on the spot, then co
 
 | Attacker | Gets | Pays | Who loses |
 |---|---|---|---|
-| Thief with copies, any number, gang, false names | `Covered` or named: 0. Under today's rule a gang of ten gains 21 notes per note in a market whose warnings are jammed, 40 in a city | his note, and a fine if the owner wants one | nobody |
-| Colluding shops | Nothing while at most `s` of a victim's own echoes lie. In a circle of 12 up to five liars got nothing in the raids; if all echoes a victim counts are crooked: one copy per victim | each liar: his bond and his name, by two of his own signatures | the victims, beyond what the bonds pay |
-| A whole circle of crooks | what its bonds have set aside: 1,150 BHRAM at most in the simulation | its bonds: 1,200 | nobody outside; those who approved it by hand |
+| Thief with copies, any number, gang, false names | `Covered` or named: 0. Under today's rule a gang of ten gains 22 notes per note in a jammed market, 40 in a silent city | his note, and a fine if the owner wants one | nobody |
+| Colluding shops | Nothing while at most `s` of a victim's own echoes lie. In a circle of 12 four liars still got nothing in the raids; if all echoes a victim counts are crooked: one copy per victim | each liar: his bond and his name, by two of his own signatures | the victims, beyond what the bonds pay |
+| A whole circle of crooks | what stands behind its notes: @@CROOKS@@ BHRAM at most in the simulation | its bonds, 1,200 | nobody in other circles; those who approved it by hand |
 | Broken chip | Only `Chip` payments. Where shops hear each other: 1 to 3 per note. In silence: 5 to 13 shops for one thief in a day, 11 to 73 for ten, up to 200 for fifty | see below | shops, up to the limit each has set |
 | Cloned or changed app | nothing | | nobody |
 | Jammer | nothing; he stops `Covered` where he stands. 38 to 61% of payments still went through by name and chip in village and market, 35% in the city | his equipment | sellers lose sales |
@@ -277,11 +277,12 @@ The gain of every other rule is per note, and a gang brings many notes.
 | K7 | Passed at twice the spending. At 1.5 times the village falls to 67% |
 
 **What failed on the way**
-1. *The first version in the city: 38 to 58%.* The shops heard enough echoes (99% with Wi-Fi), but 39% of the time the buyer's money was locked for the wrong circle. Remedy: partner circles with bonds behind them (Claim 7).
-2. *The deposit.* With it the shop heard enough in 1 to 10 points more cases, and not one point more payments went through, because the deposit eats the pocket. With liars it is dangerous: in a circle of 12 without a deposit five liars gained nothing; with a deposit of 5 (4 echoes) four liars sold 83 copies in a market. **A deposit replaces hearing, not honesty.** Removed. So nobody needs the bond of 3 or 5 times.
+1. *The first version in the city: 38 to 58% with phones or Wi-Fi.* With Wi-Fi the shops heard enough echoes (99%), but 39% of the time the buyer's money was locked for the wrong circle. Remedy: partner circles with bonds behind them (Claim 7).
+2. *The deposit.* With it the shop heard enough in up to 10 points more cases, and yet not one point more payments went through, because the deposit eats the pocket. With liars it is dangerous: in a circle of 12 without a deposit four liars gained nothing; with a deposit of 5 (4 echoes) the same four sold 83 copies in a market. **A deposit replaces hearing, not honesty.** Removed. So nobody needs the bond of 3 or 5 times.
 3. *Single shops as homes for strangers.* My first rule let other shops take a note made out to one shop, on that shop's word alone. One liar sold 14 copies. Now a name is good only for the one named.
-4. *Helpers in the street* (300 phones per square kilometre passing messages on) changed nothing measurable.
-5. *LoRa cannot carry signatures* (about 2.5 KB each). It carries short codes, so it serves one's own and known circles, not strangers' ones; the table counts it that way.
+4. *A whole circle answering for its liars.* See Claim 7. Now only liars pay, so less stands behind a note, and the city loses some points against that version.
+5. *Helpers in the street* (300 phones per square kilometre passing messages on) changed nothing measurable.
+6. *LoRa cannot carry signatures* (about 2.5 KB each). It carries short codes, so it serves one's own and known circles, not strangers' ones; the table counts it that way.
 
 **What moves the result** (final version, percent)
 
@@ -374,7 +375,7 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 
 **Patents: a lawyer decides.** Closest points: our chip lock against Crunchfish's claim 1 (chip signs, both store, either settles), and the path the payer hands over against Mastercard's claim. Crunchfish also has a [patent against cloned apps][crunch2] by a counter handshake with a server, which is not used here.
 
-**DECaMeL and the self-naming note. [D]** DECaMeL cannot replace it: it needs a bank key, gives victims no money and sends about 50 times more at the tap (531 KB against 12,277 bytes). It is better in anonymity, divisibility and proofs. Its game "clearability" (nobody can deposit in a shop's name) is the fault S1 of our design check; the self-naming document takes it over.
+**DECaMeL and the self-naming note. [D]** DECaMeL cannot replace it: it needs a bank key, gives victims no money and sends 40 to 70 times more at the tap (531 to 840 KB against 12,277 bytes). It is better in anonymity, divisibility and proofs. Its game "clearability" (nobody can deposit in a shop's name) is the fault S1 of our design check; the self-naming document takes it over.
 
 [zoi]: https://zoi.network/en/whitepaper/trust-ladder
 [zoiw]: https://zoi.network/en/whitepaper/witnesses
@@ -395,14 +396,13 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 - Limited: money must be spread before it is needed. In the village one payment in five failed for that reason.
 - Limited: a payee can take the order and say "it did not work", as with cash. `Covered` on both screens helps, a "void" from the payee frees the money.
 - Limited: neighbours can count each other's customers.
-- Limited: the honest members of a circle pay for its liars when strangers were cheated.
 - Limited: the chain must come back within 400 days.
 
 ## 13. Decisions for the owner
 
 1. Build the echo note into `bhram-island` as the main form of offline cash? It replaces the bond of 3 or 5 times, the 30 minutes and the limits there.
 2. A fine, for example a tenth of the note locked on top, so that a failed copy costs something? Without it a thief ends even.
-3. A whole circle answers with its bonds for its liars towards strangers?
+3. Bond of a shop: 100, or more? It limits what other circles take (city with Wi-Fi: @@B100@@% of payments with 100, @@B300@@% with 300).
 4. Circles of at most 12, `s` = 1 below 12 members and 2 at 12?
 5. Do shops get paid for echoing?
 6. Keep the self-naming note as research, or stop it?
@@ -414,4 +414,4 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 - Android single-use keys and the App Attest counter were not tried on a phone. The counter's place comes from one published analysis.
 - Radio reach is assumed. One evening with twelve phones and a tape measure would replace the weakest number here.
 - Claim 8 is tested, not fully proved. Hidden amounts, collecting into the private pool and the vote of closed shops are not designed.
-- Nobody but the two workers named above has tried to break this.
+- Nobody but these two workers has tried to break this.
