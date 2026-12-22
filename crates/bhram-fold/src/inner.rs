@@ -276,9 +276,9 @@ impl PoolProof {
 }
 
 /// The top levels of a tree are checked once, not once per query.
-const LOG_TOPS: usize = 4;
+pub(crate) const LOG_TOPS: usize = 4;
 
-struct Paths {
+pub(crate) struct Paths {
     /// From each leaf up to its top node.
     siblings: Vec<Vec<Digest>>,
     /// `[l][i]`: node i, l levels above the lowest shared level. Branches
@@ -287,8 +287,18 @@ struct Paths {
 }
 
 /// Merkle paths from the shared form: at each level, from the left, the
-/// siblings that are not computed from other leaves.
-fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> Paths {
+/// siblings that are not computed from other leaves. `rows[i]` are the
+/// hashes of the shorter matrices' rows that belong to leaf i, by level.
+pub(crate) fn full_paths(
+    leaves: &[(usize, Digest)],
+    rows: &[Vec<(usize, Digest)>],
+    pruned: &[Digest],
+    height: usize,
+) -> Paths {
+    let node = |l: &Digest, r: &Digest| {
+        let block = core::array::from_fn(|w| if w < 8 { l[w] } else { r[w - 8] });
+        crate::blake::compress(&crate::blake::IV8, &block, crate::blake::NODE_TAIL)
+    };
     let mut nodes: BTreeMap<usize, Digest> = leaves.iter().copied().collect();
     let mut pruned = pruned.iter();
     let low = height - LOG_TOPS;
@@ -305,9 +315,16 @@ fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> P
                 pruned.next().copied().unwrap_or_default()
             });
             let (l, r) = (side(i & !1), side(i | 1));
-            let block = core::array::from_fn(|w| if w < 8 { l[w] } else { r[w - 8] });
-            let up = crate::blake::compress(&crate::blake::IV8, &block, crate::blake::NODE_TAIL);
-            parents.insert(i / 2, up);
+            parents.insert(i / 2, node(&l, &r));
+        }
+        let mut done = std::collections::BTreeSet::new();
+        for ((leaf, _), rows) in leaves.iter().zip(rows) {
+            let at = leaf >> (level + 1);
+            if let Some((_, row)) = rows.iter().find(|r| r.0 == level + 1) {
+                if let (true, Some(n)) = (done.insert(at), parents.get_mut(&at)) {
+                    *n = node(n, row);
+                }
+            }
         }
         if level < low {
             for ((leaf, _), path) in leaves.iter().zip(&mut siblings) {
@@ -327,9 +344,11 @@ fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> P
 /// flag, 1 if a query enters it. Only then must their hash be the parent
 /// and the parent's own pair be flagged; and a query can only take a
 /// flagged node.
-fn open(
+///
+/// `leaves[i]` are the rows of query i, `(level, words)`, level 0 first.
+pub(crate) fn open(
     b: &mut Builder,
-    leaves: &[Vec<Word>],
+    leaves: &[Vec<(usize, Vec<Word>)>],
     bits: &[&[Word]],
     top_bits: &[&[Num]],
     paths: &Paths,
@@ -388,20 +407,21 @@ fn open(
         // A digest has no fifth coefficient: this fails without the flag.
         top[0] = b.sub(top[0], x4);
         let top = b.digest_of_numbers(&top);
-        b.open_path(leaf, bits[i], &paths.siblings[i], &top);
+        let rows: Vec<(usize, &[Word])> = leaf.iter().map(|(l, w)| (*l, w.as_slice())).collect();
+        b.open_mixed_path(&rows, bits[i], &paths.siblings[i], &top);
     }
 }
 
 /// The transcript: a hash chain that is read from its end.
-struct Transcript {
-    input: Vec<Word>,
+pub struct Transcript {
+    pub(crate) input: Vec<Word>,
     /// Digest words not used yet, or `None` right after a challenge,
     /// when how many are left depends on the values.
-    output: Option<Vec<Word>>,
+    pub(crate) output: Option<Vec<Word>>,
 }
 
 impl Transcript {
-    fn observe(&mut self, words: impl IntoIterator<Item = Word>) {
+    pub(crate) fn observe(&mut self, words: impl IntoIterator<Item = Word>) {
         self.output = Some(vec![]);
         self.input.extend(words);
     }
@@ -419,6 +439,16 @@ impl Transcript {
     /// Five coefficients below the modulus, each from 31 bits. Values
     /// that are too large (one in 16) are skipped.
     fn challenge(&mut self, b: &mut Builder) -> Result<Num, BuildError> {
+        Ok(self.challenges(b, 1)?[0])
+    }
+
+    /// One challenge or two in a row, whose coefficients come from one
+    /// stream. Out of 16 values 5 are needed, or 10 out of 24: more than
+    /// 11 or 14 too large ones happen less than once in 2^30.
+    pub(crate) fn challenges(&mut self, b: &mut Builder, n: usize) -> Result<Vec<Num>, BuildError> {
+        if n != 1 && n != 2 {
+            return Err(BuildError::Program("one challenge or two"));
+        }
         // What a grinding check left over, or a new digest.
         let left = match self.output.take() {
             Some(o) if o.is_empty() => self.flush(b).to_vec(),
@@ -429,17 +459,22 @@ impl Transcript {
             .input
             .first_chunk::<8>()
             .ok_or(BuildError::Program("no digest"))?;
-        let second = b.hash(&first);
+        let mut digests = vec![first];
+        for i in 0..n {
+            digests.push(b.hash(&digests[i].clone()));
+        }
         let (one, zero, x) = (b.fixed(F::ONE), b.fixed(F::ZERO), b.x());
         let mut place = one; // X^(number taken so far)
-        let mut sum = zero;
-                let mut used_second = zero;
-        let taken_all = -F::TWO; // X^5 = 2
-        for (i, w) in left.iter().rev().chain(second.iter().rev()).enumerate() {
-            let missing = b.scale(F::ONE, place, taken_all);
+        let mut sums = [zero; 2];
+        let mut used = vec![]; // whether digest 1, 2 was reached
+        let all = F::from_usize(1 << n); // X^5 = 2
+        let mut first_open = one; // 1 until the first five are taken
+        let stream = left.iter().rev().chain(digests[1..].iter().flat_map(|d| d.iter().rev()));
+        for (i, w) in stream.enumerate() {
+            let missing = b.scale(F::ONE, place, -all);
             let more = b.is_not_zero(missing);
-            if i == left.len() {
-                used_second = more;
+            if i >= left.len() && (i - left.len()) % 8 == 0 {
+                used.push(more);
             }
             let bits = Self::read(&b.split(*w).1);
             let low = (1..27).fold(bits[0], |acc, j| {
@@ -459,24 +494,44 @@ impl Transcript {
                 [Some(more), Some(large), None],
                 [F::NEG_ONE, F::ONE, F::ZERO, F::ZERO, F::ZERO],
             );
-            let part = b.mul(take, value);
-            sum = b.mul_add(part, place, sum);
+            let mut part = b.mul(take, value);
+            if n == 2 {
+                let own = b.mul(part, first_open);
+                let rest = b.sub(part, own);
+                sums[1] = b.mul_add(rest, place, sums[1]);
+                part = own;
+            }
+            sums[0] = b.mul_add(part, place, sums[0]);
             let up = b.mul(place, x);
             place = b.select(take, place, up);
+            if n == 2 {
+                // Powers of X below X^5 = 2 are not 2.
+                let missing = b.scale(F::ONE, place, -F::TWO);
+                let missing = b.is_not_zero(missing);
+                first_open = b.mul(first_open, missing);
+            }
         }
-        if b.value(place) != E::TWO {
+        if b.value(place) != E::from(all) {
             return Err(BuildError::Unlucky);
         }
-        let full = b.fixed(F::TWO);
+        let full = b.fixed(all);
         b.assert_equal(place, full);
-        self.input = b.select_digest(used_second, &first, &second).to_vec();
+        let mut last = digests[0];
+        for (used, next) in used.iter().zip(&digests[1..]) {
+            last = b.select_digest(*used, &last, next);
+        }
+        self.input = last.to_vec();
         self.output = None;
-        Ok(sum)
+        if n == 2 {
+            // The second five were taken at 2 X^i.
+            sums[1] = b.scale(F::TWO.inverse(), sums[1], F::ZERO);
+        }
+        Ok(sums[..n].to_vec())
     }
 
     /// A grinding check: one byte is read and dropped, the witness goes
     /// in, and the next bits must be 0.
-    fn grinding(&mut self, b: &mut Builder, witness: F, bits: usize) -> Result<(), BuildError> {
+    pub(crate) fn grinding(&mut self, b: &mut Builder, witness: F, bits: usize) -> Result<(), BuildError> {
         if bits == 0 {
             return Ok(());
         }
@@ -494,7 +549,7 @@ impl Transcript {
     }
 
     /// The bits of the next index or grinding check.
-    fn bits(&mut self, b: &mut Builder) -> Result<([Word; 32], [Num; 32]), BuildError> {
+    pub(crate) fn bits(&mut self, b: &mut Builder) -> Result<([Word; 32], [Num; 32]), BuildError> {
         let left = self
             .output
             .as_mut()
@@ -515,10 +570,10 @@ impl Transcript {
 
 /// s wire + k
 #[derive(Clone, Copy)]
-struct Affine {
-    wire: Option<Num>,
-    s: F,
-    k: F,
+pub(crate) struct Affine {
+    pub(crate) wire: Option<Num>,
+    pub(crate) s: F,
+    pub(crate) k: F,
 }
 impl Affine {
     fn of(wire: Num) -> Self {
@@ -530,15 +585,33 @@ impl Affine {
 }
 
 /// Evaluates the AIR's constraints, each distinct step once.
-struct Constraints<'a> {
-    b: &'a mut Builder,
+pub(crate) struct Constraints<'a> {
+    pub(crate) b: &'a mut Builder,
     row: [&'a [Num]; 2],
+    fixed: &'a [Num],
     periodic: &'a [Num],
     public: &'a [Num],
     seen: HashMap<*const SymbolicExpression<F>, Affine>,
     rows: HashMap<([Option<Num>; 3], [F; 5]), Num>,
 }
-impl Constraints<'_> {
+impl<'a> Constraints<'a> {
+    pub(crate) fn new(
+        b: &'a mut Builder,
+        row: [&'a [Num]; 2],
+        fixed: &'a [Num],
+        periodic: &'a [Num],
+        public: &'a [Num],
+    ) -> Self {
+        Self { b, row, fixed, periodic, public, seen: HashMap::new(), rows: HashMap::new() }
+    }
+    /// The value as a wire.
+    pub(crate) fn num(&mut self, a: Affine) -> Num {
+        match a.wire {
+            None => self.b.fixed(a.k),
+            Some(w) if a.s == F::ONE && a.k.is_zero() => w,
+            Some(w) => self.b.scale(a.s, w, a.k),
+        }
+    }
     fn gate(&mut self, pins: [Option<Num>; 3], c: [F; 5]) -> Affine {
         if let Some(n) = self.rows.get(&(pins, c)) {
             return Affine::of(*n);
@@ -566,7 +639,7 @@ impl Constraints<'_> {
             }
         }
     }
-    fn eval(&mut self, e: &SymbolicExpression<F>) -> Result<Affine, BuildError> {
+    pub(crate) fn eval(&mut self, e: &SymbolicExpression<F>) -> Result<Affine, BuildError> {
         let key: *const SymbolicExpression<F> = e;
         if let Some(a) = self.seen.get(&key) {
             return Ok(*a);
@@ -579,6 +652,7 @@ impl Constraints<'_> {
                     BaseEntry::Main { offset } => *self.row.get(offset).ok_or(BAD)?,
                     BaseEntry::Periodic => self.periodic,
                     BaseEntry::Public => self.public,
+                    BaseEntry::Preprocessed { offset: 0 } => self.fixed,
                     BaseEntry::Preprocessed { .. } => return Err(BAD),
                 };
                 Affine::of(*list.get(v.index).ok_or(BAD)?)
@@ -607,7 +681,13 @@ impl Constraints<'_> {
 }
 
 /// The columns both sides compute, at the point z.
-fn periodic_at(b: &mut Builder, columns: &[Vec<F>], z: Num, z_n: Num) -> Vec<Num> {
+pub(crate) fn periodic_at(
+    b: &mut Builder,
+    columns: &[Vec<F>],
+    log_rows: usize,
+    z: Num,
+    z_n: Num,
+) -> Vec<Num> {
     let zh = b.scale(F::ONE, z_n, F::NEG_ONE);
     // Lagrange polynomials, by (log period, row).
     let mut points: HashMap<usize, Num> = HashMap::new();
@@ -617,7 +697,7 @@ fn periodic_at(b: &mut Builder, columns: &[Vec<F>], z: Num, z_n: Num) -> Vec<Num
         let log = column.len().ilog2() as usize;
         let y = *points
             .entry(log)
-            .or_insert_with(|| b.power_of_2(z, LOG_ROWS - log));
+            .or_insert_with(|| b.power_of_2(z, log_rows - log));
         // Columns are mostly one value; the basis adds up to 1.
         let ones = column.iter().filter(|v| **v == F::ONE).count();
         let common = F::from_bool(2 * ones > column.len());
@@ -639,7 +719,7 @@ fn periodic_at(b: &mut Builder, columns: &[Vec<F>], z: Num, z_n: Num) -> Vec<Num
 }
 
 /// g^e for the exponent whose bit `n - 1 - i` is `bits[i]`, times `start`.
-fn power_reversed(b: &mut Builder, g: F, n: usize, bits: &[Num], start: F) -> Num {
+pub(crate) fn power_reversed(b: &mut Builder, g: F, n: usize, bits: &[Num], start: F) -> Num {
     let mut acc = b.fixed(start);
     for (i, bit) in bits.iter().enumerate() {
         let step = g.exp_power_of_2(n - 1 - i) - F::ONE;
@@ -648,7 +728,7 @@ fn power_reversed(b: &mut Builder, g: F, n: usize, bits: &[Num], start: F) -> Nu
     acc
 }
 
-fn power(b: &mut Builder, a: Num, e: usize) -> Num {
+pub(crate) fn power(b: &mut Builder, a: Num, e: usize) -> Num {
     let mut out = b.fixed(F::ONE);
     for i in (0..usize::BITS - e.leading_zeros()).rev() {
         out = b.mul(out, out);
@@ -659,12 +739,12 @@ fn power(b: &mut Builder, a: Num, e: usize) -> Num {
     out
 }
 
-fn horner(b: &mut Builder, values: &[Num], at: Num) -> Num {
+pub(crate) fn horner(b: &mut Builder, values: &[Num], at: Num) -> Num {
     let zero = b.fixed(F::ZERO);
     values.iter().rev().fold(zero, |acc, v| b.mul_add(acc, at, *v))
 }
 
-fn leaf_digest(words: &[Word], b: &Builder) -> Digest {
+pub(crate) fn leaf_digest(words: &[Word], b: &Builder) -> Digest {
     let mut h = blake3::Hasher::new();
     for w in words {
         h.update(&b.word_value(*w).to_le_bytes());
@@ -672,11 +752,11 @@ fn leaf_digest(words: &[Word], b: &Builder) -> Digest {
     words_of(h.finalize().as_bytes())
 }
 
-struct Claims {
-    words: Vec<Word>,
-    nums: Vec<Num>,
+pub(crate) struct Claims {
+    pub(crate) words: Vec<Word>,
+    pub(crate) nums: Vec<Num>,
 }
-fn claims(b: &mut Builder, values: &[E]) -> Claims {
+pub(crate) fn claims(b: &mut Builder, values: &[E]) -> Claims {
     let mut out = Claims { words: vec![], nums: vec![] };
     for v in values {
         let w = b.hashed_words(*v);
@@ -731,16 +811,9 @@ pub fn verify(
     let z_n = b.power_of_2(z, LOG_ROWS);
     let zh = b.scale(F::ONE, z_n, F::NEG_ONE);
     b.inverse(zh);
-    let periodic = periodic_at(b, &shape.periodic, z, z_n);
+    let periodic = periodic_at(b, &shape.periodic, LOG_ROWS, z, z_n);
     let public: Vec<Num> = statement.iter().map(|w| b.base_number_of(*w)).collect();
-    let mut c = Constraints {
-        row: [&trace_z.nums, &trace_next.nums],
-        periodic: &periodic,
-        public: &public,
-        seen: HashMap::new(),
-        rows: HashMap::new(),
-        b,
-    };
+    let mut c = Constraints::new(b, [&trace_z.nums, &trace_next.nums], &[], &periodic, &public);
     let mut folded = c.b.fixed(F::ZERO);
     for e in &shape.constraints {
         let e = c.eval(e)?;
@@ -813,10 +886,11 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (*i, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &opened.pruned, LOG_TOP);
+        let paths = full_paths(&known, &[], &opened.pruned, LOG_TOP);
         let bits: Vec<_> = queries.iter().map(|q| &q.0[..LOG_TOP - LOG_TOPS]).collect();
         let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
-        open(b, &leaves, &bits, &top, &paths, root);
+        let one: Vec<_> = leaves.iter().map(|l| vec![(0, l.clone())]).collect();
+        open(b, &one, &bits, &top, &paths, root);
         rows.push(leaves);
     }
 
@@ -880,41 +954,7 @@ pub fn verify(
             }
             leaf.extend(round.salts[q].iter().map(|v| b.hashed_word(*v)));
             leaves.push(leaf);
-            let mut pick = row.clone();
-            for bit in &bits[done..done + log_arity] {
-                pick = pick.chunks(2).map(|c| b.select(*bit, c[0], c[1])).collect();
-            }
-            b.assert_equal(pick[0], folded[q]);
-
-            // Halve log_arity times: f(y^2) = even + y odd.
-            let start = power_reversed(
-                b,
-                F::two_adic_generator(height).inverse(),
-                height - log_arity,
-                &bits[done + log_arity..LOG_TOP],
-                F::ONE,
-            );
-            let mut ratio = b.mul(*beta, start);
-            for step in (1..=*log_arity).rev() {
-                let w = F::two_adic_generator(step).inverse();
-                let pairs = row.len() / 2;
-                row = (0..pairs)
-                    .map(|j| {
-                        let (lo, hi) = (row[2 * j], row[2 * j + 1]);
-                        let half = F::ONE.halve();
-                        let even = b.linear(half, lo, half, hi, F::ZERO);
-                        let odd = b.linear(half, lo, -half, hi, F::ZERO);
-                        let reversed = reverse_bits(j, step - 1);
-                        let m = w.exp_u64(reversed as u64);
-                        b.gate(
-                            [Some(odd), Some(ratio), Some(even)],
-                            [m, F::ZERO, F::ONE, F::ZERO, F::ZERO],
-                        )
-                    })
-                    .collect();
-                ratio = b.mul(ratio, ratio);
-            }
-            folded[q] = row[0];
+            folded[q] = fold_row(b, row, folded[q], *beta, bits, done, *log_arity, height);
         }
         done += log_arity;
         let known: Vec<_> = index
@@ -922,10 +962,11 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (i >> done, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &round.pruned, LOG_TOP - done);
+        let paths = full_paths(&known, &[], &round.pruned, LOG_TOP - done);
         let bits: Vec<_> = queries.iter().map(|q| &q.0[done..LOG_TOP - LOG_TOPS]).collect();
         let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
-        open(b, &leaves, &bits, &top, &paths, root);
+        let one: Vec<_> = leaves.into_iter().map(|l| vec![(0, l)]).collect();
+        open(b, &one, &bits, &top, &paths, root);
     }
 
     for ((_, bits), folded) in queries.iter().zip(&folded) {
@@ -937,7 +978,58 @@ pub fn verify(
     Ok(())
 }
 
-fn reverse_bits(j: usize, bits: usize) -> usize {
+/// One folding of one query: `value` must be the entry of `row` that the
+/// index names; the result is the row's polynomial at `beta`. `done` index
+/// bits were used before, and the row's layer has `2^height` points.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fold_row(
+    b: &mut Builder,
+    mut row: Vec<Num>,
+    value: Num,
+    beta: Num,
+    bits: &[Num],
+    done: usize,
+    log_arity: usize,
+    height: usize,
+) -> Num {
+    let mut pick = row.clone();
+    for bit in &bits[done..done + log_arity] {
+        pick = pick.chunks(2).map(|c| b.select(*bit, c[0], c[1])).collect();
+    }
+    b.assert_equal(pick[0], value);
+
+    // Halve log_arity times: f(y^2) = even + y odd.
+    let start = power_reversed(
+        b,
+        F::two_adic_generator(height).inverse(),
+        height - log_arity,
+        &bits[done + log_arity..done + height],
+        F::ONE,
+    );
+    let mut ratio = b.mul(beta, start);
+    for step in (1..=log_arity).rev() {
+        let w = F::two_adic_generator(step).inverse();
+        let pairs = row.len() / 2;
+        row = (0..pairs)
+            .map(|j| {
+                let (lo, hi) = (row[2 * j], row[2 * j + 1]);
+                let half = F::ONE.halve();
+                let even = b.linear(half, lo, half, hi, F::ZERO);
+                let odd = b.linear(half, lo, -half, hi, F::ZERO);
+                let reversed = reverse_bits(j, step - 1);
+                let m = w.exp_u64(reversed as u64);
+                b.gate(
+                    [Some(odd), Some(ratio), Some(even)],
+                    [m, F::ZERO, F::ONE, F::ZERO, F::ZERO],
+                )
+            })
+            .collect();
+        ratio = b.mul(ratio, ratio);
+    }
+    row[0]
+}
+
+pub(crate) fn reverse_bits(j: usize, bits: usize) -> usize {
     (0..bits).fold(0, |acc, i| acc | (j >> i & 1) << (bits - 1 - i))
 }
 

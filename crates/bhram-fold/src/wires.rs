@@ -503,8 +503,33 @@ impl Builder {
         siblings: &[[u32; 8]],
         root: &[Word; 8],
     ) {
+        self.open_mixed_path(&[(0, leaf)], bits, siblings, root);
+    }
+
+    /// The same in a tree over matrices of several heights: `rows` are
+    /// `(level, words)` from the leaf (level 0) up. After `level` steps the
+    /// node is hashed together with the hash of the shorter matrix's row.
+    pub fn open_mixed_path(
+        &mut self,
+        rows: &[(usize, &[Word])],
+        bits: &[Word],
+        siblings: &[[u32; 8]],
+        root: &[Word; 8],
+    ) {
+        let mut rows = rows.iter().peekable();
+        let leaf = rows.next().map_or(&[][..], |r| r.1);
         let mut digest = self.subtree(leaf, 0, blake::ROOT);
-        for (bit, sibling) in bits.iter().zip(siblings) {
+        for level in 0..=bits.len() {
+            if let Some((_, row)) = rows.next_if(|r| r.0 == level) {
+                let node = self.digest_wires(digest);
+                let row = self.hash(row);
+                let start = self.standard_start();
+                let message = core::array::from_fn(|i| if i < 8 { node[i] } else { row[i - 8] });
+                digest = self.slot(start, message, blake::NODE_TAIL);
+            }
+            let (Some(bit), Some(sibling)) = (bits.get(level), siblings.get(level)) else {
+                break;
+            };
             let dir = self.word_value(*bit) == 1;
             let (l, r) = if dir { (sibling, &digest) } else { (&digest, sibling) };
             let message = core::array::from_fn(|i| if i < 8 { l[i] } else { r[i - 8] });
