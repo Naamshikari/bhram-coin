@@ -40,6 +40,8 @@ pub enum Error {
     /// See `bhram_core::LeaderChain`.
     LeaderChain(&'static str),
     Recovery(&'static str),
+    /// The emergency lock, see docs/KEYS.md.
+    Emergency(&'static str),
     /// This kind belongs on the main network.
     NotInAZone,
     Block(&'static str),
@@ -99,6 +101,7 @@ impl fmt::Display for Error {
             Error::Duty(w) => write!(f, "duty answer refused: {w}"),
             Error::LeaderChain(w) => write!(f, "leader chain refused: {w}"),
             Error::Recovery(w) => write!(f, "recovery refused: {w}"),
+            Error::Emergency(w) => write!(f, "emergency lock: {w}"),
             Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),

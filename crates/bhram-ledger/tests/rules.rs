@@ -1010,17 +1010,27 @@ fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
     for day in 0..20 * 365 {
         // Only the last block is needed to build the next one.
         c.blocks.drain(..c.blocks.len() - 1);
-        let r = c.block(DAY, &[]);
+        // From ten million minted on a bond must be 10,000. They have
+        // earned it long before.
+        let more: Vec<Tx> = if day == 100 {
+            (0..7)
+                .map(|i| c.bond(&key(4, i), &key(5, i), bhram(9_000)))
+                .collect()
+        } else {
+            vec![]
+        };
+        let r = c.block(DAY, &more);
         let e = r.epoch.expect("every block opens an epoch");
         // The carried remainder is worth less than one micro-unit.
         let exact = emission::epoch_pool(issued, DAY, 0).unwrap().0;
         assert!(e.pool == exact || e.pool == exact + 1, "day {day}");
         // Nobody did duty: a fifth stays unissued.
-        assert_eq!(e.issued, e.pool - e.pool / 5);
+        assert_eq!(e.issued, e.pool - e.pool / 5, "day {day}");
         issued += e.issued;
         assert_eq!(c.ledger.supply().issued, issued);
         assert!(issued <= SUPPLY_CAP_MICRO);
     }
+    assert_eq!(c.ledger.min_bond(), 10_000 * MICRO_PER_BHRAM);
     println!(
         "issued after 20 years: {} of {} BHRAM",
         issued / MICRO_PER_BHRAM,

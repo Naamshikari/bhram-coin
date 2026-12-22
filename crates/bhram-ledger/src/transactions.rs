@@ -27,10 +27,14 @@ impl Ledger {
                     | Payload::CancelRecovery { .. }
                     | Payload::RegisterChain { .. }
                     | Payload::ChainCatchUp { .. }
+                    | Payload::CanaryClaim(_)
+                    | Payload::EmergencyVote { .. }
+                    | Payload::BackupTransfer(_)
             )
         {
             return Err(Error::NotInAZone);
         }
+        self.check_lock(tx)?;
         let signers = tx.signer_commits();
         let spent = self.consume(tx)?;
         if let Payload::Evidence(pair) = &tx.payload {
@@ -46,6 +50,12 @@ impl Ledger {
         {
             self.precheck_catch_up(validator, *height)?;
         }
+        if let Payload::CanaryClaim(c) = &tx.payload {
+            self.precheck_canary(&c.canary)?;
+        }
+        if let Payload::EmergencyVote { validator, at_ms } = &tx.payload {
+            self.precheck_emergency_vote(validator, *at_ms)?;
+        }
         let hash = tx.hash();
         // Money the kind itself sets free, money it keeps.
         let (mut freed, mut kept) = (0u64, 0u64);
@@ -58,7 +68,7 @@ impl Ledger {
 
         let id = Hash32(hash.0);
         match &tx.payload {
-            Payload::Transfer | Payload::Module { .. } => {}
+            Payload::Transfer | Payload::BackupTransfer(_) | Payload::Module { .. } => {}
             Payload::Bond {
                 validator,
                 owner,
@@ -98,10 +108,11 @@ impl Ledger {
                 height,
                 value,
             } => self.catch_up(validator, *height, value)?,
-            Payload::CanaryClaim(_)
-            | Payload::EmergencyVote { .. }
-            | Payload::BackupTransfer(_) => {
-                return Err(Error::Block("the emergency lock is not built yet"));
+            Payload::CanaryClaim(c) => {
+                created.extend(self.canary_opened(c.canary, c.claimant, &hash)?);
+            }
+            Payload::EmergencyVote { validator, at_ms } => {
+                self.emergency_vote(validator, *at_ms)?;
             }
             #[cfg(feature = "testnet")]
             Payload::Faucet { to, amount, nonce } => {
@@ -359,7 +370,7 @@ impl Ledger {
             .leads_at(height, self.epoch)
             .ok_or(Error::LeaderChain("no chain for this height"))?;
         let gap = c.gap(height).ok_or(Error::LeaderChain("already shown"))?;
-        if gap < CATCH_UP_MIN || gap > CHAIN_MAX_GAP {
+        if !(CATCH_UP_MIN..=CHAIN_MAX_GAP).contains(&gap) {
             return Err(Error::LeaderChain("too small or too large a step"));
         }
         Ok((name, next))

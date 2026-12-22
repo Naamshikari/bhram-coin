@@ -46,11 +46,16 @@ impl Ledger {
         let mut at = *who;
         for _ in 0..=MAX_HEIRS {
             match self.recoveries.get(&at) {
-                Some(r) if r.at_ms <= self.time_ms => at = r.new_owner,
+                Some(r) if self.in_force(r) => at = r.new_owner,
                 _ => break,
             }
         }
         at
+    }
+    /// Under the emergency lock nobody can cancel with normal keys, so
+    /// there is nothing left to wait for.
+    pub(crate) fn in_force(&self, r: &RecoveryRecord) -> bool {
+        r.at_ms <= self.time_ms || self.locked()
     }
     /// A recovery of this address, waiting or done.
     pub fn recovery_of(&self, who: &OwnerCommit) -> Option<RecoveryRecord> {
@@ -89,7 +94,7 @@ impl Ledger {
         owner: &OwnerCommit,
     ) -> Result<()> {
         let r = self.recoveries.get(owner).ok_or(Error::UnknownRecord)?;
-        if r.at_ms <= self.time_ms {
+        if self.in_force(r) {
             return Err(Error::Recovery("the recovery is in force"));
         }
         if !signers.contains(owner) {
@@ -128,7 +133,8 @@ pub struct RecoveryProof {
 impl RecoveryProof {
     /// `state_root` must come from a header whose commit was verified,
     /// and is as fresh as that header. Whether a record is in force
-    /// depends on the time in that header.
+    /// depends on the time in that header, and on the emergency lock
+    /// ([`crate::LockProof`]), which puts every waiting one in force.
     pub fn verify(&self, state_root: &Hash32) -> Result<Option<RecoveryRecord>> {
         let table = self.group.root(&self.owner.0)?;
         let root = section_root(self.sections, RECOVERIES_SECTION, &table, &self.path)?;
