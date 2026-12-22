@@ -59,6 +59,9 @@ fn blocks_survive_reopen_with_every_index() {
     assert_eq!(s.find_tx(&id(4, 13)).unwrap(), None);
     assert_eq!(s.checkpoint().unwrap(), Some((20, vec![20; 700_000])));
     assert_eq!(s.verify(None).unwrap(), 25);
+    assert!(s.save_checkpoint(24, b"x").is_err());
+    s.save_checkpoint(25, b"clean stop").unwrap();
+    assert_eq!(s.checkpoint().unwrap(), Some((25, b"clean stop".to_vec())));
 }
 
 #[test]
@@ -180,6 +183,7 @@ fn backup_round_trip_and_every_kind_of_damage() {
     let got = read_archive(&file, NET, GEN, |b| fresh.append(&b.into())).unwrap();
     assert_eq!(sum, got);
     assert_eq!(fresh.tip().unwrap(), s.tip().unwrap());
+    assert!(!dir.path().join("backup.part").exists());
 
     let good = std::fs::read(&file).unwrap();
     let bad = dir.path().join("bad");

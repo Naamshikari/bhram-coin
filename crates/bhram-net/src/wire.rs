@@ -1,9 +1,10 @@
 //! Bytes on a link: `kind (1) | length (4, little endian) | body`.
 //! The length is checked against the kind before anything is reserved.
 use crate::addr::PeerAddr;
+use crate::link::Reader;
 use bytes::{BufMut, Bytes, BytesMut};
-use iroh::endpoint::RecvStream;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 
 /// The largest transaction the core accepts.
 pub const MAX_TX: usize = 128 * 1024;
@@ -24,6 +25,8 @@ pub enum Kind {
     Status,
     Peers,
     Tx,
+    /// A payment on its quiet first leg; see `stem.rs`.
+    StemTx,
     Consensus,
 }
 impl Kind {
@@ -33,6 +36,7 @@ impl Kind {
             Kind::Peers => 2,
             Kind::Tx => 3,
             Kind::Consensus => 4,
+            Kind::StemTx => 5,
         }
     }
     fn parse(b: u8, stream: u8) -> Option<Self> {
@@ -40,6 +44,7 @@ impl Kind {
             (STREAM_GOSSIP, 1) => Some(Kind::Status),
             (STREAM_GOSSIP, 2) => Some(Kind::Peers),
             (STREAM_GOSSIP, 3) => Some(Kind::Tx),
+            (STREAM_GOSSIP, 5) => Some(Kind::StemTx),
             (STREAM_CONSENSUS, 4) => Some(Kind::Consensus),
             _ => None,
         }
@@ -47,7 +52,7 @@ impl Kind {
     pub fn max(self) -> usize {
         match self {
             Kind::Status | Kind::Peers => MAX_CONTROL,
-            Kind::Tx => MAX_TX,
+            Kind::Tx | Kind::StemTx => MAX_TX,
             Kind::Consensus => MAX_CONSENSUS,
         }
     }
@@ -96,7 +101,7 @@ pub enum ReadFail {
     Malformed,
 }
 
-pub async fn read_header(r: &mut RecvStream, stream: u8) -> Result<(Kind, usize), ReadFail> {
+pub async fn read_header(r: &mut Reader, stream: u8) -> Result<(Kind, usize), ReadFail> {
     let mut head = [0u8; 5];
     r.read_exact(&mut head).await.map_err(|_| ReadFail::Closed)?;
     let [k, a, b, c, d] = head;
@@ -107,15 +112,33 @@ pub async fn read_header(r: &mut RecvStream, stream: u8) -> Result<(Kind, usize)
     }
     Ok((kind, len))
 }
-pub async fn read_body(r: &mut RecvStream, len: usize) -> Result<Bytes, ReadFail> {
-    // Grow as data arrives; an announced length reserves nothing.
+pub async fn read_body(r: &mut Reader, len: usize) -> Result<Bytes, ReadFail> {
+    // Grows as data arrives; an announced length reserves nothing.
     let mut out = BytesMut::new();
+    let mut part = r.take(u64::try_from(len).unwrap_or(0));
     while out.len() < len {
-        let want = len.saturating_sub(out.len());
-        match r.read_chunk(want).await {
-            Ok(Some(c)) => out.extend_from_slice(&c),
+        match part.read_buf(&mut out).await {
+            Ok(n) if n > 0 => {}
             _ => return Err(ReadFail::Closed),
         }
     }
     Ok(out.freeze())
+}
+/// Read to the end of the stream, refusing more than `max` bytes.
+pub async fn read_all(r: Reader, max: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let limit = u64::try_from(max).ok()?.checked_add(1)?;
+    r.take(limit).read_to_end(&mut out).await.ok()?;
+    (out.len() <= max).then_some(out)
+}
+/// An answer carries its length, so a cut-off one is never mistaken for
+/// a short one.
+pub async fn read_answer(mut r: Reader) -> Option<Vec<u8>> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await.ok()?;
+    let len = usize::try_from(u32::from_le_bytes(len)).ok()?;
+    if len > MAX_RESPONSE {
+        return None;
+    }
+    read_all(r, len).await.filter(|a| a.len() == len)
 }

@@ -71,16 +71,23 @@ pub struct Info { pub address: String, pub network: String, pub created_ms: u64,
 /// Every micro unit the wallet knows of is in exactly one field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Balance {
+    #[serde(with = "crate::amount::micro")]
     pub available: u64,
     /// Held by payments that are not decided yet, change included.
+    #[serde(with = "crate::amount::micro")]
     pub pending: u64,
+    #[serde(with = "crate::amount::micro")]
     pub staked: u64,
+    #[serde(with = "crate::amount::micro")]
     pub bonded: u64,
+    #[serde(with = "crate::amount::micro")]
     pub unbonding: u64,
     /// Yours, but in a BHRAM Script lock.
+    #[serde(with = "crate::amount::micro")]
     pub locked: u64,
     /// Rewards that only the node vouches for. Usable like other money; not
     /// counted in `available`.
+    #[serde(with = "crate::amount::micro")]
     pub reported: u64,
 }
 
@@ -88,12 +95,17 @@ pub struct Balance {
 pub struct Preview {
     pub draft: String,
     pub action: Action,
+    #[serde(with = "crate::amount::micro")]
     pub amount: u64,
+    #[serde(with = "crate::amount::micro")]
     pub fee: u64,
     /// Leaves the free balance for good: amount + fee.
+    #[serde(with = "crate::amount::micro")]
     pub total: u64,
     /// Comes in: from a lock, a finished release or the faucet, after the fee.
+    #[serde(with = "crate::amount::micro")]
     pub receives: u64,
+    #[serde(with = "crate::amount::micro")]
     pub change: u64,
     pub notes_used: usize,
     /// Set if an unfinished payment to the same place with the same amount
@@ -116,6 +128,16 @@ pub struct ImportReport {
     pub history_entries: usize,
     /// Always true for a file that opens: the recovery secret is inside.
     pub recovery_secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LockedNote {
+    pub id: Id,
+    #[serde(with = "crate::amount::micro")]
+    pub value: u64,
+    pub mine: bool,
+    pub proven: bool,
+    pub lock: crate::bhram::LockView,
 }
 
 fn storage(e: crate::host::StorageError) -> WalletError { WalletError::Storage(e.0) }
@@ -380,6 +402,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             return Err(WalletError::BadNode("it is behind what this wallet has already seen".into()));
         }
         let fresh = self.chain.history(&mut trust, &address, s.state.synced_height).await?;
+        let gone: Vec<Id> = fresh.iter().flat_map(|t| t.spent.iter().copied()).collect();
         let mut reported = self.chain.reported_notes(&address).await?;
         for n in &mut reported { n.owner = None; }
         for a in &s.state.watched {
@@ -389,9 +412,44 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
         }
         let positions = self.chain.positions(&address).await?;
+        // The node says a note of ours is spent, but no transaction we were
+        // shown did that. Either it happened this second, or an earlier
+        // answer left something out.
+        let listed: std::collections::BTreeSet<Id> = reported.iter().map(|n| n.id).collect();
+        let lost: Vec<Id> = s.state.notes.values().filter(|n| n.proven && !listed.contains(&n.id) && !gone.contains(&n.id))
+            .map(|n| n.id).collect();
+        let mut gap = false;
+        if !lost.is_empty() {
+            let now: Vec<Id> = self.chain.history(&mut trust, &address, height).await?.into_iter().flat_map(|t| t.spent).collect();
+            gap = lost.iter().any(|i| !now.contains(i));
+        }
 
         let was: Vec<Id> = s.state.payments.iter().filter(|p| p.status == Status::Pending).map(|p| p.id).collect();
         let mut r = SyncReport { height, new_transactions: s.state.learn(fresh), ..Default::default() };
+        // For a payment that ran out of time, being told nothing is not
+        // proof. Read those blocks.
+        let mut over = Vec::new();
+        for p in &s.state.payments {
+            if p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
+                || s.state.history.iter().any(|t| t.id == p.id) { continue; }
+            match self.chain.absent(&mut trust, p.id, p.base_height, p.valid_until).await {
+                Ok(true) => over.push(p.id),
+                // It is in a block the history did not mention.
+                Ok(false) => gap = true,
+                Err(_) => {}
+            }
+        }
+        if gap {
+            // Start over, but never forget something proven because this
+            // node does not mention it.
+            let all = self.chain.history(&mut trust, &address, 0).await?;
+            if s.state.history.iter().all(|t| all.iter().any(|a| a.id == t.id)) {
+                let before = s.state.history.len();
+                s.state.history.clear();
+                s.state.notes.clear();
+                r.new_transactions = r.new_transactions.saturating_add(s.state.learn(all).saturating_sub(before));
+            }
+        }
         // Notes come from proven transactions. Rewards have none; those are
         // kept apart as "reported", and only while the node still lists them.
         s.state.notes.retain(|_, n| n.proven);
@@ -404,20 +462,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         s.state.synced_height = height;
         s.state.synced_ms = now;
         s.state.settle();
-        // Past its last block and not in any block we were shown. Being
-        // told nothing is not proof, so read those blocks.
-        let mut hidden = false;
         for p in &mut s.state.payments {
-            if p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height { continue; }
-            match self.chain.absent(&mut s.state.trust, p.id, p.base_height, p.valid_until).await {
-                Ok(true) => { p.status = Status::Refused { by: None }; p.node_said = None; }
-                Ok(false) => hidden = true,
-                Err(_) => {}
+            if p.status == Status::Pending && over.contains(&p.id) {
+                p.status = Status::Refused { by: None };
+                p.node_said = None;
             }
         }
-        // It is in a block, yet the history left it out. Read everything
-        // again next time, maybe from a better node.
-        if hidden { s.state.synced_height = 0; }
         r.finished = s.state.payments.iter()
             .filter(|p| p.status != Status::Pending && was.contains(&p.id)).map(|p| p.id).collect();
         self.save().await?;
@@ -742,6 +792,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 /// Payments out of a multi-key lock. The text travels between members by
 /// any means; nobody has to trust it.
 impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
+    /// Notes in a lock that this wallet owns or has a say in.
+    pub fn locks(&self) -> Result<Vec<LockedNote>> {
+        let s = self.open_session()?;
+        let now = self.clock.now_ms();
+        s.state.notes.values().filter_map(|n| match self.protocol.describe(n, s.vault.address(), now) {
+            Ok(None) => None,
+            Ok(Some(lock)) => Some(Ok(LockedNote { id: n.id, value: n.value, mine: n.owner.is_none(), proven: n.proven, lock })),
+            Err(e) => Some(Err(e)),
+        }).collect()
+    }
     fn shared_note(&self, id: Id) -> Result<NoteFact> {
         let st = &self.open_session()?.state;
         st.notes.get(&id).filter(|n| n.lock.is_some()).cloned()

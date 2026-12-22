@@ -9,13 +9,18 @@ use bhram_core::{Address, Amount, CoreError, Decode, Encode, GenesisHash, Hash32
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+/// What one faucet request may take at most.
+pub const FAUCET_MICRO: u64 = 100 * crate::amount::MICRO;
+
 pub struct Bhram { genesis: GenesisHash }
 
 /// A multi-key payment on its way around the members.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SharedView {
     pub to: String,
+    #[serde(with = "crate::amount::micro")]
     pub receives: u64,
+    #[serde(with = "crate::amount::micro")]
     pub fee: u64,
     pub note: Id,
     pub needed: usize,
@@ -30,7 +35,7 @@ pub enum LockView {
     Timelock { to: String, unlock_at_ms: u64 },
     Hashlock { to: String, hash: Id, refund_to: String, refund_at_ms: u64 },
     MultiKey { needed: u8, members: Vec<String> },
-    Allowance { from: String, to: String, limit: u64, period_ms: u64, revocable: bool, available_now: u64, next_period_ms: u64 },
+    Allowance { from: String, to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool, #[serde(with = "crate::amount::micro")] available_now: u64, next_period_ms: u64 },
 }
 
 fn core(e: CoreError) -> WalletError { WalletError::NotAllowed(e.to_string()) }

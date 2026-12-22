@@ -18,23 +18,24 @@
 mod addr;
 mod book;
 mod limit;
+mod link;
+mod quic;
+mod stem;
 mod wire;
 
 pub use addr::{BadSeed, Group, PeerAddr, PeerId, Seed};
 pub use book::{unix_now, write_atomic};
 pub use bytes::Bytes;
 pub use iroh::RelayUrl;
+pub use link::{Knock, Later, Link, LinkError, Reader, Transport, Writer};
 pub use wire::{Status, MAX_CONSENSUS, MAX_REQUEST, MAX_RESPONSE, MAX_TX};
 
 use addr::is_local;
 use book::{Book, Source};
-use iroh::endpoint::{
-    presets, Connection, IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, RecvStream,
-    SendStream, VarInt,
-};
-use iroh::{Endpoint, RelayMode, SecretKey, TransportAddr};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use limit::Bucket;
+use quic::Quic;
+use stem::{Step, Stem};
 use lru::LruCache;
 use n0_future::StreamExt;
 use sha3::{Digest, Sha3_256};
@@ -45,6 +46,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout, Instant};
 use wire::{Kind, ReadFail, Told};
@@ -99,6 +102,8 @@ pub struct Config {
     pub max_outbound: usize,
     /// Inbound links from one neighbourhood (see [`Group`]).
     pub max_per_group: usize,
+    /// Send payments on a quiet first leg before telling everyone.
+    pub stem: bool,
 }
 impl Config {
     pub fn new(network: &str, genesis: [u8; 32], secret: [u8; 32]) -> Self {
@@ -114,6 +119,7 @@ impl Config {
             max_inbound: 32,
             max_outbound: 8,
             max_per_group: 4,
+            stem: true,
         }
     }
 }
@@ -144,6 +150,10 @@ pub trait Handler: Send + Sync + 'static {
 pub struct Message {
     pub from: PeerId,
     pub bytes: Bytes,
+    /// Still on its quiet first leg: check it, then call
+    /// [`Network::relay_tx`], but do not show it to anyone or put it in
+    /// a block. It comes again, with `false` here, once it is public.
+    pub quiet: bool,
     hash: [u8; 32],
     _budget: OwnedSemaphorePermit,
 }
@@ -186,7 +196,7 @@ pub struct Receivers {
 }
 
 struct Peer {
-    conn: Connection,
+    link: Arc<dyn Link>,
     inbound: bool,
     group: Group,
     local: bool,
@@ -204,15 +214,17 @@ struct State {
     dialing: HashSet<PeerId>,
     book: Book,
     seen: LruCache<[u8; 32], ()>,
+    stem: Stem,
     banned: HashMap<PeerId, Instant>,
     banned_ips: HashMap<IpAddr, Instant>,
 }
 
 struct Shared {
-    endpoint: Endpoint,
-    alpn: Vec<u8>,
+    me: PeerId,
+    carriers: Vec<Arc<dyn Transport>>,
     cfg: Config,
-    relays: Vec<RelayUrl>,
+    /// Counts payments we put in our own queue.
+    own_budget: Arc<Semaphore>,
     state: Mutex<State>,
     handler: Arc<dyn Handler>,
     consensus: mpsc::Sender<Message>,
@@ -234,32 +246,12 @@ fn cap(n: usize) -> NonZeroUsize {
 fn hash_of(kind: Kind, bytes: &[u8]) -> [u8; 32] {
     let mut h = Sha3_256::new();
     h.update([match kind {
-        Kind::Tx => 1u8,
+        Kind::Tx | Kind::StemTx => 1u8,
         _ => 2,
     }]);
     h.update(bytes);
     h.finalize().into()
 }
-fn varint(n: usize) -> VarInt {
-    VarInt::from_u32(u32::try_from(n).unwrap_or(u32::MAX))
-}
-
-fn transport() -> QuicTransportConfig {
-    let mut b = QuicTransportConfig::builder()
-        // Two message streams from the peer, a few questions at a time.
-        .max_concurrent_uni_streams(varint(2))
-        .max_concurrent_bidi_streams(varint(8))
-        .stream_receive_window(varint(2 * 1024 * 1024))
-        .receive_window(varint(4 * 1024 * 1024))
-        .send_window(4 * 1024 * 1024)
-        .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Duration::from_secs(4));
-    if let Ok(t) = IdleTimeout::try_from(Duration::from_secs(15)) {
-        b = b.max_idle_timeout(Some(t));
-    }
-    b.build()
-}
-
 impl Network {
     pub async fn start(
         cfg: Config,
@@ -269,34 +261,27 @@ impl Network {
         // finish the handshake.
         let tag: String = cfg.genesis.iter().take(8).map(|b| format!("{b:02x}")).collect();
         let alpn = format!("bhram/{}/{tag}/1", cfg.network).into_bytes();
-        let relay_mode = match &cfg.relays {
-            Relays::Off => RelayMode::Disabled,
-            Relays::Public => RelayMode::Default,
-            Relays::Custom(list) => RelayMode::custom(list.iter().cloned()),
-        };
-        let relays: Vec<RelayUrl> = relay_mode.relay_map().urls();
-        let secret = SecretKey::from_bytes(&cfg.secret);
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .secret_key(secret)
-            .alpns(vec![alpn.clone()])
-            .relay_mode(relay_mode)
-            .transport_config(transport());
-        if !cfg.listen.is_empty() {
-            builder = builder.clear_ip_transports();
-            for a in &cfg.listen {
-                builder = builder
-                    .bind_addr(*a)
-                    .map_err(|e| NetError::Bind(e.to_string()))?;
-            }
+        let quic = Quic::bind(&cfg.secret, alpn, &cfg.listen, &cfg.relays).await?;
+        let endpoint = quic.endpoint.clone();
+        let lan_on = cfg.lan;
+        let (net, rx) = Self::start_on(cfg, vec![Arc::new(quic)], handler);
+        if lan_on {
+            lan(&net.0, &endpoint, &tag);
         }
-        let endpoint = builder
-            .bind()
-            .await
-            .map_err(|e| NetError::Bind(e.to_string()))?;
+        Ok((net, rx))
+    }
 
+    /// Run over other carriers. Each must name peers by the key made
+    /// from `cfg.secret`.
+    pub fn start_on(
+        cfg: Config,
+        carriers: Vec<Arc<dyn Transport>>,
+        handler: Arc<dyn Handler>,
+    ) -> (Self, Receivers) {
+        let me = iroh::SecretKey::from_bytes(&cfg.secret).public();
         let mut book = Book::open(cfg.book.clone());
         for s in &cfg.seeds {
-            if s.id != endpoint.id() {
+            if s.id != me {
                 book.add(PeerAddr::new(s.id), Source::Config);
             }
         }
@@ -308,13 +293,15 @@ impl Network {
         let (consensus, consensus_rx) = mpsc::channel(room);
         let (txs, txs_rx) = mpsc::channel(room);
         let shared = Arc::new(Shared {
-            alpn,
-            relays,
+            me,
+            carriers,
+            own_budget: Arc::new(Semaphore::new(PEER_BUDGET)),
             state: Mutex::new(State {
                 peers: HashMap::new(),
                 dialing: HashSet::new(),
                 book,
                 seen: LruCache::new(cap(SEEN)),
+                stem: Stem::new(),
                 banned: HashMap::new(),
                 banned_ips: HashMap::new(),
             }),
@@ -326,51 +313,45 @@ impl Network {
             handshakes: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
             stop: watch::Sender::new(false),
-            endpoint,
             cfg,
         });
-        tokio::spawn(accept_loop(shared.clone()));
-        tokio::spawn(maintain(shared.clone()));
-        if shared.cfg.lan {
-            lan(&shared, &tag);
+        for c in &shared.carriers {
+            tokio::spawn(accept_loop(shared.clone(), c.clone()));
         }
-        Ok((
+        tokio::spawn(maintain(shared.clone()));
+        (
             Self(shared),
             Receivers {
                 consensus: consensus_rx,
                 txs: txs_rx,
             },
-        ))
+        )
     }
 
     pub fn id(&self) -> PeerId {
-        self.0.endpoint.id()
+        self.0.me
     }
     /// What to give someone who wants to connect here.
     pub fn seed(&self) -> Seed {
-        let a = PeerAddr::from_endpoint(&self.0.endpoint.addr());
+        let a = self.0.own_addr();
         Seed {
             id: a.id,
             hosts: a.ips.iter().map(ToString::to_string).collect(),
         }
-    }
-    pub fn bound(&self) -> Vec<SocketAddr> {
-        self.0.endpoint.bound_sockets()
     }
     pub fn peers(&self) -> Vec<PeerInfo> {
         let s = self.0.lock();
         s.peers
             .iter()
             .map(|(id, p)| {
-                let (ip, rtt) = path_of(&p.conn);
                 PeerInfo {
                     id: *id,
                     inbound: p.inbound,
-                    ip,
+                    ip: p.link.ip(),
                     connected_secs: p.since.elapsed().as_secs(),
                     score: p.score,
                     status: p.status,
-                    rtt_ms: rtt.and_then(|d| u64::try_from(d.as_millis()).ok()),
+                    rtt_ms: p.link.rtt().and_then(|d| u64::try_from(d.as_millis()).ok()),
                 }
             })
             .collect()
@@ -392,6 +373,16 @@ impl Network {
     pub fn broadcast_tx(&self, tx: &[u8]) -> Result<usize, NetError> {
         self.0.spread(Kind::Tx, tx, None)
     }
+    /// Send a payment that starts at this node: quietly first, if that
+    /// is on, so that nobody can tell it came from here.
+    pub fn submit_tx(&self, tx: &[u8]) -> Result<(), NetError> {
+        if tx.len() > MAX_TX {
+            return Err(NetError::TooLarge);
+        }
+        let tx = Bytes::copy_from_slice(tx);
+        self.0.walk(tx, None);
+        Ok(())
+    }
     pub fn broadcast_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
         self.0.spread(Kind::Consensus, msg, None)
     }
@@ -407,6 +398,10 @@ impl Network {
     }
     /// Pass on a message the node has checked.
     pub fn relay_tx(&self, m: &Message) {
+        if m.quiet {
+            self.0.walk(m.bytes.clone(), Some(m.from));
+            return;
+        }
         let _ = self.0.spread(Kind::Tx, &m.bytes, Some((m.from, m.hash)));
     }
     pub fn relay_consensus(&self, m: &Message) {
@@ -420,20 +415,18 @@ impl Network {
         if question.len() > MAX_REQUEST {
             return Err(NetError::TooLarge);
         }
-        let conn = {
+        let link = {
             let s = self.0.lock();
             let p = s.peers.get(&peer).ok_or(NetError::NotConnected)?;
-            p.conn.clone()
+            p.link.clone()
         };
         let work = async {
-            let (mut tx, mut rx) = conn.open_bi().await.map_err(|_| NetError::NotConnected)?;
+            let (mut tx, rx) = link.ask().await.map_err(|_| NetError::NotConnected)?;
             tx.write_all(question)
                 .await
                 .map_err(|_| NetError::BadAnswer)?;
-            tx.finish().map_err(|_| NetError::BadAnswer)?;
-            rx.read_to_end(MAX_RESPONSE)
-                .await
-                .map_err(|_| NetError::BadAnswer)
+            tx.shutdown().await.map_err(|_| NetError::BadAnswer)?;
+            wire::read_answer(rx).await.ok_or(NetError::BadAnswer)
         };
         timeout(REQUEST_TIMEOUT, work)
             .await
@@ -457,22 +450,12 @@ impl Network {
         self.0.stop.send_replace(true);
         self.0.save_book().await;
         for p in self.0.lock().peers.values() {
-            p.conn.close(VarInt::from_u32(CLOSE_BYE), b"bye");
+            p.link.close(CLOSE_BYE, b"bye");
         }
-        let _ = timeout(Duration::from_secs(3), self.0.endpoint.close()).await;
+        for c in &self.0.carriers {
+            let _ = timeout(Duration::from_secs(3), c.shut()).await;
+        }
     }
-}
-
-fn path_of(conn: &Connection) -> (Option<SocketAddr>, Option<Duration>) {
-    let paths = conn.paths();
-    let Some(p) = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next()) else {
-        return (None, None);
-    };
-    let ip = match p.remote_addr() {
-        TransportAddr::Ip(a) => Some(*a),
-        _ => None,
-    };
-    (ip, Some(p.rtt()))
 }
 
 impl Shared {
@@ -484,6 +467,68 @@ impl Shared {
     fn stopped(&self) -> bool {
         *self.stop.borrow()
     }
+    fn own_addr(&self) -> PeerAddr {
+        let mut a = PeerAddr::new(self.me);
+        for c in &self.carriers {
+            c.describe(&mut a);
+        }
+        a
+    }
+    fn clean(&self, a: PeerAddr, teller_is_local: bool) -> PeerAddr {
+        a.sanitise(teller_is_local, |h| {
+            self.carriers.iter().any(|c| c.accepts_hint(h))
+        })
+    }
+
+    /// One step of a payment's quiet leg.
+    fn walk(&self, tx: Bytes, from: Option<PeerId>) {
+        let hash = hash_of(Kind::Tx, &tx);
+        let walked = {
+            let mut s = self.lock();
+            if s.seen.contains(&hash) {
+                return; // already public
+            }
+            let outbound: Vec<PeerId> = s
+                .peers
+                .iter()
+                .filter(|(_, p)| !p.inbound)
+                .map(|(id, _)| *id)
+                .collect();
+            let step = if self.cfg.stem {
+                s.stem.step(hash, &tx, from, &outbound, Instant::now())
+            } else {
+                Step::Shout
+            };
+            match step {
+                Step::Walk(to) => wire::frame(Kind::StemTx, &tx).is_some_and(|f| {
+                    s.peers
+                        .get(&to)
+                        .is_some_and(|p| p.gossip.try_send(f).is_ok())
+                }),
+                Step::Shout => false,
+            }
+        };
+        if !walked {
+            self.shout(tx);
+        }
+    }
+    /// Tell everyone, and our own node, that a payment is public.
+    fn shout(&self, tx: Bytes) {
+        let hash = hash_of(Kind::Tx, &tx);
+        self.lock().stem.told(&hash);
+        let _ = self.spread(Kind::Tx, &tx, None);
+        let cost = u32::try_from(tx.len().max(MIN_COST)).unwrap_or(u32::MAX);
+        if let Ok(budget) = self.own_budget.clone().try_acquire_many_owned(cost) {
+            let _ = self.txs.try_send(Message {
+                from: self.me,
+                bytes: tx,
+                quiet: false,
+                hash,
+                _budget: budget,
+            });
+        }
+    }
+
     fn forget(&self, hash: [u8; 32]) {
         for p in self.lock().peers.values_mut() {
             p.known.pop(&hash);
@@ -529,9 +574,8 @@ impl Shared {
             return;
         }
         tracing::info!(peer = %id.fmt_short(), ?offence, "peer banned");
-        let ip = path_of(&p.conn).0.map(|a| a.ip());
-        p.conn
-            .close(VarInt::from_u32(CLOSE_BROKE_RULES), b"broke the rules");
+        let ip = p.link.ip().map(|a| a.ip());
+        p.link.close(CLOSE_BROKE_RULES, b"broke the rules");
         s.peers.remove(&id);
         let until = Instant::now() + BAN;
         if s.banned.len() < MAX_BANS {
@@ -551,11 +595,11 @@ impl Shared {
     /// Decide whether a finished handshake becomes a peer.
     fn admit(
         self: &Arc<Self>,
-        conn: &Connection,
+        link: &Arc<dyn Link>,
         inbound: bool,
         ip: Option<SocketAddr>,
     ) -> Result<Queues, u32> {
-        let id = conn.remote_id();
+        let id = link.peer();
         let group = Group::of(ip.map(|a| a.ip()));
         let now = Instant::now();
         let mut s = self.lock();
@@ -566,13 +610,11 @@ impl Shared {
             // Both dialled at once: both sides keep the link opened by
             // the smaller key. Same direction again means the peer
             // restarted, so the new link wins.
-            let me = self.endpoint.id();
-            let keep_new = old.inbound == inbound || (id < me) == inbound;
+            let keep_new = old.inbound == inbound || (id < self.me) == inbound;
             if !keep_new {
                 return Err(CLOSE_DUPLICATE);
             }
-            old.conn
-                .close(VarInt::from_u32(CLOSE_DUPLICATE), b"replaced");
+            old.link.close(CLOSE_DUPLICATE, b"replaced");
             s.peers.remove(&id);
         } else if inbound {
             let in_group = s
@@ -595,7 +637,7 @@ impl Shared {
                     return Err(CLOSE_FULL);
                 };
                 if let Some(p) = s.peers.remove(&out) {
-                    p.conn.close(VarInt::from_u32(CLOSE_FULL), b"full");
+                    p.link.close(CLOSE_FULL, b"full");
                 }
             }
         }
@@ -604,7 +646,7 @@ impl Shared {
         s.peers.insert(
             id,
             Peer {
-                conn: conn.clone(),
+                link: link.clone(),
                 inbound,
                 group,
                 local: ip.is_some_and(|a| is_local(a.ip())),
@@ -634,7 +676,7 @@ impl Shared {
     }
 
     fn told(&self) -> Option<Bytes> {
-        let me = PeerAddr::from_endpoint(&self.endpoint.addr());
+        let me = self.own_addr();
         let others = self.lock().book.sample(wire::MAX_TOLD);
         wire::encode(Kind::Peers, &Told { me, others })
     }
@@ -667,44 +709,38 @@ fn evict(peers: &HashMap<PeerId, Peer>, newcomer: Group) -> Option<PeerId> {
         .map(|(id, _)| *id)
 }
 
-async fn accept_loop(net: Arc<Shared>) {
-    while let Some(incoming) = net.endpoint.accept().await {
+async fn accept_loop(net: Arc<Shared>, carrier: Arc<dyn Transport>) {
+    while let Some(knock) = carrier.next().await {
         if net.stopped() {
-            incoming.ignore();
+            knock.ignore();
             continue;
         }
         let busy = net.handshakes.load(Ordering::Relaxed);
-        let ip = match incoming.remote_addr() {
-            IncomingAddr::Ip(a) => Some(a),
-            _ => None,
-        };
+        let ip = knock.ip();
         let banned = ip.is_some_and(|a| {
             let now = Instant::now();
             net.lock().banned_ips.get(&a.ip()).is_some_and(|t| *t > now)
         });
         if banned || busy >= MAX_HANDSHAKES {
-            incoming.ignore();
+            knock.ignore();
             continue;
         }
         // Under load, make the sender prove its address before we spend
         // any work on it.
-        if ip.is_some() && busy >= MAX_HANDSHAKES / 4 && !incoming.remote_addr_validated() {
-            let _ = incoming.retry();
+        if ip.is_some() && busy >= MAX_HANDSHAKES / 4 && !knock.ip_proven() {
+            knock.prove_ip();
             continue;
         }
         net.handshakes.fetch_add(1, Ordering::Relaxed);
         let net = net.clone();
         tokio::spawn(async move {
-            let conn = timeout(HANDSHAKE, handshake(incoming)).await;
+            let link = timeout(HANDSHAKE, knock.open()).await;
             net.handshakes.fetch_sub(1, Ordering::Relaxed);
-            if let Ok(Some(conn)) = conn {
-                run_peer(net, conn, true, ip).await;
+            if let Ok(Some(link)) = link {
+                run_peer(net, link, true, ip).await;
             }
         });
     }
-}
-async fn handshake(incoming: Incoming) -> Option<Connection> {
-    incoming.accept().ok()?.await.ok()
 }
 
 /// Once a second: dial if short of peers, notice sleep, save the book.
@@ -729,7 +765,9 @@ async fn maintain(net: Arc<Shared>) {
         if slept {
             tracing::info!("back after a pause, reconnecting");
             net.lock().book.forget_failures();
-            net.endpoint.network_change().await;
+            for c in &net.carriers {
+                c.wake().await;
+            }
         }
         {
             let now = Instant::now();
@@ -741,6 +779,10 @@ async fn maintain(net: Arc<Shared>) {
                     p.score = p.score.saturating_add(1);
                 }
             }
+        }
+        let overdue = net.lock().stem.overdue(Instant::now());
+        for tx in overdue {
+            net.shout(tx);
         }
         for addr in pick(&net) {
             tokio::spawn(dial(net.clone(), addr));
@@ -765,7 +807,7 @@ fn pick(net: &Arc<Shared>) -> Vec<PeerAddr> {
     if want == 0 {
         return vec![];
     }
-    let me = net.endpoint.id();
+    let me = net.me;
     let list = s.book.candidates(
         want,
         |id| {
@@ -795,44 +837,45 @@ async fn dial(net: Arc<Shared>, addr: PeerAddr) {
         addr.ips.sort_unstable();
         addr.ips.dedup();
     }
-    let conn = timeout(
-        HANDSHAKE,
-        net.endpoint.connect(addr.to_endpoint(), &net.alpn),
-    )
-    .await;
-    let conn = match conn {
-        Ok(Ok(c)) => Some(c),
-        Ok(Err(e)) => {
-            tracing::debug!(peer = %id.fmt_short(), error = %e, "dial failed");
-            None
+    let mut link = None;
+    for c in net.carriers.iter().filter(|c| c.can_dial(&addr)) {
+        match timeout(HANDSHAKE, c.dial(addr.clone())).await {
+            // A carrier must never hand back someone else.
+            Ok(Ok(l)) if l.peer() == id => {
+                link = Some(l);
+                break;
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(peer = %id.fmt_short(), via = c.name(), error = %e, "dial failed");
+            }
+            _ => {}
         }
-        Err(_) => None,
-    };
+    }
     {
         let mut s = net.lock();
         s.dialing.remove(&id);
-        match &conn {
-            Some(c) => s.book.succeeded(&id, path_of(c).0),
+        match &link {
+            Some(l) => s.book.succeeded(&id, l.ip()),
             None => s.book.failed(&id),
         }
     }
-    if let Some(conn) = conn {
-        let ip = path_of(&conn).0;
-        run_peer(net, conn, false, ip).await;
+    if let Some(link) = link {
+        let ip = link.ip();
+        run_peer(net, link, false, ip).await;
     }
 }
 
 /// Lives as long as the link.
-async fn run_peer(net: Arc<Shared>, conn: Connection, inbound: bool, ip: Option<SocketAddr>) {
+async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Option<SocketAddr>) {
     if net.stopped() {
-        conn.close(VarInt::from_u32(CLOSE_BYE), b"bye");
+        link.close(CLOSE_BYE, b"bye");
         return;
     }
-    let id = conn.remote_id();
-    let queues = match net.admit(&conn, inbound, ip) {
+    let id = link.peer();
+    let queues = match net.admit(&link, inbound, ip) {
         Ok(q) => q,
         Err(code) => {
-            conn.close(VarInt::from_u32(code), b"");
+            link.close(code, b"");
             if code != CLOSE_DUPLICATE {
                 net.lock().book.failed(&id);
             }
@@ -844,22 +887,22 @@ async fn run_peer(net: Arc<Shared>, conn: Connection, inbound: bool, ip: Option<
     let started = Instant::now();
     let budget = Arc::new(Semaphore::new(PEER_BUDGET));
     let end = tokio::select! {
-        r = send_consensus(&conn, queues.consensus) => r,
-        r = send_gossip(&net, &conn, queues.gossip) => r,
-        r = receive(&net, &conn, budget) => r,
-        r = answer(&net, &conn) => r,
-        _ = conn.closed() => Err(ReadFail::Closed),
+        r = send_consensus(link.as_ref(), queues.consensus) => r,
+        r = send_gossip(&net, link.as_ref(), queues.gossip) => r,
+        r = receive(&net, link.as_ref(), budget) => r,
+        r = answer(&net, link.as_ref()) => r,
+        _ = link.closed() => Err(ReadFail::Closed),
     };
     if end == Err(ReadFail::Malformed) {
         net.punish(id, Offence::Forged);
     }
-    conn.close(VarInt::from_u32(CLOSE_BYE), b"");
+    link.close(CLOSE_BYE, b"");
     {
         let mut s = net.lock();
         let mine = s
             .peers
             .get(&id)
-            .is_some_and(|p| p.conn.stable_id() == conn.stable_id());
+            .is_some_and(|p| Arc::ptr_eq(&p.link, &link));
         if mine {
             s.peers.remove(&id);
         }
@@ -873,21 +916,21 @@ async fn run_peer(net: Arc<Shared>, conn: Connection, inbound: bool, ip: Option<
 }
 
 type LinkEnd = Result<(), ReadFail>;
-async fn write(s: &mut SendStream, bytes: &[u8]) -> LinkEnd {
+async fn write(s: &mut Writer, bytes: &[u8]) -> LinkEnd {
     match timeout(FRAME_TIMEOUT, s.write_all(bytes)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(ReadFail::Closed),
     }
 }
-async fn open(conn: &Connection, stream: u8) -> Result<SendStream, ReadFail> {
-    let mut s = conn.open_uni().await.map_err(|_| ReadFail::Closed)?;
+async fn open(link: &dyn Link, stream: u8) -> Result<Writer, ReadFail> {
+    let urgent = stream == wire::STREAM_CONSENSUS;
+    let mut s = link.open(urgent).await.map_err(|_| ReadFail::Closed)?;
     write(&mut s, &[stream]).await?;
     Ok(s)
 }
 /// Votes have their own stream so a pile of payments cannot delay them.
-async fn send_consensus(conn: &Connection, mut queue: mpsc::Receiver<Bytes>) -> LinkEnd {
-    let mut s = open(conn, wire::STREAM_CONSENSUS).await?;
-    let _ = s.set_priority(1);
+async fn send_consensus(link: &dyn Link, mut queue: mpsc::Receiver<Bytes>) -> LinkEnd {
+    let mut s = open(link, wire::STREAM_CONSENSUS).await?;
     while let Some(frame) = queue.recv().await {
         write(&mut s, &frame).await?;
     }
@@ -895,10 +938,10 @@ async fn send_consensus(conn: &Connection, mut queue: mpsc::Receiver<Bytes>) -> 
 }
 async fn send_gossip(
     net: &Arc<Shared>,
-    conn: &Connection,
+    link: &dyn Link,
     mut queue: mpsc::Receiver<Bytes>,
 ) -> LinkEnd {
-    let mut s = open(conn, wire::STREAM_GOSSIP).await?;
+    let mut s = open(link, wire::STREAM_GOSSIP).await?;
     let mut status = net.status.subscribe();
     status.mark_changed();
     let mut tell = tokio::time::interval(TELL_EVERY);
@@ -919,25 +962,25 @@ async fn send_gossip(
     }
 }
 
-async fn receive(net: &Arc<Shared>, conn: &Connection, budget: Arc<Semaphore>) -> LinkEnd {
+async fn receive(net: &Arc<Shared>, link: &dyn Link, budget: Arc<Semaphore>) -> LinkEnd {
     // The peer must open its two streams promptly.
-    let first = timeout(HANDSHAKE, take_stream(conn))
+    let first = timeout(HANDSHAKE, take_stream(link))
         .await
         .map_err(|_| ReadFail::Closed)??;
-    let second = timeout(HANDSHAKE, take_stream(conn))
+    let second = timeout(HANDSHAKE, take_stream(link))
         .await
         .map_err(|_| ReadFail::Closed)??;
     if first.0 == second.0 {
         return Err(ReadFail::Malformed);
     }
-    let id = conn.remote_id();
+    let id = link.peer();
     tokio::select! {
         r = read_stream(net, id, first, budget.clone()) => r,
         r = read_stream(net, id, second, budget) => r,
     }
 }
-async fn take_stream(conn: &Connection) -> Result<(u8, RecvStream), ReadFail> {
-    let mut r = conn.accept_uni().await.map_err(|_| ReadFail::Closed)?;
+async fn take_stream(link: &dyn Link) -> Result<(u8, Reader), ReadFail> {
+    let mut r = link.accept().await.map_err(|_| ReadFail::Closed)?;
     let mut b = [0u8; 1];
     r.read_exact(&mut b).await.map_err(|_| ReadFail::Closed)?;
     match b[0] {
@@ -948,7 +991,7 @@ async fn take_stream(conn: &Connection) -> Result<(u8, RecvStream), ReadFail> {
 async fn read_stream(
     net: &Arc<Shared>,
     from: PeerId,
-    (stream, mut r): (u8, RecvStream),
+    (stream, mut r): (u8, Reader),
     budget: Arc<Semaphore>,
 ) -> LinkEnd {
     let (mut count, mut size) = if stream == wire::STREAM_CONSENSUS {
@@ -983,12 +1026,24 @@ async fn read_stream(
                 }
                 let mut s = net.lock();
                 let local = s.peers.get(&from).is_some_and(|p| p.local);
-                let me = net.endpoint.id();
                 for a in std::iter::once(told.me).chain(told.others) {
-                    if a.id != me {
-                        s.book
-                            .add(a.sanitise(local, &net.relays), Source::Peer(from));
+                    if a.id != net.me {
+                        s.book.add(net.clean(a, local), Source::Peer(from));
                     }
+                }
+            }
+            Kind::StemTx => {
+                let hash = hash_of(kind, &bytes);
+                // Not marked as seen: it will come again when public.
+                if !net.lock().seen.contains(&hash) {
+                    let m = Message {
+                        from,
+                        bytes,
+                        quiet: true,
+                        hash,
+                        _budget: permit,
+                    };
+                    net.txs.send(m).await.map_err(|_| ReadFail::Closed)?;
                 }
             }
             Kind::Tx | Kind::Consensus => {
@@ -997,6 +1052,9 @@ async fn read_stream(
                     let mut s = net.lock();
                     if let Some(p) = s.peers.get_mut(&from) {
                         p.known.put(hash, ());
+                    }
+                    if kind == Kind::Tx {
+                        s.stem.told(&hash);
                     }
                     // Repeats of votes go up again: after a restart the
                     // sender repeats them precisely because they were
@@ -1007,6 +1065,7 @@ async fn read_stream(
                     let m = Message {
                         from,
                         bytes,
+                        quiet: false,
                         hash,
                         _budget: permit,
                     };
@@ -1018,17 +1077,16 @@ async fn read_stream(
     }
 }
 
-async fn answer(net: &Arc<Shared>, conn: &Connection) -> LinkEnd {
+async fn answer(net: &Arc<Shared>, link: &dyn Link) -> LinkEnd {
     let mut rate = Bucket::new(20, 60);
     let mut size = Bucket::new(16 << 20, 32 << 20);
-    let from = conn.remote_id();
+    let from = link.peer();
     loop {
         // One question at a time per peer: answering costs disk reads.
-        let (mut tx, mut rx) = conn.accept_bi().await.map_err(|_| ReadFail::Closed)?;
+        let (mut tx, rx) = link.asked().await.map_err(|_| ReadFail::Closed)?;
         tokio::time::sleep(rate.take(1)).await;
-        let q = timeout(FRAME_TIMEOUT, rx.read_to_end(MAX_REQUEST)).await;
-        let Ok(Ok(q)) = q else {
-            let _ = tx.reset(VarInt::from_u32(CLOSE_BROKE_RULES));
+        let q = timeout(FRAME_TIMEOUT, wire::read_all(rx, MAX_REQUEST)).await;
+        let Ok(Some(q)) = q else {
             continue;
         };
         let handler = net.handler.clone();
@@ -1036,28 +1094,27 @@ async fn answer(net: &Arc<Shared>, conn: &Connection) -> LinkEnd {
         match a {
             Ok(Some(a)) if a.len() <= MAX_RESPONSE => {
                 tokio::time::sleep(size.take(a.len())).await;
-                if write(&mut tx, &a).await.is_err() {
+                let len = u32::try_from(a.len()).unwrap_or(0).to_le_bytes();
+                if write(&mut tx, &len).await.is_err() || write(&mut tx, &a).await.is_err() {
                     continue;
                 }
-                let _ = tx.finish();
+                let _ = tx.shutdown().await;
             }
             Ok(None) => {
-                let _ = tx.reset(VarInt::from_u32(CLOSE_BROKE_RULES));
                 net.punish(from, Offence::Invalid);
             }
-            _ => {
-                let _ = tx.reset(VarInt::from_u32(CLOSE_BYE));
-            }
+            // A stream that ends without a length means no answer.
+            _ => {}
         }
     }
 }
 
 /// Peers on the same local network find each other with no setup.
-fn lan(net: &Arc<Shared>, tag: &str) {
+fn lan(net: &Arc<Shared>, endpoint: &iroh::Endpoint, tag: &str) {
     let service = format!("bhram-{tag}");
     let found = MdnsAddressLookup::builder()
         .service_name(service)
-        .build(net.endpoint.id());
+        .build(net.me);
     let mdns = match found {
         Ok(m) => m,
         Err(e) => {
@@ -1065,7 +1122,7 @@ fn lan(net: &Arc<Shared>, tag: &str) {
             return;
         }
     };
-    if let Ok(services) = net.endpoint.address_lookup() {
+    if let Ok(services) = endpoint.address_lookup() {
         services.add(mdns.clone());
     }
     let net = net.clone();
@@ -1082,7 +1139,7 @@ fn lan(net: &Arc<Shared>, tag: &str) {
                 let a = PeerAddr::from_endpoint(&endpoint_info.to_endpoint_addr());
                 // Anyone on this network can announce; only local
                 // addresses are believed.
-                let a = a.sanitise(true, &net.relays);
+                let a = net.clean(a, true);
                 net.lock().book.add(a, Source::Lan);
             }
         }

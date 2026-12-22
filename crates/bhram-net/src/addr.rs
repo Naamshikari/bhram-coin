@@ -65,13 +65,20 @@ pub struct PeerAddr {
     pub id: PeerId,
     pub ips: Vec<SocketAddr>,
     pub relay: Option<String>,
+    /// Addresses of other carriers, `kind:address` (for example an
+    /// onion name). Kept only if one of our carriers wants them.
+    #[serde(default)]
+    pub other: Vec<String>,
 }
+const MAX_OTHER: usize = 2;
+const MAX_HINT: usize = 256;
 impl PeerAddr {
     pub fn new(id: PeerId) -> Self {
         Self {
             id,
             ips: vec![],
             relay: None,
+            other: vec![],
         }
     }
     pub fn from_endpoint(a: &EndpointAddr) -> Self {
@@ -79,6 +86,7 @@ impl PeerAddr {
             id: a.id,
             ips: a.ip_addrs().copied().take(MAX_ADDRS).collect(),
             relay: a.relay_urls().next().map(|u| u.to_string()),
+            other: vec![],
         }
     }
     /// Keep only what is safe to dial when a stranger supplied it.
@@ -87,16 +95,14 @@ impl PeerAddr {
     /// a stranger make this machine open web connections of their
     /// choice (N13). Private and loopback addresses are kept only when
     /// the teller is itself on such a network.
-    pub fn sanitise(mut self, teller_is_local: bool, relays: &[RelayUrl]) -> Self {
+    pub fn sanitise(mut self, teller_is_local: bool, wanted: impl Fn(&str) -> bool) -> Self {
         self.ips.truncate(MAX_ADDRS);
         self.ips
             .retain(|a| a.port() != 0 && (is_public(a.ip()) || (teller_is_local && is_local(a.ip()))));
-        self.relay = self
-            .relay
-            .filter(|r| r.len() <= 512)
-            .and_then(|r| RelayUrl::from_str(&r).ok())
-            .filter(|r| relays.contains(r))
-            .map(|r| r.to_string());
+        let ok = |h: &String| h.len() <= MAX_HINT && wanted(h);
+        self.relay = self.relay.filter(ok);
+        self.other.truncate(MAX_OTHER);
+        self.other.retain(ok);
         self
     }
     pub fn to_endpoint(&self) -> EndpointAddr {
@@ -109,7 +115,7 @@ impl PeerAddr {
         EndpointAddr::from_parts(self.id, ips.chain(relay))
     }
     pub fn is_dialable(&self) -> bool {
-        !self.ips.is_empty() || self.relay.is_some()
+        !self.ips.is_empty() || self.relay.is_some() || !self.other.is_empty()
     }
 }
 
@@ -204,20 +210,22 @@ mod tests {
                 "100.100.1.1:1", "255.255.255.255:9", "9.9.9.9:0"]
                 .map(|a| a.parse().unwrap()).to_vec(),
             relay: Some("https://internal.example/".into()),
+            other: vec!["onion:abc".into(), "http://10.0.0.1/".into(), "onion:third".into()],
         };
         let mut told8 = told.clone();
         told8.ips = told8.ips.split_off(1);
-        let ours = [RelayUrl::from_str("https://relay.ours/").unwrap()];
-        let out = told.clone().sanitise(false, &ours);
+        let ours = |h: &str| h == "https://relay.ours/" || h.starts_with("onion:");
+        let out = told.clone().sanitise(false, ours);
         assert_eq!(out.ips, ["8.8.8.8:1".parse().unwrap()]);
         assert_eq!(out.relay, None);
-        assert!(told8.sanitise(false, &ours).ips.is_empty());
-        let lan = told.sanitise(true, &ours);
+        assert_eq!(out.other, ["onion:abc"]);
+        assert!(told8.sanitise(false, ours).ips.is_empty());
+        let lan = told.sanitise(true, ours);
         assert!(lan.ips.contains(&"192.168.1.1:80".parse().unwrap()));
         assert!(!lan.ips.contains(&"0.0.0.0:1".parse().unwrap()));
         let mut good = PeerAddr::new(id());
         good.relay = Some("https://relay.ours/".into());
-        assert!(good.sanitise(false, &ours).relay.is_some());
+        assert!(good.sanitise(false, ours).relay.is_some());
     }
 
     #[test]

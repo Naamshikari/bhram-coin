@@ -42,7 +42,12 @@ export type Block = { height: number, hash: string, parent: string, time_ms: num
 /**
  * Validators whose signatures made it final.
  */
-signers: Array<string>, round: number, };
+signers: Array<string>, round: number, 
+/**
+ * Canonical bytes of the block and of its commit, as hex: all
+ * a wallet needs to check them itself.
+ */
+raw: string, commit: string, };
 export type TxSummary = { hash: string, kind: string, fee: Micro, amount_out: Micro, };
 export type Tx = { hash: string, state: TxState, 
 /**
@@ -87,21 +92,74 @@ id: string, height: number, time_ms: number,
  * Notes of this address that it created and spent.
  */
 received: Micro, spent: Micro, };
+
+/**
+ * The set that decides block `height`.
+ */
 export type Validators = { height: number, total_weight: Micro, 
 /**
  * Weight needed to finish a block: more than two thirds.
  */
-quorum: Micro, validators: Array<Validator>, };
-export type Validator = { id: string, key: string, owner: string, bond: Micro, 
+quorum: Micro, validators: Array<Validator>, 
 /**
- * Weight in the set deciding the next block; 0 if not in it.
+ * Canonical bytes of the set, as hex. Their hash is
+ * `next_validators` in the header before `height`.
+ */
+raw: string, };
+export type Validator = { id: string, key: string, owner: string, 
+/**
+ * Missing for a past height, where only the set is known.
+ */
+bond: Micro | null, 
+/**
+ * Weight in this set; 0 if bonded but not in it.
  */
 weight: Micro, banned: boolean, };
-export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, insurance: Micro, 
+export type PositionKind = "stake" | "bond" | "unbonding";
+export type Position = { kind: PositionKind, 
 /**
- * Fees collected and rewards not paid out yet.
+ * Stake id, validator id or release id: what the matching
+ * transaction names.
  */
-in_transit: Micro, 
+id: string, amount: Micro, ready_epoch: number | null, 
+/**
+ * Estimate; the chain counts epochs, not hours.
+ */
+ready_ms: number | null, 
+/**
+ * Stakes only: this epoch's question, with the answer built
+ * from this node's stored history, ready to be signed.
+ */
+duty: Duty | null, };
+export type Duty = { epoch: number, 
+/**
+ * Already answered in this epoch.
+ */
+done: boolean, answer: string | null, };
+export type Positions = { address: string, height: number, positions: Array<Position>, 
+/**
+ * Faucet draws so far: the nonce of the next one.
+ */
+faucet_turns: number, };
+
+/**
+ * Proof that a note is unspent in the state of block `height`.
+ */
+export type NoteProof = { id: string, height: number, 
+/**
+ * Compare with the header of that block after checking its
+ * commit; the proof means nothing without that.
+ */
+state_root: string, 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
+export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, insurance: Micro, 
+/**
+ * Fees collected in the present epoch.
+ */
+fees: Micro, 
 /**
  * The parts above add up to issued minus burned.
  */

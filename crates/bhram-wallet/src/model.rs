@@ -34,18 +34,18 @@ impl<'de> Deserialize<'de> for Id {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// `note` stays on this device; the chain never sees it.
-    Send { to: String, amount: u64, #[serde(default)] note: Option<String> },
-    Stake { amount: u64 },
+    Send { to: String, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] note: Option<String> },
+    Stake { #[serde(with = "crate::amount::micro")] amount: u64 },
     Unstake { position: Id },
     /// Put money behind the validator that belongs to these words.
-    Bond { amount: u64 },
-    Unbond { amount: u64 },
+    Bond { #[serde(with = "crate::amount::micro")] amount: u64 },
+    Unbond { #[serde(with = "crate::amount::micro")] amount: u64 },
     /// Take out a stake or bond whose waiting time is over.
     Withdraw { position: Id },
     /// Free test money. Only exists on the test network.
-    Faucet { amount: u64 },
+    Faucet { #[serde(with = "crate::amount::micro")] amount: u64 },
     /// Pay into a BHRAM Script template.
-    LockUp { template: Template, amount: u64, #[serde(default)] note: Option<String> },
+    LockUp { template: Template, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] note: Option<String> },
     /// Take money out of a template, to yourself or straight to `to`.
     Release { note: Id, how: Unlock, #[serde(default)] to: Option<String> },
     /// Join small notes into one.
@@ -66,7 +66,7 @@ pub enum Template {
     /// Any `needed` of the members together.
     MultiKey { needed: u8, members: Vec<String> },
     /// `to` may take up to `limit` per period; the rest stays locked.
-    Allowance { to: String, limit: u64, period_ms: u64, revocable: bool },
+    Allowance { to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ pub enum Unlock {
     Key,
     Claim { preimage: String },
     Refund,
-    Draw { amount: u64 },
+    Draw { #[serde(with = "crate::amount::micro")] amount: u64 },
 }
 
 impl Action {
@@ -95,6 +95,7 @@ impl Action {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteFact {
     pub id: Id,
+    #[serde(with = "crate::amount::micro")]
     pub value: u64,
     pub height: u64,
     /// Script lock in the chain's own encoding, hex.
@@ -116,6 +117,7 @@ pub enum PositionKind { Stake, Bond, Unbonding }
 pub struct Position {
     pub id: Id,
     pub kind: PositionKind,
+    #[serde(with = "crate::amount::micro")]
     pub amount: u64,
     /// When it can be taken out, for money on its way back.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ready_ms: Option<u64>,
@@ -134,8 +136,11 @@ pub struct TxFact {
     /// Notes it made for this wallet. Moved into the note list on arrival.
     #[serde(skip)] pub created: Vec<NoteFact>,
     /// Filled in on arrival from the notes this wallet really had.
+    #[serde(with = "crate::amount::micro")]
     pub received: u64,
+    #[serde(with = "crate::amount::micro")]
     pub sent: u64,
+    #[serde(with = "crate::amount::micro")]
     pub fee: u64,
     /// Counterparty addresses, for display.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub with: Vec<String>,
@@ -232,8 +237,11 @@ pub struct Payment {
     pub action: Action,
     /// Notes and one-time ids it uses.
     pub inputs: Vec<Id>,
+    #[serde(with = "crate::amount::micro")]
     pub input_total: u64,
+    #[serde(with = "crate::amount::micro")]
     pub change: u64,
+    #[serde(with = "crate::amount::micro")]
     pub fee: u64,
     /// The one and only signed transaction, hex. Resent, never rebuilt.
     pub raw: String,

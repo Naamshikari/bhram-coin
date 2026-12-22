@@ -1,0 +1,248 @@
+use crate::host::{Host, Page};
+use async_lock::Mutex;
+use bhram_core::hash::from_hex;
+use bhram_core::GenesisHash;
+use bhram_wallet::bhram::{secret_hash, Bhram};
+use bhram_wallet::host::Clock;
+use bhram_wallet::model::Protocol;
+use bhram_wallet::node::HttpChain;
+use bhram_wallet::request::{self, PaymentRequest};
+use bhram_wallet::{amount, Action, Id, Secret, WalletError};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::rc::Rc;
+use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TYPES: &str = include_str!("types.d.ts");
+
+type W = bhram_wallet::Wallet<Page, HttpChain<Page>, Bhram, Page>;
+type R<T> = bhram_wallet::Result<T>;
+const MAX_JSON: usize = 256 * 1024;
+
+/// A JavaScript `Error` with a stable `code`.
+fn fail(e: WalletError) -> JsValue { error(e.code(), &e.to_string()) }
+fn error(code: &str, text: &str) -> JsValue {
+    let x = js_sys::Error::new(text);
+    x.set_name("WalletError");
+    let _ = js_sys::Reflect::set(&x, &"code".into(), &code.into());
+    x.into()
+}
+fn out<T: Serialize>(v: &T) -> Result<JsValue, JsValue> {
+    let s = serde_json::to_string(v).map_err(|_| fail(WalletError::Internal("answer")))?;
+    js_sys::JSON::parse(&s)
+}
+fn read<T: DeserializeOwned>(v: &JsValue) -> R<T> {
+    let bad = WalletError::BadRequest("the page asked for something this wallet does not know");
+    let s = js_sys::JSON::stringify(v).ok().and_then(|s| s.as_string()).filter(|s| s.len() <= MAX_JSON).ok_or(bad.clone())?;
+    serde_json::from_str(&s).map_err(|_| bad)
+}
+fn id(s: &str) -> R<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an id")) }
+/// Leaves no copy in the wallet's own memory. The page's copy is the
+/// browser's business.
+fn secret_text(s: &str) -> JsValue { JsValue::from_str(s) }
+
+#[wasm_bindgen(js_name = Wallet)]
+pub struct JsWallet { w: Mutex<W>, page: Page, network: String }
+
+macro_rules! run {
+    ($s:ident, |$w:ident| $body:expr) => {{
+        let mut guard = $s.w.lock().await;
+        let r: R<_> = { let $w = &mut *guard; $body };
+        if $s.page.closing.replace(false) { guard.lock(); }
+        r.map_err(fail)
+    }};
+}
+
+impl JsWallet {
+    /// For calls that answer at once from what is already in memory.
+    fn now<T>(&self, f: impl FnOnce(&W) -> R<T>) -> Result<T, JsValue> {
+        let g = self.w.try_lock().ok_or_else(|| error("BUSY", "The wallet is still working on the last request."))?;
+        f(&g).map_err(fail)
+    }
+}
+
+#[derive(Serialize)]
+struct Qr { size: usize, dark: String }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsRequest { to: String, amount: Option<String>, #[serde(default)] note: Option<String> }
+
+#[wasm_bindgen(js_class = Wallet)]
+impl JsWallet {
+    /// `genesis`: hex hash of the network this page belongs to. It must come
+    /// from the page itself, never from a node.
+    #[wasm_bindgen(constructor)]
+    pub fn new(host: Host, genesis: &str) -> Result<JsWallet, JsValue> {
+        let g = from_hex(genesis, 32).ok().and_then(|b| b.try_into().ok()).map(GenesisHash)
+            .ok_or_else(|| fail(WalletError::BadRequest("not a genesis hash")))?;
+        let page = Page { host: Rc::new(host), closing: Rc::new(Cell::new(false)) };
+        let rules = Bhram::new(g);
+        let network = rules.network().to_string();
+        let w = W::new(page.clone(), HttpChain::new(page.clone(), g), rules, page.clone());
+        Ok(Self { w: Mutex::new(w), page, network })
+    }
+
+    // ---- opening and closing ----
+    #[wasm_bindgen(unchecked_return_type = "Presence")]
+    pub async fn presence(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.presence().await)?) }
+    #[wasm_bindgen(unchecked_return_type = "Info")]
+    pub async fn create(&self, password: String) -> Result<JsValue, JsValue> {
+        let p = Zeroizing::new(password);
+        out(&run!(self, |w| w.create(&p).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Info")]
+    pub async fn restore(&self, password: String, words: String) -> Result<JsValue, JsValue> {
+        let (p, t) = (Zeroizing::new(password), Zeroizing::new(words));
+        let s = Secret::from_words(&t).map_err(fail)?;
+        out(&run!(self, |w| w.restore(&p, s).await)?)
+    }
+    /// `shares`: SLIP-39 texts, any order.
+    #[wasm_bindgen(unchecked_return_type = "Info")]
+    pub async fn restore_shares(&self, password: String, shares: Vec<String>) -> Result<JsValue, JsValue> {
+        let (p, t) = (Zeroizing::new(password), Zeroizing::new(shares));
+        let s = Secret::from_shares(t.as_slice()).map_err(fail)?;
+        out(&run!(self, |w| w.restore(&p, s).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Info")]
+    pub async fn open(&self, password: String) -> Result<JsValue, JsValue> {
+        let p = Zeroizing::new(password);
+        out(&run!(self, |w| w.open(&p).await)?)
+    }
+    /// Always works, also in the middle of a refresh: then nothing more is
+    /// sent and the keys are erased as soon as the running step ends.
+    pub fn lock(&self) {
+        match self.w.try_lock() { Some(mut w) => w.lock(), None => self.page.closing.set(true) }
+    }
+    #[wasm_bindgen(unchecked_return_type = "Info")]
+    pub fn info(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.info())?) }
+
+    // ---- words and backup ----
+    #[wasm_bindgen(unchecked_return_type = "string")]
+    pub async fn reveal(&self, password: String) -> Result<JsValue, JsValue> {
+        let p = Zeroizing::new(password);
+        Ok(secret_text(&run!(self, |w| w.reveal(&p).await)?))
+    }
+    #[wasm_bindgen(unchecked_return_type = "string[]")]
+    pub async fn reveal_shares(&self, password: String, needed: u8, total: u8) -> Result<JsValue, JsValue> {
+        let p = Zeroizing::new(password);
+        let s = run!(self, |w| w.reveal_shares(&p, needed, total).await)?;
+        Ok(s.iter().map(|x| secret_text(x)).collect::<js_sys::Array>().into())
+    }
+    /// Pairs of place (1 to 24) and word.
+    pub async fn confirm_backup(&self, #[wasm_bindgen(unchecked_param_type = "[number, string][]")] answers: JsValue) -> Result<(), JsValue> {
+        let a: Zeroizing<Vec<(u32, String)>> = Zeroizing::new(read(&answers).map_err(fail)?);
+        let a: Vec<(usize, &str)> = a.iter().map(|(i, s)| (*i as usize, s.as_str())).collect();
+        run!(self, |w| w.confirm_backup(&a).await)
+    }
+    pub async fn change_password(&self, old: String, next: String) -> Result<(), JsValue> {
+        let (o, n) = (Zeroizing::new(old), Zeroizing::new(next));
+        run!(self, |w| w.change_password(&o, &n).await)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
+    pub async fn export_backup(&self, password: String, backup_password: String) -> Result<JsValue, JsValue> {
+        let (p, b) = (Zeroizing::new(password), Zeroizing::new(backup_password));
+        Ok(js_sys::Uint8Array::from(run!(self, |w| w.export_backup(&p, &b).await)?.as_slice()).into())
+    }
+    #[wasm_bindgen(unchecked_return_type = "ImportReport")]
+    pub async fn import_backup(&self, file: Vec<u8>, backup_password: String, new_password: String) -> Result<JsValue, JsValue> {
+        let (b, n) = (Zeroizing::new(backup_password), Zeroizing::new(new_password));
+        out(&run!(self, |w| w.import_backup(&file, &b, &n).await)?)
+    }
+
+    // ---- looking ----
+    #[wasm_bindgen(unchecked_return_type = "Balance")]
+    pub fn balance(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.balance())?) }
+    #[wasm_bindgen(unchecked_return_type = "Payment[]")]
+    pub fn payments(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.payments())?) }
+    #[wasm_bindgen(unchecked_return_type = "TxFact[]")]
+    pub fn history(&self, skip: u32, limit: u32) -> Result<JsValue, JsValue> {
+        out(&self.now(|w| w.history(skip as usize, limit as usize))?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Position[]")]
+    pub fn positions(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.positions())?) }
+    /// Notes in a lock, with the lock in readable form.
+    #[wasm_bindgen(unchecked_return_type = "LockedNote[]")]
+    pub fn locks(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.locks())?) }
+
+    // ---- network ----
+    #[wasm_bindgen(unchecked_return_type = "SyncReport")]
+    pub async fn sync(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.sync().await)?) }
+    /// Forget what was read from the chain and read it again.
+    #[wasm_bindgen(unchecked_return_type = "SyncReport")]
+    pub async fn resync(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.resync().await)?) }
+    pub async fn resend(&self, all: bool) -> Result<u32, JsValue> {
+        Ok(u32::try_from(run!(self, |w| w.resend(all).await)?).unwrap_or(u32::MAX))
+    }
+    pub async fn watch(&self, address: String) -> Result<(), JsValue> { run!(self, |w| w.watch(&address).await) }
+
+    // ---- paying ----
+    #[wasm_bindgen(unchecked_return_type = "Preview")]
+    pub async fn prepare(&self, #[wasm_bindgen(unchecked_param_type = "Action")] action: JsValue) -> Result<JsValue, JsValue> {
+        let a: Action = read(&action).map_err(fail)?;
+        out(&run!(self, |w| w.prepare(a).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Payment")]
+    pub async fn confirm(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.confirm(&draft).await)?) }
+    pub fn max_sendable(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_sendable())?.to_string()) }
+    /// Free test money, in one step.
+    #[wasm_bindgen(unchecked_return_type = "Payment")]
+    pub async fn faucet(&self) -> Result<JsValue, JsValue> {
+        out(&run!(self, |w| match w.prepare(Action::Faucet { amount: bhram_wallet::bhram::FAUCET_MICRO }).await {
+            Ok(p) => w.confirm(&p.draft).await,
+            Err(e) => Err(e),
+        })?)
+    }
+
+    // ---- multi-key payments ----
+    pub async fn shared_start(&self, note: String, to: String) -> Result<String, JsValue> {
+        let n = id(&note).map_err(fail)?;
+        run!(self, |w| w.shared_start(n, &to).await)
+    }
+    #[wasm_bindgen(unchecked_return_type = "SharedView")]
+    pub fn shared_view(&self, text: &str) -> Result<JsValue, JsValue> { out(&self.now(|w| w.shared_view(text))?) }
+    pub async fn shared_approve(&self, text: String) -> Result<String, JsValue> { run!(self, |w| w.shared_approve(&text).await) }
+    #[wasm_bindgen(unchecked_return_type = "Payment")]
+    pub async fn shared_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.shared_send(&text).await)?) }
+
+    // ---- texts ----
+    pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }
+    pub fn valid_address(&self, text: &str) -> bool { Bhram::new(GenesisHash([0; 32])).valid_address(text) }
+    pub fn write_request(&self, #[wasm_bindgen(unchecked_param_type = "Request")] r: JsValue) -> Result<String, JsValue> {
+        let r: JsRequest = read(&r).map_err(fail)?;
+        if !self.valid_address(&r.to) { return Err(fail(WalletError::BadAddress("check it for typing mistakes".into()))); }
+        let amount = r.amount.map(|a| a.parse::<u64>().map_err(|_| fail(WalletError::BadAmount("micro units expected")))).transpose()?;
+        PaymentRequest { address: r.to, network: self.network.clone(), amount, note: r.note }.to_text().map_err(fail)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Request")]
+    pub fn read_request(&self, text: &str) -> Result<JsValue, JsValue> {
+        let r = PaymentRequest::from_text(text, &self.network, |a| self.valid_address(a)).map_err(fail)?;
+        out(&JsRequest { to: r.address, amount: r.amount.map(|a| a.to_string()), note: r.note })
+    }
+    /// `dark`: one character per square, row by row, "1" is dark.
+    #[wasm_bindgen(unchecked_return_type = "{ size: number; dark: string }")]
+    pub fn qr(&self, text: &str) -> Result<JsValue, JsValue> {
+        let q = request::qr(text).map_err(fail)?;
+        out(&Qr { size: q.len(), dark: q.iter().flatten().map(|d| if *d { '1' } else { '0' }).collect() })
+    }
+    /// Hash for a hashlock from its secret (hex).
+    pub fn secret_hash(&self, preimage: &str) -> Result<String, JsValue> {
+        let b = Zeroizing::new(from_hex(preimage, 1024).map_err(|_| fail(WalletError::BadRequest("the secret is not hex")))?);
+        Ok(secret_hash(&b).to_string())
+    }
+    #[wasm_bindgen(getter)]
+    pub fn network(&self) -> String { self.network.clone() }
+    #[wasm_bindgen(getter)]
+    pub fn now_ms(&self) -> f64 { self.page.now_ms() as f64 }
+}
+
+/// Known answers, computed in this browser. Throws if one is wrong.
+#[wasm_bindgen]
+pub fn self_test() -> Result<Vec<String>, JsValue> {
+    Ok(bhram_wallet::selftest::run().map_err(fail)?.into_iter().map(String::from).collect())
+}
+/// The 2048 words, for checking while typing.
+#[wasm_bindgen]
+pub fn word_list() -> Vec<String> { bhram_wallet::word_list().iter().map(|w| (*w).into()).collect() }
