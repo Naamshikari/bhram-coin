@@ -186,8 +186,13 @@ impl Net {
                 let mut details = NymNetworkDetails::new_empty();
                 let api = serde_json::json!([{ "url": net.api, "front_hosts": null }]);
                 details.networking.nym_api_urls = serde_json::from_value(api).unwrap();
+                // Fewer packets than in real use: this computer plays every part.
+                let mut pace = nym_sdk::DebugConfig::default();
+                pace.traffic.message_sending_average_delay = Duration::from_millis(60);
+                pace.cover_traffic.loop_cover_traffic_average_delay = Duration::from_secs(1);
                 let client = MixnetClientBuilder::new_with_storage(storage)
                     .network_details(details)
+                    .debug_config(pace)
                     .custom_topology_provider(Box::new(Known(net.topology.clone())))
                     .custom_gateway_transceiver(Box::new(LocalGateway::new(gateway, net.packets.clone(), tx)))
                     .custom_shutdown(tasks)

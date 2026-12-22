@@ -15,6 +15,8 @@ default = []
 tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-proto", "dep:futures", "dep:rustls", "dep:safelog"]
 # The Nym mixnet inside the program. About 400 more crates.
 nym = ["dep:nym-sdk", "dep:nym-client-core", "dep:nym-client-core-gateways-storage", "dep:nym-gateway-requests", "dep:async-trait"]
+# Only for tests/nymnet.rs: the parts of a mixnet of our own.
+own-mixnet = ["host", "nym", "dep:futures", "dep:nym-mixnet-client", "dep:nym-sphinx-forwarding", "dep:nym-sphinx-framing", "dep:nym-topology"]
 # For nodes: answer visitors that come through Tor or Nym.
 host = ["dep:axum", "dep:tower-service", "hyper/server", "tokio/rt-multi-thread"]
 
@@ -33,7 +35,11 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 nym-client-core = { version = "=4.0.0", default-features = false, optional = true }
 nym-client-core-gateways-storage = { version = "=4.0.0", optional = true }
 nym-gateway-requests = { version = "=4.0.0", optional = true }
+nym-mixnet-client = { version = "=4.0.0", optional = true }
 nym-sdk = { version = "=4.0.0", default-features = false, features = ["stream", "tls-ring"], optional = true }
+nym-sphinx-forwarding = { version = "=4.0.0", optional = true }
+nym-sphinx-framing = { version = "=4.0.0", optional = true }
+nym-topology = { version = "=4.0.0", optional = true }
 # aws-lc-rs because it offers the hybrid post-quantum key exchange.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 safelog = { version = "0.10", optional = true }
@@ -56,7 +62,6 @@ tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 seccompiler = "0.5"
-futures = "0.3"
 
 [[test]]
 name = "sealed"
@@ -68,7 +73,7 @@ required-features = ["host", "tor"]
 
 [[test]]
 name = "nymnet"
-required-features = ["host", "nym"]
+required-features = ["own-mixnet"]
 
 [[bin]]
 name = "bhram-route-check"
