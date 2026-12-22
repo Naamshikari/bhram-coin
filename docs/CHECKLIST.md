@@ -19,8 +19,8 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 13 | Agent budgets | script, wallet | built | |
 | 14 | Private pool: shield, transfer, unshield, turnstile | private | built | design check found no break; 101.8 proven bits by the 2020 bound, proof 158 KB, 1.5 s and 288 MB; ledger test open until the new core is in |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | built | c5796f0: 67 vectors agree, 8,099 damaged proofs refused, native = wasm32; comparison with the first program on the damage file still open; not wired into the node yet |
-| 17 | Proof compression per epoch | fold | building | |
+| 16 | Second independent proof verifier | verify2, private | built | private 8869083: every proof needs both; same answer and reason on 67 vectors, 8,099 damaged proofs, 5 double faults; a disagreement goes on the chain and stops only the private pool. Merge into the node open |
+| 17 | Proof compression per epoch | fold | building | fold 6e61330: a compressed proof is checked inside a circuit; tree node waits for the choice of hash (owner), which waits for the online design |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
 | 20 | Chip tier with real attestation | offline, phone | building | |
@@ -69,3 +69,5 @@ Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Boun
 "All of it complete, A to Z. Do not stop until it is done." Stages: (1) join chain, node, wallet, app, new look: BHRAM on his PC; (2) finish the parts: 1-second voting replaces draw and zone witnesses (after comparison and his yes), private second verifier wired in, compression tree, offline notes, phones, web, Tor and Nym; (3) long tests on GitHub and real internet; (4) six attack teams at the deepest effort, fixes, the same attacks again, outside look by Grok; (5) launch preparation. At most six workers at a time.
 
 Owner, 22 Dec, 10:06: one final message only when everything on the list is built, tested, attacked and fixed, and every installer is ready so that the network can be started. That message may not say "this is left, we upgrade later". Best technology in every part, or our own where none is good enough. The first trial installer is skipped; he gets the complete one. Before that message is sent: every row above is `checked`, or the row needs a person or device outside and he was told so in advance (audit, lawyer, certificates, his phones and Mac).
+
+Open design point, 22 Dec: how a stopped private pool or any rule is renewed. There is no upgrade mechanism in the ledger; restarting the pool needs a higher pool version. Needs a design and the owner's yes.
