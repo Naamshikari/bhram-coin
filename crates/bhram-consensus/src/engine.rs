@@ -135,6 +135,13 @@ pub enum Status {
     Deciding { round: u32 },
 }
 
+/// Rounds `pace` may leave within `STEPS_MS`. An honest network never runs
+/// that fast. Validators with more than a third of the weight can claim to
+/// stand in round four billion, and following them there in one go would
+/// stop this node and fill its disk.
+const STEPS: u32 = 32;
+const STEPS_MS: u64 = 10_000;
+
 type Step = (u64, u32, VoteKind);
 
 /// A height being decided and a round in it; `None`: not even round 0.
@@ -202,6 +209,8 @@ pub struct Engine<A, S, W> {
     silent: BTreeMap<OwnerCommit, u32>,
     round_since: u64,
     here_at: u64,
+    /// When we last began to count the rounds left by `pace`, and how many.
+    steps: (u64, u32),
     served: BTreeMap<PeerId, (u64, u64)>,
     status_at: u64,
     out: Vec<Output>,
@@ -256,6 +265,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             silent: BTreeMap::new(),
             round_since: now.mono_ms,
             here_at: now.mono_ms,
+            steps: (now.mono_ms, 0),
             served: BTreeMap::new(),
             status_at: now.mono_ms,
             out: Vec::new(),
@@ -370,7 +380,10 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     pub fn next_deadline(&self) -> u64 {
         let mut at = self.status_at;
         if self.core.is_some() {
-            if let Some(t) = self.pace_at() {
+            let rest = self.steps.0.saturating_add(STEPS_MS);
+            if self.steps.1 >= STEPS && self.now.mono_ms < rest {
+                at = at.min(rest);
+            } else if let Some(t) = self.pace_at() {
                 at = at.min(t);
             }
             if self.muted_now().is_some() {
@@ -658,13 +671,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     fn own_vote_seen(&mut self, v: &Vote) {
         self.own_step_seen(v.height, v.round, v.kind, v.block);
     }
-    fn own_step_seen(
-        &mut self,
-        height: u64,
-        round: u32,
-        kind: VoteKind,
-        block: Option<BlockHash>,
-    ) {
+    fn own_step_seen(&mut self, height: u64, round: u32, kind: VoteKind, block: Option<BlockHash>) {
         let Some(p) = &mut self.probing else { return };
         let known = height <= p.first_tip
             || p.logged
@@ -798,6 +805,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             if !ahead && !late {
                 return Ok(());
             }
+            if self.now.mono_ms >= self.steps.0.saturating_add(STEPS_MS) {
+                self.steps = (self.now.mono_ms, 0);
+            }
+            if self.steps.1 >= STEPS {
+                return Ok(());
+            }
+            self.steps.1 += 1;
             // What justifies the step is on disk before we take it.
             self.wal.sync().map_err(io)?;
             self.feed(Input::TimeoutElapsed(Timeout::precommit(round(r))))?;
@@ -1073,7 +1087,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             if !self.app.check(b, Parent::Proven) {
                 // Final for the others, impossible for us: our rules or
                 // our state differ. Continuing would mean guessing.
-                return Err(Fatal::Engine(format!("final block {h} does not apply here")));
+                return Err(Fatal::Engine(format!(
+                    "final block {h} does not apply here"
+                )));
             }
             self.apply_final(b, (h == c.height).then_some(c))?;
         }

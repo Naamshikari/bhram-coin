@@ -201,7 +201,7 @@ fn the_normal_keys_can_stop_it_in_time() {
     assert!(c.ledger.check_tx(&c.act(&thief, p, &[], &[])).is_err());
     wait(&mut c, WAIT - 2 * EPOCH);
     let tx = cancel(&c, &old);
-    c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
     assert_eq!(proof(&c, &old.commit()), None);
     assert!(c.ledger.check_tx(&tx).is_err());
     wait(&mut c, WAIT);
@@ -237,8 +237,8 @@ fn chains_of_recoveries_end_and_never_turn_in_circles() {
         c.block(MIN_BLOCK_MS, &[tx]);
     }
     // 0 -> 1 -> 2 -> 3. Back to any of them would close a circle.
-    for to in 0..3 {
-        assert!(matches!(c.why(&recover(&c, 3, &w[to])), Error::Recovery(_)));
+    for to in &w[..3] {
+        assert!(matches!(c.why(&recover(&c, 3, to)), Error::Recovery(_)));
     }
     wait(&mut c, WAIT + EPOCH);
     assert_eq!(c.ledger.heir(&w[0].commit()), w[3].commit());
