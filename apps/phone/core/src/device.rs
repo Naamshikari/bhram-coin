@@ -1,10 +1,7 @@
-//! What the phone provides, and the key that belongs to this phone alone.
-use crate::{broken, random, Result};
-use bhram_core::KeyPair;
+//! What the phone provides: storage and the connection to a node.
+use crate::{PhoneError, Result};
 use bhram_wallet::host::{self, Expect, Node, Reply, Slot, Storage, StorageError, Swap, Unreachable};
-use bhram_wallet::WalletError;
 use std::sync::Arc;
-use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DeviceError {
@@ -16,9 +13,11 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self { Self::Failed { reason: e.reason } }
 }
 
-/// `Device`: secret of this phone. Never in a backup.
+/// `Phone`: this phone's offline cash and its own signing key. It must never
+/// be in a backup or on a second phone: two phones with one key could sign
+/// two payments for one note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StoreSlot { Wallet, Guard, Device }
+pub enum StoreSlot { Wallet, Guard, Phone }
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum StoreExpect { Anything, Nothing, Digest { sha3_256: Vec<u8> } }
 
@@ -42,12 +41,41 @@ pub trait NodeLink: Send + Sync {
     fn post(&self, path: String, json: String) -> core::result::Result<NodeReply, DeviceError>;
 }
 
+/// Largest answer an app should read from a node.
+pub const MAX_REPLY: u32 = 32_000_000;
+
 /// The digest a `DeviceStore` compares.
 #[uniffi::export]
 pub fn sha3_256(bytes: Vec<u8>) -> Vec<u8> { host::digest(&bytes).to_vec() }
 
+/// Cleans what a person typed. https anywhere; plain http only to this
+/// device or to a home network address.
+#[uniffi::export]
+pub fn node_address(text: &str) -> Result<String> {
+    let no = |t: &str| Err(PhoneError::Transfer { text: t.into() });
+    let raw = text.trim().trim_end_matches('/');
+    let (scheme, rest) = raw.split_once("://").unwrap_or(("https", raw));
+    let scheme = scheme.to_ascii_lowercase();
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) => match p.parse::<u16>() { Ok(p) if p > 0 => (h, format!(":{p}")), _ => return no("This is not a web address.") },
+        None => (rest, String::new()),
+    };
+    let label = |l: &str| !l.is_empty() && l.len() < 64 && !l.starts_with('-') && !l.ends_with('-')
+        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let host = host.to_ascii_lowercase();
+    if host.len() > 253 || !host.split('.').all(label) { return no("This is not a web address."); }
+    let ip = host.parse::<std::net::Ipv4Addr>().ok();
+    let near = host == "localhost" || ip.is_some_and(|i| i.is_loopback() || i.is_private());
+    if ip.is_none() && host != "localhost" && !host.contains('.') { return no("This is not a web address."); }
+    match scheme.as_str() {
+        "https" => Ok(format!("https://{host}{port}")),
+        "http" if near => Ok(format!("http://{host}{port}")),
+        _ => no("The address must start with https://"),
+    }
+}
+
 pub(crate) struct Store(pub Arc<dyn DeviceStore>);
-fn slot_of(s: Slot) -> StoreSlot { match s { Slot::Wallet => StoreSlot::Wallet, Slot::Guard => StoreSlot::Guard } }
+fn slot_of(s: Slot) -> StoreSlot { match s { Slot::Wallet => StoreSlot::Wallet, Slot::Guard => StoreSlot::Guard, Slot::Phone => StoreSlot::Phone } }
 impl Storage for Store {
     async fn load(&self, slot: Slot) -> core::result::Result<Option<Vec<u8>>, StorageError> {
         self.0.load(slot_of(slot)).map_err(|e| StorageError(e.to_string()))
@@ -66,6 +94,7 @@ impl Storage for Store {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Link(pub Arc<dyn NodeLink>);
 fn reply(r: core::result::Result<NodeReply, DeviceError>) -> core::result::Result<Reply, Unreachable> {
     r.map(|r| Reply { status: r.status, body: r.body }).map_err(|_| Unreachable)
@@ -73,37 +102,4 @@ fn reply(r: core::result::Result<NodeReply, DeviceError>) -> core::result::Resul
 impl Node for Link {
     async fn get(&self, path: &str) -> core::result::Result<Reply, Unreachable> { reply(self.0.get(path.into())) }
     async fn post(&self, path: &str, json: &str) -> core::result::Result<Reply, Unreachable> { reply(self.0.post(path.into(), json.into())) }
-}
-
-/// Signs hand-overs. Made on this phone, once, and never leaves it: not in
-/// the 24 words, not in a backup. Two phones of one person have two of them.
-#[derive(uniffi::Object)]
-pub struct DeviceKey { pub(crate) key: KeyPair }
-
-#[uniffi::export]
-impl DeviceKey {
-    /// The stored key, or a new one if there is none.
-    #[uniffi::constructor]
-    pub fn open(store: Arc<dyn DeviceStore>) -> Result<Self> {
-        let failed = |e: DeviceError| WalletError::Storage(e.to_string());
-        let mut seed = store.load(StoreSlot::Device).map_err(failed)?.map(Zeroizing::new);
-        if seed.is_none() {
-            let new = random::<32>()?;
-            store.swap(StoreSlot::Device, StoreExpect::Nothing, new.to_vec()).map_err(failed)?;
-            // Read back: another start of the app may have been first.
-            seed = store.load(StoreSlot::Device).map_err(failed)?.map(Zeroizing::new);
-        }
-        let seed = seed.ok_or(WalletError::Storage("the phone key was not kept".into()))?;
-        let seed: Zeroizing<[u8; 32]> = Zeroizing::new(seed.as_slice().try_into().map_err(|_| WalletError::BadFile("the phone key"))?);
-        Ok(Self { key: KeyPair::from_seed(&seed).map_err(broken)? })
-    }
-    /// Public name of this phone, hex.
-    pub fn name(&self) -> String { self.key.commit().to_string() }
-}
-
-/// ECDSA signatures leave both chips as DER; the network wants r and s.
-#[uniffi::export]
-pub fn chip_signature_from_der(der: Vec<u8>) -> Result<Vec<u8>> {
-    let s = p256::ecdsa::Signature::from_der(&der).map_err(|_| bhram_offline::Error::Attest("not a chip signature"))?;
-    Ok(s.to_bytes().to_vec())
 }

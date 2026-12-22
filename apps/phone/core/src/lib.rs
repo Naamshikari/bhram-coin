@@ -1,19 +1,26 @@
 //! The Rust wallet as Kotlin and Swift see it.
 //!
-//! No rule about money lives here. This crate translates types, keeps the
-//! key that belongs to this one phone, and adds one rule: what a passcode
-//! must look like. Calls can take up to a second or so, so an app makes them
-//! away from its screen thread.
+//! No rule about money lives here. This crate translates types, carries an
+//! offline payment over the phone's radios (`talk`), and adds one rule: what
+//! a passcode must look like. Everything both apps need is here once, so
+//! that Kotlin and Swift hold only screens and hardware. Calls can take up
+//! to a few seconds, so an app makes them away from its screen thread.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+mod chip;
+mod codes;
 mod device;
-mod handover;
+mod talk;
 mod types;
+mod view;
 mod wallet;
 
+pub use chip::*;
+pub use codes::*;
 pub use device::*;
-pub use handover::*;
+pub use talk::*;
 pub use types::*;
+pub use view::*;
 pub use wallet::*;
 
 uniffi::setup_scaffolding!();
@@ -38,10 +45,9 @@ impl From<bhram_offline::Error> for PhoneError {
 }
 pub(crate) type Result<T> = core::result::Result<T, PhoneError>;
 
-/// Fresh random bytes from the system generator.
-pub(crate) fn random<const N: usize>() -> Result<zeroize::Zeroizing<[u8; N]>> {
-    let mut b = zeroize::Zeroizing::new([0u8; N]);
-    getrandom::fill(b.as_mut_slice()).map_err(|_| PhoneError::from(WalletError::Internal("no system randomness")))?;
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|_| PhoneError::from(WalletError::Internal("no system randomness")))?;
     Ok(b)
 }
 pub(crate) fn genesis_of(hex: &str) -> Result<bhram_core::GenesisHash> {

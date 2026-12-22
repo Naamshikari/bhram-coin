@@ -5,7 +5,7 @@ use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::model::Protocol;
 use bhram_wallet::node::HttpChain;
-use bhram_wallet::request::{self, PaymentRequest};
+use bhram_wallet::request::PaymentRequest;
 use bhram_wallet::{amount, Secret, Wallet, WalletError};
 use pollster::block_on;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,24 +38,23 @@ pub fn parse_amount(text: &str) -> Result<u64> { Ok(amount::parse(text)?) }
 /// The 2048 words, for checking while typing.
 #[uniffi::export]
 pub fn word_list() -> Vec<String> { bhram_wallet::word_list().iter().map(|w| (*w).into()).collect() }
-#[uniffi::export]
-pub fn make_qr(text: &str) -> Result<QrCode> {
-    let q = request::qr(text)?;
-    Ok(QrCode { size: u32::try_from(q.len()).map_err(broken)?, dark: q.into_iter().flatten().collect() })
-}
-
-type Inner = Wallet<Store, HttpChain<Link>, Bhram, SystemClock>;
+pub(crate) type Inner = Wallet<Store, HttpChain<Link>, Bhram, SystemClock>;
 
 #[derive(uniffi::Object)]
-pub struct PhoneWallet { inner: Mutex<Inner>, network: String }
+pub struct PhoneWallet {
+    inner: Mutex<Inner>,
+    network: String,
+    pub(crate) genesis: bhram_core::GenesisHash,
+    pub(crate) link: Link,
+}
 
 impl PhoneWallet {
-    fn w(&self) -> Result<MutexGuard<'_, Inner>> {
+    pub(crate) fn w(&self) -> Result<MutexGuard<'_, Inner>> {
         // After a crash in the middle of a call the memory is not trusted.
         self.inner.lock().map_err(broken)
     }
 }
-fn all<A, B: From<A>>(v: Vec<A>) -> Vec<B> { v.into_iter().map(B::from).collect() }
+pub(crate) fn all<A, B: From<A>>(v: Vec<A>) -> Vec<B> { v.into_iter().map(B::from).collect() }
 
 #[uniffi::export]
 impl PhoneWallet {
@@ -65,7 +64,8 @@ impl PhoneWallet {
         let g = genesis_of(genesis)?;
         let rules = Bhram::new(g);
         let network = rules.network().to_string();
-        Ok(Self { inner: Mutex::new(Wallet::new(Store(store), HttpChain::new(Link(node), g), rules, SystemClock)), network })
+        let link = Link(node);
+        Ok(Self { inner: Mutex::new(Wallet::new(Store(store), HttpChain::new(link.clone(), g), rules, SystemClock)), network, genesis: g, link })
     }
     pub fn network(&self) -> String { self.network.clone() }
 
@@ -80,6 +80,12 @@ impl PhoneWallet {
         let (p, w) = (Zeroizing::new(passcode), Zeroizing::new(words));
         check_passcode(&p)?;
         Ok(block_on(self.w()?.restore(&p, Secret::from_words(&w)?))?.into())
+    }
+    /// `shares`: parts of a split backup, any order.
+    pub fn restore_shares(&self, passcode: String, shares: Vec<String>) -> Result<WalletInfo> {
+        let (p, s) = (Zeroizing::new(passcode), Zeroizing::new(shares));
+        check_passcode(&p)?;
+        Ok(block_on(self.w()?.restore(&p, Secret::from_shares(s.as_slice())?))?.into())
     }
     pub fn unlock(&self, passcode: String) -> Result<WalletInfo> { let p = Zeroizing::new(passcode); Ok(block_on(self.w()?.open(&p))?.into()) }
     pub fn lock(&self) -> Result<()> { self.w()?.lock(); Ok(()) }
@@ -123,30 +129,39 @@ impl PhoneWallet {
     pub fn watch(&self, address: &str) -> Result<()> { Ok(block_on(self.w()?.watch(address))?) }
 
     // ---- network ----
-    /// Newest block height that was checked.
-    pub fn sync(&self) -> Result<u64> { Ok(block_on(self.w()?.sync())?.height) }
+    pub fn sync(&self) -> Result<SyncResult> {
+        let r = block_on(self.w()?.sync())?;
+        Ok(SyncResult { height: r.height, private_error: r.private_error, offline_error: r.offline_error })
+    }
+    /// Forget what was read from the chain and read it again.
+    pub fn resync(&self) -> Result<u64> { Ok(block_on(self.w()?.resync())?.height) }
     pub fn resend(&self, all: bool) -> Result<u32> { Ok(u32::try_from(block_on(self.w()?.resend(all))?).unwrap_or(u32::MAX)) }
 
     // ---- paying ----
     pub fn prepare(&self, action: WalletAction) -> Result<PaymentPreview> { let a = action.try_into()?; Ok(block_on(self.w()?.prepare(a))?.into()) }
     pub fn confirm(&self, draft: &str) -> Result<WalletPayment> { Ok(block_on(self.w()?.confirm(draft))?.into()) }
     pub fn max_sendable(&self) -> Result<u64> { Ok(self.w()?.max_sendable()?) }
+    /// The most one private payment can carry.
+    pub fn max_private(&self) -> Result<u64> { Ok(self.w()?.max_private()?) }
 
     // ---- requests ----
     pub fn valid_address(&self, text: &str) -> Result<bool> { Ok(self.w()?.protocol().valid_address(text)) }
     pub fn write_request(&self, r: MoneyRequest) -> Result<String> {
+        if r.private { return Err(WalletError::BadRequest("a private request is the address alone").into()); }
         if !self.valid_address(&r.to)? { return Err(WalletError::BadAddress("check it for typing mistakes".into()).into()); }
         Ok(PaymentRequest { address: r.to, network: self.network.clone(), amount: r.amount, note: r.note }.to_text()?)
     }
-    /// A payment link, or a bare address.
+    /// A payment link, an address or a private address.
     pub fn read_request(&self, text: &str) -> Result<MoneyRequest> {
         let t = text.trim();
-        if self.valid_address(t)? { return Ok(MoneyRequest { to: t.into(), amount: None, note: None }); }
+        let bare = |private| MoneyRequest { to: t.into(), private, amount: None, note: None };
+        if bhram_wallet::pool::valid_address(t) { return Ok(bare(true)); }
+        if self.valid_address(t)? { return Ok(bare(false)); }
         let looks_like_link = t.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("bhram:"));
         if !looks_like_link { return Err(WalletError::BadAddress("check it for a missing or wrong letter".into()).into()); }
         let w = self.w()?;
         let r = PaymentRequest::from_text(t, &self.network, |a| w.protocol().valid_address(a))?;
-        Ok(MoneyRequest { to: r.address, amount: r.amount, note: r.note })
+        Ok(MoneyRequest { to: r.address, private: false, amount: r.amount, note: r.note })
     }
 }
 #[derive(Clone, Debug, uniffi::Record)]

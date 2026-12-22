@@ -13,19 +13,25 @@ impl From<Presence> for PhonePresence {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct WalletInfo { pub address: String, pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64 }
+pub struct WalletInfo { pub address: String,
+    /// For private payments, about 2,500 letters. None: no pool here.
+    pub private_address: Option<String>,
+    pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64 }
 impl From<wallet::Info> for WalletInfo {
-    fn from(i: wallet::Info) -> Self { Self { address: i.address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms } }
+    fn from(i: wallet::Info) -> Self { Self { address: i.address, private_address: i.private_address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms } }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct WalletBalance {
-    pub available: u64, pub pending: u64, pub staked: u64, pub bonded: u64, pub unbonding: u64, pub locked: u64,
+    pub available: u64,
+    /// In the private pool.
+    pub private: u64,
+    pub pending: u64, pub staked: u64, pub bonded: u64, pub unbonding: u64, pub locked: u64,
     /// Claimed by the node without proof. Cannot be spent.
     pub reported: u64,
 }
 impl From<wallet::Balance> for WalletBalance {
-    fn from(b: wallet::Balance) -> Self { Self { available: b.available, pending: b.pending, staked: b.staked, bonded: b.bonded, unbonding: b.unbonding, locked: b.locked, reported: b.reported } }
+    fn from(b: wallet::Balance) -> Self { Self { available: b.available, private: b.private, pending: b.pending, staked: b.staked, bonded: b.bonded, unbonding: b.unbonding, locked: b.locked, reported: b.reported } }
 }
 
 /// A budget: `to` may take up to `limit` per period.
@@ -42,6 +48,20 @@ pub enum WalletAction {
     TakeBack { note: String },
     DrawBudget { note: String, amount: u64, to: Option<String> },
     Combine,
+    /// Into the private pool, to this wallet's own private address.
+    PrivateIn { amount: u64 },
+    PrivateSend { to: String, amount: u64, note: Option<String> },
+    /// Out of the pool, to this wallet or straight to `to`.
+    PrivateOut { amount: u64, to: Option<String> },
+    PrivateCombine,
+    /// Money that backs offline notes.
+    OfflineDeposit { amount: u64 },
+    OfflineWithdraw { amount: u64 },
+    /// `evidence`: from `apple_evidence` or `android_evidence`.
+    OfflineRegister { evidence: Option<Vec<u8>> },
+    OfflineMake { amount: u64 },
+    /// Settle a received note, or take back one that was never given.
+    OfflineClaim { note: String },
     Cancel { payment: String },
     Faucet { amount: u64 },
 }
@@ -58,6 +78,15 @@ impl TryFrom<WalletAction> for Action {
             WalletAction::TakeBack { note } => Self::Release { note: id(&note)?, how: Unlock::Key, to: None },
             WalletAction::DrawBudget { note, amount, to } => Self::Release { note: id(&note)?, how: Unlock::Draw { amount }, to },
             WalletAction::Combine => Self::Combine {},
+            WalletAction::PrivateIn { amount } => Self::PrivateIn { amount },
+            WalletAction::PrivateSend { to, amount, note } => Self::PrivateSend { to, amount, note },
+            WalletAction::PrivateOut { amount, to } => Self::PrivateOut { amount, to },
+            WalletAction::PrivateCombine => Self::PrivateCombine {},
+            WalletAction::OfflineDeposit { amount } => Self::OfflineDeposit { amount },
+            WalletAction::OfflineWithdraw { amount } => Self::OfflineWithdraw { amount },
+            WalletAction::OfflineRegister { evidence } => Self::OfflineRegister { evidence: evidence.map(|e| bhram_core::hash::to_hex(&e)) },
+            WalletAction::OfflineMake { amount } => Self::OfflineMake { amount },
+            WalletAction::OfflineClaim { note } => Self::OfflineClaim { note: id(&note)? },
             WalletAction::Cancel { payment } => Self::Cancel { payment: id(&payment)? },
             WalletAction::Faucet { amount } => Self::Faucet { amount },
         })
@@ -75,9 +104,18 @@ impl From<wallet::Preview> for PaymentPreview {
 }
 
 /// `Pending`: not decided, also after a timeout or a node's complaint.
-/// `Refused`: proven impossible.
+/// `Refused`: proven impossible. `Bonded` and `Settling` exist for offline
+/// notes alone: handed over, and shown to the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum PaymentState { Draft, Pending, Final, Refused }
+pub enum PaymentState { Draft, Pending, Bonded, Settling, Final, Refused }
+impl From<&Status> for PaymentState {
+    fn from(s: &Status) -> Self {
+        match s {
+            Status::Draft => Self::Draft, Status::Pending => Self::Pending, Status::Bonded => Self::Bonded,
+            Status::Settling { .. } => Self::Settling, Status::Final { .. } => Self::Final, Status::Refused { .. } => Self::Refused,
+        }
+    }
+}
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct WalletPayment {
@@ -101,15 +139,20 @@ impl From<model::Payment> for WalletPayment {
             Action::LockUp { .. } => ("lock_up", None),
             Action::Release { .. } => ("release", None),
             Action::Combine {} => ("combine", None),
+            Action::PrivateIn { .. } => ("private_in", None),
+            Action::PrivateSend { to, .. } => ("private_send", Some(to.clone())),
+            Action::PrivateOut { to, .. } => ("private_out", to.clone()),
+            Action::PrivateCombine {} => ("private_combine", None),
+            Action::OfflineDeposit { .. } => ("offline_deposit", None),
+            Action::OfflineWithdraw { .. } => ("offline_withdraw", None),
+            Action::OfflineRegister { .. } => ("offline_register", None),
+            Action::OfflineMake { .. } => ("offline_make", None),
+            Action::OfflineClaim { .. } => ("offline_claim", None),
             Action::Cancel { .. } => ("cancel", None),
         };
-        let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount } => *amount, a => a.amount() };
-        let (state, height, time_ms) = match p.status {
-            Status::Draft => (PaymentState::Draft, None, p.created_ms),
-            Status::Pending => (PaymentState::Pending, None, p.created_ms),
-            Status::Final { height, time_ms } => (PaymentState::Final, Some(height), time_ms),
-            Status::Refused { .. } => (PaymentState::Refused, None, p.created_ms),
-        };
+        let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount } | Action::OfflineWithdraw { amount } => *amount, a => a.amount() };
+        let state = PaymentState::from(&p.status);
+        let (height, time_ms) = match p.status { Status::Final { height, time_ms } => (Some(height), time_ms), _ => (None, p.created_ms) };
         Self { id: p.id.to_string(), kind: kind.into(), to, amount, fee: p.fee, state, height, time_ms, sends: p.sends, node_said: p.node_said }
     }
 }
@@ -117,10 +160,14 @@ impl From<model::Payment> for WalletPayment {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct HistoryEntry { pub id: String, pub kind: String, pub height: u64, pub time_ms: u64,
     /// What this wallet gained and lost, change taken out. One of them is 0.
-    pub gained: u64, pub lost: u64, pub fee: u64, pub with: Vec<String> }
+    pub gained: u64, pub lost: u64,
+    /// The same for private money.
+    pub private_gained: u64, pub private_lost: u64,
+    pub fee: u64, pub with: Vec<String> }
 impl From<model::TxFact> for HistoryEntry {
     fn from(t: model::TxFact) -> Self {
-        Self { id: t.id.to_string(), kind: t.kind, height: t.height, time_ms: t.time_ms, gained: t.received.saturating_sub(t.sent), lost: t.sent.saturating_sub(t.received), fee: t.fee, with: t.with }
+        Self { id: t.id.to_string(), kind: t.kind, height: t.height, time_ms: t.time_ms, gained: t.received.saturating_sub(t.sent), lost: t.sent.saturating_sub(t.received),
+            private_gained: t.private_received.saturating_sub(t.private_sent), private_lost: t.private_sent.saturating_sub(t.private_received), fee: t.fee, with: t.with }
     }
 }
 
@@ -145,8 +192,15 @@ impl BudgetView {
     }
 }
 
+/// `private`: `to` is a private address (bhrp1...).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MoneyRequest { pub to: String, pub private: bool, pub amount: Option<u64>, pub note: Option<String> }
+
+/// What the last look at the network brought.
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct MoneyRequest { pub to: String, pub amount: Option<u64>, pub note: Option<String> }
+pub struct SyncResult { pub height: u64,
+    /// Why private or offline money could not be refreshed. The rest was.
+    pub private_error: Option<String>, pub offline_error: Option<String> }
 
 /// `dark`: row by row, true is dark.
 #[derive(Clone, Debug, uniffi::Record)]

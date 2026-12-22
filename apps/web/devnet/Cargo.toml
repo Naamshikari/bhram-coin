@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 bhram-core = { path = "../../../crates/bhram-core" }
 bhram-ledger = { path = "../../../crates/bhram-ledger" }
+bhram-offline = { path = "../../../crates/bhram-offline" }
+bhram-private = { path = "../../../crates/bhram-private", features = ["ledger"] }
 serde_json = "1"
 
 [profile.dev.package."*"]

@@ -1,0 +1,225 @@
+//! Everything the screens show, put together once for both apps.
+use crate::types::*;
+use crate::wallet::all;
+use crate::{PhoneWallet, Result};
+use bhram_wallet::offline::Role;
+use bhram_wallet::{amount, WalletError};
+use pollster::block_on;
+use std::collections::BTreeMap;
+
+/// One line of the payment list.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Line {
+    pub id: String,
+    pub title: String,
+    /// Empty if there is no amount to show. With a sign once it is final.
+    pub amount: String,
+    pub state: PaymentState,
+    pub time_ms: u64,
+    pub with: Option<String>,
+    pub private: bool,
+    /// The fee this wallet paid.
+    pub fee: Option<u64>,
+    pub height: Option<u64>,
+    /// The node's last complaint about an unfinished payment.
+    pub node_said: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NoteRole { Ready, Given, Received }
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct OfflineItem {
+    pub id: String, pub value: u64, pub role: NoteRole, pub state: PaymentState, pub with: Option<String>,
+    /// Until then it can be handed over.
+    pub usable_until_ms: u64,
+    /// Received: be online and settle it before this, or it is worth nothing.
+    pub claim_before_ms: u64,
+    pub settles_ms: Option<u64>,
+    pub contested: bool,
+}
+impl From<bhram_wallet::offline::OfflineNote> for OfflineItem {
+    fn from(n: bhram_wallet::offline::OfflineNote) -> Self {
+        let settles_ms = match n.status { bhram_wallet::Status::Settling { until_ms } => Some(until_ms), _ => None };
+        Self { id: n.id.to_string(), value: n.value, state: (&n.status).into(), with: n.with, usable_until_ms: n.usable_until_ms,
+            claim_before_ms: n.claim_before_ms, settles_ms, contested: n.contested,
+            role: match n.role { Role::Ready => NoteRole::Ready, Role::Given => NoteRole::Given, Role::Received => NoteRole::Received } }
+    }
+}
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OfflineView {
+    /// Notes are accepted until then; afterwards go online first.
+    pub fresh_until_ms: u64,
+    pub notes: Vec<OfflineItem>,
+}
+/// What the chain knows about this wallet's offline side.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct OfflineAccountView {
+    pub opened: bool,
+    /// Deposit that backs nothing at the moment.
+    pub free: u64,
+    /// The seven days of a new wallet end here.
+    pub can_make_from_ms: u64,
+    pub device_registered: bool,
+    pub chip: bool,
+    pub flagged: bool,
+    /// Largest note this phone may make, how often its value the bond is,
+    /// and how long the note lives.
+    pub note_limit: u64,
+    pub bond_times: u64,
+    pub note_life_ms: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Overview {
+    pub info: WalletInfo,
+    pub balance: WalletBalance,
+    pub lines: Vec<Line>,
+    pub positions: Vec<StakePosition>,
+    pub budgets: Vec<BudgetView>,
+}
+
+/// "bhr1qqqqqq…xyzabc"
+#[uniffi::export]
+pub fn short_address(address: &str) -> String {
+    let n = address.chars().count();
+    if n < 20 { return address.into(); }
+    let head: String = address.chars().take(10).collect();
+    let tail: String = address.chars().skip(n - 6).collect();
+    format!("{head}…{tail}")
+}
+
+fn title(kind: &str, gained: bool) -> &'static str {
+    match kind {
+        "send" | "transfer" => if gained { "Received" } else { "Sent" },
+        "private_send" => "Sent privately",
+        "private_received" => "Received privately",
+        "private_in" => "Made private",
+        "private_out" => "Made public",
+        "private_combine" => "Private notes combined",
+        "stake" => "Staked",
+        "unstake" => "Unstaked",
+        "withdraw" => "Taken back",
+        "bond" => "Bond posted",
+        "unbond" => "Bond returning",
+        "budget" => "Budget set",
+        "release" => "From a budget",
+        "combine" => "Notes combined",
+        "cancel" => "Cancelled",
+        "faucet" => "Coins from the network",
+        "duty_answer" | "dutyanswer" => "Node check",
+        "lock_up" => "Locked",
+        "offline_deposit" => "Offline deposit",
+        "offline_withdraw" => "Deposit taken out",
+        "offline_register" => "Phone allowed to pay offline",
+        "offline_make" => "Offline note prepared",
+        "offline_claim" => "Offline note settling",
+        k if k.starts_with("module_") => "Offline cash",
+        _ => "Entry",
+    }
+}
+
+/// Unfinished payments first, then what is in blocks, newest first.
+pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) -> Vec<Line> {
+    let own: BTreeMap<String, WalletPayment> = payments.iter().map(|p| (p.id.clone(), p.clone())).collect();
+    let mut open: Vec<Line> = payments.into_iter().filter(|p| p.state != PaymentState::Final).map(|p| Line {
+        title: title(&p.kind, false).into(), amount: if p.amount > 0 { amount::format(p.amount) } else { String::new() },
+        state: p.state, time_ms: p.time_ms, with: p.to, private: p.kind.starts_with("private_"), fee: Some(p.fee), height: None, node_said: p.node_said, id: p.id,
+    }).collect();
+    open.sort_by_key(|l| std::cmp::Reverse(l.time_ms));
+    open.extend(history.into_iter().map(|h| {
+        let p = own.get(&h.id);
+        let kind = p.map_or(h.kind.as_str(), |p| p.kind.as_str());
+        let hidden = h.private_gained > 0 || h.private_lost > 0;
+        let moved = kind == "private_in" || kind == "private_out";
+        let (gained, lost) = if moved { (0, 0) } else if hidden { (h.private_gained, h.private_lost) } else { (h.gained, h.lost) };
+        // The fee is shown on the payment itself, not added to the amount.
+        let net = if gained > 0 { gained } else { lost.saturating_sub(h.fee) };
+        let plain = matches!(kind, "send" | "transfer" | "release" | "private_send" | "private_received");
+        let sum = match p {
+            Some(p) if !plain && p.amount > 0 => p.amount,
+            _ if moved => h.private_gained.max(h.gained),
+            _ => net,
+        };
+        let sign = if !plain { "" } else if gained > 0 { "+" } else { "−" };
+        Line { title: title(kind, gained > 0).into(), amount: if sum == 0 { String::new() } else { format!("{sign}{}", amount::format(sum)) },
+            state: PaymentState::Final, time_ms: h.time_ms, with: p.and_then(|p| p.to.clone()).or_else(|| h.with.first().cloned()),
+            private: hidden || moved, fee: p.map(|p| p.fee), height: Some(h.height), node_said: None, id: h.id }
+    }));
+    open
+}
+
+#[uniffi::export]
+impl PhoneWallet {
+    /// Answers from memory, without the network.
+    pub fn overview(&self) -> Result<Overview> {
+        let w = self.w()?;
+        Ok(Overview {
+            info: w.info()?.into(), balance: w.balance()?.into(),
+            lines: lines(all(w.payments()?), all(w.history(0, 200)?)),
+            positions: all(w.positions()?),
+            budgets: w.locks()?.into_iter().filter_map(BudgetView::of).collect(),
+        })
+    }
+    /// This phone's offline notes. Works without the network.
+    pub fn offline(&self) -> Result<OfflineView> {
+        let i = block_on(self.w()?.offline_info())?;
+        Ok(OfflineView { fresh_until_ms: i.fresh_until_ms, notes: all(i.notes) })
+    }
+    /// Asks the network.
+    pub fn offline_account(&self) -> Result<OfflineAccountView> {
+        let a = block_on(self.w()?.offline_account())?;
+        let p = bhram_wallet::offline::PARAMS;
+        let t = if a.chip { p.chip } else { p.plain };
+        Ok(OfflineAccountView { opened: a.opened, free: a.free, can_make_from_ms: a.can_make_from_ms, device_registered: a.device_registered,
+            chip: a.chip, flagged: a.flagged, note_limit: t.limit, bond_times: t.bond_ratio, note_life_ms: t.zero_ms })
+    }
+    /// Settles every received note the network does not know yet. Call after
+    /// a successful sync. Returns how many were sent.
+    pub fn settle_offline(&self) -> Result<u32> {
+        let mut w = self.w()?;
+        let notes = block_on(w.offline_info())?.notes;
+        let busy: Vec<String> = w.payments()?.into_iter().filter(|p| p.status == bhram_wallet::Status::Pending)
+            .filter_map(|p| match p.action { bhram_wallet::Action::OfflineClaim { note } => Some(note.to_string()), _ => None }).collect();
+        let mut sent = 0;
+        for n in notes.into_iter().filter(|n| n.role == Role::Received && n.status == bhram_wallet::Status::Bonded) {
+            if busy.contains(&n.id.to_string()) { continue; }
+            let d = block_on(w.prepare(bhram_wallet::Action::OfflineClaim { note: n.id }))?;
+            match block_on(w.confirm(&d.draft)) { Ok(_) => sent += 1, Err(WalletError::NoteUsed) => {}, Err(e) => return Err(e.into()) }
+        }
+        Ok(sent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn payment(id: &str, kind: &str, amount: u64, state: PaymentState) -> WalletPayment {
+        WalletPayment { id: id.into(), kind: kind.into(), to: Some("bhr1x".into()), amount, fee: 1000, state, height: None, time_ms: 5, sends: 2, node_said: Some("busy".into()) }
+    }
+    fn entry(id: &str, kind: &str, gained: u64, lost: u64) -> HistoryEntry {
+        HistoryEntry { id: id.into(), kind: kind.into(), height: 3, time_ms: 4, gained, lost, private_gained: 0, private_lost: 0, fee: 1000, with: vec!["bhr1y".into()] }
+    }
+    #[test]
+    fn lines_show_the_net_amount_and_never_call_pending_a_failure() {
+        let l = lines(vec![payment("a", "send", 7_000_000, PaymentState::Pending)], vec![entry("b", "transfer", 0, 7_001_000), entry("c", "transfer", 5, 0)]);
+        assert_eq!(l.iter().map(|l| l.amount.as_str()).collect::<Vec<_>>(), ["7", "−7", "+0.000005"]);
+        assert_eq!((l[0].state, l[0].title.as_str(), l[2].title.as_str()), (PaymentState::Pending, "Sent", "Received"));
+    }
+    #[test]
+    fn private_lines_show_private_amounts() {
+        let hidden = HistoryEntry { private_lost: 3_001_000, ..entry("p", "private_send", 0, 0) };
+        let into = HistoryEntry { private_gained: 9_000_000, ..entry("i", "private_in", 0, 9_001_000) };
+        let l = lines(vec![], vec![hidden, into]);
+        assert_eq!((l[0].amount.as_str(), l[0].private, l[0].title.as_str()), ("−3", true, "Sent privately"));
+        assert_eq!((l[1].amount.as_str(), l[1].private, l[1].title.as_str()), ("9", true, "Made private"));
+    }
+    #[test]
+    fn node_addresses() {
+        use crate::node_address as n;
+        assert_eq!(n(" Node.Example/ ").unwrap(), "https://node.example");
+        assert_eq!(n("http://192.168.1.4:8645").unwrap(), "http://192.168.1.4:8645");
+        for bad in ["", "http://node.example", "https://a:b@node.example", "https://node.example/x", "ftp://node.example", "http://192.168.1.4.evil.example", "https://a.b:0", "https://a b.c", "intranet"] {
+            assert!(n(bad).is_err(), "{bad}");
+        }
+    }
+}
