@@ -164,3 +164,67 @@ Left over: neighbours can count each other's customers. Shops can hide that with
 | Night, too few shops open | names and chip only; a closing shop may hand its vote to a neighbour until morning (not designed) |
 
 So a pocket must be spread before it is needed. How much that costs people is what section 7 measures.
+
+## 5. Twelve designs, attacked
+
+Every one was asked for the owner's case first: a note made on the spot, then copies in several offline shops.
+
+| # | Design | What the attack found | Verdict |
+|---|---|---|---|
+| 1 | Bigger deposit, any shop (today's rule, 3 or 5 times) | Copies are not limited (Claim 1). Copying breaks even at 4 or 6 victims. **With the thief's own false names asking for compensation it breaks even at 2 or 4 and pays from 3 or 5**: the existing simulator, on the real ledger rules, shows +82 with a chip at 3 victims, +18 without at 5 (30 false names); same in `tests/law.rs` | dead alone |
+| 2 | Time limits, half-life | A gang shows the note in 100 shops in the same minute. In a blackout the honest user's own notes die after 30 minutes | dead alone |
+| 3 | Chip only (as the digital euro) | Stops everybody without a broken chip. One break sells without limit and looks real | survives, small amounts |
+| 4 | Self-naming, flags, gossip | Names the thief after the goods are gone; he sleeps for a year, then strikes once. A jammer stops the flags | survives as evidence only |
+| 5 | Shout and listen: silence means "no copy" | Any jammer makes silence. Copies again without limit | dead; "silence is never a yes" |
+| 6 | Island, 5 of 7, falling back to a deposit | Sound with 5 echoes. With 3 or 4 it falls back to design 1, and jamming forces that. A stranger cannot tell who holds the seven seats | survives, as one case of the law |
+| 7 | Split the deposit: each shop may take 1/n of it, alone | Never a loss, but 20 shops means 5% each. The same as single names, which also need no deposit | survives as single names |
+| 8 | Note made out to one shop or person | Nothing to attack: the only victim is the one who remembers. Useless elsewhere | survives |
+| 9 | Echo law | First version fell twice: codes can be denied, and a payer who picks the list picks the liars (sections 2 and 4). Now it falls only if more of the payee's *own* echoes lie than his circle allows for | **survives, the core** |
+| 10 | Flags from outside: satellite, radio station, LoRa | Too late for a note made ten minutes ago | survives for lists, roots, bad chips |
+| 11 | Insurance pays all victims | Colluding shops invent victims and empty the pool | dead, except up to what a shop has itself paid in |
+| 12 | Coin with a chip, handed over by hand | Moves the thing itself, so any number of hops. A broken coin can be cloned into fake bodies | survives as optional hardware, low values |
+
+**The combination:** 9 at the centre, with 8 as its smallest list and 6 and 7 as other cases of the same formula; 3 as second lock for strangers in silence; 10 to deliver lists and bad-chip notices; 12 for people without a phone.
+
+**One-way flags to phones without internet (10). [D]** The witnesses sign with keys released later by schedule, as [Galileo does for its time signal][osnma]: 16 bytes per witness, only hashes, so safe against quantum computers. Five of seven witnesses and twenty 8-byte entries need 240 bytes. That fits one LoRa packet pair, a printed QR code, or about 20 seconds of sound from an ordinary radio into a phone's microphone at 100 bit/s. It needs a clock right to half a minute. Not built.
+
+**Satellites narrow the problem.** [S] Since 2025 phones reach satellites directly, and other people's apps may use this on iOS 26 with a [declared entitlement][kddi] and a supporting operator. An order is 2.5 KB. Whoever has sky and such a plan is online, and gets `Final`.
+
+[osnma]: https://www.euspa.europa.eu/galileo-osnma
+[kddi]: https://tech-note.kddi.com/n/n735d44b20262?hl=en&gs=64a7261a03bdaa3dd099f3b541fb4592
+
+## 6. Six attackers against the combination
+
+| Attacker | Gets | Pays | Who loses |
+|---|---|---|---|
+| Thief with copies, any number, gang, false names | `Covered` or named: at best minus one note. Without a deposit: 0 | the deposit and everything left in the lock | nobody |
+| Colluding shops | Nothing while at most `s` of a victim's own echoes lie. If all echoes he counts are crooked: one copy per victim, without limit | each liar: his bond and his name, by two of his own signatures | the victims, paid from the liars' bonds as far as these reach |
+| Broken chip | Only `Chip` payments: strangers reached before the notice, times the limit, minus the deposit | see below | shops, up to the limit each |
+| Cloned or changed app | nothing | | nobody |
+| Jammer | nothing; he stops `Covered` where he stands | his equipment | sellers lose sales; names and chip go on |
+| Restored backup | thief: nothing. Honest owner: safe if he asks first | | nobody |
+
+**What a chip is worth breaking. [S]** Attestation keys of Android phones leak and are traded, and are [revoked in days to weeks][leak]. So only chains from Google's remote provisioning should count, and the certificate's own count of [certificates issued in 30 days][tag] should be read. StrongBox was present in [8.7% of premium, 7.2% of medium and 0.2% of cheap phones][cct] in 2024, so "a common Android" means the main chip's protected area, not a separate chip. For iPhones since the XS there was [no public break-in for iOS 26 and 27][jb] in October 2026, and Apple [pays up to 2 million dollars][bounty] for the worst kind. A certified Infineon chip gave up its key after [minutes of contact][eucleak].
+
+**A limit with a price tag. [O]** The chain posts a reward for the first who shows two signatures of one single-use key, per phone family. If it stands unclaimed, nobody who could break that family found the reward worth taking. The `Chip` limit is the reward divided by the number of strangers a gang can reach before a notice (measured in section 7). A claimed reward sets that family's limit to zero by itself. This is evidence, not proof: a thief may steal first.
+
+**Who pays for a broken chip.** First the deposit, then the liars' bonds, then the pool, but to a shop never more than its own contributions of the last year, so invented victims earn nothing. The rest is the shop's loss, shown before it says yes.
+
+[leak]: https://a-sit-plus.github.io/warden-supreme/technical/android/leakedkeys
+[cct]: https://arxiv.org/html/2601.11745
+[jb]: https://www.applefirmwares.com/blog/ios-jailbreak-status
+[bounty]: https://www.macrumors.com/2025/10/10/apple-bug-bounty-program-overhauled/
+[eucleak]: https://ninjalab.io/eucleak/
+
+## 7. Experiment
+
+**Kill criteria, written before the first run.** The design is dead, or has to be cut to what survives, if in any run:
+- K1. a payee who followed the law, with no more liars among his echoes than he allowed for, is not paid in full;
+- K2. a thief ends with a gain from `Covered` or named payments;
+- K3. an honest payer loses money or is convicted, restored phones included;
+- K4. fewer honest payments go through than: village 70%, market day 90%, city blackout 60% (of attempts in shops that take BHRAM; `Covered`, named or `Chip`; the equipment is named with each figure);
+- K5. it does worse than today's rules for people of the same means over the whole event;
+- K6. people with a pocket of 20 fall more than 10 points behind people with 200;
+- K7. the median user has to lock more than twice what he spends.
+
+Results: not run yet.

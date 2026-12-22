@@ -238,3 +238,26 @@ fn enough_denials_exclude_a_hidden_payment() {
         }
     }
 }
+
+/// The hole in the first version: the payer picked the list, and a payee
+/// took one in five of those he heard for a possible liar. Three crooked
+/// shops and one victim make a list of four; ten victims who cannot hear
+/// each other all see a perfect payment.
+#[test]
+fn a_thief_who_picks_the_list_picks_the_liars() {
+    let guess = |others: u32| others.div_ceil(5);
+    let (n, victims) = (4, 10);
+    // Victim 0 is on the list as shop 3, the others are not.
+    let mut report = vec![(1u32 << victims) - 1; 3];
+    report.push(1);
+    for v in 0..victims {
+        let own = v == 0;
+        assert!(covered(n, 1, own, 3, guess(3)), "victim {v} says no");
+    }
+    let out = chain(n, victims, Terms::NOTE_ONLY, &report);
+    assert_eq!(out.paid.len(), 1, "one is paid, nine are not");
+    // A circle formed by its members has a fixed number of liars it can
+    // stand; three crooked shops in it are more than `s`, and a stranger's
+    // circle is not taken at all.
+    assert!(!covered(n, 1, false, 3, 2));
+}
