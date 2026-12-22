@@ -62,6 +62,5 @@ Open problem, no design yet: people price things in stable money, BHRAM's price 
 
 Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Bound to reach: nobody below one third of all bonded weight can stop or break payments, not by luck of a draw either; zones inherit the whole network's security. Six-hour redraw and the zone court are kept only as fallbacks. For every open problem: look for the solution that removes the problem before one that limits it.
 
-## Ideas to consider, not decided
-- Owner, 04:52: an AI model split over the members' computers. View: never let a language model decide about money (it can be talked into mistakes and differs between machines); possible later uses: paid useful work for members' idle computers, priced in BHRAM; a watching model on each node that can only warn.
-- Owner, 05:04: an AI that grows with the network until it is the largest anywhere. View: one model split over homes is too slow (every word crosses the internet many times); a swarm of many small complete experts, with a router that asks only the few that fit, does grow with members. Known neighbours: Petals, Fortytwo, Gradient (VeriLLM, arXiv 2509.24257: about 1% checking cost claimed, needs one honest checker). What BHRAM could add: private, instant micro-payments, budgets the network enforces (built), bonds for false work. Side idea, decided later.
+## Ideas for later
+- AI on the network: docs/ideas/AI-SWARM.md (owner: later, not now, not to be lost)
