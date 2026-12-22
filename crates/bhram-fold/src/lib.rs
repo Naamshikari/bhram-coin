@@ -4,6 +4,8 @@
 pub mod blake;
 #[doc(hidden)]
 pub mod check;
+pub mod epoch;
+pub mod history;
 pub mod inner;
 pub mod system;
 pub mod tables;

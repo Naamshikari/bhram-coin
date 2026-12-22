@@ -37,8 +37,14 @@ pub type RawProof = p3_uni_stark::Proof<Config>;
 
 /// FRI rate is 2^-LOG_BLOWUP.
 pub const LOG_BLOWUP: usize = 6;
-pub const QUERIES: usize = 28;
+pub const QUERIES: usize = 30;
+/// Proof-of-work bits before the queries, before the challenge that
+/// batches all openings, and before each folding challenge. The last two
+/// cost the prover almost nothing and carry the proof over 100 bits even
+/// by the bound of 2020, see [`security_2020`].
 pub const QUERY_GRINDING: usize = 20;
+pub const BATCH_GRINDING: usize = 14;
+pub const FOLD_GRINDING: usize = 8;
 /// Trace rows plus the equal number of random rows.
 pub const LOG_DEGREE: usize = LOG_ROWS + 1;
 const RANDOM_CODEWORDS: usize = 5;
@@ -52,8 +58,8 @@ pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
         log_final_poly_len: 3,
         max_log_arity: 3,
         num_queries: QUERIES,
-        batch_proof_of_work_bits: 0,
-        commit_proof_of_work_bits: 0,
+        batch_proof_of_work_bits: BATCH_GRINDING,
+        commit_proof_of_work_bits: FOLD_GRINDING,
         query_proof_of_work_bits: QUERY_GRINDING,
         mmcs,
     }
@@ -273,3 +279,30 @@ pub fn security() -> (usize, usize, usize) {
         conjectured.security_bits,
     )
 }
+
+/// The same by the oldest bound for this regime, BCIKS20 (ePrint
+/// 2020/654, Theorem 8.3 with m = 3), which is quadratic in the domain
+/// and has been under review the longest: bits of the batching round, of
+/// each folding round, of the queries, and of all of them together.
+#[doc(hidden)]
+pub fn security_2020() -> [f64; 4] {
+    let m = 3.0f64;
+    let field = 5.0 * f64::from(p3_field_order()).log2();
+    let rate = -(LOG_BLOWUP as f64);
+    let domain = (LOG_DEGREE + LOG_BLOWUP) as f64;
+    // (m + 1/2)^7 / (3 rho^1.5) * n^2 / |E|, for a line.
+    let gap = field - (7.0 * (m + 0.5).log2() - 3f64.log2() - 1.5 * rate + 2.0 * domain);
+    // A curve of degree k - 1 through k words costs k - 1 times as much.
+    let batch = gap - f64::from(OPENED_VALUES - 1).log2() + BATCH_GRINDING as f64;
+    let fold = gap - 7f64.log2() + FOLD_GRINDING as f64;
+    let agree = (1.0 + 1.0 / (2.0 * m)).log2() + rate / 2.0;
+    let query = QUERIES as f64 * -agree + QUERY_GRINDING as f64;
+    let sum = -(2f64.powf(-batch) + 3.0 * 2f64.powf(-fold) + 2f64.powf(-query)).log2();
+    [batch, fold, query, sum]
+}
+fn p3_field_order() -> u32 {
+    <BabyBear as p3_field::PrimeField32>::ORDER_U32
+}
+/// Values batched by one challenge: mask 10, trace 338 at two points,
+/// quotient chunks 8 of 10.
+const OPENED_VALUES: u32 = 10 + 2 * 338 + 80;

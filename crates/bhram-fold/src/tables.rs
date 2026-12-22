@@ -50,7 +50,7 @@ mod split {
 }
 mod words {
     pub const FIXED: usize = 4;
-    pub const WIDTH: usize = 1;
+    pub const WIDTH: usize = 2;
 }
 
 fn split_selectors() -> Vec<Vec<F>> {
@@ -274,14 +274,15 @@ impl<AB: AirBuilder<F = F> + InteractionBuilder> Air<AB> for FoldAir {
                 Bus::Number.push(builder, f(4), v, f(5));
             }
             Self::Words(..) => {
-                builder.assert_zero(cur[0].clone());
                 let public: Vec<AB::Expr> =
                     builder.public_values().iter().map(|v| (*v).into()).collect();
-                let v: [AB::Expr; 2] = core::array::from_fn(|half| {
-                    (0..PUBLIC_VALUES / 2).fold(f(2 + half), |acc, i| {
+                for half in 0..2 {
+                    let v = (0..PUBLIC_VALUES / 2).fold(f(2 + half), |acc, i| {
                         acc + sel[i].clone() * public[2 * i + half].clone()
-                    })
-                });
+                    });
+                    builder.assert_eq(cur[half].clone(), v);
+                }
+                let v = [cur[0].clone(), cur[1].clone()];
                 Bus::Word.push(builder, f(0), v, f(1));
             }
         }
@@ -491,6 +492,12 @@ pub fn traces(p: &Program, v: &Values) -> Vec<Matrix> {
             let row = [F::from_u32(bit), F::from_u32(acc), lo, hi];
             t[4].row_mut(32 * i + r).copy_from_slice(&row);
         }
+    }
+    let public = p.public.iter().map(|pin| word(*pin));
+    let public = public.chain(std::iter::repeat(0)).take(PUBLIC_VALUES / 2);
+    for (row, w) in public.chain(p.constants.iter().map(|c| c.1)).enumerate() {
+        let row = t[5].row_mut(row);
+        (row[0], row[1]) = halves(w);
     }
     t.into()
 }

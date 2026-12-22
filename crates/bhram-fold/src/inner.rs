@@ -43,7 +43,8 @@ pub struct Shape {
     chunks: Vec<TwoAdicMultiplicativeCoset<F>>,
     log_arities: Vec<usize>,
     final_len: usize,
-    grinding: usize,
+    /// Proof-of-work bits before batching, each folding and the queries.
+    grinding: [usize; 3],
     /// Domain separators of the three nested transcripts.
     seeds: [Vec<F>; 3],
     start: Vec<u32>,
@@ -73,9 +74,11 @@ impl Shape {
             .ok_or(BAD)?;
         let chunks = quotient.split_domains(2 << log_chunks);
         let params = pool::fri_parameters(());
-        if params.batch_proof_of_work_bits + params.commit_proof_of_work_bits != 0 {
-            return Err(BAD);
-        }
+        let grinding = [
+            params.batch_proof_of_work_bits,
+            params.commit_proof_of_work_bits,
+            params.query_proof_of_work_bits,
+        ];
         let fri = FriShape::new(&params, &[LOG_TOP], LOG_TOP);
         let mut seeds = [(); 3].map(|()| Recorder::default());
         StarkShape::new::<F, _>(&air, 0, LOG_DEGREE, LOG_ROWS, chunks.len(), true, 0)
@@ -88,7 +91,7 @@ impl Shape {
                 vec![vec![width + MASKS; 2]],
                 vec![vec![ext]; chunks.len()],
             ],
-            batch_pow_bits: 0,
+            batch_pow_bits: grinding[0],
         }
         .domain_separator::<F, E>()
         .seed(&mut seeds[1]);
@@ -101,7 +104,7 @@ impl Shape {
             chunks,
             log_arities: fri.log_arities,
             final_len: fri.final_poly_len,
-            grinding: fri.query_pow_bits,
+            grinding,
             seeds: seeds.map(|r| r.0),
             start: words_of(&start).to_vec(),
         })
@@ -119,7 +122,10 @@ pub struct PoolProof {
     quotient_z: Vec<Vec<E>>,
     commits: Vec<Digest>,
     final_poly: Vec<E>,
-    pow: F,
+    /// Witnesses: batching, queries, and one per folding.
+    batch_pow: F,
+    query_pow: F,
+    fold_pow: Vec<F>,
     /// Random, trace, quotient: a leaf per query, salts in place.
     inputs: [Opened; 3],
     rounds: Vec<Round>,
@@ -201,7 +207,9 @@ impl PoolProof {
                 .collect::<Option<_>>()?,
             commits: fri.commit_phase_commits.iter().map(root).collect::<Option<_>>()?,
             final_poly: fri.final_poly.clone(),
-            pow: fri.query_pow_witness,
+            batch_pow: fri.batch_pow_witness,
+            query_pow: fri.query_pow_witness,
+            fold_pow: fri.commit_pow_witnesses.clone(),
             inputs: inputs.try_into().ok()?,
             rounds,
         };
@@ -225,7 +233,9 @@ impl PoolProof {
             quotient_z: vec![vec![E::ZERO; ext]; shape.chunks.len()],
             commits: vec![[0; 8]; shape.log_arities.len()],
             final_poly: vec![E::ZERO; shape.final_len],
-            pow: F::ZERO,
+            batch_pow: F::ZERO,
+            query_pow: F::ZERO,
+            fold_pow: vec![F::ZERO; shape.log_arities.len()],
             inputs: [
                 leaf(ext + SALT),
                 leaf(shape.width + MASKS + SALT),
@@ -250,7 +260,7 @@ impl PoolProof {
             s.extend(v);
         };
         list(&mut s, self.quotient_z.iter().map(Vec::len).collect());
-        s.extend([self.commits.len(), self.final_poly.len(), self.rounds.len()]);
+        s.extend([self.commits.len(), self.final_poly.len(), self.rounds.len(), self.fold_pow.len()]);
         for i in &self.inputs {
             list(&mut s, i.leaves.iter().map(Vec::len).collect());
         }
@@ -265,12 +275,29 @@ impl PoolProof {
     }
 }
 
-/// Full Merkle paths from the shared form: at each level, from the left,
-/// the siblings that are not computed from other leaves.
-fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> Vec<Vec<Digest>> {
+/// The top levels of a tree are checked once, not once per query.
+const LOG_TOPS: usize = 2;
+const TOPS: usize = 1 << LOG_TOPS;
+
+struct Paths {
+    /// From each leaf up to its top node.
+    siblings: Vec<Vec<Digest>>,
+    tops: [Digest; TOPS],
+}
+
+/// Merkle paths from the shared form: at each level, from the left, the
+/// siblings that are not computed from other leaves.
+///
+/// Fails if all queries fell into one half of the tree, once in 2^29.
+fn full_paths(
+    leaves: &[(usize, Digest)],
+    pruned: &[Digest],
+    height: usize,
+) -> Result<Paths, BuildError> {
     let mut nodes: BTreeMap<usize, Digest> = leaves.iter().copied().collect();
     let mut pruned = pruned.iter();
     let mut paths = vec![Vec::with_capacity(height); leaves.len()];
+    let height = height - LOG_TOPS;
     for level in 0..height {
         let mut parents = BTreeMap::new();
         let known: Vec<usize> = nodes.keys().copied().collect();
@@ -291,7 +318,45 @@ fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> V
         }
         nodes = parents;
     }
-    paths
+    let mut tops = [[0; 8]; TOPS];
+    for i in 0..TOPS {
+        if !nodes.contains_key(&i) {
+            if !nodes.contains_key(&(i ^ 1)) {
+                return Err(BuildError::Unlucky);
+            }
+            nodes.insert(i, pruned.next().copied().unwrap_or_default());
+        }
+        tops[i] = nodes.get(&i).copied().unwrap_or_default();
+    }
+    Ok(Paths { siblings: paths, tops })
+}
+
+/// Check that all leaves are where `bits` say, under one root.
+fn open(
+    b: &mut Builder,
+    leaves: &[Vec<Word>],
+    bits: &[&[Word]],
+    top_bits: &[&[Num]],
+    paths: &Paths,
+    root: &[Word; 8],
+) {
+    let tops: [[Word; 8]; TOPS] = paths.tops.map(|d| b.digest(&d));
+    let joined = |l: &[Word; 8], r: &[Word; 8]| [*l, *r].concat();
+    let left = b.hash(&joined(&tops[0], &tops[1]));
+    let right = b.hash(&joined(&tops[2], &tops[3]));
+    b.hash_to(&joined(&left, &right), root);
+    let tops = tops.map(|t| b.digest_numbers(&t));
+    for (i, leaf) in leaves.iter().enumerate() {
+        let mut row = tops.to_vec();
+        for bit in top_bits[i] {
+            row = row
+                .chunks(2)
+                .map(|c| core::array::from_fn(|k| b.select(*bit, c[0][k], c[1][k])))
+                .collect();
+        }
+        let top = b.digest_of_numbers(&row[0]);
+        b.open_path(leaf, bits[i], &paths.siblings[i], &top);
+    }
 }
 
 /// The transcript: a hash chain that is read from its end.
@@ -312,13 +377,6 @@ impl Transcript {
         self.input = d.to_vec();
         d
     }
-    fn fresh(&self) -> Result<(), BuildError> {
-        match &self.output {
-            Some(o) if o.is_empty() => Ok(()),
-            _ => Err(BuildError::Program("a challenge must follow a message")),
-        }
-    }
-
     /// The low bits of the next four bytes, as the transcript reads
     /// them: `[j]` is bit j. Bytes come from the end of the digest.
     fn read<T: Copy>(bits: &[T; 32]) -> [T; 32] {
@@ -328,18 +386,26 @@ impl Transcript {
     /// Five coefficients below the modulus, each from 31 bits. Values
     /// that are too large (one in 16) are skipped.
     fn challenge(&mut self, b: &mut Builder) -> Result<Num, BuildError> {
-        self.fresh()?;
-        let first = self.flush(b);
+        // What a grinding check left over, or a new digest.
+        let left = match self.output.take() {
+            Some(o) if o.is_empty() => self.flush(b).to_vec(),
+            Some(o) => o,
+            None => return Err(BuildError::Program("a challenge must follow a message")),
+        };
+        let first = *self
+            .input
+            .first_chunk::<8>()
+            .ok_or(BuildError::Program("no digest"))?;
         let second = b.hash(&first);
         let (one, zero, x) = (b.fixed(F::ONE), b.fixed(F::ZERO), b.x());
         let mut place = one; // X^(number taken so far)
         let mut sum = zero;
                 let mut used_second = zero;
         let taken_all = -F::TWO; // X^5 = 2
-        for (i, w) in first.iter().rev().chain(second.iter().rev()).enumerate() {
+        for (i, w) in left.iter().rev().chain(second.iter().rev()).enumerate() {
             let missing = b.scale(F::ONE, place, taken_all);
             let more = b.is_not_zero(missing);
-            if i == 8 {
+            if i == left.len() {
                 used_second = more;
             }
             let bits = Self::read(&b.split(*w).1);
@@ -373,6 +439,25 @@ impl Transcript {
         self.input = b.select_digest(used_second, &first, &second).to_vec();
         self.output = None;
         Ok(sum)
+    }
+
+    /// A grinding check: one byte is read and dropped, the witness goes
+    /// in, and the next bits must be 0.
+    fn grinding(&mut self, b: &mut Builder, witness: F, bits: usize) -> Result<(), BuildError> {
+        if bits == 0 {
+            return Ok(());
+        }
+        if self.output.as_ref().is_none_or(|o| !o.is_empty()) {
+            return Err(BuildError::Program("grinding must follow a message"));
+        }
+        self.flush(b);
+        let witness = b.hashed_word(witness);
+        self.observe([witness]);
+        let read = self.bits(b)?.1;
+        let sum = read[1..bits].iter().fold(read[0], |acc, bit| b.add(acc, *bit));
+        let zero = b.fixed(F::ZERO);
+        b.assert_equal(sum, zero);
+        Ok(())
     }
 
     /// The bits of the next index or grinding check.
@@ -578,7 +663,6 @@ pub fn verify(
     if statement.len() != public::LEN {
         return Err(BuildError::Program("public values"));
     }
-    let digest = |b: &mut Builder, d: &Digest| d.map(|v| b.word(v));
     let seed = |b: &mut Builder, s: &[F]| -> Vec<Word> {
         s.iter().map(|v| b.fixed_word(v.to_unique_u32())).collect()
     };
@@ -589,12 +673,12 @@ pub fn verify(
     // Constraint batching, then the point.
     let words = seed(b, &shape.seeds[0]);
     t.observe(words);
-    let trace_root = digest(b, &proof.trace);
+    let trace_root = b.digest(&proof.trace);
     t.observe(trace_root);
     t.observe(statement.iter().copied());
     let alpha = t.challenge(b)?;
-    let quotient_root = digest(b, &proof.quotient);
-    let random_root = digest(b, &proof.random);
+    let quotient_root = b.digest(&proof.quotient);
+    let random_root = b.digest(&proof.random);
     t.observe(quotient_root);
     t.observe(random_root);
     let z = t.challenge(b)?;
@@ -654,28 +738,22 @@ pub fn verify(
     b.gate_into([Some(quotient), Some(zh), None], one, folded);
 
     // FRI.
+    t.grinding(b, proof.batch_pow, shape.grinding[0])?;
     let mix = t.challenge(b)?;
     let words = seed(b, &shape.seeds[2]);
     t.observe(words);
     let mut round_roots = vec![];
     let mut betas = vec![];
-    for c in &proof.commits {
-        let c = digest(b, c);
+    for (c, pow) in proof.commits.iter().zip(&proof.fold_pow) {
+        let c = b.digest(c);
         t.observe(c);
+        t.grinding(b, *pow, shape.grinding[1])?;
         round_roots.push(c);
         betas.push(t.challenge(b)?);
     }
     let final_poly = claims(b, &proof.final_poly);
     t.observe(final_poly.words.iter().copied());
-    // Grinding: one byte is read and dropped, then the witness goes in.
-    t.fresh()?;
-    t.flush(b);
-    let witness = b.hashed_word(proof.pow);
-    t.observe([witness]);
-    let bits = t.bits(b)?.1;
-    let sum = bits[1..shape.grinding].iter().fold(bits[0], |acc, bit| b.add(acc, *bit));
-    let zero = b.fixed(F::ZERO);
-    b.assert_equal(sum, zero);
+    t.grinding(b, proof.query_pow, shape.grinding[2])?;
     let mut queries = Vec::new();
     for _ in 0..QUERIES {
         let (words, nums) = t.bits(b)?;
@@ -702,10 +780,10 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (*i, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &opened.pruned, LOG_TOP);
-        for ((leaf, path), (bits, _)) in leaves.iter().zip(&paths).zip(&queries) {
-            b.open_path(leaf, &bits[..LOG_TOP], path, root);
-        }
+        let paths = full_paths(&known, &opened.pruned, LOG_TOP)?;
+        let bits: Vec<_> = queries.iter().map(|q| &q.0[..LOG_TOP - LOG_TOPS]).collect();
+        let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
+        open(b, &leaves, &bits, &top, &paths, root);
         rows.push(leaves);
     }
 
@@ -811,10 +889,10 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (i >> done, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &round.pruned, LOG_TOP - done);
-        for ((leaf, path), (bits, _)) in leaves.iter().zip(&paths).zip(&queries) {
-            b.open_path(leaf, &bits[done..LOG_TOP], path, root);
-        }
+        let paths = full_paths(&known, &round.pruned, LOG_TOP - done)?;
+        let bits: Vec<_> = queries.iter().map(|q| &q.0[done..LOG_TOP - LOG_TOPS]).collect();
+        let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
+        open(b, &leaves, &bits, &top, &paths, root);
     }
 
     for ((_, bits), folded) in queries.iter().zip(&folded) {

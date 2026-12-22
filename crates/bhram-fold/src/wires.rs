@@ -342,11 +342,32 @@ impl Builder {
             let v = self.word_value(if picked { b[i] } else { a[i] });
             *w = self.word(v);
         }
-        for i in (0..8).step_by(2) {
-            let x = self.halves([a[i], a[i + 1]]);
-            let y = self.halves([b[i], b[i + 1]]);
-            let z = self.select(bit, x, y);
-            self.halves_into([out[i], out[i + 1]], z);
+        let (x, y) = (self.digest_numbers(a), self.digest_numbers(b));
+        for i in 0..4 {
+            let z = self.select(bit, x[i], y[i]);
+            self.halves_into([out[2 * i], out[2 * i + 1]], z);
+        }
+        out
+    }
+    pub fn digest(&mut self, d: &[u32; 8]) -> [Word; 8] {
+        d.map(|v| self.word(v))
+    }
+    /// A digest as four numbers whose coefficients are its halves.
+    pub fn digest_numbers(&mut self, d: &[Word; 8]) -> [Num; 4] {
+        core::array::from_fn(|i| self.halves([d[2 * i], d[2 * i + 1]]))
+    }
+    /// The way back. The halves are 16-bit because hashing the words, or
+    /// the words they were picked from, checks that.
+    pub fn digest_of_numbers(&mut self, n: &[Num; 4]) -> [Word; 8] {
+        let d: [u32; 8] = core::array::from_fn(|i| {
+            let v = self.value(n[i / 2]);
+            let c: &[F] = v.as_basis_coefficients_slice();
+            let half = |k: usize| p3_field::PrimeField32::as_canonical_u32(&c[k]);
+            (half(2 * (i % 2) + 1) << 16) | half(2 * (i % 2))
+        });
+        let out = self.digest(&d);
+        for i in 0..4 {
+            self.halves_into([out[2 * i], out[2 * i + 1]], n[i]);
         }
         out
     }
@@ -467,6 +488,11 @@ impl Builder {
     pub fn hash(&mut self, words: &[Word]) -> [Word; 8] {
         let digest = self.subtree(words, 0, blake::ROOT);
         self.digest_wires(digest)
+    }
+
+    /// The same with a given result, which it must equal.
+    pub fn hash_to(&mut self, words: &[Word], digest: &[Word; 8]) {
+        self.open_path(words, &[], &[], digest);
     }
 
     /// Hash a leaf, climb the Merkle path and end at `root`.
