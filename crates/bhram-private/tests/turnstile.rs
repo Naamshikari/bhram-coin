@@ -178,7 +178,7 @@ fn a_full_tree_starts_another() {
         *d = digest(i as u64);
     }
     let key = Hash32(bhram_core::hash::tagged_hash("pool-meta", &[]));
-    store.put(key, m.to_bytes());
+    store.put(key, m.to_bytes()).unwrap();
     apply(&mut store, &plain(1), &NONE).unwrap();
     let full = meta(&store).unwrap();
     assert!(full.frontier.is_full() && full.tree == 0);

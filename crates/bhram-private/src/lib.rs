@@ -16,6 +16,8 @@ pub mod circuit;
 pub mod error;
 pub mod hash;
 pub mod keys;
+#[cfg(feature = "ledger")]
+pub mod module;
 pub mod proof;
 pub mod sealed;
 pub mod state;

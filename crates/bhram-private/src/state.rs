@@ -6,11 +6,11 @@
 //! proof), [`apply`] (writes). Nothing is written before the proof holds.
 
 use crate::body::{self, Body, Moves};
+use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::Digest;
 use crate::proof;
 use crate::tree::{empty, Frontier};
-use crate::circuit::DEPTH;
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::SUPPLY_CAP_MICRO;
 use bhram_core::{CoreError, Decode, Encode, Hash32, Reader, Tx};
@@ -21,7 +21,7 @@ pub const ROOT_WINDOW: u32 = 4096;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
-    fn put(&mut self, key: Hash32, value: Vec<u8>);
+    fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<(), PoolError>;
     fn delete(&mut self, key: &Hash32);
 }
 
@@ -132,7 +132,8 @@ pub fn verify(tx: &Tx, body: &Body, moves: &Moves) -> Result<(), PoolError> {
 }
 
 /// Write the effects of a transaction that [`check`] and [`verify`]
-/// accepted. Everything that can fail does so before the first write.
+/// accepted. Everything a transaction can cause to fail does so before
+/// the first write; a store that cannot write is an error of the node.
 pub fn apply(store: &mut impl Store, body: &Body, moves: &Moves) -> Result<(), PoolError> {
     if body.nullifiers[0] == body.nullifiers[1]
         || body.nullifiers.iter().any(|n| is_spent(store, n))
@@ -151,14 +152,14 @@ pub fn apply(store: &mut impl Store, body: &Body, moves: &Moves) -> Result<(), P
         return Err(PoolError::State);
     }
     for n in &body.nullifiers {
-        store.put(nullifier_key(n), Vec::new());
+        store.put(nullifier_key(n), Vec::new())?;
     }
     if m.frontier.is_full() {
         // The last root of a tree stays valid for ever: its notes can be
         // shown in no other.
-        store.put(root_key(m.tree, &m.frontier.root), Vec::new());
+        store.put(root_key(m.tree, &m.frontier.root), Vec::new())?;
     }
-    store.put(meta_key(), m.to_bytes());
+    store.put(meta_key(), m.to_bytes())?;
     Ok(())
 }
 
@@ -180,15 +181,15 @@ pub fn on_block(store: &mut impl Store) -> Result<(), PoolError> {
     }
     if !m.frontier.is_full() {
         let key = root_key(m.tree, &m.frontier.root);
-        store.put(key, Vec::new());
-        store.put(slot, key.0.to_vec());
+        store.put(key, Vec::new())?;
+        store.put(slot, key.0.to_vec())?;
     } else {
         // Recorded for ever already; do not put it in the ring.
         store.delete(&slot);
     }
     m.last_root = m.frontier.root;
     m.roots = m.roots.checked_add(1).ok_or(PoolError::State)?;
-    store.put(meta_key(), m.to_bytes());
+    store.put(meta_key(), m.to_bytes())?;
     Ok(())
 }
 
@@ -199,8 +200,9 @@ impl Store for MemoryStore {
     fn get(&self, key: &Hash32) -> Option<&[u8]> {
         self.0.get(key).map(Vec::as_slice)
     }
-    fn put(&mut self, key: Hash32, value: Vec<u8>) {
+    fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<(), PoolError> {
         self.0.insert(key, value);
+        Ok(())
     }
     fn delete(&mut self, key: &Hash32) {
         self.0.remove(key);

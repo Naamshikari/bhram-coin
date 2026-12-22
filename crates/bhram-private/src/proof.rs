@@ -58,7 +58,9 @@ pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
     }
 }
 
-fn config(seed: [u8; 32]) -> Config {
+/// Public for measuring other circuits with the same parameters.
+#[doc(hidden)]
+pub fn config(seed: [u8; 32]) -> Config {
     let mut rng = ChaCha20Rng::from_seed(seed);
     let hash = Blake3 {};
     let tree = TraceTree::new(
