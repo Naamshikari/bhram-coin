@@ -169,6 +169,9 @@ fn real_tor_on_a_network_of_our_own() {
     if own_network::outside() {
         return;
     }
+    if let Ok(f) = std::env::var("BHRAM_TEST_LOG") {
+        tracing_subscriber::fmt().with_env_filter(f).with_writer(std::io::stderr).init();
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut net = Net::start(dir.path());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();

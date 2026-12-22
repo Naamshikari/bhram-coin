@@ -296,7 +296,8 @@ async fn run() {
     w.general().unwrap().get("/v1/status").await.unwrap();
     assert_eq!(settled(&net).await, before);
     for n in 0..2u8 {
-        assert!(matches!(w.pay(&[n; 6000]).await, Outcome::Answered(r) if r.status == 200));
+        let paid = w.pay(&[n; 6000]).await;
+        assert!(matches!(&paid, Outcome::Answered(r) if r.status == 200), "{paid:?}");
         assert_eq!(settled(&net).await, before + 1 + usize::from(n));
         say("a payment, from an identity of its own");
     }

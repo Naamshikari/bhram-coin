@@ -58,6 +58,7 @@ tracing = "0.1"
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["json"] }
 tempfile = "3"
+tracing-subscriber = "0.3"
 tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -1131,6 +1131,7 @@ dependencies = [
  "tor-rtcompat",
  "tower-service",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
