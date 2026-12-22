@@ -63,37 +63,59 @@ Rules: `docs/OFFLINE.md`. The phone is where they matter most.
   encrypted wallet file. Offline notes get a **separate key made in the chip**,
   bound to the wallet by its bond on chain. A lost phone means that key is
   gone; the bond returns through the wallet after its waiting time.
-- iPhone: ML-DSA-65 in the Secure Enclave from iOS 26
-  (`SecureEnclave.MLDSA65`). Android: ML-DSA-65 in Keystore, in secure
-  hardware, from Android 17. The chip limit (up to 100, bond three times)
-  applies only with a valid attestation; every other phone uses the lower limit
-  (bond five times).
-- Open question to settle on real phones first: Google does not say whether
-  Android 17 attests ML-DSA keys, and says so only for later steps. On iPhone
-  the key itself has no public attestation; App Attest vouches for the app.
-  If attestation is missing, the phone counts as "no chip".
+- **First version: P-256 in the chip**, because `bhram-offline` checks that
+  (`ChipSigner`: P-256 with SHA-256, returned as r and s, not DER). Android: a
+  KeyMint key with its attestation. iPhone: a Secure Enclave key whose public
+  part goes into the App Attest `clientDataHash` (`attest::apple::client_data`).
+  P-256 does not withstand quantum computers.
+- **Wanted later: ML-DSA-65 in the chip.** iPhone has it from iOS 26
+  (`SecureEnclave.MLDSA65`), Android 17 in Keystore, in secure hardware.
+  The Rust crate has no such signature type yet, and Google does not say
+  whether Android 17 attests ML-DSA keys. Both must be settled first.
+- The ledger starts with the chip tier **off** (`NoChips`). Build and test
+  for the lower limit first: up to 25 per note, bond five times. The chip limit
+  (up to 100, bond three times) comes after attestation is switched on.
+- The phone key and the journal stay out of every backup. A restored old
+  journal would forget which notes were already given away.
 - A chip key stops copying the key. It does not stop a changed app from
   signing the same note twice, so the signing counter and the "already given
   away" mark must also sit behind it. What cannot be put there is a known limit.
-- Freshness (24 hours), falling note value (6 hours), 7 days before a new
-  wallet can issue, and the `Bonded` / `Settling` / `Final` words come from the
-  Rust crate `bhram-offline`, never from the app.
+- Offline payment is refused if the last sync is more than 24 hours old or the
+  clock is more than 2 minutes off.
+- Falling note value (6 hours) and the 7 days before a new wallet can issue
+  come from the Rust crate `bhram-offline`, never from the app. So do the only
+  three status words: `Bonded`, `Settling`, `Final`.
+- Time and random bytes are passed in by the app. Random bytes come only from
+  the system generator.
+
+### What the screens may say
+- The check for a second phone nearby, and the check between your own phones,
+  are warnings. If they find nothing, the screen says "No warning. A copy is
+  still possible." It never says "no copy".
+- Both screens show the number from `Session::words()`, and both people compare
+  it before paying.
+- An NFC tap or a Bluetooth link does not prove the other phone is near: both
+  can be relayed. Only UWB ranging with `Session::uwb_key()` measures distance.
+  Without UWB the app does not claim nearness.
 
 ## Transfer bundle
-One transfer, several radios at once; the copy check is part of the transfer.
+One transfer, several carriers at once; the copy check is part of the transfer.
+The app writes one `frames::Channel` for each carrier (packets of at least 240
+bytes, send, receive). One `frames::Sender` feeds them all.
 
 | Carrier | Job | Android | iPhone |
 |---|---|---|---|
 | NFC | tap: exchange keys and a one-time number | reader and card mode | card mode only with Apple's permission in some regions; else reader |
 | Bluetooth LE | carry data, find a second phone offering the same note | yes | yes, to Android too |
 | Wi-Fi | carry the large signatures fast | Wi-Fi Aware or Direct | Apple's peer Wi-Fi reaches Apple devices; to Android use Wi-Fi Aware where offered |
-| UWB | prove the phones are really close | some phones | iPhone 11 and later, not every model |
+| UWB | measure the distance; may also carry data | some phones | iPhone 11 and later, not every model |
 | QR | works on every phone, also as the only carrier | yes | yes |
 
-The data is split so that no single carrier has all of it, and both phones sign
-a summary of everything received on every carrier. A phone without a carrier
-says so and uses the rest; QR alone must always work. ML-DSA signatures are
-about 3.3 KB each, so QR needs several moving frames. Which pairs of phones
+The bundle is spread over all carriers, and any large enough mix of packets
+rebuilds it, so a carrier that is missing or drops out does not stop the
+transfer. This is for speed and safety against loss, not secrecy: one carrier
+alone can be enough. QR alone must always work. ML-DSA signatures of the wallet
+keys are about 3.3 KB each, so QR needs moving frames. Which pairs of phones
 really work together is unknown until tested.
 
 ## Private payments, budgets, routes
