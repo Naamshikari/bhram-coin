@@ -4,8 +4,8 @@ import { LOCAL_NODE, localHelp, saveNode, savedNode, startNode } from "../lib/ch
 import { byId, h, put, svg, uid, type Child } from "../lib/dom.ts";
 import { amount, count, groups, short, when, type Micro } from "../lib/format.ts";
 import { NodeClient, NodeError, nodeUrl } from "../lib/rpc.ts";
-import { ring } from "../lib/ring.ts";
 import { call } from "./client.ts";
+import { emblem, medal, metals } from "./emblem.ts";
 import { playground } from "./programs.ts";
 import { WalletError, type Action, type Balance, type Info, type Payment, type Position, type Preview, type TxFact, type LockedNote, type RecoveryView, type Unlock } from "./engine.ts";
 
@@ -24,7 +24,7 @@ const lede = (t: string): HTMLElement => h("p", { class: "lede" }, t);
 /** Show a screen and move the reader to its heading. */
 function screen(...kids: Child[]): void {
   redraw = null;
-  put(root, __DEMO__ ? h("p", { class: "demo-line" }, "Demo with made-up coins. This is not a real wallet.") : null, h("div", { class: "w" }, ...kids));
+  put(root, __DEMO__ ? h("p", { class: "demo-line" }, "Demo with made-up coins. This is not a real wallet.") : null, metals(), h("div", { class: "w" }, ...kids));
   const title = root.querySelector("h1");
   if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
   scrollTo(0, 0);
@@ -60,7 +60,7 @@ function enter(): void {
       h("div", { class: "acts" }, h("button", { class: "btn", onclick: create }, "Create a wallet"), h("button", { class: "btn line", onclick: restore }, "I have 24 words")),
       h("p", null, h("button", { class: "quiet", onclick: fromFile }, "Open a backup file"), " ", h("button", { class: "quiet", onclick: fromParts }, "I have a split backup")),
       trust()),
-    h("div", { class: "coinlet" }, h("div", { class: "ring", "aria-hidden": "true" }, ring(0)), h("img", { src: "/coin-460.webp", alt: "", width: "460", height: "460" }))));
+    h("div", { class: "coinlet" }, h("img", { src: "/coin-gold.webp", alt: "", width: "880", height: "880" }))));
 }
 const trust = (): HTMLElement => h("p", { class: "warn after" }, h("strong", null, "You trust the site that sends you this page. "), "Whoever controls it could send a changed page and take your words. For larger amounts use the ", h("a", { href: "/run/" }, "desktop app"), ".");
 
@@ -151,11 +151,13 @@ function quiz(list: string[]): void {
 function opened(): void { tab = "home"; synced = false; go("home"); void navigator.storage?.persist?.().catch(() => false); void refresh(); touch(); }
 function go(t: Tab): void { tab = t; ({ home, send, receive, stake, more })[t](); }
 
+const SIGN: Record<Tab, string> = { home: "home", send: "send", receive: "receive", stake: "earn", more: "settings" };
+const MEDAL: Record<string, string> = { Limits: "budgets", Shielded: "private", Contracts: "programs", Recovery: "safe" };
 function purse(title: string, ...kids: Child[]): void {
   const names: [Tab, string][] = [["home", "Core"], ["send", "Send"], ["receive", "Receive"], ["stake", "Staking"], ["more", "More"]];
   screen(h("div", { class: "purse" },
-    h("nav", { class: "tabs", "aria-label": "Wallet" }, ...names.map(([t, n]) => h("button", { type: "button", "aria-current": t === tab ? "page" : null, onclick: () => go(t) }, n))),
-    h("div", null, alarm(), h("h1", { class: tab === "home" ? "sr" : null }, title), ...kids)));
+    h("nav", { class: "tabs", "aria-label": "Wallet" }, ...names.map(([t, n]) => h("button", { type: "button", "aria-current": t === tab ? "page" : null, onclick: () => go(t) }, emblem(SIGN[t]), h("span", null, n)))),
+    h("div", null, alarm(), tab === "home" ? h("h1", { class: "sr" }, title || null) : h("div", { class: "head" }, medal(MEDAL[title] ?? SIGN[tab]), h("h1", null, title)), ...kids)));
 }
 
 /** Somebody uses the backup key of this wallet. Loud, on every screen. */

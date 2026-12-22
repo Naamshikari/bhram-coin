@@ -317,3 +317,43 @@ textarea.code { font: 400 14px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, mon
 .answer summary { cursor: pointer; }
 .claims { list-style: none; padding: 0; }
 .claims li { padding: 6px 0; overflow-wrap: anywhere; }
+
+/* ---- the wallet's look ----
+   The desktop app's theme (apps/desktop/ui/app.css): black, aged gold, dark
+   patina, deep red. Only on the wallet's page. */
+@font-face { font-family: Mona; src: url("/mona-sans.woff2") format("woff2"); font-weight: 200 900; font-stretch: 75% 125%; font-display: swap; }
+.in-wallet { --night: #000; --raise: #0b0a09; --white: #f2eee6; --soft: #bab4a9; --faint: #969085; --line: #f2eee61f; --gold: #d8b981; --stop: #ee8f86; --light: #f6e6c2; background: #000; font-family: Mona, system-ui, sans-serif; letter-spacing: 0; }
+.in-wallet .w h1 { font-weight: 800; font-stretch: 125%; letter-spacing: -.022em; font-size: clamp(30px, 4vw, 46px); line-height: 1.06; }
+.in-wallet .w section > h2 { font-weight: 700; font-stretch: 112%; letter-spacing: -.005em; font-size: 20px; }
+.in-wallet .total { font-weight: 750; font-stretch: 125%; letter-spacing: -.03em; font-size: clamp(42px, 6.6vw, 80px); }
+.in-wallet .warn { border-left-color: #8b2226; color: var(--soft); }
+.in-wallet .enter .coinlet img { position: static; width: 100%; height: auto; }
+html:has(.in-wallet) { background: #000; }
+.enter .quiet + .quiet { margin-left: 22px; }
+.metals { position: absolute; }
+.head { display: flex; gap: 24px; align-items: center; margin-bottom: 26px; }
+.head h1:empty { display: none; }
+.in-wallet .head h1 { margin: 0; }
+.tabs button { display: flex; align-items: center; gap: 14px; }
+.tabs [aria-current] { box-shadow: none; }
+.emblem { width: 22px; height: 22px; flex: none; overflow: visible; }
+.emblem .body { fill: var(--gold); opacity: .2; }
+.emblem .line { fill: none; stroke: var(--gold); stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; }
+.tabs button:hover .line, .tabs [aria-current] .line { stroke: var(--light); }
+.tabs [aria-current] .body { fill: #c0393b; opacity: .75; }
+.medal { width: 88px; height: 88px; flex: none; overflow: visible; }
+.medal .enamel { fill: url(#enamel); }
+.medal .field { fill: #0d0906; }
+.medal .ground { fill: none; stroke: #8a6a43; stroke-width: .35; opacity: .5; }
+.medal .mill { fill: none; stroke: url(#gold); stroke-width: 1.1; }
+.medal .band { fill: none; stroke: #eacb94; stroke-width: .42; opacity: .9; }
+.medal .rim { fill: none; stroke: url(#gold); stroke-width: .9; }
+.medal .rim.bold { stroke-width: 1.7; }
+.medal .cast { fill: url(#patina); }
+.medal .line { fill: none; stroke: url(#gold); stroke-width: .85; stroke-linejoin: round; stroke-linecap: round; }
+.medal .fine { fill: none; stroke: #e2c58f; stroke-width: .26; opacity: .75; stroke-linecap: round; }
+@media (max-width: 860px) {
+  .medal { width: 58px; height: 58px; }
+  .head { gap: 16px; margin-bottom: 18px; }
+  .tabs button { flex-direction: column; gap: 3px; font-size: 12.5px; padding: 6px 4px; }
+}
