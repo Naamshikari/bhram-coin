@@ -23,6 +23,9 @@ impl Chain for Toy2 {
         Ok(self.0.history.borrow().iter().filter(|t| t.height > after).cloned().collect())
     }
     async fn reported_notes(&self, _: &str) -> bhram_wallet::Result<Vec<NoteFact>> { Ok(self.0.notes.borrow().clone()) }
+    async fn prove_notes(&self, _: &mut String, _: &str, ids: &[Id]) -> bhram_wallet::Result<Vec<NoteFact>> {
+        Ok(self.0.notes.borrow().iter().filter(|n| ids.contains(&n.id)).cloned().collect())
+    }
     async fn positions(&self, _: &str) -> bhram_wallet::Result<Vec<Position>> { Ok(vec![]) }
     async fn faucet_turn(&self, _: &str) -> bhram_wallet::Result<u64> { Ok(0) }
     async fn absent(&self, _: &mut String, _: Id, _: u64, _: u64) -> bhram_wallet::Result<bool> { Ok(false) }

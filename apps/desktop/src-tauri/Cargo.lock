@@ -327,6 +327,7 @@ name = "bhram-desktop"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-ledger",
  "bhram-rpc",
  "bhram-wallet",
  "ctrlc",

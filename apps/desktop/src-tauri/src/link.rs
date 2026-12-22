@@ -23,9 +23,9 @@ const VOTES_FOR: &str = "votes-for";
 
 /// Check a genesis file and return what identifies its network.
 pub fn read_genesis(bytes: &[u8]) -> Result<GenesisHash, String> {
-    let bad = |_| "That is not a network file for this version of BHRAM.".to_string();
-    let g = Genesis::from_bytes(bytes).map_err(bad)?;
-    g.validate().map_err(bad)?;
+    const BAD: &str = "That is not a network file for this version of BHRAM.";
+    let g = Genesis::from_bytes(bytes).map_err(|_| BAD)?;
+    g.validate().map_err(|_| BAD)?;
     Ok(g.hash())
 }
 
