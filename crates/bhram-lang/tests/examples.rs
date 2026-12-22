@@ -79,7 +79,10 @@ contract T<X> {
     let f = &c.package.actions[0].params;
     let mut r = gen::Rng(7);
     for _ in 0..300 {
-        let v: Vec<_> = f.iter().map(|f| gen::value(&c.package, &f.ty, &mut r)).collect();
+        let v: Vec<_> = f
+            .iter()
+            .map(|f| gen::value(&c.package, &f.ty, &mut r))
+            .collect();
         let text: Vec<String> = f
             .iter()
             .zip(&v)

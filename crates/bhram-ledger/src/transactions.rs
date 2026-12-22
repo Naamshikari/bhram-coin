@@ -85,6 +85,11 @@ impl Ledger {
             Payload::RegisterChain { validator, chain } => {
                 self.register_chain(validator, chain)?;
             }
+            // Only on this branch, until the chain worker's own handling is
+            // merged: refused, never half done.
+            Payload::ChainCatchUp { .. } => {
+                return Err(Error::Block("catching up is not built on this branch"));
+            }
             Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
             | Payload::BackupTransfer(_) => {

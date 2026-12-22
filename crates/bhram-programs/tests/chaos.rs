@@ -192,7 +192,9 @@ fn broken_bodies_are_refused_without_a_crash() {
         let tx = send(kind, b, M);
         if w.c.ledger.check_tx(&tx).is_ok() {
             let (block, _) = w.c.build(1_000, &[tx]);
-            let (after, _) = w.c.ledger.after_block(&block.unwrap()).unwrap();
+            let sigs = w.c.sigs();
+            let parent = bhram_ledger::Parent::Signed(sigs.as_ref());
+            let (after, _) = w.c.ledger.after_block(&block.unwrap(), parent).unwrap();
             after.audit().unwrap();
         }
     }

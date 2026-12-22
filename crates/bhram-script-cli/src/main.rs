@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use bhram_core::hash::to_hex;
-use bhram_core::Encode;
 use bhram_lang::prove::{judge, Verdict};
 use bhram_lang::{compile, format, read_arguments, show_type, Compiled, TEMPLATES};
 use bhram_vm::{effect, fees, Func};
@@ -228,7 +227,7 @@ fn build(path: &str, out: Option<&String>) -> Res {
 }
 
 /// `create` or an action, and one value for each parameter.
-fn args(path: &str, action: &str, values: &[String]) -> Res {
+fn encode_args(path: &str, action: &str, values: &[String]) -> Res {
     let c = load(path)?;
     let p = &c.package;
     let f = match action {
@@ -237,16 +236,32 @@ fn args(path: &str, action: &str, values: &[String]) -> Res {
             Some(f) => f,
             None => {
                 let all: Vec<&str> = p.actions.iter().map(|a| a.name.as_str()).collect();
-                return Err(format!("no action `{name}`; there are: create, {}", all.join(", ")));
+                return Err(format!(
+                    "no action `{name}`; there are: create, {}",
+                    all.join(", ")
+                ));
             }
         },
     };
-    let v = read_arguments(p, &f.params, values)
-        .map_err(|e| format!("{}\n{}{}", signature(&c, f), e.message, match &e.help {
-            Some(h) => format!(" ({h})"),
-            None => String::new(),
-        }))?;
-    println!("{}", to_hex(&v.iter().flat_map(Encode::to_bytes).collect::<Vec<u8>>()));
+    let v = read_arguments(p, &f.params, values).map_err(|e| {
+        format!(
+            "{}\n{}{}",
+            signature(&c, f),
+            e.message,
+            match &e.help {
+                Some(h) => format!(" ({h})"),
+                None => String::new(),
+            }
+        )
+    })?;
+    println!(
+        "{}",
+        to_hex(
+            &v.iter()
+                .flat_map(bhram_vm::Value::to_bytes)
+                .collect::<Vec<u8>>()
+        )
+    );
     Ok(true)
 }
 
@@ -315,7 +330,7 @@ fn main() -> ExitCode {
         [c, f, flag] if c == "format" && flag == "--check" => tidy(f, true),
         [c, f] if c == "build" => build(f, None),
         [c, f, out] if c == "build" => build(f, Some(out)),
-        [c, f, action, rest @ ..] if c == "args" => args(f, action, rest),
+        [c, f, action, rest @ ..] if c == "args" => encode_args(f, action, rest),
         [c, f, rest @ ..] if c == "prove" => prove(f, rest),
         [] => {
             print!("{HELP}");

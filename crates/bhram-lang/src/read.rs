@@ -84,7 +84,10 @@ fn value(p: &Package, t: &Type, e: &Expr) -> Result<Value> {
                 let mut v = Vec::new();
                 for (f, (name, x)) in d.fields.iter().zip(given) {
                     if f.name != *name {
-                        return Err(Error::new(x.pos, format!("expected the field `{}`", f.name)));
+                        return Err(Error::new(
+                            x.pos,
+                            format!("expected the field `{}`", f.name),
+                        ));
                     }
                     v.push(value(p, &f.ty, x)?);
                 }
@@ -92,13 +95,21 @@ fn value(p: &Package, t: &Type, e: &Expr) -> Result<Value> {
             }
             _ => None,
         },
-        (Type::List(t, max), A::List(items)) if items.len() <= usize::from(*max) => Some(
-            Value::List(items.iter().map(|x| value(p, t, x)).collect::<Result<_>>()?),
-        ),
+        (Type::List(t, max), A::List(items)) if items.len() <= usize::from(*max) => {
+            Some(Value::List(
+                items
+                    .iter()
+                    .map(|x| value(p, t, x))
+                    .collect::<Result<_>>()?,
+            ))
+        }
         _ => None,
     };
     v.ok_or_else(|| {
-        let e = Error::new(e.pos, format!("expected a value of type {}", show_type(p, t)));
+        let e = Error::new(
+            e.pos,
+            format!("expected a value of type {}", show_type(p, t)),
+        );
         match example(p, t) {
             Some(x) => e.help(format!("for example {x}")),
             None => e,

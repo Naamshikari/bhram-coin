@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use bhram_core::hash::{from_hex, to_hex};
-use bhram_core::Encode;
 use bhram_lang::{compile, format, read_arguments, show_type, Error, TEMPLATES};
 use bhram_vm::{fees, Package};
 use serde_json::{json, Value};
@@ -105,7 +104,7 @@ pub fn arguments_json(package: &str, action: &str, values: &str) -> Value {
     };
     match read_arguments(&p, &f.params, &values) {
         Ok(v) => {
-            let b: Vec<u8> = v.iter().flat_map(Encode::to_bytes).collect();
+            let b: Vec<u8> = v.iter().flat_map(bhram_vm::Value::to_bytes).collect();
             json!({"ok": true, "action": i, "args": to_hex(&b)})
         }
         Err(e) => json!({"ok": false, "error": {"message": e.message, "help": e.help}}),
@@ -168,7 +167,12 @@ mod tests {
         let v = arguments_json(safe, "deposit", r#"["5.0 BHRAM"]"#);
         assert_eq!(v["args"], "404b4c0000000000");
         assert_eq!(v["action"], 0);
-        for (p, a, v) in [("00", "deposit", "[]"), (safe, "no", "[]"), (safe, "deposit", "[5]"), (safe, "deposit", "[]")] {
+        for (p, a, v) in [
+            ("00", "deposit", "[]"),
+            (safe, "no", "[]"),
+            (safe, "deposit", "[5]"),
+            (safe, "deposit", "[]"),
+        ] {
             assert_eq!(arguments_json(p, a, v)["ok"], false);
         }
         let v = check_json("language 1;\ncontract A { ation }");

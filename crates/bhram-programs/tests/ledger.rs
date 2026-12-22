@@ -229,8 +229,15 @@ fn what_the_preview_shows_is_exactly_what_happens() {
     w.c.fund(&shop, 1);
     w.c.fund(&ana, 1);
     let p = w.publish(&shop, SALE);
-    let id = w.start(&[&shop], 2 * M, create(&p, vec![], &[], vec![k(&shop), coin(M)]));
-    let mut buy = plan(5 * M, vec![call(&p, id, "buy", &[], vec![coin(5 * M), k(&ana)])]);
+    let id = w.start(
+        &[&shop],
+        2 * M,
+        create(&p, vec![], &[], vec![k(&shop), coin(M)]),
+    );
+    let mut buy = plan(
+        5 * M,
+        vec![call(&p, id, "buy", &[], vec![coin(5 * M), k(&ana)])],
+    );
     // A draft without guarantees or a signature.
     buy.guarantees = Some(vec![]);
     let mut draft = w.run_tx(&[&ana], buy.clone());
@@ -253,7 +260,10 @@ fn what_the_preview_shows_is_exactly_what_happens() {
         n
     };
     let before = (w.c.balance(&shop), w.c.balance(&ana));
-    assert_eq!(units(&ana), i128::from(M) - i128::from(5 * M + draft.fee.micro()));
+    assert_eq!(
+        units(&ana),
+        i128::from(M) - i128::from(5 * M + draft.fee.micro())
+    );
 
     let g = seen.guarantees(&who);
     // One less than shown is refused; exactly that is accepted.

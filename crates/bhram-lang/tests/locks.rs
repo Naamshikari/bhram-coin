@@ -88,7 +88,7 @@ fn all() -> &'static All {
     A.get_or_init(|| {
         let mut signers: Vec<Signer> = (1..=4)
             .map(|n| {
-                let k = KeyPair::from_seed(&[n; 32]).unwrap();
+                let k = KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap();
                 Signer {
                     keys: k.public().clone(),
                     sig: k.sign(SigPurpose::Transaction, &[0; 32]).unwrap(),
@@ -129,7 +129,7 @@ fn gate(
     );
     tx.signers = signers.to_vec();
     let block = BlockContext { height: 1, time_ms };
-    check_spends(&tx, std::slice::from_ref(note), &block).is_ok()
+    check_spends(&tx, std::slice::from_ref(note), &block, |k| *k).is_ok()
 }
 fn program(
     which: usize,
