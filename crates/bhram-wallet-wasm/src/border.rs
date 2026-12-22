@@ -204,6 +204,19 @@ impl JsWallet {
         })?)
     }
 
+    // ---- recovery with the backup key ----
+    /// `words`: the 24 words of the wallet to take over. Then `confirm`.
+    #[wasm_bindgen(unchecked_return_type = "Preview")]
+    pub async fn prepare_recovery(&self, words: String) -> Result<JsValue, JsValue> {
+        let t = Zeroizing::new(words);
+        let s = Secret::from_words(&t).map_err(fail)?;
+        out(&run!(self, |w| w.prepare_recovery(s).await)?)
+    }
+    /// Wallets this one takes over. For the other side see `Info.taken_over`.
+    #[wasm_bindgen(unchecked_return_type = "RecoveryView[]")]
+    pub fn recoveries(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.recoveries())?) }
+    pub async fn adopt(&self, address: String) -> Result<(), JsValue> { run!(self, |w| w.adopt(&address).await) }
+
     // ---- multi-key payments ----
     pub async fn shared_start(&self, note: String, to: String) -> Result<String, JsValue> {
         let n = id(&note).map_err(fail)?;

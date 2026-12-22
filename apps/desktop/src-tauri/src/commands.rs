@@ -182,6 +182,10 @@ pub fn prepare(s: St<'_>, act: Act) -> Answer<Preview> {
     on(&s, move |c| c.prepare(&act))
 }
 #[tauri::command(async)]
+pub fn recovery_prepare(s: St<'_>, words: Typed) -> Answer<Preview> {
+    on(&s, move |c| c.desk.recover(&words.0))
+}
+#[tauri::command(async)]
 pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
     on(&s, move |c| c.desk.confirm(&draft))
 }

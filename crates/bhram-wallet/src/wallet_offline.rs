@@ -205,5 +205,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.save_phone().await?;
         Ok(m)
     }
+    /// For the app's radios while a payment is going on: frame key, key and
+    /// token for measuring the distance, and what a measurement means.
+    pub fn offline_frame_key(&self) -> Option<[u8; 32]> { self.phone.as_ref()?.frame_key() }
+    pub fn offline_ranging_key(&self) -> Option<[u8; 16]> { self.phone.as_ref()?.ranging_key() }
+    pub fn offline_token(&mut self, token: Vec<u8>) -> Result<NoteText> {
+        self.phone.as_mut().ok_or(WalletError::Internal("no offline payment"))?.token(token)
+    }
+    pub fn offline_how_far(&self, report: Option<bhram_offline::proximity::Ranging>) -> bhram_offline::proximity::Distance {
+        let now = self.clock.now_ms();
+        self.phone.as_ref().map_or(bhram_offline::proximity::Distance::NotChecked, |p| p.how_far(report, now))
+    }
     pub fn offline_stop(&mut self) { if let Some(p) = &mut self.phone { p.hang_up(); } }
 }

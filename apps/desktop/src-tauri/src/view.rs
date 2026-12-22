@@ -35,6 +35,11 @@ pub enum Kind {
     Hidden,
     SentHidden,
     GotHidden,
+    /// Taking another wallet over, stopping that for this one, and
+    /// bringing the coins of a recovered one here.
+    Recovery,
+    RecoveryStopped,
+    Collected,
     Revealed,
     Deposit,
     Note,
@@ -233,7 +238,7 @@ pub const READY: Ready = Ready {
     budgets: true,
     safe: false,
     programs: false,
-    recovery: false,
+    recovery: true,
     nym: false,
 };
 
@@ -242,6 +247,37 @@ pub struct PrivateView {
     pub balance: Micro,
     pub address: String,
     pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TakeState {
+    /// Nothing on the network: not there yet, or stopped.
+    Nothing,
+    Waiting,
+    Done,
+}
+/// One wallet passing to another with its backup key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Takeover {
+    pub address: String,
+    pub to: Option<String>,
+    pub state: TakeState,
+    pub ends_ms: Option<u64>,
+    /// Coins of the recovered wallet that are not brought here yet.
+    pub left: Micro,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryView {
+    pub wait_ms: u64,
+    /// Somebody takes THIS wallet over.
+    pub against: Option<Takeover>,
+    /// Wallets this one takes over.
+    pub takes: Vec<Takeover>,
+    /// Why it could not be checked, if it could not.
+    pub unsure: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -343,7 +379,7 @@ pub struct View {
     pub island: Option<()>,
     pub safe: Option<()>,
     pub programs: [(); 0],
-    pub recovery: Option<()>,
+    pub recovery: Option<RecoveryView>,
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
     pub update: UpdateView,

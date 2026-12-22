@@ -352,8 +352,8 @@ impl Core {
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
             x.here = self.votes_here();
-            x.min_bond = Micro(link::MIN_BOND);
-            x.wait_ms = Some(e.length_ms.saturating_mul(link::UNBOND_EPOCHS));
+            x.min_bond = Micro(link::min_bond(self.seen.network.as_ref().map_or(0, |n| n.minted.0)));
+            x.wait_ms = Some(link::unbond_ms(e.length_ms));
             if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {
                 x.state = ValidatorState::Active;
             }

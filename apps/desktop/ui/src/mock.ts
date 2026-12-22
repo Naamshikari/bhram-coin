@@ -54,7 +54,10 @@ const view: View = {
   programs: all ? [
     { id: "p1", name: "Shared flat", holds: "1240000000", about: "Three people pay in; rent leaves on the first of the month.", rows: [["Next payment", "1 January, 900 BHRAM"]] },
     { id: "p2", name: "Harbour tickets", holds: "88000000", about: "Sells 200 tickets and pays the organiser after the event.", rows: [["Sold", "44 of 200"]] }] : [],
-  recovery: all ? { waitMs: 7 * 1440 * min, running: null } : null,
+  recovery: all ? { waitMs: 7 * 1440 * min, unsure: null,
+    against: q.get("taken") ? { address: ADDRESS, to: OTHER, state: q.get("taken") as "waiting" | "done", endsMs: now + 5 * 1440 * min, left: "0" } : null,
+    takes: q.get("takes") ? [{ address: OTHER, to: ADDRESS, state: "done", endsMs: now - 60 * min, left: "310000000" },
+      { address: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", to: ADDRESS, state: "waiting", endsMs: now + 3 * 1440 * min, left: "0" }] : [] } : null,
   budgets: q.get("pays") ? [
     { id: "g1", name: "Travel assistant", to: "bhr1q9x7m2kd4w0s5tz8yvc3hr6nju4eflap2g7qx5kd8w3mz9t4", limit: "50000000", left: "31600000", total: "412000000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, ended: false, payees: 0 },
     { id: "g2", name: "Server costs", to: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", limit: "200000000", left: "8500000", total: "608500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, ended: false, payees: 2 },
@@ -91,7 +94,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -148,6 +151,12 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_reveal: () => WORDS, wallet_password: () => null,
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
+  recovery_prepare: (a) => {
+    if (a.words.trim().split(/\s+/).length !== 24) throw new Error("There must be 24 words.");
+    const draft = crypto.randomUUID();
+    drafts.set(draft, pay({ kind: "recovery", amount: "0", state: "pending", height: null }));
+    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false };
+  },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
   offline_invite: () => ({ text: "bhrn1request", ...square() }),

@@ -96,6 +96,9 @@ export function paymentTitle(p: Payment): string {
     case "hidden": return pending ? "Making private" : "Made private";
     case "senthidden": return p.state === "refused" ? "Not sent" : pending ? "Sending privately" : "Sent privately";
     case "gothidden": return "Received privately";
+    case "recovery": return pending ? "Starting a recovery" : "Recovery started";
+    case "recoverystopped": return pending ? "Stopping a recovery" : "Recovery stopped";
+    case "collected": return pending ? "Bringing coins here" : "Coins brought here";
     case "revealed": return pending ? "Making public" : "Made public";
     case "deposit": return pending ? "Paying into deposit" : "Offline deposit";
     case "note": return pending ? "Preparing a note" : "Offline note";
@@ -104,7 +107,7 @@ export function paymentTitle(p: Payment): string {
 }
 
 export const incoming = (p: Payment): boolean =>
-  p.kind === "received" || p.kind === "faucet" || p.kind === "reward" || p.kind === "withdrawn";
+  p.kind === "received" || p.kind === "faucet" || p.kind === "reward" || p.kind === "withdrawn" || p.kind === "gothidden" || p.kind === "collected";
 
 /** "3 days", "20 hours", "4 minutes": one unit is enough. */
 export function span(ms: number): string {

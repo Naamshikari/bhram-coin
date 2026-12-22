@@ -13,7 +13,7 @@
 use crate::app::{App, Signer, Tip};
 use crate::ctx::*;
 use crate::wal::{decode, tagged, Read, Wal, WalStore};
-use crate::wire::{same_target, Here, Msg, ProbeReply, Trace, Votes, MAX_SYNC_BLOCKS};
+use crate::wire::{same_target, Here, Msg, ProbeReply, Sealed, Trace, Votes, MAX_SYNC_BLOCKS};
 use arc_malachitebft_core_consensus::{
     self as mcc, Effect, Input, LivenessMsg, LocallyProposedValue, Params, ProposedValue,
     RecordKind, Resumable, Resume, SignedConsensusMsg, State, ThresholdParams,
@@ -26,7 +26,7 @@ use bhram_core::{
     SigPurpose, Vote, VoteKind,
 };
 use bhram_ledger::params::MIN_BLOCK_MS;
-use bhram_ledger::ValidatorSet;
+use bhram_ledger::{Parent, ValidatorSet};
 use mc::{LinearTimeouts, NilOrVal, Round, Timeout, TimeoutKind, Validity, ValueOrigin, VoteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -180,7 +180,7 @@ pub struct Engine<A, S, W> {
     core: Option<State<Ctx>>,
     replaying: bool,
     timers: Vec<(u64, Timeout)>,
-    blocks: BTreeMap<BlockHash, Arc<Block>>,
+    blocks: BTreeMap<BlockHash, Arc<Sealed>>,
     logged_blocks: BTreeSet<BlockHash>,
     want_proposal: Option<Round>,
     decided: Option<Commit>,
@@ -496,7 +496,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             .ok_or(Fatal::Engine("decided a block it does not have".into()))?;
         // Everything that led here is on disk before the block is.
         self.wal.sync().map_err(io)?;
-        self.apply_final(&block, &commit)
+        self.apply_final(&block.block, &commit)
     }
 
     /// The one way forward: store, move the ledger, start clean.
@@ -1031,7 +1031,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 });
             }
         }
-        if !self.app.check(b) {
+        if !self.app.check(b, Parent::Proven) {
             // Final for the others, impossible for us: our rules or our
             // state differ. Continuing would mean guessing.
             return Err(Fatal::Engine(format!(
@@ -1157,7 +1157,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
     }
 
-    fn on_proposal(&mut self, v: Vote, block: Arc<Block>) -> Res {
+    fn on_proposal(&mut self, v: Vote, block: Arc<Sealed>) -> Res {
         let id = block.hash();
         let round = v.round;
         let now = self.core.as_ref().map_or(Round::Nil, |c| c.round());
@@ -1168,15 +1168,17 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             || v.block != Some(id)
             // Decoding refuses such a block too; a caller that skips it
             // must not get a block into the log that cannot be read back.
-            || block.check_shape().is_err()
+            || block.block.check_shape().is_err()
+            || !block.fits()
             || !self.genuine(&Msg::Proposal(v.clone(), block.clone()))
         {
             return Ok(());
         }
         self.proposals_seen.insert((round, id));
         let fresh = v.pol_round.is_none();
-        let valid = self.app.check(&block)
-            && (!fresh || (block.header.proposer == v.validator && self.timely(&block, round)));
+        let body = &block.block;
+        let valid = self.app.check(body, Parent::Signed(block.sigs.as_ref()))
+            && (!fresh || (body.header.proposer == v.validator && self.timely(body, round)));
         self.blocks.insert(id, block.clone());
         let Some(p) = vote_to_proposal(&v, block.clone()) else {
             return Ok(());
@@ -1230,16 +1232,22 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             return Ok(());
         }
         let time = self.now.wall_ms.max(earliest);
-        let message = self.app.lottery_message();
-        let Some(lottery) = self.signer.as_mut().and_then(|s| s.lottery(&message)) else {
+        let reveal = self
+            .app
+            .leader_chain(&self.me)
+            .and_then(|c| self.signer.as_mut()?.reveal(&c, height.0));
+        let Some(reveal) = reveal else {
+            // No element, no proposal: the next leader's turn.
+            self.want_proposal = None;
             return Ok(());
         };
-        let built = self.app.propose(self.me, lottery, time);
+        let built = self.app.propose(self.me, reveal, time);
         let Some(block) = built.map_err(Fatal::Engine)? else {
             return Ok(());
         };
         self.want_proposal = None;
-        if !self.app.check(&block) {
+        let parent = Parent::Signed(block.sigs.as_ref());
+        if !self.app.check(&block.block, parent) {
             return Err(Fatal::Engine("built a block that does not apply".into()));
         }
         let block = Arc::new(block);
@@ -1658,7 +1666,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 let valid = r.bool().ok()?;
                 // The block was valid before the crash and the state is
                 // the same, so it is valid now; run it to have its state.
-                if valid && !self.app.check(&block) {
+                let parent = Parent::Signed(block.sigs.as_ref());
+                if valid && !self.app.check(&block.block, parent) {
                     return None;
                 }
                 Input::ProposedValue(
@@ -1690,7 +1699,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 })
             }
             6 => {
-                let b: Block = decode(body)?;
+                let b: Sealed = decode(body)?;
                 self.logged_blocks.insert(b.hash());
                 self.blocks.insert(b.hash(), Arc::new(b));
                 return Some(None);

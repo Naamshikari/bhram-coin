@@ -83,6 +83,7 @@ impl Invite {
         if self.from_ms > self.until_ms || self.until_ms - self.from_ms > MAX_WINDOW_MS {
             return Err(Error::Session("the invitation's window is not valid"));
         }
+        check_wallet_keys(&self.keys)?;
         Ok(self
             .keys
             .verify(SigPurpose::Offline, &self.digest(genesis), &self.sig)?)
@@ -184,6 +185,7 @@ impl Waiting {
     }
     pub fn finish(self, genesis: &GenesisHash, h: &Hello) -> Result<Session> {
         let id = h.transcript(genesis, &self.invite);
+        check_wallet_keys(&h.keys)?;
         h.keys.verify(SigPurpose::Offline, &id.0, &h.sig)?;
         let kem = self.dk.decapsulate(&(*h.ct).into());
         let dh = self.x.diffie_hellman(&PublicKey::from(h.x));
@@ -405,7 +407,7 @@ impl Encode for Invite {
     }
 }
 impl Decode for Invite {
-    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 32 + 24 + 32 + EK + HybridSig::BYTES;
+    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 32 + 24 + 32 + EK + HybridSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             keys: Decode::decode(r)?,
@@ -426,7 +428,7 @@ impl Encode for Hello {
     }
 }
 impl Decode for Hello {
-    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 48 + CT + HybridSig::BYTES;
+    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 48 + CT + HybridSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             keys: Decode::decode(r)?,

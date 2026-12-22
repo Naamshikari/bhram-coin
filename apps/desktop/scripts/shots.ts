@@ -14,6 +14,7 @@ const toReview = async (p: Page): Promise<void> => {
   await p.getByLabel("Amount").fill("40"); await btn(p, "Review"); await p.getByText("Check and send").waitFor();
 };
 const sent = async (p: Page): Promise<void> => { await toReview(p); await btn(p, "Send 40 BHRAM"); await p.getByRole("button", { name: "Done" }).or(p.getByRole("button", { name: "Try again" })).waitFor(); };
+const toRecovery = async (p: Page): Promise<void> => { await nav("Settings")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); };
 const O = "wallet=open&pays=1";
 const A = `${O}&all=1`;
 const N = "wallet=open&node=nonet&balance=none&net=none";
@@ -49,7 +50,10 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["88-zones", A, nav("Zones")], ["89-zones-move", A, async (p) => { await nav("Zones")(p); await btn(p, "Move coins"); }],
   ["90-budgets", A, nav("Budgets")], ["91-new-budget", A, async (p) => { await nav("Budgets")(p); await btn(p, "New budget"); }],
   ["92-safe", A, nav("Safe")], ["93-programs", A, nav("Programs")],
-  ["94-recovery", A, async (p) => { await nav("Settings")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); }],
+  ["94-recovery", A, (p) => toRecovery(p)],
+  ["94-recovery-running", `${A}&takes=1`, async (p) => { await toRecovery(p); }],
+  ["94-recovery-new", A, async (p) => { await toRecovery(p); await btn(p, "Recover a wallet"); await p.getByLabel("The 24 words").fill("abandon ".repeat(24)); await btn(p, "Review"); await p.getByRole("button", { name: "Start the seven days" }).waitFor(); }],
+  ["94-recovery-alarm", `${A}&taken=waiting`], ["94-recovery-stop", `${A}&taken=waiting`, async (p) => { await btn(p, "Open recovery"); }],
   ["73-settings-tor", O, async (p) => { await nav("Settings")(p); await p.getByLabel("Connection").selectOption("tor"); await p.getByLabel("Node to ask").waitFor(); }],
   ["74-settings-end", O, async (p) => { await nav("Settings")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
   ["53-node-end", O, async (p) => { await nav("Network")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],

@@ -30,6 +30,9 @@ fn proves_and_verifies_with_at_least_100_proven_bits() {
     let (unique, johnson, conjectured) = proof::security();
     println!("security bits: {unique} unique decoding, {johnson} Johnson (proven), {conjectured} conjectured");
     assert!(johnson >= 100);
+    let [batch, fold, query, sum] = proof::security_2020();
+    println!("by the bound of 2020: batching {batch:.1}, folding {fold:.1}, queries {query:.1}, together {sum:.1}");
+    assert!(sum >= 100.0);
     let (s, w, _) = sample();
     let t = Instant::now();
     let trace = generate(w, s.tree, s.value_in, s.value_out);
@@ -42,6 +45,33 @@ fn proves_and_verifies_with_at_least_100_proven_bits() {
     }
     let huge = honest(2, [1 << 48, (1 << 49) - 1, (1 << 49) - 1, 1 << 48], 0, 0);
     proof::prove(&huge.0, &huge.1, &[2; 32]).unwrap();
+}
+
+/// How many hashes a pruned tree carries depends on the queries. With all
+/// of them as far apart as they can be the proof still fits, so an honest
+/// prover never fails for its size.
+#[test]
+fn the_largest_proof_fits() {
+    let raw: Raw = postcard::from_bytes(&sample().2 .0).unwrap();
+    let fri = &raw.opening_proof.1;
+    let hashes = fri
+        .input_openings
+        .iter()
+        .map(|o| o.opening_proof.1.sibling_hashes.len())
+        .chain(
+            fri.commit_phase_openings
+                .iter()
+                .map(|o| o.opening_proof.1.sibling_hashes.len()),
+        );
+    let most = |depth: u32| -> usize {
+        let nodes = |level: u32| proof::QUERIES.min(1 << level);
+        (1..=depth).map(|k| 2 * nodes(k - 1) - nodes(k)).sum()
+    };
+    let depth = (proof::LOG_DEGREE + proof::LOG_BLOWUP) as u32;
+    let most = 3 * most(depth) + most(depth - 3) + most(depth - 6) + most(depth - 9);
+    let size = sample().2 .0.len() + 32 * most - 32 * hashes.sum::<usize>();
+    println!("the largest possible proof has about {size} bytes");
+    assert!(size + 1000 < proof::MAX_PROOF_BYTES);
 }
 
 /// One valid proof next to a statement that differs in any one limb.

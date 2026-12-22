@@ -8,7 +8,7 @@ export type PaymentState = "draft" | "pending" | "final" | "refused";
 export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
   | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked"
-  | "hidden" | "senthidden" | "gothidden" | "revealed" | "deposit" | "note" | "other";
+  | "hidden" | "senthidden" | "gothidden" | "recovery" | "recoverystopped" | "collected" | "revealed" | "deposit" | "note" | "other";
 
 export interface Payment {
   id: string;
@@ -180,9 +180,25 @@ export interface ProgramView {
   rows: [string, string][];
 }
 
+/** One wallet passing to another with its backup key. */
+export interface Takeover {
+  address: string;
+  to: string | null;
+  /** "nothing": not on the network yet, or stopped. */
+  state: "nothing" | "waiting" | "done";
+  endsMs: number | null;
+  /** Coins of the recovered wallet that are not brought here yet. */
+  left: Micro;
+}
+
 export interface RecoveryView {
   waitMs: number;
-  running: { to: string; endsMs: number; mine: boolean } | null;
+  /** Somebody takes this wallet over. Must be impossible to miss. */
+  against: Takeover | null;
+  /** Wallets this one takes over. */
+  takes: Takeover[];
+  /** Why it could not be checked, if it could not. */
+  unsure: string | null;
 }
 
 export interface BudgetView {
@@ -281,6 +297,8 @@ export type Act =
   | { do: "safestop"; id: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
+  | { do: "collect"; from: string }
+  | { do: "stoprecovery" }
   | { do: "zone"; from: string; to: string; amount: string };
 
 /** One message for the other device. No picture when it is too long for one. */
@@ -324,6 +342,8 @@ export interface Commands {
   /** Asks for the file. false = the person closed the file window. */
   wallet_import: { args: { password: string }; result: boolean };
   prepare: { args: { act: Act }; result: Preview };
+  /** Taking over the wallet of these words. Confirmed like any payment. */
+  recovery_prepare: { args: { words: string }; result: Preview };
   confirm: { args: { draft: string }; result: Payment };
   offline_invite: { args: { amount: string }; result: Handover };
   offline_message: { args: { text: string }; result: OfflineStep };

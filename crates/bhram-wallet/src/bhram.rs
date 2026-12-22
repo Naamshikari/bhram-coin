@@ -4,7 +4,7 @@ use crate::error::{Result, WalletError};
 use crate::model::*;
 use crate::words::Secret;
 use bhram_core::hash::{sha3_256, tagged_hash};
-use bhram_core::{Address, Allowance, Amount, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
+use bhram_core::{Address, Allowance, Amount, BackupKeyPair, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
     Lock, Mnemonic, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, params};
 use bhram_private::SpendingKey;
 use serde::Serialize;
@@ -61,7 +61,7 @@ pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
         KeyRole::Wallet => KeyPair::from_mnemonic(&mnemonic(secret)?, "", role, 0).map_err(bad),
         KeyRole::Validator => {
             let seed = validator_seed(secret)?;
-            KeyPair::from_seed(&seed).map_err(bad)
+            KeyPair::from_seed(&seed, role).map_err(bad)
         }
     }
 }
@@ -161,18 +161,25 @@ impl Bhram {
                 Payload::Transfer
             }
             // Private payments are built by the pool side.
-            Action::Combine {} | Action::Cancel { .. } | Action::PrivateIn { .. } | Action::PrivateSend { .. }
+            Action::Recover { .. } => return Err(WalletError::Internal("a recovery is built apart")),
+            Action::Combine {} | Action::Collect { .. } | Action::Cancel { .. } | Action::PrivateIn { .. } | Action::PrivateSend { .. }
             | Action::PrivateOut { .. } | Action::PrivateCombine {} => Payload::Transfer,
             Action::OfflineDeposit { .. } | Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. }
             | Action::OfflineMake { .. } | Action::OfflineClaim { .. } => return Err(WalletError::Internal("no offline call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
-                Payload::Bond { validator: validator.commit(), lottery_key: validator.lottery_key(), owner: me, amount: amount(*a)? }
+                // A new validator's chain starts after the last block that
+                // may still contain this transaction, plus the ledger's wait.
+                let (number, first) = p.leads.unwrap_or((0, p.valid_until
+                    .saturating_add(bhram_ledger::params::CHAIN_LEAD_HEIGHTS).saturating_add(1)));
+                Payload::Bond { validator: validator.commit(), owner: me, amount: amount(*a)?,
+                    chain: *validator.leader_chain(number, first).public() }
             }
-            Action::Unbond { amount: a } => {
-                Payload::Unbond { validator: validator.commit(), amount: amount(*a)? }
+            Action::Unbond { amount: a, position } => {
+                Payload::Unbond { validator: position.map_or(validator.commit(), |p| OwnerCommit(p.0)), amount: amount(*a)? }
             }
+            Action::CancelRecovery {} => Payload::CancelRecovery { owner: me },
             Action::Withdraw { position } => {
                 outputs.push(plain(left(p.income)?, me)?);
                 Payload::Withdraw { id: Hash32(position.0) }
@@ -290,31 +297,33 @@ impl Protocol for Bhram {
     // One output less than the limit is never needed; the size limit is.
     fn max_inputs(&self) -> usize { params::MAX_TX_INPUTS }
 
-    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64> {
-        let me = owner(me)?;
+    fn release(&self, me: &[String], note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64> {
+        let all: Vec<OwnerCommit> = me.iter().map(|a| owner(a)).collect::<Result<_>>()?;
+        let me = *all.first().ok_or(WalletError::Internal("no address"))?;
+        let other = |c: &OwnerCommit| !all.contains(c);
         let holder = note.owner.as_deref().map(owner).transpose()?.unwrap_or(me);
         let no = |w: &str| Err(WalletError::NotAllowed(w.into()));
         let lock = lock_of(note)?.ok_or(WalletError::NoteUsed)?;
         match (&lock, how) {
             (Lock::Timelock { unlock_at_ms }, Unlock::Key) => {
-                if holder != me { return no("this note belongs to someone else"); }
+                if other(&holder) { return no("this note belongs to someone else"); }
                 if now_ms < *unlock_at_ms { return no("its time has not come yet"); }
                 Ok(note.value)
             }
             (Lock::Hashlock { hash, refund_at_ms, .. }, Unlock::Claim { preimage }) => {
-                if holder != me { return no("only the recipient can claim it"); }
+                if other(&holder) { return no("only the recipient can claim it"); }
                 if now_ms >= *refund_at_ms { return no("the time to claim is over"); }
                 let p = hex::decode(preimage).unwrap_or_default();
                 if p.is_empty() || p.len() > params::MAX_PREIMAGE_BYTES || sha3_256(&p) != *hash { return no("this is not the right secret"); }
                 Ok(note.value)
             }
             (Lock::Hashlock { refund_to, refund_at_ms, .. }, Unlock::Refund) => {
-                if *refund_to != me { return no("the refund goes to someone else"); }
+                if other(refund_to) { return no("the refund goes to someone else"); }
                 if now_ms < *refund_at_ms { return no("the refund time has not come yet"); }
                 Ok(note.value)
             }
             (Lock::Allowance(a), Unlock::Draw { amount }) => {
-                if a.spender != me { return no("this allowance is for someone else"); }
+                if other(&a.spender) { return no("this allowance is for someone else"); }
                 if a.expires_at_ms.is_some_and(|t| now_ms >= t) { return no("this budget has ended"); }
                 let pays = to.map(owner).transpose()?.unwrap_or(me);
                 if !a.payees.is_empty() && !a.payees.contains(&pays) { return no("this budget only pays the addresses it was made for"); }
@@ -323,7 +332,7 @@ impl Protocol for Bhram {
                 Ok(*amount)
             }
             (Lock::Allowance(a), Unlock::Key) => {
-                if holder != me { return no("only the giver can take it back"); }
+                if other(&holder) { return no("only the giver can take it back"); }
                 if !a.revocable && a.expires_at_ms.is_none_or(|t| now_ms < t) { return no("this allowance cannot be taken back yet"); }
                 Ok(note.value)
             }
@@ -332,12 +341,13 @@ impl Protocol for Bhram {
         }
     }
 
-    fn concerns(&self, me: &str, note: &NoteFact) -> bool {
-        let (Ok(me), Ok(Some(lock))) = (owner(me), lock_of(note)) else { return false };
+    fn concerns(&self, me: &[String], note: &NoteFact) -> bool {
+        let Ok(Some(lock)) = lock_of(note) else { return false };
+        let me: Vec<OwnerCommit> = me.iter().filter_map(|a| owner(a).ok()).collect();
         match lock {
-            Lock::Hashlock { refund_to, .. } => refund_to == me,
-            Lock::MultiKey { members, .. } => members.contains(&me),
-            Lock::Allowance(a) => a.spender == me,
+            Lock::Hashlock { refund_to, .. } => me.contains(&refund_to),
+            Lock::MultiKey { members, .. } => members.iter().any(|m| me.contains(m)),
+            Lock::Allowance(a) => me.contains(&a.spender),
             Lock::Timelock { .. } => false,
         }
     }
@@ -357,6 +367,19 @@ impl Protocol for Bhram {
             Action::Faucet { .. } => owner(me).map(|o| vec![Self::faucet_claim(&o, turn)]).unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    fn recover(&self, keys: &Keys, lost: &Secret, note: &NoteFact, fee: u64, valid_until: u64) -> Result<Signed> {
+        let words = mnemonic(lost)?;
+        let bad = |_| WalletError::Internal("keys");
+        let normal = KeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?.public().normal_hash();
+        let backup = BackupKeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?;
+        let back = note.value.checked_sub(fee).filter(|v| *v > 0).ok_or(WalletError::Internal("fee over note"))?;
+        let mut tx = Tx::recover(self.genesis, normal, &backup, keys.wallet.commit(),
+            vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }], amount(back)?, amount(fee)?, valid_until).map_err(core)?;
+        tx.sign(&keys.wallet).map_err(core)?;
+        tx.check(&self.genesis).map_err(core)?;
+        Ok(Signed { id: Id(tx.hash().0), bytes: tx.to_bytes() })
     }
 
     fn fee(&self, action: &Action, _: usize, _: bool) -> Result<u64> {
@@ -396,7 +419,8 @@ impl Protocol for Bhram {
             // A draw needs the note's owner; other locks compare with "me".
             let mut g = gate_note(n)?;
             if n.owner.is_none() { g.owner = k.commit(); }
-            bhram_script::check_spends(&tx, &[g], &bhram_script::BlockContext { height: 0, time_ms: p.now_ms })
+            bhram_script::check_spends(&tx, &[g], &bhram_script::BlockContext { height: 0, time_ms: p.now_ms },
+                |who| if p.heir_of.contains(&text(*who)) { k.commit() } else { *who })
                 .map_err(|e| WalletError::NotAllowed(e.to_string()))?;
         }
         let whole = p.extra.map_or(bring, |n| n.value);
@@ -424,7 +448,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, now_ms: NOW, call: None, device: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None }
     }
 
     #[test]
@@ -435,7 +459,7 @@ mod tests {
         for (a, out) in [
             (Action::Send { to: other.clone(), amount: 9_000, note: None }, 9_000),
             (Action::Stake { amount: 9_000 }, 9_000), (Action::Bond { amount: 9_000 }, 9_000),
-            (Action::Unbond { amount: 9_000 }, 0), (Action::Unstake { position: Id([9; 32]) }, 0),
+            (Action::Unbond { amount: 9_000, position: None }, 0), (Action::CancelRecovery {}, 0), (Action::Unstake { position: Id([9; 32]) }, 0),
             (Action::Combine {}, 0),
             (Action::LockUp { amount: 9_000, note: None, template: Template::Timelock { to: other.clone(), unlock_at_ms: NOW + 1 } }, 9_000),
             (Action::LockUp { amount: 9_000, note: None, template: Template::Hashlock { to: other.clone(), hash: Id([3; 32]), refund_to: None, refund_at_ms: NOW + 1 } }, 9_000),
@@ -462,21 +486,21 @@ mod tests {
     fn locks_open_only_as_agreed() {
         let (b, s, me, other) = world();
         let t = locked(&b, &other, &Template::Timelock { to: me.clone(), unlock_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.release(&me, &t, &Unlock::Key, None, NOW + 9).is_err());
-        assert_eq!(b.release(&me, &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
-        assert!(b.release(&me, &t, &Unlock::Refund, None, NOW + 10).is_err());
+        assert!(b.release(&[me.clone()], &t, &Unlock::Key, None, NOW + 9).is_err());
+        assert_eq!(b.release(&[me.clone()], &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
+        assert!(b.release(&[me.clone()], &t, &Unlock::Refund, None, NOW + 10).is_err());
 
         let secret = b"open sesame";
         let h = Template::Hashlock { to: me.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 };
         let n = locked(&b, &other, &h, &me, 50_000);
         let claim = |p: &[u8]| Unlock::Claim { preimage: hex::encode(p) };
-        assert_eq!(b.release(&me, &n, &claim(secret), None, NOW), Ok(50_000));
-        assert!(b.release(&me, &n, &claim(b"wrong"), None, NOW).is_err());
-        assert!(b.release(&me, &n, &claim(secret), None, NOW + 10).is_err());
-        assert!(b.release(&me, &n, &Unlock::Refund, None, NOW + 10).is_err());
+        assert_eq!(b.release(&[me.clone()], &n, &claim(secret), None, NOW), Ok(50_000));
+        assert!(b.release(&[me.clone()], &n, &claim(b"wrong"), None, NOW).is_err());
+        assert!(b.release(&[me.clone()], &n, &claim(secret), None, NOW + 10).is_err());
+        assert!(b.release(&[me.clone()], &n, &Unlock::Refund, None, NOW + 10).is_err());
         let back = locked(&b, &me, &Template::Hashlock { to: other.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.concerns(&me, &back) && b.release(&me, &back, &claim(secret), None, NOW).is_err());
-        assert_eq!(b.release(&me, &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
+        assert!(b.concerns(&[me.clone()], &back) && b.release(&[me.clone()], &back, &claim(secret), None, NOW).is_err());
+        assert_eq!(b.release(&[me.clone()], &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
 
         let a = Action::Release { note: n.id, how: claim(secret), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 50_000, ..plan(&a, &[], 0) }).unwrap();
@@ -488,20 +512,20 @@ mod tests {
         let (b, s, me, other) = world();
         let t = Template::Allowance { to: me.clone(), limit: 10_000, period_ms: 60_000, revocable: false, expires_at_ms: None, payees: vec![] };
         let n = locked(&b, &other, &t, &me, 50_000);
-        assert!(b.concerns(&me, &n));
+        assert!(b.concerns(&[me.clone()], &n));
         let draw = |v| Unlock::Draw { amount: v };
-        assert!(b.release(&me, &n, &draw(10_001), None, NOW).is_err() && b.release(&me, &n, &draw(10), None, NOW - 1).is_err());
-        assert_eq!(b.release(&me, &n, &draw(6_000), None, NOW), Ok(6_000));
+        assert!(b.release(&[me.clone()], &n, &draw(10_001), None, NOW).is_err() && b.release(&[me.clone()], &n, &draw(10), None, NOW - 1).is_err());
+        assert_eq!(b.release(&[me.clone()], &n, &draw(6_000), None, NOW), Ok(6_000));
         let a = Action::Release { note: n.id, how: draw(6_000), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 6_000, ..plan(&a, &[], 0) }).unwrap();
         let tx = Tx::from_bytes(&x.bytes).unwrap();
         assert_eq!((tx.outputs[1].value.micro(), tx.outputs[0].value.micro()), (5_000, 44_000));
         assert_eq!(text(tx.outputs[0].owner), other);
         let rest = NoteFact { value: 44_000, lock: Some(hex::encode(tx.outputs[0].lock.as_ref().unwrap().to_bytes())), ..n.clone() };
-        assert!(b.release(&me, &rest, &draw(4_001), None, NOW).is_err());
-        assert_eq!(b.release(&me, &rest, &draw(4_000), None, NOW), Ok(4_000));
-        assert_eq!(b.release(&me, &rest, &draw(10_000), None, NOW + 60_000), Ok(10_000));
-        assert!(b.release(&other, &NoteFact { owner: None, ..rest }, &Unlock::Key, None, NOW).is_err(), "not revocable");
+        assert!(b.release(&[me.clone()], &rest, &draw(4_001), None, NOW).is_err());
+        assert_eq!(b.release(&[me.clone()], &rest, &draw(4_000), None, NOW), Ok(4_000));
+        assert_eq!(b.release(&[me.clone()], &rest, &draw(10_000), None, NOW + 60_000), Ok(10_000));
+        assert!(b.release(&[other.clone()], &NoteFact { owner: None, ..rest }, &Unlock::Key, None, NOW).is_err(), "not revocable");
     }
 
     #[test]
@@ -512,7 +536,7 @@ mod tests {
         let t = Template::MultiKey { needed: 2, members: vec![me.clone(), other.clone(), t3.clone()] };
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
-        assert!(b.concerns(&me, &n) && b.release(&me, &n, &Unlock::Key, None, NOW).is_err());
+        assert!(b.concerns(&[me.clone()], &n) && b.release(&[me.clone()], &n, &Unlock::Key, None, NOW).is_err());
         let one = b.shared_start(&s, &n, &t3).unwrap();
         let v = b.shared_view(&n, &shared_parse(&one).unwrap()).unwrap();
         assert_eq!((v.to.as_str(), v.receives, v.complete, v.signed_by.len()), (t3.as_str(), 49_000, false, 1));

@@ -19,7 +19,6 @@ use p3_commit::ExtensionMmcs;
 use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
 use p3_field::PrimeCharacteristicRing;
 use p3_fri::HidingFriPcs;
-use p3_matrix::bitrev::BitReversibleMatrix;
 use p3_matrix::dense::RowMajorMatrix;
 use p3_matrix::Matrix;
 use p3_merkle_tree::{MerkleCap, MerkleTreeHidingMmcs};
@@ -459,13 +458,13 @@ fn write_vectors() {
                 p.opening_proof.0[1][0][0].pop();
             }),
         ),
+        // The whole shape comes before any challenge.
         (
-            "unused batch witness not zero",
-            Box::new(|p| p.opening_proof.1.batch_pow_witness = F::ONE),
-        ),
-        (
-            "unused fold witness not zero",
-            Box::new(|p| p.opening_proof.1.commit_pow_witnesses[1] = F::ONE),
+            "one opened row missing and the batch witness wrong",
+            Box::new(|p| {
+                p.opening_proof.1.input_openings[1].opened_values.pop();
+                p.opening_proof.1.batch_pow_witness += F::ONE;
+            }),
         ),
         (
             "unused point witness not zero",
@@ -490,7 +489,7 @@ fn write_vectors() {
             }),
         ),
         (
-            "27 fold openings",
+            "one fold opening missing",
             Box::new(|p| {
                 p.opening_proof.1.commit_phase_openings[0]
                     .sibling_values
@@ -516,7 +515,7 @@ fn write_vectors() {
             }),
         ),
         (
-            "27 opened rows",
+            "one opened row missing",
             Box::new(|p| {
                 p.opening_proof.1.input_openings[1].opened_values.pop();
             }),
@@ -542,7 +541,7 @@ fn write_vectors() {
             }),
         ),
         (
-            "27 salts",
+            "one salt missing",
             Box::new(|p| {
                 p.opening_proof.1.input_openings[0].opening_proof.0.pop();
             }),
@@ -595,7 +594,19 @@ fn write_vectors() {
             "HEIGHT",
         );
     }
-    // Whatever the challenges depend on moves the grinding check.
+    // Whatever the challenges depend on moves the next grinding check.
+    put(
+        "batch witness",
+        None,
+        edit(&|p| p.opening_proof.1.batch_pow_witness += F::ONE),
+        "GRINDING",
+    );
+    put(
+        "second fold witness",
+        None,
+        edit(&|p| p.opening_proof.1.commit_pow_witnesses[1] += F::ONE),
+        "GRINDING",
+    );
     put(
         "query witness",
         None,
@@ -725,6 +736,7 @@ fn write_vectors() {
         lock: None,
     };
     let tx = shield(
+        &me,
         &terms,
         vec![input],
         vec![out],

@@ -7,12 +7,14 @@ use crate::model::*;
 use crate::pool::{self, FeedItem, Record};
 use crate::bhram::Bhram;
 use bhram_core::{Address, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Payload, Tx, TxKind};
-use bhram_ledger::{Genesis, ModuleId, ModuleProof, NoteProof, ValidatorSet};
+use bhram_ledger::{Genesis, ModuleId, ModuleProof, NoteProof, RecoveryProof, ValidatorSet};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 const PAGE: usize = 200;
+/// Blocks a proof may be older than the newest block.
+const MAX_LAG: u64 = 5;
 /// A wallet with more notes or transactions than this needs its own node.
 const MAX_ITEMS: usize = 200_000;
 const MAX_BODY: usize = 24 * 1024 * 1024;
@@ -23,7 +25,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
 #[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64 }
 #[derive(Deserialize)] struct RawJ { raw: String }
-#[derive(Deserialize)] struct BlockJ { raw: String, commit: String }
+#[derive(Deserialize)] struct BlockJ { raw: String, #[serde(default)] commit: Option<String> }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
 #[derive(Deserialize)] struct OfflineAccountJ { lots: Vec<Id> }
 #[derive(Deserialize)] struct FlagsJ { flags: Vec<FlagJ> }
@@ -35,7 +37,8 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash }
 #[derive(Deserialize)] struct HistoryJ { items: Vec<ItemJ>, next: Option<String> }
 #[derive(Deserialize)] struct ItemJ { kind: String, id: Id, height: u64 }
 #[derive(Deserialize)] struct PositionsJ { positions: Vec<PositionJ>, faucet_turns: u64 }
-#[derive(Deserialize)] struct PositionJ { id: Id, kind: PositionKind, amount: Micro, #[serde(default)] ready_ms: Option<u64> }
+#[derive(Deserialize)] struct PositionJ { id: Id, kind: PositionKind, amount: Micro, #[serde(default)] ready_ms: Option<u64>, #[serde(default)] chain: Option<ChainJ> }
+#[derive(Deserialize)] struct ChainJ { number: u32, first_height: u64 }
 #[derive(Deserialize)] struct SubmittedJ { state: String, reason: Option<String> }
 
 /// Decimal string of micro units.
@@ -104,6 +107,10 @@ impl<N: Node> HttpChain<N> {
         }
         let mut with: Vec<OwnerCommit> = tx.outputs.iter().map(|o| o.owner).chain(tx.signer_commits())
             .filter(|c| *c != me).collect();
+        if let Payload::Recover(r) = &tx.payload {
+            // The owner this wallet is told about is the other side.
+            with = vec![if r.new_owner == me { r.owner() } else { r.new_owner }];
+        }
         with.sort();
         with.dedup();
         TxFact { id: Id(hash.0), height, time_ms, kind: match tx.kind() {
@@ -111,6 +118,10 @@ impl<N: Node> HttpChain<N> {
                 TxKind::Module(bhram_private::UNSHIELD) => "private_out".into(),
                 // Offline cash and zones name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
+                TxKind::Recover => match &tx.payload {
+                    Payload::Recover(r) if r.new_owner == me => TAKES,
+                    _ => "recovery_of_this_wallet",
+                }.into(),
                 k => format!("{k:?}").to_lowercase(),
             }, spent, created,
             received: 0, sent: 0, private_received: 0, private_sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
@@ -118,9 +129,13 @@ impl<N: Node> HttpChain<N> {
 }
 
 impl<N: Node> Blocks for HttpChain<N> {
-    async fn block(&self, height: u64) -> Result<(Vec<u8>, Vec<u8>)> {
+    async fn block(&self, height: u64) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
         let b: BlockJ = self.get(&format!("/v1/block/{height}")).await?;
-        Ok((unhex(&b.raw)?, unhex(&b.commit)?))
+        Ok((unhex(&b.raw)?, b.commit.as_deref().map(unhex).transpose()?))
+    }
+    async fn block_proof(&self, height: u64) -> Result<(u64, Vec<u8>)> {
+        let p: ProofJ = self.get(&format!("/v1/block/{height}/proof")).await?;
+        Ok((p.height, unhex(&p.raw)?))
     }
     async fn validators(&self, height: u64) -> Result<Vec<u8>> {
         unhex(&self.get::<RawJ>(&format!("/v1/validators?height={height}")).await?.raw)
@@ -226,7 +241,8 @@ impl<N: Node> Chain for HttpChain<N> {
 
     async fn positions(&self, address: &str) -> Result<Vec<Position>> {
         Ok(self.positions_raw(address).await?.positions.into_iter().map(|p|
-            Position { id: p.id, kind: p.kind, amount: p.amount.0, ready_ms: p.ready_ms }).collect())
+            Position { id: p.id, kind: p.kind, amount: p.amount.0, ready_ms: p.ready_ms, owner: None,
+                leads: p.chain.map(|c| (c.number, c.first_height)) }).collect())
     }
     async fn faucet_turn(&self, address: &str) -> Result<u64> { Ok(self.positions_raw(address).await?.faucet_turns) }
 
@@ -247,6 +263,20 @@ impl<N: Node> Chain for HttpChain<N> {
             Err(WalletError::Node { code, message }) => Submitted::Rejected { code, message },
             Err(_) => Submitted::NoAnswer,
         }
+    }
+
+    async fn recovery(&self, trust: &mut String, address: &str) -> Result<Option<Takeover>> {
+        let who = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
+        let p: ProofJ = self.get(&format!("/v1/address/{address}/recovery")).await?;
+        let proof = RecoveryProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+        // An old block would hide a recovery that started since.
+        if p.height < self.tip(trust).await?.0.saturating_sub(MAX_LAG) { return Err(bad("an old proof about a recovery")); }
+        let mut l = Light::load(self.genesis, trust);
+        let root = l.block(self, p.height).await?.header.state_root;
+        *trust = l.save();
+        if proof.owner != who { return Err(bad("a proof about another wallet")); }
+        let r = proof.verify(&root).map_err(|_| bad("a proof that proves nothing"))?;
+        Ok(r.map(|r| Takeover { new_owner: Address(r.new_owner).to_string(), at_ms: r.at_ms }))
     }
 
     async fn pool_record(&self, trust: &mut String) -> Result<Option<Record>> {

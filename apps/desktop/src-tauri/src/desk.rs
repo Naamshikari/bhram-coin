@@ -40,6 +40,8 @@ pub enum Act {
     Register,
     Note { amount: String },
     Settle { id: String },
+    Collect { from: String },
+    StopRecovery,
 }
 
 /// Words that were shown and are not a wallet yet.
@@ -54,6 +56,7 @@ pub struct Desk<C> {
     wallet: Wallet<Files, C, Bhram, SystemClock>,
     fresh: Option<Fresh>,
     private_problem: Option<String>,
+    recovery_problem: Option<String>,
     /// As of the last look at the chain or at this device's notes.
     offline: Option<OfflineView>,
     account: Option<bhram_wallet::offline::OfflineAccount>,
@@ -100,7 +103,7 @@ fn id(text: &str) -> Answer<Id> {
 
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, offline: None, account: None }
+        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -214,6 +217,7 @@ impl<C: Chain> Desk<C> {
         self.offline = None;
         self.account = None;
         self.private_problem = None;
+        self.recovery_problem = None;
         self.wallet.lock();
         self.fresh = None;
     }
@@ -295,7 +299,7 @@ impl<C: Chain> Desk<C> {
             Act::Unstake { position } => Action::Unstake { position: id(position)? },
             Act::Withdraw { position } => Action::Withdraw { position: id(position)? },
             Act::Bond { amount } => Action::Bond { amount: Self::money(amount)? },
-            Act::Unbond => Action::Unbond { amount: self.wallet.balance().map_err(say)?.bonded },
+            Act::Unbond => Action::Unbond { amount: self.wallet.balance().map_err(say)?.bonded, position: None },
             Act::Lock { to, amount, until_ms } => {
                 let to = if to.trim().is_empty() { self.address()? } else { self.recipient(to)?.address };
                 Action::LockUp {
@@ -353,16 +357,28 @@ impl<C: Chain> Desk<C> {
             Act::Register => Action::OfflineRegister { evidence: None },
             Act::Note { amount } => Action::OfflineMake { amount: Self::money(amount)? },
             Act::Settle { id: note } => Action::OfflineClaim { note: id(note)? },
+            Act::Collect { from } => Action::Collect { from: self.recipient(from)?.address },
+            Act::StopRecovery => Action::CancelRecovery {},
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
 
     pub fn prepare(&mut self, act: &Act) -> Answer<Preview> {
         let action = self.action(act)?;
-        let me = self.address()?;
         let p = block_on(self.wallet.prepare(action)).map_err(say)?;
+        self.preview(p)
+    }
+    /// Take over the wallet of these words with its backup key. They are
+    /// used once and never saved.
+    pub fn recover(&mut self, words: &str) -> Answer<Preview> {
+        let p = block_on(self.wallet.prepare_recovery(Secret::from_words(words).map_err(say)?)).map_err(say)?;
+        self.preview(p)
+    }
+    fn preview(&self, p: bhram_wallet::Preview) -> Answer<Preview> {
+        let me = self.address()?;
         let to = match &p.action {
             Action::Send { to, .. } => to.clone(),
+            Action::Recover { from } | Action::Collect { from } => from.clone(),
             _ => String::new(),
         };
         let free = self.wallet.balance().map_err(say)?.available;
@@ -370,7 +386,7 @@ impl<C: Chain> Desk<C> {
         let amount = match (&p.action, p.receives) {
             (Action::Unstake { position }, _) => self
                 .wallet.positions().map_err(say)?.iter().find(|x| x.id == *position).map_or(0, |x| x.amount),
-            (Action::Unbond { amount }, _) => *amount,
+            (Action::Unbond { amount, .. }, _) => *amount,
             (_, 0) => p.amount,
             (_, got) => got,
         };
@@ -408,6 +424,7 @@ impl<C: Chain> Desk<C> {
     pub fn sync(&mut self) -> Result<(), WalletError> {
         let report = block_on(self.wallet.sync())?;
         self.private_problem = report.private_error;
+        self.recovery_problem = report.recovery_error;
         self.offline_sync();
         Ok(())
     }
@@ -435,7 +452,11 @@ impl<C: Chain> Desk<C> {
                 ways.insert(0, Unlock::Draw { amount: available_now });
             }
         }
-        ways.into_iter().find(|w| bhram_wallet::model::Protocol::release(rules, me, n, w, None, now).is_ok())
+        // Also what a recovered wallet may take: its rights are here now.
+        let held = self.wallet.recoveries().unwrap_or_default().into_iter()
+            .filter(|r| r.state == bhram_wallet::RecoveryState::InForce).map(|r| r.address);
+        let holders: Vec<String> = std::iter::once(me.to_string()).chain(held).collect();
+        ways.into_iter().find(|w| bhram_wallet::model::Protocol::release(rules, &holders, n, w, None, now).is_ok())
     }
 
     /// Names the person gave to programs. Only for this computer's screen;
@@ -612,6 +633,12 @@ impl<C: Chain> Desk<C> {
             problem: self.private_problem.clone(),
         });
         v.offline = self.offline.clone();
+        v.recovery = checked.then(|| RecoveryView {
+            wait_ms: bhram_core::params::RECOVERY_WAIT_MS,
+            against: info.taken_over.map(takeover),
+            takes: self.wallet.recoveries().unwrap_or_default().into_iter().map(takeover).collect(),
+            unsure: self.recovery_problem.clone(),
+        });
         v.locks = self.locks(&info.address);
         v.budgets = self.budgets(&info.address);
         let now = SystemClock.now_ms();
@@ -653,13 +680,28 @@ pub fn dark_path(squares: &[Vec<bool>]) -> String {
     path
 }
 
+fn takeover(r: bhram_wallet::RecoveryView) -> Takeover {
+    use bhram_wallet::RecoveryState as S;
+    Takeover {
+        address: r.address,
+        to: r.new_owner,
+        state: match r.state {
+            S::None => TakeState::Nothing,
+            S::Waiting => TakeState::Waiting,
+            S::InForce => TakeState::Done,
+        },
+        ends_ms: r.at_ms,
+        left: Micro(r.left),
+    }
+}
+
 fn own_payment(p: &bhram_wallet::Payment) -> Payment {
     let (kind, amount, other) = match &p.action {
         Action::Send { to, amount, .. } => (Kind::Sent, *amount, to.clone()),
         Action::Stake { amount } => (Kind::Staked, *amount, String::new()),
         Action::Unstake { .. } => (Kind::Unstaked, p.input_total.saturating_sub(p.change + p.fee), String::new()),
         Action::Bond { amount } => (Kind::Bonded, *amount, String::new()),
-        Action::Unbond { amount } => (Kind::Unbonded, *amount, String::new()),
+        Action::Unbond { amount, .. } => (Kind::Unbonded, *amount, String::new()),
         Action::Withdraw { .. } => (Kind::Withdrawn, 0, String::new()),
         Action::Faucet { amount } => (Kind::Faucet, *amount, String::new()),
         Action::LockUp { amount, .. } => (Kind::Locked, *amount, String::new()),
@@ -669,6 +711,9 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::OfflineDeposit { amount } => (Kind::Deposit, *amount, String::new()),
         Action::OfflineMake { amount } => (Kind::Note, *amount, String::new()),
         Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. } | Action::OfflineClaim { .. } | Action::PrivateCombine {} => (Kind::Other, 0, String::new()),
+        Action::Recover { from } => (Kind::Recovery, 0, from.clone()),
+        Action::CancelRecovery {} => (Kind::RecoveryStopped, 0, String::new()),
+        Action::Collect { from } => (Kind::Collected, p.input_total.saturating_sub(p.fee), from.clone()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {

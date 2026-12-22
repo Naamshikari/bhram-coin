@@ -24,7 +24,9 @@ fn up(x: &[u8; 32]) -> [u8; 32] {
 }
 
 /// The secret of one lot. Belongs in the phone's own storage, never in
-/// a backup.
+/// a backup. Keeping the 32 bytes given to [`Ladder::new`] is the way to
+/// store it: the same bytes always give the same ladder. Save them before
+/// the bond is locked; without them the note cannot be paid with.
 pub struct Ladder(Zeroizing<[u8; 32]>);
 
 impl Ladder {

@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Result};
+use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Parent, Result};
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -45,7 +45,10 @@ impl Module for Vault {
         1
     }
     fn kinds(&self) -> &[u8] {
-        &[40, 41, 42]
+        &[40, 41, 42, 43]
+    }
+    fn takes_proof(&self, kind: u8) -> bool {
+        kind == 43
     }
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         Ok(match kind {
@@ -62,6 +65,7 @@ impl Module for Vault {
                     ..Quote::default()
                 }
             }
+            43 => Quote::default(),
             _ => Quote {
                 evidence: true,
                 verify_units: 1,
@@ -270,14 +274,14 @@ fn a_faulty_module_cannot_create_a_coin() {
         .unwrap()
         .members()[0]
         .id;
-    let last = c.blocks.last().map(|b| b.1.clone());
     assert!(c
         .ledger
         .build_block(
             c.ledger.time_ms() + MIN_BLOCK_MS,
             p,
-            c.lottery(&p),
-            last,
+            c.reveal(&p),
+            None,
+            c.parent(),
             &[good]
         )
         .is_err());
@@ -287,7 +291,10 @@ fn a_faulty_module_cannot_create_a_coin() {
     v.fault.store(FORGET, Ordering::Relaxed);
     let tx = deposit(&c, &a, 1_000_000);
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
-    let (after, _) = c.ledger.after_block(&b.unwrap()).unwrap();
+    let (after, _) = c
+        .ledger
+        .after_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
+        .unwrap();
     assert!(matches!(after.audit(), Err(Error::Supply(_))));
 }
 
@@ -380,4 +387,30 @@ fn settings_are_part_of_the_genesis() {
     let big = with(vec![0; MAX_PARAMS_BYTES + 1]);
     assert!(big.validate().is_err());
     assert!(Genesis::from_bytes(&big.to_bytes()).is_err());
+}
+
+/// The proof stands outside the id, so only a kind that asks for one may
+/// carry one, and a kind that asks may not come without.
+#[test]
+fn a_proof_only_where_the_module_wants_one() {
+    use bhram_core::ModuleProof as Proof;
+    let (mut c, _) = chain();
+    let (w, z) = (key(3, 0), key(3, 1));
+    c.fund(&w, 1);
+    c.fund(&z, 1);
+    let no = Error::Module("a proof is missing or not wanted".into());
+    let plain = deposit(&c, &z, 5_000);
+    let mut waste = plain.clone();
+    waste.proof = Proof::Raw(vec![7; 9]);
+    assert_eq!(waste.hash(), plain.hash());
+    assert_eq!(c.why(&waste), no);
+    let bare = c.act(&w, module(43, vec![]), &[], &[]);
+    assert_eq!(c.why(&bare), no);
+    let mut good = bare.clone();
+    good.proof = Proof::Raw(vec![7; 9]);
+    let mut dropped = good.clone();
+    dropped.proof = good.proof.pruned();
+    assert!(matches!(c.why(&dropped), Error::Core(_)));
+    let r = c.block(MIN_BLOCK_MS, &[good, plain]);
+    assert_eq!(r.txs.len(), 2);
 }

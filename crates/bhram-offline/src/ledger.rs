@@ -39,7 +39,9 @@ impl Host for CxHost<'_, '_> {
         self.0.genesis_hash()
     }
     fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.0.signed_by(who)
+        // This very key. The ledger's own `signed_by` would accept an
+        // heir too, and the rules ask about heirs where they mean it.
+        self.0.signers().contains(who)
     }
     fn get(&self, k: &Hash32) -> Option<Vec<u8>> {
         self.0.store().get(k).map(<[u8]>::to_vec)
@@ -63,8 +65,7 @@ impl Host for CxHost<'_, '_> {
         self.0.insurance()
     }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
-        // This version of the ledger has no recovery: nobody has an heir.
-        *who
+        self.0.heir(who)
     }
 }
 

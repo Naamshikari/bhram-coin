@@ -21,5 +21,5 @@ pub mod words;
 
 pub use error::{Result, WalletError};
 pub use model::{Action, Id, Payment, Status, Template, Unlock};
-pub use wallet::{Balance, ImportReport, Info, LockedNote, Presence, Preview, SyncReport, Wallet};
+pub use wallet::{Balance, ImportReport, Info, LockedNote, Presence, Preview, RecoveryState, RecoveryView, SyncReport, Wallet};
 pub use words::{word_list, Secret};

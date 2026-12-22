@@ -5,15 +5,19 @@ use crate::error::{Error, Result};
 use crate::genesis::Genesis;
 use crate::light::{BlockProof, ModuleProof, NoteProof};
 use crate::module::{Module, ModuleId, ModuleState};
+use crate::outside::{outside_day, Source, Tally};
 use crate::params::*;
+use crate::recovery::RecoveryRecord;
 use crate::table::Table;
-use crate::validators::{Member, ValidatorSet};
+use crate::validators::ValidatorSet;
+use bhram_core::chain::{CHAIN_LEN, CHAIN_MAX_GAP};
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root};
 use bhram_core::{
-    Amount, Block, BlockHash, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32,
-    Lock, LotteryKey, LotteryProof, Note, NoteId, OwnerCommit, PublicKeys, Reader, Tx, TxHash,
+    Amount, Block, BlockHash, BlockHeader, ChainPoint, CommitSigs, CoreError, Decode, Encode,
+    GenesisHash, Hash32, LeaderChain, Lock, Note, NoteId, OutsideValue, OwnerCommit, ParentCommit,
+    PublicKeys, Reader, Tx, TxHash,
 };
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
@@ -23,6 +27,7 @@ pub(crate) const STATE_TREE: &str = "state";
 pub(crate) const NOTES_SECTION: usize = 0;
 pub(crate) const MODULES_SECTION: usize = 1;
 pub(crate) const EPOCHS_SECTION: usize = 12;
+pub(crate) const RECOVERIES_SECTION: usize = 13;
 pub(crate) const MODULES_TREE: &str = "state-modules";
 pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
     tagged_hash(
@@ -45,19 +50,89 @@ pub(crate) struct Unbonding {
     pub id: Hash32,
     pub amount: u64,
     pub ready_epoch: u64,
+    pub ready_ms: u64,
+}
+
+/// A registered leader chain and how far it has been shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Leads {
+    pub chain: LeaderChain,
+    pub known: ChainPoint,
+    /// First epoch it counts in.
+    pub from_epoch: u64,
+}
+impl Leads {
+    pub fn new(chain: LeaderChain, from_epoch: u64) -> Self {
+        Self {
+            chain,
+            known: chain.start(),
+            from_epoch,
+        }
+    }
+    pub fn leads(&self, height: u64, epoch: u64) -> bool {
+        epoch >= self.from_epoch && self.chain.position(height).is_some()
+    }
+    /// Hashes between the last element shown and the one for `height`;
+    /// `None` if that one is not new.
+    pub fn gap(&self, height: u64) -> Option<u32> {
+        let p = self.chain.position(height)?;
+        p.checked_sub(self.known.position).filter(|g| *g > 0)
+    }
+}
+impl Encode for Leads {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.chain.encode(o);
+        self.known.encode(o);
+        self.from_epoch.encode(o);
+    }
+}
+impl Decode for Leads {
+    const MAX_BYTES: usize = LeaderChain::MAX_BYTES + ChainPoint::MAX_BYTES + 8;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            chain: Decode::decode(r)?,
+            known: Decode::decode(r)?,
+            from_epoch: r.u64()?,
+        })
+    }
+}
+impl Validator {
+    /// The chain that counts at `height`, and whether it is the next one.
+    pub fn leads_at(&self, height: u64, epoch: u64) -> Option<(&Leads, bool)> {
+        let now = [(Some(&self.chain), false), (self.next_chain.as_ref(), true)];
+        now.into_iter()
+            .filter_map(|(c, next)| Some((c?, next)))
+            .find(|(c, _)| c.leads(height, epoch))
+    }
+    pub fn chain_at(&self, height: u64, epoch: u64) -> bool {
+        self.chain.leads(height, epoch) || self.next_chain.is_some_and(|c| c.leads(height, epoch))
+    }
+}
+
+/// How the signatures under a block's parent are known to be good.
+#[derive(Debug, Clone, Copy)]
+pub enum Parent<'a> {
+    /// Here they are; `None` for block 1. For a block that is only
+    /// proposed.
+    Signed(Option<&'a CommitSigs>),
+    /// The block itself, or a later one, is final: a quorum has checked
+    /// them. The caller has verified that commit and the hashes between.
+    Proven,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Validator {
     pub owner: OwnerCommit,
     pub keys: PublicKeys,
-    pub lottery_key: LotteryKey,
-    pub next_keys: Option<(PublicKeys, LotteryKey)>,
+    pub chain: Leads,
+    /// Continues `chain` without a gap, or replaces one that ran out.
+    pub next_chain: Option<Leads>,
+    pub next_keys: Option<(PublicKeys, Leads)>,
     /// Earlier keys and the last height each was used at.
     pub old_keys: Vec<(u64, PublicKeys)>,
     pub bond: u64,
-    /// The bond when the running epoch began: what the next draw goes
-    /// by, so nobody can shift it after the randomness starts to show.
+    /// The weight it was due when the running epoch began: what the next
+    /// draw goes by, so nobody can shift it once the randomness shows.
     pub settled: u64,
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
@@ -76,8 +151,8 @@ pub(crate) struct Stake {
     pub amount: u64,
     /// First epoch it can answer for.
     pub from_epoch: u64,
-    /// Set once the owner asked for it back.
-    pub ready_epoch: Option<u64>,
+    /// Epoch and time, set once the owner asked for it back.
+    pub ready: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,6 +166,8 @@ pub(crate) struct FaucetUse {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
     pub issued: u64,
+    /// Issued by the emission alone, without test coins.
+    pub minted: u64,
     pub burned: u64,
     pub insurance: u64,
     pub fees: u64,
@@ -133,6 +210,12 @@ pub struct Ledger {
     pub(crate) epoch: u64,
     pub(crate) epoch_ends_ms: u64,
     pub(crate) epoch_first: u64,
+    pub(crate) epoch_opened_ms: u64,
+    /// The minimum bond of this epoch, the one before it was raised, and
+    /// when that was.
+    pub(crate) min_bond: u64,
+    pub(crate) old_min_bond: u64,
+    pub(crate) raised_ms: u64,
     /// Challenge seed: the id of the block that opened this epoch.
     /// Unknown inside that block itself.
     pub(crate) seed: Option<BlockHash>,
@@ -156,6 +239,10 @@ pub struct Ledger {
     /// Seats from the last draw; empty while everybody votes.
     pub(crate) drawn: BTreeMap<OwnerCommit, u64>,
     pub(crate) drawn_day: u64,
+    pub(crate) recoveries: Table<OwnerCommit, RecoveryRecord>,
+    pub(crate) heir_depth: Table<OwnerCommit, u64>,
+    pub(crate) chains_block: u32,
+    pub(crate) tally: Tally,
     /// Set that decided the last block, and the set for the next one.
     pub(crate) last_set: Arc<ValidatorSet>,
     pub(crate) next_set: Arc<ValidatorSet>,
@@ -220,6 +307,8 @@ pub struct Receipt {
 pub struct Supply {
     pub cap: u64,
     pub issued: u64,
+    /// Of that by the emission, not by the test faucet.
+    pub minted: u64,
     pub burned: u64,
     /// Not issued yet.
     pub remaining: u64,
@@ -245,8 +334,18 @@ pub struct ValidatorInfo {
     pub founding: bool,
     pub dormant: bool,
     pub banned: bool,
-    /// (id, amount, epoch from which it can be withdrawn)
-    pub unbonding: Vec<(Hash32, u64, u64)>,
+    /// The leader chain in use or, before that, the first one.
+    pub chain: LeaderChain,
+    pub unbonding: Vec<ReleaseInfo>,
+}
+
+/// Part of a bond on its way out. It can leave once both have passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub id: Hash32,
+    pub amount: u64,
+    pub ready_epoch: u64,
+    pub ready_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,7 +354,8 @@ pub struct StakeInfo {
     pub owner: OwnerCommit,
     pub amount: u64,
     pub from_epoch: u64,
-    pub ready_epoch: Option<u64>,
+    /// Epoch and time from which it can be withdrawn.
+    pub ready: Option<(u64, u64)>,
     pub answered: bool,
 }
 
@@ -278,7 +378,6 @@ impl Ledger {
         let running = check_modules(g, modules)?;
         let mut validators = Table::new();
         let mut key_owner = Table::new();
-        let mut members = Vec::new();
         for v in &g.validators {
             let id = v.keys.commit();
             validators.insert(
@@ -286,7 +385,8 @@ impl Ledger {
                 Validator {
                     owner: v.owner,
                     keys: v.keys.clone(),
-                    lottery_key: v.lottery_key,
+                    chain: Leads::new(v.chain, 0),
+                    next_chain: None,
                     next_keys: None,
                     old_keys: Vec::new(),
                     bond: 0,
@@ -299,16 +399,10 @@ impl Ledger {
                 },
             );
             key_owner.insert(v.keys.commit(), id);
-            members.push(Member {
-                id,
-                keys: v.keys.clone(),
-                lottery: v.lottery_key,
-                weight: MIN_BOND,
-            });
         }
         let genesis_hash = g.hash();
-        let mix = Hash32(tagged_hash("beacon-start", &[&genesis_hash.0]));
-        let set = Arc::new(ValidatorSet::new(members, mix)?);
+        let set = Arc::new(g.first_set()?);
+        let mix = *set.seed();
         let mut l = Self {
             genesis: Arc::new(g.clone()),
             genesis_hash,
@@ -318,6 +412,10 @@ impl Ledger {
             epoch: 0,
             epoch_ends_ms: add(g.time_ms, g.epoch_ms)?,
             epoch_first: 1,
+            epoch_opened_ms: g.time_ms,
+            min_bond: min_bond(0),
+            old_min_bond: 0,
+            raised_ms: 0,
             seed: None,
             totals: Totals::default(),
             notes: Table::new(),
@@ -333,6 +431,10 @@ impl Ledger {
             mix,
             drawn: BTreeMap::new(),
             drawn_day: 0,
+            recoveries: Table::new(),
+            heir_depth: Table::new(),
+            chains_block: 0,
+            tally: Tally::default(),
             last_set: set.clone(),
             next_set: set,
             epoch_bodies: Arc::new(Vec::new()),
@@ -393,6 +495,7 @@ impl Ledger {
         Supply {
             cap: SUPPLY_CAP_MICRO,
             issued: t.issued,
+            minted: self.totals.minted,
             burned: t.burned,
             remaining: SUPPLY_CAP_MICRO.saturating_sub(t.issued),
             in_notes: t.notes,
@@ -430,10 +533,16 @@ impl Ledger {
                 founding: v.founding,
                 dormant: v.dormant,
                 banned: v.banned,
+                chain: v.chain.chain,
                 unbonding: v
                     .unbonding
                     .iter()
-                    .map(|u| (u.id, u.amount, u.ready_epoch))
+                    .map(|u| ReleaseInfo {
+                        id: u.id,
+                        amount: u.amount,
+                        ready_epoch: u.ready_epoch,
+                        ready_ms: u.ready_ms,
+                    })
                     .collect(),
             })
             .collect()
@@ -446,7 +555,7 @@ impl Ledger {
                 owner: s.owner,
                 amount: s.amount,
                 from_epoch: s.from_epoch,
-                ready_epoch: s.ready_epoch,
+                ready: s.ready,
                 answered: self.answered.contains(id),
             })
             .collect()
@@ -459,7 +568,7 @@ impl Ledger {
     /// nothing to answer (not active yet, leaving, or no closed epoch).
     pub fn challenge(&self, stake: &Hash32) -> Option<Challenge> {
         let s = self.stakes.get(stake)?;
-        if s.from_epoch > self.epoch || s.ready_epoch.is_some() {
+        if s.from_epoch > self.epoch || s.ready.is_some() {
             return None;
         }
         // Between blocks the seed may still be the current tip.
@@ -487,6 +596,7 @@ impl Ledger {
         self.module_notes = 0;
         self.free_module_txs = 0;
         self.verify_units = 0;
+        self.chains_block = 0;
     }
 
     fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {
@@ -497,52 +607,115 @@ impl Ledger {
         Ok(())
     }
 
+    /// Is this how the parent became final?
+    fn check_parent(&self, block: &Block, parent: Parent<'_>) -> Result<()> {
+        let Some(kept) = &block.parent_commit else {
+            return match (self.height, parent) {
+                (0, Parent::Proven | Parent::Signed(None)) => Ok(()),
+                _ => Err(Error::Commit("missing or unexpected")),
+            };
+        };
+        if self.height == 0 {
+            return Err(Error::Commit("missing or unexpected"));
+        }
+        if kept.height != self.height || kept.block != self.tip {
+            return Err(Error::Commit("not for the parent"));
+        }
+        match parent {
+            Parent::Signed(Some(sigs)) => {
+                let full = block.check_parent_sigs(sigs)?;
+                self.last_set.verify_commit(&self.genesis_hash, &full)
+            }
+            Parent::Signed(None) => Err(Error::Commit("missing or unexpected")),
+            Parent::Proven => self.last_set.check_signers(kept.signers.iter()),
+        }
+    }
+
+    /// The leader's element, and the outside value if one counts now.
+    fn mix_in(
+        &mut self,
+        time_ms: u64,
+        proposer: &OwnerCommit,
+        reveal: &Hash32,
+        outside: &Option<OutsideValue>,
+    ) -> Result<()> {
+        if self.next_set.get(proposer).is_none() {
+            return Err(Error::Block("proposer is not a validator"));
+        }
+        let height = add(self.height, 1)?;
+        let name = *self
+            .key_owner
+            .get(proposer)
+            .ok_or(Error::UnknownValidator)?;
+        let mut v = self
+            .validators
+            .get(&name)
+            .cloned()
+            .ok_or(Error::UnknownValidator)?;
+        if !v.chain.leads(height, self.epoch) {
+            let next = v.next_chain.take();
+            v.chain = next
+                .filter(|c| c.leads(height, self.epoch))
+                .ok_or(Error::Block("no leader chain for this height"))?;
+        }
+        let c = v.chain;
+        v.chain.known = c
+            .chain
+            .verify(proposer, &c.known, height, reveal)
+            .map_err(|_| Error::Block("leader chain element"))?;
+        self.validators.insert(name, v);
+        self.mix = Hash32(tagged_hash("beacon", &[&self.mix.0, &reveal.0]));
+
+        let Some(o) = outside else { return Ok(()) };
+        let day = self
+            .outside_round(time_ms)
+            .filter(|(source, round, _)| (*source as u8, *round) == (o.source, o.round))
+            .map(|(_, _, day)| day)
+            .ok_or(Error::Block("outside value"))?;
+        let set = self.next_set.clone();
+        if let Some(value) = self.tally.state(*proposer, o.value, day, &set)? {
+            self.mix = Hash32(tagged_hash(
+                "beacon-outside",
+                &[&self.mix.0, &[o.source], &o.round.to_le_bytes(), &value.0],
+            ));
+        }
+        Ok(())
+    }
+
+    /// The outside value a leader may state in a block of this time:
+    /// source, round and the day of the draw it is for.
+    pub fn outside_round(&self, time_ms: u64) -> Option<(Source, u64, u64)> {
+        let source = Source::from_u8(self.genesis.outside)?;
+        let day = outside_day(time_ms, self.genesis.epoch_ms)?;
+        Some((source, source.round_for(day)?, day))
+    }
+
     /// Everything a block does before its transactions.
     fn open_block(
         &mut self,
         time_ms: u64,
-        proposer: &OwnerCommit,
-        lottery: &LotteryProof,
-        last_commit: &Option<Commit>,
+        signers: &[OwnerCommit],
     ) -> Result<(Option<EpochSummary>, Vec<Note>)> {
-        let leader = self
-            .next_set
-            .get(proposer)
-            .ok_or(Error::Block("proposer is not a validator"))?;
-        let value = leader
-            .lottery
-            .verify(&self.lottery_message(), lottery)
-            .map_err(|_| Error::Block("lottery proof"))?;
-        self.mix = Hash32(tagged_hash("beacon", &[&self.mix.0, &value]));
-        match last_commit {
-            None if self.height == 0 => {}
-            Some(c) if self.height > 0 => {
-                if c.height != self.height || c.block != self.tip {
-                    return Err(Error::Commit("not for the parent"));
-                }
-                self.last_set.verify_commit(&self.genesis_hash, c)?;
-                for s in &c.sigs {
-                    let id = self
-                        .key_owner
-                        .get(&s.validator)
-                        .ok_or(Error::UnknownValidator)?;
-                    let n = self.signed.entry(*id).or_insert(0);
-                    *n = add(*n, 1)?;
-                }
-            }
-            _ => return Err(Error::Commit("missing or unexpected")),
+        for s in signers {
+            let id = self.key_owner.get(s).ok_or(Error::UnknownValidator)?;
+            let n = self.signed.entry(*id).or_insert(0);
+            *n = add(*n, 1)?;
         }
         self.seed.get_or_insert(self.tip);
         if self.height > 0 {
             Arc::make_mut(&mut self.epoch_hashes).push(Hash32(self.tip.0));
         }
         self.height = add(self.height, 1)?;
+        let parent_ms = self.time_ms;
         self.time_ms = time_ms;
         self.new_block_limits();
         self.last_set = self.next_set.clone();
-        if time_ms >= self.epoch_ends_ms {
+        // The parent's time decides. A leader that knows its own value
+        // could otherwise pick a timestamp on this or that side of the
+        // boundary, whichever draw it likes better, and nobody would see.
+        if parent_ms >= self.epoch_ends_ms {
             let g = &self.genesis;
-            let whole = time_ms
+            let whole = parent_ms
                 .checked_sub(g.time_ms)
                 .and_then(|t| t.checked_div(g.epoch_ms))
                 .ok_or(Error::Block("timestamp out of bounds"))?;
@@ -568,14 +741,14 @@ impl Ledger {
     }
 
     /// Apply a block completely, or return an error and change nothing.
-    pub fn apply_block(&mut self, block: &Block) -> Result<Receipt> {
-        let (next, receipt) = self.after_block(block)?;
+    pub fn apply_block(&mut self, block: &Block, parent: Parent<'_>) -> Result<Receipt> {
+        let (next, receipt) = self.after_block(block, parent)?;
         *self = next;
         Ok(receipt)
     }
 
     /// The state after a block, without moving to it.
-    pub fn after_block(&self, block: &Block) -> Result<(Ledger, Receipt)> {
+    pub fn after_block(&self, block: &Block, parent: Parent<'_>) -> Result<(Ledger, Receipt)> {
         let h = &block.header;
         if h.genesis != self.genesis_hash {
             return Err(Error::Block("other network"));
@@ -588,9 +761,11 @@ impl Ledger {
         }
         block.check_shape()?;
         self.check_time(h.time_ms, block.txs.is_empty())?;
+        self.check_parent(block, parent)?;
         let mut l = self.clone();
-        let (epoch, module_notes) =
-            l.open_block(h.time_ms, &h.proposer, &h.lottery, &block.last_commit)?;
+        l.mix_in(h.time_ms, &h.proposer, &h.reveal, &h.outside)?;
+        let signers = block.parent_commit.as_ref().map(|c| c.signers.as_slice());
+        let (epoch, module_notes) = l.open_block(h.time_ms, signers.unwrap_or_default())?;
         let mut txs = Vec::with_capacity(block.txs.len());
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
@@ -623,15 +798,18 @@ impl Ledger {
         &self,
         time_ms: u64,
         proposer: OwnerCommit,
-        lottery: LotteryProof,
-        last_commit: Option<Commit>,
+        reveal: Hash32,
+        outside: Option<OutsideValue>,
+        parent_commit: Option<ParentCommit>,
         candidates: &[Tx],
     ) -> Result<(Option<Block>, Vec<(TxHash, Error)>)> {
         let mut l = self.clone();
         let mut refused = Vec::new();
         self.check_time(time_ms, false)?;
-        l.open_block(time_ms, &proposer, &lottery, &last_commit)?;
-        let mut size = Block::body_bytes(&last_commit, &[])
+        l.mix_in(time_ms, &proposer, &reveal, &outside)?;
+        let signers = parent_commit.as_ref().map(|c| c.signers.as_slice());
+        l.open_block(time_ms, signers.unwrap_or_default())?;
+        let mut size = Block::body_bytes(&parent_commit, &[])
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);
         let mut txs = Vec::new();
@@ -655,7 +833,7 @@ impl Ledger {
         if self.check_time(time_ms, txs.is_empty()).is_err() {
             return Ok((None, refused));
         }
-        let body = Block::body_hash(&last_commit, &txs);
+        let body = Block::body_hash(&parent_commit, &txs);
         l.close_block(body)?;
         let header = BlockHeader {
             genesis: self.genesis_hash,
@@ -664,14 +842,16 @@ impl Ledger {
             time_ms,
             proposer,
             body,
+            tx_root: Block::tx_root(&txs),
             state_root: l.root,
             next_validators: l.next_set.hash(),
-            lottery,
+            reveal,
+            outside,
         };
         Ok((
             Some(Block {
                 header,
-                last_commit,
+                parent_commit,
                 txs,
             }),
             refused,
@@ -757,6 +937,8 @@ impl Ledger {
             self.next_set.hash().0,
             tagged_hash("state-bodies", &[&bodies]),
             self.epoch_table.root().0,
+            self.recoveries.root().0,
+            self.heir_depth.root().0,
         ]
     }
 
@@ -765,6 +947,14 @@ impl Ledger {
             .iter_mut()
             .map(|(id, m)| module_leaf(*id, m.bucket, &m.store.0.root()))
             .collect()
+    }
+
+    /// Path from a section of the state to its root, and how many there
+    /// are.
+    pub(crate) fn section_path(&self, index: usize) -> Option<(Vec<Hash32>, u64)> {
+        let sections = self.clone().sections();
+        let path = merkle_path(&sections, index).ok()?;
+        Some((path, sections.len() as u64))
     }
 
     /// Proof, against the state root in the header of the last block,
@@ -791,18 +981,49 @@ impl Ledger {
         })
     }
 
-    /// What the leader of the next block signs with its lottery key. One
-    /// message per height and epoch seed, whatever the round, so a leader
-    /// has one value to give and can only give it or not.
-    pub fn lottery_message(&self) -> [u8; 32] {
-        tagged_hash(
-            "beacon-message",
-            &[
-                &self.genesis_hash.0,
-                &self.next_set.seed().0,
-                &self.height.saturating_add(1).to_le_bytes(),
-            ],
-        )
+    /// The chain from which a validator, by its voting key, shows an
+    /// element if it leads the next block.
+    pub fn leader_chain(&self, key: &OwnerCommit) -> Option<LeaderChain> {
+        let height = self.height.checked_add(1)?;
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let (c, _) = v.leads_at(height, self.epoch)?;
+        // Too long silent: no block of its own until it caught up.
+        c.gap(height)
+            .is_some_and(|g| g <= CHAIN_MAX_GAP)
+            .then_some(c.chain)
+    }
+
+    /// The chain and height a validator should show an element for now
+    /// (`Payload::ChainCatchUp`), before the gap since its last one grows
+    /// too large to check. `None` while there is no need.
+    pub fn catch_up_due(&self, key: &OwnerCommit) -> Option<(LeaderChain, u64)> {
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let (c, _) = v.leads_at(self.height, self.epoch)?;
+        let gap = c.gap(self.height)?;
+        if v.banned || gap <= CHAIN_MAX_GAP / 2 {
+            return None;
+        }
+        let too_far = gap.saturating_sub(CHAIN_MAX_GAP);
+        Some((c.chain, self.height.checked_sub(u64::from(too_far))?))
+    }
+
+    /// The chain a validator should register now: number and first
+    /// height. `None` while there is plenty left or one is waiting.
+    pub fn chain_due(&self, key: &OwnerCommit) -> Option<(u32, u64)> {
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let soon = self.height.checked_add(CHAIN_LEAD_HEIGHTS + 1)?;
+        let left = v.chain.chain.last_height().checked_sub(self.height);
+        if v.banned || v.next_chain.is_some() || left.is_some_and(|l| l > u64::from(CHAIN_LEN) / 2)
+        {
+            return None;
+        }
+        let first = v.chain.chain.last_height().checked_add(1)?.max(soon);
+        Some((v.chain.chain.number.checked_add(1)?, first))
+    }
+
+    /// The least a new validator must bond now.
+    pub fn min_bond(&self) -> u64 {
+        self.min_bond.max(START_BOND)
     }
 
     /// First height a double vote is still punished for. Full commits
@@ -860,6 +1081,10 @@ impl Ledger {
         self.epoch.encode(o);
         self.epoch_ends_ms.encode(o);
         self.epoch_first.encode(o);
+        self.epoch_opened_ms.encode(o);
+        self.min_bond.encode(o);
+        self.old_min_bond.encode(o);
+        self.raised_ms.encode(o);
         put_option(o, &self.seed);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);
@@ -873,6 +1098,8 @@ impl Ledger {
             n.encode(o);
         }
         self.mix.encode(o);
+        self.chains_block.encode(o);
+        self.tally.encode(o);
         self.drawn_day.encode(o);
         (self.drawn.len() as u32).encode(o);
         for (id, n) in &self.drawn {
@@ -945,15 +1172,17 @@ impl Encode for Unbonding {
         self.id.encode(o);
         self.amount.encode(o);
         self.ready_epoch.encode(o);
+        self.ready_ms.encode(o);
     }
 }
 impl Decode for Unbonding {
-    const MAX_BYTES: usize = 48;
+    const MAX_BYTES: usize = 56;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             id: Decode::decode(r)?,
             amount: r.u64()?,
             ready_epoch: r.u64()?,
+            ready_ms: r.u64()?,
         })
     }
 }
@@ -962,17 +1191,22 @@ impl Encode for Stake {
         self.owner.encode(o);
         self.amount.encode(o);
         self.from_epoch.encode(o);
-        put_option(o, &self.ready_epoch);
+        put_option(o, &self.ready.map(|x| x.0));
+        put_option(o, &self.ready.map(|x| x.1));
     }
 }
 impl Decode for Stake {
-    const MAX_BYTES: usize = 64;
+    const MAX_BYTES: usize = 72;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             owner: Decode::decode(r)?,
             amount: r.u64()?,
             from_epoch: r.u64()?,
-            ready_epoch: r.option()?,
+            ready: match (r.option()?, r.option()?) {
+                (Some(epoch), Some(ms)) => Some((epoch, ms)),
+                (None, None) => None,
+                _ => return Err(CoreError::Invalid("release")),
+            },
         })
     }
 }
@@ -995,6 +1229,7 @@ impl Encode for Totals {
     fn encode(&self, o: &mut Vec<u8>) {
         for n in [
             self.issued,
+            self.minted,
             self.burned,
             self.insurance,
             self.fees,
@@ -1008,10 +1243,11 @@ impl Encode for Totals {
     }
 }
 impl Decode for Totals {
-    const MAX_BYTES: usize = 72;
+    const MAX_BYTES: usize = 80;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             issued: r.u64()?,
+            minted: r.u64()?,
             burned: r.u64()?,
             insurance: r.u64()?,
             fees: r.u64()?,
@@ -1040,7 +1276,8 @@ impl Encode for Validator {
     fn encode(&self, o: &mut Vec<u8>) {
         self.owner.encode(o);
         self.keys.encode(o);
-        self.lottery_key.encode(o);
+        self.chain.encode(o);
+        put_option(o, &self.next_chain);
         put_option(o, &self.next_keys.as_ref().map(|k| k.0.clone()));
         put_option(o, &self.next_keys.as_ref().map(|k| k.1));
         let old: Vec<OldKey> = self
@@ -1062,7 +1299,8 @@ impl Decode for Validator {
         let mut v = Self {
             owner: Decode::decode(r)?,
             keys: Decode::decode(r)?,
-            lottery_key: Decode::decode(r)?,
+            chain: Decode::decode(r)?,
+            next_chain: r.option()?,
             next_keys: match (r.option()?, r.option()?) {
                 (Some(a), Some(b)) => Some((a, b)),
                 (None, None) => None,

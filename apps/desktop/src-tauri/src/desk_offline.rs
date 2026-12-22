@@ -162,7 +162,8 @@ impl<C: Chain> Desk<C> {
                     out.with = n.with;
                 }
                 Step::Delivered => out.step = StepKind::Delivered,
-                Step::Noted => {}
+                // Computers cannot measure the distance.
+                Step::Token { .. } | Step::Noted => {}
             }
         }
         if !replies.is_empty() {

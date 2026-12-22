@@ -200,6 +200,7 @@ fn main() {
             commands::wallet_split,
             commands::wallet_backup,
             commands::prepare,
+            commands::recovery_prepare,
             commands::confirm,
             commands::validator_key,
             commands::receive_code,

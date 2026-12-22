@@ -5,8 +5,8 @@ use bhram_core::error::Result;
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::{MAX_BLOCK_BYTES, MAX_VALIDATORS};
 use bhram_core::{
-    Block, BlockHash, Commit, CoreError, Decode, Encode, GenesisHash, HybridSig, OwnerCommit,
-    Reader, Vote,
+    Block, BlockHash, Commit, CommitSigs, CoreError, Decode, Encode, GenesisHash, HybridSig,
+    OwnerCommit, Reader, Vote,
 };
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ pub const MAX_SYNC_BLOCKS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     /// A signed proposal and the block it names.
-    Proposal(Vote, Arc<Block>),
+    Proposal(Vote, Arc<Sealed>),
     /// A prevote or precommit.
     Vote(Vote),
     /// Prevotes by a quorum for one block: lets a peer accept a block
@@ -90,6 +90,47 @@ impl Trace {
     }
 }
 
+/// A proposed block with the signatures that finalised its parent. They
+/// are not part of the block and can be thrown away once it is final.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    pub block: Block,
+    pub sigs: Option<CommitSigs>,
+}
+impl Sealed {
+    pub fn hash(&self) -> BlockHash {
+        self.block.hash()
+    }
+    /// The signatures are the ones the block names, or it has no parent.
+    pub fn fits(&self) -> bool {
+        match (&self.block.parent_commit, &self.sigs) {
+            (None, None) => true,
+            (Some(_), Some(s)) => self.block.check_parent_sigs(s).is_ok(),
+            _ => false,
+        }
+    }
+}
+impl Encode for Sealed {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.block.encode(o);
+        put_option(o, &self.sigs);
+    }
+}
+impl Decode for Sealed {
+    const MAX_BYTES: usize = MAX_BLOCK_BYTES + 1 + CommitSigs::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let s = Self {
+            block: Decode::decode(r)?,
+            sigs: r.option()?,
+        };
+        if s.fits() {
+            Ok(s)
+        } else {
+            Err(CoreError::Rule("not the parent's signatures"))
+        }
+    }
+}
+
 /// Votes of one height, at most one per validator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Votes(pub Vec<Vote>);
@@ -155,7 +196,7 @@ impl Encode for Here {
     }
 }
 impl Decode for Here {
-    const MAX_BYTES: usize = 44 + HybridSig::BYTES;
+    const MAX_BYTES: usize = 44 + HybridSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             height: r.u64()?,
@@ -270,7 +311,7 @@ impl Decode for Msg {
         Ok(match r.u8()? {
             0 => {
                 let v = Vote::decode(r)?;
-                let b = Block::decode(r)?;
+                let b = Sealed::decode(r)?;
                 if v.kind != bhram_core::VoteKind::Proposal || v.block != Some(b.hash()) {
                     return Err(CoreError::Invalid("proposal"));
                 }

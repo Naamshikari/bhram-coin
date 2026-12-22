@@ -69,7 +69,6 @@ fn an_idle_network_makes_only_heartbeats() {
 fn the_set_grows_by_bonding_until_the_founders_leave() {
     let mut p = Plan::calm(4, 400_000);
     p.joiners = 7;
-    p.tx_every_ms = 4_000;
     let r = play(&p).unwrap();
     assert_eq!(r.joined, 7);
     assert!(between(&r, 300_000, 400_000) > 5);

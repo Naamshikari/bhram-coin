@@ -1,7 +1,7 @@
 import { type Settings, type View, call, onView } from "./api.ts";
 import { h, icon, put, show, text } from "./dom.ts";
 import { nodeLine } from "./format.ts";
-import { type Ctx, type Route, type Screen } from "./ui.ts";
+import { type Ctx, type Route, type Screen, button } from "./ui.ts";
 import { earn, validator } from "./screens/earn.ts";
 import { history } from "./screens/history.ts";
 import { budgets } from "./screens/budgets.ts";
@@ -13,7 +13,7 @@ import { offline } from "./screens/offline.ts";
 import { hidden } from "./screens/private.ts";
 import { programs } from "./screens/programs.ts";
 import { receive } from "./screens/receive.ts";
-import { recovery } from "./screens/recovery.ts";
+import { alarm, recovery } from "./screens/recovery.ts";
 import { safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
@@ -40,7 +40,7 @@ let view: View;
 let settings: Settings;
 let route: Route = "home";
 let screen: Screen | null = null;
-let shell: { main: HTMLElement; line: HTMLElement; nav: Map<Route, HTMLButtonElement>; foot: HTMLElement } | null = null;
+let shell: { main: HTMLElement; line: HTMLElement; nav: Map<Route, HTMLButtonElement>; foot: HTMLElement; alarm: HTMLElement; alarmText: HTMLElement } | null = null;
 
 const ctx: Ctx = {
   view: () => view,
@@ -95,13 +95,14 @@ function render(typed?: string): void {
   const lockButton = h("button", { type: "button", class: "side-lock", "aria-label": "Lock", title: "Lock", onclick: () => void lock() },
     icon("lock"), h("span", null, "Lock"));
   const main = h("main", { tabindex: "-1" });
+  const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText, button("Open recovery", "plain", () => go("recovery")));
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
       h("div", { class: "brand" }, h("img", { src: "coin-small.webp", alt: "" }), h("span", null, "BHRAM")),
       h("ul", null, ...items),
       h("div", { class: "side-foot" }, foot, lockButton)),
-    main));
-  shell = { main, line, nav, foot };
+    alarmBox, main));
+  shell = { main, line, nav, foot, alarm: alarmBox, alarmText };
   go(route);
   status();
 }
@@ -109,6 +110,8 @@ function render(typed?: string): void {
 function status(): void {
   if (!shell) return;
   text(shell.line, nodeLine(view.node));
+  text(shell.alarmText, alarm(view));
+  show(shell.alarm, alarm(view) !== "");
   shell.foot.dataset["phase"] = view.node.phase;
 }
 

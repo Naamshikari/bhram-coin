@@ -1,5 +1,5 @@
 //! Bond, claim, settlement, copy, payout: the ledger side.
-use bhram_core::OwnerCommit;
+use bhram_core::{Hash32, OwnerCommit};
 use bhram_offline::module::{self, Call};
 use bhram_offline::testbed::*;
 use bhram_offline::*;
@@ -142,6 +142,18 @@ fn copy_is_caught_flagged_and_paid_by_the_bond() {
     w.wait(3 * HOUR);
     w.redeem(&n.id, &[to_c], Some(claim_sign(&c, &at_c, &n.id)))
         .unwrap();
+    // What a wallet reads out of proven records.
+    let raw = |k: Hash32| w.host.records.get(&k).unwrap().clone();
+    let bytes = raw(module::account_key(&a.owner));
+    assert_eq!(module::account_from(&bytes).unwrap().free, bhr(300));
+    let bytes = raw(module::state_key(&n.id));
+    assert!(module::state_from(&bytes).unwrap().contested);
+    assert!(
+        module::account_from(&bytes).is_err(),
+        "another kind of record"
+    );
+    let bytes = raw(module::device_key(&a.id()));
+    assert_eq!(module::device_from(&bytes).unwrap().owner, a.owner);
     // What a node needs for its index.
     assert_eq!(n.id, module::lot_id(&a.owner, 1));
     assert_eq!(
@@ -682,4 +694,46 @@ fn a_copy_by_a_lost_phone_flags_the_old_name_only() {
     assert!(w.run(&by, &new.owner, &issue(new.owner, new.id())).is_err());
     w.wait(7 * DAY);
     w.run(&by, &new.owner, &issue(new.owner, new.id())).unwrap();
+}
+
+/// The cheat's own names among the "harmed": his second phone, and a
+/// claim paid out to his wallet. They get nothing, and their share does
+/// not go to the others either.
+#[test]
+fn the_flagged_wallet_gets_no_compensation() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 125);
+    w.fund(&a.owner, bhr(25));
+    let second = Phone {
+        owner: a.owner,
+        ..Phone::new(4, false)
+    };
+    let register = Call::Device {
+        owner: a.owner,
+        device: second.id(),
+        evidence: None,
+    };
+    w.run(&[a.owner, second.id()], &a.owner, &register).unwrap();
+    // A stranger's phone, but the money is to go to the cheat's wallet.
+    let helper = Phone {
+        owner: a.owner,
+        ..Phone::new(5, false)
+    };
+    let b = Phone::new(2, false);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(25), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    for (i, p) in [&b, &second, &helper].into_iter().enumerate() {
+        let hop = steal_sign(&a, &start, &n, &n, 1, p.id(), i as u64, now);
+        let at = chain_of(&n, &[hop.clone()], &[]);
+        let claim = claim_sign(p, &at, &n.id);
+        w.redeem(&n.id, &[hop], Some(claim)).unwrap();
+    }
+    w.wait(2 * DAY);
+    // Two notes shared by three claims, and only one of them is paid.
+    let share = bhr(50).micro() / 3;
+    assert_eq!(w.balance(&b.owner), share);
+    assert_eq!(w.balance(&a.owner) + w.balance(&second.id()), 0);
+    assert_eq!(w.host.insurance, bhr(150).micro() - share);
 }
