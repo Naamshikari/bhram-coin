@@ -90,46 +90,98 @@ export interface LockView {
   now: Micro;
 }
 
-/** Parts whose other half is connected. The rest only explain themselves. */
+/** Parts that reach the network from this build. A release cannot be built
+ * while one is false (packaging/build.ts), so nobody meets a dead screen. */
 export interface Ready {
   private: boolean;
   offline: boolean;
-  budgets: boolean;
+  island: boolean;
   zones: boolean;
+  budgets: boolean;
+  safe: boolean;
+  programs: boolean;
+  recovery: boolean;
   nym: boolean;
 }
 
 export interface PrivateView {
   balance: Micro;
+  /** About 2,500 letters: it carries a key that withstands quantum computers. */
   address: string;
-  /** Everything in the pool. Public, so anyone can check it. */
-  pool: Micro;
-  /** Seconds a proof took here last time. null = none made yet. */
-  proofSecs: number | null;
+  /** Why private coins could not be checked, if they could not. */
+  problem: string | null;
 }
 
 export interface OfflineNote {
   id: string;
   amount: Micro;
-  mine: boolean;
-  state: "bonded" | "settling" | "final" | "copied";
-  /** What it is worth now; falls with age. */
-  worth: Micro;
-  /** When it is worth nothing, or when it becomes final. */
-  untilMs: number | null;
+  /** "ready": made here, not given. "given" and "received" speak for themselves. */
+  role: "ready" | "given" | "received";
+  state: "draft" | "bonded" | "settling" | "final" | "refused";
+  with: string | null;
+  usableUntilMs: number;
+  claimBeforeMs: number;
+  settlesMs: number | null;
+  contested: boolean;
 }
 
 export interface OfflineView {
+  /** The deposit exists. Its first payment starts the seven days. */
+  opened: boolean;
+  registered: boolean;
+  free: Micro;
   limit: Micro;
-  /** Bond per coin: 3 with a security chip, 5 without. */
   bondTimes: number;
-  freeBond: Micro;
-  /** A new wallet waits before it can make notes. null = it can. */
-  fromMs: number | null;
-  lastSyncMs: number | null;
-  /** Synced within a day, so other people's notes can be judged. */
-  fresh: boolean;
+  lifeMs: number;
+  fromMs: number;
+  /** Notes can be accepted until then; afterwards go online first. */
+  freshUntilMs: number;
+  flagged: boolean;
   notes: OfflineNote[];
+}
+
+/** What a message from the other device led to. */
+export interface OfflineStep {
+  step: "connected" | "offered" | "accepted" | "refused" | "received" | "delivered" | "joined" | "noted";
+  amount: Micro | null;
+  with: string | null;
+  /** Both screens must show the same six digits. */
+  digits: string | null;
+  claimBeforeMs: number | null;
+  /** The giver's own devices already found this note twice. */
+  warned: boolean;
+  /** Messages for the other device, in order. */
+  reply: Handover[];
+}
+
+export interface IslandView {
+  name: string;
+  balance: Micro;
+  keepers: number;
+  reachable: number;
+  /** Signatures a payment needs. */
+  needed: number;
+}
+
+export interface SafeView {
+  amount: Micro;
+  recovery: string;
+  waitMs: number;
+  leaving: { id: string; amount: Micro; to: string; readyMs: number }[];
+}
+
+export interface ProgramView {
+  id: string;
+  name: string;
+  holds: Micro;
+  about: string;
+  /** Its public state in words, as the program describes itself. */
+  rows: [string, string][];
+}
+
+export interface RecoveryView {
+  waitMs: number;
+  running: { to: string; endsMs: number; mine: boolean } | null;
 }
 
 export interface BudgetView {
@@ -180,6 +232,10 @@ export interface View {
   ready: Ready;
   hidden: PrivateView | null;
   offline: OfflineView | null;
+  island: IslandView | null;
+  safe: SafeView | null;
+  programs: ProgramView[];
+  recovery: RecoveryView | null;
   budgets: BudgetView[];
   zones: ZoneView[];
   update: UpdateView;
@@ -214,13 +270,19 @@ export type Act =
   | { do: "hide"; amount: string }
   | { do: "sendhidden"; to: string; amount: string }
   | { do: "reveal"; amount: string }
-  | { do: "offline"; amount: string }
-  | { do: "takeback"; id: string }
+  | { do: "deposit"; amount: string }
+  | { do: "undeposit"; amount: string }
+  | { do: "register" }
+  | { do: "note"; amount: string }
+  | { do: "settle"; id: string }
+  | { do: "safein"; amount: string; recovery: string }
+  | { do: "safeout"; amount: string; to: string }
+  | { do: "safestop"; id: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
   | { do: "zone"; from: string; to: string; amount: string };
 
-/** What a prepared offline note hands over. */
+/** One message for the other device. No picture when it is too long for one. */
 export interface Handover { text: string; size: number; dark: string }
 
 /** The exact cost. Nothing is signed until this draft is confirmed. */
@@ -262,8 +324,11 @@ export interface Commands {
   wallet_import: { args: { password: string }; result: boolean };
   prepare: { args: { act: Act }; result: Preview };
   confirm: { args: { draft: string }; result: Payment };
-  handover: { args: { id: string }; result: Handover };
-  offline_accept: { args: { text: string }; result: OfflineNote };
+  offline_invite: { args: { amount: string }; result: Handover };
+  offline_message: { args: { text: string }; result: OfflineStep };
+  offline_answer: { args: { yes: boolean }; result: Handover };
+  offline_give: { args: Record<string, never>; result: Handover };
+  offline_stop: { args: Record<string, never>; result: null };
   validator_key: { args: { password: string }; result: null };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };

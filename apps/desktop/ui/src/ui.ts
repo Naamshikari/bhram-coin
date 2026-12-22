@@ -4,7 +4,8 @@ import { h, icon, put, text, uid } from "./dom.ts";
 
 export type Route =
   | "home" | "send" | "receive" | "history" | "earn" | "validator"
-  | "private" | "offline" | "budgets" | "zones" | "node" | "advanced" | "settings";
+  | "private" | "offline" | "island" | "zones" | "budgets" | "safe" | "programs"
+  | "node" | "recovery" | "settings";
 
 export interface Ctx {
   view(): View;
@@ -134,9 +135,19 @@ export function head(title: string, lead?: string): HTMLElement {
   return h("header", { class: "head" }, h("h1", { tabindex: "-1" }, title), lead ? h("p", null, lead) : null);
 }
 
-/** Said on every part whose backend is not connected in this version. */
-export function notReady(what: string): HTMLElement {
-  return h("div", { class: "notice", role: "status" }, h("p", null,
-    h("strong", null, "Not ready in this version. "), what));
+/** Only in builds made while a part is still being connected. Such a build
+ * cannot be packaged for release. */
+export function unconnected(): HTMLElement {
+  return h("div", { class: "notice", role: "status" }, h("p", null, "This part does not reach the network from this build."));
 }
-export const UNREVIEWED = "This part is new and no outside expert has reviewed it yet.";
+
+/** Terms and what they mean, for the promises and limits of a part. */
+export function terms(...rows: [string, ...string[]][]): HTMLElement {
+  return h("dl", { class: "terms" }, ...rows.map(([t, ...p]) => h("div", null, h("dt", null, t), h("dd", null, ...p.map((x) => h("p", null, x))))));
+}
+
+/** Two views of one subject. */
+export function tabs(label: string, items: [Route, string][], at: Route, go: (r: Route) => void): HTMLElement {
+  return h("div", { class: "tabs", role: "group", "aria-label": label }, ...items.map(([r, t]) =>
+    h("button", { type: "button", ...(r === at ? { "aria-current": "page" } : {}), onclick: () => go(r) }, t)));
+}

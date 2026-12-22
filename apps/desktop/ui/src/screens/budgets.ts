@@ -3,7 +3,7 @@
 import { call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, fullDate, short, span } from "../format.ts";
-import { type Ctx, type Screen, UNREVIEWED, amountField, button, dialog, field, head, onEnter, problem } from "../ui.ts";
+import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnter, problem } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
 const DAY = 86_400_000;
@@ -38,7 +38,7 @@ export function budgets(_: Ctx): Screen {
       h("dl", { class: "terms" },
         h("div", null, h("dt", null, "It needs"), h("dd", null, h("p", null, "Its own BHRAM wallet, and your address to find the budget. Never give it your words or password."))),
         h("div", null, h("dt", null, "It can"), h("dd", null, h("p", null, "Pay up to the limit in each period, without asking you first. Unless you name who it may pay, it can pay anyone, itself included."))),
-        h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."), h("p", null, UNREVIEWED))))),
+        h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."))))),
     update(v) {
       const k = JSON.stringify(v.budgets);
       if (k === last) return;

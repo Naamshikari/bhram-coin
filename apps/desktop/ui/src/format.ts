@@ -85,7 +85,7 @@ export function paymentTitle(p: Payment): string {
   switch (p.kind) {
     case "sent": return p.state === "refused" ? "Not sent" : pending ? "Sending" : "Sent";
     case "received": return pending ? "Arriving" : "Received";
-    case "faucet": return pending ? "Test coins on the way" : "Test coins";
+    case "faucet": return pending ? "First coins on the way" : "First coins";
     case "staked": return pending ? "Staking" : "Staked";
     case "unstaked": return pending ? "Unstaking" : "Unstaked";
     case "bonded": return pending ? "Posting bond" : "Bond posted";

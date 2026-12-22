@@ -1,98 +1,158 @@
-// Bonded offline cash (docs/OFFLINE.md). Uses the three words of the plan:
-// Bonded, Settling, Final. It is never called private or copy-proof.
-import { type OfflineNote, call } from "../api.ts";
+// Bonded offline cash (docs/OFFLINE.md). Two people, no internet: each
+// message is a code on one screen, read by the other. Status words are the
+// plan's: Bonded, Settling, Final.
+import { type Act, type Handover, type OfflineNote, type OfflineStep, type View, call } from "../api.ts";
 import { h, put, s, show, text } from "../dom.ts";
-import { amount, fullDate, span, when } from "../format.ts";
-import { type Ctx, type Screen, UNREVIEWED, amountField, button, copy, dialog, facts, head, notReady, onEnter, problem, say } from "../ui.ts";
+import { amount, fullDate, short, span } from "../format.ts";
+import { type Ctx, type Screen, amountField, button, copy, dialog, facts, head, onEnter, problem, tabs, terms, unconnected } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
-const STATE: Record<OfflineNote["state"], string> = { bonded: "Bonded", settling: "Settling", final: "Final", copied: "Copied" };
+const STATE: Record<OfflineNote["state"], string> = { draft: "ready", bonded: "bonded", settling: "settling", final: "final", refused: "refused" };
+const ROLE: Record<OfflineNote["role"], string> = { ready: "Yours to give", given: "Given", received: "Received" };
 
-export function code(size: number, dark: string, label: string): HTMLElement {
-  return h("div", { class: "qr" }, s("svg", { viewBox: `-3 -3 ${size + 6} ${size + 6}`, role: "img", "aria-label": label, "shape-rendering": "crispEdges" },
-    s("path", { d: dark })));
+/** One message to the other device: a picture when it fits, always a text. */
+function message(m: Handover): HTMLElement {
+  return h("div", { class: "message" },
+    m.size ? h("div", { class: "qr" }, s("svg", { viewBox: `-3 -3 ${m.size + 6} ${m.size + 6}`, role: "img", "aria-label": "Message for the other device", "shape-rendering": "crispEdges" },
+      s("path", { d: m.dark }))) : null,
+    h("div", { class: "actions" }, button("Copy message", "plain", () => copy(m.text, "Message copied"))));
 }
 
-async function handOver(n: OfflineNote): Promise<void> {
-  const c = await call("handover", { id: n.id });
-  dialog("Hand over", (close) => [
-    h("p", { class: "big" }, amount(n.worth), h("span", null, " BHRAM")),
-    code(c.size, c.dark, "Offline note to scan"),
-    h("p", { class: "note" }, "Give it to one person only. If the same note reaches two people, your bond is cut and this wallet is marked for good."),
-    h("div", { class: "actions" }, button("Copy as text", "plain", () => copy(c.text, "Note copied")), button("Done", "primary", close)),
-  ]);
+/** The whole exchange in one dialog. The app decides every step; this only
+ * shows it and carries messages. */
+function exchange(side: "receive" | "give"): void {
+  let over = false;
+  dialog(side === "receive" ? "Accept offline cash" : "Give offline cash", (close) => {
+    const bad = problem(), body = h("div", { class: "exchange", "aria-live": "polite" });
+    const done = (line: string): void => { over = true; put(body, h("p", { class: "lead" }, line), h("div", { class: "actions" }, button("Done", "primary", close))); };
+    const next = (lead: string, out: Handover[]): void => {
+      const area = h("textarea", { id: "their-message", rows: "3", spellcheck: "false" });
+      put(body, ...(lead ? [h("p", { class: "lead" }, lead)] : []), ...out.map(message),
+        h("div", { class: "field" }, h("label", { for: "their-message" }, "Their message"), area),
+        h("div", { class: "actions" }, button("Continue", "primary", async () => step(await call("offline_message", { text: area.value })), bad, "Checking")));
+    };
+    const digits = (d: string | null): HTMLElement | null => d ? h("div", null, h("p", null, "Both screens must show the same number:"), h("p", { class: "digits" }, d)) : null;
+    const step = (x: OfflineStep): void => {
+      switch (x.step) {
+        case "joined":
+          put(body, h("p", { class: "big" }, amount(x.amount ?? ""), h("span", null, " BHRAM")), h("p", null, `They ask for this amount. To ${short(x.with ?? "")}`), digits(x.digits), h("div", { class: "actions" },
+            button("Same number, go on", "primary", () => next("Show them this, then take their answer.", x.reply)), button("Stop", "quiet", close)));
+          return;
+        case "connected": return next("Connected. Take their next message.", x.reply);
+        case "offered":
+          put(body, h("p", { class: "big" }, amount(x.amount ?? ""), h("span", null, " BHRAM")), h("p", null, `From ${short(x.with ?? "")}`), digits(x.digits),
+            x.warned ? h("p", { class: "problem", role: "alert" }, "This note has already been found twice. Do not take it.") : null,
+            h("p", { class: "note" }, `Be online before ${fullDate(x.claimBeforeMs ?? 0)}, or it is worth nothing.`),
+            h("div", { class: "actions" },
+              x.warned ? null : button("Same number, accept", "primary", async () => next("Show them this. They then hand the note over.", [await call("offline_answer", { yes: true })]), bad),
+              button("Refuse", x.warned ? "primary" : "quiet", async () => { const m = await call("offline_answer", { yes: false }); put(body, h("p", { class: "lead" }, "Refused. Nothing was taken."), message(m), h("div", { class: "actions" }, button("Done", "primary", close))); }, bad)));
+          return;
+        case "accepted":
+          put(body, h("p", { class: "lead" }, "They are ready to take it."), h("p", null, "Handing over cannot be undone. Give a note to one person only: a second copy costs you the bond and marks this wallet for good."),
+            h("div", { class: "actions" }, button("Hand it over", "primary", async () => next("Show them this. It is the money.", [await call("offline_give", {})]), bad), button("Stop", "quiet", close)));
+          return;
+        case "received":
+          over = true;
+          put(body, h("p", { class: "lead" }, `${amount(x.amount ?? "")} BHRAM is yours, bonded.`), h("p", null, "Show them this receipt. BHRAM settles the note by itself when you are online."), ...x.reply.map(message),
+            h("div", { class: "actions" }, button("Done", "primary", close)));
+          return;
+        case "delivered": return done("They have it.");
+        case "refused": return done("They did not take it. The note is still yours.");
+        case "noted": return next("Take their next message.", x.reply);
+      }
+    };
+    if (side === "receive") {
+      const sum = amountField("Amount you are owed");
+      const go = button("Make a request", "primary", async () => next("Show them this first.", [await call("offline_invite", { amount: sum.input.value })]), bad);
+      put(body, sum.el, h("div", { class: "actions" }, go));
+      onEnter(body, () => body.querySelector<HTMLButtonElement>(".btn.primary") ?? go);
+    } else next("Take the request from their screen.", []);
+    return [body, bad.el];
+  }, () => { if (!over) void call("offline_stop", {}).catch(() => undefined); });
+}
+
+function amountFor(title: string, lead: string, hint: string | undefined, verb: string, act: (a: string) => Act, note: string): void {
+  dialog(title, (close) => {
+    const bad = problem(), sum = amountField("Amount", hint);
+    const go = button("Review", "primary", async () => {
+      const d = await call("prepare", { act: act(sum.input.value) });
+      close(); review(title, d, verb, note);
+    }, bad);
+    const form = h("div", null, h("p", null, lead), sum.el, bad.el, h("div", { class: "actions" }, go));
+    onEnter(form, () => go);
+    return [form];
+  });
 }
 
 export function offline(ctx: Ctx): Screen {
   const el = h("section", { "aria-label": "Offline cash" },
-    head("Offline cash", "Hand coins to someone when neither of you has internet. With internet, send normally: it is safer and final at once."));
-  const limits = h("dl", { class: "terms" },
-    h("div", null, h("dt", null, "The promise"), h("dd", null, h("p", null, "For each note you lock a bond of several times its amount. If you hand the same note to two people, the bond pays them and this wallet is marked for good."))),
-    h("div", null, h("dt", null, "The limit"), h("dd", null, h("p", null, "Any offline note can be copied; the bond only makes it expensive. Someone who hands out six or more copies made on a computer could still gain. From strangers, take only what you can afford to lose."))),
-    h("div", null, h("dt", null, "The clock"), h("dd", null, h("p", null, "A note made on a computer lives for 30 minutes. One from a phone with a security chip keeps its full amount for an hour, then falls to nothing at six hours. Once one of you is online it settles for six hours and is then final."), h("p", null, UNREVIEWED))));
-  if (!ctx.view().ready.offline) {
-    el.append(notReady("Notes cannot be made or accepted yet."), limits);
-    return { el };
-  }
-
-  const v = (): NonNullable<ReturnType<Ctx["view"]>["offline"]> | null => ctx.view().offline;
-  const bad = problem(), list = h("div"), why = h("p", { class: "note", role: "status" });
+    head("Offline cash", "Pay when neither of you has internet. With internet, send normally: it is final at once."),
+    tabs("Ways to pay offline", [["offline", "Two people"], ["island", "Island"]], "offline", ctx.go));
+  const v = (): View["offline"] => ctx.view().offline;
+  const list = h("div"), bad = problem(), body = h("div");
   bad.el.classList.add("free");
-  const make = button("Prepare a note", "primary", () => dialog("Prepare a note", (close) => {
-    const oops = problem(), o = v();
-    const sum = amountField("Amount", o ? `Up to ${amount(o.limit)} BHRAM. ${o.bondTimes} times as much stays locked as your promise until the note is settled.` : undefined);
-    const go = button("Review", "primary", async () => {
-      const d = await call("prepare", { act: { do: "offline", amount: sum.input.value } });
-      close(); review("Prepare a note", d, "Prepare", "Do this while you are online, just before you need it. It lives for 30 minutes from now.");
-    }, oops);
-    const form = h("div", null, sum.el, oops.el, h("div", { class: "actions" }, go));
-    onEnter(form, () => go);
-    return [form];
-  }));
-  const take = button("Accept a note", "plain", () => dialog("Accept a note", (close) => {
-    const oops = problem();
-    const area = h("textarea", { id: "note-in", rows: "4", spellcheck: "false" });
-    return [h("div", { class: "field" }, h("label", { for: "note-in" }, "The note"), area,
-      h("p", { class: "hint" }, "Paste it, or scan it with your phone. Do not hand anything over before this says it is good.")), oops.el,
-    h("div", { class: "actions" }, button("Check and accept", "primary", async () => {
-      const n = await call("offline_accept", { text: area.value });
-      close(); say(`${amount(n.worth)} BHRAM accepted, bonded`);
-    }, oops, "Checking"))];
-  }));
+  if (ctx.view().ready.offline) el.append(body, bad.el);
+  else el.append(unconnected());
+  el.append(h("h2", null, "How safe it is"), terms(
+    ["The promise", "Every note is backed by a bond of several times its amount. If someone hands the same note to two people, the bond pays them and that wallet is marked for good."],
+    ["The limit", "A note can be copied; the bond makes it expensive. Someone who hands out six or more copies made on a computer could still gain. From strangers, take only what you can afford to lose."],
+    ["The clock", "A note made on a computer lives for 30 minutes. One from a phone with a security chip keeps its full amount for an hour, then falls to nothing at six hours. Once one of you is online it settles for six hours and is then final."],
+    ["What is seen", "Offline notes can be linked to the wallets they passed through. For privacy, use private payments."]));
+  let stage = "", last = "";
+  const why = h("p", { class: "note", role: "status" });
+  const give = button("Give", "primary", () => exchange("give"));
+  const take = button("Accept", "plain", () => exchange("receive"));
+  const make = button("Prepare a note", "plain", () => { const o = v(); amountFor("Prepare a note", "Do this while you are online, just before you need it.", o ? `Up to ${amount(o.limit)} BHRAM. ${o.bondTimes} times as much of your deposit backs it until it is settled.` : undefined,
+    "Prepare", (a) => ({ do: "note", amount: a }), o ? `The note lives for ${span(o.lifeMs)} from now.` : ""); });
   const f = facts([
-    ["Free for bonds", () => `${amount(v()?.freeBond ?? "")} BHRAM`],
-    ["Last up to date", () => { const o = v(); return o?.lastSyncMs ? when(o.lastSyncMs) : "Never"; }],
+    ["Deposit not in use", () => `${amount(v()?.free ?? "")} BHRAM`],
+    ["Can accept notes until", () => { const o = v(); return !o ? "—" : o.freshUntilMs > Date.now() ? fullDate(o.freshUntilMs) : "Go online first"; }],
   ]);
-  let last = "";
-  el.append(h("div", { class: "actions first" }, make, take), why, h("h2", null, "Notes"), list, bad.el, h("h2", null, "This computer"), f.el, h("h2", null, "How safe it is"), limits);
+  const more = (): HTMLElement => h("div", { class: "actions" },
+    button("Add to deposit", "plain", () => amountFor("Add to deposit", "A larger deposit backs more notes at once.", undefined, "Add", (a) => ({ do: "deposit", amount: a }), "It stays yours and can be taken out when it backs nothing.")),
+    button("Take out", "quiet", () => amountFor("Take out deposit", "Only what backs no note can leave.", undefined, "Take out", (a) => ({ do: "undeposit", amount: a }), "")));
   return {
     el,
-    update() {
-      const o = v();
-      show(make, o !== null && o.fromMs === null);
-      text(why, !o ? "" : !o.fresh ? "Go online first. This computer has not been up to date for a day, so it could not recognise a known cheat."
-        : o.fromMs !== null ? `New wallets wait seven days before they can make notes. You can from ${fullDate(o.fromMs)}. Accepting works now.` : "");
-      show(take, o?.fresh === true);
+    update(x) {
+      const o = x.offline;
+      if (!x.ready.offline) return;
+      const now = !o ? "none" : o.flagged ? "flagged" : !o.opened ? "closed" : !o.registered ? "device" : "open";
+      if (now !== stage) {
+        stage = now; last = "";
+        if (now === "none") put(body, h("p", { class: "quiet" }, "Waiting for the network. Your notes appear when this computer is up to date."));
+        else if (now === "flagged") put(body, h("div", { class: "notice" }, h("p", null, "This wallet handed out a copy of a note. It cannot make offline notes any more.")), list);
+        else if (now === "closed") put(body, h("p", { class: "quiet" }, "To give offline cash, first put down a deposit. It backs your notes, stays yours, and you can take it out. New wallets wait seven days after that. Accepting works without a deposit."),
+          h("div", { class: "actions" }, button("Put down a deposit", "primary", () => amountFor("Put down a deposit", "It backs the notes you make: five times a note's amount on a computer.", undefined, "Put down", (a) => ({ do: "deposit", amount: a }), "Your seven days start when this is final.")), take), h("h2", null, "Notes"), list);
+        else if (now === "device") put(body, h("p", { class: "quiet" }, "Your deposit is in place. Allow this computer to make notes from it."),
+          h("div", { class: "actions" }, ask("Allow this computer", () => ({ do: "register" }), "Allow", "Only this computer gets a key for offline notes. Your 24 words stay where they are.", bad), take), h("h2", null, "Notes"), list);
+        else put(body, h("div", { class: "actions first" }, give, take, make), why, h("h2", null, "Notes"), list, h("h2", null, "Deposit"), f.el, more());
+      }
+      if (!o) return;
+      const early = o.fromMs > Date.now(), fresh = o.freshUntilMs > Date.now(), ready = o.notes.some((n) => n.role === "ready" && n.state === "draft" && n.usableUntilMs > Date.now());
+      show(give, ready); show(make, !early); show(take, fresh); show(why, early || !fresh);
+      text(why, !fresh ? "Go online first. This computer has not been up to date for a day, so it could not recognise a known cheat."
+        : early ? `You can prepare notes from ${fullDate(o.fromMs)}. New deposits wait seven days.` : "");
       f.update();
-      const key = JSON.stringify([o?.notes, Math.floor(Date.now() / 60_000)]);
+      const key = JSON.stringify([o.notes, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;
       last = key;
-      put(list, o?.notes.length ? h("ul", { class: "locks" }, ...o.notes.map((n) => h("li", null,
-        h("div", null, h("strong", null, `${n.mine ? "To hand over" : "Received"}, ${STATE[n.state].toLowerCase()}`), h("p", { class: n.state === "copied" ? "bad" : "" }, line(n))),
-        h("span", { class: "sum" }, amount(n.worth)),
-        n.mine && n.state === "bonded" ? button("Show", "plain", () => handOver(n), bad) : null,
-        n.mine && n.state === "bonded" ? ask("Take back", () => ({ do: "takeback", id: n.id }), "Take back", "Only if nobody has it. Taking back a note someone holds counts as a second copy.", bad) : null)))
-        : h("p", { class: "quiet" }, "None. Prepare one before you leave."));
+      put(list, o.notes.length ? h("ul", { class: "locks" }, ...o.notes.map((n) => h("li", null,
+        h("div", null, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))),
+        h("span", { class: "sum" }, amount(n.amount)),
+        n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null)))
+        : h("p", { class: "quiet" }, "None."));
     },
   };
 }
 
 function line(n: OfflineNote): string {
-  const left = n.untilMs === null ? "" : span(Math.max(60_000, n.untilMs - Date.now()));
+  const until = (t: number): string => span(Math.max(60_000, t - Date.now()));
+  if (n.contested) return "The same note was given to someone else. The bond pays the people it was given to.";
   switch (n.state) {
-    case "bonded": return n.worth === n.amount ? `Full value now, worth nothing in ${left}` : `Of ${amount(n.amount)}, falling. Worth nothing in ${left}`;
-    case "settling": return `Final in ${left} if no copy turns up`;
-    case "final": return "Yours for good";
-    case "copied": return "The same note was given to someone else. The bond pays you first.";
+    case "draft": return n.usableUntilMs > Date.now() ? `Can be given for ${until(n.usableUntilMs)}` : "Too old to give. Take it back.";
+    case "bonded": return n.role === "given" ? `To ${short(n.with ?? "")}` : `Be online within ${until(n.claimBeforeMs)} to keep it`;
+    case "settling": return n.settlesMs ? `Final in ${until(n.settlesMs)} if no copy turns up` : "Waiting six hours for a copy to turn up";
+    case "final": return n.role === "given" ? `To ${short(n.with ?? "")}` : "In your balance";
+    case "refused": return "Worth nothing";
   }
 }

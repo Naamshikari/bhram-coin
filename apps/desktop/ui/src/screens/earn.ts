@@ -107,7 +107,7 @@ export function validator(ctx: Ctx): Screen {
       h("div", null, h("dt", null, "The bond"), h("dd", null, h("p", null, "You lock coins as a promise to follow the rules. You cannot spend them while you validate."), wait)),
       h("div", null, h("dt", null, "The risk"), h("dd", null, h("p", null, "If your validator approves two different versions of the same block, the network destroys the bond. This happens by accident when the same wallet runs on two computers. The rest of your balance is never touched."))),
       h("div", null, h("dt", null, "Being online"), h("dd", null, h("p", null, "Your computer must stay on, awake and connected. While it is off you earn nothing, and if a third of all validators are off, nobody's payments are approved."))),
-      h("div", null, h("dt", null, "The reward"), h("dd", null, h("p", null, "Validators share 80% of each round's new coins and 40% of fees, by how many approvals they signed. On this test network the coins have no value.")))),
+      h("div", null, h("dt", null, "The reward"), h("dd", null, h("p", null, "Validators share 80% of each round's new coins and 40% of fees, by how many approvals they signed.")))),
     status, bad.el, h("div", { class: "actions" }, setup, join, leave, button("Back", "quiet", () => ctx.go("earn")))),
     update(x) {
       const val = x.validator;

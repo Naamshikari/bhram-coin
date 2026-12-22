@@ -15,6 +15,7 @@ const toReview = async (p: Page): Promise<void> => {
 };
 const sent = async (p: Page): Promise<void> => { await toReview(p); await btn(p, "Send 40 BHRAM"); await p.getByRole("button", { name: "Done" }).or(p.getByRole("button", { name: "Try again" })).waitFor(); };
 const O = "wallet=open&pays=1";
+const A = `${O}&all=1`;
 const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["01-welcome", ""],
   ["02-words", "", (p) => btn(p, "Create a wallet")],
@@ -36,16 +37,19 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["42-bond", `${O}&here=1`, async (p) => { await nav("Earn")(p); await btn(p, "Learn more"); await btn(p, "Post a bond"); }],
   ["43-stake-review", O, async (p) => { await nav("Earn")(p); await btn(p, "Stake"); await p.getByLabel("Amount").fill("250"); await btn(p, "Review"); await p.getByText("Left to spend after").waitFor(); }],
   ["17-pending-details", O, async (p) => { await p.locator(".pay.pending").click(); }],
-  ["50-node", O, nav("Node")], ["51-node-syncing", `${O}&node=syncing`, nav("Node")], ["52-node-alone", "wallet=open&node=alone&net=none", nav("Node")],
-  ["80-private", `${O}&all=1`, nav("Private")], ["81-private-not-ready", O, nav("Private")],
-  ["82-offline", `${O}&all=1`, nav("Offline cash")], ["83-offline-stale", `${O}&all=1&fresh=0`, nav("Offline cash")], ["84-offline-not-ready", O, nav("Offline cash")],
-  ["85-hand-over", `${O}&all=1`, async (p) => { await nav("Offline cash")(p); await btn(p, "Show"); await p.getByText("one person only").waitFor(); }],
-  ["86-budgets", `${O}&all=1`, nav("Budgets")], ["87-new-budget", `${O}&all=1`, async (p) => { await nav("Budgets")(p); await btn(p, "New budget"); }],
-  ["88-zones", `${O}&all=1`, nav("Zones")], ["89-move", `${O}&all=1`, async (p) => { await nav("Zones")(p); await btn(p, "Move coins"); }],
-  ["60-advanced", O, nav("Advanced")], ["70-settings", O, nav("Settings")],
+  ["50-node", O, nav("Network")], ["51-node-syncing", `${O}&node=syncing`, nav("Network")], ["52-node-alone", "wallet=open&node=alone&net=none", nav("Network")],
+  ["80-private", A, nav("Private")],
+  ["82-offline", A, nav("Offline cash")], ["83-offline-stale", `${A}&fresh=0`, nav("Offline cash")], ["84-offline-deposit", `${A}&deposit=0`, nav("Offline cash")],
+  ["85-offline-give", A, async (p) => { await nav("Offline cash")(p); await btn(p, "Give"); await p.getByLabel("Their message").fill("bhrn1request"); await btn(p, "Continue"); await p.getByText("481 906").waitFor(); }],
+  ["86-offline-accept", A, async (p) => { await nav("Offline cash")(p); await btn(p, "Accept"); await p.getByLabel("Amount you are owed").fill("20"); await btn(p, "Make a request"); await p.getByText("Show them this first.").waitFor(); }],
+  ["87-island", A, async (p) => { await nav("Offline cash")(p); await btn(p, "Island"); }],
+  ["88-zones", A, nav("Zones")], ["89-zones-move", A, async (p) => { await nav("Zones")(p); await btn(p, "Move coins"); }],
+  ["90-budgets", A, nav("Budgets")], ["91-new-budget", A, async (p) => { await nav("Budgets")(p); await btn(p, "New budget"); }],
+  ["92-safe", A, nav("Safe")], ["93-programs", A, nav("Programs")],
+  ["94-recovery", A, async (p) => { await nav("Settings")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); }],
   ["73-settings-tor", O, async (p) => { await nav("Settings")(p); await p.getByLabel("Connection").selectOption("tor"); await p.getByLabel("Node to ask").waitFor(); }],
   ["74-settings-end", O, async (p) => { await nav("Settings")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
-  ["53-node-end", O, async (p) => { await nav("Node")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
+  ["53-node-end", O, async (p) => { await nav("Network")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
   ["19-home-no-network", "wallet=open&node=nonet&balance=none&net=none"],
   ["18-home-stalled", `${O}&node=stalled`],
   ["71-reveal", O, async (p) => { await nav("Settings")(p); await btn(p, "Show"); await p.getByLabel("Password", { exact: true }).fill("x"); await btn(p, "Show words"); await p.getByText("two minutes").waitFor(); }],

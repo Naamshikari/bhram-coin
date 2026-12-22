@@ -2,15 +2,18 @@ import { type Settings, type View, call, onView } from "./api.ts";
 import { h, icon, put, show, text } from "./dom.ts";
 import { nodeLine } from "./format.ts";
 import { type Ctx, type Route, type Screen } from "./ui.ts";
-import { advanced } from "./screens/advanced.ts";
 import { earn, validator } from "./screens/earn.ts";
 import { history } from "./screens/history.ts";
 import { budgets } from "./screens/budgets.ts";
 import { home } from "./screens/home.ts";
+import { island } from "./screens/island.ts";
 import { node } from "./screens/node.ts";
 import { offline } from "./screens/offline.ts";
 import { hidden } from "./screens/private.ts";
+import { programs } from "./screens/programs.ts";
 import { receive } from "./screens/receive.ts";
+import { recovery } from "./screens/recovery.ts";
+import { safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
@@ -18,11 +21,17 @@ import { zones } from "./screens/zones.ts";
 
 const NAV: [Route, string][] = [
   ["home", "Home"], ["send", "Send"], ["receive", "Receive"], ["history", "History"],
-  ["private", "Private"], ["offline", "Offline cash"], ["budgets", "Budgets"], ["zones", "Zones"],
-  ["earn", "Earn"], ["node", "Node"], ["advanced", "Advanced"], ["settings", "Settings"],
+  ["private", "Private"], ["offline", "Offline cash"], ["zones", "Zones"],
+  ["budgets", "Budgets"], ["safe", "Safe"], ["programs", "Programs"],
+  ["earn", "Earn"], ["node", "Network"], ["settings", "Settings"],
 ];
+/** The first of each group. */
+const GROUPS = new Set<Route>(["private", "budgets", "earn"]);
+/** Pages that belong to another entry of the list. */
+const UNDER: Partial<Record<Route, Route>> = { validator: "earn", island: "offline", recovery: "settings" };
 const SCREENS: Record<Route, (c: Ctx) => Screen> = {
-  home, send, receive, history, private: hidden, offline, budgets, zones, earn, validator, node, advanced, settings: settingsScreen,
+  home, send, receive, history, private: hidden, offline, island, zones, budgets, safe, programs,
+  earn, validator, node, recovery, settings: settingsScreen,
 };
 
 const app = document.getElementById("app") as HTMLElement;
@@ -53,7 +62,7 @@ function go(to: Route): void {
   document.querySelectorAll("dialog").forEach((d) => d.close());
   swap(SCREENS[to](ctx), shell.main);
   shell.main.scrollTop = 0;
-  const current = to === "validator" ? "earn" : to;
+  const current = UNDER[to] ?? to;
   shell.nav.forEach((b, r) => (r === current ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   // Screens that start with a form put the cursor there themselves.
   if (to !== "send") shell.main.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
@@ -69,7 +78,7 @@ function render(): void {
   const items = NAV.map(([r, label]) => {
     const b = h("button", { type: "button", "aria-label": label, title: label, onclick: () => go(r) }, icon(r), h("span", null, label));
     nav.set(r, b);
-    return h("li", { class: r === "private" || r === "earn" || r === "advanced" ? "gap" : "" }, b);
+    return h("li", { class: GROUPS.has(r) ? "gap" : "" }, b);
   });
   const line = h("span");
   const foot = h("button", { type: "button", class: "side-status", onclick: () => go("node") },
@@ -79,10 +88,9 @@ function render(): void {
   const main = h("main", { tabindex: "-1" });
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
-      h("div", { class: "brand" }, h("img", { src: "coin.webp", alt: "" }), h("span", null, "BHRAM")),
+      h("div", { class: "brand" }, h("img", { src: "coin-small.webp", alt: "" }), h("span", null, "BHRAM")),
       h("ul", null, ...items),
-      h("div", { class: "side-foot" }, foot, h("p", null, "Test network, no value"),
-        lockButton)),
+      h("div", { class: "side-foot" }, foot, lockButton)),
     main));
   shell = { main, line, nav, foot };
   go(route);

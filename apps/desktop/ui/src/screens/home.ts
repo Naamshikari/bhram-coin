@@ -13,7 +13,7 @@ export function home(ctx: Ctx): Screen {
   const line = h("p", { class: "coin-line" });
   const notice = h("div", { class: "notice", role: "status" });
   const bad = problem();
-  const test = button("Get test coins", "plain", async () => { await call("faucet", {}); }, bad, "Asking");
+  const test = button("Get first coins", "plain", async () => { await call("faucet", {}); }, bad, "Asking");
   const nothing = h("div", { class: "empty" },
     h("p", null, "Nothing here yet. Share your address to be paid."), h("div", { class: "actions" }, test), bad.el);
   const pays = list(nothing);

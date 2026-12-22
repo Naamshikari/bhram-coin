@@ -65,6 +65,7 @@ export function settings(ctx: Ctx): Screen {
       line("Password", "Protects the wallet file on this computer.", button("Change", "plain", passwordDialog)),
       line("24 words", "The only way to bring this wallet back.", button("Show", "plain", revealDialog)),
       line("Split backup", "The words cut into parts, so no single place holds them all.", button("Make parts", "plain", splitDialog)),
+      line("Recovery", "Take the wallet back with its backup key if the main key is lost or stolen.", button("Open", "plain", () => ctx.go("recovery"))),
       line("Encrypted copy", "A copy of the wallet file. It opens with your password.", button("Save copy", "plain", backupDialog)),
       pick("lock-after", "Lock automatically", "Locks the wallet when you have not used BHRAM for a while.", String(s.lockAfterMinutes),
         [["5", "After 5 minutes"], ["15", "After 15 minutes"], ["60", "After 1 hour"], ["0", "Never"]],
@@ -73,8 +74,8 @@ export function settings(ctx: Ctx): Screen {
       toggle("Start when I sign in", "Opens quietly in the background so your node stays up to date.", s.startAtLogin,
         (on) => save({ startAtLogin: on })).el,
       pick("route", "Connection", "Normal sends your payments through a few other computers first, so it is hard to tell where they began. Tor and Nym also hide your internet address.", s.route,
-        [["direct", "Normal"], ["tor", "Tor"], ["nym", ctx.view().ready.nym ? "Nym" : "Nym (not ready yet)"], ["proxy", "Own proxy"]], async (v) => {
-          if (v === "nym" && !ctx.view().ready.nym) throw new Error("Nym is not ready in this version. Your connection was not changed.");
+        [["direct", "Normal"], ["tor", "Tor"], ["nym", "Nym"], ["proxy", "Own proxy"]], async (v) => {
+          if (v === "nym" && !ctx.view().ready.nym) throw new Error("This build cannot reach Nym. Your connection was not changed.");
           want = v as Settings["route"];
           layout();
           if (want === "direct") await save({ route: want });
@@ -86,7 +87,7 @@ export function settings(ctx: Ctx): Screen {
       h("h2", null, "Updates"),
       h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version} for ${SYSTEM[s.platform]}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
       h("h2", null, "About"),
-      h("p", { class: "quiet" }, "BHRAM is a test network. Its coins have no value, and it has not been reviewed by outside experts yet. Amounts and addresses are public to everyone."),
+      h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().network?.id ?? "not connected"}.`),
       line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); }))),
   };
 }

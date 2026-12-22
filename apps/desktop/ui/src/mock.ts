@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, Commands, Payment, Preview, Settings, View } from "./api.ts";
+import type { Act, Commands, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
 
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
@@ -43,13 +43,19 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
-  ready: { private: all, offline: all, budgets: true, zones: all, nym: all },
-  hidden: all ? { balance: "812250000", address: "bhrp1x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u", pool: "48210000000000", proofSecs: 4 } : null,
-  offline: all ? { limit: "25000000", bondTimes: 5, freeBond: "2400000000", fromMs: null, lastSyncMs: now - 3 * min, fresh: q.get("fresh") !== "0", notes: [
-    { id: "o1", amount: "20000000", mine: true, state: "bonded", worth: "20000000", untilMs: now + 24 * min },
-    { id: "o2", amount: "10000000", mine: false, state: "bonded", worth: "7200000", untilMs: now + 216 * min },
-    { id: "o3", amount: "5000000", mine: false, state: "settling", worth: "5000000", untilMs: now + 290 * min },
-    { id: "o4", amount: "15000000", mine: false, state: "copied", worth: "15000000", untilMs: null }] } : null,
+  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all },
+  hidden: all ? { balance: "812250000", address: "bhrp1" + "x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u".repeat(42), problem: null } : null,
+  offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
+    { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
+    { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 216 * min, settlesMs: null, contested: false },
+    { id: "o3", amount: "5000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 290 * min, contested: false },
+    { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
+  island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
+  safe: all ? { amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ id: "s1", amount: "250000000", to: ADDRESS, readyMs: now + 19 * 60 * min }] } : null,
+  programs: all ? [
+    { id: "p1", name: "Shared flat", holds: "1240000000", about: "Three people pay in; rent leaves on the first of the month.", rows: [["Next payment", "1 January, 900 BHRAM"]] },
+    { id: "p2", name: "Harbour tickets", holds: "88000000", about: "Sells 200 tickets and pays the organiser after the event.", rows: [["Sold", "44 of 200"]] }] : [],
+  recovery: all ? { waitMs: 7 * 1440 * min, running: null } : null,
   budgets: q.get("pays") ? [
     { id: "g1", name: "Travel assistant", to: "bhr1q9x7m2kd4w0s5tz8yvc3hr6nju4eflap2g7qx5kd8w3mz9t4", limit: "50000000", left: "31600000", total: "412000000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, ended: false, payees: 0 },
     { id: "g2", name: "Server costs", to: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", limit: "200000000", left: "8500000", total: "608500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, ended: false, payees: 2 },
@@ -86,7 +92,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", offline: "locked", takeback: "other", budget: "locked", stopbudget: "other", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -115,6 +121,16 @@ const square = (): { size: number; dark: string } => {
     }
     return { size: 41, dark };
 };
+const step = (text: string): OfflineStep => {
+  const base = { amount: "20000000", with: OTHER, digits: "481 906", claimBeforeMs: now + 180 * min, warned: false, reply: [] };
+  if (text.includes("request")) return { ...base, step: "joined", reply: [{ text: "bhrn1hello", ...square() }] };
+  if (text.includes("offer")) return { ...base, step: "offered" };
+  if (text.includes("copy")) return { ...base, step: "offered", warned: true };
+  if (text.includes("answer")) return { ...base, step: "accepted" };
+  if (text.includes("money")) return { ...base, step: "received", reply: [{ text: "bhrn1receipt", ...square() }] };
+  if (text.includes("receipt")) return { ...base, step: "delivered" };
+  throw new Error("This is not a message for this payment. Copy all of it and try again.");
+};
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
   settings_save: (a) => (settings = { ...settings, ...a.change }),
@@ -134,8 +150,11 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
-  handover: () => ({ text: "bhk1q8zr5x0v7m2nd9w4ktc3ysuf6hjgle7pa0qx5rvz8k2mw4n9dty3cs6fu", ...square() }),
-  offline_accept: () => { throw new Error("This note is damaged. Ask for it again."); },
+  offline_invite: () => ({ text: "bhrn1request", ...square() }),
+  offline_message: (a) => step(a.text),
+  offline_answer: () => ({ text: "bhrn1answer", ...square() }),
+  offline_give: () => ({ text: "bhrn1money", size: 0, dark: "" }),
+  offline_stop: () => null,
   receive_code: (a) => {
     if (a.amount.trim()) micro(a.amount);
     const { size, dark } = square();

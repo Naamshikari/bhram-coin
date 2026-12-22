@@ -24,7 +24,7 @@ export function node(ctx: Ctx): Screen {
     ["Validators", () => { const x = net(); return x ? `${count(x.validators)}, more than two thirds approve each block` : "—"; }],
     ["Coins in existence", () => { const x = net(); return x ? `${amount(x.minted)} of ${amount(x.cap)}` : "—"; }],
     ["Destroyed with fees", () => { const x = net(); return x ? amount(x.burned) : "—"; }],
-    ["Network", () => net()?.id ?? "—"],
+    ["Name", () => net()?.id ?? "—"],
   ]);
 
   const bad = problem();
@@ -51,7 +51,7 @@ export function node(ctx: Ctx): Screen {
     h("p", { class: "hint" }, "Give this to a friend so their BHRAM can connect to yours. It says nothing about your wallet.")),
   button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
   return {
-    el: h("section", { "aria-label": "Node" }, head("Node",
+    el: h("section", { "aria-label": "Network" }, head("Network",
       "BHRAM has no central server. This computer checks every block itself and talks to others directly."),
     h("div", { class: "node-top" }, h("div", { class: "ring" }, ring.el, line), mine.el),
     help.el,

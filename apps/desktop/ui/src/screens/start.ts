@@ -13,7 +13,6 @@ function frame(...kids: (Node | null)[]): HTMLElement {
     h("main", { class: "start-body" }, ...kids));
 }
 
-const NOTICE = "This is a test network. Coins have no value.";
 const RULE = "At least 8 characters; longer is safer. It protects the wallet on this computer only and cannot be reset.";
 
 function passwordPair(): { els: HTMLElement[]; read(): string } {
@@ -44,7 +43,7 @@ export function welcome(ctx: Ctx): Screen {
     h("div", { class: "actions stack" },
       button("Create a wallet", "primary", words, bad),
       button("I already have a wallet", "plain", restore)),
-    bad.el, h("p", { class: "note" }, NOTICE));
+    bad.el);
   };
   const bad = problem();
 
@@ -183,7 +182,7 @@ export function unlock(ctx: Ctx): Screen {
       h("div", { class: "actions" }, go, button("Use my 24 words instead", "quiet", () => {
         put(body, ...restoreForm(ctx, locked),
           h("p", { class: "note" }, "The locked wallet file stays on this computer, set aside with today's date."));
-      })), h("p", { class: "note" }, NOTICE));
+      })));
     queueMicrotask(() => pw.input.focus());
   };
   locked();
