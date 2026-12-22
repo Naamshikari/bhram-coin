@@ -8,7 +8,7 @@ name: Private routes
 on:
   push:
     branches: ["ci/**"]
-    paths: ["crates/bhram-privnet/**", ".github/workflows/private-routes.yml"]
+    paths: ["crates/bhram-privnet/**", "crates/bhram-node/**", ".github/workflows/private-routes.yml"]
   workflow_dispatch:
     inputs:
       real:
@@ -42,7 +42,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends tor
           sudo systemctl disable --now tor || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - run: cargo test --locked -p bhram-privnet --features tor,own-mixnet
+      - name: The program on a Tor network and a mixnet of our own
+        run: cargo test --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network,own-mixnet
+      - name: A node that pays by Tor and is visited by Tor
+        run: |
+          cargo build --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network --bin bhram-route --example own-tor
+          cargo test --locked -p bhram-node --features own-network --test route --no-run
+          sh crates/bhram-node/tests/route.sh
 
   build:
     strategy:
@@ -55,6 +61,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
       - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-      - run: cargo build --locked --release -p bhram-privnet --features host,tor,nym
+      - run: cargo build --locked --release --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target
       - if: inputs.real
-        run: cargo run --locked --release -p bhram-privnet --features host,tor,nym --bin bhram-route-check
+        run: target/release/bhram-route check

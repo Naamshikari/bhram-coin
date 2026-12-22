@@ -15,6 +15,7 @@ mod modules;
 mod node;
 mod pool;
 mod private_check;
+mod route;
 mod shared;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
@@ -325,7 +326,7 @@ fn run(cli: Cli) -> Res {
             pass,
         } => init(&dir, genesis.as_deref(), validator, seed, api, &pass),
         Cmd::Run { only, pass } => run_node(&dir, api, &only, &pass),
-        Cmd::Status { json } => status(&client(&dir, api)?, json),
+        Cmd::Status { json } => status(&dir, &client(&dir, api)?, json),
         Cmd::Keys { cmd } => match cmd {
             KeysCmd::Show { pass } => {
                 let s = keys::load(&dir, &pass.source()?).map_err(text)?;
@@ -572,13 +573,13 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
 }
 
 fn client(dir: &Path, api: Option<SocketAddr>) -> Res<Client> {
-    Ok(Client(match api {
+    Ok(Client::new(match api {
         Some(a) => a,
         None => Config::load(dir)?.api.listen,
     }))
 }
 
-fn status(c: &Client, json: bool) -> Res {
+fn status(dir: &Path, c: &Client, json: bool) -> Res {
     let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&s).map_err(text)?);
@@ -590,6 +591,11 @@ fn status(c: &Client, json: bool) -> Res {
     println!("epoch      {}", s.epoch);
     println!("peers      {}", s.peers);
     println!("waiting    {} payments", s.pending_txs);
+    for way in ["tor", "nym"] {
+        if let Ok(at) = std::fs::read_to_string(dir.join(route::FOLDER).join(format!("{way}-address"))) {
+            println!("{way:<10} {at}");
+        }
+    }
     if let Some(p) = s.private_pool_stopped {
         println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
     }

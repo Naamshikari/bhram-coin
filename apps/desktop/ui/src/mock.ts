@@ -77,7 +77,7 @@ const view: View = {
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
-let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
+let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
 
 const heard: [string, (e: { payload: unknown }) => void][] = [];

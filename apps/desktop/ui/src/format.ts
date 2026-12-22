@@ -66,8 +66,8 @@ export function nodeLine(n: NodeView): string {
   switch (n.phase) {
     case "off": return "Not running";
     case "starting": return "Starting";
-    case "looking": return "Looking for other computers";
-    case "alone": return "Not connected to anyone";
+    case "looking": return n.message ?? "Looking for other computers";
+    case "alone": return n.message ?? "Not connected to anyone";
     case "nonet": return "No network chosen";
     case "failed": return "Stopped";
     case "syncing": {

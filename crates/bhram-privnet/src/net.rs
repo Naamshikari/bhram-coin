@@ -34,8 +34,8 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             start: Duration::from_secs(180),
-            dial: Duration::from_secs(60),
-            answer: Duration::from_secs(60),
+            dial: Duration::from_secs(45),
+            answer: Duration::from_secs(45),
             again: Duration::from_secs(5),
             max_answer: 24 * 1024 * 1024,
         }

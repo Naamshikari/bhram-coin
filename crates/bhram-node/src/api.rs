@@ -1,6 +1,7 @@
 //! Answers for the JSON API, from the store and the present state.
 use crate::app::{Detail, Source};
 use crate::modules;
+use crate::route::Out;
 use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
@@ -18,7 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_DEVICES: usize = 100;
 const MAX_LOTS: usize = 1_000;
 
-pub struct NodeApi(pub Arc<Shared>);
+/// The second part says how a payment leaves this node. Visitors get the
+/// normal way: sending theirs on by Tor could go in a circle.
+pub struct NodeApi(pub Arc<Shared>, pub Option<Arc<Out>>);
 
 fn broken(e: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %e, "answering a question failed");
@@ -737,7 +740,16 @@ impl Api for NodeApi {
                 // Sent again: the first try may have been lost.
                 let quiet = s.pool().get(&hash).is_none_or(|e| e.quiet);
                 if let Some(net) = s.net() {
-                    if new || quiet {
+                    if let (true, Some(Out::Private(p))) = (new || quiet, self.1.as_deref()) {
+                        p.send(s, hash, &raw);
+                    } else if new || quiet {
+                        if self.1.as_ref().is_some_and(|o| o.keeps_back(&raw)) {
+                            return Err(ApiError::Unavailable(
+                                "it was first sent through Tor or Nym and waits for that; sending \
+                                 it openly needs your consent"
+                                    .into(),
+                            ));
+                        }
                         if net.submit_tx(&raw).map_err(broken)? {
                             s.feed.handed(hash, 1, true);
                         }

@@ -128,6 +128,28 @@ test("a part that is not connected says so and offers nothing to press", () => o
   assert.equal(await p.getByLabel("Connection").inputValue(), "direct");
 }));
 
+test("Tor asks for a node inside Tor, and going back into the open asks first", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Settings");
+  const way = p.getByLabel("Connection");
+  await way.selectOption("tor");
+  await p.getByText("BHRAM never takes another way by itself").waitFor();
+  assert.equal(await p.getByLabel("Proxy address").isVisible(), false);
+  const onion = `${"b2".repeat(28)}.onion`;
+  await p.getByLabel("Address of the node").fill(onion);
+  await press(p, "Use this connection");
+  await p.getByText("Connecting through Tor").waitFor();
+  await way.selectOption("direct");
+  await p.getByRole("heading", { name: "Use the normal connection?" }).waitFor();
+  await p.getByText("waits until you use Tor again").waitFor();
+  await press(p, "Keep Tor");
+  await p.getByText("Your connection was not changed.").waitFor();
+  assert.equal(await way.inputValue(), "tor");
+  await way.selectOption("direct");
+  await press(p, "Use normal");
+  await p.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await way.inputValue(), "direct");
+}));
+
 test("a note that was copied can only be refused", () => open("wallet=open&pays=1&all=1", async (p) => {
   await go(p, "Offline");
   await p.getByRole("button", { name: "Accept", exact: true }).click();

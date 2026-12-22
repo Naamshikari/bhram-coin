@@ -41,10 +41,20 @@ pub fn program() -> Option<PathBuf> {
     let p = here.parent()?.join(name);
     p.is_file().then_some(p)
 }
+/// The program for Tor and Nym, beside the node's.
+fn route_program(node: &Path) -> Option<PathBuf> {
+    let p = node.with_file_name(if cfg!(windows) { "bhram-route.exe" } else { "bhram-route" });
+    p.is_file().then_some(p)
+}
 
 impl Runner {
     pub fn new(program: PathBuf, dir: PathBuf, port: u16) -> Runner {
         Runner { program, dir, want: port, port, child: None, fails: 0, not_before: None, last_words: None }
+    }
+
+    /// This copy can reach Tor and Nym.
+    pub fn has_route(&self) -> bool {
+        route_program(&self.program).is_some()
     }
 
     pub fn base(&self) -> String {
@@ -57,12 +67,20 @@ impl Runner {
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
         self.port = crate::link::api_port(self.want);
-        crate::link::prepare(&self.program, &self.dir, s, self.port)?;
+        // With Tor or Nym the node itself stays off: it would show this
+        // computer's address to its peers.
+        let (program, args) = if s.hidden() {
+            let p = route_program(&self.program).ok_or("The program for Tor and Nym is missing from this installation. Install BHRAM again.")?;
+            (p, crate::link::prepare_route(&self.dir, s, self.port)?)
+        } else {
+            crate::link::prepare(&self.program, &self.dir, s, self.port)?;
+            (self.program.clone(), crate::link::run_args(&self.dir))
+        };
         let log = self.dir.join("node.log");
         rotate(&log);
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
-        let mut c = Command::new(&self.program);
-        c.args(crate::link::run_args(&self.dir))
+        let mut c = Command::new(program);
+        c.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(out.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(out));
@@ -235,6 +253,32 @@ mod tests {
         let began = Instant::now();
         r.stop();
         assert!(done.exists() && began.elapsed() < PATIENCE && !r.alive());
+    }
+
+    #[test]
+    fn with_tor_only_the_program_for_it_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let ran = d.path().join("ran");
+        let mut r = runner(d.path(), &format!("echo node >> {}", ran.display()));
+        let s = Settings { route: crate::settings::Route::Tor, remote: format!("{}.onion", "b".repeat(56)), ..Default::default() };
+        // Not there: an error, and not the node instead.
+        assert!(!r.has_route());
+        assert!(r.start(&s).unwrap_err().contains("missing"));
+        let p = d.path().join("bhram-route");
+        std::fs::write(&p, format!("#!/bin/sh\necho \"$1 $4\" >> {}\ncat >/dev/null\n", ran.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.start(&s).unwrap();
+        let began = Instant::now();
+        while std::fs::read_to_string(&ran).unwrap_or_default().is_empty() && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(r.keep(&s).is_ok() && r.alive());
+        r.stop();
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "run --stop-with-stdin\n");
+        let c = std::fs::read_to_string(d.path().join("node/route/config.json")).unwrap();
+        assert!(c.contains(&s.remote) && c.contains("\"way\":\"tor\"") && c.contains("127.0.0.1:"), "{c}");
+        // No keys were made and no node was set up for it.
+        assert!(!d.path().join("node/keys.json").exists() && !d.path().join("node/config.toml").exists());
     }
 
     #[test]

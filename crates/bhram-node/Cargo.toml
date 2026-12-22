@@ -18,6 +18,9 @@ default = ["os-keystore"]
 # Keep the unlocking secret in Windows Credential Manager, the macOS
 # keychain or the desktop keyring on Linux.
 os-keystore = ["dep:keyring"]
+# Only for tests/route.rs: a Tor network of our own. Never in a build for
+# people.
+own-network = []
 
 [dependencies]
 argon2 = "0.5"

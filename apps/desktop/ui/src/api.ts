@@ -311,8 +311,10 @@ export interface Settings {
   startAtLogin: boolean;
   route: "direct" | "tor" | "nym" | "proxy";
   proxy: string;
-  /** Web address of the node to ask when the route is not direct. */
+  /** The node to ask when the route is not direct: its onion or Nym address, or for a proxy its web address. */
   remote: string;
+  /** On the normal route: also send openly what was given to Tor or Nym before. */
+  openWaiting: boolean;
   peers: string[];
   zoom: number;
   lockAfterMinutes: number;
@@ -384,7 +386,7 @@ export interface Commands {
   settings: { args: Record<string, never>; result: Settings };
   settings_save: {
     args: { change: Partial<Pick<Settings,
-      "startAtLogin" | "route" | "proxy" | "remote" | "peers" | "zoom" | "lockAfterMinutes">> };
+      "startAtLogin" | "route" | "proxy" | "remote" | "openWaiting" | "peers" | "zoom" | "lockAfterMinutes">> };
     result: Settings;
   };
   wallet_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };

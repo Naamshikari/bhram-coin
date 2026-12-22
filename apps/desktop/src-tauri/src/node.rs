@@ -35,13 +35,23 @@ impl Http {
     /// the proxy cannot be set up nothing is reachable; there is no direct
     /// way around it.
     pub fn point_at(&self, base: &str, socks: Option<&str>) {
+        let (connect, whole) = if socks.is_some() { (30, 60) } else { (5, 15) };
+        self.point(base, socks, connect, whole);
+    }
+    /// `base` is `bhram-route` on this computer. What it asks comes from
+    /// far away; it gives up by itself a little earlier than this.
+    pub fn point_at_route(&self, base: &str) {
+        self.point(base, None, 5, 100);
+    }
+
+    fn point(&self, base: &str, socks: Option<&str>, connect: u64, whole: u64) {
         self.disconnect();
         let mut c = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
-            .timeout_connect(Some(Duration::from_secs(if socks.is_some() { 30 } else { 5 })))
-            .timeout_global(Some(Duration::from_secs(if socks.is_some() { 60 } else { 15 })));
+            .timeout_connect(Some(Duration::from_secs(connect)))
+            .timeout_global(Some(Duration::from_secs(whole)));
         if let Some(at) = socks {
             let Ok(p) = ureq::Proxy::new(&format!("socks5://{at}")) else { return };
             c = c.proxy(Some(p));
@@ -96,10 +106,32 @@ pub struct Seen {
     pub pool_stopped: bool,
 }
 
+/// What `bhram-route` says about Tor or Nym.
+#[derive(serde::Deserialize)]
+struct Shown {
+    way: String,
+    state: String,
+    percent: u8,
+    message: String,
+}
+/// The connection by Tor or Nym while the node does not answer.
+fn hidden_view(http: &Http) -> Option<NodeView> {
+    let r = http.read::<Shown>("/route")?;
+    let way = if r.way == "nym" { "Nym" } else { "Tor" };
+    let why: String = r.message.chars().filter(|c| !c.is_control()).take(200).collect();
+    let (phase, text) = match r.state.as_str() {
+        "connecting" => (Phase::Looking, format!("Connecting to {way}, {}%. {why}", r.percent.min(99))),
+        "ready" => (Phase::Alone, format!("{way} is connected, but the node you chose does not answer.")),
+        _ => (Phase::Alone, format!("{way} cannot be reached: {why}")),
+    };
+    Some(NodeView { phase, message: Some(format!("{}. Nothing is sent another way.", text.trim_end_matches(['.', ' ']))), remote: true, ..Default::default() })
+}
+
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
     let Some(s) = http.read::<rpc::Status>("/v1/status") else {
         return Seen {
-            node: NodeView { phase: if remote { Phase::Alone } else { Phase::Starting }, remote, ..Default::default() },
+            node: if remote { hidden_view(http).unwrap_or(NodeView { phase: Phase::Alone, remote, ..Default::default() }) }
+                else { NodeView { phase: Phase::Starting, ..Default::default() } },
             ..Default::default()
         };
     };
@@ -239,6 +271,18 @@ mod tests {
         let s = look(&Http::new("http://127.0.0.1:9", None), "n", false);
         assert_eq!(s.node.phase, Phase::Starting);
         assert!(!s.usable && s.network.is_none() && s.node.target.is_none());
+    }
+
+    #[test]
+    fn tor_that_is_not_up_is_shown_and_not_called_a_node() {
+        for (state, phase, word) in [("connecting", Phase::Looking, "40%"), ("failed", Phase::Alone, "blocked"), ("ready", Phase::Alone, "does not answer")] {
+            let at = serve(vec![("/route", format!("{{\"way\":\"tor\",\"state\":\"{state}\",\"percent\":40,\"message\":\"blocked\"}}"))]);
+            let h = Http::default();
+            h.point_at_route(&at);
+            let s = look(&h, "n", true);
+            let said = s.node.message.unwrap();
+            assert!(!s.usable && s.node.remote && s.node.phase == phase && said.contains(word) && said.contains("Tor"), "{said}");
+        }
     }
 
     #[test]

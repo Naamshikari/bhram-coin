@@ -552,6 +552,32 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .with_state(ctx)
 }
 
+/// By which circuit a visitor came. Set by `bhram-route`.
+const CIRCUIT: HeaderName = HeaderName::from_static("x-bhram-circuit");
+
+/// The public API for those who come by Tor or Nym. They arrive from this
+/// computer, handed on by `bhram-route`; the limits go by the circuit
+/// it names. Only listen on this computer.
+pub async fn serve_visitors(
+    listener: TcpListener,
+    api: Arc<dyn Api>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let circuit = |mut req: Request<Body>, next: Next| async move {
+        let from = req.headers().get(CIRCUIT).and_then(|c| c.to_str().ok()?.parse::<IpAddr>().ok());
+        match from {
+            Some(ip) => {
+                req.extensions_mut().insert(ConnectInfo(SocketAddr::from((ip, 0))));
+                next.run(req).await
+            }
+            None => no_path().into_response(),
+        }
+    };
+    let opts = Options { access: Access::Public, ..Options::default() };
+    let app = router(api, opts).layer(middleware::from_fn(circuit));
+    axum::serve(listener, app.into_make_service()).with_graceful_shutdown(stop).await
+}
+
 /// Serve until `stop` resolves, then finish the requests in progress.
 pub async fn serve(
     listener: TcpListener,
