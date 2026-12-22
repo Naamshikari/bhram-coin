@@ -101,6 +101,12 @@ jobs:
         run: |
           export BHRAM_PROGRAM="$(node -p 'require("path").resolve("../../../target/release/bhram" + (process.platform === "win32" ? ".exe" : ""))')"
           cargo test --locked first_day -- --ignored --nocapture
+      - name: The node carries every part the window offers
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: apps/desktop/src-tauri
+        run: |
+          export BHRAM_PROGRAM="$(node -p 'require("path").resolve("../../../target/release/bhram" + (process.platform === "win32" ? ".exe" : ""))')"
+          cargo test --locked every_part -- --ignored
       - name: App against a network of four
         if: runner.os == 'Linux'
         working-directory: apps/desktop/src-tauri

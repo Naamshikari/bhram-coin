@@ -58,7 +58,7 @@ export function node(ctx: Ctx): Screen {
   button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
   return {
     el: h("section", { "aria-label": "Network" }, head("Network",
-      "BHRAM has no central server. This computer checks every block itself and talks to others directly."),
+      "BHRAM has no central server. This computer checks every block itself and talks to others directly, or through an encrypted relay where a router is in the way."),
     h("div", { class: "node-top" }, h("div", { class: "ring" }, ring.el, line), mine.el),
     help.el,
     h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el,

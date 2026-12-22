@@ -30,6 +30,6 @@ export async function preview(port: number): Promise<{ browser: Browser; url: st
     if (i > 80) throw new Error("preview server did not start");
     await new Promise((r) => setTimeout(r, 100));
   }
-  const browser = await chromium.launch(find());
+  const browser = await chromium.launch({ ...find(), args: ["--disable-background-networking"] });
   return { browser, url, async close() { await browser.close(); server.kill(); } };
 }

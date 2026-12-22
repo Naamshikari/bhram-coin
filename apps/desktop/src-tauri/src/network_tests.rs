@@ -97,3 +97,16 @@ fn first_day() {
     b.close();
     a.close();
 }
+
+/// The node program that ships must carry every part the window offers.
+/// Run before a release: a screen is not enough.
+#[test]
+#[ignore = "needs BHRAM_PROGRAM; run by the desktop workflow for a release"]
+fn every_part_is_in_a_new_network() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = start(d.path());
+    wallet(&mut c);
+    c.found(PW).unwrap();
+    assert_eq!(c.view().ready, READY);
+    c.close();
+}

@@ -40,10 +40,10 @@ export function join(ctx: Ctx, known?: string): Screen {
     const file = button("Open invitation file", "plain", async () => {
       if (await call("network_choose", { password: pw.read() })) await ctx.reload();
     }, bad, "Opening");
-    const form = h("div", null, pw.el);
+    const form = h("div", null, h("div", { class: "field" }, h("label", { for: "invitation" }, "Invitation"), area), pw.el);
     onEnter(form, () => go);
     show("Join a network.", "Ask someone who is already in for an invitation. They find it in BHRAM under Network.", bad,
-      h("div", { class: "field" }, h("label", { for: "invitation" }, "Invitation"), area), form,
+      form,
       h("div", { class: "actions" }, go, file, button("Back", "quiet", first)));
   };
 
