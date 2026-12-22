@@ -13,6 +13,10 @@ pub enum Error {
     BadTapKey,
     /// This storage is older than the hardware's record of it.
     RolledBack,
+    /// The note's one-use hardware key is gone and no request is on file
+    /// for it: an older copy of the disk, or a crash at the wrong moment.
+    /// The note is given up; its value returns after the claim time.
+    Spent,
     /// The wallet refuses to open a note for a second challenge.
     Reserved,
     /// Storage failed; nothing was opened.
@@ -30,6 +34,7 @@ impl fmt::Display for Error {
             Self::BadOpening => write!(f, "the opening does not fit the note"),
             Self::BadTapKey => write!(f, "the payment is not signed with the note's key"),
             Self::RolledBack => write!(f, "this storage is an old copy; its armed notes can only be refunded"),
+            Self::Spent => write!(f, "this note can no longer be paid from here; its value comes back after the claim time"),
             Self::Reserved => write!(f, "this note is reserved for another payee; finish there or wait for the refund"),
             Self::Storage => write!(f, "storage failed; nothing was opened"),
             Self::Prover => write!(f, "the prover could not finish"),

@@ -22,10 +22,6 @@ pub const BOND_DEPTH: usize = 20;
 /// How long a bond root may still be used after a newer one replaced it.
 /// Time enough to make a proof; every bond that leaves waits this long.
 pub const ROOT_LIFE_MS: u64 = HOUR;
-/// Most roots kept at once, so a flood of bonds coming and going cannot
-/// make state grow without end. A flood can still push a root out
-/// early; the prover then starts again.
-pub const MAX_ROOTS: usize = 4096;
 /// Denominations, so amounts do not tell notes apart more than needed.
 pub const DENOMINATIONS: [u64; 4] = [
     MICRO_PER_BHRAM,
@@ -35,8 +31,11 @@ pub const DENOMINATIONS: [u64; 4] = [
 ];
 /// Most claims one note, and most harmed claims one bond, can collect.
 pub const MAX_CLAIMS: usize = 1024;
-/// Steps of due work in one block.
-pub const MAX_STEPS: u32 = bhram_offline::params::MAX_STEPS_PER_BLOCK;
+/// Steps of due work in one block. A block of 4 MiB holds 21 armings, and
+/// one note makes at most three steps, so full blocks do not outrun it.
+pub const MAX_STEPS: u32 = 96;
+/// Slot tags of past epochs removed in one block.
+pub const MAX_OLD_TAGS: u32 = 96;
 
 pub fn epoch_of(now_ms: u64) -> u32 {
     u32::try_from(now_ms / EPOCH_MS).unwrap_or(u32::MAX)

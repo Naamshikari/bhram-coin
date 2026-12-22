@@ -4,9 +4,10 @@
 //! * The payer writes the payee's request to its journal, durably, before
 //!   any byte of an opening exists, and never opens a note for a second
 //!   request.
-//! * The journal's running hash is also kept in a [`Guard`], a small
-//!   store in hardware that an older copy of the disk does not bring back.
-//!   If the two disagree, no armed note is ever opened again.
+//! * Hardware that an older copy of the disk does not bring back makes
+//!   that request the only one ([`Lock`]). Either it holds the journal's
+//!   running hash ([`Guard`]; if the two disagree, no armed note is ever
+//!   opened again), or a key per note that works once ([`OneUse`]).
 //! * `x` and the tap key live in a [`Vault`] bound to the device; a backup
 //!   or a restore from the words never has them.
 //! * The payee journals its request per note before sending it.
@@ -47,7 +48,130 @@ impl Durable for MemStore {
 /// without one must not use this note. All zero when new.
 pub trait Guard {
     fn head(&self) -> Digest;
-    fn set_head(&mut self, head: Digest) -> Result<()>;
+    /// Replace `from` by `to` in one step, or refuse if the head is not
+    /// `from`: two copies of the app on one machine cannot both go on.
+    fn advance(&mut self, from: &Digest, to: Digest) -> Result<()>;
+}
+
+/// Makes one request the only one a note can ever be opened for, whatever
+/// happens to the disk.
+pub trait Lock<D: Durable> {
+    /// A note is being made.
+    fn mint(&mut self, note: &Digest) -> Result<()>;
+    /// `Ok` only if `req` is on file for `note` and no other request ever
+    /// got or will get `Ok`, from this copy of the disk or another.
+    fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()>;
+    /// The note was never armed, or is given up.
+    fn forget(&mut self, note: &Digest) -> Result<()>;
+    /// Every armed note was given up; make the journal usable again.
+    fn renew(&mut self, journal: &mut D) -> Result<()>;
+}
+
+impl<D: Durable, G: Guard> Lock<D> for G {
+    fn mint(&mut self, _: &Digest) -> Result<()> {
+        Ok(())
+    }
+    fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
+        let prev = settle_journal(self, journal)?;
+        let k = key(b'j', note);
+        match journal.get(&k) {
+            Some(old) if old != req.to_bytes() => Err(Error::Reserved),
+            Some(_) => Ok(()),
+            None => {
+                let step = Step {
+                    prev,
+                    entry: Some((*note, req.clone())),
+                };
+                journal.put(STEP, &step.to_bytes())?;
+                journal.put(&k, &req.to_bytes())?;
+                self.advance(&prev, step.head())
+            }
+        }
+    }
+    fn forget(&mut self, _: &Digest) -> Result<()> {
+        Ok(())
+    }
+    fn renew(&mut self, journal: &mut D) -> Result<()> {
+        let step = Step {
+            prev: self.head(),
+            entry: None,
+        };
+        journal.put(STEP, &step.to_bytes())
+    }
+}
+
+/// Bring journal and hardware to the same step, or find out that this
+/// storage is an old copy.
+fn settle_journal<D: Durable, G: Guard>(guard: &mut G, journal: &mut D) -> Result<Digest> {
+    let hard = guard.head();
+    let step = match journal.get(STEP) {
+        Some(b) => Step::from_bytes(&b).map_err(|_| Error::Storage)?,
+        None => Step {
+            prev: [0; 32],
+            entry: None,
+        },
+    };
+    let head = step.head();
+    if head == hard {
+        return Ok(hard);
+    }
+    match &step.entry {
+        // Written down but interrupted before the hardware knew:
+        // nothing was opened, and this request keeps the note.
+        Some((id, req)) if step.prev == hard => {
+            journal.put(&key(b'j', id), &req.to_bytes())?;
+            guard.advance(&hard, head)?;
+            Ok(head)
+        }
+        _ => Err(Error::RolledBack),
+    }
+}
+
+/// Hardware keys that work once. On Android a Keystore key made with
+/// `setMaxUsageCount(1)`; only where the system says that hardware
+/// enforces it (`FEATURE_KEYSTORE_SINGLE_USE_KEY`), never in software.
+pub trait OneUseKeys {
+    /// Make a key under this name.
+    fn make(&mut self, name: &Digest) -> Result<()>;
+    /// Use it, after which it is gone. [`Error::Spent`] if there is none.
+    /// `Ok` at most once per name, over all time and all copies of the
+    /// disk; after any other error it may or may not be gone.
+    fn use_up(&mut self, name: &Digest) -> Result<()>;
+}
+
+/// A [`Lock`] from one-use keys, one per note.
+///
+/// Why it holds: a request is written down only after the key's one
+/// successful use, so it is written at most once, on whichever copy of the
+/// disk that was, and only a written request is ever opened. A crash
+/// between the two costs the note its use: its value comes back after the
+/// claim time.
+#[derive(Default, Clone)]
+pub struct OneUse<K>(pub K);
+impl<D: Durable, K: OneUseKeys> Lock<D> for OneUse<K> {
+    fn mint(&mut self, note: &Digest) -> Result<()> {
+        self.0.make(note)
+    }
+    fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
+        let k = key(b'j', note);
+        match journal.get(&k) {
+            Some(old) if old != req.to_bytes() => Err(Error::Reserved),
+            Some(_) => Ok(()),
+            None => {
+                self.0.use_up(note)?;
+                journal.put(&k, &req.to_bytes())
+            }
+        }
+    }
+    fn forget(&mut self, note: &Digest) -> Result<()> {
+        match self.0.use_up(note) {
+            Err(Error::Spent) => Ok(()),
+            r => r,
+        }
+    }
+    fn renew(&mut self, _: &mut D) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -119,7 +243,7 @@ pub struct Fresh {
     pub refund_owner: Digest,
 }
 
-pub struct Payer<D: Durable, G: Guard> {
+pub struct Payer<D: Durable, G: Lock<D>> {
     pub s: Digest,
     pub journal: D,
     pub guard: G,
@@ -163,7 +287,7 @@ impl Arming {
     }
 }
 
-impl<D: Durable, G: Guard> Payer<D, G> {
+impl<D: Durable, G: Lock<D>> Payer<D, G> {
     /// Build the note and its proof. `bond` is the bond's place in the
     /// tree and its path; `entropy` 32 more fresh bytes.
     pub fn arm(
@@ -210,6 +334,7 @@ impl<D: Durable, G: Guard> Payer<D, G> {
             tap_key: fresh.tap_key.commit(),
             refund_owner: fresh.refund_owner,
         };
+        self.guard.mint(&record.id())?;
         self.vault.0.insert(
             record.id(),
             ArmedNote {
@@ -221,63 +346,26 @@ impl<D: Durable, G: Guard> Payer<D, G> {
         Ok(record)
     }
 
-    /// Bring journal and hardware to the same step, or find out that this
-    /// storage is an old copy.
-    fn settle_journal(&mut self) -> Result<Digest> {
-        let hard = self.guard.head();
-        let step = match self.journal.get(STEP) {
-            Some(b) => Step::from_bytes(&b).map_err(|_| Error::Storage)?,
-            None => Step {
-                prev: [0; 32],
-                entry: None,
-            },
-        };
-        let head = step.head();
-        if head == hard {
-            return Ok(hard);
-        }
-        match &step.entry {
-            // Written down but interrupted before the hardware knew:
-            // nothing was opened, and this request keeps the note.
-            Some((id, req)) if step.prev == hard => {
-                self.journal.put(&key(b'j', id), &req.to_bytes())?;
-                self.guard.set_head(head)?;
-                Ok(head)
-            }
-            _ => Err(Error::RolledBack),
-        }
-    }
-
     /// Answer a payee. A note already written down for another request is
     /// refused; the same request gets the same opening again.
     pub fn pay(&mut self, note: &Digest, req: &Request) -> Result<Tap> {
-        let prev = self.settle_journal()?;
         let held = self.vault.0.get(note).ok_or(Error::Unknown)?;
-        let k = key(b'j', note);
-        match self.journal.get(&k) {
-            Some(old) if old != req.to_bytes() => return Err(Error::Reserved),
-            Some(_) => {}
-            None => {
-                let step = Step {
-                    prev,
-                    entry: Some((*note, req.clone())),
-                };
-                self.journal.put(STEP, &step.to_bytes())?;
-                self.journal.put(&k, &req.to_bytes())?;
-                self.guard.set_head(step.head())?;
-            }
-        }
+        self.guard.fix(&mut self.journal, note, req)?;
         Tap::make(&held.record, &held.armed, &held.tap_key, req)
+    }
+    /// Remove a note that was not armed after all, or that
+    /// [`Error::Spent`] ended.
+    pub fn forget(&mut self, note: &Digest) -> Result<()> {
+        self.vault.0.remove(note);
+        self.guard.forget(note)
     }
     /// After [`Error::RolledBack`]: give up every armed note (their value
     /// comes back after the claim deadline) and start a new journal.
     pub fn abandon_armed(&mut self) -> Result<()> {
-        self.vault.0.clear();
-        let step = Step {
-            prev: self.guard.head(),
-            entry: None,
-        };
-        self.journal.put(STEP, &step.to_bytes())
+        for note in std::mem::take(&mut self.vault.0).keys() {
+            self.guard.forget(note)?;
+        }
+        self.guard.renew(&mut self.journal)
     }
 }
 

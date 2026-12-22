@@ -62,7 +62,8 @@ impl Guard for Hw {
     fn head(&self) -> Digest {
         self.head
     }
-    fn set_head(&mut self, head: Digest) -> Result<()> {
+    fn advance(&mut self, from: &Digest, head: Digest) -> Result<()> {
+        assert_eq!(self.head, *from);
         match self.fuse.blow() {
             None => {
                 self.head = head;

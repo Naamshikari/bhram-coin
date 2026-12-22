@@ -27,6 +27,9 @@ impl BondTree {
     pub fn len(&self) -> usize {
         self.levels.first().map_or(0, Vec::len)
     }
+    pub fn capacity(&self) -> usize {
+        1usize.checked_shl(self.depth as u32).unwrap_or(usize::MAX)
+    }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

@@ -10,6 +10,8 @@
 //! remainder goes the way of the penalty.
 //!
 //! All due work sits in one queue, a bounded number of steps per block.
+//! The bond tree changes only there, so a block has one bond root, however
+//! many bonds come and go in it.
 //! Not wired into bhram-ledger: [`Host`] stands for it.
 
 use crate::circuit::Shape;
@@ -67,8 +69,11 @@ pub struct Bond {
     pub amount: u64,
     pub mature_ms: u64,
     pub position: Option<u64>,
-    /// Asked to leave: withdrawal is possible from then on.
+    /// Asked to leave: withdrawal is possible after this. `u64::MAX` until
+    /// the bond is out of the tree.
     pub leaving_ms: Option<u64>,
+    /// Counts towards the tree's places: waiting for one or on one.
+    seated: bool,
     pub flag: Option<FlagState>,
 }
 /// A bond whose secret became known.
@@ -108,6 +113,8 @@ pub enum Event {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Due {
+    /// A bond that left or was cut is taken out of the tree.
+    Leave,
     /// A bond is old enough for the tree.
     Mature,
     /// The first claim of a note is paid.
@@ -116,6 +123,8 @@ enum Due {
     Close,
     /// Harmed claimants of a cut bond.
     Harmed,
+    /// No good root contains a cut bond any more.
+    Cold,
 }
 
 pub struct State<P: ProofCheck> {
@@ -125,8 +134,14 @@ pub struct State<P: ProofCheck> {
     tree: BondTree,
     /// Places of removed bonds, to be used again.
     free: Vec<u64>,
+    /// Bonds that wait for a place or have one.
+    seats: usize,
+    /// Cut bonds that a good root may still contain, with their secrets.
+    hot: BTreeMap<Digest, Digest>,
     /// Bond roots with the time each was recorded, oldest first. A root is
-    /// good until [`rules::ROOT_LIFE_MS`] after the next one came.
+    /// good until [`rules::ROOT_LIFE_MS`] after the next one came. At most
+    /// one is added per block and none is dropped early, so nobody can
+    /// push out the root another one's proof is made for.
     roots: VecDeque<(Digest, u64)>,
     pub notes: BTreeMap<Digest, NoteState>,
     /// Slot tags of the current epoch; others can never come again.
@@ -136,6 +151,7 @@ pub struct State<P: ProofCheck> {
     /// Cut bonds and when, newest last. The secrets are public.
     pub flagged: Vec<(u64, Digest, Digest)>,
     queue: BTreeSet<(u64, Due, Digest)>,
+    /// Grows until its reader empties it.
     pub events: Vec<Event>,
     /// Money this module holds; [`Self::held`] counts it again.
     pub balance: u128,
@@ -143,13 +159,19 @@ pub struct State<P: ProofCheck> {
 
 impl<P: ProofCheck> State<P> {
     pub fn new(params: Params, proofs: P) -> Self {
-        let tree = BondTree::new(rules::BOND_DEPTH);
+        Self::with_depth(params, proofs, rules::BOND_DEPTH)
+    }
+    /// A smaller tree, for testing a full one.
+    #[doc(hidden)]
+    pub fn with_depth(params: Params, proofs: P, depth: usize) -> Self {
         Self {
             params,
             proofs,
             bonds: BTreeMap::new(),
-            tree,
+            tree: BondTree::new(depth),
             free: Vec::new(),
+            seats: 0,
+            hot: BTreeMap::new(),
             roots: VecDeque::new(),
             notes: BTreeMap::new(),
             tags: BTreeSet::new(),
@@ -172,7 +194,7 @@ impl<P: ProofCheck> State<P> {
         if bond == EMPTY || self.bonds.contains_key(&bond) {
             return Err(Error::Rule("bond id taken"));
         }
-        if self.bonds.len() as u64 >= 1 << rules::BOND_DEPTH {
+        if self.seats >= self.tree.capacity() {
             return Err(Error::Rule("no place for more bonds"));
         }
         let amount = rules::bond_amount(&self.params);
@@ -187,23 +209,23 @@ impl<P: ProofCheck> State<P> {
                 mature_ms: at,
                 position: None,
                 leaving_ms: None,
+                seated: true,
                 flag: None,
             },
         );
+        self.seats += 1;
         self.queue.insert((at, Due::Mature, bond));
         Ok(())
     }
 
-    /// Record the tree's root after a change. Every root is kept for its
-    /// life, even one replaced in the block that made it: transactions of
-    /// that block may already have used it.
+    /// The root this block's transactions see; the one before starts to
+    /// expire.
     fn record_root(&mut self, now: u64) {
         self.roots.push_back((self.tree.root(), now));
-        while self.roots.len() > rules::MAX_ROOTS
-            || self
-                .roots
-                .get(1)
-                .is_some_and(|(_, next)| next.saturating_add(rules::ROOT_LIFE_MS) < now)
+        while self
+            .roots
+            .get(1)
+            .is_some_and(|(_, next)| next.saturating_add(rules::ROOT_LIFE_MS) < now)
         {
             self.roots.pop_front();
         }
@@ -217,16 +239,33 @@ impl<P: ProofCheck> State<P> {
                     .is_none_or(|(_, next)| now <= next.saturating_add(rules::ROOT_LIFE_MS))
         })
     }
-    fn remove_from_tree(&mut self, bond: &Digest, now: u64) {
-        if let Some(pos) = self.bonds.get_mut(bond).and_then(|b| b.position.take()) {
+    /// Take a bond that leaves or was cut out of the tree. Roots with it
+    /// stay good for [`rules::ROOT_LIFE_MS`] from now: so long a cut one is
+    /// refused by its secret, and the money of one that leaves waits for
+    /// the last note that may be armed in that time.
+    fn leave(&mut self, id: &Digest, now: u64) {
+        let Some(b) = self.bonds.get_mut(id) else {
+            return;
+        };
+        if let Some(pos) = b.position.take() {
             self.tree.set(pos as usize, EMPTY);
             self.free.push(pos);
-            self.record_root(now);
+        }
+        if std::mem::take(&mut b.seated) {
+            self.seats -= 1;
+        }
+        let expired = now.saturating_add(rules::ROOT_LIFE_MS);
+        if b.leaving_ms.is_some() {
+            b.leaving_ms = Some(expired.saturating_add(rules::drain_ms(&self.params)));
+        }
+        if b.flag.is_some() {
+            self.queue.insert((expired.saturating_add(1), Due::Cold, *id));
         }
     }
 
     /// Once per block, before its transactions.
     pub fn tick(&mut self, h: &mut dyn Host, now: u64) {
+        let before = self.tree.root();
         for _ in 0..rules::MAX_STEPS {
             let Some(next) = self.queue.first().copied() else {
                 break;
@@ -236,6 +275,14 @@ impl<P: ProofCheck> State<P> {
                 break;
             }
             let again = match due {
+                Due::Leave => {
+                    self.leave(&id, now);
+                    None
+                }
+                Due::Cold => {
+                    self.hot.remove(&id);
+                    None
+                }
                 Due::Mature => {
                     self.mature(&id, now);
                     None
@@ -252,9 +299,16 @@ impl<P: ProofCheck> State<P> {
                 self.queue.insert((t, due, id));
             }
         }
+        if self.tree.root() != before {
+            self.record_root(now);
+        }
+        // Old tags are harmless, only the current epoch is ever armed.
         let epoch = rules::epoch_of(now);
-        while let Some(first) = self.tags.first().copied().filter(|t| t.0 < epoch) {
-            self.tags.remove(&first);
+        for _ in 0..rules::MAX_OLD_TAGS {
+            match self.tags.first().copied().filter(|t| t.0 < epoch) {
+                Some(first) => self.tags.remove(&first),
+                None => break,
+            };
         }
     }
     fn mature(&mut self, id: &Digest, now: u64) {
@@ -275,7 +329,6 @@ impl<P: ProofCheck> State<P> {
             None => self.tree.push(*id),
         };
         b.position = pos;
-        self.record_root(now);
     }
     fn pay_first(&mut self, h: &mut dyn Host, id: &Digest) {
         let Some(n) = self.notes.get_mut(id).filter(|n| !n.paid) else {
@@ -375,12 +428,7 @@ impl<P: ProofCheck> State<P> {
         }
         // A cut bond is still under roots that have not expired. Its
         // secret is known, so its tags are.
-        let recent = self
-            .flagged
-            .iter()
-            .rev()
-            .take_while(|(at, ..)| at.saturating_add(rules::ROOT_LIFE_MS) >= now);
-        for (_, _, s) in recent {
+        for s in self.hot.values() {
             if (0..rules::SLOTS).any(|j| hash::tag(s, record.epoch, j) == record.tag) {
                 return Err(Error::Flagged);
             }
@@ -460,7 +508,6 @@ impl<P: ProofCheck> State<P> {
     }
 
     fn cut(&mut self, h: &mut dyn Host, bond: &Digest, s: Digest, now: u64) {
-        self.remove_from_tree(bond, now);
         let Some(b) = self.bonds.get_mut(bond) else {
             return;
         };
@@ -475,6 +522,8 @@ impl<P: ProofCheck> State<P> {
             closed: false,
         });
         self.flagged.push((now, *bond, s));
+        self.hot.insert(*bond, s);
+        self.queue.insert((now, Due::Leave, *bond));
         let at = now.saturating_add(rules::drain_ms(&self.params));
         self.queue.insert((at, Due::Harmed, *bond));
     }
@@ -483,17 +532,12 @@ impl<P: ProofCheck> State<P> {
     /// can still be armed under it; the money waits for those roots to
     /// expire and then for the last note armed under them.
     pub fn unbond(&mut self, h: &mut dyn Host, bond: &Digest, now: u64) -> Result<()> {
-        let b = self.bonds.get(bond).ok_or(Error::Unknown)?;
+        let b = self.bonds.get_mut(bond).ok_or(Error::Unknown)?;
         if !h.signed_by(&b.owner) || b.flag.is_some() || b.leaving_ms.is_some() {
             return Err(Error::Rule("cannot unbond"));
         }
-        self.remove_from_tree(bond, now);
-        let at = now
-            .saturating_add(rules::ROOT_LIFE_MS)
-            .saturating_add(rules::drain_ms(&self.params));
-        if let Some(b) = self.bonds.get_mut(bond) {
-            b.leaving_ms = Some(at);
-        }
+        b.leaving_ms = Some(u64::MAX);
+        self.queue.insert((now, Due::Leave, *bond));
         Ok(())
     }
     pub fn withdraw(&mut self, h: &mut dyn Host, bond: &Digest, now: u64) -> Result<()> {

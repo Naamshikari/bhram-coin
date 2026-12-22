@@ -147,9 +147,29 @@ impl Guard for Chip {
     fn head(&self) -> Digest {
         self.0
     }
-    fn set_head(&mut self, head: Digest) -> Result<()> {
-        self.0 = head;
+    fn advance(&mut self, from: &Digest, to: Digest) -> Result<()> {
+        if self.0 != *from {
+            return Err(bhram_selfname::Error::Storage);
+        }
+        self.0 = to;
         Ok(())
+    }
+}
+
+/// Hardware keys that work once, as Android's.
+#[derive(Default, Clone)]
+pub struct Keystore(pub BTreeSet<Digest>);
+impl OneUseKeys for Keystore {
+    fn make(&mut self, name: &Digest) -> Result<()> {
+        self.0.insert(*name);
+        Ok(())
+    }
+    fn use_up(&mut self, name: &Digest) -> Result<()> {
+        if self.0.remove(name) {
+            Ok(())
+        } else {
+            Err(bhram_selfname::Error::Spent)
+        }
     }
 }
 
@@ -175,6 +195,12 @@ impl World {
             now: 1_000 * HOUR,
             new_keys: false,
         }
+    }
+    /// The same with a bond tree of `2^depth` places.
+    pub fn small(seed: u64, depth: usize) -> Self {
+        let mut w = Self::new(seed);
+        w.state = State::with_depth(rules::Params::V1, NoProofs, depth);
+        w
     }
     pub fn wallet(&mut self) -> Wallet {
         Payer {
@@ -210,11 +236,11 @@ impl World {
         assert_eq!(self.state.balance, self.state.held());
         assert_eq!(self.host.taken, self.host.out() + self.state.held());
     }
-    pub fn try_arm(&mut self, w: &mut Wallet, value: u64, slot: u32) -> Result<NoteRecord> {
+    pub fn try_arm<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32) -> Result<NoteRecord> {
         let root = self.state.root();
         self.arm_under(w, value, slot, root)
     }
-    pub fn arm_under(&mut self, w: &mut Wallet, value: u64, slot: u32, bond_root: Digest) -> Result<NoteRecord> {
+    pub fn arm_under<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32, bond_root: Digest) -> Result<NoteRecord> {
         let fresh = if self.new_keys {
             self.rng.really_fresh()
         } else {
@@ -229,7 +255,7 @@ impl World {
         self.state.arm(&mut self.host, &arming, self.now)?;
         Ok(record)
     }
-    pub fn arm(&mut self, w: &mut Wallet, value: u64, slot: u32) -> NoteRecord {
+    pub fn arm<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32) -> NoteRecord {
         self.try_arm(w, value, slot).unwrap()
     }
     pub fn request(&mut self, payee: OwnerCommit) -> bhram_selfname::note::Request {
