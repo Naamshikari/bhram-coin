@@ -258,13 +258,13 @@ async fn a_flood_is_bounded_and_votes_still_arrive() {
         }
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
-    // The node has not read a single payment, and holds at most 4 MiB.
+    // The node has not read a single payment, and holds at most 5 MiB.
     let mut held = vec![];
     while let Ok(m) = ra.txs.try_recv() {
         held.push(m);
     }
     let bytes: usize = held.iter().map(|m| m.bytes.len()).sum();
-    assert!(bytes <= 4 * 1024 * 1024 && held.len() <= 64, "{bytes}");
+    assert!(bytes <= 5 * 1024 * 1024 && held.len() <= 80, "{bytes}");
     for n in 0..20u8 {
         let t = Instant::now();
         b.broadcast_consensus(&[n; 100]).unwrap();

@@ -1,0 +1,54 @@
+//! The node's JSON API.
+//!
+//! It can read public chain data and take signed transactions. It has
+//! no command that spends, signs, stops or changes the node, so there is
+//! no password to leak and nothing for a web page to abuse.
+#![forbid(unsafe_code)]
+
+mod types;
+pub use types::*;
+
+#[cfg(feature = "server")]
+mod server;
+#[cfg(feature = "server")]
+pub use server::{router, serve, Access, Limits, Options};
+
+/// Largest transaction accepted, in bytes (hex doubles it).
+pub const MAX_TX_BYTES: usize = 128 * 1024;
+pub const MAX_PAGE: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApiError {
+    /// The question is malformed.
+    Bad(String),
+    NotFound(&'static str),
+    /// The node cannot answer right now; try again.
+    Unavailable(String),
+    /// Something broke. Details go to the log, not to the caller.
+    Internal,
+}
+pub type ApiResult<T> = Result<T, ApiError>;
+
+/// What a node provides. Called on blocking threads.
+pub trait Api: Send + Sync + 'static {
+    fn status(&self) -> ApiResult<Status>;
+    fn genesis(&self) -> ApiResult<Genesis>;
+    fn block(&self, height: u64) -> ApiResult<Block>;
+    fn tx(&self, hash: [u8; 32]) -> ApiResult<Tx>;
+    /// `after` is a note id from an earlier answer.
+    fn notes(&self, address: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<Notes>;
+    /// `before` is (height, index) from an earlier answer.
+    fn history(
+        &self,
+        address: &str,
+        before: Option<(u64, u32)>,
+        limit: usize,
+    ) -> ApiResult<History>;
+    fn validators(&self) -> ApiResult<Validators>;
+    fn supply(&self) -> ApiResult<Supply>;
+    fn epoch(&self) -> ApiResult<Epoch>;
+    fn peers(&self) -> ApiResult<Peers>;
+    /// The same bytes always give the same answer.
+    fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted>;
+    fn fee(&self, bytes: Option<u32>) -> ApiResult<Fee>;
+}

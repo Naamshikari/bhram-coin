@@ -5,8 +5,10 @@ use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::RecvStream;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const MAX_TX: usize = 64 * 1024;
-pub const MAX_CONSENSUS: usize = 3 * 1024 * 1024;
+/// The largest transaction the core accepts.
+pub const MAX_TX: usize = 128 * 1024;
+/// A full block (4 MiB) and what travels with it.
+pub const MAX_CONSENSUS: usize = 4 * 1024 * 1024 + 256 * 1024;
 pub const MAX_REQUEST: usize = 4 * 1024;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const MAX_CONTROL: usize = 32 * 1024;

@@ -58,7 +58,7 @@ const BAN: Duration = Duration::from_secs(30 * 60);
 const MAX_BANS: usize = 4096;
 const MAX_HANDSHAKES: usize = 64;
 /// Bytes of one peer's messages waiting for the node at any time.
-const PEER_BUDGET: usize = 4 * 1024 * 1024;
+const PEER_BUDGET: usize = 5 * 1024 * 1024;
 /// Smallest cost of a message, so tiny ones cannot flood the queues.
 const MIN_COST: usize = 64 * 1024;
 const SEEN: usize = 32 * 1024;

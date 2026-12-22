@@ -33,7 +33,11 @@ const COMMITS: TableDefinition<u64, &[u8]> = TableDefinition::new("commits");
 const HASHES: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("hashes");
 const DIGESTS: TableDefinition<u64, &[u8; 32]> = TableDefinition::new("digests");
 const TXS: TableDefinition<&[u8; 32], (u64, u32)> = TableDefinition::new("txs");
+/// What each item of a block did, for display: (height, index).
+const ITEMS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("items");
 const HISTORY: TableDefinition<(&[u8; 32], u64, u32), &[u8; 32]> = TableDefinition::new("history");
+/// Unspent notes by owner: (owner, note).
+const OWNED: TableDefinition<(&[u8; 32], &[u8; 32]), ()> = TableDefinition::new("owned");
 /// Checkpoint pieces: (height, piece number).
 const CHECKPOINTS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("checkpoints");
 
@@ -110,12 +114,24 @@ pub struct FinalBlock {
     pub hash: Hash,
     pub block: Vec<u8>,
     pub commit: Vec<u8>,
-    /// Transaction hashes in block order.
-    pub txs: Vec<Hash>,
-    /// (owner, transaction index) pairs for address history.
+    /// Transactions in block order, then other events (rewards).
+    pub items: Vec<Item>,
+    /// (owner, item index) pairs for address history.
     pub touched: Vec<(Hash, u32)>,
+    /// Changes to the set of unspent notes: (owner, note).
+    pub notes_spent: Vec<(Hash, Hash)>,
+    pub notes_created: Vec<(Hash, Hash)>,
     /// Complete ledger state after this block, when one is due.
     pub checkpoint: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Item {
+    pub id: Hash,
+    /// Indexed by [`Store::find_tx`]; may appear only once ever.
+    pub is_tx: bool,
+    /// Opaque to the store.
+    pub detail: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +152,7 @@ pub struct Tip {
 pub struct HistoryItem {
     pub height: u64,
     pub index: u32,
-    pub tx: Hash,
+    pub id: Hash,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -178,6 +194,12 @@ fn record_digest(prev: &Hash, height: u64, hash: &Hash, block: &[u8], commit: &[
     h.update((commit.len() as u64).to_le_bytes());
     h.update(commit);
     h.finalize().into()
+}
+fn refused(height: u64, why: &str) -> StoreError {
+    StoreError::Refused {
+        height,
+        why: why.to_owned(),
+    }
 }
 fn blob_digest(height: u64, bytes: &[u8]) -> Hash {
     let mut h = Sha3_256::new();
@@ -263,6 +285,8 @@ impl Store {
             w.open_table(DIGESTS)?;
             w.open_table(TXS)?;
             w.open_table(HISTORY)?;
+            w.open_table(ITEMS)?;
+            w.open_table(OWNED)?;
             w.open_table(CHECKPOINTS)?;
         }
         w.commit()?;
@@ -340,25 +364,31 @@ impl Store {
             w.open_table(HASHES)?.insert(b.height, &b.hash)?;
             {
                 let mut txs = w.open_table(TXS)?;
-                for (i, tx) in b.txs.iter().enumerate() {
+                let mut items = w.open_table(ITEMS)?;
+                for (i, item) in b.items.iter().enumerate() {
                     let i = u32::try_from(i).map_err(|_| StoreError::TooLarge(i))?;
-                    if txs.insert(tx, (b.height, i))?.is_some() {
-                        return Err(StoreError::Refused {
-                            height: b.height,
-                            why: "a transaction in it is already final".into(),
-                        });
+                    items.insert((b.height, i), item.detail.as_slice())?;
+                    if item.is_tx && txs.insert(&item.id, (b.height, i))?.is_some() {
+                        return Err(refused(b.height, "a transaction in it is already final"));
                     }
                 }
                 let mut history = w.open_table(HISTORY)?;
                 for (owner, i) in &b.touched {
-                    let tx = usize::try_from(*i)
+                    let item = usize::try_from(*i)
                         .ok()
-                        .and_then(|i| b.txs.get(i))
-                        .ok_or_else(|| StoreError::Refused {
-                            height: b.height,
-                            why: "history points outside the block".into(),
-                        })?;
-                    history.insert((owner, b.height, *i), tx)?;
+                        .and_then(|i| b.items.get(i))
+                        .ok_or_else(|| refused(b.height, "history points outside the block"))?;
+                    history.insert((owner, b.height, *i), &item.id)?;
+                }
+                let mut owned = w.open_table(OWNED)?;
+                for (owner, note) in &b.notes_created {
+                    owned.insert((owner, note), ())?;
+                }
+                // Created first: a note may be made and spent in one block.
+                for (owner, note) in &b.notes_spent {
+                    if owned.remove((owner, note))?.is_none() {
+                        return Err(refused(b.height, "it spends a note we do not have"));
+                    }
                 }
             }
             if let Some(state) = &b.checkpoint {
@@ -423,6 +453,30 @@ impl Store {
         let v = t.get(tx)?;
         Ok(v.map(|v| v.value()))
     }
+    pub fn item(&self, height: u64, index: u32) -> Result<Option<Vec<u8>>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(ITEMS)?;
+        let v = t.get((height, index))?;
+        Ok(v.map(|v| v.value().to_vec()))
+    }
+    /// Unspent notes of an owner, in note order, after `after`.
+    pub fn owned(&self, owner: &Hash, after: Option<Hash>, limit: usize) -> Result<Vec<Hash>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(OWNED)?;
+        let from = after.unwrap_or([0; 32]);
+        let mut out = Vec::new();
+        for row in t.range((owner, &from)..=(owner, &[0xff; 32]))? {
+            let note = *row?.0.value().1;
+            if after == Some(note) {
+                continue;
+            }
+            if out.len() >= limit {
+                break;
+            }
+            out.push(note);
+        }
+        Ok(out)
+    }
     /// Newest first, strictly before `before` = (height, index).
     pub fn history(
         &self,
@@ -437,7 +491,7 @@ impl Store {
             out.push(HistoryItem {
                 height: k.1,
                 index: k.2,
-                tx,
+                id: tx,
             })
         };
         match before {

@@ -1,4 +1,4 @@
-use bhram_store::{read_archive, FinalBlock, Hash, Options, Store, StoreError};
+use bhram_store::{read_archive, FinalBlock, Item, Hash, Options, Store, StoreError};
 use redb::{backends::InMemoryBackend, BackendError, StorageBackend};
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -20,14 +20,23 @@ fn id(tag: u8, n: u64) -> Hash {
     h[..8].copy_from_slice(&n.to_le_bytes());
     h
 }
+fn tx(id: Hash) -> Item {
+    Item {
+        id,
+        is_tx: true,
+        detail: id.to_vec(),
+    }
+}
 fn block(h: u64) -> FinalBlock {
     FinalBlock {
         height: h,
         hash: id(1, h),
         block: format!("block {h}").repeat(20).into_bytes(),
         commit: format!("commit {h}").into_bytes(),
-        txs: vec![id(2, h), id(3, h)],
+        items: vec![tx(id(2, h)), tx(id(3, h))],
         touched: vec![([9; 32], 0), ([9; 32], 1), ([8; 32], 1)],
+        notes_created: vec![([9; 32], id(5, h))],
+        notes_spent: if h > 3 { vec![([9; 32], id(5, h - 3))] } else { vec![] },
         checkpoint: h.is_multiple_of(10).then(|| vec![h as u8; 700_000]),
     }
 }
@@ -86,11 +95,31 @@ fn a_height_is_never_skipped_or_replaced() {
     // The same transaction cannot become final twice, and the refusal
     // leaves no half-written block and a usable store.
     let mut again = block(2);
-    again.txs = vec![id(9, 1), id(2, 1)];
+    again.items = vec![tx(id(9, 1)), tx(id(2, 1))];
     assert!(matches!(s.append(&again), Err(StoreError::Refused { .. })));
     assert_eq!(s.tip().unwrap().unwrap().height, 1);
     assert_eq!(s.find_tx(&id(9, 1)).unwrap(), None);
+    // Neither can a note that is not there be spent.
+    let mut ghost = block(2);
+    ghost.notes_spent = vec![([9; 32], id(5, 77))];
+    assert!(matches!(s.append(&ghost), Err(StoreError::Refused { .. })));
     s.append(&block(2)).unwrap();
+}
+
+#[test]
+fn unspent_notes_and_item_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    for h in 1..=10 {
+        s.append(&block(h)).unwrap();
+    }
+    let want: Vec<_> = (8..=10).map(|h| id(5, h)).collect();
+    assert_eq!(s.owned(&[9; 32], None, 10).unwrap(), want);
+    assert_eq!(s.owned(&[9; 32], None, 2).unwrap(), want[..2]);
+    assert_eq!(s.owned(&[9; 32], Some(want[1]), 2).unwrap(), want[2..]);
+    assert!(s.owned(&[8; 32], None, 9).unwrap().is_empty());
+    assert_eq!(s.item(4, 1).unwrap(), Some(id(3, 4).to_vec()));
+    assert_eq!(s.item(4, 2).unwrap(), None);
 }
 
 /// N12: two programs on one data folder.
