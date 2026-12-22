@@ -65,7 +65,7 @@ fn ledger(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outc
     let from = chain_of(&note, &[], &[]);
     let name = |i: u64| bhram_core::OwnerCommit(bhram_core::hash::tagged_hash("sim", &[&i.to_le_bytes()]));
     let now = w.host.time_ms;
-    let mut give = |w: &mut World, i: u64| {
+    let give = |w: &mut World, i: u64| {
         let hop = steal_sign(&thief, &from, &note, &note, 1, name(i), i, now);
         w.redeem(&note.id, &[hop], None).is_ok()
     };

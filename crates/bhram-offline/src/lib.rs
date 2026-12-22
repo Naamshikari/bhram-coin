@@ -20,6 +20,7 @@ pub mod chain;
 mod error;
 pub mod frames;
 mod journal;
+pub mod ledger;
 pub mod module;
 pub mod nearby;
 pub mod number;

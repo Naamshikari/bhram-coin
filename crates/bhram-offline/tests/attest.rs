@@ -153,7 +153,8 @@ fn a_published_software_attestation_is_understood_and_refused() {
     assert!(says.software.application.is_some() || says.hardware.application.is_some());
     let then = 1_738_810_009_000;
     let a = AndroidApp { revoked_as_of_ms: then, ..app() };
-    assert!(a.check(&chain, &says.challenge.clone().try_into().unwrap_or([0; 32]), then).is_err());
+    let e = a.check(&chain, &[0; 32], then).unwrap_err();
+    assert!(e.to_string().contains("unknown root"), "{e}");
 }
 
 #[test]

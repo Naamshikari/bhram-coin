@@ -129,8 +129,18 @@ fn an_honest_relay_cannot_be_framed_by_replay() {
     let i3 = invitation(&s.b, 5, s.now);
     let back = raw(&c, &at3, &s.note, &c_lot, 5, &i3, s.now);
     let full = held(&s.note, &[hops, vec![back]].concat(), &[&s.relay, &c_lot]);
-    // C has no chip, so this 100 note is over C's limit; at 25 it works.
+    // C has no chip, so this 100 note is over C's limit.
     assert!(accept(&mut j, &full, &i3, s.now).is_err());
+    // With a chip it works, and B may pass it on once more.
+    let c = Phone::new(3, true);
+    let c_lot = Lot { chip: c.chip.as_ref().map(|k| k.key()), tier: Tier::Chip, ..c_lot };
+    let back = raw(&c, &at3, &s.note, &c_lot, 5, &i3, s.now);
+    let full = held(&s.note, &[full.hops[..2].to_vec(), vec![back]].concat(), &[&s.relay, &c_lot]);
+    let Accepted::New(at4) = accept(&mut j, &full, &i3, s.now).unwrap() else { panic!() };
+    let lot2 = Lot { id: Hash32([8; 32]), ladder: ladder_of(6).top(), ..s.relay.clone() };
+    let next = pay(&mut j, &s.b, &at4, &s.note, &lot2, 6, &invitation(&d, 6, s.now), s.now, &mut disk).unwrap();
+    // Twice by B, to two receivers, and still no copy: other places.
+    assert!(CopyProof::new(next, full.hops[1].clone()).is_err());
 }
 fn steal_from(s: &Scene, at: &Chain, inv: &Invitation) -> SignedHop {
     raw(&s.a, at, &s.note, &s.note, 1, inv, s.now)
