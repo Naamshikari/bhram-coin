@@ -28,9 +28,9 @@ impl<'de> Deserialize<'de> for Micro {
 
 macro_rules! api {
     ($($(#[$m:meta])* $v:vis $kind:ident $name:ident { $($body:tt)* })*) => { $(
-        $(#[$m])*
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
         #[serde(rename_all = "snake_case")]
+        $(#[$m])*
         $v $kind $name { $($body)* }
     )* };
 }
