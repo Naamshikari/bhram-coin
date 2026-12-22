@@ -16,6 +16,11 @@ pub enum PoolError {
     Spent,
     /// The proof does not verify.
     BadProof,
+    /// One verifier accepts the proof, the other does not. The payment is
+    /// refused; see [`crate::second::Dispute`].
+    Disagreement(crate::second::Accepted),
+    /// The pool has been stopped after such a proof.
+    Stopped,
     /// The pool would pay out more than was paid in.
     Turnstile,
     /// The block already holds as many pool transactions as it may.
@@ -28,6 +33,10 @@ pub enum PoolError {
     BadKey,
     NotEnough,
 }
+/// What a node sees of [`PoolError::Disagreement`] through the ledger.
+pub const DISAGREEMENT: &str =
+    "ALARM: the two verifiers of the private pool disagree about this proof";
+
 impl fmt::Display for PoolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -39,6 +48,10 @@ impl fmt::Display for PoolError {
             }
             Self::Spent => f.write_str("a private note is spent already"),
             Self::BadProof => f.write_str("the private proof does not verify"),
+            Self::Disagreement(_) => f.write_str(DISAGREEMENT),
+            Self::Stopped => f.write_str(
+                "the private pool is stopped: its two verifiers disagreed about a proof",
+            ),
             Self::Turnstile => f.write_str("the pool never pays out more than was paid in"),
             Self::BlockFull => f.write_str("no room for another private payment in this block"),
             Self::State => f.write_str("stored pool state is damaged"),

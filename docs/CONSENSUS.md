@@ -44,14 +44,26 @@ chain that has blocks, makes the node behave like an old backup.
 
 ## Starting, and old backups
 
-A starting validator signs nothing until a quorum has answered what it
-last saw of it, and it has caught up. If the others know a vote that its
-log lacks, it stays silent for three more heights.
+A disk can be an old copy, and the node cannot see that. Votes it sent after
+the copy was made may be known to nobody who answers now. So it does not ask
+what others remember of it, but where they stand. Nobody enters a round or a
+height before a quorum has signed in the one before, and everybody writes
+that down first. So one honest answer from a quorum is at most one step behind
+the furthest place this validator can have reached, and it signs nothing new
+up to one round past that place.
+
+It waits for the answers of all others, or until the chain is two heights
+further. Only when the chain stands still for 20 seconds, perhaps for want of
+this very vote, does a quorum's answer do, and never if the node knows that
+its disk is old. A waiting node says where it stands (`Here`), which counts for
+moving to the next round but never for a block, so any number can start at
+once.
 
 What this does not cover:
 
-- A cheater can withhold what it saw. An honest peer that saw the vote
-  reveals it; a vote that reached only cheaters stays unknown.
+- An honest operator's double vote is ruled out by this argument only while
+  less than a third of the weight cheats and one honest validator in every
+  quorum has an intact log.
 - A validator whose weight alone is a quorum has nobody to ask. Restoring
   its backup can fork the chain. The same holds if every validator loses
   its log at the same moment.

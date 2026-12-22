@@ -5,6 +5,7 @@ use bhram_core::params::*;
 use bhram_core::*;
 use bhram_ledger::params::*;
 use bhram_ledger::*;
+use bhram_script::GateError;
 use common::*;
 use std::sync::{Arc, OnceLock};
 
@@ -221,7 +222,16 @@ fn chains_of_recoveries_end_and_never_turn_in_circles() {
     for k in &w {
         c.fund(k, 1);
     }
-    assert!(c.ledger.check_tx(&recover(&c, 0, &w[0])).is_err(), "itself");
+    // To itself: neither built nor, changed by hand, accepted.
+    let mut same = recover(&c, 0, &w[1]);
+    if let Payload::Recover(r) = &mut same.payload {
+        r.new_owner = w[0].commit();
+    }
+    same.signers.clear();
+    same.sign(&w[0]).unwrap();
+    let why = c.why(&same);
+    let rule = CoreError::Rule("recovery needs a different new owner");
+    assert_eq!(why, Error::Core(rule));
     for i in 0..3 {
         let tx = recover(&c, i, &w[usize::from(i) + 1]);
         c.block(MIN_BLOCK_MS, &[tx]);

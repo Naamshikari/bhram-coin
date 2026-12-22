@@ -18,6 +18,9 @@ A normal signature shows both normal public keys and the 32-byte hash of the bac
 
 **The SLH-DSA crate (`slh-dsa` 0.2.0, RustCrypto) has not been audited**, as its own README says. What we have instead: it gives the official NIST ACVP results for SLH-DSA-SHA2-256s (`tests/nist.rs`), and a second, independent crate (`fips205` 0.5.0) accepts the signatures it makes. ML-DSA (`ml-dsa` 0.1.3) passes the NIST vectors for 65 and 87 in the same test. Ed25519 is `ed25519-dalek` 3.0.0.
 
+### Device keys: a key without a backup
+`KeyPair::device` makes a key that lives in one device and dies with it (one offline note, a phone's chip, a keeper). In place of the backup hash it carries a fixed marker, the hash of a name under a domain tag of its own, for which nobody can show a key. So no recovery can name it, it can do nothing under the emergency lock, and `PublicKeys::has_backup` says so. It is never the same key as the normal one of the same seed. It is quick to make because the SLH-DSA key is the slow part. It is not for wallets: who loses the seed loses what it owns.
+
 ## Recovery
 1. `Recover` (kind 10) names the wallet by showing `normal` and the backup public key, and names a new owner. The backup key signs the whole transaction. The new owner signs too, so a mistyped address cannot be the target. It spends plain notes of the same wallet, only to pay a fee of at most 0.1 BHRAM; the rest goes back to that wallet.
 2. The ledger keeps one entry per wallet: the new owner, and when it takes effect (`RECOVERY_WAIT_MS`, 7 days after its block). It refuses a second entry for the same wallet, and a new owner that has an entry itself, so there can be no circle.

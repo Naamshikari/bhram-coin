@@ -128,7 +128,7 @@ pub fn prove(
     let proof = prove_trace(statement, trace, *seed)?;
     // Never hand out a proof that others would refuse: a wrong witness is
     // reported here instead of as a rejected payment.
-    verify(statement, &proof)?;
+    crate::second::verify(statement, &proof)?;
     Ok(proof)
 }
 
@@ -172,17 +172,19 @@ pub enum Reason {
     Panic,
 }
 
-/// Check a proof. Time and memory are bounded by [`MAX_PROOF_BYTES`] and
-/// the fixed parameters. Never panics: the library documents that hostile
-/// input may still make it panic, so that is caught and is a refusal.
-pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
-    explain(statement, proof).map_err(|why| match why {
-        Reason::ValueRange => PoolError::ValueRange,
-        _ => PoolError::BadProof,
-    })
+impl From<Reason> for PoolError {
+    fn from(why: Reason) -> Self {
+        match why {
+            Reason::ValueRange => Self::ValueRange,
+            _ => Self::BadProof,
+        }
+    }
 }
 
-/// [`verify`] with the reason.
+/// This verifier's answer alone; a payment needs [`crate::second::verify`].
+/// Time and memory are bounded by [`MAX_PROOF_BYTES`] and the fixed
+/// parameters. Never panics: the library documents that hostile input may
+/// still make it panic, so that is caught and is a refusal.
 pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
     if proof.0.len() > MAX_PROOF_BYTES {
         return Err(Reason::Size);
