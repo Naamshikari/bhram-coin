@@ -7,6 +7,8 @@
 //   /tmp/handover            small cases, all orders, and the same with one rule switched off
 //   /tmp/handover big        the case with a changing member list, all orders (about 1 GB)
 //   /tmp/handover walk 60    random orders with 7 and 8 members for 60 seconds
+//   /tmp/handover final      the protocol of round 2: members never look into old seals (the payee does),
+//                            and a confirmation whose proof is missing only holds the note
 //   /tmp/handover one        the one-round way: the first count is final, a note with two
 //                            payments stays locked and is handed on from seal to seal
 //
@@ -98,9 +100,14 @@ struct Rules {
     one_round: bool,    // the first count is final (needs the two rules below)
     hand_on: bool,      // payments seen without a count are written into the seal, not forgotten
     frozen: bool,       // where both were seen, nobody signs either of them again
+    blind: bool,        // members echo without looking into seals; whoever is paid checks the seal
+    claims: bool,       // a claimed confirmation without a proof is written down as "held", not believed and not dropped
+    payee_looks: bool,  // (with blind) the payee does check the newest seal he has
+    promote: bool,      // tempting short cut: a payment seen alone at the close counts as spent
 }
-const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true };
+const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, promote: false };
 const ONE: Rules = Rules { second_round: false, one_round: true, ..ALL };
+const FINAL: Rules = Rules { blind: true, claims: true, ..ALL };
 
 struct Net { lists: [Vec<usize>; E], bad: usize, class: Vec<usize>, child: bool }
 impl Net {
@@ -117,9 +124,10 @@ fn certified(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize) -> bool {
     if e == 0 { return true; }
     // One round: a seal that saw only this payment is as good as an empty one. If it saw the rival,
     // early echoes prove nothing about the older epoch and both lists must have signed.
-    let fits = |v: u8| v == FREE || (r.one_round && v == if z == X { OX } else { OY });
+    let held = r.one_round || r.claims;
+    let fits = |v: u8| r.blind || v == FREE || (held && v == if z == X { OX } else { OY });
     let both_lists = votes(n, s, e - 1, |m| m.page[e].echo == z) >= n.quorum(e - 1);
-    if inst >= e { return fits(s.seal[e - 1]) || (r.one_round && s.seal[e - 1] >= OX && both_lists); }
+    if inst >= e { return fits(s.seal[e - 1]) || (held && s.seal[e - 1] >= OX && both_lists); }
     if inst > 0 && r.newest_seal && !fits(s.seal[inst - 1]) { return false; }
     !r.joint
         || votes(n, s, e, |m| m.page[e].echo == z && !m.page[e].early) >= n.quorum(e)
@@ -128,7 +136,11 @@ fn certified(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize) -> bool {
 fn certified_d(n: &Net, s: &S, e: usize) -> bool { votes(n, s, e, |m| m.page[e].echo_d) >= n.quorum(e) }
 fn is_final(n: &Net, s: &S, r: &Rules, z: u8, e: usize) -> bool {
     if !r.second_round { return (0..=e).any(|k| certified(n, s, r, z, e, k)); }
-    votes(n, s, e, |m| m.page[e].conf == z) >= n.quorum(e)
+    votes(n, s, e, |m| m.page[e].conf == z) >= n.quorum(e) && (!r.blind || !r.payee_looks || e == 0 || {
+        // The payee knows the seal before this epoch, or only the one before that.
+        let fits = |v: u8| v == FREE || v == if z == X { OX } else { OY };
+        (e - 1..=e).any(|k| k == 0 || (s.seal[k - 1] != OPEN && fits(s.seal[k - 1])))
+    })
 }
 fn is_final_d(n: &Net, s: &S, e: usize) -> bool { votes(n, s, e, |m| m.page[e].conf_d) >= n.quorum(e) }
 
@@ -171,7 +183,7 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
         let base = if inst == 0 { FREE } else { s.seal[inst - 1] }; // what the newest seal says
         for z in [X, Y] {
             if member && me.page[e].echo == 0 {
-                let free = base == FREE || (r.one_round && match base { OX => z == X, OY => z == Y, OXY => !r.frozen, _ => false });
+                let free = r.blind || base == FREE || (r.one_round && match base { OX => z == X, OY => z == Y, OXY => !r.frozen, _ => false });
                 let ok = (free || (early && !r.newest_seal))
                     && (!r.own_books || (inst..e).all(|k| me.page[k].echo == 0 || me.page[k].echo == z));
                 if ok { put(format!("echoes {} in epoch {e}{}", name(z), if early { ", early" } else { "" }), &|m| { m.page[e].echo = z; m.page[e].early = early; }); }
@@ -220,6 +232,26 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
                     results.insert(match (seen_x || show & 1 == 1, seen_y || show & 2 == 2) {
                         (true, true) => OXY, (true, false) => OX, (false, true) => OY, _ => FREE,
                     });
+                }
+            }
+        }
+        if r.claims {
+            results.clear();
+            for mask in 0u32..1 << ready.len() {
+                if (mask.count_ones() as usize) < need { continue; }
+                let on = |f: &dyn Fn(&Page) -> bool| ready.iter().enumerate().any(|(b, &i)| mask >> b & 1 == 1 && f(&s.m[i].page[e]));
+                let (cx, cy) = (on(&|p| p.conf == X), on(&|p| p.conf == Y));
+                let (sx, sy) = (on(&|p| p.echo == X), on(&|p| p.echo == Y));
+                if before == SX || before == SY { results.insert(before); continue; } // an older entry always stands
+                for lie in 0..4u8 {
+                    if n.bad == 0 && lie > 0 { continue; }
+                    let x = cx || lie & 1 == 1 || before == OX || before == OXY;
+                    let y = cy || lie & 2 == 2 || before == OY || before == OXY;
+                    // A proof can be shown only for what was really counted.
+                    if x && certified(n, s, r, X, e, e) && before != OY { results.insert(SX); }
+                    if y && certified(n, s, r, Y, e, e) && before != OX { results.insert(SY); }
+                    results.insert(match (x, y) { (true, true) => OXY, (true, false) => OX, (false, true) => OY, _ => {
+                        if r.promote && sx && !sy { SX } else if r.promote && sy && !sx { SY } else { FREE } } });
                 }
             }
         }
@@ -347,6 +379,23 @@ fn main() {
             ] {
                 if everything(&format!("one round, rule off: {what}"), &same(false), r, 4_000_000)
                     && everything(&format!("one round, rule off, one member replaced: {what}"), &swap, r, 4_000_000) { println!("   >>> this rule was not shown to be needed"); }
+            }
+        }
+        "final" => {
+            let cap = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(12_000_000);
+            everything("round 2 protocol, 4 members, 1 crooked, ALL RULES", &same(false), FINAL, cap);
+            everything("round 2 protocol, one member replaced, ALL RULES", &swap, FINAL, cap);
+            for (what, r) in [
+                ("the payee does not look into the seal", Rules { payee_looks: false, ..FINAL }),
+                ("own books of open epochs not checked", Rules { own_books: false, ..FINAL }),
+                ("one list is enough while the old epoch is open", Rules { joint: false, ..FINAL }),
+                ("confirms after its own report", Rules { stop: false, ..FINAL }),
+                ("two epochs open behind the current one", Rules { one_open: false, ..FINAL }),
+                ("first count taken as final", Rules { second_round: false, ..FINAL }),
+                ("short cut: seen alone at the close counts as spent", Rules { promote: true, ..FINAL }),
+            ] {
+                if everything(&format!("rule off: {what}"), &same(false), r, 4_000_000)
+                    && everything(&format!("rule off, one member replaced: {what}"), &swap, r, 4_000_000) { println!("   >>> this rule was not shown to be needed"); }
             }
         }
         "big" => everything_big("4 members, 1 crooked, one replaced, ALL RULES", &swap, ALL, a.get(2).and_then(|x| x.parse().ok()).unwrap_or(40_000_000)),
