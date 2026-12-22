@@ -415,7 +415,8 @@ pub fn may_flag(call: &Call) -> Vec<OwnerCommit> {
     out.dedup();
     out
 }
-fn state_key(lot: &Hash32) -> Hash32 {
+/// Where the ledger keeps the [`LotState`] of a lot.
+pub fn state_key(lot: &Hash32) -> Hash32 {
     key("state", &[&lot.0])
 }
 /// Claim number `n` of a note.
@@ -502,6 +503,18 @@ impl<T: Mark + Decode> Decode for Tagged<T> {
         }
         T::decode(r).map(Self)
     }
+}
+
+/// Decode records as a node's proof shows them, without a ledger.
+/// [`Lot`] and its key need no helper: `Lot::from_bytes`.
+pub fn account_from(bytes: &[u8]) -> Result<Account> {
+    Ok(Tagged::from_bytes(bytes)?.0)
+}
+pub fn state_from(bytes: &[u8]) -> Result<LotState> {
+    Ok(Tagged::from_bytes(bytes)?.0)
+}
+pub fn device_from(bytes: &[u8]) -> Result<Device> {
+    Ok(Device::from_bytes(bytes)?)
 }
 
 /// All money according to the records. Must equal the bucket.
