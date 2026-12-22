@@ -148,11 +148,21 @@ function purse(title: string, ...kids: Child[]): void {
 }
 
 interface Line { id: string; title: string; sum: string; state: string; when: number | null; who: string }
-const KIND: Record<string, [string, string]> = { transfer: ["Sent", "Received"], faucet: ["Test coins", "Test coins"], stake: ["Staked", "Staked"], unstake: ["Unstaked", "Unstaked"], bond: ["Bond posted", "Bond posted"], withdraw: ["Bond returned", "Bond returned"], duty_answer: ["Node check", "Reward"] };
+const KIND: Record<string, [string, string]> = { transfer: ["Sent", "Received"], faucet: ["Test coins", "Test coins"], stake: ["Staked", "Staked"], unstake: ["Unstaked", "Unstaked"], bond: ["Bond posted", "Bond posted"], unbond: ["Bond returning", "Bond returning"], withdraw: ["Taken back", "Taken back"], duty_answer: ["Node check", "Reward"] };
+const DONE: Partial<Record<Action["do"], string>> = { lock_up: "Budget set", release: "From a budget", combine: "Notes combined", cancel: "Cancelled a payment", private_in: "Made private", private_send: "Sent privately", private_out: "Made public" };
+/** What an entry did to this wallet. `sent` in the core counts change that came straight back, so only the difference says something. */
+function effect(f: TxFact): { sum: Micro; out: boolean } {
+  const d = BigInt(f.received) - BigInt(f.sent), own = payments.find((p) => p.id === f.id)?.action;
+  if (own && own.do !== "send" && "amount" in own) return { sum: own.amount, out: d < 0n };
+  return d < 0n ? { sum: String(-d > BigInt(f.fee) ? -d - BigInt(f.fee) : 0n), out: true } : { sum: String(d), out: false };
+}
 const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Test coins", lock_up: "Setting a budget", release: "Taking from a budget", private_in: "Making private", private_send: "Sending privately", private_out: "Making public", combine: "Combining notes", cancel: "Cancelling" };
 function lines(): Line[] {
   const open = payments.filter((p) => p.state !== "final").map((p): Line => ({ id: p.id, title: p.state === "refused" ? "Did not happen" : DOING[p.action.do], sum: "amount" in p.action ? amount(p.action.amount) : "", state: p.state, when: p.created_ms, who: p.action.do === "send" ? short(p.action.to) : "" }));
-  const done = facts.map((f): Line => { const out = f.sent !== "0", k = KIND[f.kind]; return { id: f.id, title: k ? k[out ? 0 : 1] : "Entry", sum: f.kind === "transfer" ? `${out ? "−" : "+"}${amount(out ? f.sent : f.received)}` : amount(out ? f.sent : f.received), state: "final", when: f.time_ms, who: f.kind === "transfer" && f.with[0] ? short(f.with[0]) : "" }; });
+  const done = facts.map((f): Line => {
+    const { sum, out } = effect(f), own = payments.find((p) => p.id === f.id)?.action.do, sign = f.kind === "transfer" && !(own && own !== "send" && own !== "release");
+    return { id: f.id, title: (own && DONE[own]) ?? KIND[f.kind]?.[out ? 0 : 1] ?? "Entry", sum: sum === "0" ? "" : `${sign ? (out ? "−" : "+") : ""}${amount(sum)}`, state: "final", when: f.time_ms, who: f.with?.[0] ? short(f.with[0]) : "" };
+  });
   return [...open, ...done];
 }
 const list = (rows: Line[]): HTMLElement => h("ul", { class: "rows" }, ...rows.map((l) => h("li", null, h("button", { type: "button", class: "row", onclick: () => detail(l.id) },
@@ -189,9 +199,9 @@ function detail(id: string): void {
     const p = payments.find((x) => x.id === id), f = facts.find((x) => x.id === id);
     const state = f ? "final" : p?.state ?? "pending";
     const what = { pending: "Sent, with no final answer yet. The wallet keeps repeating the same signed payment. It can only count once, so do not pay again.", final: "In a block that enough validators signed. It cannot be taken back.", refused: "This payment can never happen: its coins went into another final payment, or its time ran out before a block took it. It cost no fee." }[state];
-    const sum = f ? (f.sent !== "0" ? f.sent : f.received) : p && "amount" in p.action ? p.action.amount : null, to = f?.with[0] ?? (p?.action.do === "send" ? p.action.to : null);
+    const e = f ? effect(f) : null, sum = e ? (e.sum === "0" ? null : e.sum) : p && "amount" in p.action ? p.action.amount : null, to = f?.with?.[0] ?? (p?.action.do === "send" ? p.action.to : null);
     put(box, h("p", { class: "lede" }, what), p?.node_said && state === "pending" ? h("p", { class: "warn after" }, `The node said: ${p.node_said}`) : null,
-      h("dl", { class: "pairs after" }, ...([["Amount", sum === null ? null : amount(sum)], ["Fee", amount(f?.fee ?? p?.fee ?? null)], [f && f.received !== "0" ? "From" : "To", to], ["Block", f ? count(f.height) : null], ["Time", f ? new Date(f.time_ms).toLocaleString() : p ? new Date(p.created_ms).toLocaleString() : null], ["Payment number", h("code", null, id)]] as [string, Child][]).filter(([, v]) => v).map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v)))),
+      h("dl", { class: "pairs after" }, ...([["Amount", sum === null ? null : amount(sum)], ["Fee", amount(f?.fee ?? p?.fee ?? null)], [e && !e.out ? "From" : "To", to], ["Block", f ? count(f.height) : null], ["Time", f ? new Date(f.time_ms).toLocaleString() : p ? new Date(p.created_ms).toLocaleString() : null], ["Payment number", h("code", null, id)]] as [string, Child][]).filter(([, v]) => v).map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v)))),
       h("div", { class: "acts after" }, state === "pending" && p?.action.do !== "cancel" ? h("button", { type: "button", class: "btn line", onclick: () => void review({ do: "cancel", payment: id }) }, "Cancel this payment") : null, state === "pending" ? h("button", { type: "button", class: "quiet", onclick: () => void call("resend", true).then(refresh) }, "Send it again now") : null));
     title.textContent = { pending: "Pending", final: "Final", refused: "Refused" }[state];
   };
@@ -208,7 +218,7 @@ function send(prefill?: { to: string; amount: Micro | null }): void {
   to.input.addEventListener("change", () => { if (/^bhram:/i.test(to.input.value.trim())) void call("read_request", to.input.value).then((r) => { to.input.value = r.to; if (r.amount) sum.input.value = amount(r.amount); }).catch((e: unknown) => to.bad(words(e))); });
   purse("Send", h("div", { class: "narrow after" }, form("Review payment", [to.row, sum.row], async () => {
     let target: string;
-    try { target = (await call("read_request", to.input.value)).to; } catch (e) { to.bad(words(e)); return; }
+    try { target = await payee(to.input.value); } catch (e) { to.bad(words(e)); return; }
     let micro: Micro;
     try { micro = await call("parse_amount", sum.input.value); } catch (e) { sum.bad(words(e)); return; }
     await review({ do: "send", to: target, amount: micro }, () => send({ to: target, amount: micro }));
@@ -286,12 +296,12 @@ function budgets(): void {
   purse("Budgets", back(() => go("more")), h("div", { class: "narrow after" }, lede("Let a software agent or a person spend a little at a time. The network itself refuses more than you allow, even if the program goes wrong."), h("h2", { class: "form-title" }, "New budget"),
     form("Review budget", [to.row, all.row, h("div", { class: "pair" }, limit.row, h("div", { class: "field" }, h("label", { for: id }, "In"), period)), h("label", { class: "check" }, undo, h("span", null, "I can take the rest back at any time."))], async () => {
       let target: string;
-      try { target = (await call("read_request", to.input.value)).to; } catch (e) { to.bad(words(e)); return; }
+      try { target = await payee(to.input.value); } catch (e) { to.bad(words(e)); return; }
       const sum = await micro(all), max = sum === null ? null : await micro(limit);
       if (sum === null || max === null) return;
       await review({ do: "lock_up", amount: sum, template: { template: "allowance", to: target, limit: max, period_ms: Number(period.value), revocable: undo.checked } }, budgets);
     }, all, null, "Preparing…")), h("section", null, h("h2", null, "Budgets now"), list, msg),
-    h("section", null, h("h2", null, "Someone gave you a budget"), h("div", { class: "narrow" }, form("Look for budgets", [from.row], async () => { try { await call("watch", (await call("read_request", from.input.value)).to); } catch (e) { from.bad(words(e)); return; } await refresh(); }, from, null, "Looking…"))));
+    h("section", null, h("h2", null, "Someone gave you a budget"), h("div", { class: "narrow" }, form("Look for budgets", [from.row], async () => { try { await call("watch", await payee(from.input.value)); } catch (e) { from.bad(words(e)); return; } await refresh(); }, from, null, "Looking…"))));
   redraw = draw; draw();
 }
 
@@ -304,10 +314,18 @@ function privately(): void {
   const sum = h("p", { class: "total" }), to = field("To", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "bhr1…" }), pay = field("Amount to send", { inputmode: "decimal", autocomplete: "off", placeholder: "0" }), move = field("Amount to move", { inputmode: "decimal", autocomplete: "off", placeholder: "0" });
   const shift = (kind: "private_in" | "private_out") => async (): Promise<void> => { await review({ do: kind, amount: await call("parse_amount", move.input.value) }, privately); };
   purse("Private coins", back(() => go("more")), sum, h("p", null, "private coins you can spend"), h("div", { class: "narrow after" },
-    h("h2", { class: "form-title" }, "Send privately"), form("Review payment", [to.row, pay.row], async () => { let target: string; try { target = (await call("read_request", to.input.value)).to; } catch (e) { to.bad(words(e)); return; } await review({ do: "private_send", to: target, amount: await call("parse_amount", pay.input.value) }, privately); }, pay, null, "Preparing…"),
+    h("h2", { class: "form-title" }, "Send privately"), form("Review payment", [to.row, pay.row], async () => { let target: string; try { target = await payee(to.input.value); } catch (e) { to.bad(words(e)); return; } await review({ do: "private_send", to: target, amount: await call("parse_amount", pay.input.value) }, privately); }, pay, null, "Preparing…"),
     h("h2", { class: "form-title" }, "Move coins in or out"), form("Make private", [move.row], shift("private_in"), move, h("button", { type: "button", class: "btn line", onclick: () => void shift("private_out")().catch((e: unknown) => move.bad(words(e))) }, "Make public"), "Preparing…"),
     h("p", { class: "hint after" }, "Moving in and out is public, with the amount. The node you use still sees your internet address.")));
   redraw = () => { sum.textContent = hidden === null ? "…" : amount(hidden); }; redraw();
+}
+
+/** An address, or the address inside a payment link. The core checks both. */
+async function payee(text: string): Promise<string> {
+  const t = text.trim();
+  if (/^bhram:/i.test(t)) return (await call("read_request", t)).to;
+  if (!await call("valid_address", t)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
+  return t;
 }
 
 function askPassword(title: string, then: (p: string) => Promise<void>, no: () => void = () => go("more")): void {
@@ -366,7 +384,7 @@ async function refresh(): Promise<void> {
     }
     [info, balance, payments, facts, positions, locks, hidden] = await Promise.all([call("info"), call("balance"), call("payments"), call("history", 0, 200), call("positions"), call("locks"), hasPrivate ? call("private_balance") : null]);
     redraw?.();
-  } catch { /* locked in the meantime */ }
+  } catch (e) { if (!(e instanceof WalletError && e.code === "LOCKED")) { nodeSays = `The wallet could not be read: ${words(e)}`; redraw?.(); } }
   finally { busy = false; }
 }
 setInterval(() => { if (!document.hidden) void refresh(); }, 4000);

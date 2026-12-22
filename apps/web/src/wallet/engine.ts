@@ -35,7 +35,7 @@ export interface Preview { draft: string; action: Action; amount: Micro; fee: Mi
  * because its notes are spent or its last valid block has passed. */
 export type State = "pending" | "final" | "refused";
 export interface Payment { id: string; action: Action; fee: Micro; state: State; height?: number; time_ms?: number; created_ms: number; sends: number; node_said?: string }
-export interface TxFact { id: string; height: number; time_ms: number; kind: string; received: Micro; sent: Micro; fee: Micro; with: string[] }
+export interface TxFact { id: string; height: number; time_ms: number; kind: string; received: Micro; sent: Micro; fee: Micro; with?: string[] }
 export interface Position { id: string; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number }
 export interface Request { to: string; amount: Micro | null; note: string | null }
 export interface ImportReport { address: string; new_on_this_device: boolean; payments_added: number; payments_already_here: number; unfinished_payments: number; history_entries: number }
@@ -79,6 +79,7 @@ export interface Engine {
   max_sendable(): Micro;
   export_backup(password: string, backupPassword: string): Promise<Uint8Array>;
   import_backup(file: Uint8Array, backupPassword: string, newPassword: string): Promise<ImportReport>;
+  valid_address(text: string): boolean;
   parse_amount(text: string): Micro;
   write_request(r: Request): string;
   read_request(text: string): Request;

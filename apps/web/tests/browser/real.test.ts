@@ -30,11 +30,14 @@ const PASSWORD = "river lamp tuesday";
 const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
 const tab = (p: Page, name: string) => p.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name }).click();
 const total = (p: Page, text: string) => p.locator(".total", { hasText: text }).waitFor({ timeout: 40_000 });
+/** Waits for a final payment; if it does not come, says what the page shows. */
+const final = (p: Page): Promise<void> => p.getByRole("heading", { name: "Final" }).waitFor({ timeout: 60_000 }).catch(async () => { const shows = await p.locator("main").innerText(); await tab(p, "Wallet"); throw new Error(`not final: ${shows}\n${await p.locator(".say-node").innerText()}`); });
 const devnet = async (path: string, body?: unknown): Promise<unknown> => (await fetch(node + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) })).json();
 async function open(): Promise<{ ctx: BrowserContext; page: Page; errors: string[] }> {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", acceptDownloads: true }), page = await ctx.newPage(), errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => { if (m.type() === "error" && !/ERR_EMPTY_RESPONSE/.test(m.text())) errors.push(m.text()); });
+  page.on("console", (m) => { if (m.type() === "error" && !/ERR_EMPTY_RESPONSE/.test(m.text())) { errors.push(m.text()); console.log(m.text()); } });
+  page.on("worker", (w) => w.on("console", (m) => console.log("worker:", m.text())));
   await page.addInitScript((u) => localStorage.setItem("bhram-node", u), node);
   await page.goto(`${site.url}/wallet/`);
   return { ctx, page, errors };
@@ -55,7 +58,7 @@ async function create(): Promise<{ ctx: BrowserContext; page: Page; errors: stri
 
 test("real wallet: faucet, payment with lost answers, receive, restart, restore, backup", { skip }, async () => {
   const a = await create(), b = await create();
-  assert.equal(a.words.split(" ").length, 24); assert.match(a.address, /^bhr1[a-z0-9]{58}$/); assert.notEqual(a.address, b.address);
+  assert.equal(a.words.split(" ").length, 24); assert.match(a.address, /^bhr1[a-z0-9]{59}$/); assert.notEqual(a.address, b.address);
 
   await button(a.page, "Get test coins").click(); await total(a.page, "100");
   const before = ((await devnet("/test/posts")) as string[]).length;
@@ -65,11 +68,15 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await devnet("/test/drop", { count: 2 });
   await button(a.page, "Send now").click();
   await a.page.getByRole("heading", { name: "Pending" }).waitFor();
-  await a.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 90_000 });
+  await final(a.page);
   const posts = ((await devnet("/test/posts")) as string[]).slice(before);
   assert.ok(posts.length >= 1); assert.equal(new Set(posts).size, 1, "every repeat had identical bytes");
   await total(b.page, "7");
   assert.equal(await devnet(`/test/notes/${a.address}`), "92999000"); assert.equal(await devnet(`/test/notes/${b.address}`), "7000000");
+
+  // The change that came back is not shown as money sent.
+  await tab(a.page, "Wallet"); await a.page.locator(".rows li", { hasText: "Sent" }).filter({ hasText: "−7" }).waitFor();
+  await b.page.locator(".rows li", { hasText: "Received" }).filter({ hasText: "+7" }).waitFor();
 
   // Nothing readable is stored.
   const stored = await a.page.evaluate(() => new Promise<string>((ok) => { const r = indexedDB.open("bhram-wallet"); r.onsuccess = () => { const q = r.result.transaction("files").objectStore("files").getAll(); q.onsuccess = () => ok(q.result.map((x: Uint8Array) => new TextDecoder().decode(x)).join("\n")); }; }));
@@ -99,14 +106,14 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
 
   // A budget: B takes one period's share, the ledger refuses more, A takes the rest back.
   const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Budgets/ }).click(); };
-  await budgets(a.page);
+  await button(a.page, "Done").click(); await budgets(a.page);
   await a.page.getByLabel("Who may spend").fill(b.address); await a.page.getByLabel("Coins to set aside").fill("10"); await a.page.getByLabel("At most").fill("2");
-  await button(a.page, "Review budget").click(); await button(a.page, "Set this budget").click(); await a.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  await button(a.page, "Review budget").click(); await button(a.page, "Set this budget").click(); await final(a.page);
   await budgets(b.page); await b.page.getByLabel("Whose budget").fill(a.address); await button(b.page, "Look for budgets").click();
-  await button(b.page, "Take it").click(); await button(b.page, "Take them").click(); await b.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  await button(b.page, "Take it").click(); await button(b.page, "Take them").click(); await final(b.page);
   assert.equal(await devnet(`/test/notes/${b.address}`), "8999000", "2 taken, less the fee");
   await budgets(b.page); await b.page.getByText("0 free now").waitFor({ timeout: 20_000 }); assert.equal(await button(b.page, "Take it").count(), 0);
-  await budgets(a.page); await a.page.getByText("8 left").waitFor({ timeout: 40_000 }); await button(a.page, "Take back").click(); await button(a.page, "Take them").click(); await a.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 40_000 });
+  await budgets(a.page); await a.page.getByText("8 left").waitFor({ timeout: 40_000 }); await button(a.page, "Take back").click(); await button(a.page, "Take them").click(); await final(a.page);
   assert.equal(await devnet(`/test/notes/${a.address}`), "90997000");
 
   // What this core does not have is said, not imitated.

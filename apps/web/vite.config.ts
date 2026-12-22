@@ -51,7 +51,7 @@ export default defineConfig({
   base: "/",
   appType: "mpa",
   plugins: [parts()],
-  resolve: { alias: [{ find: "#core-js", replacement: coreHash ? `${core}.js` : none }, { find: "#core-wasm", replacement: coreHash ? wasm : none }] },
+  resolve: { alias: [{ find: "#core-js", replacement: coreHash ? `${core}.js` : none }, { find: /^#core-wasm(?=\?|$)/, replacement: coreHash ? wasm : none }] },
   define: {
     __CORE_HASH__: JSON.stringify(coreHash), __GENESIS__: JSON.stringify(genesis),
     __DEMO__: JSON.stringify(demo),

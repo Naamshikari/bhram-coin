@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 const COIN = 1_000_000n;
 const ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
-export const mockAddress = (seed: string): string => "bhr1" + [...Buffer.from(sha(seed) + sha(seed + "x"), "hex")].slice(0, 58).map((b) => ALPHABET[b % 32]).join("");
+export const mockAddress = (seed: string): string => "bhr1" + [...Buffer.from(sha(seed) + sha(seed + "x"), "hex")].slice(0, 59).map((b) => ALPHABET[b % 32]).join("");
 
 interface Tx { hash: string; kind: string; amount: string; fee: string; state: string; height: number | null; time_ms: number | null; from: string | null; to: string | null; reason?: string }
 interface Block { height: number; hash: string; prev_hash: string; time_ms: number; proposer: string; votes: number; txs: Tx[] }

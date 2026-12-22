@@ -32,7 +32,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
   const start = async (words: string, password: string, backed_up: boolean): Promise<Info> => {
     checkNew(password);
     if (await host.load("wallet")) throw new WalletError("WALLET_EXISTS", "A wallet already exists on this device. It was not replaced.");
-    const a = [...await sha(words), ...await sha(words + "x")].slice(0, 58).map((b) => "qpzry9x8gf2tvdw0s3jn54khce6mua7l"[b % 32]).join("");
+    const a = [...await sha(words), ...await sha(words + "x")].slice(0, 59).map((b) => "qpzry9x8gf2tvdw0s3jn54khce6mua7l"[b % 32]).join("");
     s = { words, password, address: `bhr1${a}`, created_ms: host.now(), backed_up, payments: [] }; disk = null;
     await save();
     return info();
@@ -98,7 +98,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
       const items = (n["txs"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
       chain = { available: BigInt(String(n["balance"])), staked: BigInt(String(n["staked"])), height: Number(st["height"]), ms: host.now(),
         history: items.map((t) => { const out = t["from"] === me, amount = String(t["amount"]), other = String(out ? t["to"] : t["from"]);
-          return { id: String(t["hash"]), height: Number(t["height"]), time_ms: Number(t["time_ms"]), kind: String(t["kind"]), received: out ? "0" : amount, sent: out ? amount : "0", fee: String(t["fee"]), with: other === "null" ? [] : [other] }; }) };
+          return { id: String(t["hash"]), height: Number(t["height"]), time_ms: Number(t["time_ms"]), kind: String(t["kind"]), received: out ? "0" : amount, sent: out ? String(BigInt(amount) + BigInt(String(t["fee"]))) : "0", fee: String(t["fee"]), with: other === "null" ? [] : [other] }; }) };
       let changed = false;
       for (const p of need().payments) { const f = chain.history.find((x) => x.id === p.id); if (f && p.state !== "final") { Object.assign(p, { state: "final", height: f.height, time_ms: f.time_ms }); delete p.node_said; changed = true; } }
       if (changed) await save();
@@ -137,6 +137,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
       await start(w.words, next, true); need().payments = w.payments; await save();
       return { address: w.address, new_on_this_device: true, payments_added: w.payments.length, payments_already_here: 0, unfinished_payments: w.payments.filter((p) => p.state === "pending").length, history_entries: 0 };
     },
+    valid_address: (t) => isAddress(t),
     parse_amount(t) {
       const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(t.trim().replaceAll(",", ""));
       if (!m) throw new WalletError("BAD_AMOUNT", "Not a valid amount: use digits and at most 6 decimals.");
@@ -144,8 +145,8 @@ export async function demoEngine(host: Host): Promise<Engine> {
     },
     write_request(r) { return `bhram:${r.to}${r.amount ? `?amount=${r.amount}` : ""}`; },
     read_request(t): Request {
-      const m = /^(?:bhram:)?(bhr1[a-z0-9]+)(?:\?amount=(\d+))?$/i.exec(t.trim());
-      if (!m || !isAddress(m[1])) throw new WalletError("BAD_REQUEST", "Not a valid address: check it for a missing or wrong letter.");
+      const m = /^bhram:(bhr1[a-z0-9]+)(?:\?amount=(\d+))?$/i.exec(t.trim());
+      if (!m || !isAddress(m[1])) throw new WalletError("BAD_REQUEST", "Not a valid payment request: it cannot be read.");
       return { to: m[1], amount: isMicro(m[2]) ? m[2] : null, note: null };
     },
     qr(t) { const q = qrcode(0, "M"); q.addData(t); q.make(); const size = q.getModuleCount(); let dark = ""; for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) dark += q.isDark(y, x) ? "1" : "0"; return { size, dark }; },
