@@ -415,6 +415,7 @@ fn a_new_key_votes_from_the_next_epoch_and_the_old_one_stays_punishable() {
         let p = Payload::RotateKey {
             validator: v.commit(),
             new_validator: k.commit(),
+            lottery_key: k.lottery_key(),
         };
         c.act(by, p, &[], &[k])
     };
@@ -600,6 +601,7 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
             .build_block(
                 l.time_ms() + gap + extra,
                 p,
+                c.lottery(&p),
                 Some(c.blocks.last().unwrap().1.clone()),
                 &[],
             )
@@ -724,11 +726,11 @@ fn block_time_and_heartbeat_bounds() {
     let p = set.members()[0].id;
     assert!(c
         .ledger
-        .build_block(T0 + 999, p, None, std::slice::from_ref(&tx))
+        .build_block(T0 + 999, p, c.lottery(&p), None, std::slice::from_ref(&tx))
         .is_err());
     let (none, _) = c
         .ledger
-        .build_block(T0 + HEARTBEAT_MS - 1, p, None, &[])
+        .build_block(T0 + HEARTBEAT_MS - 1, p, c.lottery(&p), None, &[])
         .unwrap();
     assert!(none.is_none(), "no empty block before the heartbeat");
     c.block(MIN_BLOCK_MS, &[tx]);
@@ -845,6 +847,7 @@ fn a_locked_note_leaves_only_through_the_gate_on_every_path() {
             validator: v.commit(),
             owner: a.commit(),
             amount: bhram(1000),
+            lottery_key: v.lottery_key(),
         }),
         out(Payload::Stake {
             owner: a.commit(),

@@ -922,7 +922,12 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             return Ok(());
         }
         let time = self.now.wall_ms.max(earliest);
-        let Some(block) = self.app.propose(self.me, time).map_err(Fatal::Engine)? else {
+        let message = self.app.lottery_message();
+        let Some(lottery) = self.signer.as_mut().and_then(|s| s.lottery(&message)) else {
+            return Ok(());
+        };
+        let built = self.app.propose(self.me, lottery, time);
+        let Some(block) = built.map_err(Fatal::Engine)? else {
             return Ok(());
         };
         self.want_proposal = None;

@@ -7,7 +7,7 @@ use crate::params::*;
 use crate::state::{add, sub, Ledger, Stake, TxReceipt, Unbonding, Validator};
 #[cfg(feature = "testnet")]
 use bhram_core::{Amount, NoteId};
-use bhram_core::{Hash32, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
+use bhram_core::{Hash32, LotteryKey, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
 use bhram_script::{check_spends, BlockContext};
 
 impl Ledger {
@@ -45,9 +45,10 @@ impl Ledger {
                 validator,
                 owner,
                 amount,
+                lottery_key,
             } => {
                 let keys = tx.signer_keys(validator).ok_or(Error::NotOwner)?;
-                self.bond(keys, *validator, *owner, amount.micro())?;
+                self.bond(keys, lottery_key, *validator, *owner, amount.micro())?;
             }
             Payload::Unbond { validator, amount } => {
                 self.unbond(&signers, id, validator, amount.micro())?
@@ -55,9 +56,10 @@ impl Ledger {
             Payload::RotateKey {
                 validator,
                 new_validator,
+                lottery_key,
             } => {
                 let keys = tx.signer_keys(new_validator).ok_or(Error::NotOwner)?;
-                self.rotate(&signers, validator, keys)?;
+                self.rotate(&signers, validator, keys, lottery_key)?;
             }
             Payload::Stake { owner, amount } => self.stake(*owner, id, amount.micro())?,
             Payload::Unstake { id } => self.unstake(&signers, id)?,
@@ -125,6 +127,7 @@ impl Ledger {
     fn bond(
         &mut self,
         keys: &PublicKeys,
+        lottery_key: &LotteryKey,
         validator: OwnerCommit,
         owner: OwnerCommit,
         amount: u64,
@@ -140,6 +143,9 @@ impl Ledger {
                 if v.owner != owner {
                     return Err(Error::NotOwner);
                 }
+                if v.lottery_key != *lottery_key {
+                    return Err(Error::OtherLotteryKey);
+                }
                 v.clone()
             }
             None => {
@@ -147,9 +153,11 @@ impl Ledger {
                 Validator {
                     owner,
                     keys: keys.clone(),
+                    lottery_key: *lottery_key,
                     next_keys: None,
                     old_keys: Vec::new(),
                     bond: 0,
+                    settled: 0,
                     unbonding: Vec::new(),
                     founding: false,
                     silent_epochs: 0,
@@ -217,6 +225,7 @@ impl Ledger {
         signers: &[OwnerCommit],
         key: &OwnerCommit,
         new: &PublicKeys,
+        lottery_key: &LotteryKey,
     ) -> Result<()> {
         let (name, mut v) = self.own_validator(signers, key)?;
         if v.next_keys.is_some() || v.old_keys.len() >= MAX_OLD_KEYS {
@@ -226,7 +235,7 @@ impl Ledger {
             return Err(Error::KeyInUse);
         }
         self.key_owner.insert(new.commit(), name);
-        v.next_keys = Some(new.clone());
+        v.next_keys = Some((new.clone(), *lottery_key));
         self.validators.insert(name, v);
         Ok(())
     }

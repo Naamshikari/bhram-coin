@@ -2,8 +2,8 @@
 
 use bhram_core::{Amount, CoreError};
 use bhram_core::{
-    Block, BlockHash, Commit, GenesisHash, HybridSig, KeyPair, OwnerCommit, Payload, SigPurpose,
-    Tx, TxHash, Vote, VoteKind,
+    Block, BlockHash, Commit, GenesisHash, HybridSig, KeyPair, LotteryProof, OwnerCommit, Payload,
+    SigPurpose, Tx, TxHash, Vote, VoteKind,
 };
 use bhram_ledger::{Genesis, Ledger, Receipt, ValidatorSet};
 use std::collections::BTreeMap;
@@ -25,6 +25,8 @@ pub trait Signer {
         pol_round: Option<u32>,
     ) -> Option<Vote>;
     fn sign_probe(&mut self, digest: &[u8; 32]) -> Option<HybridSig>;
+    /// This validator's lottery value for a block it leads.
+    fn lottery(&mut self, message: &[u8; 32]) -> Option<LotteryProof>;
 }
 
 /// Keys in memory.
@@ -47,6 +49,9 @@ impl Signer for KeySigner {
     fn sign_probe(&mut self, digest: &[u8; 32]) -> Option<HybridSig> {
         self.0.sign(SigPurpose::Handshake, digest).ok()
     }
+    fn lottery(&mut self, message: &[u8; 32]) -> Option<LotteryProof> {
+        self.0.lottery_prove(message).ok()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +70,14 @@ pub trait App {
     fn has_work(&self) -> bool;
     /// A block after the tip, or `None` if there is nothing to put in it
     /// and it is too early for a heartbeat.
-    fn propose(&mut self, proposer: OwnerCommit, time_ms: u64) -> Result<Option<Block>, String>;
+    fn propose(
+        &mut self,
+        proposer: OwnerCommit,
+        lottery: LotteryProof,
+        time_ms: u64,
+    ) -> Result<Option<Block>, String>;
+    /// What the leader of the next block proves its lottery value for.
+    fn lottery_message(&self) -> [u8; 32];
     /// Is this a valid next block? Runs it completely.
     fn check(&mut self, block: &Block) -> bool;
     /// Store block and commit durably, as one write, then move to the
@@ -150,7 +162,15 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
     fn has_work(&self) -> bool {
         self.txs.has_any()
     }
-    fn propose(&mut self, proposer: OwnerCommit, time_ms: u64) -> Result<Option<Block>, String> {
+    fn lottery_message(&self) -> [u8; 32] {
+        self.ledger.lottery_message()
+    }
+    fn propose(
+        &mut self,
+        proposer: OwnerCommit,
+        lottery: LotteryProof,
+        time_ms: u64,
+    ) -> Result<Option<Block>, String> {
         let last = match self.ledger.height() {
             0 => None,
             h => Some(self.store.load(h).ok_or("the last commit is missing")?.1),
@@ -158,7 +178,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
         let candidates = self.txs.candidates(bhram_core::params::MAX_BLOCK_BYTES);
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, last, &candidates)
+            .build_block(time_ms, proposer, lottery, last, &candidates)
             .map_err(|e| e.to_string())?;
         for (hash, _) in refused {
             self.txs.refused(&hash);
