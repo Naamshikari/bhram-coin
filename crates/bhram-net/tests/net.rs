@@ -131,7 +131,11 @@ async fn a_checked_message_travels_on_but_not_back() {
     c.seeds = vec![b.seed()];
     c.max_outbound = 1;
     let (z, mut rz) = start(c).await;
-    until("chain", || b.peers().len() == 2).await;
+    // Each side counts the link when it is ready itself.
+    until("chain", || {
+        b.peers().len() == 2 && a.peers().iter().any(|p| p.id == b.id()) && !z.peers().is_empty()
+    })
+    .await;
     a.broadcast_tx(b"p1").unwrap();
     let m = recv(&mut rb.txs).await;
     assert!(rz.txs.try_recv().is_err(), "not passed on before the node says so");

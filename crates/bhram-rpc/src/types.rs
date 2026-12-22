@@ -199,6 +199,9 @@ api! {
         /// Weight in this set; 0 if bonded but not in it.
         pub weight: Micro,
         pub banned: bool,
+        /// Its leader chain. More bond has to name the same one. Missing
+        /// for a past height.
+        pub chain: Option<BondChain>,
     }
 
     #[derive(Copy)]

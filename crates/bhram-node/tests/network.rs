@@ -104,13 +104,21 @@ fn seven_validators_through_good_and_bad_days() {
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
-    // Nobody has bonded yet, so the epoch issues nothing.
-    assert!(supply.balanced && supply.issued.0 == 100_000_000, "{supply:?} {s:?}");
+    // The founders are paid without a bond while the start lasts, and no
+    // more than the rules give for the epochs that ended (one minute of
+    // 3.69 % a year is just under 25.91 coins).
+    let most = 100_000_000 + (supply_epochs(&net) + 1) * 25_910_000;
+    assert!(supply.balanced && supply.issued.0 > 100_000_000 && supply.issued.0 <= most,
+        "{supply:?} {s:?}");
     for n in &net.nodes {
         for v in n.get::<bhram_rpc::Validators>("/v1/validators").unwrap().validators {
             assert!(!v.banned, "an honest validator was punished");
         }
     }
+}
+
+fn supply_epochs(net: &Net) -> u64 {
+    net.nodes[0].status().unwrap().epoch
 }
 
 /// It first listens until the others have left behind every place it may

@@ -768,6 +768,10 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: Some(Micro(v.bond)),
                     weight: Micro(set.get(&v.key).map_or(0, |m| m.weight)),
                     banned: v.banned,
+                    chain: Some(BondChain {
+                        number: v.chain.number,
+                        first_height: v.chain.first_height,
+                    }),
                 });
             }
         }
@@ -780,6 +784,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: None,
                     weight: Micro(m.weight),
                     banned: false,
+                    chain: None,
                 });
             }
         }
