@@ -78,7 +78,7 @@ No draw; weight is all bonds; one owner per note means no order is needed; agree
 
 1. **Several owners in one payment.** [D] R says a stranger can never lock your note. Wrong for a joint payment: my partner signs a rival for *his* note, the votes split, and my note hangs on a payment that cannot finish. *Repair:* the fast path takes only payments whose notes all have one owner. Swaps first move each note into a shared contract, then settle in a block.
 2. **R locks for ever what B resolves** in one to three epochs. True, and unavoidable with one round (Theorem 3 of R). It needs two signatures within the same fraction of a second, or a cut network; otherwise the first simply wins.
-3. **One-time vote keys** after a restored disk can leak the power to forge. B is right to refuse them. Take stateless signatures; with ML-DSA the votes cost about 18 instead of 8.5 Mbit/s and a phone reads about 1.6 MB. [D]
+3. **One-time vote keys** after a restored disk can leak the power to forge. B is right to refuse them. Take stateless signatures; with ML-DSA the votes cost about 20 instead of 8.5 Mbit/s and a phone reads about 1.4 MB. [D]
 4. **R has no zones, no pruning, no delivery proof.** B has all three.
 5. **R's 4 and 7 member model** says little about large lists, and it was stopped before all orders were tried.
 

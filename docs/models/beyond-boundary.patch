@@ -1,0 +1,353 @@
+--- a/crates/chronofold-lab/src/pay.rs
++++ b/crates/chronofold-lab/src/pay.rs
+@@ -30,6 +30,12 @@
+     Rai,
+     Pause,
+     ReleaseUnconfirmed,
++    /// Ours, and no final vote against the newest seal.
++    OursFixed,
++    /// FastFinal with the document's newcomer rule (5.4) as well.
++    FastDoc,
++    /// FastDoc, and the count is checked against the last seal (rules C1 to C3).
++    FastFixed,
+     /// One round: a payment is final for the payee with first votes of more than
+     /// 2/3. The price: a marker with two payments seen stays locked until a
+     /// certificate for one of them is shown, because a latent one-round
+@@ -280,7 +286,8 @@
+             mk += 1;
+         }
+         for _ in 0..self.cfg.forks {
+-            let t = self.rng.below(span.max(1));
++            let mut t = self.rng.below(span.max(1));
++            if self.cfg.late_near_boundary == Some(1) { let k = self.rng.range(1, self.cfg.epochs as u64 - 1); t = (k * self.cfg.epoch_ms + self.cfg.skew_ms).saturating_sub(self.rng.range(0, if self.cfg.forks > 100 { 350 } else { 700 })); }
+             self.add_pay(mk, Kind::ForkA, t);
+             self.add_pay(mk, Kind::ForkB, t);
+             mk += 1;
+@@ -495,6 +502,17 @@
+         }
+     }
+ 
++    fn tr(&self, mk: Mk, m: String) { if std::env::var("MK").ok().and_then(|x| x.parse::<Mk>().ok()) == Some(mk) { println!("t={} {m}", self.now); } }
++    fn fast(&self) -> bool { matches!(self.cfg.variant, Variant::FastFinal | Variant::FastDoc | Variant::FastFixed) }
++    /// C1/C2: does seal e-1 name another payment? Then the count needs the older list too.
++    fn clash(&self, e: Ep, pid: Pid) -> bool {
++        if self.cfg.variant != Variant::FastFixed || e == 0 { return false; }
++        let mk = self.pays[pid].mk;
++        let bad = |c: Option<&Check>| c.is_some_and(|c| c.fin.get(&mk).is_some_and(|p| *p != pid) || c.kept.get(&mk).is_some_and(|p| *p != pid) || c.locked.contains(&mk));
++        bad(self.checks.get(&(e - 1)))
++    }
++    /// C2's second half: a note that seal e-2 already held for a rival is not freed by the older list.
++    fn old_hold(&self, e: Ep, pid: Pid) -> bool { e >= 2 && self.clash(e - 1, pid) }
+     fn early(&self, v: V, e: Ep) -> bool {
+         self.vals[v].inst < e as i64 - 1
+     }
+@@ -536,13 +554,14 @@
+             let newcomer = e >= 1 && !self.member(e - 1, v);
+             let newcomer_may = matches!(
+                 self.cfg.variant,
+-                Variant::Ours | Variant::ReleaseUnconfirmed
++                Variant::Ours | Variant::OursFixed | Variant::ReleaseUnconfirmed | Variant::FastDoc | Variant::FastFixed
+             );
+             if newcomer && !newcomer_may {
+                 return;
+             }
+         }
+         self.vals[v].my_first.insert((e, mk), pid);
++        self.tr(mk, format!("v{v} first {pid} in e{e} early={early} member_before={}", e>0 && self.member(e-1,v)));
+         self.vals[v].firsts.entry((e, pid)).or_default().insert(v);
+         self.broadcast(Msg::First(e, v, pid));
+         if early && e >= 1 && self.member(e - 1, v) {
+@@ -567,6 +586,7 @@
+             return;
+         }
+         self.vals[v].my_support.insert((e, mk), pid);
++        self.tr(mk, format!("v{v} support {pid} for e{e}"));
+         self.vals[v].supports.entry((e, pid)).or_default().insert(v);
+         self.broadcast(Msg::Support(e, v, pid));
+     }
+@@ -579,7 +599,7 @@
+         // Only a frozen epoch, only a member, only in our variant.
+         if !matches!(
+             self.cfg.variant,
+-            Variant::Ours | Variant::ReleaseUnconfirmed
++            Variant::Ours | Variant::OursFixed | Variant::ReleaseUnconfirmed | Variant::FastDoc | Variant::FastFixed
+         ) {
+             return;
+         }
+@@ -608,14 +628,15 @@
+ 
+     /// FastFinal: first votes of more than 2/3 are the certificate.
+     fn check_fast(&mut self, v: V, e: Ep, pid: Pid) {
+-        if self.cfg.variant != Variant::FastFinal || self.byz[v] {
++        if !self.fast() || self.byz[v] {
+             return;
+         }
+         let mk = self.pays[pid].mk;
+         if self.vals[v].fin.get(&mk) == Some(&pid) || !self.notarized(v, e, pid) {
+             return;
+         }
+-        if !self.early(v, e) || (e >= 1 && self.witness(v, e - 1, pid)) {
++        if self.old_hold(e, pid) { return; }
++        if (!self.early(v, e) && !self.clash(e, pid)) || (e >= 1 && self.witness(v, e - 1, pid)) {
+             self.accept(v, pid);
+         } else {
+             self.vals[v].held.insert((e, pid));
+@@ -623,7 +644,7 @@
+     }
+ 
+     fn try_final(&mut self, v: V, e: Ep, pid: Pid) {
+-        if self.cfg.variant == Variant::FastFinal {
++        if self.fast() {
+             return;
+         }
+         if self.byz[v] || self.vals[v].open != e || !self.member(e, v) {
+@@ -638,10 +659,12 @@
+         if !self.notarized(v, e, pid) {
+             return;
+         }
++        if self.cfg.variant == Variant::OursFixed && (self.vals[v].fin.get(&mk).is_some_and(|p| *p != pid) || self.vals[v].kept.get(&mk).is_some_and(|p| *p != pid)) { return; }
+         if self.early(v, e) && !(e >= 1 && self.witness(v, e - 1, pid)) {
+             return;
+         }
+         self.vals[v].my_final.insert((e, mk));
++        self.tr(mk, format!("v{v} FINAL VOTE {pid} in e{e} early={} witness={}", self.early(v,e), e>0 && self.witness(v,e-1,pid)));
+         self.vals[v].finals.entry((e, pid)).or_default().insert(v);
+         self.broadcast(Msg::Final(e, v, pid));
+         self.check_cert(v, e, pid);
+@@ -691,6 +714,7 @@
+             None => {}
+         }
+         self.vals[v].fin.insert(mk, pid);
++        self.tr(mk, format!("v{v} accepts {pid} (open {}, inst {})", self.vals[v].open, self.vals[v].inst));
+         if self.byz[v] {
+             return;
+         }
+@@ -818,7 +842,7 @@
+                 let mk = self.pays[pid].mk;
+                 let rival_fin = cp.fin.get(&mk).is_some_and(|p| *p != pid);
+                 let rival_kept = cp.kept.get(&mk).is_some_and(|p| *p != pid);
+-                if !rival_fin && !rival_kept {
++                if !rival_fin && !rival_kept && !self.clash(e, pid) {
+                     self.accept(v, pid);
+                 }
+             }
+@@ -885,6 +909,7 @@
+             chosen.push(v);
+         }
+         let cp = self.recipe(e, &chosen);
++        for mk in 0..200 { if std::env::var("MK").ok().and_then(|x| x.parse::<Mk>().ok()) == Some(mk) { let r: Vec<_> = chosen.iter().map(|v| { let r=&self.reports[&(e,*v)]; let f=|x:&Vec<Pid>| x.iter().copied().filter(|p| self.pays[*p].mk==mk).collect::<Vec<_>>(); format!("v{v}{}:fin{:?} not{:?} first{:?}", if self.byz[*v]{"(byz)"}else{""}, f(&r.fin), f(&r.not), f(&r.first)) }).collect(); println!("t={} SEAL e{e}: fin {:?} kept {:?}; weights {:?} tot {}; reports {}", self.now, cp.fin.get(&mk), cp.kept.get(&mk), self.com[e as usize], self.tot[e as usize], r.join(" | ")); } }
+         self.checks.insert(e, cp);
+         self.stats.checkpoints += 1;
+         self.broadcast(Msg::Check(e));
+@@ -949,7 +974,7 @@
+                     }
+                 }
+             }
+-            if self.cfg.variant == Variant::FastFinal {
++            if self.fast() {
+                 // A side may hold a latent one-round certificate unless even every
+                 // unreported vote and every possibly hiding Byzantine vote could not
+                 // lift it above 2/3.
+--- a/crates/chronofold-lab/src/bin/lab.rs
++++ b/crates/chronofold-lab/src/bin/lab.rs
+@@ -1,181 +1,20 @@
+-//! Runs every experiment and prints the tables used in docs/INVENTION-ONLINE.md.
+-//! Usage: lab [seeds per cell, default 30]
+-
+-use chronofold_lab::{cost, eras, latency, pay, rivals, rng::Rng, sample};
+-
+-fn main() {
+-    if std::env::args().nth(1).as_deref() == Some("sample") {
+-        println!("{}", sample::table());
+-        return;
+-    }
+-    if std::env::args().nth(1).as_deref() == Some("latency") {
+-        let trials = std::env::args()
+-            .nth(2)
+-            .and_then(|s| s.parse().ok())
+-            .unwrap_or(400);
+-        println!("{}", latency::table(trials));
+-        return;
+-    }
+-    let seeds: u64 = std::env::args()
+-        .nth(1)
+-        .and_then(|s| s.parse().ok())
+-        .unwrap_or(30);
+-    println!("## Certificate payments, {seeds} seeds per cell\n");
+-    println!("| variant | scenario | runs with a conflict | honest final | p50 | p95 | max | longest wait | finals during closes | forks resolved | fork epochs max | close p50 |");
+-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+-    let variants = [
+-        pay::Variant::Ours,
+-        pay::Variant::Rai,
+-        pay::Variant::Pause,
+-        pay::Variant::ReleaseUnconfirmed,
+-        pay::Variant::FastFinal,
+-    ];
+-    for (name, f) in scenarios() {
+-        for v in variants {
+-            let mut cfg = pay::Config::small(v);
+-            f(&mut cfg);
+-            let s = pay::sweep(&cfg, 0..seeds);
+-            println!(
+-                "| {:?} | {} | {} of {} | {} of {} | {} ms | {} ms | {} ms | {} ms | {} | {} of {} | {:.1} | {} ms |",
+-                v,
+-                name,
+-                s.runs_with_violation,
+-                s.runs,
+-                s.honest_final,
+-                s.honest_total,
+-                s.p50_ms,
+-                s.p95_ms,
+-                s.max_ms,
+-                s.max_gap_ms,
+-                s.finals_in_closes,
+-                s.forks_resolved,
+-                s.forks_total,
+-                s.fork_epochs_max,
+-                s.close_p50_ms
+-            );
+-            if let Some(first) = &s.first_violation {
+-                println!("|  | first conflict: {first} | | | | | | | | | | |");
+-            }
+-        }
+-    }
+-
+-    println!("\n## Drawn committees (binomial, many equal bonds)\n");
+-    println!("| seats | share | P(stop) per draw | days, one draw a day | with one extra try | P(fork) per draw |");
+-    println!("|---|---|---|---|---|---|");
+-    for r in rivals::drawn_table(&[100, 200, 300], &[0.20, 0.25, 0.30]) {
+-        println!(
+-            "| {} | {:.0}% | {:.2e} | {:.1} | {:.1} | {:.2e} |",
+-            r.seats,
+-            r.share * 100.0,
+-            r.p_stop,
+-            r.days,
+-            r.days_two_tries,
+-            r.p_fork
+-        );
+-    }
+-    let mut rng = Rng::new(7);
+-    let mc = rivals::drawn_monte_carlo(100, 0.25, 200_000, &mut rng);
+-    println!("\nMonte Carlo check, 100 seats at 25%, 200,000 draws: P(stop) = {mc:.4}");
+-
+-    println!("\n## Markers certified by a small group alone\n");
+-    println!("| group | share of all bonds | P(group can sign two spends) | per million markers |");
+-    println!("|---|---|---|---|");
+-    for r in rivals::groups_table(&[8, 16, 32, 64], &[0.10, 0.20, 0.25, 0.30]) {
+-        println!(
+-            "| {} | {:.0}% | {:.2e} | {:.1} |",
+-            r.group,
+-            r.share * 100.0,
+-            r.p_fork,
+-            r.per_million
+-        );
+-    }
+-
+-    println!("\n## Committees that take over\n");
+-    for rule in [
+-        rivals::Takeover::Timer,
+-        rivals::Takeover::QuorumOfA,
+-        rivals::Takeover::QuorumOfAll,
+-    ] {
+-        let r = rivals::takeover(rule);
+-        println!(
+-            "- {:?}: two finals = {}, stalled = {}",
+-            r.rule, r.two_finals, r.stalled
+-        );
+-        for line in &r.trace {
+-            println!("  - {line}");
+-        }
+-    }
+-
+-    println!("\n## Pruning by eras\n");
+-    println!("| window | double spends accepted | attacks refused | spends | refreshes | revivals | witnesses mean / max | live max | markers ever |");
+-    println!("|---|---|---|---|---|---|---|---|---|");
+-    for w in [eras::Window::Two, eras::Window::One] {
+-        let cfg = eras::EraConfig {
+-            window: w,
+-            eras: 40,
+-            new_notes_per_era: 400,
+-            p_spend: 0.3,
+-            dormant: 0.1,
+-            attacks: 200,
+-        };
+-        let mut agg = eras::EraStats::default();
+-        let mut wmean = 0.0;
+-        for seed in 0..seeds.min(10) {
+-            let s = eras::run(&cfg, seed);
+-            agg.accepted_double_spends += s.accepted_double_spends;
+-            agg.rejected_attacks += s.rejected_attacks;
+-            agg.spends += s.spends;
+-            agg.refreshes += s.refreshes;
+-            agg.revivals += s.revivals;
+-            agg.revival_witnesses_max = agg.revival_witnesses_max.max(s.revival_witnesses_max);
+-            agg.live_max = agg.live_max.max(s.live_max);
+-            agg.markers_ever += s.markers_ever;
+-            wmean += s.revival_witnesses_mean;
+-        }
+-        let n = seeds.clamp(1, 10) as f64;
+-        println!(
+-            "| {:?} | {} | {} | {} | {} | {} | {:.1} / {} | {} | {} |",
+-            w,
+-            agg.accepted_double_spends,
+-            agg.rejected_attacks,
+-            agg.spends,
+-            agg.refreshes,
+-            agg.revivals,
+-            wmean / n,
+-            agg.revival_witnesses_max,
+-            agg.live_max,
+-            agg.markers_ever
+-        );
+-    }
+-
+-    println!("\n## Time to final for the payee (Monte Carlo, inputs in latency.rs)\n");
+-    println!("{}", latency::table(400));
+-    println!("\n## Sampled certificates against lying aggregators (sample.rs)\n");
+-    println!("{}", sample::table());
+-    println!("\n## Costs by number of validators (inputs cited in cost.rs)\n");
+-    println!("{}", cost::table());
+-}
+-
+-type Tweak = fn(&mut pay::Config);
+-
+-fn scenarios() -> Vec<(&'static str, Tweak)> {
+-    vec![
+-        ("seat changes", |_c| {}),
+-        ("no seat changes", |c| c.churn = 0.0),
+-        ("close of epoch 2 stalled 12 s", |c| {
+-            c.stall = Some((2, 12_000))
+-        }),
+-        ("slow network (20% of messages 30x)", |c| {
+-            c.slow_p = 0.2;
+-            c.slow_x = 30;
+-        }),
+-        (
+-            "latent certificates: forks at boundaries, Byzantine final votes held 2 s",
+-            |c| {
+-                c.late_forks = 30;
+-                c.late_near_boundary = Some(1_200);
+-                c.byz_hold_ms = 2_000;
+-            },
+-        ),
+-    ]
++use chronofold_lab::pay::{self,Variant::*};
++fn main(){
++  let n:u64=std::env::args().nth(1).and_then(|s|s.parse().ok()).unwrap_or(500);
++  if std::env::args().nth(2).as_deref()==Some("stress") {
++    // Only forks, packed at the boundary, short runs: the faults show often enough to test a repair.
++    for v in [Ours,OursFixed,FastFinal,FastDoc,FastFixed] {
++      let mut c=pay::Config::small(v); c.payments=2; c.forks=300; c.late_forks=0; c.epochs=5; c.churn=1.0; c.tail_ms=9_000; c.late_near_boundary=Some(1);
++      let s=pay::sweep(&c,0..n);
++      println!("{:?} | stress | runs with a conflict {} of {} | first: {:?}",v,s.runs_with_violation,s.runs,s.first_violation);
++    }
++    return;
++  }
++  if let Ok(x)=std::env::var("SEED"){ let mut c=pay::Config::small(match std::env::var("V").as_deref(){Ok("fast")=>FastFinal,Ok("fastfixed")=>FastFixed,Ok("oursfixed")=>OursFixed,_=>Ours}); c.payments=20; c.forks=60; c.late_forks=0; c.churn=0.5; c.late_near_boundary=Some(1); let s=x.parse().unwrap(); println!("{:?}",pay::sweep(&c,s..s+1).first_violation); return; }
++  for (name,churn,hold) in [("as in their cells, forks at boundaries",0.5,0u64),("a seat changes every epoch, crooks show first votes late",1.0,900)] {
++    for v in [OursFixed,FastFixed,Ours,FastFinal,FastDoc] {
++      let mut c=pay::Config::small(v); c.payments=20; c.forks=60; c.late_forks=0; c.tail_ms=20_000; c.churn=churn; c.late_near_boundary=Some(1); c.byz_hold_first_ms=hold; c.byz_hold_ms=hold;
++      let s=pay::sweep(&c,0..n);
++      println!("{:?} | {} | runs with a conflict {} of {} | honest final {} of {} | forks resolved {} of {} | p50 {} | first: {:?}",v,name,s.runs_with_violation,s.runs,s.honest_final,s.honest_total,s.forks_resolved,s.forks_total,s.p50_ms,s.first_violation);
++    }}
+ }
