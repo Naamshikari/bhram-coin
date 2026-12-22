@@ -36,12 +36,13 @@ pub const LIBRARY: [(&str, &str); 3] = [
 ];
 
 /// Contracts to start from.
-pub const TEMPLATES: [(&str, &str); 10] = [
+pub const TEMPLATES: [(&str, &str); 11] = [
     ("escrow", include_str!("../examples/escrow.bhs")),
     ("loyalty", include_str!("../examples/loyalty.bhs")),
     ("subscription", include_str!("../examples/subscription.bhs")),
     ("vault", include_str!("../examples/vault.bhs")),
     ("safe", include_str!("../examples/safe.bhs")),
+    ("savings", include_str!("../examples/savings.bhs")),
     ("clearing", include_str!("../examples/clearing.bhs")),
     ("auction", include_str!("../examples/auction.bhs")),
     ("pool", include_str!("../examples/pool.bhs")),

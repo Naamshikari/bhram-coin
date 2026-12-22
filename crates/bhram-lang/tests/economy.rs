@@ -401,16 +401,23 @@ fn an_old_or_jumping_price_is_refused() {
 
 // ---- dormant safe: holds money; state asked, sum, target, ready ----
 
-/// Owner's key 1, guard's 2, recovery 3, thief's address 4. Anybody
-/// presses any button, with any key, at any time.
 #[test]
 fn money_leaves_a_safe_only_after_a_day_or_to_recovery() {
+    waits_a_day("safe", 3, vec![key(1), key(2), key(3), amt(500)], [1, 2]);
+}
+/// The same without a guard: there the recovery key itself may fetch.
+#[test]
+fn savings_leave_only_after_a_day_or_to_recovery() {
+    waits_a_day("savings", 1, vec![key(1), key(3), amt(500)], [1, 3]);
+}
+/// Owner's key 1, guard's 2, recovery 3, thief's address 4. Anybody
+/// presses any button, with any key, at any time.
+fn waits_a_day(name: &str, starts: u8, terms: Vec<Value>, rescuers: [u8; 2]) {
     let (mut paid, mut rescued) = (0, 0);
     for seed in 0..rounds(300) {
         let mut r = Rng(seed ^ 0x5AFE);
-        let mut w = World::new("safe", &[(1, 0, 1_000), (3, 0, 0), (4, 0, 1_000)]);
-        w.go("create", 1, &[3], vec![key(1), key(2), key(3), amt(500)])
-            .unwrap();
+        let mut w = World::new(name, &[(1, 0, 1_000), (3, 0, 0), (4, 0, 1_000)]);
+        w.go("create", 1, &[starts], terms.clone()).unwrap();
         // The open request, kept here and not read from the contract.
         let mut asked: Option<(u64, u8, u64)> = None;
         for _ in 0..40 {
@@ -451,7 +458,7 @@ fn money_leaves_a_safe_only_after_a_day_or_to_recovery() {
                 }
                 10 => assert!(w.last.is_empty()),
                 _ => {
-                    assert!(by == 1 || by == 2);
+                    assert!(rescuers.contains(&by));
                     assert_eq!((w.last[0].to, w.last[0].amount), (who(3), before));
                     rescued += 1;
                     break;
