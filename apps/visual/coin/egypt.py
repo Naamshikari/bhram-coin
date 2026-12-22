@@ -52,22 +52,55 @@ def lay(item, h, w):
     for p, W, H in q:
         c = u + (W if side else H) / 2; out += [(n, x + (c if side else 0), y + (0 if side else -c), s) for n, x, y, s in p]; u += (W if side else H) + g
     return out, (tot if side else max(a[1] for a in q)), (max(a[2] for a in q) if side else tot)
+# where something lies over the band, in degrees clockwise from the top: hood tip, moon, spear point, scarab, great disc, plate, great disc, owl, sun
+COVER = [(358.8, 361.2), (41.0, 49.6), (53.6, 57.2), (85.0, 95.6), (138.2, 156.0), (166.0, 194.0), (204.0, 221.8), (264.4, 275.4), (310.8, 319.2)]
+def spread(blocks, r, least):
+    """Deals the blocks, in their order, over the open stretches and the covered ones, so that none lies half under a disc.
+    Gives for every block its middle (degrees clockwise) and whether it is covered; None when they do not fit."""
+    arcs = []; q = COVER + [(COVER[0][0] + 360, 0)]
+    for (a, b), (c, _) in zip(q, q[1:]): arcs += [(a, b, True), (b - (360 if b > 360 else 0), c, False)]
+    arcs = arcs[1:]; n = len(blocks); W = [b[1] for b in blocks]; best = [(0.0, [])] + [None] * n      # best[i]: the first i blocks are dealt
+    for a, b, hid in arcs:
+        L = math.radians(b - a) * r; new = [None] * (n + 1)
+        for i in range(n + 1):
+            if best[i] is None: continue
+            s = 0.0
+            for j in range(i, n + 1):
+                if j > i: s += W[j - 1] * (.74 if hid else 1)
+                k = j - i; g = (L - s) / (k + 1) if not hid else L - s
+                if g < (least if not hid else 0): break
+                if hid and any(blocks[t][2] for t in range(i, j)): break
+                c = best[i][0] + ((0 if hid else (k + 1) * (g / least - 1.35) ** 2 + (3 if k and (blocks[i][0] == "|" or blocks[j - 1][0] == "|") else 0)))
+                if new[j] is None or c < new[j][0]: new[j] = (c, best[i][1] + [k])
+        best = new
+    if best[n] is None: return None
+    out = []; i = 0
+    for (a, b, hid), k in zip(arcs, best[n][1]):
+        w = [W[t] * (.74 if hid else 1) for t in range(i, i + k)]; g = (math.radians(b - a) * r - sum(w)) / (k + 1); u = math.radians(a) * r
+        for x in w: u += g + x / 2; out.append((u / r, hid)); u += x / 2
+        i += k
+    return best[n][0], out
 def carve(size, unit, r, h):
     """Two masks of the whole face: bodies and cuts. unit is pixels per coin radius."""
     body, cut = np.zeros((size, size), np.uint8), np.zeros((size, size), np.uint8); seq = []
     for group in (LIFE, GREAT1, SOUNDS, THREE, GREAT2, POWERS, LORD, ["("] + NAME + [")"], GREAT3): seq += ["|"] + group
     inside = lambda i: "(" in seq[:i] and ")" not in seq[:i]
-    for wide in np.arange(1.5, .8, -.04):                       # as large as the ring allows, shoulder to shoulder
-        items = [([], .008, h) if s == "|" else ([], .016, h) if s in ("(", ")") else lay(s, h * (.72 if inside(i) else 1), h * wide) for i, s in enumerate(seq)]; gap = (math.tau * r - sum(a[1] for a in items)) / len(items)
-        if gap > .0065: break
-    a = math.pi / 2; ends = {}; px = lambda p: (size / 2 + p[0] * unit, size / 2 - p[1] * unit); fine = lambda q: np.round(np.array([px(p) for p in q]) * 16).astype(np.int32); wd = lambda w: max(1, int(w * unit))
-    for s, (pieces, w, _) in zip(seq, items):
-        mid = a - (w + gap) / 2 / r; a -= (w + gap) / r; at = lambda x, y: ((r + y) * math.cos(mid - x / r), (r + y) * math.sin(mid - x / r))
+    p, q = seq.index("("), seq.index(")"); gap = .0060
+    for wide in np.arange(1.5, .8, -.02):                       # as large as the ring allows, shoulder to shoulder
+        items = [([], .008, h) if s == "|" else ([], .016, h) if s in ("(", ")") else lay(s, h * (.72 if inside(i) else 1), h * wide) for i, s in enumerate(seq)]
+        blocks = [(s, a[1], False) for s, a in zip(seq[:p], items)] + [("name", sum(a[1] for a in items[p:q + 1]) + gap * (q - p), True)] + [(s, a[1], False) for s, a in zip(seq[q + 1:], items[q + 1:])]; deal = spread(blocks, r, gap)
+        if deal: print("walls: width", round(float(wide), 2), "cost", round(deal[0], 2)); break
+    where = list(deal[1]); m, hid = where[p]; u = m * r - blocks[p][1] / 2; inner = []
+    for a in items[p:q + 1]: inner.append(((u + a[1] / 2) / r, hid)); u += a[1] + gap
+    where[p:p + 1] = inner
+    ends = {}; px = lambda p: (size / 2 + p[0] * unit, size / 2 - p[1] * unit); fine = lambda q: np.round(np.array([px(p) for p in q]) * 16).astype(np.int32); wd = lambda w: max(1, int(w * unit))
+    for s, (pieces, w, _), (turn, hid) in zip(seq, items, where):
+        mid = math.pi / 2 - turn; low = .74 if hid else 1; at = lambda x, y: ((r + y) * math.cos(mid - x / r), (r + y) * math.sin(mid - x / r))
         if s in ("(", ")"): ends[s] = mid; continue
         if s == "|":
-            for dx in (-.0038, .0038): cv2.polylines(body, [fine([at(dx, q * h * .54) for q in (-1, 1)])], False, 255, wd(.0024), cv2.LINE_8, 4)
+            for dx in (-.0038, .0038): cv2.polylines(body, [fine([at(dx * low, q * h * .54 * low - (.007 if hid else 0)) for q in (-1, 1)])], False, 255, wd(.0024), cv2.LINE_8, 4)
             continue
-        for code, x, y, k in pieces: stamp(code, body, cut, *px(at(x, y)), k * unit, mid - x / r - math.pi / 2)
+        for code, x, y, k in pieces: stamp(code, body, cut, *px(at(x * low, y * low - (.007 if hid else 0))), k * unit * low, mid - x * low / r - math.pi / 2)
     A, B = ends["("], ends[")"]; f = h * .51; e = f / r * .5                    # the ring around the name, with its bar at the end
     arc = lambda rr, a0, a1: [(rr * math.cos(t), rr * math.sin(t)) for t in np.linspace(a0, a1, 60)]; end = lambda base, s: [((r + s * f * math.cos(t)) * math.cos(base - s * f * .8 * math.sin(t) / r), (r + s * f * math.cos(t)) * math.sin(base - s * f * .8 * math.sin(t) / r)) for t in np.linspace(0, math.pi, 30)]
     cv2.polylines(body, [fine(arc(r + f, A - e, B + e) + end(B + e, 1) + arc(r - f, B + e, A - e) + end(A - e, -1))], True, 255, wd(.0040), cv2.LINE_8, 4)

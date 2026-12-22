@@ -106,25 +106,32 @@ DISCS = [(-.405, -.615, .142, .040, atom), (.405, -.615, .142, .040, black_hole)
          (-.215, -.735, .052, .014, light_cone), (.215, -.735, .052, .014, galaxy), (-.508, -.402, .066, .010, turning_field), (.508, -.402, .066, .010, saturn), (-.545, -.165, .108, .006, metatron), (-.345, .535, .138, .012, giza)]
 PLATES = [([(.33, .720), (.187, .425), (.473, .425)], .012, eye_pyramid, (.33, .553, .140)), ([(.560, -.018), (.438, -.232), (.682, -.232)], .006, medallion_b, (.560, -.158, .112))]
 def words(m):
-    r = .930; size = .0430; length = lambda t, tr: width(t, size, WORDS, tr); gap = .070; track = .10
-    for _ in range(4): track += (math.tau * r - 4 * gap - sum(length(t, track) for t in LAWS)) / size / sum(map(len, LAWS))
-    a = math.pi / 2 + length(LAWS[0], track) / 2 / r
-    for t in LAWS:
-        w = length(t, track) / r; text(m, t, r, size, a - w / 2, WORDS, track); a -= w + gap / 2 / r; put(m, place([ring(0, 0, .74, .22), disc(0, 0, .28)] + [disc(s * 1.7, 0, .20) for s in (-1, 1)], r * math.cos(a), r * math.sin(a), .0110, a - math.pi / 2)); a -= gap / 2 / r
+    r = .9295; size = .0448; bold = max(1, round(.0008 * U)); wide = lambda t, tr: math.degrees((width(t, size, WORDS, tr) - tr * size) / r); L = LAWS; mark = lambda d: put(m, place([ring(0, 0, .74, .26), disc(0, 0, .30)] + [disc(s * 1.7, 0, .24) for s in (-1, 1)], r * math.sin(math.radians(d)), r * math.cos(math.radians(d)), .0112, -math.radians(d)))
+    def row(parts, a, b, tr):
+        """Words from a to b, degrees clockwise from the top, with a small sun wherever a law ends."""
+        g = (b - a - sum(wide(t, tr) for t in parts)) / max(1, len(parts) - 1)
+        for i, t in enumerate(parts):
+            w = wide(t, tr); text(m, t, r, size, math.pi / 2 - math.radians(a + w / 2) - tr * size / 2 / r, WORDS, tr, bold); a += w
+            if i < len(parts) - 1: mark(a + g / 2); a += g
+    # the scarab and the owl lie over this ring; the space between two words is under them, so no letter is lost
+    top = wide(L[0], .60) / 2; one, thing = L[1].split(" IS "); d, z = L[3].split(" ", 1)
+    row([L[0]], -top, top, .60); row(["IS " + thing, L[2], d], 95.6, 264.2, .745)
+    w = wide(one, .60); row([one], 84.2 - w, 84.2, .60); mark((top + 84.2 - w) / 2); w = wide(z, .72); row([z], 275.8, 275.8 + w, .72); mark((360 - top + 275.8 + w) / 2)
     for i in range(369): t = math.pi / 2 - i / 369 * math.tau; l = .0072 if i % 41 == 0 else .0052 if i % 9 == 0 else .0034; put(m, [line([((.9035 + q) * math.cos(t), (.9035 + q) * math.sin(t)) for q in (0, l)], .0020)])
-def sky(m):
+NINE = .150                                                    # the nine stands beside the hood, which would hide it at the very top
+def sky(m, signs):
     """Nine parts. Above, one number of nature; below, six signs. 3, 6 and 9 stand between them at full height."""
     up, low = .7755, .7205; node = .118
     for k in range(9):
-        t = math.pi / 2 - k / 9 * math.tau; c = 3 if k == 3 else 6 if k == 6 else 9 if k == 0 else None; at = lambda rr, a: (rr * math.cos(a), rr * math.sin(a)); wide = lambda q: node / 2 if q % 3 == 0 else .020
-        if c: text(m, str(c), .738, .128, t, WORDS); put(m, [line([at(rr, t + s * .064 / .738) for rr in (.687, .789)], .0030) for s in (-1, 1)])
+        t = math.pi / 2 - k / 9 * math.tau - (NINE if k == 0 else 0); c = 3 if k == 3 else 6 if k == 6 else 9 if k == 0 else None; at = lambda rr, a: (rr * math.cos(a), rr * math.sin(a)); wide = lambda q: node / 2 if q % 3 == 0 else .020
+        if c: text(signs, str(c), .738, .128, t, WORDS, 0, bold=max(1, round(.0008 * U))); put(m, [line([at(rr, t + s * .064 / .738) for rr in (.687, .789)], .0030) for s in ((-1,) if k == 0 else (-1, 1))])
         else: put(m, [line([at(rr, t) for rr in (.687, .725)], .0030), line([at(rr, t) for rr in (.751, .789)], .0030)] + place([area([(0, 1), (.62, 0), (0, -1), (-.62, 0)])], *at(.738, t), .0105, t - math.pi / 2))
-        a0, a1 = t - wide(k) / .738 - .008, t - math.tau / 9 + wide(k + 1) / .738 + .008; n = NUMBERS[k]; mid = (a0 + a1) / 2; w = width(n, .0330); text(m, n, up, .0330, mid)
+        a0, a1 = t - wide(k) / .738 - .008, math.pi / 2 - (k + 1) / 9 * math.tau + wide(k + 1) / .738 + .008; n = NUMBERS[k]; mid = (a0 + a1) / 2; w = width(n, .0330); text(m, n, up, .0330, mid)
         for s in (-1, 1):                                          # the room beside a number is ruled like a scale
             e = mid + s * (w / 2 + .012) / up; f = a0 if s > 0 else a1; cnt = int(abs(f - e) * up / .0082)
             for i in range(cnt + 1): q = e + (f - e) * i / max(1, cnt); put(m, [line([at(up - (.012 if i % 3 == 0 else .007), q), at(up + (.012 if i % 3 == 0 else .007), q)], .0022)])
         put(m, [line([at(.7575, a) for a in np.linspace(a0, a1, 40)], .0022)]); p = (a0 - a1) / 6
-        for i in range(6): a = a0 - (i + .5) * p; put(m, place(RING[(k * 6 + i) % 54][1](), *at(low, a), min(.0335, p * low * .485), a - math.pi / 2))
+        for i in range(6): a = a0 - (i + .5) * p; put(signs, place(RING[(k * 6 + i) % 54][1](), *at(low, a), min(.0335, p * low * .485), a - math.pi / 2))
 def geometry(m):
     """The construction: circles in the ratio of the golden section, a hexagram and a square drawn through them, and lines from disc to disc."""
     at = lambda rr, d: (rr * math.cos(math.radians(d)), rr * math.sin(math.radians(d))); w = .0024; g = (5 ** .5 - 1) / 2
@@ -139,18 +146,18 @@ def small(m):
         text(m, body[:n].rstrip(), r, size, math.pi / 2 + .30, WORDS if r != .4575 else MATH, .16, 0, True)
 def build():
     H = np.zeros((N, N), np.float32); raised = np.zeros((N, N), np.float32); ground = np.zeros((N, N), np.float32)
-    def lay(m, w, h, up=1.0):
-        nonlocal raised; b = bevel(m, w, h); H[:] += b; raised = np.maximum(raised, np.clip(b / h, 0, 1) * up)
-    floor = {R1: -.0190, R2: -.0340, R3: -.0225}; H[:] = -.040
+    def lay(m, w, h, up=1.0, soft=.35):
+        nonlocal raised; b = bevel(m, w, h, soft); H[:] += b; raised = np.maximum(raised, np.clip(b / h, 0, 1) * up)
+    floor = {R1: -.0190, R2: -.0290, R3: -.0225}; H[:] = -.040
     for (a, b), f in floor.items():
         q = band(a, b, .0028); wall = band(a + .0046, b - .0046, .0030); H[:] = np.where(q > 0, -.040 + q * .035 + wall * (f + .005), H); raised = np.maximum(raised, q * (1 - wall))
     a, b = R2; ground = band(a + .0068, b - .0068, .0015); deep = ground * rock(5, 90) * .00055                      # the deep ground, worked with the punch
     wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); deep += ground * wavy * .0006; H += band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
-    m = canvas(); words(m); lay(m, .0026, .0120)
+    m = canvas(); words(m); lay(m, .0040, .0190, soft=.75)
     body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b, cu = carved(body, cut); H += b - cu + deep * (1 - np.clip(b / .004, 0, 1)); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1)); del body, cut
     for q in (R2[0] + .0076, R2[1] - .0076):                       # a row of pearls on either side
         m = canvas(); n = int(math.tau * q / .0085); put(m, [disc(q * math.cos(i / n * math.tau), q * math.sin(i / n * math.tau), .0026) for i in range(n)]); lay(m, .0024, .0070)
-    m = canvas(); sky(m); lay(m, .0022, .0120)
+    m = canvas(); s = canvas(); sky(m, s); lay(m, .0022, .0120); s = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, round(.0005 * U))); lay(s, .0030, .0185, soft=.8)
     # the field
     inside = R < FIELD_R; H = np.where(inside, -.0170, H); rough = rock(9, 26, 7) * .00085 + np.minimum(rock(12, 14, 6), 0) * .0016; H += inside * rough; H += .0090 * np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1); raised = np.maximum(raised, np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1))
     m = canvas(); geometry(m); lay(m, .0011, .0040, .55); m = canvas(); small(m); lay(m, .0012, .0042, .60)
