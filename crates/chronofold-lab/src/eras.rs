@@ -63,40 +63,56 @@ pub fn run(cfg: &EraConfig, seed: u64) -> EraStats {
         archive.push(HashSet::new());
         for _ in 0..cfg.new_notes_per_era {
             let dormant = rng.chance(cfg.dormant);
-            notes.push(Note { marker: next_marker, birth: e, spent: false, dormant });
+            notes.push(Note {
+                marker: next_marker,
+                birth: e,
+                spent: false,
+                dormant,
+            });
             next_marker += 1;
         }
-        let live_now = archive[e as usize].len() + if e > 0 { archive[e as usize - 1].len() } else { 0 };
+        let live_now = archive[e as usize].len()
+            + if e > 0 {
+                archive[e as usize - 1].len()
+            } else {
+                0
+            };
         st.live_max = st.live_max.max(live_now);
         let count = notes.len();
         for i in 0..count {
             if notes[i].spent {
                 continue;
             }
-            let wants_spend = rng.chance(if notes[i].dormant { cfg.p_spend * 0.05 } else { cfg.p_spend });
+            let wants_spend = rng.chance(if notes[i].dormant {
+                cfg.p_spend * 0.05
+            } else {
+                cfg.p_spend
+            });
             let must_refresh = !notes[i].dormant && notes[i].birth + 1 == e;
             if !(wants_spend || must_refresh) {
                 continue;
             }
-            match try_spend(cfg.window, &archive, e, notes[i].birth, notes[i].marker) {
-                Some(w) => {
-                    archive[e as usize].insert(notes[i].marker);
-                    notes[i].spent = true;
-                    st.spends += 1;
-                    if w > 0 {
-                        st.revivals += 1;
-                        witness_total += w as u64;
-                        st.revival_witnesses_max = st.revival_witnesses_max.max(w);
-                    }
-                    if must_refresh && !wants_spend {
-                        st.refreshes += 1;
-                    }
-                    // Every spend makes a new note (payee or the owner itself).
-                    let dormant = rng.chance(cfg.dormant);
-                    notes.push(Note { marker: next_marker, birth: e, spent: false, dormant });
-                    next_marker += 1;
+            if let Some(w) = try_spend(cfg.window, &archive, e, notes[i].birth, notes[i].marker) {
+                archive[e as usize].insert(notes[i].marker);
+                notes[i].spent = true;
+                st.spends += 1;
+                if w > 0 {
+                    st.revivals += 1;
+                    witness_total += w as u64;
+                    st.revival_witnesses_max = st.revival_witnesses_max.max(w);
                 }
-                None => {}
+                if must_refresh && !wants_spend {
+                    st.refreshes += 1;
+                }
+                // Every spend makes a new note (payee or the owner itself).
+                let dormant = rng.chance(cfg.dormant);
+                notes.push(Note {
+                    marker: next_marker,
+                    birth: e,
+                    spent: false,
+                    dormant,
+                });
+                next_marker += 1;
             }
         }
         // Attacks: spend an already spent note again, by whichever path its age allows.
@@ -114,16 +130,31 @@ pub fn run(cfg: &EraConfig, seed: u64) -> EraStats {
                 None => st.rejected_attacks += 1,
             }
         }
-        let live_now = archive[e as usize].len() + if e > 0 { archive[e as usize - 1].len() } else { 0 };
+        let live_now = archive[e as usize].len()
+            + if e > 0 {
+                archive[e as usize - 1].len()
+            } else {
+                0
+            };
         st.live_max = st.live_max.max(live_now);
     }
     st.markers_ever = archive.iter().map(|a| a.len() as u64).sum();
-    st.revival_witnesses_mean = if st.revivals > 0 { witness_total as f64 / st.revivals as f64 } else { 0.0 };
+    st.revival_witnesses_mean = if st.revivals > 0 {
+        witness_total as f64 / st.revivals as f64
+    } else {
+        0.0
+    };
     st
 }
 
 /// Returns the number of frozen-era witnesses used, or None if refused.
-fn try_spend(window: Window, archive: &[HashSet<u64>], e: u32, birth: u32, marker: u64) -> Option<u32> {
+fn try_spend(
+    window: Window,
+    archive: &[HashSet<u64>],
+    e: u32,
+    birth: u32,
+    marker: u64,
+) -> Option<u32> {
     // The rule: the normal path is open to notes born in this era or the one before.
     let normal_from = e.saturating_sub(1);
     // What validators still hold.

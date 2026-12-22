@@ -8,6 +8,7 @@
 
 pub mod cost;
 pub mod eras;
+pub mod latency;
 pub mod pay;
 pub mod rivals;
 pub mod rng;

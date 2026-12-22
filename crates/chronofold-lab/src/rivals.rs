@@ -95,7 +95,12 @@ pub fn groups_table(groups: &[u32], shares: &[f64]) -> Vec<GroupRow> {
     for &g in groups {
         for &s in shares {
             let p = binom_tail(g, s, fork_seats(g));
-            out.push(GroupRow { group: g, share: s, p_fork: p, per_million: p * 1e6 });
+            out.push(GroupRow {
+                group: g,
+                share: s,
+                p_fork: p,
+                per_million: p * 1e6,
+            });
         }
     }
     out
@@ -138,19 +143,28 @@ pub fn takeover(rule: Takeover) -> TakeoverResult {
         Takeover::QuorumOfA => {
             // An honest member that committed v cannot also say "abandon" for this height.
             let abandon = 0; // a1, a2 committed v; b1, b2 refuse.
-            trace.push(format!("t=T: abandon signatures from A: {abandon} of 4, need 3"));
+            trace.push(format!(
+                "t=T: abandon signatures from A: {abandon} of 4, need 3"
+            ));
             if abandon >= 3 {
                 b_final_v2 = true;
             } else {
                 stalled = true;
-                trace.push("B cannot take over: the same bad half of A that stalls A blocks the takeover".into());
+                trace.push(
+                    "B cannot take over: the same bad half of A that stalls A blocks the takeover"
+                        .into(),
+                );
             }
         }
         Takeover::QuorumOfAll => {
             // c1..c4 plus a1, a2 = 6 of 8 > 2/3; a1 and a2 carry their commit of v,
             // so the takeover must adopt v: this is a view change of the whole set.
-            trace.push("t=T: c1..c4 and a1, a2 sign (6 of 8); a1, a2 carry v, so B adopts v".into());
-            trace.push("this works because all bonded weight voted: it is no longer a small committee".into());
+            trace
+                .push("t=T: c1..c4 and a1, a2 sign (6 of 8); a1, a2 carry v, so B adopts v".into());
+            trace.push(
+                "this works because all bonded weight voted: it is no longer a small committee"
+                    .into(),
+            );
         }
     }
     // t = T + d: b1 joins a1 and a2, giving A its quorum for v.
@@ -160,5 +174,10 @@ pub fn takeover(rule: Takeover) -> TakeoverResult {
     if two {
         trace.push("two final values at one height: v (A) and v2 (B)".into());
     }
-    TakeoverResult { rule, two_finals: two, stalled, trace }
+    TakeoverResult {
+        rule,
+        two_finals: two,
+        stalled,
+        trace,
+    }
 }

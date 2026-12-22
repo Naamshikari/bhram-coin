@@ -30,6 +30,11 @@ pub enum Variant {
     Rai,
     Pause,
     ReleaseUnconfirmed,
+    /// One round: a payment is final for the payee with first votes of more than
+    /// 2/3. The price: a marker with two payments seen stays locked until a
+    /// certificate for one of them is shown, because a latent one-round
+    /// certificate cannot be told apart from a split.
+    FastFinal,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +69,8 @@ pub struct Config {
     pub late_near_boundary: Option<u64>,
     /// Byzantine members release their final votes this much later (latent certificates).
     pub byz_hold_ms: u64,
+    /// Byzantine members release their first votes this much later.
+    pub byz_hold_first_ms: u64,
 }
 
 impl Config {
@@ -89,6 +96,7 @@ impl Config {
             tail_ms: 40_000,
             late_near_boundary: None,
             byz_hold_ms: 0,
+            byz_hold_first_ms: 0,
         }
     }
 }
@@ -120,6 +128,8 @@ struct Report {
 pub struct Check {
     pub fin: HashMap<Mk, Pid>,
     pub kept: HashMap<Mk, Pid>,
+    /// FastFinal only: markers where two payments were seen and either may hold a latent certificate.
+    pub locked: HashSet<Mk>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,9 +164,10 @@ struct Val {
     firsts: HashMap<(Ep, Pid), BTreeSet<V>>,
     finals: HashMap<(Ep, Pid), BTreeSet<V>>,
     supports: HashMap<(Ep, Pid), BTreeSet<V>>,
-    seen: HashMap<Mk, BTreeSet<Pid>>,
+    seen: BTreeMap<Mk, BTreeSet<Pid>>,
     fin: HashMap<Mk, Pid>,
     kept: HashMap<Mk, Pid>,
+    locked: HashSet<Mk>,
     held: BTreeSet<(Ep, Pid)>,
     byz_sent: HashSet<(Ep, Pid)>,
 }
@@ -227,7 +238,12 @@ impl World {
             seq: 0,
             heap: BinaryHeap::new(),
             slab: HashMap::new(),
-            vals: (0..n).map(|_| Val { inst: -1, ..Default::default() }).collect(),
+            vals: (0..n)
+                .map(|_| Val {
+                    inst: -1,
+                    ..Default::default()
+                })
+                .collect(),
             byz,
             skew,
             half_a,
@@ -242,7 +258,10 @@ impl World {
             first_final: HashMap::new(),
             freeze_t: HashMap::new(),
             install_t: HashMap::new(),
-            stats: Stats { seat_changes: changes, ..Default::default() },
+            stats: Stats {
+                seat_changes: changes,
+                ..Default::default()
+            },
         };
         w.make_load();
         for v in 0..n {
@@ -270,8 +289,13 @@ impl World {
         for _ in 0..self.cfg.late_forks {
             let (t, gap) = match self.cfg.late_near_boundary {
                 Some(gap) => {
-                    let k = self.rng.range(1, (self.cfg.epochs as u64).saturating_sub(1).max(1));
-                    (k * self.cfg.epoch_ms - self.rng.range(20, 300).min(k * self.cfg.epoch_ms), gap)
+                    let k = self
+                        .rng
+                        .range(1, (self.cfg.epochs as u64).saturating_sub(1).max(1));
+                    (
+                        k * self.cfg.epoch_ms - self.rng.range(20, 300).min(k * self.cfg.epoch_ms),
+                        gap,
+                    )
                 }
                 None => (self.rng.below(late_span), self.cfg.epoch_ms),
             };
@@ -330,7 +354,9 @@ impl World {
     }
 
     fn weight_of<'a>(&self, e: Ep, set: impl Iterator<Item = &'a V>) -> u64 {
-        let Some(c) = self.com.get(e as usize) else { return 0 };
+        let Some(c) = self.com.get(e as usize) else {
+            return 0;
+        };
         set.filter_map(|v| c.get(v)).sum()
     }
 
@@ -345,7 +371,9 @@ impl World {
                 break;
             }
             self.now = t;
-            let Some(ev) = self.slab.remove(&s) else { continue };
+            let Some(ev) = self.slab.remove(&s) else {
+                continue;
+            };
             match ev {
                 Ev::Deliver(v, m) => self.deliver(v, m),
                 Ev::Submit(pid) => self.submit(pid),
@@ -392,7 +420,7 @@ impl World {
             self.send(v, Msg::Body(pid));
         }
         let ge = (self.now / self.cfg.epoch_ms) as Ep;
-        for e in [ge.saturating_sub(1), ge] {
+        for e in ge.saturating_sub(3)..=ge {
             for v in 0..self.cfg.universe {
                 self.send(v, Msg::Ask(e, pid));
             }
@@ -411,6 +439,7 @@ impl World {
                 self.see(v, pid);
                 if !self.byz[v] {
                     self.try_final(v, e, pid);
+                    self.check_fast(v, e, pid);
                     self.check_held(v);
                 }
             }
@@ -458,7 +487,8 @@ impl World {
             let mk = self.pays[pid].mk;
             self.vals[v].my_first.entry((e, mk)).or_insert(pid);
             self.vals[v].firsts.entry((e, pid)).or_default().insert(v);
-            self.broadcast(Msg::First(e, v, pid));
+            let hold_first = self.cfg.byz_hold_first_ms;
+            self.broadcast_after(Msg::First(e, v, pid), hold_first);
             let hold = self.cfg.byz_hold_ms;
             self.broadcast_after(Msg::Final(e, v, pid), hold);
             self.broadcast(Msg::Support(e, v, pid));
@@ -475,7 +505,10 @@ impl World {
         }
         let e = self.vals[v].open;
         let mk = self.pays[pid].mk;
-        if !self.member(e, v) || self.vals[v].fin.contains_key(&mk) {
+        if !self.member(e, v)
+            || self.vals[v].fin.contains_key(&mk)
+            || self.vals[v].locked.contains(&mk)
+        {
             return;
         }
         if self.vals[v].kept.get(&mk).is_some_and(|k| *k != pid) {
@@ -484,7 +517,11 @@ impl World {
         if self.vals[v].my_first.contains_key(&(e, mk)) {
             return;
         }
-        if self.vals[v].my_support.get(&(e, mk)).is_some_and(|s| *s != pid) {
+        if self.vals[v]
+            .my_support
+            .get(&(e, mk))
+            .is_some_and(|s| *s != pid)
+        {
             return;
         }
         let early = self.early(v, e);
@@ -497,7 +534,10 @@ impl World {
                 return;
             }
             let newcomer = e >= 1 && !self.member(e - 1, v);
-            let newcomer_may = matches!(self.cfg.variant, Variant::Ours | Variant::ReleaseUnconfirmed);
+            let newcomer_may = matches!(
+                self.cfg.variant,
+                Variant::Ours | Variant::ReleaseUnconfirmed
+            );
             if newcomer && !newcomer_may {
                 return;
             }
@@ -509,13 +549,20 @@ impl World {
             self.sign_support(v, e - 1, pid);
         }
         self.try_final(v, e, pid);
+        self.check_fast(v, e, pid);
     }
 
     /// An epoch-e support: "in epoch e I backed no rival of this payment".
     fn sign_support(&mut self, v: V, e: Ep, pid: Pid) {
         let mk = self.pays[pid].mk;
-        let ok_first = self.vals[v].my_first.get(&(e, mk)).is_none_or(|p| *p == pid);
-        let ok_sup = self.vals[v].my_support.get(&(e, mk)).is_none_or(|p| *p == pid);
+        let ok_first = self.vals[v]
+            .my_first
+            .get(&(e, mk))
+            .is_none_or(|p| *p == pid);
+        let ok_sup = self.vals[v]
+            .my_support
+            .get(&(e, mk))
+            .is_none_or(|p| *p == pid);
         if !(ok_first && ok_sup) || self.vals[v].my_support.contains_key(&(e, mk)) {
             return;
         }
@@ -530,7 +577,10 @@ impl World {
             return;
         }
         // Only a frozen epoch, only a member, only in our variant.
-        if !matches!(self.cfg.variant, Variant::Ours | Variant::ReleaseUnconfirmed) {
+        if !matches!(
+            self.cfg.variant,
+            Variant::Ours | Variant::ReleaseUnconfirmed
+        ) {
             return;
         }
         if self.vals[v].open > e && self.member(e, v) {
@@ -539,7 +589,10 @@ impl World {
     }
 
     fn notarized(&self, v: V, e: Ep, pid: Pid) -> bool {
-        self.vals[v].firsts.get(&(e, pid)).is_some_and(|s| self.quorum(e, self.weight_of(e, s.iter())))
+        self.vals[v]
+            .firsts
+            .get(&(e, pid))
+            .is_some_and(|s| self.quorum(e, self.weight_of(e, s.iter())))
     }
 
     fn witness(&self, v: V, e: Ep, pid: Pid) -> bool {
@@ -553,12 +606,33 @@ impl World {
         self.quorum(e, self.weight_of(e, s.iter()))
     }
 
+    /// FastFinal: first votes of more than 2/3 are the certificate.
+    fn check_fast(&mut self, v: V, e: Ep, pid: Pid) {
+        if self.cfg.variant != Variant::FastFinal || self.byz[v] {
+            return;
+        }
+        let mk = self.pays[pid].mk;
+        if self.vals[v].fin.get(&mk) == Some(&pid) || !self.notarized(v, e, pid) {
+            return;
+        }
+        if !self.early(v, e) || (e >= 1 && self.witness(v, e - 1, pid)) {
+            self.accept(v, pid);
+        } else {
+            self.vals[v].held.insert((e, pid));
+        }
+    }
+
     fn try_final(&mut self, v: V, e: Ep, pid: Pid) {
+        if self.cfg.variant == Variant::FastFinal {
+            return;
+        }
         if self.byz[v] || self.vals[v].open != e || !self.member(e, v) {
             return;
         }
         let mk = self.pays[pid].mk;
-        if self.vals[v].my_first.get(&(e, mk)) != Some(&pid) || self.vals[v].my_final.contains(&(e, mk)) {
+        if self.vals[v].my_first.get(&(e, mk)) != Some(&pid)
+            || self.vals[v].my_final.contains(&(e, mk))
+        {
             return;
         }
         if !self.notarized(v, e, pid) {
@@ -578,7 +652,10 @@ impl World {
         if self.vals[v].fin.get(&mk) == Some(&pid) {
             return;
         }
-        let cert = self.vals[v].finals.get(&(e, pid)).is_some_and(|s| self.quorum(e, self.weight_of(e, s.iter())));
+        let cert = self.vals[v]
+            .finals
+            .get(&(e, pid))
+            .is_some_and(|s| self.quorum(e, self.weight_of(e, s.iter())));
         if !cert {
             return;
         }
@@ -605,7 +682,9 @@ impl World {
             Some(&p) if p == pid => return,
             Some(&p) => {
                 if !self.byz[v] {
-                    self.stats.violations.push(format!("validator {v} holds {p} and {pid} final at marker {mk}"));
+                    self.stats.violations.push(format!(
+                        "validator {v} holds {p} and {pid} final at marker {mk}"
+                    ));
                 }
                 return;
             }
@@ -617,7 +696,10 @@ impl World {
         }
         match self.global_fin.get(&mk) {
             Some(&p) if p != pid => {
-                self.stats.violations.push(format!("t={} marker {mk}: {p} and {pid} both final", self.now));
+                self.stats.violations.push(format!(
+                    "t={} marker {mk}: {p} and {pid} both final",
+                    self.now
+                ));
             }
             None => {
                 self.global_fin.insert(mk, pid);
@@ -634,8 +716,17 @@ impl World {
         }
         if self.member(e, v) {
             let rep = if self.byz[v] {
-                let first = self.vals[v].my_first.iter().filter(|((ep, _), _)| *ep == e).map(|(_, p)| *p).collect();
-                Report { fin: vec![], not: vec![], first }
+                let first = self.vals[v]
+                    .my_first
+                    .iter()
+                    .filter(|((ep, _), _)| *ep == e)
+                    .map(|(_, p)| *p)
+                    .collect();
+                Report {
+                    fin: vec![],
+                    not: vec![],
+                    first,
+                }
             } else {
                 let val = &self.vals[v];
                 let fin = val.fin.values().copied().collect();
@@ -645,7 +736,12 @@ impl World {
                     .filter(|(ep, pid)| *ep == e && self.notarized(v, e, *pid))
                     .map(|(_, pid)| *pid)
                     .collect();
-                let first = val.my_first.iter().filter(|((ep, _), _)| *ep == e).map(|(_, p)| *p).collect();
+                let first = val
+                    .my_first
+                    .iter()
+                    .filter(|((ep, _), _)| *ep == e)
+                    .map(|(_, p)| *p)
+                    .collect();
                 Report { fin, not, first }
             };
             self.reports.insert((e, v), rep);
@@ -662,7 +758,11 @@ impl World {
     }
 
     fn revote(&mut self, v: V) {
-        let pids: Vec<Pid> = self.vals[v].seen.values().flat_map(|s| s.iter().copied()).collect();
+        let pids: Vec<Pid> = self.vals[v]
+            .seen
+            .values()
+            .flat_map(|s| s.iter().copied())
+            .collect();
         if self.byz[v] {
             for pid in pids {
                 self.byz_act(v, pid);
@@ -683,19 +783,36 @@ impl World {
             if !self.vals[v].got.contains(&next) {
                 break;
             }
-            let Some(cp) = self.checks.get(&next).cloned() else { break };
-            for (_, pid) in cp.fin.iter() {
+            let Some(cp) = self.checks.get(&next).cloned() else {
+                break;
+            };
+            for pid in cp.fin.values() {
                 self.accept(v, *pid);
             }
             let fin = self.vals[v].fin.clone();
-            self.vals[v].kept = cp.kept.iter().filter(|(mk, _)| !fin.contains_key(mk)).map(|(a, b)| (*a, *b)).collect();
+            self.vals[v].kept = cp
+                .kept
+                .iter()
+                .filter(|(mk, _)| !fin.contains_key(mk))
+                .map(|(a, b)| (*a, *b))
+                .collect();
+            self.vals[v].locked = cp
+                .locked
+                .iter()
+                .filter(|mk| !fin.contains_key(*mk))
+                .copied()
+                .collect();
             if self.cfg.variant == Variant::ReleaseUnconfirmed {
                 // A handover that rolls back: what the checkpoint does not hold is forgotten.
                 self.vals[v].seen.retain(|mk, _| fin.contains_key(mk));
             }
             self.vals[v].inst = next as i64;
-            let held: Vec<(Ep, Pid)> =
-                self.vals[v].held.iter().copied().filter(|(e, _)| (*e as i64) - 1 <= next as i64).collect();
+            let held: Vec<(Ep, Pid)> = self.vals[v]
+                .held
+                .iter()
+                .copied()
+                .filter(|(e, _)| (*e as i64) - 1 <= next as i64)
+                .collect();
             for (e, pid) in held {
                 self.vals[v].held.remove(&(e, pid));
                 let mk = self.pays[pid].mk;
@@ -729,7 +846,10 @@ impl World {
         if self.scheduled.contains(&e) || (e >= 1 && !self.checks.contains_key(&(e - 1))) {
             return;
         }
-        let w = self.arrived.get(&e).map_or(0, |s| self.weight_of(e, s.iter()));
+        let w = self
+            .arrived
+            .get(&e)
+            .map_or(0, |s| self.weight_of(e, s.iter()));
         if !self.quorum(e, w) {
             return;
         }
@@ -746,7 +866,11 @@ impl World {
     fn agree(&mut self, e: Ep) {
         // An adversarial leader: every Byzantine report first, then random honest ones,
         // just enough to pass two thirds.
-        let mut cand: Vec<V> = self.arrived.get(&e).map(|s| s.iter().copied().collect()).unwrap_or_default();
+        let mut cand: Vec<V> = self
+            .arrived
+            .get(&e)
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
         cand.retain(|v| self.member(e, *v));
         let mut byz: Vec<V> = cand.iter().copied().filter(|v| self.byz[*v]).collect();
         let mut hon: Vec<V> = cand.iter().copied().filter(|v| !self.byz[*v]).collect();
@@ -768,17 +892,26 @@ impl World {
     }
 
     fn recipe(&mut self, e: Ep, chosen: &[V]) -> Check {
-        let prev = if e == 0 { Check::default() } else { self.checks.get(&(e - 1)).cloned().unwrap_or_default() };
+        let prev = if e == 0 {
+            Check::default()
+        } else {
+            self.checks.get(&(e - 1)).cloned().unwrap_or_default()
+        };
         let mut fin = prev.fin.clone();
         let mut kept = prev.kept.clone();
+        let mut locked: HashSet<Mk> = prev.locked.clone();
         for v in chosen {
-            let fins = self.reports.get(&(e, *v)).map(|r| r.fin.clone()).unwrap_or_default();
+            let fins = self
+                .reports
+                .get(&(e, *v))
+                .map(|r| r.fin.clone())
+                .unwrap_or_default();
             for pid in fins {
                 let mk = self.pays[pid].mk;
                 match fin.get(&mk) {
-                    Some(&p) if p != pid => {
-                        self.stats.violations.push(format!("checkpoint {e}: {p} and {pid} final at marker {mk}"))
-                    }
+                    Some(&p) if p != pid => self.stats.violations.push(format!(
+                        "checkpoint {e}: {p} and {pid} final at marker {mk}"
+                    )),
                     None => {
                         fin.insert(mk, pid);
                     }
@@ -791,7 +924,11 @@ impl World {
         } else {
             // Promote: a payment notarized in e is final with the checkpoint.
             for v in chosen {
-                let nots = self.reports.get(&(e, *v)).map(|r| r.not.clone()).unwrap_or_default();
+                let nots = self
+                    .reports
+                    .get(&(e, *v))
+                    .map(|r| r.not.clone())
+                    .unwrap_or_default();
                 for pid in nots {
                     let mk = self.pays[pid].mk;
                     fin.entry(mk).or_insert(pid);
@@ -800,12 +937,52 @@ impl World {
             // Keep pass: where nothing is final or kept, keep the side with most reported weight.
             let mut w: HashMap<Pid, u64> = HashMap::new();
             for v in chosen {
-                let wt = self.com.get(e as usize).and_then(|c| c.get(v)).copied().unwrap_or(0);
+                let wt = self
+                    .com
+                    .get(e as usize)
+                    .and_then(|c| c.get(v))
+                    .copied()
+                    .unwrap_or(0);
                 if let Some(r) = self.reports.get(&(e, *v)) {
                     for pid in &r.first {
                         *w.entry(*pid).or_default() += wt;
                     }
                 }
+            }
+            if self.cfg.variant == Variant::FastFinal {
+                // A side may hold a latent one-round certificate unless even every
+                // unreported vote and every possibly hiding Byzantine vote could not
+                // lift it above 2/3.
+                let tot = self.tot.get(e as usize).copied().unwrap_or(0);
+                let rep_w = self.weight_of(e, chosen.iter());
+                let mut per: HashMap<Mk, Vec<(Pid, u64)>> = HashMap::new();
+                for (pid, wt) in &w {
+                    per.entry(self.pays[*pid].mk).or_default().push((*pid, *wt));
+                }
+                for (mk, sides) in per {
+                    if fin.contains_key(&mk) || kept.contains_key(&mk) || locked.contains(&mk) {
+                        continue;
+                    }
+                    let could =
+                        |x: u64| 3 * (x + tot.saturating_sub(rep_w) + tot / 3 + 1) > 2 * tot;
+                    let possible: Vec<Pid> = sides
+                        .iter()
+                        .filter(|(_, x)| could(*x))
+                        .map(|(p, _)| *p)
+                        .collect();
+                    if sides.len() == 1 {
+                        kept.insert(mk, sides[0].0);
+                    } else if possible.len() <= 1 {
+                        let pick = possible
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| sides.iter().map(|p| p.0).min().unwrap_or(0));
+                        kept.insert(mk, pick);
+                    } else {
+                        locked.insert(mk);
+                    }
+                }
+                w.clear();
             }
             let mut best: HashMap<Mk, (u64, Pid)> = HashMap::new();
             for (pid, wt) in w {
@@ -823,7 +1000,11 @@ impl World {
             }
         }
         kept.retain(|mk, _| !fin.contains_key(mk));
-        Check { fin, kept }
+        if self.cfg.variant == Variant::ReleaseUnconfirmed {
+            locked.clear();
+        }
+        locked.retain(|mk| !fin.contains_key(mk));
+        Check { fin, kept, locked }
     }
 
     // ---------- results ----------
@@ -874,7 +1055,10 @@ impl World {
         s.max_gap_ms = gap;
         let mut marks: BTreeMap<Mk, (u64, u64)> = BTreeMap::new();
         for p in &self.pays {
-            if matches!(p.kind, Kind::ForkA | Kind::ForkB | Kind::LateA | Kind::LateB) {
+            if matches!(
+                p.kind,
+                Kind::ForkA | Kind::ForkB | Kind::LateA | Kind::LateB
+            ) {
                 let e = marks.entry(p.mk).or_insert((p.t, p.t));
                 e.1 = e.1.max(p.t);
             }
@@ -914,7 +1098,11 @@ fn committees(
     loop {
         let mut all: Vec<V> = (0..n).collect();
         rng.shuffle(&mut all);
-        first = all.iter().take(cfg.committee.min(n)).map(|v| (*v, weight[*v])).collect();
+        first = all
+            .iter()
+            .take(cfg.committee.min(n))
+            .map(|v| (*v, weight[*v]))
+            .collect();
         if ok(&first) {
             break;
         }
@@ -926,7 +1114,8 @@ fn committees(
         if rng.chance(cfg.churn) {
             for _ in 0..20 {
                 let mut t = c.clone();
-                let ins: Vec<V> = t.keys().copied().collect();
+                let mut ins: Vec<V> = t.keys().copied().collect();
+                ins.sort_unstable();
                 let outs: Vec<V> = (0..n).filter(|v| !t.contains_key(v)).collect();
                 if ins.is_empty() || outs.is_empty() {
                     break;
@@ -1012,6 +1201,10 @@ pub fn sweep(cfg: &Config, seeds: std::ops::Range<u64>) -> Sweep {
     out.max_ms = lat.last().copied().unwrap_or(0);
     out.close_p50_ms = pct(&closes, 0.5);
     out.max_gap_ms = gaps.iter().copied().max().unwrap_or(0);
-    out.mean_gap_ms = if gaps.is_empty() { 0.0 } else { gaps.iter().sum::<u64>() as f64 / gaps.len() as f64 };
+    out.mean_gap_ms = if gaps.is_empty() {
+        0.0
+    } else {
+        gaps.iter().sum::<u64>() as f64 / gaps.len() as f64
+    };
     out
 }

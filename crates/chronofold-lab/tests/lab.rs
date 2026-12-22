@@ -34,7 +34,12 @@ fn a_stalled_close_does_not_stop_payments_in_ours() {
     c.variant = pay::Variant::Pause;
     let pause = pay::sweep(&c, 0..6);
     assert_eq!(ours.runs_with_violation, 0);
-    assert!(ours.max_gap_ms < pause.max_gap_ms, "ours {} pause {}", ours.max_gap_ms, pause.max_gap_ms);
+    assert!(
+        ours.max_gap_ms < pause.max_gap_ms,
+        "ours {} pause {}",
+        ours.max_gap_ms,
+        pause.max_gap_ms
+    );
 }
 
 #[test]
@@ -49,7 +54,11 @@ fn takeover_on_a_timer_forks_and_by_quorum_stalls() {
 fn drawn_hundred_seats_match_the_chain_workers_order_of_magnitude() {
     let r = rivals::drawn_table(&[100], &[0.25]);
     // The chain worker's table says about 18 days with one extra try.
-    assert!(r[0].days_two_tries > 10.0 && r[0].days_two_tries < 40.0, "{}", r[0].days_two_tries);
+    assert!(
+        r[0].days_two_tries > 10.0 && r[0].days_two_tries < 40.0,
+        "{}",
+        r[0].days_two_tries
+    );
 }
 
 #[test]
@@ -65,7 +74,10 @@ fn two_era_window_holds_and_one_era_window_is_caught() {
     let s = eras::run(&base, 1);
     assert_eq!(s.accepted_double_spends, 0);
     assert!(s.revivals > 0);
-    let bad = eras::EraConfig { window: eras::Window::One, ..base };
+    let bad = eras::EraConfig {
+        window: eras::Window::One,
+        ..base
+    };
     assert!(eras::run(&bad, 1).accepted_double_spends > 0);
 }
 
@@ -76,7 +88,10 @@ fn the_harness_catches_a_handover_that_drops_latent_certificates() {
     c.late_near_boundary = Some(1_200);
     c.byz_hold_ms = 2_000;
     let bad = pay::sweep(&c, 0..6);
-    assert!(bad.runs_with_violation > 0, "the unsafe variant must be caught");
+    assert!(
+        bad.runs_with_violation > 0,
+        "the unsafe variant must be caught"
+    );
     c.variant = pay::Variant::Ours;
     let ours = pay::sweep(&c, 0..6);
     assert_eq!(ours.runs_with_violation, 0, "{:?}", ours.first_violation);

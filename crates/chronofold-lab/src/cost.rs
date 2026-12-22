@@ -61,14 +61,26 @@ pub fn row(n: u32) -> Row {
     let raw_verify_per_batch_ms = 2.0 * n as f64 * (ED25519_VERIFY_MS + MLDSA65_VERIFY_MS);
     let leaves = ((k as f64) / SPHINCS_LEAF_SIGS).ceil().max(1.0) as u32;
     let leaf_s = SPHINCS_LEAF_S * (k as f64).min(SPHINCS_LEAF_SIGS) / SPHINCS_LEAF_SIGS;
-    let merges = if leaves <= 1 { 0 } else { (leaves as f64).log2().ceil() as u32 };
+    let merges = if leaves <= 1 {
+        0
+    } else {
+        (leaves as f64).log2().ceil() as u32
+    };
     let fold_s = leaf_s + merges as f64 * MERGE_S;
-    let fold_kib = if merges == 0 { SPHINCS_LEAF_KIB } else { MERGE_KIB };
+    let fold_kib = if merges == 0 {
+        SPHINCS_LEAF_KIB
+    } else {
+        MERGE_KIB
+    };
     let latency_raw_s = 2.0 * WAN_RTT_S + raw_verify_per_batch_ms / 1000.0;
     let latency_fold_s = 2.0 * (WAN_RTT_S + fold_s);
     let phone_raw_s = raw_cert_kb / 1000.0 / PHONE_MB_S
         + k as f64 * (ED25519_VERIFY_MS + MLDSA65_VERIFY_MS) * PHONE_FACTOR / 1000.0;
-    let verify_ms = if merges == 0 { SPHINCS_VERIFY_MS } else { MERGE_VERIFY_MS };
+    let verify_ms = if merges == 0 {
+        SPHINCS_VERIFY_MS
+    } else {
+        MERGE_VERIFY_MS
+    };
     let phone_fold_s = fold_kib * 1.024 / 1000.0 / PHONE_MB_S + verify_ms * PHONE_FACTOR / 1000.0;
     Row {
         n,
@@ -90,7 +102,10 @@ pub fn row(n: u32) -> Row {
 /// in total than every validator checking every raw proof.
 pub fn fold_crossover() -> (f64, f64) {
     let marginal_s = FOLD_TWO_CPU_S - FOLD_ONE_CPU_S;
-    (marginal_s * 1000.0 / POOL_CHECK_MS.1, marginal_s * 1000.0 / POOL_CHECK_MS.0)
+    (
+        marginal_s * 1000.0 / POOL_CHECK_MS.1,
+        marginal_s * 1000.0 / POOL_CHECK_MS.0,
+    )
 }
 
 /// Cores busy per 1,000 payments a second: each validator checking raw proofs,
@@ -102,7 +117,12 @@ pub fn cores_per_kpay() -> ((f64, f64), f64) {
 }
 
 /// Live marker set kept by every validator, GB: two eras of markers.
-pub fn live_markers_gb(payments_per_s: f64, markers_per_payment: f64, bytes_per_marker: f64, era_days: f64) -> f64 {
+pub fn live_markers_gb(
+    payments_per_s: f64,
+    markers_per_payment: f64,
+    bytes_per_marker: f64,
+    era_days: f64,
+) -> f64 {
     payments_per_s * markers_per_payment * bytes_per_marker * 2.0 * era_days * 86_400.0 / 1e9
 }
 
