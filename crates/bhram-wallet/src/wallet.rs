@@ -1,0 +1,632 @@
+//! The wallet itself.
+//!
+//! How a payment cannot be lost or made twice:
+//! 1. `prepare` picks notes and shows the exact cost. Nothing is signed.
+//! 2. `confirm` signs once, saves the signed bytes, and only then sends.
+//!    If saving fails, nothing is sent.
+//! 3. From then on the same bytes are resent until the chain proves an
+//!    outcome. Errors, timeouts and refusals from a node prove nothing.
+//! 4. The notes of an unfinished payment are not offered to another one, so
+//!    a second attempt cannot pay twice with different notes by accident.
+use crate::amount;
+use crate::coins::{self, Coin};
+use crate::error::{Result, WalletError};
+use crate::host::{digest, Clock, Expect, Slot, Storage, Swap};
+use crate::model::*;
+use crate::vault::{self, check_new_password, Guard, Opened, Purpose, Vault};
+use crate::words::{random, Secret};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+const MAX_DRAFTS: usize = 32;
+const DRAFT_LIFE_MS: u64 = 10 * 60_000;
+const RESEND_MAX_MS: u64 = 5 * 60_000;
+const MAX_LOCAL_PAYMENTS: usize = 10_000;
+
+struct Session {
+    vault: Vault,
+    secret: Secret,
+    state: State,
+    /// Digest of the file our state is based on.
+    disk: [u8; 32],
+}
+
+struct New { id: Id, inputs: Vec<Id>, replaces: Option<Id> }
+
+/// The notes exist, are unspent and belong to no other live payment
+/// (except the one being cancelled).
+fn still_free(st: &State, inputs: &[Id], replaces: Option<Id>) -> Result<()> {
+    let clash = st.payments.iter().any(|p| p.status == Status::Pending && Some(p.id) != replaces
+        && p.inputs.iter().any(|i| inputs.contains(i)));
+    let open = replaces.is_none_or(|r| st.payments.iter().any(|p| p.id == r && p.status == Status::Pending));
+    if clash || !open || inputs.iter().any(|i| !st.notes.contains_key(i)) { return Err(WalletError::NoteUsed); }
+    Ok(())
+}
+
+struct Draft { action: Action, notes: Vec<NoteFact>, extra: Option<NoteFact>, change: u64, fee: u64, at: u64 }
+
+pub struct Wallet<S, C, P, K> {
+    storage: S, chain: C, protocol: P, clock: K,
+    session: Option<Session>,
+    drafts: BTreeMap<String, Draft>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence { None, Locked, Open }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Info { pub address: String, pub network: String, pub created_ms: u64,
+    pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64 }
+
+/// Every micro unit the wallet knows of is in exactly one field.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Balance {
+    pub available: u64,
+    /// Held by payments that are not decided yet, change included.
+    pub pending: u64,
+    pub staked: u64,
+    pub bonded: u64,
+    pub unbonding: u64,
+    /// In BHRAM Script locks.
+    pub locked: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Preview {
+    pub draft: String,
+    pub action: Action,
+    pub amount: u64,
+    pub fee: u64,
+    /// Leaves the free balance for good: amount + fee.
+    pub total: u64,
+    pub change: u64,
+    pub notes_used: usize,
+    /// Set if an unfinished payment to the same place with the same amount
+    /// exists, so the app can ask "again?".
+    pub same_as_pending: Option<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SyncReport { pub height: u64, pub new_transactions: usize, pub finished: Vec<Id>, pub resent: usize }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ImportReport {
+    pub address: String,
+    pub created_ms: u64,
+    /// False: this device already had the wallet and the backup was merged in.
+    pub new_on_this_device: bool,
+    pub payments_added: usize,
+    pub payments_already_here: usize,
+    pub unfinished_payments: usize,
+    pub history_entries: usize,
+    /// Always true for a file that opens: the recovery secret is inside.
+    pub recovery_secret: bool,
+}
+
+fn storage(e: crate::host::StorageError) -> WalletError { WalletError::Storage(e.0) }
+
+fn read_state(b: &[u8]) -> Result<State> {
+    serde_json::from_slice(b).map_err(|_| WalletError::BadFile("the contents do not fit this version"))
+}
+
+impl Session {
+    fn seal(&self) -> Result<Vec<u8>> {
+        let s = Zeroizing::new(serde_json::to_vec(&self.state).map_err(|_| WalletError::Internal("state"))?);
+        self.vault.seal(&self.secret, &s)
+    }
+}
+
+impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
+    pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new() }
+    }
+    pub fn chain(&self) -> &C { &self.chain }
+    pub fn protocol(&self) -> &P { &self.protocol }
+    fn open_session(&self) -> Result<&Session> { self.session.as_ref().ok_or(WalletError::Locked) }
+    fn session_mut(&mut self) -> Result<&mut Session> { self.session.as_mut().ok_or(WalletError::Locked) }
+
+    // ---- opening and closing ----
+
+    pub async fn presence(&self) -> Result<Presence> {
+        if self.session.is_some() { return Ok(Presence::Open); }
+        Ok(match self.storage.load(Slot::Wallet).await.map_err(storage)? {
+            Some(_) => Presence::Locked, None => Presence::None })
+    }
+
+    /// New wallet. The words are not returned: show them with `reveal`.
+    pub async fn create(&mut self, password: &str) -> Result<Info> {
+        self.start(password, Secret::generate()?, State::default()).await
+    }
+
+    /// Wallet from existing words or shares. Those already exist somewhere,
+    /// so it does not nag for a backup.
+    pub async fn restore(&mut self, password: &str, secret: Secret) -> Result<Info> {
+        self.start(password, secret, State { backed_up: true, ..State::default() }).await
+    }
+
+    async fn start(&mut self, password: &str, secret: Secret, state: State) -> Result<Info> {
+        check_new_password(password)?;
+        if self.storage.load(Slot::Wallet).await.map_err(storage)?.is_some() {
+            return Err(WalletError::WalletExists);
+        }
+        let address = self.protocol.address(&secret)?;
+        let vault = Vault::create(password, self.protocol.network(), &address, self.clock.now_ms())?;
+        let mut s = Session { vault, secret, state, disk: [0; 32] };
+        let bytes = s.seal()?;
+        s.disk = digest(&bytes);
+        match self.storage.swap(Slot::Wallet, Expect::Nothing, &bytes).await.map_err(storage)? {
+            Swap::Conflict => return Err(WalletError::WalletExists),
+            Swap::Done => {}
+        }
+        self.session = Some(s);
+        self.drafts.clear();
+        self.info()
+    }
+
+    /// Run a password check behind the growing delay. The attempt is counted
+    /// before it is made, so closing the app does not give free tries.
+    async fn guarded<T>(&self, check: impl FnOnce() -> Result<T>) -> Result<T> {
+        let raw = self.storage.load(Slot::Guard).await.map_err(storage)?;
+        let guard = Guard::from_bytes(raw.as_deref());
+        let now = self.clock.now_ms();
+        guard.check(now)?;
+        self.storage.swap(Slot::Guard, Expect::Anything, &guard.failed(now).to_bytes())
+            .await.map_err(storage)?;
+        let r = check();
+        if !matches!(r, Err(WalletError::WrongPassword)) {
+            let back = if r.is_ok() { Guard::default() } else { guard };
+            self.storage.swap(Slot::Guard, Expect::Anything, &back.to_bytes()).await.map_err(storage)?;
+        }
+        r
+    }
+
+    pub async fn open(&mut self, password: &str) -> Result<Info> {
+        let bytes = self.storage.load(Slot::Wallet).await.map_err(storage)?.ok_or(WalletError::NoWallet)?;
+        let l = vault::label(&bytes)?;
+        if l.is_backup { return Err(WalletError::BadFile("this is a backup file; import it instead")); }
+        if l.network != self.protocol.network() { return Err(WalletError::WrongNetwork(l.network)); }
+        let Opened { vault, secret, state } = self.guarded(|| Vault::open(&bytes, password)).await?;
+        if self.protocol.address(&secret)? != vault.address() {
+            return Err(WalletError::BadFile("the address does not belong to the words"));
+        }
+        let mut state = read_state(&state)?;
+        state.settle();
+        self.session = Some(Session { vault, secret, state, disk: digest(&bytes) });
+        self.drafts.clear();
+        self.info()
+    }
+
+    /// Forget the key, the words and all previews.
+    pub fn lock(&mut self) { self.session = None; self.drafts.clear(); }
+
+    pub fn info(&self) -> Result<Info> {
+        let s = self.open_session()?;
+        Ok(Info { address: s.vault.address().into(), network: s.vault.network().into(),
+            created_ms: s.vault.created_ms(), backed_up: s.state.backed_up,
+            synced_height: s.state.synced_height, synced_ms: s.state.synced_ms })
+    }
+
+    // ---- recovery secret ----
+
+    /// The 24 words, after asking for the password again.
+    pub async fn reveal(&self, password: &str) -> Result<Zeroizing<String>> {
+        let s = self.open_session()?;
+        self.guarded(|| s.vault.check_password(password)).await?;
+        s.secret.words()
+    }
+
+    pub async fn reveal_shares(&self, password: &str, needed: u8, total: u8)
+        -> Result<Vec<Zeroizing<String>>> {
+        let s = self.open_session()?;
+        self.guarded(|| s.vault.check_password(password)).await?;
+        s.secret.split(needed, total)
+    }
+
+    /// Clears "words not backed up yet" once the person proves they wrote
+    /// them down: at least three (position from 1, word) pairs.
+    pub async fn confirm_backup(&mut self, answers: &[(usize, &str)]) -> Result<()> {
+        let s = self.open_session()?;
+        let words = s.secret.words()?;
+        let list: Vec<&str> = words.split(' ').collect();
+        let asked: std::collections::BTreeSet<usize> = answers.iter().map(|a| a.0).collect();
+        if asked.len() < 3 { return Err(WalletError::BadWords("three words are needed".into())); }
+        for (pos, word) in answers {
+            let right = pos.checked_sub(1).and_then(|i| list.get(i));
+            if right.copied() != Some(word.trim().to_lowercase().as_str()) {
+                return Err(WalletError::BadWords(format!("word {pos} is not right")));
+            }
+        }
+        self.session_mut()?.state.backed_up = true;
+        self.save().await
+    }
+
+    pub async fn change_password(&mut self, old: &str, new: &str) -> Result<()> {
+        check_new_password(new)?;
+        // Take in anything another window saved before the key changes.
+        self.save().await?;
+        let s = self.open_session()?;
+        self.guarded(|| s.vault.check_password(old)).await?;
+        let vault = Vault::create(new, s.vault.network(), s.vault.address(), s.vault.created_ms())?;
+        let s = self.session_mut()?;
+        let previous = core::mem::replace(&mut s.vault, vault);
+        let bytes = s.seal()?;
+        let expect = Expect::Digest(s.disk);
+        match self.storage.swap(Slot::Wallet, expect, &bytes).await {
+            Ok(Swap::Done) => { self.session_mut()?.disk = digest(&bytes); Ok(()) }
+            Ok(Swap::Conflict) => { self.session_mut()?.vault = previous; Err(WalletError::ChangedElsewhere) }
+            // Either password may be the right one now; opening again tells.
+            Err(e) => { self.lock(); Err(storage(e)) }
+        }
+    }
+
+    // ---- saving ----
+
+    /// Write the state. If another window saved first, take its payments in
+    /// and try again. On a storage error, look at what is really on disk.
+    async fn save(&mut self) -> Result<()> { self.save_new(None).await }
+
+    /// `new` is a payment being saved for the first time. If the other
+    /// window's payments already use its notes, it is not written at all.
+    async fn save_new(&mut self, new: Option<New>) -> Result<()> {
+        for _ in 0..8 {
+            let s = self.open_session()?;
+            let (bytes, before) = (s.seal()?, s.disk);
+            let after = digest(&bytes);
+            let e = match self.storage.swap(Slot::Wallet, Expect::Digest(before), &bytes).await {
+                Ok(Swap::Done) => { self.session_mut()?.disk = after; return Ok(()); }
+                Ok(Swap::Conflict) => {
+                    let Some(theirs) = self.storage.load(Slot::Wallet).await.map_err(storage)? else {
+                        self.lock();
+                        return Err(WalletError::ChangedElsewhere);
+                    };
+                    let s = self.session_mut()?;
+                    let Ok((_, state)) = s.vault.unseal(&theirs) else {
+                        // Password changed or another wallet put in place.
+                        self.lock();
+                        return Err(WalletError::ChangedElsewhere);
+                    };
+                    let own = new.as_ref().and_then(|n| s.state.payments.iter()
+                        .position(|p| p.id == n.id)).map(|i| s.state.payments.remove(i));
+                    s.state.merge(read_state(&state)?);
+                    s.disk = digest(&theirs);
+                    if let (Some(n), Some(p)) = (&new, own) {
+                        still_free(&s.state, &n.inputs, n.replaces)?;
+                        s.state.payments.push(p);
+                    }
+                    continue;
+                }
+                Err(e) => storage(e),
+            };
+            match self.storage.load(Slot::Wallet).await {
+                Ok(Some(now)) if digest(&now) == after => {
+                    self.session_mut()?.disk = after;
+                    return Ok(());
+                }
+                Ok(Some(now)) if digest(&now) == before => return Err(e),
+                // We do not know what was saved. Start over from the file.
+                _ => { self.lock(); return Err(e); }
+            }
+        }
+        Err(WalletError::ChangedElsewhere)
+    }
+
+    // ---- looking ----
+
+    pub fn balance(&self) -> Result<Balance> {
+        let st = &self.open_session()?.state;
+        let reserved = st.reserved();
+        let mut b = Balance::default();
+        let add = |to: &mut u64, v: u64| *to = to.saturating_add(v);
+        for n in st.notes.values() {
+            if reserved.contains(&n.id) { continue; }
+            add(if n.lock.is_some() { &mut b.locked } else { &mut b.available }, n.value);
+        }
+        for p in st.payments.iter().filter(|p| p.status == Status::Pending) {
+            // Two payments can share notes (a payment and its cancellation).
+            if !st.payments.iter().take_while(|q| q.id != p.id)
+                .any(|q| q.status == Status::Pending && q.inputs.iter().any(|i| p.inputs.contains(i))) {
+                add(&mut b.pending, p.input_total);
+            }
+        }
+        for p in &st.positions {
+            add(match p.kind { PositionKind::Stake => &mut b.staked, PositionKind::Bond => &mut b.bonded,
+                PositionKind::Unbonding => &mut b.unbonding }, p.amount);
+        }
+        Ok(b)
+    }
+
+    pub fn notes(&self) -> Result<Vec<NoteFact>> { Ok(self.open_session()?.state.notes.values().cloned().collect()) }
+    pub fn positions(&self) -> Result<Vec<Position>> { Ok(self.open_session()?.state.positions.clone()) }
+
+    /// Payments made on this device, newest first.
+    pub fn payments(&self) -> Result<Vec<Payment>> {
+        Ok(self.open_session()?.state.payments.iter().rev().cloned().collect())
+    }
+    pub fn payment(&self, id: Id) -> Result<Payment> {
+        self.open_session()?.state.payments.iter().find(|p| p.id == id).cloned()
+            .ok_or(WalletError::UnknownPayment)
+    }
+    /// Proven transactions, newest first.
+    pub fn history(&self, skip: usize, limit: usize) -> Result<Vec<TxFact>> {
+        Ok(self.open_session()?.state.history.iter().rev().skip(skip).take(limit).cloned().collect())
+    }
+
+    // ---- syncing ----
+
+    pub async fn sync(&mut self) -> Result<SyncReport> {
+        let now = self.clock.now_ms();
+        let s = self.session.as_mut().ok_or(WalletError::Locked)?;
+        let address = s.vault.address().to_string();
+        let mut trust = s.state.trust.clone();
+        let (height, _) = self.chain.tip(&mut trust).await?;
+        // An older node knows less, not something else.
+        if height < s.state.synced_height {
+            return Err(WalletError::BadNode("it is behind what this wallet has already seen".into()));
+        }
+        let fresh = self.chain.history(&mut trust, &address, s.state.synced_height).await?;
+        let notes = self.chain.notes(&mut trust, &address, &s.state.notes).await?;
+        let positions = self.chain.positions(&mut trust, &address).await?;
+
+        let was: Vec<Id> = s.state.payments.iter().filter(|p| p.status == Status::Pending).map(|p| p.id).collect();
+        let mut r = SyncReport { height, ..Default::default() };
+        let known: std::collections::BTreeSet<Id> = s.state.history.iter().map(|t| t.id).collect();
+        for t in fresh {
+            if !known.contains(&t.id) { r.new_transactions = r.new_transactions.saturating_add(1); s.state.history.push(t); }
+        }
+        s.state.history.sort_by_key(|t| t.height);
+        // Blocks may have arrived while we were asking. Leave anything newer
+        // than the history we have for the next round, or it counts twice.
+        s.state.notes = notes.into_iter().filter(|n| n.height <= height).map(|n| (n.id, n)).collect();
+        s.state.positions = positions;
+        s.state.trust = trust;
+        s.state.synced_height = height;
+        s.state.synced_ms = now;
+        s.state.settle();
+        r.finished = s.state.payments.iter()
+            .filter(|p| p.status != Status::Pending && was.contains(&p.id)).map(|p| p.id).collect();
+        self.save().await?;
+        r.resent = self.resend(false).await?;
+        Ok(r)
+    }
+
+    /// Send unfinished payments again, byte for byte.
+    pub async fn resend(&mut self, all: bool) -> Result<usize> {
+        let now = self.clock.now_ms();
+        let st = &self.open_session()?.state;
+        // Once a cancellation exists, stop pushing the original.
+        let given_up: Vec<Id> = st.payments.iter().filter(|p| p.status == Status::Pending)
+            .filter_map(|p| if let Action::Cancel { payment } = p.action { Some(payment) } else { None }).collect();
+        let due: Vec<Id> = st.payments.iter()
+            .filter(|p| p.status == Status::Pending && !given_up.contains(&p.id))
+            .filter(|p| {
+                let wait = 2_000u64.saturating_mul(1u64 << p.sends.min(10)).min(RESEND_MAX_MS);
+                all || p.sends == 0 || now < p.last_send_ms || now.saturating_sub(p.last_send_ms) >= wait
+            }).map(|p| p.id).collect();
+        for id in &due { self.send(*id).await?; }
+        Ok(due.len())
+    }
+
+    async fn send(&mut self, id: Id) -> Result<()> {
+        let raw = hex::decode(self.payment(id)?.raw).map_err(|_| WalletError::Internal("stored bytes"))?;
+        let said = self.chain.submit(&raw).await;
+        let now = self.clock.now_ms();
+        let s = self.session_mut()?;
+        if let Some(p) = s.state.payments.iter_mut().find(|p| p.id == id) {
+            p.sends = p.sends.saturating_add(1);
+            p.last_send_ms = now;
+            // Kept as a remark. Only the chain decides.
+            p.node_said = match said {
+                Submitted::Rejected { code, message } => {
+                    let t: String = format!("{code}: {message}").chars().filter(|c| !c.is_control()).take(300).collect();
+                    Some(t)
+                }
+                Submitted::Taken => None,
+                Submitted::NoAnswer => p.node_said.take(),
+            };
+        }
+        // Losing this bookkeeping only means one more identical resend.
+        match self.save().await {
+            Err(WalletError::Storage(_)) if self.session.is_some() => Ok(()),
+            r => r,
+        }
+    }
+
+    // ---- paying ----
+
+    /// Work out exactly what an action costs. Nothing is signed or saved.
+    pub async fn prepare(&mut self, action: Action) -> Result<Preview> {
+        let now = self.clock.now_ms();
+        let st = &self.open_session()?.state;
+        let check = |a: &str| if self.protocol.valid_address(a) { Ok(()) }
+            else { Err(WalletError::BadAddress("check it for a missing or wrong letter".into())) };
+        if matches!(&action, Action::Send { amount: 0, .. } | Action::Stake { amount: 0 }
+            | Action::Bond { amount: 0, .. } | Action::LockUp { amount: 0, .. } | Action::Unbond { amount: 0, .. }) {
+            return Err(WalletError::BadAmount("must be more than zero"));
+        }
+        if action.amount() > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }
+        match &action {
+            Action::Send { to, note, .. } => {
+                check(to)?;
+                if let Some(n) = note { crate::request::clean_note(n)?; }
+            }
+            Action::LockUp { template, .. } => match template {
+                Template::Timelock { to, .. } | Template::Allowance { to, .. } => check(to)?,
+                Template::Hashlock { to, refund_to, .. } => { check(to)?; check(refund_to)?; }
+                Template::MultiKey { members, .. } => for m in members { check(m)?; },
+            },
+            Action::Release { with: Unlock { to: Some(to), .. }, .. } => check(to)?,
+            Action::Unstake { position } | Action::Withdraw { position } => {
+                let p = st.positions.iter().find(|p| p.id == *position)
+                    .ok_or(WalletError::NotAllowed("this position does not exist any more".into()))?;
+                if matches!(action, Action::Withdraw { .. }) && p.ready_ms.is_some_and(|t| t > now) {
+                    return Err(WalletError::NotAllowed("this money is still in its waiting time".into()));
+                }
+            }
+            _ => {}
+        }
+
+        let max = self.protocol.max_inputs();
+        let fees = |n: usize, change: bool| self.protocol.fee(&action, n, change);
+        let free = st.free_notes();
+        let coin = |n: &NoteFact| Coin { value: n.value, id: n.id };
+        let (notes, extra, change, fee) = match &action {
+            Action::Cancel { payment } => {
+                let p = st.payments.iter().find(|p| p.id == *payment).ok_or(WalletError::UnknownPayment)?;
+                if p.status != Status::Pending {
+                    return Err(WalletError::NotAllowed("this payment is already decided".into()));
+                }
+                let notes: Vec<NoteFact> = p.inputs.iter().filter_map(|i| st.notes.get(i)).cloned().collect();
+                if notes.len() != p.inputs.len() || notes.iter().any(|n| n.lock.is_some()) {
+                    return Err(WalletError::NotAllowed("refresh first: this payment may already be going through".into()));
+                }
+                let fee = fees(notes.len(), true)?;
+                let total = p.input_total;
+                let change = total.checked_sub(fee).filter(|c| *c > 0)
+                    .ok_or(WalletError::NotAllowed("the fee is more than the money in it".into()))?;
+                (notes, None, change, fee)
+            }
+            Action::Combine {} => {
+                let mut small = free.clone();
+                small.sort_by_key(|n| (n.value, n.id));
+                small.truncate(max);
+                if small.len() < 2 { return Err(WalletError::NotAllowed("there is nothing to combine".into())); }
+                let total = small.iter().try_fold(0u64, |a, n| a.checked_add(n.value)).ok_or(WalletError::Internal("sum"))?;
+                let fee = fees(small.len(), true)?;
+                let change = total.checked_sub(fee).filter(|c| *c > 0)
+                    .ok_or(WalletError::NotAllowed("these notes are worth less than the fee".into()))?;
+                (small, None, change, fee)
+            }
+            _ => {
+                let extra = match &action {
+                    Action::Release { note, .. } => Some(st.notes.get(note).filter(|n| n.lock.is_some())
+                        .filter(|n| !st.reserved().contains(&n.id)).cloned().ok_or(WalletError::NoteUsed)?),
+                    _ => None,
+                };
+                let c = coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees)?;
+                let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
+                (notes, extra, c.change, c.fee)
+            }
+        };
+        let same_as_pending = st.payments.iter().rev().find(|p| p.status == Status::Pending
+            && match (&p.action, &action) {
+                (Action::Send { to: a, amount: x, .. }, Action::Send { to: b, amount: y, .. }) => a == b && x == y,
+                (a, b) => a == b,
+            }).map(|p| p.id);
+
+        let amount = action.amount();
+        let preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
+            total: amount.checked_add(fee).ok_or(WalletError::Internal("total"))?, change,
+            notes_used: notes.len(), same_as_pending, action: action.clone() };
+        self.drafts.retain(|_, d| now.saturating_sub(d.at) < DRAFT_LIFE_MS);
+        while self.drafts.len() >= MAX_DRAFTS {
+            let Some(oldest) = self.drafts.iter().min_by_key(|(_, d)| d.at).map(|(k, _)| k.clone()) else { break };
+            self.drafts.remove(&oldest);
+        }
+        self.drafts.insert(preview.draft.clone(), Draft { action, notes, extra, change, fee, at: now });
+        Ok(preview)
+    }
+
+    /// The most `prepare` would accept for a plain payment.
+    pub fn max_sendable(&self) -> Result<u64> {
+        let st = &self.open_session()?.state;
+        let a = Action::Send { to: String::new(), amount: 0, note: None };
+        let coins: Vec<Coin<Id>> = st.free_notes().iter().map(|n| Coin { value: n.value, id: n.id }).collect();
+        coins::max_sendable(&coins, self.protocol.max_inputs(), &|n: usize, c: bool| self.protocol.fee(&a, n, c))
+    }
+
+    /// Sign, save, send, in that order. Calling it again with the same
+    /// preview returns the same payment and never makes a second one.
+    pub async fn confirm(&mut self, draft: &str) -> Result<Payment> {
+        let now = self.clock.now_ms();
+        if let Some(p) = self.open_session()?.state.payments.iter().find(|p| p.draft == draft) {
+            return Ok(p.clone());
+        }
+        let d = self.drafts.remove(draft).ok_or(WalletError::StaleDraft("make a new one"))?;
+        if now.saturating_sub(d.at) >= DRAFT_LIFE_MS { return Err(WalletError::StaleDraft("it is too old; make a new one")); }
+        let s = self.open_session()?;
+        if s.state.payments.len() >= MAX_LOCAL_PAYMENTS {
+            return Err(WalletError::NotAllowed("the payment list is full".into()));
+        }
+        let inputs: Vec<Id> = d.notes.iter().chain(d.extra.iter()).map(|n| n.id).collect();
+        let replaces = if let Action::Cancel { payment } = d.action { Some(payment) } else { None };
+        still_free(&s.state, &inputs, replaces)?;
+
+        let signed = self.protocol.sign(&s.secret, &Plan { action: &d.action, notes: &d.notes,
+            extra: d.extra.as_ref(), change: d.change, fee: d.fee })?;
+        let input_total = d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))
+            .ok_or(WalletError::Internal("sum"))?;
+        let p = Payment { id: signed.id, draft: draft.into(), action: d.action, inputs: inputs.clone(),
+            input_total, change: d.change, fee: d.fee, raw: hex::encode(&signed.bytes), created_ms: now,
+            status: Status::Pending, sends: 0, last_send_ms: 0, node_said: None };
+        self.session_mut()?.state.payments.push(p);
+        if let Err(e) = self.save_new(Some(New { id: signed.id, inputs, replaces })).await {
+            // Not on disk, so it must not exist here either.
+            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.id != signed.id); }
+            return Err(e);
+        }
+        self.send(signed.id).await?;
+        self.payment(signed.id)
+    }
+
+    // ---- backup files ----
+
+    /// The whole wallet in one encrypted file: recovery secret, payments
+    /// with their signed bytes, and notes to yourself.
+    pub async fn export_backup(&self, password: &str, backup_password: &str) -> Result<Vec<u8>> {
+        let s = self.open_session()?;
+        self.guarded(|| s.vault.check_password(password)).await?;
+        let v = Vault::create_for(Purpose::Backup, backup_password, s.vault.network(), s.vault.address(),
+            s.vault.created_ms())?;
+        let state = Zeroizing::new(serde_json::to_vec(&s.state).map_err(|_| WalletError::Internal("state"))?);
+        v.seal(&s.secret, &state)
+    }
+
+    /// Bring a backup in. On an empty device it becomes the wallet, locked
+    /// with `new_password`. On a device that has the same wallet open, its
+    /// payments are added. It never replaces a different wallet.
+    pub async fn import_backup(&mut self, file: &[u8], backup_password: &str, new_password: &str)
+        -> Result<ImportReport> {
+        let l = vault::label(file)?;
+        if l.network != self.protocol.network() { return Err(WalletError::WrongNetwork(l.network)); }
+        let Opened { secret, state, .. } = Vault::open(file, backup_password)?;
+        if self.protocol.address(&secret)? != l.address {
+            return Err(WalletError::BadFile("the address does not belong to the words"));
+        }
+        let mut theirs = read_state(&state)?;
+        theirs.settle();
+        let (total, history_entries) = (theirs.payments.len(), theirs.history.len());
+        let presence = self.presence().await?;
+        let (new, before) = match presence {
+            Presence::Locked => return Err(WalletError::Locked),
+            Presence::None => {
+                theirs.backed_up = true;
+                self.start(new_password, secret, theirs).await?;
+                (true, 0)
+            }
+            Presence::Open => {
+                let s = self.session_mut()?;
+                if s.vault.address() != l.address {
+                    return Err(WalletError::NotAllowed("this backup belongs to another wallet".into()));
+                }
+                let before = s.state.payments.len();
+                let undecided = theirs.payments.iter().any(|p| p.status == Status::Pending);
+                s.state.merge(theirs);
+                if undecided {
+                    // Their outcome may lie in history we no longer keep.
+                    s.state.synced_height = 0;
+                    s.state.history.clear();
+                }
+                self.save().await?;
+                (false, before)
+            }
+        };
+        let st = &self.open_session()?.state;
+        let added = st.payments.len().saturating_sub(before);
+        Ok(ImportReport { address: l.address, created_ms: l.created_ms, new_on_this_device: new,
+            payments_added: added, payments_already_here: total.saturating_sub(added),
+            unfinished_payments: st.payments.iter().filter(|p| p.status == Status::Pending).count(),
+            history_entries, recovery_secret: true })
+    }
+}

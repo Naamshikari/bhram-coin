@@ -151,18 +151,29 @@ impl Vault {
     }
 
     pub fn open(bytes: &[u8], password: &str) -> Result<Opened> {
-        let (header, nonce, sealed) = parse(bytes)?;
+        let (header, _, _) = parse(bytes)?;
         let key = stretch(password, &header.kdf)?;
+        Self { header, key }.reopen(bytes)
+    }
+
+    /// Open a newer copy of the same file with the key already in memory.
+    /// Fails if the password was changed in the meantime.
+    pub fn reopen(self, bytes: &[u8]) -> Result<Opened> {
+        let (secret, state) = self.unseal(bytes)?;
+        Ok(Opened { vault: self, secret, state })
+    }
+
+    pub fn unseal(&self, bytes: &[u8]) -> Result<(Secret, Zeroizing<Vec<u8>>)> {
+        let (header, nonce, sealed) = parse(bytes)?;
         let nonce = XNonce::try_from(nonce.as_slice()).map_err(|_| WalletError::BadFile("incomplete"))?;
         // A wrong password and a damaged box look the same from here.
-        let plain = Zeroizing::new(XChaCha20Poly1305::new(&Key::from(*key))
+        let plain = Zeroizing::new(XChaCha20Poly1305::new(&Key::from(*self.key))
             .decrypt(&nonce, Payload { msg: &sealed, aad: &bound(&header)? })
             .map_err(|_| WalletError::WrongPassword)?);
         let (secret, state) = plain.split_at_checked(32).ok_or(WalletError::BadFile("too short"))?;
         let mut s = Zeroizing::new([0u8; 32]);
         s.copy_from_slice(secret);
-        Ok(Opened { secret: Secret::from_bytes(*s), state: Zeroizing::new(state.to_vec()),
-            vault: Self { header, key } })
+        Ok((Secret::from_bytes(*s), Zeroizing::new(state.to_vec())))
     }
 
     /// The bytes to store. Different every time.

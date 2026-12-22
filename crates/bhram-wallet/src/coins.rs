@@ -36,11 +36,10 @@ fn settle(total: u64, amount: u64, n: usize, fees: &impl FeeRule) -> Result<Opti
     }))
 }
 
-/// Notes for sending `amount`. Prefers one exact note, then as few notes as
+/// Notes for sending `amount` (0: only the fee has to be covered). Prefers one exact note, then as few notes as
 /// possible, ending with the smallest one that completes the sum.
 pub fn choose<Id: Clone + Ord>(mut coins: Vec<Coin<Id>>, amount: u64, max_inputs: usize,
     fees: &impl FeeRule) -> Result<Choice<Id>> {
-    if amount == 0 { return Err(WalletError::BadAmount("must be more than zero")); }
     coins.retain(|c| c.value > 0);
     coins.sort_by(|a, b| b.cmp(a));
     coins.dedup_by(|a, b| a.id == b.id);
@@ -120,7 +119,8 @@ mod tests {
         assert_eq!((c.change, c.fee), (0, 16));
         assert!(matches!(choose(coins(&[20, 20]), 50, 16, &flat), Err(WalletError::Insufficient { .. })));
         assert!(matches!(choose(coins(&[30; 10]), 100, 2, &flat), Err(WalletError::TooManyNotes { .. })));
-        assert!(choose(coins(&[100]), 0, 16, &flat).is_err());
+        let c = choose(coins(&[100]), 0, 16, &flat).unwrap();
+        assert_eq!((c.inputs.len(), c.change, c.fee), (1, 82, 18));
         assert!(choose(coins(&[]), 1, 16, &flat).is_err());
     }
 
@@ -140,7 +140,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn value_is_conserved(v in prop::collection::vec(0u64..5_000, 0..60), amount in 1u64..30_000,
+        fn value_is_conserved(v in prop::collection::vec(0u64..5_000, 0..60), amount in 0u64..30_000,
             max in 1usize..20) {
             let all = coins(&v);
             match choose(all.clone(), amount, max, &flat) {
@@ -156,7 +156,7 @@ mod tests {
                     prop_assert!(c.inputs.iter().all(|i| all.contains(i)));
                 }
                 // A refusal must be true.
-                Err(_) => prop_assert!(max_sendable(&all, max, &flat).unwrap() < amount),
+                Err(_) => prop_assert!(max_sendable(&all, max, &flat).unwrap() < amount.max(1)),
             }
         }
 
