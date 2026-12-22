@@ -78,11 +78,11 @@ pub struct Shape {
 }
 impl Shape {
     pub const V1: Self = Self {
-        pairs: 35,
+        pairs: 77,
         depth: 20,
         slot_bits: 1,
-        log_blowup: 5,
-        queries: 34,
+        log_blowup: 4,
+        queries: 41,
     };
     pub const fn used_slots(&self) -> usize {
         3 * self.pairs + self.depth + 2

@@ -5,12 +5,18 @@ use crate::hash::{self, Digest};
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, OwnerCommit};
-use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
+use bhram_core::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// Pairs per note. Two different challenges differ in at least one of
-/// these bits; two honest challenges are equal with chance 2^-35.
-pub const PAIRS: usize = 35;
+/// Pairs per note, one challenge bit each. A cheat who paid a shop for
+/// challenge `c` can try requests of a friend until one also gives `c`:
+/// the one opening then serves both, and nobody is named. So the number of
+/// challenges must be out of reach of a search that lasts as long as a
+/// note can be claimed. 35 pairs (an earlier version) are 2^35 hashes,
+/// seconds on a graphics card. 77 is what fits in 256 compressions
+/// (tests/findings.rs, `s8_...`).
+pub const PAIRS: usize = 77;
+const _: () = assert!(PAIRS >= 64 && PAIRS < 128);
 pub const OPENING_BYTES: usize = 2 * 32 * PAIRS;
 
 /// The bond secret from the wallet seed. Its own domain: it spends
@@ -64,7 +70,7 @@ impl Armed {
     }
     /// The opening for challenge `c`. Callers must journal `c` first
     /// ([`crate::wallet::Payer::pay`] does).
-    pub(crate) fn open(&self, c: u64) -> Opening {
+    pub(crate) fn open(&self, c: u128) -> Opening {
         let mut revealed = Vec::with_capacity(PAIRS);
         let mut hidden = Vec::with_capacity(PAIRS);
         for i in 0..PAIRS {
@@ -86,7 +92,7 @@ impl Armed {
     }
 }
 
-pub fn bit(c: u64, i: usize) -> u8 {
+pub fn bit(c: u128, i: usize) -> u8 {
     (c.checked_shr(i as u32).unwrap_or(0) & 1) as u8
 }
 
@@ -119,7 +125,7 @@ impl Decode for Opening {
 }
 impl Opening {
     /// The `R` this opening leads to under challenge `c`.
-    pub fn root(&self, c: u64) -> Option<Digest> {
+    pub fn root(&self, c: u128) -> Option<Digest> {
         if self.revealed.len() != PAIRS || self.hidden.len() != PAIRS {
             return None;
         }
@@ -137,7 +143,7 @@ impl Opening {
     }
     /// Whether this opening belongs to the wallet with bond secret `s`
     /// (a flag carried offline): pair 0 alone decides.
-    pub fn made_with(&self, c: u64, s: &Digest) -> bool {
+    pub fn made_with(&self, c: u128, s: &Digest) -> bool {
         let (Some(x), Some(other)) = (self.revealed.first(), self.hidden.first()) else {
             return false;
         };
@@ -152,7 +158,7 @@ impl Opening {
 
 /// `s` from two openings for different challenges; `None` if the
 /// challenges are equal. Callers check both openings first.
-pub fn extract(a: &Opening, ca: u64, b: &Opening, cb: u64) -> Option<Digest> {
+pub fn extract(a: &Opening, ca: u128, b: &Opening, cb: u128) -> Option<Digest> {
     let diff = ca ^ cb;
     if diff == 0 {
         return None;
@@ -255,11 +261,11 @@ impl Decode for Request {
 
 /// The challenge: [`PAIRS`] bits. Always computed by whoever checks,
 /// never taken from the other side.
-pub fn challenge(note: &NoteRecord, req: &Request) -> u64 {
+pub fn challenge(note: &NoteRecord, req: &Request) -> u128 {
     let h = tagged_hash("selfname challenge", &[&note.id(), &req.to_bytes()]);
-    let mut eight = [0u8; 8];
-    eight.copy_from_slice(&h[..8]);
-    u64::from_le_bytes(eight) & ((1 << PAIRS) - 1)
+    let mut low = [0u8; 16];
+    low.copy_from_slice(&h[..16]);
+    u128::from_le_bytes(low) & ((1 << PAIRS) - 1)
 }
 
 /// The payment itself: the opening for the request's challenge, and the
@@ -273,6 +279,10 @@ pub struct Tap {
 fn tap_digest(note: &NoteRecord, req: &Request) -> [u8; 32] {
     tagged_hash("selfname tap", &[&note.id(), &req.to_bytes()])
 }
+/// The note's own key pair, of the wallet kind.
+pub(crate) fn tap_pair(seed: &[u8; 32]) -> Result<KeyPair> {
+    Ok(KeyPair::from_seed(seed, KeyRole::Wallet)?)
+}
 impl Tap {
     /// Callers journal `req` first ([`crate::wallet::Payer::pay`]).
     pub(crate) fn make(note: &NoteRecord, armed: &Armed, key: &KeyPair, req: &Request) -> Result<Self> {
@@ -283,7 +293,7 @@ impl Tap {
         })
     }
     /// Whether this pays `note` to `req`. Returns the challenge.
-    pub fn check(&self, note: &NoteRecord, req: &Request) -> Result<u64> {
+    pub fn check(&self, note: &NoteRecord, req: &Request) -> Result<u128> {
         let c = challenge(note, req);
         if self.opening.root(c) != Some(note.r) {
             return Err(Error::BadOpening);

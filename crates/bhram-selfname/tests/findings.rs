@@ -40,7 +40,7 @@ fn s1_a_ground_request_is_not_signed_by_the_payer() {
     let req = w.request(who(1));
     let good = payer.pay(&note.id(), &req).unwrap();
     let theirs = w.request(who(66));
-    // As if 2^35 tries had found an opening that fits `theirs`.
+    // As if 2^77 tries had found an opening that fits `theirs`.
     let opening = forge(&payer.s, &good.opening, challenge(&note, &req), challenge(&note, &theirs));
     let tap = Tap { opening, ..good };
     assert_eq!(
@@ -51,7 +51,7 @@ fn s1_a_ground_request_is_not_signed_by_the_payer() {
 
 /// Turn an opening for `from` into one for `to`, as anybody can once `s`
 /// is public.
-fn forge(s: &[u8; 32], o: &Opening, from: u64, to: u64) -> Opening {
+fn forge(s: &[u8; 32], o: &Opening, from: u128, to: u128) -> Opening {
     let mut out = o.clone();
     for i in 0..PAIRS {
         let (a, b) = ((from >> i) & 1, (to >> i) & 1);
@@ -157,8 +157,8 @@ fn s3_the_claim_that_proved_the_copy_is_paid_first() {
     thief.journal = Default::default();
 }
 
-/// S4: the arming proof has the pool prover's size: at most 4,096 rows at
-/// rate 1/32, which is 600 MB (measured by `arm_probe`).
+/// S4: the arming proof has the pool prover's size: 8,192 rows at rate
+/// 1/16, which is about 600 MB (measured by `arm_probe`).
 #[test]
 fn s4_arming_fits_the_memory_of_a_pool_payment() {
     let s = Shape::V1;
@@ -314,7 +314,8 @@ fn sizes() {
     let (n, r, o, t) = (note.to_bytes().len(), req.to_bytes().len(), tap.opening.to_bytes().len(), tap.to_bytes().len());
     println!("note record {n}, request {r}, opening {o}, whole tap {t} bytes");
     assert_eq!(o, 64 * PAIRS);
-    assert!(t < 8 * 1024);
+    // Wallet keys are ML-DSA-87 now, 2 KB more than when this was 8 KB.
+    assert!(t < 13 * 1024);
 }
 
 /// Found by the S5 test: the root a block starts with is used by its own
@@ -329,4 +330,32 @@ fn a_root_survives_a_removal_in_its_own_block() {
     w.host.signer = Some(w.state.bonds[&gone].owner);
     w.state.unbond(&mut w.host, &gone, w.now).unwrap();
     w.arm_under(&mut a, COIN, 0, root).unwrap();
+}
+
+/// S8, found while finishing S4: with few pairs a cheat who paid a shop
+/// looks for a friend's request with the same challenge. One opening then
+/// serves both, the friend claims first, the shop is refused and nobody
+/// is named. This counts what the search costs. It fails for 35 pairs.
+#[test]
+fn s8_no_second_request_with_the_same_challenge() {
+    let mut w = World::new(13);
+    let mut payer = w.bonded();
+    let note = w.arm(&mut payer, COIN, 0);
+    let shop = w.request(who(1));
+    let c = challenge(&note, &shop);
+    // The search itself, on the low 16 bits only: it works.
+    let mut friend = w.request(who(66));
+    let mut tries = 0u32;
+    while (challenge(&note, &friend) ^ c) & 0xffff != 0 {
+        tries += 1;
+        assert!(tries < 2_000_000);
+        friend.nonce[..4].copy_from_slice(&tries.to_le_bytes());
+    }
+    println!("16 bits after {tries} tries");
+    // The whole challenge, by a hundred graphics cards that make 10^10
+    // SHA3 a second each, for all the time a note can be claimed. What
+    // they could win is one note of 100.
+    let seconds = rules::deadline(&rules::Params::V1, 0) / 1000;
+    let tries = 100u128 * 10_000_000_000 * u128::from(seconds);
+    assert!(tries * 1000 < 1 << PAIRS, "chance over 1 in 1000");
 }

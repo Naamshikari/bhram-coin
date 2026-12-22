@@ -1,7 +1,7 @@
 //! Making and checking the arming proof. Configuration as in
 //! bhram-private: Plonky3 0.8, hiding FRI over BabyBear with its degree-5
-//! extension, BLAKE3 commitments and challenges, rate 1/64, 28 queries,
-//! 20 bits of grinding. Only the circuit and the start tag differ.
+//! extension, BLAKE3 commitments and challenges, rate 1/16, 41 queries,
+//! grinding as there. Circuit, rate, queries and the start tag differ.
 
 use crate::circuit::*;
 use crate::error::Error;
@@ -32,6 +32,10 @@ pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 pub type RawProof = p3_uni_stark::Proof<Config>;
 
 pub const QUERY_GRINDING: usize = 20;
+/// As in the private pool after design check P1: work against the batching
+/// step, the weakest one under the older proofs.
+pub const BATCH_GRINDING: usize = 12;
+pub const FOLD_GRINDING: usize = 4;
 const RANDOM_CODEWORDS: usize = 5;
 /// Hard limit, checked before anything is parsed.
 pub const MAX_PROOF_BYTES: usize = 256 * 1024;
@@ -42,8 +46,8 @@ pub fn fri_parameters<M>(shape: Shape, mmcs: M) -> FriParameters<M> {
         log_final_poly_len: 3,
         max_log_arity: 3,
         num_queries: shape.queries,
-        batch_proof_of_work_bits: 0,
-        commit_proof_of_work_bits: 0,
+        batch_proof_of_work_bits: BATCH_GRINDING,
+        commit_proof_of_work_bits: FOLD_GRINDING,
         query_proof_of_work_bits: QUERY_GRINDING,
         mmcs,
     }

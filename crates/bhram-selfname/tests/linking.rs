@@ -14,7 +14,7 @@ struct Seen {
     record: NoteRecord,
     req: Request,
     tap: Tap,
-    c: u64,
+    c: u128,
 }
 
 fn note(w: &mut World, p: &mut Wallet, slot: u32) -> Seen {

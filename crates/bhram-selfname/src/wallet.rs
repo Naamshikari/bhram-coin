@@ -14,13 +14,12 @@
 use crate::circuit::{Shape, Statement};
 use crate::error::{Error, Result};
 use crate::hash::Digest;
-use crate::note::{Armed, NoteRecord, Request, Tap};
+use crate::note::{tap_pair, Armed, NoteRecord, Request, Tap};
 use crate::proof::{self, Proof};
 use crate::rules::{self, Params};
 use crate::trace::Witness;
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
-use bhram_core::keys::KeyPair;
 use bhram_core::{CoreError, OwnerCommit};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -202,7 +201,7 @@ impl<D: Durable, G: Guard> Payer<D, G> {
             value,
             epoch,
             tag: crate::hash::tag(&self.s, epoch, slot),
-            tap_key: KeyPair::from_seed(&fresh.tap_seed)?.commit(),
+            tap_key: tap_pair(&fresh.tap_seed)?.commit(),
             refund_owner: fresh.refund_owner,
         };
         self.vault.0.insert(
@@ -262,7 +261,7 @@ impl<D: Durable, G: Guard> Payer<D, G> {
                 self.guard.set_head(step.head())?;
             }
         }
-        let tap_key = KeyPair::from_seed(&held.tap_seed)?;
+        let tap_key = tap_pair(&held.tap_seed)?;
         Tap::make(&held.record, &held.armed, &tap_key, req)
     }
     /// After [`Error::RolledBack`]: give up every armed note (their value

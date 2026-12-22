@@ -85,7 +85,7 @@ pub struct FlagState {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
-    pub c: u64,
+    pub c: u128,
     pub payee: OwnerCommit,
     /// Revealed values only; that is all extraction needs.
     revealed: Vec<Digest>,
