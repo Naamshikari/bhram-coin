@@ -152,12 +152,12 @@ def build():
     for (a, b), f in floor.items():
         q = band(a, b, .0028); wall = band(a + .0046, b - .0046, .0030); H[:] = np.where(q > 0, -.040 + q * .035 + wall * (f + .005), H); raised = np.maximum(raised, q * (1 - wall))
     a, b = R2; ground = band(a + .0068, b - .0068, .0015); deep = ground * rock(5, 90) * .00055                      # the deep ground, worked with the punch
-    wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); deep += ground * wavy * .0006; H += band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
+    wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); deep += ground * wavy * .0006; worn = band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
     m = canvas(); words(m); lay(m, .0040, .0190, soft=.75)
     body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b, cu = carved(body, cut); H += b - cu + deep * (1 - np.clip(b / .004, 0, 1)); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1)); del body, cut
     for q in (R2[0] + .0076, R2[1] - .0076):                       # a row of pearls on either side
         m = canvas(); n = int(math.tau * q / .0085); put(m, [disc(q * math.cos(i / n * math.tau), q * math.sin(i / n * math.tau), .0026) for i in range(n)]); lay(m, .0024, .0070)
-    m = canvas(); s = canvas(); sky(m, s); lay(m, .0022, .0120); s = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, int(.0004 * U))); lay(s, .0030, .0185, soft=.8)
+    m = canvas(); s = canvas(); sky(m, s); lay(m, .0022, .0120); s = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, int(.0004 * U))); lay(s, .0030, .0185, soft=.8); H += worn * (1 - np.clip(raised, 0, 1))
     # the field
     inside = R < FIELD_R; H = np.where(inside, -.0170, H); rough = rock(9, 26, 7) * .00085 + np.minimum(rock(12, 14, 6), 0) * .0016; H += inside * rough; H += .0090 * np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1); raised = np.maximum(raised, np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1))
     m = canvas(); geometry(m); lay(m, .0011, .0040, .55); m = canvas(); small(m); lay(m, .0012, .0042, .60)

@@ -28,7 +28,7 @@ def skin(h, mark, raised, K):
     S = np.zeros((n, n, 8), np.uint8); r8 = lambda c: np.clip(np.sqrt(np.clip(c, 0, 1)) * 255, 0, 255); S[..., :3] = r8(gold); S[..., 3] = rough * 255; S[..., 4:7] = r8(soil); S[..., 7] = dirt * 255; return S
 def scratch(h, mark, raised, K):
     """Grain and the finest scratches of use, far below what a hand would feel."""
-    n = len(h); u = K / 1280; g = np.random.default_rng(17); a = G(g.standard_normal((n, n), np.float32), .8 * u); a /= a.std(); out = a * .055 * u * (1 - .78 * np.clip(raised, 0, 1))                        # what stands out has been polished
+    n = len(h); u = K / 1280; g = np.random.default_rng(17); a = G(g.standard_normal((n, n), np.float32), .8 * u); a /= a.std(); out = a * .055 * u * (1 - .82 * np.maximum(np.clip(raised, 0, 1), np.isin(mark, (2, 3, 4)) * .8))                        # what stands out has been polished
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) - n / 2; r = np.hypot(x, y); L = 4096; b = cv2.GaussianBlur(np.tile(g.normal(size=(L, 512)).astype(np.float32), (3, 1)), (0, 0), .55, sigmaY=34)[L:2 * L]; b /= b.std()      # the rim is brushed along its run
     b = cv2.remap(b, ((r - .957 * K) / (.05 * K) * 500).astype(np.float32), ((np.arctan2(y, x) / (2 * np.pi) + .5) * (L - 1)).astype(np.float32), cv2.INTER_LINEAR); out = np.where((r > .957 * K) & (mark == 8), b * .030 * u + out * .15, out); s = np.zeros((n, n), np.float32)
     for _ in range(2600): x, y = g.uniform(0, n, 2); t = g.uniform(0, np.pi); l = g.uniform(15, 130) * u; cv2.line(s, (int(x), int(y)), (int(x + l * np.cos(t)), int(y + l * np.sin(t))), float(g.uniform(.3, 1)), 1, cv2.LINE_AA)
