@@ -86,7 +86,7 @@ fn distance(a: &[char], b: &[char]) -> usize {
         let mut next = vec![i + 1];
         let mut left = i + 1;
         for ((y, up_left), up) in b.iter().zip(&row).zip(row.iter().skip(1)) {
-            let same = x.to_ascii_lowercase() == y.to_ascii_lowercase();
+            let same = x.eq_ignore_ascii_case(y);
             left = (left + 1).min(up + 1).min(up_left + usize::from(!same));
             next.push(left);
         }
