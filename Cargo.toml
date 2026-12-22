@@ -14,6 +14,11 @@ unsafe_code = "forbid"
 [profile.release]
 overflow-checks = true
 
-# Key generation is far too slow without optimisation, in tests too.
+# Key generation, Argon2id and proofs are far too slow without optimisation,
+# and the tests must not weaken them.
 [profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.bhram-private]
+opt-level = 3
+[profile.dev.package.bhram-core]
 opt-level = 3

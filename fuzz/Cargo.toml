@@ -24,6 +24,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 bhram-core = { path = "../crates/bhram-core" }
 bhram-script = { path = "../crates/bhram-script" }
+bhram-offline = { path = "../crates/bhram-offline" }
 
 [[bin]]
 name = "decode"
@@ -34,5 +35,11 @@ doc = false
 [[bin]]
 name = "script"
 path = "fuzz_targets/script.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "offline"
+path = "fuzz_targets/offline.rs"
 test = false
 doc = false

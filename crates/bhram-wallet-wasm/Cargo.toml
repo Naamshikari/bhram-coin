@@ -1,0 +1,27 @@
+[package]
+name = "bhram-wallet-wasm"
+description = "The BHRAM wallet for browsers: a thin border around bhram-wallet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bhram-core = { path = "../bhram-core" }
+bhram-wallet = { path = "../bhram-wallet" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+async-lock = { version = "=3.5.0", default-features = false }
+getrandom = { version = "=0.4.4", features = ["wasm_js"] }
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"

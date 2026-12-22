@@ -1,0 +1,305 @@
+//! State that the voting thread, the network and the API all look at.
+use crate::app::record;
+use crate::pool::{Added, Entry, Pool, Refusal};
+use crate::modules;
+use bhram_core::*;
+use std::result::Result;
+use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ValidatorSet};
+use bhram_net::Network;
+use bhram_store::{Store, StoreError};
+use lru::LruCache;
+use std::num::NonZeroUsize;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use tokio::sync::mpsc;
+
+/// Why the node stopped taking part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    DiskFull,
+    Failed(String),
+}
+/// What the voting thread last said about itself.
+#[derive(Clone, Debug, Default)]
+pub struct Voting {
+    pub asking_peers: bool,
+    pub sign_from: u64,
+    pub round: u32,
+}
+
+pub struct Shared {
+    pub genesis: Genesis,
+    pub store: Store,
+    /// Cheap to clone: the maps inside are shared.
+    ledger: RwLock<Ledger>,
+    pool: Mutex<Pool>,
+    refused: Mutex<LruCache<TxHash, String>>,
+    net: OnceLock<Network>,
+    pub trouble: Mutex<Option<Trouble>>,
+    pub voting: Mutex<Voting>,
+    pub voter: Option<OwnerCommit>,
+    /// Tells the voting thread that there is something new.
+    wake: OnceLock<mpsc::Sender<()>>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Store(StoreError),
+    Chain(String),
+}
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(e) => e.fmt(f),
+            Self::Chain(e) => write!(f, "the stored chain is damaged: {e}"),
+        }
+    }
+}
+impl std::error::Error for OpenError {}
+impl From<StoreError> for OpenError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+fn chain(e: impl std::fmt::Display) -> OpenError {
+    OpenError::Chain(e.to_string())
+}
+
+/// The state after the newest stored block: a saved state if there is a
+/// good one, then every later block run again.
+pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
+    let mut ledger = modules::new_ledger(genesis).map_err(chain)?;
+    if let Some((h, bytes)) = store.checkpoint()? {
+        let block = store.block(h)?.map(|b| Block::from_bytes(&b.block));
+        match block {
+            Some(Ok(b)) => match Ledger::restore_with(genesis, modules::all(), &bytes, &b.header) {
+                Ok(l) => ledger = l,
+                Err(e) => tracing::warn!(error = %e, "saved state not used, replaying blocks"),
+            },
+            _ => tracing::warn!("saved state without its block, replaying"),
+        }
+    }
+    let tip = store.tip()?.map_or(0, |t| t.height);
+    let from = ledger.height().saturating_add(1);
+    if tip >= from {
+        tracing::info!(from, to = tip, "running stored blocks");
+    }
+    for h in from..=tip {
+        let b = store
+            .block(h)?
+            .ok_or_else(|| chain(format!("block {h} is missing")))?;
+        let b = Block::from_bytes(&b.block).map_err(chain)?;
+        ledger
+            .apply_block(&b)
+            .map_err(|e| chain(format!("block {h}: {e}")))?;
+    }
+    Ok(ledger)
+}
+
+/// Verify one block against the state before it and store it. Used for
+/// restoring a backup; the same rules as for blocks from the network.
+pub fn import(
+    ledger: &mut Ledger,
+    store: &Store,
+    block: &[u8],
+    commit: &[u8],
+) -> Result<(), String> {
+    let block = Block::from_bytes(block).map_err(|e| e.to_string())?;
+    let commit = Commit::from_bytes(commit).map_err(|e| e.to_string())?;
+    let h = block.header.height;
+    let set = ledger
+        .validators_at(h)
+        .ok_or("the block does not follow the one before")?;
+    if commit.block != block.hash() || commit.height != h {
+        return Err("the certificate is for another block".into());
+    }
+    set.verify_commit(&ledger.genesis_hash(), &commit)
+        .map_err(|e| e.to_string())?;
+    let (next, receipt) = ledger.after_block(&block).map_err(|e| e.to_string())?;
+    store
+        .append(&record(&block, &commit, &receipt, ledger, &next))
+        .map_err(|e| e.to_string())?;
+    *ledger = next;
+    Ok(())
+}
+
+/// Answer to someone handing us a transaction.
+#[derive(Debug)]
+pub enum Taken {
+    /// Waiting; `new` if it was not here before.
+    Pending { new: bool },
+    Final { height: u64 },
+    /// Not possible in the present state. Honest nodes can disagree
+    /// about that for a moment.
+    Refused(String),
+    /// Broken in itself: bad signature, bad shape, another network.
+    Broken(String),
+    /// Depends on a payment that is still waiting.
+    NotYet,
+    Full,
+}
+
+impl Shared {
+    pub fn open(
+        genesis: Genesis,
+        store: Store,
+        voter: Option<OwnerCommit>,
+    ) -> Result<Self, OpenError> {
+        let ledger = rebuild(&genesis, &store)?;
+        Ok(Self {
+            genesis,
+            store,
+            ledger: RwLock::new(ledger),
+            pool: Mutex::default(),
+            refused: Mutex::new(LruCache::new(
+                NonZeroUsize::new(20_000).unwrap_or(NonZeroUsize::MIN),
+            )),
+            net: OnceLock::new(),
+            trouble: Mutex::default(),
+            voting: Mutex::default(),
+            voter,
+            wake: OnceLock::new(),
+        })
+    }
+    pub fn connect(&self, net: Network, wake: mpsc::Sender<()>) {
+        let _ = self.net.set(net);
+        let _ = self.wake.set(wake);
+    }
+    pub fn net(&self) -> Option<&Network> {
+        self.net.get()
+    }
+    pub fn ledger(&self) -> Ledger {
+        self.ledger
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub fn pool(&self) -> MutexGuard<'_, Pool> {
+        locked(&self.pool)
+    }
+    pub fn refusal(&self, h: &TxHash) -> Option<String> {
+        locked(&self.refused).get(h).cloned()
+    }
+    pub fn refuse(&self, h: &TxHash, why: String) {
+        self.pool().remove(h);
+        locked(&self.refused).put(*h, why);
+    }
+    pub fn storage_failed(&self, e: &StoreError) {
+        *locked(&self.trouble) = Some(match e {
+            StoreError::DiskFull => Trouble::DiskFull,
+            other => Trouble::Failed(other.to_string()),
+        });
+    }
+    pub fn trouble(&self) -> Option<Trouble> {
+        locked(&self.trouble).clone()
+    }
+    /// The validator set that decided a past height.
+    pub fn set_at(&self, height: u64) -> Result<Option<ValidatorSet>, String> {
+        if let Some(b) = self.store.set_at(height).map_err(|e| e.to_string())? {
+            return ValidatorSet::from_bytes(&b)
+                .map(Some)
+                .map_err(|e| e.to_string());
+        }
+        let l = modules::new_ledger(&self.genesis).map_err(|e| e.to_string())?;
+        Ok(l.validators_at(1).map(|s| s.as_ref().clone()))
+    }
+    pub fn poke(&self) {
+        if let Some(w) = self.wake.get() {
+            // A full queue means it is about to look anyway.
+            let _ = w.try_send(());
+        }
+    }
+
+    /// Check a transaction and put it in the waiting room. Takes about
+    /// a millisecond; call it off the async threads.
+    pub fn take(&self, raw: &[u8], quiet: bool) -> (Option<TxHash>, Taken) {
+        let tx = match Tx::from_bytes(raw) {
+            Ok(tx) => tx,
+            Err(e) => return (None, Taken::Broken(format!("not a transaction: {e}"))),
+        };
+        let hash = tx.hash();
+        let done = |t| (Some(hash), t);
+        if let Ok(Some((height, _))) = self.store.find_tx(&hash.0) {
+            return done(Taken::Final { height });
+        }
+        // Known already, whatever its signatures: the id covers
+        // everything but them.
+        let waiting = self.pool().get(&hash).map(|e| e.quiet);
+        if waiting.is_some_and(|was_quiet| !was_quiet || quiet) {
+            return done(Taken::Pending { new: false });
+        }
+        if let Some(why) = self.refusal(&hash) {
+            return done(Taken::Refused(why));
+        }
+        let ledger = self.ledger();
+        match ledger.check_tx(&tx) {
+            Ok(()) => {}
+            Err(LedgerError::UnknownNote(id)) => {
+                // Final in between: ask again.
+                if let Ok(Some((height, _))) = self.store.find_tx(&hash.0) {
+                    return done(Taken::Final { height });
+                }
+                let parent_waits = self
+                    .pool()
+                    .all()
+                    .iter()
+                    .any(|e| e.tx.output_notes().iter().any(|n| n.id == id));
+                return done(if parent_waits {
+                    Taken::NotYet
+                } else {
+                    Taken::Refused(LedgerError::UnknownNote(id).to_string())
+                });
+            }
+            Err(LedgerError::Core(e)) => return done(Taken::Broken(e.to_string())),
+            Err(e) => return done(Taken::Refused(e.to_string())),
+        }
+        let added = self.pool().add(tx, quiet);
+        done(match added {
+            Ok(Added::New | Added::Published) => {
+                self.poke();
+                Taken::Pending { new: true }
+            }
+            Ok(Added::Known) => Taken::Pending { new: false },
+            Err(Refusal::Conflict) => {
+                Taken::Refused("another waiting payment already spends these coins".into())
+            }
+            Err(Refusal::Full) => Taken::Full,
+        })
+    }
+
+    /// Called right after a block is stored.
+    pub fn became_final(&self, block: &Block, ledger: &Ledger) {
+        *self
+            .ledger
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = ledger.clone();
+        let mut gone: Vec<(Entry, String)> = Vec::new();
+        {
+            let mut pool = self.pool();
+            for tx in &block.txs {
+                pool.remove(&tx.hash());
+            }
+            // Waiting payments that can no longer happen.
+            for e in pool.all() {
+                let late = e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height();
+                let spent = e.tx.inputs.iter().any(|i| ledger.note(&i.note).is_none());
+                if late || spent {
+                    pool.remove(&e.hash);
+                    let why = if late {
+                        LedgerError::Expired.to_string()
+                    } else {
+                        "its coins were spent by another payment".into()
+                    };
+                    gone.push((e, why));
+                }
+            }
+        }
+        let mut refused = locked(&self.refused);
+        for (e, why) in gone {
+            refused.put(e.hash, why);
+        }
+    }
+}
