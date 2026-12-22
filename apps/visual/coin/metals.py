@@ -49,7 +49,7 @@ def bloom(x, k=.07, s=1.0):
 def load(pad=80):
     z = np.load(WORK / "coin.npz")
     if os.environ.get("TURN"):                          # the rings on their way: 3, -2, 1 as three wheels that share one motion
-        import coin; t = float(os.environ["TURN"]) * .42; H, m, r, _ = coin.build(int(os.environ.get("FIGURE", 2560)), (t, -t * 2 / 3, t / 3)); z = dict(h=H, mark=m.astype(np.uint8), raised=(r * 255).astype(np.uint8))
+        import coin; t = float(os.environ["TURN"]) * .42; H, m, r, _ = coin.build(int(os.environ.get("FIGURE", os.environ.get("COIN_N", 2560))), (t, -t * 2 / 3, t / 3)); z = dict(h=H, mark=m.astype(np.uint8), raised=(r * 255).astype(np.uint8))
     N = len(z["h"]); q = lambda a, c: np.pad(a, pad, constant_values=c); h = G(q(z["h"], -.085), .75) * (N / 2); mark = q(z["mark"], 9).astype(np.float32); r = q(z["raised"], 0).astype(np.float32) / 255
     y, x = np.mgrid[0:len(h), 0:len(h)].astype(np.float32) - len(h) / 2; mark[np.hypot(x, y) > N / 2 * 1.0005] = 10; return h, mark, r, N, pad
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ def skin(h, mark, raised, K):
     crest = np.clip(.34 * lift(7, 3.5) + .42 * lift(24, 9) + .34 * face, -1, 1)
     worn = .40 + patch + cloth * (.62 * crest - .04) + (1 - cloth) * (.42 * q["ridge"] - .50 * q["crease"]) + .55 * trim + .50 * bright - .22 * flat - .30 * q["crease"] * cloth - .40 * q["hollow"]
     r = np.hypot(*(np.mgrid[0:n, 0:n].astype(np.float32) - n / 2)) / K; worn += .30 * (r > .957) * (1 - q["fig"]); worn = np.clip(worn, 0, 1)
-    stops = [(0, "#1d1815"), (.28, "#4c3e33"), (.55, "#957a5c"), (.80, "#d3b185"), (1, "#f6dfb6")]; x = [s[0] for s in stops]; c = np.stack([lin(s[1]) for s in stops]); tone = lambda t: np.stack([np.interp(t, x, c[:, i]) for i in range(3)], -1).astype(np.float32)
+    stops = [(0, "#1f1b1a"), (.28, "#574b43"), (.55, "#9d8872"), (.80, "#dac2a3"), (1, "#fbeed8")]; x = [s[0] for s in stops]; c = np.stack([lin(s[1]) for s in stops]); tone = lambda t: np.stack([np.interp(t, x, c[:, i]) for i in range(3)], -1).astype(np.float32)
     gold = tone(worn); soil = tone(np.clip(worn * .72 + .04, 0, 1)) * (1 + .10 * np.clip(noise(3), -2, 2))[..., None]; dirt = np.clip(.98 - worn * 1.25, .06, .90)
     e = np.clip(ground, 0, 1)[..., None]; red = mix(lin("#64101a"), lin("#96202a"), np.clip(.5 + noise(16) * .3, 0, 1)); gold = gold * (1 - e) + e * .05; soil = soil * (1 - e) + e * red; dirt = dirt * (1 - e[..., 0]) + e[..., 0] * .86
     rough = np.clip(.50 - .20 * worn + .10 * cloth - .06 * bright + noise(1.4) * .02, .2, .9); rough = rough * (1 - e[..., 0]) + .28 * e[..., 0]
@@ -34,7 +34,7 @@ def scratch(h, mark, K):
 def paint(h, mark, raised, K):
     n = len(h); S = skin(h / K, mark, raised, K); b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, K))
     lib.satin(ptr(x), ptr(f32(mark)), S.ctypes.data_as(B8), n, ptr(b), len(b), ptr(f32(KEY)), ptr(rgb)); rgb[mark == 0] = lin("#02030a") * .6; return rgb
-def finish(rgb, gain=1.12): x = np.maximum(rgb * gain, 0); y = x.max(2, keepdims=True) + 1e-6; x = x * (y / .20) ** .22; x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return np.clip(x, 0, 1) ** (1 / 2.2) * 255
+def finish(rgb, gain=1.30): x = np.maximum(rgb * gain, 0); y = x.max(2, keepdims=True) + 1e-6; x = x * (y / .20) ** .16; x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return np.clip(x, 0, 1) ** (1 / 2.2) * 255
 if __name__ == "__main__":
     h, mark, r, N, pad = metals.load(24); size = int(sys.argv[1]); rgb = paint(h, mark, r, N / 2); n = len(h); alpha = (mark < 9.5).astype(np.float32); f = size / N * n; s = int(round(f)); rgb = cv2.resize(rgb, (s, s), interpolation=cv2.INTER_AREA); alpha = cv2.resize(alpha, (s, s), interpolation=cv2.INTER_AREA)
     c = (s - size) // 2; m = max(0, c - int(.004 * size)); rgb, alpha = rgb[m:s - m, m:s - m], alpha[m:s - m, m:s - m]; out = finish(metals.bloom(rgb, .012)); a = np.clip(alpha, 0, 1)[..., None]

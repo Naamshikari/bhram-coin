@@ -19,7 +19,7 @@ WORK = os.environ.get("COIN_WORK", "/home/claude/coinwork"); WORDS = WORK + "/Mo
 RIM = .957
 R1, R2, R3 = (.900, .951), (.806, .894), (.676, .800)      # words, walls, sky: inside, outside
 FIELD_R = .669
-N = 2560; K = N / 2; SUB = 2; U = K * SUB; C2 = N * SUB / 2                # pixels across; pixels in a radius; masks are drawn twice as large
+N = int(os.environ.get("COIN_N", 2560)); K = N / 2; SUB = 2; U = K * SUB; C2 = N * SUB / 2                # pixels across; pixels in a radius; masks are drawn twice as large
 def canvas(): return np.zeros((N * SUB, N * SUB), np.uint8)
 def put(m, shapes):
     q = lambda p: np.round((np.array(p, float) * (U, -U) + C2) * 16).astype(np.int32)
