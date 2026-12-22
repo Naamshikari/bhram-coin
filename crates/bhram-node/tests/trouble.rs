@@ -38,7 +38,7 @@ fn power_cuts_at_random_moments() {
     let mut seen: BTreeMap<u64, (String, String)> = BTreeMap::new();
     let mut sent = vec![];
     let mut dead: Vec<(usize, Instant)> = vec![];
-    let mut done = 0;
+    let (mut done, mut caught_up, mut slowest) = (0u64, 0u64, Duration::ZERO);
     while done < kills {
         // Remember what each running node says is final.
         for n in &net.nodes {
@@ -73,12 +73,29 @@ fn power_cuts_at_random_moments() {
         for n in &mut net.nodes {
             assert!(n.exited().is_none(), "a node gave up: {}", n.log());
         }
+        // A restarted voter first asks around, so cuts every second
+        // would only test an idle network. Let it work in between.
+        if done.is_multiple_of(4) && done > caught_up {
+            caught_up = done;
+            for (i, _) in dead.drain(..) {
+                net.nodes[i].start();
+            }
+            let begin = Instant::now();
+            let last = seen.keys().last().copied().unwrap_or(0);
+            let tx = Person::new((done % 200) as u8 + 20).faucet(&g, 1_000 + done);
+            until("a block between the cuts", 90, || {
+                let n = &net.nodes[done as usize / 4 % 4];
+                n.submit(&tx);
+                (n.status()?.height > last).then_some(())
+            });
+            slowest = slowest.max(begin.elapsed());
+        }
     }
     for (i, _) in dead {
         net.nodes[i].start();
     }
     let last = *seen.keys().last().unwrap();
-    assert!(last > 3, "blocks were made during all this ({last})");
+    assert!(last >= kills / 8, "blocks were made during all this ({last})");
     // Quiet again: a fresh payment is final and all agree on everything.
     let tx = Person::new(3).faucet(&g, 0);
     until("life goes on", 180, || {
@@ -98,7 +115,7 @@ fn power_cuts_at_random_moments() {
             assert!(b.txs.iter().all(|t| t.kind != "evidence"), "an honest node signed twice");
         }
     }
-    eprintln!("{kills} power cuts, {} blocks checked, {} payments", seen.len(), sent.len());
+    eprintln!("{kills} power cuts, slowest recovery {slowest:?}, {} blocks checked, {} payments", seen.len(), sent.len());
 }
 
 /// Two of seven clocks are minutes wrong, one each way.

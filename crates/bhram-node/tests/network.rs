@@ -107,7 +107,8 @@ fn seven_validators_through_good_and_bad_days() {
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
-    assert!(supply.balanced && supply.issued.0 > 100_000_000, "{supply:?} {s:?}");
+    // Nobody has bonded yet, so the epoch issues nothing.
+    assert!(supply.balanced && supply.issued.0 == 100_000_000, "{supply:?} {s:?}");
     for n in &net.nodes {
         for v in n.get::<bhram_rpc::Validators>("/v1/validators").unwrap().validators {
             assert!(!v.banned, "an honest validator was punished");
@@ -163,6 +164,14 @@ fn bonding_from_the_command_line() {
         .unwrap();
     assert!(p.positions.iter().any(|p| p.kind == PositionKind::Bond && p.amount.0 >= 1_000_000_000));
     assert_eq!(p.faucet_turns, 10);
+    // Earnings follow, and the address history shows them.
+    let path = format!("/v1/address/{}/history", owner.address());
+    until("the first reward", 300, || {
+        let h: bhram_rpc::History = net.nodes[3].get(&path)?;
+        h.items.iter().any(|i| i.kind == bhram_rpc::HistoryKind::VoteReward).then_some(())
+    });
+    let supply: bhram_rpc::Supply = net.nodes[3].get("/v1/supply").unwrap();
+    assert!(supply.balanced && supply.issued.0 > 1_100_000_000, "{supply:?}");
 }
 
 fn with_stdin(args: &[&str], env: &[(&str, &str)], stdin: &str) -> (std::process::Child, std::process::ChildStdin) {
