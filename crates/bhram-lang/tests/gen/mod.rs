@@ -173,6 +173,8 @@ impl Gen<'_> {
         }
         self.out
             .push_str(&format!("  fn {name}({}) -> {ret} {{\n", text.join(", ")));
+        // The coin that is returned stays until the end.
+        self.floor = self.coins.len();
         for _ in 0..self.r.below(4) {
             self.stmt(2);
         }
@@ -198,6 +200,7 @@ impl Gen<'_> {
     fn act(&mut self, i: u64) {
         self.vars.clear();
         self.coins.clear();
+        self.floor = 0;
         self.action = true;
         self.places = [("h1", COINS[0]), ("h2", COINS[1]), ("h3", COINS[2])]
             .map(|(n, t)| (n.to_string(), t))
@@ -510,7 +513,13 @@ impl Gen<'_> {
             let f = self
                 .funcs
                 .iter()
-                .find(|f| f.2 == ty && !f.1.iter().any(|p| COINS.contains(p)))
+                .find(|f| {
+                    f.2 == ty
+                        && !f.1.iter().any(|p| {
+                            // Outside actions there is no clock to make a time.
+                            COINS.contains(p) || *p == "Time" && !self.action
+                        })
+                })
                 .cloned();
             if let Some((name, params, _)) = f {
                 let args: Vec<String> = params.iter().map(|p| self.expr(p, depth - 1)).collect();
@@ -796,7 +805,7 @@ impl Life {
         self.inst = o.instance;
     }
     /// Conservation, counted here from the outside.
-    fn count(&mut self, p: &Package, o: &Outcome, args: &[Value]) {
+    pub fn count(&mut self, p: &Package, o: &Outcome, args: &[Value]) {
         for (i, a) in p.assets.iter().enumerate() {
             let held = |x: &Option<Instance>| -> i128 {
                 x.iter()

@@ -8,6 +8,7 @@ use bhram_core::Address;
 
 /// Nesting of blocks and expressions together.
 const MAX_DEPTH: u32 = 48;
+const MAX_VALUES: u32 = 160;
 pub const NATIVE: &str = "BHRAM";
 
 pub const KEYWORDS: [&str; 39] = [
@@ -56,6 +57,11 @@ struct Parser<'s> {
     tokens: Vec<Token<'s>>,
     at: usize,
     depth: u32,
+    /// Inside an expression, and how many values it has so far. Bounds
+    /// how deep the tree can get, which nesting alone does not: `1 + 1 +
+    /// 1 ...` leans to one side.
+    inside: u32,
+    values: u32,
 }
 
 /// Parse a whole file. `library`: only functions, no `language` line.
@@ -68,6 +74,8 @@ pub fn parse(source: &str, library: bool) -> Result<File> {
         tokens,
         at: 0,
         depth: 0,
+        inside: 0,
+        values: 0,
     };
     if !library {
         p.header()?;
@@ -616,7 +624,13 @@ impl<'s> Parser<'s> {
     }
 
     pub fn expr(&mut self) -> Result<Expr> {
-        self.deeper(|p| p.level(0))
+        if self.inside == 0 {
+            self.values = 0;
+        }
+        self.inside += 1;
+        let r = self.deeper(|p| p.level(0));
+        self.inside -= 1;
+        r
     }
     /// 0 or, 1 and, 2 not, 3 comparison, 4 sum, 5 product
     fn level(&mut self, n: u8) -> Result<Expr> {
@@ -708,6 +722,11 @@ impl<'s> Parser<'s> {
     }
     fn atom(&mut self) -> Result<Expr> {
         let t = self.now();
+        self.values += 1;
+        if self.values > MAX_VALUES {
+            return Err(Error::new(t.pos, "this expression is too long")
+                .help("give parts of it a name with `let`"));
+        }
         let bad = |m: &str| Err(Error::new(t.pos, m));
         let kind = match t.kind {
             Kind::Number => {

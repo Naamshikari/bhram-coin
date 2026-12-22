@@ -78,6 +78,8 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>> {
             (Kind::Hash, 1 + word(after))
         } else if let Some(s) = SIGNS.iter().find(|s| rest.starts_with(**s)) {
             (Kind::Sign, s.len())
+        } else if !first.is_ascii() {
+            return Err(not_ascii(pos));
         } else {
             return Err(Error::new(
                 pos,
@@ -86,10 +88,7 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>> {
         };
         let text = rest.get(..len).unwrap_or("");
         if kind != Kind::Comment && !text.is_ascii() {
-            return Err(
-                Error::new(pos, "only plain ASCII text is allowed outside comments")
-                    .help("look-alike letters could hide what a contract does"),
-            );
+            return Err(not_ascii(pos));
         }
         if kind == Kind::Comment
             && text
@@ -109,6 +108,11 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>> {
 /// Characters that make text display in another order than it is read.
 fn is_direction(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn not_ascii(pos: Pos) -> Error {
+    Error::new(pos, "only plain ASCII text is allowed outside comments")
+        .help("look-alike letters could hide what a contract does")
 }
 
 fn closing(after: &str, pos: Pos) -> Result<usize> {
