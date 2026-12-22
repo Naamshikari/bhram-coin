@@ -106,6 +106,7 @@ Round 1 sketch; the exact protocol follows in round 2.
 **Words.** *Weight*: a member's share of the locked bonds. *Epoch* `e`: about ten minutes, with one member list `L_e`. *Quorum of `L_e`*: more than 2/3 of its weight. *Slip*: `(note number, payment id, signature by the note's own one-time key)`. *Rivals*: two slips with the same note number and different payment ids. *Seal* `e`: the agreed closing record of epoch `e`; for each note it says nothing, SPENT(z), or HELD(set of payments seen).
 
 **Paying**
+0. All notes in one payment have one owner. (Added after the comparison: with two owners, one can sign a rival for his note and leave the other's note hanging. Swaps go through a shared contract and a block.)
 1. The wallet writes the slips to disk, then sends them to two members (packers). After a crash it sends the same slips again, never new ones.
 2. Each packer keeps one numbered stream of packets. A packet leaves every 20 ms, in coded pieces.
 3. **Echo.** A member who has the packet and has checked it writes `note -> payment` in his book for the current epoch. Every 50 ms he signs one vote: the vector of stream heads he has, plus the root of his exceptions (slips he refuses). A vote therefore covers every payment in every stream.
@@ -237,7 +238,7 @@ The simulation leaves out overload, loss bursts, Tor and real phones. Verdict: a
 
 **One third silent, or a cut.** Whole notes wait; no design with worldwide safety avoids it (section 2). They finish by themselves when the weight is back, with no restart. Small money goes on by cover: whoever locks `D` notes behind `D` possible pieces can be believed in each piece (Law A). It joins the offline rule on branch `beyond-offline`: the village's echo and the world's echo are the same act with a different circle. A paid village note enters the ledger as a slip; if a rival is already there, the cover pays.
 
-**Quantum.** Votes and slips are hash signatures; seals are hashes. One-time keys: a member needs 20 signatures a second, so his key tree is renewed several times a day under a long-term key. Using a one-time key twice after a restored disk is a real danger (B3).
+**Quantum.** Votes and slips are hash signatures in the sums above; seals are hashes. Using a one-time vote key twice after a restored disk can leak the power to forge, so the comparison recommends stateless vote signatures, which are larger.
 
 **Randomness from every payer plus a delay nobody can shorten?** Not worth having here. No draw decides anything. The payee's dice need only his own device; public dice come from the root and are safe by their number of bits; the seal's proposer changes in turn. Known delay functions are also not established against quantum computers.
 
