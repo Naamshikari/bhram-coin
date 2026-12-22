@@ -568,6 +568,7 @@ dependencies = [
 name = "bhram-net"
 version = "0.2.0"
 dependencies = [
+ "bhram-core",
  "bytes",
  "iroh",
  "iroh-mdns-address-lookup",
@@ -620,6 +621,7 @@ name = "bhram-rpc"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "bhram-core",
  "lru 0.16.4",
  "serde",
  "serde_json",
@@ -651,6 +653,7 @@ dependencies = [
 name = "bhram-store"
 version = "0.2.0"
 dependencies = [
+ "bhram-core",
  "fs4",
  "redb",
  "sha3 0.10.9",
