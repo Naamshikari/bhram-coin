@@ -6,7 +6,7 @@ import cv2
 import rings as R
 from relief import WORK
 N, K = R.N, R.K
-SIZE, UP, DEPTH = .86, .004, .72             # the figure on the coin; its relief is struck a little flatter than carved
+SIZE, UP, DEPTH = .93, .004, .72             # the figure on the coin; its relief is struck a little flatter than carved
 def figure(n):
     """height above the field and what it is made of (0 is the empty hood)"""
     z = np.load(WORK / f"figure-{n}.npz"); s = 1600 / (2 * K * SIZE); k = n / 1600
@@ -15,16 +15,18 @@ def figure(n):
     h = cv2.remap(z["h"], mx, my, cv2.INTER_LINEAR, borderValue=0); kind = cv2.remap(z["mark"], mx, my, cv2.INTER_NEAREST, borderValue=1)
     return h * (SIZE / 800) * DEPTH, kind
 def build(n, turns=(0, 0, 0)):
-    H, raised = (lambda z: (z["h"].astype(np.float32), z["raised"].astype(np.float32) / 255))(np.load(WORK / "rings.npz")); r = R.R
+    """height; what it is made of (0 hood, 1 to 7 the figure, 8 the coin, 9 its edge, 11 the coloured ground); how raised; what stands still above the rings"""
+    z = np.load(WORK / "rings.npz"); H, raised, ground = z["h"].astype(np.float32), z["raised"].astype(np.float32) / 255, z["ground"].astype(np.float32) / 255; r = R.R
     if any(turns):
         for (a, b), t in zip((R.R1, R.R2, R.R3), turns):
-            M = cv2.getRotationMatrix2D((N / 2 - .5, N / 2 - .5), -np.degrees(t), 1); w = (r > a - .003) & (r < b + .003); H[w] = cv2.warpAffine(H, M, (N, N), flags=cv2.INTER_LINEAR)[w]; raised[w] = cv2.warpAffine(raised, M, (N, N), flags=cv2.INTER_LINEAR)[w]
-    fig, kind = figure(n); on = (fig > .0012) | (kind == 0); mark = np.ones((N, N), np.float32); H[(r > R.FIELD_R) & (r > R.RIM)] = 0
-    rim = np.where(r > R.RIM, np.sqrt(np.maximum(0, 1 - ((r - .9775) / .0232) ** 2)) * .017 + .003, -9); H = np.where(r > R.RIM, rim, H); raised = np.where(r > R.RIM, 1, raised)
-    f = fig - .006; f = np.where(kind == 0, -.030, f); w2 = on & (f > H - 1e-4) | (kind == 0); H = np.where(w2, f, H); raised = np.where(w2, 0, raised)
-    med, mr = R.medals(); w = med > -1; H = np.where(w, med + .042, H); raised = np.where(w, mr, raised); w2 &= ~w        # the discs lie on the hem and hold it
-    a = np.arctan2(R.Y, R.X); reed = r > .9985 + .0022 * np.sign(np.sin(a * 240)); H = np.where(reed, -.085, H)
-    mark = np.where(w2, kind, np.where(reed, 9, 8)).astype(np.float32)
-    return H.astype(np.float32), mark, raised.astype(np.float32), w2 | w
+            M = cv2.getRotationMatrix2D((N / 2 - .5, N / 2 - .5), -np.degrees(t), 1); w = (r > a - .003) & (r < b + .003)
+            for q in (H, raised, ground): q[w] = cv2.warpAffine(q, M, (N, N), flags=cv2.INTER_LINEAR)[w]
+    mark = np.where((ground > .5) & (raised < .22), 11, 8).astype(np.float32); c = (R.RIM + 1) / 2 + .0005
+    rim = np.sqrt(np.maximum(0, 1 - ((r - c) / (1.0025 - c)) ** 2)) * .017 + .003; H = np.where(r > R.RIM, rim, H); raised = np.where(r > R.RIM, 1, raised)
+    med, mr = z["mh"].astype(np.float32), z["mr"].astype(np.float32) / 255; w = med > -1; H = np.where(w, med, H); raised = np.where(w, mr, raised); mark = np.where(w, 8, mark)
+    fig, kind = figure(n); f = np.where(kind == 0, -.030, fig - .006); front = w & (med > .020)                    # the two great discs lie on the hem and hold it
+    w2 = ((fig > .0012) & (f > H - 1e-4) | (kind == 0)) & ~front; H = np.where(w2, f, H); raised = np.where(w2, 0, raised); mark = np.where(w2, kind, mark)
+    a = np.arctan2(R.Y, R.X); reed = r > .9985 + .0022 * np.sign(np.sin(a * 240)); H = np.where(reed, -.085, H); mark = np.where(reed, 9, mark)
+    return H.astype(np.float32), mark.astype(np.float32), raised.astype(np.float32), w2 | w
 if __name__ == "__main__":
     H, mark, raised, fixed = build(int(sys.argv[1])); np.savez(WORK / "coin.npz", h=H, mark=mark.astype(np.uint8), raised=(raised * 255).astype(np.uint8), fixed=fixed); print("coin", H.min(), H.max())

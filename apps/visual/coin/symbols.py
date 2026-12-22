@@ -261,13 +261,125 @@ def eye_pyramid():
         if q1[1] < 1.0 and abs(i) > 0 and q0[1] > .2: out.append(line([q0, q1], .022))
     return out
 
-RING = [("Flower of Life", flower_of_life), ("Saturn", saturn), ("Metatron's cube", metatron), ("Ouroboros", ouroboros), ("Sunflower", sunflower), ("Golden spiral", golden_spiral),
-        ("Stonehenge", stonehenge), ("DNA", dna), ("Sri Yantra", sri_yantra), ("Light cone", light_cone), ("Spiral galaxy", galaxy), ("Three, six, nine", three_six_nine),
-        ("Hummingbird of Nazca", hummingbird), ("Phases of the Moon", moon), ("Pulsar map", pulsar_map), ("Snow crystal", snow_crystal), ("Antikythera wheels", gears), ("Eclipse", eclipse)]
+# --- the night sky, and the light in it
+def stars(S, links, a0, d0, k, big=2.1):
+    """S: right ascension and declination in degrees, size. East is to the left, as one sees it."""
+    q = [((a0 - a) * k * math.cos(math.radians(d0)), (d - d0) * k) for a, d, _ in S]; out = [line([q[a], q[b]], .030) for a, b in links]
+    for (x, y), (_, _, z) in zip(q, S): out += [cut(disc(x, y, z + .05)), star(x, y, z * big, 4, .30)]
+    return out
+def orion(): return stars([(88.79, 7.41, .085), (81.28, 6.35, .062), (83.00, -.30, .058), (84.05, -1.20, .062), (85.19, -1.94, .060), (86.94, -9.67, .056), (78.63, -8.20, .090)], ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0), (4, 5), (5, 6), (6, 2)), 83.8, -1.1, .098)
+def dipper(): return stars([(206.89, 49.31, .07), (200.98, 54.93, .07), (193.51, 55.96, .07), (183.86, 57.03, .06), (178.46, 53.69, .07), (165.46, 56.38, .07), (165.93, 61.75, .07)], ((0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 3)), 186.5, 55.8, .075)
+def cassiopeia(): return stars([(2.29, 59.15, .08), (10.13, 56.54, .09), (14.18, 60.72, .09), (21.45, 60.24, .075), (28.60, 63.67, .07)], ((0, 1), (1, 2), (2, 3), (3, 4)), 15.4, 60.1, .135)
+def cross(): return stars([(186.65, -63.10, .11), (191.93, -59.69, .10), (187.79, -57.11, .095), (183.79, -58.75, .075), (185.34, -60.40, .05)], ((0, 2), (1, 3)), 187.8, -60.1, .27)
+def pleiades(): return stars([(56.87, 24.11, .10), (57.29, 24.05, .075), (56.58, 24.37, .075), (56.46, 23.95, .075), (56.22, 24.11, .078), (56.30, 24.47, .068), (56.20, 24.29, .05), (57.30, 24.14, .045)], ((4, 6), (6, 5), (5, 2), (2, 0), (0, 3), (3, 4), (0, 1)), 56.75, 24.2, 1.35)
+def comet(): return [disc(-.52, -.52, .20)] + [line([(-.52 + .20 * math.cos(a), -.52 + .20 * math.sin(a)), (-.52 + .20 * math.cos(a) + l * math.cos(b), -.52 + .20 * math.sin(a) + l * math.sin(b))], w) for a, b, l, w in ((2.0, .90, 1.10, .035), (1.45, .86, 1.45, .050), (.78, .785, 1.75, .060), (.12, .71, 1.45, .050), (-.43, .67, 1.10, .035))]
+def spectrum():
+    """Hydrogen's visible light: the four lines at 410.2, 434.0, 486.1 and 656.3 nanometres, spaced as they are."""
+    X = lambda nm: -.90 + 1.80 * (nm - 390) / 290
+    return [line([(-.95, -.62), (.95, -.62), (.95, .62), (-.95, .62)], .060, True)] + [line([(X(nm), -.52), (X(nm), .52)], w) for nm, w in ((410.17, .055), (434.05, .070), (486.13, .085), (656.28, .120))]
+def orbits():
+    out = [disc(0, 0, .13)]
+    for i, r in enumerate((.26, .40, .54, .72, .94)): a = (2.2, 5.0, .7, 3.6, 1.2)[i]; out += [ring(0, 0, r, .032), cut(disc(*P(r, a), .10)), disc(*P(r, a), (.045, .055, .058, .078, .066)[i])]
+    return out
+def soft(p, n=60):
+    """A smooth line through the points."""
+    q = np.array([p[0]] + list(p) + [p[-1]], float); out = []
+    for t in np.linspace(0, len(p) - 1 - 1e-6, n): i = int(t); f = t - i; a, b, c, d = q[i:i + 4]; out.append(.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f ** 3))
+    return out
+def planet(k):
+    w = .105; plus = lambda y: [line([(0, y + .30), (0, y - .30)], w), line([(-.26, y), (.26, y)], w)]
+    if k == "sun": return [ring(0, 0, .76, w), disc(0, 0, .17)]
+    if k == "mercury": return [ring(0, .14, .34, w), arc(0, .82, .34, math.radians(200), math.radians(340), w)] + plus(-.54)
+    if k == "venus": return [ring(0, .40, .42, w)] + plus(-.40)
+    if k == "earth": return [ring(0, 0, .76, w), line([(0, .76), (0, -.76)], w), line([(-.76, 0), (.76, 0)], w)]
+    if k == "mars": return [ring(-.16, -.18, .50, w), line([(.19, .17), (.74, .72)], w), line([(.32, .76), (.78, .76), (.78, .30)], w)]
+    if k == "jupiter": return [line(soft([(-.52, .46), (-.40, .70), (-.16, .76), (.02, .54), (-.02, .20), (-.24, -.10), (-.54, -.26)]), w), line([(-.54, -.26), (.56, -.26)], w), line([(.26, .76), (.26, -.80)], w)]
+    if k == "saturn": return [line([(-.22, .88), (-.22, -.44)], w), line([(-.52, .58), (.10, .58)], w), line(soft([(-.22, .04), (-.02, .26), (.22, .26), (.38, .06), (.34, -.18), (.16, -.40), (.12, -.62), (.26, -.80), (.44, -.68)]), w)]
+    if k == "uranus": return [line([(-.48, .80), (-.48, .02)], w), line([(.48, .80), (.48, .02)], w), line([(-.48, .40), (.48, .40)], w), line([(0, .80), (0, -.32)], w), ring(0, -.56, .22, w)]
+    return [line([(0, .80), (0, -.84)], w), arc(0, .56, .54, math.pi, T, w), line([(-.26, -.42), (.26, -.42)], w)] + [line([(x - .13, .56), (x, .82), (x + .13, .56)], w * .8) for x in (-.54, 0, .54)]
+# --- Nikola Tesla
+def coil():
+    out = [area([(-.62, -.95), (.62, -.95), (.54, -.80), (-.54, -.80)])] + [oval(.52 - .05 * i, .085, 0, .038, y=-.70 + .085 * i, span=(math.pi, T)) for i in range(4)]
+    out += [line([(-.15, -.40), (-.15, .42)], .040), line([(.15, -.40), (.15, .42)], .040)] + [line([(-.15, y), (.15, y + .035)], .032) for y in np.arange(-.34, .40, .090)]
+    out += [oval(.44, .14, 0, .080, y=.56), line([(-.36, .56), (.36, .56)], .06)]
+    return out + [line(b, .038) for b in ([(.44, .62), (.60, .72), (.58, .82), (.80, .95)], [(-.44, .62), (-.62, .70), (-.58, .84), (-.82, .93)], [(.47, .54), (.68, .50), (.72, .40), (.95, .36)], [(-.47, .54), (-.66, .52), (-.74, .38), (-.94, .40)], [(0, .70), (-.06, .82), (.05, .88), (0, .99)])]
+def tower():
+    """Wardenclyffe: a wooden tower under its dome, meant to send power through the earth."""
+    out = [area([(.52 * math.cos(t), .48 + .44 * math.sin(t)) for t in np.linspace(0, math.pi, 40)]), cut(line([(-.6, .60), (.6, .60)], .030)), line([(-.56, .44), (.56, .44)], .07)] + [cut(line([(0, .48), (.44 * math.cos(t), .48 + .42 * math.sin(t))], .026)) for t in np.linspace(.35, math.pi - .35, 5)]
+    L = lambda y: .30 + .30 * (.42 - y) / 1.35; ys = [.42, .10, -.24, -.58, -.93]
+    for a, b in zip(ys[:-1], ys[1:]): out += [line([(-L(a), a), (L(b), b)], .038), line([(L(a), a), (-L(b), b)], .038), line([(-L(b), b), (L(b), b)], .045)]
+    return out + [line([(s * L(.42), .42), (s * L(-.93), -.93)], .060) for s in (-1, 1)] + [line([(0, .40), (0, -.93)], .035)]
+def turning_field():
+    """Three pairs of poles, a third of a turn apart; the field between them goes round."""
+    out = [ring(0, 0, .93, .060)]
+    for i in range(6):
+        a = i / 6 * T + math.pi / 2; c, s = math.cos(a), math.sin(a); R = lambda u, v: (u * c - v * s, u * s + v * c); out += [area([R(.93, .12), R(.62, .12), R(.56, .20), R(.56, -.20), R(.62, -.12), R(.93, -.12)])] + [cut(line([R(r, -.13), R(r, .13)], .034)) for r in (.70, .79)]
+    for i in range(3): a = i / 3 * T + .3; out.append(arc(0, 0, .36, a, a + 1.45, .060)); x, y = P(.36, a + 1.45); t = a + 1.45 + math.pi / 2; out.append(area([(x + .19 * math.cos(t), y + .19 * math.sin(t)), (x + .11 * math.cos(t + 1.9), y + .11 * math.sin(t + 1.9)), (x + .11 * math.cos(t - 1.9), y + .11 * math.sin(t - 1.9))]))
+    return out + [disc(0, 0, .11)]
+def lightning():
+    main = [(-.20, .98), (-.02, .66), (-.22, .50), (.06, .22), (-.12, .06), (.18, -.26), (.02, -.40), (.24, -.98)]; out = [area([(x - .085 * (1 - i / 7) - .014, y) for i, (x, y) in enumerate(main)] + [(x + .085 * (1 - i / 7) + .014, y) for i, (x, y) in reversed(list(enumerate(main)))])]
+    for b, w in (([(-.02, .66), (.24, .52), (.22, .38), (.50, .22), (.46, .08), (.70, -.10)], .055), ([(.22, .38), (.44, .42), (.64, .34), (.86, .36)], .040), ([(-.22, .50), (-.44, .36), (-.38, .24), (-.66, .04), (-.62, -.12), (-.82, -.28)], .052), ([(-.38, .24), (-.60, .26), (-.84, .16)], .036), ([(.06, .02), (-.18, -.20), (-.14, -.34), (-.38, -.54), (-.36, -.70)], .050), ([(.18, -.26), (.42, -.40), (.40, -.54), (.62, -.72)], .044)): out.append(line(b, w))
+    return out
+def three_phase(): return [ring(0, 0, .95, .055), line([(-.84, 0), (.84, 0)], .028)] + [line([(x, .46 * math.sin(x * math.pi / .78 - i * T / 3)) for x in np.linspace(-.80, .80, 90)], .064) for i in range(3)]
+def dipole():
+    """Lines of a magnet: r grows with the square of the sine."""
+    out = [area([(-.095, -.24), (.095, -.24), (.095, .24), (-.095, .24)]), cut(line([(-.11, 0), (.11, 0)], .040))]
+    for L, e in ((.34, .42), (.60, .34), (.96, .27)): out += [line([(s * L * math.sin(t) ** 3, 1.12 * L * math.sin(t) ** 2 * math.cos(t)) for t in np.linspace(e, math.pi - e, 60)], .046) for s in (-1, 1)]
+    return out + [line([(0, .24), (0, .94)], .046), line([(0, -.24), (0, -.94)], .046)]
+# --- waves, matter, form
+def packet(): return [line([(x, .86 * math.exp(-(x / .42) ** 2) * math.cos(x * 21)) for x in np.linspace(-.97, .97, 260)], .055)]
+def two_slits():
+    """One light, two openings: where the waves agree it is bright."""
+    out = [line([(-.45, y0), (-.45, y1)], .07) for y0, y1 in ((-.95, -.36), (-.20, .20), (.36, .95))] + [line([(-.95, y), (-.60, y)], .032) for y in (-.56, -.28, 0, .28, .56)]
+    for s in (-1, 1): out += [arc(-.45, s * .28, r, -1.05, 1.05, .028) for r in (.24, .44, .64, .84, 1.04)]
+    return out + [line([(.78, y), (.98, y)], .085 * math.cos(y * 5.2) ** 2 + .012) for y in np.linspace(-.90, .90, 13)]
+def orbital():
+    lobe = lambda a: [(.94 * math.cos(t) ** 2 * math.cos(a + t * .62), .94 * math.cos(t) ** 2 * math.sin(a + t * .62)) for t in np.linspace(-math.pi / 2, math.pi / 2, 50)]; out = []
+    for i in range(4): a = i * math.pi / 2 + math.pi / 4; out += [line(lobe(a), .060, True), line([(x * .60 + .10 * math.cos(a), y * .60 + .10 * math.sin(a)) for x, y in lobe(a)], .030, True)]
+    return out + [cut(disc(0, 0, .13)), disc(0, 0, .085)]
+def tesseract():
+    q = [[(sx * a, sy * a) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for a in (.86, .40)]; return [line(q[0], .060, True), line(q[1], .060, True)] + [line([a, b], .046) for a, b in zip(*q)] + [disc(*p, .085) for k in q for p in k]
+def koch():
+    p = [P(.95, math.pi / 2 - i * T / 3) for i in range(4)]
+    for _ in range(3):
+        n = []
+        for (x, y), (u, v) in zip(p[:-1], p[1:]): dx, dy = (u - x) / 3, (v - y) / 3; n += [(x, y), (x + dx, y + dy), (x + 1.5 * dx - .8660254 * dy, y + 1.5 * dy + .8660254 * dx), (x + 2 * dx, y + 2 * dy)]
+        p = n + [p[-1]]
+    return [line(p[:-1], .050, True), line([(x * .52, y * .52) for x, y in p[:-1]], .032, True), disc(0, 0, .10)]
+def prism():
+    out = [line([(0, .72), (-.62, -.52), (.62, -.52)], .070, True), line([(-.99, -.18), (-.30, .10)], .050)]; return out + [line([(-.26, .10), (.25, .16 - i * .05)], .022) for i in range(5)] + [line([(.28 + i * .02, .17 - i * .055), (.99, .22 - i * .20)], .038) for i in range(5)]
+def solid(edges, w=.050): return [line([a, b], w) for a, b in edges]
+def tetra(): a, b, c, d = (0, .92), (-.86, -.50), (.86, -.50), (.10, -.18); return solid(((a, b), (b, c), (c, a))) + solid(((a, d), (b, d), (c, d)), .034)
+def cube(): p = [P(.92, math.pi / 6 + i * T / 6) for i in range(6)]; return [line(p, .055, True)] + solid([((0, 0), p[i]) for i in (0, 2, 4)]) + solid([((0, 0), p[i]) for i in (1, 3, 5)], .024)
+def octa(): a, b, l, r, f, k = (0, .94), (0, -.94), (-.82, .06), (.82, -.06), (-.22, -.20), (.22, .20); return solid(((a, l), (a, r), (b, l), (b, r), (a, f), (b, f), (l, f), (f, r))) + solid(((l, k), (k, r), (a, k), (b, k)), .026)
+def dodeca(): o, i = [P(.94, math.pi / 2 + k * T / 10) for k in range(10)], [P(.58, math.pi / 2 + k * T / 5) for k in range(5)]; return [line(o, .052, True), line(i, .052, True)] + solid([(i[k], o[2 * k]) for k in range(5)])
+def icosa(): o, i = [P(.94, math.pi / 2 + k * T / 6) for k in range(6)], [P(.52, math.pi / 2 + k * T / 3) for k in range(3)]; return [line(o, .052, True), line(i, .052, True)] + solid([(i[k], o[(2 * k + j) % 6]) for k in range(3) for j in (-1, 0, 1)], .040)
+def endless(): return [line([(.92 * math.cos(t) / (1 + math.sin(t) ** 2), 1.30 * math.sin(t) * math.cos(t) / (1 + math.sin(t) ** 2)) for t in np.linspace(0, T, 160)], w, True) for w in (.17,)] + [cut(line([(.92 * math.cos(t) / (1 + math.sin(t) ** 2), 1.30 * math.sin(t) * math.cos(t) / (1 + math.sin(t) ** 2)) for t in np.linspace(0, T, 160)], .045, True))]
+def water():
+    a = math.radians(104.5) / 2; h = [(.70 * math.sin(s * a), .30 - .70 * math.cos(a)) for s in (-1, 1)]; return [line([(0, .30), q], .10) for q in h] + [disc(0, .30, .36), cut(ring(0, .30, .24, .030))] + [s for q in h for s in (disc(*q, .24), cut(ring(*q, .14, .028)))] + [arc(0, .30, .56, -math.pi / 2 - a * .62, -math.pi / 2 + a * .62, .030)]
+def medallion_b():
+    """A triangle in a triangle around our own letter: a B in its diamond."""
+    out = [line([(0, .98), (-.93, -.66), (.93, -.66)], .070, True), line([(0, .72), (-.70, -.53), (.70, -.53)], .026, True), ring(0, -.11, .40, .034), line([(0, -.62), (-.45, .16), (.45, .16)], .026, True), cut(area([(0, .36), (.30, -.11), (0, -.58), (-.30, -.11)])), line([(0, .30), (.25, -.11), (0, -.52), (-.25, -.11)], .046, True)]
+    out += [line([(-.075, .06), (-.075, -.28)], .052)] + [line([(-.075, y0), (.02, y0), (.075, y0 - .04), (.075, y1 + .04), (.02, y1), (-.075, y1)], .048) for y0, y1 in ((.06, -.10), (-.10, -.28))]
+    return out + [line([(s * .93, -.66), (0, -.11)], .022) for s in (-1, 1)] + [line([(0, .98), (0, .30)], .022)]
+# nine parts of six signs; each part begins with a planet, and the third, sixth and ninth hold what belongs to Tesla
+PL = lambda k: (k.capitalize(), lambda: planet(k))
+RING = [PL("sun"), ("Flower of Life", flower_of_life), ("Golden spiral", golden_spiral), ("DNA", dna), ("Tetrahedron", tetra), ("Pleiades", pleiades),
+        PL("mercury"), ("Sunflower", sunflower), ("Snow crystal", snow_crystal), ("Cube", cube), ("Comet", comet), ("Water", water),
+        PL("venus"), ("Tesla coil", coil), ("Three-phase current", three_phase), ("Lightning", lightning), ("Magnet", dipole), ("Cassiopeia", cassiopeia),
+        PL("earth"), ("Metatron's cube", metatron), ("Stonehenge", stonehenge), ("Octahedron", octa), ("Two slits", two_slits), ("Phases of the Moon", moon),
+        PL("mars"), ("Hydrogen's light", spectrum), ("Pulsar map", pulsar_map), ("Eclipse", eclipse), ("Koch's curve", koch), ("Southern Cross", cross),
+        PL("jupiter"), ("Turning magnetic field", turning_field), ("Wardenclyffe tower", tower), ("Antikythera wheels", gears), ("Dodecahedron", dodeca), ("Wave packet", packet),
+        PL("saturn"), ("Saturn", saturn), ("Orbits", orbits), ("Orion", orion), ("Prism", prism), ("Icosahedron", icosa),
+        PL("uranus"), ("Spiral galaxy", galaxy), ("Light cone", light_cone), ("Tesseract", tesseract), ("Ouroboros", ouroboros), ("Orbital", orbital),
+        PL("neptune"), ("Three, six, nine", three_six_nine), ("Sri Yantra", sri_yantra), ("Hummingbird of Nazca", hummingbird), ("Endless", endless), ("The Plough", dipper)]
 FIELD = {"atom": atom, "black hole": black_hole, "giza": giza, "eye": eye_pyramid}
 
 # the words of the outer ring: the three laws of the money, and how much of it there will ever be
 LAWS = ["NOTHING COMES FROM NOTHING", "ONE THING IS NOT IN TWO PLACES", "TIME GOES ONE WAY", "369 000 000"]
+# one number for each of the nine parts; every digit shown is right (constants: CODATA 2022)
+NUMBERS = ["π 3.14159265358979", "e 2.71828182845904", "φ 1.61803398874989", "c 299 792 458 m/s", "α^−^1 137.035 999", "H 1420.405 751 MHz", "h 6.626 070 15·10^−^3^4", "G 6.674 30·10^−^1^1", "369 000 000 · 3.69 %"]
+LINES = ["(iγ^μ∂_μ − m)ψ = 0", "∇ × E = −∂B/∂t", "E = hν", "G_μ_ν = 8πG T_μ_ν / c^4", "S = k log W", "E = mc^2"]
 
 def place(shapes, x, y, scale, turn=0.0, wide=1.0):
     """The same strokes somewhere else on the coin."""
@@ -309,6 +421,6 @@ def draw(shapes, size, pad=1.06):
     return m
 if __name__ == "__main__":
     import cv2
-    cells = [(n, f()) for n, f in RING] + [(n, f()) for n, f in FIELD.items()]; Z = 330; sheet = np.zeros((Z * 4, Z * 6), np.uint8)
-    for i, (n, s) in enumerate(cells): sheet[i // 6 * Z:(i // 6 + 1) * Z, i % 6 * Z:(i % 6 + 1) * Z] = cv2.resize(draw(s, Z), (Z, Z), interpolation=cv2.INTER_AREA)
+    cells = [(n, f()) for n, f in RING] + [(n, f()) for n, f in FIELD.items()] + [('b', medallion_b())]; Z = 220; sheet = np.zeros((Z * 7, Z * 9), np.uint8)
+    for i, (n, s) in enumerate(cells): sheet[i // 9 * Z:(i // 9 + 1) * Z, i % 9 * Z:(i % 9 + 1) * Z] = cv2.resize(draw(s, Z), (Z, Z), interpolation=cv2.INTER_AREA)
     cv2.imwrite("/home/claude/coinwork/symbols.png", sheet)

@@ -1,117 +1,169 @@
-"""The turning rings and the fixed field, as one flat plan with exact bevels.
+"""Everything on the coin except the figure, as one exact plan.
 
-  outer   turns with the clock: the three laws and the supply, in plain words
-  signs   turns against it: eighteen signs of earth and universe
-  scale   turns with it, slower: 369 marks, Dirac's equation three times, 3 6 9
-  field   does not move: pyramids of Giza under Orion's belt, the eye, atom, black hole
+  words   turns with the clock: the three laws and the supply, over 369 marks
+  walls   turns against it: signs from Egyptian walls, on a deep ground of its own colour
+  sky     turns with it, slower: the universe and Tesla in nine parts; 3, 6 and 9 divide it into three
+  field   does not move: geometry, five rings of small numbers, worn ground like rock
+  discs   stand above all of it and hold the rings: see DISCS
 
-Heights are in coin radii. A bevel is the true distance to the outline, so a
-thin line becomes a roof and a wide one a flat top with sloping sides."""
+Heights are in coin radii. A bevel is the true distance to the outline, so a thin line
+becomes a roof and a wide one a flat top with sloping sides."""
 import math
-import sys
+import os
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import egypt
 from symbols import *
-
-RIM = .955
-R1 = (.866, .948)      # outer ring: inside, outside
-R2 = (.702, .858)      # signs
-R3 = (.636, .694)      # scale
-FIELD_R = .628
-N = 2560               # pixels across the coin's radius are half of this
-K = N / 2
-SUB = 2
-
+WORK = os.environ.get("COIN_WORK", "/home/claude/coinwork"); WORDS = WORK + "/Mona-Sans-BoldWide.ttf"; MATH = "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"; PLAIN = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+RIM = .957
+R1, R2, R3 = (.900, .951), (.806, .894), (.676, .800)      # words, walls, sky: inside, outside
+FIELD_R = .669
+N = 2560; K = N / 2; SUB = 2; U = K * SUB; C2 = N * SUB / 2                # pixels across; pixels in a radius; masks are drawn twice as large
 def canvas(): return np.zeros((N * SUB, N * SUB), np.uint8)
 def put(m, shapes):
-    k = K * SUB; c = N * SUB / 2; q = lambda p: np.round((np.array(p, float) * (k, -k) + c) * 16).astype(np.int32)
+    q = lambda p: np.round((np.array(p, float) * (U, -U) + C2) * 16).astype(np.int32)
     def one(s, v):
         if s[0] == "cut": return one(s[1], 0)
         if s[0] == "line":
-            w = max(1, int(round(s[2] * k))); cv2.polylines(m, [q(s[1])], s[3], v, w, cv2.LINE_8, 4)
+            w = max(1, int(round(s[2] * U))); cv2.polylines(m, [q(s[1])], s[3], v, w, cv2.LINE_8, 4)
             if not s[3]:
                 for a in (s[1][0], s[1][-1]): cv2.circle(m, tuple(int(x) for x in q(a)), int(w * 8), v, -1, cv2.LINE_8, 4)
-        elif s[0] == "ring": cv2.circle(m, tuple(int(x) for x in q(s[1:3])), int(round(s[3] * k * 16)), v, max(1, int(round(s[4] * k))), cv2.LINE_8, 4)
-        elif s[0] == "disc": cv2.circle(m, tuple(int(x) for x in q(s[1:3])), int(round(s[3] * k * 16)), v, -1, cv2.LINE_8, 4)
+        elif s[0] == "ring": cv2.circle(m, tuple(int(x) for x in q(s[1:3])), int(round(s[3] * U * 16)), v, max(1, int(round(s[4] * U))), cv2.LINE_8, 4)
+        elif s[0] == "disc": cv2.circle(m, tuple(int(x) for x in q(s[1:3])), int(round(s[3] * U * 16)), v, -1, cv2.LINE_8, 4)
         else: cv2.fillPoly(m, [q(s[1])], v, cv2.LINE_8, 4)
     for s in shapes: one(s, 255)
+def clear(m, shapes):
+    """Takes everything away under some shapes, so that signs do not run into each other."""
+    t = canvas(); put(t, shapes); m[t > 0] = 0
 def bevel(m, width, high, soft=.35):
     """Height of a raised shape with sloping sides, rounded where slope meets top."""
-    t = cv2.distanceTransform(m, cv2.DIST_L2, 5); t *= 1 / (K * SUB * width); np.minimum(t, 1, out=t)
-    for y in range(0, len(t), 512):                            # in strips, to stay small in memory
-        q = t[y:y + 512]; t[y:y + 512] = np.where(q < 1 - soft, q / (1 - soft / 2), 1 - (1 - q) ** 2 / (2 * soft) / (1 - soft / 2))
+    t = cv2.distanceTransform(m, cv2.DIST_L2, 5); t *= 1 / (U * width); np.minimum(t, 1, out=t)
+    for y in range(0, len(t), 512): q = t[y:y + 512]; t[y:y + 512] = np.where(q < 1 - soft, q / (1 - soft / 2), 1 - (1 - q) ** 2 / (2 * soft) / (1 - soft / 2))
     return (cv2.resize(t, (N, N), interpolation=cv2.INTER_AREA) * high).astype(np.float32)
-
 X = ((np.arange(N, dtype=np.float32) + .5 - N / 2) / K)[None]; Y = -X.T; R = np.hypot(X, Y)
 step = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 band = lambda a, b, s: np.clip((R - a) / s, 0, 1) * np.clip((b - R) / s, 0, 1)
-
-def text_mask(m, body, r, size, t0, font=None, track=0.0, heavy=True):
-    """Type along a circle, one glyph at a time. ^x raises x, _x lowers it."""
-    from PIL import Image, ImageDraw, ImageFont
+_f = {}
+def font(path, px): k = (path, max(6, int(px))); _f[k] = _f.get(k) or ImageFont.truetype(*k); return _f[k]
+_has = {}
+def has(path, ch):
+    if path not in _has:
+        from fontTools.ttLib import TTFont; _has[path] = set(TTFont(path).getBestCmap())
+    return ord(ch) in _has[path]
+def letters(body, size, path, track):
+    """^x raises x, _x lowers it. A letter the type does not have comes from the plain one."""
     run, i = [], 0
     while i < len(body):
-        if body[i] in "^_": run.append((body[i + 1], .62, .34 if body[i] == "^" else -.20)); i += 2
-        else: run.append((body[i], 1.0, 0.0)); i += 1
-    U = K * SUB; px = int(size * U); f = {k: ImageFont.truetype(font or FONT, max(8, int(px * k))) for k in (1.0, .62)}
-    adv = [f[k].getlength(c) + track * px for c, k, _ in run]; a = t0 + sum(adv) / 2 / (r * U); full = Image.fromarray(m)
-    for (c, k, lift), w in zip(run, adv):
-        t = a - w / 2 / (r * U); a -= w / (r * U); g = Image.new("L", (px * 3, px * 3), 0)
-        ImageDraw.Draw(g).text((px * 1.5, px * (1.80 - lift)), c, font=f[k], fill=255, anchor="ms", stroke_width=max(1, px // 42) if heavy else 0, stroke_fill=255)
-        fx, fy = N * SUB / 2 + r * U * math.cos(t) - px * 1.5, N * SUB / 2 - r * U * math.sin(t) - px * 1.5; ix, iy = math.floor(fx), math.floor(fy)
-        g = g.rotate(math.degrees(t) - 90, resample=Image.BICUBIC, center=(px * 1.5, px * 1.5), translate=(fx - ix, fy - iy)); full.paste(255, (ix, iy), g)
-    m[:] = np.where(np.asarray(full) > 127, 255, 0)
+        k = body[i] in "^_"; c = body[i + k]; run.append((c, .66 if k else 1.0, {"^": .34, "_": -.18}[body[i]] if k else 0.0, path if has(path, c) else PLAIN)); i += 1 + k
+    px = size * U; return run, [font(p, px * k).getlength(c) + track * px for c, k, _, p in run], px
+def width(body, size, path=WORDS, track=0.0): return sum(letters(body, size, path, track)[1]) / U
+def text(m, body, r, size, t0, path=WORDS, track=0.0, bold=0, start=False):
+    """Type along a circle, one letter at a time; t0 is its middle (or its start)."""
+    run, adv, px = letters(body, size, path, track); a = t0 + (0 if start else sum(adv) / 2 / (r * U)); B = int(px * 2.2) + 4; h = B / 2
+    for (c, k, lift, p), w in zip(run, adv):
+        t = a - w / 2 / (r * U); a -= w / (r * U)
+        if c == " ": continue
+        fx, fy = C2 + r * U * math.cos(t) - h, C2 - r * U * math.sin(t) - h; ix, iy = math.floor(fx), math.floor(fy); g = Image.new("L", (B, B), 0)
+        ImageDraw.Draw(g).text((h, h + px * (.35 - lift)), c, font=font(p, px * k), fill=255, anchor="ms", stroke_width=bold, stroke_fill=255); g = np.asarray(g.rotate(math.degrees(t) - 90, resample=Image.BICUBIC, center=(h, h), translate=(fx - ix, fy - iy)))
+        if ix < 0 or iy < 0 or ix + B > len(m) or iy + B > len(m): continue
+        v = m[iy:iy + B, ix:ix + B]; v[g > 120] = 255
+def rock(seed, scale, octaves=5):
+    g = np.random.default_rng(seed); out = np.zeros((N, N), np.float32); amp = 1.0
+    for o in range(octaves): k = max(4, int(scale * 2 ** o)); out += amp * cv2.resize(g.normal(size=(k, k)).astype(np.float32), (N, N), interpolation=cv2.INTER_CUBIC); amp *= .55
+    return out / out.std()
 
-def build():
-    H = np.zeros((N, N), np.float32); raised = np.zeros((N, N), np.float32)
-    def lay(m, w, h):
-        nonlocal raised; b = bevel(m, w, h); H[:] += b; raised = np.maximum(raised, np.clip(b / h, 0, 1))
-    floor = -.016
-    for a, b in (R1, R2, R3):
-        H += band(a, b, .0045) * .012 - .012                       # each ring is a body of its own, with sloped edges and a gap
-        H += -.0085 * band(a + .0052, b - .0052, .0030); raised = np.maximum(raised, band(a, b, .003) * (1 - band(a + .0052, b - .0052, .003)))
-    H += .024 * ((R < FIELD_R + .004) | (R > RIM - .004))           # undo for what is not a ring
-    H[(R > R1[1]) & (R < RIM)] = -.030; H[(R > R2[1]) & (R < R1[0])] = -.030; H[(R > R3[1]) & (R < R2[0])] = -.030; H[(R > FIELD_R) & (R < R3[0])] = -.030
-    # plain words, spread so that the four sentences close the circle; a small sun stands between them
-    m = canvas(); r = (R1[0] + R1[1]) / 2; size = .0565; from PIL import ImageFont
-    f = ImageFont.truetype(WORDS, 400); length = lambda t, tr: sum(f.getlength(c) / 400 + tr for c in t) * size; gap = .085; track = .10
-    for _ in range(30): track += (math.tau * r - 4 * gap - sum(length(t, track) for t in LAWS)) / size / sum(map(len, LAWS))
-    a = math.pi / 2 + (length(LAWS[0], track) / 2) / r
+# --- numbers without end: each is worked out here, so every digit is right --------------------------------------------------
+def digits(name, n):
+    from decimal import Decimal as D, getcontext
+    getcontext().prec = n + 20
+    if name == "pi":
+        v = 4 * (4 * _arctan(5, n + 15) - _arctan(239, n + 15))
+    elif name == "e":
+        v = D(1); t = D(1)
+        for i in range(1, n): t /= i; v += t
+    else: v = (1 + D(5).sqrt()) / 2
+    return str(v)[:n + 2]
+def _arctan(x, prec):
+    from decimal import Decimal as D
+    p = D(1) / x; s = p; k = 1; lim = D(10) ** -prec
+    while abs(p) > lim: p /= -x * x; k += 2; s += p / k
+    return s
+def primes(n): return [p for p in range(2, n) if all(p % q for q in range(2, int(p ** .5) + 1))]
+def _fib(n):
+    o = [1, 1]
+    while len(o) < n: o.append(o[-1] + o[-2])
+    return o
+
+# --- what stands above the rings: x, y, radius, height, sign ------------------------------------------------------------------
+G = lambda *codes: ("walls", codes)
+DISCS = [(-.405, -.615, .142, .040, atom), (.405, -.615, .142, .040, black_hole), (-.868, .000, .074, .016, G("G17")), (.868, .000, .074, .016, G("L1")), (-.602, .602, .052, .012, eclipse), (.602, .602, .052, .012, moon),
+         (-.215, -.735, .052, .014, light_cone), (.215, -.735, .052, .014, galaxy), (-.586, -.395, .070, .010, turning_field), (.586, -.395, .070, .010, saturn), (-.545, -.165, .108, .006, metatron), (-.345, .535, .138, .012, giza)]
+PLATES = [([(.33, .720), (.187, .425), (.473, .425)], .012, eye_pyramid, (.33, .553, .140)), ([(.560, -.018), (.438, -.232), (.682, -.232)], .006, medallion_b, (.560, -.158, .112))]
+def words(m):
+    r = .929; size = .0385; length = lambda t, tr: width(t, size, WORDS, tr); gap = .070; track = .10
+    for _ in range(4): track += (math.tau * r - 4 * gap - sum(length(t, track) for t in LAWS)) / size / sum(map(len, LAWS))
+    a = math.pi / 2 + length(LAWS[0], track) / 2 / r
     for t in LAWS:
-        w = length(t, track) / r; text_mask(m, t, r + .0025, size, a - w / 2, WORDS, track, False); a -= w + gap / 2 / r; put(m, place([ring(0, 0, .72, .20), disc(0, 0, .26)], r * math.cos(a), r * math.sin(a), .0155, a - math.pi / 2)); a -= gap / 2 / r
-    lay(m, .0030, .0110)
-    m = canvas(); r = (R2[0] + R2[1]) / 2; n = len(RING)
-    for i, (_, f) in enumerate(RING):
-        t = math.pi / 2 - (i + .5) / n * math.tau; x, y = r * math.cos(t), r * math.sin(t); put(m, place(f(), x, y, .0695, t - math.pi / 2))
-        t = math.pi / 2 - i / n * math.tau                          # between two signs one diamond, as on the robe
-        for dr, z in ((0, .0135),): x, y = (r + dr) * math.cos(t), (r + dr) * math.sin(t); put(m, place([area([(0, 1), (.5, 0), (0, -1), (-.5, 0)])], x, y, z, t - math.pi / 2))
-    lay(m, .0030, .0115)
-    m = canvas(); ro = R3[1] - .0085
-    for i in range(369):
-        t = math.pi / 2 - i / 369 * math.tau; l = .0140 if i % 41 == 0 else .0100 if i % 9 == 0 else .0066
-        put(m, [line([((ro - q) * math.cos(t), (ro - q) * math.sin(t)) for q in (0, l)], .0030)])
-    for k in range(3):
-        text_mask(m, "(iγ^μ∂_μ − m)ψ = 0", .6545, .0290, math.pi / 2 - (k + .5) / 3 * math.tau); text_mask(m, "369"[k], .6545, .0300, math.pi / 2 - k / 3 * math.tau, WORDS, 0, False)
-    lay(m, .0024, .0065)
-    # field
-    m = canvas(); put(m, place(giza(), *GIZA)); put(m, place(eye_pyramid(), *EYE)); lay(m, .0040, .0130)
-    H += .0080 * np.clip(1 - np.abs(R - (FIELD_R - .012)) / .0060, 0, 1)
-    # behind the figure light falls outward: a fine cut for every second degree, longer on every tenth
-    fine = canvas()
-    for i in range(180): t = (i + .5) / 180 * math.tau; put(fine, [line([(q * math.cos(t), q * math.sin(t)) for q in (.36 if i % 5 == 2 else .44 if i % 5 in (1, 3) else .50, FIELD_R - .024)], .0018)])
-    keep = canvas(); put(keep, place([area([(-1.18, -.86), (1.08, -.86), (1.08, -.30), (.72, 1.2), (-.95, 1.2), (-1.18, -.3)])], *GIZA) + place([area([(-1.02, -.94), (1.02, -.94), (.60, .10), (.98, .30), (.7, 1.2), (-.7, 1.2), (-.98, .30), (-.60, .10)])], *EYE)); fine[keep > 0] = 0
-    H -= bevel(fine, .0012, .0022)
-    return H, raised
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"
-WORDS = "/home/claude/coinwork/Mona-Sans-BoldWide.ttf"
-GIZA, EYE = (-.285, .445, .114), (.280, .457, .112)       # beside the hood
-MEDALS = [(-.408, -.548, .128, "atom"), (.408, -.548, .128, "black hole")]
+        w = length(t, track) / r; text(m, t, r, size, a - w / 2, WORDS, track); a -= w + gap / 2 / r; put(m, place([ring(0, 0, .74, .22), disc(0, 0, .28)] + [disc(s * 1.7, 0, .20) for s in (-1, 1)], r * math.cos(a), r * math.sin(a), .0110, a - math.pi / 2)); a -= gap / 2 / r
+    for i in range(369): t = math.pi / 2 - i / 369 * math.tau; l = .0072 if i % 41 == 0 else .0052 if i % 9 == 0 else .0034; put(m, [line([((.9035 + q) * math.cos(t), (.9035 + q) * math.sin(t)) for q in (0, l)], .0020)])
+def sky(m):
+    """Nine parts. Above, one number of nature; below, six signs. 3, 6 and 9 stand between them at full height."""
+    up, low = .7755, .7205; node = .118
+    for k in range(9):
+        t = math.pi / 2 - k / 9 * math.tau; c = 3 if k == 3 else 6 if k == 6 else 9 if k == 0 else None; at = lambda rr, a: (rr * math.cos(a), rr * math.sin(a)); wide = lambda q: node / 2 if q % 3 == 0 else .020
+        if c: text(m, str(c), .738, .128, t, WORDS); put(m, [line([at(rr, t + s * .064 / .738) for rr in (.687, .789)], .0030) for s in (-1, 1)])
+        else: put(m, [line([at(rr, t) for rr in (.687, .725)], .0030), line([at(rr, t) for rr in (.751, .789)], .0030)] + place([area([(0, 1), (.62, 0), (0, -1), (-.62, 0)])], *at(.738, t), .0105, t - math.pi / 2))
+        a0, a1 = t - wide(k) / .738 - .008, t - math.tau / 9 + wide(k + 1) / .738 + .008; n = NUMBERS[k]; mid = (a0 + a1) / 2; w = width(n, .0330); text(m, n, up, .0330, mid)
+        for s in (-1, 1):                                          # the room beside a number is ruled like a scale
+            e = mid + s * (w / 2 + .012) / up; f = a0 if s > 0 else a1; cnt = int(abs(f - e) * up / .0082)
+            for i in range(cnt + 1): q = e + (f - e) * i / max(1, cnt); put(m, [line([at(up - (.012 if i % 3 == 0 else .007), q), at(up + (.012 if i % 3 == 0 else .007), q)], .0022)])
+        put(m, [line([at(.7575, a) for a in np.linspace(a0, a1, 40)], .0022)]); p = (a0 - a1) / 6
+        for i in range(6): a = a0 - (i + .5) * p; put(m, place(RING[(k * 6 + i) % 54][1](), *at(low, a), min(.0335, p * low * .485), a - math.pi / 2))
+def geometry(m):
+    """The construction: circles in the ratio of the golden section, a hexagram and a square drawn through them, and lines from disc to disc."""
+    at = lambda rr, d: (rr * math.cos(math.radians(d)), rr * math.sin(math.radians(d))); w = .0024; g = (5 ** .5 - 1) / 2
+    for rr in (.660, .628, .597, .566, .535, .504, .473, .442, .4105): put(m, [ring(0, 0, rr, .0017)])
+    put(m, [line([at(.660, 90 + i * 120) for i in range(3)], w, True), line([at(.660, -90 + i * 120) for i in range(3)], w, True), line([at(.660, 45 + i * 90) for i in range(4)], w, True)] + [ring(*at(.330, i * 60), .330, w) for i in range(6)] + [line([at(.2, i * 30), at(.660, i * 30)], w) for i in range(12)])
+def small(m):
+    """Five rings of numbers in the ground, all of them right."""
+    rows = [(.644, digits("pi", 260)), (.6125, digits("e", 250)), (.5815, "  ".join(map(str, primes(520)))), (.5505, digits("phi", 230)), (.5195, "  ".join(map(str, _fib(30)))), (.4885, "  ".join(str(2 ** i) for i in range(28))), (.4575, "   ".join(LINES * 2)), (.4265, "369  ".join(["", " 3+6+9=18  1+8=9  ", " 3·6·9=162  1+6+2=9  ", " 369=9·41  ", " "]) * 2)]
+    for r, body in rows:
+        size = .0205; n = len(body)
+        while width(body[:n], size, WORDS, .16) > math.tau * r - .02 and n > 10: n -= 1
+        text(m, body[:n].rstrip(), r, size, math.pi / 2 + .30, WORDS if r != .4575 else MATH, .16, 0, True)
+def build():
+    H = np.zeros((N, N), np.float32); raised = np.zeros((N, N), np.float32); ground = np.zeros((N, N), np.float32)
+    def lay(m, w, h, up=1.0):
+        nonlocal raised; b = bevel(m, w, h); H[:] += b; raised = np.maximum(raised, np.clip(b / h, 0, 1) * up)
+    floor = {R1: -.0190, R2: -.0340, R3: -.0225}; H[:] = -.040
+    for (a, b), f in floor.items():
+        q = band(a, b, .0028); wall = band(a + .0046, b - .0046, .0030); H[:] = np.where(q > 0, -.040 + q * .035 + wall * (f + .005), H); raised = np.maximum(raised, q * (1 - wall))
+    a, b = R2; ground = band(a + .0068, b - .0068, .0015); H += ground * rock(5, 90) * .00055                      # the deep ground, worked with the punch
+    wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); H += ground * wavy * .0006; H += band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
+    m = canvas(); words(m); lay(m, .0026, .0120)
+    body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b = bevel(body, .0052, .0215, .8); cu = bevel(cut, .0016, .0060); H += b - np.minimum(cu, b * .6); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1) * .8); del body, cut
+    for q in (R2[0] + .0076, R2[1] - .0076):                       # a row of pearls on either side
+        m = canvas(); n = int(math.tau * q / .0085); put(m, [disc(q * math.cos(i / n * math.tau), q * math.sin(i / n * math.tau), .0026) for i in range(n)]); lay(m, .0024, .0070)
+    m = canvas(); sky(m); lay(m, .0022, .0120)
+    # the field
+    inside = R < FIELD_R; H = np.where(inside, -.0170, H); rough = rock(9, 26, 7) * .00085 + np.minimum(rock(12, 14, 6), 0) * .0016; H += inside * rough; H += .0090 * np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1); raised = np.maximum(raised, np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1))
+    m = canvas(); geometry(m); lay(m, .0011, .0040, .55); m = canvas(); small(m); lay(m, .0012, .0042, .60)
+    return H, raised, ground
 def medals():
-    """Two fixed discs that hold the rings down: height, how raised, where."""
-    H = np.full((N, N), -9., np.float32); raised = np.zeros((N, N), np.float32); m = canvas()
-    for x, y, q, name in MEDALS:
-        d = q - np.hypot(X - x, Y - y); H = np.maximum(H, np.where(d > 0, .010 * np.clip(d / .006, 0, 1) - .0165 * np.clip((d - .017) / .004, 0, 1) - .004, -9)); raised = np.maximum(raised, np.clip(d / .006, 0, 1) * (1 - np.clip((d - .017) / .004, 0, 1)))
-        put(m, place(FIELD[name](), x, y, q - .027))
-    b = bevel(m, .0050, .0135); return H + b, np.maximum(raised, np.clip(b / .0135, 0, 1))
+    """Discs and plates over everything: height, how raised, where, and the ground inside them."""
+    H = np.full((N, N), -9., np.float32); raised = np.zeros((N, N), np.float32); m = canvas(); body, cut = canvas(), canvas()
+    for x, y, q, z, sig in DISCS:
+        d = q - np.hypot(X - x, Y - y); on = d > 0; e = max(.0065, q * .085); lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); h = z + np.where(d < e, .0085 * lip - .004, -.0065); H = np.where(on, h, H); raised = np.where(on, np.where(d < e, lip, 0), raised); inner = q - e
+        if q > .1: H += on * .0022 * np.clip(1 - np.abs(d - e - .0085) / .0016, 0, 1)
+        if isinstance(sig, tuple):
+            for c in sig[1]: b = egypt.sign(c)[0]; s = inner * 1.52 / math.hypot(b.shape[0] - 40, b.shape[1] - 40) * 1.12; egypt.stamp(c, body, cut, C2 + x * U, C2 - y * U, s * U, 0)
+        else: put(m, place(sig(), x, y - (.010 if sig is giza else 0), inner * (.80 if q > .1 else .90)))
+        if q > .1:                                               # degrees around the large ones
+            put(m, [line([(x + (inner - .0125 + dr) * math.cos(t), y + (inner - .0125 + dr) * math.sin(t)) for dr in (0, .0055 if i % 9 else .0085)], .0018) for i, t in enumerate(np.arange(81) / 81 * math.tau + math.pi / 2)])
+    for poly, z, sig, at in PLATES:
+        t = canvas(); put(t, [area(poly)]); d = cv2.resize(cv2.distanceTransform(t, cv2.DIST_L2, cv2.DIST_MASK_PRECISE), (N, N), interpolation=cv2.INTER_AREA) / U; on = d > 0; e = .0075; lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); H = np.where(on, z + np.where(d < e, .0085 * lip - .004, -.0065), H); raised = np.where(on, np.where(d < e, lip, 0), raised)
+        k = canvas(); put(k, place(sig(), *at)); k[t == 0] = 0; m |= k
+    b = bevel(m, .0032, .0110); on = H > -1; H += on * b; raised = np.maximum(raised, on * np.clip(b / .011, 0, 1)); b = bevel(body, .0060, .0170, .8); cu = bevel(cut, .0018, .0060); H += on * (b - np.minimum(cu, b * .6)); raised = np.maximum(raised, on * (np.clip(b / .013, 0, 1) - np.clip(cu / .006, 0, 1) * .8)); return H, np.clip(raised, 0, 1)
 if __name__ == "__main__":
-    H, raised = build(); np.savez_compressed("/home/claude/coinwork/rings.npz", h=H.astype(np.float16), raised=(raised * 255).astype(np.uint8)); print("rings", H.min(), H.max())
+    H, raised, ground = build(); mH, mr = medals(); np.savez_compressed(WORK + "/rings.npz", h=H.astype(np.float16), raised=(np.clip(raised, 0, 1) * 255).astype(np.uint8), ground=(ground * 255).astype(np.uint8), mh=mH.astype(np.float16), mr=(mr * 255).astype(np.uint8)); print("rings", H.min(), H.max())
