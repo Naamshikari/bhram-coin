@@ -843,6 +843,7 @@ impl<'a> World<'a> {
                 self.nodes[i].engine = None;
                 return Ok(());
             }
+            Err(Fatal::TwoFinalBlocks { height }) => return Err(Failure::TwoBlocks { height }),
             Err(e) => {
                 return Err(Failure::Stopped {
                     node: i,

@@ -321,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(64..=255u8) {
+    for k in (17..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -344,7 +344,7 @@ fn every_module_kind_decodes_and_needs_nothing_here() {
         assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
     }
     // Built by hand with another kind's number, it goes nowhere.
-    for kind in [0, 5, 31, 64, 255] {
+    for kind in [0, 5, 31, 96, 255] {
         assert_eq!(
             module(kind, vec![]).check(&NET),
             Err(CoreError::UnknownTxKind(kind))
