@@ -16,6 +16,8 @@ pub mod emission;
 mod error;
 pub mod genesis;
 pub mod light;
+pub mod lottery;
+pub mod module;
 pub mod params;
 mod snapshot;
 mod state;
@@ -25,7 +27,8 @@ pub mod validators;
 
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator};
-pub use light::NoteProof;
+pub use light::{ModuleProof, NoteProof};
+pub use module::{Module, ModuleId, ModuleVersion};
 pub use state::{
     EpochSummary, Ledger, Payout, PayoutReason, Receipt, StakeInfo, Supply, TxReceipt,
     ValidatorInfo,

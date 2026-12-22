@@ -13,10 +13,15 @@ fn check(seed: u64, fix: &Fixture) {
 
 /// 55: a cheater's block with a wrong height inside was logged, and the
 /// replay after a restart took that height for real and stopped.
+///
+/// 66: a validator that had only been restarted synced a block while it
+/// was still asking its peers, forgot its logged votes with that, took
+/// itself for an old backup and went silent. Several at once stopped the
+/// network for good.
 #[test]
 fn seeds_that_found_bugs() {
     let fix = Fixture::default();
-    for seed in [55] {
+    for seed in [55, 66] {
         check(seed, &fix);
     }
 }
@@ -27,4 +32,25 @@ fn sweep() {
     for seed in 1_000_000..1_000_025 {
         check(seed, &fix);
     }
+}
+
+/// A check that never fails proves nothing. With half the weight
+/// cheating the protocol promises nothing, and the simulator must see
+/// two final blocks at one height.
+#[test]
+fn too_many_cheaters_do_fork_and_it_is_noticed() {
+    let fix = Fixture::default();
+    let forked = (0..200).any(|seed| {
+        let plan = Plan {
+            byzantine: 2,
+            partitions: true,
+            chaos_ms: 60_000,
+            ..Plan::calm(4, 60_000)
+        };
+        matches!(
+            run(seed, &plan, &fix),
+            Err(bhram_sim::Failure::TwoBlocks { .. })
+        )
+    });
+    assert!(forked);
 }

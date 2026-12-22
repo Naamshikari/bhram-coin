@@ -100,6 +100,8 @@ fn payload() -> impl Strategy<Value = Payload> {
             }),
         (commit(), amount()).prop_map(|(owner, amount)| Payload::Stake { owner, amount }),
         hash32().prop_map(|id| Payload::Unstake { id }),
+        (32..=63u8, prop::collection::vec(any::<u8>(), 0..300))
+            .prop_map(|(kind, body)| Payload::Module { kind, body }),
     ]
 }
 fn tx() -> impl Strategy<Value = Tx> {

@@ -346,11 +346,22 @@ fn a_leaving_cheater_cannot_save_its_bond() {
         assert!(!(can_prove && can_leave), "epoch {}", c.ledger.epoch());
         if can_prove {
             overlap += 1;
-            for order in [[&proof, &withdraw], [&withdraw, &proof]] {
+            for (first, order) in [[&proof, &withdraw], [&withdraw, &proof]]
+                .iter()
+                .enumerate()
+            {
                 let txs: Vec<Tx> = order.iter().map(|t| (*t).clone()).collect();
                 let (b, refused) = c.build(MIN_BLOCK_MS, &txs);
                 assert_eq!(b.unwrap().txs, vec![proof.clone()]);
-                assert_eq!(refused.len(), 1);
+                // After the proof there is nothing left to withdraw. Before
+                // it, the withdrawal is only early and stays in the pool.
+                let hashes: Vec<_> = refused.iter().map(|r| r.0).collect();
+                let gone = if first == 0 {
+                    vec![withdraw.hash()]
+                } else {
+                    vec![]
+                };
+                assert_eq!(hashes, gone, "{refused:?}");
             }
         }
         c.beat();
@@ -389,7 +400,13 @@ fn free_evidence_is_capped_per_block() {
     let txs: Vec<Tx> = (0..5).map(|i| c.double(&key(1, i), 1)).collect();
     let (b, refused) = c.build(MIN_BLOCK_MS, &txs);
     assert_eq!(b.unwrap().txs.len(), MAX_EVIDENCE_PER_BLOCK as usize);
-    assert_eq!(refused[0].1, Error::TooMany("evidence in one block"));
+    assert!(refused.is_empty(), "the fifth waits for the next block");
+    let mut c2 = Chain::new(7, EPOCH);
+    c2.beat();
+    let (b, _) = c2.build(MIN_BLOCK_MS, &txs);
+    c2.push(b.unwrap());
+    let (b, _) = c2.build(MIN_BLOCK_MS, &txs[4..]);
+    assert_eq!(b.unwrap().txs.len(), 1);
 }
 
 #[test]
@@ -431,7 +448,11 @@ fn a_new_key_votes_from_the_next_epoch_and_the_old_one_stays_punishable() {
 fn validators_silent_for_a_day_of_epochs_leave_without_loss_and_can_return() {
     let mut c = Chain::new(4, 11 * HEARTBEAT_MS);
     let size = |c: &Chain| {
-        c.ledger.validators_at(c.ledger.height() + 1).unwrap().members().len()
+        c.ledger
+            .validators_at(c.ledger.height() + 1)
+            .unwrap()
+            .members()
+            .len()
     };
     let gone = key(1, 3).commit();
     // One vote in between starts the count again.
@@ -607,11 +628,25 @@ fn faucet_limits() {
     assert_eq!(c.balance(&a), 1_000 * MICRO_PER_BHRAM, "limit per address");
     let crowd: Vec<Tx> = (10..30).map(|i| c.faucet(&key(3, i), bhram(100))).collect();
     let (b, refused) = c.build(MIN_BLOCK_MS, &crowd);
-    assert_eq!(
-        (b.unwrap().txs.len(), refused.len()),
-        (10, 10),
-        "limit per block"
-    );
+    let b = b.unwrap();
+    assert_eq!(b.txs.len(), 10, "limit per block");
+    assert!(refused.is_empty(), "the rest waits: {refused:?}");
+    // A block that carries one claim too many is refused whole.
+    let mut fat = b.clone();
+    let left: Vec<Tx> = crowd
+        .iter()
+        .filter(|t| !b.txs.contains(t))
+        .cloned()
+        .collect();
+    fat.txs.push(left[0].clone());
+    fat.header.body = Block::body_hash(&fat.last_commit, &fat.txs);
+    assert!(matches!(
+        c.ledger.apply_block(&fat),
+        Err(Error::BlockFull(_))
+    ));
+    c.push(b);
+    let (b, refused) = c.build(MIN_BLOCK_MS, &left);
+    assert_eq!((b.unwrap().txs.len(), refused.len()), (10, 0));
 }
 
 #[test]
@@ -761,7 +796,7 @@ fn a_locked_note_leaves_only_through_the_gate_on_every_path() {
     // `check_tx` and the block see block time, not the wall clock.
     let gap = opens - c.ledger.time_ms();
     let (none, refused) = c.build(gap - 1, &paths[..1]);
-    assert!(refused.len() == 1 && none.is_none_or(|b| b.txs.is_empty()));
+    assert!(refused.is_empty() && none.is_none_or(|b| b.txs.is_empty()));
     let (b, refused) = c.build(gap, &paths[1..2]);
     assert!(refused.is_empty(), "{refused:?}");
     c.push(b.unwrap());
@@ -827,8 +862,10 @@ fn a_wallet_can_check_a_note_from_a_header_and_a_commit() {
 }
 
 /// Twenty years of daily epochs through real blocks with seven bonded
-/// validators, so the whole validator share is really paid.
+/// validators, so the whole validator share is really paid. Minutes of
+/// signature work: `cargo test --release -- --ignored`.
 #[test]
+#[ignore = "takes minutes"]
 fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
     const DAY: u64 = 24 * 3600 * 1000;
     let mut c = Chain::new(1, DAY);
@@ -859,5 +896,9 @@ fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
         assert_eq!(c.ledger.supply().issued, issued);
         assert!(issued <= SUPPLY_CAP_MICRO);
     }
-    println!("issued after 20 years: {} of {} BHRAM", issued / MICRO_PER_BHRAM, SUPPLY_CAP_BHRAM);
+    println!(
+        "issued after 20 years: {} of {} BHRAM",
+        issued / MICRO_PER_BHRAM,
+        SUPPLY_CAP_BHRAM
+    );
 }

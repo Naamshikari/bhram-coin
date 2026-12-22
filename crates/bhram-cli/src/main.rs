@@ -60,6 +60,9 @@ enum Cmd {
         #[arg(long, requires = "needed")] total: Option<u8> },
     /// Prove that the words are written down: `confirm-words 3=word 11=word 20=word`.
     ConfirmWords { answers: Vec<String> },
+    /// Print the seed of this wallet's voting key, to be piped into
+    /// `bhram keys import --stdin`. Give it to one node only.
+    ValidatorSeed,
     /// Change the password.
     Password,
     /// Ask the node for news and send unfinished payments again.
@@ -383,6 +386,16 @@ impl App {
                     .collect::<Res<_>>()?;
                 block_on(self.w.confirm_backup(&list))?;
                 self.show(&true, |_| "Correct. The words are marked as backed up.".into())?;
+            }
+            Cmd::ValidatorSeed => {
+                if std::io::stdout().is_terminal() {
+                    return other("this would put a secret on the screen; pipe it: bhram-wallet validator-seed | bhram keys import --stdin");
+                }
+                let p = self.open()?;
+                let s = block_on(self.w.reveal_validator_seed(&p))?;
+                let mut o = std::io::stdout();
+                o.write_all(s.as_bytes())?;
+                o.write_all(b"\n")?;
             }
             Cmd::Password => {
                 let old = self.open()?;

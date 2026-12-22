@@ -196,6 +196,22 @@ fn build() -> Value {
             vec![&a],
         ),
         ("unstake", Payload::Unstake { id: id(5) }, vec![&a]),
+        (
+            "module",
+            Payload::Module {
+                kind: 32,
+                body: vec![1, 2, 3],
+            },
+            vec![&a],
+        ),
+        (
+            "module_unsigned",
+            Payload::Module {
+                kind: 63,
+                body: vec![],
+            },
+            vec![],
+        ),
     ];
     let mut txs = Vec::new();
     let mut first = None;
@@ -222,7 +238,7 @@ fn build() -> Value {
         assert_eq!(Tx::from_bytes(&bytes).unwrap(), tx);
         txs.push(json!({
             "name": name,
-            "kind": tx.kind() as u8,
+            "kind": tx.kind().number(),
             "unsigned": hex(unsigned),
             "id": tx.hash().to_string(),
             "bytes": bytes.len(),

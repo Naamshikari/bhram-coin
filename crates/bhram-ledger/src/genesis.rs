@@ -2,7 +2,9 @@
 //! balances: every coin is issued by the rules after genesis.
 
 use crate::error::{Error, Result};
+use crate::module::ModuleVersion;
 use crate::params::*;
+use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
 
@@ -18,6 +20,8 @@ pub struct Genesis {
     pub time_ms: u64,
     pub epoch_ms: u64,
     pub validators: Vec<GenesisValidator>,
+    /// Modules of this network, ascending by id.
+    pub modules: Vec<ModuleVersion>,
 }
 
 impl Genesis {
@@ -46,6 +50,13 @@ impl Genesis {
         if self.validators.iter().any(|v| v.owner.is_zero()) {
             return Err(Error::Genesis("validator without an owner"));
         }
+        if !self
+            .modules
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a.id < b.id))
+        {
+            return Err(Error::Genesis("modules repeated or unordered"));
+        }
         Ok(())
     }
 }
@@ -69,16 +80,18 @@ impl Encode for Genesis {
     fn encode(&self, o: &mut Vec<u8>) {
         self.time_ms.encode(o);
         self.epoch_ms.encode(o);
-        bhram_core::encoding::put_list(o, &self.validators);
+        put_list(o, &self.validators);
+        put_list(o, &self.modules);
     }
 }
 impl Decode for Genesis {
-    const MAX_BYTES: usize = 20 + MAX_VALIDATORS * GenesisValidator::MAX_BYTES;
+    const MAX_BYTES: usize = 48 + MAX_VALIDATORS * GenesisValidator::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             time_ms: r.u64()?,
             epoch_ms: r.u64()?,
             validators: r.list(MAX_VALIDATORS, "validators")?,
+            modules: r.list(8, "modules")?,
         })
     }
 }

@@ -137,6 +137,9 @@ struct Probing {
     /// Validator and the height it said it had.
     replies: BTreeMap<OwnerCommit, u64>,
     first_tip: u64,
+    /// Our votes from the log at the start. Kept here because syncing a
+    /// block starts a new log.
+    logged: BTreeMap<Step, Option<BlockHash>>,
     /// Newest vote of ours that we have no record of.
     unknown: Option<u64>,
     resend_at: u64,
@@ -523,6 +526,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             nonce,
             replies: BTreeMap::new(),
             first_tip: self.app.tip().height,
+            logged: self.signed.clone(),
             unknown: damaged,
             resend_at: self.now.mono_ms,
         });
@@ -560,8 +564,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     fn own_vote_seen(&mut self, v: &Vote) {
         let Some(p) = &mut self.probing else { return };
         let known = v.height <= p.first_tip
-            || self
-                .signed
+            || p.logged
                 .get(&(v.height, v.round, v.kind))
                 .is_some_and(|b| *b == v.block);
         if !known {
@@ -858,6 +861,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             // Two per round are enough to prove cheating.
             || self.proposals_seen.iter().filter(|(r, _)| *r == round).count() >= 2
             || v.block != Some(id)
+            // Decoding refuses such a block too; a caller that skips it
+            // must not get a block into the log that cannot be read back.
+            || block.check_shape().is_err()
             || !self.genuine(&Msg::Proposal(v.clone(), block.clone()))
         {
             return Ok(());
@@ -1380,7 +1386,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             match self.read_record(rec) {
                 Some(Some(i)) => inputs.push(i),
                 Some(None) => {}
-                None => return Err(Fatal::Storage("unreadable log record".into())),
+                None => {
+                    return Err(Fatal::Storage(format!(
+                        "unreadable log record: kind {:?}, {} bytes",
+                        rec.first(),
+                        rec.len()
+                    )))
+                }
             }
         }
         if let Some(c) = &mut self.core {

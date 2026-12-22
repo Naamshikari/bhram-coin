@@ -238,6 +238,18 @@ impl JsWallet {
     pub fn now_ms(&self) -> f64 { self.page.now_ms() as f64 }
 }
 
+thread_local!(static CRASH: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) });
+
+/// `f` is called if the wallet hits an internal fault. After that this
+/// instance must not be used; `js/index.js` takes care of it.
+#[wasm_bindgen]
+pub fn on_crash(f: js_sys::Function) {
+    CRASH.with(|c| c.replace(Some(f)));
+    std::panic::set_hook(Box::new(|_| CRASH.with(|c| {
+        if let Ok(Some(f)) = c.try_borrow().as_deref() { let _ = f.call0(&JsValue::NULL); }
+    })));
+}
+
 /// Known answers, computed in this browser. Throws if one is wrong.
 #[wasm_bindgen]
 pub fn self_test() -> Result<Vec<String>, JsValue> {

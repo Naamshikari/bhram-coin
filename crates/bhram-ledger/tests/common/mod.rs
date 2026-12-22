@@ -57,6 +57,7 @@ impl Chain {
                     owner: key(2, i).commit(),
                 })
                 .collect(),
+            modules: vec![],
         };
         let ledger = Ledger::genesis(&genesis).unwrap();
         Self {

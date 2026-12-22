@@ -3,7 +3,8 @@ use crate::Rng;
 use bhram_consensus::wire::{ProbeReply, Votes};
 use bhram_consensus::{Config, Engine, Fatal, KeySigner, LedgerApp, Msg, Now, Output, PeerId};
 use bhram_core::{
-    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, Payload, SigPurpose, Tx, Vote, VoteKind,
+    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, NoteId, Payload, SigPurpose, Tx, TxIn,
+    TxOut, Unlock, Vote, VoteKind,
 };
 use bhram_ledger::{Genesis, GenesisValidator, Ledger};
 use std::cell::RefCell;
@@ -38,6 +39,20 @@ pub struct Plan {
     pub blocks_after: u64,
     /// Every message goes through its byte form.
     pub bytes: bool,
+    /// Validators that bond while the network runs and join the set at
+    /// the next epoch.
+    pub joiners: usize,
+    /// Fixed events for scenario tests: turn an instance off or on, stop
+    /// or start the flow of transactions.
+    pub script: Vec<(u64, Step)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Off(usize),
+    On(usize),
+    NoTxs,
+    Txs,
 }
 
 impl Plan {
@@ -47,6 +62,11 @@ impl Plan {
         let f = (n - 1) / 3;
         let byzantine = r.below(f as u64 + 1) as usize;
         let slow = [80, 400, 1_500, 4_000][r.below(4) as usize];
+        let joiners = if r.chance(25) {
+            r.between(1, 3) as usize
+        } else {
+            0
+        };
         Self {
             n,
             followers: r.below(2) as usize,
@@ -56,12 +76,36 @@ impl Plan {
             delay_ms: (1, slow),
             partitions: r.chance(60),
             crashes: r.chance(70),
-            chaos_ms: r.between(20_000, 90_000),
+            chaos_ms: r.between(20_000, 90_000) + 60_000 * u64::from(joiners > 0),
             epoch_ms: 60_000,
             skew_ms: r.below(900),
             tx_every_ms: r.between(800, 8_000),
             blocks_after: 3,
             bytes: r.chance(10),
+            joiners,
+            script: vec![],
+        }
+    }
+
+    /// A healthy network of `n` for scenario tests.
+    pub fn calm(n: usize, run_ms: u64) -> Self {
+        Self {
+            n,
+            followers: 0,
+            byzantine: 0,
+            restores: 0,
+            loss: 0,
+            delay_ms: (5, 60),
+            partitions: false,
+            crashes: false,
+            chaos_ms: run_ms,
+            epoch_ms: 60_000,
+            skew_ms: 50,
+            tx_every_ms: 1_000,
+            blocks_after: 1,
+            bytes: true,
+            joiners: 0,
+            script: vec![],
         }
     }
 }
@@ -82,6 +126,11 @@ pub struct Report {
     pub sim_ms: u64,
     /// Longest wait for the first new block after everything healed.
     pub recovery_ms: u64,
+    /// Bonded validators in the last set.
+    pub joined: u64,
+    /// When each height first became final, and with how many
+    /// transactions.
+    pub finals: Vec<(u64, u64, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +189,8 @@ enum Event {
     Split,
     Join,
     Tx,
+    Wanted,
+    Script(Step),
     Lie(usize),
     Heal,
 }
@@ -176,7 +227,7 @@ impl Default for Fixture {
             Arc::new(KeyPair::from_seed(&s).expect("key"))
         };
         Self {
-            keys: (0..10).map(|i| make(1, i)).collect(),
+            keys: (0..20).map(|i| make(1, i)).collect(),
             claims: (0..60).map(|i| make(3, i)).collect(),
         }
     }
@@ -200,6 +251,9 @@ struct World<'a> {
     report: Report,
     healed_at: Option<(u64, u64)>,
     lies: Vec<Vote>,
+    /// Transactions sent again until they are final, in order.
+    wanted: Vec<Tx>,
+    tx_flow: bool,
 }
 
 /// Run one seed.
@@ -222,10 +276,15 @@ impl<'a> World<'a> {
                     owner: k.commit(),
                 })
                 .collect(),
+            modules: vec![],
         };
         let mut nodes = Vec::new();
-        for i in 0..plan.n + plan.followers {
-            let key = fix.keys.get(i).filter(|_| i < plan.n).cloned();
+        for i in 0..plan.n + plan.joiners + plan.followers {
+            let key = fix
+                .keys
+                .get(i)
+                .filter(|_| i < plan.n + plan.joiners)
+                .cloned();
             // The last `byzantine` validators cheat, one of three ways.
             let cheat = i < plan.n && i >= plan.n - plan.byzantine;
             let style = if cheat { r.below(3) } else { 9 };
@@ -283,6 +342,8 @@ impl<'a> World<'a> {
             report: Report::default(),
             healed_at: None,
             lies: vec![],
+            wanted: vec![],
+            tx_flow: true,
         }
     }
 
@@ -341,8 +402,60 @@ impl<'a> World<'a> {
                 self.at(until, Event::Join);
             }
         }
+        for (t, step) in self.plan.script.clone() {
+            self.at(t, Event::Script(step));
+        }
+        if self.plan.joiners > 0 {
+            self.plan_bonds();
+            self.at(1_000, Event::Wanted);
+        }
         self.at(700, Event::Tx);
         self.at(end, Event::Heal);
+    }
+
+    /// Each joiner's owner draws the minimum bond from the faucet, a
+    /// second wallet draws the fee, and one transaction bonds it all.
+    fn plan_bonds(&mut self) {
+        let net = self.genesis.hash();
+        let hundred = Amount::from_micro(100_000_000).expect("amount");
+        for j in 0..self.plan.joiners {
+            let validator = self.fix.keys[self.plan.n + j].clone();
+            let owner = self.fix.claims[59 - 2 * j].clone();
+            let payer = self.fix.claims[58 - 2 * j].clone();
+            let mut inputs = Vec::new();
+            for (who, count) in [(&owner, 10), (&payer, 1)] {
+                for nonce in 0..count {
+                    let p = Payload::Faucet {
+                        to: who.commit(),
+                        amount: hundred,
+                        nonce,
+                    };
+                    let mut tx = Tx::new(net, p, vec![], vec![], Amount::ZERO, 0);
+                    tx.sign(who).expect("sign");
+                    inputs.push(TxIn {
+                        note: NoteId::from_tx(&tx.hash(), 0),
+                        unlock: Unlock::Key,
+                    });
+                    self.wanted.push(tx);
+                }
+            }
+            let p = Payload::Bond {
+                validator: validator.commit(),
+                owner: owner.commit(),
+                amount: Amount::from_micro(1_000_000_000).expect("amount"),
+            };
+            let change = TxOut {
+                value: Amount::from_micro(99_000_000).expect("amount"),
+                owner: payer.commit(),
+                lock: None,
+            };
+            let fee = Amount::from_micro(1_000_000).expect("amount");
+            let mut tx = Tx::new(net, p, inputs, vec![change], fee, 0);
+            for k in [&validator, &owner, &payer] {
+                tx.sign(k).expect("sign");
+            }
+            self.wanted.push(tx);
+        }
     }
 
     fn go(&mut self) -> Result<(), Failure> {
@@ -430,6 +543,11 @@ impl<'a> World<'a> {
                 return Err(Failure::HonestBanned);
             }
         }
+        self.report.joined = replay
+            .validator_info()
+            .iter()
+            .filter(|v| v.weight > 0 && !v.founding)
+            .count() as u64;
         self.report.height = common as u64;
         self.report.epochs = replay.epoch();
         Ok(())
@@ -521,6 +639,37 @@ impl<'a> World<'a> {
                 Ok(())
             }
             Event::Tx => self.new_tx(),
+            Event::Wanted => {
+                let next: Vec<Tx> = self.wanted.iter().take(9).cloned().collect();
+                for i in 0..self.nodes.len() {
+                    if self.nodes[i].engine.is_none() {
+                        continue;
+                    }
+                    for tx in &next {
+                        let known = self.nodes[i].pool.txs.borrow().contains(tx);
+                        if !known {
+                            self.nodes[i].pool.txs.borrow_mut().push(tx.clone());
+                        }
+                    }
+                    self.call(i, |e, now| e.tick(now))?;
+                }
+                if !self.wanted.is_empty() {
+                    self.at(self.now + 2_500, Event::Wanted);
+                }
+                Ok(())
+            }
+            Event::Script(step) => {
+                match step {
+                    Step::Off(i) => self.crash(i),
+                    Step::On(i) => self.start(i)?,
+                    Step::NoTxs => self.tx_flow = false,
+                    Step::Txs => {
+                        self.tx_flow = true;
+                        self.at(self.now + 1, Event::Tx);
+                    }
+                }
+                Ok(())
+            }
             Event::Lie(i) => {
                 self.lie(i);
                 let t = self.now + self.r.between(200, 2_500);
@@ -633,6 +782,15 @@ impl<'a> World<'a> {
                         if known != hash {
                             return Err(Failure::TwoBlocks { height });
                         }
+                        if self.report.finals.last().is_none_or(|f| f.0 < height) {
+                            let d = self.nodes[i].disk.0.borrow();
+                            let txs = &d.blocks[height as usize - 1].0.txs;
+                            self.report.finals.push((height, self.now, txs.len()));
+                            if !self.wanted.is_empty() {
+                                let done: Vec<_> = txs.iter().map(Tx::hash).collect();
+                                self.wanted.retain(|t| !done.contains(&t.hash()));
+                            }
+                        }
                     }
                 }
                 Output::Broadcast(m) => {
@@ -707,8 +865,12 @@ impl<'a> World<'a> {
     }
 
     fn new_tx(&mut self) -> Result<(), Failure> {
+        if !self.tx_flow {
+            return Ok(());
+        }
         // Small claims from many addresses; each can claim repeatedly.
-        let claims = &self.fix.claims;
+        // The last ten addresses belong to joiners.
+        let claims = &self.fix.claims[..50];
         let k = self.next_tx % claims.len();
         let nonce = (self.next_tx / claims.len()) as u64;
         self.next_tx += 1;
@@ -817,6 +979,8 @@ impl<'a> World<'a> {
                 blocks: vec![(Arc::new(bad), cert)],
             });
         }
+        // What cannot be written as bytes cannot be sent.
+        lies.retain(|m| Msg::from_bytes(&m.to_bytes()).is_ok());
         for j in 0..self.nodes.len() {
             if j == i {
                 continue;
