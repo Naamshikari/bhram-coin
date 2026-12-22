@@ -144,7 +144,7 @@ impl Bhram {
         Ok(TxOut { value: amount(value)?, owner: own, lock: Some(lock) })
     }
 
-    fn build(&self, me: OwnerCommit, validator: OwnerCommit, p: &Plan<'_>) -> Result<Tx> {
+    fn build(&self, me: OwnerCommit, validator: Option<&KeyPair>, p: &Plan<'_>) -> Result<Tx> {
         let plain = |v: u64, to: OwnerCommit| Ok::<_, WalletError>(TxOut { value: amount(v)?, owner: to, lock: None });
         let left = |v: u64| v.checked_sub(p.fee).ok_or(WalletError::Internal("fee over income"));
         let mut outputs = Vec::new();
@@ -159,8 +159,14 @@ impl Bhram {
             Action::Combine {} | Action::Cancel { .. } => Payload::Transfer,
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
-            Action::Bond { amount: a } => Payload::Bond { validator, owner: me, amount: amount(*a)? },
-            Action::Unbond { amount: a } => Payload::Unbond { validator, amount: amount(*a)? },
+            Action::Bond { amount: a } => {
+                let v = validator.ok_or(WalletError::Internal("no voting key"))?;
+                Payload::Bond { validator: v.commit(), lottery_key: v.lottery_key(), owner: me, amount: amount(*a)? }
+            }
+            Action::Unbond { amount: a } => {
+                let v = validator.ok_or(WalletError::Internal("no voting key"))?;
+                Payload::Unbond { validator: v.commit(), amount: amount(*a)? }
+            }
             Action::Withdraw { position } => {
                 outputs.push(plain(left(p.income)?, me)?);
                 Payload::Withdraw { id: Hash32(position.0) }
@@ -348,8 +354,7 @@ impl Protocol for Bhram {
             Action::Bond { .. } | Action::Unbond { .. } => Some(keys(secret, KeyRole::Validator)?),
             _ => None,
         };
-        let v = validator.as_ref().map_or(OwnerCommit::ZERO, KeyPair::commit);
-        let mut tx = self.build(k.commit(), v, p)?;
+        let mut tx = self.build(k.commit(), validator.as_ref(), p)?;
         tx.sign(&k).map_err(core)?;
         if let (Action::Bond { .. }, Some(v)) = (p.action, &validator) { tx.sign(v).map_err(core)?; }
         // Check our own work with the rules every node uses.
