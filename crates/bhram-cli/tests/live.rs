@@ -1,13 +1,15 @@
 //! Full payments between two wallets over a network of real node processes.
-//! BHRAM_BIN=path/to/bhram cargo test -p bhram-cli --test live -- --ignored
+//! BHRAM_BIN=path/to/bhram cargo test -p bhram-cli --test live -- --ignored --test-threads 1
 use serde_json::Value;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PORT: u16 = 18_645;
 struct Net(Child);
+/// The tests use the same ports.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Drop for Net {
     fn drop(&mut self) {
         // Ask first, so that its own children stop too.
@@ -21,16 +23,69 @@ impl Drop for Net {
     }
 }
 
-struct Person<'a> { dir: &'a Path, name: &'static str, genesis: String }
+/// Four validators as four programs. The genesis hash comes from the
+/// running network: these tests trust it.
+fn network(dir: &Path, clock: Option<&Clock>) -> (Net, String) {
+    let bin = std::env::var("BHRAM_BIN").expect("BHRAM_BIN");
+    let mut c = Command::new(bin);
+    c.arg("--dir").arg(dir).args(["devnet", "--nodes", "4", "--epoch", "60", "--port", &PORT.to_string()]).stdin(Stdio::null()).stdout(Stdio::null());
+    if let Some(k) = clock { k.on(&mut c); }
+    let mut net = Net(c.spawn().unwrap());
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        assert!(net.0.try_wait().unwrap().is_none(), "the network stopped");
+        assert!(Instant::now() < end, "the network did not start");
+        if let Some(v) = status() { let g = v["genesis"].as_str().unwrap().to_string(); return (net, g); }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+fn status() -> Option<Value> {
+    let o = Command::new("curl").args(["-s", "--noproxy", "*", "-m", "5", &format!("http://127.0.0.1:{PORT}/v1/status")]).output().unwrap();
+    serde_json::from_slice(&o.stdout).ok()
+}
+
+/// One wall clock for nodes and wallets that can be moved ahead (clock.c).
+struct Clock { lib: PathBuf, file: PathBuf }
+impl Clock {
+    fn new(dir: &Path) -> Self {
+        let (lib, file) = (dir.join("clock.so"), dir.join("clock"));
+        let ok = Command::new("cc").args(["-O2", "-shared", "-fPIC", "-o"]).arg(&lib).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clock.c")).status().unwrap();
+        assert!(ok.success());
+        std::fs::write(&file, 0i64.to_ne_bytes()).unwrap();
+        Self { lib, file }
+    }
+    fn on(&self, c: &mut Command) { c.env("LD_PRELOAD", &self.lib).env("BHRAM_CLOCK", &self.file); }
+    /// Moves everybody's clock, then waits for a block with the new time.
+    fn pass(&self, ms: u64) {
+        let old = i64::from_ne_bytes(std::fs::read(&self.file).unwrap().try_into().unwrap());
+        let goal = status().unwrap()["block_time_ms"].as_u64().unwrap() + ms;
+        // In place: the programs have this file mapped.
+        let mut f = std::fs::OpenOptions::new().write(true).open(&self.file).unwrap();
+        f.write_all(&(old + ms as i64).to_ne_bytes()).unwrap();
+        let end = Instant::now() + Duration::from_secs(240);
+        while status().is_none_or(|v| v["block_time_ms"].as_u64().unwrap() < goal) {
+            assert!(Instant::now() < end, "no block after the clock moved: {:?}", status());
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+struct Person<'a> { dir: &'a Path, name: &'static str, genesis: String, clock: Option<&'a Clock> }
 impl Person<'_> {
     fn raw(&self, node: u16, args: &[&str]) -> (Option<i32>, Value) { self.call(node, args, "") }
     fn say(&self, args: &[&str], stdin: &str) -> (Option<i32>, Value) { self.call(PORT, args, stdin) }
-    fn call(&self, node: u16, args: &[&str], stdin: &str) -> (Option<i32>, Value) {
+    fn command(&self, node: u16, args: &[&str]) -> Command {
         let pw = self.dir.join("pw");
         std::fs::write(&pw, "test password\n").unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("--dir").arg(self.dir.join(self.name))
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet"));
+        c.arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
-            .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(k) = self.clock { k.on(&mut c); }
+        c
+    }
+    fn call(&self, node: u16, args: &[&str], stdin: &str) -> (Option<i32>, Value) {
+        let mut c = self.command(node, args).spawn().unwrap();
         // It may end without reading.
         let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
         let o = c.wait_with_output().unwrap();
@@ -55,20 +110,10 @@ impl Person<'_> {
 #[test]
 #[ignore = "needs BHRAM_BIN, several processes and about five minutes"]
 fn two_people_on_a_real_network() {
-    let bin = std::env::var("BHRAM_BIN").expect("BHRAM_BIN");
+    let _one = ONE.lock();
     let d = tempfile::tempdir().unwrap();
-    let mut net = Net(Command::new(bin).arg("--dir").arg(d.path()).args(["devnet", "--nodes", "4", "--epoch", "60", "--port", &PORT.to_string()])
-        .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap());
-    // The hash comes from the running network: this test trusts it.
-    let end = Instant::now() + Duration::from_secs(120);
-    let genesis = loop {
-        assert!(net.0.try_wait().unwrap().is_none(), "the network stopped");
-        assert!(Instant::now() < end, "the network did not start");
-        let o = Command::new("curl").args(["-s", "--noproxy", "*", "-m", "5", &format!("http://127.0.0.1:{PORT}/v1/status")]).output().unwrap();
-        if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) { break v["genesis"].as_str().unwrap().to_string(); }
-        std::thread::sleep(Duration::from_millis(500));
-    };
-    let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone() }, Person { dir: d.path(), name: "b", genesis });
+    let (_net, genesis) = network(d.path(), None);
+    let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: None }, Person { dir: d.path(), name: "b", genesis, clock: None });
     a.run(&["create"]);
     let to = b.run(&["create"])["address"].as_str().unwrap().to_string();
 
@@ -134,7 +179,7 @@ fn two_people_on_a_real_network() {
 
     // B's 24 words alone, on a new device, find public and private money.
     let words = b.run(&["words"]).as_str().unwrap().to_string();
-    let c = Person { dir: d.path(), name: "b-again", genesis: b.genesis.clone() };
+    let c = Person { dir: d.path(), name: "b-again", genesis: b.genesis.clone(), clock: None };
     assert_eq!(c.say(&["restore"], &words).1["address"], to.as_str());
     c.run(&["sync"]);
     assert_eq!((c.has("private"), c.has("available")), (b.has("private"), b.has("available")));
@@ -148,4 +193,73 @@ fn two_people_on_a_real_network() {
     b.pay(&["cancel-recovery"]);
     assert_eq!(b.run(&["sync"])["taken_over"], Value::Null);
     assert_eq!(a.run(&["recoveries"])["others"][0]["state"], "none");
+}
+
+const HOUR: u64 = 3_600_000;
+
+#[test]
+#[ignore = "needs BHRAM_BIN, cc and several processes; a few minutes"]
+fn an_offline_note_on_a_real_network() {
+    let _one = ONE.lock();
+    let d = tempfile::tempdir().unwrap();
+    let k = Clock::new(d.path());
+    let (_net, genesis) = network(d.path(), Some(&k));
+    let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: Some(&k) }, Person { dir: d.path(), name: "b", genesis, clock: Some(&k) });
+    a.run(&["create"]);
+    b.run(&["create"]);
+    a.pay(&["faucet", "100"]);
+    b.pay(&["faucet", "1"]);
+
+    // The bond is five times the note without a security chip. A new
+    // offline account waits seven days before its first note.
+    a.pay(&["offline", "deposit", "60"]);
+    a.pay(&["offline", "register"]);
+    let (c, early) = a.raw(PORT, &["offline", "make", "10", "--yes", "--wait", "90"]);
+    assert!(c != Some(0) || early["state"] != "final", "too early: {early}");
+    // In two steps: a wallet follows the validators at least once a week.
+    for _ in 0..2 { k.pass(84 * HOUR + 60_000); a.run(&["sync"]); }
+    a.pay(&["offline", "make", "10"]);
+    let n = a.run(&["offline", "notes"])["notes"][0].clone();
+    assert_eq!((n["role"].as_str(), n["state"].as_str()), (Some("ready"), Some("draft")), "{n}");
+    b.run(&["offline", "notes"]);
+    assert_eq!(b.run(&["sync"])["offline_error"], Value::Null);
+
+    // Hand to hand, with no node in reach of either.
+    let mut take = b.command(9, &["offline", "take", "10", "--yes"]).spawn().unwrap();
+    let mut give = a.command(9, &["offline", "give", "--yes"]).spawn().unwrap();
+    let (mut from_b, mut to_a) = (take.stdout.take().unwrap(), give.stdin.take().unwrap());
+    let (mut from_a, mut to_b) = (give.stdout.take().unwrap(), take.stdin.take().unwrap());
+    let one = std::thread::spawn(move || { let _ = std::io::copy(&mut from_b, &mut to_a); });
+    let two = std::thread::spawn(move || { let _ = std::io::copy(&mut from_a, &mut to_b); });
+    let (give, take) = (give.wait_with_output().unwrap(), take.wait_with_output().unwrap());
+    one.join().unwrap();
+    two.join().unwrap();
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).to_string();
+    eprintln!("giver: {}\nreceiver: {}", said(&give), said(&take));
+    assert!(give.status.success() && take.status.success());
+    let digits = |t: String| t.split("must show ").nth(1).unwrap()[..6].to_string();
+    assert_eq!(digits(said(&give)), digits(said(&take)));
+    for (w, role) in [(&a, "given"), (&b, "received")] {
+        let n = w.run(&["offline", "notes"])["notes"][0].clone();
+        assert_eq!((n["role"].as_str(), n["state"].as_str()), (Some(role), Some("bonded")), "{n}");
+    }
+    let (c, _) = a.raw(9, &["offline", "give", "--yes"]);
+    assert_ne!(c, Some(0), "nothing left to give");
+
+    // B is online again and shows it to the chain; six hours later it is paid.
+    let before = b.has("available");
+    let id = n["id"].as_str().unwrap();
+    let p = b.pay(&["offline", "claim", id]);
+    let fee: u64 = p["fee"].as_str().unwrap().parse().unwrap();
+    assert_eq!(b.run(&["offline", "notes"])["notes"][0]["state"], "settling");
+    k.pass(6 * HOUR + 120_000);
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        for w in [&a, &b] { assert_eq!(w.run(&["sync"])["offline_error"], Value::Null); }
+        let s = [&a, &b].map(|w| w.run(&["offline", "notes"])["notes"][0]["state"].clone());
+        if s.iter().all(|s| s == "final") { break; }
+        assert!(Instant::now() < end, "{s:?}");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    assert_eq!(b.has("available"), before + 10_000_000 - fee, "paid once");
 }
