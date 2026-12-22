@@ -60,11 +60,11 @@ try {
   await page.clock.install({ time: begin });
   // From here on time passes only in frame().
   await page.clock.pauseAt(begin + 1000);
-  await page.goto(`${s.url}?wallet=open&pays=1&all=1&lead=7800`);
+  await page.goto(`${s.url}?wallet=open&pays=1&all=1&lead=8500`);
   for (let i = 0; i < 20 && !(await page.locator("h1").count()); i++) await page.clock.runFor(50);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.clock.runFor(300);
-  await hold(2.4);
+  await hold(1.7);
   await press(nav("Send")); await hold(0.2);
   await paste(page.getByLabel("To", { exact: true }), OTHER); await hold(0.3);
   await press(page.getByLabel("Amount"), 0.4);
