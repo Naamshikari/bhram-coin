@@ -2,10 +2,11 @@
 //! Bodies, addresses, state records and proofs from arbitrary bytes. The
 //! proof half starts from a real proof and overwrites parts of it, so
 //! the fuzzer gets past the outer layers. A panic inside the verifier is
-//! a finding here even though `verify` catches it.
+//! a finding here even though `verify` catches it, and so is a proof on
+//! which the two verifiers differ.
 use bhram_core::*;
 use bhram_private::body::{self, Body};
-use bhram_private::proof;
+use bhram_private::second;
 use bhram_private::state::Meta;
 use bhram_private::*;
 use libfuzzer_sys::fuzz_target;
@@ -63,6 +64,7 @@ fuzz_target!(|data: &[u8]| {
         }
         rest = tail;
     }
-    let ok = proof::verify(&body::statement(tx, &b, &moves), &p).is_ok();
-    assert_eq!(ok, p.0 == real);
+    let answer = second::verify(&body::statement(tx, &b, &moves), &p);
+    assert!(!matches!(answer, Err(PoolError::Disagreement(_))));
+    assert_eq!(answer.is_ok(), p.0 == real);
 });

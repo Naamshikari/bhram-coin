@@ -25,11 +25,7 @@ fn pool(c: &Chain) -> u64 {
 #[test]
 fn shield_pay_unshield_in_blocks() {
     let mut c = Chain::new(4, 3 * HEARTBEAT_MS);
-    c.genesis.modules = vec![ModuleVersion {
-        id: ModuleId::PrivatePool,
-        version: 1,
-        params: vec![],
-    }];
+    c.genesis.modules = vec![ModuleVersion::of(&PrivatePool)];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(PrivatePool)]).unwrap();
     let person =
         |n: u8| SpendingKey::from_mnemonic(&Mnemonic::from_entropy(&[n; 32]).unwrap(), "", 0);

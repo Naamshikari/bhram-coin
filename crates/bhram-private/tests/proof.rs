@@ -6,7 +6,7 @@ use bhram_private::circuit::{col, row_of, *};
 use bhram_private::hash;
 use bhram_private::proof::{self, Config, Proof};
 use bhram_private::trace::{generate, Trace, Witness};
-use bhram_private::PoolError;
+use bhram_private::{second, PoolError};
 use common::*;
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_matrix::dense::RowMajorMatrix;
@@ -40,7 +40,7 @@ fn proves_and_verifies_with_at_least_100_proven_bits() {
     println!("prove {:?}, {} bytes", t.elapsed(), p.0.len());
     for _ in 0..5 {
         let t = Instant::now();
-        proof::verify(s, &p).unwrap();
+        second::verify(s, &p).unwrap();
         println!("verify {:?}", t.elapsed());
     }
     let huge = honest(2, [1 << 48, (1 << 49) - 1, (1 << 49) - 1, 1 << 48], 0, 0);
@@ -78,7 +78,7 @@ fn the_largest_proof_fits() {
 #[test]
 fn a_proof_fits_one_statement_only() {
     let (s, _, p) = sample();
-    proof::verify(s, p).unwrap();
+    second::verify(s, p).unwrap();
     let flip = |d: &hash::Digest, at: usize| {
         let mut d = *d;
         d[at] ^= 1;
@@ -152,7 +152,7 @@ fn a_proof_fits_one_statement_only() {
     }
     for other in others {
         assert_eq!(
-            proof::verify(&other, p),
+            second::verify(&other, p),
             Err(PoolError::BadProof),
             "{other:?}"
         );
@@ -164,7 +164,7 @@ fn a_proof_fits_one_statement_only() {
 fn false_statements_get_no_proof() {
     let refuse = |what: &str, s: &Statement, trace: Vec<F>| {
         let p = proof::prove_trace(s, RowMajorMatrix::new(trace, col::WIDTH), [5; 32]).unwrap();
-        assert_eq!(proof::verify(s, &p), Err(PoolError::BadProof), "{what}");
+        assert_eq!(second::verify(s, &p), Err(PoolError::BadProof), "{what}");
     };
     let make = |w: &Witness, s: &Statement| generate(w, s.tree, s.value_in, s.value_out).values;
 
@@ -217,13 +217,13 @@ fn only_the_one_height_is_accepted() {
         .expect("made, to be refused");
     let raw: Raw = postcard::from_bytes(&p.0).unwrap();
     assert_eq!(raw.degree_bits, proof::LOG_DEGREE + 1);
-    assert_eq!(proof::verify(s, &p), Err(PoolError::BadProof));
+    assert_eq!(second::verify(s, &p), Err(PoolError::BadProof));
     let (_, _, p) = sample();
     for claimed in [0usize, 1, 11, 13, 27, 64, usize::MAX] {
         let mut raw: Raw = postcard::from_bytes(&p.0).unwrap();
         raw.degree_bits = claimed;
         let p = Proof(postcard::to_allocvec(&raw).unwrap());
-        assert_eq!(proof::verify(s, &p), Err(PoolError::BadProof));
+        assert_eq!(second::verify(s, &p), Err(PoolError::BadProof));
     }
 }
 
@@ -325,22 +325,22 @@ fn damaged_proofs_are_refused() {
         let mut bad = p.clone();
         bad.0[at] ^= 1 << (at % 8);
         assert_eq!(
-            proof::verify(s, &bad),
+            second::verify(s, &bad),
             Err(PoolError::BadProof),
             "byte {at}"
         );
         bad.0.truncate(at);
         assert_eq!(
-            proof::verify(s, &bad),
+            second::verify(s, &bad),
             Err(PoolError::BadProof),
             "cut at {at}"
         );
     }
     let mut long = p.clone();
     long.0.push(0);
-    assert_eq!(proof::verify(s, &long), Err(PoolError::BadProof));
+    assert_eq!(second::verify(s, &long), Err(PoolError::BadProof));
     long.0.resize(proof::MAX_PROOF_BYTES + 1, 0);
-    assert_eq!(proof::verify(s, &long), Err(PoolError::BadProof));
+    assert_eq!(second::verify(s, &long), Err(PoolError::BadProof));
 }
 
 proptest! {
@@ -349,7 +349,7 @@ proptest! {
     fn hostile_bytes_never_panic_or_pass(junk in proptest::collection::vec(any::<u8>(), 0..4000),
                                          at in 0usize..130_000, len in 0usize..64) {
         let (s, _, p) = sample();
-        prop_assert!(proof::verify(s, &Proof(junk.clone())).is_err());
+        prop_assert!(second::verify(s, &Proof(junk.clone())).is_err());
         // Rubbish in the middle of a real proof reaches deeper.
         let mut bad = p.0.clone();
         let mut changed = false;
@@ -359,6 +359,6 @@ proptest! {
                 *x = *b;
             }
         }
-        prop_assert_eq!(proof::verify(s, &Proof(bad)).is_err(), changed);
+        prop_assert_eq!(second::verify(s, &Proof(bad)).is_err(), changed);
     }
 }
