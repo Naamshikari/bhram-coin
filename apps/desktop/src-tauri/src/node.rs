@@ -158,7 +158,8 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
     }
 }
 
-/// Rewards appear in blocks without a transaction. (list, complete)
+/// What was paid without a transaction of this wallet: rewards, and what
+/// modules pay out. (list, complete)
 pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
     let mut out = Vec::new();
     let mut before = String::new();

@@ -31,6 +31,9 @@ pub enum Kind {
     Unbonded,
     Withdrawn,
     Reward,
+    /// Paid by a contract, an offline note or another part of the network
+    /// that needs no transaction of its own.
+    Payout,
     Locked,
     Hidden,
     SentHidden,

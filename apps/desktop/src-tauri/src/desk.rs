@@ -9,6 +9,7 @@ use bhram_wallet::request::PaymentRequest;
 use bhram_wallet::{amount, Action, Id, Presence, Secret, Status, Template, Wallet, WalletError};
 use pollster::block_on;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -93,12 +94,11 @@ pub struct Desk<C> {
     vault: Option<SafeView>,
     vault_rules: bool,
     /// Contracts that are not this wallet's vault, and never will be.
-    no_vault: std::collections::BTreeSet<Id>,
+    no_vault: BTreeSet<Id>,
     /// Code from a file, not published yet.
     opened: Option<bhram_wallet::programs::Code>,
 }
 
-const HISTORY_PAGE: usize = 50;
 const NAMES: &str = "names.json";
 
 fn say(e: WalletError) -> String {
@@ -607,23 +607,19 @@ impl<C: Chain> Desk<C> {
             .collect()
     }
 
-    pub fn history(&self, before: Option<&str>) -> Answer<(Vec<Payment>, bool)> {
-        let all = self.payments()?;
-        let from = match before {
-            None => 0,
-            Some(b) => all.iter().position(|p| p.id == b).map_or(all.len(), |i| i + 1),
-        };
-        let rest = all.get(from..).unwrap_or(&[]);
-        Ok((rest.iter().take(HISTORY_PAGE).cloned().collect(), rest.len() > HISTORY_PAGE))
-    }
-
-    /// Own payments in any state plus everything proven on the chain,
-    /// newest first, each once.
-    fn payments(&self) -> Answer<Vec<Payment>> {
+    /// Own payments in any state plus everything proven on the chain, each
+    /// once; and the heights where that already says what a module paid.
+    pub fn payments(&self) -> Answer<(Vec<Payment>, BTreeSet<u64>)> {
         let own = self.wallet.payments().map_err(say)?;
         let mut out: Vec<Payment> = own.iter().map(own_payment).collect();
+        let mut told = BTreeSet::new();
         for t in self.wallet.history(0, usize::MAX).map_err(say)? {
-            if own.iter().any(|p| p.id == t.id) {
+            let mine = own.iter().any(|p| p.id == t.id);
+            // Of a call made here only the coins that went in are listed.
+            if t.kind == "private_out" || (t.kind == "program_called" && !mine) {
+                told.insert(t.height);
+            }
+            if mine {
                 continue;
             }
             let incoming = t.received > t.sent;
@@ -641,6 +637,7 @@ impl<C: Chain> Desk<C> {
                 "private_send" => Kind::SentHidden,
                 "private_received" => Kind::GotHidden,
                 "program_published" => Kind::Published,
+                "program_called" if incoming => Kind::Payout,
                 "program_called" | "program_changed" => Kind::Contract,
                 "asset_sent" => Kind::Asset,
                 _ => Kind::Other,
@@ -663,9 +660,7 @@ impl<C: Chain> Desk<C> {
                 reason: None,
             });
         }
-        // Undecided first, then by time.
-        out.sort_by_key(|p| (p.state != PaymentState::Pending, core::cmp::Reverse(p.time_ms)));
-        Ok(out)
+        Ok((out, told))
     }
 
     /// Fill in the wallet's part of the view.
@@ -686,8 +681,6 @@ impl<C: Chain> Desk<C> {
         let checked = info.synced_ms > 0;
         let b = self.wallet.balance().unwrap_or_default();
         v.balance = checked.then_some(BalanceView { spendable: Micro(b.available), held: Micro(b.pending) });
-        v.payments = self.payments().unwrap_or_default();
-        v.payments.truncate(HISTORY_PAGE);
         v.hidden = info.private_address.clone().filter(|_| checked).map(|address| PrivateView {
             balance: Micro(b.private),
             address,
@@ -777,7 +770,8 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::CancelRecovery {} => (Kind::RecoveryStopped, 0, String::new()),
         Action::Collect { from } => (Kind::Collected, p.input_total.saturating_sub(p.fee), from.clone()),
         Action::ProgramPublish { .. } => (Kind::Published, 0, String::new()),
-        Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } => (Kind::Contract, 0, String::new()),
+        Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } =>
+            (Kind::Contract, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
         Action::AssetSend { to, .. } => (Kind::Asset, 0, to.clone()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };

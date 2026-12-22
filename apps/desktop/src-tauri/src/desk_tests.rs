@@ -178,7 +178,7 @@ fn a_payment_with_a_lost_answer_is_pending_and_only_sent_again_unchanged() {
     t.0.offline.set(false);
     let mut d = Desk::new(dir.path(), t.clone(), rules());
     d.unlock(PW).unwrap();
-    assert_eq!(state(&d).payments[0].id, sent.id);
+    assert_eq!(d.payments().unwrap().0[0].id, sent.id);
     std::thread::sleep(std::time::Duration::from_millis(4100));
     d.sync().unwrap();
     let raws = t.0.sent.borrow().clone();

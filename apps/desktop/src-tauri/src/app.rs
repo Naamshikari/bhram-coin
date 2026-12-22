@@ -8,6 +8,7 @@ use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Settings, Store};
 use crate::view::*;
 use crate::link;
+use bhram_rpc::HistoryKind;
 use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::host::Clock;
@@ -54,6 +55,7 @@ pub struct Core {
     pub live: Arc<Live>,
 }
 
+const PAGE: usize = 50;
 const NO_NETWORK: &str = "";
 /// Which network the wallet file has been used on.
 const WALLET_NETWORK: &str = "wallet-network";
@@ -331,6 +333,34 @@ impl Core {
         v.wallet.address
     }
 
+    /// Everything of this wallet, newest first: its transactions, and what
+    /// it was paid without one.
+    fn payments(&self) -> Vec<Payment> {
+        let (mut out, told) = self.desk.payments().unwrap_or_default();
+        let list = self.earned.iter().flat_map(|e| &e.0);
+        out.extend(list.filter(|i| !matches!(i.kind, HistoryKind::ModulePayout) || !told.contains(&i.height)).map(|i| Payment {
+            id: i.id.clone(),
+            kind: if matches!(i.kind, HistoryKind::ModulePayout) { Kind::Payout } else { Kind::Reward },
+            amount: Micro(i.received.0),
+            fee: Micro(0),
+            other: String::new(),
+            state: PaymentState::Final,
+            time_ms: Some(i.time_ms),
+            height: Some(i.height),
+            reason: None,
+        }));
+        // Undecided first, then by time.
+        out.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));
+        out
+    }
+    /// One page, and whether there is more.
+    pub fn history(&self, before: Option<&str>) -> (Vec<Payment>, bool) {
+        let all = self.payments();
+        let from = before.map_or(0, |b| all.iter().position(|p| p.id == b).map_or(all.len(), |i| i + 1));
+        let more = all.len() > from.saturating_add(PAGE);
+        (all.into_iter().skip(from).take(PAGE).collect(), more)
+    }
+
     pub fn view(&self) -> View {
         let mut v = View { node: self.seen.node.clone(), network: self.seen.network.clone(), ..Default::default() };
         v.node.helping = self.settings.helping;
@@ -345,24 +375,15 @@ impl Core {
         v.ready = READY.on(&self.parts);
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
+        if v.wallet.state == WalletState::Open {
+            v.payments = self.payments();
+            v.payments.truncate(PAGE);
+        }
         if let (Some(e), Some(earn)) = (&self.seen.epoch, &mut v.earn) {
             earn.epoch_ends_ms = Some(e.ends_ms);
         }
         if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
-            earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
-            v.payments.extend(list.iter().take(50).map(|i| Payment {
-                id: i.id.clone(),
-                kind: Kind::Reward,
-                amount: Micro(i.received.0),
-                fee: Micro(0),
-                other: String::new(),
-                state: PaymentState::Final,
-                time_ms: Some(i.time_ms),
-                height: Some(i.height),
-                reason: None,
-            }));
-            v.payments.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));
-            v.payments.truncate(50);
+            earn.earned = complete.then(|| Micro(list.iter().filter(|i| !matches!(i.kind, HistoryKind::ModulePayout)).fold(0u64, |n, i| n.saturating_add(i.received.0))));
         }
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {

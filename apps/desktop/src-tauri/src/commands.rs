@@ -271,7 +271,7 @@ pub struct Page {
 }
 #[tauri::command(async)]
 pub fn history(s: St<'_>, before: Option<String>) -> Answer<Page> {
-    on(&s, move |c| c.desk.history(before.as_deref()).map(|(items, more)| Page { items, more }))
+    on(&s, move |c| { let (items, more) = c.history(before.as_deref()); Ok(Page { items, more }) })
 }
 
 #[tauri::command(async)]
