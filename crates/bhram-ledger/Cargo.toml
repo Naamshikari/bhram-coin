@@ -1,0 +1,27 @@
+[package]
+name = "bhram-ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM ledger: a pure, deterministic state machine (test network, no value)"
+
+[lints]
+workspace = true
+
+[features]
+default = ["testnet"]
+# Coins from nothing. A mainnet build turns default features off: the
+# transaction kind does not decode and the code that mints is absent.
+testnet = ["bhram-core/testnet"]
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+bhram-script = { path = "../bhram-script" }
+# Persistent ordered maps (MIT). Copying a state costs nothing, so a
+# refused block cannot leave half its effects behind; iteration is in
+# key order on every machine.
+rpds = "=1.2.1"
+
+[dev-dependencies]
+bhram-script = { path = "../bhram-script" }
