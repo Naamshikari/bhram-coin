@@ -108,8 +108,8 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Limits/ }).click(); };
   await button(a.page, "Done").click(); await budgets(a.page);
   await a.page.getByLabel("Who may spend").fill(b.address); await a.page.getByLabel("Coins to set aside").fill("10"); await a.page.getByLabel("At most").fill("2");
-  await button(a.page, "Review budget").click(); await button(a.page, "Set this budget").click(); await final(a.page);
-  await budgets(b.page); await b.page.getByLabel("Whose budget").fill(a.address); await button(b.page, "Look for budgets").click();
+  await button(a.page, "Review limit").click(); await button(a.page, "Set this limit").click(); await final(a.page);
+  await budgets(b.page); await b.page.getByLabel("Whose limit").fill(a.address); await button(b.page, "Look for limits").click();
   await button(b.page, "Take it").click(); await button(b.page, "Take them").click(); await final(b.page);
   assert.equal(await devnet(`/test/notes/${b.address}`), "8999000", "2 taken, less the fee");
   await budgets(b.page); await b.page.getByText("0 free now").waitFor({ timeout: 20_000 }); assert.equal(await button(b.page, "Take it").count(), 0);
