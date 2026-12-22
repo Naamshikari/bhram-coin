@@ -84,7 +84,7 @@ These come from Plonky3's own calculator run on the real circuit; the test `prov
 - The stronger conjecture many STARKs used, up to capacity, was refuted in 2025 ([ePrint 2025/2046](https://eprint.iacr.org/2025/2046) and others). We do not use it.
 - The number is for each round of the proof, with BLAKE3 treated as a random function, as usual.
 - It is a classical number. No quantum attack on this structure is known beyond generic search, which can at best about halve the exponent. Commitments and tree have 256-bit digests.
-- Privacy needs, besides the masking, that the 32 random bytes per transaction are really random. They are mixed with the whole witness, so repeating them does not repeat the masks.
+- Privacy needs, besides the masking, 32 random bytes per transaction. They are hashed together with a secret of the payer (the spending key; for a shield, the depositor's own) and with everything being paid. So if they are weak or repeat, an outsider still cannot test whom a shield paid, and two different payments never share a mask, a blinding or an encryption key. The same payment made twice with the same bytes is the same transaction.
 
 ## Measured
 
@@ -117,10 +117,10 @@ No phone was available. 556 MB may be too much for a browser tab on an older one
 
 `cargo test --release -p bhram-private --features ledger,bhram-ledger/testnet` (the proof tests need `--release`).
 
-- `circuit.rs`: every one of the 681,984 cells of a trace is changed once; each change breaks a constraint except in a listed set of unused cells, and each of the 823 constraints is broken by some change. Plus: slots borrowed from another valid trace, false membership, dummies with value, wrong keys, second nullifiers, wrapped values, every public value.
+- `circuit.rs`: every one of the 681,984 cells of a trace is changed once; each change breaks a constraint except in a listed set of unused cells, and each of the 823 constraints is broken by some change. Changed as whole runs, exactly three more are free: the kept key before the first use, the position outside the path, the dummy flag of the outputs (`unused_column_runs`; why they are harmless: PRIVATE-SPEC.md, 4.5). Plus: slots borrowed from another valid trace, false membership, dummies with value, wrong keys, second nullifiers, wrapped values, every public value.
 - `proof.rs`: the same frauds through the real prover, refused by the real verifier; one proof against 100 altered statements; wrong heights; damaged and hostile bytes; masks.
-- `pool.rs`: from words to payment and back, viewing key, tampering, replay, other chain, double spend.
+- `pool.rs`: from words to payment and back, viewing key, tampering, replay, other chain, double spend, weak randomness.
 - `src/state/tests.rs`: random sequences with the proof check left out never overdraw; root window; full trees; deposits of other modules.
 - `ledger.rs`: real blocks with the supply audit after each.
-- `vectors.rs`: 66 proofs with the reason each must get, and one whole transaction; the same vectors for a second verifier written from PRIVATE-SPEC.md.
+- `vectors.rs`: 67 proofs with the reason each must get, and one whole transaction; the same vectors for a second verifier written from PRIVATE-SPEC.md.
 - `fuzz/`: coverage-guided fuzzing of all decoders and the verifier; 96,000 runs in 25 minutes found no wrong answer and no panic, not even a caught one.

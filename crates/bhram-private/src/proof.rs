@@ -48,14 +48,20 @@ pub const FOLD_GRINDING: usize = 8;
 /// Trace rows plus the equal number of random rows.
 pub const LOG_DEGREE: usize = LOG_ROWS + 1;
 const RANDOM_CODEWORDS: usize = 5;
+/// Pieces of the quotient, folding rounds (by 8 each), and log2 of the
+/// length at which folding stops.
+const CHUNKS: usize = 8;
+const FOLDS: usize = 3;
+const LOG_FINAL: usize = 3;
 
-/// Hard limit, checked before anything is parsed.
+/// Hard limit, checked before anything is parsed. The largest proof of
+/// the right shape, with all queries far apart, is below 164,000 bytes.
 pub const MAX_PROOF_BYTES: usize = 170 * 1024;
 
 pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
     FriParameters {
         log_blowup: LOG_BLOWUP,
-        log_final_poly_len: 3,
+        log_final_poly_len: LOG_FINAL,
         max_log_arity: 3,
         num_queries: QUERIES,
         batch_proof_of_work_bits: BATCH_GRINDING,
@@ -206,12 +212,66 @@ pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
         if raw.degree_bits != LOG_DEGREE {
             return Err(Reason::Height);
         }
+        // The library looks at the shape piece by piece between the other
+        // checks. All of it first keeps the rules independent of that.
+        if !has_exact_shape(&raw) {
+            return Err(Reason::Shape);
+        }
         // The verifier uses no randomness; the seed only fills the type.
         let config = config([0; 32]);
         debug_assert_eq!(config.is_zk(), 1);
         p3_uni_stark::verify(&config, &PoolAir::default(), &raw, &public).map_err(|e| reason(&e))
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(Reason::Panic))
+}
+
+/// Every list has the one length the parameters allow. Only the number of
+/// hashes in the pruned trees depends on the challenges and is left to
+/// the library.
+fn has_exact_shape(p: &RawProof) -> bool {
+    /// Widths of the committed matrices, random codewords included, and
+    /// the points each is opened at.
+    const MASK: &[usize] = &[2 * RANDOM_CODEWORDS];
+    const TRACE: &[usize] = &[col::WIDTH + RANDOM_CODEWORDS];
+    const QUOTIENT: &[usize] = &[2 * RANDOM_CODEWORDS; CHUNKS];
+    const TREES: [(&[usize], usize); 3] = [(MASK, 1), (TRACE, 2), (QUOTIENT, 1)];
+    fn all<T>(list: &[T], len: usize, each: impl Fn(&T) -> bool) -> bool {
+        list.len() == len && list.iter().all(each)
+    }
+    let of = |len: usize| move |v: &Vec<Challenge>| v.len() == len;
+    let salts = |s: &Vec<Vec<Vec<F>>>, matrices: usize| {
+        all(s, QUERIES, |q| all(q, matrices, |m| m.len() == 5))
+    };
+
+    let o = &p.opened_values;
+    let (codewords, fri) = &p.opening_proof;
+    let widths = |tree: usize| TREES[tree].0;
+    p.commitments.random.is_some()
+        && o.trace_local.len() == col::WIDTH
+        && o.trace_next.as_ref().is_some_and(of(col::WIDTH))
+        && o.preprocessed.is_none()
+        && all(&o.quotient_chunks, CHUNKS, of(5))
+        && o.random.as_ref().is_some_and(of(5))
+        && codewords.len() == TREES.len()
+        && codewords.iter().zip(TREES).all(|(tree, (widths, points))| {
+            all(tree, widths.len(), |matrix| {
+                all(matrix, points, of(RANDOM_CODEWORDS))
+            })
+        })
+        && fri.commit_phase_commits.len() == FOLDS
+        && fri.commit_pow_witnesses.len() == FOLDS
+        && fri.input_openings.len() == TREES.len()
+        && fri.input_openings.iter().enumerate().all(|(t, tree)| {
+            all(&tree.opened_values, QUERIES, |row| {
+                row.len() == widths(t).len()
+                    && row.iter().zip(widths(t)).all(|(m, w)| m.len() == *w)
+            }) && salts(&tree.opening_proof.0, widths(t).len())
+        })
+        && all(&fri.commit_phase_openings, FOLDS, |fold| {
+            all(&fold.sibling_values, QUERIES, of(7)) && salts(&fold.opening_proof.0, 1)
+        })
+        && fri.final_poly.len() == 1 << LOG_FINAL
+        && p.ood_pow_witness == p3_field::PrimeCharacteristicRing::ZERO
 }
 
 fn reason(e: &VerificationError<PcsError<Config>>) -> Reason {

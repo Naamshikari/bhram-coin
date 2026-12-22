@@ -15,14 +15,15 @@ fn sample() -> &'static Tx {
     static TX: OnceLock<Tx> = OnceLock::new();
     TX.get_or_init(|| {
         let words = Mnemonic::from_entropy(&[1; 32]).unwrap();
-        let to = SpendingKey::from_mnemonic(&words, "", 0).address();
+        let key = SpendingKey::from_mnemonic(&words, "", 0);
+        let to = key.address();
         let terms = Terms {
             network: GenesisHash([1; 32]),
             fee: Amount::from_micro(10_000).unwrap(),
             valid_until: 0,
         };
         let input = TxIn { note: NoteId([1; 32]), unlock: Unlock::Key };
-        shield(&terms, vec![input], vec![], &to, Amount::from_micro(5).unwrap(), &[1; 32]).unwrap()
+        shield(&key,&terms, vec![input], vec![], &to, Amount::from_micro(5).unwrap(), &[1; 32]).unwrap()
     })
 }
 

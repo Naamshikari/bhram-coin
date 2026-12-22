@@ -142,6 +142,50 @@ fn every_cell_and_every_constraint_matters() {
     assert_eq!(missing, Vec::<usize>::new(), "constraints nothing breaks");
 }
 
+/// What one cell at a time cannot show: these columns are not used in
+/// these slots, so the whole run may be anything. Nothing else may.
+#[test]
+fn unused_column_runs() {
+    let (s, w) = honest(12, [500, 30, 400, 130], 0, 0);
+    let c = Checker::new(&s);
+    let t = trace(&s, &w);
+    let free = |column: usize, slots: std::ops::Range<usize>, v: F| {
+        let mut t = t.clone();
+        for row in row_of(slots.start)..row_of(slots.end) {
+            t[row * col::WIDTH + column] = v;
+        }
+        // Only these rows and the one before can notice.
+        let from = row_of(slots.start) + ROWS - 1;
+        (from..=from + row_of(slots.len())).all(|r| c.row(&t, r % ROWS).is_empty())
+    };
+    let odd = F::from_u32(1_234_567);
+    let last = 2 * INPUT_SLOTS;
+    for slot in 0..SLOTS {
+        // The place of an input is kept only along its path.
+        let node = slot < last && slot % INPUT_SLOTS >= 3;
+        assert_eq!(free(col::POS, slot..slot + 1, odd), !node, "POS {slot}");
+        let other = F::ONE - t[row_of(slot) * col::WIDTH + col::REAL];
+        assert!(!free(col::REAL, slot..slot + 1, other), "REAL {slot}");
+    }
+    // The dummy flag means nothing for the outputs; of an input it can
+    // only be cleared if that is worth nothing.
+    assert!(free(col::REAL, last..SLOTS, F::ZERO));
+    assert!(free(col::REAL, last..SLOTS, F::ONE));
+    assert!(!free(col::REAL, last..SLOTS, odd));
+    assert!(!free(col::REAL, 0..INPUT_SLOTS, F::ZERO));
+    assert!(!free(col::REAL, INPUT_SLOTS..last, F::ZERO));
+    // The kept key: free until the first OWNER sets it, then one run up
+    // to the next OWNER, and one from there to the end.
+    for l in 0..16 {
+        assert!(free(col::NK + l, 0..1, odd));
+        for slot in 1..SLOTS {
+            assert!(!free(col::NK + l, slot..slot + 1, odd), "NK {l} {slot}");
+        }
+        assert!(!free(col::NK + l, 1..INPUT_SLOTS + 1, odd));
+        assert!(!free(col::NK + l, INPUT_SLOTS + 1..SLOTS, odd));
+    }
+}
+
 /// A slot from someone else's perfectly valid trace fits nowhere.
 #[test]
 fn no_slot_can_be_borrowed() {
