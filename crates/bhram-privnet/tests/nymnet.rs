@@ -146,10 +146,10 @@ impl Net {
     ) {
         let mut next = Some(first);
         while let Some(p) = next.take() {
-            let at: SocketAddr = p.next_hop().into();
+            let key = keys.iter().find(|(at, _)| p.next_hop() == (**at).into()).unwrap().1;
             self.hops.fetch_add(1, Ordering::Relaxed);
             let framed = FramedNymPacket::from_mix_packet(p, false);
-            match process_framed_packet(framed, &keys[&at]).unwrap().processing_data {
+            match process_framed_packet(framed, key).unwrap().processing_data {
                 MixProcessingResultData::ForwardHop { packet, delay } => {
                     if let Some(d) = delay {
                         tokio::time::sleep(d.to_duration()).await;
