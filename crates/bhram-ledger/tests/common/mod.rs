@@ -171,6 +171,15 @@ impl Chain {
         let set = self.ledger.validators_at(self.ledger.height() + 1).unwrap();
         set.get(&k.commit()).is_some()
     }
+    /// Heartbeats until every registered leader chain has begun: up to a
+    /// hundred blocks, which would be months at a block a day.
+    pub fn until_chains_begin(&mut self) {
+        let all = self.ledger.validator_info();
+        let last = all.iter().map(|v| v.chain.first_height).max().unwrap();
+        while self.ledger.height() < last {
+            self.beat();
+        }
+    }
     /// Heartbeats until this validator votes.
     pub fn until_seated(&mut self, k: &KeyPair) {
         while !self.seated(k) {

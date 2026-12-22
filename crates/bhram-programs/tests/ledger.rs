@@ -278,7 +278,7 @@ fn what_the_preview_shows_is_exactly_what_happens() {
     let mut fat = tx.clone();
     fat.proof = ModuleProof::Raw(vec![0; 1_000]);
     assert_eq!(fat.hash(), tx.hash());
-    w.refused_tx(&fat, "carries no proof");
+    w.refused_tx(&fat, "missing or not wanted");
     w.go(tx);
     let after = (w.c.balance(&shop), w.c.balance(&ana));
     assert_eq!(i128::from(after.0) - i128::from(before.0), units(&shop));

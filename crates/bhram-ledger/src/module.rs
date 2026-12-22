@@ -90,6 +90,13 @@ pub trait Module: Send + Sync {
     }
     /// Transaction kinds it handles, within 32 to 63.
     fn kinds(&self) -> &[u8];
+    /// Must a transaction of this kind carry a proof beside its signers
+    /// (`Tx::proof`), which `apply` verifies? The proof is outside the
+    /// transaction id, so with `false` the ledger refuses any: whoever
+    /// passes a payment on could otherwise attach waste to it.
+    fn takes_proof(&self, _kind: u8) -> bool {
+        false
+    }
 
     /// Cheap checks only: decode, look things up, state the money. The
     /// ledger refuses the transaction here if it does not pay, does not
@@ -474,6 +481,9 @@ impl Ledger {
             .find(|m| m.kinds().contains(kind))
             .cloned()
             .ok_or(Error::Core(CoreError::UnknownTxKind(*kind)))?;
+        if module.takes_proof(*kind) != matches!(tx.proof, bhram_core::ModuleProof::Raw(_)) {
+            return Err(Error::Module("a proof is missing or not wanted".into()));
+        }
         let id = module.id();
         let mine = self
             .modules

@@ -33,7 +33,7 @@ pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
 pub use recovery::{RecoveryProof, RecoveryRecord};
 pub use state::{
-    EpochSummary, Ledger, Parent, Payout, PayoutReason, Receipt, StakeInfo, Supply, TxReceipt,
-    ValidatorInfo,
+    EpochSummary, Ledger, Parent, Payout, PayoutReason, Receipt, ReleaseInfo, StakeInfo, Supply,
+    TxReceipt, ValidatorInfo,
 };
 pub use validators::{Member, ValidatorSet};

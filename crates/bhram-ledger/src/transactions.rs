@@ -5,6 +5,7 @@
 use crate::error::{Error, Result};
 use crate::params::*;
 use crate::state::{add, sub, Leads, Ledger, Stake, TxReceipt, Unbonding, Validator};
+use bhram_core::chain::CHAIN_MAX_GAP;
 #[cfg(feature = "testnet")]
 use bhram_core::{Amount, NoteId};
 use bhram_core::{Hash32, LeaderChain, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
@@ -25,6 +26,7 @@ impl Ledger {
                     | Payload::Recover(_)
                     | Payload::CancelRecovery { .. }
                     | Payload::RegisterChain { .. }
+                    | Payload::ChainCatchUp { .. }
             )
         {
             return Err(Error::NotInAZone);
@@ -37,6 +39,12 @@ impl Ledger {
         }
         if let Payload::RegisterChain { validator, chain } = &tx.payload {
             self.precheck_chain(validator, chain)?;
+        }
+        if let Payload::ChainCatchUp {
+            validator, height, ..
+        } = &tx.payload
+        {
+            self.precheck_catch_up(validator, *height)?;
         }
         let hash = tx.hash();
         // Money the kind itself sets free, money it keeps.
@@ -85,11 +93,11 @@ impl Ledger {
             Payload::RegisterChain { validator, chain } => {
                 self.register_chain(validator, chain)?;
             }
-            // Only on this branch, until the chain worker's own handling is
-            // merged: refused, never half done.
-            Payload::ChainCatchUp { .. } => {
-                return Err(Error::Block("catching up is not built on this branch"));
-            }
+            Payload::ChainCatchUp {
+                validator,
+                height,
+                value,
+            } => self.catch_up(validator, *height, value)?,
             Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
             | Payload::BackupTransfer(_) => {
@@ -328,6 +336,52 @@ impl Ledger {
         Ok(())
     }
 
+    /// Free to send, so everything cheap comes before the signature, and
+    /// the hashing (`CHAIN_MAX_GAP` at most) after it. A step must be
+    /// worth its place in the block.
+    fn precheck_catch_up(&self, key: &OwnerCommit, height: u64) -> Result<(OwnerCommit, bool)> {
+        if self.chains_block >= MAX_CHAINS_PER_BLOCK {
+            return Err(Error::BlockFull("leader chains"));
+        }
+        let name = *self.key_owner.get(key).ok_or(Error::UnknownValidator)?;
+        let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
+        if v.banned {
+            return Err(Error::ValidatorBanned);
+        }
+        if v.keys.commit() != *key {
+            return Err(Error::NotOwner);
+        }
+        // An element for a height still open could be the one it leads.
+        if height >= self.height {
+            return Err(Error::LeaderChain("this height has not passed"));
+        }
+        let (c, next) = v
+            .leads_at(height, self.epoch)
+            .ok_or(Error::LeaderChain("no chain for this height"))?;
+        let gap = c.gap(height).ok_or(Error::LeaderChain("already shown"))?;
+        if gap < CATCH_UP_MIN || gap > CHAIN_MAX_GAP {
+            return Err(Error::LeaderChain("too small or too large a step"));
+        }
+        Ok((name, next))
+    }
+
+    fn catch_up(&mut self, key: &OwnerCommit, height: u64, value: &Hash32) -> Result<()> {
+        let (name, next) = self.precheck_catch_up(key, height)?;
+        if let Some(mut v) = self.validators.get(&name).cloned() {
+            let c = match &mut v.next_chain {
+                Some(c) if next => c,
+                _ => &mut v.chain,
+            };
+            c.known = c
+                .chain
+                .verify(key, &c.known, height, value)
+                .map_err(|_| Error::LeaderChain("not an element of it"))?;
+            self.validators.insert(name, v);
+        }
+        self.chains_block = self.chains_block.saturating_add(1);
+        Ok(())
+    }
+
     /// Epoch and time at which money asked for now can leave.
     fn release_at(&self) -> Result<(u64, u64)> {
         let wait = unbonding_ms(self.genesis.epoch_ms);
@@ -558,5 +612,76 @@ impl Ledger {
         }
         self.faucet.insert(to, f);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Genesis, GenesisValidator};
+    use bhram_core::{Amount, KeyPair, KeyRole};
+
+    /// Tens of thousands of blocks without leading, by moving the height.
+    #[test]
+    fn a_validator_that_never_led_catches_up() {
+        let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+        let other = KeyPair::from_seed(&[2; 32], KeyRole::Validator).unwrap();
+        let secret = k.leader_chain(1, 1);
+        let me = k.commit();
+        let mut l = Ledger::genesis(&Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: 3_600_000,
+            validators: vec![GenesisValidator {
+                keys: k.public().clone(),
+                chain: *secret.public(),
+                owner: k.commit(),
+            }],
+            modules: vec![],
+            zone: None,
+            outside: 0,
+        })
+        .unwrap();
+        let tx = |l: &Ledger, by: &KeyPair, height: u64, value: Hash32| {
+            let p = Payload::ChainCatchUp {
+                validator: me,
+                height,
+                value,
+            };
+            let mut tx = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, 0);
+            tx.sign(by).unwrap();
+            tx
+        };
+        let gap = u64::from(CHAIN_MAX_GAP);
+        let at = |h: u64| secret.reveal(h).unwrap();
+
+        l.height = gap / 2;
+        assert_eq!(l.catch_up_due(&me), None);
+        assert!(l.leader_chain(&me).is_some());
+        l.height = gap + gap / 4;
+        // Too far to check: no proposal, rather than a block all refuse.
+        assert!(l.leader_chain(&me).is_none());
+        let (chain, h) = l.catch_up_due(&me).unwrap();
+        assert_eq!((chain, h), (*secret.public(), gap));
+
+        let least = u64::from(CATCH_UP_MIN);
+        let refused = |l: &Ledger, t: Tx| l.clone().apply_tx(&t).unwrap_err();
+        let small = refused(&l, tx(&l, &k, least - 1, at(least - 1)));
+        assert!(matches!(small, Error::LeaderChain(_)), "{small:?}");
+        let far = refused(&l, tx(&l, &k, gap + 1, at(gap + 1)));
+        assert!(matches!(far, Error::LeaderChain(_)), "{far:?}");
+        let open = refused(&l, tx(&l, &k, l.height, at(l.height)));
+        assert_eq!(open, Error::LeaderChain("this height has not passed"));
+        let wrong = refused(&l, tx(&l, &k, gap, at(gap - 1)));
+        assert_eq!(wrong, Error::LeaderChain("not an element of it"));
+        refused(&l, tx(&l, &other, gap, at(gap)));
+
+        let good = tx(&l, &k, h, at(h));
+        l.apply_tx(&good).unwrap();
+        assert!(l.leader_chain(&me).is_some());
+        assert_eq!(l.catch_up_due(&me), None);
+        assert_eq!(refused(&l, good), Error::LeaderChain("already shown"));
+        // A later element is still worth nothing before its height.
+        l.height = 2 * gap;
+        assert!(l.leader_chain(&me).is_none());
     }
 }
