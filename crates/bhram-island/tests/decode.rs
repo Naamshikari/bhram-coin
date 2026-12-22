@@ -18,7 +18,7 @@ fn same<T: Decode + Encode>(b: &[u8]) -> bool {
         Err(_) => false,
     }
 }
-fn read_all(b: &[u8]) -> usize {
+fn read_all(b: &[u8], key: &Key) -> usize {
     let mut n = [
         same::<Message>(b),
         same::<Certificate>(b),
@@ -45,13 +45,15 @@ fn read_all(b: &[u8]) -> usize {
         }
     }
     let _ = bhram_island::payer::Purse::open(G, b, 1);
-    let _ = bhram_island::keeper::Keeper::open(G, Hash32::ZERO, 0, b, 1, key_of(&Key::keeper(0)));
+    let _ = bhram_island::keeper::Keeper::open(G, Hash32::ZERO, 0, b, 1, key_of(key));
     n
 }
 
 #[test]
 fn hostile_bytes() {
     let mut w = World::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), 100, 0);
+    // Made once: a new key pair takes a tenth of a second.
+    let key = Key::keeper(0);
     let a = Key::toy(20);
     w.fund(a.id(), 1_000);
     let l = w.lock(&a, bhr(5), false, DAY).unwrap();
@@ -85,7 +87,7 @@ fn hostile_bytes() {
         .body(),
         log.bytes,
     ];
-    let good = seeds.iter().filter(|b| read_all(b) > 0).count();
+    let good = seeds.iter().filter(|b| read_all(b, &key) > 0).count();
     assert_eq!(good, seeds.len() - 1, "all but the log are messages");
     let rounds: usize = std::env::var("ISLAND_FUZZ")
         .ok()
@@ -115,7 +117,7 @@ fn hostile_bytes() {
                 }
             }
         }
-        decoded += read_all(&b);
+        decoded += read_all(&b, &key);
     }
     println!("{rounds} changed inputs, {decoded} still decoded");
 }
