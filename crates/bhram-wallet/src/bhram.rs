@@ -50,12 +50,10 @@ pub(crate) fn lock_of(note: &NoteFact) -> Result<Option<Lock>> {
         .ok_or(WalletError::BadNode("a lock that cannot be read".into()))).transpose()
 }
 
-/// Period an allowance is in, and what can still be taken in it.
-fn allowance_now(lock: &Lock, now_ms: u64) -> Option<(u64, u64)> {
-    let Lock::Allowance { limit, period_ms, start_ms, period, spent, .. } = lock else { return None };
-    let p = now_ms.checked_sub(*start_ms)?.checked_div(*period_ms)?;
-    let used = if p == *period { spent.micro() } else if p > *period { 0 } else { return None };
-    Some((p, limit.micro().saturating_sub(used)))
+/// The note as the script gate sees it.
+fn gate_note(n: &NoteFact) -> Result<bhram_core::Note> {
+    let own = n.owner.as_deref().map(owner).transpose()?.unwrap_or(OwnerCommit::ZERO);
+    Ok(bhram_core::Note { id: NoteId(n.id.0), value: amount(n.value)?, owner: own, lock: lock_of(n)? })
 }
 
 impl Bhram {
@@ -79,10 +77,11 @@ impl Bhram {
             Lock::MultiKey { threshold, members } => LockView::MultiKey { needed: *threshold,
                 members: members.iter().map(|m| text(*m)).collect() },
             Lock::Allowance { spender, limit, period_ms, start_ms, revocable, .. } => {
-                let (p, left) = allowance_now(&l, now_ms).unwrap_or((0, 0));
-                let next = p.saturating_add(1).saturating_mul(*period_ms).saturating_add(*start_ms);
+                let p = now_ms.checked_sub(*start_ms).and_then(|e| e.checked_div(*period_ms));
+                let next = p.map_or(0, |p| p.saturating_add(1)).saturating_mul(*period_ms).saturating_add(*start_ms);
+                let left = gate_note(note).map(|n| bhram_script::drawable(&n, now_ms).micro()).unwrap_or(0);
                 LockView::Allowance { from: holder, to: text(*spender), limit: limit.micro(), period_ms: *period_ms,
-                    revocable: *revocable, available_now: left.min(note.value), next_period_ms: next }
+                    revocable: *revocable, available_now: left, next_period_ms: next }
             }
         }))
     }
@@ -139,8 +138,9 @@ impl Bhram {
                 let to = to.as_deref().map(owner).transpose()?.unwrap_or(me);
                 let (unlock, rest) = self.open(n, how, p.income, p.now_ms)?;
                 inputs.push(TxIn { note: NoteId(n.id.0), unlock });
-                outputs.push(plain(left(p.income)?, to)?);
+                // The gate wants what stays locked first.
                 outputs.extend(rest);
+                outputs.push(plain(left(p.income)?, to)?);
                 Payload::Transfer
             }
         };
@@ -151,25 +151,13 @@ impl Bhram {
     /// The unlock for the input, and what stays locked.
     fn open(&self, n: &NoteFact, how: &Unlock, taken: u64, now_ms: u64)
         -> Result<(bhram_core::Unlock, Option<TxOut>)> {
-        let lock = lock_of(n)?.ok_or(WalletError::Internal("no lock"))?;
         Ok(match how {
             Unlock::Key => (bhram_core::Unlock::Key, None),
             Unlock::Refund => (bhram_core::Unlock::Refund, None),
             Unlock::Claim { preimage } => (bhram_core::Unlock::Claim {
                 preimage: hex::decode(preimage).map_err(|_| WalletError::NotAllowed("the secret is not hex".into()))? }, None),
-            Unlock::Draw { .. } => {
-                let (now, left) = allowance_now(&lock, now_ms).ok_or(WalletError::NotAllowed("nothing can be taken yet".into()))?;
-                let Lock::Allowance { spender, limit, period_ms, start_ms, revocable, .. } = lock else {
-                    return Err(WalletError::NotAllowed("this is not an allowance".into()));
-                };
-                let rest = n.value.checked_sub(taken).ok_or(WalletError::Internal("over the note"))?;
-                let used = limit.micro().saturating_sub(left).checked_add(taken).ok_or(WalletError::Internal("used"))?;
-                let own = n.owner.as_deref().map(owner).transpose()?.ok_or(WalletError::Internal("no owner"))?;
-                let back = if rest == 0 { None } else { Some(TxOut { value: amount(rest)?, owner: own,
-                    lock: Some(Lock::Allowance { spender, limit, period_ms, start_ms, period: now,
-                        spent: amount(used)?, revocable }) }) };
-                (bhram_core::Unlock::Draw, back)
-            }
+            Unlock::Draw { .. } => (bhram_core::Unlock::Draw, bhram_script::draw(&gate_note(n)?, amount(taken)?, now_ms)
+                .map_err(|e| WalletError::NotAllowed(e.to_string()))?),
         })
     }
 
@@ -273,8 +261,8 @@ impl Protocol for Bhram {
             }
             (Lock::Allowance { spender, .. }, Unlock::Draw { amount }) => {
                 if *spender != me { return no("this allowance is for someone else"); }
-                let Some((_, left)) = allowance_now(&lock, now_ms) else { return no("nothing can be taken yet") };
-                if *amount == 0 || *amount > left.min(note.value) { return no("more than can be taken in this period"); }
+                let left = bhram_script::drawable(&gate_note(note)?, now_ms).micro();
+                if *amount == 0 || *amount > left { return no("more than can be taken in this period"); }
                 Ok(*amount)
             }
             (Lock::Allowance { revocable, .. }, Unlock::Key) => {
@@ -331,6 +319,13 @@ impl Protocol for Bhram {
         // Check our own work with the rules every node uses.
         tx.check(&self.genesis).map_err(core)?;
         let bring = if matches!(p.action, Action::Faucet { .. }) { 0 } else { p.income };
+        if let Some(n) = p.extra {
+            // A draw needs the note's owner; other locks compare with "me".
+            let mut g = gate_note(n)?;
+            if n.owner.is_none() { g.owner = k.commit(); }
+            bhram_script::check_spends(&tx, &[g], &bhram_script::BlockContext { height: 0, time_ms: p.now_ms })
+                .map_err(|e| WalletError::NotAllowed(e.to_string()))?;
+        }
         let whole = p.extra.map_or(bring, |n| n.value);
         let value_in = p.notes.iter().try_fold(whole, |a, n| a.checked_add(n.value)).ok_or(WalletError::Internal("sum"))?;
         if value_in != tx.total_out().map_err(core)?.micro() { return Err(WalletError::Internal("the amounts do not add up")); }
@@ -426,9 +421,9 @@ mod tests {
         let a = Action::Release { note: n.id, how: draw(6_000), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 6_000, ..plan(&a, &[], 0) }).unwrap();
         let tx = Tx::from_bytes(&x.bytes).unwrap();
-        assert_eq!((tx.outputs[0].value.micro(), tx.outputs[1].value.micro()), (5_000, 44_000));
-        assert_eq!(text(tx.outputs[1].owner), other);
-        let rest = NoteFact { value: 44_000, lock: Some(hex::encode(tx.outputs[1].lock.as_ref().unwrap().to_bytes())), ..n.clone() };
+        assert_eq!((tx.outputs[1].value.micro(), tx.outputs[0].value.micro()), (5_000, 44_000));
+        assert_eq!(text(tx.outputs[0].owner), other);
+        let rest = NoteFact { value: 44_000, lock: Some(hex::encode(tx.outputs[0].lock.as_ref().unwrap().to_bytes())), ..n.clone() };
         assert!(b.release(&me, &rest, &draw(4_001), NOW).is_err());
         assert_eq!(b.release(&me, &rest, &draw(4_000), NOW), Ok(4_000));
         assert_eq!(b.release(&me, &rest, &draw(10_000), NOW + 60_000), Ok(10_000));
