@@ -18,6 +18,7 @@ fn a_recovered_wallet_keeps_its_contracts_and_assets() {
     let (new, ben) = (key(3, 0), key(3, 1));
     w.c.fund(&old, 1);
     w.c.fund(&new, 1);
+    w.c.fund(&ben, 1);
     let p = w.publish(&old, &example("loyalty"));
     let id = w.start(&[&old], M, create(&p, vec![], &[], vec![k(&old)]));
     let points = asset_id(&id, 0);
@@ -54,11 +55,12 @@ fn a_recovered_wallet_keeps_its_contracts_and_assets() {
         w.wait(DAY);
     }
 
-    // Now the other way round. A thief with the old key gets nothing.
+    // Now the other way round. A thief with the old key cannot spend the
+    // old notes, and with money of their own cannot use the old rights.
     let mut stolen = issue(&ben);
-    stolen.fee = Some(MIN_FEE_MICRO * 10);
-    let bad = w.run_tx(&[&old], stolen);
-    w.refused_tx(&bad, "NotOwner");
+    stolen.fee = Some(100_000);
+    w.refused(&[&old], stolen.clone(), "NotSigned");
+    w.refused(&[&ben, &old], stolen, "NotOwner");
     // A payment to the old address is the new owner's: it lands in the
     // purse and a guarantee counts it.
     let mut own = issue(&old);
@@ -90,7 +92,7 @@ fn a_recovered_wallet_keeps_its_contracts_and_assets() {
         send.clone()
     };
     w.refused(&[&new], said(&new, 149), "more than the 149");
-    w.refused(&[&old], said(&old, 150), "NotOwner");
+    w.refused(&[&ben, &old], said(&old, 150), "NotOwner");
     // Old and new name are one person: two promises for it are one too many.
     let mut both = said(&new, 150);
     let again = guarantee(&old, vec![], vec![]);

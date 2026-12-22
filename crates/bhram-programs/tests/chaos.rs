@@ -148,7 +148,9 @@ fn broken_bodies_are_refused_without_a_crash() {
     let Payload::Module { kind, body } = good.payload.clone() else {
         panic!()
     };
-    let note = w.c.ledger.notes_of(&ana.commit())[0].clone();
+    // The largest: which one comes first depends on their hashes.
+    let mine = w.c.ledger.notes_of(&ana.commit());
+    let note = mine.into_iter().max_by_key(|n| n.value).unwrap();
     let send = |kind: u8, body: Vec<u8>, absorb: u64| {
         let fee = M;
         let left = note.value.micro() - absorb - fee;

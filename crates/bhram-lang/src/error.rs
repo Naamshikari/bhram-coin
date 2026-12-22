@@ -24,6 +24,13 @@ impl Error {
             help: None,
         }
     }
+    /// The same, unless something more to the point was said already.
+    pub(crate) fn or_help(self, help: impl Into<String>) -> Self {
+        match self.help {
+            Some(_) => self,
+            None => self.help(help),
+        }
+    }
     pub fn help(mut self, h: impl Into<String>) -> Self {
         self.help = Some(h.into());
         self

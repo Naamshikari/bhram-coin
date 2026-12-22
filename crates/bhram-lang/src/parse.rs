@@ -412,7 +412,7 @@ impl<'s> Parser<'s> {
                     };
                     c.actions.push(self.action(name)?);
                 }
-                _ => return Err(self.expected("a part of the contract").help(
+                _ => return Err(self.expected("a part of the contract").or_help(
                     "asset, const, enum, struct, terms, state, map, holds, invariant, upgrade, fn, create, action or `}`",
                 )),
             }
@@ -919,7 +919,7 @@ impl<'s> Parser<'s> {
                 _ => {
                     return Err(self
                         .expected("a test step")
-                        .help("let, wait, create, call, fails or expect"))
+                        .or_help("let, wait, create, call, fails or expect"))
                 }
             };
             self.sign(";")?;

@@ -101,6 +101,8 @@ fn mistakes_are_shown_where_they_are() {
     let src = src.replace("signd(1)", "1 == 2");
     std::fs::write(d.0.join("c.bhs"), &src).unwrap();
     d.bad(&["test", "c.bhs"], "1 failed");
+    d.good(&["format", "c.bhs", "--check"], "");
+    std::fs::write(d.0.join("c.bhs"), src.replace("1 == 2", "1==2")).unwrap();
     d.bad(&["format", "c.bhs", "--check"], "not formatted");
     std::fs::write(
         d.0.join("d.bhs"),
