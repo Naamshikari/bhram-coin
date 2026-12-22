@@ -6,7 +6,7 @@ mod http;
 use bhram_core::hash::from_hex;
 use bhram_core::GenesisHash;
 use bhram_wallet::bhram::{secret_hash, Bhram, FAUCET_MICRO};
-use bhram_wallet::host::files::{Files, SystemClock};
+use bhram_wallet::host::files::{Files, MarkFile, SystemClock};
 use bhram_wallet::host::Node;
 use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
@@ -43,9 +43,10 @@ struct Args {
     /// Read passwords from this file, one per line in the order asked.
     #[arg(long, global = true)]
     password_file: Option<PathBuf>,
-    /// Island keepers only: a file that counts what the keeper has signed. It
-    /// must be in a place that no backup, sync or system restore touches, or
-    /// this keeper can be made to sign twice and lose its bond.
+    /// Island keepers only: count what the keeper has signed in this file and
+    /// not in the computer's security chip (TPM). It must be in a place that
+    /// no backup, sync or system restore touches, or this keeper can be made
+    /// to sign twice and lose its bond.
     #[arg(long, global = true, env = "BHRAM_COUNTER_FILE")]
     counter_file: Option<PathBuf>,
     /// Answer in JSON.
@@ -621,7 +622,11 @@ fn run(a: Args) -> Res<()> {
     let g = genesis(&a)?;
     let rules = Bhram::new(g);
     let network = rules.network().to_string();
-    let w = Wallet::new(Files::new(&a.dir).with_mark(a.counter_file.clone()), HttpChain::new(Http::new(&a.node, a.socks.as_deref()), g), rules, SystemClock);
+    let files = match &a.counter_file {
+        Some(f) => Files::new(&a.dir).with_mark(Box::new(MarkFile(f.clone()))),
+        None => Files::new(&a.dir),
+    };
+    let w = Wallet::new(files, HttpChain::new(Http::new(&a.node, a.socks.as_deref()), g), rules, SystemClock);
     let mut app = App { json: a.json, passwords, w, network };
     app.run(a.cmd)
 }

@@ -31,10 +31,10 @@ pub trait Storage {
     async fn swap(&self, slot: Slot, expect: Expect, new: &[u8])
         -> core::result::Result<Swap, StorageError>;
     /// A number in a place that no backup, folder sync or system restore
-    /// touches: a counter in the TPM or secure element, else the key store
-    /// marked "this device only". 0 before the first `set_mark`. None: this
-    /// device has no such place, and then it cannot be an island keeper: an
-    /// older copy of its journal would sign a second time.
+    /// touches: memory of the TPM or secure element. Any number before the
+    /// first `set_mark`. None: this device has no such place, and then it
+    /// cannot be an island keeper: an older copy of its journal would sign a
+    /// second time.
     async fn mark(&self) -> core::result::Result<Option<u64>, StorageError> { Ok(None) }
     async fn set_mark(&self, _n: u64) -> core::result::Result<(), StorageError> {
         Err(StorageError("this device has no place that a restore does not touch".into()))
@@ -64,13 +64,60 @@ pub mod files {
     use std::io::{self, Read, Write};
     use std::path::PathBuf;
 
-    /// `mark`: a file for [`Storage::mark`], if the person has a place for
-    /// it outside every backup.
-    pub struct Files { dir: PathBuf, mark: Option<PathBuf> }
+    /// A place for [`Storage::mark`].
+    pub trait Mark: Send {
+        fn get(&self) -> core::result::Result<u64, StorageError>;
+        fn set(&self, n: u64) -> core::result::Result<(), StorageError>;
+    }
+    /// The computer's security chip.
+    impl Mark for bhram_counter::Counter {
+        fn get(&self) -> core::result::Result<u64, StorageError> {
+            bhram_counter::Counter::get(self).map_err(|e| StorageError(e.to_string()))
+        }
+        fn set(&self, n: u64) -> core::result::Result<(), StorageError> {
+            bhram_counter::Counter::set(self, n).map_err(|e| StorageError(e.to_string()))
+        }
+    }
+    /// A file in a place that the person keeps out of every backup.
+    pub struct MarkFile(pub PathBuf);
+    impl Mark for MarkFile {
+        fn get(&self) -> core::result::Result<u64, StorageError> {
+            match fs::read_to_string(&self.0) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+                Err(e) => Err(StorageError(e.to_string())),
+                // Damaged is not zero.
+                Ok(t) => t.trim().parse().map_err(|_| StorageError("the counter file is damaged".into())),
+            }
+        }
+        fn set(&self, n: u64) -> core::result::Result<(), StorageError> {
+            let write = |p: &PathBuf| {
+                let tmp = p.with_extension("new");
+                let mut f = Files::private(&tmp)?;
+                f.write_all(n.to_string().as_bytes())?;
+                f.sync_all()?;
+                drop(f);
+                fs::rename(&tmp, p)?;
+                #[cfg(unix)]
+                if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { File::open(d)?.sync_all()?; }
+                Ok::<_, io::Error>(())
+            };
+            write(&self.0).map_err(|e| StorageError(e.to_string()))
+        }
+    }
+
+    /// The counter's file beside the wallet; only says where in the chip.
+    const COUNTER: &str = "keeper-counter.json";
+
+    pub struct Files { dir: PathBuf, mark: Box<dyn Mark> }
 
     impl Files {
-        pub fn new(dir: impl Into<PathBuf>) -> Self { Self { dir: dir.into(), mark: None } }
-        pub fn with_mark(mut self, file: Option<PathBuf>) -> Self { self.mark = file; self }
+        pub fn new(dir: impl Into<PathBuf>) -> Self {
+            let dir = dir.into();
+            let mark = Box::new(bhram_counter::Counter::new(dir.join(COUNTER)));
+            Self { dir, mark }
+        }
+        /// Count somewhere else than in the security chip.
+        pub fn with_mark(mut self, mark: Box<dyn Mark>) -> Self { self.mark = mark; self }
         pub fn wallet_path(&self) -> PathBuf { self.path(Slot::Wallet) }
         fn path(&self, slot: Slot) -> PathBuf {
             self.dir.join(match slot { Slot::Wallet => "wallet.bhram", Slot::Guard => "guard.json", Slot::Phone => "phone.bhram",
@@ -129,30 +176,8 @@ pub mod files {
             -> core::result::Result<Swap, StorageError> {
             self.replace(slot, expect, new).map_err(|e| StorageError(e.to_string()))
         }
-        async fn mark(&self) -> core::result::Result<Option<u64>, StorageError> {
-            let Some(p) = &self.mark else { return Ok(None) };
-            match fs::read_to_string(p) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
-                Err(e) => Err(StorageError(e.to_string())),
-                // Damaged is not zero.
-                Ok(t) => t.trim().parse().map(Some).map_err(|_| StorageError("the counter file is damaged".into())),
-            }
-        }
-        async fn set_mark(&self, n: u64) -> core::result::Result<(), StorageError> {
-            let write = |p: &PathBuf| {
-                let tmp = p.with_extension("new");
-                let mut f = Self::private(&tmp)?;
-                f.write_all(n.to_string().as_bytes())?;
-                f.sync_all()?;
-                drop(f);
-                fs::rename(&tmp, p)?;
-                #[cfg(unix)]
-                if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { File::open(d)?.sync_all()?; }
-                Ok::<_, io::Error>(())
-            };
-            let p = self.mark.as_ref().ok_or_else(|| StorageError("no counter file was named".into()))?;
-            write(p).map_err(|e| StorageError(e.to_string()))
-        }
+        async fn mark(&self) -> core::result::Result<Option<u64>, StorageError> { self.mark.get().map(Some) }
+        async fn set_mark(&self, n: u64) -> core::result::Result<(), StorageError> { self.mark.set(n) }
     }
 
     pub struct SystemClock;

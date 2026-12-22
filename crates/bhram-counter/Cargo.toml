@@ -1,0 +1,24 @@
+[package]
+name = "bhram-counter"
+description = "One number in the computer's security chip, where no backup or restore reaches it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# As the workspace, except for the calls into Windows in src/windows.rs.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+getrandom = "=0.4.4"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_TpmBaseServices"] }
+
+[dev-dependencies]
+tempfile = "3"
