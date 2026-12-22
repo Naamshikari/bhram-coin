@@ -1,0 +1,67 @@
+[package]
+name = "bhram-privnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM wallet connections that hide the sender's internet address: Tor and Nym"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Tor inside the program (Arti). About 250 more crates.
+tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-proto", "dep:futures", "dep:rustls", "dep:async-trait"]
+# The Nym mixnet inside the program. About 400 more crates.
+nym = ["dep:nym-sdk", "dep:nym-client-core-gateways-storage", "dep:async-trait"]
+# For nodes: answer visitors that come through Tor or Nym.
+host = ["dep:axum", "dep:tower-service", "hyper/server"]
+
+[dependencies]
+arti-client = { version = "=0.49.0", default-features = false, features = ["compression", "onion-service-client", "onion-service-service", "rustls", "static-sqlite", "tokio", "vanguards"], optional = true }
+async-trait = { version = "0.1", optional = true }
+axum = { version = "0.8", default-features = false, features = ["tokio"], optional = true }
+bytes = "1"
+futures = { version = "0.3", optional = true }
+getrandom = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# Without "credentials" and "fs-storage": those bring a second SQLite,
+# which cannot be linked into one program with Arti's.
+nym-client-core-gateways-storage = { version = "=4.0.0", optional = true }
+nym-sdk = { version = "=4.0.0", default-features = false, features = ["stream", "tls-ring"], optional = true }
+# aws-lc-rs because it offers the hybrid post-quantum key exchange.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha3 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tor-cell = { version = "=0.49.0", optional = true }
+tor-hsservice = { version = "=0.49.0", optional = true }
+tor-proto = { version = "=0.49.0", optional = true }
+tor-rtcompat = { version = "=0.49.0", default-features = false, features = ["rustls", "tokio"], optional = true }
+tower-service = { version = "0.3", optional = true }
+tracing = "0.1"
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+seccompiler = "0.5"
+
+[[test]]
+name = "sealed"
+required-features = ["host"]
+
+[[test]]
+name = "tornet"
+required-features = ["host", "tor"]
+
+[[bin]]
+name = "bhram-route-check"
+required-features = ["host"]
