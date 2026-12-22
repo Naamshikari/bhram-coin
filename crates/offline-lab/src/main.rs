@@ -400,6 +400,42 @@ fn lora(runs: u64) {
     }
 }
 
+/// More echoes asked for in drawn circles: what honest people pay, and
+/// what a thief gets who has a quarter of the shops.
+fn strict(runs: u64) {
+    println!(
+        "\nMORE ECHOES IN DRAWN CIRCLES, {runs} days, {} raids. {HEAD}",
+        runs * 10
+    );
+    for (place, kind, radio) in [
+        ("market, phones", Kind::Market, PHONES),
+        ("city 30%, Wi-Fi", Kind::City, WIFI),
+        ("city 30%, LoRa low", Kind::City, LORA_LOW),
+    ] {
+        for (echoes, strict) in [(8, 2), (9, 4), (10, 6), (11, 8)] {
+            let set = Setup {
+                strict,
+                ..last(kind, radio)
+            };
+            line(&format!("{place}, {echoes} echoes"), &sum(set, 1_000, runs));
+            for part in [4, 3] {
+                let g = Gang {
+                    people: 10,
+                    liars: set.drawn / part,
+                    mute_warnings: true,
+                    hours: set.hours,
+                    planted: true,
+                };
+                let (m, b) = raids(set, Rule::Echo(0), &g, runs * 10);
+                println!(
+                    "    {} of {} planted, {:.1} in the circle, most {}: sold {:.2}, most {}, best gain {:+.0}",
+                    g.liars, set.drawn, m.crooks, b.crooks, m.sold, b.sold, b.net
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let runs: u64 = std::env::args()
         .nth(1)
@@ -427,6 +463,9 @@ fn main() {
     }
     if on("lora") {
         lora(runs);
+    }
+    if on("strict") {
+        strict(runs);
     }
     if on("price") {
         price(runs);

@@ -78,6 +78,9 @@ pub struct Setup {
     /// Notes are locked for a circle of twelve that the chain draws from
     /// this many neighbouring shops; 0: for the circles shops formed.
     pub drawn: usize,
+    /// Liars a drawn circle of twelve allows for: 2 asks for 8 echoes, 4
+    /// for 9, 6 for 10, 8 for 11.
+    pub strict: u32,
     /// Smallest circle whose notes a shop outside takes.
     pub least: u32,
 }
@@ -104,6 +107,7 @@ impl Setup {
             home_too: false,
             drawn: 0,
             least: 2,
+            strict: 2,
         }
     }
 }
@@ -331,7 +335,10 @@ impl World {
             r.shuffle(&mut members);
             members.truncate(MAX_CIRCLE);
             self.circles.push(Circle {
-                s: allowance(members.len()),
+                s: match members.len() {
+                    MAX_CIRCLE => self.set.strict,
+                    n => allowance(n),
+                },
                 members,
             });
             self.pools.push(pool.members);
