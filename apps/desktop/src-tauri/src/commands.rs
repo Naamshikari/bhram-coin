@@ -195,6 +195,47 @@ pub fn faucet(s: St<'_>) -> Answer<Payment> {
     on(&s, |c| c.desk.faucet(crate::link::FAUCET))
 }
 
+#[tauri::command(async)]
+pub fn island_look(s: St<'_>, number: String) -> Answer<Island> {
+    on(&s, move |c| c.desk.island_look(&number))
+}
+#[tauri::command(async)]
+pub fn island_approve(s: St<'_>, number: String, yes: bool) -> Answer<()> {
+    on(&s, move |c| c.desk.island_approve(&number, yes))
+}
+#[tauri::command(async)]
+pub fn island_key(s: St<'_>, fresh: bool) -> Answer<String> {
+    on(&s, move |c| c.desk.island_key(fresh))
+}
+#[tauri::command(async)]
+pub fn island_admit(s: St<'_>, seat: u8, key: String, owner: String) -> Answer<String> {
+    on(&s, move |c| c.desk.island_admit(seat, &key, &owner))
+}
+#[tauri::command(async)]
+pub fn island_sell(s: St<'_>, amount: String) -> Answer<Handover> {
+    on(&s, move |c| c.desk.island_sell(&amount))
+}
+#[tauri::command(async)]
+pub fn island_pay(s: St<'_>, text: String, note: Option<String>) -> Answer<Handover> {
+    on(&s, move |c| c.desk.island_pay(&text, note.as_deref()))
+}
+#[tauri::command(async)]
+pub fn island_meet(s: St<'_>, note: String) -> Answer<Handover> {
+    on(&s, move |c| c.desk.island_meet(&note))
+}
+#[tauri::command(async)]
+pub fn island_round(s: St<'_>, sale: String) -> Answer<IslandRound> {
+    on(&s, move |c| c.desk.island_round(&sale))
+}
+#[tauri::command(async)]
+pub fn island_accept(s: St<'_>, sale: String) -> Answer<()> {
+    on(&s, move |c| c.desk.island_accept(&sale))
+}
+#[tauri::command(async)]
+pub fn island_message(s: St<'_>, text: String) -> Answer<IslandStep> {
+    on(&s, move |c| c.desk.island_message(&text))
+}
+
 /// Look at a contract, or at published code, by its number.
 #[tauri::command(async)]
 pub fn program_look(s: St<'_>, number: String) -> Answer<ProgramView> {

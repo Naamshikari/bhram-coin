@@ -15,7 +15,7 @@ const STATE: Record<OfflineNote["state"], string> = { draft: "ready", bonded: "b
 const ROLE: Record<OfflineNote["role"], string> = { ready: "Yours to give", given: "Given", received: "Received" };
 
 /** One message to the other device: a picture when it fits, always a text. */
-function message(m: Handover): HTMLElement {
+export function message(m: Handover): HTMLElement {
   return h("div", { class: "message" },
     m.size ? h("div", { class: "qr" }, s("svg", { viewBox: `-3 -3 ${m.size + 6} ${m.size + 6}`, role: "img", "aria-label": "Message for the other device", "shape-rendering": "crispEdges" },
       s("path", { d: m.dark }))) : null,

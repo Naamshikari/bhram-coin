@@ -11,7 +11,7 @@ export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
   | "bonded" | "unbonded" | "withdrawn" | "reward" | "payout" | "locked"
   | "hidden" | "senthidden" | "gothidden" | "recovery" | "recoverystopped" | "collected" | "revealed" | "deposit" | "note"
-  | "published" | "contract" | "asset" | "other";
+  | "published" | "contract" | "asset" | "island" | "other";
 
 export interface Payment {
   id: string;
@@ -160,13 +160,71 @@ export interface OfflineStep {
   reply: Handover[];
 }
 
-export interface IslandView {
-  name: string;
-  balance: Micro;
-  keepers: number;
-  reachable: number;
-  /** Signatures a payment needs. */
-  needed: number;
+export interface Seat { seat: number; keeper: string; taken: boolean }
+/** Seven named keepers at a place without internet, as the chain has them. */
+export interface Island {
+  id: string;
+  bond: Micro;
+  cap: Micro;
+  locked: Micro;
+  feePpm: number;
+  seats: Seat[];
+  /** All seven are there. */
+  open: boolean;
+  /** The person said that these seven are known. */
+  approved: boolean;
+}
+export interface IslandNoteView {
+  id: string;
+  island: string;
+  amount: Micro;
+  bond: Micro;
+  state: "ready" | "given" | "closed";
+  bondedUntilMs: number;
+  usableUntilMs: number;
+  /** What nobody claimed is back then. */
+  backMs: number;
+}
+export interface IslandSale {
+  id: string;
+  amount: Micro;
+  /** "waiting" is not paid; "unknown": five keepers of an island never approved here. */
+  state: "open" | "waiting" | "final" | "bonded" | "unknown" | "copied" | "settling" | "paid" | "closed";
+  votes: number;
+  island: string | null;
+  atMs: number;
+  claimBeforeMs: number | null;
+  bondUntilMs: number | null;
+  endsMs: number | null;
+  copyProof: boolean;
+}
+export interface KeeperView {
+  key: string;
+  island: string | null;
+  seat: number | null;
+  /** Payments it signed. */
+  notes: number;
+  usedPermille: number;
+  bond: Micro | null;
+  earned: Micro | null;
+  slashed: boolean;
+  freeMs: number | null;
+}
+export interface IslandSide {
+  islands: Island[];
+  notes: IslandNoteView[];
+  sales: IslandSale[];
+  keeper: KeeperView | null;
+}
+export interface IslandRound {
+  seats: Seat[];
+  message: Handover;
+}
+export interface IslandStep {
+  step: "asked" | "sale" | "voted" | "conflict" | "noted";
+  amount: Micro | null;
+  sale: IslandSale | null;
+  reply: Handover | null;
 }
 
 export interface SafeView {
@@ -292,7 +350,7 @@ export interface View {
   ready: Ready;
   hidden: PrivateView | null;
   offline: OfflineView | null;
-  island: IslandView | null;
+  island: IslandSide | null;
   safe: SafeView | null;
   /** The vault's rules are on this network. */
   safeRules: boolean;
@@ -348,7 +406,16 @@ export type Act =
   | { do: "collect"; from: string }
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
+  | { do: "island"; act: IslandAct }
   | { do: "zone"; from: string; to: string; amount: string };
+
+export type IslandAct =
+  | { do: "open"; keepers: string; bond: string; cap: string; fee: string }
+  | { do: "join"; island: string; seat: number; approvals: string }
+  | { do: "leave" }
+  | { do: "collect" }
+  | { do: "lock"; island: string; amount: string; fallback: boolean; minutes: number }
+  | { do: "report"; sale: string };
 
 /** `values` as typed. The app adds what BHRAM Script needs around them. */
 export type ProgramAct =
@@ -415,6 +482,17 @@ export interface Commands {
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
+  island_look: { args: { number: string }; result: Island };
+  island_approve: { args: { number: string; yes: boolean }; result: null };
+  island_key: { args: { fresh: boolean }; result: string };
+  island_admit: { args: { seat: number; key: string; owner: string }; result: string };
+  island_sell: { args: { amount: string }; result: Handover };
+  /** Signing is paying. */
+  island_pay: { args: { text: string; note: string | null }; result: Handover };
+  island_meet: { args: { note: string }; result: Handover };
+  island_round: { args: { sale: string }; result: IslandRound };
+  island_accept: { args: { sale: string }; result: null };
+  island_message: { args: { text: string }; result: IslandStep };
   program_look: { args: { number: string }; result: ProgramView };
   code_look: { args: { number: string }; result: CodeView };
   /** A ready contract by name, or a file. null = the person closed the file window. */

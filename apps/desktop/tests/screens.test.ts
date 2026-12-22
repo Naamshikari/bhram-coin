@@ -196,6 +196,23 @@ test("a recovery shows whose wallet it is before anything is signed", () => open
   await press(p, "Start the seven days");
 }));
 
+test("on an island nothing is paid without a look at the amount, and strange keepers are not trusted", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Offline"); await press(p, "Island");
+  await p.getByText("Not paid yet: 3 of 5 keepers").waitFor();
+  await p.getByText("Not safe: five signed, but you never approved this island").waitFor();
+  await press(p, "Read a message");
+  await p.getByLabel("Message").fill("bhram-island-ask:AAAA");
+  await press(p, "Continue");
+  await p.getByRole("dialog").getByText("12.5").waitFor();
+  await p.getByRole("button", { name: "Pay", exact: true }).click();
+  await p.getByText("Show them this. It is the money.").waitFor();
+  await press(p, "Done");
+  await press(p, "Find an island");
+  await p.getByLabel("Island number").fill("15");
+  await press(p, "Look");
+  await p.getByText("One person can hold all seven seats").waitFor();
+}));
+
 test("a stopped private pool says so and offers no private payment", () => open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
   await go(p, "Shielded");
   await p.getByText("The private pool is stopped.").waitFor();

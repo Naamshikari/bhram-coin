@@ -245,7 +245,7 @@ impl Ready {
 pub const READY: Ready = Ready {
     private: true,
     offline: true,
-    island: false,
+    island: true,
     zones: false,
     budgets: true,
     safe: true,
@@ -416,6 +416,114 @@ pub struct AssetView {
     pub amount: String,
     pub issuer: Option<String>,
 }
+/// What this device has to do with islands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct IslandSide {
+    /// Approved by the person, or kept by this computer.
+    pub islands: Vec<Island>,
+    pub notes: Vec<IslandNoteView>,
+    pub sales: Vec<IslandSale>,
+    pub keeper: Option<KeeperView>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Seat {
+    pub seat: u8,
+    pub keeper: String,
+    pub taken: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Island {
+    pub id: String,
+    pub bond: Micro,
+    pub cap: Micro,
+    pub locked: Micro,
+    pub fee_ppm: u32,
+    pub seats: Vec<Seat>,
+    pub open: bool,
+    pub approved: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandNoteState {
+    Ready,
+    Given,
+    Closed,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandNoteView {
+    pub id: String,
+    pub island: String,
+    pub amount: Micro,
+    pub bond: Micro,
+    pub state: IslandNoteState,
+    pub bonded_until_ms: u64,
+    pub usable_until_ms: u64,
+    pub back_ms: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandSaleState {
+    Open,
+    Waiting,
+    Final,
+    Bonded,
+    Unknown,
+    Copied,
+    Settling,
+    Paid,
+    Closed,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandSale {
+    pub id: String,
+    pub amount: Micro,
+    pub state: IslandSaleState,
+    pub votes: usize,
+    pub island: Option<String>,
+    pub at_ms: u64,
+    pub claim_before_ms: Option<u64>,
+    pub bond_until_ms: Option<u64>,
+    pub ends_ms: Option<u64>,
+    pub copy_proof: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeeperView {
+    pub key: String,
+    pub island: Option<String>,
+    pub seat: Option<u8>,
+    pub notes: usize,
+    pub used_permille: u64,
+    pub bond: Option<Micro>,
+    pub earned: Option<Micro>,
+    pub slashed: bool,
+    pub free_ms: Option<u64>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct IslandRound {
+    pub seats: Vec<Seat>,
+    pub message: Handover,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandStepKind {
+    Asked,
+    Sale,
+    Voted,
+    Conflict,
+    Noted,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct IslandStep {
+    pub step: IslandStepKind,
+    pub amount: Option<Micro>,
+    pub sale: Option<IslandSale>,
+    pub reply: Option<Handover>,
+}
+
 /// The vault: savings that leave only after a wait.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -473,7 +581,7 @@ pub struct View {
     pub hidden: Option<PrivateView>,
     pub offline: Option<OfflineView>,
     // Filled by the crates that provide them; see `READY`.
-    pub island: Option<()>,
+    pub island: Option<IslandSide>,
     pub safe: Option<SafeView>,
     /// The vault's rules are on this network.
     pub safe_rules: bool,

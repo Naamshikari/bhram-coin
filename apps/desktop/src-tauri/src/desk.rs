@@ -15,6 +15,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[path = "desk_offline.rs"]
 mod offline_side;
+#[path = "desk_island.rs"]
+mod island_side;
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -47,6 +49,7 @@ pub enum Act {
     Collect { from: String },
     StopRecovery,
     Program { act: ProgramAct },
+    Island { act: IslandAct },
     /// Publish the vault's rules, once for the whole network.
     SafeRules,
     SafeIn { amount: String, recovery: String },
@@ -54,6 +57,18 @@ pub enum Act {
     SafeFinish,
     SafeKeep,
     SafeStop,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum IslandAct {
+    /// `keepers`: seven keys with spaces between them; `fee` in percent.
+    Open { keepers: String, bond: String, cap: String, fee: String },
+    Join { island: String, seat: u8, approvals: String },
+    Leave,
+    Collect,
+    Lock { island: String, amount: String, fallback: bool, minutes: u32 },
+    Report { sale: String },
 }
 
 /// `code` and `program` are numbers; `values` are written as in BHRAM
@@ -87,6 +102,11 @@ pub struct Desk<C> {
     /// As of the last look at the chain or at this device's notes.
     offline: Option<OfflineView>,
     account: Option<bhram_wallet::offline::OfflineAccount>,
+    islands: Vec<Island>,
+    islands_at: Option<u64>,
+    island_notes: Vec<IslandNoteView>,
+    island_sales: Vec<IslandSale>,
+    keeper: Option<KeeperView>,
     /// Contracts as last proven, at this height, and published code.
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
@@ -140,6 +160,7 @@ fn id(text: &str) -> Answer<Id> {
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
         Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
+            islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             no_vault: Default::default(), opened: None }
     }
 
@@ -261,6 +282,11 @@ impl<C: Chain> Desk<C> {
         self.vault = None;
         self.vault_rules = false;
         self.no_vault.clear();
+        self.islands = Vec::new();
+        self.islands_at = None;
+        self.island_notes = Vec::new();
+        self.island_sales = Vec::new();
+        self.keeper = None;
         self.opened = None;
         self.wallet.lock();
         self.fresh = None;
@@ -404,6 +430,7 @@ impl<C: Chain> Desk<C> {
             Act::Collect { from } => Action::Collect { from: self.recipient(from)?.address },
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
+            Act::Island { act } => self.island_action(act)?,
             Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish | Act::SafeKeep | Act::SafeStop => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
@@ -484,6 +511,7 @@ impl<C: Chain> Desk<C> {
         self.recovery_problem = report.recovery_error;
         self.offline_sync();
         self.programs_sync(report.height);
+        self.island_sync(report.height);
         Ok(())
     }
 
@@ -698,6 +726,7 @@ impl<C: Chain> Desk<C> {
         v.locks = self.locks(&info.address);
         v.budgets = self.budgets(&info.address);
         self.programs_show(v);
+        v.island = Some(self.island_show());
         let now = SystemClock.now_ms();
         let positions = self.wallet.positions().unwrap_or_default();
         let of = |k: PositionKind| positions.iter().filter(move |p| p.kind == k);
