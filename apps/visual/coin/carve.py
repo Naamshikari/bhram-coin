@@ -36,14 +36,15 @@ def carve(n):
         t = 1 - np.abs(r.x - x) / w - np.abs(r.y - y) / h; q = (z + rise * t) * r.k; m = (t > 0) & (q > r.h); r.h[m] = q[m]; r.mark[m] = TRIM
 
     # ---- wings, lowest of all
+    dn = lambda y: 532 + (y - 462) * .92                             # the wing stands below the pyramids
     for s in (-1, 1):
-        J = (300, 462); tips = [(446, 512), (536, 616), (566, 742), (528, 878), (436, 986)]; fingers = []
+        J = (300, 532); tips = [(x, dn(y)) for x, y in ((446, 512), (536, 616), (566, 742), (528, 878), (436, 986))]; fingers = []
         for i, t in enumerate(tips):
             a = (J[0] - 2 * i, J[1] + 6 * i); mid = (a[0] + (t[0] - a[0]) * .46 + (26 - 9 * i), a[1] + (t[1] - a[1]) * .46 - 26 + 3 * i); fingers.append(spline([a, mid, t], 4))
-        fingers.append(spline([(250, 520), (285, 700), (318, 900)], 4)); hem = []
-        for a, b in zip(fingers[:-1], fingers[1:]): m = (a[-1] + b[-1]) / 2; c = np.array([300., 640.]); hem += [tuple(a[-1]), tuple(m + (c - m) * .24)]
-        out = [(200, 520), (258, 470), J] + [tuple(q) for q in fingers[0][8::10]]; edge = spline(hem + [(318, 900)], 3); poly = np.vstack([out, edge, [(250, 760), (200, 620)]]); poly[:, 0] = AX + s * poly[:, 0]
-        m = r.mask(poly, False); z = body([(s * 300, 470, 16), (s * 440, 520, 13), (s * 560, 740, 11), (s * 430, 980, 11), (s * 260, 700, 20), (s * 330, 850, 17)]); F = np.zeros_like(r.h)
+        fingers.append(spline([(250, 585), (285, 750), (318, 935)], 4)); hem = []
+        for a, b in zip(fingers[:-1], fingers[1:]): m = (a[-1] + b[-1]) / 2; c = np.array([300., 696.]); hem += [tuple(a[-1]), tuple(m + (c - m) * .24)]
+        out = [(200, 590), (258, 540), J] + [tuple(q) for q in fingers[0][8::10]]; edge = spline(hem + [(318, 935)], 3); poly = np.vstack([out, edge, [(250, 806), (200, 677)]]); poly[:, 0] = AX + s * poly[:, 0]
+        m = r.mask(poly, False); z = body([(s * 300, 539, 16), (s * 440, 585, 13), (s * 560, 788, 11), (s * 430, 1008, 11), (s * 260, 751, 20), (s * 330, 889, 17)]); F = np.zeros_like(r.h)
         for k in range(5):                                          # between two bones the skin hangs in slack folds that start at the wrist
             a, b = fingers[k], fingers[k + 1]; u = np.linspace(0, 1, 9)
             for g, hh in ((.20, 4.2), (.40, 6.0), (.62, 5.2), (.82, 3.8)):
@@ -53,7 +54,7 @@ def carve(n):
         B = lambda p, mk=BONE: r.tube([(AX + s * x, y, zz, q) for x, y, zz, q in p], .9, mk)
         for i, a in enumerate(fingers[:5]):
             t = np.linspace(0, 1, 40); u = np.linspace(0, 1, len(a)); B([(np.interp(q, u, a[:, 0]), np.interp(q, u, a[:, 1]), 22 - 8 * q, 7.4 * (1 - q) ** .7 + 1.4 + 2.4 * np.exp(-((q - .46) / .045) ** 2)) for q in t])
-        B([(196, 540, 18, 12), (244, 484, 23, 10), (285, 464, 26, 9), (302, 462, 26, 11)]); B([(302, 462, 27, 10), (311, 442, 28, 6.6), (305, 422, 27, 3.8), (291, 408, 24, .8)])
+        B([(196, 610, 18, 12), (244, 554, 23, 10), (285, 534, 26, 9), (302, 532, 26, 11)]); B([(302, 532, 27, 10), (311, 512, 28, 6.6), (305, 492, 27, 3.8), (291, 478, 24, .8)])
 
     # ---- the robe under everything: pleats that open towards the foot
     m = r.mask([(AX - 60, 540), (AX + 60, 540), (AX + 90, 1100), (AX + 190, 1290), (AX + 216, 1448), (AX + 198, 1462), (AX + 176, 1456), (AX + 150, 1470), (AX - 150, 1470), (AX - 176, 1456), (AX - 198, 1462), (AX - 216, 1448), (AX - 190, 1290), (AX - 90, 1100)], False)

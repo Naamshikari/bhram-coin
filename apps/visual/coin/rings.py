@@ -82,9 +82,9 @@ def build():
     lay(m, .0030, .0110)
     m = canvas(); r = (R2[0] + R2[1]) / 2; n = len(RING)
     for i, (_, f) in enumerate(RING):
-        t = math.pi / 2 - (i + .5) / n * math.tau; x, y = r * math.cos(t), r * math.sin(t); put(m, place(f(), x, y, .0660, t - math.pi / 2))
-        t = math.pi / 2 - i / n * math.tau                          # between two signs: a drop, a point, a drop
-        for dr, z in ((.030, .0085), (0, .013), (-.030, .0085)): x, y = (r + dr) * math.cos(t), (r + dr) * math.sin(t); put(m, place([area([(0, 1), (.5, 0), (0, -1), (-.5, 0)])], x, y, z, t - math.pi / 2))
+        t = math.pi / 2 - (i + .5) / n * math.tau; x, y = r * math.cos(t), r * math.sin(t); put(m, place(f(), x, y, .0695, t - math.pi / 2))
+        t = math.pi / 2 - i / n * math.tau                          # between two signs one diamond, as on the robe
+        for dr, z in ((0, .0135),): x, y = (r + dr) * math.cos(t), (r + dr) * math.sin(t); put(m, place([area([(0, 1), (.5, 0), (0, -1), (-.5, 0)])], x, y, z, t - math.pi / 2))
     lay(m, .0030, .0115)
     m = canvas(); ro = R3[1] - .0085
     for i in range(369):
@@ -104,8 +104,8 @@ def build():
     return H, raised
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"
 WORDS = "/home/claude/coinwork/Mona-Sans-BoldWide.ttf"
-GIZA, EYE = (-.292, .425, .122), (.292, .425, .122)       # beside the hood
-MEDALS = [(-.372, -.530, .128, "atom"), (.372, -.530, .128, "black hole")]
+GIZA, EYE = (-.285, .445, .114), (.280, .457, .112)       # beside the hood
+MEDALS = [(-.408, -.548, .128, "atom"), (.408, -.548, .128, "black hole")]
 def medals():
     """Two fixed discs that hold the rings down: height, how raised, where."""
     H = np.full((N, N), -9., np.float32); raised = np.zeros((N, N), np.float32); m = canvas()

@@ -161,3 +161,53 @@ void trace(const f *h, const f *mark, int n, const f *cam, const f *lights, int 
   }
   for (int l = 0; l < 3; l++) free(F.up[l]);
 }
+
+/* ---- metal -------------------------------------------------------------- */
+/* boxes: count of (direction xyz, half width, half height, softness, r g b): soft boxes of light far away, on black */
+static V sky_of(const f *B, int nb, V d) {
+  V c = {0, 0, 0};
+  for (int i = 0; i < nb; i++, B += 9) {
+    V a = v(B[0], B[1], B[2]), e1, e2; f w = dot(d, a); if (w <= .02f) continue; e1 = unit(cross(v(0, 0, 1), a)); e2 = cross(a, e1);
+    f x = fabsf(dot(d, e1) / w), y = fabsf(dot(d, e2) / w), s = B[5]; f k = (.5f - .5f * tanhf((x - B[3]) / s * 1.6f)) * (.5f - .5f * tanhf((y - B[4]) / s * 1.6f)); c = add(c, mul(v(B[6], B[7], B[8]), k));
+  }
+  return c;
+}
+/* light reflected by a clear skin of 'nm' nanometres on metal, for three colours; c is the cosine of the angle */
+static V film_of(f nm, f c) {
+  f n = 2.35f, ct = sqrtf(1 - (1 - c * c) / (n * n)), r1 = (c - n * ct) / (c + n * ct), r2 = .62f, L[3] = {618, 540, 452}, o[3];
+  for (int i = 0; i < 3; i++) { f k = cosf(12.566371f * n * nm * ct / L[i]) * 2 * r1 * r2; o[i] = (r1 * r1 + r2 * r2 + k) / (1 + r1 * r1 * r2 * r2 + k); } return v(o[0], o[1], o[2]);
+}
+/* skin: 6 bytes a pixel: f0 r g b, roughness, film (unit 5 nm, 0 none), light given off. body: diffuse share of f0. */
+void metal(const f *h, const f *mark, const uint8_t *skin, int n, const f *cam, const f *boxes, int nb, const f *glow, f body, f *rgb, int w, int H, int spp, uint32_t seed) {
+  Field F = {n}; F.h = h; F.top = -1e9f;
+  for (size_t i = 0; i < (size_t)n * n; i++) F.top = MAX(F.top, h[i]);
+  for (int l = 0; l < 3; l++) {
+    int c = CELL[l], m = F.m[l] = n / c + 1; F.up[l] = malloc((size_t)m * m * sizeof(f)); for (int i = 0; i < m * m; i++) F.up[l][i] = -1e9f;
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { f z = h[(size_t)y * n + x]; for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) { int i = MAX(0, x - a) / c, j = MAX(0, y - b) / c; f *q = F.up[l] + (size_t)j * m + i; if (z > *q) *q = z; } }
+  }
+  V eye = v(cam[0], cam[1], cam[2]), aim = v(cam[3], cam[4], cam[5]), fw = unit(add(aim, mul(eye, -1))), rt = unit(cross(v(cam[6], cam[7], cam[8]), fw)), up = cross(fw, rt); f half = cam[9];
+#pragma omp parallel for schedule(dynamic, 4)
+  for (int j = 0; j < H; j++) for (int i = 0; i < w; i++) {
+    uint32_t s = (uint32_t)(i * 73856093u ^ j * 19349663u ^ seed * 83492791u) | 1; for (int k = 0; k < 4; k++) rnd(&s); V sum = {0, 0, 0};
+    for (int q = 0; q < spp; q++) {
+      f u = ((i + rnd(&s)) / w - .5f) * 2, t = (.5f - (j + rnd(&s)) / H) * 2 * H / w; V o, d, tr = {1, 1, 1}, c = {0, 0, 0};
+      if (half < 0) { o = add(eye, add(mul(rt, -u * half), mul(up, -t * half))); d = fw; } else { o = eye; d = unit(add(fw, add(mul(rt, u * half), mul(up, t * half)))); }
+      for (int b = 0; b < 4; b++) {
+        V p; if (!march(&F, o, d, 1e6f, &p)) { if (b) { V e = sky_of(boxes, nb, d); c = add(c, v(e.x * tr.x, e.y * tr.y, e.z * tr.z)); } break; }
+        int mx = MIN(n - 1, MAX(0, (int)(p.x + .5f))), my = MIN(n - 1, MAX(0, (int)(p.y + .5f))); size_t at = (size_t)my * n + mx; if (mark[at] < .5f || mark[at] > 9.5f) break;
+        const uint8_t *S = skin + at * 6; f e = S[5] / 255.f; e = e * e * (b ? 2.2f : 1); c = add(c, v(glow[0] * e * tr.x, glow[1] * e * tr.y, glow[2] * e * tr.z));
+        V N = normal(&F, p.x, p.y), Vv = mul(d, -1); if (dot(N, Vv) < .02f) N = unit(add(N, mul(Vv, .04f - dot(N, Vv)))); f nv = MAX(.02f, dot(N, Vv)), g1 = 1 - nv; g1 = g1 * g1 * g1 * g1 * g1;
+        V f0 = v(S[0] / 255.f, S[1] / 255.f, S[2] / 255.f); f0 = v(f0.x * f0.x, f0.y * f0.y, f0.z * f0.z); if (S[4]) { V k = film_of(S[4] * 5.f, nv); f0 = v(f0.x * k.x, f0.y * k.y, f0.z * k.z); }
+        f sh = 1 - S[3] / 255.f; V fr = v(f0.x + MAX(sh, f0.x) * g1 - f0.x * g1, f0.y + MAX(sh, f0.y) * g1 - f0.y * g1, f0.z + MAX(sh, f0.z) * g1 - f0.z * g1); o = add(p, mul(N, .6f)); o.z += .1f;
+        V e1, e2; basis(N, &e1, &e2); f pick = rnd(&s);
+        if (pick < body) { f r = sqrtf(rnd(&s)), a = 6.2831853f * rnd(&s); d = unit(add(add(mul(e1, r * cosf(a)), mul(e2, r * sinf(a))), mul(N, sqrtf(MAX(0, 1 - r * r))))); tr = v(tr.x * f0.x, tr.y * f0.y, tr.z * f0.z); continue; }
+        f a = S[3] / 255.f; a = MAX(.03f, a * a); f x = dot(Vv, e1) * a, y = dot(Vv, e2) * a, z = nv; V vh = unit(v(x, y, z)); f l2 = vh.x * vh.x + vh.y * vh.y; V T1 = l2 > 1e-9f ? mul(v(-vh.y, vh.x, 0), 1 / sqrtf(l2)) : v(1, 0, 0), T2 = cross(vh, T1);
+        f r = sqrtf(rnd(&s)), ph = 6.2831853f * rnd(&s), t1 = r * cosf(ph), t2 = r * sinf(ph), k = .5f * (1 + vh.z); t2 = (1 - k) * sqrtf(MAX(0, 1 - t1 * t1)) + k * t2; V nh = add(add(mul(T1, t1), mul(T2, t2)), mul(vh, sqrtf(MAX(0, 1 - t1 * t1 - t2 * t2)))); nh = unit(v(a * nh.x, a * nh.y, MAX(1e-5f, nh.z)));
+        V M = add(add(mul(e1, nh.x), mul(e2, nh.y)), mul(N, nh.z)); f vm = dot(Vv, M); V L = add(mul(M, 2 * vm), mul(Vv, -1)); f nl = dot(N, L); if (nl <= 0) break; f G = 2 * nl / (nl + sqrtf(a * a + (1 - a * a) * nl * nl)); tr = v(tr.x * fr.x * G, tr.y * fr.y * G, tr.z * fr.z * G); d = L;
+      }
+      f m = MAX(c.x, MAX(c.y, c.z)); if (m > 12) c = mul(c, 12 / m); sum = add(sum, c);
+    }
+    f *c = rgb + ((size_t)j * w + i) * 3; c[0] = sum.x / spp; c[1] = sum.y / spp; c[2] = sum.z / spp;
+  }
+  for (int l = 0; l < 3; l++) free(F.up[l]);
+}
