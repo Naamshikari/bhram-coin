@@ -17,9 +17,9 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 11 | Wallet keys Ed25519 + ML-DSA-87, SLH-DSA backup, 7-day cancellable recovery | core, wallet | building | |
 | 12 | 24 words, encrypted file, split backup, light client | wallet | built | |
 | 13 | Agent budgets | script, wallet | built | |
-| 14 | Private pool: shield, transfer, unshield, turnstile | private | building | design check found no break; margin being raised (P1) |
+| 14 | Private pool: shield, transfer, unshield, turnstile | private | built | design check found no break; 101.8 proven bits by the 2020 bound, proof 158 KB, 1.5 s and 288 MB; ledger test open until the new core is in |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | open | specification and 66 vectors exist (private 86cbec8) |
+| 16 | Second independent proof verifier | verify2 | building | from the specification at private 9a37cc5 only |
 | 17 | Proof compression per epoch | fold | building | |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
