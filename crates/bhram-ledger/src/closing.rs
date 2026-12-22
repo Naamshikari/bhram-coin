@@ -164,7 +164,7 @@ impl Ledger {
         })
     }
 
-    /// Voting validators with real money behind them.
+    /// Voting validators with real money behind them, or starters.
     fn bonded_members(&self) -> usize {
         self.last_set
             .members()
@@ -283,9 +283,11 @@ impl Ledger {
     /// Enough of its own at stake to count, for a seat and for how much
     /// of the pool is paid.
     fn has_bond(&self, v: &Validator) -> bool {
-        // While the minimum is 0 a starter counts without any.
+        // A starter counts without any while the start lasts. Asking it for
+        // a bond once the minimum rises would end the emission: nobody
+        // counts, so nothing is paid, so nobody can ever save one.
         if v.founding && self.starting() {
-            return v.bond >= self.min_bond;
+            return true;
         }
         let grace =
             self.raised_ms > 0 && self.time_ms < self.raised_ms.saturating_add(RAISE_GRACE_MS);
