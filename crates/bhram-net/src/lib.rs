@@ -787,7 +787,7 @@ async fn accept_loop(net: Arc<Shared>, carrier: Arc<dyn Transport>) {
             let now = Instant::now();
             net.lock().banned_ips.get(&a.ip()).is_some_and(|t| *t > now)
         });
-        if banned || busy >= MAX_HANDSHAKES {
+        if banned || busy >= MAX_HANDSHAKES || net.cfg.max_inbound == 0 {
             knock.ignore();
             continue;
         }
@@ -990,7 +990,8 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
         Ok(q) => q,
         Err(code) => {
             link.close(code, b"");
-            if code != CLOSE_DUPLICATE {
+            // That we have no room for its call says nothing about ours.
+            if !inbound && code != CLOSE_DUPLICATE {
                 net.lock().book.failed(&id);
             }
             return;
@@ -1021,7 +1022,7 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
             s.peers.remove(&id);
         }
         // Accepting and hanging up at once is not success.
-        if started.elapsed() < Duration::from_secs(5) {
+        if !inbound && started.elapsed() < Duration::from_secs(5) {
             s.book.failed(&id);
         }
     }
