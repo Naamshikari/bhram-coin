@@ -389,3 +389,27 @@ impl WalletTree {
         Some(path)
     }
 }
+
+#[test]
+fn a_stop_holds_for_its_version_only() {
+    let mut store = MemoryStore::default();
+    let tx = a_tx(SHIELD, &a_body(1, [1, 2], 0, empty()[DEPTH], 5), 0, 10_000);
+    check(&store, &tx).unwrap();
+    stop(&mut store, 7, TxHash([9; 32]), Accepted::Second).unwrap();
+    let record = stopped(&store).unwrap().unwrap();
+    assert_eq!(Stop::from_bytes(&record.to_bytes()), Ok(record));
+    assert_eq!(check(&store, &tx).unwrap_err(), PoolError::Stopped);
+    // Other modules may still pay in: no proof is involved.
+    on_block(&mut store).unwrap();
+    deposit_public(&mut store, &[3; 32], amount(5), &[4; 24]).unwrap();
+    // The corrected program.
+    let old = Stop {
+        version: VERSION - 1,
+        ..record
+    };
+    store.put(stop_key(), old.to_bytes()).unwrap();
+    assert_eq!(stopped(&store), Ok(None));
+    check(&store, &tx).unwrap();
+    store.put(stop_key(), vec![1]).unwrap();
+    assert_eq!(check(&store, &tx).unwrap_err(), PoolError::State);
+}

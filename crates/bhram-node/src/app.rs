@@ -11,6 +11,7 @@ use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
 use std::result::Result;
 use bhram_ledger::{Ledger, Parent, PayoutReason, Receipt, ValidatorSet};
+use bhram_private::module::is_disagreement;
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -220,6 +221,9 @@ impl App for NodeApp {
             // Some only did not fit this block (a per-block limit): they
             // stay. Those that fail on their own are refused for good.
             let alone = candidates.iter().find(|t| t.hash() == hash);
+            if let Some(t) = alone.filter(|_| is_disagreement(&why)) {
+                self.shared.dispute(t);
+            }
             if alone.is_none_or(|t| self.ledger.check_tx(t).is_err()) {
                 self.shared.refuse(&hash, why.to_string());
             }
@@ -241,6 +245,12 @@ impl App for NodeApp {
             }
             Err(e) => {
                 tracing::info!(height = block.header.height, error = %e, "proposed block refused");
+                if is_disagreement(&e) {
+                    let differs = |t: &&Tx| self.ledger.check_tx(t).is_err_and(|e| is_disagreement(&e));
+                    for tx in block.txs.iter().filter(differs) {
+                        self.shared.dispute(tx);
+                    }
+                }
                 false
             }
         }

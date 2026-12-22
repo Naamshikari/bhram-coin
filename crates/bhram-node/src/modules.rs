@@ -5,7 +5,7 @@ use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
 use bhram_programs::Programs;
-use bhram_private::state::{meta_key, Meta};
+use bhram_private::state::{meta_key, stopped, Meta, Stop};
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
 use bhram_ledger::{Genesis, Ledger, Module, ModuleId, ModuleVersion};
@@ -25,6 +25,24 @@ pub fn versions() -> Vec<ModuleVersion> {
 }
 pub fn new_ledger(g: &Genesis) -> bhram_ledger::Result<Ledger> {
     Ledger::genesis_with(g, all())
+}
+
+/// The record that stops the private pool, if there is one. Only the
+/// chain can stop it, so all nodes do so in the same block.
+pub fn pool_stop(l: &Ledger) -> Option<Stop> {
+    let store = l.module_store(ModuleId::PrivatePool)?;
+    stopped(store)
+        .inspect_err(|e| tracing::error!(error = %e, "the private pool's stop record is damaged"))
+        .ok()
+        .flatten()
+}
+pub fn tell_pool_stop(s: &Stop) {
+    tracing::error!(
+        height = s.height,
+        dispute = %s.dispute,
+        accepted = ?s.accepted,
+        "the private pool is stopped: its two verifiers disagree about a proof"
+    );
 }
 
 /// Index of what belongs to an offline account. The ledger's own keys

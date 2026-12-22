@@ -33,6 +33,7 @@ impl Api for Fake {
                 active: true,
                 silent_because: None,
             }),
+            private_pool_stopped: None,
         })
     }
     fn genesis(&self) -> ApiResult<Genesis> {

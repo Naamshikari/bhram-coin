@@ -76,7 +76,21 @@ api! {
         pub first_block: u64,
         pub pending_txs: u32,
         pub validator: Option<OwnValidator>,
+        /// Set while the private pool is stopped, at every node alike.
+        pub private_pool_stopped: Option<PoolStop>,
     }
+    /// The two independent checkers of private proofs disagreed about
+    /// one. Nothing goes in or out of the pool until that is settled;
+    /// the money in it stays where it is.
+    pub struct PoolStop {
+        pub height: u64,
+        /// The transaction with the disputed proof.
+        pub dispute: String,
+        /// The checker that accepted it, while the other refused.
+        pub accepted: Checker,
+    }
+    #[derive(Copy)]
+    pub enum Checker { First, Second }
     pub struct OwnValidator {
         pub key: String,
         /// In the set that decides the next block.
@@ -512,7 +526,7 @@ pub fn typescript() -> String {
         out.push('\n');
     )* } }
     emit!(
-        TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
+        TxState, Health, Status, OwnValidator, PoolStop, Checker, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, TryRun, AssetChange, Tried,

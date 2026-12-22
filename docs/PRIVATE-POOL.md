@@ -23,7 +23,7 @@ Every transaction spends two notes and makes two (missing ones are dummies worth
 
 1. each spent note's commitment opens to an owner derived from a spend key and nullifier key the prover knows;
 2. each spent note is in the tree with the given root, or has value 0;
-3. each nullifier is the only possible one for that note;
+3. each nullifier is the only possible one for that note, if the note is worth more than 0 (for a note of value 0: PRIVATE-SPEC.md, section 9);
 4. every value is below 2^49 (the cap needs 48.4 bits);
 5. spent + entering = made + leaving + fee, over the integers.
 
@@ -88,6 +88,21 @@ The test `proves_and_verifies_with_at_least_100_proven_bits` fails if either of 
 - It is a classical number. No quantum attack on this structure is known beyond generic search, which can at best about halve the exponent. Commitments and tree have 256-bit digests.
 - Privacy needs, besides the masking, 32 random bytes per transaction. They are hashed together with a secret of the payer (the spending key; for a shield, the depositor's own) and with everything being paid. So if they are weak or repeat, an outsider still cannot test whom a shield paid, and two different payments never share a mask, a blinding or an encryption key. The same payment made twice with the same bytes is the same transaction.
 
+## Two verifiers
+
+Every proof is checked by two programs: Plonky3's verifier behind the rules of `proof.rs`, and `bhram-verify2`, written from PRIVATE-SPEC.md alone by someone who had seen neither. They share the BLAKE3 crate and nothing else. A payment needs both (`second.rs`), in a node and in the wallet before it sends.
+
+If they differ, one of them is wrong, and nobody knows yet which. Then:
+
+1. The payment is refused with `ALARM: the two verifiers of the private pool disagree about this proof`. It could not have done harm: both had to accept.
+2. The node reports it and sends a *dispute* (`Dispute::about`, kind 35): the statement and the proof, nothing else, free and unsigned. It is valid only if the verifiers really differ about it, so nobody can stop the pool with a good proof or a bad one.
+3. In the block that carries it the pool stops, at every node alike: no shield, payment or unshield, from the next transaction on. The record (`Stop`: version, height, transaction, which verifier accepted) is part of the state. Public payments, epochs, the supply audit and the other modules go on, and the pool's money stays in its bucket.
+4. The stop holds for the version of the pool that caused it. The corrected program has a higher `VERSION`, and its pool runs again.
+
+A node must not stop by itself: it would then refuse blocks that others accept, and a disputed proof sent to half of the network could split it. The price is stated plainly: whoever finds such a proof can stop private payments until the program is corrected. Private money cannot be moved in that time, and it is not lost.
+
+No proof is known on which the two differ, so the test makes the second one lie (`src/module/tests.rs`).
+
 ## Measured
 
 On the shared build machine (2 cores, many other jobs running, so wall time was 3 to 10 times the processor time). Single thread. Rate 1/32, 36 queries, 22 Dec 2026, load average 15 to 19.
@@ -98,7 +113,7 @@ On the shared build machine (2 cores, many other jobs running, so wall time was 
 | whole transaction | shield with one signer 159 to 161 KB (five measured) |
 | make a proof and check it, native, whole shield from the words | 1.5 s of processor time, 288 MB peak |
 | the same in WebAssembly (Node 22, no SIMD) | 3.1 s of processor time, 291 MB, 1.1 MB module, no imports |
-| check a proof | 25 to 61 ms under this load |
+| check a proof, both verifiers | least of 200: 19 ms (first 9, second 10); median 32 ms at load 10 |
 | look at someone else's note while scanning | 76 microseconds under load (earlier measurement; scanning did not change) |
 
 No phone was available. The memory halved with the rate; it is still almost all the extension of the trace.
@@ -123,6 +138,7 @@ No phone was available. The memory halved with the rate; it is still almost all 
 - `proof.rs`: the same frauds through the real prover, refused by the real verifier; one proof against 100 altered statements; wrong heights; damaged and hostile bytes; masks.
 - `pool.rs`: from words to payment and back, viewing key, tampering, replay, other chain, double spend, weak randomness.
 - `src/state/tests.rs`: random sequences with the proof check left out never overdraw; root window; full trees; deposits of other modules.
+- `src/module/tests.rs`: a disagreement in real blocks stops the pool and nothing else.
 - `ledger.rs`: real blocks with the supply audit after each.
-- `vectors.rs`: 67 proofs with the reason each must get, and one whole transaction; the same vectors for a second verifier written from PRIVATE-SPEC.md.
+- `vectors.rs`: 67 proofs with the reason each must get, and one whole transaction; 8,099 damaged proofs and 5 double faults made by the author of the second verifier. Both verifiers must give the same reason each time.
 - `fuzz/`: coverage-guided fuzzing of all decoders and the verifier; 96,000 runs in 25 minutes found no wrong answer and no panic, not even a caught one.
