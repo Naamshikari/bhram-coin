@@ -28,8 +28,6 @@ export function when(ms: number | null, now = Date.now()): string {
   const d = new Date(ms), today = new Date(now).toDateString() === d.toDateString();
   return today ? `today, ${clock.format(d)}` : `${day.format(d)}, ${clock.format(d)}`;
 }
-/** Whole millions, for the 369 marks. Anything unknown lights nothing. */
-export const millions = (micro: Micro | null): number => (isMicro(micro) ? Number(BigInt(micro) / 1_000_000_000_000n) : 0);
 /** What an entry changed for one address, with its sign. */
 export function change(received: Micro, spent: Micro): string {
   const d = BigInt(received) - BigInt(spent);

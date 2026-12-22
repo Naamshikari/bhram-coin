@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { amount, millions } from "../src/lib/format.ts";
+import { amount } from "../src/lib/format.ts";
 import { fold, PAST } from "../src/lib/fold.ts";
 import { isAddress, NodeClient, NodeError, nodeUrl, readTx } from "../src/lib/rpc.ts";
-import { downloadsHtml, networkLine, parseRelease } from "../src/site/release.ts";
+import { downloadsHtml, parseRelease } from "../src/site/release.ts";
 import { CSP_HEADER } from "../scripts/csp.ts";
 import { mockAddress } from "../mock/node.ts";
 
@@ -20,8 +20,6 @@ test("amounts are exact at every size", () => {
   assert.equal(amount("369000000000000"), "369,000,000");
   assert.equal(amount("18446744073709551615"), "18,446,744,073,709.551615");
   for (const bad of ["-1", "1.5", "1e9", "", "abc", null, "1".repeat(30)]) assert.equal(amount(bad as string), "unknown");
-  assert.equal(millions("12999999999999"), 12);
-  assert.equal(millions(null), 0);
 });
 
 test("only https, or this computer, can be a node", () => {

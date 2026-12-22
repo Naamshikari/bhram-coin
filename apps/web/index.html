@@ -2,7 +2,6 @@
 <html lang="en">
 <head>
 <!--part:head title="BHRAM: money that behaves like matter" about="BHRAM is electronic cash that passes from one person to another, with internet or without. 369,000,000 coins, no owner, private when you want it."-->
-<link rel="preload" as="image" type="image/webp" href="/coin-1024.webp" fetchpriority="high">
 </head>
 <body class="home">
 <!--part:header-->
@@ -14,8 +13,8 @@
       <p class="lede">BHRAM is electronic cash you hold yourself. It passes from one person to another, with internet or without it, and nobody stands in between.</p>
       <div class="acts"><a class="btn" href="/run/">Get BHRAM</a><a class="quiet" href="/wallet/">Open the web wallet</a></div>
     </div>
-    <figure class="coin" id="coin">
-      <img src="/coin-1024.webp" width="1024" height="1024" alt="The BHRAM coin in gold and red: a hooded figure with an empty hood holds a trident. Around it run three rings with the coin's laws, Egyptian signs and the constants of nature.">
+    <figure class="coin" id="coin" role="img" aria-label="The BHRAM coin in gold and red: a hooded figure with an empty hood holds a trident. Around it run three rings with the coin's laws, Egyptian signs and the constants of nature.">
+      <noscript><img src="/coin-1024.webp" width="1024" height="1024" alt=""></noscript>
     </figure>
   </section>
 
@@ -30,6 +29,7 @@
 
   <section class="dark" id="dark" aria-labelledby="dark-h">
     <div class="pin">
+      <div class="phones" role="img" aria-label="Two phones. The coin crosses from one to the other."><i class="from"></i><b></b><i class="to"></i></div>
       <div class="col">
         <h2 id="dark-h">No signal. Still money.</h2>
         <p class="big">Two phones pay each other directly, by touch, by radio or with a code on the screen. No internet, no mobile network.</p>
@@ -126,7 +126,7 @@
   </section>
 
   <section class="rest" aria-labelledby="rest-h">
-    <figure class="coin" id="coin-rest"><img src="/coin-1024.webp" width="1024" height="1024" alt="" loading="lazy"></figure>
+    <figure class="coin" id="coin-rest" aria-hidden="true"></figure>
     <div>
       <h2 id="rest-h">In your hand, and nobody else's</h2>
       <p>Whoever has the 24 words has the coins. There is no reset and no one to ask.</p>
