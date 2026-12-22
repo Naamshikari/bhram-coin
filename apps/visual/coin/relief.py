@@ -66,13 +66,13 @@ class Relief:
     def solids(s, q, box, mark=3.0):
         q = f32(np.array(q, float) * s.k); g = np.full((s.n, s.n), -1e6, np.float32); b = [int(v * s.k) for v in box]; lib.solids(ptr(g), s.n, ptr(q), len(q), *b, C.c_float(300 * s.k), C.c_float(-40 * s.k)); w = g > s.h; s.h[w] = g[w]; s.mark[w] = mark; return w
 
+def camera(n, cam):
+    """cam: ('front', cx, cy, half) in shares of the plan, or ('angle', turn, tilt, half, cx, cy)."""
+    if cam[0] == "front": _, cx, cy, half = cam; return [cx * n, cy * n, n * 3, cx * n, cy * n, 0, 0, -1, 0, -half * n]
+    _, turn, tilt, half = cam[:4]; cx, cy = cam[4:6] if len(cam) > 4 else (.5, .5); a, b = np.radians(turn), np.radians(tilt); d = np.array([np.sin(a) * np.cos(b), np.sin(b), np.cos(a) * np.cos(b)]) * n * 2.6
+    return [cx * n + d[0], cy * n + d[1], d[2] + .03 * n, cx * n, cy * n, .03 * n, 0, -1, 0, half / 2.6]
 def light(h, mark, cam, size, spp=24, lights=None, sky=(.035, .035, .038), clay=.5, seed=1):
-    """cam: ('front', cx, cy, half) in shares of the plan, or ('angle', turn, tilt, half)."""
-    n = len(h); lights = lights if lights is not None else [(-.95, -1.0, .80, .16, 2.3), (1.6, .2, .55, .5, .22)]
-    if cam[0] == "front": _, cx, cy, half = cam; c = [cx * n, cy * n, n * 3, cx * n, cy * n, 0, 0, -1, 0, -half * n]
-    else:
-        _, turn, tilt, half = cam[:4]; cx, cy = cam[4:6] if len(cam) > 4 else (.5, .5); a, b = np.radians(turn), np.radians(tilt); d = np.array([np.sin(a) * np.cos(b), np.sin(b), np.cos(a) * np.cos(b)]) * n * 2.6
-        c = [cx * n + d[0], cy * n + d[1], d[2] + .03 * n, cx * n, cy * n, .03 * n, 0, -1, 0, half / 2.6]
+    n = len(h); lights = lights if lights is not None else [(-.95, -1.0, .80, .16, 2.3), (1.6, .2, .55, .5, .22)]; c = camera(n, cam)
     L = f32([(x * n + n / 2, y * n + n / 2, z * n, r * n, *(np.array([1, 1, 1.]) * p * n * n)) for x, y, z, r, p in lights]); c = f32(c); w, H = size if isinstance(size, tuple) else (size, size)
     rgb = np.empty((H, w, 3), np.float32); lib.trace(ptr(h), ptr(f32(mark)), n, ptr(c), ptr(L), len(L), ptr(f32(sky)), C.c_float(clay), ptr(rgb), w, H, spp, C.c_uint32(seed)); return rgb
 def develop(rgb, gain=1.0):
