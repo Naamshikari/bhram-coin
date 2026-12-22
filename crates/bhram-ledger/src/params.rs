@@ -1,0 +1,41 @@
+//! Ledger-only numbers. Everything the owner fixed is in
+//! `bhram_core::params`; amounts here are micro-BHRAM.
+
+pub use bhram_core::params::*;
+
+pub const YEAR_MS: u64 = 365 * 24 * 3600 * 1000;
+
+pub const MIN_BOND: u64 = 1_000 * MICRO_PER_BHRAM;
+pub const MIN_STAKE: u64 = 10 * MICRO_PER_BHRAM;
+/// Evidence is accepted for votes of the current epoch and this many
+/// epochs before it.
+pub const EVIDENCE_EPOCHS: u64 = 2;
+/// Epochs between asking for a bond or stake back and getting it. A
+/// leaving validator still decides the block that opens the next epoch,
+/// so its last possible vote is in epoch `asked + 1`. Two more epochs of
+/// evidence, plus one, and no evidence against it can still be accepted
+/// on the day the money can leave.
+pub const UNBONDING_EPOCHS: u64 = EVIDENCE_EPOCHS + 2;
+pub const MAX_UNBONDS_PER_VALIDATOR: usize = 16;
+pub const MAX_OLD_KEYS: usize = 8;
+/// Evidence is free, so a block carries only a few.
+pub const MAX_EVIDENCE_PER_BLOCK: u32 = 4;
+/// A validator that signed nothing in an epoch of at least this many
+/// blocks leaves the set, without loss, until it bonds again.
+pub const DORMANT_MIN_BLOCKS: u64 = 10;
+
+/// Consecutive blocks are at least this far apart by timestamp.
+pub const MIN_BLOCK_MS: u64 = 1_000;
+/// Year 2286, the same bound script times have.
+pub const MAX_TIME_MS: u64 = bhram_core::lock::MAX_TIME_MS;
+
+pub const MIN_EPOCH_MS: u64 = 60_000;
+pub const MAX_EPOCH_MS: u64 = 24 * 3600 * 1000;
+
+#[cfg(feature = "testnet")]
+pub mod faucet {
+    use super::MICRO_PER_BHRAM;
+    pub const PER_DRAW: u64 = 100 * MICRO_PER_BHRAM;
+    pub const PER_ADDRESS: u64 = 1_000 * MICRO_PER_BHRAM;
+    pub const PER_BLOCK: u64 = 1_000 * MICRO_PER_BHRAM;
+}

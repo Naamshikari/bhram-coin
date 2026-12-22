@@ -380,26 +380,25 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             return Err(WalletError::BadNode("it is behind what this wallet has already seen".into()));
         }
         let fresh = self.chain.history(&mut trust, &address, s.state.synced_height).await?;
-        let mut notes = self.chain.notes(&mut trust, &address, &s.state.notes).await?;
-        for n in &mut notes { n.owner = None; }
+        let mut reported = self.chain.reported_notes(&address).await?;
+        for n in &mut reported { n.owner = None; }
         for a in &s.state.watched {
-            for mut n in self.chain.notes(&mut trust, a, &s.state.notes).await? {
+            for mut n in self.chain.reported_notes(a).await? {
                 n.owner = Some(a.clone());
-                if n.lock.is_some() && self.protocol.concerns(&address, &n) { notes.push(n); }
+                if n.lock.is_some() && self.protocol.concerns(&address, &n) { reported.push(n); }
             }
         }
-        let positions = self.chain.positions(&mut trust, &address).await?;
+        let positions = self.chain.positions(&address).await?;
 
         let was: Vec<Id> = s.state.payments.iter().filter(|p| p.status == Status::Pending).map(|p| p.id).collect();
-        let mut r = SyncReport { height, ..Default::default() };
-        let known: std::collections::BTreeSet<Id> = s.state.history.iter().map(|t| t.id).collect();
-        for t in fresh {
-            if !known.contains(&t.id) { r.new_transactions = r.new_transactions.saturating_add(1); s.state.history.push(t); }
+        let mut r = SyncReport { height, new_transactions: s.state.learn(fresh), ..Default::default() };
+        // Notes come from proven transactions. Rewards have none; those are
+        // kept apart as "reported", and only while the node still lists them.
+        s.state.notes.retain(|_, n| n.proven);
+        for mut n in reported {
+            n.proven = false;
+            s.state.notes.entry(n.id).or_insert(n);
         }
-        s.state.history.sort_by_key(|t| t.height);
-        // Blocks may have arrived while we were asking. Leave anything newer
-        // than the history we have for the next round, or it counts twice.
-        s.state.notes = notes.into_iter().filter(|n| n.height <= height).map(|n| (n.id, n)).collect();
         s.state.positions = positions;
         s.state.trust = trust;
         s.state.synced_height = height;
@@ -407,18 +406,33 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         s.state.settle();
         // Past its last block and not in any block we were shown. Being
         // told nothing is not proof, so read those blocks.
+        let mut hidden = false;
         for p in &mut s.state.payments {
-            if p.status == Status::Pending && p.valid_until > 0 && p.valid_until < height
-                && self.chain.absent(&mut s.state.trust, p.id, p.base_height, p.valid_until).await.unwrap_or(false) {
-                p.status = Status::Refused { by: None };
-                p.node_said = None;
+            if p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height { continue; }
+            match self.chain.absent(&mut s.state.trust, p.id, p.base_height, p.valid_until).await {
+                Ok(true) => { p.status = Status::Refused { by: None }; p.node_said = None; }
+                Ok(false) => hidden = true,
+                Err(_) => {}
             }
         }
+        // It is in a block, yet the history left it out. Read everything
+        // again next time, maybe from a better node.
+        if hidden { s.state.synced_height = 0; }
         r.finished = s.state.payments.iter()
             .filter(|p| p.status != Status::Pending && was.contains(&p.id)).map(|p| p.id).collect();
         self.save().await?;
         r.resent = self.resend(false).await?;
         Ok(r)
+    }
+
+    /// Forget what was read from the chain and read all of it again.
+    /// Payments, words and settings stay.
+    pub async fn resync(&mut self) -> Result<SyncReport> {
+        let st = &mut self.session_mut()?.state;
+        st.synced_height = 0;
+        st.history.clear();
+        st.notes.clear();
+        self.sync().await
     }
 
     /// Send unfinished payments again, byte for byte.
@@ -575,7 +589,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 (small, None, change, fee)
             }
             _ => {
-                let c = coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees)?;
+                // Proven money first. A reward the node only claims to exist
+                // is used when nothing else reaches.
+                let sure = free.iter().filter(|n| n.proven).map(coin).collect();
+                let c = coins::choose(sure, action.amount(), max, &fees)
+                    .or_else(|_| coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees))?;
                 let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
                 (notes, None, c.change, c.fee)
             }
@@ -706,6 +724,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     // Their outcome may lie in history we no longer keep.
                     s.state.synced_height = 0;
                     s.state.history.clear();
+                    s.state.notes.clear();
                 }
                 self.save().await?;
                 (false, before)
@@ -717,5 +736,58 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             payments_added: added, payments_already_here: total.saturating_sub(added),
             unfinished_payments: st.payments.iter().filter(|p| p.status == Status::Pending).count(),
             history_entries, recovery_secret: true })
+    }
+}
+
+/// Payments out of a multi-key lock. The text travels between members by
+/// any means; nobody has to trust it.
+impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
+    fn shared_note(&self, id: Id) -> Result<NoteFact> {
+        let st = &self.open_session()?.state;
+        st.notes.get(&id).filter(|n| n.lock.is_some()).cloned()
+            .ok_or(WalletError::NotAllowed("this wallet does not see that shared note; watch the group's address and refresh".into()))
+    }
+    fn shared_tx(&self, text: &str) -> Result<(NoteFact, bhram_core::Tx)> {
+        let tx = crate::bhram::shared_parse(text)?;
+        let id = tx.inputs.first().map(|i| Id(i.note.0)).ok_or(WalletError::BadRequest("it spends nothing"))?;
+        Ok((self.shared_note(id)?, tx))
+    }
+
+    pub async fn shared_start(&self, note: Id, to: &str) -> Result<String> {
+        let n = self.shared_note(note)?;
+        self.protocol.shared_start(&self.open_session()?.secret, &n, to)
+    }
+    /// Show this before approving.
+    pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {
+        let (n, tx) = self.shared_tx(text)?;
+        self.protocol.shared_view(&n, &tx)
+    }
+    pub async fn shared_approve(&self, text: &str) -> Result<String> {
+        let (n, tx) = self.shared_tx(text)?;
+        self.protocol.shared_approve(&self.open_session()?.secret, &n, tx)
+    }
+    /// Save and send once enough members signed.
+    pub async fn shared_send(&mut self, text: &str) -> Result<Payment> {
+        use bhram_core::Encode;
+        let (n, tx) = self.shared_tx(text)?;
+        let v = self.protocol.shared_view(&n, &tx)?;
+        if !v.complete { return Err(WalletError::NotAllowed("more members have to sign first".into())); }
+        let id = Id(tx.hash().0);
+        let draft = format!("shared-{id}");
+        let st = &self.open_session()?.state;
+        if let Some(p) = st.payments.iter().find(|p| p.id == id) { return Ok(p.clone()); }
+        still_free(st, &[n.id], &[n.id], None)?;
+        let now = self.clock.now_ms();
+        let p = Payment { id, draft: draft.clone(), action: Action::Release { note: n.id, how: Unlock::Key, to: Some(v.to) },
+            inputs: vec![n.id], input_total: 0, change: 0, fee: v.fee, raw: hex::encode(tx.to_bytes()), created_ms: now,
+            base_height: st.synced_height, valid_until: tx.valid_until, status: Status::Pending, sends: 0,
+            last_send_ms: 0, node_said: None };
+        self.session_mut()?.state.payments.push(p);
+        if let Err(e) = self.save_new(Some(New { draft: draft.clone(), inputs: vec![n.id], notes: vec![n.id], replaces: None })).await {
+            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); }
+            return Err(e);
+        }
+        self.send(id).await?;
+        self.payment(id)
     }
 }

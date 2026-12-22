@@ -79,11 +79,11 @@ enum Net { Good, LoseRequest, LoseReply, Refuse, HideSpends }
 
 /// Shared by everything in one test: the chain, the disk, and a countdown
 /// after which the "computer" loses power.
-struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, now: Cell<u64> }
+struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, now: Cell<u64>, fake: RefCell<BTreeMap<Id, Coin>> }
 impl World {
     fn new() -> Rc<Self> {
         Rc::new(Self { ledger: Default::default(), net: Cell::new(Net::Good), fuse: Cell::new(-1),
-            dead: Cell::new(false), now: Cell::new(1_000_000) })
+            dead: Cell::new(false), now: Cell::new(1_000_000), fake: Default::default() })
     }
     /// Counts one step. True: power goes out at this step.
     fn step(&self) -> bool {
@@ -128,15 +128,16 @@ impl Chain for ToyChain {
         Ok(l.blocks.iter().enumerate().skip(after as usize).flat_map(|(i, b)| b.iter().map(move |t| (i, t)))
             .filter(|(_, t)| t.owner == a || t.pays.iter().any(|p| p.0 == a))
             .map(|(i, t)| TxFact { id: t.id(), height: i as u64 + 1, time_ms: 0, kind: "transfer".into(),
-                spent: t.spends.clone(), received: t.pays.iter().filter(|p| p.0 == a).map(|p| p.1).sum(),
-                sent: 0, fee: t.fee, with: vec![] }).collect())
+                spent: t.spends.clone(), received: 0, sent: 0,
+                created: t.pays.iter().enumerate().filter(|(_, p)| p.0 == a && p.1 > 0).map(|(n, p)| NoteFact {
+                    id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true }).collect(), fee: t.fee, with: vec![] }).collect())
     }
-    async fn notes(&self, _: &mut String, a: &str, _: &BTreeMap<Id, NoteFact>) -> Result<Vec<NoteFact>> {
-        if self.0.net.get() == Net::HideSpends { return Err(WalletError::Offline); }
+    async fn reported_notes(&self, a: &str) -> Result<Vec<NoteFact>> {
         Ok(self.0.ledger.borrow().coins.iter().filter(|(_, c)| c.owner == a)
+            .chain(self.0.fake.borrow().iter())
             .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
     }
-    async fn positions(&self, _: &mut String, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
+    async fn positions(&self, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
     async fn faucet_turn(&self, _: &str) -> Result<u64> { Ok(0) }
     async fn absent(&self, _: &mut String, id: Id, from: u64, to: u64) -> Result<bool> {
         let l = self.0.ledger.borrow();
@@ -394,6 +395,13 @@ fn a_node_that_hides_things_cannot_change_an_outcome() {
     let _ = block_on(a.sync());
     assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
     assert_eq!(a.balance().unwrap().available, 50, "the spent note is not offered again");
+    // Invented income is shown apart and never called available.
+    w.net.set(Net::Good);
+    w.fake.borrow_mut().insert(Id([5; 32]), Coin { owner: a.info().unwrap().address, value: 1_000_000, height: 1 });
+    block_on(a.sync()).unwrap();
+    let b = a.balance().unwrap();
+    assert_eq!((b.available, b.reported), (55, 1_000_000));
+    w.fake.borrow_mut().clear();
     // An older chain is refused, not believed.
     w.net.set(Net::Good);
     block_on(a.sync()).unwrap();

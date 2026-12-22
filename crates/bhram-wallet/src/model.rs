@@ -131,6 +131,9 @@ pub struct TxFact {
     /// Everything it used up that can be used only once: notes, finished
     /// releases, faucet turns.
     pub spent: Vec<Id>,
+    /// Notes it made for this wallet. Moved into the note list on arrival.
+    #[serde(skip)] pub created: Vec<NoteFact>,
+    /// Filled in on arrival from the notes this wallet really had.
     pub received: u64,
     pub sent: u64,
     pub fee: u64,
@@ -191,12 +194,11 @@ pub struct Signed { pub id: Id, pub bytes: Vec<u8> }
 pub trait Chain {
     /// Height and time of the newest certified block.
     async fn tip(&self, trust: &mut String) -> Result<(u64, u64)>;
-    /// Transactions of `address` in blocks above `after`, oldest first.
+    /// Transactions of `address` in blocks above `after`, in chain order.
     async fn history(&self, trust: &mut String, address: &str, after: u64) -> Result<Vec<TxFact>>;
-    /// Unspent notes. Ids in `known` were proven before.
-    async fn notes(&self, trust: &mut String, address: &str, known: &BTreeMap<Id, NoteFact>)
-        -> Result<Vec<NoteFact>>;
-    async fn positions(&self, trust: &mut String, address: &str) -> Result<Vec<Position>>;
+    /// What the node claims to be unspent. Not proof of anything.
+    async fn reported_notes(&self, address: &str) -> Result<Vec<NoteFact>>;
+    async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
     /// Read every block after `from` up to `to`. True only if all of them
@@ -265,6 +267,27 @@ pub struct State {
 }
 
 impl State {
+    /// Take in new proven transactions, in chain order.
+    pub fn learn(&mut self, fresh: Vec<TxFact>) -> usize {
+        let known: BTreeSet<Id> = self.history.iter().map(|t| t.id).collect();
+        let mut n = 0usize;
+        for mut t in fresh {
+            if known.contains(&t.id) { continue; }
+            for s in &t.spent {
+                if let Some(own) = self.notes.remove(s).filter(|n| n.owner.is_none()) {
+                    t.sent = t.sent.saturating_add(own.value);
+                }
+            }
+            for c in core::mem::take(&mut t.created) {
+                t.received = t.received.saturating_add(c.value);
+                self.notes.insert(c.id, c);
+            }
+            self.history.push(t);
+            n = n.saturating_add(1);
+        }
+        n
+    }
+
     /// Combine with a copy of the same wallet that was saved elsewhere.
     /// No payment is ever lost and none goes back to an earlier state.
     pub fn merge(&mut self, other: Self) {
