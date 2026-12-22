@@ -29,7 +29,7 @@ use crate::table::Table;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
-use bhram_core::{LotteryKey, OwnerCommit, PublicKeys, Reader, Tx};
+use bhram_core::{OwnerCommit, PublicKeys, Reader, Tx};
 use std::fmt;
 
 /// Work units for expensive proofs one block may ask for. One unit is
@@ -216,6 +216,11 @@ impl View<'_> {
     pub fn genesis_hash(&self) -> GenesisHash {
         self.ledger.genesis_hash
     }
+    /// Who holds the rights of `who` now, followed to the end; `who`
+    /// itself until a recovery is in force.
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
+    }
     /// Where this chain belongs, if it is a zone.
     pub fn origin(&self) -> Option<crate::ZoneOrigin> {
         self.ledger.genesis.zone
@@ -228,8 +233,7 @@ impl View<'_> {
         Some(Bonded {
             name: *name,
             keys: v.keys.clone(),
-            lottery_key: v.lottery_key,
-            owner: v.owner,
+            owner: l.heir(&v.owner),
             bond: v.bond,
             banned: v.banned,
         })
@@ -247,7 +251,6 @@ pub struct Bonded {
     pub name: OwnerCommit,
     /// The key it votes with now.
     pub keys: PublicKeys,
-    pub lottery_key: LotteryKey,
     /// Who owns the bond and is paid.
     pub owner: OwnerCommit,
     /// Without what is on its way out.
@@ -286,8 +289,13 @@ impl Cx<'_> {
     pub fn signers(&self) -> &[OwnerCommit] {
         &self.signers
     }
+    /// Did whoever holds the rights of `who` now sign?
     pub fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.signers.contains(who)
+        self.signers.contains(&self.heir(who))
+    }
+    /// See [`Ledger::heir`].
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
     }
     pub fn bucket(&self) -> u64 {
         self.mine.bucket

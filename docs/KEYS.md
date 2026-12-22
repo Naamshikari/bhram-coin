@@ -1,0 +1,95 @@
+# Keys, backup key, recovery, leader chains and the emergency lock
+
+Written by `core`. Code: `keys.rs`, `backup.rs`, `chain.rs`, `canary.rs` and `tx.rs` in `crates/bhram-core`. The rules that need state (waits, tallies, when the lock applies) belong to the ledger and are written here so that both sides build the same thing.
+
+## Who signs with what
+| Key | Classical | Post-quantum | Backup (hash-based) |
+|---|---|---|---|
+| Wallet | Ed25519 | ML-DSA-87 (category 5) | SLH-DSA-SHA2-256s (category 5) |
+| Validator | Ed25519 | ML-DSA-65 (category 3), keeps votes small | SLH-DSA-SHA2-256s |
+
+All come from the same 24 words, each through its own domain tag.
+
+    normal       = H("normal-keys", ed25519, ml_dsa)
+    owner        = H("owner", normal, H("backup-key", backup public key))
+    validator id = H("validator", normal, H("backup-key", backup public key))
+
+A normal signature shows both normal public keys and the 32-byte hash of the backup key. The backup public key (64 bytes) and its signature (29,792 bytes) appear only when the backup key acts.
+
+**The SLH-DSA crate (`slh-dsa` 0.2.0, RustCrypto) has not been audited**, as its own README says. What we have instead: it gives the official NIST ACVP results for SLH-DSA-SHA2-256s (`tests/nist.rs`), and a second, independent crate (`fips205` 0.5.0) accepts the signatures it makes. ML-DSA (`ml-dsa` 0.1.3) passes the NIST vectors for 65 and 87 in the same test. Ed25519 is `ed25519-dalek` 3.0.0.
+
+## Recovery
+1. `Recover` (kind 10) names the wallet by showing `normal` and the backup public key, and names a new owner. The backup key signs the whole transaction. The new owner signs too, so a mistyped address cannot be the target. It spends plain notes of the same wallet, only to pay a fee of at most 0.1 BHRAM; the rest goes back to that wallet.
+2. The ledger keeps one entry per wallet: the new owner, and when it takes effect (`RECOVERY_WAIT_MS`, 7 days after its block). It refuses a second entry for the same wallet, and a new owner that has an entry itself, so there can be no circle.
+3. Until then the normal keys work as before and can send `CancelRecovery` (kind 11).
+4. Afterwards the new owner holds every right of the old one: notes, refunds, budgets, multi_key seats, bonds, stakes. The gate takes a function `heir` for this. The old normal keys open nothing.
+
+What the backup key does and does not protect:
+- It helps when the normal keys were lost or damaged and the words were not.
+- It does not help when the 24 words are stolen: they give every key.
+- Against a break of Ed25519 and ML-DSA together, the recovery alone does not help, because whoever broke both can also spend at once or cancel. The emergency lock below is for that case.
+- Someone who breaks only the backup key can start a recovery, and the owner has 7 days to cancel. Wallets must show a waiting recovery loudly.
+
+## Leader chains (the lottery's own randomness)
+Replaces the Ristretto VRF, which a quantum computer breaks.
+
+- A validator derives chain `number` from its 24 words (own domain, plus `number` and `first_height`) and registers the end `x_0` with its bond, its key rotation, or `RegisterChain` (kind 12, signed by the validator key alone, no notes, no fee).
+- One chain covers `CHAIN_LEN` = 2^20 heights: `first_height` to `first_height + 2^20 - 1`, about 12 days at one block a second.
+- The leader of height `h` puts the element for `h` in `header.reveal`. Each element is the hash of the next one, and every hash step names the validator, the chain number, its first height and the position, so no element is valid in any other place.
+- The ledger keeps the last checked `ChainPoint` (position and value) per validator, and checks a reveal by hashing it back to that point: one hash per height since that validator's last reveal, usually about the number of validators.
+- Measured worst case (2^20 hashes, the last height checked straight from the end): see `tests/chain.rs`, printed by `worst_case_check`; recorded in the CHECKLIST.
+- The node keeps every 1,024th element (32 KiB per chain) and makes any element with at most 1,023 hashes. Making a chain takes about a second. A node restored from a backup shows exactly the values it would have shown: they follow from the words, the numbers and the height alone.
+
+Ledger rules (agreed with `ledger`):
+- A chain counts only from the first block whose time is at least two days after the block that registered it, and only for its own heights. Chain numbers count up per validator; a number used before is refused.
+- A validator without a valid chain for the height cannot lead; it can still vote. A leader picked without a chain is skipped like a failed round.
+- The node registers its next chain by itself when the current one has about a third of its heights left, and warns its operator when it cannot (no fee needed, but a block must include it).
+
+### Compared with the VRF
+| | Ristretto VRF (removed) | Leader chain |
+|---|---|---|
+| Safe against quantum computers | no: discrete logarithm | yes, hashes only |
+| Bytes in the header | 96 | 32 |
+| Cost to check | one VRF check | one hash per height since the leader's last reveal; 2^20 at most |
+| Registration | once | every 2^20 heights, at least two days ahead |
+| Values a leader can choose from | one per height | one per height |
+| Value shown in a failed round | known, but worthless at any other height | the same: tied to its height |
+| What it does not fix | the last leaders can withhold a block and so trade their value for the next one | the same |
+
+First version and why it was changed: when the position was the count of a leader's own blocks, a value shown in a failed round stayed that leader's next value and was known in advance. A cheater who disturbed honest leaders before the daily draw then knew the honest values in advance and could choose by withholding its own blocks. In a simulation with 30 % cheating weight that disturbs all first rounds for 150 blocks, the cheater had on average 2.3 such choices, 12 at the 99th percentile, against 0.4 and 3 with the VRF. With the height as the position this attack is gone; I found no other way in which the chain is weaker than the VRF.
+
+## Emergency lock
+For one case only: Ed25519 and ML-DSA are broken in practice, so normal signatures can be forged. From the lock on, only the hash-based backup keys can authorise.
+
+### Trigger A: canaries
+A canary is a public key whose secret nobody knows, made by a public rule anyone can recheck (`canary.rs`; the vectors list them).
+- **Ed25519**: hash to a point, multiply by the cofactor. Nobody knows its discrete logarithm, so a signature under it proves that discrete logarithms can be taken. That is exactly what Shor's algorithm does, so this canary is close to the real threat.
+- **ML-DSA 44, 65 and 87** (several per set): a public matrix seed and a `t1` filled by hashing. Such a key almost surely has **no short secret at all**. A signature therefore needs a forgery that works without a secret, a break of the hardness of finding short solutions (SelfTargetMSIS). **A break that recovers secret keys from real public keys (MLWE) does not open these canaries**, and that is the more likely kind of break. ML-DSA-44 is the early warning: it should fall first.
+- What would also catch an MLWE break, **specified, not built**: ceremony canaries. Several independent people each commit to and then publish a share `t_i = A·s1_i + s2_i`; the canary is their sum. Its secret is the sum of all secrets, and it stays unknown as long as one participant destroyed theirs. The commit-first order stops the last participant from choosing a share that cancels the others. This needs real people and a checker for the sum, so it waits for the owner to name participants.
+- What no canary can catch: a breaker who keeps quiet and steals. The canary works only if someone prefers the reward or the break is published.
+
+Claims: `CanaryClaim` (kind 13) carries the canary, a claimant and the canary's signature over `H("canary/claim", scheme, index, claimant)`. No notes, no fee, no other signer. Because the signature names the claimant, a copy taken from the network is worth nothing to anybody else, so no separate commit step is needed. The ledger pays the first valid claim per canary from the insurance pool.
+- Any opened canary: public warning and the reward. No lock.
+- Ed25519 canary **and** an ML-DSA-87 canary opened: lock from the next block.
+
+### Trigger B: validators
+`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; at least 2/3 of the bonded weight, and `at_ms` at least 24 hours after the block that reaches the quorum. Votes count within one epoch; then they lapse. The lock cannot be undone on chain; only a new release ends it.
+
+The ledger names a time rather than a height, because heights do not measure time (60-second heartbeats).
+
+**Trigger B is worthless if validator signatures are already forgeable**: then votes, commits and the lock itself can be forged. It is for the window in which a break is announced but not yet in hand.
+
+### What the lock does
+- Accepted: `Recover` (waiting ones take effect at once, new ones without a wait, `CancelRecovery` refused), `BackupTransfer` (kind 15: plain notes of one wallet spent with its backup key, only under the lock), `CanaryClaim`, and module transactions that do not rest on normal signatures.
+- Refused: every spend, bond, stake or vote that rests on normal wallet signatures; `Evidence` (it could be forged to frame validators); offline settlements.
+- It never freezes, moves, creates or assigns coins, and it cannot name a wallet: it only changes which signatures count.
+
+### Open points, answered
+- **Validators' own keys**: consensus keeps its keys, because there is nothing else to vote with. If those are broken too, the chain cannot protect itself. The way out is a release that names a height and switches votes to the validators' backup keys, whose hashes are already in every validator id. Expected cost: 29,792 bytes per vote, so far fewer blocks.
+- **Private notes**: they are authorised by STARK proofs over hashes, not by Ed25519 or ML-DSA, so spends inside the pool go on. Shielding from public notes needs normal signatures and stops. Unshielding to public addresses goes on; those notes are then spendable by their owners' backup keys. The private worker confirms this for its own proofs.
+- **Offline notes**: hops are signed with wallet keys, which can be forged after the break, so settlement of a hop is refused from the lock on. The bond stays with its issuer's wallet and leaves it only by the issuer's backup key. Receivers of unsettled offline cash lose it unless they settle before the lock; trigger B gives them at least 24 hours, trigger A no notice. The offline worker writes this into its rules.
+- **Wallets that return years later**: their notes stay where they are. `Recover` or `BackupTransfer` with the backup key works at any time; there is no deadline.
+
+### Not covered
+- The lock rests on the backup keys. If SLH-DSA (SHA-2) breaks as well, nothing on chain is left that is safe.
+- The emergency switch of a new release is outside this document.

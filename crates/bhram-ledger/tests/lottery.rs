@@ -22,17 +22,11 @@ fn every_leader_adds_its_one_value() {
         .find(|k| k.commit() != b.header.proposer)
         .unwrap();
     let mut bad = b.clone();
-    bad.header.lottery = c.lottery(&other.commit());
-    assert_eq!(
-        c.ledger.apply_block(&bad),
-        Err(Error::Block("lottery proof"))
-    );
+    bad.header.reveal = c.reveal(&other.commit());
+    assert_eq!(c.try_block(&bad), Err(Error::Block("leader chain element")));
     let mut old = b.clone();
-    old.header.lottery = c.blocks[0].0.header.lottery;
-    assert_eq!(
-        c.ledger.apply_block(&old),
-        Err(Error::Block("lottery proof"))
-    );
+    old.header.reveal = c.blocks[0].0.header.reveal;
+    assert_eq!(c.try_block(&old), Err(Error::Block("leader chain element")));
     // Whoever leads, the state differs: the value really counts.
     let roots: std::collections::BTreeSet<_> = c
         .signers
@@ -43,8 +37,9 @@ fn every_leader_adds_its_one_value() {
                 .build_block(
                     c.ledger.time_ms() + HEARTBEAT_MS,
                     p,
-                    c.lottery(&p),
-                    c.blocks.last().map(|b| b.1.clone()),
+                    c.reveal(&p),
+                    None,
+                    c.parent(),
                     &[],
                 )
                 .unwrap()
@@ -143,7 +138,7 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
     // And a replay from the beginning ends in the same place.
     let mut again = Ledger::genesis(&c.genesis).unwrap();
     for (b, _) in &c.blocks {
-        again.apply_block(b).unwrap();
+        again.apply_block(b, Parent::Proven).unwrap();
     }
     assert_eq!(again.state_root(), c.ledger.state_root());
 }

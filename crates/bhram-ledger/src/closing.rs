@@ -53,7 +53,7 @@ impl Ledger {
         let mut voters: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, votes) in &self.signed {
             if let Some(v) = self.validators.get(id).filter(|v| !v.banned) {
-                voters.push((v.owner, *votes));
+                voters.push((self.heir(&v.owner), *votes));
             }
         }
         let votes: Vec<u64> = voters.iter().map(|v| v.1).collect();
@@ -83,7 +83,7 @@ impl Ledger {
         let mut duty: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, weight) in self.answered.iter() {
             if let Some(s) = self.stakes.get(id) {
-                duty.push((s.owner, *weight));
+                duty.push((self.heir(&s.owner), *weight));
             }
         }
         let weights: Vec<u64> = duty.iter().map(|d| d.1).collect();
@@ -158,6 +158,8 @@ impl Ledger {
             return Ok(());
         }
         let oldest = self.oldest_evidence();
+        // The first height the new set decides.
+        let next = add(self.height, 1)?;
         let changed: Vec<(OwnerCommit, Validator)> = self
             .validators
             .iter()
@@ -171,8 +173,17 @@ impl Ledger {
                     n.silent_epochs = n.silent_epochs.saturating_add(1);
                     n.dormant = n.silent_epochs >= DORMANT_EPOCHS;
                 }
-                if let Some((k, lottery)) = n.next_keys.take() {
-                    n.lottery_key = lottery;
+                // A new key waits for its leader chain, or the validator
+                // would lose its seat in between.
+                if n.next_keys
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.leads(next, self.epoch))
+                {
+                    let Some((k, chain)) = n.next_keys.take() else {
+                        return None;
+                    };
+                    n.chain = chain;
+                    n.next_chain = None;
                     let old = std::mem::replace(&mut n.keys, k);
                     n.old_keys.push((self.height, old));
                 }
@@ -184,11 +195,16 @@ impl Ledger {
             self.validators.insert(id, v);
         }
 
-        let usable = |v: &Validator| !v.banned && !v.dormant;
+        // Who cannot show an element cannot lead, and a set of such
+        // members would stand still: enough blocks for a whole epoch.
+        let blocks = self.genesis.epoch_ms / MIN_BLOCK_MS + 2;
+        let (epoch, last) = (self.epoch, next.saturating_add(blocks));
+        let usable = move |v: &Validator| {
+            !v.banned && !v.dormant && v.chain_at(next, epoch) && v.chain_at(last, epoch)
+        };
         let member = |v: &Validator, weight| Member {
             id: v.keys.commit(),
             keys: v.keys.clone(),
-            lottery: v.lottery_key,
             weight,
         };
         let bonded: Vec<&Validator> = self

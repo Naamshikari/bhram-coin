@@ -4,7 +4,7 @@ use crate::zone_side::check_exit;
 use crate::*;
 use bhram_core::{Amount, Decode, GenesisHash, Hash32, OwnerCommit, Tx, Vote};
 use bhram_ledger::module::*;
-use bhram_ledger::params::{MIN_BOND, MIN_EPOCH_MS};
+use bhram_ledger::params::{MIN_BOND, MIN_EPOCH_MS, ZONE_CHAIN_NUMBERS};
 use bhram_ledger::{Error, Genesis, GenesisValidator, Member, Result, ValidatorSet, ZoneOrigin};
 
 pub struct MainSide;
@@ -60,7 +60,6 @@ impl Zone {
         let member = |v: &GenesisValidator| Member {
             id: v.keys.commit(),
             keys: v.keys.clone(),
-            lottery: v.lottery_key,
             weight: MIN_BOND,
         };
         // The seed only decides who leads, which does not matter here.
@@ -272,8 +271,11 @@ impl Module for MainSide {
                 if !(MIN_EPOCH_MS..=bhram_ledger::params::MAX_EPOCH_MS).contains(&o.epoch_ms) {
                     return refuse("epoch length");
                 }
+                if o.chains.len() != o.witnesses.len() {
+                    return refuse("one leader chain for every witness");
+                }
                 let mut names = Vec::new();
-                for w in &o.witnesses {
+                for (w, chain) in o.witnesses.iter().zip(&o.chains) {
                     if tx.signer_keys(w).is_none() {
                         return refuse("every witness must sign");
                     }
@@ -281,7 +283,14 @@ impl Module for MainSide {
                     if b.keys.commit() != *w || b.banned || b.bond < MIN_BOND {
                         return refuse("a witness has no bond or another key");
                     }
-                    if let Some(Record::Seat(at)) = s.read(&keys::seat(&b.name))? {
+                    if chain.first_height != 1 || chain.number < ZONE_CHAIN_NUMBERS {
+                        return refuse("a leader chain of the zone starts at 1");
+                    }
+                    if let Some(Record::Seat(at, number)) = s.read(&keys::seat(&b.name))? {
+                        // Room for every renewal it can have made there.
+                        if chain.number < number.saturating_add(1_000) {
+                            return refuse("this leader chain was used before");
+                        }
                         if Self::zone(s, &at)?.phase(v.epoch()) != Phase::Closed {
                             return refuse("a witness already serves another zone");
                         }
@@ -406,7 +415,7 @@ impl Module for MainSide {
                 if n.lock.is_some() {
                     return refuse("only notes without a script");
                 }
-                if tx.signer_keys(&n.owner).is_none() {
+                if tx.signer_keys(&v.heir(&n.owner)).is_none() {
                     return Err(Error::NotOwner);
                 }
                 if s.contains(&keys::note(&c.zone, &n.id)) {
@@ -433,13 +442,13 @@ impl Module for MainSide {
                 let o = Open::from_bytes(body)?;
                 let id = Hash32(tx.hash().0);
                 let mut validators = Vec::new();
-                for w in &o.witnesses {
+                for (w, chain) in o.witnesses.iter().zip(&o.chains) {
                     let b = cx.view().bonded(w).ok_or(Error::UnknownValidator)?;
                     cx.store_mut()
-                        .write(keys::seat(&b.name), &Record::Seat(id))?;
+                        .write(keys::seat(&b.name), &Record::Seat(id, chain.number))?;
                     validators.push(GenesisValidator {
                         keys: b.keys,
-                        lottery_key: b.lottery_key,
+                        chain: *chain,
                         owner: b.owner,
                     });
                 }
@@ -452,6 +461,7 @@ impl Module for MainSide {
                         main: cx.genesis_hash(),
                         zone: id,
                     }),
+                    outside: 0,
                 };
                 genesis.validate()?;
                 let z = Zone {
