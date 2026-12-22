@@ -1,0 +1,29 @@
+[package]
+name = "bhram-core"
+description = "BHRAM 2 base types: canonical encoding, hashing, hybrid keys and signatures, addresses, transactions, blocks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["testnet"]
+# The faucet transaction exists only in builds with this feature. A
+# mainnet build turns default features off, and transaction kind 1 is
+# then an unknown kind that does not decode.
+testnet = []
+
+[dependencies]
+sha3 = { version = "=0.10.9", default-features = false }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"] }
+bip39 = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
+bech32 = { version = "=0.11.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+proptest = "=1.12.0"
+serde_json = "1"
