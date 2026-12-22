@@ -237,6 +237,9 @@ mod service {
     }
     impl TorDoor {
         /// Waits until Tor's directory says where to find this address.
+        /// May come late, or never on a young test network: Arti waits
+        /// until two days in turn are published. So use it to tell the
+        /// person, never as a condition for anything.
         pub fn reachable(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
             let mut now = self.service.status_events();
             let already = self.service.status().state().is_fully_reachable();

@@ -35,7 +35,7 @@ Exception to "no name lookup": to learn which gateways exist, the Nym library as
 cargo test -p bhram-privnet --features host                  # light
 cargo test -p bhram-privnet --features tor,own-mixnet        # all; needs Linux and the package "tor"
 ```
-On GitHub: workflow "Private routes". It also builds for Windows, macOS and Linux.
+All three passed on 22 December 2026 on the build machine (Linux). On GitHub: workflow "Private routes". It also builds for Windows, macOS and Linux.
 
 ## On the real networks: one command
 ```
