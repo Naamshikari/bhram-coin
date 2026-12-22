@@ -7,7 +7,7 @@
 pub mod disk;
 pub mod world;
 
-pub use world::{run, Failure, Plan, Report};
+pub use world::{run, Failure, Plan, Report, Step};
 
 /// SplitMix64: small, well known, and the same everywhere.
 #[derive(Clone)]

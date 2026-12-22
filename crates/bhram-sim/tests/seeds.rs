@@ -13,10 +13,15 @@ fn check(seed: u64, fix: &Fixture) {
 
 /// 55: a cheater's block with a wrong height inside was logged, and the
 /// replay after a restart took that height for real and stopped.
+///
+/// 66: a validator that had only been restarted synced a block while it
+/// was still asking its peers, forgot its logged votes with that, took
+/// itself for an old backup and went silent. Several at once stopped the
+/// network for good.
 #[test]
 fn seeds_that_found_bugs() {
     let fix = Fixture::default();
-    for seed in [55] {
+    for seed in [55, 66] {
         check(seed, &fix);
     }
 }

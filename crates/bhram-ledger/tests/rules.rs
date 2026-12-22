@@ -431,7 +431,11 @@ fn a_new_key_votes_from_the_next_epoch_and_the_old_one_stays_punishable() {
 fn validators_silent_for_a_day_of_epochs_leave_without_loss_and_can_return() {
     let mut c = Chain::new(4, 11 * HEARTBEAT_MS);
     let size = |c: &Chain| {
-        c.ledger.validators_at(c.ledger.height() + 1).unwrap().members().len()
+        c.ledger
+            .validators_at(c.ledger.height() + 1)
+            .unwrap()
+            .members()
+            .len()
     };
     let gone = key(1, 3).commit();
     // One vote in between starts the count again.
@@ -859,5 +863,9 @@ fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
         assert_eq!(c.ledger.supply().issued, issued);
         assert!(issued <= SUPPLY_CAP_MICRO);
     }
-    println!("issued after 20 years: {} of {} BHRAM", issued / MICRO_PER_BHRAM, SUPPLY_CAP_BHRAM);
+    println!(
+        "issued after 20 years: {} of {} BHRAM",
+        issued / MICRO_PER_BHRAM,
+        SUPPLY_CAP_BHRAM
+    );
 }
