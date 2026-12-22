@@ -219,9 +219,25 @@ section h2.top{margin-top:0!important}
 .tabs button{background:none;border:0;padding:0 0 12px;color:var(--soft);font-weight:500;border-bottom:1.5px solid transparent;margin-bottom:-1px}
 .tabs button:hover{color:var(--ink)}
 .tabs button[aria-current]{color:var(--ink);border-bottom-color:var(--gold)}
-.strikes{display:flex;gap:14px;margin:4px 0 18px}
-.strikes i{width:44px;height:3px;background:#38332b}
-.strikes i.on{background:var(--gold)}
+.pillars{display:block;margin:6px 0 20px;max-width:100%;overflow:visible}
+.pillar .bar{fill:none;stroke:#5d4a34;stroke-width:.8}
+.pillar .flute{fill:none;stroke:#4a3b2a;stroke-width:.7}
+.pillar.lit .bar{fill:url(#bar);stroke:var(--light)}
+.pillar.lit .flute,.drum .flute{fill:none;stroke:#5a4229;stroke-width:.8;opacity:.75}
+.pillars .slab,.drums .slab{fill:url(#patina);stroke:url(#gold);stroke-width:.8}
+.pillars .enough{stroke:#c0393b;stroke-width:1.5}
+ul.zones li{gap:22px;padding:16px 0}
+.zone-ring{width:84px;height:84px;flex:none}
+.zone-ring .track{fill:none;stroke:#2a2119;stroke-width:7}
+.zone-ring .used{fill:none;stroke:url(#gold);stroke-width:7}
+.zone-ring .rim{fill:none;stroke:var(--metal-2);stroke-width:.6;opacity:.7}
+.zone-ring .stone{fill:none;stroke:#7a664c;stroke-width:.8}
+.zone-ring .stone.on{fill:#8b2226;stroke:var(--metal)}
+.column{display:grid;justify-items:center}
+.drums{width:min(100%,250px);height:auto}
+.drum .bar{fill:url(#bar);stroke:var(--light);stroke-width:.6}
+.drum.away .bar,.drum.none .bar{fill:none;stroke:var(--metal);stroke-width:.9;stroke-dasharray:3 3}
+.drum.away .flute,.drum.none .flute{display:none}
 .exchange{display:grid;gap:16px}
 .exchange .big{margin:0}
 .exchange .actions,.exchange .field{margin-top:2px}
@@ -558,7 +574,7 @@ dialog p+.field,dialog .field{margin-top:18px}
   .receive{grid-template-columns:200px minmax(0,1fr);gap:28px}
 }
 @media (max-width:600px){
-  .hero .dial{display:none}.hero.vault,.desk,.sky{grid-template-columns:minmax(0,1fr)}.blank{padding:0}.medal{width:60px;height:60px}.head.struck{gap:16px}
+  .hero .dial,.column{display:none}.hero.vault,.desk,.sky{grid-template-columns:minmax(0,1fr)}.blank{padding:0}.medal{width:60px;height:60px}.head.struck{gap:16px}
   ul.notes{grid-template-columns:minmax(0,1fr)}
   .sending .bill{grid-template-columns:minmax(0,1fr);padding:26px}.sending .bill .big{font-size:56px;margin-bottom:18px}.sending .bill-seal{width:160px}
   .sending .bill .address{grid-template-columns:repeat(4,1fr)}

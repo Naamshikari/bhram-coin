@@ -27,7 +27,12 @@ const SHOTS: [string, string, (p: Page) => Promise<void>][] = [
   }],
   ["vault", Q, (p) => nav(p, "Vault")], ["nodes", Q, async (p) => { await nav(p, "Nodes"); await p.waitForTimeout(4600); }],
   ["receive", Q, (p) => nav(p, "Receive")], ["ledger", Q, (p) => nav(p, "Ledger")], ["shielded", Q, (p) => nav(p, "Shielded")], ["zones", Q, (p) => nav(p, "Zones")],
-  ["limits", Q, (p) => nav(p, "Limits")], ["contracts", Q, (p) => nav(p, "Contracts")], ["staking", Q, (p) => nav(p, "Staking")], ["settings", Q, (p) => nav(p, "Settings")],
+  ["limits", Q, (p) => nav(p, "Limits")], ["contracts", Q, (p) => nav(p, "Contracts")], ["staking", Q, (p) => nav(p, "Staking")], ["island", Q, async (p) => { await nav(p, "Offline"); await p.getByRole("button", { name: "Island", exact: true }).click(); }],
+  ["validator", Q, async (p) => { await nav(p, "Staking"); await p.getByRole("button", { name: "Learn more" }).click(); }],
+  ["recovery", `${Q}&recovering=1`, async (p) => { await nav(p, "Settings"); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); }],
+  ["welcome", "", async (p) => { await p.waitForTimeout(400); }],
+  ["words", "", (p) => p.getByRole("button", { name: "Create a wallet" }).click()],
+  ["settings", Q, (p) => nav(p, "Settings")],
 ];
 mkdirSync(out, { recursive: true });
 const s = await preview(4187);

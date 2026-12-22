@@ -57,7 +57,7 @@ const view: View = {
   programs: all ? [
     { id: "p1", name: "Shared flat", holds: "1240000000", about: "Three people pay in; rent leaves on the first of the month.", rows: [["Next payment", "1 January, 900 BHRAM"]] },
     { id: "p2", name: "Harbour tickets", holds: "88000000", about: "Sells 200 tickets and pays the organiser after the event.", rows: [["Sold", "44 of 200"]] }] : [],
-  recovery: all ? { waitMs: 7 * 1440 * min, running: null } : null,
+  recovery: all ? { waitMs: 7 * 1440 * min, running: q.get("recovering") ? { to: OTHER, endsMs: now + (4 * 1440 + 200) * min, mine: false } : null } : null,
   budgets: q.get("pays") ? [
     { id: "g1", name: "Travel assistant", to: "bhr1q9x7m2kd4w0s5tz8yvc3hr6nju4eflap2g7qx5kd8w3mz9t4", limit: "50000000", left: "31600000", total: "412000000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, ended: false, payees: 0 },
     { id: "g2", name: "Server costs", to: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", limit: "200000000", left: "8500000", total: "608500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, ended: false, payees: 2 },

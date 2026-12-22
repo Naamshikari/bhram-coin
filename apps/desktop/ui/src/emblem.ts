@@ -71,6 +71,9 @@ const DEVICES: Record<string, Device> = {
   // Computers that know each other, none above the rest.
   node: { line: FIVE.map(([x, y], i) => { const [u, v] = FIVE[(i + 2) % 5] as [number, number]; return `M${f(x)} ${f(y)}L${f(u)} ${f(v)}`; }).join("") + FIVE.map(([x, y]) => ring(x, y, 2)).join(""),
     body: FIVE.map(([x, y]) => ring(x, y, 2)).join(""), fine: ring(12, 12, 8.600) + FIVE.map(([x, y]) => ring(x, y, 0.800)).join("") },
+  // The second key, kept apart (page only, not in the menu).
+  recovery: { turn: 45, line: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900) + "M12 11.400V22.500M12 16.300h3.600v2.500H12M12 20h2.800v2.500H12", body: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900),
+    fine: rays(16, 3, 4).replace(/ (-?[\d.]+)(?=[ML]|$)/g, (_, y: string) => ` ${f(Number(y) - 5.300)}`) + "M10.900 12.400h2.200M10.900 13.700h2.200" },
   settings: { line: gear + ring(12, 12, 3.200), body: gear + ring(12, 12, 3.200), fine: ring(12, 12, 5) + rays(24, 5, 6.200) },
 };
 

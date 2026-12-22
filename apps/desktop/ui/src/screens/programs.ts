@@ -6,7 +6,7 @@ import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnte
 import { ask, review } from "./payments.ts";
 
 const NAMES: Record<LockView["template"], string> = {
-  timelock: "Not before a date", hashlock: "Against a secret", multi_key: "Several approvals", allowance: "Budget for you",
+  timelock: "Not before a date", hashlock: "Against a secret", multi_key: "Several approvals", allowance: "Limit for you",
 };
 
 function lockDialog(): void {

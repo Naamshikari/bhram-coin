@@ -2,13 +2,8 @@
 import { type View } from "../api.ts";
 import { h, put, text } from "../dom.ts";
 import { amount, count } from "../format.ts";
+import { pillars } from "../figures.ts";
 import { type Ctx, type Screen, facts, head, tabs, terms, unconnected } from "../ui.ts";
-
-/** Seven marks, one per keeper; lit when it answers. */
-function keepers(total: number, here: number): HTMLElement {
-  return h("div", { class: "strikes", role: "img", "aria-label": `${here} of ${total} keepers answer` },
-    ...Array.from({ length: total }, (_, i) => h("i", { class: i < here ? "on" : "" })));
-}
 
 export function island(ctx: Ctx): Screen {
   const v = (): View["island"] => ctx.view().island;
@@ -33,8 +28,8 @@ export function island(ctx: Ctx): Screen {
     update(x) {
       const i = x.island;
       if (!i) { text(line, "No island in reach."); return; }
-      const key = `${i.keepers}/${i.reachable}`;
-      if (key !== last) { last = key; put(marks, keepers(i.keepers, i.reachable)); }
+      const key = `${i.keepers}/${i.reachable}/${i.needed}`;
+      if (key !== last) { last = key; put(marks, pillars(i.keepers, i.reachable, i.needed, `${i.reachable} of ${i.keepers} keepers answer`)); }
       text(line, i.reachable >= i.needed ? `${count(i.reachable)} keepers answer. Payments here are final.` : `Only ${count(i.reachable)} keepers answer, ${count(i.needed)} are needed. Payments fall back to two-person notes.`);
       f.update();
     },

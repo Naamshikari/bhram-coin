@@ -334,7 +334,7 @@ impl<C: Chain> Desk<C> {
             Act::StopBudget { id: note } => {
                 let note = id(note)?;
                 if !self.wallet.notes().map_err(say)?.iter().any(|n| n.id == note) {
-                    return Err("This budget paid someone a moment ago. Close this and press Stop again.".into());
+                    return Err("This limit paid someone a moment ago. Close this and press Stop again.".into());
                 }
                 Action::Release { note, how: Unlock::Key, to: None }
             }
@@ -492,7 +492,7 @@ impl<C: Chain> Desk<C> {
             .filter_map(|n| {
                 let terms = self.wallet.protocol().describe(n, me, now).ok()??;
                 if matches!(&terms, Terms::Allowance { from, .. } if from == me) {
-                    return None; // Shown under Budgets.
+                    return None; // Shown under Limits.
                 }
                 let mut v = LockView {
                     id: n.id.to_string(),
