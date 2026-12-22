@@ -21,7 +21,7 @@ def skin(h, mark, raised, K):
     crest = np.clip(.34 * lift(7, 3.5) + .42 * lift(24, 9) + .34 * face, -1, 1)
     worn = .40 + patch + cloth * (.62 * crest - .04) + (1 - cloth) * (.42 * q["ridge"] - .50 * q["crease"]) + .55 * trim + .50 * bright - .22 * flat - .30 * q["crease"] * cloth - .40 * q["hollow"]
     r = np.hypot(*(np.mgrid[0:n, 0:n].astype(np.float32) - n / 2)) / K; worn += .30 * (r > .957) * (1 - q["fig"]); worn = np.clip(worn, 0, 1)
-    stops = [(0, "#1f1b1a"), (.28, "#574b43"), (.55, "#9d8872"), (.80, "#dac2a3"), (1, "#fbeed8")]; x = [s[0] for s in stops]; c = np.stack([lin(s[1]) for s in stops]); tone = lambda t: np.stack([np.interp(t, x, c[:, i]) for i in range(3)], -1).astype(np.float32)
+    stops = [(0, "#1f1a17"), (.28, "#57483a"), (.55, "#9d8664"), (.80, "#dac29e"), (1, "#faeeda")]; x = [s[0] for s in stops]; c = np.stack([lin(s[1]) for s in stops]); tone = lambda t: np.stack([np.interp(t, x, c[:, i]) for i in range(3)], -1).astype(np.float32)
     gold = tone(worn); soil = tone(np.clip(worn * .72 + .04, 0, 1)) * (1 + .10 * np.clip(noise(3), -2, 2))[..., None]; dirt = np.clip(.98 - worn * 1.25, .06, .90)
     e = np.clip(ground, 0, 1)[..., None]; red = mix(lin("#64101a"), lin("#96202a"), np.clip(.5 + noise(16) * .3, 0, 1)); gold = gold * (1 - e) + e * .05; soil = soil * (1 - e) + e * red; dirt = dirt * (1 - e[..., 0]) + e[..., 0] * .86
     rough = np.clip(.50 - .20 * worn + .10 * cloth - .06 * bright + noise(1.4) * .02, .2, .9); rough = rough * (1 - e[..., 0]) + .28 * e[..., 0]

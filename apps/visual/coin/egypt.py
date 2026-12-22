@@ -57,7 +57,7 @@ COVER = [(358.8, 361.2), (41.0, 49.6), (53.6, 57.2), (85.0, 95.6), (138.2, 156.0
 def spread(blocks, r, least):
     """Deals the blocks, in their order, over the open stretches and the covered ones, so that none lies half under a disc.
     Gives for every block its middle (degrees clockwise) and whether it is covered; None when they do not fit."""
-    arcs = []; q = COVER + [(COVER[0][0] + 360, 0)]
+    arcs = []; q = COVER + [(COVER[0][0], 0)]
     for (a, b), (c, _) in zip(q, q[1:]): arcs += [(a, b, True), (b - (360 if b > 360 else 0), c, False)]
     arcs = arcs[1:]; n = len(blocks); W = [b[1] for b in blocks]; best = [(0.0, [])] + [None] * n      # best[i]: the first i blocks are dealt
     for a, b, hid in arcs:
