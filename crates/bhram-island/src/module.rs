@@ -23,14 +23,14 @@ type Decoded<T> = core::result::Result<T, CoreError>;
 
 /// Raise with every change of behaviour.
 pub const VERSION: u16 = 1;
-pub const OPEN: u8 = 48;
-pub const JOIN: u8 = 49;
-pub const LEAVE: u8 = 50;
-pub const COLLECT: u8 = 51;
-pub const LOCK: u8 = 52;
-pub const CLAIM: u8 = 53;
-pub const COPY_PROOF: u8 = 54;
-pub const KEEPER_PROOF: u8 = 55;
+pub const OPEN: u8 = 64;
+pub const JOIN: u8 = 65;
+pub const LEAVE: u8 = 66;
+pub const COLLECT: u8 = 67;
+pub const LOCK: u8 = 68;
+pub const CLAIM: u8 = 69;
+pub const COPY_PROOF: u8 = 70;
+pub const KEEPER_PROOF: u8 = 71;
 pub const KINDS: [u8; 8] = [
     OPEN,
     JOIN,

@@ -493,6 +493,12 @@ pub enum Message {
     Unknown(Hash32),
     /// Like `Ask`, to somebody who knows the lock and the payer's keys.
     Short(Box<ShortSpend>),
+    /// A payer shows a note and its keys before he pays with it, so that
+    /// the payment itself can be [`Message::Short`]. Nothing is answered.
+    Meet {
+        keys: Box<PublicKeys>,
+        proof: Vec<u8>,
+    },
 }
 impl Encode for Message {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -518,6 +524,11 @@ impl Encode for Message {
                 o.push(4);
                 s.encode(o);
             }
+            Self::Meet { keys, proof } => {
+                o.push(5);
+                keys.encode(o);
+                put_bytes(o, proof);
+            }
         }
     }
 }
@@ -533,6 +544,10 @@ impl Decode for Message {
             2 => Self::Conflict(Box::new(Decode::decode(r)?)),
             3 => Self::Unknown(Decode::decode(r)?),
             4 => Self::Short(Box::new(Decode::decode(r)?)),
+            5 => Self::Meet {
+                keys: Box::new(Decode::decode(r)?),
+                proof: r.bytes(MAX_PROOF_BYTES, "proof")?,
+            },
             _ => return Err(CoreError::Invalid("message")),
         })
     }

@@ -59,14 +59,11 @@ impl World {
             main.until_seated(w);
         }
         main.beat();
-        assert_eq!(
-            main.ledger
-                .validators_at(main.ledger.height() + 1)
-                .unwrap()
-                .members()
-                .len(),
-            n as usize
-        );
+        // Every witness has a seat, and the four starters keep theirs until
+        // a million is minted.
+        let set = main.ledger.validators_at(main.ledger.height() + 1).unwrap();
+        assert!(witnesses.iter().all(|w| set.get(&w.commit()).is_some()));
+        assert_eq!(set.members().len(), n as usize + 4);
         Self {
             main,
             rich,

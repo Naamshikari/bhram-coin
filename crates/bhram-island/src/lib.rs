@@ -29,7 +29,6 @@ pub mod module;
 pub mod params;
 pub mod payee;
 pub mod payer;
-pub mod radio;
 mod types;
 
 pub use error::{Error, Result};

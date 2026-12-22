@@ -1,0 +1,27 @@
+# Coverage-guided fuzzing of what the network can send to the pool.
+# With nightly and cargo-fuzz: cargo +nightly fuzz run pool
+# On stable: see the note in /fuzz/Cargo.toml.
+[package]
+name = "bhram-private-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bhram-core = { path = "../../bhram-core" }
+bhram-private = { path = ".." }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "pool"
+path = "fuzz_targets/pool.rs"
+test = false
+doc = false

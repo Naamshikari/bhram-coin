@@ -5,7 +5,7 @@ mod common;
 use bhram_core::{Decode, Encode, Hash32};
 use bhram_island::ledger::LockProof;
 use bhram_island::module::*;
-use bhram_island::radio::Rng;
+use common::radio::Rng;
 use bhram_island::*;
 use common::*;
 
@@ -70,6 +70,11 @@ fn hostile_bytes() {
         Message::Ask {
             spend: Box::new(s.clone()),
             proof: vec![1, 2, 3],
+        }
+        .to_bytes(),
+        Message::Meet {
+            keys: Box::new(s.keys.clone()),
+            proof: vec![5; 90],
         }
         .to_bytes(),
         Message::Short(Box::new(ShortSpend::from(&s))).to_bytes(),

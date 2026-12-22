@@ -12,6 +12,7 @@
 
 mod closing;
 pub mod duty;
+pub mod emergency;
 pub mod emission;
 mod error;
 pub mod genesis;
@@ -27,6 +28,7 @@ mod table;
 mod transactions;
 pub mod validators;
 
+pub use emergency::{Emergency, LockProof, LockRecord};
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};

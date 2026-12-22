@@ -173,7 +173,7 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
         day(&mut c);
     }
     assert!(
-        last_seen >= 5 * DAY_MS && last_seen <= 7 * DAY_MS,
+        (5 * DAY_MS..=7 * DAY_MS).contains(&last_seen),
         "{last_seen}"
     );
     assert_eq!(bond_of(&c, &news[8].1), bhram(100).micro(), "nothing lost");

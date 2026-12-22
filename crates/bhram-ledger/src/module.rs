@@ -47,13 +47,20 @@ pub enum ModuleId {
     PrivatePool = 1,
     Offline = 2,
     Zones = 3,
-    Island = 4,
+    Programs = 4,
+    Island = 5,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
-        [Self::PrivatePool, Self::Offline, Self::Zones, Self::Island]
-            .into_iter()
-            .find(|m| *m as u8 == n)
+        [
+            Self::PrivatePool,
+            Self::Offline,
+            Self::Zones,
+            Self::Programs,
+            Self::Island,
+        ]
+        .into_iter()
+        .find(|m| *m as u8 == n)
     }
 }
 
@@ -83,13 +90,21 @@ pub trait Module: Send + Sync {
     fn params(&self) -> Vec<u8> {
         Vec::new()
     }
-    /// Transaction kinds it handles, within 32 to 63.
+    /// Transaction kinds it handles, within `MODULE_KINDS`.
     fn kinds(&self) -> &[u8];
     /// Must a transaction of this kind carry a proof beside its signers
     /// (`Tx::proof`), which `apply` verifies? The proof is outside the
     /// transaction id, so with `false` the ledger refuses any: whoever
     /// passes a payment on could otherwise attach waste to it.
     fn takes_proof(&self, _kind: u8) -> bool {
+        false
+    }
+
+    /// May a transaction of this kind, without inputs and signers, still
+    /// happen under the emergency lock? Only if it rests on nothing that
+    /// Ed25519 or ML-DSA protect: a proof over hashes, not evidence made
+    /// of signatures.
+    fn survives_lock(&self, _kind: u8) -> bool {
         false
     }
 
@@ -103,6 +118,23 @@ pub trait Module: Send + Sync {
     /// the deposit is already in the bucket; the quoted release is taken
     /// out afterwards.
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()>;
+
+    /// Money from another module, already in this one's bucket. `data`
+    /// says what it is for; the sender has checked who may send it, and
+    /// `cx.signers()` is empty. An error sends everything back, and it is
+    /// as if this had never been called. Refused unless a module takes it.
+    fn receive(
+        &self,
+        _cx: &mut Cx<'_>,
+        _from: ModuleId,
+        _amount: Amount,
+        _data: &[u8],
+    ) -> Result<()> {
+        Err(Error::Module(format!(
+            "{} takes no money from modules",
+            self.id()
+        )))
+    }
 
     /// Before the transactions of every block. Bounded work: whatever is
     /// left over must wait for the next block.
@@ -276,6 +308,7 @@ pub struct Cx<'a> {
     pub(crate) mine: ModuleState,
     pub(crate) id: ModuleId,
     pub(crate) signers: Vec<OwnerCommit>,
+    pub(crate) spent: Vec<Note>,
     pub(crate) created: Vec<Note>,
 }
 impl Cx<'_> {
@@ -308,6 +341,10 @@ impl Cx<'_> {
     /// See [`Ledger::heir`].
     pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         self.ledger.heir(who)
+    }
+    /// The notes this transaction spent; empty outside one.
+    pub fn spent(&self) -> &[Note] {
+        &self.spent
     }
     pub fn bucket(&self) -> u64 {
         self.mine.bucket
@@ -372,6 +409,38 @@ impl Cx<'_> {
         self.mine.bucket = add(self.mine.bucket, amount.micro())?;
         Ok(())
     }
+    /// From this bucket into another module's, which records it or
+    /// refuses. Refused, nothing at all has changed. A module still at
+    /// work, up the chain of such moves, cannot be paid.
+    pub fn send_to(&mut self, to: ModuleId, amount: Amount, data: &[u8]) -> Result<()> {
+        if amount.is_zero() {
+            return Err(Error::Module("empty payment".into()));
+        }
+        let module = self.ledger.running.iter().find(|m| m.id() == to).cloned();
+        let module =
+            module.ok_or_else(|| Error::Module(format!("{to} is not part of this network")))?;
+        if !self.ledger.modules.contains_key(&to) {
+            return Err(Error::Module(format!("{to} is still at work")));
+        }
+        let from = self.id;
+        let before = self.ledger.clone();
+        self.take(amount)?;
+        let done = self.ledger.with_module(to, Vec::new(), &[], |cx| {
+            cx.mine.bucket = add(cx.mine.bucket, amount.micro())?;
+            module.receive(cx, from, amount, data)
+        });
+        match done {
+            Ok((_, made)) => {
+                self.created.extend(made);
+                Ok(())
+            }
+            Err(e) => {
+                *self.ledger = before;
+                self.mine.bucket = add(self.mine.bucket, amount.micro())?;
+                Err(e)
+            }
+        }
+    }
     /// Burn everything a validator has at stake and ban it for good, as
     /// for a double vote on this chain. The module must have proof.
     pub fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
@@ -426,7 +495,8 @@ impl fmt::Display for ModuleId {
             Self::PrivatePool => "private pool",
             Self::Offline => "offline cash",
             Self::Zones => "zones",
-            Self::Island => "island notes",
+            Self::Programs => "programs",
+            Self::Island => "island",
         })
     }
 }
@@ -438,6 +508,7 @@ impl Ledger {
         &mut self,
         id: ModuleId,
         signers: Vec<OwnerCommit>,
+        spent: &[Note],
         f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
     ) -> Result<(R, Vec<Note>)> {
         let mine = self
@@ -449,6 +520,7 @@ impl Ledger {
             mine,
             id,
             signers,
+            spent: spent.to_vec(),
             created: Vec::new(),
         };
         let r = f(&mut cx)?;
@@ -511,7 +583,7 @@ impl Ledger {
         }
         tx.check_signatures()?;
 
-        let (_, created) = self.with_module(id, tx.signer_commits(), |cx| {
+        let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
             let come = add(quote.deposit.micro(), quote.import.micro())?;
             cx.mine.bucket = add(cx.mine.bucket, come)?;
             let t = &mut cx.ledger.totals;
@@ -526,10 +598,34 @@ impl Ledger {
         Ok((quote.release.micro(), quote.deposit.micro(), created))
     }
 
+    /// Try something with a module on a copy of the ledger, as in the
+    /// next block, and forget the copy. For wallets that show what a
+    /// transaction would do before it is signed: `signers` are believed,
+    /// `spent` notes are not taken, and no other rule is checked.
+    pub fn try_module<R>(
+        &self,
+        id: ModuleId,
+        signers: Vec<OwnerCommit>,
+        spent: &[Note],
+        deposit: Amount,
+        time_ms: u64,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let mut l = self.clone();
+        l.height = add(l.height, 1)?;
+        l.time_ms = l.time_ms.max(time_ms);
+        l.new_block_limits();
+        let (r, _) = l.with_module(id, signers, spent, |cx| {
+            cx.mine.bucket = add(cx.mine.bucket, deposit.micro())?;
+            f(cx)
+        })?;
+        Ok(r)
+    }
+
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_block(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_block(cx))?;
             notes.extend(made);
         }
         Ok(notes)
@@ -537,7 +633,7 @@ impl Ledger {
     pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_epoch(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_epoch(cx))?;
             notes.extend(made);
         }
         Ok(notes)

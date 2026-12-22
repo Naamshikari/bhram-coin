@@ -9,6 +9,7 @@ use bhram_island::journal::Persist;
 use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::ledger::LockProof;
 use bhram_island::module::*;
+use bhram_island::params::HALT_MS;
 use bhram_island::payee::{Status, Till};
 use bhram_island::payer::Purse;
 use bhram_island::*;
@@ -52,8 +53,18 @@ fn call(c: &Chain, from: &KeyPair, x: &Call, deposit: u64, also: &[&KeyPair]) ->
     )
 }
 
-#[test]
-fn from_lock_to_certificate_on_a_real_chain() {
+/// An island with seven keepers, and in the newest block a note of 20
+/// locked to it. The validators agreed on the emergency lock for `lock_at`,
+/// if given.
+struct Ready {
+    c: Chain,
+    island: Hash32,
+    payer: Arc<KeyPair>,
+    secrets: Vec<[u8; 32]>,
+    /// The witnesses the phones know from before.
+    set: bhram_ledger::ValidatorSet,
+}
+fn ready(spend_ms: u64, lock_at: Option<u64>) -> Ready {
     // Small island so that test coins suffice.
     let p = Params {
         min_keeper_bond: 10 * MICRO_PER_BHRAM,
@@ -93,7 +104,25 @@ fn from_lock_to_certificate_on_a_real_chain() {
         let tx = call(&c, &rich, &join, bhram(10).micro(), &[k]);
         c.block(MIN_BLOCK_MS, &[tx]);
     }
-    let value = bhram(20);
+    if let Some(at_ms) = lock_at {
+        // Weight counts from the first epoch boundary on.
+        while c.ledger.epoch() == 0 {
+            c.block(HEARTBEAT_MS, &[]);
+        }
+        let votes: Vec<Tx> = (0..4)
+            .map(|i| {
+                let v = key(1, i);
+                let p = Payload::EmergencyVote {
+                    validator: v.commit(),
+                    at_ms,
+                };
+                c.signed(p, vec![], vec![], 0, &[&v])
+            })
+            .collect();
+        c.block(MIN_BLOCK_MS, &votes);
+        assert_eq!(c.ledger.emergency().lock.locks_at_ms, Some(at_ms));
+    }
+    let value = bhram(VALUE);
     let lock = Call::Lock {
         owner: payer.commit(),
         island,
@@ -101,7 +130,7 @@ fn from_lock_to_certificate_on_a_real_chain() {
         spend_key: payer.commit(),
         value,
         fallback: false,
-        spend_ms: 3_600_000,
+        spend_ms,
     };
     let tx = call(
         &c,
@@ -113,6 +142,26 @@ fn from_lock_to_certificate_on_a_real_chain() {
     let set =
         bhram_ledger::ValidatorSet::clone(&c.ledger.validators_at(c.ledger.height() + 1).unwrap());
     c.block(MIN_BLOCK_MS, &[tx]);
+    Ready {
+        c,
+        island,
+        payer,
+        secrets,
+        set,
+    }
+}
+const VALUE: u64 = 20;
+
+#[test]
+fn from_lock_to_certificate_on_a_real_chain() {
+    let Ready {
+        mut c,
+        island,
+        payer,
+        secrets,
+        set,
+    } = ready(3_600_000, None);
+    let (g, value) = (c.net(), bhram(VALUE));
 
     // The payer packs the proof and everybody goes offline.
     let (b, commit) = c.blocks.last().unwrap().clone();
@@ -208,5 +257,44 @@ fn from_lock_to_certificate_on_a_real_chain() {
     c.block(MIN_BLOCK_MS, &[tx.clone()]);
     assert_eq!(c.balance(&shop), value.micro() - 2_000);
     assert!(c.ledger.check_tx(&tx).is_err(), "once");
+    c.ledger.audit().unwrap();
+}
+
+/// Under the emergency lock no signature of a payer or a keeper counts, so
+/// nobody can claim; at t2 the note goes back to the wallet that locked it.
+#[test]
+fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
+    const HOUR: u64 = 3_600_000;
+    let at = T0 + 26 * HOUR;
+    let Ready { mut c, payer, .. } = ready(HOUR, Some(at));
+    let g = c.net();
+    let id = lock_id(&g, &payer.commit(), 1);
+    let (_, store) = c.ledger.module(ModuleId::Island).unwrap();
+    let lock = Lock::from_bytes(store.get(&lock_key(&id)).unwrap()).unwrap();
+    let shop = Till::new(g, key(3, 9).commit(), [42; 32]);
+    let c1 = shop.request().challenge();
+    let claim = Call::Claim {
+        spend: Box::new(Spend::sign(payer.as_ref(), &g, id, c1).unwrap()),
+        request: *shop.request(),
+        certificate: None,
+    };
+    let tx = call(&c, &payer, &claim, 0, &[]);
+    c.ledger.check_tx(&tx).unwrap();
+    let before = c.balance(&payer);
+    // In small steps: a gap over ten minutes counts as a halt.
+    let go = |c: &mut Chain, to: u64| {
+        while c.ledger.time_ms() < to {
+            c.block(HALT_MS, &[]);
+        }
+    };
+    go(&mut c, at);
+    assert!(c.ledger.locked());
+    assert!(c.why(&tx).to_string().contains("only backup keys"));
+    go(&mut c, lock.claim_until_ms + HALT_MS);
+    assert_eq!(c.balance(&key(3, 9)), 0);
+    assert_eq!(
+        c.balance(&payer),
+        before + bhram(VALUE).micro() * 1_001 / 1_000
+    );
     c.ledger.audit().unwrap();
 }

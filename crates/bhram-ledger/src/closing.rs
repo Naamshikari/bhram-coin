@@ -50,6 +50,7 @@ impl Ledger {
 
         self.choose_validators(record.blocks)?;
         self.signed.clear();
+        self.emergency.votes.clear();
         self.answered = Table::new();
         self.audit()?;
         Ok(summary)
@@ -213,9 +214,7 @@ impl Ledger {
                     .as_ref()
                     .is_some_and(|(_, c)| c.leads(next, self.epoch))
                 {
-                    let Some((k, chain)) = n.next_keys.take() else {
-                        return None;
-                    };
+                    let (k, chain) = n.next_keys.take()?;
                     n.chain = chain;
                     n.next_chain = None;
                     let old = std::mem::replace(&mut n.keys, k);

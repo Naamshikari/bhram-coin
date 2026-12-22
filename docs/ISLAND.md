@@ -1,10 +1,10 @@
 # Island notes (invention B): protocol, limits, model check
 
-Status: test network, no value, no outside review. Crate `bhram-island`; ledger module 4, transaction kinds 48 to 55. Basis: docs/research/nature.md, invention B.
+Status: test network, no value, no outside review. Crate `bhram-island`; ledger module 5, transaction kinds 64 to 71. Basis: docs/research/nature.md, invention B.
 
 **Idea.** Seven bonded neighbours (keepers) replace the internet for one question: was this note already paid? Five signatures stop a copy. Without five, the note falls back, for a short time, to a bond that makes a copy costly.
 
-Parts are separate so that one can change without the other: `keeper` and `Certificate` (quorum), `Till::accept_bonded` and the bond in `module` (fallback), `journal` (sign once), `radio` (test transport).
+Parts are separate so that one can change without the other: `keeper` and `Certificate` (quorum), `Till::accept_bonded` and the bond in `module` (fallback), `journal` (sign once). The radio of the kill tests is in `tests/common/radio.rs`.
 
 ## Protocol
 
@@ -13,6 +13,7 @@ Parts are separate so that one can change without the other: `keeper` and `Certi
 | Open | online | Anyone names seven keeper keys, the bond `B` each puts up, the cap `E` on locked value, the fee. No admin afterwards. |
 | Join | online | Each named keeper signs and pays `B`. With seven in office, roster 1 exists. A key sits once in its life. |
 | Lock | online | The owner locks note `N` (value `v`) to one island **and one roster**, with t1 (pay until) and t2 (claim until). Bond `5v` if it shall have a fallback. |
+| Meet | island | Optional: a payer shows lock, keepers and his keys to the keepers beforehand. Later payments then need not carry the 33 KB proof. |
 | Request | island | The till makes `c = H(payee key, fresh random number)` for this one sale. |
 | Pay | island | The payer writes `N -> c` to its journal, then signs `(N, c)`. Once per note, ever. **Signing is paying.** |
 | Vote | island | A keeper checks lock and signature. First `c` for `N`: write to disk, raise the mark, then sign `(N, c, time)`. Same `c` again: same bytes. Another `c`: it returns the first payment, which together with the second is proof of a copy. |
@@ -35,6 +36,24 @@ Parts are separate so that one can change without the other: `keeper` and `Certi
 
 ## A stuck note and its way out
 A cheating payer can split the votes 4 to 3; then nobody gets five. An honest payer can be cut off after three votes. Keepers must not change their vote, so the island cannot repair it. Ways out: (a) the same payment again, any time before t1; keepers repeat their votes; (b) online, the payee claims without a certificate and is paid at t2; (c) nobody claims, everything returns at t2. To take a note home early, the payer pays it to himself and collects five votes. There is no other early return, because someone may hold a hidden certificate.
+
+## Under the emergency lock (docs/KEYS.md)
+Payments and votes are normal signatures, which may be forged by then. From the lock on the ledger takes no claim, no proof and no new note. What was claimed before is still settled at t2; a note nobody claimed goes back to the wallet that locked it. **A payee who did not claim before the lock loses the money**, also with `Island-final`. A lock by vote is known at least 24 hours before, one by canaries comes without notice; the app must send people online when it sees such a vote.
+
+## Interface for the wallet
+All in `bhram_island`; times in milliseconds, `check` is always `&Real`. The crate has no clock, disk, network or randomness: the caller brings them.
+
+| Who | Type | Use |
+|---|---|---|
+| Everybody, online | `module::Call` | `kind()` and `body()` make the transaction. Records to read with a state proof: `island_key`, `roster_key`, `lock_key`, `note_key`, `keeper_key`, `payer_key`; ids from `island_id`, `lock_id(genesis, owner, n)`, n = `PayerRec::locks` after the lock. `Islands::bond_for` and `keeper_fee` give what a `Lock` must bring besides the value. |
+| Everybody, offline | `ledger::LockProof` | Header, commit and two state proofs. `check(genesis, known validator sets)` gives `(Lock, Roster)`; use no other source for these two. |
+| Payer | `payer::Purse` | `create` once, `open(log, mark)` after a restart, `pay(key, lock, challenge, log)`. A purse that does not open: treat all locked notes as spent, wait for t2. |
+| Till | `payee::Till` | `new` with 32 fresh random bytes per sale; `request()`, `receive(lock, roster, spend)`, `hear(message)` for each answer, `missing()` for the seats still to ask (`Rank` orders them), `accept_bonded`, `status()`. Then `Call::Claim` with `payment()`, `request()`, `certificate()`, or `Call::CopyProof` with `copy_proof()`. |
+| Keeper | `keeper::Keeper` | `create` with a fresh secret and an empty log, `open`, `answer(lock, roster, spend)`, `approve` for a new neighbour. |
+| Storage | `journal::Persist` | `append` returns after `fsync`; `mark` keeps the count where backups do not reach. `open` returns the good length: cut the file to it. |
+| Wire | `Message` | `Meet`, `Ask`, `Short` in; `Vote`, `Conflict`, `Unknown` out. For sending: `bhram_offline::frames` cuts any bytes into packets that survive loss. |
+
+A payee without any coin claims with no input and no output; fee at most 0.1 BHRAM from the note, `Claim` signed by the payee.
 
 ## Model check
 `crates/bhram-island/tests/model.rs`, stateright 0.31, breadth first, **whole space**: one note, 7 seats, 2 bad keepers who sign anything, payments to two shops and to the payer himself or a friend, any order and delay of messages, crashes, any number of lost or replaced keepers, a halt of the chain, claims, certificates and refund in any order. Keepers use no clock in the model at all, which covers every clock error.
@@ -69,7 +88,7 @@ Counterexamples came first. Each rule switched off alone breaks it; the shortest
 
 A certificate for payment 1 and one for payment 2 share at least three keepers, all of them then proven cheats. The ledger pays each note once out of its own lock, so it never loses anything, less than the cap allows. Even seven bad keepers cannot take a note: the payer's signature is needed. Three silent keepers, or a jammer, stop `Island-final`; nobody loses money by that.
 
-**Who picked the seven.** The payer chooses the island his note is locked to, and one person can register all seven seats. Bonds only put a price on that. So "at most two are bad" is a statement about seven people the payee knows, and the till may show `Island-final` only for an island its owner is a keeper of or has approved by hand. For any other island it must say `Bonded` at best. This rule belongs to the app; the crate does not enforce it yet.
+**Who picked the seven.** The payer chooses the island his note is locked to, and one person can register all seven seats. Bonds only put a price on that. So "at most two are bad" is a statement about seven people the payee knows, and the till may show `Island-final` only for an island its owner is a keeper of or has approved by hand. For any other island it must say `Bonded` at best. The wallet keeps this list of approved islands and applies the rule; the crate itself cannot know whom its user knows.
 
 **What a shop can lose:** its goods if it is not online before t2; its share beyond the bond if it took `Bonded` and there were three or more payments; anything with three or more bad keepers.
 
