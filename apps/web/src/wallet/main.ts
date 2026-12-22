@@ -64,7 +64,7 @@ function enter(): void {
 const trust = (): HTMLElement => h("p", { class: "warn after" }, h("strong", null, "You trust the site that sends you this page. "), "Whoever controls it could send a changed page and take your words. For larger amounts use the ", h("a", { href: "/run/" }, "desktop app"), ".");
 
 function twoPasswords(): { first: Field; second: Field; value(): string } {
-  const first = field("Password for this browser", NEW, "At least 10 characters. It locks the wallet here. It cannot replace your 24 words."), second = field("Password again", NEW);
+  const first = field("Password for this browser", NEW, "At least 8 characters; a few unrelated words are better. It locks the wallet here. It cannot replace your 24 words."), second = field("Password again", NEW);
   return { first, second, value() {
     if (first.input.value !== second.input.value) throw new WalletError("DIFFERENT", "The two passwords are not the same.");
     return first.input.value;
@@ -274,7 +274,7 @@ function more(): void {
     item("Remove from this browser", "Deletes the wallet here.", () => screen(h("div", { class: "narrow" }, back(() => go("more")), h("h1", null, "Remove wallet"), info?.backed_up ? null : h("p", { class: "warn after" }, h("strong", null, "Your words have not been checked. "), "Without them these coins are lost for good."), h("div", { class: "after" }, remove(() => go("more"))))))), trust());
 }
 function backup(): void {
-  const p = field("Wallet password", OLD), n1 = field("Password for the backup file", NEW, "At least 10 characters. You need it to open the file."), n2 = field("Backup password again", NEW);
+  const p = field("Wallet password", OLD), n1 = field("Password for the backup file", NEW, "At least 8 characters; a few unrelated words are better. You need it to open the file."), n2 = field("Backup password again", NEW);
   screen(h("div", { class: "narrow" }, back(() => go("more")), h("h1", null, "Backup file"), lede("Keep the file and its password in different places. The 24 words on paper are still the backup that matters most."),
     form("Save file", [p.row, n1.row, n2.row], async () => {
       if (n1.input.value !== n2.input.value) { n1.bad("The two passwords are not the same."); return; }

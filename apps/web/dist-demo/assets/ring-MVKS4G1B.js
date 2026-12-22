@@ -1,2 +1,0 @@
-import{o as e}from"./site-BfUZ-Nab.js";function t(t,n=369){let r=[];for(let i=0;i<n;i++){let a=i/n*Math.PI*2-Math.PI/2,o=Math.cos(a),s=Math.sin(a);r.push(e(`line`,{x1:(500+o*484).toFixed(2),y1:(500+s*484).toFixed(2),x2:(500+o*498).toFixed(2),y2:(500+s*498).toFixed(2),class:i<t?`lit`:null}))}return e(`svg`,{viewBox:`0 0 1000 1000`},...r)}export{t};
-//# sourceMappingURL=ring-MVKS4G1B.js.map

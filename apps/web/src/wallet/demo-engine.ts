@@ -28,7 +28,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
     disk = bytes;
   };
   const read = (b: Uint8Array): Saved => { const t = dec.decode(b); if (!t.startsWith(DEMO_MARK)) throw new WalletError("BAD_FILE", "This file is not a BHRAM wallet, or it is damaged."); return JSON.parse(t.slice(DEMO_MARK.length)) as Saved; };
-  const checkNew = (p: string): void => { if (p.length < 10) throw new WalletError("PASSWORD_TOO_SHORT", "The password must have at least 10 characters."); };
+  const checkNew = (p: string): void => { if (p.length < 8) throw new WalletError("PASSWORD_TOO_SHORT", "The password must have at least 8 characters."); };
   const start = async (words: string, password: string, backed_up: boolean): Promise<Info> => {
     checkNew(password);
     if (await host.load("wallet")) throw new WalletError("WALLET_EXISTS", "A wallet already exists on this device. It was not replaced.");
