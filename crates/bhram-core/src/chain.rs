@@ -17,10 +17,15 @@ use crate::encoding::{Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, Hash32, OwnerCommit};
 use alloc::vec::Vec;
+use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
 /// Heights one registration covers: about 12 days at one block a second.
 pub const CHAIN_LEN: u32 = 1 << 20;
+/// Most heights one check may cover: about 0.1 s of hashing. A validator
+/// that led less often than this keeps its chain usable with
+/// [`crate::Payload::ChainCatchUp`].
+pub const CHAIN_MAX_GAP: u32 = 1 << 16;
 /// A node keeps every this-many-th element: 32 KiB, and at most this
 /// many hashes to make any element.
 pub const CHAIN_CHECKPOINT: u32 = 1 << 10;
@@ -43,17 +48,23 @@ pub struct ChainPoint {
     pub value: Hash32,
 }
 
-fn step(who: &OwnerCommit, number: u32, first: u64, position: u32, x: &[u8; 32]) -> [u8; 32] {
+/// Names one chain; every step hashes it in.
+fn chain_key(who: &OwnerCommit, number: u32, first: u64) -> [u8; 32] {
     tagged_hash(
         "leader-chain",
-        &[
-            &who.0,
-            &number.to_le_bytes(),
-            &first.to_le_bytes(),
-            &position.to_le_bytes(),
-            x,
-        ],
+        &[&who.0, &number.to_le_bytes(), &first.to_le_bytes()],
     )
+}
+/// One SHA3 block per step: `"BHRAM2-chain" || key || position || x`.
+/// The prefix differs from every [`tagged_hash`] input in its 7th byte.
+fn step(key: &[u8; 32], position: u32, x: &[u8; 32]) -> [u8; 32] {
+    Sha3_256::new()
+        .chain_update(b"BHRAM2-chain")
+        .chain_update(key)
+        .chain_update(position.to_le_bytes())
+        .chain_update(x)
+        .finalize()
+        .into()
 }
 
 impl LeaderChain {
@@ -74,7 +85,7 @@ impl LeaderChain {
     }
     /// Is `value` the element of `validator`'s chain for `height`?
     /// `known` is the last checked element. Costs one hash per height
-    /// between the two, at most [`CHAIN_LEN`]. Returns the new point.
+    /// between the two, at most [`CHAIN_MAX_GAP`]. Returns the new point.
     pub fn verify(
         &self,
         validator: &OwnerCommit,
@@ -88,9 +99,13 @@ impl LeaderChain {
         if p <= known.position {
             return Err(CoreError::Rule("this chain element was already shown"));
         }
+        if p - known.position > CHAIN_MAX_GAP {
+            return Err(CoreError::Rule("too far since the last checked element"));
+        }
+        let key = chain_key(validator, self.number, self.first_height);
         let mut x = value.0;
         for i in (known.position + 1..=p).rev() {
-            x = step(validator, self.number, self.first_height, i, &x);
+            x = step(&key, i, &x);
         }
         if x == known.value.0 {
             Ok(ChainPoint {
@@ -143,7 +158,7 @@ impl Decode for ChainPoint {
 /// checkpoints only; the same words always give the same elements, so a
 /// node restored from a backup shows exactly what it would have shown.
 pub struct ChainSecret {
-    who: OwnerCommit,
+    key: [u8; 32],
     public: LeaderChain,
     /// `x_0, x_1024, x_2048, ..., x_N`. Wiped on drop.
     marks: Zeroizing<Vec<[u8; 32]>>,
@@ -158,9 +173,10 @@ impl ChainSecret {
         let count = (CHAIN_LEN / CHAIN_CHECKPOINT) as usize + 1;
         let mut marks = Zeroizing::new(Vec::with_capacity(count));
         marks.push(top);
+        let key = chain_key(&who, number, first_height);
         let mut x = top;
         for i in (1..=CHAIN_LEN).rev() {
-            x = step(&who, number, first_height, i, &x);
+            x = step(&key, i, &x);
             if (i - 1) % CHAIN_CHECKPOINT == 0 {
                 marks.push(x);
             }
@@ -171,7 +187,7 @@ impl ChainSecret {
             first_height,
             end: Hash32(x),
         };
-        Self { who, public, marks }
+        Self { key, public, marks }
     }
     pub fn public(&self) -> &LeaderChain {
         &self.public
@@ -187,9 +203,8 @@ impl ChainSecret {
             .marks
             .get(mark as usize)
             .ok_or(CoreError::Rule("height is outside this leader chain"))?;
-        let c = &self.public;
         for i in (p + 1..=mark * CHAIN_CHECKPOINT).rev() {
-            x = step(&self.who, c.number, c.first_height, i, &x);
+            x = step(&self.key, i, &x);
         }
         Ok(Hash32(x))
     }
