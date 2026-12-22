@@ -66,6 +66,9 @@ pub struct Setup {
     /// A jammer in the middle of the place with this reach.
     pub jam: f64,
     pub hours: f64,
+    /// Bond of one shop. A circle's bonds stand behind its notes in other
+    /// circles, a fixed share for each; 0 switches this off.
+    pub bond: f64,
 }
 impl Setup {
     pub fn new(kind: Kind, radio: Radio) -> Self {
@@ -85,6 +88,7 @@ impl Setup {
                 Kind::Village | Kind::Market => 8.0,
                 Kind::City => 12.0,
             },
+            bond: 0.0,
         }
     }
 }
@@ -129,6 +133,8 @@ pub struct World {
     /// Shops with the same number reach each other through others.
     pub group: Vec<usize>,
     pub circles: Vec<Circle>,
+    /// The circle a shop belongs to, if any.
+    pub own: Vec<Option<usize>>,
     /// Circles whose notes a shop takes: its own and up to two more it
     /// hears well.
     pub takes: Vec<Vec<usize>>,
@@ -196,11 +202,17 @@ impl World {
             links,
             group: vec![usize::MAX; n],
             circles: Vec::new(),
+            own: vec![None; n],
             takes: Vec::new(),
             usual: Vec::new(),
         };
         w.find_groups();
         w.form_circles(r);
+        for (c, circle) in w.circles.iter().enumerate() {
+            for m in &circle.members {
+                w.own[*m] = Some(c);
+            }
+        }
         w.measure(r);
         w
     }
@@ -303,6 +315,13 @@ impl World {
         let circle = &self.circles[c];
         let own = circle.members.contains(&j);
         covered(circle.n(), m, own, self.others(c, j, heard), circle.s)
+    }
+
+    /// What the bonds of circle `a` have set aside for circle `b`.
+    pub fn share(&self, a: usize, b: usize) -> f64 {
+        let (na, nb) = (self.circles[a].n(), self.circles[b].n());
+        let others = self.shops.len() as f64 - f64::from(na);
+        f64::from(na) * self.set.bond * f64::from(nb) / others.max(1.0)
     }
 
     /// Ordinary days, before the event: which circles does a shop hear
@@ -519,10 +538,24 @@ impl Tally {
     }
 }
 
+/// Used shares, by the note's circle and the shop's circle.
+pub type Shares = std::collections::BTreeMap<(usize, usize), f64>;
+
 /// How a payment of `price` in shop `j` is made: names first, they need
 /// nobody; then circles; the chip last. Uses up the parts if it works.
 /// The error says whether a circle was too quiet.
-pub fn pay(w: &World, p: &mut Person, j: usize, price: f64, heard: &[bool]) -> Result<Home, bool> {
+///
+/// A stranger's circle is taken if its echoes satisfy the law and the
+/// shop's own circle, by the law without deposit, writes down the use of
+/// the share set aside for it.
+pub fn pay(
+    w: &World,
+    p: &mut Person,
+    j: usize,
+    price: f64,
+    heard: &[bool],
+    used: &mut Shares,
+) -> Result<Home, bool> {
     let mut quiet = false;
     let mut plan: Vec<(usize, f64)> = Vec::new();
     let mut need = price;
@@ -538,18 +571,27 @@ pub fn pay(w: &World, p: &mut Person, j: usize, price: f64, heard: &[bool]) -> R
         if need <= 1e-9 || part.left <= 1e-9 {
             continue;
         }
+        let mut most_here = f64::MAX;
         let good = match part.home {
             Home::Name(k) => k == j,
             Home::Circle(c, m) => {
-                let taken = w.takes[j].contains(&c);
-                let ok = taken && w.law(c, j, m, heard);
-                quiet |= taken && !ok;
+                let known = w.takes[j].contains(&c);
+                let ok = w.law(c, j, m, heard);
+                quiet |= known && !ok;
+                match w.own[j] {
+                    _ if known || !ok => {}
+                    Some(b) if w.law(b, j, 1, heard) => {
+                        let gone = used.get(&(c, b)).copied().unwrap_or(0.0);
+                        most_here = (w.share(c, b) - gone).max(0.0);
+                    }
+                    _ => most_here = 0.0,
+                }
                 ok
             }
             Home::Chip => need <= CHIP_ONCE,
         };
-        if good {
-            let take = need.min(part.left);
+        if good && most_here > 1e-9 {
+            let take = need.min(part.left).min(most_here);
             if take > most.0 {
                 most = (take, part.home);
             }
@@ -562,6 +604,11 @@ pub fn pay(w: &World, p: &mut Person, j: usize, price: f64, heard: &[bool]) -> R
     }
     for (i, take) in plan {
         p.parts[i].left -= take;
+        if let (Home::Circle(c, _), Some(b)) = (p.parts[i].home, w.own[j]) {
+            if !w.takes[j].contains(&c) {
+                *used.entry((c, b)).or_default() += take;
+            }
+        }
     }
     Ok(most.1)
 }
@@ -598,6 +645,7 @@ pub fn day(set: Setup, people: usize, r: &mut Rng) -> [Tally; 3] {
     let mut out = [Tally::default(); 3];
     let mut street = Street::default();
     let mut slot = -1;
+    let mut used = Shares::new();
     for (t, who) in buys {
         if set.helpers > 0.0 && (t * 2.0) as i32 != slot {
             slot = (t * 2.0) as i32;
@@ -634,7 +682,7 @@ pub fn day(set: Setup, people: usize, r: &mut Rng) -> [Tally; 3] {
             m.len() >= 7 && m.iter().take(7).filter(|k| heard[**k]).count() >= 5
         }));
         let left: f64 = p.parts.iter().map(|x| x.left).sum();
-        match pay(&w, p, j, price, &heard) {
+        match pay(&w, p, j, price, &heard, &mut used) {
             Ok(Home::Circle(..)) => c.covered += 1,
             Ok(Home::Name(_)) => c.named += 1,
             Ok(Home::Chip) => c.chip += 1,

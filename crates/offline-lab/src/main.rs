@@ -45,35 +45,32 @@ fn main() {
     println!("PAYMENTS THAT GO THROUGH, percent of tries, {runs} runs each");
     println!("ok = covered + named + chip | money elsewhere, too quiet, too little | today, today without ageing | poor, rich | shop hears enough: no deposit, 3, 5; five of seven keepers");
     let v = Kind::Village;
-    let c = Kind::City;
-    for radio in [PHONES, WIFI, LORA] {
-        let s = Setup::new(v, radio);
-        line(&format!("village, {}", radio.name), &sum(s, 250, runs * 4));
-    }
-    for radio in [PHONES, WIFI] {
-        let s = Setup::new(Kind::Market, radio);
-        line(&format!("market, {}", radio.name), &sum(s, 1_000, runs));
-    }
-    for adoption in [0.1, 0.3, 0.6] {
-        for (radio, helpers) in [
-            (PHONES, 0.0),
-            (PHONES, 300.0),
-            (WIFI, 0.0),
-            (WIFI, 300.0),
-            (LORA_LOW, 0.0),
-        ] {
+    for bond in [0.0, 100.0] {
+        println!("\nbehind notes in other circles: bonds of {bond} per shop");
+        for radio in [PHONES, WIFI, LORA] {
             let s = Setup {
-                adoption,
-                helpers,
-                ..Setup::new(c, radio)
+                bond,
+                ..Setup::new(v, radio)
             };
-            let name = format!(
-                "city {:.0}%, {}{}",
-                adoption * 100.0,
-                radio.name,
-                if helpers > 0.0 { " + street" } else { "" }
-            );
-            line(&name, &sum(s, 1_000, runs));
+            line(&format!("village, {}", radio.name), &sum(s, 250, runs * 4));
+        }
+        for radio in [PHONES, WIFI] {
+            let s = Setup {
+                bond,
+                ..Setup::new(Kind::Market, radio)
+            };
+            line(&format!("market, {}", radio.name), &sum(s, 1_000, runs));
+        }
+        for adoption in [0.1, 0.3, 0.6] {
+            for radio in [PHONES, WIFI, LORA_LOW] {
+                let s = Setup {
+                    adoption,
+                    bond,
+                    ..Setup::new(Kind::City, radio)
+                };
+                let name = format!("city {:.0}%, {}", adoption * 100.0, radio.name);
+                line(&name, &sum(s, 1_000, runs));
+            }
         }
     }
 }
