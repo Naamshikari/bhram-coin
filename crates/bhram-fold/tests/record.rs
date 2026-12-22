@@ -224,6 +224,7 @@ fn history_keeps_what_is_not_covered() {
 fn at_least_100_proven_bits() {
     let s = setup();
     let (unique, johnson) = security(&SETTINGS, &s.key.log_rows);
-    println!("size 2: {unique:.1} unique decoding, {johnson:.1} up to Johnson");
-    assert!(johnson >= 100.0);
+    let [batch, fold, query, old] = bhram_fold::system::security_2020(&SETTINGS, &s.key.log_rows);
+    println!("size 2: {unique:.1} unique decoding, {johnson:.1} up to Johnson, {old:.1} by the bound of 2020 (batching {batch:.1}, folding {fold:.1}, queries {query:.1})");
+    assert!(johnson >= 100.0 && old >= 100.0);
 }

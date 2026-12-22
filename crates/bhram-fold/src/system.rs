@@ -121,6 +121,54 @@ pub fn security(settings: &Settings, log_rows: &[usize; 6]) -> (f64, f64) {
     (r.udr.security_bits(), johnson)
 }
 
+/// Values the opening challenge batches, over all tables.
+fn batched_openings(log_rows: &[usize; 6]) -> usize {
+    FoldAir::verifier_side(log_rows)
+        .iter()
+        .map(|air| {
+            let lookups = Lookups::<F>::from_air::<E, FoldAir>(air);
+            num_batched_openings(
+                BaseAir::<F>::width(air),
+                !BaseAir::<F>::main_next_row_columns(air).is_empty(),
+                BaseAir::<F>::preprocessed_width(air),
+                false,
+                2,
+                lookups.len(),
+                5,
+                OpeningShape::new(),
+            )
+        })
+        .sum()
+}
+
+/// Proven bits by the oldest bound for this regime, BCIKS20 (ePrint
+/// 2020/654, Theorem 8.3), with the best m: batching, each folding round,
+/// the queries, and all of them together. The same arithmetic as the
+/// pool's `security_2020`. Left out as far below these: the LogUp and
+/// out-of-domain terms (each about rows / |E|, under 2^-130).
+pub fn security_2020(settings: &Settings, log_rows: &[usize; 6]) -> [f64; 4] {
+    let top = log_rows.iter().copied().max().unwrap_or(0);
+    let field = 5.0 * f64::from(<F as p3_field::PrimeField32>::ORDER_U32).log2();
+    let rate = -(settings.log_blowup as f64);
+    let domain = (top + settings.log_blowup) as f64;
+    let rounds = top.saturating_sub(5).div_ceil(3) as f64;
+    let batched = batched_openings(log_rows).saturating_sub(1).max(1) as f64;
+    let mut best = [0.0; 4];
+    for m in 1..64 {
+        let m = f64::from(m);
+        let gap = field - (7.0 * (m + 0.5).log2() - 3f64.log2() - 1.5 * rate + 2.0 * domain);
+        let batch = gap - batched.log2() + settings.batch_grinding as f64;
+        let fold = gap - 7f64.log2() + settings.commit_grinding as f64;
+        let agree = (1.0 + 1.0 / (2.0 * m)).log2() + rate / 2.0;
+        let query = settings.queries as f64 * -agree + settings.query_grinding as f64;
+        let sum = -(2f64.powf(-batch) + rounds * 2f64.powf(-fold) + 2f64.powf(-query)).log2();
+        if sum > best[3] {
+            best = [batch, fold, query, sum];
+        }
+    }
+    best
+}
+
 /// Tables with fixed columns committed: everything a prover needs that is
 /// the same for every witness.
 pub struct Prover {

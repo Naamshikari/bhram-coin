@@ -99,12 +99,14 @@ pub enum FoldError {
 }
 
 /// Settings of the compressed proof, see docs/FOLD.md for their strength.
+/// Over 100 bits by the bound of 2020 up to 2^19 rows (one to four
+/// payments): `system::security_2020`.
 pub const SETTINGS: Settings = Settings {
     log_blowup: 2,
-    queries: 88,
-    query_grinding: 20,
-    commit_grinding: 8,
-    batch_grinding: 16,
+    queries: 96,
+    query_grinding: 24,
+    commit_grinding: 12,
+    batch_grinding: 20,
 };
 
 /// Start of the transcript: system, version, settings and size.

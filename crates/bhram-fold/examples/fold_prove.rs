@@ -19,7 +19,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 use bhram_fold::epoch::{Checker, Compactor, Payment, Record, SETTINGS};
-use bhram_fold::system::{security, Settings};
+use bhram_fold::system::{security, security_2020, Settings};
 use bhram_fold::{check, tables};
 use bhram_private::circuit::Statement;
 use bhram_private::proof::{self as pool, Proof};
@@ -308,8 +308,9 @@ fn main() {
         println!("  {name:7} {used:9} rows used of 2^{log}");
     }
     let (unique, johnson) = security(&settings, &key.log_rows);
+    let [batch, fold, query, old] = security_2020(&settings, &key.log_rows);
     println!(
-        "compressed proof settings: rate 1/{}, {} queries, grinding {}/{}/{} bits; proven {unique:.1} bits (unique decoding), {johnson:.1} (Johnson bound){}",
+        "compressed proof settings: rate 1/{}, {} queries, grinding {}/{}/{} bits; proven {old:.1} bits by the bound of 2020 (batching {batch:.1}, folding {fold:.1}, queries {query:.1}), {johnson:.1} by the Johnson bound of 2026, {unique:.1} by unique decoding{}",
         1 << settings.log_blowup,
         settings.queries,
         settings.batch_grinding,
