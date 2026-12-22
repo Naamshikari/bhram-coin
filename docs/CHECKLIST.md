@@ -41,8 +41,11 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 35 | Visual identity and motion at studio level, one system everywhere | design | building | |
 | 36 | GitHub builds all installers | desktop | building | |
 | 37 | Independent attack review of every crate | review | open | |
-| 38 | First coin without a faucet: how a real launch starts | ledger | open | needs owner's answer |
+| 38 | First coin without a faucet: the paper's rule (named starting keys, no bond below 100,000 minted, ends by itself at 1,000,000) | ledger | open | |
 | 39 | Old code removed from the PC after his yes on the list | coordinator | open | |
+| 40 | Lottery randomness safe against quantum computers (hash-chain reveals in place of the Ristretto VRF) | core, ledger | open | |
+| 41 | Emergency lock if Ed25519 and ML-DSA both break | core, ledger | open | needs owner's yes |
+| 42 | Recovery wait, takeover and cancel in the ledger; private and offline notes of a recovered wallet | ledger, private, offline | building | |
 
 ## Website rule
 The site describes the finished product in full: no "not built yet", "demo", "test" or "no value" labels. In return the public build is blocked until every feature it describes is `checked` here, so that what it says is true on the day it is published. It never promises price, profit or safety beyond the evidence. The network name shown in the apps comes from the node.
