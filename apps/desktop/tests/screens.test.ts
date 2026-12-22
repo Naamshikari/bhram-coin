@@ -75,7 +75,7 @@ test("an unlocked wallet without a network asks for its password before joining"
   await p.getByLabel("Your password").fill("correct horse");
   await p.getByLabel("Invitation").fill("bhram-join:abc.def");
   await press(p, "Join network");
-  await go(p, "Network");
+  await go(p, "Nodes");
   await press(p, "Copy invitation").catch(() => undefined);
   await p.getByRole("button", { name: "Save as file" }).waitFor();
 }));
@@ -109,15 +109,15 @@ for (const end of ["final", "refused", "pending"] as const)
 test("numbers that are not known are never shown", () => open("wallet=open&node=looking&balance=none&net=none", async (p) => {
   await p.getByText("Not checked yet").waitFor();
   assert.doesNotMatch(await p.locator("main").innerText(), /\b0\b/);
-  await go(p, "Network");
+  await go(p, "Nodes");
   assert.equal(await p.locator("dl").last().locator("dd").first().innerText(), "—");
 }));
 
 test("a part that is not connected says so and offers nothing to press", () => open("wallet=open&pays=1", async (p) => {
-  for (const [name, controls] of [["Private", 0], ["Offline cash", 2], ["Zones", 0], ["Safe", 0]] as const) {
+  for (const [name, controls] of [["Shielded", 0], ["Offline", 2], ["Zones", 0], ["Vault", 0]] as const) {
     await go(p, name);
     await p.getByText("does not reach the network from this build").waitFor();
-    // Offline cash keeps the two links between its own pages.
+    // Offline keeps the two links between its own pages.
     assert.equal(await p.locator("main button, main input").count(), controls, name);
   }
   await go(p, "Settings");
@@ -127,7 +127,7 @@ test("a part that is not connected says so and offers nothing to press", () => o
 }));
 
 test("a note that was copied can only be refused", () => open("wallet=open&pays=1&all=1", async (p) => {
-  await go(p, "Offline cash");
+  await go(p, "Offline");
   await p.getByRole("button", { name: "Accept", exact: true }).click();
   await p.getByLabel("Amount you are owed").fill("20");
   await p.getByRole("button", { name: "Make a request" }).click();
@@ -140,7 +140,7 @@ test("a note that was copied can only be refused", () => open("wallet=open&pays=
 }));
 
 test("both sides compare the same number before money moves", () => open("wallet=open&pays=1&all=1", async (p) => {
-  await go(p, "Offline cash");
+  await go(p, "Offline");
   await p.getByRole("button", { name: "Give", exact: true }).click();
   const tell = async (t: string): Promise<void> => { await p.getByLabel("Their message").fill(t); await p.getByRole("button", { name: "Continue" }).click(); };
   await tell("rubbish");
@@ -156,7 +156,7 @@ test("both sides compare the same number before money moves", () => open("wallet
 }));
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
-  await go(p, "Earn");
+  await go(p, "Staking");
   await p.getByRole("button", { name: "Learn more" }).click();
   assert.equal(await p.getByRole("button", { name: "Post a bond" }).isVisible(), false);
   await p.getByRole("button", { name: "Set up this computer" }).click();
@@ -176,13 +176,13 @@ test("a message never moves the buttons", () => open("wallet=open&pays=1", async
   await press(p, "Review");
   await p.getByText("not a BHRAM address").waitFor();
   assert.deepEqual(await where(), first);
-  await go(p, "Network");
+  await go(p, "Nodes");
 }));
 
 test("everything can be reached and named without a mouse", async () => {
   for (const size of [{ width: 1000, height: 700 }, { width: 500, height: 350 }])
     await open("wallet=open&pays=1", async (p) => {
-      for (const [i, name] of ["Home", "Send", "Receive", "History", "Private", "Offline cash", "Zones", "Budgets", "Safe", "Programs", "Earn", "Network", "Settings"].entries()) {
+      for (const [i, name] of ["Core", "Send", "Receive", "Ledger", "Shielded", "Offline", "Zones", "Limits", "Vault", "Contracts", "Staking", "Nodes", "Settings"].entries()) {
         if (i < 9) await p.keyboard.press(`Control+${i + 1}`);
         else { await p.locator("nav").getByRole("button", { name, exact: true }).focus(); await p.keyboard.press("Enter"); }
         assert.equal(await p.locator("nav [aria-current=page]").getAttribute("aria-label"), name);
@@ -209,7 +209,7 @@ test("text is readable against its background", () => open("wallet=open&pays=1&a
     const [r = 0, g = 0, b = 0] = (c.match(/[\d.]+/g) ?? []).map(Number).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  for (const name of ["Home", "Private", "Offline cash", "Safe", "Programs", "Budgets", "Earn", "Network", "Settings"]) {
+  for (const name of ["Core", "Shielded", "Offline", "Vault", "Contracts", "Limits", "Staking", "Nodes", "Settings"]) {
     await go(p, name);
     const colours = await p.evaluate(() => [...document.querySelectorAll("p,span,dt,dd,strong,h1,h2,label")].filter((e) => e.textContent?.trim() && !e.closest(".btn.primary,#says"))
       .map((e) => [getComputedStyle(e).color, (e.textContent ?? "").slice(0, 30)] as const));

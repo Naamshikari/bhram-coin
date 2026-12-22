@@ -53,7 +53,6 @@ nav li.gap{margin-top:12px}
 .shell>main>section{max-width:900px;margin:0 auto;padding:52px 48px 72px;animation:in .18s var(--ease)}
 section.narrow>*{max-width:560px}
 .narrow{max-width:560px}
-section.narrow{max-width:900px!important}
 @keyframes in{from{opacity:0}}
 
 .head{margin-bottom:30px}
@@ -274,6 +273,9 @@ nav button[aria-current] .emblem .line{stroke:var(--light)}
 .head.struck p{margin-top:9px}
 
 /* ---- pages that use the whole window ---- */
+/* Every page begins at the same left edge. */
+.shell>main>section{max-width:1128px}
+section:not(.wide)>*{max-width:860px}
 .shell>main>section.wide{max-width:1128px;padding:44px 48px 64px}
 .wide .head p{max-width:76ch}
 .sending .head p{max-width:none}
