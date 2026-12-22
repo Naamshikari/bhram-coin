@@ -29,6 +29,7 @@ bhram-script = { path = "../crates/bhram-script" }
 bhram-offline = { path = "../crates/bhram-offline" }
 bhram-vm = { path = "../crates/bhram-vm" }
 bhram-lang = { path = "../crates/bhram-lang" }
+bhram-island = { path = "../crates/bhram-island" }
 
 [[bin]]
 name = "decode"
@@ -57,5 +58,11 @@ doc = false
 [[bin]]
 name = "source"
 path = "fuzz_targets/source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "island"
+path = "fuzz_targets/island.rs"
 test = false
 doc = false

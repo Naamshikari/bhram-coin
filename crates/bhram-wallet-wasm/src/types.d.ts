@@ -50,6 +50,15 @@ export type Action =
   | { do: "offline_register"; evidence?: string }
   | { do: "offline_make"; amount: Micro }
   | { do: "offline_claim"; note: Id }
+  /** Seven keeper keys. `cap`: at most three bonds. */
+  | { do: "island_open"; keepers: string[]; bond: Micro; cap: Micro; fee_ppm?: number }
+  | { do: "island_join"; island: Id; seat: number; approvals?: string[] }
+  | { do: "island_leave"; keeper: string }
+  | { do: "island_collect"; keeper: string }
+  /** `fallback`: five times the value as bond until the note is settled. */
+  | { do: "island_lock"; island: Id; amount: Micro; fallback?: boolean; minutes: number }
+  | { do: "island_claim"; sale: Id }
+  | { do: "island_report"; sale: Id }
   /** package: hex. It can never be removed. */
   | { do: "program_publish"; package: string }
   /** values: one text for each parameter, such as "10.0 BHRAM", "@bhr1...", "5". budget: BHRAM it may touch, the rest comes back. */
@@ -96,7 +105,7 @@ export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boole
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
 export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number;
   /** Why private or offline money could not be refreshed. The rest was. */
-  private_error: string | null; offline_error: string | null; program_error: string | null;
+  private_error: string | null; offline_error: string | null; island_error: string | null; program_error: string | null;
   /** The warning of `Info.taken_over`, and why it could not be checked. */
   taken_over: RecoveryView | null; recovery_error: string | null }
 /** draft: ready to give. bonded: handed over, the chain does not know yet. settling: shown to the chain. */
@@ -110,25 +119,48 @@ export type OfflineNote = OfflineState & {
   contested: boolean;
 };
 export interface OfflineInfo { device: string; fresh_until_ms: number; notes: OfflineNote[] }
-export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms: number; device_registered: boolean; chip: boolean; flagged: boolean }
+export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms: number; chain_ms: number; device_registered: boolean; chip: boolean; flagged: boolean }
 export interface JoinView { to: string; amount: Micro; words: number; note: Id }
 export interface OfferView { from: string; amount: Micro; words: number; note: Id; claim_before_ms: number; warned: boolean; chip: boolean }
 export type OfflineStep = { step: "connected"; words: number } | ({ step: "offered" } & OfferView) | { step: "accepted" } | { step: "refused" }
   | ({ step: "received" } & OfflineNote) | { step: "delivered" } | { step: "token"; token: number[] } | { step: "noted" };
+export interface SeatView { seat: number; keeper: string; taken: boolean }
+/** open: notes can be locked to it. approved: payments there count as final for this person. */
+export interface IslandView { id: Id; bond: Micro; cap: Micro; locked: Micro; fee_ppm: number; seats: SeatView[]; open: boolean; approved: boolean }
+export interface KeeperView { key: string; island: Id | null; seat: number | null; notes: number; used_permille: number;
+  /** null: not on the chain, or no node. free_ms: 0 while in office, else when the bond is free. */
+  office: { owner: string; bond: Micro; earned: Micro; slashed: boolean; free_ms: number } | null }
+export type IslandNote = { state: "ready" | "given" | "closed" } & { id: Id; island: Id; value: Micro; bond: Micro;
+  /** Payable without five keepers until then; 0: never. */
+  bonded_until_ms: number; usable_until_ms: number; back_ms: number };
+/** Only island_final, bonded (if the person took the risk) and paid mean "hand it over".
+ * waiting: fewer than five keepers. unknown_island: five, but nobody here approved them. copied: a cheat. */
+export type IslandSaleState = { state: "open" | "waiting" | "island_final" | "bonded" | "unknown_island" | "copied" | "paid" | "closed" }
+  | { state: "settling"; until_ms: number };
+export type IslandSale = IslandSaleState & { id: Id; amount: Micro; votes: number; island: Id | null; lock: Id | null; at_ms: number;
+  /** Be online and claim before then. */
+  claim_before_ms: number | null;
+  /** `island_accept` works until then. */
+  bond_until_ms: number | null; copy_proof: boolean };
+export type IslandStep = ({ step: "sale" } & IslandSale) | { step: "voted"; lock: Id } | { step: "conflict"; lock: Id } | { step: "noted" };
 export interface ImportReport {
   address: string; created_ms: number; new_on_this_device: boolean; payments_added: number; payments_already_here: number;
   unfinished_payments: number; history_entries: number; recovery_secret: boolean;
 }
 export interface Request { to: string; amount: Micro | null; note: string | null }
 
-/** "phone": this device's offline cash. Never copy it to another device. */
-export type Slot = "wallet" | "guard" | "phone";
+/** "phone", "island", "keeper": offline cash, island payments and island keeper of this device. Never copy them to another one. */
+export type Slot = "wallet" | "guard" | "phone" | "island" | "keeper";
 export type Expect = { kind: "anything" } | { kind: "nothing" } | { kind: "digest"; digest: Uint8Array };
 /** What the page provides. */
 export interface Host {
   load(slot: Slot): Promise<Uint8Array | null>;
   /** Compare and replace as one step; `digest` hashes the stored bytes. */
   swap(slot: Slot, expect: Expect, bytes: Uint8Array, digest: (b: Uint8Array) => Uint8Array): Promise<"done" | "conflict">;
+  /** Only where a counter exists that no backup or restore touches (TPM, "this device only" key store): 0 at first.
+   * Without it, or with null, this device cannot be an island keeper. */
+  mark?(): Promise<number | null>;
+  set_mark?(n: number): Promise<"done">;
   /** null: no complete answer. The request may or may not have arrived. */
   get(path: string): Promise<{ status: number; body: Uint8Array } | null>;
   post(path: string, json: string): Promise<{ status: number; body: Uint8Array } | null>;

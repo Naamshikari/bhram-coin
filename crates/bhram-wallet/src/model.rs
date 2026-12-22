@@ -1,6 +1,5 @@
 //! What the wallet remembers and what it asks of the chain.
 use crate::error::{Result, WalletError};
-use bhram_offline::module::Call;
 use crate::programs::{AssetHeld, AssetName, CodeChange, Order};
 use crate::pool::{FeedItem, Pool, PoolState, Record};
 use crate::words::Secret;
@@ -77,6 +76,26 @@ pub enum Action {
     /// Show a received note to the chain and be paid after the waiting
     /// time, or take back one of our own that was never given.
     OfflineClaim { note: Id },
+    /// Name seven keepers for a new island. Each puts up `bond`; notes
+    /// locked to it may be worth `cap` together; keepers get `fee_ppm`
+    /// millionths of a note they sign.
+    IslandOpen { keepers: Vec<String>, #[serde(with = "crate::amount::micro")] bond: u64,
+        #[serde(with = "crate::amount::micro")] cap: u64, #[serde(default)] fee_ppm: u32 },
+    /// Take a seat with this device's keeper key. `approvals`: five, if
+    /// the island had seven keepers before.
+    IslandJoin { island: Id, seat: u8, #[serde(default, skip_serializing_if = "Vec::is_empty")] approvals: Vec<String> },
+    /// Give the seat up. The bond comes back after its waiting time.
+    IslandLeave { keeper: String },
+    /// Take out what a keeper earned, and its bond when that is free.
+    IslandCollect { keeper: String },
+    /// Lock a note to an island, to be paid with this device. `fallback`:
+    /// put up five times its value, so that it can also be paid when fewer
+    /// than five keepers are there. `minutes`: how long it can be paid.
+    IslandLock { island: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] fallback: bool, minutes: u32 },
+    /// Show a received payment to the chain.
+    IslandClaim { sale: Id },
+    /// Show the chain that a payer signed one note away twice.
+    IslandReport { sale: Id },
     /// Hand the wallet `from` over to this one with its backup key. Needs
     /// its words, so it is prepared with `prepare_recovery`.
     Recover { from: String },
@@ -140,7 +159,8 @@ impl Action {
         match self {
             Self::Send { amount, .. } | Self::Stake { amount } | Self::Bond { amount }
             | Self::LockUp { amount, .. } | Self::PrivateIn { amount } | Self::PrivateSend { amount, .. }
-            | Self::PrivateOut { amount, .. } | Self::OfflineDeposit { amount } | Self::OfflineMake { amount } => *amount,
+            | Self::PrivateOut { amount, .. } | Self::OfflineDeposit { amount } | Self::OfflineMake { amount }
+            | Self::IslandLock { amount, .. } => *amount,
             _ => 0,
         }
     }
@@ -281,12 +301,29 @@ pub struct Plan<'a> {
     pub heir_of: &'a [String],
     /// Last block that may contain it.
     pub valid_until: u64,
-    /// An offline-cash call, and this device's key if it has to sign too.
-    pub call: Option<&'a Call>,
+    /// A module call, and this device's key if it has to sign too.
+    pub call: Option<&'a ModuleCall>,
     pub device: Option<&'a bhram_core::KeyPair>,
     pub now_ms: u64,
     /// A contract call or publication.
     pub order: Option<&'a Order>,
+}
+
+/// Input for a ledger module and the money that goes with it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModuleCall {
+    pub kind: u8,
+    pub body: Vec<u8>,
+    pub deposit: u64,
+    pub release: u64,
+    /// What is released is the fee itself; this wallet adds nothing.
+    pub pays_fee: bool,
+}
+impl From<bhram_offline::module::Call> for ModuleCall {
+    fn from(c: bhram_offline::module::Call) -> Self {
+        let (deposit, release, _) = c.quote();
+        Self { kind: c.kind(), body: c.body(), deposit: deposit.micro(), release: release.micro(), pays_fee: false }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -333,6 +370,11 @@ pub trait Chain {
     async fn offline_lots(&self, _address: &str) -> Result<Vec<Id>> { Ok(Vec::new()) }
     /// A record of the offline module, proven in a certified state.
     async fn offline_record(&self, _trust: &mut String, _key: Id) -> Result<Option<OfflineRecord>> { Ok(None) }
+    /// A record of the island module, proven in a certified state.
+    async fn island_record(&self, _trust: &mut String, _key: Id) -> Result<Option<Vec<u8>>> { Ok(None) }
+    /// A locked note with its keepers, as proof for devices without
+    /// internet (`bhram_island::ledger::LockProof`).
+    async fn island_proof(&self, _trust: &mut String, _lock: Id) -> Result<Option<Vec<u8>>> { Ok(None) }
     /// (record key, who) of everyone flagged after `after`, in key order.
     async fn offline_flags(&self, _after: Option<Id>) -> Result<Vec<(Id, String)>> { Ok(Vec::new()) }
     /// A record of the contracts module, proven in a certified state.
@@ -404,6 +446,14 @@ pub struct Payment {
 
 /// Kind of the transaction with which this wallet takes another one over.
 pub const TAKES: &str = "recovery_started";
+
+/// Not a transaction: a module paid by itself. The history says
+/// `offline_paid` or `island_paid` where it knows the module; `id` is then
+/// that of the note.
+pub const PAYOUT: &str = "module_payout";
+impl TxFact {
+    pub fn is_payout(&self) -> bool { [PAYOUT, "offline_paid", "island_paid"].contains(&self.kind.as_str()) }
+}
 
 pub const HISTORY_KEEP: usize = 5_000;
 

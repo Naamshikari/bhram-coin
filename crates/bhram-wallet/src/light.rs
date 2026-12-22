@@ -86,6 +86,9 @@ impl Light {
         serde_json::to_string(&Saved { sets }).unwrap_or_default()
     }
 
+    /// No block was ever proven to this wallet.
+    pub fn is_new(&self) -> bool { self.sets.is_empty() }
+
     async fn start(&mut self, src: &impl Blocks) -> Result<()> {
         if self.sets.contains_key(&1) { return Ok(()); }
         let g = Genesis::from_bytes(&src.genesis().await?).map_err(|_| bad("a genesis file that cannot be read"))?;

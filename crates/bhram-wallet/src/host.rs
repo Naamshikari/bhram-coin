@@ -1,10 +1,11 @@
 //! What the surrounding app must provide. The browser, the desktop app and
 //! the phone differ only here.
 
-/// The wallet, the wrong-password counter, and this device's own offline
-/// cash. The last one must never be copied to another device.
+/// The wallet, the wrong-password counter, this device's own offline cash,
+/// its island payments, and the journal of its island keeper. The last
+/// three must never be copied to another device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-pub enum Slot { Wallet, Guard, Phone }
+pub enum Slot { Wallet, Guard, Phone, Island, Keeper }
 
 /// What must be on disk for a replacement to go ahead.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,15 @@ pub trait Storage {
     /// content is there, whole. `Done` means it will survive a power cut.
     async fn swap(&self, slot: Slot, expect: Expect, new: &[u8])
         -> core::result::Result<Swap, StorageError>;
+    /// A number in a place that no backup, folder sync or system restore
+    /// touches: a counter in the TPM or secure element, else the key store
+    /// marked "this device only". 0 before the first `set_mark`. None: this
+    /// device has no such place, and then it cannot be an island keeper: an
+    /// older copy of its journal would sign a second time.
+    async fn mark(&self) -> core::result::Result<Option<u64>, StorageError> { Ok(None) }
+    async fn set_mark(&self, _n: u64) -> core::result::Result<(), StorageError> {
+        Err(StorageError("this device has no place that a restore does not touch".into()))
+    }
 }
 
 pub trait Clock { fn now_ms(&self) -> u64; }
@@ -54,13 +64,17 @@ pub mod files {
     use std::io::{self, Read, Write};
     use std::path::PathBuf;
 
-    pub struct Files { dir: PathBuf }
+    /// `mark`: a file for [`Storage::mark`], if the person has a place for
+    /// it outside every backup.
+    pub struct Files { dir: PathBuf, mark: Option<PathBuf> }
 
     impl Files {
-        pub fn new(dir: impl Into<PathBuf>) -> Self { Self { dir: dir.into() } }
+        pub fn new(dir: impl Into<PathBuf>) -> Self { Self { dir: dir.into(), mark: None } }
+        pub fn with_mark(mut self, file: Option<PathBuf>) -> Self { self.mark = file; self }
         pub fn wallet_path(&self) -> PathBuf { self.path(Slot::Wallet) }
         fn path(&self, slot: Slot) -> PathBuf {
-            self.dir.join(match slot { Slot::Wallet => "wallet.bhram", Slot::Guard => "guard.json", Slot::Phone => "phone.bhram" })
+            self.dir.join(match slot { Slot::Wallet => "wallet.bhram", Slot::Guard => "guard.json", Slot::Phone => "phone.bhram",
+                Slot::Island => "island.bhram", Slot::Keeper => "keeper.bhram" })
         }
         fn read(&self, slot: Slot) -> io::Result<Option<Vec<u8>>> {
             match File::open(self.path(slot)) {
@@ -114,6 +128,30 @@ pub mod files {
         async fn swap(&self, slot: Slot, expect: Expect, new: &[u8])
             -> core::result::Result<Swap, StorageError> {
             self.replace(slot, expect, new).map_err(|e| StorageError(e.to_string()))
+        }
+        async fn mark(&self) -> core::result::Result<Option<u64>, StorageError> {
+            let Some(p) = &self.mark else { return Ok(None) };
+            match fs::read_to_string(p) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
+                Err(e) => Err(StorageError(e.to_string())),
+                // Damaged is not zero.
+                Ok(t) => t.trim().parse().map(Some).map_err(|_| StorageError("the counter file is damaged".into())),
+            }
+        }
+        async fn set_mark(&self, n: u64) -> core::result::Result<(), StorageError> {
+            let write = |p: &PathBuf| {
+                let tmp = p.with_extension("new");
+                let mut f = Self::private(&tmp)?;
+                f.write_all(n.to_string().as_bytes())?;
+                f.sync_all()?;
+                drop(f);
+                fs::rename(&tmp, p)?;
+                #[cfg(unix)]
+                if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { File::open(d)?.sync_all()?; }
+                Ok::<_, io::Error>(())
+            };
+            let p = self.mark.as_ref().ok_or_else(|| StorageError("no counter file was named".into()))?;
+            write(p).map_err(|e| StorageError(e.to_string()))
         }
     }
 

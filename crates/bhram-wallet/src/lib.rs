@@ -8,6 +8,7 @@ pub mod bhram;
 pub mod coins;
 pub mod error;
 pub mod host;
+pub mod island;
 pub mod light;
 pub mod model;
 pub mod node;

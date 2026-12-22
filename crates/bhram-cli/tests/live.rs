@@ -214,8 +214,10 @@ fn an_offline_note_on_a_real_network() {
     // offline account waits seven days before its first note.
     a.pay(&["offline", "deposit", "60"]);
     a.pay(&["offline", "register"]);
-    let (c, early) = a.raw(PORT, &["offline", "make", "10", "--yes", "--wait", "90"]);
-    assert!(c != Some(0) || early["state"] != "final", "too early: {early}");
+    // Nothing is signed before: it would wait and then happen by itself.
+    let (c, early) = a.raw(PORT, &["offline", "make", "10", "--yes"]);
+    assert!(c != Some(0) && early["error"].to_string().contains("seven days"), "{early}");
+    assert!(a.run(&["payments"]).as_array().unwrap().iter().all(|p| p["state"] == "final"));
     // In two steps: a wallet follows the validators at least once a week.
     for _ in 0..2 { k.pass(84 * HOUR + 60_000); a.run(&["sync"]); }
     a.pay(&["offline", "make", "10"]);
@@ -262,4 +264,6 @@ fn an_offline_note_on_a_real_network() {
         std::thread::sleep(Duration::from_secs(2));
     }
     assert_eq!(b.has("available"), before + 10_000_000 - fee, "paid once");
+    let h = b.run(&["history"]);
+    assert_eq!((h[0]["kind"].as_str(), h[0]["received"].as_str()), (Some("offline_paid"), Some("10000000")), "{h}");
 }
