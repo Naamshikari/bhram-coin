@@ -225,3 +225,14 @@ if __name__ == "__main__":
         if view == "front": camera((box[0], -5, box[1]), (box[0], 0, box[1]), ortho=box[2])
         else: camera((-2.3, -3.6, .75), (0, -.08, -.03), lens=62)
         render(f"{WORK}/{name}.png", size, size, int(__import__("os").environ.get("SPP", "10")))
+    if mode == "bake":
+        # every triangle with its kind; depth.c looks at them straight from the front
+        dg = bpy.context.evaluated_depsgraph_get(); out = open(f"{WORK}/figure.tri", "wb"); total = 0
+        for o in parts:
+            if o["kind"] in ("cloth", "wing", "dark", "void") and len(o.data.vertices) > 200: q = o.modifiers.new("fine", "SUBSURF"); q.levels = q.render_levels = 1
+        dg.update()
+        for o in parts:
+            e = o.evaluated_get(dg); me = e.to_mesh(); me.calc_loop_triangles(); v = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get("co", v); v = v.reshape(-1, 3)
+            M = np.array(o.matrix_world); v = v @ M[:3, :3].T + M[:3, 3]; t = np.empty(len(me.loop_triangles) * 3, np.int32); me.loop_triangles.foreach_get("vertices", t)
+            q = v[t].reshape(-1, 3, 3)[:, :, [0, 2, 1]]; q[:, :, 2] *= -1; r = np.concatenate([q.reshape(-1, 9), np.full((len(q), 1), COLOURS[o["kind"]])], 1).astype(np.float32); out.write(r.tobytes()); total += len(r); e.to_mesh_clear()
+        out.close(); print("triangles", total)

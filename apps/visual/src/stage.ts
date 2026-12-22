@@ -1,12 +1,15 @@
 // Draws one frame. It keeps nothing about time: the same frame description
 // always gives the same picture.
 import { cross, lens, look, sub, times, undo, unit, type M4, type V3 } from "./math.ts";
-import { edge, face, plate, slab, under, wheel, type Mesh } from "./mesh.ts";
+import { band, bed, edge, face, plate, slab, under, wheel, type Mesh } from "./mesh.ts";
 import * as S from "./shaders.ts";
 
 /** A rectangle of light. The first one is the key and casts the shadows. */
 export interface Card { at: V3; aim: V3; size: readonly [number, number]; light: V3; up?: V3 }
-export interface Coin { kind: "coin"; at: M4; strike: number; warm?: number }
+/** `turns`: how far each ring has turned with the clock, in radians: outer, signs, scale. */
+export interface Coin { kind: "coin"; at: M4; strike: number; warm?: number; turns?: readonly [number, number, number] }
+export type Metal = "osmium" | "bismuth" | "antimatter" | "clay";
+const METALS: readonly Metal[] = ["osmium", "bismuth", "antimatter", "clay"];
 export interface Plate { kind: "plate"; at: M4; size: readonly [number, number, number]; text: string; depth: number; polish?: number; fade?: number }
 /** One payment of the past: a thin square leaf, side 1 before scaling. */
 export interface Leaf { kind: "leaf"; at: M4; no: number; warm?: number }
@@ -29,7 +32,7 @@ export const QUALITY: Record<Quality["name"], Quality> = {
   middle: { name: "middle", density: 1.5, samples: 4, rings: 96, spokes: 400, relief: "l", fine: 1, glow: 5 },
   low: { name: "low", density: 1, samples: 2, rings: 60, spokes: 256, relief: "s", fine: .6, glow: 4 },
 };
-export interface Files { reliefL: string; reliefS: string; matter: string }
+export interface Files { faceL: string; faceS: string; body: string; ringsL: string; ringsS: string; ringsBody: string }
 
 interface Prog { p: WebGLProgram; u: (n: string) => WebGLUniformLocation | null }
 interface Shape { vao: WebGLVertexArrayObject; count: number }
@@ -41,14 +44,15 @@ export class Stage {
   private progs = new Map<string, Prog>();
   private shapes = new Map<string, Shape>();
   private texts = new Map<string, WebGLTexture>();
-  private skin!: WebGLTexture; private high!: WebGLTexture; private horA!: WebGLTexture; private horB!: WebGLTexture;
+  private face!: WebGLTexture; private faceH!: WebGLTexture; private ring!: WebGLTexture; private ringH!: WebGLTexture; private horA!: WebGLTexture; private horB!: WebGLTexture;
   private none!: WebGLVertexArrayObject;
   private msaa: { fb: WebGLFramebuffer; color: WebGLRenderbuffer; depth: WebGLRenderbuffer } | null = null;
   private scene: Target | null = null; private glows: Target[] = [];
   private w = 0; private h = 0; private seed = 0;
-  lost = false;
+  lost = false; metal: Metal = "osmium";
 
-  private constructor(readonly canvas: HTMLCanvasElement, gl: GL, readonly q: Quality) { this.gl = gl; }
+  readonly canvas: HTMLCanvasElement; readonly q: Quality;
+  private constructor(canvas: HTMLCanvasElement, gl: GL, q: Quality) { this.canvas = canvas; this.gl = gl; this.q = q; }
 
   /** null when this machine cannot do it; the caller then keeps the still picture. */
   static async open(canvas: HTMLCanvasElement, q: Quality, files: Files): Promise<Stage | null> {
@@ -59,8 +63,9 @@ export class Stage {
       const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`);
       return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
     };
-    const [relief, matter] = await Promise.all([get(q.relief === "l" ? files.reliefL : files.reliefS), get(files.matter)]);
-    s.prepare(relief, matter);
+    const large = q.relief === "l" && (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) >= 8192;
+    const [face, body, rings, ringsBody] = await Promise.all([large ? files.faceL : files.faceS, files.body, large ? files.ringsL : files.ringsS, files.ringsBody].map(get));
+    s.prepare(face!, body!, rings!, ringsBody!);
     canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); s.lost = true; });
     return s;
   }
@@ -112,28 +117,33 @@ export class Stage {
   private show(s: Shape): void { this.gl.bindVertexArray(s.vao); this.gl.drawElements(this.gl.TRIANGLES, s.count, this.gl.UNSIGNED_INT, 0); }
   private full(): void { this.gl.bindVertexArray(this.none); this.gl.drawArrays(this.gl.TRIANGLES, 0, 3); }
 
-  private prepare(relief: ImageBitmap, matter: ImageBitmap): void {
+  private prepare(face: ImageBitmap, body: ImageBitmap, rings: ImageBitmap, ringsBody: ImageBitmap): void {
     const gl = this.gl; this.none = gl.createVertexArray();
-    const grey = (b: ImageBitmap): WebGLTexture => {
-      const t = this.tex(b.width, b.height, gl.R8);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, b.width, b.height, gl.RED, gl.UNSIGNED_BYTE, b); b.close(); return t;
-    };
-    const n = relief.width, m = matter.width, a = grey(relief), b = grey(matter);
-    this.skin = this.tex(n, n, gl.RGBA8, true); this.high = this.tex(m, m, gl.R16F);
-    const z = this.q.name === "low" ? 320 : 512; this.horA = this.tex(z, z, gl.RGBA8); this.horB = this.tex(z, z, gl.RGBA8);
-    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
-    const run = (name: string, frag: string, size: number, out: WebGLTexture[], ins: [string, WebGLTexture][]): void => {
-      const p = this.prog(name, S.FLAT_VERT, frag), fb = this.into(...out);
-      gl.useProgram(p.p); gl.viewport(0, 0, size, size); ins.forEach(([k, t], i) => this.bind(p, k, t, i)); this.full(); gl.deleteFramebuffer(fb);
-    };
-    run("pack", S.PACK_FRAG, n, [this.skin], [["uRelief", a], ["uMatter", b]]);
-    gl.bindTexture(gl.TEXTURE_2D, this.skin); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     const near = gl.getExtension("EXT_texture_filter_anisotropic");
-    if (near) gl.texParameterf(gl.TEXTURE_2D, near.TEXTURE_MAX_ANISOTROPY_EXT, this.q.name === "low" ? 2 : 8);
-    run("high", S.HIGH_FRAG, m, [this.high], [["uMatter", b]]);
-    run("horizon", S.HORIZON_FRAG, z, [this.horA, this.horB], [["uHigh", this.high]]);
-    gl.deleteTexture(a); gl.deleteTexture(b);
+    const grey = (b: ImageBitmap): WebGLTexture => {
+      const t = this.tex(b.width, b.height, gl.R8); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, b.width, b.height, gl.RED, gl.UNSIGNED_BYTE, b); return t;
+    };
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    const run = (name: string, frag: string, w: number, h: number, out: WebGLTexture[], ins: [string, WebGLTexture][], rows = 0): void => {
+      const p = this.prog(name, S.FLAT_VERT, frag), fb = this.into(...out);
+      gl.useProgram(p.p); gl.viewport(0, 0, w, h); ins.forEach(([k, t], i) => this.bind(p, k, t, i)); gl.uniform1f(p.u("uRows"), rows); this.full(); gl.deleteFramebuffer(fb);
+    };
+    const around = (t: WebGLTexture): void => { gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); };
+    const half = (slope: ImageBitmap, bodyOf: ImageBitmap, rows: number): [WebGLTexture, WebGLTexture] => {
+      const a = grey(slope), b = grey(bodyOf), w = slope.width, h = slope.height / 2, bw = bodyOf.width, bh = bodyOf.height / rows;
+      const skin = this.tex(w, h, gl.RGBA8, true), high = this.tex(bw, bh, gl.RG16F);
+      if (rows === 3) { around(skin); around(high); around(b); }
+      run("pack", S.PACK_FRAG, w, h, [skin], [["uSlope", a], ["uBody", b]], rows);
+      gl.bindTexture(gl.TEXTURE_2D, skin); gl.generateMipmap(gl.TEXTURE_2D);
+      if (near) gl.texParameterf(gl.TEXTURE_2D, near.TEXTURE_MAX_ANISOTROPY_EXT, this.q.name === "low" ? 2 : 8);
+      run("high", S.HIGH_FRAG, bw, bh, [high], [["uBody", b]], rows);
+      gl.deleteTexture(a); gl.deleteTexture(b); slope.close(); bodyOf.close(); return [skin, high];
+    };
+    [this.face, this.faceH] = half(face, body, 4); [this.ring, this.ringH] = half(rings, ringsBody, 3);
+    const z = this.q.name === "low" ? 320 : 640; this.horA = this.tex(z, z, gl.RGBA8); this.horB = this.tex(z, z, gl.RGBA8);
+    run("horizon", S.HORIZON_FRAG, z, z, [this.horA, this.horB], [["uHigh", this.faceH]]);
   }
 
   /** Writing for a plate: white on black, drawn with the page's own fonts. */
@@ -186,7 +196,7 @@ export class Stage {
     const begin = (name: string, v: string, fr: string): Prog => {
       const p = this.prog(name, v, fr); gl.useProgram(p.p);
       if (set.has(name)) return p;
-      set.add(name);
+      set.add(name); gl.uniform1f(p.u("uMetal"), METALS.indexOf(this.metal));
       gl.uniformMatrix4fv(p.u("uView"), false, view); vec(p, "uEye", f.eye); vec(p, "uAround", f.around);
       const at: number[] = [], u: number[] = [], wv: number[] = [], i: number[] = [], hh: number[] = [];
       for (let k = 0; k < 3; k++) {
@@ -203,11 +213,13 @@ export class Stage {
     for (const it of f.items) {
       if (it.kind === "coin") {
         const p = begin("coin", S.COIN_VERT, S.COIN_FRAG);
-        gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uStrike"), it.strike); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0); gl.uniform1f(p.u("uDiscOn"), 0);
-        this.bind(p, "uHigh", this.high, 0); this.bind(p, "uSkin", this.skin, 1); this.bind(p, "uHorA", this.horA, 2); this.bind(p, "uHorB", this.horB, 3);
-        for (const [part, s] of [[0, this.shape("face", () => face(this.q.rings, this.q.spokes))], [1, this.shape("under", () => under(270))], [2, this.shape("edge", () => edge(this.q.name === "low" ? 4 : 6))]] as const) {
-          gl.uniform1f(p.u("uPart"), part); this.show(s);
-        }
+        gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uStrike"), it.strike); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0); shade(p, false);
+        const t = it.turns ?? [0, 0, 0]; gl.uniform3f(p.u("uTurn"), t[0], t[1], t[2]);
+        this.bind(p, "uFaceH", this.faceH, 0); this.bind(p, "uFace", this.face, 1); this.bind(p, "uHorA", this.horA, 2); this.bind(p, "uHorB", this.horB, 3); this.bind(p, "uRing", this.ring, 4); this.bind(p, "uRingH", this.ringH, 5);
+        const { rings, spokes } = this.q, part = (n: number, s: Shape): void => { gl.uniform1f(p.u("uPart"), n); this.show(s); };
+        gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); part(0, this.shape("face", () => face(rings, spokes))); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+        S.RINGS.forEach(([a, b], i) => part(3 + i, this.shape(`ring ${i}`, () => band(a - .002, b + .002, Math.round(rings / 5), spokes))));
+        part(6, this.shape("bed", () => bed(.60, .96, 160))); part(1, this.shape("under", () => under(270))); part(2, this.shape("edge", () => edge(this.q.name === "low" ? 4 : 6)));
       } else if (it.kind === "leaf") {
         const p = begin("leaf", S.PLATE_VERT, S.LEAF_FRAG);
         gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uNo"), it.no); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0);
@@ -218,7 +230,7 @@ export class Stage {
         gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uWhat"), it.kind === "phone" ? 0 : it.kind === "floor" ? 1 : 2); gl.uniform1f(p.u("uFine"), this.q.fine);
         gl.uniform1f(p.u("uFade"), it.kind === "floor" ? it.fade ?? 1 : 1); vec(p, "uGlow", (it.kind === "phone" ? it.glow ?? [0, 0, 0] : [0, 0, 0]));
         shade(p, it.kind === "floor");
-        this.bind(p, "uText", it.kind === "sieve" ? this.texts.get(it.share)! : this.skin, 0);
+        this.bind(p, "uText", it.kind === "sieve" ? this.texts.get(it.share)! : this.horA, 0);
         if (it.kind === "sieve") gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         this.show(it.kind === "phone" ? this.shape("phone", () => slab(PHONE.w, PHONE.h, PHONE.thick, .115)) : it.kind === "floor" ? this.shape("floor", () => plate(1, 1, .001)) : this.shape("wheel", () => wheel(220, .05)));
         gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);

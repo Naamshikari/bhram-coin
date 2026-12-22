@@ -19,7 +19,7 @@ R1 = (.848, .948)      # outer ring: inside, outside
 R2 = (.700, .840)      # signs
 R3 = (.622, .692)      # scale
 FIELD_R = .614
-N = 2800               # pixels across the coin's radius are half of this
+N = 2560               # pixels across the coin's radius are half of this
 K = N / 2
 SUB = 2
 
@@ -38,11 +38,12 @@ def put(m, shapes):
     for s in shapes: one(s, 255)
 def bevel(m, width, high, soft=.35):
     """Height of a raised shape with sloping sides, rounded where slope meets top."""
-    d = cv2.distanceTransform(m, cv2.DIST_L2, 5) / (K * SUB)
-    t = np.clip(d / width, 0, 1); t = np.where(t < 1 - soft, t / (1 - soft / 2), 1 - (1 - t) ** 2 / (2 * soft) / (1 - soft / 2) * 1.0)
+    t = cv2.distanceTransform(m, cv2.DIST_L2, 5); t *= 1 / (K * SUB * width); np.minimum(t, 1, out=t)
+    for y in range(0, len(t), 512):                            # in strips, to stay small in memory
+        q = t[y:y + 512]; t[y:y + 512] = np.where(q < 1 - soft, q / (1 - soft / 2), 1 - (1 - q) ** 2 / (2 * soft) / (1 - soft / 2))
     return (cv2.resize(t, (N, N), interpolation=cv2.INTER_AREA) * high).astype(np.float32)
 
-yy, xx = np.mgrid[0:N, 0:N].astype(np.float32); X = (xx + .5 - N / 2) / K; Y = -(yy + .5 - N / 2) / K; R = np.hypot(X, Y)
+X = ((np.arange(N, dtype=np.float32) + .5 - N / 2) / K)[None]; Y = -X.T; R = np.hypot(X, Y)
 step = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 band = lambda a, b, s: np.clip((R - a) / s, 0, 1) * np.clip((b - R) / s, 0, 1)
 
@@ -65,14 +66,19 @@ def glyph_text():
         out += place(letter(c), x, y, h, turn, .92)
     return out
 
-def text_mask(m, body, r, size, t0, font="/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"):
-    """Type along a circle, one glyph at a time."""
+def text_mask(m, body, r, size, t0, font=None):
+    """Type along a circle, one glyph at a time. ^x raises x, _x lowers it."""
     from PIL import Image, ImageDraw, ImageFont
-    px = int(size * K * SUB); f = ImageFont.truetype(font, px); adv = [f.getlength(c) for c in body]; total = sum(adv); a = t0 + total / 2 / (r * K * SUB); full = Image.fromarray(m)
-    for c, w in zip(body, adv):
-        t = a - w / 2 / (r * K * SUB); a -= w / (r * K * SUB); g = Image.new("L", (px * 3, px * 3), 0); ImageDraw.Draw(g).text((px * 1.5, px * 1.80), c, font=f, fill=255, anchor="ms", stroke_width=max(1, px // 42), stroke_fill=255)
-        g = g.rotate(math.degrees(t) - 90, resample=Image.BICUBIC, center=(px * 1.5, px * 1.5)); cx, cy = N * SUB / 2 + r * K * SUB * math.cos(t), N * SUB / 2 - r * K * SUB * math.sin(t)
-        full.paste(255, (int(cx - px * 1.5), int(cy - px * 1.5)), g)
+    run, i = [], 0
+    while i < len(body):
+        if body[i] in "^_": run.append((body[i + 1], .62, .34 if body[i] == "^" else -.20)); i += 2
+        else: run.append((body[i], 1.0, 0.0)); i += 1
+    U = K * SUB; px = int(size * U); f = {k: ImageFont.truetype(font or FONT, max(8, int(px * k))) for k in (1.0, .62)}
+    adv = [f[k].getlength(c) for c, k, _ in run]; a = t0 + sum(adv) / 2 / (r * U); full = Image.fromarray(m)
+    for (c, k, lift), w in zip(run, adv):
+        t = a - w / 2 / (r * U); a -= w / (r * U); g = Image.new("L", (px * 3, px * 3), 0)
+        ImageDraw.Draw(g).text((px * 1.5, px * (1.80 - lift)), c, font=f[k], fill=255, anchor="ms", stroke_width=max(1, px // 42), stroke_fill=255)
+        g = g.rotate(math.degrees(t) - 90, resample=Image.BICUBIC, center=(px * 1.5, px * 1.5)); full.paste(255, (int(N * SUB / 2 + r * U * math.cos(t) - px * 1.5), int(N * SUB / 2 - r * U * math.sin(t) - px * 1.5)), g)
     m[:] = np.where(np.asarray(full) > 127, 255, 0)
 
 def build():
@@ -97,7 +103,7 @@ def build():
         t = math.pi / 2 - i / 369 * math.tau; l = .0155 if i % 41 == 0 else .0105 if i % 9 == 0 else .0070
         put(m, [line([((ro - q) * math.cos(t), (ro - q) * math.sin(t)) for q in (0, l)], .0030)])
     for k in range(3):
-        text_mask(m, "(iγᵘ∂ᵤ − m)ψ = 0", .6435, .030, math.pi / 2 - (k + .5) / 3 * math.tau, FONT); text_mask(m, "369"[k], .6435, .036, math.pi / 2 - k / 3 * math.tau, FONT)
+        text_mask(m, "(iγ^μ∂_μ − m)ψ = 0", .6435, .031, math.pi / 2 - (k + .5) / 3 * math.tau); text_mask(m, "369"[k], .6435, .036, math.pi / 2 - k / 3 * math.tau)
     lay(m, .0024, .0065)
     # field
     m = canvas(); put(m, place(giza(), -.362, .322, .124)); put(m, place(eye_pyramid(), .352, .312, .122)); lay(m, .0040, .0130)
@@ -109,6 +115,14 @@ def build():
     H -= bevel(fine, .0010, .0016)
     return H, raised
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"
+MEDALS = [(-.345, -.575, .135, "atom"), (.345, -.575, .135, "black hole")]
+def medals():
+    """Two fixed discs that hold the rings down: height, how raised, where."""
+    H = np.full((N, N), -9., np.float32); raised = np.zeros((N, N), np.float32); m = canvas()
+    for x, y, q, name in MEDALS:
+        d = q - np.hypot(X - x, Y - y); H = np.maximum(H, np.where(d > 0, .010 * np.clip(d / .006, 0, 1) - .0165 * np.clip((d - .017) / .004, 0, 1) - .004, -9)); raised = np.maximum(raised, np.clip(d / .006, 0, 1) * (1 - np.clip((d - .017) / .004, 0, 1)))
+        put(m, place(FIELD[name](), x, y, q - .027))
+    b = bevel(m, .0050, .0135); return H + b, np.maximum(raised, np.clip(b / .0135, 0, 1))
 if __name__ == "__main__":
     H, raised = build(); np.savez_compressed("/home/claude/coinwork/rings.npz", h=H.astype(np.float16), raised=(raised * 255).astype(np.uint8))
     sys.path.insert(0, "../tools"); from look import shade

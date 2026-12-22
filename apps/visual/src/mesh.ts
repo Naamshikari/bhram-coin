@@ -2,7 +2,7 @@ import { HALF, LIP } from "./shaders.ts";
 export interface Mesh { data: Float32Array; index: Uint32Array }   // position 3, normal 3, two values
 
 export const REEDS = 270;
-/** The struck face, z = up; in the shader the relief lifts it. */
+/** Everything on the face that does not move; in the shader the relief lifts it. */
 export function face(rings: number, spokes: number): Mesh {
   const data: number[] = [], index: number[] = [];
   for (let i = 0; i <= rings; i++) for (let k = 0; k <= spokes; k++) {
@@ -10,6 +10,23 @@ export function face(rings: number, spokes: number): Mesh {
     data.push(r * Math.cos(a), r * Math.sin(a), HALF, 0, 0, 1, 1, 0);
   }
   grid(index, rings, spokes);
+  return pack(data, index);
+}
+/** One turning ring. The first value is the way round, with the clock, from the top. */
+export function band(inside: number, outside: number, rows: number, spokes: number): Mesh {
+  const data: number[] = [], index: number[] = [];
+  for (let i = 0; i <= rows; i++) for (let k = 0; k <= spokes; k++) {
+    const r = inside + (outside - inside) * i / rows, u = 1 - k / spokes, a = Math.PI / 2 - u * 2 * Math.PI;
+    data.push(r * Math.cos(a), r * Math.sin(a), HALF, 0, 0, 1, u, 0);
+  }
+  grid(index, rows, spokes);
+  return pack(data, index);
+}
+/** The dark bed the rings turn in. */
+export function bed(inside: number, outside: number, spokes: number): Mesh {
+  const data: number[] = [], index: number[] = [];
+  for (const r of [inside, outside]) for (let k = 0; k <= spokes; k++) { const a = k / spokes * 2 * Math.PI; data.push(r * Math.cos(a), r * Math.sin(a), HALF - .034, 0, 0, 1, 0, 0); }
+  grid(index, 1, spokes);
   return pack(data, index);
 }
 /** The plain side. */

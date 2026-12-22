@@ -219,8 +219,10 @@ def eye_pyramid():
     rows = 7
     for k in range(1, rows): y = y0 + (.10 - y0) * k / rows; out.append(cut(line([(-1, y), (1, y)], .016)))
     for k in range(rows):
-        a, b = y0 + (.10 - y0) * k / rows, y0 + (.10 - y0) * (k + 1) / rows; n = 9 - k
-        for i in range(n + 1): x = (i - n / 2 + (0 if k % 2 else .0)) * .185 + (.0925 if k % 2 else 0); out.append(cut(line([(x, a), (x, b)], .013))) if abs(x) < X(b) - .02 else None
+        a, b = y0 + (.10 - y0) * k / rows, y0 + (.10 - y0) * (k + 1) / rows
+        for i in range(-6, 7):                                                         # joints stand over the middle of the stone below
+            x = i * .19 + (.095 if k % 2 else 0)
+            if abs(x) < X(b) - .03: out.append(cut(line([(x, a), (x, b)], .013)))
     cap = [(-X(.19), .19), (X(.19), .19), (0, .86)]
     out += [line(cap, .036, True)]
     lid = [(x, .335 + .115 * math.cos(x / .175 * math.pi / 2)) for x in np.linspace(-.175, .175, 24)]; low = [(x, .335 - .085 * math.cos(x / .175 * math.pi / 2)) for x in np.linspace(.175, -.175, 24)]

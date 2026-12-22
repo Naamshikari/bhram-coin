@@ -5,7 +5,10 @@ precision highp float; precision highp int; precision highp sampler2D;
 `;
 
 /** Height of the relief in coin radii, from the 8-bit tile. */
-export const RELIEF = { low: -36 / 800, span: 96 / 800 };
+export const RELIEF = { low: -.036, span: .120 };
+/** The three rings, inside and outside, and the unrolled picture that holds them. */
+export const RINGS = [[.848, .948], [.700, .840], [.622, .692]] as const;
+export const UNROLLED = [.616, .954] as const;
 export const HALF = .062;      // half the coin's thickness
 export const LIP = .983;       // where the struck face ends and the reeded edge begins
 
@@ -52,7 +55,7 @@ float grain(vec2 p) {
 vec2 grainSlope(vec2 p) { float a = grain(p); return vec2(grain(p + vec2(.6, 0)) - a, grain(p + vec2(0, .6)) - a); }
 const vec3 BRONZE = vec3(.80, .535, .315), DEEP = vec3(.048, .031, .021), OXBLOOD = vec3(.150, .0085, .011);
 
-struct Skin { vec3 f0; vec3 body; float rough; float open; float lit; float haze; };
+struct Skin { vec3 f0; vec3 body; float rough; float open; float lit; float haze; vec3 glow; };
 /* open: how much of the sky a point sees; lit: how much of the key light. */
 vec3 shine(vec3 P, vec3 N, vec3 V, Skin s, vec3 T, float comb) {
   float nv = clamp(dot(N, V), .02, 1.);
@@ -89,19 +92,57 @@ uniform mat4 uView; uniform mat4 uModel;
 out vec3 vP; out vec3 vL; out vec3 vN; out vec2 vUv;
 `;
 
+// --- the metals --------------------------------------------------------------
+/* 0 osmium: nearly black, cold blue where it is thin or worn.
+   1 bismuth: a clear oxide skin whose thickness follows the crystal steps; colour is interference, computed.
+   2 antimatter: gives back no light, but shines where an edge meets the air.
+   3 clay, for judging form. */
+const METAL = `
+uniform float uMetal;
+vec3 film(float nm, float c) {
+  float n = 2.05, ct = sqrt(1. - (1. - c * c) / (n * n)), r1 = (c - n * ct) / (c + n * ct), r2 = .52;
+  vec3 ph = 12.566371 * n * nm * ct / vec3(612., 548., 464.), k = cos(ph) * 2. * r1 * r2;
+  return (r1 * r1 + r2 * r2 + k) / (1. + r1 * r1 * r2 * r2 + k);
+}
+/* steps of a hopper crystal: squares inside squares, turned by quarter */
+float steps(vec2 p, float k) { vec2 c = floor(p * k), q = abs(fract(p * k) - .5); return floor(max(q.x, q.y) * 10. + hash(c) * 4.); }
+Skin metal(float polish, float steep, float high, vec2 at, float nv) {
+  Skin s; s.open = 1.; s.lit = 1.; s.glow = vec3(0); float p2 = polish * polish;
+  if (uMetal < .5) {
+    s.f0 = mix(vec3(.014, .017, .024), mix(vec3(.30, .345, .42), vec3(.56, .63, .74), smoothstep(.55, 1., polish)), p2);
+    s.body = vec3(.004, .005, .008); s.rough = mix(.50, .25, polish); s.haze = .5;
+  } else if (uMetal < 1.5) {
+    float nm = 118. + 1150. * high + 9. * steps(at, 7.) + 40. * (1. - polish);
+    vec3 f = film(nm, nv); f = mix(vec3(dot(f, vec3(.3, .5, .2))), f, .92);
+    s.f0 = f * mix(.10, 1.05, p2) ; s.body = f * .012; s.rough = mix(.46, .22, polish); s.haze = .42;
+  } else if (uMetal < 2.5) {
+    s.f0 = vec3(.010, .011, .013); s.body = vec3(.0009); s.rough = .42; s.haze = .5;
+    float e = steep * smoothstep(.30, .95, polish);
+    s.glow = mix(vec3(.62, .74, 1.), vec3(1., .97, .92), smoothstep(.15, .9, e)) * (pow(e, 1.7) * 2.6 + .004 * polish);
+  } else { s.f0 = vec3(.03); s.body = vec3(.30, .30, .305); s.rough = .62; s.haze = .6; }
+  return s;
+}
+`;
+
 // --- the coin ---------------------------------------------------------------
+// Parts: 0 what never moves, 1 the plain side, 2 the reeded edge, 3 to 5 the
+// three rings, each turned on its own, 6 the dark bed under them.
 export const COIN_VERT = `${HEAD}${VERT}
-uniform sampler2D uHigh; uniform float uStrike;
+uniform sampler2D uFaceH, uRingH; uniform float uStrike, uPart; uniform vec3 uTurn;
 void main() {
   vec3 p = aPos;
-  if (aNor.z > .5) p.z += (textureLod(uHigh, vec2(p.x * .5 + .5, .5 - p.y * .5), 0.).r * ${RELIEF.span} + ${RELIEF.low}) * uStrike * aUv.x;
+  if (uPart < .5) p.z += (textureLod(uFaceH, vec2(p.x * .5 + .5, .5 - p.y * .5), 0.).r * ${RELIEF.span} + ${RELIEF.low}) * uStrike;
+  else if (uPart > 2.5 && uPart < 5.5) {
+    float r = length(p.xy); p.z += (textureLod(uRingH, vec2(aUv.x, (${UNROLLED[1]} - r) / ${(UNROLLED[1] - UNROLLED[0]).toFixed(4)}), 0.).r * ${RELIEF.span} + ${RELIEF.low}) * uStrike;
+    float a = -uTurn[int(uPart) - 3], c = cos(a), s = sin(a); p.xy = mat2(c, s, -s, c) * p.xy;
+  }
   vL = p; vN = aNor; vUv = aUv;
   vec4 w = uModel * vec4(p, 1.); vP = w.xyz; gl_Position = uView * w;
 }`;
 
-export const COIN_FRAG = `${HEAD}${LIGHT}
+export const COIN_FRAG = `${HEAD}${LIGHT}${METAL}
 in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
-uniform mat4 uModel; uniform sampler2D uSkin, uHorA, uHorB; uniform float uStrike, uPart, uFine, uWarm, uSeat;
+uniform mat4 uModel; uniform sampler2D uFace, uFaceH, uRing, uRingH, uHorA, uHorB; uniform float uStrike, uPart, uFine, uWarm;
 float away(vec4 a, vec4 b, vec2 d) {
   float h[8] = float[8](a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
   float t = mod(atan(d.y, d.x) / 6.2831853 * 8. + 8., 8.); int i = int(t); float f = t - float(i);
@@ -134,60 +175,61 @@ float back(vec2 p, float b) {
 void main() {
   vec3 V = normalize(uEye - vP); mat3 M = mat3(uModel); float sc = length(M[0]); M /= sc;
   vec2 p = vL.xy; float r = length(p);
-  vec3 n; Skin s; s.haze = .55; float comb = 0.; vec2 out2 = p / max(r, 1e-3); vec3 T = M * vec3(-out2.y, out2.x, 0.);
-  float px = max(length(dFdx(p)), length(dFdy(p)));
-  if (uPart < .5) {
+  vec3 n; Skin s; float comb = 0.; vec2 out2 = p / max(r, 1e-3); vec3 T = M * vec3(-out2.y, out2.x, 0.);
+  float px = max(length(dFdx(p)), length(dFdy(p))), nv = 1., alpha = 1.;
+  float g1 = uFine * (1. - smoothstep(.0010, .0034, px)), g2 = uFine * (1. - smoothstep(.0003, .0011, px));
+  if (uPart < .5 || (uPart > 2.5 && uPart < 5.5)) {
+    bool turning = uPart > .5;
     vec2 uv = vec2(p.x * .5 + .5, .5 - p.y * .5);
-    vec4 k = texture(uSkin, uv);
-    vec2 sl = (k.xy * 2. - 1.) * uStrike;
-    float pat = mix(.60, k.z, uStrike), en = k.w * smoothstep(.1, .6, uStrike);
-    float flatness = smoothstep(.30, .02, length(sl)) * (1. - en);
-    float rim = smoothstep(.945, .955, r);
-    /* tool marks: sand from the mould, a turned rim */
-    float g1 = uFine * (1. - smoothstep(.0012, .004, px)), g2 = uFine * (1. - smoothstep(.0004, .0014, px));
-    vec2 g = grainSlope(p * 210.) * .16 * g1 + grainSlope(p * 640. + 7.) * .20 * g2;
-    g *= mix(1., .35, rim) * (1. - .8 * en);
-    float lathe = (hash(vec2(floor(r * 1500.), 3.)) - .5) * .10 * g2 * max(rim, 1. - smoothstep(.0, .35, uStrike));
+    vec4 k; vec2 sl; float high, hollow = 0.;
+    if (turning) {
+      vec2 q = vec2(vUv.x, (${UNROLLED[1]} - r) / ${(UNROLLED[1] - UNROLLED[0]).toFixed(4)}); k = texture(uRing, q); high = texture(uRingH, q).r;
+      vec2 t = k.xy * 2. - 1.; sl = t.x * vec2(out2.y, -out2.x) + t.y * out2;
+    } else {
+      vec2 hc = texture(uFaceH, uv).rg; float w = fwidth(hc.g); hollow = (1. - smoothstep(.70, .80, hc.g)) * step(.3, hc.g) * step(r, .62);
+      float c = max(hc.g, smoothstep(.40, .46, hc.g) * hollow); alpha = clamp((c - (hollow > .5 ? .35 : .5)) / max(w, .02) + .5, 0., 1.); if (alpha < .02) discard;
+      k = texture(uFace, uv); high = hc.r; sl = k.xy * 2. - 1.;
+    }
+    sl *= uStrike; float polish = mix(.55, k.z, uStrike), steep = k.w * uStrike, level = high * ${RELIEF.span} + ${RELIEF.low};
+    float flatness = smoothstep(.22, .02, length(sl));
+    vec2 g = (grainSlope(p * 260.) * .07 * g1 + grainSlope(p * 760. + 7.) * .09 * g2) * mix(1.3, .5, polish);
+    float lathe = (hash(vec2(floor(r * 1700.), 3.)) - .5) * .07 * g2 * flatness;
     n = normalize(vec3(sl + g + out2 * lathe, sqrt(max(1. - dot(sl, sl), .04))));
-    float pol = smoothstep(.12, .86, pat);
-    s.f0 = mix(DEEP, BRONZE, pol * (.42 + .58 * pol)); s.body = DEEP * (1. - .7 * pol);
-    s.rough = mix(.64, .37, pol) + .06 * (grain(p * 34.) - .5);
-    float cup = en * (1. - smoothstep(.35, .75, pat));
-    s.f0 = mix(s.f0, vec3(.045), cup); s.body = mix(s.body, OXBLOOD * 3.2, cup); s.rough = mix(s.rough, .22, cup); s.haze = mix(.55, .2, cup);
+    nv = clamp(dot(M * n, V), .02, 1.);
+    s = metal(polish, steep, level, p, nv);
+    s.rough += .05 * (grain(p * 34.) - .5) * uFine;
     vec4 ha = texture(uHorA, uv), hb = texture(uHorB, uv);
     vec3 L = transpose(M) * normalize(uCardAt[0] - vP), R = transpose(M) * reflect(-V, M * n);
     float lh = max(length(L.xy), 1e-3), rh = max(length(R.xy), 1e-3);
     s.lit = smoothstep(-.10, .16, L.z / lh - away(ha, hb, L.xy)) * smoothstep(-.35, .12, R.z / rh - away(ha, hb, R.xy));
-    s.open = mix(1., 1. - .8 * dot(ha + hb, vec4(.125)) * 1.6, uStrike); s.open *= s.open;
-    float empty = mix(1., smoothstep(.015, .10, k.z), uStrike); s.f0 *= empty; s.body *= empty;
-    comb = .85 * flatness * (1. - .5 * en);
+    s.open = 1. - .8 * dot(ha + hb, vec4(.125)) * 1.5 * uStrike; s.open *= s.open;
+    if (turning) { float cav = smoothstep(-.031, -.012, level); s.open *= mix(1., .25 + .75 * cav, uStrike); s.lit *= mix(1., .3 + .7 * cav, uStrike); }
+    float full = 1. - hollow * uStrike; s.f0 *= full; s.body *= full; s.glow *= full * uStrike;
+    comb = .8 * flatness;
   } else if (uPart < 1.5) {
     float b = max(px * .9, .0010), e = max(px * .7, .0010);
     float h0 = back(p, b); vec2 sl = -vec2(back(p + vec2(e, 0.), b) - h0, back(p + vec2(0., e), b) - h0) / e;
-    float g1 = uFine * (1. - smoothstep(.0012, .004, px)), g2 = uFine * (1. - smoothstep(.0004, .0014, px));
-    float lathe = (hash(vec2(floor(r * 1300.), 5.)) - .5) * .10 * g2;
-    sl = clamp(sl, -1.2, 1.2) + grainSlope(p * 300.) * .10 * g1 + out2 * lathe;
-    n = normalize(vec3(sl, 1.)); n.z = -n.z;
-    float pol = clamp(.62 + h0 * 26., .12, 1.);
-    s.f0 = mix(DEEP, BRONZE, pol * pol); s.body = DEEP * .3 * (1. - pol); s.rough = mix(.5, .28, pol);
+    float lathe = (hash(vec2(floor(r * 1300.), 5.)) - .5) * .10 * g2, st = clamp(length(sl), 0., 1.);
+    sl = clamp(sl, -1.2, 1.2) + grainSlope(p * 300.) * .08 * g1 + out2 * lathe;
+    n = normalize(vec3(sl, 1.)); n.z = -n.z; nv = clamp(dot(M * n, V), .02, 1.);
+    float pol = clamp(.45 + h0 * 32., .10, 1.);
+    s = metal(pol, st, h0, p, nv);
     s.open = .9; s.lit = smoothstep(-.05, .2, dot(transpose(M) * normalize(uCardAt[0] - vP), vec3(0, 0, -1)));
     comb = .9 * smoothstep(.3, .02, length(sl));
-  } else {
-    n = normalize(vN);
-    float g1 = uFine * (1. - smoothstep(.0012, .004, max(px, length(fwidth(vL.z)))));
-    n = normalize(n + vec3(grainSlope(vec2(atan(p.x, p.y) * 160., vL.z * 260.)), 0.).xzy * .10 * g1);
-    float pol = vUv.y * (.82 + .18 * grain(vec2(atan(p.x, p.y) * 9., vL.z * 40.)));
-    s.f0 = mix(DEEP, BRONZE, pol); s.body = DEEP * .3; s.rough = mix(.5, .27, pol); s.open = .25 + .75 * vUv.y; s.lit = .2 + .8 * vUv.y;
-  }
+  } else if (uPart < 2.5) {
+    n = normalize(vN); n = normalize(n + vec3(grainSlope(vec2(atan(p.x, p.y) * 160., vL.z * 260.)), 0.).xzy * .08 * g1);
+    nv = clamp(dot(M * n, V), .02, 1.); float pol = vUv.y * (.84 + .16 * grain(vec2(atan(p.x, p.y) * 9., vL.z * 40.)));
+    s = metal(pol, .55 * vUv.y * (1. - abs(vN.z)), vL.z * .4 + .02 * grain(vec2(atan(p.x, p.y) * 30., 1.)), vec2(atan(p.x, p.y), vL.z), nv); s.open = .25 + .75 * vUv.y; s.lit = .2 + .8 * vUv.y;
+  } else { n = vec3(0, 0, 1); s = metal(.05, 0., 0., p, 1.); s.open = .12; s.lit = .1; s.glow = vec3(0); }
   vec3 N = normalize(M * n);
   vec3 c = shine(vP, N, V, s, T, comb);
-  o = vec4(c + uWarm * vec3(1., .42, .12) * (.2 + .8 * s.open), 1.);
+  o = vec4(c + s.glow + uWarm * vec3(1., .42, .12) * (.2 + .8 * s.open), alpha);
 }`;
 
 // --- a plate with engraved or raised writing --------------------------------
 export const PLATE_VERT = `${HEAD}${VERT}
 void main() { vL = aPos; vN = aNor; vUv = aUv; vec4 w = uModel * vec4(aPos, 1.); vP = w.xyz; gl_Position = uView * w; }`;
-export const PLATE_FRAG = `${HEAD}${LIGHT}
+export const PLATE_FRAG = `${HEAD}${LIGHT}${METAL}
 in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
 uniform mat4 uModel; uniform sampler2D uText; uniform vec2 uSize; uniform float uDepth, uFine, uPolish, uFade;
 void main() {
@@ -205,13 +247,12 @@ void main() {
   if (vN.z < .5) n = vN;
   float up = uDepth > 0. ? h : 1. - h;
   float pol = mix(mix(.18, .55, uPolish), 1., up);
-  Skin s; s.haze = .55; s.f0 = mix(DEEP, BRONZE, pol * pol); s.body = DEEP * .4 * (1. - pol); s.rough = mix(.55, .3, pol); s.open = mix(.6, 1., up); s.lit = 1.;
-  vec3 N = normalize(M * n);
-  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) * uFade, 1.);
+  vec3 N = normalize(M * n); Skin s = metal(pol, clamp(length(sl) * .8, 0., 1.), h * .01, p, clamp(dot(N, V), .02, 1.)); s.open = mix(.6, 1., up);
+  o = vec4((shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + s.glow) * uFade, 1.);
 }`;
 
 // --- a leaf: one payment in the note's past ----------------------------------
-export const LEAF_FRAG = `${HEAD}${LIGHT}
+export const LEAF_FRAG = `${HEAD}${LIGHT}${METAL}
 in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
 uniform mat4 uModel; uniform float uNo, uFine, uWarm;
 float rule(float d, float w, float b) { return 1. - smoothstep(w - b, w + b, abs(d)); }
@@ -231,19 +272,18 @@ float leaf(vec2 p, float b) {
 void main() {
   vec3 V = normalize(uEye - vP); mat3 M = mat3(uModel); float sc = length(M[0]); M /= sc;
   vec2 p = vUv - .5; float px = max(length(dFdx(p)), length(dFdy(p)));
-  vec3 n = vN; Skin s; s.haze = .5; float pol = .55, front = step(.5, abs(vN.z));
+  vec3 n = vN; Skin s; float pol = .55, st = 0., front = step(.5, abs(vN.z));
   if (front > .5) {
     float b = max(px * .9, .0012), e = b, h = leaf(p, b);
     vec2 sl = -vec2(leaf(p + vec2(e, 0), b) - h, leaf(p + vec2(0, e), b) - h) / e * .8;
     sl += grainSlope(p * 150. + uNo) * .10 * uFine * (1. - smoothstep(.0014, .005, px));
     sl += vec2(cos(p.x * 5. + uNo), cos(p.y * 4. - uNo)) * .025;
-    sl = clamp(sl, -1., 1.);
+    sl = clamp(sl, -1., 1.); st = length(sl);
     n = normalize(vec3(sl.x * sign(vN.z), -sl.y, sign(vN.z)));
     pol = clamp(.50 + h * 34., 0., 1.);
   }
-  s.f0 = mix(DEEP, BRONZE, pol * pol); s.body = DEEP * .4 * (1. - pol); s.rough = mix(.52, .32, pol); s.open = 1.; s.lit = 1.;
-  vec3 N = normalize(M * n);
-  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + uWarm * vec3(1., .42, .12), 1.);
+  vec3 N = normalize(M * n); s = metal(pol, st, pol * .01, p, clamp(dot(N, V), .02, 1.));
+  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + s.glow + uWarm * vec3(1., .42, .12), 1.);
 }`;
 
 // --- phone, floor, sieve, lamp ------------------------------------------------
@@ -286,15 +326,16 @@ void main() { float r = length(vQ); float c = uWide > .5 ? exp(-r * r * 3.2) * (
 
 // --- preparing the relief on the graphics card, once -------------------------
 export const FLAT_VERT = `${HEAD}out vec2 vUv; void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); vUv = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }`;
-/** Grey tiles become one texture: slope x, slope y, patina, enamel. */
-export const PACK_FRAG = `${HEAD}in vec2 vUv; out vec4 o; uniform sampler2D uRelief, uMatter;
+/** Grey tiles become one texture: slope, slope, polish, steepness. The bodies hold height, polish, steepness and more. */
+export const PACK_FRAG = `${HEAD}in vec2 vUv; out vec4 o; uniform sampler2D uSlope, uBody; uniform float uRows;
 float tile(sampler2D t, float i, float n, vec2 u) { float h = .5 * n / float(textureSize(t, 0).y); return textureLod(t, vec2(u.x, (i + clamp(u.y, h, 1. - h)) / n), 0.).r; }
-void main() { vec2 u = vUv; o = vec4(tile(uRelief, 0., 2., u), tile(uRelief, 1., 2., u), tile(uMatter, 1., 3., u), tile(uMatter, 2., 3., u)); }`;
-/** Height, softened so that 256 steps become a surface. */
-export const HIGH_FRAG = `${HEAD}in vec2 vUv; out vec4 o; uniform sampler2D uMatter;
-void main() { float s = 0., w = 0.; vec2 t = vec2(1. / float(textureSize(uMatter, 0).x));
-  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { float k = exp(-float(x * x + y * y) * .32); vec2 u = clamp(vUv + vec2(x, y) * t, t, 1. - t); s += k * textureLod(uMatter, vec2(u.x, u.y / 3.), 0.).r; w += k; }
-  o = vec4(s / w, 0., 0., 1.); }`;
+void main() { o = vec4(tile(uSlope, 0., 2., vUv), tile(uSlope, 1., 2., vUv), tile(uBody, 1., uRows, vUv), tile(uBody, 2., uRows, vUv)); }`;
+/** Height, softened so that 256 steps become a surface, and where there is metal. */
+export const HIGH_FRAG = `${HEAD}in vec2 vUv; out vec4 o; uniform sampler2D uBody; uniform float uRows;
+void main() { float s = 0., w = 0.; vec2 t = vec2(1. / float(textureSize(uBody, 0).x), uRows / float(textureSize(uBody, 0).y));
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { float k = exp(-float(x * x + y * y) * .45); vec2 u = vUv + vec2(x, y) * t; u.y = clamp(u.y, t.y, 1. - t.y); s += k * textureLod(uBody, vec2(u.x, u.y / uRows), 0.).r; w += k; }
+  float c = uRows > 3.5 ? textureLod(uBody, vec2(vUv.x, (3. + clamp(vUv.y, t.y * .5, 1. - t.y * .5)) / uRows), 0.).r : 1.;
+  o = vec4(s / w, c, 0., 1.); }`;
 /** For eight directions, how high the neighbours stand: real shadows later for two look-ups. */
 export const HORIZON_FRAG = `${HEAD}in vec2 vUv; layout(location = 0) out vec4 a; layout(location = 1) out vec4 b; uniform sampler2D uHigh;
 void main() { float h0 = textureLod(uHigh, vUv, 0.).r, v[8];
