@@ -148,29 +148,3 @@ impl NoteId {
         Self(tagged_hash("genesis-note", &[&index.to_le_bytes()]))
     }
 }
-
-/// Merkle root over ordered leaves. Leaves and inner nodes use different
-/// tags, an odd node is promoted unpaired instead of being duplicated,
-/// and the leaf count is hashed in, so no two lists share a root.
-pub fn merkle_root(tag: &str, leaves: &[[u8; 32]]) -> Hash32 {
-    let mut level: Vec<[u8; 32]> = leaves
-        .iter()
-        .map(|l| tagged_hash("merkle-leaf", &[l]))
-        .collect();
-    while level.len() > 1 {
-        level = level
-            .chunks(2)
-            .map(|pair| match pair {
-                [a, b] => tagged_hash("merkle-node", &[a, b]),
-                [a] => *a,
-                _ => [0; 32],
-            })
-            .collect();
-    }
-    let top = level.first().copied().unwrap_or([0; 32]);
-    let count = leaves.len() as u64;
-    Hash32(tagged_hash(
-        "merkle-root",
-        &[tag.as_bytes(), &count.to_le_bytes(), &top],
-    ))
-}

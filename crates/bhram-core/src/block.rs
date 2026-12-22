@@ -3,9 +3,10 @@
 
 use crate::encoding::{put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
-use crate::hash::{merkle_root, tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit};
+use crate::hash::{tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit};
 use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
 use crate::lock::strictly_ascending;
+use crate::merkle::body_root;
 use crate::params::*;
 use crate::tx::Tx;
 use alloc::vec::Vec;
@@ -75,13 +76,15 @@ impl Block {
         self.header.hash()
     }
     pub fn body_hash(last_commit: &Option<Commit>, txs: &[Tx]) -> Hash32 {
-        let leaves: Vec<[u8; 32]> = txs.iter().map(Tx::full_hash).collect();
-        let mut commit = Vec::new();
-        put_option(&mut commit, last_commit);
-        Hash32(tagged_hash(
-            "block-body",
-            &[&commit, &merkle_root("txs", &leaves).0],
-        ))
+        body_root(&Self::body_bytes(last_commit, txs))
+    }
+    /// The encoded parent commit and transactions: everything in the
+    /// block after its header. [`crate::BodyProof`] proves pieces of it.
+    pub fn body_bytes(last_commit: &Option<Commit>, txs: &[Tx]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_option(&mut out, last_commit);
+        put_list(&mut out, txs);
+        out
     }
     /// Header, commit and transactions belong together. Whether the
     /// commit has a quorum and the transactions apply is the ledger's.
@@ -109,8 +112,7 @@ impl Block {
 impl Encode for Block {
     fn encode(&self, out: &mut Vec<u8>) {
         self.header.encode(out);
-        put_option(out, &self.last_commit);
-        put_list(out, &self.txs);
+        out.extend_from_slice(&Self::body_bytes(&self.last_commit, &self.txs));
     }
 }
 impl Decode for Block {
@@ -244,6 +246,32 @@ impl Vote {
             return Err(CoreError::Rule("evidence votes must differ and be in order"));
         }
         Ok(())
+    }
+    /// The complete proof of cheating: [`Vote::check_conflict`] and both
+    /// hybrid signatures, against the validator's public keys.
+    pub fn verify_conflict(
+        a: &Self,
+        b: &Self,
+        genesis: &GenesisHash,
+        keys: &PublicKeys,
+    ) -> Result<()> {
+        Self::check_conflict(a, b)?;
+        a.verify(genesis, keys)?;
+        b.verify(genesis, keys)
+    }
+    /// Names the act of voting twice, whichever two votes prove it. A
+    /// cheater can sign many versions, and so cause many different
+    /// evidence transactions: punish once per offence id, not per hash.
+    pub fn offence_id(&self) -> Hash32 {
+        Hash32(tagged_hash(
+            "offence",
+            &[
+                &self.validator.0,
+                &[self.kind as u8],
+                &self.height.to_le_bytes(),
+                &self.round.to_le_bytes(),
+            ],
+        ))
     }
 }
 impl Encode for Vote {
