@@ -60,7 +60,6 @@ impl Module for PrivatePool {
             deposit: moves.into_pool,
             release: moves.out_of_pool,
             evidence: false,
-            ..Quote::default()
         })
     }
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, _kind: u8, _body: &[u8]) -> Result<()> {
