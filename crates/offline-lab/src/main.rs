@@ -259,6 +259,7 @@ fn outsiders(set: Setup) -> [(&'static str, Setup); 3] {
     };
     let home = Setup {
         home_too: true,
+        least: 5,
         ..set
     };
     [
@@ -293,8 +294,65 @@ fn planted(runs: u64) {
         }
     }
 }
+/// Drawn circles in the city: how large the group should be, and what
+/// moves the result.
+fn pools(runs: u64) {
+    println!("\nDRAWN CIRCLES, city 30%, Wi-Fi, {runs} runs each. {HEAD}");
+    let [_, _, (_, set)] = outsiders(best(Kind::City, WIFI));
+    let go = |name: &str, set: Setup, people| line(name, &sum(set, people, runs));
+    for drawn in [18, 24, 36, 60, 100, 300] {
+        go(
+            &format!("one circle for {drawn} shops"),
+            Setup { drawn, ..set },
+            1_000,
+        );
+    }
+    for by in [0.5, 0.75] {
+        let radio = Radio {
+            name: "",
+            sure: WIFI.sure * by,
+            max: WIFI.max * by,
+        };
+        go(
+            &format!("36, radio reach x {by}"),
+            Setup { radio, ..set },
+            1_000,
+        );
+    }
+    for pocket in [1.0, 1.5] {
+        go(
+            &format!("36, pocket x {pocket}"),
+            Setup { pocket, ..set },
+            1_000,
+        );
+    }
+    go(
+        "36, unexpected shops 90%",
+        Setup {
+            surprise: 0.9,
+            ..set
+        },
+        1_000,
+    );
+    go(
+        "36, no bonds for strangers",
+        Setup { bond: 0.0, ..set },
+        1_000,
+    );
+    go("36, three times the people", set, 3_000);
+    go("36, jammer 150 m", Setup { jam: 150.0, ..set }, 1_000);
+    go(
+        "36, jammer everywhere",
+        Setup {
+            jam: 5_000.0,
+            ..set
+        },
+        1_000,
+    );
+}
 /// What the rules for shops outside cost honest people.
 fn price(runs: u64) {
+    pools(runs);
     println!("\nHONEST PAYMENTS UNDER THESE RULES, {runs} runs each. {HEAD}");
     let with = |adoption, kind, radio| Setup {
         adoption,

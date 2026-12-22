@@ -74,6 +74,11 @@ fn bound(w: &World, circle: usize, crooks: &[usize]) -> f64 {
     }
     // Everybody else has his own circle to remind him.
     let homes: u32 = w.homes.iter().map(|h| most(h).1).sum();
+    let homes = if w.circles[circle].n() < w.set.least {
+        0
+    } else {
+        homes
+    };
     f64::from(inside + homes)
 }
 /// The note, in BHRAM. Matters only for the shares of bonds.
@@ -221,7 +226,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                             || !w.set.home_too
                             || (first[*j].is_none_or(|x| x == id(k)) && w.home(*j, &echoed[k])))
                         && !warn
-                        && (own || c.s > 0)
+                        && (own || (c.s > 0 && c.n() >= w.set.least))
                         && crate::law::covered(c.n(), terms.m(), own, others, c.s);
                     if let (true, Some(b)) = (yes, behind) {
                         *used.entry((circle, b)).or_default() += NOTE;

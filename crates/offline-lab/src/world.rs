@@ -78,6 +78,8 @@ pub struct Setup {
     /// Notes are locked for a circle of twelve that the chain draws from
     /// this many neighbouring shops; 0: for the circles shops formed.
     pub drawn: usize,
+    /// Smallest circle whose notes a shop outside takes.
+    pub least: u32,
 }
 impl Setup {
     pub fn new(kind: Kind, radio: Radio) -> Self {
@@ -101,6 +103,7 @@ impl Setup {
             deposits: true,
             home_too: false,
             drawn: 0,
+            least: 2,
         }
     }
 }
@@ -394,7 +397,9 @@ impl World {
         forward.len() as u64 + back
     }
     pub fn law(&self, c: usize, j: usize, m: u32, heard: &[bool]) -> bool {
-        law_of(&self.circles[c], j, m, heard)
+        let circle = &self.circles[c];
+        let inside = circle.members.contains(&j);
+        (inside || circle.n() >= self.set.least) && law_of(circle, j, m, heard)
     }
     /// The shop's own circle hears it well enough to remember for it. A
     /// shop without neighbours is a circle of one and remembers itself.
