@@ -12,6 +12,7 @@
 
 use crate::app::{App, Signer, Tip};
 use crate::ctx::*;
+use crate::sync::{follows, verify_run};
 use crate::wal::{decode, tagged, Read, Wal, WalStore};
 use crate::wire::{same_target, Here, Msg, ProbeReply, Sealed, Trace, Votes, MAX_SYNC_BLOCKS};
 use arc_malachitebft_core_consensus::{
@@ -134,6 +135,15 @@ pub enum Status {
     Deciding { round: u32 },
 }
 
+/// Rounds `pace` may leave within `STEPS_MS`. An honest network never runs
+/// that fast. Validators with more than a third of the weight can claim to
+/// stand in round four billion, and following them there in one go would
+/// stop this node and fill its disk.
+const STEPS: u32 = 32;
+/// As many `Here`s of one validator go to the log in that time: each is a
+/// signature of some kilobytes. An honest one says it again if it stays.
+const STEPS_MS: u64 = 10_000;
+
 type Step = (u64, u32, VoteKind);
 
 /// A height being decided and a round in it; `None`: not even round 0.
@@ -199,8 +209,12 @@ pub struct Engine<A, S, W> {
     traces: BTreeMap<OwnerCommit, Trace>,
     /// The latest round each validator said it does not vote in.
     silent: BTreeMap<OwnerCommit, u32>,
+    /// `Here`s logged of each validator: since when, and how many.
+    heres: BTreeMap<OwnerCommit, (u64, u32)>,
     round_since: u64,
     here_at: u64,
+    /// When we last began to count the rounds left by `pace`, and how many.
+    steps: (u64, u32),
     served: BTreeMap<PeerId, (u64, u64)>,
     status_at: u64,
     out: Vec<Output>,
@@ -253,8 +267,10 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             last_votes: BTreeMap::new(),
             traces: BTreeMap::new(),
             silent: BTreeMap::new(),
+            heres: BTreeMap::new(),
             round_since: now.mono_ms,
             here_at: now.mono_ms,
+            steps: (now.mono_ms, 0),
             served: BTreeMap::new(),
             status_at: now.mono_ms,
             out: Vec::new(),
@@ -283,7 +299,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             }
         }
         for h in tip.height.saturating_sub(1)..=tip.height {
-            if let Some((_, c)) = e.app.stored(h) {
+            if let Some((_, Some(c))) = e.app.stored(h) {
                 e.remember_commit(&c);
             }
         }
@@ -369,7 +385,10 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     pub fn next_deadline(&self) -> u64 {
         let mut at = self.status_at;
         if self.core.is_some() {
-            if let Some(t) = self.pace_at() {
+            let rest = self.steps.0.saturating_add(STEPS_MS);
+            if self.steps.1 >= STEPS && self.now.mono_ms < rest {
+                at = at.min(rest);
+            } else if let Some(t) = self.pace_at() {
                 at = at.min(t);
             }
             if self.muted_now().is_some() {
@@ -496,11 +515,11 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             .ok_or(Fatal::Engine("decided a block it does not have".into()))?;
         // Everything that led here is on disk before the block is.
         self.wal.sync().map_err(io)?;
-        self.apply_final(&block.block, &commit)
+        self.apply_final(&block.block, Some(&commit))
     }
 
     /// The one way forward: store, move the ledger, start clean.
-    fn apply_final(&mut self, block: &Block, commit: &Commit) -> Res {
+    fn apply_final(&mut self, block: &Block, commit: Option<&Commit>) -> Res {
         if let Some(c) = &mut self.core {
             let mut found = pairs!(c.driver.take_vote_evidence(), ballot_to_vote);
             found.extend(pairs!(c.driver.take_proposal_evidence(), proposal_to_vote));
@@ -525,7 +544,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             self.probed = self.signer.is_none();
         }
         self.set = set;
-        self.remember_commit(commit);
+        if let Some(c) = commit {
+            self.remember_commit(c);
+        }
         self.core = None;
         self.timers.clear();
         self.blocks.clear();
@@ -536,6 +557,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.proposals_seen.clear();
         self.traces.clear();
         self.silent.clear();
+        // Not started anew at every height, or fast blocks would undo it.
+        self.heres.retain(|w, _| self.set.get(w).is_some());
         if let Some(p) = &mut self.probing {
             p.moved = self.now.mono_ms;
         }
@@ -653,14 +676,17 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
 
     /// A vote of ours turned up. Do we remember it?
     fn own_vote_seen(&mut self, v: &Vote) {
+        self.own_step_seen(v.height, v.round, v.kind, v.block);
+    }
+    fn own_step_seen(&mut self, height: u64, round: u32, kind: VoteKind, block: Option<BlockHash>) {
         let Some(p) = &mut self.probing else { return };
-        let known = v.height <= p.first_tip
+        let known = height <= p.first_tip
             || p.logged
-                .get(&(v.height, v.round, v.kind))
-                .is_some_and(|b| *b == v.block);
+                .get(&(height, round, kind))
+                .is_some_and(|b| *b == block);
         if !known {
             p.old_disk = true;
-            p.own = p.own.max((v.height, Some(v.round)));
+            p.own = p.own.max((height, Some(round)));
         }
     }
 
@@ -786,6 +812,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             if !ahead && !late {
                 return Ok(());
             }
+            if self.now.mono_ms >= self.steps.0.saturating_add(STEPS_MS) {
+                self.steps = (self.now.mono_ms, 0);
+            }
+            if self.steps.1 >= STEPS {
+                return Ok(());
+            }
+            self.steps.1 += 1;
             // What justifies the step is on disk before we take it.
             self.wal.sync().map_err(io)?;
             self.feed(Input::TimeoutElapsed(Timeout::precommit(round(r))))?;
@@ -818,9 +851,21 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
 
     fn on_here(&mut self, h: Here) -> Res {
         let known = self.silent.get(&h.validator) >= Some(&h.round);
-        if known || h.validator == self.me || !self.genuine_trace(&Trace::Here(h.clone())) {
+        let now = self.now.mono_ms;
+        let (since, n) = self
+            .heres
+            .get(&h.validator)
+            .copied()
+            .filter(|(since, _)| now < since.saturating_add(STEPS_MS))
+            .unwrap_or((now, 0));
+        if known
+            || n >= STEPS
+            || h.validator == self.me
+            || !self.genuine_trace(&Trace::Here(h.clone()))
+        {
             return Ok(());
         }
+        self.heres.insert(h.validator, (since, n + 1));
         self.wal.append(&tagged(7, &h)).map_err(io)?;
         self.trace(Trace::Here(h));
         Ok(())
@@ -865,8 +910,14 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 blocks,
             } => {
                 let before = tip.height;
+                // The list is short and the message bounded (`wire.rs`),
+                // so what is collected here is too.
+                let mut run = Vec::new();
                 for (b, c) in blocks {
-                    self.on_final_block(&b, &c)?;
+                    run.push(b);
+                    if let Some(c) = c {
+                        self.on_final_run(std::mem::take(&mut run), &c)?;
+                    }
                 }
                 let now = self.app.tip().height;
                 if now > before && now < theirs {
@@ -985,11 +1036,15 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             let Some((b, c)) = self.app.stored(h) else {
                 break;
             };
-            size += b.to_bytes().len() + c.to_bytes().len();
+            size += b.to_bytes().len() + c.as_ref().map_or(0, |c| c.to_bytes().len());
             if !blocks.is_empty() && (size > MAX_BLOCK_BYTES || blocks.len() >= MAX_SYNC_BLOCKS) {
                 break;
             }
             blocks.push((b, c));
+        }
+        // What nothing here proves is of no use to the other side.
+        while blocks.last().is_some_and(|(_, c)| c.is_none()) {
+            blocks.pop();
         }
         if !blocks.is_empty() {
             self.send(
@@ -1002,8 +1057,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
     }
 
-    /// A block somebody claims is final. Believed only for its commit.
-    fn on_final_block(&mut self, b: &Arc<Block>, c: &Commit) -> Res {
+    /// Blocks somebody claims are final. Believed only for the commit of
+    /// the last one, and all or none of them.
+    fn on_final_run(&mut self, mut run: Vec<Arc<Block>>, c: &Commit) -> Res {
         let tip = self.app.tip();
         if c.height == tip.height && c.block != tip.hash {
             let set = self.app.validators_at(tip.height);
@@ -1011,35 +1067,52 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 return Err(Fatal::TwoFinalBlocks { height: tip.height });
             }
         }
-        if c.height != tip.height + 1 || c.block != b.hash() {
+        // Another peer, or our own vote, may have brought the first ones.
+        run.retain(|b| b.header.height > tip.height);
+        let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
+        let Some(first) = headers.first() else {
+            return Ok(());
+        };
+        if first.height != tip.height + 1
+            || verify_run(&self.genesis, &self.set, c, &headers).is_err()
+        {
             return Ok(());
         }
-        if self.set.verify_commit(&self.genesis, c).is_err() {
-            return Ok(());
+        if !follows(first, tip.height, tip.hash) {
+            return Err(Fatal::TwoFinalBlocks { height: tip.height });
         }
-        if self.probing.is_some() {
-            let own = c.sigs.iter().find(|s| s.validator == self.me).cloned();
-            if let Some(CommitSig { sig, .. }) = own {
-                self.own_vote_seen(&Vote {
-                    kind: VoteKind::Precommit,
-                    height: c.height,
-                    round: c.round,
-                    block: Some(c.block),
-                    pol_round: None,
-                    validator: self.me,
-                    sig,
-                });
+        // Our own signatures among them, those named inside the run too.
+        let me = self.me;
+        let named = run.iter().filter_map(|b| b.parent_commit.as_ref());
+        let own: Vec<_> = named
+            .filter(|p| p.signers.contains(&me))
+            .map(|p| (p.height, p.round, p.block))
+            .chain(
+                c.sigs
+                    .iter()
+                    .filter(|s| s.validator == me)
+                    .map(|_| (c.height, c.round, c.block)),
+            )
+            .collect();
+        for (height, round, block) in own {
+            self.own_step_seen(height, round, VoteKind::Precommit, Some(block));
+        }
+        for b in &run {
+            let h = b.header.height;
+            // Going on from the block before may have decided this one.
+            if h <= self.app.tip().height {
+                continue;
             }
+            if !self.app.check(b, Parent::Proven) {
+                // Final for the others, impossible for us: our rules or
+                // our state differ. Continuing would mean guessing.
+                return Err(Fatal::Engine(format!(
+                    "final block {h} does not apply here"
+                )));
+            }
+            self.apply_final(b, (h == c.height).then_some(c))?;
         }
-        if !self.app.check(b, Parent::Proven) {
-            // Final for the others, impossible for us: our rules or our
-            // state differ. Continuing would mean guessing.
-            return Err(Fatal::Engine(format!(
-                "final block {} does not apply here",
-                c.height
-            )));
-        }
-        self.apply_final(b, c)
+        Ok(())
     }
 
     /// Height of a consensus message and who must have made it.

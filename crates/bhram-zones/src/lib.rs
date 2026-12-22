@@ -39,7 +39,7 @@ pub const MIN_CROSSING: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
 pub const BOND_COVER: u64 = 3;
 
 // Transaction kinds. 32 to 37 belong to the private pool, 40 to 46 to
-// offline cash, 56 to 63 to programs.
+// offline cash, 56 to 63 to programs, 64 to 71 to islands.
 pub const OPEN: u8 = 48;
 pub const ENTER: u8 = 49;
 pub const CLAIM: u8 = 50;
