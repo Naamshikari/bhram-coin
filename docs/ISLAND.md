@@ -65,15 +65,26 @@ Counterexamples came first. Each rule switched off alone breaks it; the shortest
 | 4 | 3 | 0 | up to `2E`, slashed bonds as above |
 | 5+ | no limit | 0 | no limit |
 
-A certificate for payment 1 and one for payment 2 share at least three keepers, all of them then proven cheats. The ledger pays each note once out of its own lock, so it never loses anything, less than the cap allows. Even seven bad keepers cannot take a note: the payer's signature is needed. Three silent keepers, or a jammer, stop `Island-final`; nobody loses money by that. One person can register all seven seats; the app must show who the keepers are.
+A certificate for payment 1 and one for payment 2 share at least three keepers, all of them then proven cheats. The ledger pays each note once out of its own lock, so it never loses anything, less than the cap allows. Even seven bad keepers cannot take a note: the payer's signature is needed. Three silent keepers, or a jammer, stop `Island-final`; nobody loses money by that.
+
+**Who picked the seven.** The payer chooses the island his note is locked to, and one person can register all seven seats. Bonds only put a price on that. So "at most two are bad" is a statement about seven people the payee knows, and the till may show `Island-final` only for an island its owner is a keeper of or has approved by hand. For any other island it must say `Bonded` at best. This rule belongs to the app; the crate does not enforce it yet.
 
 **What a shop can lose:** its goods if it is not online before t2; its share beyond the bond if it took `Bonded` and there were three or more payments; anything with three or more bad keepers.
 
 **What a payer can lose:** a payee can say "it did not work" after getting the signature and still claim. As with cash handed over, there is no fair exchange without a third party.
 
+## Keys and size
+Keepers sign with keys of the validator kind (Ed25519 and ML-DSA-65), because five votes travel by radio and a vote only has to hold for the ten days of its note. Payments need wallet keys (ML-DSA-87). A payment is 7,413 bytes, or 4,758 without the payer's public keys for phones that got them with the lock; a vote 3,447; a certificate 16,979; a claim with certificate 31,873; the proof of a lock with 4 witnesses 29,532.
+
+## Kill tests (`tests/sim.rs`, radio simulated, toy signatures)
+@@KILL@@
+
 ## Numbers (proposals unless marked)
 Owner: note up to 25, bond 5 times, penalty 4 times, fallback 30 minutes, wallet age 7 days, sync within 24 h.
 Proposed: keeper bond at least 100; cap at most 3 bonds; t1 up to 7 days, t2 three days later; keeper fee at most 0.5%, paid by the payer when locking, split among the five who signed, returned if no certificate comes; at most 32 claims without a certificate per note.
+
+## Compared
+See docs/OFFLINE-COMPARED.md. The worker of beyond-offline has a rule that contains this one as a case ("echo law", docs/INVENTION-OFFLINE.md on branch beyond-offline): with a deposit of 5 notes, 3 voices of 7 are enough. If the owner takes it, it replaces the 30-minute fallback and the unremoved fault above. Nothing of it is built here.
 
 ## Open questions for the owner
 1. The 30 minutes make the fallback useless for whoever locked in the morning. Keep it (safest), or allow longer with a chip?

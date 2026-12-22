@@ -190,6 +190,37 @@ pub fn is_keeper(keys: &PublicKeys) -> bool {
     keys.role() == KeyRole::Validator
 }
 
+/// A [`Spend`] without the payer's public keys, for phones that got them
+/// with the lock: a third shorter on slow radio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortSpend {
+    pub lock: Hash32,
+    pub challenge: Hash32,
+    pub sig: HybridSig,
+}
+codec!(ShortSpend, 64 + HybridSig::WALLET_BYTES, { lock, challenge, sig });
+impl From<&Spend> for ShortSpend {
+    fn from(s: &Spend) -> Self {
+        Self {
+            lock: s.lock,
+            challenge: s.challenge,
+            sig: s.sig.clone(),
+        }
+    }
+}
+impl ShortSpend {
+    /// `keys` may come from anybody: [`Spend::verify`] compares them with
+    /// the lock.
+    pub fn with(self, keys: PublicKeys) -> Spend {
+        Spend {
+            lock: self.lock,
+            challenge: self.challenge,
+            keys,
+            sig: self.sig,
+        }
+    }
+}
+
 /// One keeper's word that `challenge` is the first payment he saw for
 /// `lock`. `at_ms` is his clock and only helps payees judge the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,7 +489,10 @@ pub enum Message {
     /// The keeper saw another payment first. Together with one's own it
     /// is a [`CopyProof`].
     Conflict(Box<Spend>),
+    /// The receiver does not know this lock or its keys: send [`Message::Ask`].
     Unknown(Hash32),
+    /// Like `Ask`, to somebody who knows the lock and the payer's keys.
+    Short(Box<ShortSpend>),
 }
 impl Encode for Message {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -480,6 +514,10 @@ impl Encode for Message {
                 o.push(3);
                 l.encode(o);
             }
+            Self::Short(s) => {
+                o.push(4);
+                s.encode(o);
+            }
         }
     }
 }
@@ -494,6 +532,7 @@ impl Decode for Message {
             1 => Self::Vote(Box::new(Decode::decode(r)?)),
             2 => Self::Conflict(Box::new(Decode::decode(r)?)),
             3 => Self::Unknown(Decode::decode(r)?),
+            4 => Self::Short(Box::new(Decode::decode(r)?)),
             _ => return Err(CoreError::Invalid("message")),
         })
     }

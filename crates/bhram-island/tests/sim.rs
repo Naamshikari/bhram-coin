@@ -101,6 +101,18 @@ struct Pay {
     sales: Vec<Sale>,
 }
 
+/// Without a proof to send, the other side knows the lock already.
+fn ask(spend: &Spend, proof: usize) -> Message {
+    if proof == 0 {
+        Message::Short(Box::new(ShortSpend::from(spend)))
+    } else {
+        Message::Ask {
+            spend: Box::new(spend.clone()),
+            proof: vec![0; proof],
+        }
+    }
+}
+
 fn run(s: &Setup, seed: u64) -> Report {
     let mut r = Rng(seed);
     let mut rep = Report::default();
@@ -219,6 +231,14 @@ fn run(s: &Setup, seed: u64) -> Report {
             let (pi, ti) = (sale as usize / 2, sale as usize % 2);
             let Ok(m) = Message::from_bytes(body) else {
                 continue; // junk from a bad keeper
+            };
+            // Everybody who knows a lock knows its payer's keys.
+            let m = match m {
+                Message::Short(x) => Message::Ask {
+                    spend: Box::new(x.with(payers[pays[pi].payer].keys().clone())),
+                    proof: vec![],
+                },
+                m => m,
             };
             match m {
                 Message::Ask { spend, .. } if d.to < 7 => {
@@ -356,10 +376,7 @@ fn run(s: &Setup, seed: u64) -> Report {
                     p.pay(&payers[who], &pays[i].lock, c, d).unwrap()
                 };
                 let sale = (i * 2 + j) as u32;
-                let m = Message::Ask {
-                    spend: Box::new(spend),
-                    proof: vec![0; s.proof],
-                };
+                let m = ask(&spend, s.proof);
                 let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
                 air.send(now, 7 + TILLS + who, &[pays[i].sales[j].phone], &bytes);
                 let wait = air.free_at(7 + TILLS + who).max(now) + s.retry_us;
@@ -402,11 +419,8 @@ fn run(s: &Setup, seed: u64) -> Report {
                 let phone = x.phone;
                 let spend = x.till.payment().unwrap().clone();
                 for q in x.asked.clone() {
-                    let m = Message::Ask {
-                        spend: Box::new(spend.clone()),
-                        // Only the first time; keepers remember locks.
-                        proof: vec![0; if x.told & 1 << q == 0 { s.proof } else { 0 }],
-                    };
+                    // Only the first time; keepers remember locks.
+                    let m = ask(&spend, if x.told & 1 << q == 0 { s.proof } else { 0 });
                     x.told |= 1 << q;
                     let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
                     air.send(now, phone, &[usize::from(q)], &bytes);

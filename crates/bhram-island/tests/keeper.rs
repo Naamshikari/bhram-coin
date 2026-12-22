@@ -1,6 +1,6 @@
 //! Journals, restarts, restored copies, and what a till believes.
 mod common;
-use bhram_core::{Encode, Hash32, OwnerCommit};
+use bhram_core::{Decode, Encode, Hash32, OwnerCommit};
 use bhram_island::journal::Persist;
 use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::payee::{Status, Till};
@@ -290,4 +290,19 @@ fn sizes() {
         s.roster.to_bytes().len(),
         s.lock.to_bytes().len()
     );
+}
+
+/// The short form is the same payment, and only with the right keys.
+#[test]
+fn a_short_payment_needs_the_payers_keys() {
+    let s = setup();
+    let a = pay(&s, 1);
+    let bytes = Message::Short(Box::new(ShortSpend::from(&a))).to_bytes();
+    println!("short payment {} bytes", bytes.len());
+    let Message::Short(x) = Message::from_bytes(&bytes).unwrap() else {
+        panic!()
+    };
+    assert_eq!(x.clone().with(a.keys.clone()), a);
+    let wrong = x.with(Key::toy(21).0.public().clone());
+    assert!(wrong.verify(&Toy, &G, &s.lock).is_err());
 }

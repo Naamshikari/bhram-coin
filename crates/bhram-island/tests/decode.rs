@@ -72,6 +72,7 @@ fn hostile_bytes() {
             proof: vec![1, 2, 3],
         }
         .to_bytes(),
+        Message::Short(Box::new(ShortSpend::from(&s))).to_bytes(),
         Message::Vote(Box::new(v[0].clone())).to_bytes(),
         c.to_bytes(),
         l.to_bytes(),
