@@ -1,0 +1,18 @@
+# Chronofold: the technology; BHRAM: the coin
+
+Names chosen by the owner, 22 Dec 2026. BHRAM = Bearer Hash-proven Recursive Autonomous Matter. Trademark not checked.
+Idea: money behaves like matter, not like a data entry. Each note folds its own past into one proof and carries it; the network records only that a note was spent.
+
+Three laws, each a tested rule
+1. Nothing comes from nothing: supply cap 369,000,000 and the supply equation on every block.
+2. One thing is not in two places: one spend per note; a proven copy costs the bond and a permanent flag.
+3. Time goes one way: a final payment is not reversed.
+
+Science-based parts, all chosen by the owner
+- Light-speed check (offline): UWB secure ranging bounds the distance of the other phone. Missing UWB is shown as "distance not checked", never as near.
+- Quantum input to the daily witness lottery: the public CURBy beacon (NIST and University of Colorado, daily) is mixed in. It must only add randomness: the internal beacon alone must stay secure, a missing or late value must not stop the draw, and whoever submits the value must not gain a choice.
+- Half-life limit: the offline limit falls exponentially with age and is exactly zero at 6 hours. Integer arithmetic only.
+- Adaptive network: links that deliver well are strengthened, poor ones dropped, with random exploration and address-group diversity kept so an attacker with fast nodes cannot surround a victim.
+- Compression of proofs is part of the first release (bhram-fold). A versioned slot is kept for lattice folding and for quantum money.
+
+Words we may use: "built to withstand quantum computers", "try to break it". Never "unhackable", "no competitor" or "first in the world" without evidence.
