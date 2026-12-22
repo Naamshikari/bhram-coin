@@ -5,6 +5,7 @@ use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
+use bhram_private::second::Accepted;
 use bhram_rpc::*;
 use bhram_rpc::{ModuleProof, Recovery};
 use std::future::Future;
@@ -206,6 +207,14 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
+            private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
+                height: s.height,
+                dispute: s.dispute.to_string(),
+                accepted: match s.accepted {
+                    Accepted::First => Checker::First,
+                    Accepted::Second => Checker::Second,
+                },
+            }),
         })
     }
 

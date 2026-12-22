@@ -22,7 +22,11 @@ claimed_height: number,
 /**
  * First block whose contents are still stored.
  */
-first_block: number, pending_txs: number, validator: OwnValidator | null, };
+first_block: number, pending_txs: number, validator: OwnValidator | null, 
+/**
+ * Set while the private pool is stopped, at every node alike.
+ */
+private_pool_stopped: PoolStop | null, };
 export type OwnValidator = { key: string, 
 /**
  * In the set that decides the next block.
@@ -32,6 +36,22 @@ active: boolean,
  * Why this node is not voting, if it is not.
  */
 silent_because: string | null, };
+
+/**
+ * The two independent checkers of private proofs disagreed about
+ * one. Nothing goes in or out of the pool until that is settled;
+ * the money in it stays where it is.
+ */
+export type PoolStop = { height: number, 
+/**
+ * The transaction with the disputed proof.
+ */
+dispute: string, 
+/**
+ * The checker that accepted it, while the other refused.
+ */
+accepted: Checker, };
+export type Checker = "first" | "second";
 export type Genesis = { network: string, hash: string, time_ms: number, epoch_ms: number, validators: Array<GenesisValidator>, 
 /**
  * The exact file, as hex.

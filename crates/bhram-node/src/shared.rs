@@ -6,7 +6,11 @@ use bhram_core::*;
 use std::result::Result;
 use bhram_ledger::{Error as LedgerError, Genesis, Ledger, Parent, ValidatorSet};
 use bhram_consensus::sync::verify_run;
+use bhram_ledger::Module;
 use bhram_net::Network;
+use bhram_private::error::PoolError;
+use bhram_private::module::{is_disagreement, PrivatePool};
+use bhram_private::Dispute;
 use bhram_store::{Store, StoreError};
 use lru::LruCache;
 use std::num::NonZeroUsize;
@@ -56,6 +60,10 @@ pub struct Shared {
     pub voter: Option<OwnerCommit>,
     /// Tells the voting thread that there is something new.
     wake: OnceLock<mpsc::Sender<()>>,
+}
+
+fn for_private_pool(tx: &Tx) -> bool {
+    matches!(&tx.payload, Payload::Module { kind, .. } if PrivatePool.kinds().contains(kind))
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -196,6 +204,9 @@ impl Shared {
         feed: bool,
     ) -> Result<Self, OpenError> {
         let ledger = rebuild(&genesis, &store)?;
+        if let Some(s) = modules::pool_stop(&ledger) {
+            modules::tell_pool_stop(&s);
+        }
         Ok(Self {
             genesis,
             store,
@@ -302,7 +313,12 @@ impl Shared {
                 });
             }
             Err(LedgerError::Core(e)) => return done(Taken::Broken(e.to_string())),
-            Err(e) => return done(Taken::Refused(e.to_string())),
+            Err(e) => {
+                if is_disagreement(&e) {
+                    self.dispute(&tx);
+                }
+                return done(Taken::Refused(e.to_string()));
+            }
         }
         let added = self.pool().add(tx, quiet);
         done(match added {
@@ -318,6 +334,25 @@ impl Shared {
         })
     }
 
+    /// The two verifiers of the private pool disagree about this
+    /// payment. The proof of that goes to everyone; once it is in a
+    /// block, the pool stops at every node alike.
+    pub fn dispute(&self, payment: &Tx) {
+        tracing::error!(payment = %payment.hash(), "the two verifiers of the private pool disagree");
+        let Some(tx) = Dispute::about(payment) else {
+            return;
+        };
+        if let Err(e) = self.ledger().check_tx(&tx) {
+            tracing::error!(error = %e, "the dispute is not valid here");
+            return;
+        }
+        let raw = tx.to_bytes();
+        if self.pool().add(tx, false) == Ok(Added::New) {
+            let _ = self.net().map(|n| n.broadcast_tx(&raw));
+            self.poke();
+        }
+    }
+
     /// Called right after a block is stored.
     pub fn became_final(&self, block: &Block, ledger: &Ledger) {
         *self
@@ -325,6 +360,10 @@ impl Shared {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = ledger.clone();
         let mut gone: Vec<(Entry, String)> = Vec::new();
+        let stop = modules::pool_stop(ledger);
+        if let Some(s) = stop.filter(|s| s.height == ledger.height()) {
+            modules::tell_pool_stop(&s);
+        }
         {
             let mut pool = self.pool();
             for tx in &block.txs {
@@ -334,10 +373,13 @@ impl Shared {
             for e in pool.all() {
                 let late = e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height();
                 let spent = e.tx.inputs.iter().any(|i| ledger.note(&i.note).is_none());
-                if late || spent {
+                let stopped = stop.is_some() && for_private_pool(&e.tx);
+                if late || spent || stopped {
                     pool.remove(&e.hash);
                     let why = if late {
                         LedgerError::Expired.to_string()
+                    } else if stopped {
+                        PoolError::Stopped.to_string()
                     } else {
                         "its coins were spent by another payment".into()
                     };
