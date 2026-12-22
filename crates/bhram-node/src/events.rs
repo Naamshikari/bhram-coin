@@ -27,6 +27,13 @@ struct Own {
     /// Every peer was told, not only the first on the quiet leg.
     told: bool,
 }
+/// A final block, before anybody was told.
+struct Done {
+    height: u64,
+    ms: u64,
+    txs: Vec<TxHash>,
+    what: EventKind,
+}
 struct Inner {
     /// Number of the first event since the start: the time of the start,
     /// so that numbers go on growing over restarts.
@@ -35,6 +42,8 @@ struct Inner {
     next: u64,
     ring: VecDeque<Event>,
     own: LruCache<TxHash, Own>,
+    /// Blocks that became final, not told yet; see `settle`.
+    done: Vec<Done>,
     /// Votes of the height being decided.
     height: u64,
     round: u32,
@@ -64,6 +73,7 @@ impl Feed {
                 next: first,
                 ring: VecDeque::new(),
                 own: LruCache::new(NonZeroUsize::new(OWN).unwrap_or(NonZeroUsize::MIN)),
+                done: Vec::new(),
                 height: 0,
                 round: 0,
                 seen: HashSet::new(),
@@ -112,12 +122,12 @@ impl Feed {
             return;
         };
         own.told |= !quiet;
-            i.push(EventKind::TxHanded {
-                tx: tx.to_string(),
-                peers: u32::try_from(peers).unwrap_or(u32::MAX),
-                quiet,
-            });
-            self.told(&i);
+        i.push(EventKind::TxHanded {
+            tx: tx.to_string(),
+            peers: u32::try_from(peers).unwrap_or(u32::MAX),
+            quiet,
+        });
+        self.told(&i);
     }
     /// A repeat, in case something was lost. Worth showing only if no
     /// peer had been told: nobody was connected then.
@@ -208,23 +218,50 @@ impl Feed {
         }
     }
 
+    /// Kept until `settle`. A block is applied inside the voting engine,
+    /// before the messages that led to it come out of it. A validator that
+    /// is alone proposes, votes and finishes in one step: told at once,
+    /// the end would come before the beginning.
     pub fn finished(&self, block: &Block, round: Option<u32>) {
         let Some(mut i) = self.lock() else { return };
-        let txs = i.own_in(block);
-        // Of the one that waited longest.
-        let waited: Vec<Instant> =
-            block.txs.iter().filter_map(|t| i.own.pop(&t.hash())).map(|o| o.since).collect();
-        let took_ms = waited
+        // Of the one that waited longest. They stay known: a proposal of
+        // this block may still be told.
+        let mine: Vec<(TxHash, Instant)> = block
+            .txs
             .iter()
+            .filter_map(|t| i.own.peek(&t.hash()).map(|o| (t.hash(), o.since)))
+            .collect();
+        let took_ms = mine
+            .iter()
+            .map(|m| m.1)
             .min()
             .and_then(|t| u64::try_from(t.elapsed().as_millis()).ok());
-        i.push(EventKind::Final {
+        i.done.push(Done {
             height: block.header.height,
-            round,
-            block: block.hash().to_string(),
-            txs,
-            took_ms,
+            ms: crate::api::now_ms(),
+            txs: mine.iter().map(|m| m.0).collect(),
+            what: EventKind::Final {
+                height: block.header.height,
+                round,
+                block: block.hash().to_string(),
+                txs: mine.iter().map(|m| m.0.to_string()).collect(),
+                took_ms,
+            },
         });
+    }
+    /// Tell of the blocks up to this height that are final.
+    pub fn settle(&self, height: u64) {
+        let Some(mut i) = self.lock() else { return };
+        let n = i.done.iter().take_while(|d| d.height <= height).count();
+        if n == 0 {
+            return;
+        }
+        for d in i.done.drain(..n).collect::<Vec<_>>() {
+            for t in &d.txs {
+                i.own.pop(t);
+            }
+            i.add(d.ms, d.what);
+        }
         self.told(&i);
     }
     /// `inbound` for one that came, `None` for one that left.
@@ -255,9 +292,12 @@ impl Feed {
 
 impl Inner {
     fn push(&mut self, what: EventKind) {
+        self.add(crate::api::now_ms(), what);
+    }
+    fn add(&mut self, ms: u64, what: EventKind) {
         let e = Event {
             seq: self.next,
-            ms: crate::api::now_ms(),
+            ms,
             what,
         };
         self.next = self.next.saturating_add(1);
@@ -388,5 +428,38 @@ mod tests {
         f.round(2, 0);
         f.vote(&vote(0, VoteKind::Prevote, 5, block), &set);
         assert_eq!(kinds(&f, 0).len(), 10);
+    }
+
+    /// A validator that is alone proposes, votes and finishes in one step
+    /// of its engine: the block is applied before its proposal is told.
+    #[test]
+    fn the_end_is_told_after_what_led_to_it() {
+        let kp = KeyPair::from_seed(&[5; 32], KeyRole::Validator).unwrap();
+        let gift = Payload::Faucet { to: kp.commit(), amount: Amount::from_micro(5).unwrap(), nonce: 0 };
+        let tx = Tx::new(GenesisHash([1; 32]), gift, vec![], vec![], Amount::ZERO, 0);
+        let h = Hash32([0; 32]);
+        let header = BlockHeader {
+            genesis: GenesisHash([1; 32]), height: 1, parent: BlockHash([0; 32]), time_ms: 1, proposer: kp.commit(),
+            body: h, tx_root: h, state_root: h, next_validators: h, reveal: h, outside: None,
+        };
+        let block = Block { header, parent_commit: None, txs: vec![tx.clone()] };
+        let id = tx.hash().to_string();
+        let v = Vote::sign(&kp, &GenesisHash([1; 32]), VoteKind::Proposal, 1, 0, Some(block.hash()), None).unwrap();
+        let f = Feed::new(true);
+        f.own(tx.hash());
+        f.finished(&block, Some(0));
+        assert!(kinds(&f, 0).is_empty());
+        f.proposed(&v, &block);
+        f.settle(0);
+        assert_eq!(kinds(&f, 0).len(), 1);
+        f.settle(1);
+        f.settle(1);
+        let seen = kinds(&f, 0);
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(&seen[0], EventKind::Proposed { txs, .. } if *txs == [id.clone()]));
+        assert!(matches!(&seen[1], EventKind::Final { txs, took_ms: Some(_), .. } if *txs == [id]));
+        // Final is the end: what comes back later is no news.
+        f.came_back(tx.hash());
+        assert_eq!(kinds(&f, 0).len(), 2);
     }
 }
