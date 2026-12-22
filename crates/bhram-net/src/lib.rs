@@ -1026,8 +1026,9 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
         if mine {
             s.peers.remove(&id);
         }
-        // Accepting and hanging up at once is not success.
-        if !inbound && started.elapsed() < Duration::from_secs(5) {
+        // Accepting and hanging up at once is not success. A link we gave
+        // up for a better one to the same peer is no failure.
+        if mine && !inbound && started.elapsed() < Duration::from_secs(5) {
             s.book.failed(&id);
         }
     }
