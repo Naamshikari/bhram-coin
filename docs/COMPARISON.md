@@ -21,7 +21,7 @@
 - It is not faster in *number* of payments yet. A private payment is large, and every member must read it. On ordinary home lines that is a few per second, about as today. Only compressing many proofs into one lifts it, and that part is not finished.
 - Someone who signs one note twice at nearly the same moment locks that note. Only his own money is stuck.
 
-**My recommendation: one design made of both.** B's building (roles, privacy, zones, throwing away old records, slow chain in the background) with R's rule for the payment itself and for the change of members. Reason: each design had a hole that the other one closed. By testing B's program harder I found real double payments in it (section 4). With R's rules added, @@FIXSHORT@@
+**My recommendation: one design made of both.** B's building (roles, privacy, zones, throwing away old records, slow chain in the background) with R's rule for the payment itself and for the change of members. Reason: each design had a hole that the other one closed. By testing B's program harder I found real double payments in it (section 4). With the missing rules added, the same tests ran without a double payment.
 
 **Before any building:** the joined rules must pass a complete machine check. If they fail, we use B's slower two-step vote, which adds about 0.1 to 0.25 s.
 
@@ -35,7 +35,7 @@
 
 | | Now | B | R |
 |---|---|---|---|
-| **Safety below 1/3 of all bonds** | not with a draw: 25% wins a blocking share of 100 seats in 1 of 36 draws. No false payment below 1/3 of the seats | two-round form: yes on paper, after RAI; its program lacked one check (section 4). One-round form (5.15): **no, as written**, at a change of members | yes on paper (Theorem 1), any change of members; model without fault, not exhausted |
+| **Safety below 1/3 of all bonds** | not with a draw: 25% wins a blocking share of 100 seats in 1 of 36 draws. No false payment below 1/3 of the seats | two-round form: yes on paper, after RAI; its program lacked one check (section 4). One-round form (5.15): **no, as written**, at a change of members | yes on paper (Theorem 1), any change of members (one owner per payment); model without fault, not exhausted |
 | **Can fewer than 1/3 stop payments?** | yes, through the draw; and any stop of blocks | no | no |
 | **Needs a clock, leader or block to pay** | yes | no | no |
 | **Final, 100 members** (typical / 1 in 100) | 1 to 2 s target, plus proof | 0.20 / 0.28 s raw votes, 0.39 / 0.59 s sampled | 0.66 / 1.01 s |
@@ -82,11 +82,19 @@ No draw; weight is all bonds; one owner per note means no order is needed; agree
 4. **R has no zones, no pruning, no delivery proof.** B has all three.
 5. **R's 4 and 7 member model** says little about large lists, and it was stopped before all orders were tried.
 
-**What the repairs do** [M], same simulator, @@SEEDS@@ seeds per cell, 60 forks per seed at the boundaries:
+**What the repairs do** [M], same simulator, runs with a double payment. Boundary: 60 forked notes a run, two settings, 1,000 runs each. Stress: 300 forked notes packed at the boundaries, a seat changes every epoch, 500 runs.
 
-@@TABLE@@
+| Rules | Boundary | Stress |
+|---|---|---|
+| B, two rounds, as written (`Ours`) | 1 of 2,000 | 5 of 500 |
+| the same, repaired (`OursFixed`) | 0 of 2,000 | 0 of 500 |
+| B, one round, as programmed (`FastFinal`) | 0 of 2,000 (1 of 300 in an earlier run) | 0 of 500 |
+| B, one round, as the document describes it (`FastDoc`) | 17 of 2,000 | 37 of 500 |
+| the same with R's rules C1 to C3 (`FastFixed`) | 0 of 2,000 | 0 of 500 |
 
-`FastDoc` is the one-round form with B's rule that newcomers vote early. No conflict in this many runs is not a proof.
+The two seeds traced above, 211 and 259, also run clean with the repairs. The change is `docs/models/beyond-boundary.patch`, to be applied to branch `beyond`; run `lab 500 stress`. For the two-round and the `FastFinal` rows the fault is so rare that zero is weak evidence by itself; there the traced cause counts more than the count.
+
+`FastDoc` differs from `FastFinal` by B's rule that newcomers vote early (5.4), which the program does not use in the one-round form. No conflict in this many runs is not a proof.
 
 ## 5. The recommended design
 
