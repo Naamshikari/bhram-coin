@@ -20,11 +20,12 @@ validity, evidence. No Malachite networking, log or signing code is used.
 
 ## Rules
 
-- 1 to 100 validators vote, weighted by bond. A decision needs
+- 1 to 100 validators vote, weighted by bond, or by seats after a draw. A decision needs
   floor(2n/3) + 1 of the weight. `tests/quorum.rs` checks that Malachite
   and the ledger mean the same number.
-- The leader of round 0 is drawn by weight from a hash of genesis and
-  height; later rounds draw among those not tried yet.
+- The leader of round 0 is drawn by weight from the epoch's random seed (see
+  docs/LEDGER.md) and the height; later rounds draw among those not tried
+  yet. Leaders are known in advance for the rest of an epoch only.
 - Final blocks do not get undone. Below one third of cheating weight, two
   final blocks at one height cannot happen if the protocol and this code
   are right. With one third or more offline or refusing, the chain stops
