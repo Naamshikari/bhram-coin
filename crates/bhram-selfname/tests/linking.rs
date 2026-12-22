@@ -65,6 +65,7 @@ fn distinguishers() -> Vec<(&'static str, fn(&Seen, &Seen, &[[u8; 32]; 2]) -> bo
 fn notes_of_one_bond_cannot_be_told_from_notes_of_two() {
     let trials: u32 = std::env::var("TRIALS").ok().and_then(|t| t.parse().ok()).unwrap_or(1000);
     let mut w = World::new(99);
+    w.new_keys = true;
     let ds = distinguishers();
     let mut right = vec![0u32; ds.len()];
     for t in 0..trials {

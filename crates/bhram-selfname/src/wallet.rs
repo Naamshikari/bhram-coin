@@ -14,15 +14,16 @@
 use crate::circuit::{Shape, Statement};
 use crate::error::{Error, Result};
 use crate::hash::Digest;
-use crate::note::{tap_pair, Armed, NoteRecord, Request, Tap};
+use crate::note::{Armed, NoteRecord, Request, Tap};
 use crate::proof::{self, Proof};
 use crate::rules::{self, Params};
 use crate::trace::Witness;
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
+use bhram_core::keys::{KeyPair, KeyRole};
 use bhram_core::{CoreError, OwnerCommit};
 use std::collections::BTreeMap;
-use zeroize::Zeroizing;
+use std::sync::Arc;
 
 /// Storage where a successful `put` survives a crash, whole or not at all.
 pub trait Durable {
@@ -53,7 +54,8 @@ pub trait Guard {
 pub struct ArmedNote {
     pub record: NoteRecord,
     armed: Armed,
-    tap_seed: Zeroizing<[u8; 32]>,
+    /// Made at arming: a new pair takes a tenth of a second or more.
+    tap_key: Arc<KeyPair>,
 }
 /// Armed notes of this device: encrypted under its hardware key, and
 /// excluded from backups.
@@ -111,7 +113,8 @@ const STEP: &[u8] = b"step";
 /// Everything random about a new note, fresh from the operating system.
 pub struct Fresh {
     pub x0: Vec<Digest>,
-    pub tap_seed: [u8; 32],
+    /// A key pair for this note alone, of the wallet kind.
+    pub tap_key: Arc<KeyPair>,
     /// Owner part of a pool address used for nothing else.
     pub refund_owner: Digest,
 }
@@ -195,13 +198,16 @@ impl<D: Durable, G: Guard> Payer<D, G> {
     /// The note without its proof: the first half of [`Self::arm`], and
     /// all that tests of storage need.
     pub fn prepare(&mut self, value: u64, (epoch, slot): (u32, u32), fresh: Fresh) -> Result<NoteRecord> {
+        if fresh.tap_key.role() != KeyRole::Wallet {
+            return Err(Error::Rule("not a wallet key"));
+        }
         let armed = Armed::new(&self.s, fresh.x0)?;
         let record = NoteRecord {
             r: armed.r,
             value,
             epoch,
             tag: crate::hash::tag(&self.s, epoch, slot),
-            tap_key: tap_pair(&fresh.tap_seed)?.commit(),
+            tap_key: fresh.tap_key.commit(),
             refund_owner: fresh.refund_owner,
         };
         self.vault.0.insert(
@@ -209,7 +215,7 @@ impl<D: Durable, G: Guard> Payer<D, G> {
             ArmedNote {
                 record: record.clone(),
                 armed,
-                tap_seed: Zeroizing::new(fresh.tap_seed),
+                tap_key: fresh.tap_key,
             },
         );
         Ok(record)
@@ -261,8 +267,7 @@ impl<D: Durable, G: Guard> Payer<D, G> {
                 self.guard.set_head(step.head())?;
             }
         }
-        let tap_key = tap_pair(&held.tap_seed)?;
-        Tap::make(&held.record, &held.armed, &tap_key, req)
+        Tap::make(&held.record, &held.armed, &held.tap_key, req)
     }
     /// After [`Error::RolledBack`]: give up every armed note (their value
     /// comes back after the claim deadline) and start a new journal.

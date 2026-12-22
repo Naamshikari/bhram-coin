@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use bhram_core::keys::{KeyPair, KeyRole};
 use bhram_core::OwnerCommit;
 use bhram_selfname::circuit::Statement;
 use bhram_selfname::error::Result;
@@ -10,9 +11,21 @@ use bhram_selfname::proof::Proof;
 use bhram_selfname::state::{Funding, Host, ProofCheck};
 use bhram_selfname::wallet::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 /// Deterministic stand-in for the operating system's random generator.
 pub struct Rng(pub u64);
+
+/// Key pairs are slow to make. Long runs take them in turn from a few;
+/// nothing they test depends on a key being new.
+fn some_key(n: u64) -> Arc<KeyPair> {
+    static KEYS: OnceLock<Vec<Arc<KeyPair>>> = OnceLock::new();
+    let all = KEYS.get_or_init(|| (0..32).map(|i| new_key(&[i; 32])).collect());
+    all[(n % 32) as usize].clone()
+}
+fn new_key(seed: &[u8; 32]) -> Arc<KeyPair> {
+    Arc::new(KeyPair::from_seed(seed, KeyRole::Wallet).unwrap())
+}
 impl Rng {
     pub fn next(&mut self) -> u64 {
         // splitmix64
@@ -35,8 +48,16 @@ impl Rng {
     pub fn fresh(&mut self) -> Fresh {
         Fresh {
             x0: self.x0(),
-            tap_seed: self.digest(),
+            tap_key: some_key(self.next()),
             refund_owner: self.digest(),
+        }
+    }
+    /// As a wallet does it, with a new key pair.
+    pub fn really_fresh(&mut self) -> Fresh {
+        let seed = self.digest();
+        Fresh {
+            tap_key: new_key(&seed),
+            ..self.fresh()
         }
     }
     pub fn below(&mut self, n: u64) -> u64 {
@@ -141,6 +162,8 @@ pub struct World {
     pub host: TestHost,
     pub state: State<NoProofs>,
     pub now: u64,
+    /// Give every note a key pair of its own, as wallets do.
+    pub new_keys: bool,
 }
 pub type Wallet = Payer<MemStore, Chip>;
 impl World {
@@ -150,6 +173,7 @@ impl World {
             host: TestHost::default(),
             state: State::new(rules::Params::V1, NoProofs),
             now: 1_000 * HOUR,
+            new_keys: false,
         }
     }
     pub fn wallet(&mut self) -> Wallet {
@@ -191,7 +215,11 @@ impl World {
         self.arm_under(w, value, slot, root)
     }
     pub fn arm_under(&mut self, w: &mut Wallet, value: u64, slot: u32, bond_root: Digest) -> Result<NoteRecord> {
-        let fresh = self.rng.fresh();
+        let fresh = if self.new_keys {
+            self.rng.really_fresh()
+        } else {
+            self.rng.fresh()
+        };
         let record = w.prepare(value, (rules::epoch_of(self.now), slot), fresh)?;
         let arming = Arming {
             record: record.clone(),

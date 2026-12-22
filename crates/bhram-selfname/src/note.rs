@@ -279,10 +279,6 @@ pub struct Tap {
 fn tap_digest(note: &NoteRecord, req: &Request) -> [u8; 32] {
     tagged_hash("selfname tap", &[&note.id(), &req.to_bytes()])
 }
-/// The note's own key pair, of the wallet kind.
-pub(crate) fn tap_pair(seed: &[u8; 32]) -> Result<KeyPair> {
-    Ok(KeyPair::from_seed(seed, KeyRole::Wallet)?)
-}
 impl Tap {
     /// Callers journal `req` first ([`crate::wallet::Payer::pay`]).
     pub(crate) fn make(note: &NoteRecord, armed: &Armed, key: &KeyPair, req: &Request) -> Result<Self> {
@@ -298,7 +294,7 @@ impl Tap {
         if self.opening.root(c) != Some(note.r) {
             return Err(Error::BadOpening);
         }
-        if self.keys.commit() != note.tap_key {
+        if self.keys.commit() != note.tap_key || self.keys.role() != KeyRole::Wallet {
             return Err(Error::BadTapKey);
         }
         self.keys
