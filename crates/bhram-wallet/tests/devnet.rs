@@ -6,6 +6,7 @@ use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, ValidatorSet};
 use bhram_wallet::bhram::{secret_hash, shared_parse, Bhram};
 use bhram_wallet::host::{Clock, Expect, Node, Reply, Slot, Storage, StorageError, Swap, Unreachable};
 use bhram_wallet::model::{Action, Id, PositionKind, Status, Template, Unlock as How};
+use bhram_wallet::island::{NoteState, SaleState, Step as Heard};
 use bhram_wallet::node::HttpChain;
 use bhram_wallet::{Secret, Wallet, WalletError};
 use pollster::block_on;
@@ -41,7 +42,7 @@ fn leads(k: &KeyPair, number: u32, first: u64) -> std::sync::Arc<ChainSecret> {
 
 fn modules() -> Vec<std::sync::Arc<dyn bhram_ledger::Module>> {
     vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default()),
-        std::sync::Arc::new(bhram_programs::Programs)]
+        std::sync::Arc::new(bhram_programs::Programs), std::sync::Arc::new(bhram_island::module::Islands::new(bhram_island::Params::V1))]
 }
 
 #[derive(Clone)]
@@ -249,7 +250,7 @@ impl Node for Dev {
 impl Clock for Dev { fn now_ms(&self) -> u64 { self.0.borrow().now } }
 
 #[derive(Default)]
-struct Mem { files: RefCell<BTreeMap<Slot, Vec<u8>>>, fail: std::cell::Cell<bool> }
+struct Mem { files: RefCell<BTreeMap<Slot, Vec<u8>>>, fail: std::cell::Cell<bool>, count: std::cell::Cell<u64> }
 impl Storage for Mem {
     async fn load(&self, s: Slot) -> Result<Option<Vec<u8>>, StorageError> { Ok(self.files.borrow().get(&s).cloned()) }
     async fn swap(&self, s: Slot, e: Expect, b: &[u8]) -> Result<Swap, StorageError> {
@@ -260,6 +261,8 @@ impl Storage for Mem {
         if ok { self.files.borrow_mut().insert(s, b.to_vec()); }
         Ok(if ok { Swap::Done } else { Swap::Conflict })
     }
+    async fn mark(&self) -> Result<Option<u64>, StorageError> { Ok(Some(self.count.get())) }
+    async fn set_mark(&self, n: u64) -> Result<(), StorageError> { self.count.set(n); Ok(()) }
 }
 
 type W = Wallet<Mem, HttpChain<Dev>, Bhram, Dev>;
@@ -967,6 +970,177 @@ fn stale_flagged_and_late_notes_are_refused() {
     d.honest();
     assert_eq!(sync(&mut b).offline_error, None);
     agree(&mut a, &mut b, 5 * B);
+}
+
+/// Seven keepers on seven devices, their island, and its id.
+fn island(d: &Dev) -> (Vec<W>, Id) {
+    let mut k: Vec<W> = (0..7).map(|_| wallet(d).0).collect();
+    let keepers: Vec<String> = k.iter_mut().map(|w| block_on(w.island_keeper_key(false)).unwrap()).collect();
+    for w in &mut k { for _ in 0..2 { act(w, d, Action::Faucet { amount: 100 * B }); } }
+    let few = Action::IslandOpen { keepers: keepers[..6].to_vec(), bond: 100 * B, cap: 300 * B, fee_ppm: 1_000 };
+    assert!(block_on(k[0].prepare(few)).is_err());
+    act(&mut k[0], d, Action::IslandOpen { keepers, bond: 100 * B, cap: 300 * B, fee_ppm: 1_000 });
+    let id = block_on(k[0].islands()).unwrap()[0];
+    for n in 0..7u8 {
+        assert!(!block_on(k[0].island(id)).unwrap().open);
+        if n > 0 { assert!(block_on(k[usize::from(n)].prepare(Action::IslandJoin { island: id, seat: 0, approvals: vec![] })).is_err()); }
+        act(&mut k[usize::from(n)], d, Action::IslandJoin { island: id, seat: n, approvals: vec![] });
+    }
+    assert!(block_on(k[0].island(id)).unwrap().open);
+    (k, id)
+}
+fn heard(s: Heard) -> bhram_wallet::island::Sale { if let Heard::Sale(s) = s { s } else { panic!("{s:?}") } }
+/// One keeper is asked over the air and its answer brought back.
+fn ask(till: &mut W, keeper: &mut W, sale: Id) -> bhram_wallet::island::Sale {
+    let r = block_on(till.island_round(sale)).unwrap();
+    let mut answer = block_on(keeper.island_receive(&r.short)).unwrap().1.unwrap();
+    let (step, more) = block_on(till.island_receive(&answer)).unwrap();
+    if let Some(full) = more {
+        assert_eq!(step, Heard::Noted);
+        answer = block_on(keeper.island_receive(&full)).unwrap().1.unwrap();
+        return heard(block_on(till.island_receive(&answer)).unwrap().0);
+    }
+    heard(step)
+}
+
+#[test]
+fn five_neighbours_finish_a_payment_without_internet() {
+    let d = Dev::new(1);
+    let (mut k, isl) = island(&d);
+    let ((mut a, aa), (mut b, bb)) = (wallet(&d), wallet(&d));
+    act(&mut a, &d, Action::Faucet { amount: 100 * B });
+    let lock = |amount, fallback| Action::IslandLock { island: isl, amount, fallback, minutes: 600 };
+    assert!(block_on(a.prepare(lock(10 * B, true))).is_err(), "the fallback needs seven days");
+    assert!(block_on(a.prepare(lock(26 * B, false))).is_err());
+    let p = block_on(a.prepare(lock(10 * B, false))).unwrap();
+    assert_eq!((p.amount, p.total), (10 * B + 10_000, 10 * B + 11_000), "with the keepers' tenth of a percent");
+    act(&mut a, &d, lock(10 * B, false));
+    act(&mut a, &d, lock(12 * B, false));
+    let n = block_on(a.island_notes()).unwrap();
+    assert_eq!((n.len(), &n[0].state, n[0].value), (2, &NoteState::Ready, 10 * B));
+    // B has no money at all; looking once online is enough.
+    block_on(b.island_notes()).unwrap();
+    assert!(matches!(block_on(b.island_sell(100)), Err(WalletError::BadAmount(_))));
+    let (early, invite) = block_on(b.island_sell(10 * B)).unwrap();
+    for w in k.iter_mut().chain([&mut a, &mut b]) { assert_eq!(sync(w).island_error, None); }
+
+    // No internet from here. Keeper 0 already knows the note.
+    d.0.borrow_mut().down = true;
+    let meet = block_on(a.island_meet(n[0].id)).unwrap();
+    assert_eq!(block_on(k[0].island_receive(&meet)).unwrap(), (Heard::Noted, None));
+    assert_eq!(block_on(a.island_look(&invite)).unwrap(), 10 * B);
+    let (v, m) = block_on(a.island_pay(&invite, None)).unwrap();
+    assert_eq!(v.note, n[0].id);
+    assert_eq!(block_on(a.island_pay(&invite, None)).unwrap().1, m, "the same sale, the same bytes");
+    assert_eq!(block_on(a.island_notes()).unwrap()[0].state, NoteState::Given);
+    let (_, other) = block_on(b.island_sell(10 * B)).unwrap();
+    assert!(block_on(a.island_pay(&other, None)).is_err(), "a note is signed away once");
+    let s = heard(block_on(b.island_receive(&m)).unwrap().0);
+    assert_eq!((s.id, s.state, s.votes), (early.id, SaleState::Waiting, 0));
+    assert!(block_on(b.island_accept(s.id)).is_err(), "no bond stands behind it");
+    let before = k[1].storage().files.borrow().clone();
+    for (i, w) in k.iter_mut().take(5).enumerate() {
+        // The till is closed and opened again in the middle.
+        if i == 3 { b.lock(); block_on(b.open(PW)).unwrap(); }
+        assert_eq!(ask(&mut b, w, early.id).votes, i + 1);
+    }
+    let s = block_on(b.island_sales()).unwrap().into_iter().find(|s| s.id == early.id).unwrap();
+    assert_eq!(s.state, SaleState::UnknownIsland, "nobody here said who the seven are");
+    block_on(b.island_approve(isl, true)).unwrap();
+    assert_eq!(block_on(b.island_sales()).unwrap().into_iter().find(|s| s.id == early.id).unwrap().state, SaleState::IslandFinal);
+
+    // An older copy of a keeper's file is never used again.
+    let short = block_on(b.island_round(early.id)).unwrap().short;
+    k[1].lock();
+    let now = std::mem::replace(&mut *k[1].storage().files.borrow_mut(), before);
+    block_on(k[1].open(PW)).unwrap();
+    assert!(block_on(k[1].island_receive(&short)).is_err());
+    k[1].lock();
+    *k[1].storage().files.borrow_mut() = now;
+    block_on(k[1].open(PW)).unwrap();
+    assert!(matches!(block_on(k[1].island_receive(&short)).unwrap().0, Heard::Voted { .. }));
+
+    // Online again. The note itself pays the fee.
+    d.0.borrow_mut().down = false;
+    act(&mut b, &d, Action::IslandClaim { sale: early.id });
+    assert_eq!(truth(&d, &bb), 10 * B - 1_000);
+    assert_eq!(b.balance().unwrap().available, truth(&d, &bb));
+    assert_eq!(block_on(b.island_sales()).unwrap().into_iter().find(|s| s.id == early.id).unwrap().state, SaleState::Paid);
+    let c = block_on(k[0].island_keeper()).unwrap().unwrap();
+    assert_eq!((c.notes, c.office.unwrap().earned), (1, 2_000));
+    act(&mut k[0], &d, Action::IslandCollect { keeper: c.key.clone() });
+    assert!(block_on(k[0].island_keeper_key(true)).is_err(), "still in office");
+
+    // The second note is never paid and comes back by itself.
+    let left = truth(&d, &aa);
+    d.mine_after(11 * HOUR);
+    for _ in 0..40 { d.mine_after(3 * HOUR); }
+    for _ in 0..500 { d.mine_after(9 * 60_000); if truth(&d, &aa) != left { break; } }
+    assert_eq!(truth(&d, &aa), left + 12 * B + 12_000);
+    assert_eq!(sync(&mut a).island_error, None);
+    assert_eq!(block_on(a.island_notes()).unwrap().iter().find(|x| x.id == n[1].id).unwrap().state, NoteState::Closed);
+
+    // A keeper leaves, a newcomer needs five of the others.
+    let key = block_on(k[6].island_keeper()).unwrap().unwrap().key;
+    act(&mut k[6], &d, Action::IslandLeave { keeper: key });
+    assert!(block_on(a.prepare(lock(5 * B, false))).is_err(), "an empty seat");
+    let (mut z, za) = wallet(&d);
+    for _ in 0..2 { act(&mut z, &d, Action::Faucet { amount: 100 * B }); }
+    let zk = block_on(z.island_keeper_key(false)).unwrap();
+    let approvals: Vec<String> = k.iter_mut().take(5).map(|w| block_on(w.island_admit(6, &zk, &za)).unwrap()).collect();
+    assert!(block_on(z.prepare(Action::IslandJoin { island: isl, seat: 6, approvals: approvals[..4].to_vec() })).is_err());
+    act(&mut z, &d, Action::IslandJoin { island: isl, seat: 6, approvals });
+    assert!(block_on(a.island(isl)).unwrap().open);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+#[test]
+fn a_note_signed_twice_is_caught_and_the_bond_pays() {
+    let d = Dev::new(1);
+    let (mut k, isl) = island(&d);
+    let ((mut a, _), (mut b, bb), (mut c, _)) = (wallet(&d), wallet(&d), wallet(&d));
+    for _ in 0..2 { act(&mut a, &d, Action::Faucet { amount: 100 * B }); }
+    act(&mut b, &d, Action::Faucet { amount: B });
+    let lock = |fallback| Action::IslandLock { island: isl, amount: 10 * B, fallback, minutes: 600 };
+    act(&mut a, &d, lock(false));
+    for _ in 0..1_200 { d.mine_after(9 * 60_000); }
+    act(&mut a, &d, lock(true));
+    let n = block_on(a.island_notes()).unwrap().into_iter().find(|n| n.bond == 50 * B).unwrap();
+    for w in [&mut b, &mut c] { block_on(w.island_approve(isl, true)).unwrap(); }
+    for w in k.iter_mut().chain([&mut b, &mut c]) { assert_eq!(sync(w).island_error, None); }
+
+    d.0.borrow_mut().down = true;
+    let ((s1, i1), (s2, i2)) = (block_on(b.island_sell(10 * B)).unwrap(), block_on(c.island_sell(10 * B)).unwrap());
+    // The cheat goes back to an older copy of his own file.
+    let before = a.storage().files.borrow().clone();
+    let m1 = block_on(a.island_pay(&i1, Some(n.id))).unwrap().1;
+    a.lock();
+    *a.storage().files.borrow_mut() = before;
+    block_on(a.open(PW)).unwrap();
+    let m2 = block_on(a.island_pay(&i2, Some(n.id))).unwrap().1;
+    block_on(b.island_receive(&m1)).unwrap();
+    block_on(c.island_receive(&m2)).unwrap();
+    // Two keepers are near B, who takes the bond.
+    for w in k.iter_mut().take(2) { ask(&mut b, w, s1.id); }
+    let s = block_on(b.island_accept(s1.id)).unwrap();
+    assert_eq!((s.state, s.votes), (SaleState::Bonded, 2));
+    // The next shop asks one of them and hears of it.
+    let s = ask(&mut c, &mut k[1], s2.id);
+    assert_eq!((s.state, s.copy_proof), (SaleState::Copied, true));
+    assert!(block_on(c.island_accept(s2.id)).is_err());
+
+    d.0.borrow_mut().down = false;
+    act(&mut c, &d, Action::Faucet { amount: B });
+    act(&mut c, &d, Action::IslandReport { sale: s2.id });
+    act(&mut b, &d, Action::IslandClaim { sale: s1.id });
+    assert!(matches!(block_on(b.island_sales()).unwrap()[0].state, SaleState::Settling { .. }));
+    assert!(matches!(block_on(a.prepare(lock(false))), Err(WalletError::NotAllowed(_))), "flagged for good");
+    let had = truth(&d, &bb);
+    for _ in 0..700 { d.mine_after(9 * 60_000); }
+    assert_eq!(sync(&mut b).island_error, None);
+    assert_eq!(truth(&d, &bb), had + 10 * B, "the only claim gets the whole note");
+    assert_eq!(block_on(b.island_sales()).unwrap()[0].state, SaleState::Closed);
+    d.0.borrow().ledger.audit().unwrap();
 }
 
 fn example(name: &str) -> (Vec<u8>, Id) {

@@ -13,6 +13,7 @@ use crate::coins::{self, Coin};
 use crate::error::{Result, WalletError};
 use crate::host::{digest, Clock, Expect, Slot, Storage, Swap};
 use crate::model::*;
+use crate::island::{Desk, Seat};
 use crate::offline::Phone;
 use crate::pool::{self, Dest, Pool, PoolState, Record};
 use crate::vault::{self, check_new_password, Guard, Opened, Purpose, Vault};
@@ -64,7 +65,9 @@ fn private_free(pool: Option<&Pool>, ids: &[Id]) -> Result<()> {
 
 struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. */ lost: Option<Secret>, /** A contract call. */ order: Option<crate::programs::Order>,
     action: Action, private: bool, notes: Vec<NoteFact>, extra: Option<NoteFact>, claims: Vec<Id>,
-    change: u64, fee: u64, income: u64, turn: u64, base: u64, at: u64 }
+    change: u64, fee: u64, income: u64, turn: u64, base: u64, at: u64,
+    /// Into the island module.
+    deposit: u64 }
 
 pub struct Wallet<S, C, P: Protocol, K> {
     storage: S, chain: C, protocol: P, clock: K,
@@ -72,11 +75,16 @@ pub struct Wallet<S, C, P: Protocol, K> {
     drafts: BTreeMap<String, Draft>,
     /// This device's offline cash, once it was needed.
     phone: Option<Phone>,
+    /// The same for island payments and this device's island keeper.
+    desk: Option<Desk>,
+    seat: Option<Seat>,
 }
 
 #[path = "wallet_offline.rs"]
 mod offline_side;
 pub use offline_side::NoteText;
+#[path = "wallet_island.rs"]
+mod island_side;
 #[path = "wallet_programs.rs"]
 mod program_side;
 pub use program_side::read_package;
@@ -159,6 +167,8 @@ pub struct SyncReport { pub height: u64, pub new_transactions: usize, pub finish
     pub private_error: Option<String>,
     /// The same for offline cash.
     pub offline_error: Option<String>,
+    /// The same for island notes.
+    pub island_error: Option<String>,
     /// Why the assets of contracts could not be refreshed.
     pub program_error: Option<String>,
     /// The same warning as in `Info`.
@@ -205,7 +215,7 @@ impl<Keys> Session<Keys> {
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
-        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None }
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None }
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn storage(&self) -> &S { &self.storage }
@@ -296,7 +306,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Forget the key, the words and all previews.
-    pub fn lock(&mut self) { self.session = None; self.phone = None; self.drafts.clear(); }
+    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.drafts.clear(); }
 
     pub fn info(&self) -> Result<Info> {
         let s = self.open_session()?;
@@ -608,6 +618,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             if self.session.is_none() { return Err(e); }
             r.offline_error = Some(e.to_string());
         }
+        if let Err(e) = self.sync_island().await {
+            if self.session.is_none() { return Err(e); }
+            r.island_error = Some(e.to_string());
+        }
         r.resent = self.resend(false).await?;
         Ok(r)
     }
@@ -724,6 +738,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             self.chain.positions(&me).await?.into_iter().find(|p| p.kind == PositionKind::Bond).and_then(|p| p.leads)
         } else { None };
         self.offline_allowed(&action).await?;
+        let terms = self.island_terms(&action).await?;
         let mut order = self.order(&action, now).await?;
         let st = &self.open_session()?.state;
         let holders = st.signs_for(&me);
@@ -869,9 +884,17 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             _ => {
                 if matches!(action, Action::PrivateIn { .. }) { pool()?; }
                 if let Action::OfflineWithdraw { amount } = action { income = amount; }
-                let c = coins::choose(free.iter().map(coin).collect(), order.as_ref().map_or(action.amount(), |o| o.deposit), max, &fees)?;
-                let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
-                (notes, None, c.change, c.fee)
+                if terms.income > 0 { income = terms.income; }
+                let needed = order.as_ref().map(|o| o.deposit).or(terms.deposit).unwrap_or_else(|| action.amount());
+                match coins::choose(free.iter().map(coin).collect(), needed, max, &fees) {
+                    // Without any other money the note pays the fee itself.
+                    Err(WalletError::Insufficient { .. }) if matches!(action, Action::IslandClaim { .. }) && income > 0 => (Vec::new(), None, 0, fees(0, false)?),
+                    c => {
+                        let c = c?;
+                        let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
+                        (notes, None, c.change, c.fee)
+                    }
+                }
             }
         };
         let same_as_pending = st.payments.iter().rev().find(|p| p.status == Status::Pending
@@ -890,7 +913,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         let used = st.reserved();
         if claims.iter().any(|c| used.contains(c)) { return Err(WalletError::NoteUsed); }
-        let amount = action.amount();
+        let deposit = terms.deposit.unwrap_or(0);
+        let amount = if deposit > 0 { deposit } else { action.amount() };
         // A lock or release pays its own fee, out of what it brings.
         let outside = income > 0;
         let collect = matches!(action, Action::Collect { .. });
@@ -905,7 +929,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             preview.amount = preview.total.saturating_sub(fee);
         }
         self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
-            income, turn, leads, lost: None, base, at: now });
+            income, turn, leads, lost: None, base, at: now, deposit });
         Ok(preview)
     }
     fn keep_draft(&mut self, name: &str, new: Draft) {
@@ -955,7 +979,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
         let valid_until = d.base.saturating_add(LIFE_BLOCKS);
         // May write this device's own file first.
-        let call = self.offline_call(&d.action, now).await?;
+        let call = match self.offline_call(&d.action, now).await? {
+            None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
+            some => some,
+        };
         let s = self.open_session()?;
         let heir_of: Vec<String> = s.state.signs_for(s.vault.address()).into_iter().skip(1).collect();
         let signed = if let Some(lost) = &d.lost {
@@ -972,7 +999,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         } else { self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
             extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, heir_of: &heir_of,
             valid_until, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
-            device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key) })? };
+            device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key)
+                .or_else(|| self.island_signer(&d.action)) })? };
         let input_total = if d.lost.is_some() { 0 } else { d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))
             .ok_or(WalletError::Internal("sum"))? };
         let watch = match &d.action {

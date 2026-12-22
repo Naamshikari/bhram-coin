@@ -133,7 +133,9 @@ impl<N: Node> HttpChain<N> {
                 TxKind::Module(bhram_programs::PUBLISH) => "program_published".into(),
                 TxKind::Module(bhram_programs::UPGRADE) => "program_changed".into(),
                 TxKind::Module(bhram_programs::RUN) => if contracts.is_empty() { "asset_sent" } else { crate::programs::CALLED }.into(),
-                // Offline cash and zones name themselves by number.
+                TxKind::Module(bhram_island::module::LOCK) => "island_locked".into(),
+                TxKind::Module(bhram_island::module::CLAIM) => "island_claimed".into(),
+                // The others name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
                 TxKind::Recover => match &tx.payload {
                     Payload::Recover(r) if r.new_owner == me => TAKES,
@@ -332,6 +334,25 @@ impl<N: Node> Chain for HttpChain<N> {
         let value = record.value.clone();
         let certificate = bhram_offline::ledger::Certificate { header: block.header, commit, record }.to_bytes();
         Ok(Some(OfflineRecord { value, certificate }))
+    }
+    async fn island_record(&self, trust: &mut String, key: Id) -> Result<Option<Vec<u8>>> {
+        Ok(self.module_proof(trust, ModuleId::Island, Hash32(key.0)).await?.map(|(_, p)| p.value))
+    }
+    async fn island_proof(&self, trust: &mut String, lock: Id) -> Result<Option<Vec<u8>>> {
+        use bhram_island::{ledger::LockProof, module, Lock};
+        let id = Hash32(lock.0);
+        // Both records have to come from one block; the chain moves on
+        // between the two questions.
+        for _ in 0..8 {
+            let Some((height, lock)) = self.module_proof(trust, ModuleId::Island, module::lock_key(&id)).await? else { return Ok(None) };
+            let l = Lock::from_bytes(&lock.value).map_err(|_| bad("a record that cannot be read"))?;
+            let Some((h, roster)) = self.module_proof(trust, ModuleId::Island, module::roster_key(&l.island, l.roster)).await? else { return Ok(None) };
+            if h != height { continue; }
+            let mut light = Light::load(self.genesis, trust);
+            let (block, commit) = light.certified(self, height).await?;
+            return Ok(Some(LockProof { header: block.header, commit, lock, roster }.to_bytes()));
+        }
+        Err(WalletError::Offline)
     }
     async fn offline_flags(&self, after: Option<Id>) -> Result<Vec<(Id, String)>> {
         let q = after.map(|a| format!("&after={a}")).unwrap_or_default();

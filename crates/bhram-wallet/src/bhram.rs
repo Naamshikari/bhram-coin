@@ -166,7 +166,9 @@ impl Bhram {
             Action::Combine {} | Action::Collect { .. } | Action::Cancel { .. } | Action::PrivateIn { .. } | Action::PrivateSend { .. }
             | Action::PrivateOut { .. } | Action::PrivateCombine {} => Payload::Transfer,
             Action::OfflineDeposit { .. } | Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. }
-            | Action::OfflineMake { .. } | Action::OfflineClaim { .. } => return Err(WalletError::Internal("no offline call")),
+            | Action::OfflineMake { .. } | Action::OfflineClaim { .. } | Action::IslandOpen { .. } | Action::IslandJoin { .. }
+            | Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandLock { .. } | Action::IslandClaim { .. }
+            | Action::IslandReport { .. } => return Err(WalletError::Internal("no module call")),
             Action::ProgramPublish { .. } | Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. }
             | Action::AssetSend { .. } => return Err(WalletError::Internal("no contract call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
@@ -412,14 +414,13 @@ impl Protocol for Bhram {
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
             crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until)?
         } else if let Some(call) = p.call {
-            let (deposit, release, _) = call.quote();
-            (into_pool, freed) = (deposit.micro(), release.micro());
+            (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
-            for v in [freed, p.change] {
+            for v in [if call.pays_fee { 0 } else { freed }, p.change] {
                 if v > 0 { out.push(TxOut { value: amount(v)?, owner: k.commit(), lock: None }); }
             }
             let inputs = p.notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
-            Tx::new(self.genesis, Payload::Module { kind: call.kind(), body: call.body() }, inputs, out, amount(p.fee)?, p.valid_until)
+            Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, p.valid_until)
         } else if let Some(o) = p.order {
             into_pool = o.deposit;
             self.ordered(k.commit(), p.notes, p.change, o, p.valid_until)?

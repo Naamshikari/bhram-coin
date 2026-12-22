@@ -1146,7 +1146,11 @@ pub(crate) fn check_modules(
     let count = kinds.len();
     kinds.sort_unstable();
     kinds.dedup();
-    if kinds.len() != count || kinds.iter().any(|k| !(32..64).contains(k)) {
+    if kinds.len() != count
+        || kinds
+            .iter()
+            .any(|k| !bhram_core::params::MODULE_KINDS.contains(k))
+    {
         return Err(Error::Genesis("module transaction kinds"));
     }
     Ok(Arc::new(modules))

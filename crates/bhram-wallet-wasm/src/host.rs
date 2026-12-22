@@ -16,6 +16,10 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn swap(this: &Host, slot: &str, expect: &JsValue, bytes: Uint8Array, digest: &Function) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
+    fn mark(this: &Host) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn set_mark(this: &Host, n: f64) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
     fn get(this: &Host, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn post(this: &Host, path: &str, json: &str) -> Result<JsValue, JsValue>;
@@ -34,7 +38,7 @@ fn why(e: JsValue) -> StorageError {
         .or_else(|| e.as_string()).unwrap_or_else(|| "the page could not save".into());
     StorageError(t.chars().filter(|c| !c.is_control()).take(300).collect())
 }
-fn name(s: Slot) -> &'static str { match s { Slot::Wallet => "wallet", Slot::Guard => "guard", Slot::Phone => "phone" } }
+fn name(s: Slot) -> &'static str { match s { Slot::Wallet => "wallet", Slot::Guard => "guard", Slot::Phone => "phone", Slot::Island => "island", Slot::Keeper => "keeper" } }
 fn set(o: &Object, k: &str, v: &JsValue) -> Result<(), StorageError> { Reflect::set(o, &k.into(), v).map(|_| ()).map_err(why) }
 
 impl Storage for Page {
@@ -59,6 +63,21 @@ impl Storage for Page {
             Some("conflict") => Ok(Swap::Conflict),
             // Not knowing whether it was saved is not success.
             _ => Err(StorageError("the page did not say whether it saved".into())),
+        }
+    }
+
+    async fn mark(&self) -> Result<Option<u64>, StorageError> {
+        // A browser has no such place; an app around the page may.
+        if !Reflect::has(self.host.as_ref(), &"mark".into()).map_err(why)? { return Ok(None); }
+        let v = wait(self.host.mark()).await.map_err(why)?;
+        if v.is_null() || v.is_undefined() { return Ok(None); }
+        let n = v.as_f64().filter(|n| *n >= 0.0 && *n <= 9_007_199_254_740_991.0 && n.fract() == 0.0);
+        n.map(|n| Some(n as u64)).ok_or_else(|| StorageError("the page's counter is not a number".into()))
+    }
+    async fn set_mark(&self, n: u64) -> Result<(), StorageError> {
+        match wait(self.host.set_mark(n as f64)).await.map_err(why)?.as_string().as_deref() {
+            Some("done") => Ok(()),
+            _ => Err(StorageError("the page did not say whether it saved the counter".into())),
         }
     }
 }

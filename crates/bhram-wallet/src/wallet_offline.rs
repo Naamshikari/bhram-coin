@@ -5,6 +5,7 @@ use crate::offline::{JoinView, OfflineAccount, OfflineInfo, Seen, Step, PARAMS};
 use crate::vault::{open_local, seal_local};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Address, Decode, Hash32, OwnerCommit};
+use crate::model::ModuleCall;
 use bhram_offline::module::{self, Call};
 use bhram_offline::{ChipSigner, Lot};
 
@@ -62,7 +63,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// The ledger call behind an offline action.
-    pub(super) async fn offline_call(&mut self, a: &Action, now_ms: u64) -> Result<Option<Call>> {
+    pub(super) async fn offline_call(&mut self, a: &Action, now_ms: u64) -> Result<Option<ModuleCall>> {
         let me = owner(&self.info()?.address).unwrap_or(OwnerCommit::ZERO);
         let micro = |v: u64| bhram_core::Amount::from_micro(v).map_err(|_| WalletError::BadAmount("more than can ever exist"));
         let call = match a {
@@ -88,7 +89,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             _ => return Ok(None),
         };
-        Ok(Some(call))
+        Ok(Some(call.into()))
     }
 
     async fn record<T: Decode>(&self, trust: &mut String, key: Hash32) -> Result<Option<T>> {
