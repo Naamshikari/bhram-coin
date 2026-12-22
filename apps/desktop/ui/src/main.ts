@@ -15,7 +15,7 @@ import { hidden } from "./screens/private.ts";
 import { programs } from "./screens/programs.ts";
 import { receive } from "./screens/receive.ts";
 import { alarm, recovery } from "./screens/recovery.ts";
-import { safe } from "./screens/safe.ts";
+import { leaving, safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
@@ -96,7 +96,7 @@ function render(typed?: string): void {
   const lockButton = h("button", { type: "button", class: "side-lock", "aria-label": "Lock", title: "Lock", onclick: () => void lock() },
     icon("lock"), h("span", null, "Lock"));
   const main = h("main", { tabindex: "-1" });
-  const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText, button("Open recovery", "plain", () => go("recovery")));
+  const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText, button("Open recovery", "plain", () => go("recovery")), button("Open vault", "plain", () => go("safe")));
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
       h("div", { class: "brand" }, h("img", { src: "mark.svg", alt: "" }), h("span", null, "BHRAM")),
@@ -111,8 +111,13 @@ function render(typed?: string): void {
 function status(): void {
   if (!shell) return;
   text(shell.line, nodeLine(view.node));
-  text(shell.alarmText, alarm(view));
-  show(shell.alarm, alarm(view) !== "");
+  // A takeover comes first: it means the words themselves are known.
+  const taken = alarm(view), out = leaving(view);
+  text(shell.alarmText, taken || out);
+  show(shell.alarm, taken !== "" || out !== "");
+  const [first, second] = shell.alarm.querySelectorAll("button");
+  if (first) show(first, taken !== "");
+  if (second) show(second, taken === "");
   shell.foot.dataset["phase"] = view.node.phase;
 }
 

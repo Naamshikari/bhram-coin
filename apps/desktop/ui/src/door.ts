@@ -42,8 +42,9 @@ export function door(): { el: HTMLElement; set(v: SafeView | null): void; stop()
     }));
     // The wheel stands where the first arc ends, so it turns with the time left.
     wheel.style.transform = `rotate(${(((out[0] ?? 0) / wait) * 360).toFixed(3)}deg)`;
-    text(line, out[0] ? clock(out[0]) : "Closed");
-    text(under, out[0] ? "until the first coins leave" : "Nothing is leaving");
+    const free = !out.length && (safe?.leaving.length ?? 0) > 0;
+    text(line, out[0] ? clock(out[0]) : free ? "Open" : "Closed");
+    text(under, out[0] ? "until the first coins leave" : free ? "The coins can go now" : "Nothing is leaving");
   };
   const stop = ticker(1000, tick);
   return { el: h("div", { class: "door" }, svg, line, under), set(v) { safe = v; tick(); }, stop };

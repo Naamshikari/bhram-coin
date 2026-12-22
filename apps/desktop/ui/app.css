@@ -204,6 +204,8 @@ ul.plain li span{overflow-wrap:anywhere}
 ul.plain .btn{margin-right:-12px}
 ul.locks li{max-width:none;padding:14px 0;min-height:66px}
 ul.locks li div{flex:1}
+ul.locks li .actions{flex:none;flex-wrap:nowrap;margin:0}
+@media (max-width:1100px){ul.locks li:has(.actions){flex-wrap:wrap}ul.locks li .actions{flex:1 0 100%}}
 details.more{margin-top:20px}
 details.more summary{display:inline-flex;align-items:center;gap:10px;list-style:none;cursor:pointer;color:var(--soft);font-size:14px;font-weight:500}
 details.more summary::-webkit-details-marker{display:none}

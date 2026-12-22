@@ -157,6 +157,22 @@ test("both sides compare the same number before money moves", () => open("wallet
   await p.getByText("They have it.").waitFor();
 }));
 
+test("a contract is opened, tried and used only after its effects are shown", () => open("wallet=open&pays=1&all=1", async (p) => {
+    await go(p, "Contracts");
+    await p.locator("main").getByRole("button", { name: "Open", exact: true }).nth(1).click();
+    await p.getByText("Its rules can be replaced after a public waiting time.").waitFor();
+    await p.getByRole("button", { name: "Give", exact: true }).click();
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.getByText('Fill in "To".').waitFor();
+    await p.getByLabel("To", { exact: true }).fill(OTHER);
+    await p.getByLabel("N", { exact: true }).fill("12");
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.getByText("You give at most").waitFor();
+    await p.getByText("You get at least").waitFor();
+    await p.getByRole("button", { name: "Confirm", exact: true }).click();
+    await p.locator("dialog").waitFor({ state: "detached" });
+}));
+
 test("someone taking the wallet over is seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&taken=waiting", async (p) => {
   for (const name of ["Core", "Send", "Settings"]) { await go(p, name); await p.getByText("Someone is taking this wallet over.").waitFor(); }
   await press(p, "Open recovery");
@@ -178,6 +194,17 @@ test("a recovery shows whose wallet it is before anything is signed", () => open
   await press(p, "Review");
   await p.getByRole("dialog").getByText("bhr1p5c8").waitFor();
   await press(p, "Start the seven days");
+}));
+
+test("coins leaving the vault are seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&out=1", async (p) => {
+  await p.getByText("250 BHRAM leave the vault in 19 hours. If this was not you, stop it.").waitFor();
+  assert.equal(await p.getByRole("button", { name: "Open recovery" }).isVisible(), false);
+  await press(p, "Open vault");
+  assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), false, "one request at a time");
+  await press(p, "Stop it");
+  await p.getByRole("dialog").getByText("Everything in the vault goes to the recovery address at once").waitFor();
+  await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
+  await p.locator("dialog").waitFor({ state: "detached" });
 }));
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
@@ -241,3 +268,10 @@ test("text is readable against its background", () => open("wallet=open&pays=1&a
     for (const [c, t] of colours) assert.ok((lum(c) + 0.05) / (lum("rgb(9,9,10)") + 0.05) >= 4.5, `${t}: ${c}`);
   }
 }));
+
+test("the vault's door says what is true: closed, counting, open", async () => {
+  for (const [q, says] of [["", "Closed"], ["&out=1", /^19:00:00$|^18:59:/], ["&out=ready", "Open"]] as const) await open(`wallet=open&all=1${q}`, async (p) => {
+    await go(p, "Vault");
+    await p.locator(".door-time", { hasText: says }).waitFor();
+  });
+});

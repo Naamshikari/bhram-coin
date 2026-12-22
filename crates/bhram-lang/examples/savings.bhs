@@ -1,0 +1,132 @@
+language 1;
+
+// The app's vault: savings that leave only after a wait of 24 hours,
+// except to the recovery address fixed at creation. `safe` is the same
+// with a third key, a guard, and with the recovery key's signature at
+// creation; this one needs a single person and one second address.
+//
+// * A thief with the owner's key can only ask. During the wait the owner
+//   sends everything to the recovery address instead.
+// * A lost owner key: the recovery key fetches the money at any time.
+// * A lost recovery key changes nothing for the owner.
+//
+// The recovery address does not sign, so whoever fills the vault has to
+// be sure of it: an address has a checksum, but not a proof that somebody
+// still holds its key.
+contract Savings {
+  const WAIT: Int = 24 hours;
+
+  terms { owner: Key, recovery: Key }
+  state { asked: Bool, sum: Amount<BHRAM>, target: Key, ready: Time }
+  holds { money: Coin<BHRAM> }
+
+  invariant not asked or sum <= value(money);
+
+  create(owner: Key, recovery: Key, money: Coin<BHRAM>)
+    needs owner != recovery
+  {
+    asked = false;
+    sum = 0.0 BHRAM;
+    target = recovery;
+    ready = now();
+    keep;
+  }
+
+  action deposit(more: Coin<BHRAM>) {
+    put(money, more);
+    keep;
+  }
+
+  // One request at a time. It says openly how much goes where.
+  action ask(n: Amount<BHRAM>, to: Key)
+    needs signed(owner)
+    needs not asked
+    needs n > 0.0 BHRAM and n <= value(money)
+    ensures value(money) == old(value(money))
+  {
+    asked = true;
+    sum = n;
+    target = to;
+    ready = now() + WAIT;
+    keep;
+  }
+
+  action take_request_back()
+    needs signed(owner)
+    needs asked
+    ensures value(money) == old(value(money))
+  {
+    asked = false;
+    keep;
+  }
+
+  // Anyone may finish a request whose wait is over.
+  action finish()
+    needs asked and after(ready)
+    ensures paid(target) == sum
+    ensures value(money) == old(value(money)) - sum
+  {
+    asked = false;
+    pay(take(money, sum), target);
+    keep;
+  }
+
+  // At any time, everything at once, to the one fixed address.
+  action rescue()
+    needs signed(owner) or signed(recovery)
+    ensures paid(recovery) == old(value(money))
+  {
+    pay(money, recovery);
+    close;
+  }
+}
+
+test "savings leave after a day" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  fails call finish();
+  call ask(10.0 BHRAM, key("shop")) by me;
+  fails call finish();
+  wait 23 hours;
+  fails call finish();
+  wait 1 hours;
+  call finish();
+  expect paid(key("shop")) == 10.0 BHRAM;
+  expect value(money) == 90.0 BHRAM;
+  fails call finish();
+}
+
+test "a stolen owner key gets nothing while someone looks once a day" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  call ask(100.0 BHRAM, key("thief")) by me;
+  fails call ask(100.0 BHRAM, key("thief")) by me;
+  wait 20 hours;
+  call rescue() by me;
+  expect paid(key("cold")) == 100.0 BHRAM;
+  expect close;
+}
+
+test "with the owner key lost the recovery key fetches the money" {
+  create(key("lost"), key("cold"), 100.0 BHRAM);
+  fails call rescue() by key("thief");
+  fails call ask(1.0 BHRAM, key("cold")) by key("cold");
+  call rescue() by key("cold");
+  expect paid(key("cold")) == 100.0 BHRAM;
+}
+
+test "a request can be taken back and more put in" {
+  let me = key("me");
+  create(me, key("cold"), 1.0 BHRAM) by me;
+  call ask(1.0 BHRAM, key("shop")) by me;
+  fails call take_request_back() by key("thief");
+  call take_request_back() by me;
+  wait 24 hours;
+  fails call finish();
+  call deposit(2.0 BHRAM);
+  expect value(money) == 3.0 BHRAM;
+}
+
+test "the recovery address must be another one" {
+  fails create(key("me"), key("me"), 1.0 BHRAM) by key("me");
+}

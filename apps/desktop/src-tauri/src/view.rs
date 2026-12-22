@@ -232,6 +232,7 @@ impl Ready {
             island: self.island && has(M::Offline),
             zones: self.zones && has(M::Zones),
             programs: self.programs && has(M::Programs),
+            safe: self.safe && has(M::Programs),
             ..self
         }
     }
@@ -242,7 +243,7 @@ pub const READY: Ready = Ready {
     island: false,
     zones: false,
     budgets: true,
-    safe: false,
+    safe: true,
     programs: true,
     recovery: true,
     nym: false,
@@ -408,6 +409,23 @@ pub struct AssetView {
     pub amount: String,
     pub issuer: Option<String>,
 }
+/// The vault: savings that leave only after a wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeView {
+    pub id: String,
+    pub amount: Micro,
+    pub recovery: String,
+    pub wait_ms: u64,
+    pub leaving: Vec<SafeLeaving>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeLeaving {
+    pub amount: Micro,
+    pub to: String,
+    pub ready_ms: u64,
+}
 /// What a call does at worst; the network refuses anything worse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -434,6 +452,7 @@ pub struct UpdateView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     pub wallet: WalletView,
     pub balance: Option<BalanceView>,
@@ -448,7 +467,9 @@ pub struct View {
     pub offline: Option<OfflineView>,
     // Filled by the crates that provide them; see `READY`.
     pub island: Option<()>,
-    pub safe: Option<()>,
+    pub safe: Option<SafeView>,
+    /// The vault's rules are on this network.
+    pub safe_rules: bool,
     pub programs: Vec<ProgramView>,
     /// Published by this wallet: number and name.
     pub codes: Vec<(String, String)>,

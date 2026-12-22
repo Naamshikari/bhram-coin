@@ -53,7 +53,8 @@ const view: View = {
     { id: "o3", amount: "5000000", role: "received", state: "settling", with: SHOP, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 210 * min, contested: false },
     { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
   island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
-  safe: all ? { amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ id: "s1", amount: "250000000", to: ADDRESS, readyMs: now + 19 * 60 * min }] } : null,
+  safeRules: q.get("rules") !== "0",
+  safe: all && q.get("rules") !== "0" ? { id: "5a".repeat(32), amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] } : null,
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
@@ -132,7 +133,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", program: "contract", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", saferules: "published", safefinish: "contract", safekeep: "contract", budget: "locked", stopbudget: "other", program: "contract", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
