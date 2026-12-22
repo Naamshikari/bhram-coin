@@ -165,7 +165,15 @@ impl App for NodeApp {
     fn has_work(&self) -> bool {
         self.shared.pool().has_public()
     }
-    fn propose(&mut self, proposer: OwnerCommit, time_ms: u64) -> Result<Option<Block>, String> {
+    fn lottery_message(&self) -> [u8; 32] {
+        self.ledger.lottery_message()
+    }
+    fn propose(
+        &mut self,
+        proposer: OwnerCommit,
+        lottery: LotteryProof,
+        time_ms: u64,
+    ) -> Result<Option<Block>, String> {
         let last = match self.ledger.height() {
             0 => None,
             h => Some(self.stored(h).ok_or("the last commit is missing")?.1),
@@ -173,7 +181,7 @@ impl App for NodeApp {
         let candidates = self.shared.pool().candidates(MAX_BLOCK_BYTES);
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, last, &candidates)
+            .build_block(time_ms, proposer, lottery, last, &candidates)
             .map_err(|e| e.to_string())?;
         for (hash, why) in refused {
             // Some only did not fit this block (a per-block limit): they

@@ -88,10 +88,7 @@ fn seven_validators_through_good_and_bad_days() {
     // Clean stop and start: nothing is lost, and the voter votes.
     assert!(net.nodes[0].stop(), "it stops when asked");
     net.nodes[0].start();
-    until("voting again", 90, || {
-        let v = net.nodes[0].status()?.validator?;
-        (v.active && v.silent_because.is_none()).then_some(())
-    });
+    votes_again(&net, 0, 120);
 
     // The epoch ends (60 s) and voters are paid; the sum still adds up.
     let s = until("a new epoch", 150, || {
@@ -114,6 +111,46 @@ fn seven_validators_through_good_and_bad_days() {
             assert!(!v.banned, "an honest validator was punished");
         }
     }
+}
+
+/// It first listens until the others have left behind every place it may
+/// have voted at; blocks have to come for that.
+fn votes_again(net: &Net, i: usize, nonce: u64) {
+    let g = net.genesis_of(if i == 0 { 1 } else { 0 });
+    let mut n = nonce;
+    until("voting again", 120, || {
+        n += 1;
+        net.nodes[(i + 1) % net.nodes.len()].submit(&Person::new(200).faucet(&g, n));
+        std::thread::sleep(Duration::from_millis(900));
+        let v = net.nodes[i].status()?.validator?;
+        (v.active && v.silent_because.is_none()).then_some(())
+    });
+}
+
+/// Seven validators that are not all linked to each other: votes, and
+/// the questions of one that restarts, travel through the others.
+#[test]
+fn a_sparse_network_works_through_its_neighbours() {
+    let mut net = Net::new(7, 600);
+    for n in &net.nodes {
+        let conf = n.dir.join("config.toml");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        let few = text.replace("max_outbound = 20", "max_outbound = 1")
+            .replace("max_inbound = 32", "max_inbound = 2");
+        assert_ne!(few, text);
+        std::fs::write(&conf, few).unwrap();
+    }
+    net.start_all();
+    let g = until("the first is up", 60, || net.nodes[0].status().map(|s| s.genesis));
+    let g = g.parse().unwrap();
+    for i in 0..4 {
+        finalise(&net.nodes[i], &Person::new(10 + i as u8).faucet(&g, 0), 120);
+    }
+    let links: Vec<u32> = net.nodes.iter().map(|n| n.status().unwrap().peers).collect();
+    assert!(links.iter().all(|l| (1..=3).contains(l)), "{links:?}");
+    assert!(net.nodes[2].stop());
+    net.nodes[2].start();
+    votes_again(&net, 2, 0);
 }
 
 /// The check people can run themselves.

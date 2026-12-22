@@ -163,10 +163,11 @@ impl Api for NodeApi {
                 Some("This validator is not in the voting set; bond coins to join.".into())
             } else if voting.asking_peers {
                 Some("Asking other validators what they last saw, so as never to vote twice.".into())
-            } else if voting.sign_from > l.height().saturating_add(1) {
+            } else if !voting.may_sign(l.height().saturating_add(1)) {
                 Some(format!(
-                    "This data is older than its last vote. Silent until block {}.",
-                    voting.sign_from
+                    "Listening until the others have moved past everything it may have \
+                     voted on (block {}).",
+                    voting.mute.0
                 ))
             } else {
                 None

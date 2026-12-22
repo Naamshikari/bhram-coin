@@ -22,8 +22,23 @@ pub enum Trouble {
 #[derive(Clone, Debug, Default)]
 pub struct Voting {
     pub asking_peers: bool,
-    pub sign_from: u64,
+    /// It signs nothing up to one round past this place, nor in round 0
+    /// of the height after it.
+    pub mute: (u64, Option<u32>),
     pub round: u32,
+}
+
+impl Voting {
+    /// Would it vote now, while `height` is being decided?
+    pub fn may_sign(&self, height: u64) -> bool {
+        let (h, r) = self.mute;
+        match height.checked_sub(h) {
+            None => false,
+            Some(0) => u64::from(self.round) > r.map_or(0, |r| u64::from(r).saturating_add(1)),
+            Some(1) => self.round > 0,
+            Some(_) => true,
+        }
+    }
 }
 
 pub struct Shared {
