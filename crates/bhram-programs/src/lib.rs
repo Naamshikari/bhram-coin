@@ -14,36 +14,18 @@ pub mod store;
 pub use body::*;
 pub use store::*;
 
-use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{Amount, Decode, Encode, Hash32, OwnerCommit, Payload, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
-use bhram_vm::{Asset, Entry, Env, Field, Instance, Outcome, Package, Storage, Type, Value};
+use bhram_vm::{fees, Asset, Entry, Env, Field, Instance, Outcome, Package, Storage, Type, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MODULE_VERSION: u16 = 1;
 
-/// Units of program cost in one unit of the ledger's verification work,
-/// which is about a millisecond.
-pub const COST_PER_UNIT: u64 = 100_000;
 /// Work one transaction and one block may ask for. The ledger's limit
 /// for all modules is 300; programs leave half to the others.
 pub const MAX_UNITS_PER_TX: u32 = 60;
 pub const MAX_UNITS_PER_BLOCK: u32 = 150;
-/// Loading, checking and storing, besides the program itself.
-const COST_PER_CODE_BYTE: u64 = 4;
-const COST_PER_STEP: u64 = 20_000;
-const COST_PER_NOTE: u64 = 3_000;
-const VERIFY_COST_PER_BYTE: u64 = 100;
-
-/// Price of work: micro-BHRAM = cost / 100.
-pub const COST_PER_MICRO: u64 = 100;
-/// Price of a byte in the table. For contracts and map entries it is a
-/// deposit that comes back; for packages and assets, which stay for
-/// ever, it is part of the fee.
-pub const STORAGE_MICRO_PER_BYTE: u64 = 100;
-/// Table overhead of a record.
-const RECORD_BYTES: u64 = 200;
 
 /// A run states a time limit at most this far ahead, so an old signed
 /// transaction cannot turn up later.
@@ -59,34 +41,6 @@ fn no<T>(why: impl Into<String>) -> Result<T> {
 fn add(a: u64, b: u64) -> Result<u64> {
     a.checked_add(b).ok_or(Error::Overflow)
 }
-fn small(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
-
-/// Fee of publishing this many bytes.
-pub fn publish_fee(bytes: usize) -> u64 {
-    let n = small(bytes);
-    let storage = (n.saturating_add(2 * RECORD_BYTES)).saturating_mul(STORAGE_MICRO_PER_BYTE);
-    let work = n.saturating_mul(VERIFY_COST_PER_BYTE) / COST_PER_MICRO;
-    MIN_FEE_MICRO.saturating_add(storage).saturating_add(work)
-}
-/// Refundable deposit of a contract, by the largest size it can have.
-pub fn contract_deposit(terms: usize, state_max: u32, holds: usize, assets: usize) -> u64 {
-    let n = small(terms)
-        .saturating_add(u64::from(state_max))
-        .saturating_add(small(holds).saturating_mul(8))
-        .saturating_add(small(assets).saturating_mul(32));
-    n.saturating_add(2 * RECORD_BYTES)
-        .saturating_mul(STORAGE_MICRO_PER_BYTE)
-}
-/// Refundable deposit of a map entry.
-pub fn entry_deposit(key: usize, value_max: u64) -> u64 {
-    small(key)
-        .saturating_add(value_max)
-        .saturating_add(RECORD_BYTES)
-        .saturating_mul(STORAGE_MICRO_PER_BYTE)
-}
-
 /// Fee and work of a run, known before it is signed. The fee is the
 /// smallest one accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,21 +50,19 @@ pub struct Price {
     pub fee: u64,
 }
 pub fn price(store: &Store, run: &Run) -> Result<Price> {
-    let mut cost = COST_PER_STEP;
-    let mut fixed = 0u64;
-    let notes = small(run.notes.len()).saturating_add(4);
-    cost = cost.saturating_add(notes.saturating_mul(COST_PER_NOTE));
+    let mut cost = fees::run_cost(run.notes.len());
+    let mut assets = 0u64;
     for s in &run.steps {
-        let (package, action, args, creates) = match s {
-            Step::Create { package, args, .. } => (package, None, args, true),
+        let (package, action, args) = match s {
+            Step::Create { package, args, .. } => (package, None, args),
             Step::Call {
                 package,
                 action,
                 args,
                 ..
-            } => (package, Some(*action), args, false),
+            } => (package, Some(*action), args),
             Step::Send { .. } => {
-                cost = cost.saturating_add(COST_PER_NOTE);
+                cost = cost.saturating_add(fees::COST_PER_NOTE);
                 continue;
             }
         };
@@ -118,34 +70,29 @@ pub fn price(store: &Store, run: &Run) -> Result<Price> {
             .read(&info_key(package))?
             .ok_or(Error::UnknownRecord)?;
         let own = match action {
-            None => info.create_cost,
+            None => {
+                assets = assets.saturating_add(info.own.into());
+                info.create_cost
+            }
             Some(a) => *info
                 .action_costs
                 .get(usize::from(a))
                 .ok_or(Error::UnknownRecord)?,
         };
-        if creates {
-            fixed = fixed.saturating_add(
-                u64::from(info.own)
-                    .saturating_mul(RECORD_BYTES)
-                    .saturating_mul(STORAGE_MICRO_PER_BYTE),
-            );
-        }
-        let bytes = u64::from(info.bytes)
-            .saturating_add(u64::from(info.state_bytes))
-            .saturating_add(small(args.len()));
-        cost = cost
-            .saturating_add(COST_PER_STEP)
-            .saturating_add(own)
-            .saturating_add(bytes.saturating_mul(COST_PER_CODE_BYTE));
+        cost = cost.saturating_add(own).saturating_add(fees::step_cost(
+            info.bytes.into(),
+            info.state_bytes.into(),
+            args.len(),
+        ));
     }
     Ok(Price {
         cost,
-        units: u32::try_from(cost.div_ceil(COST_PER_UNIT)).unwrap_or(u32::MAX),
-        fee: MIN_FEE_MICRO
-            .saturating_add(cost.div_ceil(COST_PER_MICRO))
-            .saturating_add(fixed),
+        units: units(cost),
+        fee: fees::run(cost, assets),
     })
+}
+fn units(cost: u64) -> u32 {
+    u32::try_from(cost.div_ceil(fees::COST_PER_UNIT)).unwrap_or(u32::MAX)
 }
 
 fn used(store: &Store, height: u64) -> Result<u32> {
@@ -163,10 +110,7 @@ fn reserve(store: &Store, height: u64, units: u32) -> Result<u32> {
     Ok(sum)
 }
 fn publish_units(bytes: usize) -> u32 {
-    let cost = small(bytes).saturating_mul(VERIFY_COST_PER_BYTE);
-    u32::try_from(cost.div_ceil(COST_PER_UNIT))
-        .unwrap_or(u32::MAX)
-        .saturating_add(1)
+    units(fees::publish_cost(bytes)).saturating_add(1)
 }
 
 impl Module for Programs {
@@ -188,7 +132,7 @@ impl Module for Programs {
         let (units, fee, deposit) = match kind {
             PUBLISH => (
                 publish_units(body.len()),
-                publish_fee(body.len()),
+                fees::publish(body.len()),
                 Amount::ZERO,
             ),
             RUN => {
@@ -196,7 +140,7 @@ impl Module for Programs {
                 let p = price(view.store(), &run)?;
                 (p.units, p.fee, run.deposit)
             }
-            _ => (1, MIN_FEE_MICRO, Amount::ZERO),
+            _ => (1, fees::MIN_FEE, Amount::ZERO),
         };
         if tx.fee.micro() < fee {
             return no(format!("the fee must be at least {fee} micro-BHRAM"));
@@ -341,21 +285,11 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
     if cx.store().contains(&package_key(&hash)) {
         return no("this package is already published");
     }
-    let sizes = p.sizes();
-    let state: u64 = p
-        .state
-        .iter()
-        .fold(0, |s, f| sizes.measure(&f.ty).bytes.saturating_add(s));
-    let own = p
-        .assets
-        .iter()
-        .filter(|a| matches!(a, Asset::Own { .. }))
-        .count();
     let info = Info {
         tag: (),
         bytes: u32::try_from(bytes.len()).map_err(|_| Error::Overflow)?,
-        state_bytes: u32::try_from(state).map_err(|_| Error::Overflow)?,
-        own: u8::try_from(own).map_err(|_| Error::Overflow)?,
+        state_bytes: u32::try_from(fees::state_bytes(&p)).map_err(|_| Error::Overflow)?,
+        own: u8::try_from(fees::own_assets(&p)).map_err(|_| Error::Overflow)?,
         create_cost: p.create.cost,
         action_costs: p.actions.iter().map(|a| a.cost).collect(),
     };
@@ -766,7 +700,12 @@ impl<'c, 'l> Runner<'c, 'l> {
             .as_ref()
             .ok_or(Error::Module("no contract".into()))?;
         let (terms, state) = (bytes(&i.terms), bytes(&i.state));
-        let deposit = contract_deposit(terms.len(), info.state_bytes, p.holds.len(), ids.len());
+        let deposit = fees::contract_deposit(
+            terms.len(),
+            info.state_bytes.into(),
+            p.holds.len(),
+            ids.len(),
+        );
         self.draw(NATIVE, deposit)?;
         self.place(NATIVE, i128::from(deposit));
         let contract = Contract {
@@ -869,7 +808,7 @@ impl<'c, 'l> Runner<'c, 'l> {
                 }
                 (None, Some(value)) => {
                     let def = p.maps.get(usize::from(map)).ok_or(Error::UnknownRecord)?;
-                    let deposit = entry_deposit(key.len(), sizes.measure(&def.value).bytes);
+                    let deposit = fees::entry_deposit(key.len(), sizes.measure(&def.value).bytes);
                     self.draw(NATIVE, deposit)?;
                     self.place(NATIVE, i128::from(deposit));
                     c.entries = add(c.entries, 1)?;

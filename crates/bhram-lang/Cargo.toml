@@ -14,4 +14,6 @@ bhram-core = { path = "../bhram-core", default-features = false }
 bhram-vm = { path = "../bhram-vm" }
 
 [dev-dependencies]
+bhram-core = { path = "../bhram-core" }
+bhram-script = { path = "../bhram-script" }
 proptest = "=1.12.0"

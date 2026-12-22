@@ -14,6 +14,7 @@ mod gen;
 mod hir;
 mod lex;
 mod parse;
+pub mod prove;
 pub mod scenario;
 
 pub use error::{Error, Pos, Result};
@@ -30,6 +31,20 @@ pub const LIBRARY: [(&str, &str); 3] = [
     ("math", include_str!("std/math.bhs")),
     ("time", include_str!("std/time.bhs")),
     ("keys", include_str!("std/keys.bhs")),
+];
+
+/// Contracts to start from.
+pub const TEMPLATES: [(&str, &str); 10] = [
+    ("escrow", include_str!("../examples/escrow.bhs")),
+    ("loyalty", include_str!("../examples/loyalty.bhs")),
+    ("subscription", include_str!("../examples/subscription.bhs")),
+    ("vault", include_str!("../examples/vault.bhs")),
+    ("safe", include_str!("../examples/safe.bhs")),
+    ("clearing", include_str!("../examples/clearing.bhs")),
+    ("auction", include_str!("../examples/auction.bhs")),
+    ("pool", include_str!("../examples/pool.bhs")),
+    ("lending", include_str!("../examples/lending.bhs")),
+    ("flip", include_str!("../examples/flip.bhs")),
 ];
 
 /// A compiled source file.
@@ -98,6 +113,11 @@ impl Compiled {
             .iter()
             .map(|t| scenario::run_test(&self.program, &self.package, t))
             .collect()
+    }
+    /// Questions for an SMT solver about the promises of the contract,
+    /// see [`prove`].
+    pub fn questions(&self, rounds: u32) -> Vec<prove::Question> {
+        prove::questions(&self.program, rounds)
     }
     /// The same call on the checked source instead of the bytecode, for
     /// comparing the two.

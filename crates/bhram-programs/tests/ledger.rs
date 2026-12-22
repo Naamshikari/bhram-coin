@@ -6,7 +6,7 @@ use bhram_ledger::module::ModuleId;
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_ledger::Ledger;
 use bhram_programs::*;
-use bhram_vm::Value;
+use bhram_vm::{fees, Value};
 use common::*;
 use std::sync::Arc;
 
@@ -479,7 +479,7 @@ fn work_is_paid_for_and_bounded() {
         PUBLISH,
         p.bytes.clone(),
         0,
-        publish_fee(p.bytes.len()) - 1,
+        fees::publish(p.bytes.len()) - 1,
         &[&ana],
     );
     w.refused_tx(&cheap, "fee must be at least");
@@ -503,7 +503,7 @@ contract Busy {
     let fee = run.fee.micro();
     p1.fee = Some(fee - 1);
     w.refused(&[&ana], p1, "fee must be at least");
-    let units = u32::try_from(b.package.actions[0].cost / COST_PER_UNIT).unwrap();
+    let units = u32::try_from(b.package.actions[0].cost / fees::COST_PER_UNIT).unwrap();
     assert!(units >= 15, "{units}");
     w.refused(
         &[&ana],

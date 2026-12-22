@@ -189,6 +189,7 @@ name = "bhram-lang"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-script",
  "bhram-vm",
  "proptest",
 ]
@@ -219,6 +220,15 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "proptest",
+]
+
+[[package]]
+name = "bhram-script-cli"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
 ]
 
 [[package]]

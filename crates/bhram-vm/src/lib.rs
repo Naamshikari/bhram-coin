@@ -14,6 +14,7 @@
 
 pub mod code;
 pub mod cost;
+pub mod fees;
 pub mod run;
 pub mod types;
 pub mod verify;

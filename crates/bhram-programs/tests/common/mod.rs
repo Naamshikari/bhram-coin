@@ -10,7 +10,7 @@ use bhram_ledger::module::{ModuleId, ModuleVersion, Store};
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_ledger::{Error, Ledger};
 use bhram_programs::*;
-use bhram_vm::Value;
+use bhram_vm::{fees, Value};
 pub use chain::*;
 use std::sync::Arc;
 
@@ -122,7 +122,13 @@ impl World {
             .signed(Payload::Module { kind, body }, inputs, out, fee, &by)
     }
     pub fn publish_tx(&self, by: &KeyPair, bytes: &[u8]) -> Tx {
-        self.tx(PUBLISH, bytes.to_vec(), 0, publish_fee(bytes.len()), &[by])
+        self.tx(
+            PUBLISH,
+            bytes.to_vec(),
+            0,
+            fees::publish(bytes.len()),
+            &[by],
+        )
     }
     pub fn publish(&mut self, by: &KeyPair, source: &str) -> Compiled {
         let c = compile(source).unwrap_or_else(|e| panic!("{}", e.show(source)));

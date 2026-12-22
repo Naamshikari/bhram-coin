@@ -26,6 +26,8 @@ pub struct Report {
     pub failed: Option<(Pos, String)>,
     /// Action and cost of every call that was accepted.
     pub costs: Vec<(String, u64)>,
+    /// What happened, for people.
+    pub trace: Vec<String>,
 }
 
 struct Entries(BTreeMap<(u8, Vec<u8>), Vec<u8>>);
@@ -40,8 +42,9 @@ pub(crate) fn run_test(p: &Program, pkg: &Package, t: &Test) -> Report {
         name: t.name.clone(),
         failed: None,
         costs: Vec::new(),
+        trace: Vec::new(),
     };
-    if let Err(e) = steps(p, pkg, t, &mut r.costs) {
+    if let Err(e) = steps(p, pkg, t, &mut r.costs, &mut r.trace) {
         r.failed = Some(e);
     }
     r
@@ -52,6 +55,7 @@ fn steps(
     pkg: &Package,
     t: &Test,
     costs: &mut Vec<(String, u64)>,
+    trace: &mut Vec<String>,
 ) -> Result<(), (Pos, String)> {
     let mut now = START_MS;
     let mut entries = Entries(BTreeMap::new());
@@ -155,6 +159,33 @@ fn steps(
                 let source = crate::eval::run(p, pkg, entry, values, &env);
                 if !agree(&got, &source) {
                     return Err((*pos, "internal: compiled code and source disagree".into()));
+                }
+                match &got {
+                    Err(e) => trace.push(format!("{}: {e}", f.name)),
+                    Ok(o) => {
+                        trace.push(format!("{}: accepted, cost {}", f.name, o.cost));
+                        for x in &o.payments {
+                            trace.push(format!(
+                                "  pays {} to {}",
+                                crate::show_amount(pkg, x.asset, x.amount),
+                                bhram_core::Address(bhram_core::OwnerCommit(x.to)),
+                            ));
+                        }
+                        match &o.instance {
+                            None => trace.push("  closed".into()),
+                            Some(i) => {
+                                for (n, v) in crate::eval::named(pkg, &pkg.state, &i.state) {
+                                    trace.push(format!("  {n} = {v}"));
+                                }
+                                for (h, n) in pkg.holds.iter().zip(&i.holds) {
+                                    if let Type::Coin(a) = h.ty {
+                                        let v = crate::show_amount(pkg, a, *n);
+                                        trace.push(format!("  {} holds {v}", h.name));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 match (got, fails) {
                     (Err(e), Some(words)) => {
