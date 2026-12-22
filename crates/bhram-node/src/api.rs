@@ -1,13 +1,18 @@
 //! Answers for the JSON API, from the store and the present state.
 use crate::app::Detail;
+use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
-use bhram_ledger::{Ledger, PayoutReason};
+use bhram_ledger::{Ledger, ModuleId, PayoutReason};
 use bhram_rpc::*;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Most ids in one answer about an offline account.
+const MAX_DEVICES: usize = 100;
+const MAX_LOTS: usize = 1_000;
 
 pub struct NodeApi(pub Arc<Shared>);
 
@@ -465,15 +470,66 @@ impl Api for NodeApi {
         })
     }
 
+    fn module_proof(&self, id: u8, key: [u8; 32]) -> ApiResult<ModuleProof> {
+        let l = self.0.ledger();
+        let p = modules::record_proof(&l, id, key).ok_or(ApiError::NotFound("record"))?;
+        Ok(ModuleProof {
+            height: l.height(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn offline_account(&self, address_: &str) -> ApiResult<OfflineAccount> {
+        let owner = address(address_)?.commit().0;
+        let s = &self.0.store;
+        let rows = |prefix: Vec<u8>, max: usize| s.index_last(&prefix, max.saturating_add(1)).map_err(broken);
+        let devices = rows(modules::device_prefix(&owner), MAX_DEVICES)?;
+        let lots = rows(modules::lot_prefix(&owner), MAX_LOTS)?;
+        Ok(OfflineAccount {
+            account: hex::encode(owner),
+            more: devices.len() > MAX_DEVICES || lots.len() > MAX_LOTS,
+            devices: devices.iter().take(MAX_DEVICES).map(|(k, _)| hex::encode(k)).collect(),
+            lots: lots.iter().take(MAX_LOTS).map(|(_, v)| hex::encode(v)).collect(),
+        })
+    }
+
+    fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
+        let mut rows = self
+            .0
+            .store
+            .index_after(modules::FLAG_PREFIX, after.as_ref().map(|a| a.as_slice()), limit.saturating_add(1))
+            .map_err(broken)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = if more { rows.last().map(|(k, _)| hex::encode(k)) } else { None };
+        let flags = rows
+            .iter()
+            .map(|(k, v)| OfflineFlag {
+                key: hex::encode(k),
+                who: hex::encode(v),
+            })
+            .collect();
+        Ok(OfflineFlags { flags, next })
+    }
+
     fn supply(&self) -> ApiResult<Supply> {
         let l = self.0.ledger();
         let s = l.supply();
+        let module = |id| {
+            s.modules
+                .iter()
+                .find(|(m, _)| *m == id)
+                .map_or(0, |(_, held)| *held)
+        };
+        let private_pool = module(ModuleId::PrivatePool);
+        let (offline, zones) = (module(ModuleId::Offline), module(ModuleId::Zones));
         let held = [
             s.in_notes,
             s.bonded,
             s.staked,
-            s.private_pool,
-            s.offline,
+            private_pool,
+            offline,
+            zones,
             s.insurance,
             s.fees_this_epoch,
             s.burned,
@@ -488,8 +544,9 @@ impl Api for NodeApi {
             in_notes: Micro(s.in_notes),
             in_bonds: Micro(s.bonded),
             in_stakes: Micro(s.staked),
-            in_private_pool: Micro(s.private_pool),
-            in_offline: Micro(s.offline),
+            in_private_pool: Micro(private_pool),
+            in_offline: Micro(offline),
+            in_zones: Micro(zones),
             insurance: Micro(s.insurance),
             fees: Micro(s.fees_this_epoch),
             balanced: total == u128::from(s.issued),

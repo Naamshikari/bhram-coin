@@ -9,6 +9,7 @@ mod config;
 mod core;
 mod devnet;
 mod keys;
+mod modules;
 mod node;
 mod pool;
 mod shared;
@@ -56,6 +57,10 @@ struct Only {
     /// environment they are separated by commas.
     #[arg(long, env = "BHRAM_SEEDS", value_delimiter = ',', value_name = "KEY@HOST:PORT")]
     seed: Vec<String>,
+    /// A web site that may use this node, like https://wallet.example;
+    /// may be given several times.
+    #[arg(long, env = "BHRAM_ORIGINS", value_delimiter = ',', value_name = "ORIGIN")]
+    origin: Vec<String>,
     /// Let nobody connect to this node; it connects to others only.
     #[arg(long, env = "BHRAM_NO_INBOUND")]
     no_inbound: bool,
@@ -71,6 +76,9 @@ impl Only {
         }
         if !self.seed.is_empty() {
             c.network.seeds = self.seed.clone();
+        }
+        if !self.origin.is_empty() {
+            c.api.origins = self.origin.clone();
         }
         if self.no_inbound {
             c.network.max_inbound = 0;
@@ -690,7 +698,7 @@ fn restore(dir: &Path, file: &Path) -> Res {
     if store.tip().map_err(text)?.is_some() {
         return Err("this node already has blocks; restore into a new folder".into());
     }
-    let mut ledger = bhram_ledger::Ledger::genesis(&g).map_err(text)?;
+    let mut ledger = modules::new_ledger(&g).map_err(text)?;
     let sum = bhram_store::read_archive(file, NETWORK_ID, g.hash().0, |b| {
         shared::import(&mut ledger, &store, &b.block, &b.commit).map_err(|why| {
             StoreError::Refused {
@@ -732,6 +740,7 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
         time_ms: api::now_ms(),
         epoch_ms: epoch_seconds.saturating_mul(1000),
         validators,
+        modules: modules::versions(),
     };
     g.validate().map_err(text)?;
     node::write_genesis(out, &g)?;

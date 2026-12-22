@@ -71,6 +71,18 @@ impl Api for Fake {
         assert!(h.is_none_or(|h| h == 7));
         Err(ApiError::Unavailable("later".into()))
     }
+    fn module_proof(&self, id: u8, key: [u8; 32]) -> ApiResult<ModuleProof> {
+        match (id, key) {
+            (2, [0xab, ..]) => Ok(ModuleProof { height: 9, raw: "00".into() }),
+            _ => Err(ApiError::NotFound("record")),
+        }
+    }
+    fn offline_account(&self, a: &str) -> ApiResult<OfflineAccount> {
+        Ok(OfflineAccount { account: a.into(), devices: vec![], lots: vec![], more: false })
+    }
+    fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
+        Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
     fn supply(&self) -> ApiResult<Supply> {
         Err(ApiError::Internal)
     }
@@ -158,6 +170,10 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/validators?height=7", 503, "UNAVAILABLE"),
         ("/v1/validators?height=x", 400, "BAD_REQUEST"),
         ("/v1/note/00/proof", 400, "BAD_REQUEST"),
+        ("/v1/module/2/record/ab/proof", 400, "BAD_REQUEST"),
+        ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
+        ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),
+        ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
         ("/v1/fee", 405, "WRONG_METHOD"),
         ("/v1/address/a/notes?limit=0", 400, "BAD_REQUEST"),
         ("/v1/address/a/notes?limit=201", 400, "BAD_REQUEST"),
@@ -170,6 +186,13 @@ async fn answers_and_errors_have_the_documented_shape() {
     }
     let r = get(at, "/v1/address/bhr1q/history?before=7-2", "").await;
     assert!(r.contains("Some((7, 2))"), "{r}");
+    let r = get(at, &format!("/v1/module/2/record/{}/proof", "ab".repeat(32)), "").await;
+    assert!(r.ends_with(r#"{"height":9,"raw":"00"}"#), "{r}");
+    let r = get(at, &format!("/v1/module/1/record/{}/proof", "ab".repeat(32)), "").await;
+    assert_eq!(code(&r), 404);
+    let r = get(at, "/v1/offline/flags", "").await;
+    assert!(r.contains("None50"), "{r}");
+    assert_eq!(code(&get(at, "/v1/offline/address/bhr1q", "").await), 200);
     let r = send(at, "/v1/tx", r#"{"raw":"00ff"}"#).await;
     assert!(r.contains(r#""state":"pending""#), "{r}");
     let r = send(at, "/v1/fee", "{}").await;
@@ -237,6 +260,38 @@ async fn a_web_page_cannot_use_a_local_node() {
     assert_eq!(code(&r), 403, "{r}");
 }
 
+/// No wildcard for anything that sends, on any kind of node.
+#[tokio::test]
+async fn only_named_sites_may_send() {
+    for access in [Access::Local, Access::Public] {
+        let at = start(Options {
+            access,
+            origins: vec!["https://wallet.example".into()],
+            ..Options::default()
+        })
+        .await;
+        for (site, may) in [("https://wallet.example", true), ("https://evil.example", false), ("null", false)] {
+            let ask = format!(
+                "OPTIONS /v1/tx HTTP/1.1\r\nhost: {at}\r\norigin: {site}\r\nconnection: close\r\n\
+                 access-control-request-method: POST\r\n\
+                 access-control-request-headers: content-type\r\n\
+                 access-control-request-private-network: true\r\n\r\n"
+            );
+            let r = raw(at, ask.as_bytes()).await;
+            assert_eq!(r.contains("access-control-allow-origin: "), may, "{site}: {r}");
+            let private = r.contains("access-control-allow-private-network: true");
+            assert_eq!(private, may && access == Access::Local, "{site}: {r}");
+            assert!(!r.contains("allow-origin: *"));
+            let post = format!(
+                "POST /v1/tx HTTP/1.1\r\nhost: {at}\r\norigin: {site}\r\nconnection: close\r\n\
+                 content-type: application/json\r\ncontent-length: 14\r\n\r\n{{\"raw\":\"00ff\"}}"
+            );
+            let want = if may { 200 } else { 403 };
+            assert_eq!(code(&raw(at, post.as_bytes()).await), want, "{site}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_public_node_limits_each_caller_and_hides_addresses() {
     let at = start(Options {
@@ -251,7 +306,7 @@ async fn a_public_node_limits_each_caller_and_hides_addresses() {
     .await;
     let r = raw(at, b"GET /v1/peers HTTP/1.1\r\nhost: node.example\r\norigin: https://a.example\r\nconnection: close\r\n\r\n").await;
     assert_eq!(code(&r), 200);
-    assert!(r.contains("access-control-allow-origin: *"));
+    assert!(r.contains("access-control-allow-origin: https://a.example"));
     assert!(!r.contains("10.1.2.3") && !r.contains("1.2.3.4"));
     assert!(!get(at, "/v1/status", "").await.contains("SECRETISH"));
     let mut slow = 0;
