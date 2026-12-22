@@ -30,8 +30,11 @@ fn note(w: &mut World, p: &mut Wallet, slot: u32) -> Seen {
     }
 }
 
+/// Two notes and the ids of two bonds: does it hold that one bond made both?
+type Distinguisher = fn(&Seen, &Seen, &[[u8; 32]; 2]) -> bool;
+
 /// Scores in [0, 1]; above one half means "same bond".
-fn distinguishers() -> Vec<(&'static str, fn(&Seen, &Seen, &[[u8; 32]; 2]) -> bool)> {
+fn distinguishers() -> Vec<(&'static str, Distinguisher)> {
     vec![
         ("tags share more bits than half", |a, b, _| {
             let same: u32 = a
