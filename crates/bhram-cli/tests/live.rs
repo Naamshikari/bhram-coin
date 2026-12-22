@@ -82,6 +82,7 @@ impl Person<'_> {
         c.arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
             .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.env("BHRAM_COUNTER_FILE", self.dir.join(format!("{}.counter", self.name)));
         if let Some(k) = self.clock { k.on(&mut c); }
         c
     }
@@ -267,4 +268,63 @@ fn an_offline_note_on_a_real_network() {
     assert_eq!(b.has("available"), before + 10_000_000 - fee, "paid once");
     let h = b.run(&["history"]);
     assert_eq!((h[0]["kind"].as_str(), h[0]["received"].as_str()), (Some("offline_paid"), Some("10000000")), "{h}");
+}
+
+/// The keepers are asked over a radio that is only this function.
+#[test]
+#[ignore = "needs BHRAM_BIN with islands and several processes; some minutes"]
+fn an_island_payment_on_a_real_network() {
+    let _one = ONE.lock();
+    let d = tempfile::tempdir().unwrap();
+    let (_net, genesis) = network(d.path(), None);
+    let person = |name| Person { dir: d.path(), name, genesis: genesis.clone(), clock: None };
+    let keepers = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"].map(person);
+    let (a, b) = (person("a"), person("b"));
+    let mut open = vec!["island".to_string(), "open".into()];
+    for k in &keepers {
+        k.run(&["create"]);
+        for _ in 0..2 { k.pay(&["faucet", "100"]); }
+        open.push(k.run(&["island", "keeper-key"]).as_str().unwrap().into());
+    }
+    open.extend(["--bond", "100", "--cap", "300", "--fee-ppm", "1000"].map(String::from));
+    keepers[0].pay(&open.iter().map(String::as_str).collect::<Vec<_>>());
+    let island = keepers[0].run(&["island", "list"])[0].as_str().unwrap().to_string();
+    for (n, k) in keepers.iter().enumerate() { k.pay(&["island", "join", &island, &n.to_string()]); }
+    a.run(&["create"]);
+    b.run(&["create"]);
+    a.pay(&["faucet", "100"]);
+    a.pay(&["island", "lock", &island, "10", "--minutes", "600"]);
+    let n = a.run(&["island", "notes"])[0].clone();
+    assert_eq!((n["state"].as_str(), n["value"].as_str()), (Some("ready"), Some("10000000")), "{n}");
+    b.run(&["island", "approve", &island]);
+    for p in keepers.iter().chain([&b]) { assert_eq!(p.run(&["sync"])["island_error"], Value::Null); }
+
+    // No node in reach of anybody.
+    let off = |p: &Person, args: &[&str], stdin: &str| {
+        let (c, v) = p.call(9, args, stdin);
+        assert_eq!(c, Some(0), "{} {args:?}: {v}", p.name);
+        v
+    };
+    let line = |v: &Value| format!("{}\n", v["send"].as_str().unwrap());
+    let sold = off(&b, &["island", "sell", "10"], "");
+    let sale = sold["sale"]["id"].as_str().unwrap().to_string();
+    let paid = off(&a, &["island", "pay", "-", "--yes"], &line(&sold));
+    assert_eq!(off(&b, &["island", "receive", "-"], &line(&paid))["step"]["state"], "waiting");
+    let mut last = Value::Null;
+    for k in &keepers[..5] {
+        let round = off(&b, &["island", "round", &sale], "");
+        let unknown = off(k, &["island", "receive", "-"], &line(&round));
+        let full = off(&b, &["island", "receive", "-"], &line(&unknown));
+        let vote = off(k, &["island", "receive", "-"], &line(&full));
+        assert_eq!(vote["step"]["step"], "voted", "{vote}");
+        last = off(&b, &["island", "receive", "-"], &line(&vote))["step"].clone();
+    }
+    assert_eq!((last["state"].as_str(), last["votes"].as_u64()), (Some("island_final"), Some(5)), "{last}");
+
+    // B never had any money: the note pays the fee.
+    let p = b.pay(&["island", "claim", &sale]);
+    let fee: u64 = p["fee"].as_str().unwrap().parse().unwrap();
+    assert_eq!(b.has("available"), 10_000_000 - fee);
+    assert_eq!(b.run(&["island", "sales"])[0]["state"], "paid");
+    assert_eq!(keepers[0].run(&["island", "keeper"])["office"]["earned"], "2000");
 }
