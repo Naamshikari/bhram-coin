@@ -136,19 +136,20 @@ fn settle_journal<D: Durable, G: Guard>(guard: &mut G, journal: &mut D) -> Resul
         },
     };
     let head = step.head();
-    if head == hard {
-        return Ok(hard);
+    if head != hard && (step.entry.is_none() || step.prev != hard) {
+        return Err(Error::RolledBack);
     }
-    match &step.entry {
-        // Written down but interrupted before the hardware knew:
-        // nothing was opened, and this request keeps the note.
-        Some((id, req)) if step.prev == hard => {
-            journal.put(&key(b'j', id), &req.to_bytes())?;
-            guard.advance(&hard, head)?;
-            Ok(head)
-        }
-        _ => Err(Error::RolledBack),
+    // The last request keeps its note. It may be missing here although the
+    // hardware knows it: a copy of the disk made between the two writes,
+    // whose original then went on.
+    if let Some((id, req)) = &step.entry {
+        journal.put(&key(b'j', id), &req.to_bytes())?;
     }
+    if head != hard {
+        // Written down but interrupted before the hardware knew.
+        guard.advance(&hard, head)?;
+    }
+    Ok(head)
 }
 
 /// Hardware keys that work once. On Android a Keystore key made with
