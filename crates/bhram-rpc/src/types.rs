@@ -399,6 +399,50 @@ api! {
         pub minimum: Micro,
     }
 
+    /// What this node saw happen, oldest first. Only on this computer's
+    /// own node, only from memory, gone after a restart. Payments are
+    /// named only if they were handed in through this API.
+    pub struct Events {
+        /// The `after` for the next question.
+        pub next: u64,
+        /// Some events before these were missed (too long ago, or the
+        /// node restarted): read the present state again.
+        pub gap: bool,
+        pub events: Vec<Event>,
+    }
+    pub struct Event {
+        pub seq: u64,
+        /// This computer's clock when the node saw it.
+        pub ms: u64,
+        #[serde(flatten)]
+        pub what: EventKind,
+    }
+    #[serde(tag = "kind")]
+    pub enum EventKind {
+        /// Put into the queue of so many peers. `quiet`: the first leg,
+        /// to one peer that passes it on, so nobody knows its origin.
+        TxHanded { tx: String, peers: u32, quiet: bool },
+        /// Another peer brought it: it is out in the open.
+        TxSeenBack { tx: String },
+        /// A genuine proposal. `txs` lists own payments in it.
+        Proposed { height: u64, round: u32, proposer: String, block: String, txs: Vec<String> },
+        /// A genuine vote, once each. Votes that never came here are
+        /// not shown, so there may be fewer than were given.
+        /// `step` is "prevote" or "precommit"; no `block` means "none
+        /// in this round".
+        Vote { height: u64, round: u32, step: String, validator: String, weight: Micro, block: Option<String> },
+        /// The votes seen for one block passed two thirds.
+        Quorum { height: u64, round: u32, step: String, weight: Micro, needed: Micro, total: Micro },
+        /// Stored for good. `took_ms`: from handing it in, for the own
+        /// payment in it that waited longest. `round` is missing where a
+        /// finished block came without its certificate.
+        Final { height: u64, round: Option<u32>, block: String, txs: Vec<String>, took_ms: Option<u64> },
+        /// This node moved past a round that decided nothing.
+        RoundFailed { height: u64, round: u32 },
+        PeerJoined { id: String, inbound: bool },
+        PeerLeft { id: String },
+    }
+
     pub struct ErrorBody { pub error: ErrorInfo }
     pub struct ErrorInfo {
         /// Stable, for programs.
@@ -442,7 +486,7 @@ pub fn typescript() -> String {
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
-        Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
+        Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,
     );
     out
 }

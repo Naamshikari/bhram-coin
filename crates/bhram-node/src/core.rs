@@ -210,7 +210,14 @@ impl Core {
                 }
             };
             match out {
-                Ok(out) => self.send(out),
+                Ok(out) => {
+                    for o in &out {
+                        if let Output::Broadcast(m) = o {
+                            self.show(&e, m);
+                        }
+                    }
+                    self.send(out);
+                }
                 Err(f) => return End::Failed(f),
             }
             self.publish(&e);
@@ -283,9 +290,23 @@ impl Core {
             self.net.relay_consensus(m);
             if !rest {
                 self.net.thank(m.from);
+                self.show(e, msg);
             }
         } else if vote.height > e.app.ledger.height() {
             self.net.report(m.from, Offence::Invalid);
+        }
+    }
+
+    /// Tell the app about a proposal or vote known to be genuine.
+    fn show(&self, e: &Voter, msg: &Msg) {
+        match msg {
+            Msg::Proposal(v, b) => self.shared.feed.proposed(v, &b.block),
+            Msg::Vote(v) => {
+                if let Some(set) = e.app.ledger.validators_at(v.height) {
+                    self.shared.feed.vote(v, &set);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -319,6 +340,10 @@ impl Core {
             Status::Deciding { round } => round,
             _ => 0,
         };
+        let round = v.round;
+        drop(v);
+        let next = e.app.ledger.height().saturating_add(1);
+        self.shared.feed.round(next, round);
     }
 
     fn save_state(&self, e: &Voter) {

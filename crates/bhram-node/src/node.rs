@@ -11,6 +11,7 @@ use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,7 +83,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
     // Opening may replay blocks for a while.
     let shared = tokio::task::spawn_blocking(move || {
         let store = open_store(&dir, &genesis, &config).map_err(|e| e.to_string())?;
-        Shared::open(genesis, store, voter).map_err(|e| e.to_string())
+        Shared::open(genesis, store, voter, !config.api.public).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -139,6 +140,9 @@ pub async fn start(s: Start) -> Result<Running, String> {
     if let Some(s) = signer {
         tokio::spawn(leader_chains(shared.clone(), net.clone(), s, stopped.clone()));
     }
+    if shared.feed.on() {
+        tokio::spawn(watch_peers(shared.clone(), net.clone(), stopped.clone()));
+    }
     tokio::spawn(housekeeping(
         shared.clone(),
         net.clone(),
@@ -179,6 +183,7 @@ impl Running {
     pub async fn shutdown(mut self) {
         tracing::info!("stopping");
         self.stop.send_replace(true);
+        self.shared.feed.close();
         if let Some(t) = self.voting.take() {
             let _ = tokio::task::spawn_blocking(move || t.join()).await;
         }
@@ -198,6 +203,27 @@ impl Running {
     }
 }
 
+/// Tells the app who came and who left.
+async fn watch_peers(shared: Arc<Shared>, net: Network, mut stop: watch::Receiver<bool>) {
+    let mut known: HashSet<PeerId> = HashSet::new();
+    loop {
+        let now: HashMap<PeerId, bool> = net.peers().iter().map(|p| (p.id, p.inbound)).collect();
+        for id in known.iter().filter(|id| !now.contains_key(id)) {
+            shared.feed.peer(id.to_string(), None);
+        }
+        for (id, inbound) in now.iter().filter(|(id, _)| !known.contains(id)) {
+            shared.feed.peer(id.to_string(), Some(*inbound));
+        }
+        known = now.into_keys().collect();
+        tokio::select! {
+            _ = net.changed() => {}
+            // A change while we were looking wakes nobody.
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn carries_proof(raw: &[u8]) -> bool {
     Tx::from_bytes(raw).is_ok_and(|t| matches!(t.kind(), TxKind::Module(_)))
 }
@@ -214,6 +240,13 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
             let _slot = slot;
             let (hash, taken) = shared.take(&m.bytes, m.quiet);
             let ours = m.from == net.id();
+            if let Some(h) = hash {
+                if ours {
+                    shared.feed.handed(h, m.told, false);
+                } else if !m.quiet {
+                    shared.feed.came_back(h);
+                }
+            }
             match taken {
                 Taken::Pending { new: true } if !ours => net.relay_tx(&m),
                 // Went round in a circle: the network layer decides.
@@ -303,7 +336,9 @@ async fn housekeeping(
         tick = tick.wrapping_add(1);
         let waiting: Vec<_> = shared.pool().all();
         for e in waiting.iter().filter(|e| !e.quiet).take(200) {
-            let _ = net.repeat_tx(&e.raw);
+            if let Ok(n) = net.repeat_tx(&e.raw) {
+                shared.feed.handed_again(e.hash, n);
+            }
         }
         // Every minute brings a block, payments or not. If none comes,
         // the peers we have may be hiding it.

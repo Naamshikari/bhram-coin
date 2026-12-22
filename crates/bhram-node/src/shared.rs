@@ -50,6 +50,7 @@ pub struct Shared {
     pool: Mutex<Pool>,
     refused: Mutex<LruCache<TxHash, String>>,
     net: OnceLock<Network>,
+    pub feed: crate::events::Feed,
     pub trouble: Mutex<Option<Trouble>>,
     pub voting: Mutex<Voting>,
     pub voter: Option<OwnerCommit>,
@@ -192,6 +193,7 @@ impl Shared {
         genesis: Genesis,
         store: Store,
         voter: Option<OwnerCommit>,
+        feed: bool,
     ) -> Result<Self, OpenError> {
         let ledger = rebuild(&genesis, &store)?;
         Ok(Self {
@@ -203,6 +205,7 @@ impl Shared {
                 NonZeroUsize::new(20_000).unwrap_or(NonZeroUsize::MIN),
             )),
             net: OnceLock::new(),
+            feed: crate::events::Feed::new(feed),
             trouble: Mutex::default(),
             voting: Mutex::default(),
             voter,

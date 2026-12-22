@@ -73,8 +73,13 @@ impl Options {
     }
 }
 
+/// Callers waiting for the next event at the same time, and how long.
+const MAX_WAITING: usize = 16;
+const MAX_WAIT_SECS: u64 = 20;
+
 struct Ctx {
     api: Arc<dyn Api>,
+    waiting: Arc<Semaphore>,
     opts: Options,
     slots: Arc<Semaphore>,
     buckets: Mutex<LruCache<IpAddr, (f64, Instant)>>,
@@ -108,6 +113,9 @@ impl From<ApiError> for Failure {
             ),
         }
     }
+}
+fn no_path() -> Failure {
+    Failure(StatusCode::NOT_FOUND, "NOT_FOUND", "no such path".into())
 }
 fn bad(m: impl Into<String>) -> Failure {
     Failure(StatusCode::BAD_REQUEST, "BAD_REQUEST", m.into())
@@ -299,6 +307,38 @@ async fn fee(State(c): Shared, b: Result<Json<FeeRequest>, JsonRejection>) -> Re
     let b = body(b)?;
     call(&c, move |a| a.fee(b.bytes)).await.map(Json)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listen {
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    wait: u64,
+}
+/// Which payments started here is nobody else's business, so a public
+/// node has no such path at all.
+async fn events(State(c): Shared, q: Result<Query<Listen>, QueryRejection>) -> Reply<Events> {
+    if c.opts.access == Access::Public {
+        return Err(no_path());
+    }
+    let q = q.map_err(|_| bad("after and wait must be whole numbers"))?.0;
+    if q.wait > MAX_WAIT_SECS {
+        return Err(bad(format!("wait must be 0 to {MAX_WAIT_SECS} seconds")));
+    }
+    let now = call(&c, move |a| a.events(q.after)).await?;
+    if q.wait == 0 || now.gap || !now.events.is_empty() {
+        return Ok(Json(now));
+    }
+    let Ok(_place) = c.waiting.try_acquire() else {
+        return Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "too many programs wait for events already".into(),
+        ));
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(q.wait), c.api.event_after(q.after)).await;
+    call(&c, move |a| a.events(q.after)).await.map(Json)
+}
 async fn peers(State(c): Shared) -> Reply<Peers> {
     let mut p = call(&c, |a| a.peers()).await?;
     if c.opts.access == Access::Public {
@@ -446,13 +486,14 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         }));
     let ctx = Arc::new(Ctx {
         api,
+        waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         slots: Arc::new(Semaphore::new(opts.limits.concurrent.max(1))),
         buckets: Mutex::new(LruCache::new(
             NonZeroUsize::new(10_000).unwrap_or(NonZeroUsize::MIN),
         )),
         opts,
     });
-    let missing = || async { Failure(StatusCode::NOT_FOUND, "NOT_FOUND", "no such path".into()) };
+    let missing = || async { no_path() };
     let wrong = || async {
         Failure(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -480,6 +521,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/supply", simple!(supply))
         .route("/v1/epoch", simple!(epoch))
         .route("/v1/peers", get(peers))
+        .route("/v1/events", get(events))
         .route("/v1/tx", post(submit))
         .route("/v1/fee", post(fee))
         .fallback(missing)

@@ -168,6 +168,8 @@ pub struct Message {
     /// [`Network::relay_tx`], but do not show it to anyone or put it in
     /// a block. It comes again, with `false` here, once it is public.
     pub quiet: bool,
+    /// Of a payment our own node made public: how many peers got it.
+    pub told: usize,
     hash: [u8; 32],
     _budget: OwnedSemaphorePermit,
 }
@@ -401,14 +403,15 @@ impl Network {
         self.0.spread(Kind::Tx, tx, None)
     }
     /// Send a payment that starts at this node: quietly first, if that
-    /// is on, so that nobody can tell it came from here.
-    pub fn submit_tx(&self, tx: &[u8]) -> Result<(), NetError> {
+    /// is on, so that nobody can tell it came from here. True if it set
+    /// out on that quiet leg; otherwise it was told to everyone and comes
+    /// back to us as a [`Message`].
+    pub fn submit_tx(&self, tx: &[u8]) -> Result<bool, NetError> {
         if tx.len() > MAX_TX {
             return Err(NetError::TooLarge);
         }
         let tx = Bytes::copy_from_slice(tx);
-        self.0.walk(tx, None);
-        Ok(())
+        Ok(self.0.walk(tx, None))
     }
     pub fn broadcast_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
         self.0.spread(Kind::Consensus, msg, None)
@@ -436,7 +439,7 @@ impl Network {
     /// Pass on a message the node has checked.
     pub fn relay_tx(&self, m: &Message) {
         if m.quiet {
-            self.0.walk(m.bytes.clone(), Some(m.from));
+            let _ = self.0.walk(m.bytes.clone(), Some(m.from));
             return;
         }
         self.0.brought(m);
@@ -532,12 +535,12 @@ impl Shared {
     }
 
     /// One step of a payment's quiet leg.
-    fn walk(&self, tx: Bytes, from: Option<PeerId>) {
+    fn walk(&self, tx: Bytes, from: Option<PeerId>) -> bool {
         let hash = hash_of(Kind::Tx, &tx);
         let walked = {
             let mut s = self.lock();
             if s.seen.contains(&hash) {
-                return; // already public
+                return false; // already public
             }
             let outbound: Vec<PeerId> = s
                 .peers
@@ -562,18 +565,20 @@ impl Shared {
         if !walked {
             self.shout(tx);
         }
+        walked
     }
     /// Tell everyone, and our own node, that a payment is public.
     fn shout(&self, tx: Bytes) {
         let hash = hash_of(Kind::Tx, &tx);
         self.lock().stem.told(&hash);
-        let _ = self.spread(Kind::Tx, &tx, None);
+        let told = self.spread(Kind::Tx, &tx, None).unwrap_or(0);
         let cost = u32::try_from(tx.len().max(MIN_COST)).unwrap_or(u32::MAX);
         if let Ok(budget) = self.own_budget.clone().try_acquire_many_owned(cost) {
             let _ = self.txs.try_send(Message {
                 from: self.me,
                 bytes: tx,
                 quiet: false,
+                told,
                 hash,
                 _budget: budget,
             });
@@ -1156,6 +1161,7 @@ async fn read_stream(
                         from,
                         bytes,
                         quiet: true,
+                        told: 0,
                         hash,
                         _budget: permit,
                     };
@@ -1182,6 +1188,7 @@ async fn read_stream(
                         from,
                         bytes,
                         quiet: false,
+                        told: 0,
                         hash,
                         _budget: permit,
                     };
@@ -1230,6 +1237,8 @@ fn lan(net: &Arc<Shared>, endpoint: &iroh::Endpoint, tag: &str) {
     let service = format!("bhram-{tag}");
     let found = MdnsAddressLookup::builder()
         .service_name(service)
+        // Who takes no calls should not invite any.
+        .advertise(net.cfg.max_inbound > 0)
         .build(net.me);
     let mdns = match found {
         Ok(m) => m,

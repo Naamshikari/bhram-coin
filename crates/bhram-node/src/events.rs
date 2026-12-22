@@ -11,8 +11,9 @@ use bhram_rpc::{Event, EventKind, Events, Micro};
 use lru::LruCache;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+use tokio::sync::watch;
 
 const KEEP: usize = 2_000;
 const OWN: usize = 1_000;
@@ -20,11 +21,20 @@ const OWN: usize = 1_000;
 /// likes; this many are enough for ten honest ones.
 const MOST_VOTES: usize = 2 * 10 * bhram_core::params::MAX_VALIDATORS;
 
+/// A payment handed in here.
+struct Own {
+    since: Instant,
+    /// Every peer was told, not only the first on the quiet leg.
+    told: bool,
+}
 struct Inner {
-    /// Number of the next event, from 1.
+    /// Number of the first event since the start: the time of the start,
+    /// so that numbers go on growing over restarts.
+    first: u64,
+    /// Number of the next event.
     next: u64,
     ring: VecDeque<Event>,
-    own: LruCache<TxHash, Instant>,
+    own: LruCache<TxHash, Own>,
     /// Votes of the height being decided.
     height: u64,
     round: u32,
@@ -36,7 +46,8 @@ pub struct Feed {
     /// Off on a public node: then nothing is even remembered.
     on: bool,
     inner: Mutex<Inner>,
-    news: Condvar,
+    /// Number of the newest event; the largest number when closing.
+    last: watch::Sender<u64>,
 }
 
 fn name(prevote: bool) -> String {
@@ -45,10 +56,12 @@ fn name(prevote: bool) -> String {
 
 impl Feed {
     pub fn new(on: bool) -> Self {
+        let first = crate::api::now_ms().max(1);
         Self {
             on,
             inner: Mutex::new(Inner {
-                next: 1,
+                first,
+                next: first,
                 ring: VecDeque::new(),
                 own: LruCache::new(NonZeroUsize::new(OWN).unwrap_or(NonZeroUsize::MIN)),
                 height: 0,
@@ -57,7 +70,7 @@ impl Feed {
                 sums: BTreeMap::new(),
                 passed: HashSet::new(),
             }),
-            news: Condvar::new(),
+            last: watch::Sender::new(0),
         }
     }
     fn lock(&self) -> Option<MutexGuard<'_, Inner>> {
@@ -65,24 +78,53 @@ impl Feed {
             .then(|| self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    pub fn on(&self) -> bool {
+        self.on
+    }
+    pub fn last(&self) -> watch::Receiver<u64> {
+        self.last.subscribe()
+    }
+    /// Let go everyone who waits.
+    pub fn close(&self) {
+        self.last.send_replace(u64::MAX);
+    }
+    fn told(&self, i: &Inner) {
+        self.last.send_if_modified(|n| {
+            let newest = i.next.saturating_sub(1);
+            let news = newest > *n;
+            *n = newest.max(*n);
+            news
+        });
+    }
+
     /// Handed in through this node's API.
     pub fn own(&self, tx: TxHash) {
         if let Some(mut i) = self.lock() {
             if !i.own.contains(&tx) {
-                i.own.put(tx, Instant::now());
+                i.own.put(tx, Own { since: Instant::now(), told: false });
             }
         }
     }
     /// `peers` of them took it into their queue just now.
     pub fn handed(&self, tx: TxHash, peers: usize, quiet: bool) {
         let Some(mut i) = self.lock() else { return };
-        if peers > 0 && i.own.contains(&tx) {
+        let Some(own) = i.own.get_mut(&tx).filter(|_| peers > 0) else {
+            return;
+        };
+        own.told |= !quiet;
             i.push(EventKind::TxHanded {
                 tx: tx.to_string(),
                 peers: u32::try_from(peers).unwrap_or(u32::MAX),
                 quiet,
             });
-            self.news.notify_all();
+            self.told(&i);
+    }
+    /// A repeat, in case something was lost. Worth showing only if no
+    /// peer had been told: nobody was connected then.
+    pub fn handed_again(&self, tx: TxHash, peers: usize) {
+        let waits = self.lock().is_some_and(|i| i.own.peek(&tx).is_some_and(|o| !o.told));
+        if waits {
+            self.handed(tx, peers, false);
         }
     }
     /// Another peer brought it.
@@ -90,7 +132,7 @@ impl Feed {
         let Some(mut i) = self.lock() else { return };
         if i.own.contains(&tx) {
             i.push(EventKind::TxSeenBack { tx: tx.to_string() });
-            self.news.notify_all();
+            self.told(&i);
         }
     }
 
@@ -106,7 +148,7 @@ impl Feed {
             block: block.hash().to_string(),
             txs,
         });
-        self.news.notify_all();
+        self.told(&i);
     }
 
     /// A vote whose signature is good. `set` decides its height.
@@ -150,7 +192,7 @@ impl Feed {
                 });
             }
         }
-        self.news.notify_all();
+        self.told(&i);
     }
 
     /// Where this node itself stands; not what a single vote claims.
@@ -162,7 +204,7 @@ impl Feed {
                 i.push(EventKind::RoundFailed { height, round });
             }
             i.round = round;
-            self.news.notify_all();
+            self.told(&i);
         }
     }
 
@@ -171,7 +213,7 @@ impl Feed {
         let txs = i.own_in(block);
         // Of the one that waited longest.
         let waited: Vec<Instant> =
-            block.txs.iter().filter_map(|t| i.own.pop(&t.hash())).collect();
+            block.txs.iter().filter_map(|t| i.own.pop(&t.hash())).map(|o| o.since).collect();
         let took_ms = waited
             .iter()
             .min()
@@ -183,7 +225,7 @@ impl Feed {
             txs,
             took_ms,
         });
-        self.news.notify_all();
+        self.told(&i);
     }
     /// `inbound` for one that came, `None` for one that left.
     pub fn peer(&self, id: String, inbound: Option<bool>) {
@@ -192,33 +234,22 @@ impl Feed {
             Some(inbound) => EventKind::PeerJoined { id, inbound },
             None => EventKind::PeerLeft { id },
         });
-        self.news.notify_all();
+        self.told(&i);
     }
 
-    /// Everything after number `after`; waits up to `wait` for the first.
-    /// `None` on a public node.
-    pub fn read(&self, after: u64, wait: Duration) -> Option<Events> {
-        let end = Instant::now().checked_add(wait);
-        let mut i = self.lock()?;
-        loop {
-            // A number from before a restart: from the beginning.
-            let from = if after >= i.next { 0 } else { after };
-            let oldest = i.ring.front().map_or(i.next, |e| e.seq);
-            let events: Vec<Event> = i.ring.iter().filter(|e| e.seq > from).cloned().collect();
-            let left = end.map_or(Duration::ZERO, |e| e.saturating_duration_since(Instant::now()));
-            if !events.is_empty() || left.is_zero() {
-                return Some(Events {
-                    next: i.next.saturating_sub(1),
-                    gap: from != after || oldest > from.saturating_add(1),
-                    events,
-                });
-            }
-            i = self
-                .news
-                .wait_timeout(i, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+    /// Everything after number `after`. `None` on a public node.
+    pub fn read(&self, after: u64) -> Option<Events> {
+        let i = self.lock()?;
+        // 0 asks for everything there is. A number that was not given
+        // yet comes from before the clock was put back.
+        let ahead = after >= i.next;
+        let from = if ahead || after == 0 { i.first.saturating_sub(1) } else { after };
+        let oldest = i.ring.front().map_or(i.next, |e| e.seq);
+        Some(Events {
+            next: i.next.saturating_sub(1),
+            gap: ahead || oldest > from.saturating_add(1),
+            events: i.ring.iter().filter(|e| e.seq > from).cloned().collect(),
+        })
     }
 }
 
@@ -247,5 +278,115 @@ impl Inner {
     fn own_in(&self, block: &Block) -> Vec<String> {
         let ids = block.txs.iter().map(|t| t.hash());
         ids.filter(|h| self.own.contains(h)).map(|h| h.to_string()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bhram_core::*;
+    use bhram_ledger::{Genesis, GenesisValidator};
+
+    fn kinds(f: &Feed, after: u64) -> Vec<EventKind> {
+        f.read(after).unwrap().events.into_iter().map(|e| e.what).collect()
+    }
+
+    #[test]
+    fn only_own_payments_are_named_and_a_public_node_keeps_nothing() {
+        let f = Feed::new(true);
+        let (mine, other) = (TxHash([1; 32]), TxHash([2; 32]));
+        f.own(mine);
+        f.handed(other, 3, false);
+        f.came_back(other);
+        f.handed(mine, 0, false);
+        assert!(kinds(&f, 0).is_empty());
+        // Offline at first; the first repeat that reaches someone counts.
+        f.handed_again(mine, 0);
+        f.handed_again(mine, 2);
+        f.handed_again(mine, 2);
+        f.came_back(mine);
+        let tx = mine.to_string();
+        assert_eq!(
+            kinds(&f, 0),
+            [
+                EventKind::TxHanded { tx: tx.clone(), peers: 2, quiet: false },
+                EventKind::TxSeenBack { tx },
+            ]
+        );
+        let f = Feed::new(false);
+        f.own(mine);
+        f.handed(mine, 1, true);
+        assert_eq!(f.read(0), None);
+    }
+
+    #[test]
+    fn numbers_go_on_and_gaps_are_admitted() {
+        let f = Feed::new(true);
+        let first = f.read(0).unwrap();
+        assert!(!first.gap && first.events.is_empty());
+        let mut news = f.last();
+        f.peer("a".into(), Some(true));
+        assert!(*news.borrow_and_update() > first.next);
+        let r = f.read(first.next).unwrap();
+        assert!(!r.gap && r.events.len() == 1 && r.next == first.next + 1);
+        assert!(f.read(r.next).unwrap().events.is_empty());
+        assert!(f.read(r.next + 1).unwrap().gap, "never given");
+        assert!(f.read(first.next - 1).unwrap().gap, "from before the start");
+        for _ in 0..KEEP {
+            f.peer("a".into(), None);
+        }
+        let r = f.read(first.next).unwrap();
+        assert!(r.gap && r.events.len() == KEEP);
+        assert!(f.read(0).unwrap().gap);
+    }
+
+    /// Four equal validators: three votes for one block are enough.
+    #[test]
+    fn votes_count_once_and_two_thirds_are_told_once() {
+        let keys: Vec<_> =
+            (1..=4u8).map(|k| KeyPair::from_seed(&[k; 32], KeyRole::Validator).unwrap()).collect();
+        let g = Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: 3_600_000,
+            validators: keys
+                .iter()
+                .map(|k| GenesisValidator {
+                    keys: k.public().clone(),
+                    chain: LeaderChain { number: 0, first_height: 1, end: Hash32(k.commit().0) },
+                    owner: k.commit(),
+                })
+                .collect(),
+            modules: crate::modules::versions(),
+            zone: None,
+            outside: 0,
+        };
+        let set = crate::modules::new_ledger(&g).unwrap().validators_at(1).unwrap();
+        let vote = |k: usize, kind, round, block| {
+            Vote::sign(&keys[k], &g.hash(), kind, 1, round, block, None).unwrap()
+        };
+        let block = Some(BlockHash([9; 32]));
+        let f = Feed::new(true);
+        f.round(1, 0);
+        for k in [0, 1, 1, 2, 3] {
+            f.vote(&vote(k, VoteKind::Prevote, 0, block), &set);
+        }
+        for k in 0..4 {
+            f.vote(&vote(k, VoteKind::Precommit, 0, None), &set);
+        }
+        f.round(1, 1);
+        f.round(1, 1);
+        let seen = kinds(&f, 0);
+        let votes = seen.iter().filter(|e| matches!(e, EventKind::Vote { .. })).count();
+        assert_eq!(votes, 8);
+        assert!(matches!(&seen[3], EventKind::Quorum { step, weight, needed, .. }
+            if step == "prevote" && weight >= needed));
+        let told = seen.iter().filter(|e| matches!(e, EventKind::Quorum { .. })).count();
+        assert_eq!(told, 1, "votes for no block decide nothing");
+        assert_eq!(seen.last(), Some(&EventKind::RoundFailed { height: 1, round: 0 }));
+        assert_eq!(seen.len(), 10);
+        // The next height starts fresh; the past one is over.
+        f.round(2, 0);
+        f.vote(&vote(0, VoteKind::Prevote, 5, block), &set);
+        assert_eq!(kinds(&f, 0).len(), 10);
     }
 }

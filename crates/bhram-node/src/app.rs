@@ -242,6 +242,7 @@ impl App for NodeApp {
         self.ledger = next;
         self.ready.clear();
         self.shared.became_final(block, &self.ledger);
+        self.shared.feed.finished(block, commit.map(|c| c.round));
         Ok(())
     }
     fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {

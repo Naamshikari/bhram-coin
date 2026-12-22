@@ -5,6 +5,9 @@
 //! no password to leak and nothing for a web page to abuse.
 #![forbid(unsafe_code)]
 
+use std::future::Future;
+use std::pin::Pin;
+
 mod types;
 pub use types::*;
 
@@ -62,4 +65,8 @@ pub trait Api: Send + Sync + 'static {
     /// The same bytes always give the same answer.
     fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted>;
     fn fee(&self, bytes: Option<u32>) -> ApiResult<Fee>;
+    /// What happened after event number `after`; does not wait.
+    fn events(&self, after: u64) -> ApiResult<Events>;
+    /// Resolves once there is an event after that number.
+    fn event_after(&self, after: u64) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }

@@ -9,6 +9,7 @@ mod client;
 mod config;
 mod core;
 mod devnet;
+mod events;
 mod keys;
 mod modules;
 mod node;

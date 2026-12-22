@@ -6,6 +6,8 @@ use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
 use bhram_rpc::*;
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -661,6 +663,10 @@ impl Api for NodeApi {
 
     fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted> {
         let s = &self.0;
+        // Before it can come up in a block.
+        if let (true, Ok(tx)) = (s.feed.on(), bhram_core::Tx::from_bytes(&raw)) {
+            s.feed.own(tx.hash());
+        }
         let (hash, taken) = s.take(&raw, true);
         let Some(hash) = hash else {
             return Err(ApiError::Bad(match taken {
@@ -679,13 +685,13 @@ impl Api for NodeApi {
                 // Sent again: the first try may have been lost.
                 let quiet = s.pool().get(&hash).is_none_or(|e| e.quiet);
                 if let Some(net) = s.net() {
-                    let sent = if new || quiet {
-                        net.submit_tx(&raw)
+                    if new || quiet {
+                        if net.submit_tx(&raw).map_err(broken)? {
+                            s.feed.handed(hash, 1, true);
+                        }
                     } else {
-                        net.repeat_tx(&raw).map(|_| ())
-                    };
-                    if let Err(e) = sent {
-                        return Err(broken(e));
+                        let n = net.repeat_tx(&raw).map_err(broken)?;
+                        s.feed.handed(hash, n, false);
                     }
                 }
                 answer(TxState::Pending, None, None)
@@ -706,6 +712,17 @@ impl Api for NodeApi {
                     "too many payments are waiting; raise the fee or try again later".into(),
                 ))
             }
+        })
+    }
+
+    fn events(&self, after: u64) -> ApiResult<Events> {
+        self.0.feed.read(after).ok_or(ApiError::NotFound("event feed"))
+    }
+    fn event_after(&self, after: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let mut last = self.0.feed.last();
+        Box::pin(async move {
+            // Closed means the node is stopping: answer at once.
+            let _ = last.wait_for(|n| *n > after).await;
         })
     }
 
