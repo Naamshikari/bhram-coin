@@ -109,7 +109,7 @@ fn a_half_cannot_be_reused_with_another_partner_key() {
     let mixed = PublicKeys::wallet(
         a.public().ed25519(),
         b.public().ml_dsa().try_into().unwrap(),
-        *a.public().backup().unwrap(),
+        *a.public().backup(),
     )
     .unwrap();
     let d = [3; 32];
@@ -171,7 +171,7 @@ fn weak_and_non_canonical_ed25519_keys_are_refused() {
             Err(CoreError::BadPublicKey),
             "{bad:02x?}"
         );
-        assert!(PublicKeys::validator(&bad, &ml65).is_err());
+        assert!(PublicKeys::validator(&bad, &ml65, backup).is_err());
     }
 }
 
@@ -250,7 +250,11 @@ fn payload_signers_are_required() {
             validator: val.commit(),
             owner: owner.commit(),
             amount: amt(10),
-            lottery_key: val.lottery_key(),
+            chain: LeaderChain {
+                number: 0,
+                first_height: 1,
+                end: Hash32([9; 32]),
+            },
         },
         vec![input(1)],
         vec![],
@@ -315,7 +319,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (12..32).chain(64..=255u8) {
+    for k in (16..32).chain(64..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -548,7 +552,7 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
-        lottery: val(1).lottery_prove(&[0; 32]).unwrap(),
+        reveal: Hash32([4; 32]),
         outside: None,
     };
     let block = Block {

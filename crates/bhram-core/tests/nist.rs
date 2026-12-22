@@ -85,7 +85,7 @@ fn another_implementation_accepts_the_backup_signature() {
     use bhram_core::{BackupKeyPair, Encode, NETWORK_ID};
     use fips205::slh_dsa_sha2_256s::PublicKey;
     use fips205::traits::{SerDes, Verifier};
-    let key = BackupKeyPair::from_seed(&[1; 32]).unwrap();
+    let key = BackupKeyPair::from_seed(&[1; 32], bhram_core::KeyRole::Wallet).unwrap();
     let sig = key.sign(&[7; 32]).unwrap().to_bytes();
     let sig: [u8; 29_792] = sig.try_into().unwrap();
     let public = PublicKey::try_from_bytes(key.public().0).unwrap();
