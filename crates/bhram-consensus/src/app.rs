@@ -80,6 +80,21 @@ impl KeySigner {
             validator: self.key.commit(),
             chain: *self.chain(number, first).public(),
         };
+        self.free_tx(ledger, payload)
+    }
+    /// The catch-up to send now, if this validator has not led for so
+    /// long that its next element would soon be too far from its last.
+    pub fn catch_up(&self, ledger: &Ledger) -> Option<Tx> {
+        let (chain, height) = ledger.catch_up_due(&self.key.commit())?;
+        let secret = self.chain(chain.number, chain.first_height);
+        let payload = Payload::ChainCatchUp {
+            validator: self.key.commit(),
+            height,
+            value: secret.reveal(height).ok()?,
+        };
+        self.free_tx(ledger, payload)
+    }
+    fn free_tx(&self, ledger: &Ledger, payload: Payload) -> Option<Tx> {
         let genesis = ledger.genesis_hash();
         let mut tx = Tx::new(genesis, payload, vec![], vec![], Amount::ZERO, 0);
         tx.sign(&self.key).ok()?;
