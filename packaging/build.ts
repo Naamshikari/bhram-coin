@@ -18,7 +18,7 @@ const arg = (name: string): string | undefined => {
 };
 const run = (cmd: string, args: string[], cwd = root): void => {
   console.log(`> ${cmd} ${args.join(" ")}`);
-  execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd === "npx" });
+  execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
 };
 const host = /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
 if (!host) throw new Error("rustc did not say which system this is");
@@ -84,4 +84,7 @@ const sums = files.map((p) => {
   console.log(`${hash}  ${basename(p)}  ${(statSync(p).size / 1e6).toFixed(1)} MB`);
   return `${hash}  ${basename(p)}\n`;
 });
+// What the system will say about it, and what to do then.
+const note = { win32: "windows", darwin: "macos" }[process.platform as string] ?? "linux";
+copyFileSync(join(root, `packaging/notes/${note}.txt`), join(dist, `READ-ME-FIRST-${note}.txt`));
 writeFileSync(join(dist, `SHA256SUMS-${process.platform}-${process.arch}.txt`), sums.join(""));

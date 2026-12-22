@@ -43,7 +43,27 @@
     "license": "MIT OR Apache-2.0",
     "shortDescription": "Wallet and node for the BHRAM network",
     "longDescription": "BHRAM keeps your coins on your own computer and helps run a peer-to-peer network with a fixed supply.",
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "languages": [
+          "English"
+        ],
+        "customLanguageFiles": {
+          "English": "../../../packaging/windows/English.nsh"
+        },
+        "installerHooks": "../../../packaging/windows/hooks.nsh"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
   },
   "plugins": {
     "updater": {

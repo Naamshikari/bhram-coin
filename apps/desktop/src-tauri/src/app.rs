@@ -416,6 +416,9 @@ pub fn ask<T: Send + 'static>(
 }
 
 
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod network_tests;
 #[cfg(all(test, unix))]
 impl Core {
     fn genesis_for_tests(&self) -> bhram_core::GenesisHash {

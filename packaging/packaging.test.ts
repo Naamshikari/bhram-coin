@@ -9,8 +9,9 @@ import { latest } from "./latest.ts";
 import { overlay } from "./overlay.ts";
 
 test("without keys: no updates, no signing, and it still builds", () => {
-  assert.deepEqual(overlay({}), { bundle: { externalBin: ["binaries/bhram"] } });
-  assert.deepEqual(overlay({ BHRAM_UPDATE_URL: " " }), { bundle: { externalBin: ["binaries/bhram"] } });
+  const plain = { bundle: { externalBin: ["binaries/bhram"], macOS: { signingIdentity: "-" } } };
+  assert.deepEqual(overlay({}), plain);
+  assert.deepEqual(overlay({ BHRAM_UPDATE_URL: " " }), plain);
 });
 
 test("half a set of keys stops the build", () => {
@@ -23,6 +24,20 @@ test("with keys: signed updates", () => {
   const o = overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "https://x/latest.json", TAURI_SIGNING_PRIVATE_KEY: "s", BHRAM_WINDOWS_THUMBPRINT: "AB" });
   assert.equal((o["bundle"] as Record<string, unknown>)["createUpdaterArtifacts"], true);
   assert.ok(!JSON.stringify(o).includes('"s"'), "the private key never reaches a file");
+});
+
+test("the Windows installer asks for no administrator and never deletes a wallet", () => {
+  const read = (p: string): string => readFileSync(new URL(p, import.meta.url), "utf8");
+  const c = JSON.parse(read("../apps/desktop/src-tauri/tauri.conf.json")) as { bundle: { windows: { nsis: Record<string, string> } } };
+  assert.equal(c.bundle.windows.nsis["installMode"], "currentUser");
+  const hooks = read("windows/hooks.nsh").split("\n").filter((l) => !l.trim().startsWith(";"));
+  const gone = hooks.filter((l) => /RmDir|Delete /i.test(l)).map((l) => l.trim());
+  assert.ok(gone.length > 4);
+  for (const l of gone) assert.doesNotMatch(l, /\*|wallet|\.bhram|guard|phone/, l);
+  // The whole folder is only removed when it is empty.
+  assert.ok(gone.includes('RmDir "$LOCALAPPDATA\\${BUNDLEID}"'));
+  assert.ok(!gone.includes('RmDir /r "$LOCALAPPDATA\\${BUNDLEID}"'));
+  assert.ok(hooks.some((l) => l.includes("StrCpy $DeleteAppDataCheckboxState 0")));
 });
 
 test("the update file needs a signature for every installer", () => {

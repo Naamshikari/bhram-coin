@@ -27,7 +27,10 @@ export function overlay(env: Env, genesis = false): Record<string, unknown> {
       timestampUrl: env["BHRAM_TIMESTAMP_URL"] ?? "http://timestamp.digicert.com" };
   }
   // The bundler itself reads the Apple values from the environment.
-  all("macOS signing", ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY"]);
+  // Without them the app gets a signature that names nobody: Apple's
+  // processors refuse to start a program that has none at all.
+  const signed = all("macOS signing", ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY"]);
+  if (!signed) bundle["macOS"] = { signingIdentity: "-" };
   all("macOS notarisation", ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"]);
   return out;
 }

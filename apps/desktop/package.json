@@ -12,7 +12,7 @@
     "check": "tsc --noEmit",
     "build": "node scripts/build.ts",
     "preview": "node scripts/build.ts --mock --serve 4173",
-    "test": "node --test 'tests/*.test.ts'",
+    "test": "node --test \"tests/*.test.ts\"",
     "shots": "node scripts/shots.ts",
     "tauri": "tauri"
   },
