@@ -98,21 +98,22 @@ fn fees_split_50_10_40() {
 }
 
 #[test]
-fn every_bond_opens_a_seventh_of_the_pool() {
+fn small_set_gets_a_tenth_and_seven_bonds_get_the_pool() {
     let mut c = Chain::new(1, EPOCH);
     let expect = |c: &Chain| {
         emission::epoch_pool(c.ledger.supply().issued, EPOCH, 0)
             .unwrap()
             .0
     };
-    // Founding validators without a bond open nothing.
+    // One founding validator without a bond: a tenth, and the duty
+    // fifth of it stays unissued because nobody answered.
     let pool = expect(&c);
     while c.ledger.epoch() == 0 {
         c.beat();
     }
     let e = c.last_receipt.clone().unwrap().epoch.unwrap();
     assert_eq!(e.pool, pool);
-    assert_eq!(e.issued, 0);
+    assert_eq!(e.issued, pool / 10 - pool / 10 / 5);
 
     for i in 0..7 {
         let (w, v) = (key(4, i), key(5, i));
@@ -125,14 +126,9 @@ fn every_bond_opens_a_seventh_of_the_pool() {
         let tx = c.bond(&w, &v, bhram(1000));
         c.block(MIN_BLOCK_MS, &[tx]);
         c.signers.push(v);
-        // One epoch to join, one to be paid for.
-        let now = c.ledger.epoch();
-        c.until_epoch(now + 2);
-        let e = c.last_receipt.clone().unwrap().epoch.unwrap();
-        // The duty fifth stays unissued because nobody answered.
-        let part = (e.pool as u128 * (i as u128 + 1) / 7) as u64;
-        assert_eq!(e.issued, part - part / 5, "{} bonds", i + 1);
     }
+    let e0 = c.ledger.epoch();
+    c.until_epoch(e0 + 1);
     let set = c.ledger.validators_at(c.ledger.height() + 1).unwrap();
     assert_eq!(
         set.members().len(),
@@ -140,6 +136,12 @@ fn every_bond_opens_a_seventh_of_the_pool() {
         "founding seat without a bond is gone"
     );
     assert_eq!(set.quorum(), 2 * 7_000_000_000 / 3 + 1);
+    c.until_epoch(e0 + 2);
+    let e = c.last_receipt.clone().unwrap().epoch.unwrap();
+    assert!(
+        e.issued > e.pool * 79 / 100 && e.issued <= e.pool * 80 / 100,
+        "80% of the full pool"
+    );
 }
 
 #[test]
@@ -475,8 +477,7 @@ fn validators_silent_for_a_day_of_epochs_leave_without_loss_and_can_return() {
 
 #[test]
 fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
-    // With no bond at all nothing would be paid.
-    let (mut c, _, _) = with_bonded();
+    let mut c = Chain::new(1, EPOCH);
     let (a, b) = (key(3, 0), key(3, 1));
     c.fund(&a, 4);
     c.fund(&b, 2);
@@ -514,8 +515,7 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
         c.ledger.challenge(&ia).is_none(),
         "active from the next epoch"
     );
-    let now = c.ledger.epoch();
-    c.until_epoch(now + 1);
+    c.until_epoch(1);
     let ta = c.duty(&a, ia).unwrap();
     let tb = c.duty(&b, ib).unwrap();
     // The same bytes under another stake, even for the same piece.
@@ -536,7 +536,7 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
     c.block(MIN_BLOCK_MS, &[ta, tb]);
     let again = c.duty(&a, ia).unwrap();
     assert_eq!(c.why(&again), Error::Duty("already answered"));
-    while c.ledger.epoch() == now + 1 {
+    while c.ledger.epoch() == 1 {
         c.beat();
     }
     let e = c.last_receipt.clone().unwrap().epoch.unwrap();
@@ -547,7 +547,7 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
         .map(|p| (p.note.owner, p.note.value.micro()))
         .collect();
     let of = |k: &KeyPair| duty.iter().find(|d| d.0 == k.commit()).unwrap().1;
-    assert_eq!(of(&a) + of(&b), e.pool / 7 / 5, "one bond");
+    assert_eq!(of(&a) + of(&b), e.pool / 10 / 5);
     assert!(of(&a).abs_diff(3 * of(&b)) <= 3);
     // An answer from an earlier epoch is worthless.
     assert_eq!(c.why(&again), Error::Duty("wrong epoch"));
@@ -610,72 +610,6 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     other.sort();
     other.dedup();
     assert_eq!(other.len(), 6);
-}
-
-#[test]
-fn any_old_block_is_provable_from_the_newest_header() {
-    let mut c = Chain::new(4, EPOCH);
-    let a = key(3, 0);
-    c.fund(&a, 2);
-    c.until_epoch(3);
-    c.beat();
-    let head = c.blocks.last().unwrap().0.header.clone();
-    let hash = |h: u64| c.blocks[h as usize - 1].0.hash();
-    let mut proved = 0;
-    for h in 1..=c.ledger.height() {
-        let Some(e) = c.ledger.epoch_of(h) else {
-            // Only the running epoch: linked by headers instead.
-            assert!(c.ledger.height() - h < 10);
-            continue;
-        };
-        let hashes: Vec<_> = (e.first_height..e.first_height + e.blocks)
-            .map(hash)
-            .collect();
-        let p = c.ledger.prove_block(h, &hashes).unwrap();
-        assert_eq!(p.verify(&head.state_root), Ok(hash(h)));
-        proved += 1;
-        if h == 2 {
-            let bytes = p.to_bytes();
-            assert!(bytes.len() < 2_500, "{}", bytes.len());
-            for i in 0..bytes.len() {
-                let mut bad = bytes.clone();
-                bad[i] ^= 1 << (i % 8);
-                if let Ok(p) = BlockProof::from_bytes(&bad) {
-                    assert!(p.verify(&head.state_root).is_err(), "byte {i}");
-                }
-            }
-            let mut wrong = hashes.clone();
-            wrong.swap(0, 1);
-            assert!(c.ledger.prove_block(h, &wrong).is_none());
-        }
-    }
-    assert!(proved > 10);
-}
-
-#[test]
-fn a_run_of_headers_needs_one_commit() {
-    let mut c = Chain::new(4, EPOCH);
-    for _ in 0..12 {
-        c.beat();
-    }
-    let set = c.ledger.validators_at(c.ledger.height()).unwrap();
-    let heads: Vec<_> = c.blocks.iter().map(|b| b.0.header.clone()).collect();
-    let commit = &c.blocks.last().unwrap().1;
-    let ok = |h: &[BlockHeader], k: &Commit| verify_headers(&c.net(), &set, k, h).is_ok();
-    assert!(ok(&heads, commit));
-    assert!(ok(&heads[5..], commit));
-    assert!(ok(&heads[11..], commit));
-    assert!(!ok(&[], commit));
-    assert!(!ok(&heads[..11], commit), "commit of another block");
-    let mut gap = heads.clone();
-    gap.remove(4);
-    assert!(!ok(&gap, commit));
-    let mut changed = heads.clone();
-    changed[3].time_ms += 1;
-    assert!(!ok(&changed, commit));
-    let mut few = commit.clone();
-    few.sigs.truncate(2);
-    assert!(!ok(&heads, &few));
 }
 
 #[test]

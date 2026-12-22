@@ -17,11 +17,6 @@ impl Ledger {
         if tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
         }
-        if self.genesis.zone.is_some()
-            && !matches!(tx.payload, Payload::Transfer | Payload::Module { .. })
-        {
-            return Err(Error::NotInAZone);
-        }
         let signers = tx.signer_commits();
         let spent = self.consume(tx)?;
         if let Payload::Evidence(pair) = &tx.payload {
@@ -276,19 +271,8 @@ impl Ledger {
     /// by `check_shape`). Nothing else counts. The genesis hash is
     /// inside every vote signature, so votes of another chain fail.
     fn evidence(&mut self, a: &Vote, b: &Vote) -> Result<()> {
-        let (name, _, keys) = self.precheck_evidence(a)?;
+        let (name, mut v, keys) = self.precheck_evidence(a)?;
         Vote::verify_conflict(a, b, &self.genesis_hash, &keys)?;
-        self.slash(&name)?;
-        self.evidence_block = self.evidence_block.saturating_add(1);
-        Ok(())
-    }
-
-    pub(crate) fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
-        let mut v = self
-            .validators
-            .get(name)
-            .cloned()
-            .ok_or(Error::UnknownValidator)?;
         // The bond and every release that has not been paid out yet.
         let mut lost = v.bond;
         for u in &v.unbonding {
@@ -298,9 +282,10 @@ impl Ledger {
         v.bond = 0;
         v.unbonding.clear();
         v.banned = true;
-        self.validators.insert(*name, v);
+        self.validators.insert(name, v);
         self.totals.bonded = sub(self.totals.bonded, lost, "bonded")?;
         self.totals.burned = add(self.totals.burned, lost)?;
+        self.evidence_block = self.evidence_block.saturating_add(1);
         Ok(())
     }
 

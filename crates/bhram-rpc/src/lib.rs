@@ -48,7 +48,6 @@ pub trait Api: Send + Sync + 'static {
     fn validators(&self, height: Option<u64>) -> ApiResult<Validators>;
     fn positions(&self, address: &str) -> ApiResult<Positions>;
     fn note_proof(&self, id: [u8; 32]) -> ApiResult<NoteProof>;
-    fn block_proof(&self, height: u64) -> ApiResult<BlockProof>;
     fn module_proof(&self, module: u8, key: [u8; 32]) -> ApiResult<ModuleProof>;
     fn offline_account(&self, address: &str) -> ApiResult<OfflineAccount>;
     /// `after` is a key from an earlier answer.

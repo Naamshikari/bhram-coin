@@ -33,8 +33,6 @@ pub enum Error {
     Faucet(&'static str),
     /// A faucet claim whose predecessor is not in a block yet.
     EarlierClaimMissing,
-    /// This kind belongs on the main network.
-    NotInAZone,
     Block(&'static str),
     Commit(&'static str),
     StateRootMismatch,
@@ -88,7 +86,6 @@ impl fmt::Display for Error {
             Error::AlreadyLeaving => f.write_str("already on its way out"),
             Error::Evidence(w) => write!(f, "evidence refused: {w}"),
             Error::Duty(w) => write!(f, "duty answer refused: {w}"),
-            Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),
             Error::Block(w) => write!(f, "block refused: {w}"),

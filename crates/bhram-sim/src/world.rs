@@ -277,7 +277,6 @@ impl<'a> World<'a> {
                 })
                 .collect(),
             modules: vec![],
-            zone: None,
         };
         let mut nodes = Vec::new();
         for i in 0..plan.n + plan.joiners + plan.followers {
@@ -322,9 +321,7 @@ impl<'a> World<'a> {
             twin += u32::from(two);
             nodes[i].sees = (0..n)
                 .map(|j| {
-                    !two || nodes[j].key.is_none()
-                        || (j as u32 + twin).is_multiple_of(2)
-                        || r.chance(30)
+                    !two || nodes[j].key.is_none() || (j as u32 + twin) % 2 == 0 || r.chance(30)
                 })
                 .collect();
         }
@@ -390,7 +387,8 @@ impl<'a> World<'a> {
             .copied()
             .filter(|i| self.nodes[*i].key.is_some())
             .collect();
-        for i in voters.into_iter().take(self.plan.restores) {
+        for k in 0..self.plan.restores.min(voters.len()) {
+            let i = voters[k];
             let copy = self.r.between(500, end * 2 / 3);
             let t = self.r.between(copy + 1_000, end);
             self.at(copy, Event::Backup(i));

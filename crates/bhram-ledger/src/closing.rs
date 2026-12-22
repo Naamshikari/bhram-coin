@@ -2,9 +2,8 @@
 //! choose who votes in the new one.
 
 use crate::duty::{epoch_root, EpochRecord};
-use crate::emission::{epoch_pool, open_part, share, split};
+use crate::emission::{epoch_pool, share, split};
 use crate::error::Result;
-use crate::light::hashes_root;
 use crate::params::*;
 use crate::state::{add, sub, EpochSummary, Ledger, Payout, PayoutReason, Validator};
 use crate::table::Table;
@@ -27,14 +26,12 @@ impl Ledger {
             first_height: self.epoch_first,
             blocks: self.epoch_bodies.len() as u64,
             root: epoch_root(&self.epoch_bodies),
-            hashes: hashes_root(&self.epoch_hashes),
         };
         if record.blocks > 0 {
-            self.epoch_table.insert(record.key(), record);
+            self.epochs_sum = record.chain(&self.epochs_sum);
             self.epochs.insert_mut(record.first_height, record);
         }
         self.epoch_bodies = Arc::new(Vec::new());
-        self.epoch_hashes = Arc::new(Vec::new());
         self.epoch = add(closed, 1)?;
         self.epoch_first = self.height;
         self.seed = None;
@@ -68,14 +65,14 @@ impl Ledger {
 
         // New units. Only the epoch being closed is paid, however long
         // the network may have stood still after it.
-        // A zone pays its witnesses from fees alone.
-        let (pool, carry) = if self.genesis.zone.is_some() {
-            (0, 0)
-        } else {
-            epoch_pool(self.totals.issued, self.genesis.epoch_ms, self.totals.carry)?
-        };
+        let (pool, carry) =
+            epoch_pool(self.totals.issued, self.genesis.epoch_ms, self.totals.carry)?;
         self.totals.carry = carry;
-        let budget = open_part(pool, self.bonded_members());
+        let budget = if self.bonded_members() < FULL_PAYOUT_MIN_VALIDATORS {
+            share(pool, SMALL_SET_PAYOUT_BPS)
+        } else {
+            pool
+        };
         let duty_budget = share(budget, POOL_DUTY_BPS);
         let vote_pay = split(sub(budget, duty_budget, "pool")?, &votes);
         let mut duty: Vec<(OwnerCommit, u64)> = Vec::new();
@@ -148,11 +145,6 @@ impl Ledger {
     }
 
     fn choose_validators(&mut self, blocks: u64) -> Result<()> {
-        if self.genesis.zone.is_some() {
-            // The main network knows a zone's witnesses from its opening
-            // and checks certificates against exactly those.
-            return Ok(());
-        }
         let oldest = self.oldest_evidence();
         let changed: Vec<(OwnerCommit, Validator)> = self
             .validators

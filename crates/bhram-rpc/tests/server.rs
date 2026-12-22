@@ -71,9 +71,6 @@ impl Api for Fake {
         assert!(h.is_none_or(|h| h == 7));
         Err(ApiError::Unavailable("later".into()))
     }
-    fn block_proof(&self, height: u64) -> ApiResult<BlockProof> {
-        Ok(BlockProof { height, raw: String::new() })
-    }
     fn module_proof(&self, id: u8, key: [u8; 32]) -> ApiResult<ModuleProof> {
         match (id, key) {
             (2, [0xab, ..]) => Ok(ModuleProof { height: 9, raw: "00".into() }),
@@ -166,7 +163,6 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("//", 404, "NOT_FOUND"),
         ("/v1/block/x", 400, "BAD_REQUEST"),
         ("/v1/block/-1", 400, "BAD_REQUEST"),
-        ("/v1/block/x/proof", 400, "BAD_REQUEST"),
         ("/v1/block/1", 404, "NOT_FOUND"),
         ("/v1/tx/zz", 400, "BAD_REQUEST"),
         ("/v1/genesis", 500, "INTERNAL"),

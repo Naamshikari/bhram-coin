@@ -251,12 +251,6 @@ async fn note_proof(State(c): Shared, Path(id): Path<String>) -> Reply<NoteProof
     let id = hash(&id, "note id")?;
     call(&c, move |a| a.note_proof(id)).await.map(Json)
 }
-async fn block_proof(State(c): Shared, Path(height): Path<String>) -> Reply<BlockProof> {
-    let h = height
-        .parse()
-        .map_err(|_| bad("height must be a whole number"))?;
-    call(&c, move |a| a.block_proof(h)).await.map(Json)
-}
 async fn module_proof(
     State(c): Shared,
     Path((id, key)): Path<(String, String)>,
@@ -453,7 +447,6 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/genesis", simple!(genesis))
         .route("/v1/block/{height}", get(block))
-        .route("/v1/block/{height}/proof", get(block_proof))
         .route("/v1/tx/{hash}", get(tx))
         .route("/v1/address/{addr}/notes", get(notes))
         .route("/v1/address/{addr}/history", get(history))

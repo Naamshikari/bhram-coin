@@ -35,7 +35,6 @@ impl Ledger {
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
         put_list(&mut o, &self.epoch_bodies);
-        put_list(&mut o, &self.epoch_hashes);
         let epochs: Vec<EpochRecord> = self.epochs.values().copied().collect();
         put_list(&mut o, &epochs);
         put_length(&mut o, self.modules.len());
@@ -98,9 +97,8 @@ impl Ledger {
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),
-            epoch_hashes: Arc::new(r.list(1 << 20, "blocks")?),
             epochs: Map::new_sync(),
-            epoch_table: Table::new(),
+            epochs_sum: Hash32::default(),
             modules: BTreeMap::new(),
             running,
             module_notes,
@@ -109,7 +107,7 @@ impl Ledger {
             root: Hash32::default(),
         };
         for e in r.list::<EpochRecord>(1 << 26, "epochs")? {
-            l.epoch_table.insert(e.key(), e);
+            l.epochs_sum = e.chain(&l.epochs_sum);
             l.epochs.insert_mut(e.first_height, e);
         }
         let ids: Vec<_> = l.running.iter().map(|m| m.id()).collect();

@@ -2,11 +2,11 @@
 //! balances: every coin is issued by the rules after genesis.
 
 use crate::error::{Error, Result};
-use crate::module::{ModuleVersion, MAX_PARAMS_BYTES};
+use crate::module::ModuleVersion;
 use crate::params::*;
-use bhram_core::encoding::{put_list, put_option};
+use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
-use bhram_core::{CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, PublicKeys, Reader};
+use bhram_core::{CoreError, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenesisValidator {
@@ -22,36 +22,6 @@ pub struct Genesis {
     pub validators: Vec<GenesisValidator>,
     /// Modules of this network, ascending by id.
     pub modules: Vec<ModuleVersion>,
-    /// Set in a zone, see [`ZoneOrigin`].
-    pub zone: Option<ZoneOrigin>,
-}
-
-const MAX_MODULES: usize = 8;
-
-/// Makes this chain a zone of another one. A zone issues no units of its
-/// own: every coin in it was locked on the main network first. Bonds,
-/// punishment and stakes stay on the main network, and the witnesses are
-/// those of this file for as long as the zone lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ZoneOrigin {
-    pub main: GenesisHash,
-    /// The transaction that opened the zone.
-    pub zone: Hash32,
-}
-impl Encode for ZoneOrigin {
-    fn encode(&self, o: &mut Vec<u8>) {
-        self.main.encode(o);
-        self.zone.encode(o);
-    }
-}
-impl Decode for ZoneOrigin {
-    const MAX_BYTES: usize = 64;
-    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
-        Ok(Self {
-            main: Decode::decode(r)?,
-            zone: Decode::decode(r)?,
-        })
-    }
 }
 
 impl Genesis {
@@ -79,14 +49,6 @@ impl Genesis {
         }
         if self.validators.iter().any(|v| v.owner.is_zero()) {
             return Err(Error::Genesis("validator without an owner"));
-        }
-        if self.modules.len() > MAX_MODULES
-            || self
-                .modules
-                .iter()
-                .any(|m| m.params.len() > MAX_PARAMS_BYTES)
-        {
-            return Err(Error::Genesis("module settings too large"));
         }
         if !self
             .modules
@@ -120,19 +82,16 @@ impl Encode for Genesis {
         self.epoch_ms.encode(o);
         put_list(o, &self.validators);
         put_list(o, &self.modules);
-        put_option(o, &self.zone);
     }
 }
 impl Decode for Genesis {
-    const MAX_BYTES: usize =
-        80 + MAX_MODULES * ModuleVersion::MAX_BYTES + MAX_VALIDATORS * GenesisValidator::MAX_BYTES;
+    const MAX_BYTES: usize = 48 + MAX_VALIDATORS * GenesisValidator::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             time_ms: r.u64()?,
             epoch_ms: r.u64()?,
             validators: r.list(MAX_VALIDATORS, "validators")?,
-            modules: r.list(MAX_MODULES, "modules")?,
-            zone: r.option()?,
+            modules: r.list(8, "modules")?,
         })
     }
 }
