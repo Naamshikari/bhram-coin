@@ -264,11 +264,22 @@ pub fn sel_at_row(t: &Table, rw: usize) -> Sel<F> {
 
 /// Lagrange basis of the subgroup <w> of order n at y (y^n != 1):
 /// L_r(y) = (y^n - 1)/n * w^r / (y - w^r). None if y is in the subgroup.
-fn lagrange(y: E, n: usize, w: F, r: usize) -> Option<E> {
-    let wr = w.pow(r as u64);
-    let num = y.pow(n as u64).sub(E::ONE).mul_f(F::new(n as u64).inv()).mul_f(wr);
-    let den = y.sub_f(wr).inv()?;
-    Some(num.mul(den))
+struct Lagrange {
+    y: E,
+    w: F,
+    /// (y^n - 1)/n, the same for every r.
+    head: E,
+}
+impl Lagrange {
+    fn new(y: E, n: usize, w: F) -> Self {
+        let head = y.pow(n as u64).sub(E::ONE).mul_f(F::new(n as u64).inv());
+        Self { y, w, head }
+    }
+    fn at(&self, r: usize) -> Option<E> {
+        let wr = self.w.pow(r as u64);
+        let den = self.y.sub_f(wr).inv()?;
+        Some(self.head.mul_f(wr).mul(den))
+    }
 }
 
 /// Selectors at zeta (section 4.3). None if zeta^2048 = 1.
@@ -277,8 +288,9 @@ pub fn sel_at(zeta: E) -> Option<Sel<E>> {
     // Period 32: S(zeta^64) with w = g(5).
     let y = zeta.pow((ROWS / 32) as u64);
     let mut l32 = [E::ZERO; 32];
+    let basis = Lagrange::new(y, 32, g(5));
     for (r, lr) in l32.iter_mut().enumerate() {
-        *lr = lagrange(y, 32, g(5), r)?;
+        *lr = basis.at(r)?;
     }
     let mut short = [E::ZERO; 10];
     for (r, lr) in l32.iter().enumerate() {
@@ -287,10 +299,11 @@ pub fn sel_at(zeta: E) -> Option<Sel<E>> {
         }
     }
     // Period 2048: S(zeta) with w = g(11).
+    let basis = Lagrange::new(zeta, ROWS, g(11));
     let big = |list: &Vec<(usize, F)>| -> Option<E> {
         let mut acc = E::ZERO;
         for (r, v) in list {
-            acc = acc.add(lagrange(zeta, ROWS, g(11), *r)?.mul_f(*v));
+            acc = acc.add(basis.at(*r)?.mul_f(*v));
         }
         Some(acc)
     };
@@ -298,7 +311,7 @@ pub fn sel_at(zeta: E) -> Option<Sel<E>> {
     let not = |list: &Vec<usize>| -> Option<E> {
         let mut acc = E::ONE;
         for r in list {
-            acc = acc.sub(lagrange(zeta, ROWS, g(11), *r)?);
+            acc = acc.sub(basis.at(*r)?);
         }
         Some(acc)
     };

@@ -16,7 +16,7 @@ impl F {
     pub const ONE: F = F(1);
 
     /// The element with this integer value, reduced mod p.
-    pub fn new(v: u64) -> F {
+    pub const fn new(v: u64) -> F {
         F((v % P64) as u32)
     }
 
@@ -41,11 +41,11 @@ impl F {
         F::ZERO.sub(self)
     }
 
-    pub fn mul(self, o: F) -> F {
+    pub const fn mul(self, o: F) -> F {
         F::new(self.0 as u64 * o.0 as u64)
     }
 
-    pub fn pow(self, mut e: u64) -> F {
+    pub const fn pow(self, mut e: u64) -> F {
         let mut base = self;
         let mut acc = F::ONE;
         while e > 0 {
@@ -60,7 +60,7 @@ impl F {
 
     /// Inverse by Fermat; the inverse of 0 is given as 0 and callers
     /// check for zero themselves where it matters.
-    pub fn inv(self) -> F {
+    pub const fn inv(self) -> F {
         self.pow(P64 - 2)
     }
 
@@ -76,14 +76,12 @@ impl F {
         if u >= P {
             return None;
         }
-        Some(F::new(u as u64).mul(two_pow_minus_32()))
+        Some(F::new(u as u64).mul(TWO_POW_MINUS_32))
     }
 }
 
 /// 2^-32 mod p.
-fn two_pow_minus_32() -> F {
-    F::new(1u64 << 32).inv()
-}
+const TWO_POW_MINUS_32: F = F::new(1u64 << 32).inv();
 
 /// g(k) = 0x1A427A41 ^ (2^(27-k)), of order 2^k (k <= 27).
 pub fn g(k: u32) -> F {

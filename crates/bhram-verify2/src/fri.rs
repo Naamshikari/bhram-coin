@@ -6,13 +6,17 @@ use crate::merkle;
 use crate::proof::{Proof, QUERIES, ROUNDS};
 use crate::Reason;
 
-/// One (matrix, point) opening: the point, the claimed values (in E) and
-/// the opened row (in F) of one query, numbered from `start`.
+/// One (matrix, point) opening. The combination of section 7.5,
+/// sum gamma^k (claimed_k - opened_k), is taken apart into its claimed
+/// half, the same for every query, and its opened half.
 struct Opening<'a> {
     z: E,
-    claimed: Vec<E>,
-    row: &'a [F],
-    start: usize,
+    tree: usize,
+    matrix: usize,
+    /// gamma^k for the values of this opening.
+    powers: &'a [E],
+    /// sum gamma^k claimed_k
+    claimed: E,
 }
 
 /// The value at `beta` of the polynomial of degree < 8 through
@@ -52,51 +56,49 @@ pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
         acc = acc.mul(ch.gamma);
     }
 
+    let mut openings = Vec::with_capacity(11);
+    let mut start = 0;
+    let mut open = |z: E, tree: usize, matrix: usize, a: &[E], b: &[E]| -> Result<(), Reason> {
+        let end = start + a.len() + b.len();
+        let powers = gp.get(start..end).ok_or(Reason::Shape)?;
+        start = end;
+        let claimed = powers
+            .iter()
+            .zip(a.iter().chain(b.iter()))
+            .fold(E::ZERO, |sum, (g, v)| sum.add(g.mul(*v)));
+        openings.push(Opening { z, tree, matrix, powers, claimed });
+        Ok(())
+    };
+    open(ch.zeta, 0, 0, &p.mask_zeta, &p.extra_mask)?;
+    open(ch.zeta, 1, 0, &p.trace_zeta, &p.extra_trace_zeta)?;
+    open(zeta_next, 1, 0, &p.trace_next, &p.extra_trace_next)?;
+    for (i, (qz, qx)) in p.quotient_zeta.iter().zip(p.extra_quotient.iter()).enumerate() {
+        open(ch.zeta, 2, i, qz, qx)?;
+    }
+
     // Leaves of the fold trees, per round: (index, bytes).
     let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); ROUNDS];
 
     for (qn, &q) in ch.queries.iter().enumerate() {
-        let leaf = |t: usize, mtx: usize| -> &[F] {
-            p.inputs
-                .get(t)
-                .and_then(|tree| tree.leaves.get(qn))
-                .and_then(|lf| lf.rows.get(mtx))
-                .map(|r| r.as_slice())
-                .unwrap_or(&[])
-        };
-        let cat = |a: &[E], b: &[E]| -> Vec<E> { a.iter().chain(b.iter()).copied().collect() };
-        let mut openings = vec![
-            Opening { z: ch.zeta, claimed: cat(&p.mask_zeta, &p.extra_mask), row: leaf(0, 0), start: 0 },
-            Opening {
-                z: ch.zeta,
-                claimed: cat(&p.trace_zeta, &p.extra_trace_zeta),
-                row: leaf(1, 0),
-                start: 10,
-            },
-            Opening {
-                z: zeta_next,
-                claimed: cat(&p.trace_next, &p.extra_trace_next),
-                row: leaf(1, 0),
-                start: 348,
-            },
-        ];
-        for (i, (qz, qx)) in p.quotient_zeta.iter().zip(p.extra_quotient.iter()).enumerate() {
-            openings.push(Opening { z: ch.zeta, claimed: cat(qz, qx), row: leaf(2, i), start: 686 + 10 * i });
-        }
-
         let x = F::new(SHIFT).mul(g(17).pow(rev(q, 17) as u64));
         let mut f = E::ZERO;
         for o in &openings {
-            if o.claimed.len() != o.row.len() {
+            let row = p
+                .inputs
+                .get(o.tree)
+                .and_then(|tree| tree.leaves.get(qn))
+                .and_then(|leaf| leaf.rows.get(o.matrix))
+                .ok_or(Reason::Shape)?;
+            if o.powers.len() != row.len() {
                 return Err(Reason::Shape);
             }
-            let mut sum = E::ZERO;
-            for (n, (v, u)) in o.claimed.iter().zip(o.row.iter()).enumerate() {
-                let gn = gp.get(o.start + n).copied().ok_or(Reason::Shape)?;
-                sum = sum.add(gn.mul(v.sub_f(*u)));
-            }
+            let opened = o
+                .powers
+                .iter()
+                .zip(row.iter())
+                .fold(E::ZERO, |sum, (g, u)| sum.add(g.mul_f(*u)));
             let den = o.z.sub_f(x).inv().ok_or(Reason::BadChallenge)?;
-            f = f.add(sum.mul(den));
+            f = f.add(o.claimed.sub(opened).mul(den));
         }
 
         let mut i = q;
