@@ -292,3 +292,89 @@ fn foreign_packets_do_no_harm() {
     assert!(good.packet(frames::MIN_MTU - 1).is_err());
     assert_eq!(good.packet(frames::MIN_MTU).unwrap().len(), frames::MIN_MTU);
 }
+
+/// Whichever radio carries it, a hop is good in its own session only,
+/// and the duplicate check asks for this session only.
+#[test]
+fn the_copy_check_is_tied_to_the_session_on_every_carrier() {
+    let mut w = World::new(P);
+    let (a, b) = (Phone::new(1, true), Phone::new(2, false));
+    w.join(&a, bhr(300));
+    w.fund(&a.owner, bhr(100));
+    w.wait(168 * HOUR);
+    let note = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let clock = ReceiverClock {
+        now_ms: now,
+        last_sync_ms: now,
+    };
+    let at = chain_of(&note, &[], &[]);
+    for carrier in 0..5 {
+        let (mut sa, mut sb) = open(&a, &b, now, 10 + carrier as u8 * 2);
+        let (_, other) = open(&a, &b, now, 60 + carrier as u8 * 2);
+        let hop = Journal::new(a.id())
+            .pay(
+                &GENESIS,
+                &at,
+                &note.id,
+                &note,
+                &ladder_of(1),
+                sa.invitation(),
+                now,
+                &a.key,
+                a.signer(),
+                &mut Disk::default(),
+            )
+            .unwrap();
+        let sealed = sa.seal(&Message::Deliver(Box::new(hop))).unwrap();
+        let mut one = vec![radios(3).swap_remove(carrier)];
+        let (got, _) = carry(sa.frame_key(), 0, &sealed, &mut one);
+        let Message::Deliver(hop) = sb.open(&got).unwrap() else {
+            panic!()
+        };
+        let held = HeldNote {
+            note: ProvenLot {
+                lot: note.clone(),
+                proof: vec![],
+            },
+            hops: vec![*hop],
+            relays: vec![],
+        };
+        let take = |s: &Session| {
+            Journal::new(b.id()).accept(
+                &P,
+                &GENESIS,
+                &clock,
+                &held,
+                s.invitation(),
+                &TrustAll,
+                &FlagStore::default(),
+                &mut Disk::default(),
+            )
+        };
+        assert!(
+            take(&other).is_err(),
+            "another session of the same two phones"
+        );
+        take(&sb).unwrap();
+        // Duplicate check: both sides know the question, others do not.
+        assert_eq!(sa.ask(&note.id), sb.ask(&note.id));
+        assert_ne!(sb.ask(&note.id), other.ask(&note.id));
+        let pocket = nearby::answer(&note.id, &sb.ask(&note.id), [9; 16], &a.key).unwrap();
+        let see = |s: &Session| {
+            nearby::judge(
+                &note.id,
+                &s.ask(&note.id),
+                &s.giver,
+                &s.givers_phone,
+                &[pocket.clone()],
+            )
+        };
+        assert_eq!(see(&sb), nearby::Nearby::SecondPhone);
+        assert_eq!(
+            see(&other),
+            nearby::Nearby::NothingSeen,
+            "an answer from another session"
+        );
+    }
+}

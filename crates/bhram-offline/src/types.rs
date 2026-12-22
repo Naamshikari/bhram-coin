@@ -4,8 +4,9 @@ use crate::error::{ensure, Error, Result};
 use crate::params::*;
 use bhram_core::encoding::{put_bytes, put_list, put_option};
 use bhram_core::hash::tagged_hash;
-use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
+use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose, ML_PUB, ML_SIG};
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
+use ml_dsa::MlDsa65;
 use p256::ecdsa::signature::Verifier;
 
 type CoreResult<T> = std::result::Result<T, CoreError>;
@@ -48,46 +49,107 @@ macro_rules! two_way {
 two_way!(Tier, Plain, Chip, "tier");
 two_way!(LotKind, Note, Relay, "lot kind");
 
-/// Compressed P-256 point of a chip key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChipKey(pub [u8; 33]);
+/// Public key of a security chip.
+///
+/// The chip's signature is always an extra one: every hop carries the
+/// holder's Ed25519 and ML-DSA-65 signatures as well. If P-256 falls to a
+/// quantum computer, its chips no longer show that a payment came from
+/// that one phone, so the chip limits lose their reason; but nobody can
+/// make a payment, a claim or a copy proof in another person's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChipKey {
+    /// Compressed point. All chips have this.
+    P256([u8; 33]),
+    /// Post-quantum, preferred where the platform has it (Secure Enclave
+    /// from iOS 26). Boxed for size.
+    MlDsa65(Box<[u8; ML_PUB]>),
+}
+const BAD_SIG: Error = Error::Core(CoreError::BadSignature);
 impl ChipKey {
     pub(crate) fn from_sec1(bytes: &[u8]) -> Option<Self> {
         let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(bytes).ok()?;
-        key.to_sec1_point(true).as_bytes().try_into().ok().map(Self)
+        let point = key.to_sec1_point(true);
+        point.as_bytes().try_into().ok().map(Self::P256)
     }
-    /// ECDSA P-256 with SHA-256, as both phone families sign.
+    /// ECDSA with SHA-256, or pure ML-DSA with an empty context, as the
+    /// phones sign. Both signature types must match the registered key.
     pub fn verify(&self, digest: &[u8; 32], sig: &ChipSig) -> Result<()> {
-        let bad = Error::Core(CoreError::BadSignature);
-        let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&self.0).map_err(|_| bad.clone())?;
-        let sig = p256::ecdsa::Signature::from_slice(&sig.0).map_err(|_| bad.clone())?;
-        key.verify(&chip_message(digest), &sig).map_err(|_| bad)
+        let message = chip_message(digest);
+        match (self, sig) {
+            (Self::P256(k), ChipSig::P256(s)) => {
+                let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(k).map_err(|_| BAD_SIG)?;
+                let sig = p256::ecdsa::Signature::from_slice(s).map_err(|_| BAD_SIG)?;
+                key.verify(&message, &sig).map_err(|_| BAD_SIG)
+            }
+            (Self::MlDsa65(k), ChipSig::MlDsa65(s)) => {
+                let key = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(k.as_slice())
+                    .map_err(|_| BAD_SIG)?;
+                let key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&key);
+                let sig =
+                    ml_dsa::Signature::<MlDsa65>::try_from(s.as_slice()).map_err(|_| BAD_SIG)?;
+                if key.verify_with_context(&message, &[], &sig) {
+                    Ok(())
+                } else {
+                    Err(BAD_SIG)
+                }
+            }
+            _ => Err(Error::Rule("wrong kind of chip signature")),
+        }
     }
 }
 impl Encode for ChipKey {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.0);
+        match self {
+            Self::P256(k) => {
+                out.push(0);
+                out.extend_from_slice(k);
+            }
+            Self::MlDsa65(k) => {
+                out.push(1);
+                out.extend_from_slice(k.as_slice());
+            }
+        }
     }
 }
 impl Decode for ChipKey {
-    const MAX_BYTES: usize = 33;
+    const MAX_BYTES: usize = 1 + ML_PUB;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
-        Self::from_sec1(&r.array::<33>()?).ok_or(CoreError::BadPublicKey)
+        match r.u8()? {
+            0 => Self::from_sec1(&r.array::<33>()?).ok_or(CoreError::BadPublicKey),
+            1 => Ok(Self::MlDsa65(Box::new(r.array()?))),
+            _ => Err(CoreError::Invalid("chip key")),
+        }
     }
 }
 
-/// `r || s`. Phones hand out DER; the app converts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChipSig(pub [u8; 64]);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChipSig {
+    /// `r || s`. Phones hand out DER; the app converts.
+    P256([u8; 64]),
+    MlDsa65(Box<[u8; ML_SIG]>),
+}
 impl Encode for ChipSig {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.0);
+        match self {
+            Self::P256(s) => {
+                out.push(0);
+                out.extend_from_slice(s);
+            }
+            Self::MlDsa65(s) => {
+                out.push(1);
+                out.extend_from_slice(s.as_slice());
+            }
+        }
     }
 }
 impl Decode for ChipSig {
-    const MAX_BYTES: usize = 64;
+    const MAX_BYTES: usize = 1 + ML_SIG;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
-        r.array().map(Self)
+        match r.u8()? {
+            0 => r.array().map(Self::P256),
+            1 => Ok(Self::MlDsa65(Box::new(r.array()?))),
+            _ => Err(CoreError::Invalid("chip signature")),
+        }
     }
 }
 
@@ -138,7 +200,7 @@ impl Encode for Lot {
     }
 }
 impl Decode for Lot {
-    const MAX_BYTES: usize = 32 + 2 + 64 + 34 + 24 + 64;
+    const MAX_BYTES: usize = 32 + 2 + 64 + 1 + ChipKey::MAX_BYTES + 24 + 64;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         Ok(Self {
             id: Decode::decode(r)?,
@@ -314,7 +376,8 @@ impl Encode for SignedHop {
     }
 }
 impl Decode for SignedHop {
-    const MAX_BYTES: usize = Hop::MAX_BYTES + PublicKeys::MAX_BYTES + HybridSig::BYTES + 65;
+    const MAX_BYTES: usize =
+        Hop::MAX_BYTES + PublicKeys::MAX_BYTES + HybridSig::BYTES + 1 + ChipSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         Ok(Self {
             hop: Decode::decode(r)?,

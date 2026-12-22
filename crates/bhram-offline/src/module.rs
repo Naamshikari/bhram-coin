@@ -222,9 +222,10 @@ pub struct Account {
     /// Deposit that backs nothing at the moment. New notes are limited by
     /// this, and so is the total a wallet can have offline.
     pub free: Amount,
-    issued: u64,
+    /// Lots made so far; their numbers for [`lot_id`] are 1 to this.
+    pub issued: u64,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub owner: OwnerCommit,
     pub chip: Option<ChipKey>,
@@ -275,7 +276,7 @@ macro_rules! record {
             fn encode(&self, o: &mut Vec<u8>) { $(field_out(&self.$f, o);)* }
         }
         impl Decode for $t {
-            const MAX_BYTES: usize = 512;
+            const MAX_BYTES: usize = 4 * 1024;
             fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
                 Ok(Self { $($f: field_in(r)?),* })
             }
@@ -351,10 +352,10 @@ record!(Leaf {
 fn key(what: &str, parts: &[&[u8]]) -> Hash32 {
     Hash32(tagged_hash(&["offline/key/", what].concat(), parts))
 }
-fn account_key(owner: &OwnerCommit) -> Hash32 {
+pub fn account_key(owner: &OwnerCommit) -> Hash32 {
     key("account", &[&owner.0])
 }
-fn device_key(d: &OwnerCommit) -> Hash32 {
+pub fn device_key(d: &OwnerCommit) -> Hash32 {
     key("device", &[&d.0])
 }
 /// Present exactly if this wallet or phone is flagged. Offline phones
@@ -365,6 +366,26 @@ pub fn flag_key(who: &OwnerCommit) -> Hash32 {
 /// Where the ledger keeps the bytes of a [`Lot`]; prove this record.
 pub fn lot_key(lot: &Hash32) -> Hash32 {
     key("lot", &[&lot.0])
+}
+/// Id of the `number`-th lot of a wallet, counted from 1.
+pub fn lot_id(owner: &OwnerCommit, number: u64) -> Hash32 {
+    key("lot-id", &[&owner.0, &number.to_le_bytes()])
+}
+/// Every phone this call could get flagged, for nodes that keep an index
+/// of flags. Whether it did, [`is_flagged`] tells afterwards.
+pub fn may_flag(call: &Call) -> Vec<OwnerCommit> {
+    let mut out: Vec<OwnerCommit> = match call {
+        Call::Redeem { hops, claim, .. } => hops
+            .iter()
+            .chain(claim.as_deref())
+            .map(SignedHop::signer)
+            .collect(),
+        Call::CopyProof { proof, .. } => vec![proof.offence().device],
+        _ => Vec::new(),
+    };
+    out.sort();
+    out.dedup();
+    out
 }
 fn state_key(lot: &Hash32) -> Hash32 {
     key("state", &[&lot.0])
@@ -477,13 +498,37 @@ pub fn held<'a>(records: impl Iterator<Item = &'a [u8]>) -> Result<u128> {
 pub struct Offline {
     pub params: Params,
     pub attestor: Box<dyn Attestor>,
+    /// Encoded [`crate::attest::ChipSettings`], empty if off.
+    pub settings: Vec<u8>,
 }
 impl Default for Offline {
+    /// Owner's numbers, chip tier off.
     fn default() -> Self {
+        Self::new(crate::attest::ChipSettings::default())
+    }
+}
+impl Offline {
+    /// Owner's numbers with the chip settings of the genesis file.
+    pub fn new(chips: crate::attest::ChipSettings) -> Self {
+        let off = chips == crate::attest::ChipSettings::default();
         Self {
             params: Params::V1,
-            attestor: Box::new(crate::attest::NoChips),
+            settings: if off { Vec::new() } else { chips.to_bytes() },
+            attestor: Box::new(chips),
         }
+    }
+    /// Version for the genesis file. Nodes with other chip settings would
+    /// judge phones differently, so the settings are mixed in: such a
+    /// node is refused at start instead of leaving the chain later.
+    pub fn genesis_version(&self) -> u16 {
+        if self.settings.is_empty() {
+            return VERSION;
+        }
+        let [a, b, ..] = tagged_hash(
+            "offline/settings",
+            &[&VERSION.to_le_bytes(), &self.settings],
+        );
+        u16::from_le_bytes([a, b]) | 0x8000
     }
 }
 
@@ -551,7 +596,7 @@ impl Offline {
         ensure(account(h, owner)?.is_some(), "no offline account")?;
         let old = device(h, id)?;
         ensure(
-            old.is_none_or(|d| d.owner == *owner),
+            old.as_ref().is_none_or(|d| d.owner == *owner),
             "this phone belongs to another wallet",
         )?;
         let chip = match evidence {
@@ -624,7 +669,7 @@ impl Offline {
             .checked_add(1)
             .ok_or(Error::Rule("too many notes"))?;
         let lot = Lot {
-            id: key("lot-id", &[&owner.0, &a.issued.to_le_bytes()]),
+            id: lot_id(owner, a.issued),
             kind,
             tier,
             owner: *owner,

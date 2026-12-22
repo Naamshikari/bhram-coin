@@ -5,7 +5,9 @@
 //! chains (see data/make-android-test-chains.py).
 use bhram_core::hash::from_hex;
 use bhram_core::{Decode, Encode};
-use bhram_offline::attest::{android, android::AndroidApp, apple::AppleApp, x509, Evidence};
+use bhram_offline::attest::{
+    android, android::AndroidApp, apple::AppleApp, x509, Attestor, ChipSettings, Evidence, Subject,
+};
 use bhram_offline::testbed::SoftChip;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -209,4 +211,79 @@ fn evidence_encoding() {
     ] {
         assert_eq!(Evidence::from_bytes(&e.to_bytes()).unwrap(), e);
     }
+}
+
+#[test]
+fn chip_settings_switch_each_family_and_bind_the_genesis() {
+    use bhram_core::{GenesisHash, OwnerCommit};
+    use bhram_offline::module::{Offline, VERSION};
+    let apple = AppleApp {
+        app_id: "TEAM.org.bhram.wallet".into(),
+        development: false,
+    };
+    let off = ChipSettings::default();
+    let on = ChipSettings {
+        apple: Some(apple.clone()),
+        android: None,
+    };
+    let mut a = app();
+    a.revoked = BTreeSet::from(["1f".to_string(), "a0".to_string()]);
+    let both = ChipSettings {
+        apple: Some(apple),
+        android: Some(a),
+    };
+    for s in [&off, &on, &both] {
+        assert_eq!(&ChipSettings::from_bytes(&s.to_bytes()).unwrap(), s);
+    }
+    let v = |s: &ChipSettings| Offline::new(s.clone()).genesis_version();
+    assert_eq!(v(&off), VERSION);
+    assert_ne!(v(&on), v(&off));
+    assert_ne!(v(&on), v(&both));
+    // Switched off, and switched on with evidence for somebody else.
+    let about = Subject {
+        genesis: GenesisHash([1; 32]),
+        owner: OwnerCommit([2; 32]),
+        device: OwnerCommit([3; 32]),
+        epoch: 5,
+        now_ms: THEN,
+    };
+    let data = include_str!("data/apple-production.txt");
+    let e = Evidence::Apple {
+        attestation: b64(data.lines().next().unwrap()),
+        key: SoftChip::post_quantum(1).key(),
+    };
+    assert!(off
+        .check(&about, &e)
+        .unwrap_err()
+        .to_string()
+        .contains("not switched on"));
+    let theirs = ChipSettings {
+        apple: Some(AppleApp {
+            app_id: "V8H6LQ9448.io.uebelacker.AppAttestExample".into(),
+            development: false,
+        }),
+        android: None,
+    };
+    assert!(theirs
+        .check(&about, &e)
+        .unwrap_err()
+        .to_string()
+        .contains("something else"));
+    let e = Evidence::Android {
+        chain: vec![get("good"), get("mid"), get("root")],
+    };
+    assert!(on
+        .check(&about, &e)
+        .unwrap_err()
+        .to_string()
+        .contains("not switched on"));
+    let about = Subject {
+        now_ms: NOW,
+        ..about
+    };
+    assert!(both
+        .check(&about, &e)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown root"));
 }

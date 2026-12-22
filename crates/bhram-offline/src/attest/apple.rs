@@ -5,11 +5,13 @@
 //! a second key, made by the app in the Secure Enclave; the app puts it
 //! into the attested data. So the chain of trust is: Apple says this is
 //! the genuine app on a genuine device, the app says this key is in the
-//! enclave.
+//! enclave. That key may be ML-DSA-65 (preferred, iOS 26 and later) or
+//! P-256; Apple's own certificates are elliptic-curve either way.
 
 use super::x509::{check_path, Cert};
 use crate::error::{Error, Result};
 use crate::types::ChipKey;
+use bhram_core::Encode as _;
 use der::asn1::{ContextSpecific, OctetString};
 use der::Decode;
 use sha2::{Digest, Sha256};
@@ -18,6 +20,7 @@ use sha2::{Digest, Sha256};
 /// page. SHA-256 of its public key.
 const ROOT_PEM: &str = include_str!("roots/apple-app-attestation-root.pem");
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleApp {
     /// `TEAMID.bundle.id`
     pub app_id: String,
@@ -120,7 +123,8 @@ impl AppleApp {
             return Err(bad("the key was used before"));
         }
         let production = aaguid == *b"appattest\0\0\0\0\0\0\0";
-        let development = aaguid == *b"appattestdevelop" && self.development;
+        let development =
+            aaguid == *b"appattestdevelop" && self.development && cfg!(feature = "testnet");
         if !production && !development {
             return Err(bad("evidence from a development build"));
         }
@@ -138,14 +142,14 @@ impl AppleApp {
         now_ms: u64,
     ) -> Result<ChipKey> {
         self.verify(attestation, &client_data(challenge, enclave_key), now_ms)?;
-        Ok(*enclave_key)
+        Ok(enclave_key.clone())
     }
 }
 /// What the app passes to `attestKey` as `clientDataHash`.
 pub fn client_data(challenge: &[u8; 32], enclave_key: &ChipKey) -> [u8; 32] {
     Sha256::new()
         .chain_update(challenge)
-        .chain_update(enclave_key.0)
+        .chain_update(enclave_key.to_bytes())
         .finalize()
         .into()
 }

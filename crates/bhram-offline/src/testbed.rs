@@ -99,37 +99,57 @@ impl MemHost {
     }
 }
 
-/// Accepts any Android "chain" that is one certificate holding a bare
-/// chip key. Shows the chip rules without real phones.
+/// Believes every phone. Shows the chip rules without real phones.
 pub struct FakeChips;
 impl Attestor for FakeChips {
     fn check(&self, _: &Subject, e: &Evidence) -> Result<ChipKey> {
         match e {
-            Evidence::Android { chain } => chain
-                .first()
-                .and_then(|c| ChipKey::from_sec1(c))
-                .ok_or(Error::Attest("bad")),
-            Evidence::Apple { key, .. } => Ok(*key),
+            Evidence::Android { .. } => Err(Error::Attest("not in tests")),
+            Evidence::Apple { key, .. } => Ok(key.clone()),
         }
     }
 }
 
-/// A chip in memory.
-pub struct SoftChip(p256::ecdsa::SigningKey);
+/// A chip in memory, of either kind.
+pub enum SoftChip {
+    P256(p256::ecdsa::SigningKey),
+    MlDsa65(Box<ml_dsa::SigningKey<ml_dsa::MlDsa65>>),
+}
 impl SoftChip {
     pub fn new(n: u64) -> Self {
         let b = tagged_hash("test/chip", &[&n.to_le_bytes()]);
-        Self(p256::ecdsa::SigningKey::from_slice(&b).unwrap())
+        Self::P256(p256::ecdsa::SigningKey::from_slice(&b).unwrap())
+    }
+    pub fn post_quantum(n: u64) -> Self {
+        let b = tagged_hash("test/chip", &[&n.to_le_bytes()]);
+        Self::MlDsa65(Box::new(ml_dsa::SigningKey::from_seed(&b.into())))
     }
     pub fn key(&self) -> ChipKey {
-        ChipKey::from_sec1(self.0.verifying_key().to_sec1_point(true).as_bytes()).unwrap()
+        match self {
+            Self::P256(k) => {
+                ChipKey::from_sec1(k.verifying_key().to_sec1_point(true).as_bytes()).unwrap()
+            }
+            Self::MlDsa65(k) => {
+                use ml_dsa::Keypair;
+                let k = k.verifying_key().encode();
+                ChipKey::MlDsa65(Box::new(k.as_slice().try_into().unwrap()))
+            }
+        }
     }
 }
 impl ChipSigner for SoftChip {
     fn sign(&self, m: &[u8]) -> Result<ChipSig> {
         use p256::ecdsa::signature::Signer;
-        let s: p256::ecdsa::Signature = self.0.sign(m);
-        Ok(ChipSig(s.to_bytes().into()))
+        Ok(match self {
+            Self::P256(k) => {
+                let s: p256::ecdsa::Signature = k.sign(m);
+                ChipSig::P256(s.to_bytes().into())
+            }
+            Self::MlDsa65(k) => {
+                let s = k.expanded_key().sign_deterministic(m, &[]).unwrap();
+                ChipSig::MlDsa65(Box::new(s.encode().as_slice().try_into().unwrap()))
+            }
+        })
     }
 }
 
@@ -205,6 +225,7 @@ impl World {
             rules: Offline {
                 params,
                 attestor: Box::new(FakeChips),
+                settings: Vec::new(),
             },
             fee: 0,
         }
@@ -279,8 +300,9 @@ impl World {
             },
         )
         .unwrap();
-        let evidence = p.chip.as_ref().map(|c| Evidence::Android {
-            chain: vec![c.key().0.to_vec()],
+        let evidence = p.chip.as_ref().map(|c| Evidence::Apple {
+            attestation: Vec::new(),
+            key: c.key(),
         });
         self.run(
             &[p.owner, p.id()],

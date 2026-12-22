@@ -7,6 +7,10 @@
 //! maker's system, and our app's name and signing certificate. Then the
 //! operating system's word about which app asked is worth something.
 
+// Android names an ML-DSA variant in its newest attestation format, but
+// it is not confirmed here which phones attest such keys and with what
+// algorithm number, so only P-256 keys are taken for now.
+
 use super::x509::{check_path, pin, Cert};
 use crate::error::{Error, Result};
 use crate::types::ChipKey;
@@ -20,6 +24,7 @@ const EC_ROOT_PEM: &str = include_str!("roots/google-key-attestation-ca1.pem");
 /// A status list older than this is not trusted.
 const STATUS_MS: u64 = 7 * 24 * 3_600_000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidApp {
     pub package: String,
     /// SHA-256 of the app's signing certificates.

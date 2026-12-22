@@ -142,6 +142,12 @@ fn copy_is_caught_flagged_and_paid_by_the_bond() {
     w.wait(3 * HOUR);
     w.redeem(&n.id, &[to_c], Some(claim_sign(&c, &at_c, &n.id)))
         .unwrap();
+    // What a node needs for its index.
+    assert_eq!(n.id, module::lot_id(&a.owner, 1));
+    assert_eq!(
+        module::account(&w.host, &a.owner).unwrap().unwrap().issued,
+        1
+    );
     // At once: penalty gone, wallet flagged.
     assert_eq!(w.host.insurance, bhr(200).micro());
     assert!(w.flagged(&a.owner) && w.flagged(&a.id()));
@@ -298,6 +304,7 @@ fn a_free_proof_works_once_and_needs_the_real_history() {
         proof,
         history: vec![],
     };
+    assert_eq!(module::may_flag(&call), vec![a.id()]);
     w.run(&[], &nobody, &call).unwrap();
     assert!(w.flagged(&a.owner));
     let after = w.host.records.clone();
@@ -385,8 +392,9 @@ fn default_rules_give_nobody_the_chip_limit() {
     let p = Phone::new(1, false);
     w.join(&p, bhr(1000));
     let chip = SoftChip::new(1);
-    let evidence = Some(attest::Evidence::Android {
-        chain: vec![chip.key().0.to_vec()],
+    let evidence = Some(attest::Evidence::Apple {
+        attestation: vec![1, 2, 3],
+        key: chip.key(),
     });
     let call = Call::Device {
         owner: p.owner,
@@ -401,6 +409,40 @@ fn default_rules_give_nobody_the_chip_limit() {
         w.issue(&p, LotKind::Note, bhr(25), 1).unwrap().tier,
         Tier::Plain
     );
+}
+
+/// Both kinds of chip key do the same job, and only the registered one.
+#[test]
+fn a_post_quantum_chip_works_like_the_other() {
+    let mut w = world();
+    let mut a = Phone::new(1, true);
+    a.chip = Some(SoftChip::post_quantum(1));
+    w.join(&a, bhr(300));
+    w.fund(&a.owner, bhr(100));
+    let b = Phone::new(2, false);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    assert_eq!(n.tier, Tier::Chip);
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let good = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    assert!(matches!(good.chip, Some(ChipSig::MlDsa65(_))));
+    // The old kind of signature, another chip of the new kind, none.
+    for chip in [
+        Some(SoftChip::new(1)),
+        Some(SoftChip::post_quantum(2)),
+        None,
+    ] {
+        a.chip = chip;
+        let bad = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+        assert!(w.redeem(&n.id, &[bad], None).is_err());
+    }
+    // A forged chip signature alone is worth nothing: without the
+    // holder's own two signatures there is no payment.
+    let mut forged = good.clone();
+    forged.sig = steal_sign(&b, &start, &n, &n, 1, b.id(), 1, now).sig;
+    assert!(w.redeem(&n.id, &[forged], None).is_err());
+    w.redeem(&n.id, &[good], None).unwrap();
 }
 
 #[test]

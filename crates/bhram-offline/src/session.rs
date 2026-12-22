@@ -6,6 +6,11 @@
 //! Both sides sign the exchange with their hybrid keys; the encryption
 //! key comes from X25519 and ML-KEM-768 together.
 //!
+//! The binding does not depend on the carriers. The hop names the session
+//! id, the receiver takes only a hop that names his own open session, and
+//! the duplicate check asks a question derived from the session's secret.
+//! One radio is enough and five change nothing about it.
+//!
 //! Relay attack, the honest limits: somebody can forward radio traffic
 //! between two far away phones. The session then still ends at exactly
 //! the two phones that signed, so the relay can neither redirect nor
@@ -198,6 +203,7 @@ pub struct Session {
     receive: Zeroizing<[u8; 32]>,
     frame: Zeroizing<[u8; 32]>,
     uwb: Zeroizing<[u8; 16]>,
+    nearby: Zeroizing<[u8; 32]>,
     sent: u64,
     received: u64,
 }
@@ -244,6 +250,7 @@ impl Session {
             receive,
             frame: key(b"frames")?,
             uwb,
+            nearby: key(b"nearby")?,
             sent: 0,
             received: 0,
         })
@@ -265,6 +272,13 @@ impl Session {
     /// Key for secure UWB ranging (scrambled timestamp sequence).
     pub fn uwb_key(&self) -> &[u8; 16] {
         &self.uwb
+    }
+    /// The question for the duplicate check of this transfer. Both sides
+    /// derive the same one, so an answer belongs to this session and to
+    /// no other, whichever radio carries it; a listener cannot tell which
+    /// session or note it is about.
+    pub fn ask(&self, note: &Hash32) -> crate::nearby::Ask {
+        crate::nearby::Ask::new(note, *self.nearby)
     }
     /// Six digits both screens show. A middleman with his own session to
     /// each side shows two different numbers.
