@@ -59,3 +59,5 @@ Two things matter above all: money that works without internet, solved as far as
 
 Online and offline carry equal weight (owner, 03:46). Security is a goal of its own: list every attack that works on Bitcoin (majority of hash power, reorganisation, quantum break of keys, public payments, lost keys) and show for each, by test or proof, what happens here, including where Bitcoin stays stronger (age, spread of members, years under attack).
 Open problem, no design yet: people price things in stable money, BHRAM's price would move.
+
+Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Bound to reach: nobody below one third of all bonded weight can stop or break payments, not by luck of a draw either; zones inherit the whole network's security. Six-hour redraw and the zone court are kept only as fallbacks. For every open problem: look for the solution that removes the problem before one that limits it.
