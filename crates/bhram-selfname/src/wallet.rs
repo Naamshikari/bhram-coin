@@ -321,7 +321,12 @@ impl<D: Durable, G: Lock<D>> Payer<D, G> {
     }
     /// The note without its proof: the first half of [`Self::arm`], and
     /// all that tests of storage need.
-    pub fn prepare(&mut self, value: u64, (epoch, slot): (u32, u32), fresh: Fresh) -> Result<NoteRecord> {
+    pub fn prepare(
+        &mut self,
+        value: u64,
+        (epoch, slot): (u32, u32),
+        fresh: Fresh,
+    ) -> Result<NoteRecord> {
         if fresh.tap_key.role() != KeyRole::Wallet {
             return Err(Error::Rule("not a wallet key"));
         }
@@ -388,7 +393,12 @@ pub struct Payee<D: Durable> {
 
 impl<D: Durable> Payee<D> {
     /// The request for this note; after a crash the same one again.
-    pub fn request(&mut self, record: &NoteRecord, now_ms: u64, nonce: [u8; 32]) -> Result<Request> {
+    pub fn request(
+        &mut self,
+        record: &NoteRecord,
+        now_ms: u64,
+        nonce: [u8; 32],
+    ) -> Result<Request> {
         let id = record.id();
         if self.store.get(&key(b'a', &id)).is_some() {
             return Err(Error::Rule("this note was accepted here already"));

@@ -6,7 +6,10 @@
 //! no copy; it makes a copy name its maker. Test network, no value, no
 //! outside review.
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod circuit;
 pub mod error;

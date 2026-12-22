@@ -107,20 +107,33 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
         let base = w.bonded();
         let mut devices = vec![Payer {
             s: base.s,
-            journal: Disk { data: MemStore::default(), fuse: fuse.clone() },
-            guard: Hw { head: [0; 32], fuse: fuse.clone() },
+            journal: Disk {
+                data: MemStore::default(),
+                fuse: fuse.clone(),
+            },
+            guard: Hw {
+                head: [0; 32],
+                fuse: fuse.clone(),
+            },
             vault: Vault::default(),
         }];
         if i % 4 == 0 {
             // A second device of the same owner: same words, own hardware.
             devices.push(Payer {
                 s: base.s,
-                journal: Disk { data: MemStore::default(), fuse: fuse.clone() },
+                journal: Disk {
+                    data: MemStore::default(),
+                    fuse: fuse.clone(),
+                },
                 guard: Hw::default(),
                 vault: Vault::default(),
             });
         }
-        owners.push(Owner { devices, fuse, snapshot: None });
+        owners.push(Owner {
+            devices,
+            fuse,
+            snapshot: None,
+        });
     }
     let mut c = Count::default();
     let mut payee_fuse = Fuse::default();
@@ -138,7 +151,10 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
             let fuse = owners[o].fuse.clone();
             let dev = &mut owners[o].devices[d];
             dev.vault = Vault::default();
-            dev.journal = Disk { data: MemStore::default(), fuse };
+            dev.journal = Disk {
+                data: MemStore::default(),
+                fuse,
+            };
             c.restores += 1;
         } else if event < 6 {
             let dev = &owners[o].devices[d];
@@ -157,7 +173,11 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
         let Ok(record) = dev.prepare(25 * COIN, (rules::epoch_of(w.now), slot), fresh) else {
             continue;
         };
-        let arming = Arming { record: record.clone(), bond_root: w.state.root(), proof: bhram_selfname::proof::Proof(vec![]) };
+        let arming = Arming {
+            record: record.clone(),
+            bond_root: w.state.root(),
+            proof: bhram_selfname::proof::Proof(vec![]),
+        };
         if w.state.arm(&mut w.host, &arming, w.now).is_err() {
             dev.vault.0.remove(&record.id());
             c.two_device_slot_clash += 1;
@@ -169,12 +189,23 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
         let payee_key = OwnerCommit(w.rng.digest());
         let mut payee = Payee {
             key: payee_key,
-            store: Disk { data: MemStore::default(), fuse: payee_fuse.clone() },
+            store: Disk {
+                data: MemStore::default(),
+                fuse: payee_fuse.clone(),
+            },
             synced_ms: w.now,
             flags: vec![],
             params: p,
         };
-        tap(&mut w, &mut owners[o], d, &mut payee, &record, &anchor, &mut c);
+        tap(
+            &mut w,
+            &mut owners[o],
+            d,
+            &mut payee,
+            &record,
+            &anchor,
+            &mut c,
+        );
         payee_fuse = Fuse::default();
     }
     w.pass(48 * rules::EPOCH_MS);
@@ -182,7 +213,15 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
 }
 
 /// One tap with up to three crashes, at random steps, on either side.
-fn tap(w: &mut World, owner: &mut Owner, d: usize, payee: &mut Payee<Disk>, record: &NoteRecord, anchor: &Final, c: &mut Count) {
+fn tap(
+    w: &mut World,
+    owner: &mut Owner,
+    d: usize,
+    payee: &mut Payee<Disk>,
+    record: &NoteRecord,
+    anchor: &Final,
+    c: &mut Count,
+) {
     let id = record.id();
     for attempt in 0..6 {
         // Arm a crash somewhere in this attempt.
@@ -257,8 +296,18 @@ fn tap(w: &mut World, owner: &mut Owner, d: usize, payee: &mut Payee<Disk>, reco
 }
 
 fn report(c: &Count, w: &World, secs: f64) {
-    let slashed = w.state.events.iter().filter(|e| matches!(e, Event::Slashed { .. })).count();
-    let refunded = w.state.events.iter().filter(|e| matches!(e, Event::Refunded { .. })).count();
+    let slashed = w
+        .state
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::Slashed { .. }))
+        .count();
+    let refunded = w
+        .state
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::Refunded { .. }))
+        .count();
     println!("{c:?}\nhonest bonds cut: {slashed}; refunded notes: {refunded}; {secs:.0} s");
     assert_eq!(slashed, 0, "an honest payer was named");
     assert!(w.state.flagged.is_empty());
@@ -269,7 +318,10 @@ fn report(c: &Count, w: &World, secs: f64) {
 
 #[test]
 fn honest_payers_are_never_named() {
-    let n = std::env::var("TAPS").ok().and_then(|t| t.parse().ok()).unwrap_or(20_000);
+    let n = std::env::var("TAPS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(20_000);
     let t = Instant::now();
     let (c, w) = run(n, 77);
     report(&c, &w, t.elapsed().as_secs_f64());

@@ -8,8 +8,8 @@ use bhram_selfname::hash;
 use bhram_selfname::note::{challenge, Opening, Tap, PAIRS};
 use bhram_selfname::rules;
 use bhram_selfname::state::Event;
-use bhram_selfname::Error;
 use bhram_selfname::wallet::*;
+use bhram_selfname::Error;
 use common::*;
 
 /// S1: a claim seen on its way is worth nothing to anybody else.
@@ -43,7 +43,12 @@ fn s1_a_ground_request_is_not_signed_by_the_payer() {
     let good = payer.pay(&note.id(), &req).unwrap();
     let theirs = w.request(who(66));
     // As if 2^77 tries had found an opening that fits `theirs`.
-    let opening = forge(&payer.s, &good.opening, challenge(&note, &req), challenge(&note, &theirs));
+    let opening = forge(
+        &payer.s,
+        &good.opening,
+        challenge(&note, &req),
+        challenge(&note, &theirs),
+    );
     let tap = Tap { opening, ..good };
     assert_eq!(
         w.claim(who(66), &note.id(), &theirs, &tap),
@@ -62,7 +67,11 @@ fn forge(s: &[u8; 32], o: &Opening, from: u128, to: u128) -> Opening {
         }
         let x = o.revealed[i];
         out.hidden[i] = hash::leaf(&x, i as u32, a as u32);
-        out.revealed[i] = if a == 0 { hash::add(&x, s) } else { hash::sub(&x, s) };
+        out.revealed[i] = if a == 0 {
+            hash::add(&x, s)
+        } else {
+            hash::sub(&x, s)
+        };
     }
     out
 }
@@ -118,9 +127,21 @@ fn s3_forged_claims_do_not_dilute_the_victim() {
     assert_eq!(s, thief.s);
     for i in 0..200u32 {
         let req = w.request(who(100 + (i % 100) as u8));
-        let opening = forge(&s, &t1.opening, challenge(&note, &r1), challenge(&note, &req));
-        assert_eq!(opening.root(challenge(&note, &req)), Some(note.r), "the forgery is real");
-        let tap = Tap { opening, ..t1.clone() };
+        let opening = forge(
+            &s,
+            &t1.opening,
+            challenge(&note, &r1),
+            challenge(&note, &req),
+        );
+        assert_eq!(
+            opening.root(challenge(&note, &req)),
+            Some(note.r),
+            "the forgery is real"
+        );
+        let tap = Tap {
+            opening,
+            ..t1.clone()
+        };
         let signer = req.payee;
         assert!(w.claim(signer, &note.id(), &req, &tap).is_err());
     }
@@ -166,7 +187,8 @@ fn s4_arming_fits_the_memory_of_a_pool_payment() {
     let s = Shape::V1;
     assert_eq!(s.pairs, PAIRS);
     assert_eq!(s.depth, rules::BOND_DEPTH);
-    let main_table = (2 * s.rows() * (1 << s.log_blowup) * bhram_selfname::circuit::col::WIDTH * 4) as u64;
+    let main_table =
+        (2 * s.rows() * (1 << s.log_blowup) * bhram_selfname::circuit::col::WIDTH * 4) as u64;
     assert!(main_table <= 400 << 20, "{} MB", main_table >> 20);
 }
 
@@ -197,7 +219,10 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
     }
     // The cut one is refused in the same block, though still in the tree.
     let mut again = copy_of(&thief.0);
-    assert_eq!(w.arm_under(&mut again, COIN, 1, root).unwrap_err(), Error::Flagged);
+    assert_eq!(
+        w.arm_under(&mut again, COIN, 1, root).unwrap_err(),
+        Error::Flagged
+    );
     w.tick();
     assert_ne!(root, w.state.root());
     w.pass(rules::ROOT_LIFE_MS / 2);
@@ -210,7 +235,10 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
     let note = w.arm_under(&mut leaver, COIN, slot, root).unwrap();
     // The cut one cannot, though the root still contains him.
     let mut t = thief.0;
-    assert_eq!(w.arm_under(&mut t, COIN, 1, root).unwrap_err(), Error::Flagged);
+    assert_eq!(
+        w.arm_under(&mut t, COIN, 1, root).unwrap_err(),
+        Error::Flagged
+    );
     w.now += 1;
     w.tick();
     assert!(w.arm_under(&mut honest, COIN, 1, root).is_err(), "expired");
@@ -279,7 +307,11 @@ fn s6_a_rolled_back_disk_opens_nothing() {
     let c = w.arm(&mut payer, COIN, 0);
     let r3 = w.request(who(3));
     payer.pay(&c.id(), &r3).unwrap();
-    assert!(!w.state.events.iter().any(|e| matches!(e, Event::Slashed { .. })));
+    assert!(!w
+        .state
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Slashed { .. })));
 }
 
 /// S5: no flood of bonds pushes out the root somebody's proof is being
@@ -297,7 +329,9 @@ fn s5_a_flood_of_bonds_pushes_no_root_out() {
             let owner = OwnerCommit(w.rng.digest());
             let id = hash::bond_id(&w.rng.digest());
             w.host.signer = Some(owner);
-            w.state.deposit(&mut w.host, id, owner, start + i * 1000).unwrap();
+            w.state
+                .deposit(&mut w.host, id, owner, start + i * 1000)
+                .unwrap();
         }
     }
     let root = w.state.root();
@@ -324,7 +358,10 @@ fn s6_a_one_use_key_opens_for_one_request() {
     #[derive(Clone, Default)]
     struct Fuse(std::rc::Rc<std::cell::Cell<Option<(u32, bool)>>>);
     impl Fuse {
-        fn write(&self, act: impl FnOnce() -> bhram_selfname::Result<()>) -> bhram_selfname::Result<()> {
+        fn write(
+            &self,
+            act: impl FnOnce() -> bhram_selfname::Result<()>,
+        ) -> bhram_selfname::Result<()> {
             match self.0.get() {
                 Some((0, lands)) => {
                     self.0.set(None);
@@ -365,7 +402,13 @@ fn s6_a_one_use_key_opens_for_one_request() {
     let mut w = World::new(16);
     let bonded = w.bonded();
     let mut opened_after_crash = 0;
-    for crash in [None, Some((0, false)), Some((0, true)), Some((1, false)), Some((1, true))] {
+    for crash in [
+        None,
+        Some((0, false)),
+        Some((0, true)),
+        Some((1, false)),
+        Some((1, true)),
+    ] {
         for old_disk in [false, true] {
             let fuse = Fuse::default();
             let mut p = Payer {
@@ -375,7 +418,10 @@ fn s6_a_one_use_key_opens_for_one_request() {
                 vault: Vault::default(),
             };
             let fresh = w.rng.fresh();
-            let note = p.prepare(COIN, (rules::epoch_of(w.now), 0), fresh).unwrap().id();
+            let note = p
+                .prepare(COIN, (rules::epoch_of(w.now), 0), fresh)
+                .unwrap()
+                .id();
             let snapshot = (p.journal.0.clone(), clone_vault(&p.vault));
             let reqs = [w.request(who(1)), w.request(who(2)), w.request(who(3))];
             let mut opened = std::collections::BTreeSet::new();
@@ -402,7 +448,12 @@ fn s6_a_one_use_key_opens_for_one_request() {
     }
     assert!(opened_after_crash > 0);
     // Forgotten before it was ever used: gone for good.
-    let mut p = Payer { s: bonded.s, journal: MemStore::default(), guard: OneUse(Keystore::default()), vault: Vault::default() };
+    let mut p = Payer {
+        s: bonded.s,
+        journal: MemStore::default(),
+        guard: OneUse(Keystore::default()),
+        vault: Vault::default(),
+    };
     let note = w.arm(&mut p, COIN, 0);
     let old = clone_vault(&p.vault);
     p.forget(&note.id()).unwrap();
@@ -417,7 +468,12 @@ fn s6_two_copies_of_the_app_cannot_both_pay() {
     let mut w = World::new(17);
     let mut a = w.bonded();
     let note = w.arm(&mut a, COIN, 0);
-    let mut b = Payer { s: a.s, journal: a.journal.clone(), guard: a.guard.clone(), vault: clone_vault(&a.vault) };
+    let mut b = Payer {
+        s: a.s,
+        journal: a.journal.clone(),
+        guard: a.guard.clone(),
+        vault: clone_vault(&a.vault),
+    };
     // `b` read the hardware before `a` paid, and writes after.
     a.pay(&note.id(), &w.request(who(1))).unwrap();
     struct Late(Chip, Chip);
@@ -429,7 +485,12 @@ fn s6_two_copies_of_the_app_cannot_both_pay() {
             self.1.advance(from, to)
         }
     }
-    let mut late = Payer { s: b.s, journal: std::mem::take(&mut b.journal), guard: Late(b.guard.clone(), a.guard.clone()), vault: clone_vault(&b.vault) };
+    let mut late = Payer {
+        s: b.s,
+        journal: std::mem::take(&mut b.journal),
+        guard: Late(b.guard.clone(), a.guard.clone()),
+        vault: clone_vault(&b.vault),
+    };
     assert!(late.pay(&note.id(), &w.request(who(2))).is_err());
 }
 
@@ -440,7 +501,10 @@ fn s7_a_cut_bond_gives_its_place_back() {
     let (thief, _other) = (w.bonded(), w.bonded());
     let owner = who(3);
     w.host.signer = Some(owner);
-    assert!(w.state.deposit(&mut w.host, [3; 32], owner, w.now).is_err(), "full");
+    assert!(
+        w.state.deposit(&mut w.host, [3; 32], owner, w.now).is_err(),
+        "full"
+    );
     let mut t = thief;
     let note = w.arm(&mut t, COIN, 0);
     for to in [1, 2] {
@@ -453,7 +517,10 @@ fn s7_a_cut_bond_gives_its_place_back() {
     assert!(w.state.place(&hash::bond_id(&new.s)).is_some());
     // The secret of the cut one is public; its id never works again.
     w.host.signer = Some(owner);
-    assert!(w.state.deposit(&mut w.host, hash::bond_id(&t.s), owner, w.now).is_err());
+    assert!(w
+        .state
+        .deposit(&mut w.host, hash::bond_id(&t.s), owner, w.now)
+        .is_err());
 }
 
 /// S3, what is left and must be said: the signature stops outsiders, not
@@ -469,15 +536,23 @@ fn s3_what_a_gang_still_wins() {
         let thief = w.wallet();
         let owner = OwnerCommit(w.rng.digest());
         w.host.signer = Some(owner);
-        w.state.deposit(&mut w.host, hash::bond_id(&thief.s), owner, w.now).unwrap();
+        w.state
+            .deposit(&mut w.host, hash::bond_id(&thief.s), owner, w.now)
+            .unwrap();
         w.now += 7 * 24 * HOUR + rules::EPOCH_MS - 1000;
         w.tick();
         let mut thief = thief;
-        let mut notes = vec![w.arm(&mut thief, 100 * COIN, 0), w.arm(&mut thief, 100 * COIN, 1)];
+        let mut notes = vec![
+            w.arm(&mut thief, 100 * COIN, 0),
+            w.arm(&mut thief, 100 * COIN, 1),
+        ];
         w.now += 1000;
         w.tick();
-        notes.extend([w.arm(&mut thief, 100 * COIN, 0), w.arm(&mut thief, 100 * COIN, 1)]);
-        let mut claim = |w: &mut World, note: &bhram_selfname::note::NoteRecord, to: u8| {
+        notes.extend([
+            w.arm(&mut thief, 100 * COIN, 0),
+            w.arm(&mut thief, 100 * COIN, 1),
+        ]);
+        let claim = |w: &mut World, note: &bhram_selfname::note::NoteRecord, to: u8| {
             let req = w.request(who(to));
             let tap = copy_of(&thief).pay(&note.id(), &req).unwrap();
             w.claim(who(to), &note.id(), &req, &tap).unwrap();
@@ -498,7 +573,11 @@ fn s3_what_a_gang_still_wins() {
         let shops: i128 = (1..100).map(|i| i128::from(w.paid(who(i)))).sum();
         let goods = i128::from(100 * COIN) * 4 * i128::from(k);
         let spent = i128::from(rules::bond_amount(&rules::Params::V1)) + i128::from(400 * COIN);
-        println!("{k} shops a note: gang {} BHRAM, shops missing {}", (goods + back - spent) / i128::from(COIN), (goods - shops) / i128::from(COIN));
+        println!(
+            "{k} shops a note: gang {} BHRAM, shops missing {}",
+            (goods + back - spent) / i128::from(COIN),
+            (goods - shops) / i128::from(COIN)
+        );
         goods + back - spent
     };
     assert!(gang(2) < 0);
@@ -519,7 +598,11 @@ fn s7_bounded_work_and_reused_places() {
         ids.push((id, owner));
     }
     w.now += 7 * 24 * HOUR;
-    let placed = |w: &World| ids.iter().filter(|(i, _)| w.state.place(i).is_some()).count();
+    let placed = |w: &World| {
+        ids.iter()
+            .filter(|(i, _)| w.state.place(i).is_some())
+            .count()
+    };
     for blocks in 1..=2 {
         w.now += 1000;
         w.tick();
@@ -562,7 +645,12 @@ fn sizes() {
     let note = w.arm(&mut payer, COIN, 0);
     let req = w.request(who(1));
     let tap = payer.pay(&note.id(), &req).unwrap();
-    let (n, r, o, t) = (note.to_bytes().len(), req.to_bytes().len(), tap.opening.to_bytes().len(), tap.to_bytes().len());
+    let (n, r, o, t) = (
+        note.to_bytes().len(),
+        req.to_bytes().len(),
+        tap.opening.to_bytes().len(),
+        tap.to_bytes().len(),
+    );
     println!("note record {n}, request {r}, opening {o}, whole tap {t} bytes");
     assert_eq!(o, 64 * PAIRS);
     // Wallet keys are ML-DSA-87 now, 2 KB more than when this was 8 KB.

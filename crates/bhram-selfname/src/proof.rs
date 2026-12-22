@@ -91,7 +91,8 @@ pub fn prove(
     context: [u8; 32],
     entropy: &[u8; 32],
 ) -> Result<(Statement, Proof), Error> {
-    let (trace, r, bond_root, tag) = trace::generate(shape, witness).ok_or(Error::Rule("witness does not fit"))?;
+    let (trace, r, bond_root, tag) =
+        trace::generate(shape, witness).ok_or(Error::Rule("witness does not fit"))?;
     let statement = Statement {
         r,
         bond_root,

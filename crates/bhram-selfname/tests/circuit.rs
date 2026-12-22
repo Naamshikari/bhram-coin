@@ -50,7 +50,14 @@ fn failures(shape: Shape, t: &RowMajorMatrix<F>, st: &Statement) -> usize {
 
 #[test]
 fn honest_arming_satisfies_every_constraint_and_matches_the_hashes() {
-    for shape in [SMALL, Shape { pairs: 1, depth: 1, ..SMALL }] {
+    for shape in [
+        SMALL,
+        Shape {
+            pairs: 1,
+            depth: 1,
+            ..SMALL
+        },
+    ] {
         let w = witness(shape);
         let (t, r, root, tag) = generate(shape, &w).unwrap();
         assert_eq!(failures(shape, &t, &statement(r, root, tag)), 0);
@@ -77,10 +84,16 @@ fn honest_arming_satisfies_every_constraint_and_matches_the_hashes() {
 fn a_pair_that_would_not_name_its_maker_is_refused() {
     let w = witness(SMALL);
     let (_, r0, root, tag) = generate(SMALL, &w).unwrap();
-    for (pair, other) in [(0, d("other", 0)), (2, hash::add(&w.x0[2], &d("other s", 1)))] {
+    for (pair, other) in [
+        (0, d("other", 0)),
+        (2, hash::add(&w.x0[2], &d("other s", 1))),
+    ] {
         let (t, r, ..) = generate_with(SMALL, &w, Some((pair, other))).unwrap();
         assert_ne!(r, r0);
-        assert!(failures(SMALL, &t, &statement(r, root, tag)) > 0, "pair {pair}");
+        assert!(
+            failures(SMALL, &t, &statement(r, root, tag)) > 0,
+            "pair {pair}"
+        );
     }
     // Off by one in a single limb, both ways.
     for delta in [1u16, u16::MAX] {
@@ -116,7 +129,10 @@ fn every_public_value_is_bound() {
 fn a_slot_out_of_range_or_a_second_secret_is_refused() {
     let mut w = witness(SMALL);
     w.slot = 2;
-    assert!(generate(SMALL, &w).is_none(), "the honest generator refuses");
+    assert!(
+        generate(SMALL, &w).is_none(),
+        "the honest generator refuses"
+    );
     // Hand-made: slot 2 in the tag's message.
     let w = witness(SMALL);
     let (mut t, r, root, _) = generate(SMALL, &w).unwrap();
@@ -126,7 +142,10 @@ fn a_slot_out_of_range_or_a_second_secret_is_refused() {
         values: t.values.clone(),
         slot: tag_slot,
     };
-    tr.compress(bhram_selfname::hash::Role::Tag.key(), &hash::tag_block(&w.s, 4242, 2));
+    tr.compress(
+        bhram_selfname::hash::Role::Tag.key(),
+        &hash::tag_block(&w.s, 4242, 2),
+    );
     t.values = tr.values;
     assert!(failures(SMALL, &t, &st) > 0);
     // Another secret in the S column for the BOND slot only.

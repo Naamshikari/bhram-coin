@@ -181,7 +181,13 @@ pub const fn row_of(s: usize) -> usize {
 fn selectors(shape: Shape) -> Vec<Vec<F>> {
     let rows = shape.rows();
     let mut s: Vec<Vec<F>> = (0..Sel::Count as usize)
-        .map(|i| F::zero_vec(if i < SLOT_SELECTORS { ROWS_PER_SLOT } else { rows }))
+        .map(|i| {
+            F::zero_vec(if i < SLOT_SELECTORS {
+                ROWS_PER_SLOT
+            } else {
+                rows
+            })
+        })
         .collect();
     let mut set = |sel: Sel, row: usize, v: F| {
         if let Some(c) = s.get_mut(sel as usize).and_then(|c| c.get_mut(row)) {
@@ -505,10 +511,9 @@ impl<AB: AirBuilder<F = F>> Air<AB> for ArmAir {
                 .assert_eq(digest(l), pubs[public::R + l].clone());
 
             // x1 = x0 + s, limb by limb, over the integers with a carry.
-            builder.when(sel(Sel::Leaf0End)).assert_eq(
-                then(l) + two16.clone() * next[XC + l],
-                was(l) + cur[S + l],
-            );
+            builder
+                .when(sel(Sel::Leaf0End))
+                .assert_eq(then(l) + two16.clone() * next[XC + l], was(l) + cur[S + l]);
             // L(i,0) is held through LEAF(i,1) ...
             builder
                 .when(sel(Sel::Leaf0End))
@@ -528,7 +533,9 @@ impl<AB: AirBuilder<F = F>> Air<AB> for ArmAir {
             builder
                 .when(sel(Sel::BondRow1))
                 .assert_eq(cur[M + l], cur[S + l]);
-            builder.when(sel(Sel::BondRow1)).assert_zero(cur[M + 16 + l]);
+            builder
+                .when(sel(Sel::BondRow1))
+                .assert_zero(cur[M + 16 + l]);
             builder
                 .when(sel(Sel::TagRow1))
                 .assert_eq(cur[M + l], cur[S + l]);

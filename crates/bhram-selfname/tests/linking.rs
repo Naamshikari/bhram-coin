@@ -22,14 +22,25 @@ fn note(w: &mut World, p: &mut Wallet, slot: u32) -> Seen {
     let req = w.request(who(1));
     let tap = p.pay(&record.id(), &req).unwrap();
     let c = challenge(&record, &req);
-    Seen { record, req, tap, c }
+    Seen {
+        record,
+        req,
+        tap,
+        c,
+    }
 }
 
 /// Scores in [0, 1]; above one half means "same bond".
 fn distinguishers() -> Vec<(&'static str, fn(&Seen, &Seen, &[[u8; 32]; 2]) -> bool)> {
     vec![
         ("tags share more bits than half", |a, b, _| {
-            let same: u32 = a.record.tag.iter().zip(&b.record.tag).map(|(x, y)| (!(x ^ y)).count_ones()).sum();
+            let same: u32 = a
+                .record
+                .tag
+                .iter()
+                .zip(&b.record.tag)
+                .map(|(x, y)| (!(x ^ y)).count_ones())
+                .sum();
             same > 128
         }),
         ("revealed values differ by little", |a, b, _| {
@@ -40,30 +51,41 @@ fn distinguishers() -> Vec<(&'static str, fn(&Seen, &Seen, &[[u8; 32]; 2]) -> bo
             }
             small > PAIRS * 8
         }),
-        ("extraction across notes gives a bond on chain", |a, b, bonds| {
-            (0..PAIRS).any(|i| {
-                if bit(a.c, i) == bit(b.c, i) {
-                    return false;
-                }
-                let (x, y) = (&a.tap.opening.revealed[i], &b.tap.opening.revealed[i]);
-                let s = if bit(a.c, i) == 1 { hash::sub(x, y) } else { hash::sub(y, x) };
-                bonds.contains(&hash::bond_id(&s))
-            })
-        }),
+        (
+            "extraction across notes gives a bond on chain",
+            |a, b, bonds| {
+                (0..PAIRS).any(|i| {
+                    if bit(a.c, i) == bit(b.c, i) {
+                        return false;
+                    }
+                    let (x, y) = (&a.tap.opening.revealed[i], &b.tap.opening.revealed[i]);
+                    let s = if bit(a.c, i) == 1 {
+                        hash::sub(x, y)
+                    } else {
+                        hash::sub(y, x)
+                    };
+                    bonds.contains(&hash::bond_id(&s))
+                })
+            },
+        ),
         ("tap keys look alike", |a, b, _| {
             let x = a.tap.keys.to_bytes();
             let y = b.tap.keys.to_bytes();
             x.iter().zip(&y).filter(|(p, q)| p == q).count() * 256 > x.len()
         }),
-        ("R and the bond id agree in their first byte", |a, b, bonds| {
-            (a.record.r[0] ^ b.record.r[0]) == (bonds[0][0] ^ bonds[1][0]) & 1
-        }),
+        (
+            "R and the bond id agree in their first byte",
+            |a, b, bonds| (a.record.r[0] ^ b.record.r[0]) == (bonds[0][0] ^ bonds[1][0]) & 1,
+        ),
     ]
 }
 
 #[test]
 fn notes_of_one_bond_cannot_be_told_from_notes_of_two() {
-    let trials: u32 = std::env::var("TRIALS").ok().and_then(|t| t.parse().ok()).unwrap_or(1000);
+    let trials: u32 = std::env::var("TRIALS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(1000);
     let mut w = World::new(99);
     w.new_keys = true;
     let ds = distinguishers();
@@ -74,7 +96,11 @@ fn notes_of_one_bond_cannot_be_told_from_notes_of_two() {
         let bonds = [hash::bond_id(&a.s), hash::bond_id(&b.s)];
         let first = note(&mut w, &mut a, 0);
         let same = t % 2 == 0;
-        let second = if same { note(&mut w, &mut a, 1) } else { note(&mut w, &mut b, 1) };
+        let second = if same {
+            note(&mut w, &mut a, 1)
+        } else {
+            note(&mut w, &mut b, 1)
+        };
         let _ = &first.req;
         for (k, (_, d)) in ds.iter().enumerate() {
             if d(&first, &second, &bonds) == same {
@@ -113,7 +139,10 @@ fn timing_of_the_first_note_after_joining() {
             total += 1;
         }
         let rate = right as f64 / total as f64;
-        println!("{label}: the last bond to join is the right one {:.0}% of the time", rate * 100.0);
+        println!(
+            "{label}: the last bond to join is the right one {:.0}% of the time",
+            rate * 100.0
+        );
         if label == "careful" {
             // The wallet's rule: wait a random time of up to a day.
             assert!(rate < 0.30);
@@ -152,9 +181,19 @@ fn sizes_and_times_of_a_tap() {
             w.pass(bhram_selfname::rules::EPOCH_MS);
         }
         if i == 0 {
-            println!("bytes: record {}, request {}, tap {}", record.to_bytes().len(), req.to_bytes().len(), tap.to_bytes().len());
+            println!(
+                "bytes: record {}, request {}, tap {}",
+                record.to_bytes().len(),
+                req.to_bytes().len(),
+                tap.to_bytes().len()
+            );
         }
     }
     let ms = |x: f64| x * 1000.0 / f64::from(n);
-    println!("per tap, wall time on this shared machine: pay {:.2} ms, accept {:.2} ms, claim {:.2} ms", ms(pay), ms(accept), ms(claim));
+    println!(
+        "per tap, wall time on this shared machine: pay {:.2} ms, accept {:.2} ms, claim {:.2} ms",
+        ms(pay),
+        ms(accept),
+        ms(claim)
+    );
 }

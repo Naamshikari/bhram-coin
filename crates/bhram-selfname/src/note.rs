@@ -4,8 +4,8 @@ use crate::error::{Error, Result};
 use crate::hash::{self, Digest};
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
-use bhram_core::{CoreError, OwnerCommit};
 use bhram_core::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
+use bhram_core::{CoreError, OwnerCommit};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Pairs per note, one challenge bit each. A cheat who paid a shop for
@@ -281,7 +281,12 @@ fn tap_digest(note: &NoteRecord, req: &Request) -> [u8; 32] {
 }
 impl Tap {
     /// Callers journal `req` first ([`crate::wallet::Payer::pay`]).
-    pub(crate) fn make(note: &NoteRecord, armed: &Armed, key: &KeyPair, req: &Request) -> Result<Self> {
+    pub(crate) fn make(
+        note: &NoteRecord,
+        armed: &Armed,
+        key: &KeyPair,
+        req: &Request,
+    ) -> Result<Self> {
         Ok(Self {
             opening: armed.open(challenge(note, req)),
             keys: key.public().clone(),

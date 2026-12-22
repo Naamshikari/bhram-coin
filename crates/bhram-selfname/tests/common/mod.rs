@@ -5,9 +5,9 @@ use bhram_selfname::circuit::Statement;
 use bhram_selfname::error::Result;
 use bhram_selfname::hash::Digest;
 use bhram_selfname::note::{NoteRecord, PAIRS};
+use bhram_selfname::proof::Proof;
 use bhram_selfname::rules;
 use bhram_selfname::state::State;
-use bhram_selfname::proof::Proof;
 use bhram_selfname::state::{Funding, Host, ProofCheck};
 use bhram_selfname::wallet::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,7 +115,9 @@ impl Host for TestHost {
 impl TestHost {
     pub fn out(&self) -> u128 {
         self.paid.values().sum::<u128>()
-            + self.refunds.iter().map(|r| u128::from(r.1)).sum::<u128>() + self.burned + u128::from(self.insurance)
+            + self.refunds.iter().map(|r| u128::from(r.1)).sum::<u128>()
+            + self.burned
+            + u128::from(self.insurance)
     }
 }
 
@@ -215,7 +217,12 @@ impl World {
         let owner = OwnerCommit(self.rng.digest());
         self.host.signer = Some(owner);
         self.state
-            .deposit(&mut self.host, bhram_selfname::hash::bond_id(&w.s), owner, self.now)
+            .deposit(
+                &mut self.host,
+                bhram_selfname::hash::bond_id(&w.s),
+                owner,
+                self.now,
+            )
             .unwrap();
         self.pass(7 * 24 * HOUR);
         w
@@ -236,11 +243,22 @@ impl World {
         assert_eq!(self.state.balance, self.state.held());
         assert_eq!(self.host.taken, self.host.out() + self.state.held());
     }
-    pub fn try_arm<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32) -> Result<NoteRecord> {
+    pub fn try_arm<G: Lock<MemStore>>(
+        &mut self,
+        w: &mut Payer<MemStore, G>,
+        value: u64,
+        slot: u32,
+    ) -> Result<NoteRecord> {
         let root = self.state.root();
         self.arm_under(w, value, slot, root)
     }
-    pub fn arm_under<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32, bond_root: Digest) -> Result<NoteRecord> {
+    pub fn arm_under<G: Lock<MemStore>>(
+        &mut self,
+        w: &mut Payer<MemStore, G>,
+        value: u64,
+        slot: u32,
+        bond_root: Digest,
+    ) -> Result<NoteRecord> {
         let fresh = if self.new_keys {
             self.rng.really_fresh()
         } else {
@@ -255,7 +273,12 @@ impl World {
         self.state.arm(&mut self.host, &arming, self.now)?;
         Ok(record)
     }
-    pub fn arm<G: Lock<MemStore>>(&mut self, w: &mut Payer<MemStore, G>, value: u64, slot: u32) -> NoteRecord {
+    pub fn arm<G: Lock<MemStore>>(
+        &mut self,
+        w: &mut Payer<MemStore, G>,
+        value: u64,
+        slot: u32,
+    ) -> NoteRecord {
         self.try_arm(w, value, slot).unwrap()
     }
     pub fn request(&mut self, payee: OwnerCommit) -> bhram_selfname::note::Request {
@@ -265,7 +288,13 @@ impl World {
             time_ms: self.now,
         }
     }
-    pub fn claim(&mut self, signer: OwnerCommit, id: &Digest, req: &bhram_selfname::note::Request, tap: &bhram_selfname::note::Tap) -> Result<()> {
+    pub fn claim(
+        &mut self,
+        signer: OwnerCommit,
+        id: &Digest,
+        req: &bhram_selfname::note::Request,
+        tap: &bhram_selfname::note::Tap,
+    ) -> Result<()> {
         self.host.signer = Some(signer);
         let r = self.state.claim(&mut self.host, id, req, tap, self.now);
         self.audit();

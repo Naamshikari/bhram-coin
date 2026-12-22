@@ -184,12 +184,20 @@ impl<P: ProofCheck> State<P> {
     }
 
     /// Put the fixed bond under the public id `B = H_bond(s)`.
-    pub fn deposit(&mut self, h: &mut dyn Host, bond: Digest, owner: OwnerCommit, now: u64) -> Result<()> {
+    pub fn deposit(
+        &mut self,
+        h: &mut dyn Host,
+        bond: Digest,
+        owner: OwnerCommit,
+        now: u64,
+    ) -> Result<()> {
         if !h.signed_by(&owner) {
             return Err(Error::Rule("owner must sign"));
         }
         if !h.hardware_bound(&owner) {
-            return Err(Error::Rule("needs a device with a hardware key; use the bonded note"));
+            return Err(Error::Rule(
+                "needs a device with a hardware key; use the bonded note",
+            ));
         }
         if bond == EMPTY || self.bonds.contains_key(&bond) {
             return Err(Error::Rule("bond id taken"));
@@ -259,7 +267,8 @@ impl<P: ProofCheck> State<P> {
             b.leaving_ms = Some(expired.saturating_add(rules::drain_ms(&self.params)));
         }
         if b.flag.is_some() {
-            self.queue.insert((expired.saturating_add(1), Due::Cold, *id));
+            self.queue
+                .insert((expired.saturating_add(1), Due::Cold, *id));
         }
     }
 
@@ -351,7 +360,8 @@ impl<P: ProofCheck> State<P> {
         if !n.claims.is_empty() && !n.paid {
             // Claimed near the end: wait for its settlement.
             return Some(
-                rules::deadline(&self.params, n.issued_ms).saturating_add(self.params.settle_ms + 1),
+                rules::deadline(&self.params, n.issued_ms)
+                    .saturating_add(self.params.settle_ms + 1),
             );
         }
         if n.claims.is_empty() {
@@ -454,7 +464,14 @@ impl<P: ProofCheck> State<P> {
     }
 
     /// The payee of `req` claims `note`: it signs, and only it is paid.
-    pub fn claim(&mut self, h: &mut dyn Host, note: &Digest, req: &Request, tap: &Tap, now: u64) -> Result<()> {
+    pub fn claim(
+        &mut self,
+        h: &mut dyn Host,
+        note: &Digest,
+        req: &Request,
+        tap: &Tap,
+        now: u64,
+    ) -> Result<()> {
         if !h.signed_by(&req.payee) {
             return Err(Error::Rule("the payee must sign its claim"));
         }
@@ -483,7 +500,10 @@ impl<P: ProofCheck> State<P> {
                 let s = extract(&before, first.c, &tap.opening, c).ok_or(Error::BadOpening)?;
                 let bond = hash::bond_id(&s);
                 // Only a false proof could arm a note without a bond.
-                let b = self.bonds.get(&bond).ok_or(Error::Rule("extracted secret has no bond"))?;
+                let b = self
+                    .bonds
+                    .get(&bond)
+                    .ok_or(Error::Rule("extracted secret has no bond"))?;
                 if b.flag.is_none() {
                     self.cut(h, &bond, s, now);
                     self.events.push(Event::Slashed { bond, note: *note });
@@ -492,7 +512,9 @@ impl<P: ProofCheck> State<P> {
                     .bonds
                     .get_mut(&bond)
                     .and_then(|b| b.flag.as_mut())
-                    .filter(|f| !f.closed && f.paying.is_none() && f.harmed.len() < rules::MAX_CLAIMS)
+                    .filter(|f| {
+                        !f.closed && f.paying.is_none() && f.harmed.len() < rules::MAX_CLAIMS
+                    })
                     .ok_or(Error::Rule("no more claims on this bond"))?;
                 f.harmed.push((req.payee, value));
             }
