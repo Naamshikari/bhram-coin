@@ -33,6 +33,7 @@ impl Api for Fake {
                 active: true,
                 silent_because: None,
             }),
+            private_pool_stopped: None,
         })
     }
     fn genesis(&self) -> ApiResult<Genesis> {
@@ -90,6 +91,13 @@ impl Api for Fake {
     }
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
         Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
+    fn asset_notes(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
+        Ok(AssetNotes { notes: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
+        let units = format!("-{}", raw.len());
+        Ok(Tried { fee: Micro(5), changes: signers.into_iter().map(|account| AssetChange { account, asset: "00".into(), units: units.clone() }).collect() })
     }
     fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
         Ok(PrivateFeed { count: after + limit as u64, items: vec![] })
@@ -225,6 +233,9 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?limit=201", 400, "BAD_REQUEST"),
+        ("/v1/programs/preview", 405, "WRONG_METHOD"),
         ("/v1/private/feed?after=x", 400, "BAD_REQUEST"),
         ("/v1/private/feed?after=-1", 400, "BAD_REQUEST"),
         ("/v1/private/feed?limit=201", 400, "BAD_REQUEST"),
@@ -253,6 +264,14 @@ async fn answers_and_errors_have_the_documented_shape() {
     assert!(r.contains(r#""waiting":{"new_owner":"n","at_ms":5},"heir":"bhr1q""#), "{r}");
     let r = send(at, "/v1/tx", r#"{"raw":"00ff"}"#).await;
     assert!(r.contains(r#""state":"pending""#), "{r}");
+    let r = send(at, "/v1/programs/preview", r#"{"raw":"00ff","signers":["bhr1q"]}"#).await;
+    assert!(r.ends_with(r#"{"fee":"5","changes":[{"account":"bhr1q","asset":"00","units":"-2"}]}"#), "{r}");
+    let many = format!(r#"{{"raw":"00","signers":[{}"a"]}}"#, r#""a","#.repeat(64));
+    for wrong in [r#"{"raw":"","signers":[]}"#, r#"{"raw":"0g","signers":[]}"#, r#"{"raw":"00"}"#, many.as_str()] {
+        assert_eq!(code(&send(at, "/v1/programs/preview", wrong).await), 400, "{wrong}");
+    }
+    let r = get(at, "/v1/programs/address/bhr1q/notes", "").await;
+    assert!(r.contains("None50"), "{r}");
     let r = send(at, "/v1/fee", "{}").await;
     assert!(r.contains(r#""fee":"1000""#), "{r}");
 }

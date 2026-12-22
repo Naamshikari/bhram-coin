@@ -590,6 +590,9 @@ fn status(c: &Client, json: bool) -> Res {
     println!("epoch      {}", s.epoch);
     println!("peers      {}", s.peers);
     println!("waiting    {} payments", s.pending_txs);
+    if let Some(p) = s.private_pool_stopped {
+        println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
+    }
     if let Some(v) = s.validator {
         println!("validator  {}", v.key);
         println!("voting     {}", v.silent_because.unwrap_or_else(|| "yes".into()));

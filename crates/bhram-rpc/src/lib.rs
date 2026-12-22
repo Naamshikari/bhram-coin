@@ -56,6 +56,11 @@ pub trait Api: Send + Sync + 'static {
     fn offline_account(&self, address: &str) -> ApiResult<OfflineAccount>;
     /// `after` is a key from an earlier answer.
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags>;
+    /// Asset notes that contracts made. `after` is an id from an earlier
+    /// answer.
+    fn asset_notes(&self, address: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes>;
+    /// What a contract call would do now, signed by these.
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried>;
     /// `after`: how many payments the caller has already.
     fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed>;
     fn recovery(&self, address: &str) -> ApiResult<Recovery>;

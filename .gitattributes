@@ -1,0 +1,4 @@
+# The same bytes on every system. Without this Windows checks text files out
+# with other line ends, and tests that read them fail.
+* text=auto eol=lf
+*.bhram binary

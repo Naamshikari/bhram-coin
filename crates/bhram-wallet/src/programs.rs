@@ -111,6 +111,8 @@ pub struct ContractView {
 /// Code as published, or about to be.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PackageView { pub package: Id, pub name: String, pub bytes: usize, pub promises: Vec<String>, pub can_change: bool,
+    /// Assets its starter has to name, in this order.
+    pub open_assets: Vec<String>,
     pub create: ActionView, pub actions: Vec<ActionView>, #[serde(with = "crate::amount::micro")] pub publish_fee: u64 }
 
 fn no<T>(w: impl Into<String>) -> Result<T> { Err(WalletError::NotAllowed(w.into())) }
@@ -153,7 +155,9 @@ impl Code {
 
     pub fn view(&self) -> PackageView {
         PackageView { package: self.id, name: self.package.name.clone(), bytes: self.bytes.len(), promises: self.package.claims.clone(),
-            can_change: self.package.upgrade.is_some(), create: self.action(&self.package.create, fees::own_assets(&self.package)),
+            can_change: self.package.upgrade.is_some(),
+            open_assets: self.package.assets.iter().filter_map(|a| match a { Asset::Param { name } => Some(name.clone()), _ => None }).collect(),
+            create: self.action(&self.package.create, fees::own_assets(&self.package)),
             actions: self.package.actions.iter().map(|a| self.action(a, 0)).collect(), publish_fee: fees::publish(self.bytes.len()) }
     }
 

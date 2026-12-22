@@ -26,6 +26,7 @@ bhram-core = { path = "../bhram-core" }
 bhram-ledger = { path = "../bhram-ledger" }
 bhram-offline = { path = "../bhram-offline" }
 bhram-private = { path = "../bhram-private", features = ["ledger"] }
+bhram-programs = { path = "../bhram-programs" }
 bhram-net = { path = "../bhram-net" }
 bhram-rpc = { path = "../bhram-rpc" }
 bhram-store = { path = "../bhram-store" }

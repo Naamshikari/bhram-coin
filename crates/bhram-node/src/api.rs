@@ -5,6 +5,7 @@ use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
+use bhram_private::second::Accepted;
 use bhram_rpc::*;
 use bhram_rpc::{ModuleProof, Recovery};
 use std::future::Future;
@@ -206,6 +207,14 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
+            private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
+                height: s.height,
+                dispute: s.dispute.to_string(),
+                accepted: match s.accepted {
+                    Accepted::First => Checker::First,
+                    Accepted::Second => Checker::Second,
+                },
+            }),
         })
     }
 
@@ -539,6 +548,47 @@ impl Api for NodeApi {
             })
             .collect::<ApiResult<_>>()?;
         Ok(OfflineFlags { flags, next })
+    }
+
+    fn asset_notes(&self, address_: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
+        let owner = address(address_)?.commit();
+        let l = self.0.ledger();
+        let store = l.module_store(ModuleId::Programs).ok_or(ApiError::NotFound("contracts"))?;
+        // In the order of their ids.
+        let mut rows = bhram_programs::notes_of(store, &owner);
+        rows.retain(|(id, _)| after.is_none_or(|a| id.0 > a));
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok(AssetNotes {
+            next: rows.last().filter(|_| more).map(|(id, _)| id.to_string()),
+            notes: rows
+                .iter()
+                .map(|(id, n)| AssetNote {
+                    id: id.to_string(),
+                    asset: n.asset.to_string(),
+                    units: n.units.to_string(),
+                })
+                .collect(),
+        })
+    }
+
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
+        let tx = bhram_core::Tx::from_bytes(&raw).map_err(|e| ApiError::Bad(e.to_string()))?;
+        let signers = signers.iter().map(|s| Ok(address(s)?.commit())).collect::<ApiResult<Vec<_>>>()?;
+        let p = bhram_programs::preview::preview(&self.0.ledger(), &tx, &signers, now_ms())
+            .map_err(|e| ApiError::Bad(e.to_string()))?;
+        Ok(Tried {
+            fee: Micro(p.price.fee),
+            changes: p
+                .changes
+                .iter()
+                .map(|c| AssetChange {
+                    account: addr(&c.account),
+                    asset: c.asset.to_string(),
+                    units: c.units.to_string(),
+                })
+                .collect(),
+        })
     }
 
     fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {

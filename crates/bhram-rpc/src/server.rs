@@ -74,6 +74,8 @@ impl Options {
 }
 
 /// Callers waiting for the next event at the same time, and how long.
+/// As many as one transaction can carry.
+const MAX_SIGNERS: usize = 16;
 const MAX_WAITING: usize = 16;
 const MAX_WAIT_SECS: u64 = 20;
 
@@ -281,6 +283,22 @@ async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
     let limit = page(q.limit)?;
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
+}
+async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<AssetNotes> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.asset_notes(&addr, after, limit)).await.map(Json)
+}
+async fn preview(State(c): Shared, b: Result<Json<TryRun>, JsonRejection>) -> Reply<Tried> {
+    let b = body(b)?;
+    let raw = unhex(&b.raw, MAX_TX_BYTES)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| bad("raw must be one transaction as hex"))?;
+    if b.signers.len() > MAX_SIGNERS {
+        return Err(bad("too many signers"));
+    }
+    call(&c, move |a| a.preview(raw, b.signers)).await.map(Json)
 }
 async fn private_feed(State(c): Shared, q: PageQuery) -> Reply<PrivateFeed> {
     let q = query(q)?;
@@ -515,6 +533,8 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/module/{id}/record/{key}/proof", get(module_proof))
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))
+        .route("/v1/programs/address/{addr}/notes", get(asset_notes))
+        .route("/v1/programs/preview", post(preview))
         .route("/v1/private/feed", get(private_feed))
         .route("/v1/address/{addr}/recovery", get(recovery))
         .route("/v1/validators", get(validators))

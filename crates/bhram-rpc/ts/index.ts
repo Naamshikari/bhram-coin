@@ -22,7 +22,11 @@ claimed_height: number,
 /**
  * First block whose contents are still stored.
  */
-first_block: number, pending_txs: number, validator: OwnValidator | null, };
+first_block: number, pending_txs: number, validator: OwnValidator | null, 
+/**
+ * Set while the private pool is stopped, at every node alike.
+ */
+private_pool_stopped: PoolStop | null, };
 export type OwnValidator = { key: string, 
 /**
  * In the set that decides the next block.
@@ -32,6 +36,22 @@ active: boolean,
  * Why this node is not voting, if it is not.
  */
 silent_because: string | null, };
+
+/**
+ * The two independent checkers of private proofs disagreed about
+ * one. Nothing goes in or out of the pool until that is settled;
+ * the money in it stays where it is.
+ */
+export type PoolStop = { height: number, 
+/**
+ * The transaction with the disputed proof.
+ */
+dispute: string, 
+/**
+ * The checker that accepted it, while the other refused.
+ */
+accepted: Checker, };
+export type Checker = "first" | "second";
 export type Genesis = { network: string, hash: string, time_ms: number, epoch_ms: number, validators: Array<GenesisValidator>, 
 /**
  * The exact file, as hex.
@@ -227,6 +247,44 @@ export type OfflineFlags = { flags: Array<OfflineFlag>,
  * Give this as `after` for the rest.
  */
 next: string | null, };
+
+/**
+ * An unspent note of an asset that a contract made.
+ */
+export type AssetNote = { id: string, asset: string, 
+/**
+ * The asset's smallest units, as a decimal string.
+ */
+units: string, };
+
+/**
+ * In the order of their ids.
+ */
+export type AssetNotes = { notes: Array<AssetNote>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+
+/**
+ * `raw` is a transaction with a contract call, signed or not;
+ * `signers` are the addresses that will sign it.
+ */
+export type TryRun = { raw: string, signers: Array<string>, };
+export type AssetChange = { account: string, 
+/**
+ * All zeros: BHRAM.
+ */
+asset: string, 
+/**
+ * Smallest units as a decimal string, below zero if it gives.
+ */
+units: string, };
+
+/**
+ * What a call would do now. Nothing is kept or sent on.
+ */
+export type Tried = { fee: Micro, changes: Array<AssetChange>, };
 
 /**
  * Payments of the private pool in chain order, for wallets that

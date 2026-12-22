@@ -76,7 +76,21 @@ api! {
         pub first_block: u64,
         pub pending_txs: u32,
         pub validator: Option<OwnValidator>,
+        /// Set while the private pool is stopped, at every node alike.
+        pub private_pool_stopped: Option<PoolStop>,
     }
+    /// The two independent checkers of private proofs disagreed about
+    /// one. Nothing goes in or out of the pool until that is settled;
+    /// the money in it stays where it is.
+    pub struct PoolStop {
+        pub height: u64,
+        /// The transaction with the disputed proof.
+        pub dispute: String,
+        /// The checker that accepted it, while the other refused.
+        pub accepted: Checker,
+    }
+    #[derive(Copy)]
+    pub enum Checker { First, Second }
     pub struct OwnValidator {
         pub key: String,
         /// In the set that decides the next block.
@@ -265,6 +279,34 @@ api! {
         pub raw: String,
     }
 
+    /// An unspent note of an asset that a contract made.
+    pub struct AssetNote {
+        pub id: String,
+        pub asset: String,
+        /// The asset's smallest units, as a decimal string.
+        pub units: String,
+    }
+    /// In the order of their ids.
+    pub struct AssetNotes {
+        pub notes: Vec<AssetNote>,
+        /// Give this as `after` for the rest.
+        pub next: Option<String>,
+    }
+    /// `raw` is a transaction with a contract call, signed or not;
+    /// `signers` are the addresses that will sign it.
+    pub struct TryRun { pub raw: String, pub signers: Vec<String> }
+    pub struct AssetChange {
+        pub account: String,
+        /// All zeros: BHRAM.
+        pub asset: String,
+        /// Smallest units as a decimal string, below zero if it gives.
+        pub units: String,
+    }
+    /// What a call would do now. Nothing is kept or sent on.
+    pub struct Tried {
+        pub fee: Micro,
+        pub changes: Vec<AssetChange>,
+    }
     /// Payments of the private pool in chain order, for wallets that
     /// look for their own. A wallet asks for all of them, so a node
     /// learns nothing from the question. The pool's record on the chain
@@ -484,10 +526,11 @@ pub fn typescript() -> String {
         out.push('\n');
     )* } }
     emit!(
-        TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
+        TxState, Health, Status, OwnValidator, PoolStop, Checker, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
-        OfflineAccount, OfflineFlag, OfflineFlags, PrivateFeed, PrivatePayment, Recovery,
+        OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, TryRun, AssetChange, Tried,
+        PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,
     );
