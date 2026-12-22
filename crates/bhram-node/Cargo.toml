@@ -24,6 +24,7 @@ argon2 = "0.5"
 bhram-consensus = { path = "../bhram-consensus" }
 bhram-core = { path = "../bhram-core" }
 bhram-ledger = { path = "../bhram-ledger" }
+bhram-island = { path = "../bhram-island" }
 bhram-offline = { path = "../bhram-offline" }
 bhram-private = { path = "../bhram-private", features = ["ledger"] }
 bhram-programs = { path = "../bhram-programs" }

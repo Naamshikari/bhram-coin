@@ -1,5 +1,6 @@
 //! A ledger in memory, toy signatures for long runs, disks that fail.
 #![allow(dead_code)]
+pub mod radio;
 use bhram_core::hash::tagged_hash;
 use bhram_core::keys::KeyRole;
 use bhram_core::{

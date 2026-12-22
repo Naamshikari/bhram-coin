@@ -1,6 +1,7 @@
 //! The parts that plug into the ledger, and what this node remembers
 //! about them for its API.
 use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
+use bhram_island::module::Islands;
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
@@ -15,7 +16,12 @@ use std::sync::Arc;
 /// genesis lists them, and a node whose list differs from its genesis
 /// refuses to start.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(PrivatePool), Arc::new(Offline::default()), Arc::new(Programs)]
+    vec![
+        Arc::new(PrivatePool),
+        Arc::new(Offline::default()),
+        Arc::new(Programs),
+        Arc::new(Islands::new(bhram_island::Params::V1)),
+    ]
 }
 /// The list a new genesis carries.
 pub fn versions() -> Vec<ModuleVersion> {

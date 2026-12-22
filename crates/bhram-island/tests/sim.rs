@@ -11,8 +11,8 @@ use bhram_island::module::*;
 use bhram_island::params::QUORUM;
 use bhram_island::payee::{Rank, Status, Till};
 use bhram_island::payer::Purse;
-use bhram_island::radio::{Air, Link, Rng};
 use bhram_island::*;
+use common::radio::{Air, Link, Rng};
 use common::*;
 use std::collections::BTreeMap;
 
@@ -573,8 +573,8 @@ fn run(s: &Setup, seed: u64) -> Report {
         .sum();
     rep.short_bonded = owed.saturating_sub(got).saturating_sub(rep.short_final);
     // No honest keeper lost his bond; no honest payer was flagged.
-    for q in s.bad..7 {
-        let k: KeeperRec = read(&w.host, &keeper_key(&keys[q].id())).unwrap().unwrap();
+    for q in keys.iter().take(7).skip(s.bad) {
+        let k: KeeperRec = read(&w.host, &keeper_key(&q.id())).unwrap().unwrap();
         assert!(!k.slashed);
     }
     rep.times.sort_unstable();
