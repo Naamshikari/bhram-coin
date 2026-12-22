@@ -39,6 +39,8 @@ A cheating payer can split the votes 4 to 3; then nobody gets five. An honest pa
 ## Model check
 `crates/bhram-island/tests/model.rs`, stateright 0.31, breadth first, **whole space**: one note, 7 seats, 2 bad keepers who sign anything, payments to two shops and to the payer himself or a friend, any order and delay of messages, crashes, any number of lost or replaced keepers, a halt of the chain, claims, certificates and refund in any order. Keepers use no clock in the model at all, which covers every clock error.
 
+The model checks the rules, not the program; the program is checked by the kill tests below, by `ledger.rs` and by `real.rs`. Run again on 22 Dec after the change of keys, same counts.
+
 Result with all rules: 170,940 states (cheating payer), 2,340 (honest payer), no failure of: at most one `Island-final`; a certificate in time is paid; money conserved; honest payer never fined; with two payments both payees whole; no note stuck.
 
 Counterexamples came first. Each rule switched off alone breaks it; the shortest runs:
@@ -77,7 +79,21 @@ A certificate for payment 1 and one for payment 2 share at least three keepers, 
 Keepers sign with keys of the validator kind (Ed25519 and ML-DSA-65), because five votes travel by radio and a vote only has to hold for the ten days of its note. Payments need wallet keys (ML-DSA-87). A payment is 7,413 bytes, or 4,758 without the payer's public keys for phones that got them with the lock; a vote 3,447; a certificate 16,979; a claim with certificate 31,873; the proof of a lock with 4 witnesses 29,532.
 
 ## Kill tests (`tests/sim.rs`, radio simulated, toy signatures)
-@@KILL@@
+1,000 payments a run, two bad keepers, 5% of frames lost. "Storm" adds crashes, wrong clocks, splits, jamming and a lost disk.
+
+| | Honest payments final | Within 2 s | Median | 95 of 100 within |
+|---|---|---|---|---|
+| Calm, Wi-Fi | 100% | 100% | 0.10 s | 0.11 s |
+| Calm, Bluetooth, lock known to the keepers | 100% | 97.1% | 0.88 s | 1.7 s |
+| Calm, Bluetooth, lock unknown (33 KB proof) | 100% | **0%** | 4.7 s | 9.3 s |
+| Calm, Wi-Fi, unknown lock, 100 witnesses | 100% | 97.8% | 1.2 s | 1.7 s |
+| Storm, Wi-Fi | 99.2% | **69%** | 0.42 s | 30 s |
+| Storm, Bluetooth | 99.5% | **66%** | 1.3 s | 16 s |
+
+- Criterion 1, no double `Island-final` with two bad keepers: held, 3,642 cheating payments in the storm. With three bad keepers the simulator does find doubles (2 in 1,506), so it can see them.
+- Criterion 2, no certificate loses to a refund: held.
+- Criterion 3, 95% within 2 s: **held on a calm island when the lock is known, failed in the storm and over Bluetooth with an unknown lock.** The storm test stays in the code as failing (ignored, with the reason). So locks and payer keys must reach the keepers beforehand, while the payer still has internet, and an app must be able to wait half a minute.
+- Not tested: real phones and radios. The simulated radio has no collisions and no distance.
 
 ## Numbers (proposals unless marked)
 Owner: note up to 25, bond 5 times, penalty 4 times, fallback 30 minutes, wallet age 7 days, sync within 24 h.
