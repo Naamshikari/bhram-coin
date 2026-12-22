@@ -16,3 +16,8 @@ unsafe_code = "forbid"
 
 [profile.release]
 overflow-checks = true
+
+# Argon2id at full strength is unusably slow without optimisation, and the
+# tests must not weaken it.
+[profile.dev.package."*"]
+opt-level = 2

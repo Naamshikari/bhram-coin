@@ -1,0 +1,586 @@
+//! Transactions and every rule about them that needs no ledger state.
+//!
+//! The transaction id covers everything except the signatures, so
+//! nobody but the signers can change it, and it is what every signer
+//! signs. The block commits to the full bytes, signatures included.
+
+use crate::block::Vote;
+use crate::encoding::{put_bytes, put_list, put_option, Decode, Encode, Reader};
+use crate::error::{CoreError, Result};
+use crate::hash::{tagged_hash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
+use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
+use crate::lock::{strictly_ascending, Lock, Unlock};
+use crate::params::*;
+use crate::Amount;
+use alloc::{boxed::Box, vec::Vec};
+
+/// An unspent output as the ledger stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub id: NoteId,
+    pub value: Amount,
+    pub owner: OwnerCommit,
+    pub lock: Option<Lock>,
+}
+impl Encode for Note {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.id.encode(out);
+        self.value.encode(out);
+        self.owner.encode(out);
+        put_option(out, &self.lock);
+    }
+}
+impl Decode for Note {
+    const MAX_BYTES: usize = 32 + TxOut::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            id: Decode::decode(r)?,
+            value: Decode::decode(r)?,
+            owner: Decode::decode(r)?,
+            lock: r.option()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxIn {
+    pub note: NoteId,
+    pub unlock: Unlock,
+}
+impl Encode for TxIn {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.note.encode(out);
+        self.unlock.encode(out);
+    }
+}
+impl Decode for TxIn {
+    const MAX_BYTES: usize = 32 + Unlock::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            note: Decode::decode(r)?,
+            unlock: Decode::decode(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxOut {
+    pub value: Amount,
+    pub owner: OwnerCommit,
+    pub lock: Option<Lock>,
+}
+impl Encode for TxOut {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.value.encode(out);
+        self.owner.encode(out);
+        put_option(out, &self.lock);
+    }
+}
+impl Decode for TxOut {
+    const MAX_BYTES: usize = 41 + Lock::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            value: Decode::decode(r)?,
+            owner: Decode::decode(r)?,
+            lock: r.option()?,
+        })
+    }
+}
+
+/// Wire numbers of the transaction kinds. 32 to 63 are reserved for the
+/// private pool, offline notes and agent budgets and are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum TxKind {
+    Transfer = 0,
+    #[cfg(feature = "testnet")]
+    Faucet = 1,
+    Bond = 2,
+    Unbond = 3,
+    Withdraw = 4,
+    RotateKey = 5,
+    Evidence = 6,
+    DutyAnswer = 7,
+    Stake = 8,
+    Unstake = 9,
+}
+
+/// What a transaction does, beyond moving notes. Every kind except
+/// faucet and evidence spends notes and pays a fee.
+///
+/// Where a payload names a key by commitment and that key must consent,
+/// it signs the whole transaction like any other signer; its public
+/// keys are then in [`Tx::signer_keys`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Payload {
+    Transfer,
+    /// Create test coins for `to`, which signs. No inputs, outputs or
+    /// fee: the ledger makes one note of `amount`. `nonce` is the number
+    /// of earlier claims by the same address, so none can be replayed.
+    #[cfg(feature = "testnet")]
+    Faucet {
+        to: OwnerCommit,
+        amount: Amount,
+        nonce: u64,
+    },
+    /// Move `amount` from the inputs into the bond of `validator`, which
+    /// signs. `owner` signs too and controls the bond afterwards.
+    Bond {
+        validator: OwnerCommit,
+        owner: OwnerCommit,
+        amount: Amount,
+    },
+    /// Start releasing bond money. The ledger requires its owner to sign.
+    Unbond {
+        validator: OwnerCommit,
+        amount: Amount,
+    },
+    /// Turn one finished release (bond, stake or reward) into the
+    /// outputs and the fee. Inputs are optional, so an owner with no
+    /// notes left can still withdraw; the id can be used only once.
+    Withdraw { id: Hash32 },
+    /// Replace a validator key. The new key signs; the ledger requires
+    /// the bond owner to sign. The old key may be lost.
+    RotateKey {
+        validator: OwnerCommit,
+        new_validator: OwnerCommit,
+    },
+    /// Two votes by one validator that contradict each other, in the
+    /// order [`Payload::evidence`] puts them. Carries nothing else: no
+    /// notes, fee, height limit or signers, so it has one form.
+    Evidence(Box<(Vote, Vote)>),
+    /// Answer to the duty challenge of `epoch`, an encoded
+    /// [`crate::BodyProof`]. The ledger requires the owner of `stake` to
+    /// sign.
+    DutyAnswer {
+        stake: Hash32,
+        epoch: u64,
+        answer: Vec<u8>,
+    },
+    /// Move `amount` from the inputs into a new stake of `owner`, which
+    /// signs.
+    Stake { owner: OwnerCommit, amount: Amount },
+    /// Start releasing a stake. The ledger requires its owner to sign.
+    Unstake { id: Hash32 },
+}
+
+impl Payload {
+    /// Evidence in canonical order, or an error if the votes do not
+    /// conflict.
+    pub fn evidence(a: Vote, b: Vote) -> Result<Self> {
+        let (a, b) = if a.block <= b.block { (a, b) } else { (b, a) };
+        Vote::check_conflict(&a, &b)?;
+        Ok(Self::Evidence(Box::new((a, b))))
+    }
+    pub fn kind(&self) -> TxKind {
+        match self {
+            Self::Transfer => TxKind::Transfer,
+            #[cfg(feature = "testnet")]
+            Self::Faucet { .. } => TxKind::Faucet,
+            Self::Bond { .. } => TxKind::Bond,
+            Self::Unbond { .. } => TxKind::Unbond,
+            Self::Withdraw { .. } => TxKind::Withdraw,
+            Self::RotateKey { .. } => TxKind::RotateKey,
+            Self::Evidence(_) => TxKind::Evidence,
+            Self::DutyAnswer { .. } => TxKind::DutyAnswer,
+            Self::Stake { .. } => TxKind::Stake,
+            Self::Unstake { .. } => TxKind::Unstake,
+        }
+    }
+    /// Value that leaves the notes for a bond or stake.
+    pub fn absorbs(&self) -> Amount {
+        match self {
+            Self::Bond { amount, .. } | Self::Stake { amount, .. } => *amount,
+            _ => Amount::ZERO,
+        }
+    }
+    /// Signers the payload itself names. Owners that only the ledger
+    /// knows (of a bond, stake or release) are checked there.
+    pub fn required_signers(&self) -> Vec<OwnerCommit> {
+        match self {
+            #[cfg(feature = "testnet")]
+            Self::Faucet { to, .. } => Vec::from([*to]),
+            Self::Bond {
+                validator, owner, ..
+            } => Vec::from([*validator, *owner]),
+            Self::RotateKey { new_validator, .. } => Vec::from([*new_validator]),
+            Self::Stake { owner, .. } => Vec::from([*owner]),
+            _ => Vec::new(),
+        }
+    }
+    fn is_faucet(&self) -> bool {
+        #[cfg(feature = "testnet")]
+        return matches!(self, Self::Faucet { .. });
+        #[cfg(not(feature = "testnet"))]
+        return false;
+    }
+}
+impl Encode for Payload {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.push(self.kind() as u8);
+        match self {
+            Self::Transfer => {}
+            #[cfg(feature = "testnet")]
+            Self::Faucet { to, amount, nonce } => {
+                to.encode(out);
+                amount.encode(out);
+                nonce.encode(out);
+            }
+            Self::Bond {
+                validator,
+                owner,
+                amount,
+            } => {
+                validator.encode(out);
+                owner.encode(out);
+                amount.encode(out);
+            }
+            Self::Unbond { validator, amount } => {
+                validator.encode(out);
+                amount.encode(out);
+            }
+            Self::Withdraw { id } | Self::Unstake { id } => id.encode(out),
+            Self::RotateKey {
+                validator,
+                new_validator,
+            } => {
+                validator.encode(out);
+                new_validator.encode(out);
+            }
+            Self::Evidence(pair) => {
+                pair.0.encode(out);
+                pair.1.encode(out);
+            }
+            Self::DutyAnswer {
+                stake,
+                epoch,
+                answer,
+            } => {
+                stake.encode(out);
+                epoch.encode(out);
+                put_bytes(out, answer);
+            }
+            Self::Stake { owner, amount } => {
+                owner.encode(out);
+                amount.encode(out);
+            }
+        }
+    }
+}
+impl Decode for Payload {
+    // Evidence is the largest payload.
+    const MAX_BYTES: usize = 1 + 2 * Vote::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.u8()? {
+            0 => Self::Transfer,
+            #[cfg(feature = "testnet")]
+            1 => Self::Faucet {
+                to: Decode::decode(r)?,
+                amount: Decode::decode(r)?,
+                nonce: r.u64()?,
+            },
+            2 => Self::Bond {
+                validator: Decode::decode(r)?,
+                owner: Decode::decode(r)?,
+                amount: Decode::decode(r)?,
+            },
+            3 => Self::Unbond {
+                validator: Decode::decode(r)?,
+                amount: Decode::decode(r)?,
+            },
+            4 => Self::Withdraw {
+                id: Decode::decode(r)?,
+            },
+            5 => Self::RotateKey {
+                validator: Decode::decode(r)?,
+                new_validator: Decode::decode(r)?,
+            },
+            6 => Self::Evidence(Box::new((Decode::decode(r)?, Decode::decode(r)?))),
+            7 => Self::DutyAnswer {
+                stake: Decode::decode(r)?,
+                epoch: r.u64()?,
+                answer: r.bytes(MAX_DUTY_ANSWER_BYTES, "duty answer")?,
+            },
+            8 => Self::Stake {
+                owner: Decode::decode(r)?,
+                amount: Decode::decode(r)?,
+            },
+            9 => Self::Unstake {
+                id: Decode::decode(r)?,
+            },
+            k => return Err(CoreError::UnknownTxKind(k)),
+        })
+    }
+}
+
+/// One signer: revealed public keys and the signature over the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signer {
+    pub keys: PublicKeys,
+    pub sig: HybridSig,
+}
+impl Encode for Signer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.keys.encode(out);
+        self.sig.encode(out);
+    }
+}
+impl Decode for Signer {
+    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + HybridSig::BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            keys: Decode::decode(r)?,
+            sig: Decode::decode(r)?,
+        })
+    }
+}
+
+/// The encoding starts with [`PROTOCOL_VERSION`]; other versions do not
+/// decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tx {
+    /// The chain this is for.
+    pub network: GenesisHash,
+    pub payload: Payload,
+    pub inputs: Vec<TxIn>,
+    pub outputs: Vec<TxOut>,
+    pub fee: Amount,
+    /// Last block height that may include it; 0 means no limit. After
+    /// that height a pending payment is certainly refused.
+    pub valid_until: u64,
+    /// Strictly ascending by commitment, one entry per key.
+    pub signers: Vec<Signer>,
+}
+
+impl Tx {
+    /// An unsigned transaction; add signatures with [`Tx::sign`].
+    pub fn new(
+        network: GenesisHash,
+        payload: Payload,
+        inputs: Vec<TxIn>,
+        outputs: Vec<TxOut>,
+        fee: Amount,
+        valid_until: u64,
+    ) -> Self {
+        Self {
+            network,
+            payload,
+            inputs,
+            outputs,
+            fee,
+            valid_until,
+            signers: Vec::new(),
+        }
+    }
+    pub fn kind(&self) -> TxKind {
+        self.payload.kind()
+    }
+    fn encode_unsigned(&self, out: &mut Vec<u8>) {
+        PROTOCOL_VERSION.encode(out);
+        self.network.encode(out);
+        self.payload.encode(out);
+        put_list(out, &self.inputs);
+        put_list(out, &self.outputs);
+        self.fee.encode(out);
+        self.valid_until.encode(out);
+    }
+    /// Transaction id: everything but the signatures.
+    pub fn hash(&self) -> TxHash {
+        let mut bytes = Vec::new();
+        self.encode_unsigned(&mut bytes);
+        TxHash(tagged_hash("tx", &[&bytes]))
+    }
+    /// Hash of the complete bytes, for the block body.
+    pub fn full_hash(&self) -> [u8; 32] {
+        tagged_hash("tx-full", &[&self.to_bytes()])
+    }
+    /// The notes the outputs become, in order.
+    pub fn output_notes(&self) -> Vec<Note> {
+        let hash = self.hash();
+        (0u32..)
+            .zip(&self.outputs)
+            .map(|(i, out)| Note {
+                id: NoteId::from_tx(&hash, i),
+                value: out.value,
+                owner: out.owner,
+                lock: out.lock.clone(),
+            })
+            .collect()
+    }
+    /// Sign with `key`, replacing its earlier signature. Change nothing
+    /// afterwards: any edit invalidates every signature.
+    pub fn sign(&mut self, key: &KeyPair) -> Result<()> {
+        let sig = key.sign(SigPurpose::Transaction, &self.hash().0)?;
+        let commit = key.commit();
+        self.signers.retain(|s| s.keys.commit() != commit);
+        self.signers.push(Signer {
+            keys: key.public().clone(),
+            sig,
+        });
+        self.signers.sort_by_key(|s| s.keys.commit());
+        Ok(())
+    }
+    /// Commitments of the listed signers. Only meaningful after
+    /// [`Tx::check`] has verified the signatures.
+    pub fn signer_commits(&self) -> Vec<OwnerCommit> {
+        self.signers.iter().map(|s| s.keys.commit()).collect()
+    }
+    /// Public keys behind a signer's commitment.
+    pub fn signer_keys(&self, commit: &OwnerCommit) -> Option<&PublicKeys> {
+        self.signers
+            .iter()
+            .map(|s| &s.keys)
+            .find(|k| k.commit() == *commit)
+    }
+    /// Outputs, fee and what the payload absorbs. The ledger requires
+    /// this to equal the input notes (plus the release, for a
+    /// withdrawal) exactly.
+    pub fn total_out(&self) -> Result<Amount> {
+        Amount::sum(self.outputs.iter().map(|o| o.value))?
+            .checked_add(self.fee)?
+            .checked_add(self.payload.absorbs())
+    }
+
+    /// Every stateless rule: network, shape, amounts, locks, signatures.
+    pub fn check(&self, network: &GenesisHash) -> Result<()> {
+        self.check_shape(network)?;
+        self.check_signatures()
+    }
+
+    /// The cheap part of [`Tx::check`], for refusing junk early.
+    pub fn check_shape(&self, network: &GenesisHash) -> Result<()> {
+        let rule = |ok: bool, why| if ok { Ok(()) } else { Err(CoreError::Rule(why)) };
+        rule(self.network == *network, "transaction is for another chain")?;
+        if self.inputs.len() > MAX_TX_INPUTS
+            || self.outputs.len() > MAX_TX_OUTPUTS
+            || self.signers.len() > MAX_TX_SIGNERS
+        {
+            return Err(CoreError::TooLarge("transaction"));
+        }
+        let mut ids: Vec<&NoteId> = self.inputs.iter().map(|i| &i.note).collect();
+        ids.sort_unstable();
+        rule(strictly_ascending(&ids), "the same note is spent twice")?;
+        for i in &self.inputs {
+            if let Unlock::Claim { preimage } = &i.unlock {
+                rule(
+                    (1..=MAX_PREIMAGE_BYTES).contains(&preimage.len()),
+                    "preimage must be 1 to 64 bytes",
+                )?;
+            }
+        }
+        for out in &self.outputs {
+            rule(!out.value.is_zero(), "an output has no value")?;
+            rule(!out.owner.is_zero(), "an output has no owner")?;
+            if let Some(lock) = &out.lock {
+                lock.check(&out.owner)?;
+            }
+        }
+        self.total_out()?;
+
+        if self.payload.is_faucet() {
+            rule(
+                self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
+                "a faucet claim carries no notes and no fee",
+            )?;
+        } else if self.kind() == TxKind::Evidence {
+            rule(
+                self.inputs.is_empty()
+                    && self.outputs.is_empty()
+                    && self.fee.is_zero()
+                    && self.valid_until == 0
+                    && self.signers.is_empty(),
+                "evidence carries only the two votes",
+            )?;
+        } else {
+            rule(
+                self.fee.micro() >= MIN_FEE_MICRO,
+                "fee is below the minimum",
+            )?;
+            rule(
+                !self.inputs.is_empty() || self.kind() == TxKind::Withdraw,
+                "transaction spends no note",
+            )?;
+        }
+        match &self.payload {
+            Payload::Transfer => rule(!self.outputs.is_empty(), "transfer pays nobody"),
+            #[cfg(feature = "testnet")]
+            Payload::Faucet { amount, .. } => {
+                rule(!amount.is_zero(), "amount must be more than zero")
+            }
+            Payload::Bond { amount, .. }
+            | Payload::Unbond { amount, .. }
+            | Payload::Stake { amount, .. } => {
+                rule(!amount.is_zero(), "amount must be more than zero")
+            }
+            Payload::Withdraw { .. } => rule(!self.outputs.is_empty(), "withdrawal pays nobody"),
+            Payload::RotateKey {
+                validator,
+                new_validator,
+            } => rule(
+                validator != new_validator,
+                "new validator key equals the old one",
+            ),
+            Payload::Evidence(pair) => Vote::check_conflict(&pair.0, &pair.1),
+            Payload::DutyAnswer { answer, .. } => rule(
+                (1..=MAX_DUTY_ANSWER_BYTES).contains(&answer.len()),
+                "duty answer must be 1 to 4096 bytes",
+            ),
+            Payload::Unstake { .. } => Ok(()),
+        }
+    }
+
+    /// Every listed signature is valid, and every signer the payload
+    /// names is there. The votes inside evidence are verified by the
+    /// ledger with [`Vote::verify_conflict`], since only it knows the
+    /// validator's keys.
+    pub fn check_signatures(&self) -> Result<()> {
+        let commits = self.signer_commits();
+        if !strictly_ascending(&commits) {
+            return Err(CoreError::Rule("signers must be distinct and sorted"));
+        }
+        let missing = CoreError::Rule("a required signature is missing");
+        if self.kind() == TxKind::Evidence && commits.is_empty() {
+            return Ok(());
+        }
+        if commits.is_empty() {
+            return Err(missing);
+        }
+        for needed in self.payload.required_signers() {
+            commits.binary_search(&needed).map_err(|_| missing)?;
+        }
+        let id = self.hash();
+        for s in &self.signers {
+            s.keys.verify(SigPurpose::Transaction, &id.0, &s.sig)?;
+        }
+        Ok(())
+    }
+}
+impl Encode for Tx {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.encode_unsigned(out);
+        put_list(out, &self.signers);
+    }
+}
+impl Decode for Tx {
+    const MAX_BYTES: usize = MAX_TX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let start = r.remaining();
+        if r.u16()? != PROTOCOL_VERSION {
+            return Err(CoreError::Invalid("transaction version"));
+        }
+        let tx = Self {
+            network: Decode::decode(r)?,
+            payload: Decode::decode(r)?,
+            inputs: r.list(MAX_TX_INPUTS, "inputs")?,
+            outputs: r.list(MAX_TX_OUTPUTS, "outputs")?,
+            fee: Decode::decode(r)?,
+            valid_until: r.u64()?,
+            signers: r.list(MAX_TX_SIGNERS, "signers")?,
+        };
+        // Also holds for a transaction inside a block.
+        if start - r.remaining() > MAX_TX_BYTES {
+            return Err(CoreError::TooLarge("transaction"));
+        }
+        Ok(tx)
+    }
+}

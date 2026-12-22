@@ -1,0 +1,16 @@
+[package]
+name = "bhram-script"
+description = "BHRAM Script: the gate that decides whether a locked note may be spent, and a small language with linear coins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+
+[dev-dependencies]
+proptest = "=1.12.0"
