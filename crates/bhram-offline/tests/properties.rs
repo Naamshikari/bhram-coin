@@ -78,6 +78,7 @@ fn story(acts: Vec<Act>, params: Params) {
     let chain =
         |f: &(usize, Vec<SignedHop>)| verify_chain(&params, &GENESIS, &lots[f.0], &f.1, find);
     let mut nonce = 0;
+    let mut flagged = BTreeSet::new();
     for a in acts {
         nonce += 1;
         match a {
@@ -168,6 +169,21 @@ fn story(acts: Vec<Act>, params: Params) {
             Act::Wait { minutes } => w.wait(minutes * 60_000),
         }
         assert_eq!(w.host.total(), all, "conservation");
+        // Whoever was just flagged lost a bond, or had none left to lose.
+        for (i, p) in people.iter().enumerate() {
+            if !w.flagged(&p.id()) || !flagged.insert(i) {
+                continue;
+            }
+            let mine = lots.iter().chain(relays.iter().map(|(_, _, l)| l));
+            let states: Vec<_> = mine
+                .filter(|l| l.device == p.id())
+                .filter_map(|l| module::lot_state(&w.host, &l.id).unwrap())
+                .collect();
+            assert!(
+                states.is_empty() || states.iter().any(|s| s.bond.is_zero()),
+                "a copier kept his bonds"
+            );
+        }
     }
     w.wait(300 * HOUR);
     assert_eq!(w.host.total(), all, "conservation");

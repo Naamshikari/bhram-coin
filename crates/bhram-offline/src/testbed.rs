@@ -44,8 +44,17 @@ pub struct MemHost {
     pub burned: u64,
     pub insurance: u64,
     pub wallets: BTreeMap<OwnerCommit, u64>,
+    /// Recoveries that took effect.
+    pub heirs: BTreeMap<OwnerCommit, OwnerCommit>,
 }
 impl Host for MemHost {
+    fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        let mut at = *who;
+        while let Some(next) = self.heirs.get(&at) {
+            at = *next;
+        }
+        at
+    }
     fn height(&self) -> u64 {
         self.height
     }
@@ -228,6 +237,7 @@ impl World {
                 burned: 0,
                 insurance: 0,
                 wallets: BTreeMap::new(),
+                heirs: BTreeMap::new(),
             },
             rules: Offline {
                 params,

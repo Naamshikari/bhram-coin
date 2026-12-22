@@ -248,6 +248,13 @@ impl Target {
             Self::Redeem { .. } => OwnerCommit(tagged_hash("offline/the-chain", &[])),
         }
     }
+    /// The bond that answers for this hop.
+    pub fn lot(&self) -> Option<Hash32> {
+        match self {
+            Self::Pay { lot, .. } => Some(*lot),
+            Self::Redeem { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
