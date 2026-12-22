@@ -15,7 +15,11 @@ fn seven_validators_through_good_and_bad_days() {
     let (ann, bob) = (Person::new(1), Person::new(2));
 
     // A payment, handed to one node, is final on all of them.
-    finalise(&net.nodes[0], &ann.faucet(&g, 0), 60);
+    let first = ann.faucet(&g, 0);
+    finalise(&net.nodes[0], &first, 60);
+    until("the other node has the coin", 30, || {
+        (state_of(&net.nodes[3], &first)? == TxState::Final).then_some(())
+    });
     let coin = ann.notes(&net.nodes[0]).remove(0);
     let pay = ann.pay(&g, &coin, &bob, 40_000_000);
     finalise(&net.nodes[3], &pay, 60);
@@ -63,9 +67,11 @@ fn seven_validators_through_good_and_bad_days() {
     let mut new = net.follower("newcomer", &net.nodes[2]);
     new.start();
     let h = until("the newcomer catches up", 90, || {
-        let h = net.nodes.iter().filter_map(|n| n.status()).map(|s| s.height).min()?;
-        (net.nodes.iter().all(|n| n.status().is_some()) && new.status()?.height >= h && h > 0)
-            .then_some(h)
+        // One that is still starting has no height: not yet.
+        let all: Option<Vec<u64>> =
+            net.nodes.iter().map(|n| n.status().map(|s| s.height)).collect();
+        let h = all?.into_iter().min()?;
+        (new.status()?.height >= h && h > 0).then_some(h)
     });
     let want = root_at(&net.nodes[0], h).unwrap();
     for n in net.nodes.iter().chain([&new]) {
@@ -88,7 +94,7 @@ fn seven_validators_through_good_and_bad_days() {
     // Clean stop and start: nothing is lost, and the voter votes.
     assert!(net.nodes[0].stop(), "it stops when asked");
     net.nodes[0].start();
-    votes_again(&net, 0, 120);
+    votes_again(&net, 0);
 
     // The epoch ends (60 s) and voters are paid; the sum still adds up.
     let s = until("a new epoch", 150, || {
@@ -103,9 +109,19 @@ fn seven_validators_through_good_and_bad_days() {
     let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
-    let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
-    // Nobody has bonded yet, so the epoch issues nothing.
-    assert!(supply.balanced && supply.issued.0 == 100_000_000, "{supply:?} {s:?}");
+    // The sum and the test coins drawn so far, both at one block.
+    let (supply, drawn) = until("a quiet moment", 60, || {
+        let supply = || net.nodes[0].get::<bhram_rpc::Supply>("/v1/supply");
+        let before = supply()?;
+        let extra: u64 = CLAIMERS.map(|n| Person::new(n).balance(&net.nodes[0])).sum();
+        (supply()?.height == before.height).then_some((before, 100_000_000 + extra))
+    });
+    // The founders are paid without a bond while the start lasts, and no
+    // more than the rules give for the epochs that ended (one minute of
+    // 3.69 % a year is just under 25.91 coins).
+    let minted = supply.issued.0 - drawn;
+    let most = net.nodes[0].status().unwrap().epoch * 25_910_000;
+    assert!(supply.balanced && (1..=most).contains(&minted), "{minted} {supply:?} {s:?}");
     for n in &net.nodes {
         for v in n.get::<bhram_rpc::Validators>("/v1/validators").unwrap().validators {
             assert!(!v.banned, "an honest validator was punished");
@@ -113,14 +129,18 @@ fn seven_validators_through_good_and_bad_days() {
     }
 }
 
+/// People who draw test coins once each, only to make blocks come.
+const CLAIMERS: std::ops::RangeInclusive<u8> = 100..=u8::MAX;
+
 /// It first listens until the others have left behind every place it may
 /// have voted at; blocks have to come for that.
-fn votes_again(net: &Net, i: usize, nonce: u64) {
+fn votes_again(net: &Net, i: usize) {
     let g = net.genesis_of(if i == 0 { 1 } else { 0 });
-    let mut n = nonce;
+    // Somebody new each time: a first claim needs no earlier one.
+    let mut people = CLAIMERS;
     until("voting again", 120, || {
-        n += 1;
-        net.nodes[(i + 1) % net.nodes.len()].submit(&Person::new(200).faucet(&g, n));
+        let claim = Person::new(people.next()?).faucet(&g, 0);
+        net.nodes[(i + 1) % net.nodes.len()].submit(&claim);
         std::thread::sleep(Duration::from_millis(900));
         let v = net.nodes[i].status()?.validator?;
         (v.active && v.silent_because.is_none()).then_some(())
@@ -150,7 +170,7 @@ fn a_sparse_network_works_through_its_neighbours() {
     assert!(links.iter().all(|l| (1..=3).contains(l)), "{links:?}");
     assert!(net.nodes[2].stop());
     net.nodes[2].start();
-    votes_again(&net, 2, 0);
+    votes_again(&net, 2);
 }
 
 /// The check people can run themselves.

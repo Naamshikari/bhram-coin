@@ -47,7 +47,12 @@ signers: Array<string>, round: number,
  * Canonical bytes of the block and of its commit, as hex: all
  * a wallet needs to check them itself.
  */
-raw: string, commit: string, };
+raw: string, 
+/**
+ * Missing for an old block whose certificate was dropped: the
+ * next one that is still here proves it through the hashes.
+ */
+commit: string | null, };
 export type TxSummary = { hash: string, kind: string, fee: Micro, amount_out: Micro, };
 export type Tx = { hash: string, state: TxState, 
 /**
@@ -82,10 +87,10 @@ items: Array<HistoryItem>,
  * Pass as `before` to get older ones.
  */
 next: string | null, };
-export type HistoryKind = "tx" | "vote_reward" | "duty_reward";
+export type HistoryKind = "tx" | "vote_reward" | "duty_reward" | "module_payout";
 export type HistoryItem = { kind: HistoryKind, 
 /**
- * Transaction hash, or the note id of a reward.
+ * Transaction hash, or the note id of a payout.
  */
 id: string, height: number, time_ms: number, 
 /**
@@ -114,7 +119,12 @@ bond: Micro | null,
 /**
  * Weight in this set; 0 if bonded but not in it.
  */
-weight: Micro, banned: boolean, };
+weight: Micro, banned: boolean, 
+/**
+ * Its leader chain. More bond has to name the same one. Missing
+ * for a past height.
+ */
+chain: BondChain | null, };
 export type PositionKind = "stake" | "bond" | "unbonding";
 export type Position = { kind: PositionKind, 
 /**
@@ -123,14 +133,20 @@ export type Position = { kind: PositionKind,
  */
 id: string, amount: Micro, ready_epoch: number | null, 
 /**
- * Estimate; the chain counts epochs, not hours.
+ * Not before this time, and not before that epoch opened.
  */
 ready_ms: number | null, 
 /**
  * Stakes only: this epoch's question, with the answer built
  * from this node's stored history, ready to be signed.
  */
-duty: Duty | null, };
+duty: Duty | null, 
+/**
+ * Bonds only: the leader chain registered for this validator.
+ * Adding to the bond must repeat it.
+ */
+chain: BondChain | null, };
+export type BondChain = { number: number, first_height: number, };
 export type Duty = { epoch: number, 
 /**
  * Already answered in this epoch.
@@ -197,7 +213,11 @@ export type OfflineFlag = {
  * Key of the ledger record that says so; prove it with
  * `/v1/module/2/record/{key}/proof`.
  */
-key: string, who: string, };
+key: string, 
+/**
+ * Address of the wallet or the phone.
+ */
+who: string, };
 
 /**
  * In key order.
@@ -299,6 +319,28 @@ export type FeeRequest = {
  */
 bytes: number | null, };
 export type Fee = { fee: Micro, minimum: Micro, };
+
+/**
+ * What this node saw happen, oldest first. Only on this computer's
+ * own node, only from memory, gone after a restart. Payments are
+ * named only if they were handed in through this API.
+ */
+export type Events = { 
+/**
+ * The `after` for the next question.
+ */
+next: number, 
+/**
+ * Some events before these were missed (too long ago, or the
+ * node restarted): read the present state again.
+ */
+gap: boolean, events: Array<Event>, };
+export type Event = { seq: number, 
+/**
+ * This computer's clock when the node saw it.
+ */
+ms: number, } & ({ "kind": "tx_handed", tx: string, peers: number, quiet: boolean, } | { "kind": "tx_seen_back", tx: string, } | { "kind": "proposed", height: number, round: number, proposer: string, block: string, txs: Array<string>, } | { "kind": "vote", height: number, round: number, step: string, validator: string, weight: Micro, block: string | null, } | { "kind": "quorum", height: number, round: number, step: string, weight: Micro, needed: Micro, total: Micro, } | { "kind": "final", height: number, round: number | null, block: string, txs: Array<string>, took_ms: number | null, } | { "kind": "round_failed", height: number, round: number, } | { "kind": "peer_joined", id: string, inbound: boolean, } | { "kind": "peer_left", id: string, });
+export type EventKind = { "kind": "tx_handed", tx: string, peers: number, quiet: boolean, } | { "kind": "tx_seen_back", tx: string, } | { "kind": "proposed", height: number, round: number, proposer: string, block: string, txs: Array<string>, } | { "kind": "vote", height: number, round: number, step: string, validator: string, weight: Micro, block: string | null, } | { "kind": "quorum", height: number, round: number, step: string, weight: Micro, needed: Micro, total: Micro, } | { "kind": "final", height: number, round: number | null, block: string, txs: Array<string>, took_ms: number | null, } | { "kind": "round_failed", height: number, round: number, } | { "kind": "peer_joined", id: string, inbound: boolean, } | { "kind": "peer_left", id: string, };
 export type ErrorBody = { error: ErrorInfo, };
 export type ErrorInfo = { 
 /**

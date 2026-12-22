@@ -78,7 +78,8 @@ fn old_certificates_go_and_the_needed_ones_stay() {
     want.extend(128..=140);
     assert_eq!(kept, want, "every 32nd, the last of a set, and between large blocks");
     assert_eq!((n, bytes), (140 - kept.len() as u64, (140 - kept.len() as u64) * 10_000));
-    assert_eq!(s.sizes().unwrap().commits, before.commits - bytes);
+    // Every record also has its height as key, 8 bytes.
+    assert_eq!(s.sizes().unwrap().commits, before.commits - bytes - 8 * n);
     assert_eq!(s.prune_commits(130, 100_000).unwrap(), (0, 0));
     assert_eq!(s.verify(None).unwrap(), 140);
     // The certificate of the newest block is never among them.

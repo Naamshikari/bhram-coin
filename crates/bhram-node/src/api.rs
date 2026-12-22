@@ -1,5 +1,5 @@
 //! Answers for the JSON API, from the store and the present state.
-use crate::app::Detail;
+use crate::app::{Detail, Source};
 use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
@@ -355,10 +355,11 @@ impl Api for NodeApi {
             };
             let mine = |n: &&bhram_core::Note| n.owner == a.0;
             items.push(HistoryItem {
-                kind: match d.reward {
-                    None => HistoryKind::Tx,
-                    Some(PayoutReason::Votes) => HistoryKind::VoteReward,
-                    Some(PayoutReason::Duty) => HistoryKind::DutyReward,
+                kind: match d.source {
+                    Source::Tx => HistoryKind::Tx,
+                    Source::Reward(PayoutReason::Votes) => HistoryKind::VoteReward,
+                    Source::Reward(PayoutReason::Duty) => HistoryKind::DutyReward,
+                    Source::Module => HistoryKind::ModulePayout,
                 },
                 id: Hash32(r.id).to_string(),
                 height: r.height,
@@ -768,6 +769,10 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: Some(Micro(v.bond)),
                     weight: Micro(set.get(&v.key).map_or(0, |m| m.weight)),
                     banned: v.banned,
+                    chain: Some(BondChain {
+                        number: v.chain.number,
+                        first_height: v.chain.first_height,
+                    }),
                 });
             }
         }
@@ -780,6 +785,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: None,
                     weight: Micro(m.weight),
                     banned: false,
+                    chain: None,
                 });
             }
         }

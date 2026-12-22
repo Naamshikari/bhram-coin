@@ -622,15 +622,13 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
                 client: c,
                 owner: &owner,
             };
-            // More for the same validator repeats its chain; a new one
+            // More for the same validator repeats its chain, also for one
+            // from the genesis file that has no bond yet; a new one
             // starts a little ahead, so that the block it lands in is
             // early enough.
-            let known = w
-                .positions()?
-                .positions
-                .into_iter()
-                .filter(|p| p.id == key.commit().to_string())
-                .find_map(|p| p.chain);
+            let all: bhram_rpc::Validators = c.get("/v1/validators").map_err(text)?;
+            let me = key.commit().to_string();
+            let known = all.validators.into_iter().find(|v| v.key == me).and_then(|v| v.chain);
             let (number, first) = match known {
                 Some(c) => (c.number, c.first_height),
                 None => {
