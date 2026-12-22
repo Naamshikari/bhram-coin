@@ -47,10 +47,11 @@ pub enum ModuleId {
     PrivatePool = 1,
     Offline = 2,
     Zones = 3,
+    Island = 4,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
-        [Self::PrivatePool, Self::Offline, Self::Zones]
+        [Self::PrivatePool, Self::Offline, Self::Zones, Self::Island]
             .into_iter()
             .find(|m| *m as u8 == n)
     }
@@ -406,6 +407,7 @@ impl fmt::Display for ModuleId {
             Self::PrivatePool => "private pool",
             Self::Offline => "offline cash",
             Self::Zones => "zones",
+            Self::Island => "island notes",
         })
     }
 }

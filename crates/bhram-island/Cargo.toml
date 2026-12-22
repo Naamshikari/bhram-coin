@@ -1,0 +1,23 @@
+[package]
+name = "bhram-island"
+description = "Island notes: seven bonded neighbours stop a copy without internet; without five of them the note falls back to its bond."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["testnet"]
+# Only passes on which chain this is built for.
+testnet = ["bhram-core/testnet", "bhram-ledger/testnet"]
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+bhram-ledger = { path = "../bhram-ledger", default-features = false }
+
+[dev-dependencies]
+proptest = "=1.12.0"
+stateright = "=0.31.0"
