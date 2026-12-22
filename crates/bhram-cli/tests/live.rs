@@ -1,6 +1,7 @@
 //! Full payments between two wallets over a network of real node processes.
 //! BHRAM_BIN=path/to/bhram cargo test -p bhram-cli --test live -- --ignored
 use serde_json::Value;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,12 +23,17 @@ impl Drop for Net {
 
 struct Person<'a> { dir: &'a Path, name: &'static str, genesis: String }
 impl Person<'_> {
-    fn raw(&self, node: u16, args: &[&str]) -> (Option<i32>, Value) {
+    fn raw(&self, node: u16, args: &[&str]) -> (Option<i32>, Value) { self.call(node, args, "") }
+    fn say(&self, args: &[&str], stdin: &str) -> (Option<i32>, Value) { self.call(PORT, args, stdin) }
+    fn call(&self, node: u16, args: &[&str], stdin: &str) -> (Option<i32>, Value) {
         let pw = self.dir.join("pw");
         std::fs::write(&pw, "test password\n").unwrap();
-        let o = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("--dir").arg(self.dir.join(self.name))
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
-            .args(args).stdin(Stdio::null()).output().unwrap();
+            .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // It may end without reading.
+        let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
+        let o = c.wait_with_output().unwrap();
         if !o.stderr.is_empty() { eprintln!("{} {args:?}: {}", self.name, String::from_utf8_lossy(&o.stderr)); }
         let text = if o.stdout.is_empty() { &o.stderr } else { &o.stdout };
         (o.status.code(), serde_json::from_slice(text).unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(text))))
@@ -111,4 +117,35 @@ fn two_people_on_a_real_network() {
         let (c, _) = b.raw(PORT + i, &["sync", "--all"]);
         assert_eq!((c, b.has("available")), (Some(0), 16_500_000 - fee), "node {i}");
     }
+
+    // Private: in, across without anyone seeing the amount, and out.
+    let private = d.path().join("b-private");
+    std::fs::write(&private, b.run(&["private", "address"]).as_str().unwrap()).unwrap();
+    let p = a.pay(&["private", "in", "10"]);
+    let pool_fee: u64 = p["fee"].as_str().unwrap().parse().unwrap();
+    assert_eq!(a.has("private"), 10_000_000);
+    a.pay(&["private", "send", &format!("@{}", private.display()), "4"]);
+    assert_eq!(a.has("private"), 6_000_000 - pool_fee);
+    let (c, r) = b.raw(PORT + 3, &["sync"]);
+    assert_eq!((c, &r["private_error"]), (Some(0), &Value::Null));
+    assert_eq!(b.has("private"), 4_000_000);
+    b.pay(&["private", "out", "1"]);
+    assert_eq!((b.has("private"), b.has("available")), (3_000_000 - pool_fee, 17_500_000 - fee));
+
+    // B's 24 words alone, on a new device, find public and private money.
+    let words = b.run(&["words"]).as_str().unwrap().to_string();
+    let c = Person { dir: d.path(), name: "b-again", genesis: b.genesis.clone() };
+    assert_eq!(c.say(&["restore"], &words).1["address"], to.as_str());
+    c.run(&["sync"]);
+    assert_eq!((c.has("private"), c.has("available")), (b.has("private"), b.has("available")));
+
+    // A takes B over with B's words; B is warned and stops it.
+    let (code, x) = a.say(&["recover", "--yes", "--wait", "90"], &words);
+    assert_eq!((code, &x["state"]), (Some(0), &Value::from("final")), "{x}");
+    assert_eq!(a.run(&["recoveries"])["others"][0]["state"], "waiting");
+    let r = b.run(&["sync"]);
+    assert_eq!((&r["taken_over"]["state"], &r["recovery_error"]), (&Value::from("waiting"), &Value::Null));
+    b.pay(&["cancel-recovery"]);
+    assert_eq!(b.run(&["sync"])["taken_over"], Value::Null);
+    assert_eq!(a.run(&["recoveries"])["others"][0]["state"], "none");
 }

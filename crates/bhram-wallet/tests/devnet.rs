@@ -24,6 +24,8 @@ struct Net {
     ledger: Ledger, genesis: Genesis, keys: Vec<KeyPair>, now: u64,
     blocks: Vec<(Block, Commit)>, sets: Vec<ValidatorSet>, pool: Vec<Tx>,
     receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool,
+    /// Drops the signatures of old blocks where nobody needs them.
+    prune: bool,
     /// Takes no transactions.
     refuse: bool,
     /// Wallets that may be flagged, for the list.
@@ -52,7 +54,7 @@ impl Dev {
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
-            pool: vec![], receipts: vec![], tamper: None, down: false, refuse: false, watch_flags: vec![] })))
+            pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![] })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
     fn mine(&self) { self.mine_after(2_000); }
@@ -103,7 +105,15 @@ impl Net {
         Some(match p.split('/').skip(2).collect::<Vec<_>>().as_slice() {
             ["status"] => json!({ "genesis": l.genesis_hash().to_string(), "height": l.height(), "block_time_ms": l.time_ms() }),
             ["genesis"] => json!({ "raw": hx(&self.genesis) }),
-            ["block", h] => { let (b, c) = self.blocks.get(h.parse::<usize>().ok()?.checked_sub(1)?)?; json!({ "raw": hx(b), "commit": hx(c) }) }
+            ["block", h] => { let (b, c) = self.blocks.get(h.parse::<usize>().ok()?.checked_sub(1)?)?; let at = b.header.height;
+                let keep = !self.prune || l.epoch_of(at).is_none() || b.header.next_validators != self.sets[at as usize - 1].hash();
+                json!({ "raw": hx(b), "commit": keep.then(|| hx(c)) }) }
+            ["block", h, "proof"] => {
+                let h: u64 = h.parse().ok()?;
+                let e = l.epoch_of(h)?;
+                let hashes: Vec<BlockHash> = self.blocks[e.first_height as usize - 1..].iter().take(e.blocks as usize).map(|(b, _)| b.hash()).collect();
+                json!({ "height": l.height(), "raw": hx(&l.prove_block(h, &hashes)?) })
+            }
             ["validators"] => json!({ "raw": hx(self.sets.get(q["height"].parse::<usize>().ok()? - 1)?) }),
             ["address", a, "notes"] => {
                 let me = a.parse::<Address>().ok()?.commit();
@@ -417,6 +427,7 @@ fn bonding_a_validator_and_following_the_new_set() {
     let g = d.genesis_hash();
     let mut late = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     d.epochs(8);
+    d.0.borrow_mut().prune = true;
     block_on(late.restore(PW, s)).unwrap();
     block_on(late.sync()).unwrap();
     block_on(a.sync()).unwrap();
