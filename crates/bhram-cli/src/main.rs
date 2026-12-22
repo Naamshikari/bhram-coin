@@ -694,6 +694,8 @@ fn payment(p: &Payment) -> String {
         Status::Draft => "draft".into(),
         Status::Pending => "pending: not decided yet, the same payment is sent again until it is".into(),
         Status::Final { height, .. } => format!("final in block {height}"),
+        Status::Bonded => "handed over offline: backed by the giver's bond, not final".into(),
+        Status::Settling { until_ms } => format!("shown to the chain: paid at {until_ms} (ms since 1970) unless a copy turns up"),
         Status::Refused { by: Some(b) } => format!("refused: the money was used by {b}"),
         Status::Refused { by: None } => "refused: its time ran out, nothing was paid".into(),
     };
