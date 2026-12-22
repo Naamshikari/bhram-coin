@@ -1,0 +1,99 @@
+// Turning values into words. Display only: no sums, no decisions.
+import type { NodeView, Payment } from "./api.ts";
+
+const DECIMALS = 6;
+
+/** "12345678" micro -> { whole: "12", part: "345678" } without trailing zeros. */
+export function split(micro: string): { whole: string; part: string } {
+  if (!/^\d+$/.test(micro)) return { whole: "—", part: "" };
+  const s = micro.replace(/^0+(?=\d)/, "").padStart(DECIMALS + 1, "0");
+  const whole = s.slice(0, -DECIMALS).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return { whole, part: s.slice(-DECIMALS).replace(/0+$/, "") };
+}
+
+export function amount(micro: string): string {
+  const { whole, part } = split(micro);
+  return part ? `${whole}.${part}` : whole;
+}
+
+/** First and last characters: enough to recognise, never enough to trust. */
+export function short(address: string): string {
+  return address.length > 22 ? `${address.slice(0, 11)}…${address.slice(-7)}` : address;
+}
+
+/** Groups of four, so an address can be read aloud and compared. */
+export function groups(address: string): string[] {
+  return address.match(/.{1,4}/g) ?? [];
+}
+
+const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const year = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+export function when(ms: number | null, now = Date.now()): string {
+  if (ms === null) return "";
+  const d = new Date(ms), n = new Date(now);
+  const midnight = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+  if (ms >= midnight) return `Today, ${time.format(d)}`;
+  if (ms >= midnight - 86_400_000) return `Yesterday, ${time.format(d)}`;
+  return d.getFullYear() === n.getFullYear() ? day.format(d) : year.format(d);
+}
+
+export function fullDate(ms: number): string {
+  return `${year.format(new Date(ms))}, ${time.format(new Date(ms))}`;
+}
+
+export function bytes(n: number | null): string {
+  if (n === null) return "—";
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let v = n, i = 0;
+  while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+  return `${i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+export const count = (n: number): string => n.toLocaleString("en-US");
+export const people = (n: number): string => (n === 1 ? "1 computer" : `${count(n)} computers`);
+
+/** 0..1 of the history held, or null when nobody can tell us the end. */
+export function progress(n: NodeView): number | null {
+  if (n.phase === "synced") return 1;
+  if (n.target === null || n.target <= 0) return null;
+  return Math.min(1, n.height / n.target);
+}
+
+/** One line about the node, true in every state. */
+export function nodeLine(n: NodeView): string {
+  switch (n.phase) {
+    case "off": return "Not running";
+    case "starting": return "Starting";
+    case "looking": return "Looking for other computers";
+    case "alone": return "Not connected to anyone";
+    case "failed": return "Stopped";
+    case "syncing": {
+      const p = progress(n);
+      // Never round up to 100: only "synced" may claim to be complete.
+      return p === null ? "Catching up" : `Catching up, ${Math.min(99, Math.floor(p * 100))}%`;
+    }
+    case "synced": return `Up to date, ${people(n.peers)}`;
+  }
+}
+
+export function paymentTitle(p: Payment): string {
+  const pending = p.state === "pending" || p.state === "draft";
+  switch (p.kind) {
+    case "sent": return p.state === "refused" ? "Not sent" : pending ? "Sending" : "Sent";
+    case "received": return pending ? "Arriving" : "Received";
+    case "faucet": return pending ? "Test coins on the way" : "Test coins";
+    case "staked": return pending ? "Staking" : "Staked";
+    case "unstaked": return pending ? "Unstaking" : "Unstaked";
+    case "bonded": return pending ? "Posting bond" : "Bond posted";
+    case "unbonded": return pending ? "Taking bond back" : "Bond returning";
+    case "withdrawn": return "Returned to balance";
+    case "reward": return "Reward";
+    case "locked": return pending ? "Locking" : "Locked payment";
+    case "other": return "Payment";
+  }
+}
+
+export const incoming = (p: Payment): boolean =>
+  p.kind === "received" || p.kind === "faucet" || p.kind === "reward" || p.kind === "withdrawn";

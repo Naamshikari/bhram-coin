@@ -1,0 +1,120 @@
+import { type Settings, type View, call, onView } from "./api.ts";
+import { h, icon, put, show, text } from "./dom.ts";
+import { nodeLine } from "./format.ts";
+import { type Ctx, type Route, type Screen, button } from "./ui.ts";
+import { advanced } from "./screens/advanced.ts";
+import { earn, validator } from "./screens/earn.ts";
+import { history } from "./screens/history.ts";
+import { home } from "./screens/home.ts";
+import { node } from "./screens/node.ts";
+import { receive } from "./screens/receive.ts";
+import { send } from "./screens/send.ts";
+import { settings as settingsScreen } from "./screens/settings.ts";
+import { unlock, welcome } from "./screens/start.ts";
+
+const NAV: [Route, string][] = [
+  ["home", "Home"], ["send", "Send"], ["receive", "Receive"], ["history", "History"],
+  ["earn", "Earn"], ["node", "Node"], ["advanced", "Advanced"], ["settings", "Settings"],
+];
+const SCREENS: Record<Route, (c: Ctx) => Screen> = {
+  home, send, receive, history, earn, validator, node, advanced, settings: settingsScreen,
+};
+
+const app = document.getElementById("app") as HTMLElement;
+let view: View;
+let settings: Settings;
+let route: Route = "home";
+let screen: Screen | null = null;
+let shell: { main: HTMLElement; line: HTMLElement; nav: Map<Route, HTMLButtonElement>; foot: HTMLElement } | null = null;
+
+const ctx: Ctx = {
+  view: () => view,
+  settings: () => settings,
+  setSettings(s) { settings = s; },
+  go,
+  async reload() { view = await call("view", {}); route = "home"; render(); },
+};
+
+function swap(next: Screen, into: HTMLElement): void {
+  screen?.leave?.();
+  screen = next;
+  put(into, next.el);
+  next.update?.(view);
+}
+
+function go(to: Route): void {
+  if (!shell) return;
+  route = to;
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  swap(SCREENS[to](ctx), shell.main);
+  shell.main.scrollTop = 0;
+  const current = to === "validator" ? "earn" : to;
+  shell.nav.forEach((b, r) => (r === current ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  // Screens that start with a form put the cursor there themselves.
+  if (to !== "send") shell.main.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+}
+
+function render(): void {
+  if (view.wallet.state !== "open") {
+    shell = null;
+    swap(view.wallet.state === "none" ? welcome(ctx) : unlock(ctx), app);
+    return;
+  }
+  const nav = new Map<Route, HTMLButtonElement>();
+  const items = NAV.map(([r, label]) => {
+    const b = h("button", { type: "button", onclick: () => go(r) }, icon(r), h("span", null, label));
+    nav.set(r, b);
+    return h("li", { class: r === "advanced" ? "gap" : "" }, b);
+  });
+  const line = h("span");
+  const foot = h("button", { type: "button", class: "side-status", onclick: () => go("node") },
+    h("span", { class: "dot", "aria-hidden": "true" }), line);
+  const main = h("main", { tabindex: "-1" });
+  put(app, h("div", { class: "shell" },
+    h("nav", { "aria-label": "Main" },
+      h("div", { class: "brand" }, h("img", { src: "coin.webp", alt: "" }), h("span", null, "BHRAM")),
+      h("ul", null, ...items),
+      h("div", { class: "side-foot" }, foot, h("p", null, "Test network, no value"),
+        button("Lock", "quiet", lock))),
+    main));
+  shell = { main, line, nav, foot };
+  go(route);
+  status();
+}
+
+function status(): void {
+  if (!shell) return;
+  text(shell.line, nodeLine(view.node));
+  shell.foot.dataset["phase"] = view.node.phase;
+}
+
+async function lock(): Promise<void> {
+  await call("wallet_lock", {});
+  await ctx.reload();
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !shell || document.querySelector("dialog[open]")) return;
+  const n = Number(e.key);
+  if (n >= 1 && n <= NAV.length) { e.preventDefault(); go((NAV[n - 1] as [Route, string])[0]); }
+  else if (e.key.toLowerCase() === "l") { e.preventDefault(); void lock(); }
+});
+
+async function start(): Promise<void> {
+  [view, settings] = await Promise.all([call("view", {}), call("settings", {})]);
+  onView((v) => {
+    const changed = v.wallet.state !== view.wallet.state && v.wallet.state !== "open";
+    view = v;
+    if (changed) { document.querySelectorAll("dialog").forEach((d) => d.close()); render(); return; }
+    screen?.update?.(v);
+    status();
+  });
+  render();
+}
+
+start().catch((e: unknown) => {
+  const box = h("div", { class: "start" }, h("main", { class: "start-body" },
+    h("h1", null, "BHRAM could not start."), h("p", { class: "problem", role: "alert" }, e instanceof Error ? e.message : String(e))));
+  put(app, box);
+  show(box, true);
+});

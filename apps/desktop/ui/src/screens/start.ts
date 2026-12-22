@@ -1,0 +1,227 @@
+// First run, unlock and restore. Nothing is saved until the words have
+// been written down and checked, so closing the window loses nothing.
+import { call } from "../api.ts";
+import { edge, h, put, show, text } from "../dom.ts";
+import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem } from "../ui.ts";
+
+function frame(...kids: (Node | null)[]): HTMLElement {
+  const ring = edge(320, 120, "");
+  ring.set(1);
+  ring.el.setAttribute("aria-hidden", "true");
+  return h("div", { class: "start" },
+    h("div", { class: "coin", "aria-hidden": "true" }, ring.el, h("img", { src: "coin.webp", alt: "" })),
+    h("main", { class: "start-body" }, ...kids));
+}
+
+const NOTICE = "This is a test network. Coins have no value.";
+const RULE = "At least 10 characters. It protects the wallet on this computer only and cannot be reset.";
+
+function passwordPair(): { els: HTMLElement[]; read(): string } {
+  const a = field("Password", { type: "password", autocomplete: "new-password" }, RULE);
+  const b = field("Password again", { type: "password", autocomplete: "new-password" });
+  return {
+    els: [a.el, b.el],
+    read() {
+      if (a.input.value !== b.input.value) throw new Error("The two passwords are different.");
+      return a.input.value;
+    },
+  };
+}
+
+export function welcome(ctx: Ctx): Screen {
+  const body = h("div");
+  const el = frame(body);
+
+  const step = (title: string, lead: string, n: string, ...kids: Node[]): void => {
+    put(body, h("p", { class: "step" }, n), head(title, lead), ...kids);
+    body.querySelector<HTMLElement>("h1")?.focus();
+    el.scrollTop = 0;
+  };
+
+  const first = (): void => {
+    put(body, head("Money you hold yourself.",
+      "Your coins live on this computer, behind 24 words only you know. No account, no company, nobody to ask."),
+    h("div", { class: "actions stack" },
+      button("Create a wallet", "primary", words, bad),
+      button("I already have a wallet", "plain", restore)),
+    bad.el, h("p", { class: "note" }, NOTICE));
+  };
+  const bad = problem();
+
+  async function words(): Promise<void> {
+    const w = await call("wallet_words", {});
+    showWords(w.words, w.ask);
+  }
+  const showWords = (list: string[], ask: number[]): void => {
+    step("Write down these 24 words.",
+      "On paper, in this order. They are your wallet: whoever has them has your coins, and nobody can replace them if they are lost.",
+      "Step 1 of 3",
+      h("ol", { class: "words" }, ...list.map((w) => h("li", null, w))),
+      h("div", { class: "actions" },
+        button("I have written them down", "primary", () => check(list, ask)),
+        button("Cancel", "quiet", async () => { await call("wallet_cancel", {}); first(); })));
+  };
+
+  const check = (list: string[], ask: number[]): void => {
+    const p = problem();
+    const fields = ask.map((i) => field(`Word ${i + 1}`, { autocapitalize: "none" }));
+    const next = button("Continue", "primary", async () => {
+      await call("wallet_check", { answers: fields.map((f) => f.input.value) });
+      password();
+    }, p);
+    const form = h("div", { class: "trio" }, ...fields.map((f) => f.el));
+    onEnter(form, () => next);
+    step("Check your paper.", "Type these three words from what you wrote, not from memory.", "Step 2 of 3",
+      form, p.el,
+      h("div", { class: "actions" }, next, button("Show the words again", "quiet", () => showWords(list, ask))));
+    fields[0]?.input.focus();
+  };
+
+  const password = (): void => {
+    const p = problem(), pair = passwordPair();
+    const go = button("Create wallet", "primary", async () => {
+      await call("wallet_create", { password: pair.read() });
+      ready();
+    }, p, "Protecting your wallet");
+    const form = h("div", null, ...pair.els);
+    onEnter(form, () => go);
+    step("Choose a password.", "You type it each time you open BHRAM on this computer.", "Step 3 of 3",
+      form, p.el, h("div", { class: "actions" }, go));
+    form.querySelector("input")?.focus();
+  };
+
+  const ready = (): void => {
+    put(body, head("Your wallet is ready.",
+      "Keep the paper somewhere safe and dry. If you want extra safety, split the words into parts so that no single place holds all of them."),
+    h("div", { class: "actions stack" },
+      button("Open wallet", "primary", () => ctx.reload()),
+      button("Make a split backup", "plain", () => splitDialog())));
+  };
+
+  const restore = (): void => put(body, ...restoreForm(ctx, first));
+
+  first();
+  return { el };
+}
+
+function restoreForm(ctx: Ctx, back: () => void): Node[] {
+  const p = problem(), pair = passwordPair();
+  const area = h("textarea", { id: "restore-words", rows: "4", spellcheck: "false", autocapitalize: "none", autocomplete: "off" });
+  const label = h("label", { for: "restore-words" }, "Your 24 words");
+  const seen = h("p", { class: "hint" }, "0 of 24 words");
+  let parts = false;
+  const tally = (): void => {
+    const n = area.value.trim().split(/\s+/).filter(Boolean).length;
+    text(seen, parts ? "One part on each line" : `${n} of 24 words`);
+  };
+  area.addEventListener("input", tally);
+  const swap = button("I have split parts instead", "quiet", () => {
+    parts = !parts;
+    text(label, parts ? "Your parts" : "Your 24 words");
+    queueMicrotask(() => text(swap, parts ? "I have 24 words instead" : "I have split parts instead"));
+    tally(); area.focus();
+  });
+  const go = button("Restore wallet", "primary", async () => {
+    const password = pair.read();
+    if (parts) {
+      await call("wallet_join", { parts: area.value.split("\n").map((l) => l.trim()).filter(Boolean), password });
+    } else {
+      await call("wallet_restore", { words: area.value, password });
+    }
+    area.value = "";
+    await ctx.reload();
+  }, p, "Restoring");
+  const form = h("div", null, h("div", { class: "field" }, label, area, seen, swap), ...pair.els);
+  onEnter(form, () => go);
+  queueMicrotask(() => area.focus());
+  return [head("Restore your wallet.", "The same words always open the same wallet, on any computer."),
+    form, p.el, h("div", { class: "actions" }, go, button("Back", "quiet", back))];
+}
+
+export function unlock(ctx: Ctx): Screen {
+  const body = h("div");
+  const el = frame(body);
+  const locked = (): void => {
+    const p = problem();
+    const pw = field("Password", { type: "password", autocomplete: "current-password" });
+    const go = button("Unlock", "primary", async () => {
+      try { await call("wallet_unlock", { password: pw.input.value }); }
+      catch (e) { pw.input.select(); throw e; }
+      pw.input.value = "";
+      await ctx.reload();
+    }, p, "Unlocking");
+    onEnter(pw.el, () => go);
+    put(body, head("Welcome back."), pw.el, p.el,
+      h("div", { class: "actions" }, go, button("Use my 24 words instead", "quiet", () => {
+        put(body, ...restoreForm(ctx, locked),
+          h("p", { class: "note" }, "The locked wallet file stays on this computer, set aside with today's date."));
+      })), h("p", { class: "note" }, NOTICE));
+    queueMicrotask(() => pw.input.focus());
+  };
+  locked();
+  return { el };
+}
+
+/** Split the words into parts. Used after creating and from Settings. */
+export function splitDialog(): void {
+  dialog("Split backup", (close) => {
+    const p = problem();
+    const pw = field("Password", { type: "password", autocomplete: "current-password" });
+    const choice = h("select", { id: "split-kind" },
+      h("option", { value: "2-3" }, "3 parts, any 2 bring it back"),
+      h("option", { value: "3-5" }, "5 parts, any 3 bring it back"));
+    const out = h("div");
+    const go = button("Make parts", "primary", async () => {
+      const [need, total] = choice.value.split("-").map(Number) as [number, number];
+      const parts = await call("wallet_split", { password: pw.input.value, need, total });
+      pw.input.value = "";
+      show(form, false);
+      put(out, h("p", null, `Write each part on its own paper and keep them in different places. Any ${need} of them bring the wallet back; ${need - 1 === 1 ? "one alone reveals" : `${need - 1} together reveal`} nothing.`),
+        h("ol", { class: "parts" }, ...parts.map((x, i) => h("li", null, h("strong", null, `Part ${i + 1}`), h("p", null, x)))),
+        h("div", { class: "actions" }, button("Done", "primary", close)));
+    }, p, "Splitting");
+    const form = h("div", null,
+      h("p", null, "Your 24 words, cut into parts. A thief with one part has nothing, and losing one part loses nothing."),
+      h("div", { class: "field" }, h("label", { for: "split-kind" }, "How many"), choice), pw.el, p.el,
+      h("div", { class: "actions" }, go));
+    onEnter(form, () => go);
+    return [form, out];
+  });
+}
+
+export function revealDialog(): void {
+  let hide = 0;
+  dialog("Your 24 words", (close) => {
+    const p = problem();
+    const pw = field("Password", { type: "password", autocomplete: "current-password" });
+    const out = h("div");
+    const go = button("Show words", "primary", async () => {
+      const words = await call("wallet_reveal", { password: pw.input.value });
+      pw.input.value = "";
+      show(form, false);
+      put(out, h("ol", { class: "words" }, ...words.map((w) => h("li", null, w))),
+        h("p", { class: "note" }, "This closes by itself after two minutes."),
+        h("div", { class: "actions" }, button("Done", "primary", close)));
+      hide = window.setTimeout(close, 120_000);
+    }, p, "Checking");
+    const form = h("div", null, h("p", null, "Make sure nobody can see your screen. Never type these words into a website or send them to anyone."),
+      pw.el, p.el, h("div", { class: "actions" }, go));
+    onEnter(form, () => go);
+    return [form, out];
+  }, () => window.clearTimeout(hide));
+}
+
+export function passwordDialog(): void {
+  dialog("Change password", (close) => {
+    const p = problem(), pair = passwordPair();
+    const old = field("Current password", { type: "password", autocomplete: "current-password" });
+    const go = button("Change password", "primary", async () => {
+      await call("wallet_password", { old: old.input.value, new: pair.read() });
+      close();
+    }, p, "Changing");
+    const form = h("div", null, old.el, ...pair.els, p.el, h("div", { class: "actions" }, go));
+    onEnter(form, () => go);
+    return [form];
+  });
+}
+

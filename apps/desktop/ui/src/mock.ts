@@ -1,0 +1,124 @@
+// A stand-in for the Rust side, for previews and screenshots only.
+// Never part of the app: scripts/build.ts adds it only with --mock.
+// Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
+import type { Commands, Payment, Preview, Settings, View } from "./api.ts";
+
+const q = new URLSearchParams(location.search);
+const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
+const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
+const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
+  "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
+const now = Date.now(), min = 60_000;
+const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
+  amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, ...p });
+
+const state = q.get("node") ?? "synced";
+const view: View = {
+  wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
+  balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", arriving: q.get("pays") ? "12000000" : "0" },
+  payments: q.get("pays") ? [
+    pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
+    pay({ kind: "received", amount: "125500000", timeMs: now - 42 * min }),
+    pay({ kind: "sent", amount: "300000000", state: "refused", height: null, timeMs: now - 3 * 60 * min, reason: "The network refused it because these coins were already spent from another computer." }),
+    pay({ kind: "reward", amount: "4181250", other: "", timeMs: now - 26 * 60 * min }),
+    pay({ kind: "staked", amount: "1000000000", other: "", timeMs: now - 3 * 1440 * min }),
+    pay({ kind: "faucet", amount: "100000000", other: "", timeMs: now - 9 * 1440 * min }),
+  ] : [],
+  node: {
+    phase: state as View["node"]["phase"], helping: q.get("help") !== "0",
+    peers: state === "synced" ? 8 : state === "syncing" ? 3 : 0, height: state === "syncing" ? 30_934 : 48_211,
+    target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
+    lastBlockMs: now - 2000, version: "0.2.0",
+    message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
+  },
+  network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, approvalsNeeded: 5, epoch: 132,
+    minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
+  earn: { staked: q.get("pays") ? "1000000000" : "0", leaving: null, earned: "18420000", epochEndsMs: now + 5 * 60 * min },
+  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", unbondDays: 7, readyMs: null },
+  locks: q.get("pays") ? [
+    { id: "a1", template: "timelock", amount: "250000000", summary: "Can be spent from 1 March 2027", claimable: false },
+    { id: "b2", template: "multi_key", amount: "80000000", summary: "Needs 2 of 3 approvals, 2 given", claimable: true }] : [],
+  update: { configured: q.get("update") === "1", available: null, installing: false },
+  faucet: true,
+};
+let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", peers: q.get("pays") ? ["node.example.org:8646"] : [], zoom: 100,
+  lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
+
+const listeners: ((e: { payload: unknown }) => void)[] = [];
+const push = (): void => listeners.forEach((f) => f({ payload: structuredClone(view) }));
+const micro = (t: string): bigint => {
+  const m = /^(\d+)(?:[.,](\d{1,6}))?$/.exec(t.trim());
+  if (!m) throw new Error("Type an amount, for example 12.5.");
+  return BigInt(m[1] ?? "0") * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0") || "0");
+};
+const track = (p: Payment): Payment => {
+  view.payments = [p, ...view.payments];
+  const end = q.get("end") ?? "final";
+  if (end !== "pending") setTimeout(() => {
+    p.state = end as Payment["state"];
+    if (end === "refused") p.reason = "The network refused it because these coins were already spent from another computer.";
+    push();
+  }, 900);
+  push();
+  return structuredClone(p);
+};
+const preview = (a: { to: string; amount: string }): Preview => {
+  const to = a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "";
+  if (!/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+  const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
+  const n = a.amount === "max" ? have - fee : micro(a.amount);
+  if (n <= 0n) throw new Error("Type an amount above zero.");
+  if (n + fee > have) throw new Error("That is more than you have, including the fee of 0.001.");
+  return { to, amount: String(n), fee: String(fee), total: String(n + fee), left: String(have - n - fee), self: to === ADDRESS };
+};
+const open = (): null => { view.wallet.state = "open"; push(); return null; };
+
+const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
+  view: () => view, settings: () => settings,
+  settings_save: (a) => (settings = { ...settings, ...a.change }),
+  wallet_words: () => ({ words: WORDS, ask: [3, 11, 19] }),
+  wallet_check: (a) => {
+    [3, 11, 19].forEach((i, n) => {
+      if (a.answers[n]?.trim().toLowerCase() !== WORDS[i]) throw new Error(`Word ${i + 1} does not match. Look at your paper again.`);
+    });
+    return null;
+  },
+  wallet_create: (a) => { if (a.password.length < 10) throw new Error("Use at least 10 characters."); view.wallet.state = "open"; return null; },
+  wallet_cancel: () => null, wallet_restore: open, wallet_join: open,
+  wallet_unlock: (a) => { if (a.password !== "correct horse") throw new Error("That password is not right."); return open(); },
+  wallet_lock: () => { view.wallet.state = "locked"; return null; },
+  wallet_reveal: () => WORDS, wallet_password: () => null,
+  wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
+  wallet_backup: () => "/tmp/x", payment_preview: preview,
+  payment_send: (a) => track(pay({ amount: a.amount, other: a.to, state: "pending", height: null })),
+  receive_code: (a) => {
+    if (a.amount.trim()) micro(a.amount);
+    let dark = "", seed = 7;
+    for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
+      const f = (cx: number, cy: number): boolean | null => {
+        const d = Math.max(Math.abs(x - cx), Math.abs(y - cy)); return d <= 4 ? d !== 2 && d !== 4 : null; };
+      const fixed = f(3, 3) ?? f(37, 3) ?? f(3, 37);
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      if (fixed ?? ((seed >> 16) & 1) === 1) dark += `M${x} ${y}h1v1h-1z`;
+    }
+    return { uri: `bhram:${ADDRESS}`, size: 41, dark };
+  },
+  history: () => ({ items: [], more: false }),
+  faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
+  stake: (a) => track(pay({ kind: "staked", amount: String(micro(a.amount)), other: "", state: "pending" })),
+  unstake: (a) => track(pay({ kind: "unstaked", amount: String(micro(a.amount)), other: "", state: "pending" })),
+  bond: (a) => track(pay({ kind: "bonded", amount: String(micro(a.amount)), other: "", state: "pending" })),
+  unbond: () => track(pay({ kind: "unbonded", amount: "5000000000", other: "", state: "pending" })),
+  lock_until: (a) => track(pay({ kind: "locked", amount: String(micro(a.amount)), other: a.to, state: "pending" })),
+  lock_claim: () => track(pay({ kind: "received", amount: "80000000", other: "", state: "pending" })),
+  node_help: (a) => { view.node.helping = a.on; push(); return null; },
+  node_retry: () => null, open_data_dir: () => null,
+  update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
+};
+window.__TAURI__ = {
+  core: { invoke: async (cmd, args) => {
+    await new Promise((r) => setTimeout(r, 40));
+    return structuredClone((commands[cmd as keyof Commands] as (a: unknown) => unknown)(args ?? {}));
+  } },
+  event: { listen: async (_n, fn) => { listeners.push(fn); return () => undefined; } },
+};

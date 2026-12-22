@@ -1,0 +1,61 @@
+// Take a picture of every screen and state: node scripts/shots.ts <folder>
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "playwright-core";
+import { preview } from "./browser.ts";
+
+const out = process.argv[2] ?? "shots";
+const only = process.argv[3];
+const nav = (name: string) => async (p: Page): Promise<void> => { await p.locator("nav").getByRole("button", { name, exact: true }).click(); };
+const btn = (p: Page, name: string): Promise<void> => p.getByRole("button", { name, exact: true }).click();
+const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
+const toReview = async (p: Page): Promise<void> => {
+  await nav("Send")(p); await p.getByLabel("To", { exact: true }).fill(OTHER);
+  await p.getByLabel("Amount").fill("40"); await btn(p, "Review"); await p.getByText("Check and send").waitFor();
+};
+const sent = async (p: Page): Promise<void> => { await toReview(p); await btn(p, "Send 40 BHRAM"); await p.getByRole("button", { name: "Done" }).or(p.getByRole("button", { name: "Try again" })).waitFor(); };
+const O = "wallet=open&pays=1";
+const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
+  ["01-welcome", ""],
+  ["02-words", "", (p) => btn(p, "Create a wallet")],
+  ["03-check", "", async (p) => { await btn(p, "Create a wallet"); await btn(p, "I have written them down"); await p.getByLabel("Word 4").fill("above"); await p.getByLabel("Word 12").fill("wrong"); await btn(p, "Continue"); await p.getByText("does not match").waitFor(); }],
+  ["04-password", "", async (p) => { await btn(p, "Create a wallet"); await btn(p, "I have written them down"); for (const [l, w] of [["Word 4", "about"], ["Word 12", "accident"], ["Word 20", "act"]] as const) await p.getByLabel(l).fill(w); await btn(p, "Continue"); await p.getByText("Choose a password").waitFor(); }],
+  ["05-ready", "", async (p) => { await btn(p, "Create a wallet"); await btn(p, "I have written them down"); for (const [l, w] of [["Word 4", "about"], ["Word 12", "accident"], ["Word 20", "act"]] as const) await p.getByLabel(l).fill(w); await btn(p, "Continue"); await p.getByLabel("Password", { exact: true }).fill("correct horse"); await p.getByLabel("Password again").fill("correct horse"); await btn(p, "Create wallet"); await p.getByText("Your wallet is ready").waitFor(); }],
+  ["06-restore", "", async (p) => { await btn(p, "I already have a wallet"); await p.getByLabel("Your 24 words").fill("abandon ability able about"); }],
+  ["07-unlock", "wallet=locked", async (p) => { await p.getByLabel("Password").fill("nope"); await btn(p, "Unlock"); await p.getByText("not right").waitFor(); }],
+  ["10-home", O], ["11-home-empty", "wallet=open"], ["12-home-syncing", `${O}&node=syncing`],
+  ["13-home-alone", `${O}&node=alone`], ["14-home-first-sync", "wallet=open&node=looking&balance=none&net=none"], ["15-home-failed", `${O}&node=failed`],
+  ["16-payment-details", O, async (p) => { await p.locator(".pay.refused").click(); }],
+  ["20-send", O, async (p) => { await nav("Send")(p); await p.getByLabel("To", { exact: true }).fill("bhr1abc"); await p.getByLabel("Amount").fill("40"); await btn(p, "Review"); await p.getByText("not a BHRAM address").waitFor(); }],
+  ["21-send-review", O, toReview], ["22-send-pending", `${O}&end=pending`, sent],
+  ["23-send-final", O, async (p) => { await sent(p); await p.getByRole("heading", { name: "Sent" }).waitFor(); }],
+  ["24-send-refused", `${O}&end=refused`, async (p) => { await sent(p); await p.getByRole("heading", { name: "Not sent" }).waitFor(); }],
+  ["30-receive", O, nav("Receive")], ["31-history", O, nav("History")],
+  ["40-earn", O, nav("Earn")], ["41-validator", O, async (p) => { await nav("Earn")(p); await btn(p, "Learn more"); }],
+  ["42-bond", O, async (p) => { await nav("Earn")(p); await btn(p, "Learn more"); await btn(p, "Post a bond"); }],
+  ["50-node", O, nav("Node")], ["51-node-syncing", `${O}&node=syncing`, nav("Node")], ["52-node-alone", "wallet=open&node=alone&net=none", nav("Node")],
+  ["60-advanced", O, nav("Advanced")], ["70-settings", O, nav("Settings")],
+  ["71-reveal", O, async (p) => { await nav("Settings")(p); await btn(p, "Show"); await p.getByLabel("Password", { exact: true }).fill("x"); await btn(p, "Show words"); await p.getByText("two minutes").waitFor(); }],
+  ["72-split", O, async (p) => { await nav("Settings")(p); await btn(p, "Make parts"); }],
+];
+const SIZES: [string, number, number][] = [["1400x900", 1400, 900], ["1000x700", 1000, 700]];
+if (process.argv.includes("--small")) SIZES.push(["500x350-at-200", 500, 350]);
+
+const s = await preview(4179);
+try {
+  for (const [size, width, height] of SIZES) {
+    mkdirSync(join(out, size), { recursive: true });
+    for (const [name, query, act] of SHOTS) {
+      if (only && !only.startsWith("--") && !new RegExp(only).test(name)) continue;
+      const page = await s.browser.newPage({ viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 });
+      page.on("pageerror", (e) => { console.error(name, e.message); process.exitCode = 1; });
+      await page.goto(`${s.url}?${query}`); await page.waitForSelector("h1");
+      if (act) await act(page);
+      await page.waitForTimeout(260);
+      const wide = await page.evaluate(() => { const m = document.querySelector("main"); return document.documentElement.scrollWidth > innerWidth || (m !== null && m.scrollWidth > m.clientWidth + 1); });
+      if (wide) { console.error(`${size} ${name}: scrolls sideways`); process.exitCode = 1; }
+      await page.screenshot({ path: join(out, size, `${name}.png`) });
+      await page.close();
+    }
+  }
+} finally { await s.close(); }
