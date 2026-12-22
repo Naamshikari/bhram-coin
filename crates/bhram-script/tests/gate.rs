@@ -52,15 +52,15 @@ fn spend(notes: &[(&Note, Unlock)], outputs: Vec<TxOut>, signers: &[&KeyPair]) -
     }
     tx.check(&NET).unwrap();
     let ins = Amount::sum(notes.iter().map(|(n, _)| n.value)).unwrap();
-    assert_eq!(tx.total_out().unwrap(), ins, "test transaction must balance");
+    assert_eq!(
+        tx.total_out().unwrap(),
+        ins,
+        "test transaction must balance"
+    );
     tx
 }
 fn gate(n: &Note, u: Unlock, to: &KeyPair, by: &[&KeyPair], time: u64) -> Result<(), GateError> {
-    let tx = spend(
-        &[(n, u)],
-        vec![out(to.commit(), n.value.micro() - FEE)],
-        by,
-    );
+    let tx = spend(&[(n, u)], vec![out(to.commit(), n.value.micro() - FEE)], by);
     check_spends(&tx, std::slice::from_ref(n), &at(time))
 }
 fn claim(s: &[u8]) -> Unlock {
@@ -84,7 +84,12 @@ fn plain_notes_need_their_owner() {
 fn a_locked_note_cannot_ride_along_as_a_plain_one() {
     let a = key(1);
     let plain = note(1, a.commit(), 10_000, None);
-    let locked = note(2, a.commit(), 10_000, Some(Lock::Timelock { unlock_at_ms: T }));
+    let locked = note(
+        2,
+        a.commit(),
+        10_000,
+        Some(Lock::Timelock { unlock_at_ms: T }),
+    );
     let tx = spend(
         &[(&plain, Unlock::Key), (&locked, Unlock::Key)],
         vec![out(a.commit(), 20_000 - FEE)],
@@ -102,7 +107,12 @@ fn a_locked_note_cannot_ride_along_as_a_plain_one() {
 #[test]
 fn timelock() {
     let (a, b) = (key(1), key(2));
-    let n = note(1, a.commit(), 10_000, Some(Lock::Timelock { unlock_at_ms: T }));
+    let n = note(
+        1,
+        a.commit(),
+        10_000,
+        Some(Lock::Timelock { unlock_at_ms: T }),
+    );
     assert_eq!(gate(&n, Unlock::Key, &b, &[&a], T - 1), Err(TooEarly));
     assert_eq!(gate(&n, Unlock::Key, &b, &[&a], T), Ok(()));
     assert_eq!(gate(&n, Unlock::Key, &b, &[&b], T), Err(NotSigned));
@@ -123,16 +133,25 @@ fn hashlock_pays_the_named_recipient_then_refunds() {
     );
     let s = || claim(b"open sesame");
     assert_eq!(gate(&n, s(), &to, &[&to], T - 1), Ok(()));
-    assert_eq!(gate(&n, claim(b"open"), &to, &[&to], T - 1), Err(WrongSecret));
+    assert_eq!(
+        gate(&n, claim(b"open"), &to, &[&to], T - 1),
+        Err(WrongSecret)
+    );
     // Knowing the secret is not enough: it is public once broadcast.
     assert_eq!(gate(&n, s(), &other, &[&other], T - 1), Err(NotSigned));
     assert_eq!(gate(&n, s(), &from, &[&from], T - 1), Err(NotSigned));
-    assert_eq!(gate(&n, Unlock::Refund, &from, &[&from], T - 1), Err(TooEarly));
+    assert_eq!(
+        gate(&n, Unlock::Refund, &from, &[&from], T - 1),
+        Err(TooEarly)
+    );
     // At the deadline exactly one side can spend.
     assert_eq!(gate(&n, s(), &to, &[&to], T), Err(TooLate));
     assert_eq!(gate(&n, Unlock::Refund, &from, &[&from], T), Ok(()));
     assert_eq!(gate(&n, Unlock::Refund, &to, &[&to], T), Err(NotSigned));
-    assert_eq!(gate(&n, Unlock::Key, &to, &[&to, &from], T), Err(WrongUnlock));
+    assert_eq!(
+        gate(&n, Unlock::Key, &to, &[&to, &from], T),
+        Err(WrongUnlock)
+    );
 }
 
 #[test]
@@ -160,15 +179,17 @@ fn allowance(owner: &KeyPair, spender: &KeyPair, value: u64, revocable: bool) ->
         1,
         owner.commit(),
         value,
-        Some(Lock::Allowance {
+        Some(Lock::Allowance(Allowance {
             spender: spender.commit(),
             limit: amt(10_000),
             period_ms: DAY,
             start_ms: T,
+            expires_at_ms: None,
+            payees: vec![],
+            revocable,
             period: 0,
             spent: Amount::ZERO,
-            revocable,
-        }),
+        })),
     )
 }
 /// Draw `take` in all, fee included, and give the next note.
@@ -221,20 +242,27 @@ fn allowance_remainder_must_be_exact() {
     let mut open = good.clone();
     open.lock = None;
     assert_eq!(run(vec![open, mine.clone()], T), Err(OverLimit));
-    assert_eq!(run(vec![out(child.commit(), 25_000 - FEE)], T), Err(OverLimit));
+    assert_eq!(
+        run(vec![out(child.commit(), 25_000 - FEE)], T),
+        Err(OverLimit)
+    );
     // Every field of the returned lock matters.
-    let edits: Vec<fn(&mut Lock)> = vec![
-        |l| if let Lock::Allowance { limit, .. } = l { *limit = amt(20_000) },
-        |l| if let Lock::Allowance { spent, .. } = l { *spent = Amount::ZERO },
-        |l| if let Lock::Allowance { period_ms, .. } = l { *period_ms = 60_000 },
-        |l| if let Lock::Allowance { start_ms, .. } = l { *start_ms -= 1 },
-        |l| if let Lock::Allowance { period, .. } = l { *period = 1 },
-        |l| if let Lock::Allowance { revocable, .. } = l { *revocable = true },
-        |l| if let Lock::Allowance { spender, .. } = l { *spender = OwnerCommit([3; 32]) },
+    let edits: Vec<fn(&mut Allowance)> = vec![
+        |a| a.limit = amt(20_000),
+        |a| a.spent = Amount::ZERO,
+        |a| a.period_ms = 60_000,
+        |a| a.start_ms -= 1,
+        |a| a.period = 1,
+        |a| a.revocable = true,
+        |a| a.spender = OwnerCommit([3; 32]),
+        |a| a.expires_at_ms = Some(T + 1),
+        |a| a.payees = vec![OwnerCommit([3; 32])],
     ];
     for (i, edit) in edits.iter().enumerate() {
         let mut bad = good.clone();
-        edit(bad.lock.as_mut().unwrap());
+        if let Some(Lock::Allowance(a)) = &mut bad.lock {
+            edit(a);
+        }
         let r = run(vec![bad, mine.clone()], T);
         assert_eq!(r, Err(WrongRemainder), "edit {i}");
     }
@@ -247,10 +275,19 @@ fn allowance_roles() {
     let (owner, child) = (key(1), key(2));
     let fixed = allowance(&owner, &child, 5_000, false);
     let open = allowance(&owner, &child, 5_000, true);
-    assert_eq!(gate(&fixed, Unlock::Key, &owner, &[&owner], T), Err(WrongUnlock));
+    assert_eq!(
+        gate(&fixed, Unlock::Key, &owner, &[&owner], T),
+        Err(TooEarly)
+    );
     assert_eq!(gate(&open, Unlock::Key, &owner, &[&owner], 1), Ok(()));
-    assert_eq!(gate(&open, Unlock::Key, &child, &[&child], T), Err(NotSigned));
-    assert_eq!(gate(&open, Unlock::Draw, &owner, &[&owner], T), Err(NotSigned));
+    assert_eq!(
+        gate(&open, Unlock::Key, &child, &[&child], T),
+        Err(NotSigned)
+    );
+    assert_eq!(
+        gate(&open, Unlock::Draw, &owner, &[&owner], T),
+        Err(NotSigned)
+    );
 }
 
 #[test]
@@ -266,4 +303,122 @@ fn one_returned_output_cannot_cover_two_allowances() {
         &[&child],
     );
     assert_eq!(check_spends(&tx, &[a, b], &at(T)), Err(TwoDraws));
+}
+
+/// The shape an AI agent's budget has: a limit per day, an end, and a
+/// list of who may be paid.
+fn agent_budget(owner: &KeyPair, agent: &KeyPair, payees: &[&KeyPair]) -> Note {
+    let mut n = allowance(owner, agent, 25_000, false);
+    if let Some(Lock::Allowance(a)) = &mut n.lock {
+        a.expires_at_ms = Some(T + 10 * DAY);
+        a.payees = payees.iter().map(|k| k.commit()).collect();
+        a.payees.sort();
+    }
+    n.lock.as_ref().unwrap().check(&n.owner).unwrap();
+    n
+}
+
+#[test]
+fn an_agent_can_only_pay_its_payees() {
+    let (owner, agent, shop, rail) = (key(1), key(2), key(3), key(4));
+    let n = agent_budget(&owner, &agent, &[&shop, &rail]);
+    let rest = draw(&n, amt(5_000), T).unwrap().unwrap();
+    let run = |outs: Vec<TxOut>| {
+        let mut all = vec![rest.clone()];
+        all.extend(outs);
+        let tx = spend(&[(&n, Unlock::Draw)], all, &[&agent]);
+        check_spends(&tx, std::slice::from_ref(&n), &at(T))
+    };
+    let (a, b) = (out(shop.commit(), 3_000), out(rail.commit(), 2_000 - FEE));
+    assert_eq!(run(vec![a.clone(), b.clone()]), Ok(()));
+    for other in [&agent, &owner] {
+        let r = run(vec![a.clone(), out(other.commit(), 2_000 - FEE)]);
+        assert_eq!(r, Err(WrongPayee));
+    }
+    // A lock could hand the money back to the agent later.
+    let mut trick = b.clone();
+    trick.lock = Some(Lock::Hashlock {
+        hash: [0; 32],
+        refund_to: agent.commit(),
+        refund_at_ms: 1,
+    });
+    assert_eq!(run(vec![a.clone(), trick]), Err(WrongPayee));
+
+    // When the whole note is taken nothing returns, so the first output
+    // is a payment too.
+    let mut last = n.clone();
+    last.value = amt(4_000);
+    assert_eq!(draw(&last, last.value, T), Ok(None));
+    let drain = |first: &KeyPair| {
+        let outs = vec![out(first.commit(), 2_000), out(shop.commit(), 2_000 - FEE)];
+        let tx = spend(&[(&last, Unlock::Draw)], outs, &[&agent]);
+        check_spends(&tx, std::slice::from_ref(&last), &at(T))
+    };
+    assert_eq!(drain(&rail), Ok(()));
+    assert_eq!(drain(&agent), Err(WrongPayee));
+
+    // The agent's own note cannot be mixed in, whatever it pays for.
+    let own = note(2, agent.commit(), 9_000, None);
+    let tx = spend(
+        &[(&n, Unlock::Draw), (&own, Unlock::Key)],
+        vec![rest.clone(), a, b, out(shop.commit(), 9_000)],
+        &[&agent],
+    );
+    assert_eq!(
+        check_spends(&tx, &[n.clone(), own], &at(T)),
+        Err(WrongPayee)
+    );
+
+    // Nor can the money become the agent's stake.
+    let payload = Payload::Stake {
+        owner: agent.commit(),
+        amount: amt(5_000 - FEE),
+    };
+    let input = TxIn {
+        note: n.id,
+        unlock: Unlock::Draw,
+    };
+    let mut tx = Tx::new(NET, payload, vec![input], vec![rest], amt(FEE), 0);
+    tx.sign(&agent).unwrap();
+    tx.check(&NET).unwrap();
+    assert_eq!(check_spends(&tx, &[n], &at(T)), Err(WrongPayee));
+}
+
+#[test]
+fn a_budget_cannot_be_burned_through_the_fee() {
+    use bhram_core::params::MAX_BUDGET_FEE_MICRO as MOST;
+    let (owner, agent, shop) = (key(1), key(2), key(3));
+    let mut n = agent_budget(&owner, &agent, &[&shop]);
+    n.value = amt(3 * MOST);
+    if let Some(Lock::Allowance(a)) = &mut n.lock {
+        a.limit = amt(2 * MOST);
+    }
+    let run = |fee: u64| {
+        let rest = draw(&n, amt(fee + 1), T).unwrap().unwrap();
+        let outs = vec![rest, out(shop.commit(), 1)];
+        let input = TxIn {
+            note: n.id,
+            unlock: Unlock::Draw,
+        };
+        let mut tx = Tx::new(NET, Payload::Transfer, vec![input], outs, amt(fee), 0);
+        tx.sign(&agent).unwrap();
+        tx.check(&NET).unwrap();
+        check_spends(&tx, std::slice::from_ref(&n), &at(T))
+    };
+    assert_eq!(run(MOST), Ok(()));
+    assert_eq!(run(MOST + 1), Err(WrongPayee));
+}
+
+#[test]
+fn an_expired_budget_goes_back_to_its_owner() {
+    let (owner, agent, shop) = (key(1), key(2), key(3));
+    let n = agent_budget(&owner, &agent, &[&shop]);
+    let end = T + 10 * DAY;
+    assert_eq!(drawable(&n, end - 1), amt(10_000));
+    assert_eq!(drawable(&n, end), Amount::ZERO);
+    assert_eq!(draw(&n, amt(1), end), Err(TooLate));
+    let back = |by: &KeyPair, time| gate(&n, Unlock::Key, by, &[by], time);
+    assert_eq!(back(&owner, end - 1), Err(TooEarly));
+    assert_eq!(back(&owner, end), Ok(()));
+    assert_eq!(back(&agent, end), Err(NotSigned));
 }

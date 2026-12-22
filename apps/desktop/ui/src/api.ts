@@ -147,7 +147,7 @@ export interface ZoneView {
   balance: Micro;
   reserve: Micro;
   issued: Micro;
-  witnesses: number;
+  validators: number;
   open: boolean;
 }
 

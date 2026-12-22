@@ -11,7 +11,7 @@ export function zones(ctx: Ctx): Screen {
   const limits = h("dl", { class: "terms" },
     h("div", null, h("dt", null, "Backed"), h("dd", null, h("p", null, "Every coin in a zone is locked on the main network. A zone can never hand out more than its reserve."))),
     h("div", null, h("dt", null, "Moving"), h("dd", null, h("p", null, "A coin is destroyed where it leaves and made where it arrives, with a certificate in between. If one side is slow the move waits; it is never lost or counted twice."))),
-    h("div", null, h("dt", null, "The risk"), h("dd", null, h("p", null, "A zone opens only with at least seven different witnesses. If they all stop, coins there cannot move until enough return."), h("p", null, UNREVIEWED))));
+    h("div", null, h("dt", null, "The risk"), h("dd", null, h("p", null, "A zone opens only with at least seven different validators. If they all stop, coins there cannot move until enough return."), h("p", null, UNREVIEWED))));
   if (!ctx.view().ready.zones) {
     el.append(notReady("There are no zones to join yet."), limits);
     return { el };
@@ -45,8 +45,8 @@ export function zones(ctx: Ctx): Screen {
       last = k;
       put(list, v.zones.length ? h("ul", { class: "locks" }, ...v.zones.map((z) => h("li", null,
         h("div", null, h("strong", null, z.name), h("p", null, z.open
-          ? `${count(z.witnesses)} witnesses, ${amount(z.issued)} in use of ${amount(z.reserve)} in reserve`
-          : `Opens with 7 witnesses, has ${count(z.witnesses)}`)),
+          ? `${count(z.validators)} validators, ${amount(z.issued)} in use of ${amount(z.reserve)} in reserve`
+          : `Opens with 7 validators, has ${count(z.validators)}`)),
         h("span", { class: "sum" }, amount(z.balance))))) : h("p", { class: "quiet" }, "No zone is open."));
     },
   };

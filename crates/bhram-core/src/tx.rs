@@ -87,8 +87,9 @@ impl Decode for TxOut {
     }
 }
 
-/// Wire numbers of the transaction kinds. 32 to 63 are reserved for the
-/// private pool, offline notes and agent budgets and are refused.
+/// Wire numbers of the transaction kinds. 32 to 63 are kept for the
+/// private pool and offline cash. A number without a definition here does
+/// not decode; adding a kind changes nothing about existing ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum TxKind {
@@ -138,7 +139,9 @@ pub enum Payload {
     /// Turn one finished release (bond, stake or reward) into the
     /// outputs and the fee. Inputs are optional, so an owner with no
     /// notes left can still withdraw; the id can be used only once.
-    Withdraw { id: Hash32 },
+    Withdraw {
+        id: Hash32,
+    },
     /// Replace a validator key. The new key signs; the ledger requires
     /// the bond owner to sign. The old key may be lost.
     RotateKey {
@@ -159,9 +162,14 @@ pub enum Payload {
     },
     /// Move `amount` from the inputs into a new stake of `owner`, which
     /// signs.
-    Stake { owner: OwnerCommit, amount: Amount },
+    Stake {
+        owner: OwnerCommit,
+        amount: Amount,
+    },
     /// Start releasing a stake. The ledger requires its owner to sign.
-    Unstake { id: Hash32 },
+    Unstake {
+        id: Hash32,
+    },
 }
 
 impl Payload {
@@ -449,7 +457,13 @@ impl Tx {
 
     /// The cheap part of [`Tx::check`], for refusing junk early.
     pub fn check_shape(&self, network: &GenesisHash) -> Result<()> {
-        let rule = |ok: bool, why| if ok { Ok(()) } else { Err(CoreError::Rule(why)) };
+        let rule = |ok: bool, why| {
+            if ok {
+                Ok(())
+            } else {
+                Err(CoreError::Rule(why))
+            }
+        };
         rule(self.network == *network, "transaction is for another chain")?;
         if self.inputs.len() > MAX_TX_INPUTS
             || self.outputs.len() > MAX_TX_OUTPUTS

@@ -40,11 +40,18 @@ pub enum KeyError {
     TooShort,
     #[error(
         "no passphrase: this computer has no key store we can use here. Give one with \
-         --passphrase-file, or in the {PASSPHRASE_ENV} environment variable"
+         --passphrase-file or --passphrase-stdin, or in the {PASSPHRASE_ENV} environment variable"
     )]
     NoPassphrase,
     #[error("the operating system's key store did not give the passphrase: {0}")]
     KeyStore(String),
+    #[error(
+        "this node has another voting key already; it was not touched. Stop the node, make \
+         sure the old key is not bonded any more, and use --replace"
+    )]
+    HasVotingKey,
+    #[error("a voting seed is 64 hexadecimal characters on one line")]
+    BadSeed,
     #[error("{0}")]
     Io(String),
 }
@@ -70,6 +77,12 @@ impl Secrets {
             node: random()?,
             validator: with_validator.then(random).transpose()?,
         })
+    }
+    pub fn copy(&self) -> Self {
+        Self {
+            node: self.node.clone(),
+            validator: self.validator.clone(),
+        }
     }
     pub fn voting_key(&self) -> Result<Option<KeyPair>> {
         self.validator
@@ -137,14 +150,19 @@ impl File {
 }
 
 /// Where the passphrase may come from when the key store is not used.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PassphraseSource {
+    /// Already read, from standard input.
+    pub given: Option<Zeroizing<String>>,
     pub file: Option<PathBuf>,
     /// Ask on the terminal when nothing else gave one.
     pub ask: bool,
 }
 impl PassphraseSource {
     fn read(&self, new: bool) -> Result<Zeroizing<String>> {
+        if let Some(p) = &self.given {
+            return Ok(p.clone());
+        }
         if let Some(path) = &self.file {
             let text = Zeroizing::new(fs::read_to_string(path).map_err(io)?);
             return Ok(Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_owned()));
@@ -156,7 +174,7 @@ impl PassphraseSource {
             if path.exists() {
                 return Self {
                     file: Some(path),
-                    ask: false,
+                    ..Self::default()
                 }
                 .read(new);
             }
@@ -174,8 +192,9 @@ impl PassphraseSource {
         }
         Ok(one)
     }
-    fn given(&self) -> bool {
-        self.file.is_some()
+    fn is_given(&self) -> bool {
+        self.given.is_some()
+            || self.file.is_some()
             || std::env::var_os(PASSPHRASE_ENV).is_some()
             || std::env::var_os("CREDENTIALS_DIRECTORY").is_some()
     }
@@ -223,7 +242,7 @@ pub fn create(dir: &Path, secrets: &Secrets, from: &PassphraseSource) -> Result<
     if path.exists() {
         return Err(KeyError::Exists(path));
     }
-    let (unlock, pass) = if from.given() {
+    let (unlock, pass) = if from.is_given() {
         (Unlock::Passphrase, from.read(true)?)
     } else {
         match store_in_os(dir) {
@@ -302,6 +321,37 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 pub fn load(dir: &Path, from: &PassphraseSource) -> Result<Secrets> {
+    open(dir, from).map(|(s, _, _)| s)
+}
+
+/// Give the node a voting key made elsewhere: the 32 bytes a wallet
+/// derives from its 24 words, as hex. Makes the key file if there is
+/// none. The same seed twice changes nothing.
+pub fn import(dir: &Path, seed: &str, replace: bool, from: &PassphraseSource) -> Result<()> {
+    let mut v = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(seed.trim(), v.as_mut()).map_err(|_| KeyError::BadSeed)?;
+    if *v == [0; 32] {
+        return Err(KeyError::BadSeed);
+    }
+    let path = dir.join(FILE);
+    if !path.exists() {
+        let mut s = Secrets::new(false)?;
+        s.validator = Some(v);
+        s.voting_key()?;
+        return create(dir, &s, from).map(drop);
+    }
+    let (mut s, unlock, pass) = open(dir, from)?;
+    match &s.validator {
+        Some(old) if **old == *v => return Ok(()),
+        Some(_) if !replace => return Err(KeyError::HasVotingKey),
+        _ => {}
+    }
+    s.validator = Some(v);
+    s.voting_key()?;
+    write(&path, &s, unlock, &pass)
+}
+
+fn open(dir: &Path, from: &PassphraseSource) -> Result<(Secrets, Unlock, Zeroizing<String>)> {
     let path = dir.join(FILE);
     let bytes = match fs::read(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(KeyError::Missing(path)),
@@ -312,7 +362,7 @@ pub fn load(dir: &Path, from: &PassphraseSource) -> Result<Secrets> {
     }
     let file: File = serde_json::from_slice(&bytes).map_err(|_| KeyError::BadFile("format"))?;
     let pass = match file.unlock {
-        Unlock::OsKeyStore if !from.given() => read_from_os(dir)?,
+        Unlock::OsKeyStore if !from.is_given() => read_from_os(dir)?,
         _ => from.read(false)?,
     };
     let nonce = hex::decode(&file.nonce)
@@ -338,14 +388,15 @@ pub fn load(dir: &Path, from: &PassphraseSource) -> Result<Secrets> {
             .map(Zeroizing::new)
             .ok_or(KeyError::BadFile("contents"))
     };
-    Ok(Secrets {
+    let secrets = Secrets {
         node: part(0..32)?,
         validator: match plain.len() {
             32 => None,
             64 => Some(part(32..64)?),
             _ => return Err(KeyError::BadFile("contents")),
         },
-    })
+    };
+    Ok((secrets, file.unlock, pass))
 }
 
 #[cfg(test)]
@@ -356,7 +407,7 @@ mod tests {
         fs::write(&p, format!("{pass}\r\n")).unwrap();
         PassphraseSource {
             file: Some(p),
-            ask: false,
+            ..Default::default()
         }
     }
 
@@ -403,6 +454,27 @@ mod tests {
             load(d.path(), &PassphraseSource::default()),
             Err(KeyError::Missing(_))
         ));
+    }
+
+    #[test]
+    fn an_imported_key_is_the_wallets_key() {
+        let d = tempfile::tempdir().unwrap();
+        let from = source(d.path(), "long enough words");
+        let (a, b) = (hex::encode([7u8; 32]), hex::encode([8u8; 32]));
+        for bad in ["", "07", &a[1..], &"zz".repeat(32), &"00".repeat(32), &format!("{a}00")] {
+            assert!(matches!(import(d.path(), bad, false, &from), Err(KeyError::BadSeed)));
+        }
+        assert!(!d.path().join(FILE).exists());
+        import(d.path(), &format!("{a}\n"), false, &from).unwrap();
+        let key = || load(d.path(), &from).unwrap();
+        let commit = |s: [u8; 32]| KeyPair::from_seed(&s).unwrap().commit();
+        assert_eq!(key().voting_key().unwrap().unwrap().commit(), commit([7; 32]));
+        let node = *key().node;
+        import(d.path(), &a, false, &from).unwrap();
+        assert!(matches!(import(d.path(), &b, false, &from), Err(KeyError::HasVotingKey)));
+        import(d.path(), &b, true, &from).unwrap();
+        assert_eq!(key().voting_key().unwrap().unwrap().commit(), commit([8; 32]));
+        assert_eq!(*key().node, node, "the node keeps its name");
     }
 
     #[cfg(unix)]

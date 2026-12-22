@@ -151,11 +151,13 @@ impl Ledger {
             .iter()
             .filter_map(|(id, v)| {
                 let mut n = v.clone();
-                if blocks >= DORMANT_MIN_BLOCKS
+                if self.signed.contains_key(id) {
+                    n.silent_epochs = 0;
+                } else if blocks >= DORMANT_MIN_BLOCKS
                     && self.last_set.get(&v.keys.commit()).is_some()
-                    && !self.signed.contains_key(id)
                 {
-                    n.dormant = true;
+                    n.silent_epochs = n.silent_epochs.saturating_add(1);
+                    n.dormant = n.silent_epochs >= DORMANT_EPOCHS;
                 }
                 if let Some(k) = n.next_keys.take() {
                     let old = std::mem::replace(&mut n.keys, k);

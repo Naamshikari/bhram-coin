@@ -1,0 +1,38 @@
+# systemd unit. Print one with your paths: bhram service systemd
+# Install:
+#   sudo install -m 0644 bhram.service /etc/systemd/system/
+#   sudo install -d -m 0700 /etc/bhram && sudoedit /etc/bhram/passphrase
+#   sudo systemctl enable --now bhram
+[Unit]
+Description=BHRAM node (test network, no value)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=@BHRAM@ run --dir %S/bhram
+LoadCredential=bhram-passphrase:/etc/bhram/passphrase
+DynamicUser=yes
+StateDirectory=bhram
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+# Time to save the state before a stop.
+TimeoutStopSec=60
+LimitNOFILE=8192
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

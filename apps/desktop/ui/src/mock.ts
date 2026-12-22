@@ -55,8 +55,8 @@ const view: View = {
     { id: "g2", name: "Server costs", limit: "200000000", spent: "191500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, stopped: false },
     { id: "g3", name: "Old shopping bot", limit: "20000000", spent: "0", periodMs: 1440 * min, renewsMs: now, endsMs: null, stopped: true }] : [],
   zones: all ? [
-    { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", witnesses: 9, open: true },
-    { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", witnesses: 4, open: false }] : [],
+    { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
+    { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
