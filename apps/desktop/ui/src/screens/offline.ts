@@ -3,8 +3,9 @@
 // plan's: Bonded, Settling, Final.
 import { type Act, type Handover, type OfflineNote, type OfflineStep, type View, call } from "../api.ts";
 import { h, put, s, show, text } from "../dom.ts";
-import { amount, fullDate, short, span } from "../format.ts";
-import { type Ctx, type Screen, amountField, button, copy, dialog, facts, head, onEnter, problem, tabs, terms, unconnected } from "../ui.ts";
+import { burnt, numerals, plate, seal } from "../engrave.ts";
+import { amount, fullDate, short, span, split } from "../format.ts";
+import { type Ctx, type Problem, type Screen, amountField, button, copy, dialog, facts, head, onEnter, problem, tabs, terms, unconnected } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
 const STATE: Record<OfflineNote["state"], string> = { draft: "ready", bonded: "bonded", settling: "settling", final: "final", refused: "refused" };
@@ -85,7 +86,7 @@ function amountFor(title: string, lead: string, hint: string | undefined, verb: 
 }
 
 export function offline(ctx: Ctx): Screen {
-  const el = h("section", { "aria-label": "Offline cash" },
+  const el = h("section", { class: "wide", "aria-label": "Offline cash" },
     head("Offline cash", "Pay when neither of you has internet. With internet, send normally: it is final at once."),
     tabs("Ways to pay offline", [["offline", "Two people"], ["island", "Island"]], "offline", ctx.go));
   const v = (): View["offline"] => ctx.view().offline;
@@ -136,13 +137,41 @@ export function offline(ctx: Ctx): Screen {
       const key = JSON.stringify([o.notes, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;
       last = key;
-      put(list, o.notes.length ? h("ul", { class: "locks" }, ...o.notes.map((n) => h("li", null,
-        h("div", null, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))),
-        h("span", { class: "sum" }, amount(n.amount)),
-        n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null)))
+      put(list, o.notes.length ? h("ul", { class: "notes" }, ...o.notes.map((n) => note(n, o.lifeMs, bad)))
         : h("p", { class: "quiet" }, "None."));
     },
   };
+}
+
+/** From crates/bhram-offline/src/params.rs; tests/contract.test.ts compares. */
+export const CLAIM_MS = 24 * 3_600_000, SETTLE_MS = 6 * 3_600_000;
+
+/** How much of a note is there: what is left of its time, or, while it
+ * settles, how far it has become final. 1 = whole. */
+function whole(n: OfflineNote, lifeMs: number, now: number): number {
+  const part = (t: number): number => Math.min(1, Math.max(0, t));
+  if (n.state === "final") return 1;
+  if (n.state === "refused") return 0;
+  if (n.state === "settling") return n.settlesMs ? part(1 - (n.settlesMs - now) / SETTLE_MS) : 1;
+  if (n.role === "ready") return part((n.usableUntilMs - now) / Math.max(1, lifeMs));
+  return n.role === "received" ? part((n.claimBeforeMs - now) / CLAIM_MS) : 1;
+}
+
+/** One note as an object. It burns from the right while its time runs out;
+ * a settling note is engraved from the left as it becomes final. A note that
+ * was given twice shows its copy behind it. */
+function note(n: OfflineNote, lifeMs: number, bad: Problem): HTMLElement {
+  const part = whole(n, lifeMs, Date.now()), sum = split(n.amount);
+  const live = plate(530, 176, n.id + n.amount, 0.8, "live"), gone = plate(530, 176, n.id + n.amount, 0.8, "gone");
+  live.style.clipPath = burnt(part, n.id);
+  const kind = n.contested ? "copied" : n.state === "settling" ? "settling" : n.state;
+  return h("li", { class: `bill cash ${kind}` },
+    n.contested ? h("span", { class: "copy", "aria-hidden": "true" }) : null, h("span", { class: "paper", "aria-hidden": "true" }), gone, live,
+    h("div", { class: "bill-sum" },
+      h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null), numerals(sum.whole)),
+    h("div", { class: "bill-seal" }, n.with ? seal(n.with) : null,
+      n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null),
+    h("div", { class: "bill-words" }, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))));
 }
 
 function line(n: OfflineNote): string {

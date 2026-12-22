@@ -60,6 +60,9 @@ const PATHS: Record<string, string> = {
   lock: "M6.5 11h11v8.5h-11zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   check: "m5 12.5 4.5 4.5L19 7.5",
   close: "M6 6l12 12M18 6 6 18",
+  coin: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM12 12h.01",
+  sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM12 2.5V5M12 19v2.500M2.500 12H5M19 12h2.500M5.300 5.300 7 7M17 17l1.700 1.700M5.300 18.700 7 17M17 7l1.700-1.700",
+  pyramid: "M12 4 21.500 19.500h-19zM12 4l3.500 15.500M7.600 11.500h6.200M5.200 15.500h9.500",
   back: "M14 6l-6 6 6 6",
 };
 export function icon(name: string): SVGElement {

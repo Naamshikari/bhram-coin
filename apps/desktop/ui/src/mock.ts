@@ -29,7 +29,7 @@ const view: View = {
     phase: state as View["node"]["phase"], helping: q.get("help") !== "0",
     peers: state === "synced" ? 8 : state === "syncing" ? 3 : 0, height: state === "syncing" ? 30_934 : 48_211,
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
-    lastBlockMs: now - 2000, version: "0.2.0",
+    lastBlockMs: now - Number(q.get("ago") ?? 2) * 1000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
     address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
   },

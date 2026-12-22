@@ -1,7 +1,8 @@
 // The list of payments, shared by Home and History, and its detail view.
 import { type Act, type Payment, type Preview, call } from "../api.ts";
-import { h, put } from "../dom.ts";
-import { amount, count, fullDate, groups, incoming, paymentTitle, short, when } from "../format.ts";
+import { h, icon, put } from "../dom.ts";
+import { seal } from "../engrave.ts";
+import { amount, count, fullDate, groups, incoming, paymentTitle, short, split, when } from "../format.ts";
 import { type Problem, button, copy, dialog, problem, say } from "../ui.ts";
 
 const STATE: Record<Payment["state"], string> = {
@@ -13,10 +14,21 @@ export function row(p: Payment): HTMLElement {
   const who = p.other ? short(p.other) : "";
   const sub = p.state === "final" ? when(p.timeMs) : STATE[p.state];
   return h("li", null, h("button", { type: "button", class: `pay ${p.state}`, onclick: () => details(p) },
-    h("span", { class: "dot", "aria-hidden": "true" }),
+    h("span", { class: "mark", "aria-hidden": "true" }, p.other ? seal(p.other, true) : icon(OWN[p.kind] ?? "coin")),
     h("span", { class: "what" }, h("strong", null, paymentTitle(p)), h("span", null, who)),
     h("span", { class: "when" }, sub),
-    h("span", { class: "sum" }, `${sign}${amount(p.amount)}`)));
+    figure(p.amount, sign)));
+}
+/** What stands where the other side's seal would, when there is no other side. */
+const OWN: Partial<Record<Payment["kind"], string>> = {
+  reward: "sun", staked: "pyramid", unstaked: "pyramid", bonded: "pyramid", unbonded: "pyramid", locked: "lock",
+  hidden: "private", senthidden: "private", gothidden: "private", revealed: "private", deposit: "offline", note: "offline",
+};
+
+/** An amount that lines up with the others at its decimal point. */
+export function figure(micro: string, sign = ""): HTMLElement {
+  const { whole, part } = split(micro);
+  return h("span", { class: "sum aligned" }, h("span", null, `${sign}${whole}`), h("span", { class: "part" }, part ? `.${part}` : ""));
 }
 
 /** Re-draws only when something changed, so focus is not lost each tick. */
