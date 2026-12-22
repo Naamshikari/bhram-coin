@@ -1,0 +1,31 @@
+[package]
+name = "bhram-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM peer network: encrypted QUIC links between peers named by key"
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core" }
+bytes = "1"
+iroh = "1.7.0"
+iroh-mdns-address-lookup = "0.6.1"
+lru = "0.16"
+n0-future = "0.3"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha3 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+noq-proto = "1.7"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }

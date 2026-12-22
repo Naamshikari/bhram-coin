@@ -57,6 +57,35 @@ test("reading pages work without JavaScript", async () => {
   await ctx.close();
 });
 
+test("start page: the whole coin at every width, no coins claimed before the network runs, the story starts early", async () => {
+  for (const [width, height] of [[360, 780], [768, 1024], [861, 900], [1024, 768], [1440, 900], [2200, 1240]] as const) {
+    const s = await open("/", { width, node: true });
+    await s.page.setViewportSize({ width, height }); await s.page.waitForTimeout(1900);
+    const at = await s.page.evaluate(() => { const b = (q: string): { l: number; r: number; t: number; b: number } => { const x = document.querySelector(q)!.getBoundingClientRect(); return { l: x.left, r: x.right, t: x.top, b: x.bottom }; }; const range = document.createRange(); range.selectNodeContents(document.querySelector("h1")!); const w = range.getBoundingClientRect(); return { ring: b("#ring svg"), img: b(".coin img"), story: b(".story"), text: { r: w.right, b: w.bottom }, inner: innerWidth }; });
+    for (const o of [at.ring, at.img]) assert.ok(o.l >= 0 && o.r <= at.inner && o.t >= 0, `the coin is cut at ${width}: ${JSON.stringify(o)}`);
+    assert.ok(at.text.r <= at.ring.l || at.text.b <= at.ring.t, `the headline runs into the coin at ${width}`);
+    assert.ok(at.story.t < height * 1.5, `the story starts at ${at.story.t} of ${height} at ${width}`);
+    assert.equal(await s.page.locator("#ring .lit").count(), 0, "the node here claims 12 million coins, but the network is not open");
+    assert.match(await s.page.locator("#ring-note").innerText(), /None exist yet\.$/);
+    assert.ok(!s.page.url().includes("undefined")); assert.deepEqual(s.errors, []);
+    await s.ctx.close();
+  }
+});
+
+test("once the network runs, gold marks come only from a node of that network", async () => {
+  const genesis = ((await (await fetch(`${site.nodeUrl}/v1/status`)).json()) as { genesis: string }).genesis;
+  for (const [known, lit] of [[genesis, 12], ["0".repeat(64), 0]] as const) {
+    const dir = "dist-open", env = { ...process.env, BHRAM_DEMO: "", BHRAM_TEST_OPEN: "1", BHRAM_TEST_GENESIS: known };
+    execFileSync("npx", ["vite", "build", "--outDir", dir, "--logLevel", "error"], { cwd: root, env }); execFileSync("node", ["scripts/finish.ts", dir], { cwd: root, env, stdio: "ignore" });
+    const live = await serve(join(root, dir)), ctx = await browser.newContext({ serviceWorkers: "block" }), page = await ctx.newPage();
+    await page.addInitScript((u) => localStorage.setItem("bhram-node", u), live.nodeUrl);
+    const heard = page.waitForResponse((r) => r.url().endsWith("/v1/supply"));
+    await page.goto(live.url); await heard; await page.waitForTimeout(400);
+    assert.equal(await page.locator("#ring .lit").count(), lit);
+    await ctx.close(); live.close();
+  }
+});
+
 test("the fold: there without JavaScript, moves with the keyboard, and says it is a design", async () => {
   const off = await browser.newContext({ javaScriptEnabled: false }), plain = await off.newPage();
   await plain.goto(site.url + "/");
@@ -81,7 +110,7 @@ test("the fold: there without JavaScript, moves with the keyboard, and says it i
 
 test("every control has a name and can be reached with the keyboard", async () => {
   const s = await wallet();
-  for (const tab of ["Send", "Receive", "Stake", "More"]) {
+  for (const tab of ["Send", "Receive", "Staking", "More"]) {
     await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: tab }).click();
     const nameless = await s.page.evaluate(() => [...document.querySelectorAll("input,textarea,button,a[href]")].filter((e) => {
       const l = (e as HTMLInputElement).labels; return !(e.textContent?.trim() || e.getAttribute("aria-label") || (l && l.length));
@@ -173,7 +202,7 @@ test("after a first visit the wallet comes from the checked copy, and an older c
 
 test("a payment whose answer is lost is pending, is repeated unchanged, and happens once", async () => {
   const s = await wallet({ width: 390 });
-  await button(s.page, "Get test coins").click();
+  await button(s.page, "Get coins").click();
   await s.page.locator(".total", { hasText: "100" }).waitFor();
   const before = site.node.posts.length, to = mockAddress("person-3");
   await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Send" }).click();
@@ -194,17 +223,20 @@ test("a payment whose answer is lost is pending, is repeated unchanged, and happ
   await s.ctx.close();
 });
 
-test("budget and private screens: the review says what is public and what can be undone", async () => {
+test("limit and shielded screens: the review says what is public and what can be undone", async () => {
   const s = await wallet({ width: 360 }), more = async (n: RegExp): Promise<void> => { await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await s.page.getByRole("button", { name: n }).click(); };
-  await button(s.page, "Get test coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
-  await more(/^Budgets/);
+  await button(s.page, "Get coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
+  await more(/^Limits/);
   await s.page.getByLabel("Who may spend").fill(mockAddress("agent")); await s.page.getByLabel("Coins to set aside").fill("20"); await s.page.getByLabel("At most").fill("x");
-  await button(s.page, "Review budget").click(); await s.page.getByText("Not a valid amount").waitFor(); assert.equal(await s.page.getByLabel("At most").getAttribute("aria-invalid"), "true");
-  await s.page.getByLabel("At most").fill("2"); await button(s.page, "Review budget").click();
+  await button(s.page, "Review limit").click(); await s.page.getByText("Not a valid amount").waitFor(); assert.equal(await s.page.getByLabel("At most").getAttribute("aria-invalid"), "true");
+  await s.page.getByLabel("At most").fill("2"); await button(s.page, "Review limit").click();
   await s.page.getByText("may take up to 2 a day. The network enforces it. You can take the rest back at any time.").waitFor();
-  await button(s.page, "Set this budget").click(); await s.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 15_000 });
-  await more(/^Private coins/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
+  await button(s.page, "Set this limit").click(); await s.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 15_000 });
+  await more(/^Shielded/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
   await s.page.getByText("Everyone can see that you move this amount in").waitFor();
+  assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await more(/^Recovery/); await s.page.getByText("No recovery is running.").waitFor(); await s.page.getByLabel("The 24 words of the other wallet").fill("a b c"); await button(s.page, "Review").click(); await s.page.getByText("the demo has no recovery").waitFor();
+  await more(/^Contracts/); await s.page.getByLabel("Contract", { exact: true }).waitFor();
   assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(s.errors, []); await s.ctx.close();
 });
@@ -224,6 +256,19 @@ test("wrong password, wrong address and too large an amount are explained next t
   await s.ctx.close();
 });
 
+test("programs, with the real compiler: programs are checked, tested and faults are explained", { skip: (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
+  const a = await wallet();
+  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await a.page.getByRole("button", { name: /^Contracts/ }).click();
+  await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
+  for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
+    await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();
+    await button(a.page, "Run tests").click(); await a.page.getByRole("heading", { name: /^All \d+ tests pass$/ }).waitFor({ timeout: 30_000 });
+  }
+  await a.page.getByLabel("Contract", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
+  await a.page.getByText("did you mean `action`?").waitFor();
+  assert.deepEqual(a.errors, []); await a.ctx.close();
+});
+
 test("the build for real use contains no demo wallet and says the wallet is missing", async () => {
   execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, env: { ...process.env, BHRAM_DEMO: "" } });
   execFileSync("node", ["scripts/finish.ts"], { cwd: root, stdio: "ignore" });
@@ -232,6 +277,6 @@ test("the build for real use contains no demo wallet and says the wallet is miss
   if (existsSync(join(root, "../../crates/bhram-wallet-wasm/Cargo.toml"))) return; // the real wallet has its own test
   const real = await serve(join(root, "dist")), ctx = await browser.newContext({ serviceWorkers: "block" }), page = await ctx.newPage();
   await page.goto(real.url + "/wallet/");
-  await page.getByText("not part of this site yet").waitFor();
+  await page.getByText("built without the wallet program").waitFor();
   await ctx.close(); real.close();
 });

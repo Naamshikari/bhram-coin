@@ -1,0 +1,117 @@
+package org.bhram.logic
+
+import org.bhram.core.*
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+enum class Gate { Starting, Empty, Locked, Open }
+
+data class AppState(
+    val gate: Gate = Gate.Starting,
+    val view: Overview? = null,
+    val offline: OfflineView? = null,
+    val account: OfflineAccountView? = null,
+    val node: String? = null,
+    /** Null until a node has answered since the wallet was opened. */
+    val height: ULong? = null,
+    val trouble: String? = null,
+    /** Received notes whose settlement needs the chip, so the owner. */
+    val waiting: Int = 0,
+)
+
+/** What a person reads when something went wrong. */
+fun words(e: Throwable): String = when (e) {
+    is PhoneException.Wallet -> e.text
+    is PhoneException.WeakPasscode -> e.text
+    is PhoneException.Transfer -> e.text.replaceFirstChar(Char::uppercase)
+    is DeviceException.Failed -> e.reason.replaceFirstChar(Char::uppercase)
+    is Told -> e.message ?: ""
+    else -> "Something went wrong. Close the app and open it again."
+}
+/** An error whose text is meant for the person. */
+class Told(text: String) : Exception(text)
+
+/**
+ * Everything the screens need. All wallet calls run one after another on one
+ * thread; `show` is called from that thread with each new state. What the
+ * lines say, and every rule, comes from the Rust core.
+ */
+class AppModel(
+    val wallet: PhoneWallet, private val node: HttpNode, private val hasWallet: () -> Boolean,
+    private val idleMs: Long = 300_000, private val show: (AppState) -> Unit,
+) {
+    private val line = Executors.newSingleThreadScheduledExecutor { Thread(it, "wallet").apply { isDaemon = true } }
+    @Volatile var state = AppState(); private set
+    @Volatile private var touched = System.nanoTime()
+    /** While two phones hand over a note, nothing else may hold the wallet up. */
+    @Volatile var quiet = false
+    /** The phone's chip key, once this phone was allowed to use one. */
+    @Volatile var chip: SecurityChip? = null
+    private var accountAt = 0L
+
+    private fun set(s: AppState) { state = s; show(s) }
+
+    fun start(savedNode: String?) {
+        node.address = savedNode
+        line.execute { set(state.copy(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = savedNode)) }
+        line.scheduleWithFixedDelay({ if (state.gate == Gate.Open && !quiet) { if (System.nanoTime() - touched > idleMs * 1_000_000) lockNow() else refresh() } }, 4, 4, TimeUnit.SECONDS)
+    }
+    fun touch() { touched = System.nanoTime() }
+
+    /** Runs `work` on the wallet thread and hands back the result or the reason. */
+    fun <T> run(work: (PhoneWallet) -> T, done: (Result<T>) -> Unit) { line.execute { done(runCatching { work(wallet) }) } }
+
+    fun create(code: String, done: (Result<String>) -> Unit) = run({ w -> w.create(code); val phrase = w.reveal(code); opened(); phrase }, done)
+    fun restore(code: String, phrase: String, done: (Result<Unit>) -> Unit) = run({ it.restore(code, phrase); opened() }, done)
+    fun restoreShares(code: String, parts: List<String>, done: (Result<Unit>) -> Unit) = run({ it.restoreShares(code, parts); opened() }, done)
+    fun import(file: ByteArray, filePassword: String, code: String, done: (Result<Unit>) -> Unit) = run({ it.importBackup(file, filePassword, code); opened() }, done)
+    fun unlock(code: String, done: (Result<Unit>) -> Unit) = run({ it.unlock(code); opened() }, done)
+    private fun opened() {
+        touch()
+        // Without this a phone that never paid offline could not accept.
+        wallet.offline(); wallet.useChip(chip)
+        accountAt = 0
+        set(state.copy(gate = Gate.Open, height = null, trouble = null)); read(); line.execute(::refresh)
+    }
+
+    fun lock() { line.execute(::lockNow) }
+    private fun lockNow() { wallet.lock(); set(AppState(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = state.node)) }
+
+    fun useNode(text: String, done: (Result<String>) -> Unit) = run({ val a = nodeAddress(text); node.address = a; set(state.copy(node = a, height = null)); refresh(); a }, done)
+    fun refreshSoon() { line.execute { if (state.gate == Gate.Open && !quiet) refresh() } }
+
+    /** Prepares, signs and sends in one step, for things that were just shown. */
+    fun act(action: WalletAction, done: (Result<WalletPayment>) -> Unit) = run({ it.confirm(it.prepare(action).draft).also { read() } }, done)
+
+    /** Lets this phone pay offline. `key` makes the chip key and its evidence
+     * for a challenge; null, or a phone without one, registers without. */
+    fun registerPhone(key: ((ByteArray) -> Pair<SecurityChip, ByteArray>?)?, done: (Result<WalletPayment>) -> Unit) = run({ w ->
+        val made = try { key?.invoke(w.chipChallenge()) } catch (_: Exception) { null }
+        val sent = try { w.confirm(w.prepare(WalletAction.OfflineRegister(made?.second)).draft).also { if (it.nodeSaid != null) throw Told(it.nodeSaid!!) } }
+            catch (e: Exception) {
+                if (made == null) throw e
+                // The network does not take this family of chips: smaller notes.
+                w.payments().firstOrNull { it.kind == "offline_register" && it.state == PaymentState.PENDING }?.let { p -> w.confirm(w.prepare(WalletAction.Cancel(p.id)).draft) }
+                return@run w.confirm(w.prepare(WalletAction.OfflineRegister(null)).draft)
+            }
+        if (made != null) { chip = made.first; w.useChip(chip) }
+        sent
+    }, done)
+
+    /** After the owner showed himself: the chip signs what is waiting. */
+    fun settleNow(done: (Result<Unit>) -> Unit) = run({ it.settleOffline(true); set(state.copy(waiting = 0)); read() }, done)
+
+    private fun refresh() {
+        val trouble = if (node.address == null) "Choose a node to see your coins." else try {
+            val r = wallet.sync(); wallet.resend(false)
+            set(state.copy(height = r.height))
+            if (r.offlineError == null) set(state.copy(waiting = wallet.settleOffline(false).waiting.toInt()))
+            if (System.nanoTime() - accountAt > ACCOUNT_NS || accountAt == 0L) { set(state.copy(account = wallet.offlineAccount())); accountAt = System.nanoTime() }
+            r.recoveryError?.let { "Nobody could say whether a recovery of this wallet is running: $it" } ?: r.privateError ?: r.offlineError
+        } catch (e: Exception) { words(e) }
+        try { read(); set(state.copy(trouble = trouble)) } catch (e: Exception) { set(state.copy(trouble = words(e))) }
+    }
+    private fun read() { set(state.copy(view = wallet.overview(), offline = wallet.offline())) }
+    fun close() { line.shutdownNow() }
+    private companion object { const val ACCOUNT_NS = 15_000_000_000L }
+}

@@ -10,7 +10,7 @@ export class NodeError extends Error {
   constructor(code: string, message: string, answered: boolean) { super(message); this.code = code; this.answered = answered; }
 }
 
-export interface Status { network: string; version: string | null; height: number | null; blockTimeMs: number | null; peers: number | null; epoch: number | null; health: string | null; message: string | null }
+export interface Status { network: string; genesis: string | null; version: string | null; height: number | null; blockTimeMs: number | null; peers: number | null; epoch: number | null; health: string | null; message: string | null }
 export interface Supply { cap: Micro | null; issued: Micro | null; burned: Micro | null; staked: Micro | null; bonded: Micro | null; insurance: Micro | null; balanced: boolean | null }
 export interface Validator { id: string; owner: string | null; bond: Micro | null; voting: boolean | null; banned: boolean | null }
 export type TxState = "pending" | "final" | "refused" | "unknown";
@@ -106,7 +106,7 @@ export class NodeClient {
   async status(): Promise<Status> {
     const o = await this.#ask("/v1/status"), network = text(o["network"], 40);
     if (!network) throw new NodeError("UNREADABLE", "This address answers, but not like a BHRAM node.", false);
-    return { network, version: text(o["version"], 40), height: int(o["height"]), blockTimeMs: int(o["block_time_ms"]), peers: int(o["peers"]), epoch: int(o["epoch"]), health: text(o["health"], 20), message: text(o["message"], 300) };
+    return { network, genesis: hash(o["genesis"]), version: text(o["version"], 40), height: int(o["height"]), blockTimeMs: int(o["block_time_ms"]), peers: int(o["peers"]), epoch: int(o["epoch"]), health: text(o["health"], 20), message: text(o["message"], 300) };
   }
   async supply(): Promise<Supply> {
     const o = await this.#ask("/v1/supply");

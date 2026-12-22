@@ -1,0 +1,5 @@
+Generated/
+*.xcodeproj/
+build/
+DerivedData/
+devnet.out

@@ -1,0 +1,20 @@
+[package]
+name = "bhram-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM crash-safe block store"
+
+[lints]
+workspace = true
+
+[dependencies]
+redb = "=5.0.1"
+sha3 = "0.10"
+thiserror = "2"
+fs4 = "0.13"
+
+[dev-dependencies]
+bhram-core = { path = "../bhram-core" }
+tempfile = "3"

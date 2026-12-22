@@ -37,7 +37,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
     await save();
     return info();
   };
-  const info = (): Info => { const w = need(); return { address: w.address, network: "bhram-testnet-4", created_ms: w.created_ms, backed_up: w.backed_up, synced_height: chain.height, synced_ms: chain.ms }; };
+  const info = (): Info => { const w = need(); return { address: w.address, private_address: `bhrp1${w.address.slice(4)}`, taken_over: null, network: "bhram-testnet-4", created_ms: w.created_ms, backed_up: w.backed_up, synced_height: chain.height, synced_ms: chain.ms }; };
   const ask = async (path: string): Promise<Record<string, unknown>> => {
     const r = await host.get(path);
     if (!r) throw new WalletError("OFFLINE", "Could not reach the node.");
@@ -85,14 +85,18 @@ export async function demoEngine(host: Host): Promise<Engine> {
       need().backed_up = true; await save();
     },
     async change_password(old, next) { checkNew(next); check(old); need().password = next; await save(); },
-    balance(): Balance { const r = reserved(), z = "0"; return { available: String(chain.available > r ? chain.available - r : 0n), pending: String(r), staked: String(chain.staked), bonded: z, unbonding: z, locked: z, reported: z }; },
+    balance(): Balance { const r = reserved(), z = "0"; return { available: String(chain.available > r ? chain.available - r : 0n), pending: String(r), staked: String(chain.staked), bonded: z, unbonding: z, locked: z, private: String(hidden()), recovered: z, passed_on: z, reported: z }; },
     payments: () => need().payments.slice().reverse().map(({ raw: _raw, ...p }) => p),
     history: (skip, limit) => chain.history.slice(skip, skip + limit),
     positions: (): Position[] => (chain.staked > 0n ? [{ id: "a".repeat(64), kind: "stake", amount: String(chain.staked) }] : []),
     locks: () => { const w = need(), gone = new Set(w.payments.filter((p) => p.state !== "refused").map((p) => (p.action.do === "release" ? p.action.note : "")));
       return w.payments.flatMap((p) => (p.action.do === "lock_up" && p.state === "final" && !gone.has(p.id) ? [{ id: p.id, value: p.action.amount, mine: true, proven: true, lock: { from: w.address, available_now: p.action.template.limit, next_period_ms: (p.time_ms ?? 0) + p.action.template.period_ms, ...p.action.template } }] : [])); },
     async watch() { /* the demo has one wallet */ },
-    private_balance: () => String(hidden()),
+    recoveries: () => [],
+    async adopt() { /* the demo has one wallet */ },
+    async prepare_recovery() { throw new WalletError("NOT_ALLOWED", "Not possible: the demo has no recovery."); },
+    async restore_shares() { throw new WalletError("BAD_SHARES", "These recovery shares do not work: the demo has none."); },
+    async reveal_shares(p) { check(p); return ["first demo part", "second demo part", "third demo part"]; },
     async sync() {
       const me = need().address, st = await ask("/v1/status"), n = (await ask(`/v1/address/${me}/notes`))["demo"] as Record<string, unknown>;
       const items = (n["txs"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
@@ -102,12 +106,12 @@ export async function demoEngine(host: Host): Promise<Engine> {
       let changed = false;
       for (const p of need().payments) { const f = chain.history.find((x) => x.id === p.id); if (f && p.state !== "final") { Object.assign(p, { state: "final", height: f.height, time_ms: f.time_ms }); delete p.node_said; changed = true; } }
       if (changed) await save();
-      return { height: chain.height };
+      return { height: chain.height, private_error: null, recovery_error: null };
     },
     async resend() { const open = need().payments.filter((p) => p.state === "pending"); for (const p of open) await send(p); return open.length; },
     async prepare(action) {
       const to = action.do === "lock_up" ? action.template.to : "to" in action ? action.to : null;
-      if (to !== null && !isAddress(to)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
+      if (to !== undefined && to !== null && !isAddress(to) && !engine.valid_private_address(to)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
       const amount = amountOf(action), secret = action.do === "private_send" || action.do === "private_out";
       const need1 = secret ? amount + FEE : costs(action), free = secret ? hidden() : BigInt(engine.balance().available), brings = action.do === "release" || action.do === "private_out";
       if (amount <= 0n && action.do !== "cancel") throw new WalletError("BAD_AMOUNT", "Not a valid amount: must be more than zero.");
@@ -137,7 +141,9 @@ export async function demoEngine(host: Host): Promise<Engine> {
       await start(w.words, next, true); need().payments = w.payments; await save();
       return { address: w.address, new_on_this_device: true, payments_added: w.payments.length, payments_already_here: 0, unfinished_payments: w.payments.filter((p) => p.state === "pending").length, history_entries: 0 };
     },
+    max_private() { const f = hidden(); return String(f > FEE ? f - FEE : 0n); },
     valid_address: (t) => isAddress(t),
+    valid_private_address: (t) => /^bhrp1/.test(t) && isAddress(t.replace(/^bhrp1/, "bhr1")),
     parse_amount(t) {
       const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(t.trim().replaceAll(",", ""));
       if (!m) throw new WalletError("BAD_AMOUNT", "Not a valid amount: use digits and at most 6 decimals.");

@@ -18,11 +18,14 @@ past.addEventListener("input", () => {
 });
 byId("past").hidden = false;
 
-// Gold marks only ever come from a node that answered just now.
-const url = startNode();
-if (url) void new NodeClient(url).supply().then((s) => {
-  if (s.issued === null) return;
-  const lit = millions(s.issued);
+// Gold marks only once the network runs, and only from a node of that same
+// network that answered just now. Before that there are none, whatever a
+// node on somebody's computer says.
+const url = __NETWORK_OPEN__ && __GENESIS__ !== null ? startNode() : null;
+if (url) void (async () => {
+  const node = new NodeClient(url), [status, supply] = await Promise.all([node.status(), node.supply()]);
+  if (status.network !== __NETWORK_ID__ || status.genesis !== __GENESIS__ || supply.issued === null) return;
+  const lit = millions(supply.issued);
   put(host, ring(lit));
   byId("ring-note").textContent = `369 marks around the coin, one for each million that can ever exist. ${lit === 0 ? "Fewer than a million exist so far." : `${lit} of them, in gold, exist so far.`}`;
-}).catch(() => { /* leave the marks dark */ });
+})().catch(() => { /* leave the marks dark */ });

@@ -1,15 +1,15 @@
-//! Hybrid keys: Ed25519 and ML-DSA, always both. Wallets use ML-DSA-87
-//! and commit to a backup key as well; validators use ML-DSA-65, which
-//! keeps votes small.
+//! Hybrid keys: Ed25519 and ML-DSA, always both, and a commitment to a
+//! hash-based backup key. Wallets use ML-DSA-87; validators ML-DSA-65,
+//! which keeps votes small.
 //!
 //! There is no single-signature form anywhere in the types, so a
 //! message stripped of its post-quantum half cannot be expressed.
 
 use crate::backup::BackupKeyPair;
+use crate::chain::ChainSecret;
 use crate::encoding::{Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, Hash32, OwnerCommit};
-use crate::lottery::{LotteryKey, LotteryProof, LotterySecret};
 use crate::mnemonic::Mnemonic;
 use crate::params::NETWORK_ID;
 use crate::Address;
@@ -86,10 +86,7 @@ fn signing_hash(purpose: SigPurpose, signer: &OwnerCommit, digest: &[u8; 32]) ->
 
 #[derive(Clone, PartialEq, Eq)]
 enum MlPublic {
-    Wallet {
-        ml: Box<[u8; ML87_PUB]>,
-        backup: Hash32,
-    },
+    Wallet(Box<[u8; ML87_PUB]>),
     Validator(Box<[u8; ML65_PUB]>),
 }
 
@@ -100,6 +97,7 @@ enum MlPublic {
 pub struct PublicKeys {
     ed: VerifyingKey,
     ml: MlPublic,
+    backup: Hash32,
 }
 
 fn ed_key(ed: &[u8; ED_PUB]) -> Result<VerifyingKey> {
@@ -115,21 +113,22 @@ impl PublicKeys {
     pub fn wallet(ed: &[u8; ED_PUB], ml: &[u8; ML87_PUB], backup: Hash32) -> Result<Self> {
         Ok(Self {
             ed: ed_key(ed)?,
-            ml: MlPublic::Wallet {
-                ml: Box::new(*ml),
-                backup,
-            },
+            ml: MlPublic::Wallet(Box::new(*ml)),
+            backup,
         })
     }
-    pub fn validator(ed: &[u8; ED_PUB], ml: &[u8; ML65_PUB]) -> Result<Self> {
+    /// `backup` is [`crate::BackupPublic::hash`] of the validator's own
+    /// backup key, for a release that has to replace broken vote keys.
+    pub fn validator(ed: &[u8; ED_PUB], ml: &[u8; ML65_PUB], backup: Hash32) -> Result<Self> {
         Ok(Self {
             ed: ed_key(ed)?,
             ml: MlPublic::Validator(Box::new(*ml)),
+            backup,
         })
     }
     pub fn role(&self) -> KeyRole {
         match self.ml {
-            MlPublic::Wallet { .. } => KeyRole::Wallet,
+            MlPublic::Wallet(_) => KeyRole::Wallet,
             MlPublic::Validator(_) => KeyRole::Validator,
         }
     }
@@ -139,16 +138,13 @@ impl PublicKeys {
     /// ML-DSA-87 for a wallet, ML-DSA-65 for a validator.
     pub fn ml_dsa(&self) -> &[u8] {
         match &self.ml {
-            MlPublic::Wallet { ml, .. } => ml.as_slice(),
+            MlPublic::Wallet(ml) => ml.as_slice(),
             MlPublic::Validator(ml) => ml.as_slice(),
         }
     }
-    /// Hash of a wallet's backup key.
-    pub fn backup(&self) -> Option<&Hash32> {
-        match &self.ml {
-            MlPublic::Wallet { backup, .. } => Some(backup),
-            MlPublic::Validator(_) => None,
-        }
+    /// Hash of the backup key.
+    pub fn backup(&self) -> &Hash32 {
+        &self.backup
     }
     /// Hash of the two normal keys alone, which a recovery shows in
     /// their place.
@@ -158,11 +154,17 @@ impl PublicKeys {
             &[self.ed.as_bytes(), self.ml_dsa()],
         ))
     }
+    /// Can a backup key speak for this one? See [`KeyPair::device`].
+    pub fn has_backup(&self) -> bool {
+        self.backup != no_backup()
+    }
     pub fn commit(&self) -> OwnerCommit {
         let normal = self.normal_hash();
         match &self.ml {
-            MlPublic::Wallet { backup, .. } => wallet_commit(&normal, backup),
-            MlPublic::Validator(_) => OwnerCommit(tagged_hash("validator", &[&normal.0])),
+            MlPublic::Wallet(_) => wallet_commit(&normal, &self.backup),
+            MlPublic::Validator(_) => {
+                OwnerCommit(tagged_hash("validator", &[&normal.0, &self.backup.0]))
+            }
         }
     }
     pub fn address(&self) -> Address {
@@ -178,7 +180,7 @@ impl PublicKeys {
             .verify_strict(&msg, &ed_sig)
             .map_err(|_| CoreError::BadSignature)?;
         match (&self.ml, &sig.ml) {
-            (MlPublic::Wallet { ml, .. }, MlSig::Wallet(sig)) => {
+            (MlPublic::Wallet(ml), MlSig::Wallet(sig)) => {
                 verify_ml::<MlDsa87>(ml.as_slice(), &msg, sig.as_slice())
             }
             (MlPublic::Validator(ml), MlSig::Validator(sig)) => {
@@ -187,6 +189,12 @@ impl PublicKeys {
             _ => Err(CoreError::BadSignature),
         }
     }
+}
+
+/// Stands where the hash of a backup key would. It is the hash of a name
+/// under another tag, so nobody can show a key for it.
+fn no_backup() -> Hash32 {
+    Hash32(tagged_hash("no-backup-key", &[]))
 }
 
 /// The owner commitment of a wallet, from the hashes of its normal keys
@@ -240,9 +248,7 @@ impl Encode for PublicKeys {
         });
         out.extend_from_slice(self.ed.as_bytes());
         out.extend_from_slice(self.ml_dsa());
-        if let Some(backup) = self.backup() {
-            backup.encode(out);
-        }
+        self.backup.encode(out);
     }
 }
 impl Decode for PublicKeys {
@@ -250,7 +256,7 @@ impl Decode for PublicKeys {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         match r.u8()? {
             WALLET => Self::wallet(&r.array()?, &r.array()?, Decode::decode(r)?),
-            VALIDATOR => Self::validator(&r.array()?, &r.array()?),
+            VALIDATOR => Self::validator(&r.array()?, &r.array()?, Decode::decode(r)?),
             _ => Err(CoreError::Invalid("key type")),
         }
     }
@@ -322,13 +328,13 @@ enum MlSecret {
     Validator(Box<ml_dsa::SigningKey<MlDsa65>>),
 }
 
-/// The private signing keys and the lottery key. Wiped on drop, never
-/// printed. The backup key is not in here, only the hash of its public
-/// half; see [`BackupKeyPair`].
+/// The private signing keys and the leader chain seed. Wiped on drop,
+/// never printed. The backup key is not in here, only the hash of its
+/// public half; see [`BackupKeyPair`].
 pub struct KeyPair {
     ed: SigningKey,
     ml: MlSecret,
-    lottery: LotterySecret,
+    chain_seed: Zeroizing<[u8; 32]>,
     public: PublicKeys,
 }
 
@@ -355,9 +361,35 @@ impl KeyPair {
         Self::derive(seed, role, role.raw_tag(), 0)
     }
 
+    /// A key that lives in one device and dies with it: for one offline
+    /// note, a phone's chip, a keeper. It has no backup key, so no
+    /// recovery can ever name it and it can do nothing under the
+    /// emergency lock. Quick to make: the backup key is the slow part.
+    /// Not for a wallet: whoever loses the seed loses what it owns.
+    ///
+    /// Never the same key as [`KeyPair::from_seed`] of the same seed.
+    pub fn device(seed: &[u8; 32], role: KeyRole) -> Result<Self> {
+        let tag: &[u8] = match role {
+            KeyRole::Wallet => b"device-wallet",
+            KeyRole::Validator => b"device-validator",
+        };
+        Self::with_backup(seed, role, tag, 0, no_backup())
+    }
+
+    fn derive(secret: &[u8], role: KeyRole, tag: &[u8], index: u32) -> Result<Self> {
+        let backup = BackupKeyPair::derive(secret, tag, index)?.public().hash();
+        Self::with_backup(secret, role, tag, index, backup)
+    }
+
     /// Independent secrets from one, so no scheme learns anything about
     /// another's key.
-    fn derive(secret: &[u8], role: KeyRole, tag: &[u8], index: u32) -> Result<Self> {
+    fn with_backup(
+        secret: &[u8],
+        role: KeyRole,
+        tag: &[u8],
+        index: u32,
+        backup: Hash32,
+    ) -> Result<Self> {
         let part =
             |alg: &str| Zeroizing::new(tagged_hash(alg, &[tag, &index.to_le_bytes(), secret]));
         let ed = SigningKey::from_bytes(&part("key/ed25519"));
@@ -365,7 +397,6 @@ impl KeyPair {
         let (ml, public) = match role {
             KeyRole::Wallet => {
                 let (ml, ml_pub) = ml_pair(&part("key/ml-dsa-87"))?;
-                let backup = BackupKeyPair::derive(secret, tag, index)?.public().hash();
                 (
                     MlSecret::Wallet(ml),
                     PublicKeys::wallet(&ed_pub, &ml_pub, backup)?,
@@ -375,14 +406,14 @@ impl KeyPair {
                 let (ml, ml_pub) = ml_pair(&part("key/ml-dsa-65"))?;
                 (
                     MlSecret::Validator(ml),
-                    PublicKeys::validator(&ed_pub, &ml_pub)?,
+                    PublicKeys::validator(&ed_pub, &ml_pub, backup)?,
                 )
             }
         };
         Ok(Self {
             ed,
             ml,
-            lottery: LotterySecret::from_seed(&part("key/lottery"))?,
+            chain_seed: part("key/leader-chain"),
             public,
         })
     }
@@ -400,13 +431,11 @@ impl KeyPair {
         self.public.address()
     }
 
-    /// Registered with a bond; see [`LotteryKey::verify`].
-    pub fn lottery_key(&self) -> LotteryKey {
-        self.lottery.key()
-    }
-    /// This key's lottery value for `msg`, with its proof. Deterministic.
-    pub fn lottery_prove(&self, msg: &[u8; 32]) -> Result<LotteryProof> {
-        self.lottery.prove(msg)
+    /// Leader chain `number` from `first_height`, for registration with
+    /// a bond or [`crate::Payload::RegisterChain`]. About a second of
+    /// work; keep it. Always the same for the same words and numbers.
+    pub fn leader_chain(&self, number: u32, first_height: u64) -> ChainSecret {
+        ChainSecret::new(self.commit(), &self.chain_seed, number, first_height)
     }
 
     /// Sign a 32-byte digest. Deterministic: the same call gives the
