@@ -1,6 +1,7 @@
 //! What the wallet remembers and what it asks of the chain.
 use crate::error::{Result, WalletError};
 use bhram_offline::module::Call;
+use crate::programs::{AssetHeld, AssetName, CodeChange, Order};
 use crate::pool::{FeedItem, Pool, PoolState, Record};
 use crate::words::Secret;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -83,6 +84,22 @@ pub enum Action {
     CancelRecovery {},
     /// Bring the ordinary money of a recovered wallet here.
     Collect { from: String },
+    /// Publish the code of a contract, hex. It can never be removed.
+    ProgramPublish { package: String },
+    /// Start a contract from published code. `assets`: one for each asset
+    /// the code leaves open. `values`: one text for each parameter.
+    /// `budget`: BHRAM the call may touch; the rest comes straight back.
+    ProgramStart { package: Id, #[serde(default, skip_serializing_if = "Vec::is_empty")] assets: Vec<Id>, values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64> },
+    /// Call an action of a contract. `slip_bps`: how much worse than shown
+    /// it may turn out, in hundredths of a percent.
+    ProgramCall { contract: Id, call: String, values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
+        #[serde(default)] slip_bps: u16 },
+    /// Change the code of a contract that allows it.
+    ProgramUpgrade { contract: Id, change: CodeChange },
+    /// Pay an asset that a contract created. `units`: its smallest units.
+    AssetSend { asset: Id, #[serde(with = "crate::amount::micro")] units: u64, to: String },
     /// Give up on an unfinished payment by spending the same money back to
     /// yourself. Only one of the two can ever become final.
     Cancel { payment: Id },
@@ -196,6 +213,8 @@ pub struct TxFact {
     /// The same for private notes.
     #[serde(default, with = "crate::amount::micro")] pub private_received: u64,
     #[serde(default, with = "crate::amount::micro")] pub private_sent: u64,
+    /// Contracts it started or called.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub contracts: Vec<Id>,
     /// Counterparty addresses, for display.
     #[serde(default)] pub with: Vec<String>,
 }
@@ -235,6 +254,10 @@ pub trait Protocol {
     /// Signed transaction bytes. The same arguments must give a transaction
     /// with the same id.
     fn sign(&self, keys: &Self::Keys, plan: &Plan<'_>) -> Result<Signed>;
+    /// A contract call before anybody signed it, to ask what it would do.
+    fn unsigned(&self, _me: &str, _notes: &[NoteFact], _change: u64, _order: &Order, _valid_until: u64) -> Result<Vec<u8>> {
+        Err(WalletError::NotAllowed("this network has no contracts".into()))
+    }
     /// Start handing over the wallet of `lost` to this one. `note`: a plain
     /// note of that wallet; it pays the fee, the rest goes back to it.
     fn recover(&self, _keys: &Self::Keys, _lost: &Secret, _note: &NoteFact, _fee: u64, _valid_until: u64) -> Result<Signed> {
@@ -262,6 +285,8 @@ pub struct Plan<'a> {
     pub call: Option<&'a Call>,
     pub device: Option<&'a bhram_core::KeyPair>,
     pub now_ms: u64,
+    /// A contract call or publication.
+    pub order: Option<&'a Order>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -310,6 +335,15 @@ pub trait Chain {
     async fn offline_record(&self, _trust: &mut String, _key: Id) -> Result<Option<OfflineRecord>> { Ok(None) }
     /// (record key, who) of everyone flagged after `after`, in key order.
     async fn offline_flags(&self, _after: Option<Id>) -> Result<Vec<(Id, String)>> { Ok(Vec::new()) }
+    /// A record of the contracts module, proven in a certified state.
+    async fn program_record(&self, _trust: &mut String, _key: Id) -> Result<Option<Vec<u8>>> { Ok(None) }
+    /// Asset notes of an address. Only a hint. None: no contracts here.
+    async fn asset_notes(&self, _address: &str) -> Result<Option<Vec<Id>>> { Ok(None) }
+    /// What an unsigned call would change for `address`: (asset, units,
+    /// below zero if it gives). The node's word, never a fact.
+    async fn try_call(&self, _unsigned: &[u8], _address: &str) -> Result<Vec<(Id, i128)>> {
+        Err(WalletError::NotAllowed("this node cannot try out contracts".into()))
+    }
     /// The validators of the newest certified block.
     async fn validators_now(&self, _trust: &mut String) -> Result<Option<bhram_ledger::ValidatorSet>> { Ok(None) }
 }
@@ -393,6 +427,9 @@ pub struct State {
     /// Wallets this one takes over. None: nothing on chain about it.
     #[serde(default)] pub takes: BTreeMap<String, Option<Takeover>>,
     #[serde(default)] pub pool: PoolState,
+    /// Proven notes of assets that contracts created, and their names.
+    #[serde(default)] pub assets: BTreeMap<Id, AssetHeld>,
+    #[serde(default)] pub asset_names: BTreeMap<Id, AssetName>,
 }
 
 impl State {
@@ -426,6 +463,8 @@ impl State {
         for p in other.payments { self.merge_payment(p); }
         if other.synced_height > self.synced_height {
             self.notes = other.notes;
+            self.assets = other.assets;
+            self.asset_names.extend(other.asset_names);
             self.positions = other.positions;
             self.history = other.history;
             self.synced_height = other.synced_height;
@@ -487,6 +526,7 @@ impl State {
         }
         // Our own proof beats the node's claim that a note is unspent.
         self.notes.retain(|id, _| !spent.contains_key(id));
+        self.assets.retain(|id, _| !spent.contains_key(id));
         let extra = self.history.len().saturating_sub(HISTORY_KEEP);
         self.history.drain(..extra);
     }

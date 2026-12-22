@@ -40,7 +40,8 @@ fn leads(k: &KeyPair, number: u32, first: u64) -> std::sync::Arc<ChainSecret> {
 }
 
 fn modules() -> Vec<std::sync::Arc<dyn bhram_ledger::Module>> {
-    vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default())]
+    vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default()),
+        std::sync::Arc::new(bhram_programs::Programs)]
 }
 
 #[derive(Clone)]
@@ -164,6 +165,15 @@ impl Net {
                 })).skip(after).take(limit.min(2)).collect();
                 json!({ "items": items })
             }
+            ["programs", "address", a, "notes"] => {
+                let mut all: Vec<_> = bhram_programs::notes_of(l.module_store(bhram_ledger::ModuleId::Programs)?, &a.parse::<Address>().ok()?.commit());
+                all.sort_by_key(|n| n.0);
+                if let Some(x) = q.get("after") { all.retain(|n| n.0.to_string().as_str() > *x); }
+                let more = all.len() > limit.min(2);
+                all.truncate(limit.min(2));
+                json!({ "height": l.height(), "notes": all.iter().map(|(i, n)| json!({ "id": i.to_string(), "asset": n.asset.to_string(), "units": n.units.to_string() })).collect::<Vec<_>>(),
+                    "next": more.then(|| all.last().unwrap().0.to_string()) })
+            }
             ["offline", "address", a] => {
                 let me = a.parse::<Address>().ok()?.commit();
                 let lots: Vec<String> = (1..200u64).map(|n| bhram_offline::module::lot_id(&me, n))
@@ -215,11 +225,21 @@ impl Node for Dev {
         let v = match &n.tamper { Some(t) => t(path, v), None => v };
         Ok(Reply { status, body: serde_json::to_vec(&v).unwrap() })
     }
-    async fn post(&self, _: &str, body: &str) -> Result<Reply, Unreachable> {
+    async fn post(&self, path: &str, body: &str) -> Result<Reply, Unreachable> {
         let mut n = self.0.borrow_mut();
         if n.down || n.refuse { return Err(Unreachable); }
         let v: Value = serde_json::from_str(body).unwrap();
         let tx = Tx::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+        if path == "/v1/programs/preview" {
+            let who: Vec<OwnerCommit> = v["signers"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().parse::<Address>().unwrap().commit()).collect();
+            let (status, v) = match bhram_programs::preview(&n.ledger, &tx, &who, n.now) {
+                Ok(p) => (200, json!({ "fee": p.price.fee.to_string(), "units": p.price.units, "changes": p.changes.iter()
+                    .map(|c| json!({ "account": Address(c.account).to_string(), "asset": c.asset.to_string(), "units": c.units.to_string() })).collect::<Vec<_>>() })),
+                Err(e) => (400, json!({ "error": { "code": "REFUSED", "message": e.to_string() } })),
+            };
+            let v = match &n.tamper { Some(t) => t(path, v), None => v };
+            return Ok(Reply { status, body: serde_json::to_vec(&v).unwrap() });
+        }
         let known = n.blocks.iter().flat_map(|b| &b.0.txs).chain(&n.pool).any(|t| t.hash() == tx.hash());
         let (state, reason) = if known { ("pending", None) } else {
             match n.ledger.check_tx(&tx) { Ok(()) => { n.pool.push(tx); ("pending", None) }, Err(e) => ("refused", Some(e.to_string())) } };
@@ -928,4 +948,123 @@ fn stale_flagged_and_late_notes_are_refused() {
     d.honest();
     assert_eq!(sync(&mut b).offline_error, None);
     agree(&mut a, &mut b, 5 * B);
+}
+
+fn example(name: &str) -> (Vec<u8>, Id) {
+    let p = format!("{}/../bhram-lang/examples/{name}.bhs", env!("CARGO_MANIFEST_DIR"));
+    let c = bhram_lang::compile(&std::fs::read_to_string(p).unwrap()).unwrap();
+    (c.bytes.clone(), Id(c.hash))
+}
+fn at(a: &str) -> String { format!("@{a}") }
+fn start(package: Id, values: Vec<String>) -> Action { Action::ProgramStart { package, assets: vec![], values, budget: None } }
+fn call(contract: Id, name: &str, values: Vec<String>) -> Action { Action::ProgramCall { contract, call: name.into(), values, budget: None, slip_bps: 0 } }
+
+#[test]
+fn a_shop_makes_its_own_points() {
+    let d = Dev::new(1);
+    let ((mut shop, sa), (mut ana, aa)) = (wallet(&d), wallet(&d));
+    for w in [&mut shop, &mut ana] { act(w, &d, Action::Faucet { amount: 50 * B }); }
+    let (bytes, package) = example("loyalty");
+    let publish = Action::ProgramPublish { package: hex(&bytes) };
+    let p = block_on(shop.prepare(publish.clone())).unwrap();
+    assert_eq!((p.call.as_ref().unwrap().package, p.total), (package, p.fee));
+    assert!(block_on(shop.prepare(start(package, vec![at(&sa)]))).is_err(), "not published yet");
+    act(&mut shop, &d, publish.clone());
+    assert!(block_on(ana.prepare(publish)).is_err(), "published already");
+    let mut bent = bytes.clone();
+    bent.push(0);
+    assert!(block_on(shop.prepare(Action::ProgramPublish { package: hex(&bent) })).is_err());
+    assert_eq!(block_on(ana.package(package)).unwrap().name, "Loyalty");
+
+    // The shop starts it. What the budget leaves comes back.
+    assert!(block_on(shop.prepare(start(package, vec!["5".into()]))).is_err());
+    act(&mut shop, &d, start(package, vec![at(&sa)]));
+    let c = shop.contracts().unwrap()[0];
+    let v = block_on(ana.contract(c)).unwrap();
+    assert_eq!((v.name.as_str(), v.terms[0].value.clone(), v.can_change), ("Loyalty", Some(at(&sa)), false));
+    let points = v.assets.iter().find(|a| a.0 == "Points").unwrap().1.unwrap();
+
+    // It makes points for Ana; she pays with them and gives some back.
+    assert!(block_on(ana.prepare(call(c, "issue", vec!["1.00 Points".into(), at(&aa)]))).is_err(), "only the shop");
+    let p = block_on(shop.prepare(call(c, "issue", vec!["10.50 Points".into(), at(&aa)]))).unwrap();
+    assert!(p.call.unwrap().signs_inside);
+    act(&mut shop, &d, call(c, "issue", vec!["10.50 Points".into(), at(&aa)]));
+    assert_eq!((sync(&mut ana).program_error, sync(&mut shop).program_error), (None, None));
+    let has = |w: &W| w.assets().unwrap().iter().find(|a| a.asset == points).map_or(0, |a| a.units);
+    let one = ana.assets().unwrap()[0].clone();
+    assert_eq!((one.symbol.as_str(), one.decimals, one.units, one.issuer), ("Points", 2, 1050, Some(c)));
+    let pay = |units, to: &str| Action::AssetSend { asset: points, units, to: to.into() };
+    assert!(block_on(ana.prepare(pay(1051, &sa))).is_err());
+    act(&mut ana, &d, pay(50, &sa));
+    sync(&mut shop);
+    assert_eq!((has(&ana), has(&shop)), (1000, 50));
+    let p = block_on(ana.prepare(call(c, "redeem", vec!["3.00 Points".into()]))).unwrap();
+    let ch = p.call.unwrap().changes;
+    let gave = ch.iter().find(|x| x.asset == Some(points)).unwrap();
+    assert_eq!((gave.gives, gave.units, gave.symbol.as_str()), (true, 300, "Points"));
+    act(&mut ana, &d, call(c, "redeem", vec!["3.00 Points".into()]));
+    assert_eq!((has(&ana), block_on(ana.contract(c)).unwrap().state[0].value.as_deref()), (700, Some("3.00 Points")));
+    for (w, a) in [(&shop, &sa), (&ana, &aa)] { assert_eq!(w.balance().unwrap().available, truth(&d, a)); }
+    assert_eq!(ana.history(0, 1).unwrap()[0].kind, "program_called");
+
+    // The same words on a new device find points and contract again.
+    let g = d.genesis_hash();
+    let mut again = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    block_on(again.restore(PW, words(&ana))).unwrap();
+    sync(&mut again);
+    assert_eq!((has(&again), again.contracts().unwrap()), (700, vec![c]));
+
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+#[test]
+fn a_node_cannot_make_a_call_worse_than_shown() {
+    let d = Dev::new(1);
+    let ((mut a, aa), (_, bb)) = (wallet(&d), wallet(&d));
+    act(&mut a, &d, Action::Faucet { amount: 50 * B });
+    let (bytes, package) = example("vault");
+    act(&mut a, &d, Action::ProgramPublish { package: hex(&bytes) });
+    let open = start(package, vec![format!("[{}]", at(&aa)), "1".into(), "10.0 BHRAM".into()]);
+    let before = a.balance().unwrap().available;
+    let p = block_on(a.prepare(open.clone())).unwrap();
+    assert!(p.total > 10 * B && p.total < 11 * B);
+    act(&mut a, &d, open);
+    assert_eq!(a.balance().unwrap().available, before - p.total, "exactly as shown");
+    let c = a.contracts().unwrap()[0];
+    let more = call(c, "deposit", vec!["2.0 BHRAM".into()]);
+    let get = call(c, "spend", vec!["4.0 BHRAM".into(), at(&aa)]);
+    let p = block_on(a.prepare(get.clone())).unwrap();
+    assert_eq!((p.receives, p.total), (4 * B - p.fee, 0));
+
+    let bend = |to: &'static str| d.tamper(move |p, mut v| { if p.ends_with("preview") { v["changes"][0]["units"] = json!(to); } v });
+    // It says less leaves than really does: the network refuses the call.
+    bend("-1000");
+    let p = block_on(a.prepare(more.clone())).unwrap();
+    assert_eq!(p.total, 1_000);
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    assert!(x.node_said.unwrap().contains("more than the"));
+    d.honest();
+    act(&mut a, &d, Action::Cancel { payment: x.id });
+    // It says more comes than really does: the same.
+    bend("5000000");
+    let p = block_on(a.prepare(get.clone())).unwrap();
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    assert!(x.node_said.unwrap().contains("instead of at least"));
+    d.honest();
+    act(&mut a, &d, Action::Cancel { payment: x.id });
+    // More than the payment even holds, or nonsense.
+    for t in ["-999999999999", "-170141183460469231731687303715884105728", "x"] {
+        bend(t);
+        assert!(block_on(a.prepare(more.clone())).is_err(), "{t}");
+    }
+    // Other code for the contract, or another contract.
+    d.tamper(|p, mut v| { if p.contains("/module/4/") { v["raw"] = json!("00"); } v });
+    assert!(block_on(a.prepare(more.clone())).is_err() && block_on(a.contract(c)).is_err());
+    d.honest();
+    act(&mut a, &d, more);
+    act(&mut a, &d, get);
+    assert_eq!(a.balance().unwrap().available, truth(&d, &aa));
+    assert_eq!(block_on(a.contract(c)).unwrap().holds[0].value.as_deref(), Some("8.000000 BHRAM"));
+    assert_ne!(aa, bb);
+    d.0.borrow().ledger.audit().unwrap();
 }

@@ -13,6 +13,7 @@ pub mod model;
 pub mod node;
 pub mod offline;
 pub mod pool;
+pub mod programs;
 pub mod request;
 pub mod selftest;
 pub mod vault;
