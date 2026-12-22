@@ -1,5 +1,5 @@
 //! Leader chains: the lottery's own randomness, from hashes alone.
-use bhram_core::chain::{CHAIN_CHECKPOINT, CHAIN_LEN};
+use bhram_core::chain::{CHAIN_CHECKPOINT, CHAIN_LEN, CHAIN_MAX_GAP};
 use bhram_core::*;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -28,6 +28,8 @@ fn reveals_check_in_order_and_only_once() {
     // Heights shown by this leader: some with gaps, around checkpoints,
     // and the very last one.
     let c = u64::from(CHAIN_CHECKPOINT);
+    let g = u64::from(CHAIN_MAX_GAP);
+    let far = [100 + g, 99 + 2 * g, last - 1, last];
     for h in [
         100,
         101,
@@ -36,8 +38,8 @@ fn reveals_check_in_order_and_only_once() {
         100 + c,
         101 + c,
         100 + 7 * c + 3,
-        last - 1,
-        last,
+        far[0],
+        far[1],
     ] {
         let x = secret.reveal(h).unwrap();
         // Another value, a height already passed, a height not reached.
@@ -49,6 +51,18 @@ fn reveals_check_in_order_and_only_once() {
         assert_eq!(known.position, public.position(h).unwrap());
         assert!(public.verify(&who, &known, h, &x).is_err(), "shown twice");
     }
+    // Too far in one step: a catch-up for a passed height comes first.
+    let x = secret.reveal(far[3]).unwrap();
+    assert!(public.verify(&who, &known, far[3], &x).is_err());
+    let mut h = known;
+    let mut at = public.first_height + u64::from(h.position) - 1;
+    while far[3] - at > g {
+        at += g;
+        h = public
+            .verify(&who, &h, at, &secret.reveal(at).unwrap())
+            .unwrap();
+    }
+    public.verify(&who, &h, far[3], &x).unwrap();
     assert!(secret.reveal(99).is_err());
     assert!(secret.reveal(last + 1).is_err());
     assert_eq!(public.position(last + 1), None);
@@ -94,24 +108,25 @@ fn the_same_words_give_the_same_values_after_a_restore() {
     );
 }
 
-/// The longest check there is: the last height straight from the end.
-/// Run with --release to see the real cost; the number is printed.
+/// The longest check there is: CHAIN_MAX_GAP hashes. Run with --release
+/// to see the real cost; the numbers are printed.
 #[test]
 fn worst_case_check() {
     let (k, secret) = chain();
     let public = *secret.public();
-    let last = public.last_height();
-    let x = secret.reveal(last).unwrap();
+    let h = public.first_height + u64::from(CHAIN_MAX_GAP) - 1;
+    let x = secret.reveal(h).unwrap();
     let t = Instant::now();
-    public
-        .verify(&k.commit(), &public.start(), last, &x)
-        .unwrap();
-    println!("worst case, {CHAIN_LEN} hashes: {:?}", t.elapsed());
+    public.verify(&k.commit(), &public.start(), h, &x).unwrap();
+    println!("worst case, {CHAIN_MAX_GAP} hashes: {:?}", t.elapsed());
     let t = Instant::now();
     secret
-        .reveal(last - u64::from(CHAIN_CHECKPOINT) + 1)
+        .reveal(public.last_height() - u64::from(CHAIN_CHECKPOINT) + 1)
         .unwrap();
     println!("slowest reveal: {:?}", t.elapsed());
+    let t = Instant::now();
+    let _ = val(3).leader_chain(0, 1);
+    println!("making a chain of {CHAIN_LEN}: {:?}", t.elapsed());
 }
 
 #[test]

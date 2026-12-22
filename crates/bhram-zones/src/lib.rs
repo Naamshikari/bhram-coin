@@ -8,11 +8,12 @@
 //! so nothing that happens in a zone, not even all its witnesses
 //! cheating together, can create a coin or touch another zone.
 //!
-//! What a user of a zone does trust: that no more than a third of its
-//! witnesses cheat. More than two thirds could write a false history and
-//! empty the reserve. Against that stand the delay before every payout,
-//! in which anyone can show the contradiction, the witnesses' bonds on
-//! the main network, and a reserve never larger than a third of them.
+//! What a user of a zone does trust: that no more than two thirds of its
+//! witnesses cheat together. They could sign one false history and empty
+//! the reserve, and would keep their bonds: nothing here can prove a
+//! single certified block false. What can be shown, in the delay before
+//! every payout, is a contradiction: two histories or two votes. That
+//! costs the bonds. The reserve is never larger than a third of them.
 
 mod main_side;
 mod records;

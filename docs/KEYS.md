@@ -36,8 +36,9 @@ Replaces the Ristretto VRF, which a quantum computer breaks.
 - A validator derives chain `number` from its 24 words (own domain, plus `number` and `first_height`) and registers the end `x_0` with its bond, its key rotation, or `RegisterChain` (kind 12, signed by the validator key alone, no notes, no fee).
 - One chain covers `CHAIN_LEN` = 2^20 heights: `first_height` to `first_height + 2^20 - 1`, about 12 days at one block a second.
 - The leader of height `h` puts the element for `h` in `header.reveal`. Each element is the hash of the next one, and every hash step names the validator, the chain number, its first height and the position, so no element is valid in any other place.
-- The ledger keeps the last checked `ChainPoint` (position and value) per validator, and checks a reveal by hashing it back to that point: one hash per height since that validator's last reveal, usually about the number of validators.
-- Measured worst case (2^20 hashes, the last height checked straight from the end): see `tests/chain.rs`, printed by `worst_case_check`; recorded in the CHECKLIST.
+- The ledger keeps the last checked `ChainPoint` (position and value) per validator, and checks a reveal by hashing it back to that point: one hash per height since that validator's last reveal, usually about the number of validators. Each step is one SHA3-256 block.
+- One check covers at most `CHAIN_MAX_GAP` = 2^16 heights. A validator that leads less often keeps its chain usable with `ChainCatchUp` (kind 16): the element for a height already passed, signed by the validator key alone. It shows nothing about later heights. The node sends one when its gap passes half the limit.
+- Measured on this 2-CPU machine at load 20 (release build, `tests/chain.rs`, `worst_case_check`): a full check of 2^16 hashes 277 ms; the slowest reveal 0.4 ms; making a chain of 2^20 elements 4.7 s. The first version allowed 2^20 hashes in one check, which took 5.4 s here and was too slow.
 - The node keeps every 1,024th element (32 KiB per chain) and makes any element with at most 1,023 hashes. Making a chain takes about a second. A node restored from a backup shows exactly the values it would have shown: they follow from the words, the numbers and the height alone.
 
 Ledger rules (agreed with `ledger`):
@@ -50,7 +51,7 @@ Ledger rules (agreed with `ledger`):
 |---|---|---|
 | Safe against quantum computers | no: discrete logarithm | yes, hashes only |
 | Bytes in the header | 96 | 32 |
-| Cost to check | one VRF check | one hash per height since the leader's last reveal; 2^20 at most |
+| Cost to check | one VRF check | one hash per height since the leader's last reveal; 2^16 at most (277 ms measured under heavy load) |
 | Registration | once | every 2^20 heights, at least two days ahead |
 | Values a leader can choose from | one per height | one per height |
 | Value shown in a failed round | known, but worthless at any other height | the same: tied to its height |
@@ -86,7 +87,7 @@ The ledger names a time rather than a height, because heights do not measure tim
 
 ### Open points, answered
 - **Validators' own keys**: consensus keeps its keys, because there is nothing else to vote with. If those are broken too, the chain cannot protect itself. The way out is a release that names a height and switches votes to the validators' backup keys, whose hashes are already in every validator id. Expected cost: 29,792 bytes per vote, so far fewer blocks.
-- **Private notes**: they are authorised by STARK proofs over hashes, not by Ed25519 or ML-DSA, so spends inside the pool go on. Shielding from public notes needs normal signatures and stops. Unshielding to public addresses goes on; those notes are then spendable by their owners' backup keys. The private worker confirms this for its own proofs.
+- **Private notes**: they are authorised by STARK proofs over hashes, not by Ed25519 or ML-DSA, so spends inside the pool go on. Shielding from public notes needs normal signatures and stops. Unshielding to public addresses goes on; those notes are then spendable by their owners' backup keys. Confirmed by the private worker: pool transfer (33) and unshield (34) have no inputs and no signers, and rest only on knowledge of the spend key inside the STARK (BLAKE3); shield (32) stops. "Rests only on the proof" also means that a mistake in the circuit or the proof library is not covered by the lock. The circuit has had no outside review; the turnstile bounds such damage to the pool's balance.
 - **Offline notes**: hops are signed with wallet keys, which can be forged after the break, so settlement of a hop is refused from the lock on. The bond stays with its issuer's wallet and leaves it only by the issuer's backup key. Receivers of unsettled offline cash lose it unless they settle before the lock; trigger B gives them at least 24 hours, trigger A no notice. The offline worker writes this into its rules.
 - **Wallets that return years later**: their notes stay where they are. `Recover` or `BackupTransfer` with the backup key works at any time; there is no deadline.
 

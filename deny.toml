@@ -1,0 +1,19 @@
+# cargo deny check  (run from the workspace root; also for fuzz/)
+[graph]
+all-features = true
+
+[advisories]
+# Every advisory fails the check. No exceptions are listed.
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "CC0-1.0", "Unlicense", "Zlib", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "MPL-2.0", "CDLA-Permissive-2.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
