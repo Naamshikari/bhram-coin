@@ -474,3 +474,212 @@ fn too_late_is_too_late() {
     .unwrap();
     assert!(w.flagged(&a.owner));
 }
+
+/// The shorter life of a note without a chip is a rule of the chain, not
+/// only of the receiver's phone.
+#[test]
+fn a_note_without_a_chip_dies_after_half_an_hour() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 250);
+    w.fund(&a.owner, bhr(50));
+    let b = Phone::new(2, false);
+    w.wait(7 * DAY);
+    for (minutes, good) in [(29, true), (30, false)] {
+        let n = w.issue(&a, LotKind::Note, bhr(25), minutes).unwrap();
+        w.wait(minutes * 60_000);
+        let start = chain_of(&n, &[], &[]);
+        let h = steal_sign(&a, &start, &n, &n, minutes, b.id(), 1, w.host.time_ms);
+        assert_eq!(
+            w.redeem(&n.id, &[h], None).is_ok(),
+            good,
+            "{minutes} minutes"
+        );
+    }
+    w.wait(2 * DAY);
+    assert_eq!(w.balance(&b.id()), bhr(25).micro());
+    assert_eq!(
+        free(&w, &a),
+        bhr(275).micro(),
+        "bonds and the unused note are back"
+    );
+}
+
+/// The history with the passed-on hop arrives first, the relay's own
+/// claim after it. His bond must go in this order too.
+#[test]
+fn a_relay_who_claims_after_passing_on_loses_his_bond() {
+    for claim_first in [true, false] {
+        let mut w = World::new(FOUR_HOPS);
+        let a = ready(&mut w, 1, true, 300);
+        let b = ready(&mut w, 2, true, 300);
+        w.fund(&a.owner, bhr(100));
+        let c = Phone::new(3, false);
+        w.wait(7 * DAY);
+        let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+        let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
+        let now = w.host.time_ms;
+        let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
+        let at_b = chain_of(&n, &[h0.clone()], &[]);
+        let h1 = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
+        let claim = claim_sign(&b, &at_b, &n.id);
+        if claim_first {
+            w.redeem(&n.id, &[h0.clone()], Some(claim)).unwrap();
+            w.redeem(&n.id, &[h0, h1], None).unwrap();
+        } else {
+            w.redeem(&n.id, &[h0.clone(), h1], None).unwrap();
+            w.redeem(&n.id, &[h0], Some(claim)).unwrap();
+        }
+        assert!(w.flagged(&b.owner) && !w.flagged(&a.owner));
+        w.wait(4 * DAY);
+        assert_eq!(free(&w, &b), 0, "claim first: {claim_first}");
+        assert_eq!(free(&w, &a), bhr(300).micro());
+        assert_eq!(w.balance(&c.id()), bhr(100).micro());
+        assert_eq!(w.balance(&b.owner), 0);
+    }
+}
+
+/// Many notes fall due in one minute, more than one block can settle.
+/// A copy shown right then must not find a note half paid, or its harmed
+/// receivers would lose the bond.
+#[test]
+fn a_copy_shown_while_payouts_queue_up_still_pays_the_harmed() {
+    const N: u64 = 40;
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 5 * N);
+    w.fund(&a.owner, bhr(N));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    w.wait(7 * DAY);
+    let mut notes = Vec::new();
+    // The last one is copied at once. It has two claims, so the steps of
+    // a block do not come out even for the others.
+    for i in 0..N {
+        let n = w.issue(&a, LotKind::Note, bhr(1), i).unwrap();
+        let start = chain_of(&n, &[], &[]);
+        let now = w.host.time_ms;
+        let to_b = steal_sign(&a, &start, &n, &n, i, b.id(), 1, now);
+        let to_c = steal_sign(&a, &start, &n, &n, i, c.id(), 2, now);
+        let at = chain_of(&n, &[to_b.clone()], &[]);
+        w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at, &n.id)))
+            .unwrap();
+        if i == N - 1 {
+            w.redeem(&n.id, &[to_c], None).unwrap();
+        } else {
+            notes.push((n, to_c));
+        }
+    }
+    w.host.time_ms += 6 * HOUR + 60_000;
+    w.block();
+    let paid = w.balance(&b.owner) / bhr(1).micro();
+    assert!(0 < paid && paid < N, "one block pays a part: {paid}");
+    for (n, to_c) in notes {
+        w.redeem(&n.id, &[to_c], None).unwrap();
+    }
+    w.wait(2 * DAY);
+    assert_eq!(w.balance(&b.owner), bhr(N).micro());
+    assert_eq!(w.balance(&c.id()), bhr(N).micro());
+    assert_eq!(free(&w, &a), 0);
+}
+
+/// The owner lost his phone and recovered his wallet. What the old phone
+/// paid stays paid; everything else is the new wallet's.
+#[test]
+fn a_recovered_wallet_keeps_its_word_and_its_deposit() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 600);
+    w.fund(&a.owner, bhr(200));
+    let b = Phone::new(2, false);
+    let new = Phone::new(7, true);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    // A second note stays in the lost phone and is never claimed.
+    w.issue(&a, LotKind::Note, bhr(50), 2).unwrap();
+    // The recovery takes effect while both notes are out.
+    w.host.heirs.insert(a.owner, new.owner);
+    let now = w.host.time_ms;
+    let hop = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
+    let at = chain_of(&n, &[hop.clone()], &[]);
+    w.redeem(&n.id, &[hop], Some(claim_sign(&b, &at, &n.id)))
+        .unwrap();
+    // The old keys open nothing.
+    let take = |amount| Call::Withdraw {
+        owner: a.owner,
+        amount,
+    };
+    assert!(w.run(&[a.owner], &a.owner, &take(bhr(1))).is_err());
+    assert!(w.issue(&a, LotKind::Note, bhr(50), 3).is_err());
+    let another = Phone::new(8, false);
+    let name = |id| Call::Device {
+        owner: a.owner,
+        device: id,
+        evidence: None,
+    };
+    let old_keys = [a.owner, another.id()];
+    assert!(w.run(&old_keys, &a.owner, &name(another.id())).is_err());
+    w.wait(2 * DAY);
+    assert_eq!(w.balance(&b.owner), bhr(100).micro(), "paid in full");
+    // The new wallet has the deposit, both bonds and the unused note.
+    assert_eq!(free(&w, &a), bhr(650).micro());
+    w.run(&[new.owner], &new.owner, &take(bhr(150))).unwrap();
+    assert_eq!(w.balance(&new.owner), bhr(150).micro());
+    // It can name a phone for the old account and pay from it at once.
+    let ok = [new.owner, another.id()];
+    w.run(&ok, &new.owner, &name(another.id())).unwrap();
+    let issue = Call::Issue {
+        owner: a.owner,
+        device: another.id(),
+        kind: LotKind::Note,
+        value: bhr(25),
+        ladder: ladder_of(9).top(),
+    };
+    w.run(&[new.owner], &new.owner, &issue).unwrap();
+    assert!(!w.flagged(&a.owner) && !w.flagged(&new.owner));
+}
+
+/// The thief who has the old phone copies a note. The old name is flagged
+/// for good, the owner's new wallet is not, and nobody can use the old
+/// account for new notes.
+#[test]
+fn a_copy_by_a_lost_phone_flags_the_old_name_only() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 600);
+    w.fund(&a.owner, bhr(100));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    let new = Phone::new(7, true);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    w.host.heirs.insert(a.owner, new.owner);
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    for (to, i) in [(&b, 1), (&c, 2)] {
+        let hop = steal_sign(&a, &start, &n, &n, 1, to.id(), i, now);
+        w.redeem(&n.id, &[hop], None).unwrap();
+    }
+    assert!(w.flagged(&a.owner) && w.flagged(&a.id()));
+    assert!(!w.flagged(&new.owner));
+    w.wait(2 * DAY);
+    assert_eq!(w.balance(&b.id()), bhr(100).micro());
+    assert_eq!(w.balance(&c.id()), bhr(100).micro());
+    // The bond of that note is gone, the rest of the deposit is not.
+    assert_eq!(free(&w, &a), bhr(300).micro());
+    let issue = |owner, device| Call::Issue {
+        owner,
+        device,
+        kind: LotKind::Note,
+        value: bhr(25),
+        ladder: ladder_of(9).top(),
+    };
+    let by = [new.owner];
+    w.fund(&new.owner, bhr(25));
+    let old = w.run(&by, &new.owner, &issue(a.owner, a.id()));
+    assert_eq!(old, Err(Error::Rule("this wallet is flagged for good")));
+    let all = Call::Withdraw {
+        owner: a.owner,
+        amount: bhr(300),
+    };
+    w.run(&by, &new.owner, &all).unwrap();
+    // A fresh start under the new name, with the wait of a new wallet.
+    w.join(&new, bhr(75));
+    assert!(w.run(&by, &new.owner, &issue(new.owner, new.id())).is_err());
+    w.wait(7 * DAY);
+    w.run(&by, &new.owner, &issue(new.owner, new.id())).unwrap();
+}

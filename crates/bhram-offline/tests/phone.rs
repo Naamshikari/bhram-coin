@@ -714,18 +714,25 @@ fn chains_are_bounded_and_every_link_is_checked() {
 fn the_limit_halves_and_ends_at_zero() {
     let p = Params::V1;
     let full = bhr(100).micro();
-    let at = |m: u64| p.age_limit(full, m * 60_000);
+    let at = |m: u64| p.age_limit(Tier::Chip, m * 60_000);
     assert_eq!((at(0), at(60)), (full, full));
     for n in 1..10 {
         assert_eq!(at(60 + 30 * n), full >> n, "{n} half-lives");
     }
-    assert!(p.age_limit(full, 6 * HOUR - 1) > 0);
+    assert!(p.age_limit(Tier::Chip, 6 * HOUR - 1) > 0);
     assert_eq!(at(360), 0);
-    assert_eq!(p.age_limit(full, u64::MAX), 0);
+    assert_eq!(p.age_limit(Tier::Chip, u64::MAX), 0);
+    // Without a chip: 25 for half an hour, then nothing.
+    let plain = |ms: u64| p.age_limit(Tier::Plain, ms);
+    assert_eq!(
+        (plain(0), plain(1_799_999)),
+        (bhr(25).micro(), bhr(25).micro())
+    );
+    assert_eq!((plain(1_800_000), plain(HOUR)), (0, 0));
     // Never rises, and is the real curve to within one part in 10,000.
     let mut last = full;
     for ms in (HOUR..6 * HOUR).step_by(1_009) {
-        let got = p.age_limit(full, ms);
+        let got = p.age_limit(Tier::Chip, ms);
         assert!(got <= last);
         last = got;
         let real = full as f64 * 0.5f64.powf((ms - HOUR) as f64 / 1_800_000.0);

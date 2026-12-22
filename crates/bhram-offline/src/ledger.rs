@@ -62,6 +62,10 @@ impl Host for CxHost<'_, '_> {
     fn insurance(&self) -> u64 {
         self.0.insurance()
     }
+    fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        // This version of the ledger has no recovery: nobody has an heir.
+        *who
+    }
 }
 
 impl Module for Offline {

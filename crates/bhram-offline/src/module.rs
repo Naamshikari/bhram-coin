@@ -5,12 +5,26 @@
 //! [`held`] adds these up again from the records.
 //!
 //! Life of a note issued at time 0 (owner's numbers, see `params`):
-//! until 6 h it can be paid to one phone; until 30 h it can be claimed; an
+//! with a chip, until 6 h it can be paid to one phone; until 30 h it can be claimed; an
 //! undisputed claim is paid 6 h after it was made; at 36 h the bond is
-//! free. A proven copy at any time until then cuts the bond at once:
+//! free. Without a chip the first number is 30 minutes and the others
+//! follow. A proven copy at any time until then cuts the bond at once:
 //! the penalty goes to insurance and fire immediately, the rest waits
 //! 6 h for harmed receivers, is split equally among them, at most one
 //! note each, and what is left goes to insurance and fire as well.
+//!
+//! Recovered wallets. When a recovery takes effect, the new wallet holds
+//! every right over the old one's offline account: only it can take
+//! deposit out, name phones and lock new bonds. What is already out keeps
+//! its full worth. A note was locked with its value and its bond while
+//! the old keys were good, for the signature of one phone, and the
+//! receiver has no way to know about the recovery. If it lost its worth,
+//! any cheat could pay offline and take the money back by recovering his
+//! own wallet. The exposure is small: such a note is at most 6 h old. A
+//! note nobody claims, and every bond, returns to the old account, which
+//! is the new wallet's. A copy made with the old phone flags the old name
+//! and the phone, not the new wallet: it may be a thief's work, and the
+//! flagged account can never lock a bond again, whoever holds it.
 
 use crate::attest::{Attestor, Evidence, Subject};
 use crate::chain::{verify_chain, Chain};
@@ -47,6 +61,13 @@ pub trait Host {
     fn burn(&mut self, amount: Amount) -> Result<()>;
     fn to_insurance(&mut self, amount: Amount) -> Result<()>;
     fn insurance(&self) -> u64;
+    /// Who holds the rights of `who` now: `who`, or the wallet that a
+    /// recovery put in its place, followed to the end.
+    fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
+}
+/// Did the person who holds the rights of this wallet sign?
+fn agrees(h: &impl Host, wallet: &OwnerCommit) -> bool {
+    h.signed_by(&h.heir(wallet))
 }
 
 /// Transaction bodies.
@@ -259,6 +280,12 @@ struct Paying {
     share: Amount,
     next: u32,
 }
+/// The first hop shown of one giver at one place of the history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    to: OwnerCommit,
+    lot: Option<Hash32>,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Leaf {
     holder: OwnerCommit,
@@ -340,6 +367,7 @@ record!(LotState {
     cleaned
 });
 record!(Paying { share, next });
+record!(Seen { to, lot });
 record!(Leaf {
     holder,
     index,
@@ -398,7 +426,7 @@ fn leaf_key(note: &Hash32, n: u32) -> Hash32 {
 fn leaf_index(note: &Hash32, holder: &OwnerCommit, index: u8) -> Hash32 {
     key("leaf-of", &[&note.0, &holder.0, &[index]])
 }
-/// First receiver seen for a giver at an index.
+/// [`Seen`] of a giver at an index.
 fn hop_key(note: &Hash32, giver: &OwnerCommit, index: u8) -> Hash32 {
     key("hop", &[&note.0, &giver.0, &[index]])
 }
@@ -547,7 +575,7 @@ impl Offline {
 
     fn deposit(&self, h: &mut impl Host, owner: &OwnerCommit, amount: Amount) -> Result<()> {
         ensure(!amount.is_zero(), "nothing to deposit")?;
-        ensure(h.signed_by(owner), "the owner did not sign")?;
+        ensure(agrees(h, owner), "the owner did not sign")?;
         ensure(!is_flagged(h, owner), "this wallet is flagged for good")?;
         let mut a = account(h, owner)?.unwrap_or(Account {
             opened_ms: h.time_ms(),
@@ -559,7 +587,7 @@ impl Offline {
     }
     fn withdraw(&self, h: &mut impl Host, owner: &OwnerCommit, amount: Amount) -> Result<()> {
         ensure(!amount.is_zero(), "nothing to withdraw")?;
-        ensure(h.signed_by(owner), "the owner did not sign")?;
+        ensure(agrees(h, owner), "the owner did not sign")?;
         let mut a = account(h, owner)?.ok_or(Error::Rule("no offline account"))?;
         a.free = a.free.checked_sub(amount)?;
         write(h, account_key(owner), &Tagged(a))
@@ -572,8 +600,10 @@ impl Offline {
         id: &OwnerCommit,
         evidence: Option<&Evidence>,
     ) -> Result<()> {
+        // The phone signs hops with this very key, so nobody else can
+        // speak for it.
         ensure(
-            h.signed_by(owner) && h.signed_by(id),
+            agrees(h, owner) && h.signed_by(id) && h.heir(id) == *id,
             "wallet and phone must both sign",
         )?;
         ensure(
@@ -623,7 +653,7 @@ impl Offline {
         ladder: &Hash32,
     ) -> Result<()> {
         let now = h.time_ms();
-        ensure(h.signed_by(owner), "the owner did not sign")?;
+        ensure(agrees(h, owner), "the owner did not sign")?;
         ensure(
             !is_flagged(h, owner) && !is_flagged(h, id),
             "this wallet is flagged for good",
@@ -689,9 +719,9 @@ impl Offline {
         write(h, lot_key(&lot.id), &lot)?;
         write(h, state_key(&lot.id), &Tagged(state))?;
         if note {
-            schedule(h, self.params.deadline(now), &lot.id)?;
+            schedule(h, self.params.deadline(tier, now), &lot.id)?;
         }
-        schedule(h, self.params.release(now, !note), &lot.id)
+        schedule(h, self.params.release(tier, now, !note), &lot.id)
     }
 
     fn redeem(
@@ -708,7 +738,7 @@ impl Offline {
         ensure(state.paying.is_none(), "the note is being paid out")?;
         ensure(!state.closed, "this note is closed")?;
         ensure(
-            state.contested || now < self.params.deadline(note.issued_ms),
+            state.contested || now < self.params.deadline(note.tier, note.issued_ms),
             "the time to claim this note is over",
         )?;
         ensure(!hops.is_empty() || claim.is_some(), "nothing to show")?;
@@ -738,14 +768,18 @@ impl Offline {
         let mut news = false;
         let mut copies = Vec::new();
         for s in hops.iter().chain(claim) {
-            let (giver, index, to) = (s.signer(), s.hop.index, s.hop.to.receiver());
+            let (giver, index) = (s.signer(), s.hop.index);
+            let here = Seen {
+                to: s.hop.to.receiver(),
+                lot: s.hop.to.lot(),
+            };
             let k = hop_key(id, &giver, index);
-            match read::<OwnerCommit>(h, &k)? {
-                Some(old) if old == to => {}
-                Some(_) => copies.push((s, giver, index)),
+            match read::<Seen>(h, &k)? {
+                Some(old) if old.to == here.to => {}
+                Some(old) => copies.push((giver, index, [old.lot, here.lot])),
                 None => {
                     ensure(state.hops < MAX_LEAVES * 5, "too many claims on one note")?;
-                    write(h, k, &to)?;
+                    write(h, k, &here)?;
                     write(h, hop_number(id, state.hops), &k)?;
                     state.hops += 1;
                     news = true;
@@ -762,10 +796,8 @@ impl Offline {
 
         // 3. The new holder.
         let k = leaf_index(id, &chain.holder, chain.next);
-        let passed_on = match read::<OwnerCommit>(h, &hop_key(id, &chain.holder, chain.next))? {
-            Some(to) => to != Target::Redeem { payout }.receiver(),
-            None => false,
-        };
+        let passed_on = read::<Seen>(h, &hop_key(id, &chain.holder, chain.next))?
+            .is_some_and(|s| s.to != Target::Redeem { payout }.receiver());
         match read::<u32>(h, &k)? {
             Some(n) => {
                 let mut l: Leaf = read(h, &leaf_key(id, n))?.ok_or(GONE)?;
@@ -793,11 +825,8 @@ impl Offline {
                 news = true;
             }
         }
-        for (s, giver, index) in copies {
-            let lots = match &s.hop.to {
-                Target::Pay { lot, .. } => vec![*lot],
-                Target::Redeem { .. } => Vec::new(),
-            };
+        for (giver, index, lots) in copies {
+            let lots: Vec<Hash32> = lots.into_iter().flatten().collect();
             let o = Offence {
                 device: giver,
                 note: *id,
@@ -810,7 +839,7 @@ impl Offline {
             let at = if claim.is_some() {
                 now.saturating_add(self.params.settle_ms)
             } else {
-                self.params.deadline(note.issued_ms)
+                self.params.deadline(note.tier, note.issued_ms)
             };
             if state.settle_ms == 0 || at < state.settle_ms {
                 state.settle_ms = at;
@@ -1019,8 +1048,10 @@ impl Offline {
             s.paying = Some(Paying { share, next: 0 });
         }
         if let Some(mut p) = s.paying {
-            while p.next < s.leaves && *steps > 0 {
-                *steps -= 1;
+            // An undisputed note has at most one claim per hop. It is paid
+            // in one go, so nobody ever finds it half paid.
+            while p.next < s.leaves && (*steps > 0 || !s.contested) {
+                *steps = steps.saturating_sub(1);
                 let k = leaf_key(id, p.next);
                 p.next += 1;
                 let Some(mut leaf) = read::<Leaf>(h, &k)?.filter(|x| x.live) else {
@@ -1055,14 +1086,19 @@ impl Offline {
                 self.sink(h, left)?;
             }
         }
-        if s.settle_ms == 0 && !s.value.is_zero() && now >= self.params.deadline(l.issued_ms) {
+        if s.settle_ms == 0
+            && !s.value.is_zero()
+            && now >= self.params.deadline(l.tier, l.issued_ms)
+        {
             // Nobody ever showed it: back to the issuer.
             self.credit(h, &l.owner, s.value)?;
             s.value = Amount::ZERO;
         }
-        let release = self.params.release(l.issued_ms, l.kind == LotKind::Relay);
+        let release = self
+            .params
+            .release(l.tier, l.issued_ms, l.kind == LotKind::Relay);
         if now < release || s.settle_ms != 0 {
-            if s.settle_ms == 0 && now >= self.params.deadline(l.issued_ms) {
+            if s.settle_ms == 0 && now >= self.params.deadline(l.tier, l.issued_ms) {
                 // Paid late: the release event may have passed already.
                 schedule(h, release, id)?;
             }

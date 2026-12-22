@@ -66,14 +66,7 @@ impl CopyProof {
     }
     /// The bonds named in the two hops.
     pub fn lots(&self) -> Vec<Hash32> {
-        let mut lots: Vec<Hash32> = self
-            .hops()
-            .iter()
-            .filter_map(|s| match &s.hop.to {
-                Target::Pay { lot, .. } => Some(*lot),
-                Target::Redeem { .. } => None,
-            })
-            .collect();
+        let mut lots: Vec<Hash32> = self.hops().iter().filter_map(|s| s.hop.to.lot()).collect();
         lots.dedup();
         lots
     }
