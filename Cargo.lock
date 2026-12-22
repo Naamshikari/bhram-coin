@@ -635,6 +635,7 @@ dependencies = [
 name = "bhram-counter"
 version = "0.2.0"
 dependencies = [
+ "bhram-counter",
  "getrandom 0.4.4",
  "hex",
  "serde",
