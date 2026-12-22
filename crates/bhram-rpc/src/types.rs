@@ -1,0 +1,336 @@
+//! Everything the API says. The TypeScript in `ts/` is generated from
+//! this file; a test fails when the two differ.
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use ts_rs::TS;
+
+/// Micro-BHRAM. A decimal string in JSON, because JavaScript numbers
+/// lose precision above 2^53.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Micro(pub u64);
+impl Serialize for Micro {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
+}
+impl<'de> Deserialize<'de> for Micro {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        let plain = !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && (s == "0" || !s.starts_with('0'));
+        s.parse()
+            .ok()
+            .filter(|_| plain)
+            .map(Micro)
+            .ok_or_else(|| serde::de::Error::custom("amount must be a decimal string"))
+    }
+}
+
+macro_rules! api {
+    ($($(#[$m:meta])* $v:vis $kind:ident $name:ident { $($body:tt)* })*) => { $(
+        $(#[$m])*
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[serde(rename_all = "snake_case")]
+        $v $kind $name { $($body)* }
+    )* };
+}
+
+api! {
+    /// The only four words for a payment, everywhere. `draft` exists
+    /// only inside a wallet; this API never returns it.
+    #[derive(Copy)]
+    pub enum TxState { Draft, Pending, Final, Refused }
+
+    #[derive(Copy)]
+    pub enum Health {
+        /// Up to date and connected.
+        Ok,
+        /// Fetching blocks others already have.
+        Syncing,
+        /// No other node is reachable.
+        Alone,
+        /// Connected, but too few validators take part to finish blocks.
+        Stalled,
+        /// The disk is full. The node stopped writing and voting.
+        DiskFull,
+        /// Stored data is damaged or a rule was broken; the node stopped.
+        Failed,
+    }
+
+    pub struct Status {
+        pub network: String,
+        pub genesis: String,
+        pub version: String,
+        pub health: Health,
+        /// One sentence a person can act on.
+        pub message: String,
+        pub height: u64,
+        pub block: String,
+        pub block_time_ms: u64,
+        pub state_root: String,
+        pub epoch: u64,
+        pub peers: u32,
+        /// Highest height a peer claims. Not verified.
+        pub claimed_height: u64,
+        /// First block whose contents are still stored.
+        pub first_block: u64,
+        pub pending_txs: u32,
+        pub validator: Option<OwnValidator>,
+    }
+    pub struct OwnValidator {
+        pub key: String,
+        /// In the set that decides the next block.
+        pub active: bool,
+        /// Why this node is not voting, if it is not.
+        pub silent_because: Option<String>,
+    }
+
+    pub struct Genesis {
+        pub network: String,
+        pub hash: String,
+        pub time_ms: u64,
+        pub epoch_ms: u64,
+        pub validators: Vec<GenesisValidator>,
+        /// The exact file, as hex.
+        pub raw: String,
+    }
+    pub struct GenesisValidator {
+        pub key: String,
+        pub owner: String,
+    }
+
+    pub struct Block {
+        pub height: u64,
+        pub hash: String,
+        pub parent: String,
+        pub time_ms: u64,
+        pub proposer: String,
+        pub state_root: String,
+        pub txs: Vec<TxSummary>,
+        /// Validators whose signatures made it final.
+        pub signers: Vec<String>,
+        pub round: u32,
+    }
+    pub struct TxSummary {
+        pub hash: String,
+        pub kind: String,
+        pub fee: Micro,
+        pub amount_out: Micro,
+    }
+
+    pub struct Tx {
+        pub hash: String,
+        pub state: TxState,
+        /// Why it was refused, in plain words.
+        pub reason: Option<String>,
+        pub kind: String,
+        pub fee: Micro,
+        pub inputs: Vec<Note>,
+        pub outputs: Vec<Note>,
+        pub height: Option<u64>,
+        pub time_ms: Option<u64>,
+        /// The exact bytes, as hex.
+        pub raw: String,
+    }
+    pub struct Note {
+        pub id: String,
+        pub owner: String,
+        pub value: Micro,
+        pub lock: Option<Lock>,
+    }
+    /// A script lock. `raw` is what the wallet code reads.
+    pub struct Lock {
+        pub kind: String,
+        pub raw: String,
+    }
+
+    pub struct Notes {
+        pub address: String,
+        /// The answer is exact as of this block.
+        pub height: u64,
+        pub notes: Vec<Note>,
+        /// Pass as `after` to get the rest.
+        pub next: Option<String>,
+    }
+    pub struct History {
+        pub address: String,
+        pub height: u64,
+        /// Newest first.
+        pub items: Vec<HistoryItem>,
+        /// Pass as `before` to get older ones.
+        pub next: Option<String>,
+    }
+    #[derive(Copy)]
+    pub enum HistoryKind { Tx, VoteReward, DutyReward }
+    pub struct HistoryItem {
+        pub kind: HistoryKind,
+        /// Transaction hash, or the note id of a reward.
+        pub id: String,
+        pub height: u64,
+        pub time_ms: u64,
+        /// Notes of this address that it created and spent.
+        pub received: Micro,
+        pub spent: Micro,
+    }
+
+    pub struct Validators {
+        pub height: u64,
+        pub total_weight: Micro,
+        /// Weight needed to finish a block: more than two thirds.
+        pub quorum: Micro,
+        pub validators: Vec<Validator>,
+    }
+    pub struct Validator {
+        pub id: String,
+        pub key: String,
+        pub owner: String,
+        pub bond: Micro,
+        /// Weight in the set deciding the next block; 0 if not in it.
+        pub weight: Micro,
+        pub banned: bool,
+    }
+
+    pub struct Supply {
+        pub height: u64,
+        pub cap: Micro,
+        pub issued: Micro,
+        pub burned: Micro,
+        pub remaining: Micro,
+        pub in_notes: Micro,
+        pub in_bonds: Micro,
+        pub in_stakes: Micro,
+        pub insurance: Micro,
+        /// Fees collected and rewards not paid out yet.
+        pub in_transit: Micro,
+        /// The parts above add up to issued minus burned.
+        pub balanced: bool,
+    }
+
+    pub struct Epoch {
+        pub height: u64,
+        pub epoch: u64,
+        pub ends_ms: u64,
+        pub length_ms: u64,
+        pub stakes: u32,
+        pub staked: Micro,
+    }
+
+    pub struct Peers {
+        pub count: u32,
+        /// Empty when the API is public.
+        pub peers: Vec<Peer>,
+        /// Give this to someone who wants to connect to this node.
+        pub me: Option<String>,
+    }
+    pub struct Peer {
+        pub id: String,
+        pub inbound: bool,
+        /// `null` while the link goes through a relay.
+        pub address: Option<String>,
+        pub connected_secs: u64,
+        /// Claimed by the peer.
+        pub height: u64,
+        pub rtt_ms: Option<u64>,
+    }
+
+    /// `raw` is one signed transaction as hex. Sending the same bytes
+    /// again is always safe.
+    pub struct SubmitTx { pub raw: String }
+    pub struct Submitted {
+        pub hash: String,
+        pub state: TxState,
+        pub reason: Option<String>,
+        pub height: Option<u64>,
+    }
+
+    pub struct FeeRequest {
+        /// Size of the transaction, if known.
+        pub bytes: Option<u32>,
+    }
+    pub struct Fee {
+        pub fee: Micro,
+        pub minimum: Micro,
+    }
+
+    pub struct ErrorBody { pub error: ErrorInfo }
+    pub struct ErrorInfo {
+        /// Stable, for programs.
+        pub code: String,
+        /// For people.
+        pub message: String,
+    }
+}
+impl TS for Micro {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(_: &ts_rs::Config) -> String {
+        "Micro".into()
+    }
+    fn inline(_: &ts_rs::Config) -> String {
+        "string".into()
+    }
+    fn decl(_: &ts_rs::Config) -> String {
+        "type Micro = string;".into()
+    }
+}
+
+/// The whole TypeScript file.
+pub fn typescript() -> String {
+    let cfg = ts_rs::Config::default().with_large_int("number");
+    let mut out = String::from(
+        "// Generated from crates/bhram-rpc/src/types.rs. Do not edit.\n\
+         // Update: UPDATE_TS=1 cargo test -p bhram-rpc typescript\n\n\
+         /** Micro-BHRAM as a decimal string. 1 BHRAM = 1000000. */\n\
+         export type Micro = string;\n",
+    );
+    macro_rules! emit { ($($t:ty),* $(,)?) => { $(
+        if let Some(d) = <$t as TS>::docs() { out.push('\n'); out.push_str(d.trim_end()); out.push('\n'); }
+        out.push_str("export ");
+        out.push_str(&<$t as TS>::decl(&cfg));
+        out.push('\n');
+    )* } }
+    emit!(
+        TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
+        Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator, Supply,
+        Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amounts_are_strings_and_nothing_else() {
+        let big = Micro(369_000_000_000_000);
+        assert_eq!(serde_json::to_string(&big).unwrap(), "\"369000000000000\"");
+        assert_eq!(serde_json::from_str::<Micro>("\"0\"").unwrap(), Micro(0));
+        for bad in ["5", "\"\"", "\"-1\"", "\"+1\"", "\"01\"", "\"1.0\"", "\"1e3\"", "\" 1\"",
+            "\"99999999999999999999\"", "null"] {
+            assert!(serde_json::from_str::<Micro>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn typescript_is_up_to_date() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/ts/index.ts");
+        let want = typescript();
+        if std::env::var_os("UPDATE_TS").is_some() {
+            std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/ts")).unwrap();
+            std::fs::write(path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(have, want, "run with UPDATE_TS=1");
+        // The names in the file are the names on the wire.
+        for (ts, json) in [
+            ("TxState", serde_json::to_string(&TxState::Refused).unwrap()),
+            ("Health", serde_json::to_string(&Health::DiskFull).unwrap()),
+            ("HistoryKind", serde_json::to_string(&HistoryKind::VoteReward).unwrap()),
+        ] {
+            let line = want.lines().find(|l| l.contains(&format!("type {ts} ="))).unwrap();
+            assert!(line.contains(&json), "{line} lacks {json}");
+        }
+        assert!(!want.contains("bigint") && !want.contains("any"));
+    }
+}
