@@ -13,6 +13,7 @@ mod keys;
 mod modules;
 mod node;
 mod pool;
+mod private_check;
 mod shared;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};

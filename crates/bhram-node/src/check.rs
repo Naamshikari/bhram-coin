@@ -7,6 +7,7 @@ use crate::config::{Config, FILE};
 use crate::devnet::{launch, local, prepare, Children, Made};
 use crate::keys::{self, PassphraseSource, Secrets};
 use crate::node::GENESIS;
+use crate::private_check::{self, Secret};
 use bhram_core::{Amount, Encode, GenesisHash, Hash32, KeyPair, KeyRole, Payload, Tx};
 use bhram_rpc::{Block, Notes, Peers, Status, Submitted, Supply, TxState, Validators};
 use std::path::Path;
@@ -157,6 +158,22 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     })?;
     c.done(&format!("a payment is final on all seven ({} ms)", took.as_millis()));
 
+    let (mut hers, mut his) = (Secret::new()?, Secret::new()?);
+    let begin = Instant::now();
+    private_check::enter(&c.api(1)?, &ann, &hers, &hers, 10 * COIN)?;
+    hers.sync(&c.api(2)?)?;
+    hers.pay(&c.api(3)?, &his, 4 * COIN)?;
+    hers.sync(&c.api(4)?)?;
+    his.sync(&c.api(5)?)?;
+    if hers.balance()? != 6 * COIN - private_check::FEE || his.balance()? != 4 * COIN {
+        return Err("private balances are wrong".into());
+    }
+    c.done(&format!(
+        "money went into the private pool and from one to another in it, both final ({} ms, \
+         proofs included)",
+        begin.elapsed().as_millis()
+    ));
+
     c.kill(5);
     c.kill(6);
     let took = c.pay(1, &ann, &bob, 5 * COIN)?;
@@ -210,6 +227,19 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     c.done(&format!(
         "a new node with nothing copied everything; all eight have state {root_hash} at block {h}"
     ));
+
+    // The payee asks the new node only, which has checked every proof.
+    his.sync(&c.api(7)?)?;
+    his.leave(&c.api(7)?, &bob, 3 * COIN)?;
+    c.until("the private money is public again", 30, |c| {
+        (c.balance(7, &bob) == Some(51 * COIN)).then_some(())
+    })?;
+    let s: Supply = c.api(7)?.get("/v1/supply").map_err(text)?;
+    let left = 10 * COIN - 3 * COIN - 2 * private_check::FEE;
+    if s.in_private_pool.0 != left {
+        return Err(format!("the pool holds {} instead of {left}", s.in_private_pool.0));
+    }
+    c.done("the payee took private money out again through the new node");
 
     let s: Supply = c.api(7)?.get("/v1/supply").map_err(text)?;
     let v: Validators = c.api(7)?.get("/v1/validators").map_err(text)?;
