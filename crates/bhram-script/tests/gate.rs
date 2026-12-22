@@ -478,7 +478,7 @@ fn after_a_recovery_only_the_heir_can_spend() {
 fn a_recovery_spends_only_plain_notes_of_its_wallet() {
     use bhram_core::BackupKeyPair;
     let (old, new) = (key(1), key(2));
-    let backup = BackupKeyPair::from_seed(&[1; 32]).unwrap();
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
     let plain = note(1, old.commit(), 5_000, None);
     let input = TxIn {
         note: plain.id,
@@ -507,6 +507,39 @@ fn a_recovery_spends_only_plain_notes_of_its_wallet() {
     locked.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
     assert_eq!(run(locked), Err(WrongUnlock));
     // A wallet that was already recovered has no say any more.
+    let gone = check_spends(&tx, &[plain], &at(T), |_| new.commit());
+    assert_eq!(gone, Err(NotSigned));
+}
+
+#[test]
+fn a_backup_payment_spends_only_plain_notes_of_its_wallet() {
+    use bhram_core::BackupKeyPair;
+    let (old, new) = (key(1), key(2));
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
+    let plain = note(1, old.commit(), 5_000, None);
+    let input = TxIn {
+        note: plain.id,
+        unlock: Unlock::Key,
+    };
+    let tx = Tx::backup_transfer(
+        NET,
+        old.public().normal_hash(),
+        &backup,
+        vec![input],
+        vec![out(new.commit(), 5_000 - FEE)],
+        amt(FEE),
+        0,
+    )
+    .unwrap();
+    tx.check(&NET).unwrap();
+    let run = |n: Note| check_spends(&tx, &[n], &at(T), |c| *c);
+    assert_eq!(run(plain.clone()), Ok(()));
+    let mut foreign = plain.clone();
+    foreign.owner = new.commit();
+    assert_eq!(run(foreign), Err(WrongUnlock));
+    let mut locked = plain.clone();
+    locked.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
+    assert_eq!(run(locked), Err(WrongUnlock));
     let gone = check_spends(&tx, &[plain], &at(T), |_| new.commit());
     assert_eq!(gone, Err(NotSigned));
 }

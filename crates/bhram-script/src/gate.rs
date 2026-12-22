@@ -82,10 +82,15 @@ pub fn check_spends(
     if tx.inputs.len() != notes.len() || tx.inputs.iter().zip(notes).any(|(i, n)| i.note != n.id) {
         return Err(GateError::NotesDoNotMatch);
     }
-    if let Payload::Recover(r) = &tx.payload {
+    let by_backup = match &tx.payload {
+        Payload::Recover(r) => Some(r.owner()),
+        Payload::BackupTransfer(a) => Some(a.owner()),
+        _ => None,
+    };
+    if let Some(owner) = by_backup {
         // The backup key signed instead of the owner. It moves only plain
-        // notes of its own wallet, and Tx::check made them go back there.
-        let owner = r.owner();
+        // notes of its own wallet. A recovery returns them there (Tx::check);
+        // a backup payment exists only under the emergency lock (ledger).
         return if heir(&owner) != owner {
             Err(GateError::NotSigned)
         } else if notes.iter().all(|n| n.owner == owner && n.lock.is_none()) {
