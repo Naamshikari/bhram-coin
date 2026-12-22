@@ -50,12 +50,29 @@ name = "bhram-fuzz"
 version = "0.0.0"
 dependencies = [
  "bhram-core",
+ "bhram-lang",
  "bhram-script",
+ "bhram-vm",
  "libfuzzer-sys",
 ]
 
 [[package]]
+name = "bhram-lang"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-vm",
+]
+
+[[package]]
 name = "bhram-script"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+]
+
+[[package]]
+name = "bhram-vm"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
