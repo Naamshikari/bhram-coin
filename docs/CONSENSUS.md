@@ -44,14 +44,26 @@ chain that has blocks, makes the node behave like an old backup.
 
 ## Starting, and old backups
 
-A starting validator signs nothing until a quorum has answered what it
-last saw of it, and it has caught up. If the others know a vote that its
-log lacks, it stays silent for three more heights.
+A disk can be an old copy, and the node cannot see that. Votes it sent after
+the copy was made may be known to nobody who answers now. So it does not ask
+what others remember of it, but where they stand. Nobody enters a round or a
+height before a quorum has signed in the one before, and everybody writes
+that down first. So one honest answer from a quorum is at most one step behind
+the furthest place this validator can have reached, and it signs nothing new
+up to one round past that place.
+
+It waits for the answers of all others, or until the chain is two heights
+further. Only when the chain stands still for 20 seconds, perhaps for want of
+this very vote, does a quorum's answer do, and never if the node knows that
+its disk is old. A waiting node says where it stands (`Here`), which counts for
+moving to the next round but never for a block, so any number can start at
+once.
 
 What this does not cover:
 
-- A cheater can withhold what it saw. An honest peer that saw the vote
-  reveals it; a vote that reached only cheaters stays unknown.
+- An honest operator's double vote is ruled out by this argument only while
+  less than a third of the weight cheats and one honest validator in every
+  quorum has an intact log.
 - A validator whose weight alone is a quorum has nobody to ask. Restoring
   its backup can fork the chain. The same holds if every validator loses
   its log at the same moment.
@@ -99,3 +111,66 @@ Not covered: more than 10 founding validators, real networks and disks,
 signature forgery, long runs of days.
 
 Sweep results: see the end of this file.
+
+## Two open problems
+
+Nothing below is built except where it says so. Costs are design estimates.
+On 22 Dec 2026 the owner turned down a stop of hours as an answer to C4 and
+asked for a real solution to C1 as well. The requirement now, with the online
+invention (branch `beyond`): nobody below a third of all bonds can stop
+payments, and small groups inherit the security of all. Until there is a
+design, only step A of C1 may be built. The options are kept for their numbers.
+
+### C1: what stands behind a zone's reserve
+
+Today 5 of 7 witnesses of a zone can sign one false zone block, take the
+reserve and keep their bonds: only a contradiction can be shown, not a lie.
+
+- **A. Bonds stay.** Witnesses cannot take their bonds out while their zone
+  holds a reserve, and a payout waits 24 hours, counted in time. Cheap, and
+  needed in every variant; the coordinator allowed it on 22 Dec. The theft
+  above still works.
+- **B. A plus a court.** Anyone can challenge a zone block, with a deposit.
+  The witnesses must hand over that block and the state before it. Main
+  validators run it again and vote: above two thirds of the main stake, the
+  signers lose their bonds and the payout is void. Withheld data counts as
+  guilty; without a verdict nothing is paid. Costs nothing in normal
+  operation. Needs a limit on a zone's state, network work in the node, and
+  one watcher per zone.
+- **C. The main chain runs the block itself**, from Merkle proofs. One
+  honest watcher is enough. Needs a second, stateless ledger: much code and
+  much to review.
+- **D. A STARK proof for every period of a zone.** The strongest, no court.
+  It would have to prove ML-DSA signatures inside the circuit; research, no
+  estimate.
+
+Recommended: B, with A as its first step, D later. B is the smallest one
+that meets decision 10a.
+
+### C4: a stopped draw above 100 validators
+
+With more than 100 bonded validators, 100 seats are drawn once a day. Who
+draws 34 of them can stop the chain, and it stays stopped, because the next
+draw needs a next block. Up to 100 validators there is no draw and this does
+not arise.
+
+Average time until it happens, by the share of all bonds one cheater holds.
+Binomial, many equal small bonds, one draw a day, one extra try per draw. The
+last column is the size of the signatures under one block.
+
+| Seats | 20 % | 25 % | 30 % | Signatures |
+|---|---|---|---|---|
+| 100 | 1.9 years | 18 days | 2.6 days | 223 KB |
+| 200 | 257 years | 115 days | 3.4 days | 446 KB |
+| 300 | 32,000 years | 1.8 years | 4.6 days | 669 KB |
+
+1. **More seats only.** Rarer, still for good, and nearly useless at 30 %.
+2. **A rescue draw.** After 6 hours without a block, more than two thirds of
+   all bonded weight sign what they last saw. Any block seen as possibly
+   final is kept, seats are drawn again, silent seats sit out. Stopped for
+   good becomes stopped for hours. It assumes that messages of honest
+   validators arrive within those 6 hours; if not, two histories are
+   possible. A BFT specialist should check it.
+3. **Both**, with 200 seats.
+
+Recommended: 2, and 200 seats only if measured bandwidth allows.

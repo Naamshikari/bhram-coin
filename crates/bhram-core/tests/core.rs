@@ -91,10 +91,12 @@ fn every_signed_field_is_covered() {
 fn both_signature_halves_are_needed() {
     let tx = transfer();
     let len = tx.to_bytes().len();
-    // The signature is the last thing encoded: 64 bytes, then ML-DSA.
+    // The signature comes last but for the proof byte: 64 bytes, then
+    // ML-DSA.
+    assert_eq!(tx.to_bytes()[len - 1], 0, "no proof");
     for from_end in [HybridSig::WALLET_BYTES - 1, 4627 + 1, 4627, 1] {
         let mut bytes = tx.to_bytes();
-        bytes[len - from_end] ^= 1;
+        bytes[len - 1 - from_end] ^= 1;
         let bad = Tx::from_bytes(&bytes).unwrap();
         assert_eq!(bad.check(&NET), Err(CoreError::BadSignature));
         // The id does not depend on signatures; the block leaf does.
@@ -319,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (16..32).chain(64..=255u8) {
+    for k in (17..32).chain(64..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))

@@ -112,6 +112,7 @@ pub enum TxKind {
     CanaryClaim,
     EmergencyVote,
     BackupTransfer,
+    ChainCatchUp,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -135,6 +136,7 @@ impl TxKind {
             Self::CanaryClaim => 13,
             Self::EmergencyVote => 14,
             Self::BackupTransfer => 15,
+            Self::ChainCatchUp => 16,
             Self::Module(kind) => kind,
         }
     }
@@ -237,6 +239,15 @@ pub enum Payload {
     /// Under the emergency lock only: spend plain notes of one wallet
     /// with its backup key. Needs no other signer.
     BackupTransfer(Box<BackupAuth>),
+    /// The element of `validator`'s current leader chain for a `height`
+    /// already passed, signed by the validator alone, so that its next
+    /// reveal stays within [`crate::chain::CHAIN_MAX_GAP`]. Shows nothing
+    /// about later heights. No notes, no fee.
+    ChainCatchUp {
+        validator: OwnerCommit,
+        height: u64,
+        value: Hash32,
+    },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
     /// and the module defines what `body` means.
@@ -348,6 +359,7 @@ impl Payload {
             Self::CanaryClaim(_) => TxKind::CanaryClaim,
             Self::EmergencyVote { .. } => TxKind::EmergencyVote,
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
+            Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -370,9 +382,9 @@ impl Payload {
             Self::RotateKey { new_validator, .. } => Vec::from([*new_validator]),
             Self::Stake { owner, .. } | Self::CancelRecovery { owner } => Vec::from([*owner]),
             Self::Recover(r) => Vec::from([r.new_owner]),
-            Self::RegisterChain { validator, .. } | Self::EmergencyVote { validator, .. } => {
-                Vec::from([*validator])
-            }
+            Self::RegisterChain { validator, .. }
+            | Self::EmergencyVote { validator, .. }
+            | Self::ChainCatchUp { validator, .. } => Vec::from([*validator]),
             _ => Vec::new(),
         }
     }
@@ -381,7 +393,8 @@ impl Payload {
         match self {
             Self::Bond { validator, .. }
             | Self::RegisterChain { validator, .. }
-            | Self::EmergencyVote { validator, .. } => Some(validator),
+            | Self::EmergencyVote { validator, .. }
+            | Self::ChainCatchUp { validator, .. } => Some(validator),
             Self::RotateKey { new_validator, .. } => Some(new_validator),
             _ => None,
         }
@@ -458,6 +471,15 @@ impl Encode for Payload {
                 at_ms.encode(out);
             }
             Self::BackupTransfer(a) => a.encode(out),
+            Self::ChainCatchUp {
+                validator,
+                height,
+                value,
+            } => {
+                validator.encode(out);
+                height.encode(out);
+                value.encode(out);
+            }
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -519,6 +541,11 @@ impl Decode for Payload {
                 at_ms: r.u64()?,
             },
             15 => Self::BackupTransfer(Box::new(Decode::decode(r)?)),
+            16 => Self::ChainCatchUp {
+                validator: Decode::decode(r)?,
+                height: r.u64()?,
+                value: Decode::decode(r)?,
+            },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
                 body: r.bytes(MAX_TX_BYTES, "module body")?,
@@ -550,6 +577,69 @@ impl Decode for Signer {
     }
 }
 
+/// The proof a module transaction carries next to its signers. Not part
+/// of [`Tx::hash`], so the id does not depend on it: the proof itself
+/// binds that id. Exactly one encoding for each case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleProof {
+    None,
+    /// The proof bytes; never empty.
+    Raw(Vec<u8>),
+    /// A node dropped the raw proof of a final block and keeps its hash.
+    /// Only for serving history: no transaction with it is checked or
+    /// applied.
+    Pruned(Hash32),
+}
+impl ModuleProof {
+    /// What the block commits to.
+    pub fn commitment(&self) -> Option<Hash32> {
+        match self {
+            Self::None => None,
+            Self::Raw(bytes) => Some(Hash32(tagged_hash("tx-proof", &[bytes]))),
+            Self::Pruned(h) => Some(*h),
+        }
+    }
+    /// The same proof with the raw bytes dropped.
+    pub fn pruned(&self) -> Self {
+        match self.commitment() {
+            None => Self::None,
+            Some(h) => Self::Pruned(h),
+        }
+    }
+}
+impl Encode for ModuleProof {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::None => out.push(0),
+            Self::Raw(bytes) => {
+                out.push(1);
+                put_bytes(out, bytes);
+            }
+            Self::Pruned(h) => {
+                out.push(2);
+                h.encode(out);
+            }
+        }
+    }
+}
+impl Decode for ModuleProof {
+    const MAX_BYTES: usize = 5 + MAX_MODULE_PROOF_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.u8()? {
+            0 => Self::None,
+            1 => {
+                let bytes = r.bytes(MAX_MODULE_PROOF_BYTES, "module proof")?;
+                if bytes.is_empty() {
+                    return Err(CoreError::Invalid("empty module proof"));
+                }
+                Self::Raw(bytes)
+            }
+            2 => Self::Pruned(Decode::decode(r)?),
+            _ => return Err(CoreError::Invalid("module proof")),
+        })
+    }
+}
+
 /// The encoding starts with [`PROTOCOL_VERSION`]; other versions do not
 /// decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -565,6 +655,8 @@ pub struct Tx {
     pub valid_until: u64,
     /// Strictly ascending by commitment, one entry per key.
     pub signers: Vec<Signer>,
+    /// Module kinds only. See [`ModuleProof`].
+    pub proof: ModuleProof,
 }
 
 impl Tx {
@@ -585,6 +677,7 @@ impl Tx {
             fee,
             valid_until,
             signers: Vec::new(),
+            proof: ModuleProof::None,
         }
     }
     /// A recovery signed by the backup key. `new_owner` still has to
@@ -677,9 +770,19 @@ impl Tx {
         }
         blank.hash().0
     }
-    /// Hash of the complete bytes, for the block body.
+    /// Everything but the raw proof, which is replaced by its hash. This
+    /// is what a block commits to, so a node that dropped a raw proof can
+    /// still show the block is whole.
+    pub fn committed_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.encode_unsigned(&mut out);
+        put_list(&mut out, &self.signers);
+        put_option(&mut out, &self.proof.commitment());
+        out
+    }
+    /// Hash of the complete transaction: signatures and proof included.
     pub fn full_hash(&self) -> [u8; 32] {
-        tagged_hash("tx-full", &[&self.to_bytes()])
+        tagged_hash("tx-full", &[&self.committed_bytes()])
     }
     /// The notes the outputs become, in order.
     pub fn output_notes(&self) -> Vec<Note> {
@@ -770,6 +873,14 @@ impl Tx {
         }
         self.total_out()?;
 
+        let module = matches!(self.payload, Payload::Module { .. });
+        match &self.proof {
+            ModuleProof::None => {}
+            ModuleProof::Raw(_) => rule(module, "only a module transaction carries a proof")?,
+            ModuleProof::Pruned(_) => {
+                return Err(CoreError::Rule("a pruned proof cannot be checked"))
+            }
+        }
         if self.payload.is_faucet() {
             rule(
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
@@ -784,7 +895,10 @@ impl Tx {
                     && self.signers.is_empty(),
                 "evidence carries only its proof",
             )?;
-        } else if matches!(self.kind(), TxKind::RegisterChain | TxKind::EmergencyVote) {
+        } else if matches!(
+            self.kind(),
+            TxKind::RegisterChain | TxKind::EmergencyVote | TxKind::ChainCatchUp
+        ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
@@ -839,7 +953,8 @@ impl Tx {
             | Payload::CancelRecovery { .. }
             | Payload::Module { .. }
             | Payload::CanaryClaim(_)
-            | Payload::EmergencyVote { .. } => Ok(()),
+            | Payload::EmergencyVote { .. }
+            | Payload::ChainCatchUp { .. } => Ok(()),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
             }
@@ -918,6 +1033,7 @@ impl Encode for Tx {
     fn encode(&self, out: &mut Vec<u8>) {
         self.encode_unsigned(out);
         put_list(out, &self.signers);
+        self.proof.encode(out);
     }
 }
 impl Decode for Tx {
@@ -935,6 +1051,7 @@ impl Decode for Tx {
             fee: Decode::decode(r)?,
             valid_until: r.u64()?,
             signers: r.list(MAX_TX_SIGNERS, "signers")?,
+            proof: Decode::decode(r)?,
         };
         // Also holds for a transaction inside a block.
         if start - r.remaining() > MAX_TX_BYTES {
