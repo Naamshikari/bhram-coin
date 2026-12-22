@@ -1,0 +1,6 @@
+[bindings.kotlin]
+package_name = "org.bhram.core"
+cdylib_name = "bhram_phone"
+
+[bindings.swift]
+module_name = "BhramCore"

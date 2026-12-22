@@ -1,0 +1,153 @@
+//! Plain records. Amounts are micro units; 1 BHRAM is 1,000,000.
+use crate::{PhoneError, Result};
+use bhram_wallet::bhram::LockView;
+use bhram_wallet::model::{self, Action, PositionKind, Status, Template, Unlock};
+use bhram_wallet::{wallet, Id, Presence, WalletError};
+
+fn id(s: &str) -> Result<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an id").into()) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PhonePresence { None, Locked, Open }
+impl From<Presence> for PhonePresence {
+    fn from(p: Presence) -> Self { match p { Presence::None => Self::None, Presence::Locked => Self::Locked, Presence::Open => Self::Open } }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct WalletInfo { pub address: String, pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64 }
+impl From<wallet::Info> for WalletInfo {
+    fn from(i: wallet::Info) -> Self { Self { address: i.address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms } }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct WalletBalance {
+    pub available: u64, pub pending: u64, pub staked: u64, pub bonded: u64, pub unbonding: u64, pub locked: u64,
+    /// Claimed by the node without proof. Cannot be spent.
+    pub reported: u64,
+}
+impl From<wallet::Balance> for WalletBalance {
+    fn from(b: wallet::Balance) -> Self { Self { available: b.available, pending: b.pending, staked: b.staked, bonded: b.bonded, unbonding: b.unbonding, locked: b.locked, reported: b.reported } }
+}
+
+/// A budget: `to` may take up to `limit` per period.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Budget { pub to: String, pub limit: u64, pub period_ms: u64, pub revocable: bool, pub expires_at_ms: Option<u64>, pub payees: Vec<String> }
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum WalletAction {
+    Send { to: String, amount: u64, note: Option<String> },
+    Stake { amount: u64 },
+    Unstake { position: String },
+    Withdraw { position: String },
+    SetBudget { budget: Budget, amount: u64 },
+    TakeBack { note: String },
+    DrawBudget { note: String, amount: u64, to: Option<String> },
+    Combine,
+    Cancel { payment: String },
+    Faucet { amount: u64 },
+}
+impl TryFrom<WalletAction> for Action {
+    type Error = PhoneError;
+    fn try_from(a: WalletAction) -> Result<Self> {
+        Ok(match a {
+            WalletAction::Send { to, amount, note } => Self::Send { to, amount, note },
+            WalletAction::Stake { amount } => Self::Stake { amount },
+            WalletAction::Unstake { position } => Self::Unstake { position: id(&position)? },
+            WalletAction::Withdraw { position } => Self::Withdraw { position: id(&position)? },
+            WalletAction::SetBudget { budget: b, amount } => Self::LockUp { amount, note: None, template: Template::Allowance {
+                to: b.to, limit: b.limit, period_ms: b.period_ms, revocable: b.revocable, expires_at_ms: b.expires_at_ms, payees: b.payees } },
+            WalletAction::TakeBack { note } => Self::Release { note: id(&note)?, how: Unlock::Key, to: None },
+            WalletAction::DrawBudget { note, amount, to } => Self::Release { note: id(&note)?, how: Unlock::Draw { amount }, to },
+            WalletAction::Combine => Self::Combine {},
+            WalletAction::Cancel { payment } => Self::Cancel { payment: id(&payment)? },
+            WalletAction::Faucet { amount } => Self::Faucet { amount },
+        })
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PaymentPreview {
+    pub draft: String, pub amount: u64, pub fee: u64, pub total: u64, pub receives: u64, pub change: u64,
+    /// An unfinished payment to the same place with the same amount.
+    pub same_as_pending: Option<String>,
+}
+impl From<wallet::Preview> for PaymentPreview {
+    fn from(p: wallet::Preview) -> Self { Self { draft: p.draft, amount: p.amount, fee: p.fee, total: p.total, receives: p.receives, change: p.change, same_as_pending: p.same_as_pending.map(|i| i.to_string()) } }
+}
+
+/// `Pending`: not decided, also after a timeout or a node's complaint.
+/// `Refused`: proven impossible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PaymentState { Draft, Pending, Final, Refused }
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct WalletPayment {
+    pub id: String,
+    /// The action's name, as in the wallet: send, stake, lock_up, ...
+    pub kind: String,
+    pub to: Option<String>, pub amount: u64, pub fee: u64, pub state: PaymentState,
+    pub height: Option<u64>, pub time_ms: u64, pub sends: u32, pub node_said: Option<String>,
+}
+impl From<model::Payment> for WalletPayment {
+    fn from(p: model::Payment) -> Self {
+        let (kind, to) = match &p.action {
+            Action::Send { to, .. } => ("send", Some(to.clone())),
+            Action::Stake { .. } => ("stake", None),
+            Action::Unstake { .. } => ("unstake", None),
+            Action::Bond { .. } => ("bond", None),
+            Action::Unbond { .. } => ("unbond", None),
+            Action::Withdraw { .. } => ("withdraw", None),
+            Action::Faucet { .. } => ("faucet", None),
+            Action::LockUp { template: Template::Allowance { to, .. }, .. } => ("budget", Some(to.clone())),
+            Action::LockUp { .. } => ("lock_up", None),
+            Action::Release { .. } => ("release", None),
+            Action::Combine {} => ("combine", None),
+            Action::Cancel { .. } => ("cancel", None),
+        };
+        let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount } => *amount, a => a.amount() };
+        let (state, height, time_ms) = match p.status {
+            Status::Draft => (PaymentState::Draft, None, p.created_ms),
+            Status::Pending => (PaymentState::Pending, None, p.created_ms),
+            Status::Final { height, time_ms } => (PaymentState::Final, Some(height), time_ms),
+            Status::Refused { .. } => (PaymentState::Refused, None, p.created_ms),
+        };
+        Self { id: p.id.to_string(), kind: kind.into(), to, amount, fee: p.fee, state, height, time_ms, sends: p.sends, node_said: p.node_said }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct HistoryEntry { pub id: String, pub kind: String, pub height: u64, pub time_ms: u64,
+    /// What this wallet gained and lost, change taken out. One of them is 0.
+    pub gained: u64, pub lost: u64, pub fee: u64, pub with: Vec<String> }
+impl From<model::TxFact> for HistoryEntry {
+    fn from(t: model::TxFact) -> Self {
+        Self { id: t.id.to_string(), kind: t.kind, height: t.height, time_ms: t.time_ms, gained: t.received.saturating_sub(t.sent), lost: t.sent.saturating_sub(t.received), fee: t.fee, with: t.with }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StakePosition { pub id: String, pub kind: String, pub amount: u64, pub ready_ms: Option<u64> }
+impl From<model::Position> for StakePosition {
+    fn from(p: model::Position) -> Self {
+        let kind = match p.kind { PositionKind::Stake => "stake", PositionKind::Bond => "bond", PositionKind::Unbonding => "unbonding" };
+        Self { id: p.id.to_string(), kind: kind.into(), amount: p.amount, ready_ms: p.ready_ms }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct BudgetView { pub note: String, pub left: u64, pub from: String, pub to: String, pub limit: u64, pub period_ms: u64, pub revocable: bool, pub expires_at_ms: Option<u64>, pub available_now: u64, pub next_period_ms: u64 }
+impl BudgetView {
+    pub(crate) fn of(n: wallet::LockedNote) -> Option<Self> {
+        match n.lock {
+            LockView::Allowance { from, to, limit, period_ms, revocable, expires_at_ms, available_now, next_period_ms, .. } =>
+                Some(Self { note: n.id.to_string(), left: n.value, from, to, limit, period_ms, revocable, expires_at_ms, available_now, next_period_ms }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MoneyRequest { pub to: String, pub amount: Option<u64>, pub note: Option<String> }
+
+/// `dark`: row by row, true is dark.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct QrCode { pub size: u32, pub dark: Vec<bool> }

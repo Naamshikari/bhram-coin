@@ -1,6 +1,6 @@
 [package]
-name = "bhram-phone-proof"
-description = "Proof that the one Rust wallet can be called from Kotlin and Swift. Not an app."
+name = "bhram-phone"
+description = "The BHRAM wallet and the phone-to-phone hand-over, for Kotlin and Swift"
 version = "0.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ publish = false
 [workspace]
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [[bin]]
 name = "bindgen"
@@ -24,6 +24,9 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 bhram-core = { path = "../../../crates/bhram-core" }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
+bhram-offline = { path = "../../../crates/bhram-offline" }
+getrandom = "=0.4.4"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 pollster = "0.4"
 thiserror = "2"
 uniffi = "=0.33.0"
@@ -33,3 +36,10 @@ zeroize = "1"
 [profile.dev.package]
 argon2 = { opt-level = 3 }
 blake2 = { opt-level = 3 }
+ml-dsa = { opt-level = 3 }
+ml-kem = { opt-level = 3 }
+
+[profile.release]
+overflow-checks = true
+lto = "thin"
+strip = "symbols"
