@@ -1,0 +1,50 @@
+//! The one place protocol numbers are written down.
+
+/// Bound into every hash and signature through the domain separator.
+pub const NETWORK_ID: &str = "bhram-testnet-4";
+pub const PROTOCOL_VERSION: u16 = 2;
+
+pub const DECIMALS: u32 = 6;
+pub const MICRO_PER_BHRAM: u64 = 1_000_000;
+pub const SUPPLY_CAP_BHRAM: u64 = 369_000_000;
+/// No [`crate::Amount`] can hold more than this.
+pub const SUPPLY_CAP_MICRO: u64 = SUPPLY_CAP_BHRAM * MICRO_PER_BHRAM;
+
+/// Yearly emission as a share of the supply still unissued: 3.69%.
+pub const EMISSION_ANNUAL_BPS: u64 = 369;
+pub const BPS: u64 = 10_000;
+
+pub const FEE_BURN_BPS: u64 = 5_000;
+pub const FEE_INSURANCE_BPS: u64 = 1_000;
+pub const FEE_VALIDATOR_BPS: u64 = 4_000;
+const _: () = assert!(FEE_BURN_BPS + FEE_INSURANCE_BPS + FEE_VALIDATOR_BPS == BPS);
+
+/// Epoch pool: signed votes / online duty by stake.
+pub const POOL_VOTES_BPS: u64 = 8_000;
+pub const POOL_DUTY_BPS: u64 = 2_000;
+const _: () = assert!(POOL_VOTES_BPS + POOL_DUTY_BPS == BPS);
+
+/// While fewer than this many validators exist, at most
+/// [`SMALL_SET_PAYOUT_BPS`] of an epoch pool may be paid out in total.
+pub const FULL_PAYOUT_MIN_VALIDATORS: usize = 7;
+pub const SMALL_SET_PAYOUT_BPS: u64 = 1_000;
+
+pub const MAX_VALIDATORS: usize = 100;
+/// Block timestamps are unix milliseconds.
+pub const BLOCK_TIME_TARGET_MS: u64 = 1_500;
+pub const HEARTBEAT_MS: u64 = 60_000;
+
+/// Smallest fee for kinds that pay one: 0.001 BHRAM.
+pub const MIN_FEE_MICRO: u64 = 1_000;
+
+pub const MAX_TX_INPUTS: usize = 64;
+pub const MAX_TX_OUTPUTS: usize = 64;
+pub const MAX_TX_SIGNERS: usize = 16;
+pub const MAX_MULTI_KEY_MEMBERS: usize = 16;
+pub const MAX_PREIMAGE_BYTES: usize = 64;
+/// Size of the pieces a block body is committed in.
+pub const BODY_CHUNK_BYTES: usize = 1024;
+pub const MAX_DUTY_ANSWER_BYTES: usize = 4096;
+pub const MAX_TX_BYTES: usize = 128 * 1024;
+pub const MAX_BLOCK_TXS: usize = 4_096;
+pub const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
