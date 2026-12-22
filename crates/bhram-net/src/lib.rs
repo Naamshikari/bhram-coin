@@ -17,6 +17,7 @@
 
 mod addr;
 mod book;
+pub mod growth;
 mod limit;
 mod link;
 mod quic;
@@ -33,6 +34,7 @@ pub use wire::{Status, MAX_CONSENSUS, MAX_REQUEST, MAX_RESPONSE, MAX_TX};
 use addr::is_local;
 use book::{Book, Source};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use growth::{Flow, Shoot};
 use limit::Bucket;
 use quic::Quic;
 use stem::{Step, Stem};
@@ -129,6 +131,11 @@ impl Config {
 pub enum NetError {
     #[error("cannot open the network port: {0}")]
     Bind(String),
+    #[error(
+        "UDP port {} is used by another program, perhaps another BHRAM node. Stop that one, \
+         or choose another port (--listen, or `listen` in config.toml)", .0.port()
+    )]
+    PortInUse(SocketAddr),
     #[error("not connected to that peer")]
     NotConnected,
     #[error("the peer did not answer in time")]
@@ -208,6 +215,10 @@ struct Peer {
     score: i32,
     status: Status,
     useful: u64,
+    /// How it does, for `growth`; judged only on outgoing links that
+    /// are not `kept`.
+    flow: Flow,
+    kept: bool,
 }
 
 struct State {
@@ -218,6 +229,8 @@ struct State {
     stem: Stem,
     banned: HashMap<PeerId, Instant>,
     banned_ips: HashMap<IpAddr, Instant>,
+    /// When to try one more link than we need.
+    explore: Instant,
 }
 
 struct Shared {
@@ -266,7 +279,7 @@ impl Network {
         // finish the handshake.
         let tag: String = cfg.genesis.iter().take(8).map(|b| format!("{b:02x}")).collect();
         let alpn = format!("bhram/{}/{tag}/1", cfg.network).into_bytes();
-        let quic = Quic::bind(&cfg.secret, alpn, &cfg.listen, &cfg.relays).await?;
+        let quic = Quic::bind(&cfg.secret, alpn, &cfg.listen, &cfg.relays, cfg.max_inbound == 0).await?;
         let endpoint = quic.endpoint.clone();
         let lan_on = cfg.lan;
         let (net, rx) = Self::start_on(cfg, vec![Arc::new(quic)], handler);
@@ -309,6 +322,7 @@ impl Network {
                 stem: Stem::new(),
                 banned: HashMap::new(),
                 banned_ips: HashMap::new(),
+                explore: Instant::now() + growth::next_try(&mut rand::rng()),
             }),
             handler,
             consensus,
@@ -417,9 +431,11 @@ impl Network {
             self.0.walk(m.bytes.clone(), Some(m.from));
             return;
         }
+        self.0.brought(m);
         let _ = self.0.spread(Kind::Tx, &m.bytes, Some((m.from, m.hash)));
     }
     pub fn relay_consensus(&self, m: &Message) {
+        self.0.brought(m);
         let _ = self
             .0
             .spread(Kind::Consensus, &m.bytes, Some((m.from, m.hash)));
@@ -544,6 +560,13 @@ impl Shared {
         }
     }
 
+    /// A message this peer brought first turned out to be valid.
+    fn brought(&self, m: &Message) {
+        if let Some(p) = self.lock().peers.get_mut(&m.from) {
+            p.flow.brought(Instant::now());
+        }
+    }
+
     fn forget(&self, hash: [u8; 32]) {
         for p in self.lock().peers.values_mut() {
             p.known.pop(&hash);
@@ -573,6 +596,7 @@ impl Shared {
                 p.known.put(hash, ());
                 sent = sent.saturating_add(1);
             } else {
+                p.flow.failed(Instant::now());
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -585,6 +609,7 @@ impl Shared {
             return;
         };
         p.score = p.score.saturating_sub(offence.cost());
+        p.flow.failed(Instant::now());
         if p.score > BAN_SCORE.saturating_add(20) && offence != Offence::Forged {
             return;
         }
@@ -656,6 +681,10 @@ impl Shared {
                 }
             }
         }
+        let steady = s.peers.values().filter(|p| !p.inbound && p.kept).count();
+        let kept = !inbound
+            && (steady < growth::steady_slots(self.cfg.max_outbound)
+                || self.cfg.seeds.iter().any(|x| x.id == id));
         let (consensus, consensus_rx) = mpsc::channel(512);
         let (gossip, gossip_rx) = mpsc::channel(1024);
         s.peers.insert(
@@ -672,6 +701,8 @@ impl Shared {
                 score: 0,
                 status: Status::default(),
                 useful: 0,
+                flow: Flow::new(now),
+                kept,
             },
         );
         Ok(Queues {
@@ -799,12 +830,35 @@ async fn maintain(net: Arc<Shared>) {
         for tx in overdue {
             net.shout(tx);
         }
+        trim(&net);
         for addr in pick(&net) {
             tokio::spawn(dial(net.clone(), addr));
         }
         if ticks.is_multiple_of(30) {
             net.save_book().await;
         }
+    }
+}
+/// After a new link had its trial, give up the poorest.
+fn trim(net: &Arc<Shared>) {
+    let now = Instant::now();
+    let mut s = net.lock();
+    let links: Vec<Shoot<PeerId>> = s
+        .peers
+        .iter()
+        .filter(|(_, p)| !p.inbound)
+        .map(|(id, p)| Shoot {
+            id: *id,
+            kept: p.kept,
+            since: p.since,
+            strength: p.flow.strength(now, p.link.rtt()),
+        })
+        .collect();
+    let out = growth::weakest(&links, net.cfg.max_outbound, now, &mut rand::rng());
+    if let Some(p) = out.and_then(|id| s.peers.remove(&id)) {
+        p.link.close(CLOSE_BYE, b"found a better link");
+        drop(s);
+        net.changed.notify_waiters();
     }
 }
 fn pick(net: &Arc<Shared>) -> Vec<PeerAddr> {
@@ -819,9 +873,16 @@ fn pick(net: &Arc<Shared>) -> Vec<PeerAddr> {
         .cfg
         .max_outbound
         .saturating_sub(outbound.len().saturating_add(s.dialing.len()));
-    if want == 0 {
+    let now = Instant::now();
+    let (want, hungry) = if want > 0 {
+        // Most links lost at once: do not wait out long pauses.
+        (want, outbound.len() < net.cfg.max_outbound / 2)
+    } else if outbound.len() <= net.cfg.max_outbound && s.dialing.is_empty() && now >= s.explore {
+        s.explore = now + growth::next_try(&mut rand::rng());
+        (1, false)
+    } else {
         return vec![];
-    }
+    };
     let me = net.me;
     let list = s.book.candidates(
         want,
@@ -832,6 +893,7 @@ fn pick(net: &Arc<Shared>) -> Vec<PeerAddr> {
                 || s.banned.contains_key(id)
         },
         &outbound,
+        hungry,
     );
     s.dialing.extend(list.iter().map(|a| a.id));
     list

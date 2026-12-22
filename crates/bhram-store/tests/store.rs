@@ -422,7 +422,7 @@ fn the_largest_transactions_in_the_largest_block() {
     let mut b = block(1);
     b.block = largest.iter().copied().cycle().take(MAX_BLOCK_BYTES).collect();
     b.commit = vec![3; <Commit as Decode>::MAX_BYTES];
-    b.items = vec![tx(id(2, 1)); 1];
+    b.items = vec![tx(id(2, 1)), tx(id(3, 1))];
     let dir = tempfile::tempdir().unwrap();
     let s = open(&dir.path().join("a"));
     s.append(&b).unwrap();

@@ -15,6 +15,7 @@ const MAX_PER_TELLER: usize = 64;
 const MAX_PER_GROUP: usize = 16;
 /// Failures in a row before an entry that never worked is dropped.
 const GIVE_UP: u32 = 8;
+const HUNGRY_WAIT: Duration = Duration::from_secs(30);
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,9 @@ struct Entry {
     failures: u32,
     #[serde(skip)]
     not_before: Option<Instant>,
+    /// Last failure.
+    #[serde(skip)]
+    tried: Option<Instant>,
 }
 
 pub struct Book {
@@ -129,6 +133,7 @@ impl Book {
                 last_ok: None,
                 failures: 0,
                 not_before: None,
+                tried: None,
             },
         );
         self.dirty = true;
@@ -164,6 +169,7 @@ impl Book {
             return;
         };
         e.failures = e.failures.saturating_add(1);
+        e.tried = Some(Instant::now());
         let max = if e.source == Source::Config { 30 } else { 600 };
         let base = 1u64
             .checked_shl(e.failures.saturating_sub(1).min(20))
@@ -186,18 +192,24 @@ impl Book {
     }
 
     /// Up to `n` peers to dial now. Configured ones first, then a random
-    /// mix that prefers neighbourhoods we are not connected to yet.
+    /// mix that prefers neighbourhoods we are not connected to yet. When
+    /// `hungry`, nobody waits longer than [`HUNGRY_WAIT`].
     pub fn candidates(
         &self,
         n: usize,
         skip: impl Fn(&PeerId) -> bool,
         used: &[Group],
+        hungry: bool,
     ) -> Vec<PeerAddr> {
         let now = Instant::now();
+        let ready = |e: &Entry| {
+            e.not_before.is_none_or(|t| t <= now)
+                || (hungry && e.tried.is_none_or(|t| now.duration_since(t) >= HUNGRY_WAIT))
+        };
         let mut all: Vec<&Entry> = self
             .entries
             .values()
-            .filter(|e| !skip(&e.addr.id) && e.not_before.is_none_or(|t| t <= now))
+            .filter(|e| !skip(&e.addr.id) && ready(e))
             .collect();
         all.shuffle(&mut rand::rng());
         all.sort_by_key(|e| {
@@ -331,7 +343,7 @@ mod tests {
         }
         b.add(peer(20, [6, 6, 6, 6]), Source::Peer(id(51)));
         b.add(peer(21, [5, 5, 5, 5]), Source::Config);
-        let c = b.candidates(8, |_| false, &[]);
+        let c = b.candidates(8, |_| false, &[], false);
         assert_eq!(c[0].id, id(21), "configured peers come first");
         assert!(c.iter().any(|a| a.id == id(20)));
         assert_eq!(c.len(), 4, "at most two from one neighbourhood");
@@ -347,9 +359,15 @@ mod tests {
             b.failed(&id(3));
         }
         assert_eq!(b.len(), 1, "configured peers are never dropped");
-        assert!(b.candidates(5, |_| false, &[]).is_empty());
+        assert!(b.candidates(5, |_| false, &[], false).is_empty());
+        assert!(b.candidates(5, |_| false, &[], true).is_empty(), "tried just now");
+        let e = b.entries.get_mut(&id(3)).unwrap();
+        e.not_before = Some(Instant::now() + Duration::from_secs(600));
+        e.tried = Instant::now().checked_sub(HUNGRY_WAIT);
+        assert!(b.candidates(5, |_| false, &[], false).is_empty());
+        assert_eq!(b.candidates(5, |_| false, &[], true).len(), 1, "but not for ever");
         b.forget_failures();
-        assert_eq!(b.candidates(5, |_| false, &[]).len(), 1);
+        assert_eq!(b.candidates(5, |_| false, &[], false).len(), 1);
     }
 
     #[test]

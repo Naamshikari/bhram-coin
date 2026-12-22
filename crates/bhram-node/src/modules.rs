@@ -12,14 +12,8 @@ pub fn all() -> Vec<Arc<dyn Module>> {
 }
 /// The list a new genesis carries.
 pub fn versions() -> Vec<ModuleVersion> {
-    let mut v: Vec<_> = all()
-        .iter()
-        .map(|m| ModuleVersion {
-            id: m.id(),
-            version: m.version(),
-        })
-        .collect();
-    v.sort_unstable();
+    let mut v: Vec<_> = all().iter().map(|m| ModuleVersion::of(m.as_ref())).collect();
+    v.sort_by_key(|m| m.id);
     v
 }
 pub fn new_ledger(g: &Genesis) -> bhram_ledger::Result<Ledger> {

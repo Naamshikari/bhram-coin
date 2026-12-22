@@ -537,7 +537,7 @@ impl Store {
             None => Bound::Included(from.as_slice()),
         };
         let mut out = Vec::new();
-        for row in t.range::<&[u8]>((start, Bound::Unbounded))?.take(limit) {
+        for row in t.range((start, Bound::<&[u8]>::Unbounded))?.take(limit) {
             let (k, v) = row?;
             let Some(k) = k.value().strip_prefix(prefix) else {
                 break;
@@ -553,7 +553,7 @@ impl Store {
         // Keys go on for less than this after a prefix.
         let end = [prefix, &[0xff; 64]].concat();
         let mut out = Vec::new();
-        for row in t.range::<&[u8]>(prefix..=end.as_slice())?.rev().take(limit) {
+        for row in t.range(prefix..=end.as_slice())?.rev().take(limit) {
             let (k, v) = row?;
             let Some(k) = k.value().strip_prefix(prefix) else {
                 break;

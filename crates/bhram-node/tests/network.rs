@@ -227,3 +227,42 @@ fn driven_by_another_program() {
     };
     assert!(code.success());
 }
+
+/// The settings a new folder gets, on this computer as it is: with or
+/// without IPv6. Then a second node that wants the same port.
+#[test]
+fn default_addresses_and_a_taken_port() {
+    let mut net = Net::new(1, 60);
+    let one = &mut net.nodes[0];
+    let port = one.api + 1000;
+    let conf = one.dir.join("config.toml");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let both = text.replace(
+        &format!("\"127.0.0.1:{port}\""),
+        &format!("\"0.0.0.0:{port}\", \"[::]:{port}\""),
+    );
+    assert_ne!(both, text);
+    std::fs::write(&conf, both).unwrap();
+    one.start();
+    let me = until("it starts", 60, || one.get::<bhram_rpc::Peers>("/v1/peers")?.me);
+    let (listen, seed) = (format!("0.0.0.0:{port}"), me);
+
+    let two = net.follower("two", &net.nodes[0]);
+    let (d, pass) = (two.dir.clone(), two.dir.join("passphrase"));
+    let run = ["run", "--dir", path(&d), "--passphrase-file", path(&pass), "--listen", &listen,
+        "--seed", &seed, "--stop-with-stdin"];
+    let o = bhram(&run);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success());
+    assert!(said.contains(&format!("UDP port {port} is used by another program")), "{said}");
+    // Nobody needs to reach this one: any port will do.
+    let mut args = run.to_vec();
+    args.push("--no-inbound");
+    let (mut c, stdin) = with_stdin(&args, &[], "");
+    until("it follows all the same", 60, || {
+        assert!(c.try_wait().unwrap().is_none(), "it ended");
+        (two.status()?.peers == 1).then_some(())
+    });
+    drop(stdin);
+    assert!(c.wait().unwrap().success());
+}
