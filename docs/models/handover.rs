@@ -256,8 +256,11 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
                     let x = cx || lie & 1 == 1 || before == OX || before == OXY;
                     let y = cy || lie & 2 == 2 || before == OY || before == OXY;
                     // A proof can be shown only for what was really counted.
-                    if x && certified(n, s, r, X, e, e) && before != OY { results.insert(SX); }
-                    if y && certified(n, s, r, Y, e, e) && before != OX { results.insert(SY); }
+                    // It is checked with the seal before in hand; a proof from the epoch before may also arrive late,
+                    // but only for a payment that the seal holds.
+                    let shown = |z: u8| counted(n, s, r, z, e, e, true) || ((before == OXY || before == if z == X { OX } else { OY }) && e > 0 && counted(n, s, r, z, e - 1, e - 1, true));
+                    if x && shown(X) { results.insert(SX); }
+                    if y && shown(Y) { results.insert(SY); }
                     results.insert(match (x, y) { (true, true) => OXY, (true, false) => OX, (false, true) => OY, _ => {
                         if r.promote && sx && !sy { SX } else if r.promote && sy && !sx { SY } else { FREE } } });
                 }
@@ -332,14 +335,17 @@ fn walk(label: &str, n: &Net, r: Rules, seconds: u64) {
     let mut rnd = |m: usize| { z ^= z << 13; z ^= z >> 7; z ^= z << 17; (z % m as u64) as usize };
     while t0.elapsed().as_secs() < seconds {
         let mut s = start(n);
+        let mut path: Vec<String> = vec![];
         let lazy = rnd(4); // some runs hold back reports and seals longer
         loop {
-            if let Some(f) = fault(n, &s, &r) { println!("{label}: FAULT in run {runs}, {f}"); return; }
+            if let Some(f) = fault(n, &s, &r) { println!("{label}: FAULT in run {runs}, {f}"); for w in &path { println!("      {w}"); } return; }
             steps(n, &s, &r, &mut out);
             if out.is_empty() { break; }
             let mut c = rnd(out.len());
             for _ in 0..lazy { if out[c].0.contains("report") || out[c].0.contains("seal") { c = rnd(out.len()); } }
-            s = out.swap_remove(c).1;
+            let (what, next) = out.swap_remove(c);
+            path.push(what);
+            s = next;
         }
         runs += 1;
         finals += (0..E).any(|e| is_final(n, &s, &r, X, e) || is_final(n, &s, &r, Y, e)) as u64;
