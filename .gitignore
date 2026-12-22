@@ -6,3 +6,4 @@ dist/
 *.sqlite*
 .env*
 /data/
+__pycache__/
