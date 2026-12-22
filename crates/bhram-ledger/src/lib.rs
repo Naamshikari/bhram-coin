@@ -26,8 +26,8 @@ mod transactions;
 pub mod validators;
 
 pub use error::{Error, Result};
-pub use genesis::{Genesis, GenesisValidator};
-pub use light::{ModuleProof, NoteProof};
+pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
+pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
 pub use state::{
     EpochSummary, Ledger, Payout, PayoutReason, Receipt, StakeInfo, Supply, TxReceipt,
