@@ -6,6 +6,8 @@ use iroh::endpoint::{
     presets, Connection, IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, VarInt,
 };
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use socket2::{Domain, Socket, Type};
+use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -34,6 +36,54 @@ fn settings() -> QuicTransportConfig {
     b.build()
 }
 
+/// Can this port be opened? IPv6 alone, as the endpoint does it, so that
+/// the same port number on IPv4 is no obstacle.
+fn probe(a: SocketAddr) -> io::Result<()> {
+    let s = Socket::new(Domain::for_address(a), Type::DGRAM, None)?;
+    if a.is_ipv6() {
+        s.set_only_v6(true)?;
+    }
+    s.bind(&a.into())
+}
+
+/// Which of the wanted addresses to open. A computer without IPv6 (or
+/// without IPv4) uses what it has. A port taken by another program is
+/// an error, unless nobody is meant to connect here anyway: then any
+/// free port will do.
+fn usable(
+    listen: &[SocketAddr],
+    outbound_only: bool,
+    probe: impl Fn(SocketAddr) -> io::Result<()>,
+) -> Result<Vec<SocketAddr>, NetError> {
+    let mut out = Vec::new();
+    let mut why = String::new();
+    for &a in listen {
+        match probe(a) {
+            Ok(()) => out.push(a),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                let any = SocketAddr::new(a.ip(), 0);
+                if !outbound_only || probe(any).is_err() {
+                    return Err(NetError::PortInUse(a));
+                }
+                tracing::info!(port = a.port(), "port in use, using a free one: this node only connects out");
+                out.push(any);
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(NetError::Bind(format!("{a}: {e}")));
+            }
+            Err(e) => {
+                let family = if a.is_ipv6() { "IPv6" } else { "IPv4" };
+                tracing::info!(address = %a, error = %e, "going on without this {family} address");
+                why = format!("{why} {a}: {e}.");
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(NetError::Bind(format!("none of the addresses can be used.{why}")));
+    }
+    Ok(out)
+}
+
 pub struct Quic {
     pub endpoint: Endpoint,
     alpn: Vec<u8>,
@@ -46,6 +96,7 @@ impl Quic {
         alpn: Vec<u8>,
         listen: &[SocketAddr],
         relays: &Relays,
+        outbound_only: bool,
     ) -> Result<Self, NetError> {
         let mode = match relays {
             Relays::Off => RelayMode::Disabled,
@@ -60,8 +111,8 @@ impl Quic {
             .transport_config(settings());
         if !listen.is_empty() {
             b = b.clear_ip_transports();
-            for a in listen {
-                b = b.bind_addr(*a).map_err(|e| NetError::Bind(e.to_string()))?;
+            for a in usable(listen, outbound_only, probe)? {
+                b = b.bind_addr(a).map_err(|e| NetError::Bind(e.to_string()))?;
             }
         }
         let endpoint = b.bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
@@ -183,5 +234,45 @@ impl Knock for Incoming {
             let c = Incoming::accept(*self).ok()?.await.ok()?;
             Some(Arc::new(c) as Arc<dyn Link>)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn at(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_missing_family_is_skipped() {
+        let both = [at("0.0.0.0:8644"), at("[::]:8644")];
+        // What Linux says without IPv6: EAFNOSUPPORT or EADDRNOTAVAIL.
+        for code in [97, 99] {
+            let no6 = |a: SocketAddr| match a.is_ipv6() {
+                true => Err(io::Error::from_raw_os_error(code)),
+                false => Ok(()),
+            };
+            assert_eq!(usable(&both, false, no6).unwrap(), both[..1]);
+            let no4 = |a: SocketAddr| match a.is_ipv4() {
+                true => Err(io::Error::from_raw_os_error(code)),
+                false => Ok(()),
+            };
+            assert_eq!(usable(&both, false, no4).unwrap(), both[1..]);
+            let none = |_| Err(io::Error::from_raw_os_error(code));
+            let e = usable(&both, true, none).unwrap_err().to_string();
+            assert!(e.contains("0.0.0.0:8644") && e.contains("[::]:8644"), "{e}");
+        }
+        assert_eq!(usable(&both, false, |_| Ok(())).unwrap(), both);
+    }
+
+    #[test]
+    fn a_taken_port_is_named_unless_nobody_needs_it() {
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let a = held.local_addr().unwrap();
+        let e = usable(&[a], false, probe).unwrap_err();
+        assert!(matches!(e, NetError::PortInUse(p) if p == a));
+        assert!(e.to_string().contains(&a.port().to_string()), "{e}");
+        assert_eq!(usable(&[a], true, probe).unwrap(), [at("127.0.0.1:0")]);
     }
 }

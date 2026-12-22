@@ -4,6 +4,7 @@
 mod api;
 mod app;
 mod bonding;
+mod check;
 mod client;
 mod config;
 mod core;
@@ -180,6 +181,10 @@ enum Cmd {
         /// Make the folders and stop; start the nodes yourself.
         #[arg(long)]
         prepare: bool,
+        /// Test a network of seven: pay, kill two, kill three, bring
+        /// them back, let a new node join. Ends with PASSED or FAILED.
+        #[arg(long, conflicts_with_all = ["prepare", "nodes"])]
+        check: bool,
     },
     /// Print a service file that starts the node with the computer.
     Service { kind: ServiceKind },
@@ -368,10 +373,17 @@ fn run(cli: Cli) -> Res {
                 },
         } => new_genesis(&cards, epoch_seconds, &out),
         Cmd::Devnet {
+            epoch,
+            port,
+            check: true,
+            ..
+        } => check::run(&dir.join(format!("check-{}", api::now_ms())), epoch, port),
+        Cmd::Devnet {
             nodes,
             epoch,
             port,
             prepare,
+            check: false,
         } => devnet::run(&dir, nodes, epoch, port, prepare),
         Cmd::Service { kind } => service(&dir, kind),
     }
@@ -436,7 +448,8 @@ fn start_log(cfg: &Config) -> Res {
     use tracing_subscriber::EnvFilter;
     let filter = std::env::var("BHRAM_LOG").unwrap_or_else(|_| {
         format!(
-            "{},iroh=warn,iroh_relay=warn,noq=warn,noq_proto=warn,noq_udp=error,netwatch=warn,\
+            "{},arc_malachitebft_core_consensus=warn,arc_malachitebft_core_driver=warn,\
+             arc_malachitebft_core_votekeeper=warn,iroh=warn,iroh_relay=warn,noq=warn,noq_proto=warn,noq_udp=error,netwatch=warn,\
              portmapper=warn,swarm_discovery=error,hickory=error,zbus=warn",
             cfg.log.level
         )

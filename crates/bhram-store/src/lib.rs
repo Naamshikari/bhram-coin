@@ -537,7 +537,11 @@ impl Store {
             None => Bound::Included(from.as_slice()),
         };
         let mut out = Vec::new();
+<<<<<<< HEAD
         for row in t.range((start, Bound::Unbounded))?.take(limit) {
+=======
+        for row in t.range((start, Bound::<&[u8]>::Unbounded))?.take(limit) {
+>>>>>>> nodes
             let (k, v) = row?;
             let Some(k) = k.value().strip_prefix(prefix) else {
                 break;

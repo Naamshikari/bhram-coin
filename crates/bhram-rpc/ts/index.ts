@@ -155,7 +155,59 @@ state_root: string,
  * Canonical bytes, as hex.
  */
 raw: string, };
-export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, insurance: Micro, 
+
+/**
+ * One record of a ledger module, proved against the state root in
+ * the header of block `height`. Check that block's commit first.
+ */
+export type ModuleProof = { height: number, 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
+
+/**
+ * That the chain contains a block of a finished epoch, proved
+ * against the state root in the header of block `height`.
+ */
+export type BlockProof = { height: number, 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
+
+/**
+ * What a wallet has registered for offline cash. Ids as hex.
+ */
+export type OfflineAccount = { account: string, devices: Array<string>, 
+/**
+ * Newest first.
+ */
+lots: Array<string>, 
+/**
+ * There are more than fit in one answer.
+ */
+more: boolean, };
+
+/**
+ * A wallet or phone that was proved to have copied a note.
+ */
+export type OfflineFlag = { 
+/**
+ * Key of the ledger record that says so; prove it with
+ * `/v1/module/2/record/{key}/proof`.
+ */
+key: string, who: string, };
+
+/**
+ * In key order.
+ */
+export type OfflineFlags = { flags: Array<OfflineFlag>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */

@@ -17,6 +17,7 @@ mod error;
 pub mod genesis;
 pub mod light;
 pub mod module;
+pub mod outside;
 pub mod params;
 pub mod seats;
 mod snapshot;

@@ -43,6 +43,51 @@ pub enum Msg {
         nonce: [u8; 32],
     },
     ProbeReply(ProbeReply),
+    /// "I stand in this round and do not vote in it."
+    Here(Here),
+    /// To a validator that asks: a vote of its own, from a node that has
+    /// no voice itself. The signature in it is proof enough.
+    Yours(Vote),
+}
+
+/// A validator that must not vote yet says where it stands, so the
+/// others need not wait for its vote to go on to the next round. Not a
+/// vote: it supports nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    pub height: u64,
+    pub round: u32,
+    pub validator: OwnerCommit,
+    pub sig: HybridSig,
+}
+impl Here {
+    pub fn digest(genesis: &GenesisHash, height: u64, round: u32) -> [u8; 32] {
+        tagged_hash(
+            "standing-here",
+            &[&genesis.0, &height.to_le_bytes(), &round.to_le_bytes()],
+        )
+    }
+}
+
+/// Something a validator signed in a round: it stood there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trace {
+    Vote(Vote),
+    Here(Here),
+}
+impl Trace {
+    pub fn who(&self) -> OwnerCommit {
+        match self {
+            Trace::Vote(v) => v.validator,
+            Trace::Here(h) => h.validator,
+        }
+    }
+    pub fn at(&self) -> (u64, u32) {
+        match self {
+            Trace::Vote(v) => (v.height, v.round),
+            Trace::Here(h) => (h.height, h.round),
+        }
+    }
 }
 
 /// Votes of one height, at most one per validator.
@@ -53,10 +98,16 @@ pub struct Votes(pub Vec<Vote>);
 pub struct ProbeReply {
     pub nonce: [u8; 32],
     pub from: OwnerCommit,
+    /// Its last final block.
     pub height: u64,
+    /// The highest round it ever signed anything in at the next height,
+    /// from its own log.
+    pub round: Option<u32>,
     /// The latest vote of the asking validator this node has seen.
     pub seen: Option<Vote>,
     pub sig: HybridSig,
+    /// For a round above 0: what others signed that let it get there.
+    pub proof: Vec<Trace>,
 }
 impl ProbeReply {
     pub fn digest(
@@ -64,9 +115,11 @@ impl ProbeReply {
         nonce: &[u8; 32],
         asker: &OwnerCommit,
         height: u64,
+        round: Option<u32>,
         seen: &Option<Vote>,
     ) -> [u8; 32] {
         let mut s = Vec::new();
+        put_option(&mut s, &round);
         put_option(&mut s, seen);
         tagged_hash(
             "probe-reply",
@@ -90,6 +143,50 @@ impl Decode for Final {
             return Err(CoreError::Rule("commit is for another block"));
         }
         Ok(Self(Arc::new(b), c))
+    }
+}
+
+impl Encode for Here {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.height.encode(o);
+        self.round.encode(o);
+        self.validator.encode(o);
+        self.sig.encode(o);
+    }
+}
+impl Decode for Here {
+    const MAX_BYTES: usize = 44 + HybridSig::BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            height: r.u64()?,
+            round: r.u32()?,
+            validator: Decode::decode(r)?,
+            sig: Decode::decode(r)?,
+        })
+    }
+}
+impl Encode for Trace {
+    fn encode(&self, o: &mut Vec<u8>) {
+        match self {
+            Trace::Vote(v) => {
+                o.push(0);
+                v.encode(o);
+            }
+            Trace::Here(h) => {
+                o.push(1);
+                h.encode(o);
+            }
+        }
+    }
+}
+impl Decode for Trace {
+    const MAX_BYTES: usize = 1 + Vote::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.u8()? {
+            0 => Trace::Vote(Decode::decode(r)?),
+            1 => Trace::Here(Decode::decode(r)?),
+            _ => return Err(CoreError::Invalid("trace")),
+        })
     }
 }
 
@@ -149,8 +246,18 @@ impl Encode for Msg {
                 o.extend_from_slice(&p.nonce);
                 p.from.encode(o);
                 p.height.encode(o);
+                put_option(o, &p.round);
                 put_option(o, &p.seen);
                 p.sig.encode(o);
+                put_list(o, &p.proof);
+            }
+            Msg::Here(h) => {
+                o.push(8);
+                h.encode(o);
+            }
+            Msg::Yours(v) => {
+                o.push(9);
+                v.encode(o);
             }
         }
     }
@@ -198,9 +305,13 @@ impl Decode for Msg {
                 nonce: r.array()?,
                 from: Decode::decode(r)?,
                 height: r.u64()?,
+                round: r.option()?,
                 seen: r.option()?,
                 sig: Decode::decode(r)?,
+                proof: r.list(MAX_VALIDATORS, "proof")?,
             }),
+            8 => Msg::Here(Decode::decode(r)?),
+            9 => Msg::Yours(Decode::decode(r)?),
             _ => return Err(CoreError::Invalid("message kind")),
         })
     }

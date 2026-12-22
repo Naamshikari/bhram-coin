@@ -99,19 +99,30 @@ fn seven_validators_through_good_and_bad_days() {
         (s.epoch >= 1 && s.health == Health::Ok).then_some(s)
     });
     // A block of the finished epoch, proved under the newest state root.
-    let p: bhram_rpc::BlockProof = net.nodes[1].get("/v1/block/1/proof").unwrap();
+    let p: bhram_rpc::BlockProof =
+        until("the proof", 30, || net.nodes[1].get("/v1/block/1/proof"));
     let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
         &hex::decode(&p.raw).unwrap()).unwrap();
     let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
-    assert!(supply.balanced && supply.issued.0 > 100_000_000, "{supply:?} {s:?}");
+    // Nobody has bonded yet, so the epoch issues nothing.
+    assert!(supply.balanced && supply.issued.0 == 100_000_000, "{supply:?} {s:?}");
     for n in &net.nodes {
         for v in n.get::<bhram_rpc::Validators>("/v1/validators").unwrap().validators {
             assert!(!v.banned, "an honest validator was punished");
         }
     }
+}
+
+/// The check people can run themselves.
+#[test]
+fn the_built_in_check_passes() {
+    let d = tempfile::tempdir().unwrap();
+    let port = common::free_base(9).to_string();
+    let said = ok(&["devnet", "--check", "--dir", path(d.path()), "--port", &port]);
+    assert!(said.contains("PASSED"), "{said}");
 }
 
 /// The owner's words, the command line, and a new validator joining.
@@ -153,6 +164,14 @@ fn bonding_from_the_command_line() {
         .unwrap();
     assert!(p.positions.iter().any(|p| p.kind == PositionKind::Bond && p.amount.0 >= 1_000_000_000));
     assert_eq!(p.faucet_turns, 10);
+    // Earnings follow, and the address history shows them.
+    let path = format!("/v1/address/{}/history", owner.address());
+    until("the first reward", 300, || {
+        let h: bhram_rpc::History = net.nodes[3].get(&path)?;
+        h.items.iter().any(|i| i.kind == bhram_rpc::HistoryKind::VoteReward).then_some(())
+    });
+    let supply: bhram_rpc::Supply = net.nodes[3].get("/v1/supply").unwrap();
+    assert!(supply.balanced && supply.issued.0 > 1_100_000_000, "{supply:?}");
 }
 
 fn with_stdin(args: &[&str], env: &[(&str, &str)], stdin: &str) -> (std::process::Child, std::process::ChildStdin) {
@@ -226,4 +245,43 @@ fn driven_by_another_program() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(code.success());
+}
+
+/// The settings a new folder gets, on this computer as it is: with or
+/// without IPv6. Then a second node that wants the same port.
+#[test]
+fn default_addresses_and_a_taken_port() {
+    let mut net = Net::new(1, 60);
+    let one = &mut net.nodes[0];
+    let port = one.api + 1000;
+    let conf = one.dir.join("config.toml");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let both = text.replace(
+        &format!("\"127.0.0.1:{port}\""),
+        &format!("\"0.0.0.0:{port}\", \"[::]:{port}\""),
+    );
+    assert_ne!(both, text);
+    std::fs::write(&conf, both).unwrap();
+    one.start();
+    let me = until("it starts", 60, || one.get::<bhram_rpc::Peers>("/v1/peers")?.me);
+    let (listen, seed) = (format!("0.0.0.0:{port}"), me);
+
+    let two = net.follower("two", &net.nodes[0]);
+    let (d, pass) = (two.dir.clone(), two.dir.join("passphrase"));
+    let run = ["run", "--dir", path(&d), "--passphrase-file", path(&pass), "--listen", &listen,
+        "--seed", &seed, "--stop-with-stdin"];
+    let o = bhram(&run);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success());
+    assert!(said.contains(&format!("UDP port {port} is used by another program")), "{said}");
+    // Nobody needs to reach this one: any port will do.
+    let mut args = run.to_vec();
+    args.push("--no-inbound");
+    let (mut c, stdin) = with_stdin(&args, &[], "");
+    until("it follows all the same", 60, || {
+        assert!(c.try_wait().unwrap().is_none(), "it ended");
+        (two.status()?.peers == 1).then_some(())
+    });
+    drop(stdin);
+    assert!(c.wait().unwrap().success());
 }
