@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--part:head title="BHRAM: cash that needs no owner" about="Electronic cash with a fixed supply of 369,000,000. Every computer that runs it checks every payment. Test network, no value."-->
+</head>
+<body class="home">
+<!--part:header-->
+<main id="main">
+  <section class="hero">
+    <div class="say">
+      <h1>Cash that needs no owner.</h1>
+      <p class="lede">BHRAM is electronic cash that passes from one person to another. Every computer that runs it keeps the same history and checks every payment, so there is no company in the middle to trust.</p>
+      <div class="acts"><a class="btn" href="/run/">Get the app</a><a class="quiet" href="/wallet/">Open the web wallet</a></div>
+      <p class="status"><i class="dot"></i>{{networkLine}}</p>
+    </div>
+    <figure class="coin">
+      <div class="ring" id="ring" aria-hidden="true"></div>
+      <img src="/coin.webp" srcset="/coin-460.webp 460w, /coin.webp 900w" sizes="(max-width: 860px) 112vw, 58vw" width="900" height="900" alt="The BHRAM coin: a hooded figure holding a trident, face in shadow." fetchpriority="high">
+      <figcaption id="ring-note">369 marks around the coin, one for each million that can ever exist.</figcaption>
+    </figure>
+  </section>
+
+  <section class="band" aria-labelledby="fixed">
+    <h2 id="fixed">What cannot change</h2>
+    <dl class="facts">
+      <div><dt>Supply</dt><dd>There can never be more than 369,000,000 coins. New ones appear at 3.69% a year of what is left, so the flow keeps getting smaller.</dd></div>
+      <div><dt>No head start</dt><dd>No coins were set aside for a founder. No key can create coins, freeze a wallet or pause the network.</dd></div>
+      <div><dt>Fees</dt><dd>Half of every fee is destroyed. 40% goes to the computers that approve payments and 10% to an insurance pool.</dd></div>
+      <div><dt>Two signatures</dt><dd>Every payment is signed twice, with Ed25519 and with ML-DSA-65, which is built to withstand quantum computers. Both have to be right.</dd></div>
+    </dl>
+  </section>
+
+  <section class="band" aria-labelledby="settle">
+    <h2 id="settle">A payment is final, or it has not happened</h2>
+    <div>
+      <p class="big">Validators vote on every block. With seven of them, five must agree. From that moment nobody can take the payment back, not even them.</p>
+      <div class="votes" id="votes" role="img" aria-label="Seven validators, five have voted yes: enough for a final payment."><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i></i><i></i></div>
+      <dl class="states">
+        <div><dt>Draft</dt><dd>You are still looking at it. Nothing has been sent.</dd></div>
+        <div><dt>Pending</dt><dd>Sent, no answer yet. The wallet repeats the same signed payment, so waiting can never make you pay twice.</dd></div>
+        <div><dt>Final</dt><dd>Enough validators signed. It is done.</dd></div>
+        <div><dt>Refused</dt><dd>The network said no and says why. Your coins did not move.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="ways">
+    <h2 id="ways">Ways to use it</h2>
+    <div class="ways">
+      <a href="/run/"><strong>Desktop app</strong><span>Wallet and full node in one program. It checks everything itself and is the safest place for your coins.</span></a>
+      <a href="/wallet/"><strong>Web wallet</strong><span>Nothing to install. You trust the site that sends you the page, so keep only small amounts here.</span></a>
+      <a href="/network/"><strong>Network page</strong><span>Look up any block, payment or address through a node you choose.</span></a>
+    </div>
+  </section>
+
+  <section class="band last" aria-labelledby="plain">
+    <h2 id="plain">Plainly</h2>
+    <div class="prose">
+      <p>This is a test network. The coins are worth nothing and may be wiped. Nobody outside the project has reviewed the code yet. Amounts and addresses are public, so this is not private cash.</p>
+      <p>There is no BHRAM token on any other chain and nothing to buy. If someone offers you one, it is a scam.</p>
+      <p><a href="/limits/">Everything that does not work yet</a></p>
+    </div>
+  </section>
+</main>
+<!--part:footer-->
+<script type="module" src="/src/site/home.ts"></script>
+</body>
+</html>

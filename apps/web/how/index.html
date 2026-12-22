@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--part:head title="How BHRAM works" about="Notes, blocks, votes, bonds and supply, explained without jargon."-->
+</head>
+<body>
+<!--part:header-->
+<main id="main" class="doc">
+  <header class="page"><h1>How it works</h1><p class="lede">One program, run by anyone who wants to. All copies talk to each other and all of them keep the same record.</p></header>
+
+  <section class="band"><h2>Your coins are notes</h2><div class="prose">
+    <p>A balance here is a set of notes, like the notes in a purse. Each note has a value and names the keys that may spend it. When you pay, your wallet hands in one or more notes and the network writes new ones: one for the other person, one with your change.</p>
+    <p>A note can be spent once. Every node remembers which notes are gone, so a copy is worthless.</p>
+    <p>Your keys come from 24 words. The words are made on your own device. Whoever has them has the coins, and nobody can give them back to you if they are lost.</p>
+  </div></section>
+
+  <section class="band"><h2>Blocks and votes</h2><div class="prose">
+    <p>Payments are collected into blocks. A group of validators votes on each block, and a block counts once more than two thirds of them have signed it. With seven validators that is five. There is no waiting for confirmations: a block with enough votes is final.</p>
+    <p>If too few validators can be reached, the network stops making blocks instead of guessing. It continues when they are back.</p>
+    <p>There can be 1 to 100 validators. Anyone can become one by locking a bond. The set changes only at fixed points, called epochs.</p>
+  </div></section>
+
+  <section class="band"><h2>Cheating costs the bond</h2><div class="prose">
+    <p>A validator that signs two different blocks for the same place leaves proof behind. Any node can submit that proof, and the validator loses its bond.</p>
+    <p>Ordinary balances are never touched. There is no way to take coins from someone who is not a validator.</p>
+  </div></section>
+
+  <section class="band"><h2>Where new coins come from</h2><div class="prose">
+    <p>The limit is 369,000,000 coins. Each year 3.69% of the coins that do not exist yet may be created. As the rest shrinks, so does the amount.</p>
+    <p>Of each epoch's coins, 80% goes to validators for the votes they signed. 20% goes to people who stake and whose node answers a small test about the stored history once per epoch.</p>
+    <p>While there are fewer than seven validators, at most a tenth of that is paid out. The rest is not created. This keeps a small early group from earning everything.</p>
+  </div></section>
+
+  <section class="band"><h2>Notes with a condition</h2><div class="prose">
+    <p>A note can carry one of four simple rules. The network checks the rule, not a person.</p>
+    <dl class="states wide">
+      <div><dt>Not before a date</dt><dd>The note can be spent only after the time you set.</dd></div>
+      <div><dt>With a secret</dt><dd>The receiver needs a secret to take it. If the time runs out, it goes back to you.</dd></div>
+      <div><dt>Several keys</dt><dd>For example two of three people must sign.</dd></div>
+      <div><dt>An allowance</dt><dd>Up to a set amount per period. What is left stays locked under the same rule.</dd></div>
+    </dl>
+  </div></section>
+
+  <section class="band last"><h2>Not part of this version</h2><div class="prose">
+    <p>Private payments, payments without internet and spending limits for software agents are designed but switched off. The network refuses them. They stay off until people outside the project have checked them.</p>
+    <p><a href="/limits/">The full list of limits</a></p>
+  </div></section>
+</main>
+<!--part:footer-->
+<script type="module" src="/src/site/site.ts"></script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--part:head title="Get BHRAM for Windows, macOS and Linux" about="Downloads with checksums, how to check them, and how to help run the network."-->
+</head>
+<body>
+<!--part:header-->
+<main id="main" class="doc">
+  <header class="page"><h1>Get the app</h1><p class="lede">One program holds the wallet and a full node. It checks the whole history on your own computer and does not ask any website whether a payment is real.</p><p class="release">{{releaseLine}}</p></header>
+  {{downloads}}
+
+  <section class="band"><h2>Check what you downloaded</h2><div class="prose">
+    <p>Every file is listed with its SHA-256 checksum. Work out the checksum of your copy and compare it with the one above. If they differ, delete the file.</p>
+    <dl class="cmds">
+      <div><dt>Windows, in PowerShell</dt><dd><code>Get-FileHash .\the-file.exe</code></dd></div>
+      <div><dt>macOS, in Terminal</dt><dd><code>shasum -a 256 the-file.dmg</code></dd></div>
+      <div><dt>Linux</dt><dd><code>sha256sum the-file.AppImage</code></dd></div>
+    </dl>
+    <p>A checksum shows that your copy is the one listed here. It does not show that this page is honest. {{source}}</p>
+  </div></section>
+
+  <section class="band"><h2>Help run the network</h2><div class="prose">
+    <ol class="steps">
+      <li><strong>Install the app and open it.</strong> It looks for other computers and copies the history from them. It checks every block itself.</li>
+      <li><strong>Leave it on.</strong> While it runs, it passes payments and blocks to others. You need no permission and no fixed address.</li>
+      <li><strong>Stake, if you want to.</strong> Staked coins are locked. Once per epoch your node proves it still has the history and earns a share.</li>
+      <li><strong>Become a validator, if you can stay online.</strong> You lock a bond and sign blocks. Signing two different blocks for the same place costs you the bond.</li>
+    </ol>
+  </div></section>
+
+  <section class="band"><h2>On a server</h2><div class="prose">
+    <p>The same download contains a command line program called <code>bhram</code>. Start with <code>bhram --help</code>.</p>
+    <p>A node answers questions on <code>http://127.0.0.1:8645</code>, only for its own computer unless you open it up. The <a href="/network/">network page</a> and the <a href="/wallet/">web wallet</a> on this site can use that address.</p>
+  </div></section>
+
+  <section class="band last"><h2>On a phone</h2><div class="prose">
+    <p>There is no phone app yet. You can open the web wallet on a phone and add it to the home screen: on Android choose Install app in the browser menu, on iPhone choose Share, then Add to Home Screen. The limits of a web wallet still apply.</p>
+  </div></section>
+</main>
+<!--part:footer-->
+<script type="module" src="/src/site/site.ts"></script>
+</body>
+</html>

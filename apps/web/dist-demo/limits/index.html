@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types bhram-url">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>What BHRAM cannot do yet</title>
+<meta name="description" content="Honest limits of the BHRAM test network, the desktop app and the web wallet.">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#060607">
+<link rel="icon" type="image/webp" href="/coin-96.webp">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+
+  <script type="module" src="/assets/site-he5B7Dn4.js" integrity="sha256-Ay489ZiWWVLJmzaWZ7Q9N/RcY3nOi7TicISY198krME=" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="/assets/site-B4otvd_Z.css" integrity="sha256-5xQ3an/Tq6EjeHLuXtEGfUIq0tsBviGrmqAt5BBs6xc=" crossorigin="anonymous">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="mark" href="/" aria-label="BHRAM, home"><img src="/coin-96.webp" alt="" width="32" height="32"><span>BHRAM</span></a>
+  <nav aria-label="Main">
+    <button type="button" class="menu" aria-expanded="false" aria-controls="links">Menu</button>
+    <div id="links" class="links">
+      <a href="/how/" data-nav>How it works</a>
+      <a href="/run/" data-nav>Get the app</a>
+      <a href="/network/" data-nav>Network</a>
+      <a href="/limits/" aria-current="page" data-nav>Limits</a>
+      <a href="/wallet/" data-nav class="to-wallet">Web wallet</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main" class="doc">
+  <header class="page"><h1>Limits</h1><p class="lede">What is missing, weak or unproven today. If you find something that belongs here and is not listed, it should be.</p></header>
+  <section class="band"><h2>The network</h2><dl class="facts">
+    <div><dt>No value</dt><dd>These are test coins. They cannot be bought or sold, and the network may be restarted from zero.</dd></div>
+    <div><dt>No outside review</dt><dd>Nobody independent has checked the design or the code. The project's own tests can miss the project's own mistakes.</dd></div>
+    <div><dt>Few validators</dt><dd>A new network starts with very few validators. While one person runs most of them, that person could stop the network. The network page shows how many there are.</dd></div>
+    <div><dt>Not private</dt><dd>Amounts, addresses and times are public for good. If someone links an address to you, they can see its whole history.</dd></div>
+    <div><dt>Quantum safety is half the story</dt><dd>The second signature is meant to survive quantum computers. That covers who may spend coins. It is new mathematics and could still turn out weaker than expected, which is why the first signature is there too.</dd></div>
+  </dl></section>
+  <section class="band"><h2>The web wallet</h2><dl class="facts">
+    <div><dt>You trust this page</dt><dd>A web page is sent again each time you open it. Whoever controls the site could send a changed page that steals your words. The page locks its own files once you have used it, but that does not protect a first visit.</dd></div>
+    <div><dt>You trust the node</dt><dd>The web wallet does not check the history itself. The node you choose can hide payments from you or show old ones. It cannot spend your coins, because it never gets your keys.</dd></div>
+    <div><dt>Browsers forget</dt><dd>A browser can delete saved data, Safari after about a week without a visit. Your 24 words are the wallet. This page is not.</dd></div>
+  </dl></section>
+  <section class="band last"><h2>People</h2><dl class="facts">
+    <div><dt>There is no support team</dt><dd>Nobody from BHRAM will write to you first. Anyone who asks for your 24 words or your password is stealing.</dd></div>
+    <div><dt>No token elsewhere</dt><dd>BHRAM does not exist on Ethereum, Solana or any other chain. Anything sold under the name is a fake.</dd></div>
+    <div><dt>Lost words stay lost</dt><dd>There is no reset, no back door and no one to ask. That is the price of having no owner.</dd></div>
+  </dl></section>
+</main>
+<footer class="end">
+  <p class="status"><i class="dot"></i>Test network, not open yet. Coins will have no value. No outside review yet.</p>
+  <nav aria-label="More">
+    <a href="/how/">How it works</a><a href="/run/">Get the app</a><a href="/network/">Network</a><a href="/limits/">Limits</a><a href="/terms/">Terms and privacy</a>
+  </nav>
+</footer>
+
+</body>
+</html>

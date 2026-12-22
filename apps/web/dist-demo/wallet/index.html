@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types bhram-url">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BHRAM web wallet</title>
+<meta name="description" content="Hold test coins in your browser. For small amounts only.">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#060607">
+<link rel="icon" type="image/webp" href="/coin-96.webp">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+
+  <script type="module" src="/assets/site-he5B7Dn4.js" integrity="sha256-Ay489ZiWWVLJmzaWZ7Q9N/RcY3nOi7TicISY198krME=" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="/assets/site-B4otvd_Z.css" integrity="sha256-5xQ3an/Tq6EjeHLuXtEGfUIq0tsBviGrmqAt5BBs6xc=" crossorigin="anonymous">
+</head>
+<body class="in-wallet">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="mark" href="/" aria-label="BHRAM, home"><img src="/coin-96.webp" alt="" width="32" height="32"><span>BHRAM</span></a>
+  <nav aria-label="Main">
+    <button type="button" class="menu" aria-expanded="false" aria-controls="links">Menu</button>
+    <div id="links" class="links">
+      <a href="/how/" data-nav>How it works</a>
+      <a href="/run/" data-nav>Get the app</a>
+      <a href="/network/" data-nav>Network</a>
+      <a href="/limits/" data-nav>Limits</a>
+      <a href="/wallet/" aria-current="page" data-nav class="to-wallet">Web wallet</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+  <noscript><div class="w"><h1>Web wallet</h1><p class="lede">The wallet runs in your browser and needs JavaScript.</p></div></noscript>
+  <div id="wallet"></div>
+</main>
+</body>
+</html>
