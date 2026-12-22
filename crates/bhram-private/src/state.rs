@@ -174,7 +174,7 @@ impl Checked<'_> {
     /// The expensive part.
     pub fn verify(self) -> Result<Verified, PoolError> {
         let statement = body::statement(self.tx, &self.body, &self.moves);
-        proof::verify(&statement, &self.body.proof)?;
+        proof::verify(&statement, &body::proof(self.tx)?)?;
         Ok(Verified {
             payment: Compact::of(&self.body),
             moves: self.moves,
