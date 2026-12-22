@@ -186,7 +186,11 @@ impl Module for Programs {
             return no("a program transaction spends at least one BHRAM note");
         }
         let (units, fee, deposit) = match kind {
-            PUBLISH => (publish_units(body.len()), publish_fee(body.len()), Amount::ZERO),
+            PUBLISH => (
+                publish_units(body.len()),
+                publish_fee(body.len()),
+                Amount::ZERO,
+            ),
             RUN => {
                 let run = Run::from_bytes(body)?;
                 let p = price(view.store(), &run)?;
@@ -363,10 +367,7 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
 
 fn upgrade(cx: &mut Cx<'_>, u: &Upgrade) -> Result<()> {
     let now = cx.time_ms();
-    let mut c: Contract = cx
-        .store()
-        .read(&u.instance)?
-        .ok_or(Error::UnknownRecord)?;
+    let mut c: Contract = cx.store().read(&u.instance)?.ok_or(Error::UnknownRecord)?;
     let old = load(cx.store(), &c.package)?;
     let Some(path) = &old.upgrade else {
         return no("this contract can never change");
