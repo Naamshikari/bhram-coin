@@ -149,3 +149,33 @@ Verdict: sound as a replacement. The element for h is unique given the committed
 ### Not judged here
 - Malachite 0.9's state machine and our use of it: a BFT specialist, ideally against the Tendermint TLA+ model.
 - Real networks and disks, and runs of days (the simulator's stated limits).
+
+---
+
+## 4. Island note (`island` db42d47)
+
+**Skipped as instructed:** docs/ISLAND.md does not exist on the branch, committed or not (checked about 04:00). Only research note B (docs/research/nature.md) and an uncommitted crate `bhram-island` are there.
+
+Two pattern checks only, because of what section 2 found, on the crate as it stood:
+- **Claim theft (S1) does not recur.** `claim` pays `request.payee`, the request is bound into the challenge (`request.challenge() == c`), and a fee taken from the note needs the payee's signature. A copied claim pays the same payee.
+- **Unproven refund (S2) does not recur.** Unclaimed value goes back to `lock.owner`, an ordinary address, not to a commitment.
+
+Not reviewed: the 5-of-7 certificate logic, the fallback to the bonded note, keeper slashing and the pot. Review them when ISLAND.md exists.
+
+---
+
+## Summary for the order of work
+
+| # | Where | Kind | Damage | State |
+|---|---|---|---|---|
+| S1 | selfname claim | D+C | theft of every claimed payment | reported 22 Dec; fix before code is committed |
+| S2 | selfname refund | D+C | pool drained, once wired | reported; fix before wiring `to_pool` |
+| S3 | selfname payout | D | victims of a copy get almost nothing | reported |
+| C1 | zones | D | a zone's reserve has no stake behind it against two thirds | needs fraud proofs, or honest docs and small reserves |
+| C2 | slashing | D | equivocation shown offline goes unpunished | time-based evidence and unbonding |
+| C3 | consensus start | C | honest operator slashed after a backup restore | drop the lax path |
+| C4 | draw | D | 25% of bonds stops the chain about every 18 days | owner's decision |
+| P1 | pool | D | thin margin under older proofs | three constants |
+| S4-S7, C5, C6, P2-P4 | various | C/D | low to medium | see sections |
+
+Files: this report only. No code was changed on any branch, and no build was run.
