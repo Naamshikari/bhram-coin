@@ -64,3 +64,6 @@ Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Boun
 
 ## Ideas for later
 - AI on the network: docs/ideas/AI-SWARM.md (owner: later, not now, not to be lost)
+
+## Standing order of the owner, 22 Dec, 10:04
+"All of it complete, A to Z. Do not stop until it is done." Stages: (1) join chain, node, wallet, app, new look: BHRAM on his PC; (2) finish the parts: 1-second voting replaces draw and zone witnesses (after comparison and his yes), private second verifier wired in, compression tree, offline notes, phones, web, Tor and Nym; (3) long tests on GitHub and real internet; (4) six attack teams at the deepest effort, fixes, the same attacks again, outside look by Grok; (5) launch preparation. At most six workers at a time.
