@@ -36,7 +36,7 @@ zeroize = "1"
 
 # Password stretching, keys and proofs are far too slow without optimisation.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 3
 
 [profile.release]
 overflow-checks = true
