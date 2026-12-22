@@ -1,0 +1,41 @@
+use bhram_core::CoreError;
+use core::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    Encoding(CoreError),
+    /// Breaks a rule that needs no proof to see.
+    Rule(&'static str),
+    BadProof,
+    BadOpening,
+    /// The wallet refuses to open a note for a second challenge.
+    Reserved,
+    /// Storage failed; nothing was opened.
+    Storage,
+    Prover,
+    Unknown,
+    Flagged,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encoding(e) => write!(f, "encoding: {e:?}"),
+            Self::Rule(r) => write!(f, "{r}"),
+            Self::BadProof => write!(f, "the arming proof does not verify"),
+            Self::BadOpening => write!(f, "the opening does not fit the note"),
+            Self::Reserved => write!(f, "this note is reserved for another payee; finish there or wait for the refund"),
+            Self::Storage => write!(f, "storage failed; nothing was opened"),
+            Self::Prover => write!(f, "the prover could not finish"),
+            Self::Unknown => write!(f, "unknown record"),
+            Self::Flagged => write!(f, "the payer's bond is flagged"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<CoreError> for Error {
+    fn from(e: CoreError) -> Self {
+        Self::Encoding(e)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
