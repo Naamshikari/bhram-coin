@@ -72,17 +72,6 @@ pub fn now_ms() -> u64 {
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
 }
-/// End of the epoch the last block is in.
-fn epoch_ends(s: &Shared, l: &Ledger) -> u64 {
-    let g = &s.genesis;
-    l.time_ms()
-        .saturating_sub(g.time_ms)
-        .checked_div(g.epoch_ms)
-        .unwrap_or(0)
-        .saturating_add(1)
-        .saturating_mul(g.epoch_ms)
-        .saturating_add(g.time_ms)
-}
 
 impl NodeApi {
     fn block_at(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
@@ -398,7 +387,7 @@ impl Api for NodeApi {
         let a = address(address_)?;
         let s = &self.0;
         let l = s.ledger();
-        let ends = epoch_ends(s, &l);
+        let ends = l.epoch_ends_ms();
         // The release opens with the first block of the ready epoch.
         let when = |ready: u64| {
             let more = ready.saturating_sub(l.epoch().saturating_add(1));
@@ -466,6 +455,22 @@ impl Api for NodeApi {
             id: NoteId(id).to_string(),
             height: l.height(),
             state_root: l.state_root().to_string(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn block_proof(&self, height: u64) -> ApiResult<BlockProof> {
+        let l = self.0.ledger();
+        let e = l
+            .epoch_of(height)
+            .ok_or(ApiError::NotFound("block of a finished epoch"))?;
+        let hashes = self.0.store.hashes(e.first_height, e.blocks).map_err(broken)?;
+        let hashes: Vec<_> = hashes.into_iter().map(BlockHash).collect();
+        let p = l
+            .prove_block(height, &hashes)
+            .ok_or_else(|| broken("stored block hashes do not give the epoch's root"))?;
+        Ok(BlockProof {
+            height: l.height(),
             raw: hex::encode(p.to_bytes()),
         })
     }
@@ -560,7 +565,7 @@ impl Api for NodeApi {
         Ok(Epoch {
             height: l.height(),
             epoch: l.epoch(),
-            ends_ms: epoch_ends(&self.0, &l),
+            ends_ms: l.epoch_ends_ms(),
             length_ms: self.0.genesis.epoch_ms,
             stakes: u32::try_from(live.clone().count()).unwrap_or(u32::MAX),
             staked: Micro(live.fold(0, |t: u64, s| t.saturating_add(s.amount))),

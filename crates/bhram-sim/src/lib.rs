@@ -13,6 +13,8 @@ pub use world::{run, Failure, Plan, Report, Step};
 #[derive(Clone)]
 pub struct Rng(pub u64);
 impl Rng {
+    // Not an iterator: it never ends.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;

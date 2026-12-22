@@ -253,6 +253,14 @@ api! {
         pub raw: String,
     }
 
+    /// That the chain contains a block of a finished epoch, proved
+    /// against the state root in the header of block `height`.
+    pub struct BlockProof {
+        pub height: u64,
+        /// Canonical bytes, as hex.
+        pub raw: String,
+    }
+
     /// What a wallet has registered for offline cash. Ids as hex.
     pub struct OfflineAccount {
         pub account: String,
@@ -381,7 +389,7 @@ pub fn typescript() -> String {
     emit!(
         TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
-        PositionKind, Position, Duty, Positions, NoteProof, ModuleProof,
+        PositionKind, Position, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
     );

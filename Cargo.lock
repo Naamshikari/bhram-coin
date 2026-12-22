@@ -755,6 +755,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-zones"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+]
+
+[[package]]
 name = "bip39"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

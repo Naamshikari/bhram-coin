@@ -33,6 +33,8 @@ pub struct EpochRecord {
     pub blocks: u64,
     /// Merkle root over `BlockHeader::body` of the epoch's blocks.
     pub root: Hash32,
+    /// Merkle root over the blocks' own hashes, see [`crate::BlockProof`].
+    pub hashes: Hash32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,9 +131,9 @@ pub(crate) fn epoch_root(bodies: &[Hash32]) -> Hash32 {
 }
 
 impl EpochRecord {
-    /// Running commitment over all closed epochs.
-    pub(crate) fn chain(&self, before: &Hash32) -> Hash32 {
-        Hash32(tagged_hash("epochs", &[&before.0, &self.to_bytes()]))
+    /// Its key in the ledger's table of epochs.
+    pub(crate) fn key(&self) -> Hash32 {
+        Hash32(tagged_hash("epoch-record", &[&self.epoch.to_le_bytes()]))
     }
 }
 impl Encode for EpochRecord {
@@ -140,16 +142,18 @@ impl Encode for EpochRecord {
         self.first_height.encode(o);
         self.blocks.encode(o);
         self.root.encode(o);
+        self.hashes.encode(o);
     }
 }
 impl Decode for EpochRecord {
-    const MAX_BYTES: usize = 56;
+    const MAX_BYTES: usize = 88;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             epoch: r.u64()?,
             first_height: r.u64()?,
             blocks: r.u64()?,
             root: Hash32::decode(r)?,
+            hashes: Hash32::decode(r)?,
         })
     }
 }

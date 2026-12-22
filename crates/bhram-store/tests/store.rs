@@ -59,6 +59,7 @@ fn blocks_survive_reopen_with_every_index() {
     assert_eq!((b.block, b.commit), (block(13).block, block(13).commit));
     assert_eq!(s.find_tx(&id(3, 13)).unwrap(), Some((13, 1)));
     assert_eq!(s.find_tx(&id(4, 13)).unwrap(), None);
+    assert_eq!(s.hashes(24, 9).unwrap(), [id(1, 24), id(1, 25)]);
     let key = |h: u64| (format!("{h:03}").into_bytes(), vec![h as u8]);
     assert_eq!(s.index_after(b"a/", None, 2).unwrap(), [key(1), key(2)]);
     assert_eq!(s.index_after(b"a/", Some(b"023"), 9).unwrap(), [key(24), key(25)]);
