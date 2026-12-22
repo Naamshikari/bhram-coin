@@ -57,12 +57,7 @@ pub const TAIL: [u32; 4] = [0, 0, 64, 1 | 2 | 8 | 16];
 /// BLAKE3 message permutation: new word i is old word PERM[i].
 pub const PERM: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
 /// Message word taken by lane l in half-round h of a round.
-pub const TAKES: [[usize; 4]; 4] = [
-    [0, 2, 4, 6],
-    [1, 3, 5, 7],
-    [8, 10, 12, 14],
-    [9, 11, 13, 15],
-];
+pub const TAKES: [[usize; 4]; 4] = [[0, 2, 4, 6], [1, 3, 5, 7], [8, 10, 12, 14], [9, 11, 13, 15]];
 /// Rotations of the two halves of G: (d, b).
 pub const ROT: [(usize, usize); 2] = [(16, 12), (8, 7)];
 
@@ -211,7 +206,11 @@ pub const OUTPUT_SLOT: usize = 2 * INPUT_SLOTS;
 fn selectors() -> Vec<Vec<F>> {
     let mut s: Vec<Vec<F>> = (0..Sel::Count as usize)
         .map(|i| {
-            let rows = if i < SLOT_SELECTORS { ROWS_PER_SLOT } else { ROWS };
+            let rows = if i < SLOT_SELECTORS {
+                ROWS_PER_SLOT
+            } else {
+                ROWS
+            };
             F::zero_vec(rows)
         })
         .collect();
@@ -373,7 +372,11 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
             .map(|v| (*v).into())
             .collect();
         let sel = |s: Sel| sel[s as usize].clone();
-        let pubs: Vec<AB::Expr> = builder.public_values().iter().map(|v| (*v).into()).collect();
+        let pubs: Vec<AB::Expr> = builder
+            .public_values()
+            .iter()
+            .map(|v| (*v).into())
+            .collect();
 
         let c32 = |v: u32| AB::Expr::from(F::from_u32(v));
         let two16 = c32(1 << 16);
@@ -392,8 +395,8 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
         let at = |row: &[AB::Var], base: usize, i: usize, half: usize| row[base + 2 * i + half];
 
         // Bits are bits on every row, used or not.
-        for i in 0..256 {
-            builder.assert_bool(cur[i]);
+        for bit in &cur[B..A] {
+            builder.assert_bool(*bit);
         }
         builder.assert_bool(cur[DIR]);
         builder.assert_bool(cur[REAL]);
@@ -446,10 +449,7 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
                 on.assert_eq(b_limb, cur[NK + 2 * key_b + half]);
 
                 let mut on = builder.when(sel(Sel::Row2));
-                on.assert_eq(
-                    at(cur, C, lane, half),
-                    c32(limb(IV[(lane + 2) % 4], half)),
-                );
+                on.assert_eq(at(cur, C, lane, half), c32(limb(IV[(lane + 2) % 4], half)));
                 on.assert_eq(d_limb, c32(limb(TAIL[(lane + 3) % 4], half)));
             }
         }
@@ -548,7 +548,8 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
             // next, on the side the path bit says.
             let dir: AB::Expr = next[DIR].into();
             let side = |from: AB::Var| -> AB::Expr {
-                (AB::Expr::ONE - dir.clone()) * (then(l) - from) + dir.clone() * (then(16 + l) - from)
+                (AB::Expr::ONE - dir.clone()) * (then(l) - from)
+                    + dir.clone() * (then(16 + l) - from)
             };
             builder.when(sel(Sel::NullEnd)).assert_zero(side(was(l)));
             builder.when(sel(Sel::NodeEnd)).assert_zero(side(digest(l)));
@@ -581,7 +582,7 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
         let weighted: AB::Expr = sel(Sel::PathWeight) * next[DIR];
         let place = was(16) + two16.clone() * was(17);
         builder.assert_zero(
-            sel(Sel::NullEnd) * (AB::Expr::from(next[POS].into()) - place)
+            sel(Sel::NullEnd) * (-place + next[POS])
                 + sel(Sel::NodeEnd) * (next[POS] - cur[POS])
                 + weighted,
         );
@@ -614,9 +615,7 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
                 .when(sel(Sel::InputRow1))
                 .assert_zero((AB::Expr::ONE - cur[REAL]) * value.clone());
             builder.when(sel(Sel::First)).assert_zero(cur[col]);
-            builder.assert_zero(
-                not_last.clone() * (next[col] - cur[col]) - sel(Sel::Sign) * value,
-            );
+            builder.assert_zero(not_last.clone() * (next[col] - cur[col]) - sel(Sel::Sign) * value);
         }
         builder
             .when(sel(Sel::KeepReal))

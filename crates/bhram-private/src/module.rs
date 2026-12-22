@@ -10,6 +10,11 @@ use bhram_core::{Hash32, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 
+// `proof::verify` turns a panic of the proof library into a refusal. That
+// needs unwinding; without it a hostile proof could stop a node.
+#[cfg(not(panic = "unwind"))]
+compile_error!("a node with the private pool must be built with panic = \"unwind\"");
+
 /// What one proof costs against the block's budget: milliseconds on one
 /// core of an ordinary computer, measured and rounded up.
 pub const VERIFY_UNITS: u32 = 20;
@@ -49,7 +54,7 @@ impl Module for PrivatePool {
         &KINDS
     }
     fn quote(&self, view: &View<'_>, tx: &Tx, _kind: u8, _body: &[u8]) -> Result<Quote> {
-        let (_, moves) = state::check(view.store(), tx)?;
+        let moves = state::check(view.store(), tx)?.moves();
         Ok(Quote {
             verify_units: VERIFY_UNITS,
             deposit: moves.into_pool,
@@ -58,9 +63,8 @@ impl Module for PrivatePool {
         })
     }
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, _kind: u8, _body: &[u8]) -> Result<()> {
-        let (body, moves) = state::check(cx.store(), tx)?;
-        state::verify(tx, &body, &moves)?;
-        state::apply(cx.store_mut(), &body, &moves)?;
+        let proven = state::check(cx.store(), tx)?.verify()?;
+        state::apply(cx.store_mut(), &proven)?;
         Ok(())
     }
     fn on_block(&self, cx: &mut Cx<'_>) -> Result<()> {

@@ -5,7 +5,8 @@
 //! a finding here even though `verify` catches it.
 use bhram_core::*;
 use bhram_private::body::{self, Body};
-use bhram_private::state::{self, Meta};
+use bhram_private::proof;
+use bhram_private::state::Meta;
 use bhram_private::*;
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
@@ -60,6 +61,6 @@ fuzz_target!(|data: &[u8]| {
         }
         rest = tail;
     }
-    let ok = state::verify(tx, &b, &moves).is_ok();
+    let ok = proof::verify(&body::statement(tx, &b, &moves), &b.proof).is_ok();
     assert_eq!(ok, b.proof.0 == real);
 });

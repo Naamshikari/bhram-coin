@@ -55,27 +55,77 @@ fn a_proof_fits_one_statement_only() {
         d
     };
     let mut others = vec![
-        Statement { tree: s.tree + 1, ..s.clone() },
-        Statement { tree: s.tree | 1 << 16, ..s.clone() },
-        Statement { value_in: 1, ..s.clone() },
-        Statement { value_in: 1 << 25, ..s.clone() },
-        Statement { value_out: 9, ..s.clone() },
-        Statement { value_out: 10 + (1 << 25), ..s.clone() },
-        Statement { value_in: 5, value_out: 15, ..s.clone() },
-        Statement { nullifiers: [s.nullifiers[1], s.nullifiers[0]], ..s.clone() },
-        Statement { commitments: [s.commitments[1], s.commitments[0]], ..s.clone() },
+        Statement {
+            tree: s.tree + 1,
+            ..s.clone()
+        },
+        Statement {
+            tree: s.tree | 1 << 16,
+            ..s.clone()
+        },
+        Statement {
+            value_in: 1,
+            ..s.clone()
+        },
+        Statement {
+            value_in: 1 << 25,
+            ..s.clone()
+        },
+        Statement {
+            value_out: 9,
+            ..s.clone()
+        },
+        Statement {
+            value_out: 10 + (1 << 25),
+            ..s.clone()
+        },
+        Statement {
+            value_in: 5,
+            value_out: 15,
+            ..s.clone()
+        },
+        Statement {
+            nullifiers: [s.nullifiers[1], s.nullifiers[0]],
+            ..s.clone()
+        },
+        Statement {
+            commitments: [s.commitments[1], s.commitments[0]],
+            ..s.clone()
+        },
     ];
     for at in (0..32).step_by(2) {
         let (n, c) = (s.nullifiers, s.commitments);
-        others.push(Statement { root: flip(&s.root, at), ..s.clone() });
-        others.push(Statement { context: flip(&s.context, at), ..s.clone() });
-        others.push(Statement { nullifiers: [flip(&n[0], at), n[1]], ..s.clone() });
-        others.push(Statement { nullifiers: [n[0], flip(&n[1], at)], ..s.clone() });
-        others.push(Statement { commitments: [flip(&c[0], at), c[1]], ..s.clone() });
-        others.push(Statement { commitments: [c[0], flip(&c[1], at)], ..s.clone() });
+        others.push(Statement {
+            root: flip(&s.root, at),
+            ..s.clone()
+        });
+        others.push(Statement {
+            context: flip(&s.context, at),
+            ..s.clone()
+        });
+        others.push(Statement {
+            nullifiers: [flip(&n[0], at), n[1]],
+            ..s.clone()
+        });
+        others.push(Statement {
+            nullifiers: [n[0], flip(&n[1], at)],
+            ..s.clone()
+        });
+        others.push(Statement {
+            commitments: [flip(&c[0], at), c[1]],
+            ..s.clone()
+        });
+        others.push(Statement {
+            commitments: [c[0], flip(&c[1], at)],
+            ..s.clone()
+        });
     }
     for other in others {
-        assert_eq!(proof::verify(&other, p), Err(PoolError::BadProof), "{other:?}");
+        assert_eq!(
+            proof::verify(&other, p),
+            Err(PoolError::BadProof),
+            "{other:?}"
+        );
     }
 }
 
@@ -107,12 +157,18 @@ fn false_statements_get_no_proof() {
 
     let (cm, pos) = (w.inputs[0].commitment(), w.inputs[0].position | 1 << 31);
     let nk = w.inputs[0].nullifier_key;
-    let mut t = Trace { values: make(&w, &s), slot: 2 };
+    let mut t = Trace {
+        values: make(&w, &s),
+        slot: 2,
+    };
     let mut claim = s.clone();
     claim.nullifiers[0] = t.compress(&nk, &hash::nullifier_block(&cm, pos, s.tree));
     refuse("a second nullifier for the same note", &claim, t.values);
 
-    let claim = Statement { value_out: 1, ..s.clone() };
+    let claim = Statement {
+        value_out: 1,
+        ..s.clone()
+    };
     refuse("a fee nobody paid", &claim, make(&w, &s));
 
     let mut t = make(&w, &s);
@@ -141,6 +197,27 @@ fn only_the_one_height_is_accepted() {
     }
 }
 
+/// Plonky3 0.8 looks only at the first root of a commitment and would
+/// accept a proof that carries more. A second verifier would not, and two
+/// nodes must never disagree about a proof.
+#[test]
+fn a_commitment_has_one_root() {
+    let (s, _, p) = sample();
+    for which in 0..4 {
+        let mut raw: Raw = postcard::from_bytes(&p.0).unwrap();
+        let place = match which {
+            0 => &mut raw.commitments.trace,
+            1 => &mut raw.commitments.quotient_chunks,
+            2 => raw.commitments.random.as_mut().unwrap(),
+            _ => &mut raw.opening_proof.1.commit_phase_commits[1],
+        };
+        let root = place.roots()[0];
+        *place = p3_merkle_tree::MerkleCap::new(vec![root, [7; 32]]);
+        let q = Proof(postcard::to_allocvec(&raw).unwrap());
+        assert_eq!(proof::explain(s, &q), Err(proof::Reason::Shape));
+    }
+}
+
 /// Same statement, same witness: proofs share nothing that is opened.
 /// And the openings look random although most of the trace is bits:
 /// without masks, a column of zeros opens to zero everywhere.
@@ -159,7 +236,10 @@ fn proofs_are_blinded() {
         i.path = [[0; 32]; DEPTH];
         i.position = 0;
     }
-    let s = Statement { root: [0; 32], ..statement(&w, s.tree, 0, 0) };
+    let s = Statement {
+        root: [0; 32],
+        ..statement(&w, s.tree, 0, 0)
+    };
     let a = proof::prove(&s, &w, &[7; 32]).unwrap();
     let b = proof::prove(&s, &w, &[8; 32]).unwrap();
     assert_ne!(a, b);
@@ -182,7 +262,11 @@ fn proofs_are_blinded() {
     };
     let (a, b) = (open(&a), open(&b));
     assert!(a.len() > 10_000);
-    let small = a.iter().chain(&b).filter(|v| **v == F::ZERO || **v == F::ONE).count();
+    let small = a
+        .iter()
+        .chain(&b)
+        .filter(|v| **v == F::ZERO || **v == F::ONE)
+        .count();
     assert!(small <= 2, "{small} openings are bits");
     let set: std::collections::HashSet<F> = a.iter().copied().collect();
     // Birthday-level coincidences only: 13,000^2 / 2^31.
@@ -194,7 +278,10 @@ fn proofs_are_blinded() {
 #[test]
 fn masks_depend_on_the_statement_too() {
     let (s, w, p) = sample();
-    let again = Statement { context: [1; 32], ..s.clone() };
+    let again = Statement {
+        context: [1; 32],
+        ..s.clone()
+    };
     let q = proof::prove(&again, w, &[1; 32]).unwrap();
     let start = |p: &Proof| p.0[..33].to_vec();
     assert_ne!(start(p), start(&q));
@@ -207,9 +294,17 @@ fn damaged_proofs_are_refused() {
     for at in (0..p.0.len()).step_by(step.max(1)) {
         let mut bad = p.clone();
         bad.0[at] ^= 1 << (at % 8);
-        assert_eq!(proof::verify(s, &bad), Err(PoolError::BadProof), "byte {at}");
+        assert_eq!(
+            proof::verify(s, &bad),
+            Err(PoolError::BadProof),
+            "byte {at}"
+        );
         bad.0.truncate(at);
-        assert_eq!(proof::verify(s, &bad), Err(PoolError::BadProof), "cut at {at}");
+        assert_eq!(
+            proof::verify(s, &bad),
+            Err(PoolError::BadProof),
+            "cut at {at}"
+        );
     }
     let mut long = p.clone();
     long.0.push(0);

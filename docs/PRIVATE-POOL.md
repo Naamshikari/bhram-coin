@@ -31,7 +31,13 @@ The proof absorbs the id the transaction would have with an empty proof and no s
 
 **Turnstile.** The pool's balance is counted twice, by the ledger's bucket and by the pool's own record; both refuse an overdraft before anything changes, and they are compared every epoch.
 
-**Keys.** All from the 24 words. The spending key spends. The viewing key finds incoming notes and sees when they are spent, and cannot spend. Notes are encrypted with ML-KEM-768 and X25519 together. The one-byte view tag comes from the ML-KEM secret only, so it saves time without giving anything to someone who breaks X25519. An address is 1,248 bytes (2,517 characters as text): a post-quantum key does not get smaller, so it is for QR codes and copy-paste. A wallet restored from the words finds its unspent notes by replaying the chain; whom it paid earlier is not recoverable.
+**Keys.** All from the 24 words. The spending key spends. The viewing key finds incoming notes and sees when they are spent, and cannot spend. Notes are encrypted with ML-KEM-768 and X25519 together. The one-byte view tag comes from the ML-KEM secret only, so it saves time without giving anything to someone who breaks X25519. An address is 1,248 bytes (2,517 characters as text): a post-quantum key does not get smaller, so it is for copy-paste and links, not for reading aloud. A wallet restored from the words finds its unspent notes by replaying the chain; whom it paid earlier is not recoverable.
+
+**Following the pool.** A wallet needs 2.5 KB of each payment (`Compact`), not the 136 KB with the proof, and keeps about 1 KB per own unspent note, however large the pool grows. The ledger's record holds a running hash over everything served this way; comparing it, proven against a final header, shows whether a node left out, reordered or altered anything, encrypted notes included.
+
+**Into the tree.** Only two things add a note: a transaction whose proof was accepted, or a deposit by another module with a public owner and value, where the pool computes the note itself and adds exactly that value. No interface takes a ready-made commitment (rule and reason: PRIVATE-SPEC.md, section 9).
+
+**Signatures and recovery.** Private notes have no signature: the proof shows knowledge of the spend key, and that rests on BLAKE3 alone. A break of Ed25519 and ML-DSA therefore does not open them, and they need no emergency switch. The recovery of KEYS.md does **not** cover them: a recovered wallet's new owner gets its public notes only. Whoever still has the 24 words still has the private spend key and moves private notes with an ordinary payment; if someone else has the words, only being faster helps. There is no way to change that without publishing which private notes belong to a wallet.
 
 ## Choice of proof system
 
@@ -42,7 +48,7 @@ Compared in December 2026 from the crates' source on crates.io, their documentat
 | Plonky3 | 0.8.0, Sep 2026 (0.9 in release candidate) | yes: hiding FRI after [ePrint 2024/1037](https://eprint.iacr.org/2024/1037), salted trees, and it refuses parameters without enough masking rows | MIT or Apache-2.0 | **chosen** |
 | Stwo | 2.3.0, Jun 2026 | no masking or salted commitment in the source | Apache-2.0 | out |
 | Winterfell | 0.13.1, Jul 2025 | [its README](https://github.com/facebook/winterfell): "NOT perfect zero-knowledge", "NOT ready for production use" | MIT | out |
-| Triton VM | 9.1.0, Nov 2026 | yes | MIT or Apache-2.0 | possible, but security is conjectured only, its hash is arithmetic, and see sizes below |
+| Triton VM | 9.1.0, Nov 2026 | yes | MIT or Apache-2.0 | out: states only conjectured security, and rests on an arithmetic hash. Not measured |
 | Plonky2 | 1.1.0, May 2025 | yes | MIT or Apache-2.0 | superseded by Plonky3 |
 | SP1, RISC Zero, OpenVM | active | not evaluated: general machines, far heavier than one fixed circuit on a phone | | out |
 
@@ -52,7 +58,13 @@ Plonky3 was [audited in 2024](https://leastauthority.com/blog/audit-of-plonky3/)
 
 Poseidon2 makes the smallest circuits. In 2026 new algebraic attacks lowered the estimated cost of attacking some of its parameter sets from 2^164 to 2^126 and from 2^174 to 2^123, and in August the Ethereum Foundation dropped the Poseidon family from its plans in favour of ordinary hashes. No full version is broken ([summary](https://www.zkm.io/blog/why-ethereum-walked-away-from-poseidon), [second source](https://postquantum.com/security-pqc/ethereum-roadmap-drops-poseidon/)). Notes must stay safe for years and cannot be re-hashed later, so the circuit uses **BLAKE3**, an ordinary hash, for everything: notes, tree, nullifiers, the proof's own commitments and its challenges. One hash assumption carries the whole pool. The price was measured:
 
-@@BENCH@@
+| Same proof parameters, this machine | hashes | proof | processor time | memory |
+|---|---|---|---|---|
+| `p3-poseidon2-air`, hashes alone, no pool logic | 128 | 96 KB | 0.2 s | 35 MB |
+| `p3-blake3-air`, one row per hash, hashes alone | 128 | 1,267 KB | 2.8 s | 592 MB |
+| **our BLAKE3 circuit, whole statement** | 64 | 134 KB | 3.0 s | 559 MB |
+
+So the ordinary hash costs 40% more bytes and a few seconds.
 
 The circuit is our own layout of BLAKE3, half a round per row: 333 columns, 2048 rows, 823 constraints of degree 3.
 
@@ -76,27 +88,39 @@ These come from Plonky3's own calculator run on the real circuit; the test `prov
 
 ## Measured
 
-@@MEASURED@@
+On the shared build machine (2 cores, about ten other jobs running, so wall time was 3 to 10 times the processor time). Single thread.
+
+| | |
+|---|---|
+| proof | 134 to 136 KB |
+| whole transaction | transfer 136 KB, unshield 138 KB, shield with one signer 143 KB |
+| make a proof and check it, native | 3.0 s of processor time, 559 MB |
+| the same in WebAssembly (Node 22, no SIMD) | 5.8 s of processor time, 556 MB, 1.4 MB module, no imports |
+| check a proof | 13 ms, up to 33 ms under load; 40 ms in WebAssembly |
+| look at someone else's note while scanning | 76 microseconds under load |
+
+No phone was available. 556 MB may be too much for a browser tab on an older one; the memory is almost all the 64-fold extension of the trace, and rate 1/32 would halve it for about 20% larger proofs.
 
 ## Limits
 
 - Per block: the ledger allows 300 units of proof work and a pool transaction asks for 20, so 15 per block.
 - Minimum fee 0.01 BHRAM. It is our choice, not the owner's; change `MIN_POOL_FEE_MICRO`.
 - Nullifiers are never deleted: 32 bytes of key and overhead each, two per transaction, for ever.
-- Wallets keep every leaf of the tree (64 bytes per note) to build paths. Fine for a test network; a large one needs compact witnesses.
 - At most two notes pay at once. A balance spread over many small notes must first be merged by paying oneself.
 - Roots stay valid for 4,096 blocks that changed the pool. A payment prepared earlier must be made again.
-- The prover does not run in constant time: someone who can time it on the same machine may learn something.
+- The prover does not run in constant time and does not wipe its working memory: someone with access to the machine while it runs may learn something.
+- A node must be built with `panic = "unwind"`, or a hostile proof could stop it; the `ledger` feature refuses to compile otherwise.
 - Not shown: that nobody can turn one valid proof into another for the same payment. It would change the transaction id, not the payment, and the nullifiers stop the second one. Wallets should recognise their payment by nullifier.
 - Only `p3-blake3` calls a part of the `blake3` crate that is marked unstable; that is why both versions are pinned exactly.
 
 ## Tests
 
-`cargo test --release -p bhram-private --features ledger` (the proof tests need `--release`).
+`cargo test --release -p bhram-private --features ledger,bhram-ledger/testnet` (the proof tests need `--release`).
 
 - `circuit.rs`: every one of the 681,984 cells of a trace is changed once; each change breaks a constraint except in a listed set of unused cells, and each of the 823 constraints is broken by some change. Plus: slots borrowed from another valid trace, false membership, dummies with value, wrong keys, second nullifiers, wrapped values, every public value.
 - `proof.rs`: the same frauds through the real prover, refused by the real verifier; one proof against 100 altered statements; wrong heights; damaged and hostile bytes; masks.
 - `pool.rs`: from words to payment and back, viewing key, tampering, replay, other chain, double spend.
-- `turnstile.rs`: random sequences with the proof check left out never overdraw; root window; full trees.
+- `src/state/tests.rs`: random sequences with the proof check left out never overdraw; root window; full trees; deposits of other modules.
 - `ledger.rs`: real blocks with the supply audit after each.
-- `fuzz/`: coverage-guided fuzzing of all decoders and the verifier.
+- `vectors.rs`: 66 proofs with the reason each must get, and one whole transaction; the same vectors for a second verifier written from PRIVATE-SPEC.md.
+- `fuzz/`: coverage-guided fuzzing of all decoders and the verifier; 96,000 runs in 25 minutes found no wrong answer and no panic, not even a caught one.

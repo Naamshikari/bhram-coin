@@ -1,5 +1,6 @@
-//! The append-only tree of note commitments. The ledger keeps only the
-//! frontier (28 hashes); a wallet keeps the leaves to build paths.
+//! The append-only tree of note commitments. Neither the ledger nor a
+//! wallet keeps the leaves: a frontier of 28 hashes is enough to grow the
+//! tree, and a wallet adds one [`Path`] per note of its own.
 //!
 //! A tree holds 2^28 notes. When one is full the next begins, and the
 //! tree number is part of every nullifier.
@@ -47,13 +48,26 @@ impl Frontier {
         self.count >= CAPACITY
     }
     /// `false`, changing nothing, if the tree is full.
-    pub fn append(&mut self, leaf: Digest) -> bool {
+    pub(crate) fn append(&mut self, leaf: Digest) -> bool {
+        self.append_nodes(leaf).is_some()
+    }
+    /// Append, and return the node above the new leaf at every level below
+    /// the root (level 0 is the leaf), as it is now.
+    pub(crate) fn append_nodes(&mut self, leaf: Digest) -> Option<[Digest; DEPTH]> {
         if self.is_full() {
-            return false;
+            return None;
         }
+        let mut nodes = [[0; 32]; DEPTH];
         let mut current = leaf;
         let mut saved = false;
-        for (level, (left, blank)) in self.left.iter_mut().zip(empty()).enumerate() {
+        for (level, ((left, blank), out)) in self
+            .left
+            .iter_mut()
+            .zip(empty())
+            .zip(&mut nodes)
+            .enumerate()
+        {
+            *out = current;
             if self.count >> level & 1 == 1 {
                 current = node(left, &current);
             } else {
@@ -68,69 +82,59 @@ impl Frontier {
         }
         self.root = current;
         self.count += 1;
-        true
+        Some(nodes)
     }
 }
 
-/// All leaves of one tree and every node above them.
-#[derive(Debug, Clone)]
-pub struct WalletTree {
-    pub number: u32,
-    levels: Vec<Vec<Digest>>,
+/// The way from one leaf to the root, kept up to date as the tree grows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Path {
+    pub position: u32,
+    pub siblings: [Digest; DEPTH],
 }
 
-impl WalletTree {
-    pub fn new(number: u32) -> Self {
-        Self {
-            number,
-            levels: vec![Vec::new(); DEPTH + 1],
-        }
-    }
-    pub fn count(&self) -> u32 {
-        self.levels.first().map_or(0, |l| l.len() as u32)
-    }
-    pub fn append(&mut self, leaf: Digest) -> bool {
-        if self.count() >= CAPACITY {
-            return false;
-        }
-        let mut index = self.count() as usize;
-        let mut current = leaf;
-        for (blank, level) in empty().iter().zip(self.levels.iter_mut()) {
-            if index < level.len() {
-                level[index] = current;
-            } else {
-                level.push(current);
-            }
-            current = if index % 2 == 1 {
-                node(&level[index - 1], &current)
-            } else {
-                node(&current, blank)
-            };
-            index /= 2;
-        }
-        true
-    }
-    pub fn root(&self) -> Digest {
-        self.levels
-            .get(DEPTH)
-            .and_then(|l| l.first())
-            .copied()
-            .unwrap_or(empty()[DEPTH])
-    }
-    pub fn leaf(&self, position: u32) -> Option<&Digest> {
-        self.levels.first()?.get(position as usize)
-    }
-    pub fn path(&self, position: u32) -> Option<[Digest; DEPTH]> {
-        self.leaf(position)?;
-        let mut path = [[0; 32]; DEPTH];
-        for (i, (out, (level, blank))) in path
+impl Path {
+    /// For the leaf that is about to be appended to `before`.
+    pub(crate) fn of_next(before: &Frontier) -> Self {
+        let position = before.count;
+        let mut siblings = [[0; 32]; DEPTH];
+        for (level, (out, (left, blank))) in siblings
             .iter_mut()
-            .zip(self.levels.iter().zip(empty()))
+            .zip(before.left.iter().zip(empty()))
             .enumerate()
         {
-            let sibling = (position as usize >> i) ^ 1;
-            *out = level.get(sibling).copied().unwrap_or(*blank);
+            *out = if position >> level & 1 == 1 {
+                *left
+            } else {
+                *blank
+            };
         }
-        Some(path)
+        Self { position, siblings }
+    }
+    /// Another leaf went into the same tree, at `position`, and
+    /// [`Frontier::append_nodes`] returned `nodes`. The two leaves' ways
+    /// up meet above exactly one level; there the other's node is this
+    /// one's sibling.
+    pub(crate) fn grow(&mut self, position: u32, nodes: &[Digest; DEPTH]) {
+        let Some(level) = (self.position ^ position).checked_ilog2() else {
+            return;
+        };
+        if let (Some(out), Some(n)) = (
+            self.siblings.get_mut(level as usize),
+            nodes.get(level as usize),
+        ) {
+            *out = *n;
+        }
+    }
+    pub fn root(&self, leaf: &Digest) -> Digest {
+        let mut current = *leaf;
+        for (level, sibling) in self.siblings.iter().enumerate() {
+            current = if self.position >> level & 1 == 0 {
+                node(&current, sibling)
+            } else {
+                node(sibling, &current)
+            };
+        }
+        current
     }
 }
