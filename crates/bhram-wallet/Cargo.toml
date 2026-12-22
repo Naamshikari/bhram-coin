@@ -13,6 +13,8 @@ workspace = true
 bhram-core = { path = "../bhram-core" }
 bhram-script = { path = "../bhram-script" }
 bhram-ledger = { path = "../bhram-ledger" }
+bhram-offline = { path = "../bhram-offline" }
+bhram-private = { path = "../bhram-private" }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "=3.0.0", default-features = false, features = ["std", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -29,6 +31,7 @@ unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+bhram-private = { path = "../bhram-private", features = ["ledger"] }
 pollster = "0.4"
 proptest = "1"
 tempfile = "3"

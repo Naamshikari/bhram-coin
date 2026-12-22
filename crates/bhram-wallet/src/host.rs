@@ -1,9 +1,10 @@
 //! What the surrounding app must provide. The browser, the desktop app and
 //! the phone differ only here.
 
-/// Two small files: the wallet, and the wrong-password counter.
+/// The wallet, the wrong-password counter, and this device's own offline
+/// cash. The last one must never be copied to another device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-pub enum Slot { Wallet, Guard }
+pub enum Slot { Wallet, Guard, Phone }
 
 /// What must be on disk for a replacement to go ahead.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,7 +60,7 @@ pub mod files {
         pub fn new(dir: impl Into<PathBuf>) -> Self { Self { dir: dir.into() } }
         pub fn wallet_path(&self) -> PathBuf { self.path(Slot::Wallet) }
         fn path(&self, slot: Slot) -> PathBuf {
-            self.dir.join(match slot { Slot::Wallet => "wallet.bhram", Slot::Guard => "guard.json" })
+            self.dir.join(match slot { Slot::Wallet => "wallet.bhram", Slot::Guard => "guard.json", Slot::Phone => "phone.bhram" })
         }
         fn read(&self, slot: Slot) -> io::Result<Option<Vec<u8>>> {
             match File::open(self.path(slot)) {

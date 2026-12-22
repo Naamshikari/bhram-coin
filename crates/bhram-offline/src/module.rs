@@ -415,7 +415,7 @@ pub fn may_flag(call: &Call) -> Vec<OwnerCommit> {
     out.dedup();
     out
 }
-fn state_key(lot: &Hash32) -> Hash32 {
+pub fn state_key(lot: &Hash32) -> Hash32 {
     key("state", &[&lot.0])
 }
 /// Claim number `n` of a note.
@@ -465,6 +465,12 @@ pub fn lot(h: &impl Host, id: &Hash32) -> Result<Option<Lot>> {
 }
 pub fn lot_state(h: &impl Host, id: &Hash32) -> Result<Option<LotState>> {
     Ok(read::<Tagged<LotState>>(h, &state_key(id))?.map(|t| t.0))
+}
+pub fn account_from(b: &[u8]) -> Result<Account> {
+    Ok(Tagged::<Account>::from_bytes(b)?.0)
+}
+pub fn state_from(b: &[u8]) -> Result<LotState> {
+    Ok(Tagged::<LotState>::from_bytes(b)?.0)
 }
 pub fn is_flagged(h: &impl Host, who: &OwnerCommit) -> bool {
     h.get(&flag_key(who)).is_some()

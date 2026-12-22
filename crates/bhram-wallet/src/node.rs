@@ -4,9 +4,10 @@ use crate::error::{Result, WalletError};
 use crate::host::{Node, Reply};
 use crate::light::{Blocks, Light};
 use crate::model::*;
+use crate::pool::{self, FeedItem, Record};
 use crate::bhram::Bhram;
-use bhram_core::{Address, Decode, Encode, GenesisHash, OwnerCommit, Payload, Tx, TxKind};
-use bhram_ledger::NoteProof;
+use bhram_core::{Address, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Payload, Tx, TxKind};
+use bhram_ledger::{Genesis, ModuleId, ModuleProof, NoteProof, ValidatorSet};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -24,6 +25,11 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash }
 #[derive(Deserialize)] struct RawJ { raw: String }
 #[derive(Deserialize)] struct BlockJ { raw: String, commit: String }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
+#[derive(Deserialize)] struct OfflineAccountJ { lots: Vec<Id> }
+#[derive(Deserialize)] struct FlagsJ { flags: Vec<FlagJ> }
+#[derive(Deserialize)] struct FlagJ { key: Id, who: String }
+#[derive(Deserialize)] struct FeedJ { items: Vec<FeedItemJ> }
+#[derive(Deserialize)] struct FeedItemJ { height: u64, time_ms: u64, tx: Id, raw: String }
 #[derive(Deserialize)] struct NotesJ { height: u64, notes: Vec<NoteJ>, next: Option<String> }
 #[derive(Deserialize)] struct NoteJ { id: Id, value: Micro, lock: Option<RawJ> }
 #[derive(Deserialize)] struct HistoryJ { items: Vec<ItemJ>, next: Option<String> }
@@ -62,6 +68,21 @@ impl<N: Node> HttpChain<N> {
     }
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> { Self::read(self.node.get(path).await) }
 
+    /// A record of a ledger module, proven in a certified state.
+    async fn module_proof(&self, trust: &mut String, module: ModuleId, key: Hash32) -> Result<Option<(u64, ModuleProof)>> {
+        let p: ProofJ = match self.get(&format!("/v1/module/{}/record/{key}/proof", module as u8)).await {
+            Ok(p) => p,
+            Err(WalletError::Node { code, .. }) if code == "NOT_FOUND" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let proof = ModuleProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+        let mut l = Light::load(self.genesis, trust);
+        let root = l.block(self, p.height).await?.header.state_root;
+        *trust = l.save();
+        if proof.module != module || proof.key != key || proof.verify(&root).is_err() { return Err(bad("a proof that proves nothing")); }
+        Ok(Some((p.height, proof)))
+    }
+
     async fn positions_raw(&self, a: &str) -> Result<PositionsJ> { self.get(&format!("/v1/address/{a}/positions")).await }
 
     fn facts(&self, tx: &Tx, me: OwnerCommit, height: u64, time_ms: u64) -> TxFact {
@@ -86,11 +107,13 @@ impl<N: Node> HttpChain<N> {
         with.sort();
         with.dedup();
         TxFact { id: Id(hash.0), height, time_ms, kind: match tx.kind() {
-                // Pool, offline cash and zones name themselves by number.
+                TxKind::Module(bhram_private::SHIELD) => "private_in".into(),
+                TxKind::Module(bhram_private::UNSHIELD) => "private_out".into(),
+                // Offline cash and zones name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
                 k => format!("{k:?}").to_lowercase(),
             }, spent, created,
-            received: 0, sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
+            received: 0, sent: 0, private_received: 0, private_sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
     }
 }
 
@@ -224,5 +247,51 @@ impl<N: Node> Chain for HttpChain<N> {
             Err(WalletError::Node { code, message }) => Submitted::Rejected { code, message },
             Err(_) => Submitted::NoAnswer,
         }
+    }
+
+    async fn pool_record(&self, trust: &mut String) -> Result<Option<Record>> {
+        let g = Genesis::from_bytes(&Blocks::genesis(self).await?).map_err(|_| bad("a genesis file that cannot be read"))?;
+        if g.hash() != self.genesis { return Err(WalletError::WrongNetwork(g.hash().to_string())); }
+        if !g.modules.iter().any(|m| m.id == ModuleId::PrivatePool) { return Ok(None); }
+        let key = bhram_private::state::meta_key();
+        match self.module_proof(trust, ModuleId::PrivatePool, key).await? {
+            Some((height, p)) => pool::record(height, &p.value).map(Some),
+            // Nothing paid in yet, says the node. An empty pool is all a
+            // wallet can believe from that; one with payments refuses it.
+            None => {
+                let (height, _) = self.tip(trust).await?;
+                Ok(Some(Record { height, meta: Default::default() }))
+            }
+        }
+    }
+
+    async fn pool_feed(&self, after: u64) -> Result<Vec<FeedItem>> {
+        let f: FeedJ = self.get(&format!("/v1/private/feed?after={after}&limit={PAGE}")).await?;
+        f.items.into_iter().map(|i| Ok(FeedItem { height: i.height, time_ms: i.time_ms, tx: i.tx, raw: unhex(&i.raw)? })).collect()
+    }
+
+    async fn offline_lots(&self, address: &str) -> Result<Vec<Id>> {
+        match self.get::<OfflineAccountJ>(&format!("/v1/offline/address/{address}")).await {
+            Ok(a) => Ok(a.lots),
+            Err(WalletError::Node { code, .. }) if code == "NOT_FOUND" => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+    async fn offline_record(&self, trust: &mut String, key: Id) -> Result<Option<OfflineRecord>> {
+        let Some((height, record)) = self.module_proof(trust, ModuleId::Offline, Hash32(key.0)).await? else { return Ok(None) };
+        let mut l = Light::load(self.genesis, trust);
+        let (block, commit) = l.certified(self, height).await?;
+        let value = record.value.clone();
+        let certificate = bhram_offline::ledger::Certificate { header: block.header, commit, record }.to_bytes();
+        Ok(Some(OfflineRecord { value, certificate }))
+    }
+    async fn offline_flags(&self, after: Option<Id>) -> Result<Vec<(Id, String)>> {
+        let q = after.map(|a| format!("&after={a}")).unwrap_or_default();
+        let f: FlagsJ = self.get(&format!("/v1/offline/flags?limit={PAGE}{q}")).await?;
+        Ok(f.flags.into_iter().map(|f| (f.key, f.who)).collect())
+    }
+    async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {
+        let (height, _) = self.tip(trust).await?;
+        Ok(Light::load(self.genesis, trust).set_of(height).cloned())
     }
 }

@@ -35,7 +35,7 @@ pub fn run() -> Result<Vec<&'static str>> {
     let change = note.value.checked_sub(fee).and_then(|v| v.checked_sub(1_000_000)).ok_or(WalletError::Internal("fee"))?;
     let notes = [note];
     let signed = b.sign(&b.unlock(&s)?, &Plan { action: &action, notes: &notes, extra: None, change, fee, income: 0, turn: 0,
-        valid_until: 9, now_ms: 1 })?;
+        valid_until: 9, call: None, device: None, now_ms: 1 })?;
     let mut tx = Tx::from_bytes(&signed.bytes).map_err(|_| WalletError::Internal("transaction"))?;
     need(tx.hash().0 == signed.id.0 && tx.check_signatures().is_ok(), "signatures")?;
     tx.valid_until = 10;

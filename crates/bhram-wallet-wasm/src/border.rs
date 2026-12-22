@@ -44,6 +44,12 @@ fn id(s: &str) -> R<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an
 /// browser's business.
 fn secret_text(s: &str) -> JsValue { JsValue::from_str(s) }
 
+fn bytes(b: &[u8]) -> JsValue { js_sys::Uint8Array::from(b).into() }
+fn with_send(v: JsValue, m: Vec<Vec<u8>>) -> Result<JsValue, JsValue> {
+    js_sys::Reflect::set(&v, &"send".into(), &m.iter().map(|b| bytes(b)).collect::<js_sys::Array>())?;
+    Ok(v)
+}
+
 #[wasm_bindgen(js_name = Wallet)]
 pub struct JsWallet { w: Mutex<W>, page: Page, network: String }
 
@@ -187,6 +193,8 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn confirm(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.confirm(&draft).await)?) }
     pub fn max_sendable(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_sendable())?.to_string()) }
+    /// The most one private payment can carry.
+    pub fn max_private(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_private())?.to_string()) }
     /// Free test money, in one step.
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn faucet(&self) -> Result<JsValue, JsValue> {
@@ -207,9 +215,43 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn shared_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.shared_send(&text).await)?) }
 
+    // ---- offline cash ----
+    // Messages are bytes for the other device, over whatever connects them.
+    // Those that sign something return only after this device saved it.
+    /// Asks the chain.
+    #[wasm_bindgen(unchecked_return_type = "OfflineAccount")]
+    pub async fn offline_account(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.offline_account().await)?) }
+    #[wasm_bindgen(unchecked_return_type = "OfflineInfo")]
+    pub async fn offline_info(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.offline_info().await)?) }
+    /// Receiver: ask for exactly this amount (micro units).
+    #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
+    pub async fn offline_invite(&self, amount: String) -> Result<JsValue, JsValue> {
+        let v = amount.parse::<u64>().map_err(|_| fail(WalletError::BadAmount("micro units expected")))?;
+        Ok(bytes(&run!(self, |w| w.offline_invite(v).await)?))
+    }
+    /// Giver: answer an invitation. Send all of `send`, in order.
+    #[wasm_bindgen(unchecked_return_type = "JoinView & { send: Uint8Array[] }")]
+    pub async fn offline_join(&self, invite: Vec<u8>) -> Result<JsValue, JsValue> {
+        let (v, m) = run!(self, |w| w.offline_join(&invite).await)?;
+        with_send(out(&v)?, m)
+    }
+    /// Either side: a message arrived. `send`: replies, if any.
+    #[wasm_bindgen(unchecked_return_type = "OfflineStep & { send: Uint8Array[] }")]
+    pub async fn offline_receive(&self, message: Vec<u8>) -> Result<JsValue, JsValue> {
+        let (s, m) = run!(self, |w| w.offline_receive(&message).await)?;
+        with_send(out(&s)?, m.into_iter().collect())
+    }
+    #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
+    pub async fn offline_answer(&self, yes: bool) -> Result<JsValue, JsValue> { Ok(bytes(&run!(self, |w| w.offline_answer(yes).await)?)) }
+    /// Giver: hand it over. Cannot be undone.
+    #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
+    pub async fn offline_give(&self) -> Result<JsValue, JsValue> { Ok(bytes(&run!(self, |w| w.offline_give().await)?)) }
+    pub async fn offline_stop(&self) -> Result<(), JsValue> { run!(self, |w| { w.offline_stop(); Ok(()) }) }
+
     // ---- texts ----
     pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }
     pub fn valid_address(&self, text: &str) -> bool { Bhram::new(GenesisHash([0; 32])).valid_address(text) }
+    pub fn valid_private_address(&self, text: &str) -> bool { bhram_wallet::pool::valid_address(text) }
     pub fn write_request(&self, #[wasm_bindgen(unchecked_param_type = "Request")] r: JsValue) -> Result<String, JsValue> {
         let r: JsRequest = read(&r).map_err(fail)?;
         if !self.valid_address(&r.to) { return Err(fail(WalletError::BadAddress("check it for typing mistakes".into()))); }

@@ -11,6 +11,8 @@ pub mod host;
 pub mod light;
 pub mod model;
 pub mod node;
+pub mod offline;
+pub mod pool;
 pub mod request;
 pub mod selftest;
 pub mod vault;

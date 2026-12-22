@@ -239,6 +239,21 @@ impl Guard {
     }
 }
 
+/// A box for data that stays on this device: nonce, then XChaCha20-Poly1305.
+/// `about` is bound to it.
+pub fn seal_local(key: &[u8; 32], about: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+    let nonce = random::<24>()?;
+    let mut out = nonce.to_vec();
+    out.extend(XChaCha20Poly1305::new(&Key::from(*key)).encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: about })
+        .map_err(|_| WalletError::Internal("sealing"))?);
+    Ok(out)
+}
+pub fn open_local(key: &[u8; 32], about: &[u8], bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, sealed) = bytes.split_at_checked(24)?;
+    XChaCha20Poly1305::new(&Key::from(*key)).decrypt(&XNonce::try_from(nonce).ok()?, Payload { msg: sealed, aad: about })
+        .ok().map(Zeroizing::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
