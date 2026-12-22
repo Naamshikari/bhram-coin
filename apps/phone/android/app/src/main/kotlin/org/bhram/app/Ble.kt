@@ -81,7 +81,7 @@ class BleRadio(private val activity: MainActivity) : Radio, Room {
             override fun onCharacteristicWriteRequest(d: BluetoothDevice, id: Int, c: BluetoothGattCharacteristic, prepared: Boolean, reply: Boolean, offset: Int, v: ByteArray?) {
                 val ok = c.uuid == BleIds.answer && !prepared && offset == 0 && v != null
                 if (reply) gatt?.sendResponse(d, id, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
-                if (!ok || pieces.size >= 16 && d.address !in pieces) return
+                if (!ok || pieces.size >= 16 && !pieces.containsKey(d.address)) return
                 try { pieces.getOrPut(d.address) { NearbyPieces() }.take(v!!)?.let { heard?.invoke(it) } } catch (_: PhoneException) { }
             }
         })
