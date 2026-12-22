@@ -6,11 +6,14 @@ use crate::module::{ModuleVersion, MAX_PARAMS_BYTES};
 use crate::params::*;
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
-use bhram_core::{CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, PublicKeys, Reader};
+use bhram_core::{
+    CoreError, Decode, Encode, GenesisHash, Hash32, LotteryKey, OwnerCommit, PublicKeys, Reader,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenesisValidator {
     pub keys: PublicKeys,
+    pub lottery_key: LotteryKey,
     /// Receives this validator's earnings and controls its bond.
     pub owner: OwnerCommit,
 }
@@ -102,14 +105,16 @@ impl Genesis {
 impl Encode for GenesisValidator {
     fn encode(&self, o: &mut Vec<u8>) {
         self.keys.encode(o);
+        self.lottery_key.encode(o);
         self.owner.encode(o);
     }
 }
 impl Decode for GenesisValidator {
-    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 32;
+    const MAX_BYTES: usize = PublicKeys::MAX_BYTES + 64;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             keys: Decode::decode(r)?,
+            lottery_key: Decode::decode(r)?,
             owner: Decode::decode(r)?,
         })
     }

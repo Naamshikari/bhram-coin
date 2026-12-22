@@ -33,6 +33,11 @@ pub const MIN_BLOCK_MS: u64 = 1_000;
 /// Year 2286, the same bound script times have.
 pub const MAX_TIME_MS: u64 = bhram_core::lock::MAX_TIME_MS;
 
+/// With more than 100 bonded validators the seats are drawn this often.
+/// Rarely on purpose: a cheater below a third needs luck to win a third
+/// of the seats, and every draw is another try.
+pub const DRAW_MS: u64 = 24 * 3600 * 1000;
+
 pub const MIN_EPOCH_MS: u64 = 60_000;
 pub const MAX_EPOCH_MS: u64 = 24 * 3600 * 1000;
 

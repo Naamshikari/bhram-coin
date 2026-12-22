@@ -16,9 +16,11 @@ fn main() {
                 .map(|k| Member {
                     id: k.commit(),
                     keys: k.public().clone(),
+                    lottery: k.lottery_key(),
                     weight: 1,
                 })
                 .collect(),
+            Hash32::default(),
         )
         .expect("set");
         let q = set.quorum() as usize;

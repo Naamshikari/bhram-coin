@@ -254,6 +254,7 @@ struct World<'a> {
     /// Transactions sent again until they are final, in order.
     wanted: Vec<Tx>,
     tx_flow: bool,
+    tracing: bool,
 }
 
 /// Run one seed.
@@ -273,6 +274,7 @@ impl<'a> World<'a> {
                 .iter()
                 .map(|k| GenesisValidator {
                     keys: k.public().clone(),
+                    lottery_key: k.lottery_key(),
                     owner: k.commit(),
                 })
                 .collect(),
@@ -347,6 +349,7 @@ impl<'a> World<'a> {
             lies: vec![],
             wanted: vec![],
             tx_flow: true,
+            tracing: std::env::var_os("BHRAM_SIM_TRACE").is_some(),
         }
     }
 
@@ -445,6 +448,7 @@ impl<'a> World<'a> {
                 validator: validator.commit(),
                 owner: owner.commit(),
                 amount: Amount::from_micro(1_000_000_000).expect("amount"),
+                lottery_key: validator.lottery_key(),
             };
             let change = TxOut {
                 value: Amount::from_micro(99_000_000).expect("amount"),
@@ -582,6 +586,19 @@ impl<'a> World<'a> {
                 } else {
                     (*msg).clone()
                 };
+                match &msg {
+                    Msg::ProbeReply(r) => self.trace(|| {
+                        let seen = r.seen.as_ref().map(|v| (v.height, v.round, v.kind));
+                        format!("{to} hears from {from}: height {}, saw {seen:?}", r.height)
+                    }),
+                    Msg::Vote(v) | Msg::Proposal(v, _) => self.trace(|| {
+                        format!(
+                            "{to} gets {:?} h{} r{} of {from}",
+                            v.kind, v.height, v.round
+                        )
+                    }),
+                    _ => {}
+                }
                 self.call(to, |e, now| e.handle(now, peer(from), msg))
             }
             Event::Wake(i) => {
@@ -611,11 +628,13 @@ impl<'a> World<'a> {
                 Ok(())
             }
             Event::Backup(i) => {
+                self.trace(|| format!("{i} backup"));
                 self.nodes[i].backup = Some(self.nodes[i].disk.copy());
                 Ok(())
             }
             Event::Restore(i) => {
                 if let Some(old) = self.nodes[i].backup.take() {
+                    self.trace(|| format!("{i} disk set back to height {}", old.blocks.len()));
                     self.crash(i);
                     let disk = Disk::from(old);
                     self.nodes[i].pool.disk = disk.clone();
@@ -704,6 +723,10 @@ impl<'a> World<'a> {
         if node.engine.take().is_some() {
             self.report.crashes += 1;
         }
+        let now = self.now;
+        if self.tracing {
+            eprintln!("{now:>7} {i} stops");
+        }
         node.disk.power_loss(&mut self.r);
         node.pool.txs.borrow_mut().clear();
         node.wake = u64::MAX;
@@ -732,6 +755,12 @@ impl<'a> World<'a> {
             entropy,
         )
         .map_err(|e| fail(e.to_string()))?;
+        self.trace(|| {
+            format!(
+                "{i} starts at height {}",
+                self.nodes[i].disk.0.borrow().blocks.len()
+            )
+        });
         self.nodes[i].engine = Some(e);
         self.call(i, |e, now| e.tick(now))
     }
@@ -814,6 +843,13 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// What happened, on stderr, when `BHRAM_SIM_TRACE` is set.
+    fn trace(&self, what: impl FnOnce() -> String) {
+        if self.tracing {
+            eprintln!("{:>7} {}", self.now, what());
+        }
+    }
+
     /// No honest node ever sends two different votes for one step, not
     /// even after a crash or an old backup.
     fn watch(&mut self, i: usize, m: &Msg) -> Result<(), Failure> {
@@ -824,6 +860,10 @@ impl<'a> World<'a> {
         if !self.nodes[i].honest {
             return Ok(());
         }
+        self.trace(|| {
+            let b = v.block.map(|b| b.to_string());
+            format!("{i} votes {:?} h{} r{} {b:?}", v.kind, v.height, v.round)
+        });
         let step = (i, v.height, v.round, v.kind);
         if *self.votes.entry(step).or_insert(v.block) != v.block {
             return Err(Failure::HonestDoubleVote {
