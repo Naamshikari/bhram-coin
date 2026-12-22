@@ -157,7 +157,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 
 /// Peers that probably share an owner: one /24 (IPv4), one /48 (IPv6),
 /// or everyone who arrived through a relay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Group {
     V4([u8; 3]),
     V6([u16; 3]),

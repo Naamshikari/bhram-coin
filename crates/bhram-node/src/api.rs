@@ -1,11 +1,14 @@
 //! Answers for the JSON API, from the store and the present state.
-use crate::app::Detail;
+use crate::app::{Detail, Source};
 use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
 use bhram_rpc::*;
+use bhram_rpc::{ModuleProof, Recovery};
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +60,15 @@ fn kind(k: TxKind) -> String {
         TxKind::DutyAnswer => "duty_answer",
         TxKind::Stake => "stake",
         TxKind::Unstake => "unstake",
+        TxKind::Recover => "recover",
+        TxKind::CancelRecovery => "cancel_recovery",
+        TxKind::RegisterChain => "register_chain",
+        TxKind::CanaryClaim => "canary_claim",
+        TxKind::EmergencyVote => "emergency_vote",
+        TxKind::BackupTransfer => "backup_transfer",
+        TxKind::ChainCatchUp => "chain_catch_up",
+        // Of a module: the pool, offline cash, zones, programs.
+        TxKind::Module(n) => return format!("module_{n}"),
         #[allow(unreachable_patterns)]
         _ => "faucet",
     }
@@ -163,10 +175,11 @@ impl Api for NodeApi {
                 Some("This validator is not in the voting set; bond coins to join.".into())
             } else if voting.asking_peers {
                 Some("Asking other validators what they last saw, so as never to vote twice.".into())
-            } else if voting.sign_from > l.height().saturating_add(1) {
+            } else if !voting.may_sign(l.height().saturating_add(1)) {
                 Some(format!(
-                    "This data is older than its last vote. Silent until block {}.",
-                    voting.sign_from
+                    "Listening until the others have moved past everything it may have \
+                     voted on (block {}).",
+                    voting.mute.0
                 ))
             } else {
                 None
@@ -217,7 +230,7 @@ impl Api for NodeApi {
 
     fn block(&self, height: u64) -> ApiResult<bhram_rpc::Block> {
         let (b, stored) = self.block_at(height)?;
-        let c = Commit::from_bytes(&stored.commit).map_err(broken)?;
+        let c = stored.commit.as_ref().map(|c| Commit::from_bytes(c)).transpose().map_err(broken)?;
         Ok(bhram_rpc::Block {
             height,
             hash: b.hash().to_string(),
@@ -235,10 +248,10 @@ impl Api for NodeApi {
                     amount_out: sum(t.output_notes().iter()),
                 })
                 .collect(),
-            signers: c.sigs.iter().map(|s| s.validator.to_string()).collect(),
-            round: c.round,
+            signers: c.iter().flat_map(|c| &c.sigs).map(|s| s.validator.to_string()).collect(),
+            round: c.as_ref().map_or(0, |c| c.round),
             raw: hex::encode(&stored.block),
-            commit: hex::encode(&stored.commit),
+            commit: stored.commit.map(hex::encode),
         })
     }
 
@@ -342,10 +355,11 @@ impl Api for NodeApi {
             };
             let mine = |n: &&bhram_core::Note| n.owner == a.0;
             items.push(HistoryItem {
-                kind: match d.reward {
-                    None => HistoryKind::Tx,
-                    Some(PayoutReason::Votes) => HistoryKind::VoteReward,
-                    Some(PayoutReason::Duty) => HistoryKind::DutyReward,
+                kind: match d.source {
+                    Source::Tx => HistoryKind::Tx,
+                    Source::Reward(PayoutReason::Votes) => HistoryKind::VoteReward,
+                    Source::Reward(PayoutReason::Duty) => HistoryKind::DutyReward,
+                    Source::Module => HistoryKind::ModulePayout,
                 },
                 id: Hash32(r.id).to_string(),
                 height: r.height,
@@ -404,16 +418,17 @@ impl Api for NodeApi {
                     .map(hex::encode),
             });
             positions.push(Position {
-                kind: if st.ready_epoch.is_some() {
+                kind: if st.ready.is_some() {
                     PositionKind::Unbonding
                 } else {
                     PositionKind::Stake
                 },
                 id: st.id.to_string(),
                 amount: Micro(st.amount),
-                ready_epoch: st.ready_epoch,
-                ready_ms: st.ready_epoch.map(when),
+                ready_epoch: st.ready.map(|r| r.0),
+                ready_ms: st.ready.map(|(epoch, ms)| when(epoch).max(ms)),
                 duty,
+                chain: None,
             });
         }
         for v in l.validator_info().into_iter().filter(|v| v.owner == a.0) {
@@ -425,16 +440,21 @@ impl Api for NodeApi {
                     ready_epoch: None,
                     ready_ms: None,
                     duty: None,
+                    chain: Some(BondChain {
+                        number: v.chain.number,
+                        first_height: v.chain.first_height,
+                    }),
                 });
             }
-            for (id, amount, ready) in v.unbonding {
+            for r in v.unbonding {
                 positions.push(Position {
                     kind: PositionKind::Unbonding,
-                    id: id.to_string(),
-                    amount: Micro(amount),
-                    ready_epoch: Some(ready),
-                    ready_ms: Some(when(ready)),
+                    id: r.id.to_string(),
+                    amount: Micro(r.amount),
+                    ready_epoch: Some(r.ready_epoch),
+                    ready_ms: Some(when(r.ready_epoch).max(r.ready_ms)),
                     duty: None,
+                    chain: None,
                 });
             }
         }
@@ -509,12 +529,61 @@ impl Api for NodeApi {
         let next = if more { rows.last().map(|(k, _)| hex::encode(k)) } else { None };
         let flags = rows
             .iter()
-            .map(|(k, v)| OfflineFlag {
-                key: hex::encode(k),
-                who: hex::encode(v),
+            .map(|(k, v)| {
+                let who = <[u8; 32]>::try_from(v.as_slice())
+                    .map_err(|_| broken("a damaged flag in the index"))?;
+                Ok(OfflineFlag {
+                    key: hex::encode(k),
+                    who: addr(&OwnerCommit(who)),
+                })
             })
-            .collect();
+            .collect::<ApiResult<_>>()?;
         Ok(OfflineFlags { flags, next })
+    }
+
+    fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
+        let s = &self.0.store;
+        let prefix = modules::FEED_PREFIX;
+        let rows = s
+            .index_after(prefix, Some(&after.to_be_bytes()), limit)
+            .map_err(broken)?;
+        let count = modules::feed_count(s).map_err(broken)?;
+        let items = rows
+            .iter()
+            .map(|(_, v)| {
+                let e = modules::FeedEntry::read(v)
+                    .ok_or_else(|| broken("a damaged entry in the private feed"))?;
+                Ok(PrivatePayment {
+                    height: e.height,
+                    time_ms: e.time_ms,
+                    tx: TxHash(e.tx).to_string(),
+                    raw: hex::encode(e.raw),
+                })
+            })
+            .collect::<ApiResult<_>>()?;
+        Ok(PrivateFeed { count, items })
+    }
+
+    fn recovery(&self, address_: &str) -> ApiResult<Recovery> {
+        let a = address(address_)?;
+        let l = self.0.ledger();
+        let p = l
+            .prove_recovery(&a.0)
+            .ok_or_else(|| broken("no proof about a recovery"))?;
+        let heir = l.heir(&a.0);
+        Ok(Recovery {
+            address: a.to_string(),
+            height: l.height(),
+            waiting: l
+                .recovery_of(&a.0)
+                .filter(|r| r.at_ms > l.time_ms())
+                .map(|r| WaitingRecovery {
+                    new_owner: addr(&r.new_owner),
+                    at_ms: r.at_ms,
+                }),
+            heir: addr(&heir),
+            raw: hex::encode(p.to_bytes()),
+        })
     }
 
     fn supply(&self) -> ApiResult<Supply> {
@@ -561,7 +630,7 @@ impl Api for NodeApi {
     fn epoch(&self) -> ApiResult<Epoch> {
         let l = self.0.ledger();
         let stakes = l.stake_info();
-        let live = stakes.iter().filter(|s| s.ready_epoch.is_none());
+        let live = stakes.iter().filter(|s| s.ready.is_none());
         Ok(Epoch {
             height: l.height(),
             epoch: l.epoch(),
@@ -596,6 +665,10 @@ impl Api for NodeApi {
 
     fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted> {
         let s = &self.0;
+        // Before it can come up in a block.
+        if let (true, Ok(tx)) = (s.feed.on(), bhram_core::Tx::from_bytes(&raw)) {
+            s.feed.own(tx.hash());
+        }
         let (hash, taken) = s.take(&raw, true);
         let Some(hash) = hash else {
             return Err(ApiError::Bad(match taken {
@@ -614,13 +687,13 @@ impl Api for NodeApi {
                 // Sent again: the first try may have been lost.
                 let quiet = s.pool().get(&hash).is_none_or(|e| e.quiet);
                 if let Some(net) = s.net() {
-                    let sent = if new || quiet {
-                        net.submit_tx(&raw)
+                    if new || quiet {
+                        if net.submit_tx(&raw).map_err(broken)? {
+                            s.feed.handed(hash, 1, true);
+                        }
                     } else {
-                        net.repeat_tx(&raw).map(|_| ())
-                    };
-                    if let Err(e) = sent {
-                        return Err(broken(e));
+                        let n = net.repeat_tx(&raw).map_err(broken)?;
+                        s.feed.handed(hash, n, false);
                     }
                 }
                 answer(TxState::Pending, None, None)
@@ -641,6 +714,17 @@ impl Api for NodeApi {
                     "too many payments are waiting; raise the fee or try again later".into(),
                 ))
             }
+        })
+    }
+
+    fn events(&self, after: u64) -> ApiResult<Events> {
+        self.0.feed.read(after).ok_or(ApiError::NotFound("event feed"))
+    }
+    fn event_after(&self, after: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let mut last = self.0.feed.last();
+        Box::pin(async move {
+            // Closed means the node is stopping: answer at once.
+            let _ = last.wait_for(|n| *n > after).await;
         })
     }
 
@@ -667,7 +751,7 @@ impl NodeApi {
             .collect();
         let (b, _) = self.block_at(c.height).ok()?;
         c.answer(
-            &bhram_core::Block::body_bytes(&b.last_commit, &b.txs),
+            &bhram_core::Block::body_bytes(&b.parent_commit, &b.txs),
             &bodies?,
         )
     }
@@ -685,6 +769,10 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: Some(Micro(v.bond)),
                     weight: Micro(set.get(&v.key).map_or(0, |m| m.weight)),
                     banned: v.banned,
+                    chain: Some(BondChain {
+                        number: v.chain.number,
+                        first_height: v.chain.first_height,
+                    }),
                 });
             }
         }
@@ -697,6 +785,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     bond: None,
                     weight: Micro(m.weight),
                     banned: false,
+                    chain: None,
                 });
             }
         }

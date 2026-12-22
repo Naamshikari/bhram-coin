@@ -5,6 +5,9 @@
 //! no password to leak and nothing for a web page to abuse.
 #![forbid(unsafe_code)]
 
+use std::future::Future;
+use std::pin::Pin;
+
 mod types;
 pub use types::*;
 
@@ -53,10 +56,17 @@ pub trait Api: Send + Sync + 'static {
     fn offline_account(&self, address: &str) -> ApiResult<OfflineAccount>;
     /// `after` is a key from an earlier answer.
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags>;
+    /// `after`: how many payments the caller has already.
+    fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed>;
+    fn recovery(&self, address: &str) -> ApiResult<Recovery>;
     fn supply(&self) -> ApiResult<Supply>;
     fn epoch(&self) -> ApiResult<Epoch>;
     fn peers(&self) -> ApiResult<Peers>;
     /// The same bytes always give the same answer.
     fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted>;
     fn fee(&self, bytes: Option<u32>) -> ApiResult<Fee>;
+    /// What happened after event number `after`; does not wait.
+    fn events(&self, after: u64) -> ApiResult<Events>;
+    /// Resolves once there is an event after that number.
+    fn event_after(&self, after: u64) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }

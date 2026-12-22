@@ -15,7 +15,11 @@ fn seven_validators_through_good_and_bad_days() {
     let (ann, bob) = (Person::new(1), Person::new(2));
 
     // A payment, handed to one node, is final on all of them.
-    finalise(&net.nodes[0], &ann.faucet(&g, 0), 60);
+    let first = ann.faucet(&g, 0);
+    finalise(&net.nodes[0], &first, 60);
+    until("the other node has the coin", 30, || {
+        (state_of(&net.nodes[3], &first)? == TxState::Final).then_some(())
+    });
     let coin = ann.notes(&net.nodes[0]).remove(0);
     let pay = ann.pay(&g, &coin, &bob, 40_000_000);
     finalise(&net.nodes[3], &pay, 60);
@@ -63,9 +67,11 @@ fn seven_validators_through_good_and_bad_days() {
     let mut new = net.follower("newcomer", &net.nodes[2]);
     new.start();
     let h = until("the newcomer catches up", 90, || {
-        let h = net.nodes.iter().filter_map(|n| n.status()).map(|s| s.height).min()?;
-        (net.nodes.iter().all(|n| n.status().is_some()) && new.status()?.height >= h && h > 0)
-            .then_some(h)
+        // One that is still starting has no height: not yet.
+        let all: Option<Vec<u64>> =
+            net.nodes.iter().map(|n| n.status().map(|s| s.height)).collect();
+        let h = all?.into_iter().min()?;
+        (new.status()?.height >= h && h > 0).then_some(h)
     });
     let want = root_at(&net.nodes[0], h).unwrap();
     for n in net.nodes.iter().chain([&new]) {
@@ -88,10 +94,7 @@ fn seven_validators_through_good_and_bad_days() {
     // Clean stop and start: nothing is lost, and the voter votes.
     assert!(net.nodes[0].stop(), "it stops when asked");
     net.nodes[0].start();
-    until("voting again", 90, || {
-        let v = net.nodes[0].status()?.validator?;
-        (v.active && v.silent_because.is_none()).then_some(())
-    });
+    votes_again(&net, 0);
 
     // The epoch ends (60 s) and voters are paid; the sum still adds up.
     let s = until("a new epoch", 150, || {
@@ -99,19 +102,84 @@ fn seven_validators_through_good_and_bad_days() {
         (s.epoch >= 1 && s.health == Health::Ok).then_some(s)
     });
     // A block of the finished epoch, proved under the newest state root.
-    let p: bhram_rpc::BlockProof = net.nodes[1].get("/v1/block/1/proof").unwrap();
+    let p: bhram_rpc::BlockProof =
+        until("the proof", 30, || net.nodes[1].get("/v1/block/1/proof"));
     let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
         &hex::decode(&p.raw).unwrap()).unwrap();
     let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
-    let supply: bhram_rpc::Supply = net.nodes[0].get("/v1/supply").unwrap();
-    assert!(supply.balanced && supply.issued.0 > 100_000_000, "{supply:?} {s:?}");
+    // The sum and the test coins drawn so far, both at one block.
+    let (supply, drawn) = until("a quiet moment", 60, || {
+        let supply = || net.nodes[0].get::<bhram_rpc::Supply>("/v1/supply");
+        let before = supply()?;
+        let extra: u64 = CLAIMERS.map(|n| Person::new(n).balance(&net.nodes[0])).sum();
+        (supply()?.height == before.height).then_some((before, 100_000_000 + extra))
+    });
+    // The founders are paid without a bond while the start lasts, and no
+    // more than the rules give for the epochs that ended (one minute of
+    // 3.69 % a year is just under 25.91 coins).
+    let minted = supply.issued.0 - drawn;
+    let most = net.nodes[0].status().unwrap().epoch * 25_910_000;
+    assert!(supply.balanced && (1..=most).contains(&minted), "{minted} {supply:?} {s:?}");
     for n in &net.nodes {
         for v in n.get::<bhram_rpc::Validators>("/v1/validators").unwrap().validators {
             assert!(!v.banned, "an honest validator was punished");
         }
     }
+}
+
+/// People who draw test coins once each, only to make blocks come.
+const CLAIMERS: std::ops::RangeInclusive<u8> = 100..=u8::MAX;
+
+/// It first listens until the others have left behind every place it may
+/// have voted at; blocks have to come for that.
+fn votes_again(net: &Net, i: usize) {
+    let g = net.genesis_of(if i == 0 { 1 } else { 0 });
+    // Somebody new each time: a first claim needs no earlier one.
+    let mut people = CLAIMERS;
+    until("voting again", 120, || {
+        let claim = Person::new(people.next()?).faucet(&g, 0);
+        net.nodes[(i + 1) % net.nodes.len()].submit(&claim);
+        std::thread::sleep(Duration::from_millis(900));
+        let v = net.nodes[i].status()?.validator?;
+        (v.active && v.silent_because.is_none()).then_some(())
+    });
+}
+
+/// Seven validators that are not all linked to each other: votes, and
+/// the questions of one that restarts, travel through the others.
+#[test]
+fn a_sparse_network_works_through_its_neighbours() {
+    let mut net = Net::new(7, 600);
+    for n in &net.nodes {
+        let conf = n.dir.join("config.toml");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        let few = text.replace("max_outbound = 20", "max_outbound = 1")
+            .replace("max_inbound = 32", "max_inbound = 2");
+        assert_ne!(few, text);
+        std::fs::write(&conf, few).unwrap();
+    }
+    net.start_all();
+    let g = until("the first is up", 60, || net.nodes[0].status().map(|s| s.genesis));
+    let g = g.parse().unwrap();
+    for i in 0..4 {
+        finalise(&net.nodes[i], &Person::new(10 + i as u8).faucet(&g, 0), 120);
+    }
+    let links: Vec<u32> = net.nodes.iter().map(|n| n.status().unwrap().peers).collect();
+    assert!(links.iter().all(|l| (1..=3).contains(l)), "{links:?}");
+    assert!(net.nodes[2].stop());
+    net.nodes[2].start();
+    votes_again(&net, 2);
+}
+
+/// The check people can run themselves.
+#[test]
+fn the_built_in_check_passes() {
+    let d = tempfile::tempdir().unwrap();
+    let port = common::free_base(9).to_string();
+    let said = ok(&["devnet", "--check", "--dir", path(d.path()), "--port", &port]);
+    assert!(said.contains("PASSED"), "{said}");
 }
 
 /// The owner's words, the command line, and a new validator joining.
@@ -153,6 +221,14 @@ fn bonding_from_the_command_line() {
         .unwrap();
     assert!(p.positions.iter().any(|p| p.kind == PositionKind::Bond && p.amount.0 >= 1_000_000_000));
     assert_eq!(p.faucet_turns, 10);
+    // Earnings follow, and the address history shows them.
+    let path = format!("/v1/address/{}/history", owner.address());
+    until("the first reward", 300, || {
+        let h: bhram_rpc::History = net.nodes[3].get(&path)?;
+        h.items.iter().any(|i| i.kind == bhram_rpc::HistoryKind::VoteReward).then_some(())
+    });
+    let supply: bhram_rpc::Supply = net.nodes[3].get("/v1/supply").unwrap();
+    assert!(supply.balanced && supply.issued.0 > 1_100_000_000, "{supply:?}");
 }
 
 fn with_stdin(args: &[&str], env: &[(&str, &str)], stdin: &str) -> (std::process::Child, std::process::ChildStdin) {
@@ -188,7 +264,7 @@ fn driven_by_another_program() {
     let lines = format!("{pass}\n{}\n", hex::encode(seed));
     let o = wait(&["keys", "import", "--stdin", "--dir", d, "--passphrase-stdin"], &lines);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let commit = bhram_core::KeyPair::from_seed(&seed).unwrap().commit().to_string();
+    let commit = bhram_core::KeyPair::from_seed(&seed, bhram_core::KeyRole::Validator).unwrap().commit().to_string();
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(said.contains(&commit) && !said.contains(&hex::encode(seed)), "{said}");
     // No passphrase and no terminal: an error, not a question.
@@ -226,4 +302,43 @@ fn driven_by_another_program() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(code.success());
+}
+
+/// The settings a new folder gets, on this computer as it is: with or
+/// without IPv6. Then a second node that wants the same port.
+#[test]
+fn default_addresses_and_a_taken_port() {
+    let mut net = Net::new(1, 60);
+    let one = &mut net.nodes[0];
+    let port = one.api + 1000;
+    let conf = one.dir.join("config.toml");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let both = text.replace(
+        &format!("\"127.0.0.1:{port}\""),
+        &format!("\"0.0.0.0:{port}\", \"[::]:{port}\""),
+    );
+    assert_ne!(both, text);
+    std::fs::write(&conf, both).unwrap();
+    one.start();
+    let me = until("it starts", 60, || one.get::<bhram_rpc::Peers>("/v1/peers")?.me);
+    let (listen, seed) = (format!("0.0.0.0:{port}"), me);
+
+    let two = net.follower("two", &net.nodes[0]);
+    let (d, pass) = (two.dir.clone(), two.dir.join("passphrase"));
+    let run = ["run", "--dir", path(&d), "--passphrase-file", path(&pass), "--listen", &listen,
+        "--seed", &seed, "--stop-with-stdin"];
+    let o = bhram(&run);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success());
+    assert!(said.contains(&format!("UDP port {port} is used by another program")), "{said}");
+    // Nobody needs to reach this one: any port will do.
+    let mut args = run.to_vec();
+    args.push("--no-inbound");
+    let (mut c, stdin) = with_stdin(&args, &[], "");
+    until("it follows all the same", 60, || {
+        assert!(c.try_wait().unwrap().is_none(), "it ended");
+        (two.status()?.peers == 1).then_some(())
+    });
+    drop(stdin);
+    assert!(c.wait().unwrap().success());
 }
