@@ -10,6 +10,7 @@
     "check": "tsc --noEmit",
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/finish.ts",
+    "build:public": "node scripts/gate.ts && npm run build",
     "build:demo": "BHRAM_DEMO=1 vite build --outDir dist-demo && BHRAM_DEMO=1 node scripts/finish.ts dist-demo",
     "demo": "node mock/serve.ts dist-demo",
     "test": "node --test 'tests/*.test.ts'",

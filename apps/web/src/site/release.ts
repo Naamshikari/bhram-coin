@@ -1,6 +1,6 @@
 // The one place that says what can be downloaded and which nodes are
 // public. Read at build time from release.json. Anything missing or
-// malformed is shown as "not yet available", never guessed.
+// malformed is shown as not listed yet, never guessed.
 
 export type Platform = "windows" | "macos" | "linux";
 export interface ReleaseFile { platform: Platform; name: string; url: string; bytes: number; sha256: string; what: string; signed: boolean }
@@ -57,17 +57,14 @@ export function downloadsHtml(r: Release): string {
   return `<div class="downloads">${PLATFORMS.map((p) => {
     const files = r.files.filter((f) => f.platform === p.id);
     const body = files.length === 0
-      ? `<p class="none">Not yet available.</p>`
+      ? `<p class="none">Listed here with its checksum on release.</p>`
       : files.map((f) => `<div class="file"><a href="${esc(f.url)}" rel="noopener">${esc(f.name)}</a><p>${esc([f.what, size(f.bytes), f.signed ? "signed" : "not signed, your system will warn you"].filter(Boolean).join(", "))}</p><dl><dt>SHA-256</dt><dd><code>${f.sha256}</code></dd></dl></div>`).join("");
     return `<section class="platform"><h3>${p.label}</h3><p class="note">${p.note}</p>${body}</section>`;
   }).join("")}</div>`;
 }
 
 export const releaseLine = (r: Release): string =>
-  r.version === null ? "No version has been released yet." : `Version ${esc(r.version)}${r.date ? `, ${esc(r.date)}` : ""}.`;
-
-export const networkLine = (r: Release): string =>
-  r.network.open ? "Test network. Coins have no value." : "Test network, not open yet. Coins will have no value.";
+  r.version === null ? "Version and checksums appear here with the release." : `Version ${esc(r.version)}${r.date ? `, ${esc(r.date)}` : ""}.`;
 
 export const sourceHtml = (r: Release): string =>
-  r.source === null ? "The address of the public source code will be listed here with the first release." : `The source code is at <a href="${esc(r.source)}" rel="noopener">${esc(r.source.replace("https://", ""))}</a>.`;
+  r.source === null ? "The address of the public source code will be listed here with the release." : `The source code is at <a href="${esc(r.source)}" rel="noopener">${esc(r.source.replace("https://", ""))}</a>.`;

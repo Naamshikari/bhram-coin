@@ -60,7 +60,7 @@ function enter(): void {
       h("div", { class: "acts" }, h("button", { class: "btn", onclick: create }, "Create a wallet"), h("button", { class: "btn line", onclick: restore }, "I have 24 words")),
       h("p", null, h("button", { class: "quiet", onclick: fromFile }, "Open a backup file"), " ", h("button", { class: "quiet", onclick: fromParts }, "I have a split backup")),
       trust()),
-    h("div", { class: "coinlet" }, h("img", { src: "/coin-gold.webp", alt: "", width: "880", height: "880" }))));
+    h("div", { class: "coinlet" }, h("img", { src: "/coin-1024.webp", alt: "", width: "1024", height: "1024" }))));
 }
 const trust = (): HTMLElement => h("p", { class: "warn after" }, h("strong", null, "You trust the site that sends you this page. "), "Whoever controls it could send a changed page and take your words. For larger amounts use the ", h("a", { href: "/run/" }, "desktop app"), ".");
 

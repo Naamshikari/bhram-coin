@@ -1,87 +1,137 @@
 <!doctype html>
 <html lang="en">
 <head>
-<!--part:head title="BHRAM: cash that needs no owner" about="BHRAM is electronic cash built on Chronofold, with a fixed supply of 369,000,000. Every computer that runs it checks every payment. Test network, no value."-->
+<!--part:head title="BHRAM: money that behaves like matter" about="BHRAM is electronic cash that passes from one person to another, with internet or without. 369,000,000 coins, no owner, private when you want it."-->
+<link rel="preload" as="image" type="image/webp" href="/coin-1024.webp" fetchpriority="high">
 </head>
 <body class="home">
 <!--part:header-->
+<canvas id="stage" aria-hidden="true" hidden></canvas>
 <main id="main">
   <section class="hero">
     <div class="say">
-      <h1>Cash that needs no owner.</h1>
-      <p class="lede">BHRAM is electronic cash that passes from one person to another. Every computer that runs it keeps the same history and checks every payment, so there is no company in the middle to trust.</p>
-      <div class="acts"><a class="btn" href="/run/">Get the app</a><a class="quiet" href="/wallet/">Open the web wallet</a></div>
-      <p class="status"><i class="dot"></i>{{networkLine}}</p>
+      <h1>Money that behaves like matter</h1>
+      <p class="lede">BHRAM is electronic cash you hold yourself. It passes from one person to another, with internet or without it, and nobody stands in between.</p>
+      <div class="acts"><a class="btn" href="/run/">Get BHRAM</a><a class="quiet" href="/wallet/">Open the web wallet</a></div>
     </div>
-    <figure class="coin">
-      <div class="ring" id="ring" aria-hidden="true"></div>
-      <img src="/coin.webp" srcset="/coin-460.webp 460w, /coin.webp 640w" sizes="(max-width: 860px) 90vw, 590px" width="640" height="640" alt="The BHRAM coin: a hooded figure holding a trident, face in shadow." fetchpriority="high">
-      <figcaption id="ring-note">369 marks around the coin, one for each million that can ever exist.{{coinsLine}}</figcaption>
+    <figure class="coin" id="coin">
+      <img src="/coin-1024.webp" width="1024" height="1024" alt="The BHRAM coin in gold and red: a hooded figure with an empty hood holds a trident. Around it run three rings with the coin's laws, Egyptian signs and the constants of nature.">
     </figure>
   </section>
 
-  <section class="story" aria-labelledby="matter">
-    <div class="tell">
-      <h2 id="matter">Money that behaves like matter</h2>
-      <div>
-        <p class="big">A BHRAM note is designed to fold its own past into one small proof and carry it along. Whoever receives the note checks the proof. The network only has to remember that a note was spent.</p>
-        <p class="names">The technology is called Chronofold. The coin is BHRAM: Bearer <span class="nb">Hash-proven</span> Recursive Autonomous Matter.</p>
+  <section class="laws" id="laws" aria-label="The laws struck into the coin">
+    <div class="pin">
+      <article class="on"><h2>Nothing comes from nothing</h2><p>With every block, each computer in the network adds up the whole supply again. A block that does not add up is refused.</p></article>
+      <article><h2>One thing is not in two places</h2><p>A note can be spent once, and the network refuses the second try. Without internet, a proven copy costs the cheat a locked bond and marks the wallet for good.</p></article>
+      <article><h2>Time goes one way</h2><p>A final payment stays final. Nobody can turn it back, not even the validators who approved it.</p></article>
+      <article><h2>369 000 000</h2><p>That many coins can ever exist. New ones appear at 3.69% a year of what is left, so the flow keeps shrinking. No founder's share was set aside, and no key can create coins, freeze a wallet or pause the network.</p><p class="now" id="now" hidden></p></article>
+    </div>
+  </section>
+
+  <section class="dark" id="dark" aria-labelledby="dark-h">
+    <div class="pin">
+      <div class="col">
+        <h2 id="dark-h">No signal. Still money.</h2>
+        <p class="big">Two phones pay each other directly, by touch, by radio or with a code on the screen. No internet, no mobile network.</p>
+        <dl>
+          <div><dt>Near means near</dt><dd>The phones time a radio signal to measure the distance between them. Where a phone cannot do that, it says so.</dd></div>
+          <div><dt>A copy has a price</dt><dd>The payer first locks three to five times the note. A proven copy takes that bond.</dd></div>
+          <div><dt>Small and short</dt><dd>Up to 100 BHRAM a note, for up to six hours. Then one of the two goes online and the payment becomes final.</dd></div>
+        </dl>
+        <p><a href="/how/#offline">How it works without internet</a></p>
       </div>
     </div>
+  </section>
+
+  <section class="hood" id="hood" aria-labelledby="hood-h">
+    <div class="pin">
+      <div class="col">
+        <h2 id="hood-h">What you pay is yours to know</h2>
+        <p class="big">Move coins into the shielded pool and pay from there. Each payment proves that it is right without showing who paid, who received or how much.</p>
+        <p>The entrance and the exit stay public, so anyone can check that the pool never holds more than was put in.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="plate fold-in" aria-labelledby="past-h">
+    <div class="head2">
+      <h2 id="past-h">A note carries its own past</h2>
+      <p>Every payment folds into one small proof that travels with the note. Whoever receives it checks the proof, not the history. The network only remembers that a note was spent. This is Chronofold, the technology under the coin.</p>
+    </div>
     <figure class="folding">
-      <div id="fold" role="img" aria-label="A long strip of paper, one panel for each past payment, folds tighter and tighter until it meets a single note. The note carries one small gold square: the proof.">{{fold}}</div>
+      <div id="fold" role="img" aria-label="A long strip, one panel for each past payment, folds tighter and tighter until it meets a single note. The note carries one small red square: the proof.">{{fold}}</div>
       <figcaption>
-        <p>One panel for each payment in the note's past. The gold square is the proof it carries.</p>
+        <p>One panel for each payment in the note's past. The red square is the proof. It keeps its size.</p>
         <div class="past" id="past" hidden><label for="past-n">Payments in its past: <output id="past-out" for="past-n">16</output></label><input type="range" id="past-n" min="6" max="60" value="16"></div>
-        <p class="status"><i class="dot"></i>This is the design. Folding is being built and does not work yet. In this version every node keeps the whole history.</p>
       </figcaption>
     </figure>
-    <dl class="laws">
-      <div><dt>Nothing comes from nothing</dt><dd>No more than 369,000,000 coins can ever exist. Every computer adds up the whole supply again with each block, and a block that does not add up is refused.</dd></div>
-      <div><dt>One thing is not in two places</dt><dd>A note can be spent once. The network refuses the second try. For payments without internet, which are still being built, a proven copy costs the bond and marks the wallet for good.</dd></div>
-      <div><dt>Time goes one way</dt><dd>A final payment stays final. Nobody can turn it back, not even the validators who approved it.</dd></div>
+  </section>
+
+  <section class="plate final" aria-labelledby="final-h">
+    <div class="head2">
+      <h2 id="final-h">Final, or it did not happen</h2>
+      <p>Validators vote on every block and more than two thirds must agree. With seven equal ones, that is five. It takes a second or two, and there is nothing to wait for afterwards.</p>
+    </div>
+    <div class="votes" id="votes" role="img" aria-label="Seven validators, five have voted yes: enough for a final payment."><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i></i><i></i></div>
+    <dl class="states">
+      <div><dt>Draft</dt><dd>You are still looking at it. Nothing has been sent.</dd></div>
+      <div><dt>Pending</dt><dd>Sent, no answer yet. The wallet repeats the same signed payment, so waiting can never make you pay twice.</dd></div>
+      <div><dt>Final</dt><dd>Enough validators signed. It is done.</dd></div>
+      <div><dt>Refused</dt><dd>It can no longer happen. Your coins are where they were.</dd></div>
     </dl>
   </section>
 
-  <section class="band" aria-labelledby="fixed">
-    <h2 id="fixed">What is fixed</h2>
+  <section class="plate script" aria-labelledby="script-h">
+    <div class="say2">
+      <h2 id="script-h">A promise the money keeps</h2>
+      <p>BHRAM Script lets anyone write rules that coins obey: an escrow, a savings vault, an auction, a subscription. In this language a coin cannot be copied or forgotten. A program that tries does not compile.</p>
+      <p>Give a software agent a budget the same way. The network refuses whatever goes over it, no matter what the agent does.</p>
+      <p><a href="/wallet/">Write one in the web wallet</a></p>
+    </div>
+    <pre class="engraved" tabindex="0" aria-label="Part of an escrow program in BHRAM Script"><code>contract Escrow {
+  terms { buyer: Key, seller: Key,
+          judge: Key, deadline: Time }
+  holds { pot: Coin&lt;BHRAM&gt; }
+
+  action release()
+    needs signed(buyer) or signed(judge)
+    ensures paid(seller) == old(value(pot))
+  {
+    pay(pot, seller);
+    close;
+  }
+}</code></pre>
+  </section>
+
+  <section class="plate" aria-labelledby="strong-h">
+    <h2 id="strong-h">Built to outlast its makers</h2>
     <dl class="facts">
-      <div><dt>Supply</dt><dd>New coins appear at 3.69% a year of what is left, so the flow keeps getting smaller and never passes the limit.</dd></div>
-      <div><dt>No head start</dt><dd>No coins were set aside for a founder. No key can create coins, freeze a wallet or pause the network.</dd></div>
-      <div><dt>Fees</dt><dd>Half of every fee is destroyed. 40% goes to the computers that approve payments and 10% to an insurance pool.</dd></div>
-      <div><dt>Two signatures</dt><dd>Every payment is signed twice, with Ed25519 and with ML-DSA-65, which is built to withstand quantum computers. Both have to be right.</dd></div>
+      <div><dt>Two signatures, one spare key</dt><dd>Every payment is signed with Ed25519 and with ML-DSA-87, which is built to withstand quantum computers. Both must be right. A third key of a different kind waits in reserve. All of them come from your 24 words.</dd></div>
+      <div><dt>Anyone can take part</dt><dd>Run the app and your computer checks every block itself. Lock a bond and it can vote. Above 100 validators, a daily draw weighted by stake picks the hundred who do.</dd></div>
+      <div><dt>Cheating costs the bond</dt><dd>A validator that signs two histories leaves proof behind and loses what it locked. Ordinary balances are never touched.</dd></div>
+      <div><dt>Fees go back into the system</dt><dd>Half of every fee is destroyed. 40% goes to validators and 10% to an insurance pool.</dd></div>
+      <div><dt>Your address on the internet</dt><dd>The apps pass a payment through other computers first, so the network does not see where it began. Tor and Nym are there if you want more.</dd></div>
+      <div><dt>Zones</dt><dd>A town, a festival or a game can run a smaller network of its own. It is protected by the main one and can never create more than it has locked there.</dd></div>
     </dl>
   </section>
 
-  <section class="band" aria-labelledby="settle">
-    <h2 id="settle">A payment is final, or it has not happened</h2>
-    <div>
-      <p class="big">Validators vote on every block, and more than two thirds must agree. With seven equal ones, that is five. From that moment nobody can take the payment back, not even them.</p>
-      <div class="votes" id="votes" role="img" aria-label="Seven validators, five have voted yes: enough for a final payment."><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i></i><i></i></div>
-      <dl class="states">
-        <div><dt>Draft</dt><dd>You are still looking at it. Nothing has been sent.</dd></div>
-        <div><dt>Pending</dt><dd>Sent, no answer yet. The wallet repeats the same signed payment, so waiting can never make you pay twice.</dd></div>
-        <div><dt>Final</dt><dd>Enough validators signed. It is done.</dd></div>
-        <div><dt>Refused</dt><dd>It can no longer happen, because its coins went into another payment or its time ran out.</dd></div>
-      </dl>
-    </div>
-  </section>
-
-  <section class="band" aria-labelledby="ways">
-    <h2 id="ways">Ways to use it</h2>
+  <section class="plate" aria-labelledby="ways-h">
+    <h2 id="ways-h">Where you hold it</h2>
     <div class="ways">
-      <a href="/run/"><strong>Desktop app</strong><span>Wallet and full node in one program. It checks everything itself and is the safest place for your coins.</span></a>
-      <a href="/wallet/"><strong>Web wallet</strong><span>Nothing to install. You trust the site that sends you the page, so keep only small amounts here.</span></a>
-      <a href="/network/"><strong>Network page</strong><span>Look up any block, payment or address through a node you choose.</span></a>
+      <a href="/run/"><strong>Computer</strong><span>Wallet and full node in one program for Windows, macOS and Linux. It checks everything itself.</span></a>
+      <a href="/run/#phone"><strong>Phone</strong><span>iPhone and Android. Pays with internet and without.</span></a>
+      <a href="/wallet/"><strong>Browser</strong><span>Nothing to install. You trust the site that sends you the page, so keep only small amounts here.</span></a>
+      <a href="/network/"><strong>Network</strong><span>Look up any block, payment or address through a node you choose.</span></a>
     </div>
   </section>
 
-  <section class="band last" aria-labelledby="plain">
-    <h2 id="plain">Plainly</h2>
-    <div class="prose">
-      <p>This is a test network. The coins are worth nothing and may be wiped. Nobody outside the project has reviewed the code yet. Today amounts and addresses are public. Private payments are being built.</p>
-      <p>There is no BHRAM token on any other chain and nothing to buy. If someone offers you one, it is a scam.</p>
-      <p><a href="/limits/">Everything that does not work yet</a></p>
+  <section class="rest" aria-labelledby="rest-h">
+    <figure class="coin" id="coin-rest"><img src="/coin-1024.webp" width="1024" height="1024" alt="" loading="lazy"></figure>
+    <div>
+      <h2 id="rest-h">In your hand, and nobody else's</h2>
+      <p>Whoever has the 24 words has the coins. There is no reset and no one to ask.</p>
+      <div class="acts"><a class="btn" href="/run/">Get BHRAM</a><a class="quiet" href="/limits/">Read the limits first</a></div>
+      <p class="small">BHRAM makes no promise about price or profit. It exists on no other chain, so anything sold there under this name is a fake.</p>
     </div>
   </section>
 </main>
