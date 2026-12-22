@@ -33,13 +33,16 @@ def scratch(h, mark, raised, K):
     b = cv2.remap(b, ((r - .957 * K) / (.05 * K) * 500).astype(np.float32), ((np.arctan2(y, x) / (2 * np.pi) + .5) * (L - 1)).astype(np.float32), cv2.INTER_LINEAR); out = np.where((r > .957 * K) & (mark == 8), b * .030 * u + out * .15, out); s = np.zeros((n, n), np.float32)
     for _ in range(2600): x, y = g.uniform(0, n, 2); t = g.uniform(0, np.pi); l = g.uniform(15, 130) * u; cv2.line(s, (int(x), int(y)), (int(x + l * np.cos(t)), int(y + l * np.sin(t))), float(g.uniform(.3, 1)), 1, cv2.LINE_AA)
     return h + (out - G(s, .5 * u) * .16 * u) * (mark > 0)
-def paint(h, mark, raised, K):
-    n = len(h); S = skin(h / K, mark, raised, K); b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, raised, K))
-    lib.satin(ptr(x), ptr(f32(mark)), S.ctypes.data_as(B8), n, ptr(b), len(b), ptr(f32(KEY)), ptr(rgb)); rgb[mark == 0] = lin("#02030a") * .6
+def enamel(rgb, mark, K):
+    n = len(rgb)
     # the enamel is glass poured into a channel: it stands a little domed, and the window runs along it as one soft line
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) - n / 2; r = np.hypot(x, y) / K; c = np.cos(np.arctan2(y, x) - np.arctan2(-.58, -.22)); t = (r - .85) / .037
     glass = G((mark == 11).astype(np.float32), .7 * K / 1280) * (np.abs(t) < 1); room = np.clip(rgb[..., 0] / (cv2.blur(rgb[..., 0] * glass, (int(K * .05),) * 2) / (cv2.blur(glass, (int(K * .05),) * 2) + 1e-4) + 1e-4), 0, 1)
-    line = np.exp(-((t - .62 * c) / .15) ** 2) * (.35 + .65 * np.abs(c)); rgb += (glass * line * room * .055)[..., None] * f32([1, .95, .90]); return rgb
+    line = np.exp(-((t - .62 * c) / .15) ** 2) * (.35 + .65 * np.abs(c)); rgb += (glass * line * room * .055)[..., None] * f32([1, .95, .90])
+def paint(h, mark, raised, K, S=None):
+    n = len(h); S = skin(h / K, mark, raised, K) if S is None else S; b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, raised, K))
+    lib.satin(ptr(x), ptr(f32(mark)), S.ctypes.data_as(B8), n, ptr(b), len(b), ptr(f32(KEY)), ptr(rgb)); rgb[mark == 0] = lin("#02030a") * .6
+    enamel(rgb, mark, K); return rgb
 def grade(c):
     """Brings the body of the gold to the emblem's own (#e8cda0 and #c4a46e); the lightest edges stay cream like #f5eedc, red and black stay as they are."""
     l = c.mean(2); w = np.clip((l - 30) / 70, 0, 1) * np.clip((252 - l) / 50, 0, 1) * np.clip(1 - (c[..., 0] - c[..., 1] - 28) / 16, 0, 1); return c * (1 - w[..., None] * np.array([0, .018, .095], np.float32))
