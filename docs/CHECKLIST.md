@@ -26,7 +26,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 20 | Chip tier with real attestation | offline, phone | building | |
 | 21 | 30 min without chip, 6 h half-life with chip, one hop | offline | building | |
 | 22 | Light-speed distance check | offline, phone | building | |
-| 23 | Self-naming note | selfname | building | |
+| 23 | Self-naming note | selfname | building | BLOCKERS from the design check: (a) a claim is not signed by the payee, anyone can take it; (b) the refund commitment is never proven to equal the note's value; (c) after a flag, forged claims can dilute the harmed payout |
 | 24 | Island note | island | building | |
 | 25 | BHRAM Script language, people's programs on from day one | lang | building | |
 | 26 | Dormant safe, cycle clearing | lang | open | |
