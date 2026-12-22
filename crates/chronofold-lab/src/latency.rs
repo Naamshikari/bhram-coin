@@ -82,6 +82,9 @@ pub struct Design {
     /// its region holds votes of this share of all weight, then checks only the
     /// drawn votes.
     pub sample: Option<Sampled>,
+    /// Raw votes are checked one by one as they reach the payee (a queue at the
+    /// payee: transfer + check per vote), instead of all after the last one.
+    pub stream: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,6 +230,18 @@ pub fn time_to_final(n: u32, spread: &[f64; 9], d: &Design, trials: u32, seed: u
         let quorum_at = quantile(&mut at_payee, payee_q);
         let (download, verify) = if d.vacuum {
             (0.0, 0.0)
+        } else if d.stream && d.sample.is_none() && d.fold_s.is_none() {
+            // Each sampled validator stands for n / sample validators.
+            let per = n as f64 / sample as f64;
+            let service = per
+                * (d.vote_bytes / 1e6 / payee_mb_s * 1000.0
+                    + d.vote_verify_ms * payee_slow / payee_cores);
+            let mut t = 0.0f64;
+            let need = (quorum_q * sample as f64).ceil() as usize;
+            for &a in at_payee.iter().take(need) {
+                t = t.max(a) + service;
+            }
+            ((t - quorum_at).max(0.0), 0.0)
         } else if let Some(sm) = d.sample {
             let k = crate::sample::draws(sm.share, 2.0 / 3.0, sm.bits) as f64;
             let rtt = if sm.interactive {
@@ -293,18 +308,20 @@ pub fn designs(n: u32) -> Vec<Design> {
         payee: Device::Phone,
         vacuum: false,
         sample: None,
+        stream: false,
     };
-    // Aggregator path ~ log2(n) levels (shared levels ignored, an upper bound),
-    // validator's own decision batch ~ 10 levels.
-    let path = 32.0 * ((n as f64).log2().ceil() + 10.0);
+    // Paths per drawn vote: the aggregator's tree, where about log2(k) top
+    // levels are shared by the draws (k ~ 256), plus the validator's own
+    // decision batch (~7 levels: 10 ms windows at up to 10,000 payments/s).
+    let path = 32.0 * (((n as f64).log2().ceil() - 8.0).max(0.0) + 7.0);
     let interactive = Sampled {
-        share: 0.8,
+        share: 0.9,
         bits: 128.0,
         interactive: true,
         path_bytes: path,
     };
     let fiat = Sampled {
-        share: 0.8,
+        share: 0.9,
         bits: 256.0,
         interactive: false,
         path_bytes: path,
@@ -396,34 +413,49 @@ pub fn designs(n: u32) -> Vec<Design> {
             ..base.clone()
         },
         Design {
-            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (interactive, 128 bits, wait for 80%)",
-            vote_bytes: SIG_ED_FALCON.0,
-            vote_verify_ms: SIG_ED_FALCON.1,
-            sample: Some(interactive),
+            name: "public, one round, Ed25519 only, votes checked as they stream in",
+            stream: true,
             ..base.clone()
         },
         Design {
-            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (Fiat-Shamir, 256 bits, wait for 80%)",
+            name: "public, one round, Ed25519 + Falcon-512, votes checked as they stream in",
             vote_bytes: SIG_ED_FALCON.0,
             vote_verify_ms: SIG_ED_FALCON.1,
-            sample: Some(fiat),
+            stream: true,
             ..base.clone()
         },
         Design {
             name: "public, one round, Ed25519 + Falcon-512, sampled certificate (interactive, 128 bits, wait for 90%)",
             vote_bytes: SIG_ED_FALCON.0,
             vote_verify_ms: SIG_ED_FALCON.1,
+            batch_ms: 10.0,
+            sample: Some(interactive),
+            ..base.clone()
+        },
+        Design {
+            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (Fiat-Shamir, 256 bits, wait for 90%)",
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            batch_ms: 10.0,
+            sample: Some(fiat),
+            ..base.clone()
+        },
+        Design {
+            name: "public, one round, Ed25519 + Falcon-512, sampled certificate (interactive, 128 bits, root taken at 75%, as with a quarter offline)",
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            batch_ms: 10.0,
             sample: Some(Sampled {
-                share: 0.9,
+                share: 0.75,
                 ..interactive
             }),
             ..base.clone()
         },
         Design {
-            name: "private, pre-proven notes (whole proof sent ahead, tap = KEM + one-time signatures), one round, Falcon, sampled (interactive, 128 bits, 80%), payee phone",
+            name: "private, pre-proven notes (whole proof sent ahead, tap = KEM + one-time signatures), one round, Falcon, sampled (interactive, 128 bits, 90%), payee phone",
             proof_ms: 4.0,
             upload_kb: 8.0,
-            batch_ms: 0.0,
+            batch_ms: 10.0,
             check_ms: 2.0,
             rounds: 1,
             vote_bytes: SIG_ED_FALCON.0,
@@ -432,10 +464,22 @@ pub fn designs(n: u32) -> Vec<Design> {
             ..base.clone()
         },
         Design {
-            name: "private, split proof (heavy part ahead), one round, Falcon, sampled (interactive, 128 bits, 80%), payee phone",
+            name: "private, pre-proven notes, one round, Falcon, votes checked as they stream in, payee phone",
+            proof_ms: 4.0,
+            upload_kb: 8.0,
+            batch_ms: 0.0,
+            check_ms: 2.0,
+            rounds: 1,
+            vote_bytes: SIG_ED_FALCON.0,
+            vote_verify_ms: SIG_ED_FALCON.1,
+            stream: true,
+            ..base.clone()
+        },
+        Design {
+            name: "private, split proof (heavy part ahead), one round, Falcon, sampled (interactive, 128 bits, 90%), payee phone",
             proof_ms: 150.0,
             upload_kb: 125.0,
-            batch_ms: 0.0,
+            batch_ms: 10.0,
             check_ms: 2.0,
             rounds: 1,
             vote_bytes: SIG_ED_FALCON.0,

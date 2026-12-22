@@ -96,3 +96,23 @@ fn the_harness_catches_a_handover_that_drops_latent_certificates() {
     let ours = pay::sweep(&c, 0..6);
     assert_eq!(ours.runs_with_violation, 0, "{:?}", ours.first_violation);
 }
+
+#[test]
+fn sampled_certificates_hold_their_bound_and_pass_honest_ones() {
+    use chronofold_lab::sample::{attack, draws, Liar};
+    assert_eq!(draws(1.0, 2.0 / 3.0, 128.0), 219);
+    assert_eq!(draws(2.0 / 3.0, 2.0 / 3.0, 128.0), u32::MAX);
+    let honest = attack(2_000, Liar::Honest, 0.9, 0.75, 128.0, 1, 200, 1);
+    assert_eq!(honest.accepted, 200);
+    for liar in [Liar::Small, Liar::Large, Liar::Random] {
+        let o = attack(2_000, liar, 0.8, 0.75, 5.0, 1, 4_000, 2);
+        // Bound on the mean is 125; allow four standard deviations.
+        assert!(
+            (o.accepted as f64) < o.bound + 4.0 * o.bound.sqrt(),
+            "{liar:?}: {}",
+            o.accepted
+        );
+    }
+    let strict = attack(2_000, Liar::Random, 1.0, 0.75, 40.0, 1, 2_000, 3);
+    assert_eq!(strict.accepted, 0);
+}
