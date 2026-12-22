@@ -7,6 +7,8 @@ enum C {
     static func hex(_ v: UInt32, _ a: Double = 1) -> Color { Color(.sRGB, red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255, opacity: a) }
     static let void = Color.black, field = hex(0x0B0A09), bone = hex(0xF2EEE6), soft = hex(0xBAB4A9), quiet = hex(0x969085)
     static let line = hex(0xF2EEE6, 0.12), strong = hex(0xF2EEE6, 0.26), bad = hex(0xEE8F86)
+    /// The painted coin's aged gold, in light.
+    static let light = hex(0xF6E6C2)
 }
 /// Mona Sans with its two axes, growing with the text size of the phone.
 func mona(_ size: CGFloat, _ weight: CGFloat = 400, _ width: CGFloat = 100, _ style: UIFont.TextStyle = .body) -> Font {

@@ -34,6 +34,8 @@ object C {
     val void = Color.Black; val field = Color(0xFF0B0A09)
     val bone = Color(0xFFF2EEE6); val soft = Color(0xFFBAB4A9); val quiet = Color(0xFF969085)
     val line = Color(0x1FF2EEE6); val strong = Color(0x42F2EEE6); val bad = Color(0xFFEE8F86)
+    /** The painted coin's aged gold, in shade and in light. */
+    val gold = Color(0xFFD8B981); val light = Color(0xFFF6E6C2)
 }
 @OptIn(ExperimentalTextApi::class)
 private fun mona(weight: Int, width: Float) = Font(R.font.mona, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width)))

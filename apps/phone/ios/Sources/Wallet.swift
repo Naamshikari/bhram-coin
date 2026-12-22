@@ -24,12 +24,12 @@ struct WalletView: View {
     var body: some View {
         NavigationStack(path: $nav.path) {
             TabView {
-                MoneyTab().tabItem { Label("Core", systemImage: "circle.circle") }
-                PrivateTab().tabItem { Label("Shielded", systemImage: "circle.fill") }
-                OfflineTab().tabItem { Label("Offline", systemImage: "circle.lefthalf.filled") }
-                MoreTab().tabItem { Label("More", systemImage: "ellipsis") }
+                MoneyTab().tabItem { Label("Core", image: "Tab-core") }
+                PrivateTab().tabItem { Label("Shielded", image: "Tab-shielded") }
+                OfflineTab().tabItem { Label("Offline", image: "Tab-offline") }
+                MoreTab().tabItem { Label("More", image: "Tab-more") }
             }
-            .tint(C.bone).toolbarBackground(C.void, for: .tabBar)
+            .tint(C.light).toolbarBackground(C.void, for: .tabBar)
             .navigationDestination(for: Over.self) { o in
                 Group {
                     switch o {

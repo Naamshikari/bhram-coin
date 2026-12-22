@@ -17,11 +17,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import org.bhram.core.*
 import org.bhram.logic.Gate
 import org.bhram.logic.words
 
-enum class Tab(val label: String) { Money("Core"), Private("Shielded"), Offline("Offline"), More("More") }
+enum class Tab(val label: String, val sign: Int) { Money("Core", R.drawable.tab_core), Private("Shielded", R.drawable.tab_shielded), Offline("Offline", R.drawable.tab_offline), More("More", R.drawable.tab_more) }
 /** A page above the tabs. */
 sealed interface Over {
     data class Send(val request: MoneyRequest? = null, val private: Boolean = false) : Over
@@ -84,7 +87,10 @@ private fun Wallet(activity: MainActivity) {
             Rule()
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
                 for (t in Tab.entries) Box(Modifier.weight(1f).heightIn(min = 56.dp).clickable(role = Role.Tab) { tab = t; app.model.touch() }.semantics { selected = t == tab }, contentAlignment = Alignment.Center) {
-                    BasicText(t.label, style = type(14.sp, if (t == tab) C.bone else C.quiet, if (t == tab) 600 else 500))
+                    Column(Modifier.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Image(painterResource(t.sign), null, Modifier.size(24.dp), colorFilter = ColorFilter.tint(if (t == tab) C.light else C.gold))
+                        BasicText(t.label, style = type(13.sp, if (t == tab) C.bone else C.quiet, if (t == tab) 600 else 500))
+                    }
                 }
             }
         } else Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars))
