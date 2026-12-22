@@ -104,11 +104,13 @@ struct Rules {
     claims: bool,       // a claimed confirmation without a proof is written down as "held", not believed and not dropped
     payee_looks: bool,  // (with blind) the payee does check the newest seal he has
     keep_books: bool,   // (with blind) an own older echo binds until a seal names the note as released
+    forget: bool,       // (with blind) books older than one epoch are gone unless the note is held
+    first_hold: bool,   // the two-list way past a hold works only in the epoch right after the hold began
     promote: bool,      // tempting short cut: a payment seen alone at the close counts as spent
 }
-const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, keep_books: true, promote: false };
+const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, keep_books: true, forget: false, first_hold: true, promote: false };
 const ONE: Rules = Rules { second_round: false, one_round: true, ..ALL };
-const FINAL: Rules = Rules { blind: true, claims: true, ..ALL };
+const FINAL: Rules = Rules { blind: true, claims: true, forget: true, ..ALL };
 
 struct Net { lists: [Vec<usize>; E], bad: usize, class: Vec<usize>, child: bool }
 impl Net {
@@ -129,7 +131,7 @@ fn counted(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize, look: bool) 
     let held = r.one_round || r.claims;
     let fits = |v: u8| !look || v == FREE || (held && v == if z == X { OX } else { OY });
     let both_lists = votes(n, s, e - 1, |m| m.page[e].echo == z) >= n.quorum(e - 1);
-    if inst >= e { return fits(s.seal[e - 1]) || (held && s.seal[e - 1] >= OX && both_lists); }
+    if inst >= e { return fits(s.seal[e - 1]) || (held && s.seal[e - 1] >= OX && both_lists && (!r.claims || !r.first_hold || e == 1 || s.seal[e - 2] < OX)); }
     if inst > 0 && r.newest_seal && !fits(s.seal[inst - 1]) { return false; }
     !r.joint
         || (!r.blind && votes(n, s, e, |m| m.page[e].echo == z && !m.page[e].early) >= n.quorum(e)) // a late echo looked into the seal
@@ -187,7 +189,10 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
             if member && me.page[e].echo == 0 {
                 let free = r.blind || base == FREE || (r.one_round && match base { OX => z == X, OY => z == Y, OXY => !r.frozen, _ => false });
                 let ok = (free || (early && !r.newest_seal))
-                    && (!r.own_books || (if r.blind && r.keep_books { 0 } else { inst }..e).all(|k| me.page[k].echo == 0 || me.page[k].echo == z
+                    && (!r.own_books || (if r.blind && r.keep_books { 0 } else { inst }..e).all(|k| me.page[k].echo == 0
+                        // Books older than the last epoch are thrown away, except for notes the seal holds.
+                        || (r.forget && k + 1 < e && k < inst && s.seal[inst - 1] < OX)
+                        || me.page[k].echo == z
                         || (k..inst).any(|j| s.seal[j] == FREE)));
                 if ok { put(format!("echoes {} in epoch {e}{}", name(z), if early { ", early" } else { "" }), &|m| { m.page[e].echo = z; m.page[e].early = early; }); }
             }
@@ -401,6 +406,17 @@ fn main() {
                 if everything(&format!("rule off: {what}"), &same(false), r, 4_000_000)
                     && everything(&format!("rule off, one member replaced: {what}"), &swap, r, 4_000_000) { println!("   >>> this rule was not shown to be needed"); }
             }
+        }
+        "hunt" => {
+            // One note, members replaced, random orders: how fast is a missing rule found?
+            let sec = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(30);
+            let turn = Net { lists: [vec![0, 1, 2], vec![0, 1, 3], vec![1, 3, 4]], bad: 1, class: (0..5).collect(), child: false };
+            for (what, r) in [
+                ("ALL RULES", FINAL),
+                ("rule off: two-list way past an old hold", Rules { first_hold: false, ..FINAL }),
+                ("rule off: the payee does not look into the seal", Rules { payee_looks: false, ..FINAL }),
+                ("rule off: two epochs open behind the current one", Rules { one_open: false, ..FINAL }),
+            ] { walk(&format!("4 members, 1 crooked, one replaced per epoch, {what}"), &turn, r, sec); }
         }
         "big" => everything_big("4 members, 1 crooked, one replaced, ALL RULES", &swap, ALL, a.get(2).and_then(|x| x.parse().ok()).unwrap_or(40_000_000)),
         _ => {
