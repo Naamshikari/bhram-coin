@@ -1,5 +1,4 @@
-//! The one Merkle tree, and the two block commitments built on it: over
-//! the transaction ids and over the bytes of the body.
+//! The one Merkle tree, and the block body commitment built on it.
 //!
 //! Tree over `count` 32-byte leaves:
 //! - leaf hash: `tagged_hash("merkle-leaf", [leaf])`
@@ -15,9 +14,8 @@
 
 use crate::encoding::{put_bytes, put_list, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
-use crate::hash::TxHash;
 use crate::hash::{tagged_hash, Hash32};
-use crate::params::{BODY_CHUNK_BYTES, MAX_BLOCK_BYTES, MAX_BLOCK_TXS};
+use crate::params::{BODY_CHUNK_BYTES, MAX_BLOCK_BYTES};
 use alloc::vec::Vec;
 
 fn leaf_hash(leaf: &[u8; 32]) -> [u8; 32] {
@@ -103,66 +101,6 @@ pub fn merkle_root_from_path(
         return Err(wrong);
     }
     Ok(root_hash(tag, count, &hash))
-}
-
-// ---- transactions ----------------------------------------------------
-
-const TX_TAG: &str = "transactions";
-
-/// Commitment to the ids of a block's transactions, in order; what
-/// [`crate::BlockHeader::tx_root`] holds.
-pub fn tx_root(ids: &[TxHash]) -> Hash32 {
-    merkle_root(TX_TAG, &tx_leaves(ids))
-}
-fn tx_leaves(ids: &[TxHash]) -> Vec<[u8; 32]> {
-    ids.iter().map(|id| id.0).collect()
-}
-
-/// Proof that a transaction is in a block, for someone who has only the
-/// block's header.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TxProof {
-    /// Transactions in the block.
-    pub count: u32,
-    pub index: u32,
-    pub path: Vec<Hash32>,
-}
-impl TxProof {
-    pub fn build(ids: &[TxHash], index: u32) -> Result<Self> {
-        let at = usize::try_from(index).map_err(|_| CoreError::Rule("no such leaf"))?;
-        Ok(Self {
-            count: u32::try_from(ids.len()).map_err(|_| CoreError::TooLarge("block"))?,
-            index,
-            path: merkle_path(&tx_leaves(ids), at)?,
-        })
-    }
-    /// `id` is transaction number `index` of the block with this root.
-    pub fn verify(&self, root: &Hash32, id: &TxHash) -> Result<()> {
-        let (count, index) = (u64::from(self.count), u64::from(self.index));
-        if merkle_root_from_path(TX_TAG, count, index, &id.0, &self.path)? == *root {
-            Ok(())
-        } else {
-            Err(CoreError::Rule("transaction is not in this block"))
-        }
-    }
-}
-const MAX_TX_PATH: usize = MAX_BLOCK_TXS.ilog2() as usize + 1;
-impl Encode for TxProof {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.count.encode(out);
-        self.index.encode(out);
-        put_list(out, &self.path);
-    }
-}
-impl Decode for TxProof {
-    const MAX_BYTES: usize = 12 + 32 * MAX_TX_PATH;
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self {
-            count: r.u32()?,
-            index: r.u32()?,
-            path: r.list(MAX_TX_PATH, "merkle path")?,
-        })
-    }
 }
 
 // ---- block body ------------------------------------------------------

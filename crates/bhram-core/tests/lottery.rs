@@ -2,7 +2,7 @@
 use bhram_core::*;
 
 fn key(n: u8) -> KeyPair {
-    KeyPair::from_seed(&[n; 32], KeyRole::Validator).unwrap()
+    KeyPair::from_seed(&[n; 32]).unwrap()
 }
 
 #[test]
@@ -79,8 +79,7 @@ fn bad_points_and_second_forms_do_not_decode() {
 
 #[test]
 fn registering_a_lottery_key_is_signed() {
-    let owner = KeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
-    let (val, net) = (key(5), GenesisHash([7; 32]));
+    let (owner, val, net) = (key(1), key(5), GenesisHash([7; 32]));
     let payload = Payload::Bond {
         validator: val.commit(),
         owner: owner.commit(),

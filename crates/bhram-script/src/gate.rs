@@ -21,7 +21,7 @@ pub enum GateError {
     NotesDoNotMatch,
     /// The unlock presented does not fit the note's lock.
     WrongUnlock,
-    /// A key this note needs did not sign, or was replaced by a recovery.
+    /// A key this note needs did not sign.
     NotSigned,
     /// The lock opens later.
     TooEarly,
@@ -69,35 +69,13 @@ impl core::error::Error for GateError {}
 ///
 /// The fee needs no special rule: it is part of the balance, so a locked
 /// note can pay its own. For an allowance it counts as money taken.
-///
-/// `heir` answers who holds the rights of an owner now: the owner itself,
-/// or the new owner once a recovery has taken effect (followed to the
-/// end if that one was recovered too). The old keys then open nothing.
-pub fn check_spends(
-    tx: &Tx,
-    notes: &[Note],
-    block: &BlockContext,
-    heir: impl Fn(&OwnerCommit) -> OwnerCommit,
-) -> Result<(), GateError> {
+pub fn check_spends(tx: &Tx, notes: &[Note], block: &BlockContext) -> Result<(), GateError> {
     if tx.inputs.len() != notes.len() || tx.inputs.iter().zip(notes).any(|(i, n)| i.note != n.id) {
         return Err(GateError::NotesDoNotMatch);
     }
-    if let Payload::Recover(r) = &tx.payload {
-        // The backup key signed instead of the owner. It moves only plain
-        // notes of its own wallet, and Tx::check made them go back there.
-        let owner = r.owner();
-        return if heir(&owner) != owner {
-            Err(GateError::NotSigned)
-        } else if notes.iter().all(|n| n.owner == owner && n.lock.is_none()) {
-            Ok(())
-        } else {
-            Err(GateError::WrongUnlock)
-        };
-    }
     let signers = tx.signer_commits();
-    let signed_by = |who: &OwnerCommit| signers.contains(&heir(who));
     let need = |who: &OwnerCommit| {
-        if signed_by(who) {
+        if signers.contains(who) {
             Ok(())
         } else {
             Err(GateError::NotSigned)
@@ -144,7 +122,7 @@ pub fn check_spends(
             (Some(Lock::MultiKey { threshold, members }), Unlock::Key) => {
                 // Members are distinct: a note with a repeated member is
                 // refused when it is created.
-                let signed = members.iter().filter(|m| signed_by(m)).count();
+                let signed = members.iter().filter(|m| signers.contains(m)).count();
                 if signed == 0 || signed < usize::from(*threshold) {
                     return Err(GateError::TooFewSigners);
                 }

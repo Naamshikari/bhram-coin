@@ -219,7 +219,7 @@ fn main_has_one_form() {
 // ---- the language and the gate give the same answers ----------------
 
 fn key(n: u8) -> KeyPair {
-    KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap()
+    KeyPair::from_seed(&[n; 32]).unwrap()
 }
 fn amt(m: u64) -> Amount {
     Amount::from_micro(m).unwrap()
@@ -249,7 +249,7 @@ fn gate_says(
     );
     tx.signers = signers.to_vec();
     let block = BlockContext { height: 1, time_ms };
-    check_spends(&tx, std::slice::from_ref(note), &block, |c| *c).is_ok()
+    check_spends(&tx, std::slice::from_ref(note), &block).is_ok()
 }
 
 struct Cast {
