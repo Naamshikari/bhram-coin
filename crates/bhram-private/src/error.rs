@@ -34,7 +34,9 @@ impl fmt::Display for PoolError {
             Self::Encoding(e) => write!(f, "pool data refused: {e}"),
             Self::Rule(why) => f.write_str(why),
             Self::ValueRange => f.write_str("value outside 0..=supply cap"),
-            Self::UnknownRoot => f.write_str("the pool state this payment was made from is too old"),
+            Self::UnknownRoot => {
+                f.write_str("the pool state this payment was made from is too old")
+            }
             Self::Spent => f.write_str("a private note is spent already"),
             Self::BadProof => f.write_str("the private proof does not verify"),
             Self::Turnstile => f.write_str("the pool never pays out more than was paid in"),

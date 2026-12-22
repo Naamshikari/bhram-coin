@@ -79,7 +79,13 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
         return Err(PoolError::Rule("not a pool transaction"));
     };
     let body = Body::from_bytes(body)?;
-    let rule = |ok: bool, why| if ok { Ok(()) } else { Err(PoolError::Rule(why)) };
+    let rule = |ok: bool, why| {
+        if ok {
+            Ok(())
+        } else {
+            Err(PoolError::Rule(why))
+        }
+    };
     rule(
         tx.fee.micro() >= MIN_POOL_FEE_MICRO,
         "a private payment costs at least 0.01 BHRAM",

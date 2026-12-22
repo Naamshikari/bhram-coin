@@ -1,10 +1,16 @@
 //! The whole pool, from 24 words to the turnstile.
 #![cfg(not(debug_assertions))] // Real proofs: run with --release.
-use bhram_core::{Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, NoteId, Payload, Tx, TxIn, TxOut, Unlock};
+use bhram_core::{
+    Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, NoteId, Payload, Tx,
+    TxIn, TxOut, Unlock,
+};
 use bhram_private::body::{self, Body};
 use bhram_private::sealed::{Scanner, Sealed};
 use bhram_private::state::{self, MemoryStore};
-use bhram_private::{shield, PoolAddress, PoolError, PoolWallet, SpendingKey, Terms, ViewingKey, SHIELD, TRANSFER, UNSHIELD};
+use bhram_private::{
+    shield, PoolAddress, PoolError, PoolWallet, SpendingKey, Terms, ViewingKey, SHIELD, TRANSFER,
+    UNSHIELD,
+};
 use std::sync::OnceLock;
 
 const CHAIN: GenesisHash = GenesisHash([5; 32]);
@@ -12,7 +18,11 @@ fn amount(v: u64) -> Amount {
     Amount::from_micro(v).unwrap()
 }
 fn terms() -> Terms {
-    Terms { network: CHAIN, fee: amount(10_000), valid_until: 500 }
+    Terms {
+        network: CHAIN,
+        fee: amount(10_000),
+        valid_until: 500,
+    }
 }
 fn person(n: u8) -> (SpendingKey, KeyPair) {
     let words = Mnemonic::from_entropy(&[n; 32]).unwrap();
@@ -68,8 +78,15 @@ fn story() -> &'static Story {
 
         let mut tx = shield(
             &terms(),
-            vec![TxIn { note: NoteId([1; 32]), unlock: Unlock::Key }],
-            vec![TxOut { value: amount(123), owner: alice_public.commit(), lock: None }],
+            vec![TxIn {
+                note: NoteId([1; 32]),
+                unlock: Unlock::Key,
+            }],
+            vec![TxOut {
+                value: amount(123),
+                owner: alice_public.commit(),
+                lock: None,
+            }],
             &alice.address(),
             amount(5_000_000),
             &[1; 32],
@@ -80,12 +97,24 @@ fn story() -> &'static Story {
         assert_eq!(wa.balance().unwrap(), amount(5_000_000));
         assert_eq!(wb.balance().unwrap(), Amount::ZERO);
 
-        let tx = wa.transfer(&alice, &terms(), &bob.address(), amount(2_000_000), &[2; 32]).unwrap();
+        let tx = wa
+            .transfer(
+                &alice,
+                &terms(),
+                &bob.address(),
+                amount(2_000_000),
+                &[2; 32],
+            )
+            .unwrap();
         run(tx, &mut wa, &mut wb);
         assert_eq!(wa.balance().unwrap(), amount(2_990_000));
         assert_eq!(wb.balance().unwrap(), amount(2_000_000));
 
-        let out = TxOut { value: amount(1_000_000), owner: bob_public.commit(), lock: None };
+        let out = TxOut {
+            value: amount(1_000_000),
+            owner: bob_public.commit(),
+            lock: None,
+        };
         let tx = wb.unshield(&bob, &terms(), vec![out], &[3; 32]).unwrap();
         let pool = run(tx, &mut wa, &mut wb);
         assert_eq!(wb.balance().unwrap(), amount(990_000));
@@ -145,7 +174,9 @@ fn a_transfer_shows_only_the_fee() {
 
 fn edit(tx: &Tx, f: impl FnOnce(&mut Body)) -> Tx {
     let mut tx = tx.clone();
-    let Payload::Module { body, .. } = &mut tx.payload else { panic!() };
+    let Payload::Module { body, .. } = &mut tx.payload else {
+        panic!()
+    };
     let mut b = Body::from_bytes(body).unwrap();
     f(&mut b);
     *body = b.to_bytes();
@@ -153,7 +184,9 @@ fn edit(tx: &Tx, f: impl FnOnce(&mut Body)) -> Tx {
 }
 fn as_kind(tx: &Tx, k: u8) -> Tx {
     let mut t = tx.clone();
-    let Payload::Module { kind, .. } = &mut t.payload else { panic!() };
+    let Payload::Module { kind, .. } = &mut t.payload else {
+        panic!()
+    };
     *kind = k;
     t
 }
@@ -166,21 +199,67 @@ fn nothing_can_be_changed_in_transit() {
         assert_eq!(node(&mut store.clone(), tx).err(), Some(why), "{what}");
     };
     let bad = PoolError::BadProof;
-    refused("fee", before, &Tx { fee: amount(10_001), ..pay.clone() }, bad);
-    refused("height limit", before, &Tx { valid_until: 501, ..pay.clone() }, bad);
-    refused("commitment", before, &edit(pay, |b| b.commitments[0][0] ^= 1), bad);
-    refused("order", before, &edit(pay, |b| b.commitments.swap(0, 1)), bad);
+    refused(
+        "fee",
+        before,
+        &Tx {
+            fee: amount(10_001),
+            ..pay.clone()
+        },
+        bad,
+    );
+    refused(
+        "height limit",
+        before,
+        &Tx {
+            valid_until: 501,
+            ..pay.clone()
+        },
+        bad,
+    );
+    refused(
+        "commitment",
+        before,
+        &edit(pay, |b| b.commitments[0][0] ^= 1),
+        bad,
+    );
+    refused(
+        "order",
+        before,
+        &edit(pay, |b| b.commitments.swap(0, 1)),
+        bad,
+    );
     let other_note = |b: &mut Body| {
         let mut raw = b.sealed[1].as_bytes().to_vec();
         raw[1100] ^= 1;
         b.sealed[1] = Sealed::from_bytes(&raw).unwrap();
     };
     refused("note for the receiver", before, &edit(pay, other_note), bad);
-    refused("nullifier", before, &edit(pay, |b| b.nullifiers[1][31] ^= 1), bad);
-    refused("root", before, &edit(pay, |b| b.root[0] ^= 1), PoolError::UnknownRoot);
-    refused("tree", before, &edit(pay, |b| b.tree += 1), PoolError::UnknownRoot);
+    refused(
+        "nullifier",
+        before,
+        &edit(pay, |b| b.nullifiers[1][31] ^= 1),
+        bad,
+    );
+    refused(
+        "root",
+        before,
+        &edit(pay, |b| b.root[0] ^= 1),
+        PoolError::UnknownRoot,
+    );
+    refused(
+        "tree",
+        before,
+        &edit(pay, |b| b.tree += 1),
+        PoolError::UnknownRoot,
+    );
     let foreign = body::parse(&s.steps[2].1).unwrap().0.proof;
-    refused("proof of another", before, &edit(pay, |b| b.proof = foreign), bad);
+    refused(
+        "proof of another",
+        before,
+        &edit(pay, |b| b.proof = foreign),
+        bad,
+    );
 
     let (before, out) = &s.steps[2];
     let with = |f: &dyn Fn(&mut Tx)| {
@@ -188,20 +267,52 @@ fn nothing_can_be_changed_in_transit() {
         f(&mut t);
         t
     };
-    let one = |v| TxOut { value: amount(v), owner: person(2).1.commit(), lock: None };
-    refused("receiver", before, &with(&|t| t.outputs[0].owner = person(1).1.commit()), bad);
-    refused("amount", before, &with(&|t| t.outputs[0].value = amount(1_000_001)), bad);
-    refused("lock", before, &with(&|t| t.outputs[0].lock = Some(Lock::Timelock { unlock_at_ms: 7 })), bad);
-    refused("fee for output", before, &with(&|t| {
-        t.fee = amount(1_000_000);
-        t.outputs[0].value = amount(10_000);
-    }), bad);
-    refused("split", before, &with(&|t| t.outputs = vec![one(500_000), one(500_000)]), bad);
+    let one = |v| TxOut {
+        value: amount(v),
+        owner: person(2).1.commit(),
+        lock: None,
+    };
+    refused(
+        "receiver",
+        before,
+        &with(&|t| t.outputs[0].owner = person(1).1.commit()),
+        bad,
+    );
+    refused(
+        "amount",
+        before,
+        &with(&|t| t.outputs[0].value = amount(1_000_001)),
+        bad,
+    );
+    refused(
+        "lock",
+        before,
+        &with(&|t| t.outputs[0].lock = Some(Lock::Timelock { unlock_at_ms: 7 })),
+        bad,
+    );
+    refused(
+        "fee for output",
+        before,
+        &with(&|t| {
+            t.fee = amount(1_000_000);
+            t.outputs[0].value = amount(10_000);
+        }),
+        bad,
+    );
+    refused(
+        "split",
+        before,
+        &with(&|t| t.outputs = vec![one(500_000), one(500_000)]),
+        bad,
+    );
     // The same money as a fee of a private transfer.
-    let as_fee = as_kind(&with(&|t| {
-        t.outputs.clear();
-        t.fee = amount(1_010_000);
-    }), TRANSFER);
+    let as_fee = as_kind(
+        &with(&|t| {
+            t.outputs.clear();
+            t.fee = amount(1_010_000);
+        }),
+        TRANSFER,
+    );
     refused("kind", before, &as_fee, bad);
 
     // A signature covers a deposit, but the proof alone does too.
@@ -223,7 +334,15 @@ fn no_replay_and_no_double_spend() {
     let (alice, _) = person(1);
     let mut w = PoolWallet::new(alice.viewing_key().clone());
     w.apply(&body::parse(&s.steps[0].1).unwrap().0);
-    let second = w.transfer(&alice, &terms(), &alice.address(), amount(4_000_000), &[8; 32]).unwrap();
+    let second = w
+        .transfer(
+            &alice,
+            &terms(),
+            &alice.address(),
+            amount(4_000_000),
+            &[8; 32],
+        )
+        .unwrap();
     let mut store = s.steps[1].0.clone();
     node(&mut store, &s.steps[1].1).unwrap();
     assert_eq!(node(&mut store, &second).err(), Some(PoolError::Spent));
@@ -232,7 +351,10 @@ fn no_replay_and_no_double_spend() {
 
     // On another chain with the same pool state, the proof means nothing.
     let (before, pay) = &s.steps[1];
-    let t = Tx { network: GenesisHash([6; 32]), ..pay.clone() };
+    let t = Tx {
+        network: GenesisHash([6; 32]),
+        ..pay.clone()
+    };
     let (b, m) = state::check(before, &t).unwrap();
     assert_eq!(state::verify(&t, &b, &m), Err(PoolError::BadProof));
 }
@@ -246,9 +368,18 @@ fn shapes() {
         as_kind(pay, UNSHIELD),
         as_kind(out, TRANSFER),
         as_kind(pay, 35),
-        Tx { fee: amount(9_999), ..pay.clone() },
-        Tx { inputs: deposit.inputs.clone(), ..pay.clone() },
-        Tx { signers: deposit.signers.clone(), ..pay.clone() },
+        Tx {
+            fee: amount(9_999),
+            ..pay.clone()
+        },
+        Tx {
+            inputs: deposit.inputs.clone(),
+            ..pay.clone()
+        },
+        Tx {
+            signers: deposit.signers.clone(),
+            ..pay.clone()
+        },
         edit(pay, |b| b.deposit = amount(1)),
         edit(pay, |b| b.nullifiers[1] = b.nullifiers[0]),
         edit(deposit, |b| b.deposit = Amount::ZERO),
@@ -266,14 +397,18 @@ fn a_false_note_is_not_money() {
     let (_, tx) = &story().steps[1];
     let (b, _) = body::parse(tx).unwrap();
     let scan = Scanner::new(person(2).0.viewing_key());
-    let found = (0..2).filter(|i| scan.open(&b.commitments[*i], &b.sealed[*i]).is_some()).count();
+    let found = (0..2)
+        .filter(|i| scan.open(&b.commitments[*i], &b.sealed[*i]).is_some())
+        .count();
     assert_eq!(found, 1);
     for i in 0..2 {
         assert!(scan.open(&b.commitments[1 - i], &b.sealed[i]).is_none());
         for at in [0, 1087, 1088, 1118, 1120, 1121, 1168] {
             let mut raw = b.sealed[i].as_bytes().to_vec();
             raw[at] ^= 1;
-            assert!(scan.open(&b.commitments[i], &Sealed::from_bytes(&raw).unwrap()).is_none());
+            assert!(scan
+                .open(&b.commitments[i], &Sealed::from_bytes(&raw).unwrap())
+                .is_none());
         }
     }
 }
@@ -286,7 +421,10 @@ fn addresses() {
     assert!(text.parse::<PoolAddress>().unwrap() == a);
     let mut wrong = text.clone().into_bytes();
     wrong[700] = if wrong[700] == b'0' { b'1' } else { b'0' };
-    assert!(String::from_utf8(wrong).unwrap().parse::<PoolAddress>().is_err());
+    assert!(String::from_utf8(wrong)
+        .unwrap()
+        .parse::<PoolAddress>()
+        .is_err());
     assert!(text[..text.len() - 2].parse::<PoolAddress>().is_err());
     assert!("bhrp1".parse::<PoolAddress>().is_err());
     // Accounts and passphrases give unrelated keys.
@@ -298,7 +436,10 @@ fn addresses() {
     let at = raw.len() - 32;
     raw[at..].fill(0);
     let weak = PoolAddress::from_bytes(&raw).unwrap();
-    let input = TxIn { note: NoteId([1; 32]), unlock: Unlock::Key };
+    let input = TxIn {
+        note: NoteId([1; 32]),
+        unlock: Unlock::Key,
+    };
     let got = shield(&terms(), vec![input], vec![], &weak, amount(5), &[1; 32]);
     assert_eq!(got.err(), Some(PoolError::BadKey));
 }
@@ -310,7 +451,9 @@ fn scanning_speed() {
     let (b, _) = body::parse(tx).unwrap();
     let scan = Scanner::new(person(3).0.viewing_key());
     let t = std::time::Instant::now();
-    let mine = (0..2000).filter(|i| scan.open(&b.commitments[i % 2], &b.sealed[i % 2]).is_some()).count();
+    let mine = (0..2000)
+        .filter(|i| scan.open(&b.commitments[i % 2], &b.sealed[i % 2]).is_some())
+        .count();
     assert_eq!(mine, 0);
     println!("scan: {:?} per note", t.elapsed() / 2000);
 }

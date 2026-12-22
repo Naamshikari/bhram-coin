@@ -160,7 +160,8 @@ pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
         p3_uni_stark::verify(&config, &PoolAir::default(), &raw, &public)
             .map_err(|_| PoolError::BadProof)
     };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(PoolError::BadProof))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+        .unwrap_or(Err(PoolError::BadProof))
 }
 
 /// Proven bits of security (unique decoding, up to the Johnson bound),
@@ -169,9 +170,7 @@ pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
 pub fn security() -> (usize, usize, usize) {
     use p3_air::symbolic::AirLayout;
     use p3_air::BaseAir;
-    use p3_uni_stark::{
-        ConjecturedSecurity, OpeningShape, ProvenSecurity, StarkSecurityParams,
-    };
+    use p3_uni_stark::{ConjecturedSecurity, OpeningShape, ProvenSecurity, StarkSecurityParams};
     let air = PoolAir::default();
     let fri = fri_parameters(());
     let config = config([0; 32]);

@@ -20,14 +20,25 @@ fn pool(c: &Chain) -> u64 {
 #[test]
 fn shield_pay_unshield_in_blocks() {
     let mut c = Chain::new(4, 3 * HEARTBEAT_MS);
-    c.genesis.modules = vec![ModuleVersion { id: ModuleId::PrivatePool, version: 1 }];
+    c.genesis.modules = vec![ModuleVersion {
+        id: ModuleId::PrivatePool,
+        version: 1,
+    }];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(PrivatePool)]).unwrap();
-    let person = |n: u8| SpendingKey::from_mnemonic(&Mnemonic::from_entropy(&[n; 32]).unwrap(), "", 0);
+    let person =
+        |n: u8| SpendingKey::from_mnemonic(&Mnemonic::from_entropy(&[n; 32]).unwrap(), "", 0);
     let (alice, bob, carol) = (person(1), person(2), key(3, 9));
     let public = key(3, 0);
     c.fund(&public, 1);
-    let terms = Terms { network: c.net(), fee: amt(MIN_POOL_FEE_MICRO), valid_until: 0 };
-    let mut wallets = [PoolWallet::new(alice.viewing_key().clone()), PoolWallet::new(bob.viewing_key().clone())];
+    let terms = Terms {
+        network: c.net(),
+        fee: amt(MIN_POOL_FEE_MICRO),
+        valid_until: 0,
+    };
+    let mut wallets = [
+        PoolWallet::new(alice.viewing_key().clone()),
+        PoolWallet::new(bob.viewing_key().clone()),
+    ];
     let follow = |tx: &Tx, wallets: &mut [PoolWallet; 2]| {
         let (b, _) = body::parse(tx).unwrap();
         wallets.iter_mut().for_each(|w| w.apply(&b));
@@ -38,8 +49,15 @@ fn shield_pay_unshield_in_blocks() {
     let change = note.value.micro() - 60_000_000 - MIN_POOL_FEE_MICRO;
     let mut tx = shield(
         &terms,
-        vec![TxIn { note: note.id, unlock: Unlock::Key }],
-        vec![TxOut { value: amt(change), owner: public.commit(), lock: None }],
+        vec![TxIn {
+            note: note.id,
+            unlock: Unlock::Key,
+        }],
+        vec![TxOut {
+            value: amt(change),
+            owner: public.commit(),
+            lock: None,
+        }],
         &alice.address(),
         amt(60_000_000),
         &[1; 32],
@@ -53,24 +71,41 @@ fn shield_pay_unshield_in_blocks() {
 
     // Private payment, right on the newest state: no public trace but
     // the fee, which the pool pays.
-    let pay = wallets[0].transfer(&alice, &terms, &bob.address(), amt(25_000_000), &[2; 32]).unwrap();
+    let pay = wallets[0]
+        .transfer(&alice, &terms, &bob.address(), amt(25_000_000), &[2; 32])
+        .unwrap();
     let mut cheaper = pay.clone();
     cheaper.fee = amt(MIN_POOL_FEE_MICRO + 1);
-    assert_eq!(c.why(&cheaper), Error::Module("the private proof does not verify".into()));
-    c.block(MIN_BLOCK_MS, &[pay.clone()]);
+    assert_eq!(
+        c.why(&cheaper),
+        Error::Module("the private proof does not verify".into())
+    );
+    c.block(MIN_BLOCK_MS, std::slice::from_ref(&pay));
     follow(&pay, &mut wallets);
     assert_eq!(pool(&c), 60_000_000 - MIN_POOL_FEE_MICRO);
     assert_eq!(wallets[1].balance().unwrap(), amt(25_000_000));
-    assert_eq!(c.why(&pay), Error::Module("a private note is spent already".into()));
+    assert_eq!(
+        c.why(&pay),
+        Error::Module("a private note is spent already".into())
+    );
 
     // Out again, after an epoch with its audits, to someone else.
     let epoch = c.ledger.epoch();
     c.until_epoch(epoch + 2);
-    let out = TxOut { value: amt(24_000_000), owner: carol.commit(), lock: None };
-    let take = wallets[1].unshield(&bob, &terms, vec![out], &[3; 32]).unwrap();
+    let out = TxOut {
+        value: amt(24_000_000),
+        owner: carol.commit(),
+        lock: None,
+    };
+    let take = wallets[1]
+        .unshield(&bob, &terms, vec![out], &[3; 32])
+        .unwrap();
     let mut stolen = take.clone();
     stolen.outputs[0].owner = public.commit();
-    assert_eq!(c.why(&stolen), Error::Module("the private proof does not verify".into()));
+    assert_eq!(
+        c.why(&stolen),
+        Error::Module("the private proof does not verify".into())
+    );
     // Pool and ordinary payments share a block.
     let plain = c.pay(&public, &carol, 1_000_000);
     c.block(MIN_BLOCK_MS, &[take.clone(), plain]);
@@ -82,8 +117,12 @@ fn shield_pay_unshield_in_blocks() {
 
     // A block that spends one note twice is refused whole.
     let root = c.ledger.state_root();
-    let a = wallets[0].transfer(&alice, &terms, &bob.address(), amt(1), &[4; 32]).unwrap();
-    let b = wallets[0].transfer(&alice, &terms, &bob.address(), amt(2), &[5; 32]).unwrap();
+    let a = wallets[0]
+        .transfer(&alice, &terms, &bob.address(), amt(1), &[4; 32])
+        .unwrap();
+    let b = wallets[0]
+        .transfer(&alice, &terms, &bob.address(), amt(2), &[5; 32])
+        .unwrap();
     let (block, refused) = c.build(MIN_BLOCK_MS, &[a, b.clone()]);
     assert_eq!(refused.len(), 1);
     let mut block = block.unwrap();

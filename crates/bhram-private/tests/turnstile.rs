@@ -2,7 +2,10 @@
 //! proof lied, the pool could not pay out more than was paid in, spend a
 //! nullifier twice, or accept a root that never was.
 use bhram_core::params::SUPPLY_CAP_MICRO;
-use bhram_core::{Amount, Decode, Encode, GenesisHash, Hash32, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, Unlock};
+use bhram_core::{
+    Amount, Decode, Encode, GenesisHash, Hash32, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut,
+    Unlock,
+};
 use bhram_private::body::{Body, Moves};
 use bhram_private::circuit::DEPTH;
 use bhram_private::hash::node;
@@ -14,7 +17,10 @@ use bhram_private::{PoolError, SHIELD, TRANSFER, UNSHIELD};
 use proptest::prelude::*;
 use std::collections::HashSet;
 
-const NONE: Moves = Moves { into_pool: Amount::ZERO, out_of_pool: Amount::ZERO };
+const NONE: Moves = Moves {
+    into_pool: Amount::ZERO,
+    out_of_pool: Amount::ZERO,
+};
 
 fn digest(n: u64) -> [u8; 32] {
     bhram_core::hash::tagged_hash("test", &[&n.to_le_bytes()])
@@ -40,17 +46,34 @@ fn plain(n: u64) -> Body {
 }
 fn a_tx(kind: u8, body: &Body, out: u64, fee: u64) -> Tx {
     let inputs = if kind == SHIELD {
-        vec![TxIn { note: NoteId([1; 32]), unlock: Unlock::Key }]
+        vec![TxIn {
+            note: NoteId([1; 32]),
+            unlock: Unlock::Key,
+        }]
     } else {
         vec![]
     };
     let outputs = if kind == UNSHIELD {
-        vec![TxOut { value: amount(out), owner: OwnerCommit([2; 32]), lock: None }]
+        vec![TxOut {
+            value: amount(out),
+            owner: OwnerCommit([2; 32]),
+            lock: None,
+        }]
     } else {
         vec![]
     };
-    let payload = Payload::Module { kind, body: body.to_bytes() };
-    Tx::new(GenesisHash([1; 32]), payload, inputs, outputs, amount(fee), 0)
+    let payload = Payload::Module {
+        kind,
+        body: body.to_bytes(),
+    };
+    Tx::new(
+        GenesisHash([1; 32]),
+        payload,
+        inputs,
+        outputs,
+        amount(fee),
+        0,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +156,14 @@ proptest! {
 fn turnstile_edges() {
     let mut store = MemoryStore::default();
     let go = |store: &mut MemoryStore, n: u64, i: u64, o: u64| {
-        apply(store, &plain(n), &Moves { into_pool: amount(i), out_of_pool: amount(o) })
+        apply(
+            store,
+            &plain(n),
+            &Moves {
+                into_pool: amount(i),
+                out_of_pool: amount(o),
+            },
+        )
     };
     assert_eq!(go(&mut store, 1, 0, 1), Err(PoolError::Turnstile));
     go(&mut store, 2, SUPPLY_CAP_MICRO, 0).unwrap();
@@ -163,7 +193,10 @@ fn roots_are_accepted_for_the_window_and_then_forgotten() {
         assert_eq!(knows_root(&store, 0, r), i >= 50, "root {i}");
     }
     // The state is the nullifiers, one record, and the window twice.
-    assert_eq!(store.0.len(), 2 * roots.len() + 1 + 2 * ROOT_WINDOW as usize);
+    assert_eq!(
+        store.0.len(),
+        2 * roots.len() + 1 + 2 * ROOT_WINDOW as usize
+    );
     assert!(!knows_root(&store, 1, &roots[100]));
 }
 
@@ -172,7 +205,10 @@ fn roots_are_accepted_for_the_window_and_then_forgotten() {
 fn a_full_tree_starts_another() {
     let mut store = MemoryStore::default();
     // As if 2^28 - 2 notes were there.
-    let mut m = Meta { roots: 9, ..Meta::default() };
+    let mut m = Meta {
+        roots: 9,
+        ..Meta::default()
+    };
     m.frontier.count = CAPACITY - 2;
     for (i, d) in m.frontier.left.iter_mut().enumerate() {
         *d = digest(i as u64);
@@ -207,7 +243,11 @@ fn frontier_and_wallet_tree_agree_and_paths_climb() {
         for p in 0..=n {
             let path = w.path(p).unwrap();
             let top = path.iter().enumerate().fold(digest(p.into()), |x, (i, s)| {
-                if p >> i & 1 == 0 { node(&x, s) } else { node(s, &x) }
+                if p >> i & 1 == 0 {
+                    node(&x, s)
+                } else {
+                    node(s, &x)
+                }
             });
             assert_eq!(top, w.root());
         }

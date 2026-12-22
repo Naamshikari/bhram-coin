@@ -168,7 +168,11 @@ impl fmt::Display for PoolAddress {
 }
 impl fmt::Debug for PoolAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PoolAddress({}..)", bhram_core::hash::to_hex(&self.owner))
+        write!(
+            f,
+            "PoolAddress({}..)",
+            bhram_core::hash::to_hex(&self.owner)
+        )
     }
 }
 impl core::str::FromStr for PoolAddress {

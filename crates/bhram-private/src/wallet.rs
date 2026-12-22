@@ -79,8 +79,7 @@ impl PoolWallet {
             if secret.value == 0 {
                 continue;
             }
-            let nullifier =
-                hash::nullifier(&self.view.nullifier_key, commitment, position, tree);
+            let nullifier = hash::nullifier(&self.view.nullifier_key, commitment, position, tree);
             self.unspent.insert(
                 nullifier,
                 OwnedNote {
@@ -150,7 +149,14 @@ impl PoolWallet {
         amount: Amount,
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
-        self.spend(key, terms, TRANSFER, Vec::new(), Some((to, amount)), entropy)
+        self.spend(
+            key,
+            terms,
+            TRANSFER,
+            Vec::new(),
+            Some((to, amount)),
+            entropy,
+        )
     }
 
     /// Pay out of the pool to ordinary outputs. Their amounts and owners

@@ -44,7 +44,14 @@ proptest! {
 #[test]
 fn unbalanced_by_one_or_by_a_limb() {
     let v = 1u64 << 40;
-    for (extra, less) in [(1u64, 0u64), (0, 1), (1 << 25, 0), (0, 1 << 25), ((1 << 25) + 1, 0), (1 << 48, 0)] {
+    for (extra, less) in [
+        (1u64, 0u64),
+        (0, 1),
+        (1 << 25, 0),
+        (0, 1 << 25),
+        ((1 << 25) + 1, 0),
+        (1 << 48, 0),
+    ] {
         let (s, w) = honest(1, [v, v, v + extra, v - less], 0, 0);
         assert!(!broken(&s, &w).is_empty(), "{extra} {less}");
     }
@@ -71,9 +78,17 @@ fn free(row: usize, column: usize) -> bool {
 /// constraint, except in the cells listed above; and every one of the
 /// constraints is broken by some change, so none is dead.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "needs --release: half a million evaluations")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs --release: half a million evaluations"
+)]
 fn every_cell_and_every_constraint_matters() {
-    let v = [SUPPLY_CAP_MICRO, 12_345_678_901, SUPPLY_CAP_MICRO - 77, 12_345_678_001];
+    let v = [
+        SUPPLY_CAP_MICRO,
+        12_345_678_901,
+        SUPPLY_CAP_MICRO - 77,
+        12_345_678_001,
+    ];
     let (s, w) = honest(2, v, 0, 977);
     let c = Checker::new(&s);
     let mut t = trace(&s, &w);
@@ -86,16 +101,28 @@ fn every_cell_and_every_constraint_matters() {
             t[at] = if column < col::A || column == col::DIR || column == col::REAL {
                 F::ONE - old
             } else if (col::CARRY..col::M).contains(&column) {
-                if old == F::ZERO { F::ONE } else { old - F::ONE }
+                if old == F::ZERO {
+                    F::ONE
+                } else {
+                    old - F::ONE
+                }
             } else {
                 old + F::ONE
             };
             let mut fails = c.row(&t, row);
             fails.extend(c.row(&t, (row + ROWS - 1) % ROWS));
-            assert_eq!(fails.is_empty(), free(row, column), "row {row} column {column}");
+            assert_eq!(
+                fails.is_empty(),
+                free(row, column),
+                "row {row} column {column}"
+            );
             hit.extend(fails);
             // And out of range where a range is claimed.
-            if column < col::A || (col::CARRY..col::M).contains(&column) || column == col::DIR || column == col::REAL {
+            if column < col::A
+                || (col::CARRY..col::M).contains(&column)
+                || column == col::DIR
+                || column == col::REAL
+            {
                 t[at] = F::from_u32(3);
                 let fails = c.row(&t, row);
                 assert!(!fails.is_empty(), "range: row {row} column {column}");
@@ -181,13 +208,20 @@ fn a_note_has_one_nullifier() {
     let nk = w.inputs[0].nullifier_key;
     let pos = w.inputs[0].position;
     const P: u32 = 0x7800_0001;
-    let mut tries = vec![(nk, pos ^ (1 << 27), s.tree), (nk, pos, s.tree + 1), (nk, pos, 7 << 16)];
+    let mut tries = vec![
+        (nk, pos ^ (1 << 27), s.tree),
+        (nk, pos, s.tree + 1),
+        (nk, pos, 7 << 16),
+    ];
     // The same place modulo 2^28, and modulo the field.
     tries.extend((1..16).map(|top| (nk, pos | top << 28, s.tree)));
     tries.push((nk, pos + P, s.tree));
     tries.push(([0; 32], pos, s.tree));
     for (key, position, tree) in tries {
-        let mut t = Trace { values: trace(&s, &w), slot: 2 };
+        let mut t = Trace {
+            values: trace(&s, &w),
+            slot: 2,
+        };
         t.compress(&key, &hash::nullifier_block(&cm, position, tree));
         let mut claim = s.clone();
         claim.nullifiers[0] = hash::nullifier(&key, &cm, position, tree);
@@ -208,7 +242,10 @@ fn a_note_has_one_nullifier() {
     // Rubbish in the unused part of the block.
     let mut block = hash::nullifier_block(&cm, pos, s.tree);
     block[63] = 1;
-    let mut t = Trace { values: trace(&s, &w), slot: 2 };
+    let mut t = Trace {
+        values: trace(&s, &w),
+        slot: 2,
+    };
     let mut claim = s.clone();
     claim.nullifiers[0] = t.compress(&nk, &block);
     assert!(!Checker::new(&claim).all(&t.values).is_empty());
@@ -218,7 +255,15 @@ fn a_note_has_one_nullifier() {
 #[test]
 fn values_out_of_range() {
     const P: u64 = 0x7800_0001;
-    for huge in [1 << 49, (1 << 49) + 5, 1 << 63, u64::MAX, u64::MAX - 499, P << 25, P + (1 << 60)] {
+    for huge in [
+        1 << 49,
+        (1 << 49) + 5,
+        1 << 63,
+        u64::MAX,
+        u64::MAX - 499,
+        P << 25,
+        P + (1 << 60),
+    ] {
         // As an output, with a partner that makes the sum right mod 2^64.
         let partner = 500u64.wrapping_sub(huge) & ((1 << 49) - 1);
         let (s, w) = honest(8, [500, 0, huge, partner], 0, 0);
@@ -229,8 +274,18 @@ fn values_out_of_range() {
     }
     let (s, _) = honest(8, [500, 0, 500, 0], 0, 0);
     for v in [1u64 << 49, u64::MAX] {
-        assert!(Statement { value_in: v, ..s.clone() }.to_field().is_none());
-        assert!(Statement { value_out: v, ..s.clone() }.to_field().is_none());
+        assert!(Statement {
+            value_in: v,
+            ..s.clone()
+        }
+        .to_field()
+        .is_none());
+        assert!(Statement {
+            value_out: v,
+            ..s.clone()
+        }
+        .to_field()
+        .is_none());
     }
 }
 
@@ -240,17 +295,84 @@ fn every_public_value_is_bound() {
     let t = trace(&s, &w);
     assert!(Checker::new(&s).all(&t).is_empty());
     let changed: Vec<(&str, Statement)> = vec![
-        ("root", Statement { root: hash::node(&s.root, &s.root), ..s.clone() }),
-        ("tree", Statement { tree: s.tree ^ 1 << 20, ..s.clone() }),
-        ("nullifier 0", Statement { nullifiers: [[3; 32], s.nullifiers[1]], ..s.clone() }),
-        ("nullifier 1", Statement { nullifiers: [s.nullifiers[0], [3; 32]], ..s.clone() }),
-        ("swapped", Statement { nullifiers: [s.nullifiers[1], s.nullifiers[0]], ..s.clone() }),
-        ("same twice", Statement { nullifiers: [s.nullifiers[0]; 2], ..s.clone() }),
-        ("commitment 0", Statement { commitments: [[3; 32], s.commitments[1]], ..s.clone() }),
-        ("commitment 1", Statement { commitments: [s.commitments[0], [3; 32]], ..s.clone() }),
-        ("value in", Statement { value_in: 51, ..s.clone() }),
-        ("value out", Statement { value_out: 151, ..s.clone() }),
-        ("both", Statement { value_in: 51, value_out: 150, ..s.clone() }),
+        (
+            "root",
+            Statement {
+                root: hash::node(&s.root, &s.root),
+                ..s.clone()
+            },
+        ),
+        (
+            "tree",
+            Statement {
+                tree: s.tree ^ 1 << 20,
+                ..s.clone()
+            },
+        ),
+        (
+            "nullifier 0",
+            Statement {
+                nullifiers: [[3; 32], s.nullifiers[1]],
+                ..s.clone()
+            },
+        ),
+        (
+            "nullifier 1",
+            Statement {
+                nullifiers: [s.nullifiers[0], [3; 32]],
+                ..s.clone()
+            },
+        ),
+        (
+            "swapped",
+            Statement {
+                nullifiers: [s.nullifiers[1], s.nullifiers[0]],
+                ..s.clone()
+            },
+        ),
+        (
+            "same twice",
+            Statement {
+                nullifiers: [s.nullifiers[0]; 2],
+                ..s.clone()
+            },
+        ),
+        (
+            "commitment 0",
+            Statement {
+                commitments: [[3; 32], s.commitments[1]],
+                ..s.clone()
+            },
+        ),
+        (
+            "commitment 1",
+            Statement {
+                commitments: [s.commitments[0], [3; 32]],
+                ..s.clone()
+            },
+        ),
+        (
+            "value in",
+            Statement {
+                value_in: 51,
+                ..s.clone()
+            },
+        ),
+        (
+            "value out",
+            Statement {
+                value_out: 151,
+                ..s.clone()
+            },
+        ),
+        (
+            "both",
+            Statement {
+                value_in: 51,
+                value_out: 150,
+                ..s.clone()
+            },
+        ),
     ];
     for (what, claim) in changed {
         assert!(!Checker::new(&claim).all(&t).is_empty(), "{what}");
@@ -265,7 +387,10 @@ fn trace_computes_blake3() {
     for role in [Role::Owner, Role::Note, Role::Node] {
         for _ in 0..50 {
             let block: [u8; 64] = bytes(r);
-            let mut t = Trace { values: F::zero_vec(ROWS * col::WIDTH), slot: 0 };
+            let mut t = Trace {
+                values: F::zero_vec(ROWS * col::WIDTH),
+                slot: 0,
+            };
             assert_eq!(t.compress(role.key(), &block), hash::hash(role, &block));
         }
     }
