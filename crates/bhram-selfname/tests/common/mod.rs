@@ -4,9 +4,11 @@ use bhram_selfname::circuit::Statement;
 use bhram_selfname::error::Result;
 use bhram_selfname::hash::Digest;
 use bhram_selfname::note::{NoteRecord, PAIRS};
+use bhram_selfname::rules;
+use bhram_selfname::state::State;
 use bhram_selfname::proof::Proof;
 use bhram_selfname::state::{Funding, Host, ProofCheck};
-use bhram_selfname::wallet::Anchor;
+use bhram_selfname::wallet::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Deterministic stand-in for the operating system's random generator.
@@ -30,6 +32,13 @@ impl Rng {
     pub fn x0(&mut self) -> Vec<Digest> {
         (0..PAIRS).map(|_| self.digest()).collect()
     }
+    pub fn fresh(&mut self) -> Fresh {
+        Fresh {
+            x0: self.x0(),
+            tap_seed: self.digest(),
+            refund_owner: self.digest(),
+        }
+    }
     pub fn below(&mut self, n: u64) -> u64 {
         self.next() % n.max(1)
     }
@@ -38,17 +47,17 @@ impl Rng {
 pub fn who(n: u8) -> OwnerCommit {
     OwnerCommit([n; 32])
 }
-pub fn who_digest(d: &Digest) -> OwnerCommit {
-    OwnerCommit(*d)
-}
 
 #[derive(Default)]
 pub struct TestHost {
     pub genesis: [u8; 32],
-    pub signers: BTreeSet<OwnerCommit>,
+    /// Who signed the transaction being applied.
+    pub signer: Option<OwnerCommit>,
+    pub no_hardware: BTreeSet<OwnerCommit>,
     pub taken: u128,
     pub paid: BTreeMap<OwnerCommit, u128>,
-    pub pooled: u128,
+    /// What the pool was told to pay in: owner, value, blinding.
+    pub refunds: Vec<(Digest, u64, [u8; 24])>,
     pub burned: u128,
     pub insurance: u64,
 }
@@ -57,7 +66,10 @@ impl Host for TestHost {
         self.genesis
     }
     fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.signers.contains(who)
+        self.signer == Some(*who)
+    }
+    fn hardware_bound(&self, owner: &OwnerCommit) -> bool {
+        !self.no_hardware.contains(owner)
     }
     fn take(&mut self, _: Funding, amount: u64) -> Result<()> {
         self.taken += u128::from(amount);
@@ -66,8 +78,8 @@ impl Host for TestHost {
     fn pay(&mut self, to: &OwnerCommit, amount: u64) {
         *self.paid.entry(*to).or_default() += u128::from(amount);
     }
-    fn to_pool(&mut self, _: &Digest, amount: u64) {
-        self.pooled += u128::from(amount);
+    fn refund_to_pool(&mut self, owner: &Digest, amount: u64, blinding: &[u8; 24]) {
+        self.refunds.push((*owner, amount, *blinding));
     }
     fn burn(&mut self, amount: u64) {
         self.burned += u128::from(amount);
@@ -81,7 +93,8 @@ impl Host for TestHost {
 }
 impl TestHost {
     pub fn out(&self) -> u128 {
-        self.paid.values().sum::<u128>() + self.pooled + self.burned + u128::from(self.insurance)
+        self.paid.values().sum::<u128>()
+            + self.refunds.iter().map(|r| u128::from(r.1)).sum::<u128>() + self.burned + u128::from(self.insurance)
     }
 }
 
@@ -94,15 +107,131 @@ impl ProofCheck for NoProofs {
     }
 }
 
-/// Stands for the finality certificate: the note ids final on chain.
+/// Stands for the finality certificate: notes on chain and since when.
 #[derive(Default)]
-pub struct Final(pub BTreeSet<Digest>);
+pub struct Final(pub BTreeMap<Digest, u64>);
 impl Anchor for Final {
-    fn check(&self, record: &NoteRecord, _: &[u8]) -> Result<()> {
-        if self.0.contains(&record.id()) {
-            Ok(())
-        } else {
-            Err(bhram_selfname::Error::Rule("not final"))
+    fn issued_ms(&self, record: &NoteRecord, _: &[u8]) -> Result<u64> {
+        self.0
+            .get(&record.id())
+            .copied()
+            .ok_or(bhram_selfname::Error::Rule("not final"))
+    }
+}
+
+/// Hardware that remembers.
+#[derive(Default, Clone)]
+pub struct Chip(pub Digest);
+impl Guard for Chip {
+    fn head(&self) -> Digest {
+        self.0
+    }
+    fn set_head(&mut self, head: Digest) -> Result<()> {
+        self.0 = head;
+        Ok(())
+    }
+}
+
+pub const HOUR: u64 = 3_600_000;
+pub const COIN: u64 = bhram_core::params::MICRO_PER_BHRAM;
+
+/// A ledger with some mature bonds, time already past the seven days.
+pub struct World {
+    pub rng: Rng,
+    pub host: TestHost,
+    pub state: State<NoProofs>,
+    pub now: u64,
+}
+pub type Wallet = Payer<MemStore, Chip>;
+impl World {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed),
+            host: TestHost::default(),
+            state: State::new(rules::Params::V1, NoProofs),
+            now: 1_000 * HOUR,
         }
     }
+    pub fn wallet(&mut self) -> Wallet {
+        Payer {
+            s: self.rng.digest(),
+            journal: MemStore::default(),
+            guard: Chip::default(),
+            vault: Vault::default(),
+        }
+    }
+    pub fn bonded(&mut self) -> Wallet {
+        let w = self.wallet();
+        let owner = OwnerCommit(self.rng.digest());
+        self.host.signer = Some(owner);
+        self.state
+            .deposit(&mut self.host, bhram_selfname::hash::bond_id(&w.s), owner, self.now)
+            .unwrap();
+        self.pass(7 * 24 * HOUR);
+        w
+    }
+    /// Time passes, a block a minute at most.
+    pub fn pass(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now = (self.now + (ms / 50).max(60_000)).min(end);
+            self.tick();
+        }
+    }
+    pub fn tick(&mut self) {
+        self.state.tick(&mut self.host, self.now);
+        self.audit();
+    }
+    pub fn audit(&self) {
+        assert_eq!(self.state.balance, self.state.held());
+        assert_eq!(self.host.taken, self.host.out() + self.state.held());
+    }
+    pub fn try_arm(&mut self, w: &mut Wallet, value: u64, slot: u32) -> Result<NoteRecord> {
+        let root = self.state.root();
+        self.arm_under(w, value, slot, root)
+    }
+    pub fn arm_under(&mut self, w: &mut Wallet, value: u64, slot: u32, bond_root: Digest) -> Result<NoteRecord> {
+        let fresh = self.rng.fresh();
+        let record = w.prepare(value, (rules::epoch_of(self.now), slot), fresh)?;
+        let arming = Arming {
+            record: record.clone(),
+            bond_root,
+            proof: Proof(Vec::new()),
+        };
+        self.state.arm(&mut self.host, &arming, self.now)?;
+        Ok(record)
+    }
+    pub fn arm(&mut self, w: &mut Wallet, value: u64, slot: u32) -> NoteRecord {
+        self.try_arm(w, value, slot).unwrap()
+    }
+    pub fn request(&mut self, payee: OwnerCommit) -> bhram_selfname::note::Request {
+        bhram_selfname::note::Request {
+            payee,
+            nonce: self.rng.digest(),
+            time_ms: self.now,
+        }
+    }
+    pub fn claim(&mut self, signer: OwnerCommit, id: &Digest, req: &bhram_selfname::note::Request, tap: &bhram_selfname::note::Tap) -> Result<()> {
+        self.host.signer = Some(signer);
+        let r = self.state.claim(&mut self.host, id, req, tap, self.now);
+        self.audit();
+        r
+    }
+    pub fn paid(&self, who: OwnerCommit) -> u64 {
+        self.host.paid.get(&who).copied().unwrap_or(0) as u64
+    }
+}
+
+/// Another device or a copied disk: same secrets and journal, hardware
+/// that has seen nothing. What a cheat does on purpose.
+pub fn copy_of(w: &Wallet) -> Wallet {
+    Payer {
+        s: w.s,
+        journal: MemStore::default(),
+        guard: Chip::default(),
+        vault: clone_vault(&w.vault),
+    }
+}
+pub fn clone_vault(v: &Vault) -> Vault {
+    Vault(v.0.iter().map(|(k, n)| (*k, n.clone())).collect())
 }

@@ -39,6 +39,12 @@ impl Armed {
         if x0.len() != PAIRS {
             return Err(Error::Rule("wrong number of pairs"));
         }
+        Ok(Self::new_any(s, x0))
+    }
+    /// Any number of pairs, for comparing with the circuit's smaller
+    /// shapes.
+    #[doc(hidden)]
+    pub fn new_any(s: &Digest, x0: Vec<Digest>) -> Self {
         let mut leaves = Vec::with_capacity(PAIRS);
         let mut x1 = Vec::with_capacity(PAIRS);
         let mut chain = *hash::Role::Chain.key();
@@ -49,12 +55,12 @@ impl Armed {
             leaves.push(l);
             x1.push(b);
         }
-        Ok(Self {
+        Self {
             x0,
             leaves,
             x1,
             r: chain,
-        })
+        }
     }
     /// The opening for challenge `c`. Callers must journal `c` first
     /// ([`crate::wallet::Payer::pay`] does).

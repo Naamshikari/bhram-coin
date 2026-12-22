@@ -50,6 +50,7 @@ pub trait Guard {
     fn set_head(&mut self, head: Digest) -> Result<()>;
 }
 
+#[derive(Clone)]
 pub struct ArmedNote {
     pub record: NoteRecord,
     armed: Armed,
@@ -57,7 +58,7 @@ pub struct ArmedNote {
 }
 /// Armed notes of this device: encrypted under its hardware key, and
 /// excluded from backups.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Vault(pub BTreeMap<Digest, ArmedNote>);
 
 fn key(prefix: u8, id: &Digest) -> Vec<u8> {

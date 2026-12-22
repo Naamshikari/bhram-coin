@@ -22,6 +22,10 @@ pub const BOND_DEPTH: usize = 20;
 /// How long a bond root may still be used after a newer one replaced it.
 /// Time enough to make a proof; every bond that leaves waits this long.
 pub const ROOT_LIFE_MS: u64 = HOUR;
+/// Most roots kept at once, so a flood of bonds coming and going cannot
+/// make state grow without end. A flood can still push a root out
+/// early; the prover then starts again.
+pub const MAX_ROOTS: usize = 4096;
 /// Denominations, so amounts do not tell notes apart more than needed.
 pub const DENOMINATIONS: [u64; 4] = [
     MICRO_PER_BHRAM,

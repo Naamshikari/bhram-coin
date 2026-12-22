@@ -194,17 +194,16 @@ impl<P: ProofCheck> State<P> {
         Ok(())
     }
 
-    /// Record the tree's root after a change. A root that lived and died
-    /// within one block was never usable and is dropped.
+    /// Record the tree's root after a change. Every root is kept for its
+    /// life, even one replaced in the block that made it: transactions of
+    /// that block may already have used it.
     fn record_root(&mut self, now: u64) {
-        if self.roots.back().is_some_and(|(_, at)| *at == now) {
-            self.roots.pop_back();
-        }
         self.roots.push_back((self.tree.root(), now));
-        while self
-            .roots
-            .get(1)
-            .is_some_and(|(_, next)| next.saturating_add(rules::ROOT_LIFE_MS) < now)
+        while self.roots.len() > rules::MAX_ROOTS
+            || self
+                .roots
+                .get(1)
+                .is_some_and(|(_, next)| next.saturating_add(rules::ROOT_LIFE_MS) < now)
         {
             self.roots.pop_front();
         }
