@@ -1,7 +1,7 @@
 # Money without internet: the echo note (22 Dec 2026)
 
 [S] sourced, [D] derived here, [O] opinion, [U] could not be read. Web pages were read through a summarising fetcher; DECaMeL from the PDF the owner supplied. Working name; no trademark check (a crypto project called Echo Protocol exists).
-Status: design, proofs on paper, settlement rule and three simulated places (crate `offline-lab`). Not built into the offline, island or self-naming crates, not tried on a phone. Two workers attacked it so far: its author, who broke it three times, and the worker of `bhram-offline`, who broke it once.
+Status: design, proofs on paper, settlement rule and three simulated places (crate `offline-lab`). Not built into the offline, island or self-naming crates, not tried on a phone. Three workers attacked it so far: its two authors, who broke it five times, and the worker of `bhram-offline`, who broke it once.
 
 ## 1. One page
 
@@ -14,11 +14,11 @@ There are three ways out, and section 2 shows that there is no fourth:
 
 **The village remembers.** Twelve shops form a circle: they know each other and sign that they will remember for each other. When Anna pays Ben, Ben's phone calls out: "Note 817 is being paid to me." Every shop that hears it looks in its book. Not there: it writes the line down for ever and calls back "heard". That is an echo. Already there: it calls back the older payment, and Anna is caught.
 
-How many echoes does Ben need? More than half of the twelve. Each shop echoes a note only once, so nobody else can ever hold more than half as well. Ben asks for one more, in case somebody lies: eight of twelve. This needs no chip, no deposit and no trust in Anna. Copying her phone, breaking her chip or restoring an old backup changes nothing, because nobody asked her phone to be honest. The memory is in the village.
+How many echoes does Ben need? More than half of the twelve. Each shop echoes a note only once, so nobody else can ever hold more than half as well. Ben asks for more, in case somebody lies: eight of twelve in a village, ten where all twelve are easy to hear. This needs no chip, no deposit and no trust in Anna. Copying her phone, breaking her chip or restoring an old backup changes nothing, because nobody asked her phone to be honest. The memory is in the village.
 
 **What if a shop lies** and echoes both Ben and Cara? An echo given twice counts for neither. Then whoever has the most echoes left is paid.
 
-**What if Anna brings her own false shops?** They are not in Ben's circle. Ben takes only notes of circles he belongs to or has chosen himself.
+**What if Anna brings her own false shops?** A circle lets nobody in without the word of all its members. Where many shops are near, the chain draws the twelve by lot, so Anna cannot choose where hers sit. And Ben also asks his own circle, so that somebody he knows remembers, too.
 
 **What if Anna's circle is in the next street, and Ben does not know those shops?** They have put down money that stands behind their word, a fixed part of it for each circle around them. Ben's own circle writes down how much of that part is used. If those shops lied, Ben is paid from the liars' money.
 
@@ -101,7 +101,9 @@ So trust has a price that can be read from a table. With bonds of 100 and 8 echo
 | 20 of 100 | 19% | 0.02% |
 | 33 of 100 | 61% | 1.2% |
 
-(exact; checked against 200,000 draws for one case.) The draw comes again, so a patient thief waits. What he may expect per draw is that chance times the money he can lock times the circles he can reach; the limit on one circle's locks must keep this below his bonds. A third of all shops in crooked hands is not survivable. Needs a random number nobody can steer; the ledger has to provide it. Drawing committees by lot is a known technique; the use here is not claimed as new.
+(exact; checked against 200,000 draws for one case.) The draw comes again, so a patient thief waits. What he may expect per draw is that chance times the money he can lock times the circles he can reach; the limit on one circle's locks must keep this below his bonds. Needs a random number nobody can steer; the ledger has to provide it. Drawing committees by lot is a known technique; the use here is not claimed as new.
+
+**How many echoes to ask for.** A copy needs `2a - 12` liars in the circle: 4 with 8 echoes, 6 with 9, **8 with 10**. With 8 echoes this is the weak spot: in the simulated city about 8,000 BHRAM are locked per circle (1,000 people, about 72 each, nine circles), but bonds of 100 make only 175 safe. A thief with 7 of 36 shops gets his four in 15% of the draws, may then double what he has locked, up to those thousands, and loses 400. With 10 echoes 7 shops can never do it, 12 of 36 in 0.5% of the draws, 10 of 100 practically never. **So drawn circles should ask for 10.** What that costs honest people is in section 7. To free unspent money, `3 + t` shops must then deny a payment if `t` of them may lie.
 
 **Echoes needed, the payee's own included** (computed by `tests/law.rs`)
 
@@ -133,13 +135,15 @@ One kind of note with two locks. The first is the circle or the name. The second
 
 **Form a circle, online.** Up to 12 members sign one roster together: all keys, `s`, a coarse region, and the partner circles. A new member needs every member's signature. Each puts up a bond. Nobody else is asked, and nobody can add himself.
 
+**Draw, online, every month (proposal), where 24 or more shops are near.** The register of the neighbourhood closes, then the chain draws twelve of its shops. New notes are locked for them. The circles that shops formed themselves stay: as each shop's own memory (Claim 10).
+
 **Lock, online, minutes to months before.** One chain record per part (1, 2, 5, 10, 20 ...): circle, or a hidden name (hash of a key and a random number); the money; the payer's key as a hash; last day to pay `t1`. The money can come from the private pool, so the record names nobody. Every device keeps one 32-byte root per epoch for all locks; the payer keeps a path of about 1 KB to it.
 
 **Pay, offline.**
 1. The payee shows `c`, a hash of his key and 32 fresh random bytes, and the amount.
 2. The payer picks parts, signs the order (parts, `c`, valid 2 minutes), writes it down and sends it with the path.
 3. The payee checks circle, record and signature, writes, and calls the order out. Any carrier will do: Wi-Fi, Bluetooth, a LoRa stick, QR shown to a neighbour, a child running next door.
-4. Each shop of the circle checks the order and its book. Free: it writes, then echoes `(parts, c)`. Taken: it answers with the older order. For a stranger's circle the payee's own circle is asked as well.
+4. Each shop of the circle checks the order and its book. Free: it writes, then echoes `(parts, c)`. Taken: it answers with the older order. A payee outside the note's circle has his own circle write the note down as well.
 5. The payee counts. The law holds: both screens say `Covered`. An older order comes back: `Copy`, and the two orders are the proof.
 
 **Settle.** Whichever shop comes online first posts its book since last time: about 40 bytes a line and one signature for all. That settles everybody it heard, also a payee whose phone has died. A payee adds signed echoes of shops that stay silent or deny. A shop caught with two echoes for one note loses its bond. Payments that pass the law with the circle's `s` are paid at once, the others at closing by rank.
@@ -170,12 +174,12 @@ One kind of note with two locks. The first is the circle or the name. The second
 ## 4. Four questions a clever thief asks
 
 **"May I choose the shops?"** That was the hole in my first version. The payer named the list, and the payee guessed that one in five of those he heard might lie. A thief with three crooked shops in a town of fifty puts exactly these three and the victim on the list: four echoes of four, everything looks perfect, in every shop he visits (test `a_thief_who_picks_the_list_picks_the_liars`). No percentage survives an enemy who picks the sample. Hence two rules:
-1. *Circles are made by their members, not by payers.* A payer only chooses among circles the payee belongs to, has approved by hand, or whose bonds stand behind the note (Claim 7).
+1. *Circles are made by their members or drawn by lot, not by payers.* A payer only chooses among circles the payee belongs to, has approved by hand, or whose bonds stand behind the note (Claim 7).
 2. *`s` is a number per circle*, set by people who know its members: 1 below 12 members, 2 from 12 (proposal).
 
 A false circle hurts only those who approve it. For a private person the app offers only circles of which he has met at least half: paid there, or been paid, on three different days.
 
-**"May I pretend to be a shop?"** To the world, yes; it gains nothing. To a circle he must convince every member. The app lets a member sign only for a shop that he tapped in person and that his own radio heard on 20 of the last 30 business days. A box in a drawer passes the second test, so this is a price, not a proof. Then comes the bond. A thief who gets one shop into the circle is one of the `s`. In a circle of 12 (8 echoes) he needs four before a second copy can be sold, and loses four bonds and four names for good. No office decides who is a shop, so nobody can be bribed or forced to.
+**"May I pretend to be a shop?"** To the world, yes; it gains nothing. To a circle he must convince every member. The app lets a member sign only for a shop that he tapped in person and that his own radio heard on 20 of the last 30 business days. A box in a drawer passes the second test, so this is a price, not a proof. Then comes the bond. A thief who gets one shop into the circle is one of the `s`. In a circle of 12 he needs four before a second copy can be sold if 8 echoes are asked for, eight if 10 are, and loses as many bonds and names for good. No office decides who is a shop, so nobody can be bribed or forced to.
 
 **"May I plant more than that?"** This broke the version before. A thief with 8 of the 12 shops of the market's circle sold one note to all 88 other stalls, and in the city to 287 shops: they took the circle's notes only because they heard it well. Three rules came out of it: ask your own circle too (Claim 10); never take notes of a stranger's circle with fewer than five shops (two crooks *are* a circle of two); and where more than twelve shops are in reach, the twelve are drawn by lot (Claim 11).
 
@@ -215,7 +219,7 @@ Every one was asked for the owner's case first: a note made on the spot, then co
 | 6 | Island, 5 of 7, falling back to a deposit | Sound with 5 echoes. With 3 or 4 it falls back to design 1, and jamming forces that. A stranger cannot tell who holds the seven seats | survives, as one case of the law |
 | 7 | Split the deposit: each shop may take 1/n of it, alone | Never a loss, but 20 shops means 5% each. The same as single names, which also need no deposit | survives as single names |
 | 8 | Note made out to one shop or person | Nothing to attack: the only victim is the one who remembers. Useless elsewhere | survives |
-| 9 | Echo law | First version fell twice: codes can be denied, and a payer who picks the list picks the liars. Then the experiment removed its deposit half. What is left falls only if more of the payee's *own* echoes lie than his circle allows for | **survives, the core** |
+| 9 | Echo law | Planted shops broke the third version (Claims 9 to 11 are the answer). First version fell twice: codes can be denied, and a payer who picks the list picks the liars. Then the experiment removed its deposit half. What is left falls only if more of the payee's *own* echoes lie than his circle allows for | **survives, the core** |
 | 10 | Flags from outside: satellite, radio station, LoRa | Too late for a note made ten minutes ago | survives for rosters, roots, bad chips |
 | 11 | Insurance pays all victims | Colluding shops invent victims and empty the pool | dead, except up to what a shop has itself paid in |
 | 12 | Coin with a chip, handed over by hand | Moves the thing itself, so any number of hops. A broken coin can be cloned into fake bodies | survives as optional hardware, low values |
@@ -236,8 +240,8 @@ Every one was asked for the owner's case first: a note made on the spot, then co
 | Attacker | Gets | Pays | Who loses |
 |---|---|---|---|
 | Thief with copies, any number, gang, false names | `Covered` or named: 0. Under today's rule a gang of ten gains 22 notes per note in a jammed market, 40 in a silent city | his note, and a fine if the owner wants one | nobody |
-| Colluding shops | Nothing while at most `s` of a victim's own echoes lie. In a circle of 12 four liars still got nothing in the raids; if all echoes a victim counts are crooked: one copy per victim | each liar: his bond and his name, by two of his own signatures | the victims, beyond what the bonds pay |
-| A whole circle of crooks | what stands behind its notes: @@CROOKS@@ BHRAM at most in the simulation | its bonds, 1,200 | nobody in other circles; those who approved it by hand |
+| Colluding or planted shops | Nothing while at most `s` of a victim's own echoes lie. With enough crooks for a copy (section 2): in a drawn circle with 10 echoes nothing in 120 raids per place with a quarter or a third of all shops planted. With 8 echoes and a third planted: at most 31 copies of one note in the city | each liar: his bond and his name, by two of his own signatures | the victims, beyond what the bonds pay |
+| A whole circle of crooks | what stands behind its notes: 345 BHRAM at most in the simulation | its bonds, 1,200 | nobody in other circles; those who approved it by hand |
 | Broken chip | Only `Chip` payments. Where shops hear each other: 1 to 3 per note. In silence: 5 to 13 shops for one thief in a day, 11 to 73 for ten, up to 200 for fifty | see below | shops, up to the limit each has set |
 | Cloned or changed app | nothing | | nobody |
 | Jammer | nothing; he stops `Covered` where he stands. 38 to 61% of payments still went through by name and chip in village and market, 35% in the city | his equipment | sellers lose sales |
@@ -268,22 +272,27 @@ Every one was asked for the owner's case first: a note made on the spot, then co
 
 **The places. [O]** Village: 12 shops, seven around a square, five up to 900 m out, 250 people, 8 hours. Market: 100 stalls on 100 by 100 m, 1,000 visitors, one circle of 12 stalls that all know. City: one square kilometre with 1,000 shops of which 10, 30 or 60% take part, 1,000 users, 12 hours. Three purchases a person; favourite shops follow the measured pattern of [real card data][krumme] (visits fall as 1, 1/2, 1/3 ...), and in market and city half of the purchases happen in shops the wallet did not expect. Shop batteries die after 6 to 24 hours. Pocket: twice the planned spending. Chip lock in 30, 60 and 90% of poor, middle and rich phones. **Radio reach is assumed, not measured:** Bluetooth certain to 25 m and gone at 60 m, Wi-Fi 50 and 120 m, LoRa 800 and 2,500 m (turned down in the city to 200 and 400 m).
 
-**Honest payments that go through, percent**
+**Honest payments that go through, percent** (8 runs each; "10 echoes" and LoRa without bonds: 6)
 
-| Place | Equipment | First version | Final | Today's rule | Today, if notes never aged | Final: poor / rich |
-|---|---|---|---|---|---|---|
-| Village | phones only | 76 | **77** | 14 | 35 | 71 / 78 |
-| | shops add Wi-Fi | 82 | **82** | 14 | 35 | 78 / 83 |
-| | shops add a LoRa stick | 100 | **100** | 14 | 35 | 100 / 100 |
-| Market | phones only | 100 | **100** | 14 | 35 | 100 / 100 |
-| City, 10% of shops | phones only | 38 | **39** | 10 | 35 | 31 / 42 |
-| | Wi-Fi | 48 | **49** | 10 | 35 | 42 / 50 |
-| | LoRa, low power | 81 | **81** | 11 | 35 | 77 / 82 |
-| City, 30% | phones only | 38 | **39** | 10 | 35 | 31 / 39 |
-| | Wi-Fi | 58 | **91** | 10 | 35 | 91 / 89 |
-| | LoRa, low power | 57 | **57** | 11 | 35 | 50 / 59 |
-| City, 60% | phones only | 46 | **50** | 11 | 35 | 45 / 49 |
-| | Wi-Fi | 49 | **95** | 10 | 35 | 95 / 93 |
+| Place | Equipment | First version | Partner circles, only liars pay | **Drawn circles, 8 echoes** | **Drawn, 10 echoes** | Today's rule | Today, if notes never aged |
+|---|---|---|---|---|---|---|---|
+| Village (no draw: 12 shops in all) | phones only | 76 | 77 | **77** | | 14 | 35 |
+| | shops add Wi-Fi | 82 | 82 | **82** | | 14 | 35 |
+| | shops add a LoRa stick | 100 | 100 | **100** | | 14 | 35 |
+| Market | phones only | 100 | 100 | **100** | **100** | 14 | 35 |
+| City, 10% of shops | phones only | 38 | 39 | **39** | | 10 | 35 |
+| | Wi-Fi | 48 | 49 | **49** | | 10 | 35 |
+| | LoRa, low power | 81 | 81 | **96** | | 11 | 35 |
+| City, 30% | phones only | 38 | 39 | **40** | | 11 | 35 |
+| | Wi-Fi | 58 | 78 | **96** | **89** | 11 | 35 |
+| | LoRa, low power | 57 | 57 | **97** | **90** | 10 | 35 |
+| City, 60% | phones only | 46 | 49 | **50** | | 11 | 35 |
+| | Wi-Fi | 49 | 84 | **96** | | 10 | 35 |
+| | LoRa, low power | 48 | 48 | **94** | | 11 | 35 |
+
+*Correction.* An earlier state of this table said 91 and 95 for the city with Wi-Fi. These came from a run before the rule "only liars pay" (Claim 7), and were not measured again after it. The true figures of that version are 78 and 84. LoRa is counted without help from bonds, because it carries no signatures; the two LoRa figures of 90 with 10 echoes still had bonds, but almost nothing rests on them.
+
+**Why the lot also helps honest people.** I had expected it to cost something. But now all 36 shops of a neighbourhood take the notes of one circle, not of three. So the buyer's money is for the wrong circle in 1% of cases, not in 20%.
 
 **The thief: copies sold of one note, and his gain in notes** (mean, best raid). "Quiet": warnings do not get through.
 
@@ -299,16 +308,31 @@ Every one was asked for the owner's case first: a note made on the spot, then co
 
 The gain of every other rule is per note, and a gang brings many notes.
 
+**Planted shops** (gang of 10, one note, warnings lost, every victim hears all planted shops; copies sold on average, most in brackets; 40 raids; 60 in the last column)
+
+| Place | Planted | Before | Own circle asked too | Drawn, 8 echoes | Drawn, 10 echoes, a third planted |
+|---|---|---|---|---|---|
+| Village, phones | 2 | 0.8 (10) | 0.4 (2) | no draw possible | |
+| | 4 | 5.2 (10) | 2.5 (7) | | |
+| | 8 | 6.1 (10) | 3.3 (7) | | |
+| Market, phones | 4 | 0.1 (1) | 0 | 0 | |
+| | 8 | **88 (88)** | 5.8 (9) | 0 | 0 (33 of 100) |
+| City 30%, Wi-Fi | 4 | 0 | 0.1 (1) | 0 | |
+| | 8 | **281 (287)** | 32 (39) | 0.03 (1) | 0 (12 of 36) |
+| City 30%, phones | 8 | 8.7 (18) | 6.2 (13) | 0.8 (6) | not run |
+
+"Before" and "own circle": the planted shops all sit in the note's circle. "Drawn": they are among 100 or 36 neighbours. In every raid the program compares what was sold with Claims 9 and 10 and stops if it is more. It never stopped.
+
 **Verdict**
 
 | | Result |
 |---|---|
-| K1 | Passed: no loss in any raid with up to `s` liars, nor in 3.2 million complete cases |
-| K2 | Passed |
+| K1 | Passed: no loss in any raid with up to `s` liars, nor in 3.2 million complete cases. With more liars than `s`, inside a circle and within the limit of Claim 9: no loss in 3.4 million complete cases and 60,000 larger ones |
+| K2 | Passed with at most `s` liars. **Failed with 8 of 12 planted in the version before**, see above; drawn circles with 10 echoes repaired that in market and city. In a village with 4 or more planted shops it still fails |
 | K3 | Passed. Of 18,000 old parts on restored phones 3,347 were paid again at once, none of them twice; the rest waited. Eight had been part of a payment that broke off unseen: with a fine, their owners could be fined |
-| K4 | Village and market passed with phones only. **City failed with phones only** (39 to 50%), and with Wi-Fi in one shop out of ten (49%). Passed with Wi-Fi in three out of ten (91%), or low LoRa where only one in ten takes part (81%); LoRa alone fails when more take part (57%) |
+| K4 | Village and market passed with phones only. **City failed with phones only** (39 to 50%), and with Wi-Fi in one shop out of ten (49%). Passed with Wi-Fi in three out of ten (96%, or 89% with 10 echoes) and with low LoRa everywhere (94 to 97%) |
 | K5 | Passed everywhere |
-| K6 | Passed, except in the city with phones only (11 points at 10% of shops) |
+| K6 | Passed, except in the city with phones only (9 to 10 points at 10% of shops, 11 before) |
 | K7 | Passed at twice the spending. At 1.5 times the village falls to 67% |
 
 **What failed on the way**
@@ -317,31 +341,35 @@ The gain of every other rule is per note, and a gang brings many notes.
 3. *Single shops as homes for strangers.* My first rule let other shops take a note made out to one shop, on that shop's word alone. One liar sold 14 copies. Now a name is good only for the one named.
 4. *A whole circle answering for its liars.* See Claim 7. Now only liars pay, so less stands behind a note, and the city loses some points against that version.
 5. *Helpers in the street* (300 phones per square kilometre passing messages on) changed nothing measurable.
-6. *LoRa cannot carry signatures* (about 2.5 KB each). It carries short codes, so it serves one's own and known circles, not strangers' ones; the table counts it that way.
+6. *Shops outside the circle.* They took the notes of every circle they heard well. Eight planted shops then sold without limit. Now Claims 10 and 11.
+7. *My own test hid it.* The first table of planted shops compared with a bound for circles of twelve only; in the village with circles of two and three it was exceeded, and that led to the hole.
+8. *LoRa cannot carry signatures* (about 2.5 KB each). It carries short codes, so it serves one's own and known circles, not strangers' ones; the table counts it that way.
 
-**What moves the result** (final version, percent)
+**What moves the result** (drawn circles, 8 echoes, percent, 6 runs)
 
 | Changed | Village, phones | Market, phones | City 30%, Wi-Fi |
 |---|---|---|---|
-| nothing | 77 | 100 | 91 |
-| radio reach x 0.75 / x 0.5 | 70 / 66 | 100 / 100 | **62 / 39** |
-| pocket x 1 / x 1.5 / x 3 | 46 / 67 / 84 | 83 / 100 / 100 | 72 / 88 / 94 |
-| no phone has a chip lock | 61 | 100 | 86 |
-| bond of a shop 30 / 300 instead of 100 | 77 / 77 | 100 / 100 | 76 / 96 |
-| three times the people | 77 | 100 | 76 |
-| 90% of purchases unexpected | 68 | 100 | 89 |
+| nothing | 77 | 100 | 96 |
+| radio reach x 0.75 / x 0.5 | 70 / 66 | 100 / 100 | **65 / 40** |
+| pocket x 1 / x 1.5 / x 3 | 46 / 67 / 84 | 83 / 100 / 100 | 73 / 92 / 96 |
+| no phone has a chip lock | 61 | 100 | 93 |
+| bond of a shop 50 / 300 instead of 100; none for strangers | 77 / 77 | 100 / 100 | 95 / 96; 94 |
+| three times the people | 77 | 100 | 95 |
+| 90% of purchases unexpected | 68 | 100 | 95 |
+| one circle for 18 / 60 / 100 shops instead of 36 | | | 92 / 96 / 96 |
+| 9 / 10 / 11 echoes | | 100 / 100 / 98 | 95 / 89 / 83 |
 | jammer everywhere | 61 | 38 | 35 |
 
-**A dark week in the village, percent per day** (shops pay most of their takings on to people every evening)
+**A dark week in the village, percent per day** (shops pay most of their takings on to people every evening; 24 runs)
 
 | | Day 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| phones only, one hop as today | 82 | 77 | 70 | 60 | 46 | 33 | 25 |
-| phones only, money goes on | 82 | 77 | 72 | 66 | 58 | 52 | 49 |
+| phones only, one hop as today | 81 | 76 | 69 | 59 | 46 | 32 | 25 |
+| phones only, money goes on | 81 | 76 | 71 | 64 | 57 | 50 | 47 |
 | LoRa, one hop | 100 | 100 | 100 | 99 | 87 | 50 | 21 |
-| LoRa, money goes on | 100 | 100 | 100 | 100 | 97 | 92 | 90 |
+| LoRa, money goes on | 100 | 100 | 100 | 100 | 97 | 93 | 90 |
 
-**Load. [D]** An order is about 5 KB with a path (Ed25519 and ML-DSA-44), a signed echo 2.6 KB. In the market one payment needs 26 sendings, about 90 KB, or 1 s of the Bluetooth air all share (at 700 kbit/s): 3,000 payments in 8 hours fill 10% of it, three times the people 31%. In the city two circles need about 44 sendings, 60 ms of Wi-Fi. LoRa with codes: 13 sendings of [51 ms][lora], under 1 s a payment. So `Covered` should take one to two seconds. Not measured.
+**Load. [D]** An order is about 5 KB with a path (Ed25519 and ML-DSA-44), a signed echo 2.6 KB. In the market one payment needs 26 sendings, about 90 KB, or 1 s of the Bluetooth air all share (at 700 kbit/s): 3,000 payments in 8 hours fill 10% of it, three times the people 31%. In the city a drawn circle is farther away: 77 sendings, not 22; with the own circle about 100, or 140 ms of Wi-Fi. LoRa with codes: up to 27 sendings of [51 ms][lora], 1.4 s a payment; 3,000 payments in 12 hours fill about 10% of the air. So `Covered` should take one to two seconds. Not measured.
 
 **What this does not show.** Real walls, crowds and phones; people who switch the app off; shops that refuse to echo for a competitor; a price that moves; attacks on the ledger code, which does not exist yet. The city result stands or falls with a Wi-Fi reach of about 100 m between shops.
 
@@ -427,6 +455,8 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 - Impossible: strangers in silence, without a name and without a chip (Claim 1).
 - Impossible: fewer echoes than the law asks for (Claim 3).
 - Impossible: safety for a payee when more of his own echoes lie than he allowed for.
+- Impossible: full cover against any number of liars for less than Claim 9 asks. With bonds of 100 that is 175 BHRAM per circle with 8 echoes, 450 with 10. All else rests on fewer crooks than the circle can stand.
+- **Open: a village where four or more of twelve shops belong to the thief.** There is nobody to draw from. One note then reached up to 7 shops. What helps: more echoes where the radio carries them (LoRa), higher bonds, and a limit on what a lonely shop takes from a circle it does not belong to.
 - Impossible: a payment by echo while the radio is jammed.
 - Limited: money must be spread before it is needed. In the village one payment in five failed for that reason.
 - Limited: a payee can take the order and say "it did not work", as with cash. `Covered` on both screens helps, a "void" from the payee frees the money.
@@ -437,8 +467,8 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 
 1. Build the echo note into `bhram-island` as the main form of offline cash? It replaces the bond of 3 or 5 times, the 30 minutes and the limits there.
 2. A fine, for example a tenth of the note locked on top, so that a failed copy costs something? Without it a thief ends even.
-3. Bond of a shop: 100, or more? It limits what other circles take (city with Wi-Fi: @@B100@@% of payments with 100, @@B300@@% with 300).
-4. Circles of at most 12, `s` = 1 below 12 members and 2 at 12?
+3. Bond of a shop: 100, or more? It hardly limits any more what other circles take (city with Wi-Fi: 95% of payments with 50, 96% with 300), but it sets how much is safe against any number of liars: 1.75 bonds with 8 echoes, 4.5 with 10.
+4. Circles of at most 12, `s` = 1 below 12 members and 2 at 12? **And where 24 or more shops are near: twelve drawn by lot every month, 10 echoes?** I recommend it: thief 0 in all raids, honest payments 89% against 78% before.
 5. Do shops get paid for echoing?
 6. Keep the self-naming note as research, or stop it?
 7. Reward for the first proof of a broken chip, 20,000 BHRAM per phone family?
@@ -449,4 +479,6 @@ For `Covered` payments these numbers of OFFLINE.md fall away: bond 3 and 5 times
 - Android single-use keys and the App Attest counter were not tried on a phone. The counter's place comes from one published analysis.
 - Radio reach is assumed. One evening with twelve phones and a tape measure would replace the weakest number here.
 - Claim 8 is tested, not fully proved. Hidden amounts, collecting into the private pool and the vote of closed shops are not designed.
-- Nobody but these two workers has tried to break this.
+- The draw needs a random number that no block producer can steer, and a register that closes before it. Neither was checked against the ledger. How shops get into a neighbourhood's register is not designed beyond "signed in by a circle, with a bond".
+- The month of a draw against money locked before it, and shops that close within the month, are not simulated. Nor is a thief who uses a jammer to split a drawn circle in two (the raids with a jammer cover the market only).
+- Nobody but these three workers has tried to break this.
