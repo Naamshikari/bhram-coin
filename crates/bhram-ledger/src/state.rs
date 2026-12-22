@@ -1,0 +1,888 @@
+//! The state and the block transition.
+
+use crate::duty::{Challenge, EpochRecord};
+use crate::error::{Error, Result};
+use crate::genesis::Genesis;
+use crate::light::NoteProof;
+use crate::params::*;
+use crate::table::Table;
+use crate::validators::{Member, ValidatorSet};
+use bhram_core::encoding::{put_list, put_option};
+use bhram_core::hash::tagged_hash;
+use bhram_core::merkle::{merkle_path, merkle_root};
+use bhram_core::{
+    Amount, Block, BlockHash, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32,
+    Lock, Note, NoteId, OwnerCommit, PublicKeys, Reader, Tx, TxHash,
+};
+use rpds::RedBlackTreeMapSync as Map;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub(crate) const STATE_TREE: &str = "state";
+pub(crate) const NOTES_SECTION: usize = 0;
+
+// ---- records ----
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoteRec {
+    pub value: Amount,
+    pub owner: OwnerCommit,
+    pub lock: Option<Lock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unbonding {
+    pub id: Hash32,
+    pub amount: u64,
+    pub ready_epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Validator {
+    pub owner: OwnerCommit,
+    pub keys: PublicKeys,
+    pub next_keys: Option<PublicKeys>,
+    /// Earlier keys and the last height each was used at.
+    pub old_keys: Vec<(u64, PublicKeys)>,
+    pub bond: u64,
+    pub unbonding: Vec<Unbonding>,
+    /// Listed in the genesis file.
+    pub founding: bool,
+    /// Silent for a whole epoch; out of the set until it bonds again.
+    pub dormant: bool,
+    /// Caught signing two different votes. Permanent.
+    pub banned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stake {
+    pub owner: OwnerCommit,
+    pub amount: u64,
+    /// First epoch it can answer for.
+    pub from_epoch: u64,
+    /// Set once the owner asked for it back.
+    pub ready_epoch: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FaucetUse {
+    pub drawn: u64,
+    pub count: u64,
+}
+
+/// Money totals. `issued` equals the sum of every other bucket after
+/// every block (`Totals::held`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Totals {
+    pub issued: u64,
+    pub burned: u64,
+    pub insurance: u64,
+    pub fees: u64,
+    /// In notes.
+    pub notes: u64,
+    /// In bonds, those on their way out included.
+    pub bonded: u64,
+    /// In duty stakes, those on their way out included.
+    pub staked: u64,
+    /// Inside the private pool: what went in minus what came out.
+    pub private_pool: u64,
+    /// Behind offline cash: escrowed value and its bonds.
+    pub offline: u64,
+    pub carry: u128,
+}
+
+impl Totals {
+    /// Every bucket an issued unit can be in. A new kind of holding is
+    /// one more line here and in the encoding below.
+    fn held(&self) -> u128 {
+        [
+            self.notes,
+            self.bonded,
+            self.staked,
+            self.private_pool,
+            self.offline,
+            self.fees,
+            self.insurance,
+            self.burned,
+        ]
+        .iter()
+        .map(|x| *x as u128)
+        .sum()
+    }
+}
+
+#[derive(Clone)]
+pub struct Ledger {
+    pub(crate) genesis: Arc<Genesis>,
+    pub(crate) genesis_hash: GenesisHash,
+    pub(crate) height: u64,
+    pub(crate) tip: BlockHash,
+    pub(crate) time_ms: u64,
+    /// Counts epochs that really had blocks: a network that stood still
+    /// for a week resumes in the next epoch, so waiting periods are
+    /// never skipped.
+    pub(crate) epoch: u64,
+    pub(crate) epoch_ends_ms: u64,
+    pub(crate) epoch_first: u64,
+    /// Challenge seed: the id of the block that opened this epoch.
+    /// Unknown inside that block itself.
+    pub(crate) seed: Option<BlockHash>,
+    pub(crate) totals: Totals,
+    pub(crate) notes: Table<NoteId, NoteRec>,
+    /// Named by the commitment of their first key, for good.
+    pub(crate) validators: Table<OwnerCommit, Validator>,
+    /// Every key a validator ever used, to that name.
+    pub(crate) key_owner: Table<OwnerCommit, OwnerCommit>,
+    pub(crate) unbond_of: Table<Hash32, OwnerCommit>,
+    pub(crate) stakes: Table<Hash32, Stake>,
+    /// Stakes that answered this epoch, with their weight.
+    pub(crate) answered: Table<Hash32, u64>,
+    pub(crate) faucet: Table<OwnerCommit, FaucetUse>,
+    pub(crate) faucet_block: u64,
+    pub(crate) evidence_block: u32,
+    /// Precommits counted this epoch.
+    pub(crate) signed: BTreeMap<OwnerCommit, u64>,
+    /// Set that decided the last block, and the set for the next one.
+    pub(crate) last_set: Arc<ValidatorSet>,
+    pub(crate) next_set: Arc<ValidatorSet>,
+    pub(crate) epoch_bodies: Arc<Vec<Hash32>>,
+    pub(crate) epochs: Map<u64, EpochRecord>,
+    pub(crate) epochs_sum: Hash32,
+    pub(crate) root: Hash32,
+}
+
+// ---- answers ----
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxReceipt {
+    pub hash: TxHash,
+    pub spent: Vec<Note>,
+    pub created: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayoutReason {
+    Votes,
+    Duty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {
+    pub note: Note,
+    pub reason: PayoutReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochSummary {
+    pub closed: u64,
+    pub pool: u64,
+    pub issued: u64,
+    pub fees_burned: u64,
+    pub fees_insurance: u64,
+    pub payouts: Vec<Payout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    pub height: u64,
+    pub block: BlockHash,
+    pub state_root: Hash32,
+    pub txs: Vec<TxReceipt>,
+    pub epoch: Option<EpochSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Supply {
+    pub cap: u64,
+    pub issued: u64,
+    pub burned: u64,
+    /// Not issued yet.
+    pub remaining: u64,
+    pub in_notes: u64,
+    pub bonded: u64,
+    pub staked: u64,
+    pub private_pool: u64,
+    pub offline: u64,
+    pub insurance: u64,
+    pub fees_this_epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatorInfo {
+    /// Permanent name: the commitment of the first key.
+    pub id: OwnerCommit,
+    /// The key it votes with now.
+    pub key: OwnerCommit,
+    pub owner: OwnerCommit,
+    pub bond: u64,
+    pub weight: u64,
+    pub votes_this_epoch: u64,
+    pub founding: bool,
+    pub dormant: bool,
+    pub banned: bool,
+    /// (id, amount, epoch from which it can be withdrawn)
+    pub unbonding: Vec<(Hash32, u64, u64)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StakeInfo {
+    pub id: Hash32,
+    pub owner: OwnerCommit,
+    pub amount: u64,
+    pub from_epoch: u64,
+    pub ready_epoch: Option<u64>,
+    pub answered: bool,
+}
+
+pub(crate) fn add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b).ok_or(Error::Overflow)
+}
+pub(crate) fn sub(a: u64, b: u64, what: &'static str) -> Result<u64> {
+    a.checked_sub(b).ok_or(Error::Supply(what))
+}
+
+impl Ledger {
+    pub fn genesis(g: &Genesis) -> Result<Self> {
+        g.validate()?;
+        let mut validators = Table::new();
+        let mut key_owner = Table::new();
+        let mut members = Vec::new();
+        for v in &g.validators {
+            let id = v.keys.commit();
+            validators.insert(
+                id,
+                Validator {
+                    owner: v.owner,
+                    keys: v.keys.clone(),
+                    next_keys: None,
+                    old_keys: Vec::new(),
+                    bond: 0,
+                    unbonding: Vec::new(),
+                    founding: true,
+                    dormant: false,
+                    banned: false,
+                },
+            );
+            key_owner.insert(v.keys.commit(), id);
+            members.push(Member {
+                id,
+                keys: v.keys.clone(),
+                weight: MIN_BOND,
+            });
+        }
+        let set = Arc::new(ValidatorSet::new(members)?);
+        let genesis_hash = g.hash();
+        let mut l = Self {
+            genesis: Arc::new(g.clone()),
+            genesis_hash,
+            height: 0,
+            tip: BlockHash(genesis_hash.0),
+            time_ms: g.time_ms,
+            epoch: 0,
+            epoch_ends_ms: add(g.time_ms, g.epoch_ms)?,
+            epoch_first: 1,
+            seed: None,
+            totals: Totals::default(),
+            notes: Table::new(),
+            validators,
+            key_owner,
+            unbond_of: Table::new(),
+            stakes: Table::new(),
+            answered: Table::new(),
+            faucet: Table::new(),
+            faucet_block: 0,
+            evidence_block: 0,
+            signed: BTreeMap::new(),
+            last_set: set.clone(),
+            next_set: set,
+            epoch_bodies: Arc::new(Vec::new()),
+            epochs: Map::new_sync(),
+            epochs_sum: Hash32::default(),
+            root: Hash32::default(),
+        };
+        l.root = l.compute_root();
+        Ok(l)
+    }
+
+    // ---- reading ----
+
+    pub fn genesis_hash(&self) -> GenesisHash {
+        self.genesis_hash
+    }
+    pub fn height(&self) -> u64 {
+        self.height
+    }
+    pub fn tip(&self) -> BlockHash {
+        self.tip
+    }
+    pub fn time_ms(&self) -> u64 {
+        self.time_ms
+    }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub fn state_root(&self) -> Hash32 {
+        self.root
+    }
+    /// The set that decides `height`: known for the next block and for
+    /// the last one.
+    pub fn validators_at(&self, height: u64) -> Option<Arc<ValidatorSet>> {
+        if height == self.height.checked_add(1)? {
+            Some(self.next_set.clone())
+        } else if height == self.height {
+            Some(self.last_set.clone())
+        } else {
+            None
+        }
+    }
+    pub fn supply(&self) -> Supply {
+        let t = &self.totals;
+        Supply {
+            cap: SUPPLY_CAP_MICRO,
+            issued: t.issued,
+            burned: t.burned,
+            remaining: SUPPLY_CAP_MICRO.saturating_sub(t.issued),
+            in_notes: t.notes,
+            bonded: t.bonded,
+            staked: t.staked,
+            private_pool: t.private_pool,
+            offline: t.offline,
+            insurance: t.insurance,
+            fees_this_epoch: t.fees,
+        }
+    }
+    pub fn note(&self, id: &NoteId) -> Option<Note> {
+        self.notes.get(id).map(|n| to_note(id, n))
+    }
+    pub fn note_count(&self) -> usize {
+        self.notes.len()
+    }
+    /// Walks every note: nodes keep their own index by owner.
+    pub fn notes_of(&self, owner: &OwnerCommit) -> Vec<Note> {
+        self.notes
+            .iter()
+            .filter(|(_, n)| n.owner == *owner)
+            .map(|(id, n)| to_note(id, n))
+            .collect()
+    }
+    pub fn validator_info(&self) -> Vec<ValidatorInfo> {
+        self.validators
+            .iter()
+            .map(|(id, v)| ValidatorInfo {
+                id: *id,
+                key: v.keys.commit(),
+                owner: v.owner,
+                bond: v.bond,
+                weight: self.next_set.get(&v.keys.commit()).map_or(0, |m| m.weight),
+                votes_this_epoch: self.signed.get(id).copied().unwrap_or(0),
+                founding: v.founding,
+                dormant: v.dormant,
+                banned: v.banned,
+                unbonding: v
+                    .unbonding
+                    .iter()
+                    .map(|u| (u.id, u.amount, u.ready_epoch))
+                    .collect(),
+            })
+            .collect()
+    }
+    pub fn stake_info(&self) -> Vec<StakeInfo> {
+        self.stakes
+            .iter()
+            .map(|(id, s)| StakeInfo {
+                id: *id,
+                owner: s.owner,
+                amount: s.amount,
+                from_epoch: s.from_epoch,
+                ready_epoch: s.ready_epoch,
+                answered: self.answered.contains(id),
+            })
+            .collect()
+    }
+    pub fn faucet_count(&self, owner: &OwnerCommit) -> u64 {
+        self.faucet.get(owner).map_or(0, |f| f.count)
+    }
+
+    /// This epoch's question for a stake, or `None` when there is
+    /// nothing to answer (not active yet, leaving, or no closed epoch).
+    pub fn challenge(&self, stake: &Hash32) -> Option<Challenge> {
+        let s = self.stakes.get(stake)?;
+        if s.from_epoch > self.epoch || s.ready_epoch.is_some() {
+            return None;
+        }
+        // Between blocks the seed may still be the current tip.
+        let seed = self.seed.unwrap_or(self.tip);
+        let closed = self.epoch_first.checked_sub(1)?;
+        Challenge::draw(seed, *stake, self.epoch, closed, |h| {
+            self.epochs.range(..=h).next_back().map(|(_, r)| *r)
+        })
+    }
+
+    // ---- blocks ----
+
+    /// Would this transaction be valid in a block right after the tip?
+    pub fn check_tx(&self, tx: &Tx) -> Result<()> {
+        let mut l = self.clone();
+        l.seed.get_or_insert(l.tip);
+        l.height = add(l.height, 1)?;
+        l.faucet_block = 0;
+        l.evidence_block = 0;
+        l.apply_tx(tx).map(|_| ())
+    }
+
+    fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {
+        let gap = if empty { HEARTBEAT_MS } else { MIN_BLOCK_MS };
+        if time_ms < add(self.time_ms, gap)? || time_ms > MAX_TIME_MS {
+            return Err(Error::Block("timestamp out of bounds"));
+        }
+        Ok(())
+    }
+
+    /// Everything a block does before its transactions.
+    fn open_block(
+        &mut self,
+        time_ms: u64,
+        proposer: &OwnerCommit,
+        last_commit: &Option<Commit>,
+    ) -> Result<Option<EpochSummary>> {
+        if self.next_set.get(proposer).is_none() {
+            return Err(Error::Block("proposer is not a validator"));
+        }
+        match last_commit {
+            None if self.height == 0 => {}
+            Some(c) if self.height > 0 => {
+                if c.height != self.height || c.block != self.tip {
+                    return Err(Error::Commit("not for the parent"));
+                }
+                self.last_set.verify_commit(&self.genesis_hash, c)?;
+                for s in &c.sigs {
+                    let id = self
+                        .key_owner
+                        .get(&s.validator)
+                        .ok_or(Error::UnknownValidator)?;
+                    let n = self.signed.entry(*id).or_insert(0);
+                    *n = add(*n, 1)?;
+                }
+            }
+            _ => return Err(Error::Commit("missing or unexpected")),
+        }
+        self.seed.get_or_insert(self.tip);
+        self.height = add(self.height, 1)?;
+        self.time_ms = time_ms;
+        self.faucet_block = 0;
+        self.evidence_block = 0;
+        self.last_set = self.next_set.clone();
+        if time_ms >= self.epoch_ends_ms {
+            let g = &self.genesis;
+            let whole = time_ms
+                .checked_sub(g.time_ms)
+                .and_then(|t| t.checked_div(g.epoch_ms))
+                .ok_or(Error::Block("timestamp out of bounds"))?;
+            self.epoch_ends_ms = whole
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(g.epoch_ms))
+                .and_then(|n| n.checked_add(g.time_ms))
+                .ok_or(Error::Overflow)?;
+            return self.close_epoch().map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Everything after its transactions, up to the state root.
+    fn close_block(&mut self, body: Hash32) -> Result<()> {
+        Arc::make_mut(&mut self.epoch_bodies).push(body);
+        self.check_supply()?;
+        self.root = self.compute_root();
+        Ok(())
+    }
+
+    /// Apply a block completely, or return an error and change nothing.
+    pub fn apply_block(&mut self, block: &Block) -> Result<Receipt> {
+        let (next, receipt) = self.after_block(block)?;
+        *self = next;
+        Ok(receipt)
+    }
+
+    /// The state after a block, without moving to it.
+    pub fn after_block(&self, block: &Block) -> Result<(Ledger, Receipt)> {
+        let h = &block.header;
+        if h.genesis != self.genesis_hash {
+            return Err(Error::Block("other network"));
+        }
+        if Some(h.height) != self.height.checked_add(1) || h.parent != self.tip {
+            return Err(Error::Block("does not follow the tip"));
+        }
+        if block.to_bytes().len() > MAX_BLOCK_BYTES {
+            return Err(Error::Block("too large"));
+        }
+        block.check_shape()?;
+        self.check_time(h.time_ms, block.txs.is_empty())?;
+        let mut l = self.clone();
+        let epoch = l.open_block(h.time_ms, &h.proposer, &block.last_commit)?;
+        let mut txs = Vec::with_capacity(block.txs.len());
+        for tx in &block.txs {
+            txs.push(l.apply_tx(tx)?);
+        }
+        l.close_block(h.body)?;
+        if l.root != h.state_root {
+            return Err(Error::StateRootMismatch);
+        }
+        if l.next_set.hash() != h.next_validators {
+            return Err(Error::Block("next validator set"));
+        }
+        l.tip = block.hash();
+        let receipt = Receipt {
+            height: l.height,
+            block: l.tip,
+            state_root: l.root,
+            txs,
+            epoch,
+        };
+        Ok((l, receipt))
+    }
+
+    /// Build the next block. Candidates that do not apply are left out
+    /// and named, so a mempool can drop them. `Ok(None)`: nothing to
+    /// put in and too early for a heartbeat.
+    #[allow(clippy::type_complexity)]
+    pub fn build_block(
+        &self,
+        time_ms: u64,
+        proposer: OwnerCommit,
+        last_commit: Option<Commit>,
+        candidates: &[Tx],
+    ) -> Result<(Option<Block>, Vec<(TxHash, Error)>)> {
+        let mut l = self.clone();
+        let mut refused = Vec::new();
+        self.check_time(time_ms, false)?;
+        l.open_block(time_ms, &proposer, &last_commit)?;
+        let mut size = Block::body_bytes(&last_commit, &[])
+            .len()
+            .saturating_add(BlockHeader::MAX_BYTES);
+        let mut txs = Vec::new();
+        for tx in candidates {
+            let len = tx.to_bytes().len();
+            if size.saturating_add(len) > MAX_BLOCK_BYTES || txs.len() >= MAX_BLOCK_TXS {
+                break;
+            }
+            let mut trial = l.clone();
+            match trial.apply_tx(tx) {
+                Ok(_) => {
+                    l = trial;
+                    size += len;
+                    txs.push(tx.clone());
+                }
+                Err(e) => refused.push((tx.hash(), e)),
+            }
+        }
+        if self.check_time(time_ms, txs.is_empty()).is_err() {
+            return Ok((None, refused));
+        }
+        let body = Block::body_hash(&last_commit, &txs);
+        l.close_block(body)?;
+        let header = BlockHeader {
+            genesis: self.genesis_hash,
+            height: l.height,
+            parent: self.tip,
+            time_ms,
+            proposer,
+            body,
+            state_root: l.root,
+            next_validators: l.next_set.hash(),
+        };
+        Ok((
+            Some(Block {
+                header,
+                last_commit,
+                txs,
+            }),
+            refused,
+        ))
+    }
+
+    // ---- money ----
+
+    pub(crate) fn create_note(
+        &mut self,
+        id: NoteId,
+        value: Amount,
+        owner: OwnerCommit,
+        lock: Option<Lock>,
+    ) -> Result<Note> {
+        if self.notes.contains(&id) {
+            return Err(Error::Supply("note exists"));
+        }
+        self.totals.notes = add(self.totals.notes, value.micro())?;
+        let rec = NoteRec { value, owner, lock };
+        let note = to_note(&id, &rec);
+        self.notes.insert(id, rec);
+        Ok(note)
+    }
+
+    /// The supply equation. Cheap; runs after every block.
+    pub(crate) fn check_supply(&self) -> Result<()> {
+        let t = &self.totals;
+        if t.held() != t.issued as u128 {
+            return Err(Error::Supply("issued != held + burned"));
+        }
+        if t.issued > SUPPLY_CAP_MICRO {
+            return Err(Error::Supply("above the cap"));
+        }
+        Ok(())
+    }
+
+    /// Recount every bucket from the records themselves. Linear; runs
+    /// at every epoch close and when a snapshot is loaded.
+    pub fn audit(&self) -> Result<()> {
+        let sum = |it: &mut dyn Iterator<Item = u64>| it.map(|x| x as u128).sum::<u128>();
+        if sum(&mut self.notes.iter().map(|(_, n)| n.value.micro())) != self.totals.notes as u128 {
+            return Err(Error::Supply("recount of notes"));
+        }
+        let bonds = sum(&mut self.validators.iter().flat_map(|(_, v)| {
+            std::iter::once(v.bond).chain(v.unbonding.iter().map(|u| u.amount))
+        }));
+        if bonds != self.totals.bonded as u128 {
+            return Err(Error::Supply("recount of bonds"));
+        }
+        if sum(&mut self.stakes.iter().map(|(_, s)| s.amount)) != self.totals.staked as u128 {
+            return Err(Error::Supply("recount of stakes"));
+        }
+        self.check_supply()
+    }
+
+    /// Commitment to every field except `tip`, which contains it.
+    pub(crate) fn compute_root(&mut self) -> Hash32 {
+        merkle_root(STATE_TREE, &self.sections())
+    }
+
+    /// The state in named parts. `NOTES_SECTION` is the first.
+    fn sections(&mut self) -> Vec<[u8; 32]> {
+        let mut head = Vec::new();
+        self.encode_head(&mut head);
+        let mut bodies = Vec::new();
+        put_list(&mut bodies, &self.epoch_bodies);
+        vec![
+            self.notes.root().0,
+            tagged_hash("state-head", &[&self.genesis_hash.0, &head]),
+            self.validators.root().0,
+            self.key_owner.root().0,
+            self.unbond_of.root().0,
+            self.stakes.root().0,
+            self.answered.root().0,
+            self.faucet.root().0,
+            self.last_set.hash().0,
+            self.next_set.hash().0,
+            tagged_hash("state-bodies", &[&bodies]),
+            self.epochs_sum.0,
+        ]
+    }
+
+    /// Proof, against the state root in the header of the last block,
+    /// that a note exists and has not been spent.
+    pub fn prove_note(&self, id: &NoteId) -> Option<NoteProof> {
+        let note = self.note(id)?;
+        let entry = self.notes.prove(id)?;
+        let sections = self.clone().sections();
+        Some(NoteProof {
+            note,
+            entry,
+            sections: sections.len() as u64,
+            path: merkle_path(&sections, NOTES_SECTION).ok()?,
+        })
+    }
+
+    pub(crate) fn encode_head(&self, o: &mut Vec<u8>) {
+        self.height.encode(o);
+        self.time_ms.encode(o);
+        self.epoch.encode(o);
+        self.epoch_ends_ms.encode(o);
+        self.epoch_first.encode(o);
+        put_option(o, &self.seed);
+        self.faucet_block.encode(o);
+        self.evidence_block.encode(o);
+        self.totals.encode(o);
+        (self.signed.len() as u32).encode(o);
+        for (id, n) in &self.signed {
+            id.encode(o);
+            n.encode(o);
+        }
+    }
+}
+
+fn to_note(id: &NoteId, n: &NoteRec) -> Note {
+    Note {
+        id: *id,
+        value: n.value,
+        owner: n.owner,
+        lock: n.lock.clone(),
+    }
+}
+
+// ---- record bytes ----
+
+type Dec<T> = std::result::Result<T, CoreError>;
+/// Records are only ever read out of a snapshot, whose size the caller
+/// bounds.
+const RECORD: usize = 1 << 20;
+
+impl Encode for NoteRec {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.value.encode(o);
+        self.owner.encode(o);
+        put_option(o, &self.lock);
+    }
+}
+impl Decode for NoteRec {
+    const MAX_BYTES: usize = RECORD;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            value: Decode::decode(r)?,
+            owner: Decode::decode(r)?,
+            lock: r.option()?,
+        })
+    }
+}
+impl Encode for Unbonding {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.id.encode(o);
+        self.amount.encode(o);
+        self.ready_epoch.encode(o);
+    }
+}
+impl Decode for Unbonding {
+    const MAX_BYTES: usize = 48;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            id: Decode::decode(r)?,
+            amount: r.u64()?,
+            ready_epoch: r.u64()?,
+        })
+    }
+}
+impl Encode for Stake {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.owner.encode(o);
+        self.amount.encode(o);
+        self.from_epoch.encode(o);
+        put_option(o, &self.ready_epoch);
+    }
+}
+impl Decode for Stake {
+    const MAX_BYTES: usize = 64;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            owner: Decode::decode(r)?,
+            amount: r.u64()?,
+            from_epoch: r.u64()?,
+            ready_epoch: r.option()?,
+        })
+    }
+}
+impl Encode for FaucetUse {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.drawn.encode(o);
+        self.count.encode(o);
+    }
+}
+impl Decode for FaucetUse {
+    const MAX_BYTES: usize = 16;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            drawn: r.u64()?,
+            count: r.u64()?,
+        })
+    }
+}
+impl Encode for Totals {
+    fn encode(&self, o: &mut Vec<u8>) {
+        for n in [
+            self.issued,
+            self.burned,
+            self.insurance,
+            self.fees,
+            self.notes,
+            self.bonded,
+            self.staked,
+            self.private_pool,
+            self.offline,
+        ] {
+            n.encode(o);
+        }
+        o.extend_from_slice(&self.carry.to_le_bytes());
+    }
+}
+impl Decode for Totals {
+    const MAX_BYTES: usize = 88;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self {
+            issued: r.u64()?,
+            burned: r.u64()?,
+            insurance: r.u64()?,
+            fees: r.u64()?,
+            notes: r.u64()?,
+            bonded: r.u64()?,
+            staked: r.u64()?,
+            private_pool: r.u64()?,
+            offline: r.u64()?,
+            carry: u128::from_le_bytes(r.array()?),
+        })
+    }
+}
+
+struct OldKey(u64, PublicKeys);
+impl Encode for OldKey {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.0.encode(o);
+        self.1.encode(o);
+    }
+}
+impl Decode for OldKey {
+    const MAX_BYTES: usize = 8 + PublicKeys::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        Ok(Self(r.u64()?, Decode::decode(r)?))
+    }
+}
+impl Encode for Validator {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.owner.encode(o);
+        self.keys.encode(o);
+        put_option(o, &self.next_keys);
+        let old: Vec<OldKey> = self
+            .old_keys
+            .iter()
+            .map(|(h, k)| OldKey(*h, k.clone()))
+            .collect();
+        put_list(o, &old);
+        self.bond.encode(o);
+        put_list(o, &self.unbonding);
+        o.push(self.founding as u8 | (self.dormant as u8) << 1 | (self.banned as u8) << 2);
+    }
+}
+impl Decode for Validator {
+    const MAX_BYTES: usize = RECORD;
+    fn decode(r: &mut Reader<'_>) -> Dec<Self> {
+        let mut v = Self {
+            owner: Decode::decode(r)?,
+            keys: Decode::decode(r)?,
+            next_keys: r.option()?,
+            old_keys: r
+                .list::<OldKey>(MAX_OLD_KEYS, "old keys")?
+                .into_iter()
+                .map(|k| (k.0, k.1))
+                .collect(),
+            bond: r.u64()?,
+            unbonding: r.list(MAX_UNBONDS_PER_VALIDATOR, "unbondings")?,
+            founding: false,
+            dormant: false,
+            banned: false,
+        };
+        let flags = r.u8()?;
+        if flags > 7 {
+            return Err(CoreError::Invalid("validator flags"));
+        }
+        v.founding = flags & 1 != 0;
+        v.dormant = flags & 2 != 0;
+        v.banned = flags & 4 != 0;
+        Ok(v)
+    }
+}
