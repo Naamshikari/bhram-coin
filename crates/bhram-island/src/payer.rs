@@ -1,7 +1,7 @@
 //! The paying wallet: signs each note once, ever.
 
 use crate::error::{ensure, Error, Result};
-use crate::journal::{frame, records, Persist};
+use crate::journal::{records, Book, Persist};
 use crate::types::*;
 use bhram_core::{Decode, Encode, GenesisHash, Hash32};
 use std::collections::BTreeMap;
@@ -11,24 +11,23 @@ const HEAD: &[u8] = b"island-purse-1";
 pub struct Purse {
     genesis: GenesisHash,
     spent: BTreeMap<Hash32, Hash32>,
-    count: u64,
-    /// The disk failed during a write: this purse must be opened again.
-    broken: bool,
+    book: Book,
 }
 impl Purse {
     pub fn create(genesis: GenesisHash, log: &mut dyn Persist) -> Result<Self> {
-        log.append(&frame(0, &[HEAD, &genesis.0].concat())?)?;
+        let book = Book::create(log, &[HEAD, &genesis.0].concat())?;
         Ok(Self {
             genesis,
             spent: BTreeMap::new(),
-            count: 1,
-            broken: false,
+            book,
         })
     }
-    /// A wallet restored from its words has no log. It must then treat
-    /// every locked note as spent and wait for t2.
-    pub fn open(genesis: GenesisHash, log: &[u8]) -> Result<(Self, usize)> {
+    /// A wallet restored from its words, or with an older log, must treat
+    /// every locked note as spent and wait for t2. So a restore can never
+    /// make an honest payer look like a cheat.
+    pub fn open(genesis: GenesisHash, log: &[u8], mark: u64) -> Result<(Self, usize)> {
         let (list, good) = records(log)?;
+        let book = Book::open(list.len(), mark)?;
         let mut list = list.into_iter();
         if list.next() != Some([HEAD, &genesis.0].concat().as_slice()) {
             return Err(Error::Journal("not this wallet's journal"));
@@ -36,13 +35,11 @@ impl Purse {
         let mut me = Self {
             genesis,
             spent: BTreeMap::new(),
-            count: 1,
-            broken: false,
+            book,
         };
         for body in list {
             let r = Request::from_bytes(body)?; // two hashes: note, challenge
             me.spent.insert(Hash32(r.payee.0), r.number);
-            me.count = me.count.saturating_add(1);
         }
         Ok((me, good))
     }
@@ -60,7 +57,6 @@ impl Purse {
         log: &mut dyn Persist,
     ) -> Result<Spend> {
         ensure(key.keys().commit() == lock.spend_key, "not your note")?;
-        ensure(!self.broken, "the last write failed; restart the wallet")?;
         match self.spent.get(&lock.id) {
             Some(c) if *c == challenge => {}
             Some(_) => return Err(Error::Rule("this note is already paid to somebody")),
@@ -68,10 +64,7 @@ impl Purse {
                 let mut body = Vec::new();
                 lock.id.encode(&mut body);
                 challenge.encode(&mut body);
-                self.broken = true;
-                log.append(&frame(self.count, &body)?)?;
-                self.broken = false;
-                self.count = self.count.saturating_add(1);
+                self.book.write(log, &body)?;
                 self.spent.insert(lock.id, challenge);
             }
         }

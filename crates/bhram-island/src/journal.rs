@@ -2,9 +2,12 @@
 //!
 //! The first record names who may use the log; for a keeper it holds the
 //! secret of its signing key, so whoever lost the log lost the key too
-//! and cannot sign a second time. That secret must never be backed up:
-//! an old copy of the disk is the one way an honest keeper can be made
-//! to contradict himself.
+//! and cannot sign a second time.
+//!
+//! An older copy of the log is worse than none: it has the key and has
+//! forgotten what the key signed. So the number of records is also kept
+//! in a second place that backups, folder sync and system restore do not
+//! touch, and a log with fewer records than that is refused for good.
 
 use crate::error::{ensure, Error, Result};
 use bhram_core::hash::tagged_hash;
@@ -16,6 +19,59 @@ use bhram_core::Reader;
 /// the note concerned.
 pub trait Persist {
     fn append(&mut self, bytes: &[u8]) -> Result<()>;
+    /// Remember durably that the log has `count` records, in a place that
+    /// is never copied or restored with it: a counter in the TPM or
+    /// secure element, else the system key store marked "this device
+    /// only". Without such a place a device must not be a keeper. If log
+    /// and mark are both rolled back (a snapshot of a whole virtual
+    /// machine), nothing here can notice.
+    fn mark(&mut self, count: u64) -> Result<()>;
+}
+
+/// Write, mark, and only then let the caller sign.
+pub(crate) struct Book {
+    count: u64,
+    /// A write failed, so what is on the disk is unknown. Nothing new
+    /// until the log was opened again.
+    broken: bool,
+}
+impl Book {
+    pub fn create(log: &mut dyn Persist, head: &[u8]) -> Result<Self> {
+        let mut b = Self {
+            count: 0,
+            broken: false,
+        };
+        b.write(log, head)?;
+        Ok(b)
+    }
+    /// `mark` is what [`Persist::mark`] stored last. A power cut between
+    /// the two writes leaves one record more than the mark, never fewer
+    /// and never two.
+    pub fn open(records: usize, mark: u64) -> Result<Self> {
+        let count = records as u64;
+        if mark == 0 || count < mark {
+            return Err(Error::Journal("an older copy; this key must not sign again"));
+        }
+        if count > mark.saturating_add(1) {
+            return Err(Error::Journal("log and mark do not belong together"));
+        }
+        Ok(Self {
+            count,
+            broken: false,
+        })
+    }
+    pub fn write(&mut self, log: &mut dyn Persist, body: &[u8]) -> Result<()> {
+        if self.broken {
+            return Err(Error::Journal("the last write failed; restart"));
+        }
+        self.broken = true;
+        log.append(&frame(self.count, body)?)?;
+        let count = self.count.saturating_add(1);
+        log.mark(count)?;
+        self.count = count;
+        self.broken = false;
+        Ok(())
+    }
 }
 
 const MAX_RECORD: usize = 16 * 1024;
@@ -26,7 +82,7 @@ fn sum(at: u64, body: &[u8]) -> [u8; 32] {
 }
 
 /// Bytes of one record, the `at`-th of its log.
-pub(crate) fn frame(at: u64, body: &[u8]) -> Result<Vec<u8>> {
+fn frame(at: u64, body: &[u8]) -> Result<Vec<u8>> {
     let n = u32::try_from(body.len()).map_err(|_| Error::Journal("record too large"))?;
     ensure(body.len() <= MAX_RECORD, "record too large")?;
     let mut o = Vec::with_capacity(body.len() + 4 + SUM);

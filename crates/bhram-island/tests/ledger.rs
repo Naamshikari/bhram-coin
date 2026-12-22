@@ -1,6 +1,6 @@
 //! The ledger side: every rule once, then random sequences.
 mod common;
-use bhram_core::*;
+use bhram_core::{Hash32, OwnerCommit};
 use bhram_island::module::*;
 use bhram_island::*;
 use common::*;

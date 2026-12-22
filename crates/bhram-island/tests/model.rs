@@ -10,6 +10,13 @@
 //!
 //! Each `Design` switch turns one rule off. The checker must then find a
 //! failure; with every rule on it must find none in the whole space.
+//!
+//! What was folded together to keep the space small, without hiding a
+//! behaviour: a keeper that is replaced, or lost its disk and key, or
+//! broke, is one thing for an old note, namely a keeper that never signs
+//! again (any number of them); a crash that finds memory and disk equal
+//! changes nothing; accepting the bond changes nothing on the ledger and
+//! is counted through the claims.
 use stateright::{Checker, HasDiscoveries, Model, Property};
 
 /// The note is worth 6 units, so that shares of 2 and 3 are whole.
@@ -39,6 +46,8 @@ struct Design {
     /// The deadline clock stands still while the chain does.
     clock_stops: bool,
     honest_payer: bool,
+    /// Leave the ledger out, for failures that happen before it.
+    island_only: bool,
     crashes: u8,
     losses: u8,
     replacements: u8,
@@ -55,9 +64,10 @@ const GOOD: Design = Design {
     request_number: true,
     clock_stops: true,
     honest_payer: false,
+    island_only: false,
     crashes: 2,
-    losses: 2,
-    replacements: 3,
+    losses: 5,
+    replacements: 0,
 };
 
 /// An honest keeper.
@@ -87,7 +97,6 @@ struct State {
     down: bool,
     /// Bit per payee.
     finals: u8,
-    bonded: u8,
     /// Certificates handed in while the chain stood still.
     waiting: u8,
     // --- ledger ---
@@ -114,7 +123,6 @@ enum Action {
     LoseDisk(u8),
     Replace(u8),
     AcceptFinal(u8),
-    AcceptBonded(u8),
     Claim(u8),
     Certificate(u8),
     Halt,
@@ -222,7 +230,6 @@ impl Model for Island {
             phase: Phase::Spend,
             down: false,
             finals: 0,
-            bonded: 0,
             waiting: 0,
             claims: 0,
             certified: None,
@@ -239,6 +246,9 @@ impl Model for Island {
 
     fn actions(&self, st: &State, out: &mut Vec<Action>) {
         let d = &self.0;
+        if st.closed && (d.refund_waits || st.phase == Phase::Over) {
+            return;
+        }
         for (i, k) in st.keepers.iter().enumerate() {
             // Equal keepers: the first stands for all.
             if i > 0 && st.keepers[i - 1] == *k {
@@ -256,11 +266,11 @@ impl Model for Island {
                     if k.disk.is_none() {
                         out.push(Action::WriteLate(i));
                     }
-                    if st.crashes < d.crashes {
+                    if st.crashes < d.crashes && k.memory != k.disk {
                         out.push(Action::Crash(i));
                     }
                 }
-                if st.losses < d.losses && k.disk.is_some() {
+                if st.losses < d.losses && (k.disk.is_some() || d.lost_disk_retires) {
                     out.push(Action::LoseDisk(i));
                 }
             }
@@ -273,14 +283,12 @@ impl Model for Island {
             if !self.signed(s) {
                 continue;
             }
-            if st.phase == Phase::Spend {
-                if st.finals >> p & 1 == 0 && self.certifiable(st, s) {
-                    out.push(Action::AcceptFinal(p));
-                }
-                if st.bonded >> p & 1 == 0 {
-                    out.push(Action::AcceptBonded(p));
-                }
+            if st.phase == Phase::Spend && st.finals >> p & 1 == 0 && self.certifiable(st, s) {
+                out.push(Action::AcceptFinal(p));
             }
+        }
+        if d.island_only {
+            return;
         }
         if !st.closed && st.phase != Phase::Over && !st.down {
             for s in 0..SPENDS as u8 {
@@ -340,7 +348,8 @@ impl Model for Island {
                 k.memory = k.disk;
             }
             Action::LoseDisk(i) => {
-                st.losses += 1;
+                // Without a limit there is nothing to count.
+                st.losses += u8::from(d.losses < 5);
                 let k = &mut st.keepers[i as usize];
                 k.memory = None;
                 k.disk = None;
@@ -365,7 +374,6 @@ impl Model for Island {
                 }
             }
             Action::AcceptFinal(p) => st.finals |= 1 << p,
-            Action::AcceptBonded(p) => st.bonded |= 1 << p,
             Action::Claim(s) => {
                 if d.claims_wait || st.certified.is_some() || st.paid.iter().any(|p| *p > 0) {
                     st.claims |= 1 << s;
@@ -430,13 +438,20 @@ impl Model for Island {
             Property::always("the honest payer is never fined", |m: &Self, s: &State| {
                 !m.0.honest_payer || s.fines == 0
             }),
-            Property::always("two shops, no friend: both whole", |_: &Self, s: &State| {
+            Property::always("two payments: both payees whole", |_: &Self, s: &State| {
+                let all = s.claims | s.certified.map_or(0, |c| 1 << c);
                 !s.closed
-                    || s.claims >> 2 & 1 == 1
-                    || (0..2).all(|i| {
-                        s.claims >> i & 1 == 0 && s.certified != Some(i as u8)
-                            || s.paid[i] == VALUE
-                    })
+                    || all.count_ones() != 2
+                    || (0..SPENDS).all(|i| all >> i & 1 == 0 || s.paid[i] == VALUE)
+            }),
+            // Found by the checker: a cheat who fetches the note back with
+            // a certificate leaves two shops to share one part of the bond.
+            Property::always("three payments: at least half", |_: &Self, s: &State| {
+                let all = s.claims | s.certified.map_or(0, |c| 1 << c);
+                !s.closed || (0..SPENDS).all(|i| all >> i & 1 == 0 || 2 * s.paid[i] >= VALUE)
+            }),
+            Property::sometimes("three payments: somebody loses", |_: &Self, s: &State| {
+                s.closed && s.claims == 3 && s.certified == Some(2) && s.paid[0] < VALUE
             }),
             Property::always("a copy never pays with one's own friend", |m: &Self, s: &State| {
                 // Honest shops 0 and 1 gave at most two notes' worth of
@@ -464,10 +479,19 @@ impl Model for Island {
 
 fn whole_space(d: Design) -> usize {
     let c = Island(d.clone()).checker().spawn_bfs().join();
+    // Errors for a broken `always` and, for a payer who may cheat, for a
+    // `sometimes` that never happened.
+    let mut seen = 0;
     for (name, path) in c.discoveries() {
-        if !["island payment settles", "split vote ends in a refund or a claim"].contains(&name) {
-            panic!("{name} broken with {d:?}:\n{:?}", path.into_actions());
-        }
+        let good = Island(d.clone())
+            .properties()
+            .iter()
+            .any(|p| p.name == name && matches!(p.expectation, stateright::Expectation::Sometimes));
+        seen += usize::from(good);
+        assert!(good, "{name} broken with {d:?}:\n{:?}", path.into_actions());
+    }
+    if !d.honest_payer {
+        assert_eq!(seen, 3, "the model never got to something it should");
     }
     println!("{d:?}\n  whole space, {} states", c.unique_state_count());
     c.unique_state_count()
@@ -514,14 +538,20 @@ fn every_rule_is_needed() {
     broken(Design { quorum: 4, ..few.clone() }, DOUBLE);
     println!("-- sign before writing");
     broken(Design { journal_first: false, ..few.clone() }, DOUBLE);
-    println!("-- lost disk, same key");
+    println!("-- lost disk or older copy of it, same key");
     broken(Design { lost_disk_retires: false, ..few.clone() }, DOUBLE);
     println!("-- bonded claim paid at once");
     broken(Design { claims_wait: false, ..few.clone() }, ROBBED);
     println!("-- early refund");
     broken(Design { refund_waits: false, ..few.clone() }, ROBBED);
     println!("-- armed for two islands");
-    broken(Design { lock_on_chain: false, ..few.clone() }, DOUBLE);
+    let short = Design {
+        crashes: 0,
+        losses: 0,
+        island_only: true,
+        ..few.clone()
+    };
+    broken(Design { lock_on_chain: false, ..short.clone() }, DOUBLE);
     println!("-- two tills, one request");
     broken(Design { request_number: false, ..few.clone() }, DOUBLE);
     println!("-- chain halt over t2");
@@ -531,9 +561,7 @@ fn every_rule_is_needed() {
         Design {
             roster_of_lock: false,
             replacements: 3,
-            crashes: 0,
-            losses: 0,
-            ..GOOD
+            ..short
         },
         DOUBLE,
     );

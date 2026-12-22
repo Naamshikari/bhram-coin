@@ -1,7 +1,7 @@
 //! One keeper: remembers the first payment of every note, then signs.
 
 use crate::error::{Error, Result};
-use crate::journal::{frame, records, Persist};
+use crate::journal::{records, Book, Persist};
 use crate::types::*;
 use bhram_core::{Decode, Encode, GenesisHash, Hash32, Reader};
 use std::collections::BTreeMap;
@@ -31,11 +31,7 @@ pub struct Keeper {
     seat: u8,
     key: Box<dyn Sign>,
     seen: BTreeMap<Hash32, Entry>,
-    /// Records written, header included.
-    count: u64,
-    /// The disk failed during a write, so what is on it is unknown. No
-    /// new note until the journal was opened again.
-    broken: bool,
+    book: Book,
 }
 
 fn head(genesis: &GenesisHash, island: &Hash32, secret: &[u8; 32]) -> Vec<u8> {
@@ -54,19 +50,19 @@ impl Keeper {
         log: &mut dyn Persist,
     ) -> Result<Self> {
         let key = key(secret)?;
-        log.append(&frame(0, &head(&genesis, &island, secret))?)?;
+        let book = Book::create(log, &head(&genesis, &island, secret))?;
         Ok(Self {
             genesis,
             island,
             seat,
             key,
             seen: BTreeMap::new(),
-            count: 1,
-            broken: false,
+            book,
         })
     }
 
-    /// After a restart. Returns the good length: cut the file to it
+    /// After a restart, with the number [`Persist::mark`] stored last.
+    /// Returns the good length: cut the file to it
     /// before appending. A missing or empty log is an error, never a
     /// fresh start: without the log this key must stay silent for ever,
     /// and the keeper joins again with a new one.
@@ -75,9 +71,11 @@ impl Keeper {
         island: Hash32,
         seat: u8,
         log: &[u8],
+        mark: u64,
         key: impl FnOnce(&[u8; 32]) -> Result<Box<dyn Sign>>,
     ) -> Result<(Self, usize)> {
         let (list, good) = records(log)?;
+        let book = Book::open(list.len(), mark)?;
         let mut list = list.into_iter();
         let first = list.next().ok_or(Error::Journal("lost; use a new key"))?;
         let secret: [u8; 32] = first
@@ -88,7 +86,6 @@ impl Keeper {
             return Err(Error::Journal("belongs to another keeper"));
         }
         let mut seen = BTreeMap::new();
-        let mut count = 1u64;
         for body in list {
             let mut r = Reader::new(body);
             let at_ms = r.u64()?;
@@ -102,7 +99,6 @@ impl Keeper {
             if seen.insert(id, e).is_some() {
                 return Err(Error::Journal("contradicts itself; use a new key"));
             }
-            count = count.saturating_add(1);
         }
         let me = Self {
             genesis,
@@ -110,8 +106,7 @@ impl Keeper {
             seat,
             key: key(&secret)?,
             seen,
-            count,
-            broken: false,
+            book,
         };
         Ok((me, good))
     }
@@ -160,16 +155,10 @@ impl Keeper {
             return Err(Error::Rule("too late to pay with this note"));
         }
         // Write first, then remember, then sign.
-        if self.broken {
-            return Err(Error::Journal("the last write failed; restart"));
-        }
         let mut body = Vec::new();
         now_ms.encode(&mut body);
         spend.encode(&mut body);
-        self.broken = true;
-        log.append(&frame(self.count, &body)?)?;
-        self.broken = false;
-        self.count = self.count.saturating_add(1);
+        self.book.write(log, &body)?;
         self.seen.insert(
             lock.id,
             Entry {

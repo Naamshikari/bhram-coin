@@ -1,7 +1,9 @@
 //! A ledger in memory, toy signatures for long runs, disks that fail.
 #![allow(dead_code)]
 use bhram_core::hash::tagged_hash;
-use bhram_core::*;
+use bhram_core::{
+    Amount, Decode, Encode, GenesisHash, Hash32, HybridSig, KeyPair, OwnerCommit, PublicKeys,
+};
 use bhram_island::journal::Persist;
 use bhram_island::keeper::Keeper;
 use bhram_island::module::*;
@@ -65,6 +67,8 @@ pub struct Disk {
     pub bytes: Vec<u8>,
     /// The next write stops after so many bytes and reports an error.
     pub cut: Option<usize>,
+    /// The number kept outside of backups.
+    pub mark: u64,
 }
 impl Persist for Disk {
     fn append(&mut self, b: &[u8]) -> Result<()> {
@@ -73,6 +77,10 @@ impl Persist for Disk {
             return Err(Error::Journal("power cut"));
         }
         self.bytes.extend_from_slice(b);
+        Ok(())
+    }
+    fn mark(&mut self, n: u64) -> Result<()> {
+        self.mark = n;
         Ok(())
     }
 }
