@@ -566,12 +566,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         for n in reported.iter().filter(|n| !s.state.notes.contains_key(&n.id)).take(MAX_PROOFS) {
             unknown.entry(n.owner.clone()).or_default().push(n.id);
         }
+        let mut paid = Vec::new();
         for (owner, ids) in unknown {
             for mut n in self.chain.prove_notes(&mut trust, owner.as_deref().unwrap_or(&address), &ids).await? {
                 n.owner = owner.clone();
+                if owner.is_none() { paid.push((n.id, n.value)); }
                 s.state.notes.insert(n.id, n);
             }
         }
+        if let Some(g) = self.protocol.offline() { crate::programs::credit(&g, &mut s.state.history, &paid); }
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);

@@ -11,6 +11,7 @@ use bhram_wallet::host::Node;
 use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
 use bhram_wallet::offline::Step;
+use bhram_wallet::programs::{format_units, parse_units, ActionView, CallPreview, CodeChange};
 use bhram_wallet::request::{qr, PaymentRequest};
 use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
@@ -112,6 +113,12 @@ enum Cmd {
     Release { note: Id2, #[command(subcommand)] how: ReleaseCmd },
     /// Payments out of a group's money.
     Shared { #[command(subcommand)] what: SharedCmd },
+    /// Contracts: `publish`, `code`, `start`, `call`, `show`, `list`.
+    Contract { #[command(subcommand)] what: ContractCmd },
+    /// Assets made by contracts. Names can be copied: compare the ids.
+    Assets,
+    /// Pay an asset; `asset` is its id.
+    AssetSend { asset: Id2, amount: String, to: String, #[command(flatten)] go: Go },
     /// Private money: `in`, `send`, `out`, `combine`, `address`.
     Private { #[command(subcommand)] what: PrivateCmd },
     /// Cash without internet, from device to device.
@@ -169,6 +176,28 @@ enum SharedCmd {
     Send { text: String },
 }
 
+#[derive(Subcommand)]
+enum ContractCmd {
+    /// Publish code for good: a package, or a `.bhs` source file.
+    Publish { file: PathBuf, #[command(flatten)] go: Go },
+    /// What published code promises, needs and costs.
+    Code { package: Id2 },
+    /// Start a contract. One value for each parameter, as in the language:
+    /// `10.0 BHRAM`, `@bhr1...`, `5`.
+    Start { package: Id2, values: Vec<String>, /** For each asset the code leaves open. */ #[arg(long)] asset: Vec<Id2>,
+        /** BHRAM the call may touch; the rest comes back. */ #[arg(long)] budget: Option<String>, #[command(flatten)] go: Go },
+    Call { contract: Id2, action: String, values: Vec<String>, #[arg(long)] budget: Option<String>,
+        /** Hundredths of a percent it may turn out worse than shown. */ #[arg(long, default_value_t = 0)] slip: u16, #[command(flatten)] go: Go },
+    Show { contract: Id2 },
+    /// Contracts this wallet started or called.
+    List,
+    /// Announce new code for a contract that allows it.
+    Announce { contract: Id2, package: Id2, #[command(flatten)] go: Go },
+    /// Take the announcement back.
+    Withdraw { contract: Id2, #[command(flatten)] go: Go },
+    /// Switch to the announced code after its waiting time.
+    Activate { contract: Id2, #[command(flatten)] go: Go },
+}
 #[derive(Subcommand)]
 enum PrivateCmd {
     /// Your private address. Long: send it as a file or a link.
@@ -658,6 +687,52 @@ impl App {
                     SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
                 }
             }
+            Cmd::Contract { what } => {
+                let budget = |b: Option<String>| b.as_deref().map(coins).transpose();
+                let list = |v: Vec<Id2>| v.into_iter().map(|i| i.0).collect::<Vec<Id>>();
+                match what {
+                    ContractCmd::Publish { file, go } => {
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&file)?.take(1024 * 1024).read_to_end(&mut bytes)?;
+                        if file.extension().is_some_and(|e| e == "bhs") {
+                            let s = String::from_utf8(bytes).map_err(|_| Fail::Other("the source is not text".into()))?;
+                            bytes = bhram_lang::compile(&s).map_err(|e| Fail::Other(e.show(&s)))?.bytes;
+                        }
+                        self.pay(Action::ProgramPublish { package: bhram_core::hash::to_hex(&bytes) }, go)?;
+                    }
+                    ContractCmd::Start { package, values, asset, budget: b, go } =>
+                        self.pay(Action::ProgramStart { package: package.0, assets: list(asset), values, budget: budget(b)? }, go)?,
+                    ContractCmd::Call { contract, action, values, budget: b, slip, go } =>
+                        self.pay(Action::ProgramCall { contract: contract.0, call: action, values, budget: budget(b)?, slip_bps: slip }, go)?,
+                    ContractCmd::Code { package } => {
+                        self.open()?;
+                        let v = block_on(self.w.package(package.0))?;
+                        self.show(&v, |v| format!("{} ({} bytes){}\n{}\nstarts with {}", v.name, v.bytes, change(v.can_change), actions(&v.promises, &v.actions), action(&v.create)))?;
+                    }
+                    ContractCmd::Show { contract } => {
+                        self.open()?;
+                        let v = block_on(self.w.contract(contract.0))?;
+                        self.show(&v, |v| format!("{}{}\n{}\n{}", v.name, change(v.can_change),
+                            lines(v.terms.iter().chain(&v.state).chain(&v.holds).map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?")))), actions(&v.promises, &v.actions)))?;
+                    }
+                    ContractCmd::List => { self.open()?; let v = self.w.contracts()?; self.show(&v, |v| lines(v.iter().map(Id::to_string)))?; }
+                    ContractCmd::Announce { contract, package, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Announce { package: package.0 } }, go)?,
+                    ContractCmd::Withdraw { contract, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Withdraw }, go)?,
+                    ContractCmd::Activate { contract, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Activate }, go)?,
+                }
+            }
+            Cmd::Assets => {
+                self.open()?;
+                let a = self.w.assets()?;
+                self.show(&a, |a| lines(a.iter().map(|a| format!("{} {} {}", format_units(a.units, a.decimals), a.symbol, a.asset))))?;
+            }
+            Cmd::AssetSend { asset, amount, to, go } => {
+                self.open()?;
+                self.news()?;
+                let a = self.w.assets()?.into_iter().find(|a| a.asset == asset.0).ok_or_else(|| Fail::Other("this wallet has none of that asset".into()))?;
+                let p = block_on(self.w.prepare(Action::AssetSend { asset: a.asset, units: parse_units(&amount, a.decimals)?, to }))?;
+                self.agree(p, go)?;
+            }
             Cmd::Private { what } => match what {
                 PrivateCmd::Address => {
                     self.open()?;
@@ -745,10 +820,27 @@ fn numbered(words: &str) -> String {
     let w: Vec<String> = words.split(' ').enumerate().map(|(i, w)| format!("{:>2} {w:<9}", i.saturating_add(1))).collect();
     w.chunks(4).map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
 }
+fn change(can: bool) -> &'static str { if can { ". Its code can be replaced after a public waiting time" } else { ". Its code can never change" } }
+fn action(a: &ActionView) -> String {
+    format!("{}({}), fee at most {}", a.name, a.params.iter().map(|p| format!("{}: {}", p.name, p.kind)).collect::<Vec<_>>().join(", "), amount::format(a.fee))
+}
+fn actions(promises: &[String], a: &[ActionView]) -> String {
+    format!("Promises, checked at every call:\n{}\nActions:\n{}", lines(promises.iter().map(|p| format!("  {p}"))), lines(a.iter().map(|a| format!("  {}", action(a)))))
+}
+fn call_preview(c: &CallPreview) -> String {
+    let mut s = format!("Contract code: {} {}\n", c.name, c.package);
+    for x in &c.changes {
+        s.push_str(&format!("{} {} {}{}\n", if x.gives { "You give at most" } else { "You receive at least" }, format_units(x.units, x.decimals), x.symbol,
+            x.asset.map(|a| format!(" (asset {a})")).unwrap_or_default()));
+    }
+    if c.signs_inside { s.push_str("The contract gets your signature for this one call.\n"); }
+    s
+}
 fn preview(p: &Preview) -> String {
     let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"),
         Action::Recover { from } => format!("Take over {from}\nIt can be stopped from there for seven days. That wallet pays the fee.\n"),
-        _ => String::new() };
+        Action::AssetSend { asset, units, to } => format!("{units} smallest units of the asset {asset}\nTo: {to}\n"),
+        _ => p.call.as_ref().map(call_preview).unwrap_or_default() };
     let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
     if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
     format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))

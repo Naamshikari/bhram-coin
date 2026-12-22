@@ -330,6 +330,27 @@ pub fn agree(run: &mut Run, me: OwnerCommit, expected: &[(Id, i128)], slip_bps: 
     Ok(out)
 }
 
+/// Money a contract paid out is not in the transaction itself, only in the
+/// state. Its note's id says in which block it was made, so it is put down
+/// as received by the call in that block; by the first of several. Only
+/// for display: a note spent before this wallet saw it stays out.
+pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &[(Id, u64)]) {
+    if paid.is_empty() { return; }
+    let mut last = 0;
+    for t in history.iter_mut().rev().filter(|t| t.kind == CALLED).take(MAX_CREDITED) {
+        if t.height == last { continue; }
+        last = t.height;
+        for n in 1..=MAX_PAID_IN_BLOCK {
+            let id = Id(bhram_core::hash::tagged_hash("module-note", &[&genesis.0, &[bhram_ledger::ModuleId::Programs as u8], &t.height.to_le_bytes(), &n.to_le_bytes()]));
+            if let Some((_, v)) = paid.iter().find(|p| p.0 == id) { t.received = t.received.saturating_add(*v); }
+        }
+    }
+}
+/// Kind of a transaction that starts or calls a contract.
+pub const CALLED: &str = "program_called";
+const MAX_CREDITED: usize = 200;
+const MAX_PAID_IN_BLOCK: u64 = 512;
+
 /// Asset notes a transaction uses up, and the contracts it starts or calls.
 pub fn traces(tx: &bhram_core::Tx) -> (Vec<Id>, Vec<Id>) {
     let bhram_core::Payload::Module { kind: RUN, body } = &tx.payload else { return Default::default() };
@@ -351,7 +372,22 @@ pub fn code(id: Id, record: Vec<u8>) -> Result<Code> {
     if c.id != id { return Err(bad("other code than was asked for")); }
     Ok(c)
 }
-/// Two things a record can be.
+/// "10.5" of an asset with these decimals, in its smallest units.
+pub fn parse_units(text: &str, decimals: u8) -> Result<u64> {
+    let bad = || WalletError::BadAmount("not an amount of this asset");
+    let (whole, part) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
+    let places = usize::from(decimals);
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(part) || part.len() > places || (text.contains('.') && part.is_empty()) { return Err(bad()); }
+    format!("{whole}{part:0<places$}").parse().map_err(|_| bad())
+}
+pub fn format_units(units: u64, decimals: u8) -> String {
+    let places = usize::from(decimals);
+    if places == 0 { return units.to_string(); }
+    let s = format!("{units:0>width$}", width = places.saturating_add(1));
+    let (whole, part) = s.split_at(s.len().saturating_sub(places));
+    format!("{whole}.{part}")
+}
 pub fn contract(record: &[u8]) -> Result<Contract> { Contract::from_bytes(record).map_err(|_| WalletError::NotAllowed("this is not a contract".into())) }
 pub fn held(record: &[u8], me: &OwnerCommit) -> Option<AssetHeld> {
     bhram_programs::AssetNote::from_bytes(record).ok().filter(|n| n.owner == *me).map(|n| AssetHeld { asset: Id(n.asset.0), units: n.units })
@@ -360,4 +396,45 @@ pub fn asset_name(record: &[u8]) -> Option<AssetName> {
     let a = bhram_programs::AssetRecord::from_bytes(record).ok()?;
     let symbol = String::from_utf8(a.symbol).ok().filter(|s| bhram_vm::is_name(s))?;
     Some(AssetName { symbol, decimals: a.decimals, issuer: Id(a.issuer.0) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn typed_units() {
+        assert_eq!((parse_units("10.5", 2), parse_units("7", 0), parse_units(" 0.01 ", 2)), (Ok(1050), Ok(7), Ok(1)));
+        for (t, d) in [("1.234", 2), ("", 2), (".5", 2), ("1.", 2), ("1.0", 0), ("-1", 2), ("1e3", 2), ("99999999999999999999", 0)] {
+            assert!(parse_units(t, d).is_err(), "{t}");
+        }
+        assert_eq!((format_units(5, 2), format_units(5, 0)), ("0.05".into(), "5".into()));
+    }
+
+    fn run(deposit: u64) -> Run {
+        Run { version: 1, owner: OwnerCommit([1; 32]), deposit: Amount::from_micro(deposit).unwrap(), notes: vec![], steps: vec![], guarantees: vec![], before_ms: 1 }
+    }
+    proptest! {
+        #[test]
+        fn units_survive_the_text(n: u64, d in 0u8..=12) { prop_assert_eq!(parse_units(&format_units(n, d), d), Ok(n)); }
+
+        /// Whatever a node answers: never more than the purse, never a
+        /// limit looser than the allowed slip, never a panic.
+        #[test]
+        fn a_preview_only_ever_limits(n: i128, have in 0u64..1 << 40, fee in 0u64..1 << 20, slip in 0u16..2_000, native: bool) {
+            let asset = if native { Id(NATIVE.0) } else { Id([7; 32]) };
+            let mut r = run(have);
+            let spends = BTreeMap::from([(h(Id([7; 32])), have)]);
+            let all = if native { have + fee } else { have };
+            if let Ok(v) = agree(&mut r, OwnerCommit([1; 32]), &[(asset, n)], slip, fee, &spends) {
+                prop_assert!(slip <= MAX_SLIP_BPS && r.guarantees.len() == 1);
+                if let Some((_, gives, units)) = v.first() {
+                    prop_assert_eq!(*gives, n < 0);
+                    if *gives { prop_assert!(*units <= all && u128::from(*units) >= n.unsigned_abs()); }
+                    else { prop_assert!(u128::from(*units) * 10_000 >= n.unsigned_abs() * 9_000 && u128::from(*units) <= n.unsigned_abs()); }
+                }
+            }
+        }
+    }
 }

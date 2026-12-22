@@ -132,7 +132,7 @@ impl<N: Node> HttpChain<N> {
                 TxKind::Module(bhram_private::UNSHIELD) => "private_out".into(),
                 TxKind::Module(bhram_programs::PUBLISH) => "program_published".into(),
                 TxKind::Module(bhram_programs::UPGRADE) => "program_changed".into(),
-                TxKind::Module(bhram_programs::RUN) => if contracts.is_empty() { "asset_sent" } else { "program_called" }.into(),
+                TxKind::Module(bhram_programs::RUN) => if contracts.is_empty() { "asset_sent" } else { crate::programs::CALLED }.into(),
                 // Offline cash and zones name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
                 TxKind::Recover => match &tx.payload {

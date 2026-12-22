@@ -228,6 +228,27 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn shared_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.shared_send(&text).await)?) }
 
+    // ---- contracts ----
+    #[wasm_bindgen(unchecked_return_type = "ContractView")]
+    pub async fn contract(&self, contract: String) -> Result<JsValue, JsValue> {
+        let i = id(&contract).map_err(fail)?;
+        out(&run!(self, |w| w.contract(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "PackageView")]
+    pub async fn package(&self, package: String) -> Result<JsValue, JsValue> {
+        let i = id(&package).map_err(fail)?;
+        out(&run!(self, |w| w.package(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "PackageView")]
+    pub fn read_package(&self, bytes: Vec<u8>) -> Result<JsValue, JsValue> { out(&bhram_wallet::wallet::read_package(bytes).map_err(fail)?) }
+    #[wasm_bindgen(unchecked_return_type = "Id[]")]
+    pub fn contracts(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.contracts())?) }
+    #[wasm_bindgen(unchecked_return_type = "AssetBalance[]")]
+    pub fn assets(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.assets())?) }
+    pub fn parse_units(&self, text: &str, decimals: u8) -> Result<String, JsValue> {
+        Ok(bhram_wallet::programs::parse_units(text, decimals).map_err(fail)?.to_string())
+    }
+
     // ---- offline cash ----
     // Messages are bytes for the other device, over whatever connects them.
     // Those that sign something return only after this device saved it.
