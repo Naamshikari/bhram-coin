@@ -13,6 +13,11 @@ language 1;
 // The recovery address does not sign, so whoever fills the vault has to
 // be sure of it: an address has a checksum, but not a proof that somebody
 // still holds its key.
+//
+// Against `safe`: no guard; the recovery key can stop as well as the owner
+// (there it is the guard); no signature of the recovery key at creation.
+// The wait, the fixed address and the stop at any time are the same.
+// NOT REVIEWED YET by anybody but its author (22 Dec 2026).
 contract Savings {
   const WAIT: Int = 24 hours;
 

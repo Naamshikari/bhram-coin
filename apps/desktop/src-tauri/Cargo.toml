@@ -50,3 +50,70 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Keys and proofs take minutes without optimisation, and the tests must
+# not weaken them. The same reason as in the workspace.
+[profile.dev.package.bhram-core]
+opt-level = 3
+[profile.dev.package.bhram-private]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.num-bigint]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.p3-baby-bear]
+opt-level = 3
+[profile.dev.package.p3-blake3]
+opt-level = 3
+[profile.dev.package.p3-challenger]
+opt-level = 3
+[profile.dev.package.p3-commit]
+opt-level = 3
+[profile.dev.package.p3-dft]
+opt-level = 3
+[profile.dev.package.p3-field]
+opt-level = 3
+[profile.dev.package.p3-fri]
+opt-level = 3
+[profile.dev.package.p3-keccak]
+opt-level = 3
+[profile.dev.package.p3-matrix]
+opt-level = 3
+[profile.dev.package.p3-mds]
+opt-level = 3
+[profile.dev.package.p3-merkle-tree]
+opt-level = 3
+[profile.dev.package.p3-monty-31]
+opt-level = 3
+[profile.dev.package.p3-poseidon1]
+opt-level = 3
+[profile.dev.package.p3-poseidon2]
+opt-level = 3
+[profile.dev.package.p3-symmetric]
+opt-level = 3
+[profile.dev.package.p3-uni-stark]
+opt-level = 3
+[profile.dev.package.p3-util]
+opt-level = 3

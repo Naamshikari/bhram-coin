@@ -335,8 +335,11 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "bhram-core",
+ "bhram-lang",
  "bhram-ledger",
+ "bhram-programs",
  "bhram-rpc",
+ "bhram-vm",
  "bhram-wallet",
  "ctrlc",
  "getrandom 0.4.4",

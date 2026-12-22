@@ -3,7 +3,9 @@
 //! ways. Runs on every system.
 //!   BHRAM_PROGRAM=<path of bhram> cargo test first_day -- --ignored
 use super::*;
+use crate::desk::ProgramAct;
 use crate::feed::{Beat, What};
+use bhram_wallet::Secret;
 use std::time::Instant;
 
 const PW: &str = "correct horse";
@@ -109,6 +111,89 @@ fn first_day() {
     let v = until(&mut [&mut b], "a second network", |v| v[0].node.height > 0 && has(&v[0]).is_some());
     assert_eq!((has(&v[0]), v[0].wallet.address.as_deref()), (Some(0), Some(addr_b.as_str())));
     b.close();
+    a.close();
+}
+
+/// Private money, the vault, a contract and its asset, as the screens ask
+/// for them.
+#[test]
+#[ignore = "needs BHRAM_PROGRAM; run by the desktop workflow"]
+fn every_part_works() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = start(d.path());
+    let me = wallet(&mut a);
+    a.found(PW).unwrap();
+    until(&mut [&mut a], "the first blocks", |v| v[0].node.height > 0 && has(&v[0]).is_some());
+    a.desk.faucet(link::FAUCET).unwrap();
+    until(&mut [&mut a], "first coins", |v| has(&v[0]).is_some_and(|n| n >= link::FAUCET));
+    /// Prepare, confirm, wait until it is final.
+    #[track_caller]
+    fn act(a: &mut Core, what: &str, act: Act) -> (Preview, View) {
+        let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
+        (d, v.into_iter().next().unwrap())
+    }
+    let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);
+
+    // In, across to a private address, and out again.
+    let (_, _) = act(&mut a, "making private", Act::Hide { amount: "20".into() });
+    let v = until(&mut [&mut a], "private money", |v| hidden(&v[0]) == 20_000_000);
+    let to = v[0].hidden.as_ref().unwrap().address.clone();
+    assert!(a.prepare(&Act::SendHidden { to: me.clone(), amount: "1".into() }).is_err(), "a public address is refused");
+    let (sent, _) = act(&mut a, "a private payment", Act::SendHidden { to, amount: "3".into() });
+    until(&mut [&mut a], "the private payment to come back", |v| hidden(&v[0]) == 20_000_000 - sent.fee.0);
+    let (out, _) = act(&mut a, "making public", Act::Reveal { amount: "5".into() });
+    until(&mut [&mut a], "public money", |v| hidden(&v[0]) == 15_000_000 - sent.fee.0 - out.fee.0);
+
+    // The vault: its rules once, coins in twice, a request, a change of
+    // mind, a request again, and the stop.
+    let cold = {
+        let s = Secret::generate().unwrap();
+        bhram_wallet::model::Protocol::address(&Bhram::new(a.genesis_for_tests()), &s).unwrap()
+    };
+    assert!(!a.view().safe_rules);
+    act(&mut a, "the vault's rules", Act::SafeRules);
+    until(&mut [&mut a], "the vault's rules on the network", |v| v[0].safe_rules);
+    assert!(a.prepare(&Act::SafeIn { amount: "4".into(), recovery: me.clone() }).unwrap_err().contains("another wallet"));
+    act(&mut a, "filling the vault", Act::SafeIn { amount: "4".into(), recovery: cold.clone() });
+    let v = until(&mut [&mut a], "the vault", |v| v[0].safe.is_some());
+    let s = v[0].safe.clone().unwrap();
+    assert_eq!((s.amount, s.recovery.as_str(), s.leaving.len()), (Micro(4_000_000), cold.as_str(), 0));
+    let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { amount: "2,5".into(), recovery: String::new() });
+    assert!(more.call.unwrap().changes.iter().any(|c| c.gives));
+    until(&mut [&mut a], "more in the vault", |v| v[0].safe.as_ref().is_some_and(|s| s.amount.0 == 6_500_000));
+    assert!(a.prepare(&Act::SafeOut { amount: "7".into(), to: String::new() }).unwrap_err().contains("6.5"));
+    let asks = |v: &View| v.safe.as_ref().map_or(0, |s| s.leaving.len());
+    act(&mut a, "a request", Act::SafeOut { amount: "1".into(), to: String::new() });
+    let v = until(&mut [&mut a], "coins on their way out", |v| asks(&v[0]) == 1);
+    assert_eq!(v[0].safe.as_ref().unwrap().leaving[0].to, me);
+    assert!(a.prepare(&Act::SafeFinish).is_err(), "not before the day is over");
+    act(&mut a, "a change of mind", Act::SafeKeep);
+    until(&mut [&mut a], "nothing leaving", |v| asks(&v[0]) == 0);
+    act(&mut a, "a request again", Act::SafeOut { amount: "6.5".into(), to: String::new() });
+    until(&mut [&mut a], "all coins on their way out", |v| asks(&v[0]) == 1);
+    act(&mut a, "the stop", Act::SafeStop);
+    until(&mut [&mut a], "the vault to close", |v| v[0].safe.is_none());
+
+    // A ready contract: published, started, used; its asset sent on.
+    let code = a.desk.template("loyalty").unwrap();
+    let run = |act: ProgramAct| Act::Program { act };
+    assert!(a.desk.code(&code.id).is_err(), "not published yet");
+    act(&mut a, "publishing", run(ProgramAct::Publish { code: code.id.clone() }));
+    let v = until(&mut [&mut a], "published code", |v| v[0].codes.iter().any(|c| c.0 == code.id));
+    assert!(v[0].programs.is_empty(), "the vault is not listed as a contract of its own");
+    act(&mut a, "starting", run(ProgramAct::Start { code: code.id.clone(), assets: vec![], values: vec![me.clone()], budget: String::new() }));
+    let v = until(&mut [&mut a], "a contract", |v| v[0].programs.len() == 1);
+    let shop = v[0].programs[0].clone();
+    assert_eq!((shop.code.as_str(), shop.can_change), (code.id.as_str(), false));
+    assert_eq!(a.desk.program(&shop.id).unwrap(), shop);
+    act(&mut a, "making points", run(ProgramAct::Call { program: shop.id.clone(), name: "issue".into(), values: vec!["12.5".into(), me.clone()], budget: String::new(), slip_bps: 0 }));
+    let v = until(&mut [&mut a], "points", |v| v[0].assets.len() == 1);
+    let points = v[0].assets[0].clone();
+    assert_eq!((points.symbol.as_str(), points.amount.as_str()), ("Points", "12.50"));
+    act(&mut a, "sending points", run(ProgramAct::SendAsset { asset: points.id.clone(), amount: "2.5".into(), to: cold }));
+    until(&mut [&mut a], "fewer points", |v| v[0].assets.first().is_some_and(|x| x.amount == "10.00"));
     a.close();
 }
 
