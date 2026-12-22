@@ -157,7 +157,12 @@ pub enum Submitted { Taken, Rejected { code: String, message: String }, NoAnswer
 /// The network's own rules: transaction building, signing, addresses.
 pub trait Protocol {
     fn network(&self) -> &str;
-    fn address(&self, secret: &Secret) -> Result<String>;
+    /// Everything derived from the words that signing needs. Made once when
+    /// the wallet opens (it is slow) and wiped when it is locked.
+    type Keys;
+    fn unlock(&self, secret: &Secret) -> Result<Self::Keys>;
+    fn address_of(&self, keys: &Self::Keys) -> String;
+    fn address(&self, secret: &Secret) -> Result<String> { Ok(self.address_of(&self.unlock(secret)?)) }
     fn valid_address(&self, address: &str) -> bool;
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
@@ -174,7 +179,7 @@ pub trait Protocol {
     fn fee(&self, action: &Action, notes: usize, change: bool) -> Result<u64>;
     /// Signed transaction bytes. The same arguments must give a transaction
     /// with the same id.
-    fn sign(&self, secret: &Secret, plan: &Plan<'_>) -> Result<Signed>;
+    fn sign(&self, keys: &Self::Keys, plan: &Plan<'_>) -> Result<Signed>;
 }
 
 pub struct Plan<'a> {

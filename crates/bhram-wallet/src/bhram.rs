@@ -51,6 +51,9 @@ fn owner(address: &str) -> Result<OwnerCommit> {
 }
 fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
+/// The open wallet's signing keys.
+pub struct Keys { wallet: KeyPair, validator: KeyPair }
+
 pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
     let bad = |_| WalletError::Internal("keys");
     match role {
@@ -144,7 +147,7 @@ impl Bhram {
         Ok(TxOut { value: amount(value)?, owner: own, lock: Some(lock) })
     }
 
-    fn build(&self, me: OwnerCommit, validator: Option<&KeyPair>, p: &Plan<'_>) -> Result<Tx> {
+    fn build(&self, me: OwnerCommit, validator: &KeyPair, p: &Plan<'_>) -> Result<Tx> {
         let plain = |v: u64, to: OwnerCommit| Ok::<_, WalletError>(TxOut { value: amount(v)?, owner: to, lock: None });
         let left = |v: u64| v.checked_sub(p.fee).ok_or(WalletError::Internal("fee over income"));
         let mut outputs = Vec::new();
@@ -160,12 +163,10 @@ impl Bhram {
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
-                let v = validator.ok_or(WalletError::Internal("no voting key"))?;
-                Payload::Bond { validator: v.commit(), lottery_key: v.lottery_key(), owner: me, amount: amount(*a)? }
+                Payload::Bond { validator: validator.commit(), lottery_key: validator.lottery_key(), owner: me, amount: amount(*a)? }
             }
             Action::Unbond { amount: a } => {
-                let v = validator.ok_or(WalletError::Internal("no voting key"))?;
-                Payload::Unbond { validator: v.commit(), amount: amount(*a)? }
+                Payload::Unbond { validator: validator.commit(), amount: amount(*a)? }
             }
             Action::Withdraw { position } => {
                 outputs.push(plain(left(p.income)?, me)?);
@@ -203,7 +204,7 @@ impl Bhram {
     // ---- multi-key payments ----
 
     /// Start spending a shared note: everything goes to `to`, minus the fee.
-    pub fn shared_start(&self, secret: &Secret, note: &NoteFact, to: &str) -> Result<String> {
+    pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str) -> Result<String> {
         let Some(Lock::MultiKey { .. }) = lock_of(note)? else {
             return Err(WalletError::NotAllowed("this note is not shared".into()));
         };
@@ -215,7 +216,7 @@ impl Bhram {
         let tx = Tx::new(self.genesis, Payload::Transfer,
             vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }],
             vec![TxOut { value: amount(v)?, owner: owner(to)?, lock: None }], amount(fee)?, 0);
-        self.shared_sign_tx(secret, note, tx)
+        self.shared_sign_tx(keys, note, tx)
     }
 
     /// Check a shared payment against the note it spends, as this wallet
@@ -240,19 +241,19 @@ impl Bhram {
             signed_by: signed.into_iter().map(text).collect() })
     }
 
-    fn shared_sign_tx(&self, secret: &Secret, note: &NoteFact, mut tx: Tx) -> Result<String> {
+    fn shared_sign_tx(&self, keys: &Keys, note: &NoteFact, mut tx: Tx) -> Result<String> {
         self.shared_view(note, &tx)?;
-        let k = keys(secret, KeyRole::Wallet)?;
+        let k = &keys.wallet;
         match lock_of(note)? {
             Some(Lock::MultiKey { members, .. }) if members.contains(&k.commit()) => {}
             _ => return Err(WalletError::NotAllowed("this wallet is not a member".into())),
         }
-        tx.sign(&k).map_err(core)?;
+        tx.sign(k).map_err(core)?;
         Ok(shared_text(&tx))
     }
 
-    pub fn shared_approve(&self, secret: &Secret, note: &NoteFact, tx: Tx) -> Result<String> {
-        self.shared_sign_tx(secret, note, tx)
+    pub fn shared_approve(&self, keys: &Keys, note: &NoteFact, tx: Tx) -> Result<String> {
+        self.shared_sign_tx(keys, note, tx)
     }
 }
 
@@ -270,7 +271,11 @@ pub fn secret_hash(preimage: &[u8]) -> Id { Id(sha3_256(preimage)) }
 
 impl Protocol for Bhram {
     fn network(&self) -> &str { params::NETWORK_ID }
-    fn address(&self, secret: &Secret) -> Result<String> { Ok(keys(secret, KeyRole::Wallet)?.address().to_string()) }
+    type Keys = Keys;
+    fn unlock(&self, secret: &Secret) -> Result<Keys> {
+        Ok(Keys { wallet: keys(secret, KeyRole::Wallet)?, validator: keys(secret, KeyRole::Validator)? })
+    }
+    fn address_of(&self, keys: &Keys) -> String { keys.wallet.address().to_string() }
     fn valid_address(&self, a: &str) -> bool { a.parse::<Address>().is_ok() }
     // One output less than the limit is never needed; the size limit is.
     fn max_inputs(&self) -> usize { params::MAX_TX_INPUTS }
@@ -348,15 +353,11 @@ impl Protocol for Bhram {
         Ok(if matches!(action, Action::Faucet { .. }) { 0 } else { params::MIN_FEE_MICRO })
     }
 
-    fn sign(&self, secret: &Secret, p: &Plan<'_>) -> Result<Signed> {
-        let k = keys(secret, KeyRole::Wallet)?;
-        let validator = match p.action {
-            Action::Bond { .. } | Action::Unbond { .. } => Some(keys(secret, KeyRole::Validator)?),
-            _ => None,
-        };
-        let mut tx = self.build(k.commit(), validator.as_ref(), p)?;
-        tx.sign(&k).map_err(core)?;
-        if let (Action::Bond { .. }, Some(v)) = (p.action, &validator) { tx.sign(v).map_err(core)?; }
+    fn sign(&self, keys: &Keys, p: &Plan<'_>) -> Result<Signed> {
+        let k = &keys.wallet;
+        let mut tx = self.build(k.commit(), &keys.validator, p)?;
+        tx.sign(k).map_err(core)?;
+        if matches!(p.action, Action::Bond { .. }) { tx.sign(&keys.validator).map_err(core)?; }
         // Check our own work with the rules every node uses.
         tx.check(&self.genesis).map_err(core)?;
         let bring = if matches!(p.action, Action::Faucet { .. }) { 0 } else { p.income };
@@ -381,10 +382,11 @@ mod tests {
     use super::*;
     const NOW: u64 = 1_800_000_000_000;
 
-    fn world() -> (Bhram, Secret, String, String) {
+    fn some(n: u8) -> Keys { Bhram::new(GenesisHash([7; 32])).unlock(&Secret::from_bytes([n; 32])).unwrap() }
+    fn world() -> (Bhram, Keys, String, String) {
         let b = Bhram::new(GenesisHash([7; 32]));
-        let (s, o) = (Secret::from_bytes([1; 32]), Secret::from_bytes([2; 32]));
-        let (me, other) = (b.address(&s).unwrap(), b.address(&o).unwrap());
+        let (s, o) = (some(1), some(2));
+        let (me, other) = (b.address_of(&s), b.address_of(&o));
         (b, s, me, other)
     }
     fn note(v: u64) -> NoteFact {
@@ -474,8 +476,8 @@ mod tests {
     #[test]
     fn shared_payments_need_enough_members_and_no_tricks() {
         let (b, s, me, other) = world();
-        let (o, third) = (Secret::from_bytes([2; 32]), Secret::from_bytes([3; 32]));
-        let t3 = b.address(&third).unwrap();
+        let (o, third) = (some(2), some(3));
+        let t3 = b.address_of(&third);
         let t = Template::MultiKey { needed: 2, members: vec![me.clone(), other.clone(), t3.clone()] };
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
@@ -495,7 +497,7 @@ mod tests {
         small.outputs[0].value = amount(1).unwrap();
         small.signers.clear();
         assert!(b.shared_approve(&o, &n, small).is_err());
-        assert!(b.shared_approve(&Secret::from_bytes([9; 32]), &n, shared_parse(&one).unwrap()).is_err());
+        assert!(b.shared_approve(&some(9), &n, shared_parse(&one).unwrap()).is_err());
         assert!(shared_parse("bhram-shared:00").is_err() && shared_parse("junk").is_err());
     }
 }
