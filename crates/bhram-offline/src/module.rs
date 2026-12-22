@@ -53,6 +53,7 @@ pub trait Host {
     fn time_ms(&self) -> u64;
     fn epoch(&self) -> u64;
     fn genesis(&self) -> GenesisHash;
+    /// This very key signed; an heir's signature does not count here.
     fn signed_by(&self, who: &OwnerCommit) -> bool;
     fn get(&self, key: &Hash32) -> Option<Vec<u8>>;
     fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<()>;
@@ -415,6 +416,7 @@ pub fn may_flag(call: &Call) -> Vec<OwnerCommit> {
     out.dedup();
     out
 }
+/// Where the ledger keeps the [`LotState`] of a lot.
 pub fn state_key(lot: &Hash32) -> Hash32 {
     key("state", &[&lot.0])
 }
@@ -466,12 +468,6 @@ pub fn lot(h: &impl Host, id: &Hash32) -> Result<Option<Lot>> {
 pub fn lot_state(h: &impl Host, id: &Hash32) -> Result<Option<LotState>> {
     Ok(read::<Tagged<LotState>>(h, &state_key(id))?.map(|t| t.0))
 }
-pub fn account_from(b: &[u8]) -> Result<Account> {
-    Ok(Tagged::<Account>::from_bytes(b)?.0)
-}
-pub fn state_from(b: &[u8]) -> Result<LotState> {
-    Ok(Tagged::<LotState>::from_bytes(b)?.0)
-}
 pub fn is_flagged(h: &impl Host, who: &OwnerCommit) -> bool {
     h.get(&flag_key(who)).is_some()
 }
@@ -508,6 +504,18 @@ impl<T: Mark + Decode> Decode for Tagged<T> {
         }
         T::decode(r).map(Self)
     }
+}
+
+/// Decode records as a node's proof shows them, without a ledger.
+/// [`Lot`] and its key need no helper: `Lot::from_bytes`.
+pub fn account_from(bytes: &[u8]) -> Result<Account> {
+    Ok(Tagged::from_bytes(bytes)?.0)
+}
+pub fn state_from(bytes: &[u8]) -> Result<LotState> {
+    Ok(Tagged::from_bytes(bytes)?.0)
+}
+pub fn device_from(bytes: &[u8]) -> Result<Device> {
+    Ok(Device::from_bytes(bytes)?)
 }
 
 /// All money according to the records. Must equal the bucket.
