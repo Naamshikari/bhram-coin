@@ -1079,9 +1079,9 @@ fn five_neighbours_finish_a_payment_without_internet() {
 
     // The second note is never paid and comes back by itself.
     let left = truth(&d, &aa);
-    d.mine_after(11 * HOUR);
-    for _ in 0..40 { d.mine_after(3 * HOUR); }
-    for _ in 0..500 { d.mine_after(9 * 60_000); if truth(&d, &aa) != left { break; } }
+    // Longer gaps between blocks count as a halt of the chain and move
+    // the note's end, so this takes many blocks.
+    for _ in 0..600 { d.mine_after(9 * 60_000); if truth(&d, &aa) != left { break; } }
     assert_eq!(truth(&d, &aa), left + 12 * B + 12_000);
     assert_eq!(sync(&mut a).island_error, None);
     assert_eq!(block_on(a.island_notes()).unwrap().iter().find(|x| x.id == n[1].id).unwrap().state, NoteState::Closed);
