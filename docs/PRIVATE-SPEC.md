@@ -403,4 +403,4 @@ Beyond these, compare the two verifiers on random damage of the valid proofs; bo
 
 1. Plonky3 0.8.0 accepts a commitment with 2, 4, ... roots and looks only at the first. Harmless for soundness, but a stricter verifier would have disagreed. Fixed: refused in 7.1.
 2. The author expected 4 quotient chunks; there are 8, because the masking raises the degree that is rounded up to a power of two. The program was consistent; the first draft of this text was wrong.
-3. No other difference: the Python transcription accepts and refuses the 66 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs.
+3. No other difference: the Python transcription accepts and refuses the 67 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs (old parameters) and on 1,500 (rate 1/32, 36 queries, 22 Dec). It also compares the three seeds of section 6 as printed here with those it derives, so a change of parameters cannot leave an old constant in this text: after the change two of them were stale and are now corrected.
