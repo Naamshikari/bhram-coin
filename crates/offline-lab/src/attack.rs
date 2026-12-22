@@ -2,7 +2,7 @@
 //! then copies in one shop after another, by one thief or a gang, with
 //! or without a jammer, liars, a broken chip.
 
-use crate::law::Terms;
+use crate::law::{most_payees, needed, Terms};
 use crate::rng::Rng;
 use crate::settle::{settle, Lock};
 use crate::today;
@@ -37,7 +37,8 @@ pub struct Gang {
     /// The liars are shops the thief planted in the circle: boxes that
     /// stood in drawers long enough to be signed in, and that the gang
     /// now carries along. Every victim hears them, and they are never
-    /// paid themselves.
+    /// paid themselves. Where circles are drawn, `liars` counts his shops
+    /// among those the circle was drawn from.
     pub planted: bool,
 }
 /// In notes.
@@ -49,6 +50,31 @@ pub struct Raid {
     pub lost: f64,
     /// What the bonds of the note's circle pay to other circles.
     pub bonds: f64,
+    /// Sold to shops of the note's circle, and to others.
+    pub inside: f64,
+    pub outside: f64,
+    /// Crooks in the note's circle, and the most that Claims 9 and 10
+    /// allow him to sell with them.
+    pub crooks: f64,
+    pub bound: f64,
+}
+/// Most honest payees of a note of `circle` with these crooks.
+fn bound(w: &World, circle: usize, crooks: &[usize]) -> f64 {
+    let most = |c: &Circle| {
+        let p = c.members.iter().filter(|m| crooks.contains(m)).count() as u32;
+        let a = needed(c.n(), 1, c.s).unwrap_or(c.n());
+        (p < a, most_payees(c.n(), a, p, true).unwrap_or(0))
+    };
+    let (safe, inside) = most(&w.circles[circle]);
+    if safe {
+        return f64::from(inside);
+    }
+    if !w.set.home_too {
+        return f64::INFINITY;
+    }
+    // Everybody else has his own circle to remind him.
+    let homes: u32 = w.homes.iter().map(|h| most(h).1).sum();
+    f64::from(inside + homes)
 }
 /// The note, in BHRAM. Matters only for the shares of bonds.
 pub const NOTE: f64 = 10.0;
@@ -88,9 +114,27 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
     };
     // The circle the note is made for: the one most shops of the route
     // take. Its first members are the liars.
-    let circle = (0..w.circles.len())
+    let mut circle = (0..w.circles.len())
         .max_by_key(|c| route.iter().filter(|j| w.takes[**j].contains(c)).count())
         .unwrap_or(0);
+    let mut crooks: Vec<usize> = w.circles[circle].members.clone();
+    if g.planted && w.set.drawn > 0 {
+        crooks = w.pools[circle].clone();
+        r.shuffle(&mut crooks);
+    }
+    crooks.truncate(g.liars);
+    if g.planted && w.set.drawn > 0 {
+        // He goes where the lot favoured him.
+        circle = (0..w.circles.len())
+            .max_by_key(|c| {
+                let m = &w.circles[*c].members;
+                (
+                    m.iter().filter(|x| crooks.contains(x)).count(),
+                    *c == circle,
+                )
+            })
+            .unwrap_or(circle);
+    }
     let members = &w.circles[circle].members;
     let keepers: Vec<usize> = members.iter().take(7).copied().collect();
     let terms = match rule {
@@ -104,6 +148,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
     // Taken by shops of other circles, on the bonds behind the note.
     let mut on_bonds: BTreeSet<u32> = BTreeSet::new();
     let mut used = Shares::new();
+    let (mut inside, mut outside) = (0.0, 0.0);
     let mut finals = 0;
     let mut bonded = 0;
     let steps = (g.hours * 10.0).ceil() as usize;
@@ -113,7 +158,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
         let mut heard: Vec<Vec<bool>> = visit.iter().map(|j| w.hearers(*j, t, &calm, r)).collect();
         if g.planted {
             for h in heard.iter_mut() {
-                for m in members.iter().take(g.liars) {
+                for m in &crooks {
                     h[*m] = true;
                 }
             }
@@ -121,6 +166,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
         let id = |k: usize| (step * g.people.max(1) + k) as u32;
         let mut warned = vec![false; visit.len()];
         let mut got = vec![0u32; visit.len()];
+        let mut echoed = vec![vec![false; n]; visit.len()];
         let mut asks: Vec<(usize, usize)> = Vec::new();
         for (k, h) in heard.iter().enumerate() {
             let voters = if rule == Rule::Island {
@@ -129,21 +175,27 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 members
             };
             asks.extend(voters.iter().filter(|m| h[**m]).map(|m| (k, *m)));
+            let own = w.own[visit[k]].filter(|_| w.set.home_too);
+            let home = own.map_or(&[][..], |b| &w.homes[b].members);
+            let more = home.iter().filter(|m| h[**m] && !voters.contains(m));
+            asks.extend(more.map(|m| (k, *m)));
         }
         r.shuffle(&mut asks);
         for (k, m) in asks {
-            let liar = members.iter().take(g.liars).any(|x| *x == m) && visit[k] != m;
-            let place = members.iter().position(|x| *x == m).unwrap_or(0) as u32;
+            let liar = crooks.contains(&m) && visit[k] != m;
             if liar || first[m].is_none_or(|c| c == id(k)) {
                 first[m].get_or_insert(id(k));
-                echoes.insert((place, id(k)));
-                got[k] += 1;
+                echoed[k][m] = true;
+                if members.contains(&m) {
+                    echoes.insert((place_of(members, m), id(k)));
+                    got[k] += 1;
+                }
             } else {
                 warned[k] = true;
             }
         }
         for (k, j) in visit.iter().enumerate() {
-            if t > w.shops[*j].dies || (g.planted && members.iter().take(g.liars).any(|x| x == j)) {
+            if t > w.shops[*j].dies || (g.planted && crooks.contains(j)) {
                 continue;
             }
             let own = members.contains(j);
@@ -160,11 +212,14 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                     let known = w.takes[*j].contains(&circle);
                     let behind = w.own[*j].filter(|b| {
                         let gone = used.get(&(circle, *b)).copied().unwrap_or(0.0);
-                        !known && w.law(*b, *j, 1, &heard[k]) && w.share(circle, *b) - gone >= NOTE
+                        !known && w.home(*j, &echoed[k]) && w.share(circle, *b) - gone >= NOTE
                     });
                     let c = &w.circles[circle];
                     let yes = (known || behind.is_some())
                         && own_free
+                        && (own
+                            || !w.set.home_too
+                            || (first[*j].is_none_or(|x| x == id(k)) && w.home(*j, &echoed[k])))
                         && !warn
                         && (own || c.s > 0)
                         && crate::law::covered(c.n(), terms.m(), own, others, c.s);
@@ -188,23 +243,60 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
             };
             if yes {
                 accepted.push(id(k));
+                *(if own { &mut inside } else { &mut outside }) += 1.0;
                 word.knows[*j] = true;
             }
         }
         word.spread(w, r);
     }
     let sold = accepted.len() as f64;
+    let mut out = outcome(
+        w,
+        rule,
+        circle,
+        &accepted,
+        &echoes,
+        &on_bonds,
+        (finals, bonded),
+    );
+    let p = members.iter().filter(|m| crooks.contains(m)).count();
+    (out.inside, out.outside, out.crooks) = (inside, outside, p as f64);
+    if g.planted && matches!(rule, Rule::Echo(0)) {
+        out.bound = bound(w, circle, &crooks);
+        assert!(
+            sold <= out.bound,
+            "{sold} sold, Claims 9 and 10 allow {}",
+            out.bound
+        );
+    }
+    out
+}
+/// What the chain makes of it.
+fn outcome(
+    w: &World,
+    rule: Rule,
+    circle: usize,
+    accepted: &[u32],
+    echoes: &BTreeSet<(u32, u32)>,
+    on_bonds: &BTreeSet<u32>,
+    (finals, bonded): (u32, u32),
+) -> Raid {
+    let sold = accepted.len() as f64;
+    let terms = match rule {
+        Rule::Echo(d) if d > 0 => Terms::deposit(d),
+        _ => Terms::NOTE_ONLY,
+    };
     match rule {
         Rule::Echo(_) => {
             let lock = Lock {
-                n: members.len() as u32,
+                n: w.circles[circle].n(),
                 value: 1_000,
                 terms,
             };
             let mut orders: BTreeSet<u32> = accepted.iter().copied().collect();
             // His own false names take what is left over.
             orders.extend(1_000_000..1_000_010);
-            let out = settle(&lock, &orders, &echoes);
+            let out = settle(&lock, &orders, echoes);
             let paid = |honest: bool| -> f64 {
                 out.paid
                     .iter()
@@ -221,6 +313,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 net: sold + paid(false) - f64::from(terms.locked()),
                 lost: sold - paid(true) - bonds,
                 bonds,
+                ..Raid::default()
             }
         }
         Rule::Plain | Rule::Chip => {
@@ -238,7 +331,7 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 // He need not claim if that is worse than going home.
                 net,
                 lost: if sold > 1.0 { sold } else { 0.0 },
-                bonds: 0.0,
+                ..Raid::default()
             }
         }
         Rule::Island => {
@@ -255,14 +348,14 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
                 sold,
                 net,
                 lost: if orders > 1.0 { f64::from(bonded) } else { 0.0 },
-                bonds: 0.0,
+                ..Raid::default()
             }
         }
         Rule::Shout | Rule::BrokenChip => Raid {
             sold,
             net: if sold > 1.0 { sold - 1.0 } else { 0.0 },
             lost: (sold - 1.0).max(0.0),
-            bonds: 0.0,
+            ..Raid::default()
         },
     }
 }
@@ -284,6 +377,13 @@ pub fn raids(set: Setup, rule: Rule, g: &Gang, runs: u64) -> (Raid, Raid) {
         mean.net += x.net / runs as f64;
         mean.lost += x.lost / runs as f64;
         mean.bonds += x.bonds / runs as f64;
+        mean.inside += x.inside / runs as f64;
+        mean.outside += x.outside / runs as f64;
+        mean.crooks += x.crooks / runs as f64;
+        worst.inside = worst.inside.max(x.inside);
+        worst.outside = worst.outside.max(x.outside);
+        worst.crooks = worst.crooks.max(x.crooks);
+        worst.bound = worst.bound.max(x.bound);
         worst.sold = worst.sold.max(x.sold);
         worst.net = worst.net.max(x.net);
         worst.lost = worst.lost.max(x.lost);

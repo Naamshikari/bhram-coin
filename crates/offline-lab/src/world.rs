@@ -72,6 +72,12 @@ pub struct Setup {
     /// Wallets may lock 3 or 5 times deposits where a circle is hard to
     /// hear.
     pub deposits: bool,
+    /// A shop outside the note's circle also asks its own circle, which
+    /// writes the note down (Claim 10).
+    pub home_too: bool,
+    /// Notes are locked for a circle of twelve that the chain draws from
+    /// this many neighbouring shops; 0: for the circles shops formed.
+    pub drawn: usize,
 }
 impl Setup {
     pub fn new(kind: Kind, radio: Radio) -> Self {
@@ -93,6 +99,8 @@ impl Setup {
             },
             bond: 0.0,
             deposits: true,
+            home_too: false,
+            drawn: 0,
         }
     }
 }
@@ -136,8 +144,13 @@ pub struct World {
     pub links: Vec<Vec<usize>>,
     /// Shops with the same number reach each other through others.
     pub group: Vec<usize>,
+    /// The circles notes are locked for.
     pub circles: Vec<Circle>,
-    /// The circle a shop belongs to, if any.
+    /// The circles shops formed themselves. The same, unless drawn.
+    pub homes: Vec<Circle>,
+    /// Drawn circles: the shops each was drawn from.
+    pub pools: Vec<Vec<usize>>,
+    /// The home of a shop, if any.
     pub own: Vec<Option<usize>>,
     /// Circles whose notes a shop takes: its own and up to two more it
     /// hears well.
@@ -149,6 +162,14 @@ pub struct World {
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+fn law_of(circle: &Circle, j: usize, m: u32, heard: &[bool]) -> bool {
+    let own = circle.members.contains(&j);
+    let others = circle.members.iter().filter(|m| **m != j && heard[**m]);
+    // A name is good only in the hands of the one who is named: a circle
+    // of one has no room for a liar.
+    (own || circle.s > 0) && covered(circle.n(), m, own, others.count() as u32, circle.s)
 }
 
 impl World {
@@ -206,13 +227,22 @@ impl World {
             links,
             group: vec![usize::MAX; n],
             circles: Vec::new(),
+            homes: Vec::new(),
+            pools: Vec::new(),
             own: vec![None; n],
             takes: Vec::new(),
             usual: Vec::new(),
         };
         w.find_groups();
         w.form_circles(r);
-        for (c, circle) in w.circles.iter().enumerate() {
+        w.homes = w.circles.clone();
+        if set.kind == Kind::Market && (set.home_too || set.drawn > 0) {
+            w.homes = w.neighbours(MAX_CIRCLE);
+        }
+        if set.drawn > 0 {
+            w.draw(r);
+        }
+        for (c, circle) in w.homes.iter().enumerate() {
             for m in &circle.members {
                 w.own[*m] = Some(c);
             }
@@ -255,6 +285,12 @@ impl World {
             });
             return;
         }
+        self.circles = self.neighbours(MAX_CIRCLE);
+    }
+    /// Shops that reach each other, nearest first, in groups up to `most`.
+    fn neighbours(&self, most: usize) -> Vec<Circle> {
+        let n = self.shops.len();
+        let mut out = Vec::new();
         let mut free = vec![true; n];
         for i in 0..n {
             if !free[i] {
@@ -264,22 +300,38 @@ impl World {
             let mut members = vec![i];
             free[i] = false;
             let mut k = 0;
-            while k < members.len() && members.len() < MAX_CIRCLE {
+            while k < members.len() && members.len() < most {
                 let a = self.at(members[k]);
                 let mut near = self.links[members[k]].clone();
                 near.sort_by(|p, q| dist(a, self.at(*p)).total_cmp(&dist(a, self.at(*q))));
                 for b in near {
-                    if free[b] && members.len() < MAX_CIRCLE {
+                    if free[b] && members.len() < most {
                         free[b] = false;
                         members.push(b);
                     }
                 }
                 k += 1;
             }
+            out.push(Circle {
+                s: allowance(members.len()),
+                members,
+            });
+        }
+        out
+    }
+    /// One circle of twelve by lot from every group of `set.drawn`
+    /// neighbours.
+    fn draw(&mut self, r: &mut Rng) {
+        self.circles.clear();
+        for pool in self.neighbours(self.set.drawn) {
+            let mut members = pool.members.clone();
+            r.shuffle(&mut members);
+            members.truncate(MAX_CIRCLE);
             self.circles.push(Circle {
                 s: allowance(members.len()),
                 members,
             });
+            self.pools.push(pool.members);
         }
     }
 
@@ -341,17 +393,13 @@ impl World {
         }
         forward.len() as u64 + back
     }
-    /// Echoes that shop `j` gets from others in circle `c`.
-    pub fn others(&self, c: usize, j: usize, heard: &[bool]) -> u32 {
-        let m = &self.circles[c].members;
-        m.iter().filter(|m| **m != j && heard[**m]).count() as u32
-    }
     pub fn law(&self, c: usize, j: usize, m: u32, heard: &[bool]) -> bool {
-        let circle = &self.circles[c];
-        let own = circle.members.contains(&j);
-        // A name is good only in the hands of the one who is named: a
-        // circle of one has no room for a liar.
-        (own || circle.s > 0) && covered(circle.n(), m, own, self.others(c, j, heard), circle.s)
+        law_of(&self.circles[c], j, m, heard)
+    }
+    /// The shop's own circle hears it well enough to remember for it. A
+    /// shop without neighbours is a circle of one and remembers itself.
+    pub fn home(&self, j: usize, heard: &[bool]) -> bool {
+        self.own[j].is_none_or(|b| law_of(&self.homes[b], j, 1, heard))
     }
 
     /// What stands behind the notes of circle `a` in all other circles:
@@ -364,7 +412,7 @@ impl World {
     }
     /// The part of it set aside for circle `b`, by its number of shops.
     pub fn share(&self, a: usize, b: usize) -> f64 {
-        let (na, nb) = (self.circles[a].n(), self.circles[b].n());
+        let (na, nb) = (self.circles[a].n(), self.homes[b].n());
         let others = self.shops.len() as f64 - f64::from(na);
         self.behind(a) * f64::from(nb) / others.max(1.0)
     }
@@ -626,11 +674,13 @@ pub fn pay(
             Home::Name(k) => k == j,
             Home::Circle(c, m) => {
                 let known = w.takes[j].contains(&c);
-                let ok = w.law(c, j, m, heard);
+                let inside = w.circles[c].members.contains(&j);
+                let ok = w.law(c, j, m, heard) && (!w.set.home_too || inside || w.home(j, heard));
                 quiet |= known && !ok;
                 match w.own[j] {
                     _ if known || !ok => {}
-                    Some(b) if w.law(b, j, 1, heard) => {
+                    Some(_) if !w.home(j, heard) => most_here = 0.0,
+                    Some(b) => {
                         let gone = used.get(&(c, b)).copied().unwrap_or(0.0);
                         most_here = (w.share(c, b) - gone).max(0.0);
                     }
@@ -778,7 +828,11 @@ pub fn week(set: Setup, people: usize, pass_on: bool, r: &mut Rng) -> Vec<f64> {
         }
         for (j, held) in till.iter_mut().enumerate() {
             let heard = w.hearers(j, 0.0, &calm, r);
-            let Some(c) = w.own[j].filter(|c| w.circles[*c].n() > 1 && w.law(*c, j, 1, &heard))
+            let Some(c) = w.takes[j]
+                .iter()
+                .find(|c| w.circles[**c].members.contains(&j))
+                .copied()
+                .filter(|c| w.circles[*c].n() > 1 && w.law(*c, j, 1, &heard))
             else {
                 continue;
             };
