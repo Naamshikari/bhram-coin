@@ -43,7 +43,7 @@ def bevel(m, width, high, soft=.35):
     return (cv2.resize(t, (N, N), interpolation=cv2.INTER_AREA) * high).astype(np.float32)
 def carved(body, cut, k=1.0):
     """A sign as a sculptor leaves it: a steep crisp edge, a full rounded body, and its inner lines cut deep and clean."""
-    edge = bevel(body, .0030, .0125 * k, .45); d = cv2.distanceTransform(body, cv2.DIST_L2, 5) / U; full = np.sqrt(np.clip(d / .020, 0, 1)); full = cv2.GaussianBlur(full, (0, 0), .0022 * U) * (body > 0)
+    edge = bevel(body, .0030, .0125 * k, .45); full = cv2.distanceTransform(body, cv2.DIST_L2, 5); full *= 1 / (U * .020); np.minimum(full, 1, out=full); np.sqrt(full, out=full); cv2.GaussianBlur(full, (0, 0), .0022 * U, dst=full); full[body == 0] = 0
     b = edge + cv2.resize(full, (N, N), interpolation=cv2.INTER_AREA).astype(np.float32) * .0125 * k; cut = cv2.dilate(cut, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, round(N / 2560))); cu = bevel(cut, .0016, .0095 * k, .3)
     return b, np.minimum(cu, b * .62)
 X = ((np.arange(N, dtype=np.float32) + .5 - N / 2) / K)[None]; Y = -X.T; R = np.hypot(X, Y)
@@ -175,7 +175,7 @@ def medals():
         if q > .1:                                               # degrees around the large ones
             put(m, [line([(x + (inner - .0125 + dr) * math.cos(t), y + (inner - .0125 + dr) * math.sin(t)) for dr in (0, .0055 if i % 9 else .0085)], .0018) for i, t in enumerate(np.arange(81) / 81 * math.tau + math.pi / 2)])
     for poly, z, sig, at in PLATES:
-        t = canvas(); put(t, [area(poly)]); d = cv2.resize(cv2.distanceTransform(t, cv2.DIST_L2, cv2.DIST_MASK_PRECISE), (N, N), interpolation=cv2.INTER_AREA) / U; on = d > 0; e = .0075; lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); H = np.where(on, z + np.where(d < e, .0085 * lip - .004, -.0065), H); raised = np.where(on, np.where(d < e, lip, 0), raised)
+        t = canvas(); put(t, [area(poly)]); d = cv2.resize(cv2.distanceTransform(t, cv2.DIST_L2, 5), (N, N), interpolation=cv2.INTER_AREA) / U; on = d > 0; e = .0075; lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); H = np.where(on, z + np.where(d < e, .0085 * lip - .004, -.0065), H); raised = np.where(on, np.where(d < e, lip, 0), raised)
         k = canvas(); put(k, place(sig(), *at)); k[t == 0] = 0; m |= k
     b = bevel(m, .0032, .0110); on = H > -1; H += on * b; raised = np.maximum(raised, on * np.clip(b / .011, 0, 1)); b, cu = carved(body, cut, .8); H += on * (b - cu); raised = np.maximum(raised, on * (np.clip(b / .013, 0, 1) - np.clip(cu / .006, 0, 1))); return H, np.clip(raised, 0, 1)
 if __name__ == "__main__":
