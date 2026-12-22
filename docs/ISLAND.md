@@ -1,0 +1,81 @@
+# Island notes (invention B): protocol, limits, model check
+
+Status: test network, no value, no outside review. Crate `bhram-island`; ledger module 4, transaction kinds 48 to 55. Basis: docs/research/nature.md, invention B.
+
+**Idea.** Seven bonded neighbours (keepers) replace the internet for one question: was this note already paid? Five signatures stop a copy. Without five, the note falls back, for a short time, to a bond that makes a copy costly.
+
+Parts are separate so that one can change without the other: `keeper` and `Certificate` (quorum), `Till::accept_bonded` and the bond in `module` (fallback), `journal` (sign once), `radio` (test transport).
+
+## Protocol
+
+| Step | Where | What |
+|---|---|---|
+| Open | online | Anyone names seven keeper keys, the bond `B` each puts up, the cap `E` on locked value, the fee. No admin afterwards. |
+| Join | online | Each named keeper signs and pays `B`. With seven in office, roster 1 exists. A key sits once in its life. |
+| Lock | online | The owner locks note `N` (value `v`) to one island **and one roster**, with t1 (pay until) and t2 (claim until). Bond `5v` if it shall have a fallback. |
+| Request | island | The till makes `c = H(payee key, fresh random number)` for this one sale. |
+| Pay | island | The payer writes `N -> c` to its journal, then signs `(N, c)`. Once per note, ever. **Signing is paying.** |
+| Vote | island | A keeper checks lock and signature. First `c` for `N`: write to disk, raise the mark, then sign `(N, c, time)`. Same `c` again: same bytes. Another `c`: it returns the first payment, which together with the second is proof of a copy. |
+| Final | island | Five votes of different seats = certificate = `Island-final`. |
+| Fallback | island | Fewer than five, no conflict seen, bond present, under 30 minutes since the lock, payee synced within 24 h: the shop may accept `Bonded`. |
+| Claim | online | Anybody may send `(payment, request, certificate or not)`; money goes only to the payee bound in `c`. |
+| Close | ledger | At t2, see below. |
+
+**Ledger rules**
+1. A valid certificate on an open note is paid at once, whatever other claims exist.
+2. Claims without a certificate wait for t2. One claim gets the note; several share value + bond - penalty equally, each at most `v`.
+3. No claim: value, bond and fee go back to the lock's owner, an address fixed at locking, in exactly the amounts recorded.
+4. Two payments of one note, shown by anybody: penalty `4v` cut at once (insurance, then fire), wallet flagged for good.
+5. Two votes of one keeper for different `c`: bond gone, seat empty. Half is lost, half waits for people his signature harmed. Evidence counts for 17 days after a keeper leaves (longest note life 10 + 7 days), in time, not epochs.
+6. A certificate is checked against the roster in the lock, never today's.
+7. The deadline clock stands still when the chain does (a gap over 10 minutes between blocks does not count).
+8. A new keeper for an empty seat needs five approvals from the last full roster. While a seat is empty no new note can be locked; old notes keep their seven.
+
+**Lost or restored devices never sign twice.** A keeper's key is random, lives only inside its journal and is never backed up: no journal, no key. An older copy of the journal is refused because the number of records is also kept where backups do not reach (TPM counter, "this device only" key store). The same holds for the payer's journal. Rolling back both together (snapshot of a whole virtual machine) is not detected: such machines must not be keepers.
+
+## A stuck note and its way out
+A cheating payer can split the votes 4 to 3; then nobody gets five. An honest payer can be cut off after three votes. Keepers must not change their vote, so the island cannot repair it. Ways out: (a) the same payment again, any time before t1; keepers repeat their votes; (b) online, the payee claims without a certificate and is paid at t2; (c) nobody claims, everything returns at t2. To take a note home early, the payer pays it to himself and collects five votes. There is no other early return, because someone may hold a hidden certificate.
+
+## Model check
+`crates/bhram-island/tests/model.rs`, stateright 0.31, breadth first, **whole space**: one note, 7 seats, 2 bad keepers who sign anything, payments to two shops and to the payer himself or a friend, any order and delay of messages, crashes, any number of lost or replaced keepers, a halt of the chain, claims, certificates and refund in any order. Keepers use no clock in the model at all, which covers every clock error.
+
+Result with all rules: 170,940 states (cheating payer), 2,340 (honest payer), no failure of: at most one `Island-final`; a certificate in time is paid; money conserved; honest payer never fined; with two payments both payees whole; no note stuck.
+
+Counterexamples came first. Each rule switched off alone breaks it; the shortest runs:
+
+| Without the rule | What the checker found |
+|---|---|
+| five signatures (four) | 2 honest + 2 bad sign for each shop: two finals |
+| write before sign | keeper signs for shop 1, crashes, forgets, signs for shop 2 |
+| lost or old disk retires the key | same, after a restore |
+| claims wait for t2 | a friend's bonded claim is paid, then the shop's certificate finds nothing |
+| refund waits for t2 | payer takes the note back while a certificate is on its way |
+| lock on chain, one island | 5 keepers here and 5 there: two finals |
+| fresh number per sale | two tills of one shop ask for the same `c`; one certificate satisfies both |
+| clock stops with the chain | halt across t2; the first block refunds before the waiting certificate |
+| roster of the lock | one of the signers is replaced, the newcomer signs for shop 2 |
+
+**Found in the design itself, not removed:** a cheat takes the note home with a certificate and leaves two shops with bonded copies. The value is gone, so both share one part of the bond and get half. The cheat still loses `3v`. Paying them in full needs a smaller penalty; the penalty is the owner's number.
+
+## With more bad keepers than two
+| Bad | Finals possible for one note | Ledger loses | Shops |
+|---|---|---|---|
+| 0-2 | 1 | 0 | 0 on `Island-final` |
+| 3 | 2 | 0 | up to one extra copy of every live note, `E` in total; slashed bonds return at least `E/2` |
+| 4 | 3 | 0 | up to `2E`, slashed bonds as above |
+| 5+ | no limit | 0 | no limit |
+
+A certificate for payment 1 and one for payment 2 share at least three keepers, all of them then proven cheats. The ledger pays each note once out of its own lock, so it never loses anything, less than the cap allows. Even seven bad keepers cannot take a note: the payer's signature is needed. Three silent keepers, or a jammer, stop `Island-final`; nobody loses money by that. One person can register all seven seats; the app must show who the keepers are.
+
+**What a shop can lose:** its goods if it is not online before t2; its share beyond the bond if it took `Bonded` and there were three or more payments; anything with three or more bad keepers.
+
+**What a payer can lose:** a payee can say "it did not work" after getting the signature and still claim. As with cash handed over, there is no fair exchange without a third party.
+
+## Numbers (proposals unless marked)
+Owner: note up to 25, bond 5 times, penalty 4 times, fallback 30 minutes, wallet age 7 days, sync within 24 h.
+Proposed: keeper bond at least 100; cap at most 3 bonds; t1 up to 7 days, t2 three days later; keeper fee at most 0.5%, paid by the payer when locking, split among the five who signed, returned if no certificate comes; at most 32 claims without a certificate per note.
+
+## Open questions for the owner
+1. The 30 minutes make the fallback useless for whoever locked in the morning. Keep it (safest), or allow longer with a chip?
+2. Must a payee have synced within 24 h for `Island-final` too? Here: no, because the certificate does not depend on it.
+3. Keepers: fee or voluntary?
