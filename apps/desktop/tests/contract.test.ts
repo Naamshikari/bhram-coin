@@ -46,6 +46,14 @@ test("fixed words are the same on both sides", () => {
   assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
 });
 
+test("the drawn life of a note is the network's own", async () => {
+  const { CLAIM_MS, SETTLE_MS } = await import("../ui/src/times.ts");
+  const params = read("../../../crates/bhram-offline/src/params.rs");
+  const hours = (name: string): number => Number(new RegExp(`${name}: (\\d+) \\* HOUR,`).exec(params)?.[1]) * 3_600_000;
+  assert.equal(CLAIM_MS, hours("claim_grace_ms"));
+  assert.equal(SETTLE_MS, hours("settle_ms"));
+});
+
 test("nothing of the old networks, servers or scripts is left", () => {
   const src = new URL("../ui/src/", import.meta.url), all = [api, ...["app", "commands", "desk", "link", "main", "node", "runner", "settings", "view"].map(rust),
     ...readdirSync(src, { recursive: true }).filter((f) => String(f).endsWith(".ts")).map((f) => readFileSync(new URL(String(f), src), "utf8")),

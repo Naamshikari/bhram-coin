@@ -43,12 +43,12 @@ export function programs(ctx: Ctx): Screen {
   let last = "?", lastP = "?";
   const on = ctx.view().ready.programs;
   return {
-    el: h("section", { "aria-label": "Programs" }, head("Programs",
-      "Coins that follow rules written in BHRAM Script. Every computer on the network enforces them; nobody can waive them, not even you."),
-    ...(on ? [h("h2", { class: "top" }, "Your programs"), mine] : [unconnected()]),
+    el: h("section", { "aria-label": "Contracts" }, head("Contracts",
+      "Coins that follow rules written in BHRAM Script. Every computer on the network enforces them; nobody can waive them, not even you.", "programs"),
+    ...(on ? [h("h2", { class: "top" }, "Your contracts"), mine] : [unconnected()]),
     h("h2", null, "Coins with a condition"), locks, bad.el,
     h("div", { class: "actions" }, button("Lock until a date", "plain", lockDialog), button("Find coins locked for you", "quiet", watchDialog)),
-    h("h2", null, "What a program can do"), terms(
+    h("h2", null, "What a contract can do"), terms(
       ["It can", "Hold coins, pay by its rules, make its own tokens and remember its own data. Its rules are public and read the same for everyone."],
       ["It cannot", "Create or copy BHRAM, reach your balance, or change its rules unless it said so from the start, with a waiting time you can see."],
       ["Before you use one", "Read what it says about itself. The network enforces a bad rule as strictly as a good one."])),

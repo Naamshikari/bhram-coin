@@ -20,7 +20,7 @@ export function island(ctx: Ctx): Screen {
   ]);
   let last = "";
   const el = h("section", { "aria-label": "Island" },
-    head("Offline cash", "On an island, seven keepers on the spot confirm each payment. No internet, and no copy gets through."),
+    head("Offline", "On an island, seven keepers on the spot confirm each payment. No internet, and no copy gets through.", "offline"),
     tabs("Ways to pay offline", [["offline", "Two people"], ["island", "Island"]], "island", ctx.go),
     ...(ctx.view().ready.island ? [h("div", { class: "statement" }, marks, line), f.el] : [unconnected()]),
     h("h2", null, "How it works"), terms(

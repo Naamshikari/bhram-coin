@@ -1,5 +1,6 @@
 import { call } from "../api.ts";
 import { h, put, s } from "../dom.ts";
+import { seal } from "../engrave.ts";
 import { type Ctx, type Screen, amountField, button, copy, head, problem } from "../ui.ts";
 import { addressBlock } from "./payments.ts";
 
@@ -25,9 +26,9 @@ export function receive(ctx: Ctx): Screen {
   want.input.addEventListener("input", () => { window.clearTimeout(wait); wait = window.setTimeout(() => void draw(), 200); });
   void draw();
   return {
-    el: h("section", { "aria-label": "Receive" }, head("Receive", "Anyone can pay this address. It is safe to share, but every payment to it is public."),
+    el: h("section", { "aria-label": "Receive" }, head("Receive", "Anyone can pay this address. It is safe to share, but every payment to it is public.", "receive"),
       h("div", { class: "receive" }, code,
-        h("div", null, h("h2", { class: "small" }, "Your address"), addressBlock(address),
+        h("div", null, h("div", { class: "own" }, h("div", null, h("h2", { class: "small" }, "Your address"), addressBlock(address)), h("div", { class: "own-seal" }, seal(address))),
           h("div", { class: "actions" }, button("Copy address", "primary", () => copy(address, "Address copied"))),
           want.el, bad.el,
           h("div", { class: "actions" }, button("Copy payment link", "plain", () => copy(uri, "Payment link copied")))))),

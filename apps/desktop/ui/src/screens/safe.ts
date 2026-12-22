@@ -3,6 +3,7 @@ import { type Act, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
 import { amount, fullDate, short, span, split } from "../format.ts";
 import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnter, problem, terms, unconnected } from "../ui.ts";
+import { door } from "../door.ts";
 import { ask, review } from "./payments.ts";
 
 export function safe(ctx: Ctx): Screen {
@@ -24,16 +25,19 @@ export function safe(ctx: Ctx): Screen {
   const take = button("Take coins out", "plain", () => form("Take coins out", "They arrive after 24 hours. You can stop it at any time before.", ["To", "Leave empty for your own balance."],
     "Start the day", "Every computer with this wallet shows that coins are leaving.", (a, w) => ({ do: "safeout", amount: a, to: w })));
   let last = "?";
+  const wheel = door();
   return {
-    el: h("section", { "aria-label": "Safe" },
-      head("Safe", "For savings. Coins leave only after 24 hours, and until then you can stop them, even if a thief has this computer."),
-      ...(ctx.view().ready.safe ? [h("div", { class: "statement" }, h("h2", { class: "small" }, "In the safe"), h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), back,
-        h("div", { class: "actions" }, put1, take)), list, bad.el] : [unconnected()]),
+    leave: wheel.stop,
+    el: h("section", { class: "wide", "aria-label": "Vault" },
+      head("Vault", "For savings. Coins leave only after 24 hours, and until then you can stop them, even if a thief has this computer.", "safe"),
+      ...(ctx.view().ready.safe ? [h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "In the vault"), h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), back,
+        h("div", { class: "actions" }, put1, take), list, bad.el), wheel.el)] : [unconnected()]),
       h("h2", null, "How it protects you"), terms(
         ["The wait", "The network itself holds the coins for a day. No program, person or stolen key can shorten it."],
-        ["The stop", "One press sends the coins to the recovery address you chose when you filled the safe. It works from any computer with your wallet."],
+        ["The stop", "One press sends the coins to the recovery address you chose when you filled the vault. It works from any computer with your wallet."],
         ["The rule", "The wait helps only if someone looks. BHRAM warns you on this computer whenever coins are leaving."])),
     update(v) {
+      wheel.set(v.safe);
       const s = v.safe, b = s ? split(s.amount) : null;
       text(whole, b ? b.whole : "0"); text(part, b?.part ? `.${b.part}` : "");
       text(back, s ? `Recovery address ${short(s.recovery)}` : ""); show(take, s !== null && s.amount !== "0");
@@ -41,7 +45,7 @@ export function safe(ctx: Ctx): Screen {
       if (key === last) return;
       last = key;
       put(list, s?.leaving.length ? h("ul", { class: "locks" }, ...s.leaving.map((l) => h("li", null,
-        h("div", null, h("strong", null, "Leaving the safe"), h("p", null, `To ${short(l.to)} in ${span(Math.max(60_000, l.readyMs - Date.now()))}, ${fullDate(l.readyMs)}`)),
+        h("div", null, h("strong", null, "Leaving the vault"), h("p", null, `To ${short(l.to)} in ${span(Math.max(60_000, l.readyMs - Date.now()))}, ${fullDate(l.readyMs)}`)),
         h("span", { class: "sum" }, amount(l.amount)),
         ask("Stop it", () => ({ do: "safestop", id: l.id }), "Stop it", "The coins go to the recovery address at once.", bad)))) : h("span"));
     },

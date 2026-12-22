@@ -1,6 +1,7 @@
 // Pieces shared by the screens.
 import type { Settings, View } from "./api.ts";
 import { h, icon, put, text, uid } from "./dom.ts";
+import { medal } from "./emblem.ts";
 
 export type Route =
   | "home" | "send" | "receive" | "history" | "earn" | "validator"
@@ -132,8 +133,10 @@ export function dialog(title: string, build: (close: () => void) => Node[], onCl
   d.querySelector<HTMLElement>("input, .btn.primary")?.focus();
 }
 
-export function head(title: string, lead?: string): HTMLElement {
-  return h("header", { class: "head" }, h("h1", { tabindex: "-1" }, title), lead ? h("p", null, lead) : null);
+/** `part` puts the medal of that part of the app beside its name. */
+export function head(title: string, lead?: string, part?: Route): HTMLElement {
+  const words = [h("h1", { tabindex: "-1" }, title), lead ? h("p", null, lead) : null];
+  return part ? h("header", { class: "head struck" }, medal(part), h("div", null, ...words)) : h("header", { class: "head" }, ...words);
 }
 
 /** Only in builds made while a part is still being connected. Such a build

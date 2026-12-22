@@ -31,7 +31,7 @@ export function earn(ctx: Ctx): Screen {
   ]);
   return {
     el: h("section", { "aria-label": "Stake and earn" },
-      head("Stake and earn", "Set coins aside and keep this computer online. A fifth of each round's new coins is shared among stakers whose computers can prove they hold the network's history."),
+      head("Staking", "Set coins aside and keep this computer online. A fifth of each round's new coins is shared among stakers whose computers can prove they hold the network's history.", "earn"),
       h("h2", { class: "small" }, "Staked"), staked, running,
       h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake",
         "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake",

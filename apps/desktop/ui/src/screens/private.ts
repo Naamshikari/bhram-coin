@@ -23,8 +23,8 @@ export function hidden(ctx: Ctx): Screen {
   const mine = h("div"), why = h("p", { class: "problem free", role: "status" });
   let shown = "?";
   const out = button("Make public", "quiet", () => ask("Make public", "The amount becomes visible to everyone.", "Make public", (_, a) => ({ do: "reveal", amount: a })));
-  const el = h("section", { "aria-label": "Private" },
-    head("Private", "Coins you move here can be paid without showing who paid, who was paid or how much."));
+  const el = h("section", { "aria-label": "Shielded" },
+    head("Shielded", "Coins you move here can be paid without showing who paid, who was paid or how much.", "private"));
   if (on) el.append(h("div", { class: "statement dark" }, h("h2", { class: "small" }, "Private balance"),
     h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), why,
     h("div", { class: "actions" },

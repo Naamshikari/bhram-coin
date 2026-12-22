@@ -1,6 +1,7 @@
 import { call } from "../api.ts";
-import { edge, h, put, show, text } from "../dom.ts";
-import { amount, bytes, count, nodeLine, people, progress, short, when } from "../format.ts";
+import { h, put, show, text } from "../dom.ts";
+import { amount, bytes, count, nodeLine, people, short, when } from "../format.ts";
+import { sky } from "../sky.ts";
 import { type Ctx, type Screen, button, copy, facts, field, head, onEnter, problem, say, toggle } from "../ui.ts";
 
 /** The key is long; its ends and the place are what people compare. */
@@ -9,8 +10,8 @@ const brief = (p: string): string => { const [id = "", at = ""] = p.split("@"); 
 export function node(ctx: Ctx): Screen {
   const n = (): ReturnType<Ctx["view"]>["node"] => ctx.view().node;
   const net = (): ReturnType<Ctx["view"]>["network"] => ctx.view().network;
-  const ring = edge(180, 90, "Progress of checking the network's history");
-  const line = h("p", { class: "ring-line", role: "status" });
+  const map = sky();
+  const line = h("p", { class: "lead", role: "status" });
   const help = toggle("Help run the network",
     "Keeps BHRAM running when the window is closed, answers other computers and earns on your stake. It uses your internet connection and some disk space.",
     n().helping, async (on) => { await call("node_help", { on }); });
@@ -57,14 +58,15 @@ export function node(ctx: Ctx): Screen {
     h("p", { class: "hint" }, "Give this to a friend so their BHRAM can connect to yours. It says nothing about your wallet.")),
   button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
   return {
-    el: h("section", { "aria-label": "Network" }, head("Network",
-      "BHRAM has no central server. This computer checks every block itself and talks to others directly, or through an encrypted relay where a router is in the way."),
-    h("div", { class: "node-top" }, h("div", { class: "ring" }, ring.el, line), mine.el),
+    leave: map.stop,
+    el: h("section", { class: "wide", "aria-label": "Nodes" }, head("Nodes",
+      "BHRAM has no central server. This computer checks every block itself and talks to others directly, or through an encrypted relay where a router is in the way.", "node"),
+    map.el, line, mine.el,
     help.el,
     h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el,
     h("h2", null, "The whole network"), all.el),
     update(v) {
-      ring.set(progress(v.node), v.node.phase);
+      map.set(v.node);
       text(line, v.node.phase === "failed" ? v.node.message ?? "Stopped" : nodeLine(v.node));
       show(invite, !v.node.remote);
       show(share, v.node.address !== null);

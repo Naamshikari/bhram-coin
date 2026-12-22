@@ -60,7 +60,7 @@ export function settings(ctx: Ctx): Screen {
   show(check, configured);
 
   return {
-    el: h("section", { "aria-label": "Settings" }, head("Settings"),
+    el: h("section", { "aria-label": "Settings" }, head("Settings", undefined, "settings"),
       h("h2", null, "Wallet"),
       line("Password", "Protects the wallet file on this computer.", button("Change", "plain", passwordDialog)),
       line("24 words", "The only way to bring this wallet back.", button("Show", "plain", revealDialog)),

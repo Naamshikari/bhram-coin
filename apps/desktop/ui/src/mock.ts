@@ -3,9 +3,12 @@
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
 import type { Act, Commands, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
 
+import { NETWORK, PAYMENT } from "./recorded.ts";
+
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
 const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
+const SHOP = "bhr1m2ytd6kq0e7xw4gc9rz5hv8pn3sjulaf6wk2d0y4e8xq7mtzr5c3h9vnspg";
 const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
 const now = Date.now(), min = 60_000;
@@ -19,7 +22,7 @@ const view: View = {
   balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
   payments: q.get("pays") ? [
     pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
-    pay({ kind: "received", amount: "125500000", timeMs: now - 42 * min }),
+    pay({ kind: "received", amount: "125500000", other: SHOP, timeMs: now - 42 * min }),
     pay({ kind: "sent", amount: "300000000", state: "refused", height: null, timeMs: now - 3 * 60 * min, reason: "The network refused it because these coins were already spent from another computer." }),
     pay({ kind: "reward", amount: "4181250", other: "", timeMs: now - 26 * 60 * min }),
     pay({ kind: "staked", amount: "1000000000", other: "", timeMs: now - 3 * 1440 * min }),
@@ -27,9 +30,9 @@ const view: View = {
   ] : [],
   node: {
     phase: state as View["node"]["phase"], helping: q.get("help") !== "0",
-    peers: state === "synced" ? 8 : state === "syncing" ? 3 : 0, height: state === "syncing" ? 30_934 : 48_211,
+    peers: state === "synced" ? (all ? 6 : 8) : state === "syncing" ? 3 : 0, height: state === "syncing" ? 30_934 : 48_211,
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
-    lastBlockMs: now - 2000, version: "0.2.0",
+    lastBlockMs: now - Number(q.get("ago") ?? 2) * 1000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
     address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
   },
@@ -46,8 +49,8 @@ const view: View = {
   hidden: all ? { balance: "812250000", address: "bhrp1" + "x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u".repeat(42), problem: null } : null,
   offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
     { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
-    { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 216 * min, settlesMs: null, contested: false },
-    { id: "o3", amount: "5000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 290 * min, contested: false },
+    { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 520 * min, settlesMs: null, contested: false },
+    { id: "o3", amount: "5000000", role: "received", state: "settling", with: SHOP, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 210 * min, contested: false },
     { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
   island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
   safe: all ? { amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ id: "s1", amount: "250000000", to: ADDRESS, readyMs: now + 19 * 60 * min }] } : null,
@@ -71,6 +74,7 @@ const view: View = {
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
 
+const heard: [string, (e: { payload: unknown }) => void][] = [];
 const listeners: ((e: { payload: unknown }) => void)[] = [];
 const push = (): void => listeners.forEach((f) => f({ payload: structuredClone(view) }));
 const micro = (t: string): bigint => {
@@ -78,14 +82,43 @@ const micro = (t: string): bigint => {
   if (!m) throw new Error("Type an amount, for example 12.5.");
   return BigInt(m[1] ?? "0") * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0") || "0");
 };
+const steps = new Map<string, unknown[]>();
+/** The recorded run, moved to now. Block numbers continue from the view's. */
+const BASE = 48_210;
+const tell = (name: string, payload: unknown): void => heard.filter(([n]) => n === name).forEach(([, f]) => f({ payload: structuredClone(payload) }));
+const play = (id: string, upTo: number): void => {
+  const t0 = Date.now(), list: unknown[] = [];
+  steps.set(id, list);
+  for (const x of PAYMENT) if (x.ms <= upTo) setTimeout(() => {
+    const step = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) };
+    list.push(step); tell("step", { payment: id, step });
+  }, x.ms);
+};
+const network: unknown[] = [];
+const run = (): void => {
+  // Begins just before the second block, so that one arrives while you look.
+  const lead = Number(q.get("lead") ?? 5000), t0 = Date.now() - lead;
+  // Later in the recording computers were stopped on purpose; ?until=60000 shows that too.
+  for (const x of NETWORK) {
+    if (x.ms > Number(q.get("until") ?? 20_000)) break;
+    const pulse = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) };
+    const go = (): void => {
+      network.push(pulse); tell("pulse", pulse);
+      if (pulse.what === "block") { view.node.height = pulse.height; view.node.target = pulse.height; view.node.lastBlockMs = pulse.ms; push(); }
+      else if (network.length > 6) { view.node.peers += pulse.what === "joined" ? 1 : -1; push(); }
+    };
+    if (x.ms <= lead) go(); else setTimeout(go, x.ms - lead);
+  }
+};
 const track = (p: Payment): Payment => {
   view.payments = [p, ...view.payments];
-  const end = q.get("end") ?? "final";
+  const end = q.get("end") ?? "final", known = q.get("steps") !== "0" && end !== "refused", upTo = Number(q.get("upto") ?? (end === "pending" ? 1500 : Infinity));
+  if (known) play(p.id, upTo);
   if (end !== "pending") setTimeout(() => {
-    p.state = end as Payment["state"];
+    p.state = end as Payment["state"]; p.timeMs = Date.now();
     if (end === "refused") p.reason = "The network refused it because these coins were already spent from another computer.";
     push();
-  }, 900);
+  }, known ? 2147 : 900);
   push();
   return structuredClone(p);
 };
@@ -134,6 +167,7 @@ const step = (text: string): OfflineStep => {
   if (text.includes("receipt")) return { ...base, step: "delivered" };
   throw new Error("This is not a message for this payment. Copy all of it and try again.");
 };
+if (all && state === "synced" && q.get("steps") !== "0") run();
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
   settings_save: (a) => (settings = { ...settings, ...a.change }),
@@ -182,7 +216,9 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => {
     await new Promise((r) => setTimeout(r, 40));
+    if (cmd === "live_steps") return structuredClone(steps.get((args as { payment: string }).payment) ?? []);
+    if (cmd === "live_pulse") return structuredClone(network);
     return structuredClone((commands[cmd as keyof Commands] as (a: unknown) => unknown)(args ?? {}));
   } },
-  event: { listen: async (_n, fn) => { listeners.push(fn); return () => undefined; } },
+  event: { listen: async (n, fn) => { if (n === "view") listeners.push(fn); else heard.push([n, fn]); return () => { const i = heard.findIndex(([, f]) => f === fn); if (i >= 0) heard.splice(i, 1); }; } },
 };

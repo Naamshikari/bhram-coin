@@ -7,7 +7,7 @@ import { review } from "./payments.ts";
 
 export function zones(ctx: Ctx): Screen {
   const el = h("section", { "aria-label": "Zones" },
-    head("Zones", "Smaller networks for one place or purpose, protected by the main network's bonds. Coins move between them; no new ones are made."));
+    head("Zones", "Smaller networks for one place or purpose, protected by the main network's bonds. Coins move between them; no new ones are made.", "zones"));
   const limits = terms(
     ["Backed", "Every coin in a zone is locked on the main network. A zone can never hand out more than its reserve."],
     ["Moving", "A coin is destroyed where it leaves and made where it arrives, with a certificate in between. If one side is slow the move waits; it is never lost or counted twice."],

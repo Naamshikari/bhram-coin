@@ -1,6 +1,7 @@
 import { type View, call } from "../api.ts";
-import { edge, h, put, show, text } from "../dom.ts";
-import { amount, nodeLine, progress, split } from "../format.ts";
+import { h, put, show, text } from "../dom.ts";
+import { amount, split } from "../format.ts";
+import { dial } from "../dial.ts";
 import { type Ctx, type Screen, button, problem } from "../ui.ts";
 import { list } from "./payments.ts";
 
@@ -9,8 +10,7 @@ export function home(ctx: Ctx): Screen {
   const unit = h("span", { class: "unit" }, "BHRAM");
   const sum = h("p", { class: "balance" }, whole, part, unit);
   const held = h("p", { class: "under" });
-  const ring = edge(240, 96, "Progress of checking the network's history");
-  const line = h("p", { class: "coin-line" });
+  const face = dial();
   const notice = h("div", { class: "notice", role: "status" });
   const bad = problem();
   const test = button("Get first coins", "plain", async () => { await call("faucet", {}); }, bad, "Asking");
@@ -19,16 +19,16 @@ export function home(ctx: Ctx): Screen {
   const pays = list(nothing);
   const all = button("See all", "quiet", () => ctx.go("history"));
 
-  const el = h("section", { "aria-label": "Home" },
+  const el = h("section", { class: "wide", "aria-label": "Core" },
     h("div", { class: "hero" },
-      h("div", null, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held,
+      h("div", { class: "home-money" }, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held,
         h("div", { class: "actions" },
           button("Send", "primary", () => ctx.go("send")),
           button("Receive", "plain", () => ctx.go("receive")))),
-      h("div", { class: "coin" }, ring.el, h("img", { src: "coin.webp", alt: "" }), line)),
-    notice,
-    h("div", { class: "title-row" }, h("h2", null, "Recent payments"), all),
-    pays.el);
+      face.el),
+    h("div", { class: "home-list" }, notice,
+        h("div", { class: "title-row" }, h("h2", null, "Recent payments"), all),
+        pays.el));
 
   let noticeKey = "";
   const setNotice = (v: View): void => {
@@ -54,14 +54,14 @@ export function home(ctx: Ctx): Screen {
 
   return {
     el,
+    leave: face.stop,
     update(v) {
       const b = v.balance ? split(v.balance.spendable) : null;
       text(whole, b ? b.whole : "Not checked yet");
       sum.classList.toggle("none", !b); sum.classList.toggle("long", (b?.whole.length ?? 0) > 6); show(unit, b !== null);
       text(part, b?.part ? `.${b.part}` : "");
       text(held, v.balance && v.balance.held !== "0" ? `${amount(v.balance.held)} held by payments waiting for approval` : "");
-      ring.set(progress(v.node), v.node.phase);
-      text(line, nodeLine(v.node));
+      face.set(v.node);
       setNotice(v);
       show(test, v.faucet && v.node.phase === "synced");
       pays.set(v.payments.slice(0, 6));
