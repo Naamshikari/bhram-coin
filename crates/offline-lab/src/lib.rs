@@ -6,6 +6,7 @@
 //! model: radio (a link exists or not, by distance), people, prices. No
 //! signature is made; "only the payer can order" is taken as given.
 
+pub mod attack;
 pub mod law;
 pub mod rng;
 pub mod settle;
