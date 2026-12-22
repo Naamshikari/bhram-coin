@@ -7,7 +7,10 @@ use bhram_core::*;
 const NET: GenesisHash = GenesisHash([7; 32]);
 
 fn key(n: u8) -> KeyPair {
-    KeyPair::from_seed(&[n; 32]).unwrap()
+    KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap()
+}
+fn val(n: u8) -> KeyPair {
+    KeyPair::from_seed(&[n; 32], KeyRole::Validator).unwrap()
 }
 fn amt(m: u64) -> Amount {
     Amount::from_micro(m).unwrap()
@@ -89,7 +92,7 @@ fn both_signature_halves_are_needed() {
     let tx = transfer();
     let len = tx.to_bytes().len();
     // The signature is the last thing encoded: 64 bytes, then ML-DSA.
-    for from_end in [HybridSig::BYTES, HybridSig::BYTES - 63, 3309, 1] {
+    for from_end in [HybridSig::WALLET_BYTES - 1, 4627 + 1, 4627, 1] {
         let mut bytes = tx.to_bytes();
         bytes[len - from_end] ^= 1;
         let bad = Tx::from_bytes(&bytes).unwrap();
@@ -103,7 +106,12 @@ fn both_signature_halves_are_needed() {
 #[test]
 fn a_half_cannot_be_reused_with_another_partner_key() {
     let (a, b) = (key(1), key(2));
-    let mixed = PublicKeys::new(a.public().ed25519(), b.public().ml_dsa()).unwrap();
+    let mixed = PublicKeys::wallet(
+        a.public().ed25519(),
+        b.public().ml_dsa().try_into().unwrap(),
+        *a.public().backup().unwrap(),
+    )
+    .unwrap();
     let d = [3; 32];
     let sig = a.sign(SigPurpose::Transaction, &d).unwrap();
     a.public()
@@ -139,7 +147,8 @@ fn a_signature_is_only_valid_for_its_purpose() {
 
 #[test]
 fn weak_and_non_canonical_ed25519_keys_are_refused() {
-    let ml = *key(1).public().ml_dsa();
+    let (ml, backup) = ([7; 2592], Hash32([1; 32]));
+    let ml65 = [7; 1952];
     let mut identity = [0u8; 32];
     identity[0] = 1;
     // Order 4 point, order 2 point, y = p (0) and y = p+1 (1) written
@@ -155,13 +164,14 @@ fn weak_and_non_canonical_ed25519_keys_are_refused() {
     p3[0] = 0xf0;
     let mut three = [0u8; 32];
     three[0] = 3;
-    assert!(PublicKeys::new(&three, &ml).is_ok());
+    assert!(PublicKeys::wallet(&three, &ml, backup).is_ok());
     for bad in [identity, [0; 32], order2, p, p1, p3, [2; 32]] {
         assert_eq!(
-            PublicKeys::new(&bad, &ml),
+            PublicKeys::wallet(&bad, &ml, backup),
             Err(CoreError::BadPublicKey),
             "{bad:02x?}"
         );
+        assert!(PublicKeys::validator(&bad, &ml65).is_err());
     }
 }
 
@@ -177,8 +187,8 @@ fn an_ed25519_signature_with_s_plus_l_is_refused() {
     let mut bytes = sig.to_bytes();
     let mut carry = 0u16;
     for i in 0..32 {
-        let t = u16::from(bytes[32 + i]) + u16::from(L[i]) + carry;
-        bytes[32 + i] = t as u8;
+        let t = u16::from(bytes[33 + i]) + u16::from(L[i]) + carry;
+        bytes[33 + i] = t as u8;
         carry = t >> 8;
     }
     let twin = HybridSig::from_bytes(&bytes).unwrap();
@@ -233,7 +243,7 @@ fn signer_list_rules() {
 
 #[test]
 fn payload_signers_are_required() {
-    let (owner, val) = (key(1), key(5));
+    let (owner, val) = (key(1), val(5));
     let mut tx = Tx::new(
         NET,
         Payload::Bond {
@@ -305,7 +315,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (10..32).chain(64..=255u8) {
+    for k in (12..32).chain(64..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -475,7 +485,7 @@ fn locks_nobody_could_spend_are_refused() {
 
 #[test]
 fn votes_and_evidence() {
-    let k = key(1);
+    let k = val(1);
     let (b1, b2) = (BlockHash([1; 32]), BlockHash([2; 32]));
     let vote = |kind, round, block, pol| Vote::sign(&k, &NET, kind, 5, round, block, pol);
     let a = vote(VoteKind::Precommit, 0, Some(b1), None).unwrap();
@@ -507,7 +517,7 @@ fn votes_and_evidence() {
 
 #[test]
 fn commits_count_each_validator_once() {
-    let keys: Vec<KeyPair> = (1..=4).map(key).collect();
+    let keys: Vec<KeyPair> = (1..=4).map(val).collect();
     let b = BlockHash([1; 32]);
     let v = |k: &KeyPair| Vote::sign(k, &NET, VoteKind::Precommit, 5, 1, Some(b), None).unwrap();
     let commit = Commit::from_votes(5, 1, b, keys.iter().map(v)).unwrap();
@@ -533,15 +543,17 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         height: 1,
         parent: BlockHash::ZERO,
         time_ms: 1,
-        proposer: key(1).commit(),
+        proposer: val(1).commit(),
         body: Block::body_hash(&None, &txs),
+        tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
-        lottery: key(1).lottery_prove(&[0; 32]).unwrap(),
+        lottery: val(1).lottery_prove(&[0; 32]).unwrap(),
+        outside: None,
     };
     let block = Block {
         header,
-        last_commit: None,
+        parent_commit: None,
         txs,
     };
     assert_eq!(Block::from_bytes(&block.to_bytes()).unwrap(), block);
@@ -763,7 +775,7 @@ fn duty_answers_are_bounded() {
 
 #[test]
 fn evidence_has_one_form() {
-    let k = key(1);
+    let k = val(1);
     let vote = |b| Vote::sign(&k, &NET, VoteKind::Prevote, 5, 0, b, None).unwrap();
     let (a, b) = (
         vote(Some(BlockHash([1; 32]))),
