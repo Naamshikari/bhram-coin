@@ -240,3 +240,63 @@ fn a_part_can_be_passed_on() {
     assert!(covered_steps > 5_000 && cheats > 5_000 && longest >= 4);
     println!("{covered_steps} covered steps, {cheats} cheats, longest way {longest}");
 }
+
+/// Claims 9 and 10 in the simulated places: planted shops that every
+/// victim hears. `raid` itself stops if more is sold than they allow.
+/// With a drawn circle a tenth of the shops is not enough for a copy.
+#[test]
+fn planted_shops_stay_within_the_bounds() {
+    for (kind, radio, drawn, tenth) in [
+        (Kind::Village, PHONES, 0, 1),
+        (Kind::Market, PHONES, 0, 1),
+        (Kind::Market, PHONES, 100, 10),
+        (Kind::City, WIFI, 0, 1),
+        (Kind::City, WIFI, 36, 3),
+    ] {
+        let set = Setup {
+            bond: 100.0,
+            home_too: true,
+            least: 5,
+            drawn,
+            ..Setup::new(kind, radio)
+        };
+        for liars in [0, tenth, 4, 8, 11] {
+            let g = Gang {
+                people: 10,
+                liars,
+                mute_warnings: true,
+                hours: set.hours,
+                planted: true,
+            };
+            let (_, worst) = raids(set, Rule::Echo(0), &g, 6);
+            assert!(worst.bound.is_finite());
+            if liars <= tenth {
+                assert!(worst.net < 1e-9, "{kind:?} {drawn} {liars}: {worst:?}");
+            }
+        }
+    }
+}
+
+/// The drawn circle must not cost honest people anything.
+#[test]
+fn a_drawn_circle_helps_the_city() {
+    let set = Setup {
+        bond: 100.0,
+        deposits: false,
+        home_too: true,
+        least: 5,
+        ..Setup::new(Kind::City, WIFI)
+    };
+    let run = |set| {
+        let mut sum = Tally::default();
+        for seed in 0..3 {
+            day(set, 400, &mut Rng(seed))
+                .iter()
+                .for_each(|x| sum.add(x));
+        }
+        sum.share(sum.ok())
+    };
+    let (own, drawn) = (run(set), run(Setup { drawn: 36, ..set }));
+    println!("circles of neighbours {own:.0}%, drawn {drawn:.0}%");
+    assert!(drawn >= own && drawn >= 60.0);
+}
