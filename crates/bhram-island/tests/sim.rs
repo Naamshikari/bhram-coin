@@ -8,7 +8,8 @@ mod common;
 use bhram_core::{Decode, Encode, Hash32, OwnerCommit};
 use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::module::*;
-use bhram_island::payee::{Status, Till};
+use bhram_island::payee::{Rank, Status, Till};
+use bhram_island::params::QUORUM;
 use bhram_island::payer::Purse;
 use bhram_island::radio::{Air, Link, Rng};
 use bhram_island::*;
@@ -35,7 +36,7 @@ struct Setup {
     storm: bool,
     /// Bytes the payer must add for keepers who do not know the lock.
     proof: usize,
-    /// Till asks again after this.
+    /// Till asks again this long after the air is free.
     retry_us: u64,
 }
 #[derive(Default, Debug, Clone)]
@@ -76,6 +77,10 @@ struct Device {
 }
 struct Sale {
     till: Till,
+    /// Asked in the last round.
+    asked: Vec<u8>,
+    /// Bit per keeper: got the lock's proof already.
+    told: u8,
     phone: usize,
     /// For the honest: when the payer pressed pay.
     from_us: u64,
@@ -156,6 +161,7 @@ fn run(s: &Setup, seed: u64) -> Report {
         })
         .collect();
 
+    let mut rank: Vec<Rank> = vec![Rank::default(); TILLS];
     let mut events: BTreeMap<(u64, u64), Ev> = BTreeMap::new();
     let mut n = 0u64;
     let mut at = |events: &mut BTreeMap<(u64, u64), Ev>, t: u64, e: Ev| {
@@ -252,7 +258,9 @@ fn run(s: &Setup, seed: u64) -> Report {
                 }
                 m => {
                     let x = &mut pays[pi].sales[ti];
-                    let _ = x.till.hear(&Toy, m, wall(0));
+                    if x.till.hear(&Toy, m, wall(0)).is_ok() {
+                        rank[x.phone - 7].answered(d.from as u8);
+                    }
                     match x.till.status() {
                         Status::IslandFinal { .. } if x.done_us.is_none() => {
                             x.done_us = Some(now + 5 * TILL_US);
@@ -276,6 +284,8 @@ fn run(s: &Setup, seed: u64) -> Report {
                     let payee = OwnerCommit([100 + (phone - 7) as u8; 32]);
                     pays[i].sales.push(Sale {
                         till: Till::new(G, payee, number),
+                        asked: vec![],
+                        told: 0,
                         phone,
                         from_us: now,
                         done_us: None,
@@ -308,37 +318,53 @@ fn run(s: &Setup, seed: u64) -> Report {
                 let m = Message::Ask { spend: Box::new(spend), proof: vec![0; s.proof] };
                 let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
                 air.send(now, 7 + TILLS + who, &[pays[i].sales[j].phone], &bytes);
-                at(&mut events, now + s.retry_us, Ev::Spend(i, j));
+                let wait = air.free_at(7 + TILLS + who).max(now) + s.retry_us;
+                at(&mut events, wait, Ev::Spend(i, j));
             }
-            // The till asks every keeper that has not voted, one by one.
+            // The till asks as many keepers as it needs, the reliable
+            // ones first, and after a while the others.
             Ev::Ask(i, j, tries) => {
                 let x = &mut pays[i].sales[j];
-                let votes = match x.till.status() {
-                    Status::Waiting { votes } => votes,
-                    _ => continue,
+                let Status::Waiting { votes } = x.till.status() else {
+                    continue;
                 };
                 if now > x.from_us + 60 * SEC {
                     // Enough waiting: the bond, if the time allows it.
                     x.bonded = x.till.accept_bonded(&p, wall(0), base).is_ok();
-                    let _ = votes;
                     continue;
                 }
-                let m = Message::Ask {
-                    spend: Box::new(x.till.payment().unwrap().clone()),
-                    // Only the first time; keepers remember locks.
-                    proof: vec![0; if tries == 0 { s.proof } else { 0 }],
-                };
+                let free = air.free_at(x.phone);
+                if free > now + s.retry_us / 4 {
+                    // Others are talking. Asking now would only queue.
+                    at(&mut events, free, Ev::Ask(i, j, tries));
+                    continue;
+                }
+                let mut missing = x.till.missing();
+                for q in &x.asked {
+                    if missing.contains(q) {
+                        rank[x.phone - 7].silent(*q);
+                    }
+                }
+                for a in (1..missing.len()).rev() {
+                    missing.swap(a, r.below(a as u64 + 1) as usize);
+                }
+                let need = if tries % 2 == 0 { QUORUM - votes } else { missing.len() };
+                x.asked = rank[x.phone - 7].next(&missing, need);
                 let sale = (i * 2 + j) as u32;
-                let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
                 let phone = x.phone;
-                let mut order: Vec<usize> = x.till.missing().iter().map(|s| usize::from(*s)).collect();
-                for a in (1..order.len()).rev() {
-                    order.swap(a, r.below(a as u64 + 1) as usize);
+                let spend = x.till.payment().unwrap().clone();
+                for q in x.asked.clone() {
+                    let m = Message::Ask {
+                        spend: Box::new(spend.clone()),
+                        // Only the first time; keepers remember locks.
+                        proof: vec![0; if x.told & 1 << q == 0 { s.proof } else { 0 }],
+                    };
+                    x.told |= 1 << q;
+                    let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
+                    air.send(now, phone, &[usize::from(q)], &bytes);
                 }
-                for q in order {
-                    air.send(now, phone, &[q], &bytes);
-                }
-                at(&mut events, now + s.retry_us + r.below(s.retry_us), Ev::Ask(i, j, tries + 1));
+                let wait = air.free_at(phone).max(now) + s.retry_us;
+                at(&mut events, wait, Ev::Ask(i, j, tries + 1));
             }
             Ev::Reply { keeper, life, to, sale, m } => {
                 // Whatever was not sent when the power went is gone.
@@ -517,11 +543,11 @@ const WIFI: Setup = Setup {
     cheats: 100,
     storm: false,
     proof: 0,
-    retry_us: 400 * MS,
+    retry_us: 100 * MS,
 };
 const BLE: Setup = Setup {
     link: Link::BLE,
-    retry_us: 1_500 * MS,
+    retry_us: 300 * MS,
     ..WIFI
 };
 
@@ -560,9 +586,20 @@ fn ninety_five_percent_within_two_seconds() {
     }
 }
 
+/// The same criterion read literally: 95% within 2 s also with crashes,
+/// splits and jamming. It fails; see docs/ISLAND.md. Kept as written.
+#[test]
+#[ignore = "FAILS: about 65% within 2 s in the storm"]
+fn ninety_five_percent_within_two_seconds_in_the_storm() {
+    let s = Setup { storm: true, cheats: 300, every_us: 1_500 * MS, ..WIFI };
+    let r = all("storm, Wi-Fi", &s, seeds(3));
+    assert!(r.in_two_s * 100 >= r.honest * 95, "KILLED: under 95% within 2 s");
+}
+
 /// The simulator can see a double final: with three bad keepers it does.
 #[test]
 fn three_bad_keepers_show_up() {
-    let r = all("three bad, Wi-Fi", &Setup { bad: 3, cheats: 300, ..WIFI }, 1);
+    let s = Setup { bad: 3, cheats: 500, storm: true, ..WIFI };
+    let r = all("three bad, storm, Wi-Fi", &s, 3);
     assert!(r.double > 0);
 }

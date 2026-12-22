@@ -20,6 +20,34 @@ pub enum Status {
     Copy,
 }
 
+/// Which keepers to ask first. A till remembers who answered lately, so
+/// that dead and silent keepers do not cost air time on every sale. Only
+/// about speed: whoever is asked, five valid votes are needed.
+#[derive(Debug, Clone, Default)]
+pub struct Rank([u8; KEEPERS]);
+impl Rank {
+    /// A valid vote or a conflict came.
+    pub fn answered(&mut self, seat: u8) {
+        if let Some(s) = self.0.get_mut(usize::from(seat)) {
+            *s = 0;
+        }
+    }
+    /// Asked, and nothing useful came in time.
+    pub fn silent(&mut self, seat: u8) {
+        if let Some(s) = self.0.get_mut(usize::from(seat)) {
+            *s = s.saturating_add(1).min(8);
+        }
+    }
+    /// Of `missing`, those to ask now: as many as votes are `needed`,
+    /// the most reliable first, in the caller's order among equals.
+    pub fn next(&self, missing: &[u8], needed: usize) -> Vec<u8> {
+        let mut m = missing.to_vec();
+        m.sort_by_key(|s| self.0.get(usize::from(*s)).copied().unwrap_or(u8::MAX));
+        m.truncate(needed);
+        m
+    }
+}
+
 pub struct Till {
     genesis: GenesisHash,
     request: Request,

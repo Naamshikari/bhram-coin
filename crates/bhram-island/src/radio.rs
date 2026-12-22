@@ -191,6 +191,12 @@ impl Air {
         }
     }
 
+    /// When the air around this phone is free again. A phone knows this
+    /// of its own waiting messages and hears it from the others.
+    pub fn free_at(&self, phone: usize) -> u64 {
+        let g = self.group(phone).unwrap_or(0);
+        self.busy_until.get(&g).copied().unwrap_or(0)
+    }
     pub fn next_at(&self) -> Option<u64> {
         self.queue.keys().next().map(|k| k.0)
     }
