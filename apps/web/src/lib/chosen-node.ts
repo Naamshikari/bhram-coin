@@ -9,3 +9,5 @@ export function saveNode(url: string | null): void {
 }
 /** Saved choice, else the project's first public node, else none. */
 export const startNode = (): string | null => savedNode() ?? __PUBLIC_NODES__[0] ?? null;
+/** A node on this computer answers only web addresses its owner allowed. */
+export const localHelp = (): string => `Is the BHRAM app or node running here? It must also allow this website: add ${location.origin} to the web addresses it accepts.`;

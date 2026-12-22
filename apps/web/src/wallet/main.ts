@@ -1,6 +1,6 @@
 // The web wallet's screens. Thin: every decision comes from the worker.
 import { watchUpdates } from "../site/site.ts";
-import { LOCAL_NODE, saveNode, savedNode, startNode } from "../lib/chosen-node.ts";
+import { LOCAL_NODE, localHelp, saveNode, savedNode, startNode } from "../lib/chosen-node.ts";
 import { byId, h, put, svg, uid, type Child } from "../lib/dom.ts";
 import { amount, count, groups, short, when, type Micro } from "../lib/format.ts";
 import { NodeClient, NodeError, nodeUrl } from "../lib/rpc.ts";
@@ -149,7 +149,7 @@ function purse(title: string, ...kids: Child[]): void {
 
 interface Line { id: string; title: string; sum: string; state: string; when: number | null; who: string }
 const KIND: Record<string, [string, string]> = { transfer: ["Sent", "Received"], faucet: ["Test coins", "Test coins"], stake: ["Staked", "Staked"], unstake: ["Unstaked", "Unstaked"], bond: ["Bond posted", "Bond posted"], withdraw: ["Bond returned", "Bond returned"], duty_answer: ["Node check", "Reward"] };
-const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", combine: "Combining notes", cancel: "Cancelling" };
+const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Test coins", combine: "Combining notes", cancel: "Cancelling" };
 function lines(): Line[] {
   const open = payments.filter((p) => p.state !== "final").map((p): Line => ({ id: p.id, title: p.state === "refused" ? "Did not happen" : DOING[p.action.do], sum: "amount" in p.action ? amount(p.action.amount) : "", state: p.state, when: p.created_ms, who: p.action.do === "send" ? short(p.action.to) : "" }));
   const done = facts.map((f): Line => { const out = f.sent !== "0", k = KIND[f.kind]; return { id: f.id, title: k ? k[out ? 0 : 1] : "Entry", sum: f.kind === "transfer" ? `${out ? "−" : "+"}${amount(out ? f.sent : f.received)}` : amount(out ? f.sent : f.received), state: "final", when: f.time_ms, who: f.kind === "transfer" && f.with[0] ? short(f.with[0]) : "" }; });
@@ -188,7 +188,7 @@ function detail(id: string): void {
   const draw = (): void => {
     const p = payments.find((x) => x.id === id), f = facts.find((x) => x.id === id);
     const state = f ? "final" : p?.state ?? "pending";
-    const what = { pending: "Sent, with no final answer yet. The wallet keeps repeating the same signed payment. It can only count once, so do not pay again.", final: "In a block that enough validators signed. It cannot be taken back.", refused: "The same coins were used by another final payment, so this one can never happen. It did not cost you anything." }[state];
+    const what = { pending: "Sent, with no final answer yet. The wallet keeps repeating the same signed payment. It can only count once, so do not pay again.", final: "In a block that enough validators signed. It cannot be taken back.", refused: "This payment can never happen: its coins went into another final payment, or its time ran out before a block took it. It cost no fee." }[state];
     const sum = f ? (f.sent !== "0" ? f.sent : f.received) : p && "amount" in p.action ? p.action.amount : null, to = f?.with[0] ?? (p?.action.do === "send" ? p.action.to : null);
     put(box, h("p", { class: "lede" }, what), p?.node_said && state === "pending" ? h("p", { class: "warn after" }, `The node said: ${p.node_said}`) : null,
       h("dl", { class: "pairs after" }, ...([["Amount", sum === null ? null : amount(sum)], ["Fee", amount(f?.fee ?? p?.fee ?? null)], [f && f.received !== "0" ? "From" : "To", to], ["Block", f ? count(f.height) : null], ["Time", f ? new Date(f.time_ms).toLocaleString() : p ? new Date(p.created_ms).toLocaleString() : null], ["Payment number", h("code", null, id)]] as [string, Child][]).filter(([, v]) => v).map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v)))),
@@ -215,7 +215,7 @@ function send(prefill?: { to: string; amount: Micro | null }): void {
   }, sum, null, "Preparing…")));
 }
 
-const TITLE: Record<Action["do"], [string, string]> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"] };
+const TITLE: Record<Action["do"], [string, string]> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], faucet: ["Get test coins", "Get them"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"] };
 async function review(action: Action, edit: () => void = () => go("home")): Promise<void> {
   let p: Preview;
   try { p = await call("prepare", action); } catch (e) { if (action.do === "cancel") { screen(h("div", { class: "narrow" }, back(() => go("home")), h("h1", null, "Not possible"), lede(words(e)))); return; } throw e; }
@@ -295,7 +295,7 @@ function chooseNode(): void {
     saveNode(url); node = url; synced = false; nodeSays = ""; await call("set_node", url); go("home"); void refresh();
   };
   screen(h("div", { class: "narrow" }, back(() => go(tab)), h("h1", null, "Choose a node"), lede("The wallet asks one node about your coins and hands your payments to it."),
-    form("Use this node", [u.row], () => use(u.input.value), u, h("button", { type: "button", class: "quiet", onclick: () => void use(LOCAL_NODE).catch((e: unknown) => u.bad(`${words(e)} Is the BHRAM app or node running here?`)) }, "Use the node on this computer"), "Asking the node…")));
+    form("Use this node", [u.row], () => use(u.input.value), u, h("button", { type: "button", class: "quiet", onclick: () => void use(LOCAL_NODE).catch((e: unknown) => u.bad(`${words(e)} ${localHelp()}`)) }, "Use the node on this computer"), "Asking the node…")));
 }
 
 // ---- keeping up ----

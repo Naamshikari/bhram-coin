@@ -267,3 +267,5 @@ a.row:hover b, button.row:hover b { text-decoration: underline; text-decoration-
 .gap { margin-top: 48px; }
 .after { margin-top: 24px; }
 .split h2.gap { margin-top: 52px; }
+.nb { white-space: nowrap; }
+input { text-overflow: ellipsis; }

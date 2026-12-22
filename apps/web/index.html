@@ -33,13 +33,13 @@
   <section class="band" aria-labelledby="settle">
     <h2 id="settle">A payment is final, or it has not happened</h2>
     <div>
-      <p class="big">Validators vote on every block. With seven of them, five must agree. From that moment nobody can take the payment back, not even them.</p>
+      <p class="big">Validators vote on every block, and more than two thirds must agree. With seven equal ones, that is five. From that moment nobody can take the payment back, not even them.</p>
       <div class="votes" id="votes" role="img" aria-label="Seven validators, five have voted yes: enough for a final payment."><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i class="yes"></i><i></i><i></i></div>
       <dl class="states">
         <div><dt>Draft</dt><dd>You are still looking at it. Nothing has been sent.</dd></div>
         <div><dt>Pending</dt><dd>Sent, no answer yet. The wallet repeats the same signed payment, so waiting can never make you pay twice.</dd></div>
         <div><dt>Final</dt><dd>Enough validators signed. It is done.</dd></div>
-        <div><dt>Refused</dt><dd>The network said no and says why. Your coins did not move.</dd></div>
+        <div><dt>Refused</dt><dd>It can no longer happen, because its coins went into another payment or its time ran out.</dd></div>
       </dl>
     </div>
   </section>

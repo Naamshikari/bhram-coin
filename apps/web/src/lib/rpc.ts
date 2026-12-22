@@ -1,5 +1,5 @@
 // Talking to a node, and never believing its answers have the right shape.
-// Field names follow docs/V2.md. Every value is checked; what is missing or
+// Field names are those of crates/bhram-rpc. Every value is checked; what is missing or
 // wrong becomes null and is shown as "not reported".
 import { isMicro, type Micro } from "./format.ts";
 
@@ -10,11 +10,15 @@ export class NodeError extends Error {
   constructor(code: string, message: string, answered: boolean) { super(message); this.code = code; this.answered = answered; }
 }
 
-export interface Status { network: string; version: string | null; height: number | null; headHash: string | null; headTimeMs: number | null; peers: number | null; validators: number | null; approvalsNeeded: number | null; syncing: boolean | null; epoch: number | null }
-export interface Supply { cap: Micro | null; minted: Micro | null; burned: Micro | null; circulating: Micro | null; staked: Micro | null; bonded: Micro | null; insurance: Micro | null }
-export interface Validator { address: string; bond: Micro | null; active: boolean | null }
-export interface TxSummary { hash: string; kind: string; amount: Micro | null; fee: Micro | null; state: "pending" | "final" | "refused" | "unknown"; height: number | null; timeMs: number | null; from: string | null; to: string | null; reason: string | null }
-export interface BlockView { height: number; hash: string; prevHash: string | null; timeMs: number | null; proposer: string | null; votes: number | null; txs: TxSummary[] }
+export interface Status { network: string; version: string | null; height: number | null; blockTimeMs: number | null; peers: number | null; epoch: number | null; health: string | null; message: string | null }
+export interface Supply { cap: Micro | null; issued: Micro | null; burned: Micro | null; staked: Micro | null; bonded: Micro | null; insurance: Micro | null; balanced: boolean | null }
+export interface Validator { id: string; owner: string | null; bond: Micro | null; voting: boolean | null; banned: boolean | null }
+export type TxState = "pending" | "final" | "refused" | "unknown";
+export interface TxSummary { hash: string; kind: string; amount: Micro | null; fee: Micro | null }
+export interface Coin { owner: string | null; value: Micro | null; locked: boolean }
+export interface TxView extends TxSummary { state: TxState; reason: string | null; height: number | null; timeMs: number | null; inputs: Coin[]; outputs: Coin[] }
+export interface BlockView { height: number; hash: string; parent: string | null; timeMs: number | null; proposer: string | null; signers: number | null; txs: TxSummary[] }
+export interface HistoryItem { kind: "tx" | "vote_reward" | "duty_reward"; id: string; height: number | null; timeMs: number | null; received: Micro; spent: Micro }
 export interface Page<T> { items: T[]; next: string | null }
 
 type Obj = Record<string, unknown>;
@@ -29,15 +33,17 @@ const addr = (v: unknown): string | null => (isAddress(v) ? v : null);
 const yes = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
 
 const KINDS = ["transfer", "faucet", "bond", "unbond", "withdraw", "rotate_key", "evidence", "duty_answer", "stake", "unstake"];
-export function readTx(v: unknown): TxSummary | null {
-  const o = obj(v), h = hash(o["hash"]);
+const kind = (v: unknown): string => { const k = text(v, 40); return k !== null && KINDS.includes(k) ? k : "other"; };
+const each = <T>(v: unknown, max: number, f: (o: Obj) => T | null): T[] => list(v, max).map((x) => f(obj(x))).filter((x): x is T => x !== null);
+const readSummary = (o: Obj): TxSummary | null => { const h = hash(o["hash"]); return h ? { hash: h, kind: kind(o["kind"]), amount: money(o["amount_out"]), fee: money(o["fee"]) } : null; };
+const readCoin = (o: Obj): Coin => ({ owner: addr(o["owner"]), value: money(o["value"]), locked: o["lock"] !== null && o["lock"] !== undefined });
+export function readTx(v: unknown): TxView | null {
+  const o = obj(v), h = hash(o["hash"]), state = o["state"];
   if (!h) return null;
-  const kind = text(o["kind"], 40), state = o["state"];
-  return { hash: h, kind: kind && KINDS.includes(kind) ? kind : "other", amount: money(o["amount"]), fee: money(o["fee"]),
-    state: state === "pending" || state === "final" || state === "refused" ? state : "unknown",
-    height: int(o["height"]), timeMs: int(o["time_ms"]), from: addr(o["from"]), to: addr(o["to"]), reason: text(o["reason"], 300) };
+  return { hash: h, kind: kind(o["kind"]), amount: money(o["amount_out"]), fee: money(o["fee"]),
+    state: state === "pending" || state === "final" || state === "refused" ? state : "unknown", reason: text(o["reason"], 300),
+    height: int(o["height"]), timeMs: int(o["time_ms"]), inputs: each(o["inputs"], 200, readCoin), outputs: each(o["outputs"], 200, readCoin) };
 }
-const txs = (v: unknown, max = 500): TxSummary[] => list(v, max).map(readTx).filter((t): t is TxSummary => t !== null);
 
 /** https anywhere, plain http only on this computer. */
 export function nodeUrl(input: string): string {
@@ -74,13 +80,12 @@ export class NodeClient {
   readonly #timeout: number;
   constructor(url: string, timeoutMs = 10_000) { this.url = nodeUrl(url); this.#timeout = timeoutMs; }
 
-  async #ask(path: string, body?: string): Promise<Obj> {
+  async #ask(path: string): Promise<Obj> {
     let res: Response, raw: string;
     try {
       res = await fetch(this.url + path, {
-        method: body === undefined ? "GET" : "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(this.#timeout),
-        ...(body === undefined ? {} : { body, headers: { "content-type": "application/json" } }),
       });
       raw = await bounded(res);
     } catch (e) {
@@ -101,37 +106,35 @@ export class NodeClient {
   async status(): Promise<Status> {
     const o = await this.#ask("/v1/status"), network = text(o["network"], 40);
     if (!network) throw new NodeError("UNREADABLE", "This address answers, but not like a BHRAM node.", false);
-    return { network, version: text(o["version"], 40), height: int(o["height"]), headHash: hash(o["head_hash"]), headTimeMs: int(o["head_time_ms"]), peers: int(o["peers"]),
-      validators: int(o["validators"]), approvalsNeeded: int(o["quorum"]), syncing: yes(o["syncing"]), epoch: int(o["epoch"]) };
+    return { network, version: text(o["version"], 40), height: int(o["height"]), blockTimeMs: int(o["block_time_ms"]), peers: int(o["peers"]), epoch: int(o["epoch"]), health: text(o["health"], 20), message: text(o["message"], 300) };
   }
   async supply(): Promise<Supply> {
     const o = await this.#ask("/v1/supply");
-    return { cap: money(o["cap"]), minted: money(o["minted"]), burned: money(o["burned"]), circulating: money(o["circulating"]), staked: money(o["staked"]), bonded: money(o["bonded"]), insurance: money(o["insurance"]) };
+    return { cap: money(o["cap"]), issued: money(o["issued"]), burned: money(o["burned"]), staked: money(o["in_stakes"]), bonded: money(o["in_bonds"]), insurance: money(o["insurance"]), balanced: yes(o["balanced"]) };
   }
   async validators(): Promise<Validator[]> {
-    const o = await this.#ask("/v1/validators");
-    return list(o["validators"], 100).map(obj).flatMap((v) => { const a = addr(v["address"]); return a ? [{ address: a, bond: money(v["bond"]), active: yes(v["active"]) }] : []; });
+    return each((await this.#ask("/v1/validators"))["validators"], 1000, (o) => {
+      const id = hash(o["id"]) ?? text(o["id"], 100), weight = money(o["weight"]);
+      return id ? { id, owner: addr(o["owner"]), bond: money(o["bond"]), voting: weight === null ? null : weight !== "0", banned: yes(o["banned"]) } : null;
+    });
   }
   async block(height: number): Promise<BlockView> {
     const o = await this.#ask(`/v1/block/${height}`), h = hash(o["hash"]), n = int(o["height"]);
-    if (!h || n === null) throw new NodeError("UNREADABLE", "The node's answer about this block makes no sense.", false);
-    return { height: n, hash: h, prevHash: hash(o["prev_hash"]), timeMs: int(o["time_ms"]), proposer: addr(o["proposer"]), votes: int(o["votes"]), txs: txs(o["txs"], 5000) };
+    if (!h || n !== height) throw new NodeError("UNREADABLE", "The node answered about a different block.", false);
+    return { height: n, hash: h, parent: hash(o["parent"]), timeMs: int(o["time_ms"]), proposer: text(o["proposer"], 100), signers: Array.isArray(o["signers"]) ? o["signers"].length : null, txs: each(o["txs"], 5000, readSummary) };
   }
-  async tx(id: string): Promise<TxSummary> {
+  async tx(id: string): Promise<TxView> {
     if (!hash(id)) throw new NodeError("BAD_HASH", "That is not a payment number.", true);
     const t = readTx(await this.#ask(`/v1/tx/${id}`));
     if (!t || t.hash !== id) throw new NodeError("UNREADABLE", "The node answered about a different payment.", false);
     return t;
   }
-  async history(address: string, before: string | null, limit = 25): Promise<Page<TxSummary>> {
+  async history(address: string, before: string | null, limit = 25): Promise<Page<HistoryItem>> {
     if (!isAddress(address)) throw new NodeError("BAD_ADDRESS", "That is not a BHRAM address.", true);
     const o = await this.#ask(`/v1/address/${address}/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`);
-    return { items: txs(o["items"], limit), next: text(o["next"], 100) };
-  }
-  /** Same bytes, same answer: safe to repeat. */
-  async submit(rawHex: string): Promise<TxSummary> {
-    const t = readTx(await this.#ask("/v1/tx", JSON.stringify({ raw: rawHex })));
-    if (!t) throw new NodeError("UNREADABLE", "The node's answer makes no sense.", false);
-    return t;
+    return { next: text(o["next"], 60), items: each(o["items"], limit, (i) => {
+      const id = hash(i["id"]), k = i["kind"];
+      return id && (k === "tx" || k === "vote_reward" || k === "duty_reward") ? { kind: k, id, height: int(i["height"]), timeMs: int(i["time_ms"]), received: money(i["received"]) ?? "0", spent: money(i["spent"]) ?? "0" } : null;
+    }) };
   }
 }

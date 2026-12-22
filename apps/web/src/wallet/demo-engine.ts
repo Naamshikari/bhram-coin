@@ -86,8 +86,8 @@ export async function demoEngine(host: Host): Promise<Engine> {
     history: (skip, limit) => chain.history.slice(skip, skip + limit),
     positions: (): Position[] => (chain.staked > 0n ? [{ id: "a".repeat(64), kind: "stake", amount: String(chain.staked) }] : []),
     async sync() {
-      const me = need().address, st = await ask("/v1/status"), n = await ask(`/v1/address/${me}/notes`), h = await ask(`/v1/address/${me}/history?limit=100`);
-      const items = (h["items"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
+      const me = need().address, st = await ask("/v1/status"), n = (await ask(`/v1/address/${me}/notes`))["demo"] as Record<string, unknown>;
+      const items = (n["txs"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
       chain = { available: BigInt(String(n["balance"])), staked: BigInt(String(n["staked"])), height: Number(st["height"]), ms: host.now(),
         history: items.map((t) => { const out = t["from"] === me, amount = String(t["amount"]), other = String(out ? t["to"] : t["from"]);
           return { id: String(t["hash"]), height: Number(t["height"]), time_ms: Number(t["time_ms"]), kind: String(t["kind"]), received: out ? "0" : amount, sent: out ? amount : "0", fee: String(t["fee"]), with: other === "null" ? [] : [other] }; }) };
@@ -144,7 +144,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
       const raw = hex(enc.encode(JSON.stringify({ kind: "faucet", amount: "100000000", fee: "0", to: me, n })));
       const r = await host.post("/v1/tx", JSON.stringify({ raw }));
       if (!r) throw new WalletError("OFFLINE", "Could not reach the node.");
-      return { id: hex(await sha(raw)), action: { do: "combine" }, fee: "0", state: "pending", created_ms: host.now(), sends: 1 };
+      return { id: hex(await sha(raw)), action: { do: "faucet", amount: "100000000" }, fee: "0", state: "pending", created_ms: host.now(), sends: 1 };
     },
   };
   return engine;

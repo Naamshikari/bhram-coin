@@ -1,2 +1,0 @@
-import{a as e,n as t}from"./site-CdbZ1DVb.js";import{a as n,i as r,p as i}from"./chosen-node-Dc5e21If.js";import{t as a}from"./ring-CW8kGJr8.js";var o=t(`ring`);e(o,a(0));var s=r();s&&new n(s).supply().then(n=>{if(n.minted===null)return;let r=i(n.minted);e(o,a(r)),t(`ring-note`).textContent=`369 marks around the coin, one for each million that can ever exist. ${r===0?`Fewer than a million exist so far.`:`${r} of them, in gold, exist so far.`}`}).catch(()=>{});
-//# sourceMappingURL=home-BppjzJKp.js.map

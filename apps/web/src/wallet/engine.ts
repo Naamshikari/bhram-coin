@@ -13,9 +13,11 @@ export type Action =
   | { do: "unstake"; position: string }
   | { do: "withdraw"; position: string }
   | { do: "combine" }
+  | { do: "faucet"; amount: Micro }
   | { do: "cancel"; payment: string };
 export interface Preview { draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; change: Micro; notes_used: number; same_as_pending: string | null }
-/** pending: not decided. final: in a certified block. refused: proven impossible. */
+/** pending: not decided. final: in a certified block. refused: proven impossible,
+ * because its notes are spent or its last valid block has passed. */
 export type State = "pending" | "final" | "refused";
 export interface Payment { id: string; action: Action; fee: Micro; state: State; height?: number; time_ms?: number; created_ms: number; sends: number; node_said?: string }
 export interface TxFact { id: string; height: number; time_ms: number; kind: string; received: Micro; sent: Micro; fee: Micro; with: string[] }
@@ -61,7 +63,7 @@ export interface Engine {
   write_request(r: Request): string;
   read_request(text: string): Request;
   qr(text: string): { size: number; dark: string };
-  /** Test coins. Only in a test network build. */
+  /** Prepares and confirms a faucet action. Only in a test network build. */
   faucet?(): Promise<Payment>;
 }
 export type EngineFactory = (host: Host) => Promise<Engine>;

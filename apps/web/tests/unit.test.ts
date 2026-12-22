@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { amount, millions } from "../src/lib/format.ts";
@@ -34,22 +34,30 @@ test("only https, or this computer, can be a node", () => {
 test("a node's answer is checked field by field", async (t) => {
   const answer = (status: number, body: string): void => { t.mock.method(globalThis, "fetch", async () => new Response(body, { status })); };
   const c = new NodeClient("https://node.example");
-  answer(200, JSON.stringify({ network: "bhram-testnet-4", height: -4, peers: "9", validators: 1.5, quorum: 5, syncing: "yes" }));
-  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", version: null, height: null, headHash: null, headTimeMs: null, peers: null, validators: null, approvalsNeeded: 5, syncing: null, epoch: null });
+  answer(200, JSON.stringify({ network: "bhram-testnet-4", height: -4, peers: "9", epoch: 1.5, block_time_ms: 5 }));
+  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", version: null, height: null, blockTimeMs: 5, peers: null, epoch: null, health: null, message: null });
   answer(200, "<html>"); await assert.rejects(c.status(), (e: NodeError) => e.code === "UNREADABLE" && !e.answered);
-  answer(503, '{"error":{"code":"BUSY","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => !e.answered, "a 503 decides nothing");
-  answer(429, '{"error":{"code":"SLOW","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => !e.answered);
-  answer(422, '{"error":{"code":"NOTE_SPENT","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => e.answered && e.code === "NOTE_SPENT");
+  answer(503, '{"error":{"code":"BUSY","message":"x"}}'); await assert.rejects(c.supply(), (e: NodeError) => !e.answered, "a 503 decides nothing");
+  answer(404, '{"error":{"code":"NOT_FOUND","message":"x"}}'); await assert.rejects(c.block(9), (e: NodeError) => e.answered);
+  answer(200, JSON.stringify({ hash: "b".repeat(64), height: 8 })); await assert.rejects(c.block(9), /different block/);
   answer(200, JSON.stringify({ hash: "b".repeat(64) })); await assert.rejects(c.tx("a".repeat(64)), /different payment/);
 });
 
 test("text from a node loses control and direction characters", () => {
-  const t = readTx({ hash: "a".repeat(64), kind: "transfer", state: "refused", reason: "no\u202Egnp.exe\u0000\n", amount: "12", from: "<img>", to: mockAddress("x") });
+  const t = readTx({ hash: "a".repeat(64), kind: "transfer", state: "refused", reason: "no\u202Egnp.exe\u0000\n", amount_out: "12", inputs: [{ owner: "<img>", value: "x" }], outputs: [{ owner: mockAddress("x"), value: "5", lock: null }] });
   assert.equal(t?.reason, "nognp.exe");
-  assert.equal(t?.from, null);
-  assert.ok(isAddress(t?.to));
+  assert.deepEqual(t?.inputs, [{ owner: null, value: null, locked: false }]);
+  assert.ok(isAddress(t?.outputs[0]?.owner));
   assert.equal(readTx({ hash: "nope" }), null);
   assert.equal(readTx({ hash: "a".repeat(64), kind: "__proto__" })?.kind, "other");
+});
+
+test("the fields read here exist in the node's generated types", (t) => {
+  const file = process.env["BHRAM_RPC_TYPES"] ?? join(root, "../../crates/bhram-rpc/ts/index.ts");
+  if (!existsSync(file)) { t.skip("crates/bhram-rpc is not merged into this branch yet"); return; }
+  const types = readFileSync(file, "utf8"), used = [...read("src/lib/rpc.ts").matchAll(/\bo\["(\w+)"\]|\bi\["(\w+)"\]/g)].map((m) => m[1] ?? m[2]!);
+  assert.ok(used.length > 25);
+  for (const f of new Set(used)) assert.match(types, new RegExp(`\\b${f}: `), f);
 });
 
 test("release file: missing means not yet available, broken stops the build", () => {

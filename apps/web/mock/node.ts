@@ -67,25 +67,34 @@ export class MockNode {
   answer(method: string, url: URL, body: string): { status: number; body: unknown } {
     const p = url.pathname, bad = (status: number, code: string, message: string) => ({ status, body: { error: { code, message } } });
     const head = this.blocks.at(-1)!;
+    const summary = (t: Tx) => ({ hash: t.hash, kind: t.kind, fee: t.fee, amount_out: t.amount });
+    const full = (t: Tx) => ({ ...summary(t), state: t.state, reason: null, height: t.height, time_ms: t.time_ms, raw: "",
+      inputs: t.from ? [{ id: sha(t.hash + "i"), owner: t.from, value: String(BigInt(t.amount) + BigInt(t.fee) + COIN), lock: null }] : [],
+      outputs: [{ id: sha(t.hash + "o"), owner: t.to ?? "", value: t.amount, lock: null }, ...(t.from ? [{ id: sha(t.hash + "c"), owner: t.from, value: String(COIN), lock: null }] : [])] });
     if (method === "POST" && p === "/v1/tx") {
-      if (this.fault === "refuse") return bad(422, "NOTE_SPENT", "This money was already spent.");
-      return this.accept(String((JSON.parse(body) as { raw: unknown }).raw));
+      if (this.fault === "refuse") return bad(400, "BAD_REQUEST", "This money was already spent.");
+      const r = this.accept(String((JSON.parse(body) as { raw: unknown }).raw));
+      if (r.status !== 200) return r;
+      const t = r.body as Tx;
+      return { status: 200, body: { hash: t.hash, state: t.state, reason: null, height: t.height } };
     }
     if (p === "/v1/fee") return { status: 200, body: { fee: "1000" } };
-    if (p === "/v1/status") return { status: 200, body: { network: "bhram-testnet-4", version: "0.2.0", height: head.height, head_hash: head.hash, head_time_ms: head.time_ms, peers: 9, validators: 7, quorum: 5, syncing: false, epoch: 3 } };
-    if (p === "/v1/supply") return { status: 200, body: { cap: String(369_000_000n * COIN), minted: String(this.minted), burned: String(this.burned), circulating: String(this.minted - this.burned), staked: String(2_100_000n * COIN), bonded: String(70_000n * COIN), insurance: String(240n * COIN) } };
-    if (p === "/v1/validators") return { status: 200, body: { validators: this.validators.map((address, i) => ({ address, bond: String(10_000n * COIN), active: i !== 6 })) } };
+    if (p === "/v1/status") return { status: 200, body: { network: "bhram-testnet-4", genesis: sha("g"), version: "0.2.0", health: "ok", message: "Up to date.", height: head.height, block: head.hash, block_time_ms: head.time_ms, state_root: sha("s"), epoch: 3, peers: 9, claimed_height: head.height, first_block: 0, pending_txs: this.pool.length, validator: null } };
+    if (p === "/v1/supply") return { status: 200, body: { height: head.height, cap: String(369_000_000n * COIN), issued: String(this.minted), burned: String(this.burned), remaining: String(369_000_000n * COIN - this.minted), in_notes: String(10_000_000n * COIN), in_bonds: String(70_000n * COIN), in_stakes: String(2_100_000n * COIN), insurance: String(240n * COIN), in_transit: "0", balanced: true } };
+    if (p === "/v1/validators") return { status: 200, body: { height: head.height, total_weight: String(60_000n * COIN), quorum: String(40_001n * COIN), validators: this.validators.map((owner, i) => ({ id: sha(owner), key: "", owner, bond: String(10_000n * COIN), weight: i === 6 ? "0" : String(10_000n * COIN), banned: false })) } };
     let m = /^\/v1\/block\/(\d+)$/.exec(p);
-    if (m) { const b = this.blocks[Number(m[1])]; return b ? { status: 200, body: b } : bad(404, "NO_BLOCK", "There is no such block yet."); }
+    if (m) { const b = this.blocks[Number(m[1])]; return b ? { status: 200, body: { height: b.height, hash: b.hash, parent: b.prev_hash, time_ms: b.time_ms, proposer: sha(b.proposer), state_root: sha("s"), txs: b.txs.map(summary), signers: this.validators.slice(0, b.votes).map((v) => sha(v)), round: 0 } } : bad(404, "NO_BLOCK", "There is no such block yet."); }
     m = /^\/v1\/tx\/([0-9a-f]{64})$/.exec(p);
-    if (m) { const t = this.seen.get(m[1]!); return t ? { status: 200, body: t } : bad(404, "UNKNOWN_TX", "No such payment."); }
+    if (m) { const t = this.seen.get(m[1]!); return t ? { status: 200, body: full(t) } : bad(404, "UNKNOWN_TX", "No such payment."); }
     m = /^\/v1\/address\/(\w+)\/(history|notes)$/.exec(p);
     if (m) {
       const a = m[1]!;
-      if (m[2] === "notes") return { status: 200, body: { address: a, balance: String(this.balances.get(a) ?? 0n), staked: String(this.staked.get(a) ?? 0n) } };
-      const all = [...this.seen.values()].filter((t) => t.from === a || t.to === a).sort((x, y) => (y.time_ms ?? 0) - (x.time_ms ?? 0));
-      const limit = Number(url.searchParams.get("limit") ?? 25), at = Number(url.searchParams.get("before") ?? 0);
-      return { status: 200, body: { items: all.slice(at, at + limit), next: at + limit < all.length ? String(at + limit) : null } };
+      // The demo wallet reads totals and details here; a real node returns notes.
+      if (m[2] === "notes") return { status: 200, body: { address: a, height: head.height, notes: [], next: null, demo: { balance: String(this.balances.get(a) ?? 0n), staked: String(this.staked.get(a) ?? 0n), txs: [...this.seen.values()].filter((t) => t.from === a || t.to === a).sort((x, y) => (y.time_ms ?? 0) - (x.time_ms ?? 0)) } } };
+      const all = [...this.seen.values()].filter((t) => t.state === "final" && (t.from === a || t.to === a)).sort((x, y) => (y.time_ms ?? 0) - (x.time_ms ?? 0));
+      const limit = Number(url.searchParams.get("limit") ?? 50), at = Number((url.searchParams.get("before") ?? "0-0").split("-")[1]);
+      const items = all.slice(at, at + limit).map((t) => ({ kind: "tx", id: t.hash, height: t.height, time_ms: t.time_ms, received: t.to === a ? t.amount : "0", spent: t.from === a ? String(BigInt(t.amount) + BigInt(t.fee)) : "0" }));
+      return { status: 200, body: { address: a, height: head.height, items, next: at + limit < all.length ? `0-${at + limit}` : null } };
     }
     return bad(404, "NOT_FOUND", "Not found.");
   }

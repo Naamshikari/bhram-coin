@@ -30,3 +30,8 @@ export function when(ms: number | null, now = Date.now()): string {
 }
 /** Whole millions, for the 369 marks. Anything unknown lights nothing. */
 export const millions = (micro: Micro | null): number => (isMicro(micro) ? Number(BigInt(micro) / 1_000_000_000_000n) : 0);
+/** What an entry changed for one address, with its sign. */
+export function change(received: Micro, spent: Micro): string {
+  const d = BigInt(received) - BigInt(spent);
+  return d === 0n ? "0" : `${d > 0n ? "+" : "−"}${amount(String(d < 0n ? -d : d))}`;
+}

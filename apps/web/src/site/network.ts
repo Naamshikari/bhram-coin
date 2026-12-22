@@ -1,10 +1,10 @@
 // Live network page and explorer. Works against any node the reader
 // chooses. Shows only what that node answered, and says so.
 import "./site.ts";
-import { LOCAL_NODE, saveNode, savedNode, startNode } from "../lib/chosen-node.ts";
+import { LOCAL_NODE, localHelp, saveNode, savedNode, startNode } from "../lib/chosen-node.ts";
 import { byId, h, put, uid, type Child } from "../lib/dom.ts";
-import { amount, count, many, short, when } from "../lib/format.ts";
-import { isAddress, NodeClient, NodeError, nodeUrl, type BlockView, type Status, type Supply, type TxSummary } from "../lib/rpc.ts";
+import { amount, change, count, many, short, when } from "../lib/format.ts";
+import { isAddress, NodeClient, NodeError, nodeUrl, type BlockView, type Coin, type HistoryItem, type Status, type Supply, type TxSummary, type TxView } from "../lib/rpc.ts";
 
 const root = byId("net");
 let client: NodeClient | null = null;
@@ -17,15 +17,14 @@ const KIND: Record<string, string> = {
 const why = (e: unknown): string => (e instanceof NodeError ? e.message : "Something went wrong on this page.");
 const no = (v: string | null): string => v ?? "not reported";
 
-function txRow(t: TxSummary): HTMLElement {
+function txRow(t: TxSummary & { timeMs?: number | null }): HTMLElement {
   return h("li", null, h("a", { class: "row", href: `#/tx/${t.hash}` },
-    h("b", null, KIND[t.kind] ?? "Entry"), h("span", { class: "n" }, t.amount === null ? "" : amount(t.amount)),
-    h("span", null, short(t.hash, 10, 6)), h("span", { class: "r" }, t.state === "final" ? when(t.timeMs) : t.state)));
+    h("b", null, KIND[t.kind] ?? "Entry"), h("span", { class: "n" }, t.amount === null || t.amount === "0" ? "" : amount(t.amount)),
+    h("span", null, short(t.hash, 10, 6)), h("span", { class: "r" }, t.timeMs === undefined ? "" : when(t.timeMs))));
 }
-const txList = (items: TxSummary[], none: string): HTMLElement =>
+const txList = (items: (TxSummary & { timeMs?: number | null })[], none: string): HTMLElement =>
   items.length ? h("ul", { class: "rows" }, ...items.map(txRow)) : h("p", { class: "empty" }, none);
 const pairs = (...p: [string, Child][]): HTMLElement => h("dl", { class: "pairs" }, ...p.map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v))));
-const addressLink = (a: string | null): Child => (a ? h("a", { href: `#/address/${a}` }, a) : "not reported");
 
 function searchForm(): HTMLElement {
   const id = uid(), msg = h("p", { class: "hint note-bad", role: "status" });
@@ -52,7 +51,7 @@ function chooseNode(problem = ""): void {
       put(msg, "Asking the node…");
       await c.status();
       saveNode(url); client = c; show();
-    } catch (e) { msg.textContent = `${why(e)}${text === LOCAL_NODE ? " Is the BHRAM app or node running here? Your browser may also ask for permission to reach it." : ""}`; box.setAttribute("aria-invalid", "true"); box.focus(); }
+    } catch (e) { msg.textContent = `${why(e)}${text === LOCAL_NODE ? ` ${localHelp()}` : ""}`; box.setAttribute("aria-invalid", "true"); box.focus(); }
   };
   put(root, h("div", { class: "net-head" }, h("h1", null, "Network")),
     h("section", { class: "choose" }, h("h2", null, "Choose a node to look through"),
@@ -65,7 +64,7 @@ function chooseNode(problem = ""): void {
 function frame(c: NodeClient, s: Status | null, problem: string, ...body: Child[]): void {
   put(root, h("div", { class: "net-head" }, h("h1", null, h("a", { href: "#/" , class: "plain" }, "Network")), searchForm()),
     h("p", { class: "nodebar" }, h("span", null, "Seen through ", h("b", null, c.url.replace("https://", ""))),
-      s ? h("span", null, [s.network, s.peers === null ? "" : many(s.peers, "peer", "peers"), s.syncing === true ? "still catching up" : ""].filter(Boolean).join(", ")) : null,
+      s ? h("span", null, [s.network, s.peers === null ? "" : many(s.peers, "peer", "peers"), s.health !== null && s.health !== "ok" ? s.message ?? s.health : ""].filter(Boolean).join(", ")) : null,
       h("button", { type: "button", class: "quiet", onclick: () => chooseNode() }, "Change node")),
     s && s.network !== __NETWORK_ID__ ? h("p", { class: "warn" }, `This node belongs to another network (${s.network}), not to ${__NETWORK_ID__}.`) : null,
     problem ? h("div", { class: "empty", role: "alert" }, h("p", null, problem), h("button", { type: "button", class: "quiet", onclick: () => show() }, "Try again")) : null,
@@ -80,23 +79,23 @@ async function overview(c: NodeClient, mine: number): Promise<void> {
   const heights = s.height === null ? [] : Array.from({ length: Math.min(8, s.height + 1) }, (_, i) => s.height! - i);
   const blocks = (await Promise.allSettled(heights.map((n) => c.block(n)))).flatMap((b) => (b.status === "fulfilled" ? [b.value] : []));
   if (mine !== run) return;
-  const latest = blocks.flatMap((b) => b.txs.map((t) => ({ ...t, state: "final" as const, timeMs: t.timeMs ?? b.timeMs }))).slice(0, 10);
+  const latest = blocks.flatMap((b) => b.txs.map((t) => ({ ...t, timeMs: b.timeMs }))).slice(0, 10);
   const num = (k: string, v: string, small: string): HTMLElement => h("div", null, h("dt", null, k), h("dd", null, v, small ? h("small", null, small) : null));
   frame(c, s, "",
     h("dl", { class: "numbers" },
-      num("Latest block", s.height === null ? "not reported" : count(s.height), s.headTimeMs === null ? "" : when(s.headTimeMs)),
-      num("Validators", s.validators === null ? "not reported" : count(s.validators), s.approvalsNeeded === null ? "" : `${s.approvalsNeeded} must agree`),
-      num("Coins that exist", supply?.minted ? amount(supply.minted) : "not reported", supply?.cap ? `of ${amount(supply.cap)} at most` : ""),
+      num("Latest block", s.height === null ? "not reported" : count(s.height), s.blockTimeMs === null ? "" : when(s.blockTimeMs)),
+      num("Validators voting", vals === null ? "not reported" : count(vals.filter((v) => v.voting).length), "more than two thirds must agree"),
+      num("Coins created", supply?.issued ? amount(supply.issued) : "not reported", supply?.cap ? `of ${amount(supply.cap)} at most` : ""),
       num("Destroyed in fees", supply?.burned ? amount(supply.burned) : "not reported", "")),
     h("div", { class: "split" },
       h("section", null, h("h2", null, "Latest payments"), txList(latest, "No payments in the last few blocks."),
         h("h2", { class: "gap" }, "Validators"),
         vals === null ? h("p", { class: "empty" }, "This node did not return the validators.") : vals.length === 0 ? h("p", { class: "empty" }, "No validators reported.")
-          : h("ul", { class: "rows" }, ...vals.map((v) => h("li", null, h("a", { class: "row", href: `#/address/${v.address}` },
-            h("b", null, short(v.address)), h("span", { class: "n" }, v.bond === null ? "" : `${amount(v.bond)} bond`), h("span", null, v.active === false ? "not voting now" : v.active ? "voting" : "")))))),
+          : h("ul", { class: "rows" }, ...vals.map((v) => h("li", null, h("a", { class: "row", href: v.owner ? `#/address/${v.owner}` : null },
+            h("b", null, short(v.id)), h("span", { class: "n" }, v.bond === null ? "" : `${amount(v.bond)} bond`), h("span", null, v.banned ? "removed for cheating" : v.voting === false ? "not voting now" : v.voting ? "voting" : "")))))),
       h("section", null, h("h2", null, "Latest blocks"),
         blocks.length ? h("ul", { class: "rows" }, ...blocks.map((b) => h("li", null, h("a", { class: "row", href: `#/block/${b.height}` },
-          h("b", null, `Block ${count(b.height)}`), h("span", { class: "r" }, when(b.timeMs)), h("span", null, many(b.txs.length, "entry", "entries")), h("span", { class: "r" }, b.votes === null ? "" : many(b.votes, "vote", "votes")))))) : h("p", { class: "empty" }, "This node did not return any blocks."))));
+          h("b", null, `Block ${count(b.height)}`), h("span", { class: "r" }, when(b.timeMs)), h("span", null, many(b.txs.length, "entry", "entries")), h("span", { class: "r" }, b.signers === null ? "" : many(b.signers, "signature", "signatures")))))) : h("p", { class: "empty" }, "This node did not return any blocks."))));
 }
 
 async function blockPage(c: NodeClient, mine: number, height: number): Promise<void> {
@@ -105,9 +104,9 @@ async function blockPage(c: NodeClient, mine: number, height: number): Promise<v
   if (b instanceof Error || !b) { frame(c, s, why(b)); return; }
   const v = b as BlockView;
   frame(c, s, "", h("section", { class: "one" }, h("h2", null, `Block ${count(v.height)}`),
-    pairs(["Time", v.timeMs === null ? "not reported" : `${new Date(v.timeMs).toLocaleString()} (${when(v.timeMs)})`], ["Votes", v.votes === null ? "not reported" : count(v.votes)], ["Made by", addressLink(v.proposer)],
-      ["Block number", h("code", null, v.hash)], ["Block before", v.height > 0 ? h("a", { href: `#/block/${v.height - 1}` }, h("code", null, no(v.prevHash))) : "none, this is the first"]),
-    h("h3", null, many(v.txs.length, "entry", "entries")), txList(v.txs.map((t) => ({ ...t, state: "final", timeMs: t.timeMs ?? v.timeMs })), "This block is empty. The network makes one now and then to show it is alive."),
+    pairs(["Time", v.timeMs === null ? "not reported" : `${new Date(v.timeMs).toLocaleString()} (${when(v.timeMs)})`], ["Signed by", v.signers === null ? "not reported" : many(v.signers, "validator", "validators")], ["Made by", v.proposer === null ? "not reported" : h("code", null, v.proposer)],
+      ["Block ID", h("code", null, v.hash)], ["Block before", v.height > 0 ? h("a", { href: `#/block/${v.height - 1}` }, h("code", null, no(v.parent))) : "none, this is the first"]),
+    h("h3", null, many(v.txs.length, "entry", "entries")), txList(v.txs, "This block is empty. The network makes one now and then to show it is alive."),
     s?.height !== null && s && v.height < s.height ? h("p", { class: "after" }, h("a", { href: `#/block/${v.height + 1}` }, "Next block")) : null));
 }
 
@@ -115,24 +114,31 @@ async function txPage(c: NodeClient, mine: number, hash: string): Promise<void> 
   const [s, t] = await Promise.all([c.status().catch(() => null), c.tx(hash).catch((e: unknown) => e)]);
   if (mine !== run) return;
   if (t instanceof Error || !t) { frame(c, s, t instanceof NodeError && t.answered ? "This node does not know that payment. It may be very new, or the number may be wrong." : why(t)); return; }
-  const x = t as TxSummary;
+  const x = t as TxView;
   const word = { final: "Final", pending: "Pending, not in a block yet", refused: `Refused${x.reason ? `: ${x.reason}` : ""}`, unknown: "not reported" }[x.state];
+  const coins = (list: Coin[], none: string): HTMLElement => list.length ? h("ul", { class: "rows" }, ...list.map((o) => h("li", null, h("div", { class: "row" },
+    o.owner ? h("a", { href: `#/address/${o.owner}` }, short(o.owner)) : h("span", null, "owner not reported"), h("span", { class: "n" }, o.value === null ? "" : amount(o.value)), o.locked ? h("span", null, "with a condition") : null)))) : h("p", { class: "empty" }, none);
   frame(c, s, "", h("section", { class: "one" }, h("h2", null, KIND[x.kind] ?? "Entry"),
-    pairs(["State", word], ["Amount", x.amount === null ? "not reported" : amount(x.amount)], ["Fee", x.fee === null ? "not reported" : amount(x.fee)], ["From", addressLink(x.from)], ["To", addressLink(x.to)],
-      ["Block", x.height === null ? "none yet" : h("a", { href: `#/block/${x.height}` }, count(x.height))], ["Time", x.timeMs === null ? "not reported" : `${new Date(x.timeMs).toLocaleString()} (${when(x.timeMs)})`], ["Payment number", h("code", null, x.hash)])));
+    pairs(["State", word], ["Fee", x.fee === null ? "not reported" : amount(x.fee)], ["Block", x.height === null ? "none yet" : h("a", { href: `#/block/${x.height}` }, count(x.height))], ["Time", x.timeMs === null ? "not reported" : `${new Date(x.timeMs).toLocaleString()} (${when(x.timeMs)})`], ["Payment number", h("code", null, x.hash)]),
+    h("h3", null, "Notes used up"), coins(x.inputs, "None."), h("h3", null, "Notes created"), coins(x.outputs, "None."), h("p", { class: "hint after" }, "Change goes back to the payer, so not every note here went to someone else.")));
 }
 
 async function addressPage(c: NodeClient, mine: number, address: string): Promise<void> {
   const [s, p] = await Promise.all([c.status().catch(() => null), c.history(address, null).catch((e: unknown) => e)]);
   if (mine !== run) return;
   if (p instanceof Error || !p) { frame(c, s, why(p)); return; }
-  let page = p as { items: TxSummary[]; next: string | null };
-  const items = [...page.items], holder = h("div"), more = h("button", { type: "button", class: "btn line", onclick: async () => {
-    (more as HTMLButtonElement).disabled = true;
-    try { page = await c.history(address, page.next); items.push(...page.items); draw(); } catch (e) { put(note, why(e)); }
-    (more as HTMLButtonElement).disabled = false;
-  } }, "Show older"), note = h("p", { class: "hint note-bad", role: "status" });
-  const draw = (): void => { put(holder, txList(items, "Nothing has been paid to or from this address, as far as this node knows.")); more.hidden = page.next === null; };
+  let page = p as { items: HistoryItem[]; next: string | null };
+  const items = [...page.items], holder = h("div"), note = h("p", { class: "hint note-bad", role: "status" });
+  const more = h("button", { type: "button", class: "btn line", onclick: async () => {
+    more.disabled = true;
+    try { page = await c.history(address, page.next); items.push(...page.items); draw(); } catch (e) { note.textContent = why(e); }
+    more.disabled = false;
+  } }, "Show older");
+  const row = (i: HistoryItem): HTMLElement => {
+    const kids = [h("b", null, i.kind === "tx" ? (BigInt(i.received) >= BigInt(i.spent) ? "Came in" : "Went out") : i.kind === "vote_reward" ? "Reward for votes" : "Reward for staking"), h("span", { class: "n" }, change(i.received, i.spent)), h("span", null, i.height === null ? "" : `Block ${count(i.height)}`), h("span", { class: "r" }, when(i.timeMs))];
+    return h("li", null, i.kind === "tx" ? h("a", { class: "row", href: `#/tx/${i.id}` }, ...kids) : h("div", { class: "row" }, ...kids));
+  };
+  const draw = (): void => { put(holder, items.length ? h("ul", { class: "rows" }, ...items.map(row)) : h("p", { class: "empty" }, "Nothing has been paid to or from this address, as far as this node knows.")); more.hidden = page.next === null; };
   draw();
   frame(c, s, "", h("section", { class: "one" }, h("h2", null, "Address"), pairs(["Address", h("code", null, address)]), h("h3", null, "History"), holder, h("p", { class: "after" }, more), note));
 }
