@@ -9,6 +9,10 @@ pub enum Error {
     Rule(&'static str),
     BadProof,
     BadOpening,
+    /// The request is not signed by the note's own key.
+    BadTapKey,
+    /// This storage is older than the hardware's record of it.
+    RolledBack,
     /// The wallet refuses to open a note for a second challenge.
     Reserved,
     /// Storage failed; nothing was opened.
@@ -24,6 +28,8 @@ impl fmt::Display for Error {
             Self::Rule(r) => write!(f, "{r}"),
             Self::BadProof => write!(f, "the arming proof does not verify"),
             Self::BadOpening => write!(f, "the opening does not fit the note"),
+            Self::BadTapKey => write!(f, "the payment is not signed with the note's key"),
+            Self::RolledBack => write!(f, "this storage is an old copy; its armed notes can only be refunded"),
             Self::Reserved => write!(f, "this note is reserved for another payee; finish there or wait for the refund"),
             Self::Storage => write!(f, "storage failed; nothing was opened"),
             Self::Prover => write!(f, "the prover could not finish"),

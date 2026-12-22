@@ -14,7 +14,7 @@
 //!             CHAIN(i)   h_{i+1} = H_{key = h_i}(L(i,0) || L(i,1)),  h_k = R
 //! BOND        B = H_bond(s || 0)
 //! NODE x d    path from B to the public bond root
-//! TAG         T = H_tag(s || window || j || 0),  j < 2^JBITS
+//! TAG         T = H_tag(s || epoch || j || 0),  j < 2^JBITS
 //! padding     unconstrained compressions
 //! ```
 //!
@@ -59,7 +59,7 @@ pub mod public {
     pub const R: usize = 0;
     pub const BOND_ROOT: usize = 16;
     pub const TAG: usize = 32;
-    pub const WINDOW: usize = 48;
+    pub const EPOCH: usize = 48;
     /// Absorbed into the challenges only.
     pub const CONTEXT: usize = 50;
     pub const LEN: usize = 66;
@@ -72,12 +72,17 @@ pub struct Shape {
     pub pairs: usize,
     pub depth: usize,
     pub slot_bits: usize,
+    /// FRI rate is `2^-log_blowup`; memory doubles with each step.
+    pub log_blowup: usize,
+    pub queries: usize,
 }
 impl Shape {
     pub const V1: Self = Self {
-        pairs: 64,
+        pairs: 35,
         depth: 20,
         slot_bits: 1,
+        log_blowup: 5,
+        queries: 34,
     };
     pub const fn used_slots(&self) -> usize {
         3 * self.pairs + self.depth + 2
@@ -111,7 +116,7 @@ pub struct Statement {
     pub r: Digest,
     pub bond_root: Digest,
     pub tag: Digest,
-    pub window: u32,
+    pub epoch: u32,
     pub context: Digest,
 }
 fn limbs(d: &Digest) -> impl Iterator<Item = u32> + '_ {
@@ -123,7 +128,7 @@ impl Statement {
         let mut out: Vec<u32> = limbs(&self.r).collect();
         out.extend(limbs(&self.bond_root));
         out.extend(limbs(&self.tag));
-        out.extend([self.window & 0xffff, self.window >> 16]);
+        out.extend([self.epoch & 0xffff, self.epoch >> 16]);
         out.extend(limbs(&self.context));
         out.into_iter().map(F::from_u32).collect()
     }
@@ -554,11 +559,11 @@ impl<AB: AirBuilder<F = F>> Air<AB> for ArmAir {
         for l in 19..32 {
             builder.when(sel(Sel::LeafRow1)).assert_zero(cur[M + l]);
         }
-        // Tag message words 8..16: window, slot below 2^slot_bits, zeros.
+        // Tag message words 8..16: epoch, slot below 2^slot_bits, zeros.
         for half in 0..2 {
             builder
                 .when(sel(Sel::TagRow1))
-                .assert_eq(cur[M + 16 + half], pubs[public::WINDOW + half].clone());
+                .assert_eq(cur[M + 16 + half], pubs[public::EPOCH + half].clone());
         }
         for bit in self.shape.slot_bits..32 {
             builder.when(sel(Sel::TagRow1)).assert_zero(b(cur, 1, bit));

@@ -20,7 +20,7 @@ pub enum Role {
     Bond,
     /// `left || right` to their parent in the bond tree.
     Node,
-    /// `s || window || slot || 0` to the slot tag.
+    /// `s || epoch || slot || 0` to the slot tag.
     Tag,
 }
 
@@ -97,11 +97,11 @@ pub fn bond_id(s: &Digest) -> Digest {
 pub fn node(left: &Digest, right: &Digest) -> Digest {
     compress(Role::Node.key(), &join(left, right))
 }
-pub fn tag_block(s: &Digest, window: u32, slot: u32) -> [u8; 64] {
-    with_words(s, window, slot)
+pub fn tag_block(s: &Digest, epoch: u32, slot: u32) -> [u8; 64] {
+    with_words(s, epoch, slot)
 }
-pub fn tag(s: &Digest, window: u32, slot: u32) -> Digest {
-    compress(Role::Tag.key(), &tag_block(s, window, slot))
+pub fn tag(s: &Digest, epoch: u32, slot: u32) -> Digest {
+    compress(Role::Tag.key(), &tag_block(s, epoch, slot))
 }
 
 /// Limb-wise `a + b` mod 2^16.

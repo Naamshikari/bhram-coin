@@ -31,19 +31,17 @@ type Challenger = SerializingChallenger32<BabyBear, HashChallenger<u8, Blake3, 3
 pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 pub type RawProof = p3_uni_stark::Proof<Config>;
 
-pub const LOG_BLOWUP: usize = 6;
-pub const QUERIES: usize = 28;
 pub const QUERY_GRINDING: usize = 20;
 const RANDOM_CODEWORDS: usize = 5;
 /// Hard limit, checked before anything is parsed.
 pub const MAX_PROOF_BYTES: usize = 256 * 1024;
 
-pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
+pub fn fri_parameters<M>(shape: Shape, mmcs: M) -> FriParameters<M> {
     FriParameters {
-        log_blowup: LOG_BLOWUP,
+        log_blowup: shape.log_blowup,
         log_final_poly_len: 3,
         max_log_arity: 3,
-        num_queries: QUERIES,
+        num_queries: shape.queries,
         batch_proof_of_work_bits: 0,
         commit_proof_of_work_bits: 0,
         query_proof_of_work_bits: QUERY_GRINDING,
@@ -52,7 +50,7 @@ pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
 }
 
 #[doc(hidden)]
-pub fn config(seed: [u8; 32]) -> Config {
+pub fn config(shape: Shape, seed: [u8; 32]) -> Config {
     let mut rng = ChaCha20Rng::from_seed(seed);
     let hash = Blake3 {};
     let tree = TraceTree::new(
@@ -64,7 +62,7 @@ pub fn config(seed: [u8; 32]) -> Config {
     let pcs = Pcs::new(
         Radix2DitParallel::default(),
         tree.clone(),
-        fri_parameters(FoldTree::new(tree)),
+        fri_parameters(shape, FoldTree::new(tree)),
         RANDOM_CODEWORDS,
         ChaCha20Rng::from_rng(&mut rng),
     );
@@ -94,7 +92,7 @@ pub fn prove(
         r,
         bond_root,
         tag,
-        window: witness.window,
+        epoch: witness.epoch,
         context,
     };
     let mut h = blake3::Hasher::new_keyed(entropy);
@@ -119,7 +117,7 @@ pub fn prove_trace(
 ) -> Result<Proof, Error> {
     let public = statement.to_field();
     let air = ArmAir::new(shape);
-    let run = || p3_uni_stark::prove(&config(seed), &air, trace, &public);
+    let run = || p3_uni_stark::prove(&config(shape, seed), &air, trace, &public);
     let proof = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
         .map_err(|_| Error::Prover)?
         .map_err(|_| Error::Prover)?;
@@ -142,7 +140,7 @@ pub fn verify(shape: Shape, statement: &Statement, proof: &Proof) -> Result<(), 
         if again != proof.0 || raw.degree_bits != shape.log_rows() + 1 {
             return Err(Error::BadProof);
         }
-        let config = config([0; 32]);
+        let config = config(shape, [0; 32]);
         p3_uni_stark::verify(&config, &ArmAir::new(shape), &raw, &public)
             .map_err(|_| Error::BadProof)
     };
@@ -156,8 +154,8 @@ pub fn security(shape: Shape) -> (usize, usize, usize) {
     use p3_air::BaseAir;
     use p3_uni_stark::{ConjecturedSecurity, OpeningShape, ProvenSecurity, StarkSecurityParams};
     let air = ArmAir::new(shape);
-    let fri = fri_parameters(());
-    let config = config([0; 32]);
+    let fri = fri_parameters(shape, ());
+    let config = config(shape, [0; 32]);
     let domain = <Pcs as p3_commit::Pcs<Challenge, Challenger>>::natural_domain_for_degree(
         config.pcs(),
         shape.rows(),

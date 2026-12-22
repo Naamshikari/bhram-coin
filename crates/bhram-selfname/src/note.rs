@@ -5,12 +5,12 @@ use crate::hash::{self, Digest};
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, OwnerCommit};
-use bhram_offline::Tier;
+use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Pairs per note. Two different challenges differ in at least one of
-/// these bits; two honest challenges are equal with chance 2^-64.
-pub const PAIRS: usize = 64;
+/// these bits; two honest challenges are equal with chance 2^-35.
+pub const PAIRS: usize = 35;
 pub const OPENING_BYTES: usize = 2 * 32 * PAIRS;
 
 /// The bond secret from the wallet seed. Its own domain: it spends
@@ -81,7 +81,7 @@ impl Armed {
 }
 
 pub fn bit(c: u64, i: usize) -> u8 {
-    ((c >> (i % 64)) & 1) as u8
+    (c.checked_shr(i as u32).unwrap_or(0) & 1) as u8
 }
 
 /// What a payer sends for one challenge: `x[i, c_i]` and `L[i, 1 - c_i]`.
@@ -160,38 +160,45 @@ pub fn extract(a: &Opening, ca: u64, b: &Opening, cb: u64) -> Option<Digest> {
     })
 }
 
-/// The public record of an armed note. Its id is the note's serial.
+/// The public record of an armed note. Its id is the note's serial. The
+/// ledger adds the time of issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRecord {
     pub r: Digest,
     pub value: u64,
-    pub tier: Tier,
-    pub window: u32,
+    pub epoch: u32,
     pub tag: Digest,
-    /// Commitment of the private-pool note the value goes back to if
-    /// nobody claims it. Not an address: that would name the payer.
-    pub refund: Digest,
+    /// Commitment to a key pair made for this note alone. It signs the
+    /// one request the note is paid to. It has nothing to do with `s`, so
+    /// whoever learns `s` after a copy still cannot make a payment look
+    /// like the payer's.
+    pub tap_key: OwnerCommit,
+    /// Owner part of a private-pool address used for this note alone. If
+    /// nobody claims the note, the pool itself makes the refund from this
+    /// owner and the note's public value. A finished commitment would not
+    /// do: nobody could see what it is worth.
+    pub refund_owner: Digest,
 }
 impl Encode for NoteRecord {
     fn encode(&self, o: &mut Vec<u8>) {
         o.extend_from_slice(&self.r);
         self.value.encode(o);
-        self.tier.encode(o);
-        self.window.encode(o);
+        self.epoch.encode(o);
         o.extend_from_slice(&self.tag);
-        o.extend_from_slice(&self.refund);
+        self.tap_key.encode(o);
+        o.extend_from_slice(&self.refund_owner);
     }
 }
 impl Decode for NoteRecord {
-    const MAX_BYTES: usize = 32 * 3 + 8 + 1 + 4;
+    const MAX_BYTES: usize = 32 * 4 + 8 + 4;
     fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
         Ok(Self {
             r: r.array()?,
             value: Decode::decode(r)?,
-            tier: Decode::decode(r)?,
-            window: Decode::decode(r)?,
+            epoch: Decode::decode(r)?,
             tag: r.array()?,
-            refund: r.array()?,
+            tap_key: Decode::decode(r)?,
+            refund_owner: r.array()?,
         })
     }
 }
@@ -204,9 +211,18 @@ impl NoteRecord {
     pub fn context(&self, genesis: &[u8; 32]) -> Digest {
         tagged_hash("selfname context", &[genesis, &self.to_bytes()])
     }
+    /// Public, so the payer's wallet can rebuild the refund from the
+    /// chain; the pool does not need it secret.
+    pub fn refund_blinding(&self) -> [u8; 24] {
+        let h = tagged_hash("selfname refund", &[&self.id()]);
+        let mut b = [0u8; 24];
+        b.copy_from_slice(&h[..24]);
+        b
+    }
 }
 
-/// What the payee sends after seeing the note record.
+/// What the payee sends after seeing the note record. A claim is signed
+/// by `payee` and paid to `payee`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub payee: OwnerCommit,
@@ -231,14 +247,64 @@ impl Decode for Request {
     }
 }
 
-/// The challenge. Always computed by whoever checks, never taken from
-/// the other side.
+/// The challenge: [`PAIRS`] bits. Always computed by whoever checks,
+/// never taken from the other side.
 pub fn challenge(note: &NoteRecord, req: &Request) -> u64 {
-    let h = tagged_hash(
-        "selfname challenge",
-        &[&note.id(), &note.r, &note.value.to_le_bytes(), &req.to_bytes()],
-    );
+    let h = tagged_hash("selfname challenge", &[&note.id(), &req.to_bytes()]);
     let mut eight = [0u8; 8];
     eight.copy_from_slice(&h[..8]);
-    u64::from_le_bytes(eight)
+    u64::from_le_bytes(eight) & ((1 << PAIRS) - 1)
+}
+
+/// The payment itself: the opening for the request's challenge, and the
+/// note's own key signing that request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tap {
+    pub opening: Opening,
+    pub keys: PublicKeys,
+    pub sig: HybridSig,
+}
+fn tap_digest(note: &NoteRecord, req: &Request) -> [u8; 32] {
+    tagged_hash("selfname tap", &[&note.id(), &req.to_bytes()])
+}
+impl Tap {
+    /// Callers journal `req` first ([`crate::wallet::Payer::pay`]).
+    pub(crate) fn make(note: &NoteRecord, armed: &Armed, key: &KeyPair, req: &Request) -> Result<Self> {
+        Ok(Self {
+            opening: armed.open(challenge(note, req)),
+            keys: key.public().clone(),
+            sig: key.sign(SigPurpose::Offline, &tap_digest(note, req))?,
+        })
+    }
+    /// Whether this pays `note` to `req`. Returns the challenge.
+    pub fn check(&self, note: &NoteRecord, req: &Request) -> Result<u64> {
+        let c = challenge(note, req);
+        if self.opening.root(c) != Some(note.r) {
+            return Err(Error::BadOpening);
+        }
+        if self.keys.commit() != note.tap_key {
+            return Err(Error::BadTapKey);
+        }
+        self.keys
+            .verify(SigPurpose::Offline, &tap_digest(note, req), &self.sig)
+            .map_err(|_| Error::BadTapKey)?;
+        Ok(c)
+    }
+}
+impl Encode for Tap {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.opening.encode(o);
+        self.keys.encode(o);
+        self.sig.encode(o);
+    }
+}
+impl Decode for Tap {
+    const MAX_BYTES: usize = OPENING_BYTES + PublicKeys::MAX_BYTES + HybridSig::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
+        Ok(Self {
+            opening: Decode::decode(r)?,
+            keys: Decode::decode(r)?,
+            sig: Decode::decode(r)?,
+        })
+    }
 }

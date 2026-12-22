@@ -1,105 +1,73 @@
-//! Numbers of the self-naming note. Life, freshness, wallet age, claim
-//! time, settlement, bond and penalty ratios come from bhram-offline's
-//! [`Params::V1`]; windows, slots and denominations are chosen here
-//! (docs/SELFNAME.md, section 5).
+//! Numbers of the self-naming note. Limit, half-life, freshness, wallet
+//! age, claim time, settlement and the bond and penalty multiples are
+//! bhram-offline's, for the chip tier: only a device with a
+//! hardware-bound key may use this note (docs/SELFNAME.md, section 6).
 
 use bhram_core::params::MICRO_PER_BHRAM;
 pub use bhram_offline::{Params, Tier};
 
-const MINUTE: u64 = 60_000;
+const HOUR: u64 = 3_600_000;
 
-/// Slot tags per bond and window.
+/// The only tier. Devices without a hardware key keep the linkable note
+/// of bhram-offline.
+pub const TIER: Tier = Tier::Chip;
+/// Length of the epoch in a slot tag.
+pub const EPOCH_MS: u64 = 6 * HOUR;
+/// Notes one bond may arm per epoch.
 pub const SLOTS: u32 = 2;
 pub const SLOT_BITS: usize = 1;
 const _: () = assert!(SLOTS == 1 << SLOT_BITS);
-/// Depth of each tier's bond tree.
+/// Depth of the bond tree.
 pub const BOND_DEPTH: usize = 20;
-/// Bond roots an arming may use: the newest few, and none from before
-/// the last removal of a bond.
-pub const ROOT_WINDOW: usize = 16;
-/// The owner's decision of 22 Dec: a no-chip note lives 30 minutes.
-pub const PLAIN_LIFE_MS: u64 = 30 * MINUTE;
+/// How long a bond root may still be used after a newer one replaced it.
+/// Time enough to make a proof; every bond that leaves waits this long.
+pub const ROOT_LIFE_MS: u64 = HOUR;
+/// Denominations, so amounts do not tell notes apart more than needed.
+pub const DENOMINATIONS: [u64; 4] = [
+    MICRO_PER_BHRAM,
+    5 * MICRO_PER_BHRAM,
+    25 * MICRO_PER_BHRAM,
+    100 * MICRO_PER_BHRAM,
+];
+/// Most claims one note, and most harmed claims one bond, can collect.
+pub const MAX_CLAIMS: usize = 1024;
+/// Steps of due work in one block.
+pub const MAX_STEPS: u32 = bhram_offline::params::MAX_STEPS_PER_BLOCK;
 
-pub const fn window_ms(t: Tier) -> u64 {
-    match t {
-        Tier::Plain => 10 * MINUTE,
-        Tier::Chip => 120 * MINUTE,
-    }
+pub fn epoch_of(now_ms: u64) -> u32 {
+    u32::try_from(now_ms / EPOCH_MS).unwrap_or(u32::MAX)
 }
-pub fn life_ms(p: &Params, t: Tier) -> u64 {
-    match t {
-        Tier::Plain => PLAIN_LIFE_MS,
-        Tier::Chip => p.zero_ms,
-    }
+/// Most notes of one bond alive at one moment: a life touches this many
+/// epochs, each with every slot used.
+pub fn live_notes(p: &Params) -> u64 {
+    (p.tier(TIER).zero_ms.div_ceil(EPOCH_MS) + 1) * u64::from(SLOTS)
 }
-/// Windows whose notes can be alive at one moment.
-pub fn live_windows(p: &Params, t: Tier) -> u64 {
-    life_ms(p, t).div_ceil(window_ms(t))
-}
-pub fn denominations(t: Tier) -> &'static [u64] {
-    const PLAIN: [u64; 3] = [MICRO_PER_BHRAM, 5 * MICRO_PER_BHRAM, 25 * MICRO_PER_BHRAM];
-    const CHIP: [u64; 4] = [
-        MICRO_PER_BHRAM,
-        5 * MICRO_PER_BHRAM,
-        25 * MICRO_PER_BHRAM,
-        100 * MICRO_PER_BHRAM,
-    ];
-    match t {
-        Tier::Plain => &PLAIN,
-        Tier::Chip => &CHIP,
-    }
-}
-/// Fixed bond of a tier: the owner's multiple of the most that can be
-/// alive at once (largest note, every slot of every live window).
-pub fn bond_amount(p: &Params, t: Tier) -> u64 {
-    let tp = p.tier(t);
-    tp.limit
-        .saturating_mul(tp.bond_ratio)
-        .saturating_mul(u64::from(SLOTS))
-        .saturating_mul(live_windows(p, t))
+/// The fixed bond: the owner's multiple of the most that can be alive.
+pub fn bond_amount(p: &Params) -> u64 {
+    let t = p.tier(TIER);
+    t.limit
+        .saturating_mul(t.bond_ratio)
+        .saturating_mul(live_notes(p))
 }
 /// Part of a cut bond that nobody can claim.
-pub fn penalty(p: &Params, t: Tier) -> u64 {
-    let tp = p.tier(t);
-    let bond = u128::from(bond_amount(p, t));
-    u64::try_from(bond * u128::from(tp.penalty_ratio) / u128::from(tp.bond_ratio.max(1)))
-        .unwrap_or(u64::MAX)
+pub fn penalty(p: &Params) -> u64 {
+    let t = p.tier(TIER);
+    t.limit
+        .saturating_mul(t.penalty_ratio.min(t.bond_ratio))
+        .saturating_mul(live_notes(p))
 }
-pub fn window_of(t: Tier, now_ms: u64) -> u64 {
-    now_ms / window_ms(t)
-}
-pub fn issued_ms(t: Tier, window: u32) -> u64 {
-    u64::from(window).saturating_mul(window_ms(t))
-}
-/// Most a note of this tier may be worth at `now_ms`.
-pub fn value_limit(p: &Params, t: Tier, window: u32, now_ms: u64) -> u64 {
-    let issued = issued_ms(t, window);
-    if now_ms < issued {
-        return 0;
-    }
-    let age = now_ms - issued;
-    match t {
-        Tier::Plain => {
-            if age < PLAIN_LIFE_MS {
-                p.plain.limit
-            } else {
-                0
-            }
-        }
-        Tier::Chip => p.age_limit(p.chip.limit, age),
-    }
+/// Most a note may be worth at `now_ms`. Zero before it was issued.
+pub fn value_limit(p: &Params, issued_ms: u64, now_ms: u64) -> u64 {
+    now_ms
+        .checked_sub(issued_ms)
+        .map_or(0, |age| p.age_limit(TIER, age))
 }
 /// Last moment a claim is taken.
-pub fn deadline(p: &Params, t: Tier, window: u32) -> u64 {
-    issued_ms(t, window)
-        .saturating_add(life_ms(p, t))
-        .saturating_add(p.claim_grace_ms)
+pub fn deadline(p: &Params, issued_ms: u64) -> u64 {
+    p.deadline(TIER, issued_ms)
 }
-/// From the removal of a bond from the tree until nothing armed under it
-/// can still be claimed and paid.
-pub fn drain_ms(p: &Params, t: Tier) -> u64 {
-    window_ms(t)
-        .saturating_add(life_ms(p, t))
-        .saturating_add(p.claim_grace_ms)
-        .saturating_add(p.settle_ms)
+/// From a moment on which nothing more can be armed under a bond until
+/// nothing armed under it can still be claimed and paid.
+pub fn drain_ms(p: &Params) -> u64 {
+    p.release(TIER, 0, false)
 }

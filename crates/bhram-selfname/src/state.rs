@@ -1,31 +1,42 @@
-//! What the ledger keeps: bonds, bond trees, armed notes, claims, flags,
-//! and the cut of a revealed bond. Money rules follow bhram-offline: the
-//! first claim on a note gets its value after the settlement time; a
-//! proven copy cuts the bond at once, the penalty part goes to insurance
-//! (within its cap) and burn, the rest is shared equally among harmed
-//! claimants, at most one note each, and what is left goes the same way.
+//! What the ledger keeps: bonds and their tree, armed notes, claims, and
+//! the cut of a revealed bond.
 //!
-//! Not wired into bhram-ledger: the [`Host`] stands for it.
+//! The first claim on a note gets its value after the settlement time. A
+//! second one for another request names the payer: the bond is cut at
+//! once, its penalty part goes to insurance (within its cap) and burn,
+//! and the rest waits until no more claims can come. Then the claim that
+//! proved the copy is paid first, in full; claims made after `s` became
+//! public share what is left equally, at most one note each; the
+//! remainder goes the way of the penalty.
+//!
+//! All due work sits in one queue, a bounded number of steps per block.
+//! Not wired into bhram-ledger: [`Host`] stands for it.
 
-use crate::circuit::{Shape, Statement};
+use crate::circuit::Shape;
 use crate::error::{Error, Result};
 use crate::hash::{self, Digest};
-use crate::note::{challenge, extract, NoteRecord, Opening, Request};
+use crate::note::{extract, NoteRecord, Opening, Request, Tap};
 use crate::proof::{self, Proof};
-use crate::rules::{self, Params, Tier};
+use crate::rules::{self, Params};
 use crate::tree::{BondTree, EMPTY};
+use crate::wallet::Arming;
 use bhram_core::OwnerCommit;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub trait Host {
     fn genesis(&self) -> [u8; 32];
+    /// Whether `who` signed the transaction being applied.
     fn signed_by(&self, who: &OwnerCommit) -> bool;
-    /// Value entering this module: a bond from `owner`, or an armed
-    /// note's value from the private pool.
+    /// Whether bhram-offline has a device of `owner` on record whose key
+    /// is proven to live in hardware.
+    fn hardware_bound(&self, owner: &OwnerCommit) -> bool;
+    /// Value entering this module.
     fn take(&mut self, from: Funding, amount: u64) -> Result<()>;
     fn pay(&mut self, to: &OwnerCommit, amount: u64);
-    /// Back into the private pool as the note `commitment`.
-    fn to_pool(&mut self, commitment: &Digest, amount: u64);
+    /// bhram-private's `state::deposit_public`, plus the move of `amount`
+    /// from this module's bucket to the pool's. The pool computes the
+    /// note commitment itself; none is ever handed to it.
+    fn refund_to_pool(&mut self, owner: &Digest, amount: u64, blinding: &[u8; 24]);
     fn burn(&mut self, amount: u64);
     fn to_insurance(&mut self, amount: u64);
     fn insurance(&self) -> u64;
@@ -33,62 +44,59 @@ pub trait Host {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Funding {
     Address(OwnerCommit),
-    /// A private-pool unshield to this module (verified by bhram-private;
-    /// not wired).
+    /// An unshield of the private pool into this module's bucket, in the
+    /// same transaction. Not wired.
     Pool,
 }
 
-/// Checks arming proofs. [`RealProofs`] is the only one a node uses; the
-/// simulator brings its own because it tests storage, not proofs.
+/// Checks arming proofs. [`RealProofs`] is the only one a node uses; tests
+/// of storage and money bring their own.
 pub trait ProofCheck {
-    fn check(&self, statement: &Statement, proof: &Proof) -> Result<()>;
+    fn check(&self, statement: &crate::circuit::Statement, proof: &Proof) -> Result<()>;
 }
 pub struct RealProofs;
 impl ProofCheck for RealProofs {
-    fn check(&self, statement: &Statement, proof: &Proof) -> Result<()> {
+    fn check(&self, statement: &crate::circuit::Statement, proof: &Proof) -> Result<()> {
         proof::verify(Shape::V1, statement, proof)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bond {
-    pub tier: Tier,
     pub owner: OwnerCommit,
     pub amount: u64,
-    pub deposited_ms: u64,
+    pub mature_ms: u64,
     pub position: Option<u64>,
-    /// Withdrawal allowed from then on.
+    /// Asked to leave: withdrawal is possible from then on.
     pub leaving_ms: Option<u64>,
     pub flag: Option<FlagState>,
 }
+/// A bond whose secret became known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagState {
     pub s: Digest,
-    pub at_ms: u64,
+    /// Money still here for harmed claimants.
     pub pool: u64,
-    pub pay_ms: u64,
+    /// The claim that proved the copy, then those that came later.
     pub harmed: Vec<(OwnerCommit, u64)>,
-    pub paid: bool,
+    /// While paying: share of each later claim, and who is next.
+    paying: Option<(u64, usize)>,
+    pub closed: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
     pub c: u64,
-    pub payout: OwnerCommit,
-    pub opening: Opening,
+    pub payee: OwnerCommit,
+    /// Revealed values only; that is all extraction needs.
+    revealed: Vec<Digest>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteState {
     pub record: NoteRecord,
+    pub issued_ms: u64,
     pub claims: Vec<Claim>,
-    /// Settlement time of the first claim.
-    pub pay_ms: Option<u64>,
-    pub done: bool,
-    /// Known once a copy of it, or of another note of its bond, was proven.
-    pub bond: Option<Digest>,
+    pub paid: bool,
 }
-
-/// Most claims one note keeps, so a note copied without end stays bounded.
-pub const MAX_CLAIMS: usize = 1024;
 
 /// Things that happened, for tests and the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,371 +104,394 @@ pub enum Event {
     Slashed { bond: Digest, note: Digest },
     Paid { note: Digest, amount: u64 },
     Refunded { note: Digest, amount: u64 },
-    HarmedPaid { bond: Digest, each: u64, count: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Due {
+    /// A bond is old enough for the tree.
+    Mature,
+    /// The first claim of a note is paid.
+    Pay,
+    /// The claim time of a note is over.
+    Close,
+    /// Harmed claimants of a cut bond.
+    Harmed,
 }
 
 pub struct State<P: ProofCheck> {
     pub params: Params,
     pub proofs: P,
     pub bonds: BTreeMap<Digest, Bond>,
-    pub trees: BTreeMap<u8, BondTree>,
-    pub roots: BTreeMap<u8, VecDeque<Digest>>,
+    tree: BondTree,
+    /// Places of removed bonds, to be used again.
+    free: Vec<u64>,
+    /// Bond roots with the time each was recorded, oldest first. A root is
+    /// good until [`rules::ROOT_LIFE_MS`] after the next one came.
+    roots: VecDeque<(Digest, u64)>,
     pub notes: BTreeMap<Digest, NoteState>,
-    pub tags: BTreeSet<Digest>,
-    pub rs: BTreeSet<Digest>,
-    /// Bond secrets of flagged wallets, public.
-    pub flagged: Vec<(Digest, Digest)>,
+    /// Slot tags of the current epoch; others can never come again.
+    tags: BTreeSet<(u32, Digest)>,
+    /// `R` and refund owners of notes still on record.
+    used: BTreeSet<Digest>,
+    /// Cut bonds and when, newest last. The secrets are public.
+    pub flagged: Vec<(u64, Digest, Digest)>,
+    queue: BTreeSet<(u64, Due, Digest)>,
     pub events: Vec<Event>,
-    /// Money this module holds; checked against the records by [`Self::held`].
+    /// Money this module holds; [`Self::held`] counts it again.
     pub balance: u128,
-}
-
-fn tier_key(t: Tier) -> u8 {
-    u8::from(t == Tier::Chip)
 }
 
 impl<P: ProofCheck> State<P> {
     pub fn new(params: Params, proofs: P) -> Self {
-        let mut trees = BTreeMap::new();
-        let mut roots = BTreeMap::new();
-        for t in [Tier::Plain, Tier::Chip] {
-            let tree = BondTree::new(rules::BOND_DEPTH);
-            roots.insert(tier_key(t), VecDeque::from([tree.root()]));
-            trees.insert(tier_key(t), tree);
-        }
+        let tree = BondTree::new(rules::BOND_DEPTH);
         Self {
             params,
             proofs,
             bonds: BTreeMap::new(),
-            trees,
-            roots,
+            tree,
+            free: Vec::new(),
+            roots: VecDeque::new(),
             notes: BTreeMap::new(),
             tags: BTreeSet::new(),
-            rs: BTreeSet::new(),
+            used: BTreeSet::new(),
             flagged: Vec::new(),
+            queue: BTreeSet::new(),
             events: Vec::new(),
             balance: 0,
         }
     }
 
-    /// Put a fixed bond under the public id `B = H_bond(s)`; `owner` signs.
-    pub fn deposit(&mut self, h: &mut dyn Host, bond: Digest, tier: Tier, owner: OwnerCommit, now: u64) -> Result<()> {
+    /// Put the fixed bond under the public id `B = H_bond(s)`.
+    pub fn deposit(&mut self, h: &mut dyn Host, bond: Digest, owner: OwnerCommit, now: u64) -> Result<()> {
         if !h.signed_by(&owner) {
             return Err(Error::Rule("owner must sign"));
+        }
+        if !h.hardware_bound(&owner) {
+            return Err(Error::Rule("needs a device with a hardware key; use the bonded note"));
         }
         if bond == EMPTY || self.bonds.contains_key(&bond) {
             return Err(Error::Rule("bond id taken"));
         }
-        let amount = rules::bond_amount(&self.params, tier);
+        if self.bonds.len() as u64 >= 1 << rules::BOND_DEPTH {
+            return Err(Error::Rule("no place for more bonds"));
+        }
+        let amount = rules::bond_amount(&self.params);
         h.take(Funding::Address(owner), amount)?;
         self.balance += u128::from(amount);
+        let at = now.saturating_add(self.params.wallet_age_ms);
         self.bonds.insert(
             bond,
             Bond {
-                tier,
                 owner,
                 amount,
-                deposited_ms: now,
+                mature_ms: at,
                 position: None,
                 leaving_ms: None,
                 flag: None,
             },
         );
+        self.queue.insert((at, Due::Mature, bond));
         Ok(())
     }
 
-    fn new_root(&mut self, t: Tier, reset: bool) {
-        let Some(tree) = self.trees.get(&tier_key(t)) else {
-            return;
-        };
-        let root = tree.root();
-        let list = self.roots.entry(tier_key(t)).or_default();
-        if reset {
-            list.clear();
+    /// Record the tree's root after a change. A root that lived and died
+    /// within one block was never usable and is dropped.
+    fn record_root(&mut self, now: u64) {
+        if self.roots.back().is_some_and(|(_, at)| *at == now) {
+            self.roots.pop_back();
         }
-        list.push_back(root);
-        while list.len() > rules::ROOT_WINDOW {
-            list.pop_front();
+        self.roots.push_back((self.tree.root(), now));
+        while self
+            .roots
+            .get(1)
+            .is_some_and(|(_, next)| next.saturating_add(rules::ROOT_LIFE_MS) < now)
+        {
+            self.roots.pop_front();
         }
     }
-    fn remove_from_tree(&mut self, bond: &Digest) {
-        let Some(b) = self.bonds.get_mut(bond) else {
-            return;
-        };
-        let (tier, pos) = (b.tier, b.position.take());
-        if let (Some(pos), Some(tree)) = (pos, self.trees.get_mut(&tier_key(tier))) {
-            tree.set(pos as usize, EMPTY);
-            self.new_root(tier, true);
+    fn root_ok(&self, root: &Digest, now: u64) -> bool {
+        self.roots.iter().enumerate().any(|(i, (r, _))| {
+            r == root
+                && self
+                    .roots
+                    .get(i + 1)
+                    .is_none_or(|(_, next)| now <= next.saturating_add(rules::ROOT_LIFE_MS))
+        })
+    }
+    fn remove_from_tree(&mut self, bond: &Digest, now: u64) {
+        if let Some(pos) = self.bonds.get_mut(bond).and_then(|b| b.position.take()) {
+            self.tree.set(pos as usize, EMPTY);
+            self.free.push(pos);
+            self.record_root(now);
         }
     }
 
-    /// Run once per block: bonds 7 days old join their tree, due money is
-    /// paid.
+    /// Once per block, before its transactions.
     pub fn tick(&mut self, h: &mut dyn Host, now: u64) {
-        let age = self.params.wallet_age_ms;
-        let ready: Vec<Digest> = self
-            .bonds
-            .iter()
-            .filter(|(_, b)| {
-                b.position.is_none()
-                    && b.flag.is_none()
-                    && b.leaving_ms.is_none()
-                    && now.saturating_sub(b.deposited_ms) >= age
-            })
-            .map(|(k, _)| *k)
-            .collect();
-        for id in ready {
-            let Some(tier) = self.bonds.get(&id).map(|b| b.tier) else {
-                continue;
+        for _ in 0..rules::MAX_STEPS {
+            let Some(next) = self.queue.first().copied() else {
+                break;
             };
-            let pos = self.trees.get_mut(&tier_key(tier)).and_then(|t| t.push(id));
-            if let Some(b) = self.bonds.get_mut(&id) {
-                b.position = pos;
+            let (at, due, id) = next;
+            if at > now {
+                break;
             }
-            self.new_root(tier, false);
-        }
-        // First claims.
-        let due: Vec<Digest> = self
-            .notes
-            .iter()
-            .filter(|(_, n)| !n.done && n.pay_ms.is_some_and(|t| now >= t))
-            .map(|(k, _)| *k)
-            .collect();
-        for id in due {
-            if let Some(n) = self.notes.get_mut(&id) {
-                if let Some(first) = n.claims.first() {
-                    h.pay(&first.payout, n.record.value);
-                    self.balance -= u128::from(n.record.value);
-                    n.done = true;
-                    self.events.push(Event::Paid {
-                        note: id,
-                        amount: n.record.value,
-                    });
+            let again = match due {
+                Due::Mature => {
+                    self.mature(&id, now);
+                    None
                 }
+                Due::Pay => {
+                    self.pay_first(h, &id);
+                    None
+                }
+                Due::Close => self.close(h, &id),
+                Due::Harmed => self.pay_harmed(h, &id).then_some(at),
+            };
+            self.queue.remove(&next);
+            if let Some(t) = again {
+                self.queue.insert((t, due, id));
             }
         }
-        // Forget settled notes once nothing can be claimed; their R and tag
-        // stay known.
-        let p = self.params;
-        self.notes.retain(|_, n| {
-            !(n.done
-                && now > rules::deadline(&p, n.record.tier, n.record.window).saturating_add(p.settle_ms))
+        let epoch = rules::epoch_of(now);
+        while let Some(first) = self.tags.first().copied().filter(|t| t.0 < epoch) {
+            self.tags.remove(&first);
+        }
+    }
+    fn mature(&mut self, id: &Digest, now: u64) {
+        let Some(b) = self
+            .bonds
+            .get_mut(id)
+            // The entry may be left from an earlier bond of the same id.
+            .filter(|b| now >= b.mature_ms)
+            .filter(|b| b.flag.is_none() && b.leaving_ms.is_none() && b.position.is_none())
+        else {
+            return;
+        };
+        let pos = match self.free.pop() {
+            Some(p) => {
+                self.tree.set(p as usize, *id);
+                Some(p)
+            }
+            None => self.tree.push(*id),
+        };
+        b.position = pos;
+        self.record_root(now);
+    }
+    fn pay_first(&mut self, h: &mut dyn Host, id: &Digest) {
+        let Some(n) = self.notes.get_mut(id).filter(|n| !n.paid) else {
+            return;
+        };
+        let Some(first) = n.claims.first() else {
+            return;
+        };
+        h.pay(&first.payee, n.record.value);
+        self.balance -= u128::from(n.record.value);
+        n.paid = true;
+        self.events.push(Event::Paid {
+            note: *id,
+            amount: n.record.value,
         });
-        // Refunds of notes nobody claimed.
-        let unclaimed: Vec<Digest> = self
-            .notes
-            .iter()
-            .filter(|(_, n)| {
-                !n.done
-                    && n.claims.is_empty()
-                    && now > rules::deadline(&p, n.record.tier, n.record.window)
-            })
-            .map(|(k, _)| *k)
-            .collect();
-        for id in unclaimed {
-            if let Some(n) = self.notes.get_mut(&id) {
-                h.to_pool(&n.record.refund, n.record.value);
-                self.balance -= u128::from(n.record.value);
-                n.done = true;
-                self.events.push(Event::Refunded {
-                    note: id,
-                    amount: n.record.value,
-                });
-            }
+    }
+    /// Returns when to look again if the first claim is not paid yet.
+    fn close(&mut self, h: &mut dyn Host, id: &Digest) -> Option<u64> {
+        let n = self.notes.get(id)?;
+        if !n.claims.is_empty() && !n.paid {
+            // Claimed near the end: wait for its settlement.
+            return Some(
+                rules::deadline(&self.params, n.issued_ms).saturating_add(self.params.settle_ms + 1),
+            );
         }
-        // Harmed receivers of cut bonds.
-        let cap = p.insurance_cap;
-        for (id, b) in self.bonds.iter_mut() {
-            let Some(f) = b.flag.as_mut() else { continue };
-            if f.paid || now < f.pay_ms {
-                continue;
-            }
-            let n = f.harmed.len() as u64;
-            let share = if n == 0 { 0 } else { f.pool / n };
-            let mut left = f.pool;
-            for (who, note_value) in &f.harmed {
-                let each = share.min(*note_value);
-                h.pay(who, each);
-                left -= each;
-            }
-            to_insurance_then_burn(h, cap, left);
-            self.balance -= u128::from(f.pool);
-            f.paid = true;
-            self.events.push(Event::HarmedPaid {
-                bond: *id,
-                each: share,
-                count: f.harmed.len(),
+        if n.claims.is_empty() {
+            let r = &n.record;
+            h.refund_to_pool(&r.refund_owner, r.value, &r.refund_blinding());
+            self.balance -= u128::from(r.value);
+            self.events.push(Event::Refunded {
+                note: *id,
+                amount: r.value,
             });
         }
+        self.used.remove(&n.record.r);
+        self.used.remove(&n.record.refund_owner);
+        self.notes.remove(id);
+        None
+    }
+    /// One payment to a harmed claimant. True while there is more to do.
+    fn pay_harmed(&mut self, h: &mut dyn Host, id: &Digest) -> bool {
+        let cap = self.params.insurance_cap;
+        let Some(f) = self
+            .bonds
+            .get_mut(id)
+            .and_then(|b| b.flag.as_mut())
+            .filter(|f| !f.closed)
+        else {
+            return false;
+        };
+        let (share, next) = f.paying.unwrap_or_else(|| {
+            let first = f.harmed.first().map_or(0, |x| x.1);
+            let later = f.harmed.len().saturating_sub(1).max(1) as u64;
+            (f.pool.saturating_sub(first) / later, 0)
+        });
+        if let Some((who, value)) = f.harmed.get(next) {
+            let most = if next == 0 { f.pool } else { share };
+            let amount = most.min(*value).min(f.pool);
+            if amount > 0 {
+                h.pay(who, amount);
+            }
+            f.pool -= amount;
+            self.balance -= u128::from(amount);
+            f.paying = Some((share, next + 1));
+            return true;
+        }
+        let left = f.pool;
+        f.pool = 0;
+        f.closed = true;
+        self.balance -= u128::from(left);
+        insurance_then_burn(h, cap, left);
+        false
     }
 
-    /// Arm a note: value from the private pool, proof about a recent root.
-    pub fn arm(&mut self, h: &mut dyn Host, record: &NoteRecord, bond_root: &Digest, proof: &Proof, now: u64) -> Result<Digest> {
-        let p = self.params;
-        let t = record.tier;
-        if !rules::denominations(t).contains(&record.value) {
-            return Err(Error::Rule("not a denomination of this tier"));
+    /// Arm a note: value from the private pool, a proof under a bond root
+    /// that is current or was until recently.
+    pub fn arm(&mut self, h: &mut dyn Host, a: &Arming, now: u64) -> Result<Digest> {
+        let record = &a.record;
+        if !rules::DENOMINATIONS.contains(&record.value) {
+            return Err(Error::Rule("not a denomination"));
         }
-        if u64::from(record.window) != rules::window_of(t, now) {
-            return Err(Error::Rule("not the current window"));
+        if record.epoch != rules::epoch_of(now) {
+            return Err(Error::Rule("not the current epoch"));
         }
-        let recent = self
-            .roots
-            .get(&tier_key(t))
-            .is_some_and(|r| r.contains(bond_root));
-        if !recent || *bond_root == BondTree::new(rules::BOND_DEPTH).root() {
+        if !self.root_ok(&a.bond_root, now) {
             return Err(Error::Rule("unknown or old bond root"));
         }
-        if self.tags.contains(&record.tag) || self.rs.contains(&record.r) {
-            return Err(Error::Rule("tag or R used before"));
+        let id = record.id();
+        if self.tags.contains(&(record.epoch, record.tag)) {
+            return Err(Error::Rule("slot used already"));
         }
-        // Belt and braces: a flagged bond left the tree, and no older root
-        // survives a removal, but its tags are refused too.
-        for (_, s) in &self.flagged {
-            if (0..rules::SLOTS).any(|j| hash::tag(s, record.window, j) == record.tag) {
+        if record.r == record.refund_owner
+            || self.used.contains(&record.r)
+            || self.used.contains(&record.refund_owner)
+        {
+            return Err(Error::Rule("R or refund owner used already"));
+        }
+        // A cut bond is still under roots that have not expired. Its
+        // secret is known, so its tags are.
+        let recent = self
+            .flagged
+            .iter()
+            .rev()
+            .take_while(|(at, ..)| at.saturating_add(rules::ROOT_LIFE_MS) >= now);
+        for (_, _, s) in recent {
+            if (0..rules::SLOTS).any(|j| hash::tag(s, record.epoch, j) == record.tag) {
                 return Err(Error::Flagged);
             }
         }
-        let st = Statement {
-            r: record.r,
-            bond_root: *bond_root,
-            tag: record.tag,
-            window: record.window,
-            context: record.context(&h.genesis()),
-        };
-        self.proofs.check(&st, proof)?;
+        self.proofs.check(&a.statement(&h.genesis()), &a.proof)?;
         h.take(Funding::Pool, record.value)?;
         self.balance += u128::from(record.value);
-        let id = record.id();
-        self.tags.insert(record.tag);
-        self.rs.insert(record.r);
+        self.tags.insert((record.epoch, record.tag));
+        self.used.insert(record.r);
+        self.used.insert(record.refund_owner);
+        let close = rules::deadline(&self.params, now).saturating_add(1);
+        self.queue.insert((close, Due::Close, id));
         self.notes.insert(
             id,
             NoteState {
                 record: record.clone(),
+                issued_ms: now,
                 claims: Vec::new(),
-                pay_ms: None,
-                done: false,
-                bond: None,
+                paid: false,
             },
         );
-        let _ = p;
         Ok(id)
     }
 
-    /// A payee shows its opening. The first is paid after the settlement
-    /// time; the same challenge again is refused; another challenge
-    /// names the payer and cuts the bond.
-    pub fn claim(&mut self, h: &mut dyn Host, note: &Digest, req: &Request, opening: &Opening, payout: OwnerCommit, now: u64) -> Result<()> {
-        let p = self.params;
+    /// The payee of `req` claims `note`: it signs, and only it is paid.
+    pub fn claim(&mut self, h: &mut dyn Host, note: &Digest, req: &Request, tap: &Tap, now: u64) -> Result<()> {
+        if !h.signed_by(&req.payee) {
+            return Err(Error::Rule("the payee must sign its claim"));
+        }
         let n = self.notes.get(note).ok_or(Error::Unknown)?;
-        if now > rules::deadline(&p, n.record.tier, n.record.window) {
+        if now > rules::deadline(&self.params, n.issued_ms) {
             return Err(Error::Rule("claim time is over"));
         }
-        if n.claims.is_empty() && n.done {
-            return Err(Error::Rule("refunded"));
-        }
-        let c = challenge(&n.record, req);
-        if opening.root(c) != Some(n.record.r) {
-            return Err(Error::BadOpening);
-        }
+        let c = tap.check(&n.record, req)?;
         if n.claims.iter().any(|k| k.c == c) {
             return Err(Error::Rule("this payment was claimed already"));
         }
-        if n.claims.len() >= MAX_CLAIMS {
+        if n.claims.len() >= rules::MAX_CLAIMS {
             return Err(Error::Rule("too many claims"));
         }
-        // Which flagged bond, if any, this note belongs to.
-        let known = n.bond.or_else(|| {
-            self.flagged
-                .iter()
-                .find(|(_, s)| opening.made_with(c, s))
-                .map(|(b, _)| *b)
-        });
-        let first = n.claims.first().cloned();
         let value = n.record.value;
-        let tier = n.record.tier;
-        // Only the revealed values are needed later, for extraction.
-        let claim = Claim {
-            c,
-            payout,
-            opening: Opening {
-                revealed: opening.revealed.clone(),
-                hidden: Vec::new(),
-            },
-        };
-        match first {
+        match n.claims.first() {
             None => {
-                if let Some(n) = self.notes.get_mut(note) {
-                    n.claims.push(claim);
-                    n.pay_ms = Some(now.saturating_add(p.settle_ms));
-                    n.bond = known;
-                }
+                let at = now.saturating_add(self.params.settle_ms);
+                self.queue.insert((at, Due::Pay, *note));
             }
             Some(first) => {
-                let bond = match known {
-                    Some(b) => b,
-                    None => {
-                        let s = extract(&first.opening, first.c, opening, c).ok_or(Error::BadOpening)?;
-                        let b = hash::bond_id(&s);
-                        if !self.bonds.contains_key(&b) {
-                            // Only a broken proof could arm a note without
-                            // a bond; keep the evidence, pay nothing extra.
-                            return Err(Error::Rule("extracted secret has no bond"));
-                        }
-                        self.slash(h, &b, s, tier, now);
-                        self.events.push(Event::Slashed { bond: b, note: *note });
-                        b
-                    }
+                let before = Opening {
+                    revealed: first.revealed.clone(),
+                    hidden: Vec::new(),
                 };
-                if let Some(f) = self.bonds.get_mut(&bond).and_then(|b| b.flag.as_mut()) {
-                    if !f.paid {
-                        f.harmed.push((payout, value));
-                    }
+                let s = extract(&before, first.c, &tap.opening, c).ok_or(Error::BadOpening)?;
+                let bond = hash::bond_id(&s);
+                // Only a false proof could arm a note without a bond.
+                let b = self.bonds.get(&bond).ok_or(Error::Rule("extracted secret has no bond"))?;
+                if b.flag.is_none() {
+                    self.cut(h, &bond, s, now);
+                    self.events.push(Event::Slashed { bond, note: *note });
                 }
-                if let Some(n) = self.notes.get_mut(note) {
-                    n.claims.push(claim);
-                    n.bond = Some(bond);
-                }
+                let f = self
+                    .bonds
+                    .get_mut(&bond)
+                    .and_then(|b| b.flag.as_mut())
+                    .filter(|f| !f.closed && f.paying.is_none() && f.harmed.len() < rules::MAX_CLAIMS)
+                    .ok_or(Error::Rule("no more claims on this bond"))?;
+                f.harmed.push((req.payee, value));
             }
+        }
+        if let Some(n) = self.notes.get_mut(note) {
+            n.claims.push(Claim {
+                c,
+                payee: req.payee,
+                revealed: tap.opening.revealed.clone(),
+            });
         }
         Ok(())
     }
 
-    fn slash(&mut self, h: &mut dyn Host, bond: &Digest, s: Digest, tier: Tier, now: u64) {
-        let p = self.params;
-        self.remove_from_tree(bond);
+    fn cut(&mut self, h: &mut dyn Host, bond: &Digest, s: Digest, now: u64) {
+        self.remove_from_tree(bond, now);
         let Some(b) = self.bonds.get_mut(bond) else {
             return;
         };
-        if b.flag.is_some() {
-            return;
-        }
-        let penalty = rules::penalty(&p, b.tier).min(b.amount);
-        to_insurance_then_burn(h, p.insurance_cap, penalty);
+        let penalty = rules::penalty(&self.params).min(b.amount);
+        insurance_then_burn(h, self.params.insurance_cap, penalty);
         self.balance -= u128::from(penalty);
         b.flag = Some(FlagState {
             s,
-            at_ms: now,
             pool: b.amount - penalty,
-            pay_ms: now.saturating_add(rules::drain_ms(&p, tier)),
             harmed: Vec::new(),
-            paid: false,
+            paying: None,
+            closed: false,
         });
-        b.leaving_ms = None;
-        self.flagged.push((*bond, s));
+        self.flagged.push((now, *bond, s));
+        let at = now.saturating_add(rules::drain_ms(&self.params));
+        self.queue.insert((at, Due::Harmed, *bond));
     }
 
-    /// Leave: the bond leaves the tree now and can be taken out once
-    /// nothing armed under it can be claimed any more.
+    /// Leave. Roots that contain the bond stay good for a while, so notes
+    /// can still be armed under it; the money waits for those roots to
+    /// expire and then for the last note armed under them.
     pub fn unbond(&mut self, h: &mut dyn Host, bond: &Digest, now: u64) -> Result<()> {
-        let p = self.params;
         let b = self.bonds.get(bond).ok_or(Error::Unknown)?;
         if !h.signed_by(&b.owner) || b.flag.is_some() || b.leaving_ms.is_some() {
             return Err(Error::Rule("cannot unbond"));
         }
-        let at = now.saturating_add(rules::drain_ms(&p, b.tier));
-        self.remove_from_tree(bond);
+        self.remove_from_tree(bond, now);
+        let at = now
+            .saturating_add(rules::ROOT_LIFE_MS)
+            .saturating_add(rules::drain_ms(&self.params));
         if let Some(b) = self.bonds.get_mut(bond) {
             b.leaving_ms = Some(at);
         }
@@ -468,7 +499,7 @@ impl<P: ProofCheck> State<P> {
     }
     pub fn withdraw(&mut self, h: &mut dyn Host, bond: &Digest, now: u64) -> Result<()> {
         let b = self.bonds.get(bond).ok_or(Error::Unknown)?;
-        if !h.signed_by(&b.owner) || b.flag.is_some() || !b.leaving_ms.is_some_and(|t| now >= t) {
+        if !h.signed_by(&b.owner) || b.flag.is_some() || !b.leaving_ms.is_some_and(|t| now > t) {
             return Err(Error::Rule("cannot withdraw yet"));
         }
         h.pay(&b.owner, b.amount);
@@ -482,33 +513,30 @@ impl<P: ProofCheck> State<P> {
         let bonds: u128 = self
             .bonds
             .values()
-            .map(|b| match &b.flag {
-                None => u128::from(b.amount),
-                Some(f) if f.paid => 0,
-                Some(f) => u128::from(f.pool),
-            })
+            .map(|b| u128::from(b.flag.as_ref().map_or(b.amount, |f| f.pool)))
             .sum();
         let notes: u128 = self
             .notes
             .values()
-            .filter(|n| !n.done)
+            .filter(|n| !n.paid)
             .map(|n| u128::from(n.record.value))
             .sum();
         bonds + notes
     }
-    pub fn root(&self, t: Tier) -> Digest {
-        self.trees
-            .get(&tier_key(t))
-            .map_or(EMPTY, BondTree::root)
+    pub fn root(&self) -> Digest {
+        self.tree.root()
     }
-    pub fn path(&self, t: Tier, pos: u64) -> Vec<Digest> {
-        self.trees
-            .get(&tier_key(t))
-            .map_or_else(Vec::new, |tr| tr.path(pos))
+    /// A bond's place and path, for its owner's next arming.
+    pub fn place(&self, bond: &Digest) -> Option<(u64, Vec<Digest>)> {
+        let pos = self.bonds.get(bond)?.position?;
+        Some((pos, self.tree.path(pos)))
+    }
+    pub fn roots_kept(&self) -> usize {
+        self.roots.len()
     }
 }
 
-fn to_insurance_then_burn(h: &mut dyn Host, cap: u64, amount: u64) {
+fn insurance_then_burn(h: &mut dyn Host, cap: u64, amount: u64) {
     let room = cap.saturating_sub(h.insurance()).min(amount);
     if room > 0 {
         h.to_insurance(room);

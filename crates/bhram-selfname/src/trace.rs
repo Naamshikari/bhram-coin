@@ -16,7 +16,7 @@ pub struct Witness {
     /// `x[i,0]`; `x[i,1]` is `x[i,0] + s`.
     pub x0: Vec<Digest>,
     pub slot: u32,
-    pub window: u32,
+    pub epoch: u32,
     /// Bond tree siblings, leaf level first, and the bond's position.
     pub path: Vec<Digest>,
     pub position: u64,
@@ -190,7 +190,7 @@ pub fn generate_with(
         t.put(0, DIR, bit);
         node = t.compress(Role::Node.key(), &block);
     }
-    let tag = t.compress(Role::Tag.key(), &hash::tag_block(&w.s, w.window, w.slot));
+    let tag = t.compress(Role::Tag.key(), &hash::tag_block(&w.s, w.epoch, w.slot));
     while t.slot < shape.slots() {
         t.compress(Role::Leaf.key(), &[0u8; 64]);
     }
