@@ -8,7 +8,7 @@ export type PaymentState = "draft" | "pending" | "final" | "refused";
 export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
   | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked"
-  | "hidden" | "senthidden" | "revealed" | "deposit" | "note" | "other";
+  | "hidden" | "senthidden" | "gothidden" | "revealed" | "deposit" | "note" | "other";
 
 export interface Payment {
   id: string;

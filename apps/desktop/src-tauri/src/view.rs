@@ -34,6 +34,7 @@ pub enum Kind {
     Locked,
     Hidden,
     SentHidden,
+    GotHidden,
     Revealed,
     Deposit,
     Note,

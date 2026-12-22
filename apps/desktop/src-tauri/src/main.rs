@@ -104,12 +104,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let updates = view::UpdateView { configured: commands::updates_configured(app.handle()), ..Default::default() };
     let shipped = app.path().resource_dir().ok().map(|d| d.join(link::GENESIS));
-    let core = Core::new(&dir, runner::program(), shipped, updates, Box::new(move |v| {
-        let _ = handle.emit("view", v);
-    }))?;
     let (tx, rx) = std::sync::mpsc::channel();
-    let stay = core.settings.helping;
-    let worker = std::thread::Builder::new().name("bhram-worker".into()).spawn(move || work(core, rx))?;
+    let (made, ready) = std::sync::mpsc::channel();
+    // The wallet is made on the thread that owns it and never leaves it.
+    let worker = std::thread::Builder::new().name("bhram-worker".into()).spawn(move || {
+        let push = Box::new(move |v: &view::View| {
+            let _ = handle.emit("view", v);
+        });
+        match Core::new(&dir, runner::program(), shipped, updates, push) {
+            Ok(core) => {
+                let _ = made.send(Ok(core.settings.helping));
+                work(core, rx);
+            }
+            Err(e) => {
+                let _ = made.send(Err(e));
+            }
+        }
+    })?;
+    let stay = ready.recv()??;
     app.manage(State {
         jobs: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),

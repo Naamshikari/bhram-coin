@@ -557,9 +557,18 @@ impl<C: Chain> Desk<C> {
                 "withdraw" => Kind::Withdrawn,
                 "transfer" if incoming => Kind::Received,
                 "transfer" => Kind::Sent,
+                "private_in" => Kind::Hidden,
+                "private_out" => Kind::Revealed,
+                "private_send" => Kind::SentHidden,
+                "private_received" => Kind::GotHidden,
                 _ => Kind::Other,
             };
-            let amount = if incoming { t.received - t.sent } else { (t.sent - t.received).saturating_sub(t.fee) };
+            let amount = match kind {
+                Kind::Hidden | Kind::GotHidden => t.private_received.saturating_sub(t.private_sent),
+                Kind::Revealed | Kind::SentHidden => t.private_sent.saturating_sub(t.private_received).saturating_sub(t.fee),
+                _ if incoming => t.received - t.sent,
+                _ => (t.sent - t.received).saturating_sub(t.fee),
+            };
             out.push(Payment {
                 id: t.id.to_string(),
                 kind,
@@ -672,7 +681,8 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
             PaymentState::Refused, p.created_ms, None,
             Some("The network did not take it in time. It can no longer happen, so it is safe to send again.".to_string()),
         ),
-        Status::Pending | Status::Draft => (
+        // Offline notes have states of their own, shown under Offline cash.
+        Status::Pending | Status::Draft | Status::Bonded | Status::Settling { .. } => (
             PaymentState::Pending, p.created_ms, None,
             p.node_said.as_ref().map(|s| format!("Not approved yet. The last answer was: {s}")),
         ),
