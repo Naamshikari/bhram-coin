@@ -5,9 +5,9 @@
 //! balance; at worst it is refused.
 use crate::{FinalBlock, Hash, Result, Store, StoreError, StoredBlock, MAX_RECORD};
 use sha3::{Digest, Sha3_256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"BHRAMBK1";
 
@@ -78,9 +78,73 @@ fn cut_short(e: std::io::Error) -> StoreError {
     }
 }
 
+/// Writes a backup block by block. The file appears under its real name
+/// only once it is complete and on disk.
+pub struct ArchiveWriter {
+    out: Hashing<BufWriter<File>>,
+    part: PathBuf,
+    path: PathBuf,
+    blocks: u64,
+    next: u64,
+}
+impl ArchiveWriter {
+    pub fn create(path: &Path, network: &str, genesis: &Hash, blocks: u64) -> Result<Self> {
+        let part = path.with_extension("part");
+        let file = File::create(&part).map_err(io)?;
+        let mut w = Self {
+            out: Hashing {
+                inner: BufWriter::new(file),
+                hash: Sha3_256::new(),
+            },
+            part,
+            path: path.to_path_buf(),
+            blocks,
+            next: 1,
+        };
+        w.out.put(MAGIC)?;
+        w.out.put_sized(network.as_bytes())?;
+        w.out.put(genesis)?;
+        w.out.put(&blocks.to_le_bytes())?;
+        Ok(w)
+    }
+    pub fn push(&mut self, b: &StoredBlock) -> Result<()> {
+        if b.height != self.next || b.height > self.blocks {
+            return Err(StoreError::NotNext {
+                expected: self.next,
+                got: b.height,
+            });
+        }
+        self.out.put(&b.height.to_le_bytes())?;
+        self.out.put(&b.hash)?;
+        self.out.put_sized(&b.block)?;
+        self.out.put_sized(&b.commit)?;
+        self.next = self.next.saturating_add(1);
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<ArchiveSummary> {
+        if self.next != self.blocks.saturating_add(1) {
+            return Err(StoreError::BadArchive("blocks are missing".into()));
+        }
+        let digest: Hash = self.out.hash.clone().finalize().into();
+        self.out.inner.write_all(&digest).map_err(io)?;
+        self.out.inner.flush().map_err(io)?;
+        self.out.inner.get_ref().sync_all().map_err(io)?;
+        fs::rename(&self.part, &self.path).map_err(io)?;
+        Ok(ArchiveSummary {
+            blocks: self.blocks,
+            digest,
+        })
+    }
+}
+impl Drop for ArchiveWriter {
+    fn drop(&mut self) {
+        // Gone already after a successful `finish`.
+        let _ = fs::remove_file(&self.part);
+    }
+}
+
 impl Store {
-    /// Write a backup of every final block to `path`. The file appears
-    /// under its real name only once it is complete and on disk.
+    /// Write a backup of every final block to `path`.
     pub fn export(&self, path: &Path) -> Result<ArchiveSummary> {
         let blocks = self.tip()?.map_or(0, |t| t.height);
         if blocks > 0 && self.first_height()? != Some(1) {
@@ -89,42 +153,14 @@ impl Store {
             ));
         }
         self.verify(None)?;
-        let part = path.with_extension("part");
-        let out = (|| {
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&part)
-                .map_err(io)?;
-            let mut w = Hashing {
-                inner: BufWriter::new(file),
-                hash: Sha3_256::new(),
-            };
-            w.put(MAGIC)?;
-            w.put_sized(self.network().as_bytes())?;
-            w.put(&self.genesis())?;
-            w.put(&blocks.to_le_bytes())?;
-            for h in 1..=blocks {
-                let b = self
-                    .block(h)?
-                    .ok_or_else(|| StoreError::Corrupt(format!("block {h} is missing")))?;
-                w.put(&h.to_le_bytes())?;
-                w.put(&b.hash)?;
-                w.put_sized(&b.block)?;
-                w.put_sized(&b.commit)?;
-            }
-            let digest: Hash = w.hash.clone().finalize().into();
-            w.inner.write_all(&digest).map_err(io)?;
-            let file = w.inner.into_inner().map_err(|e| io(e.into_error()))?;
-            file.sync_all().map_err(io)?;
-            fs::rename(&part, path).map_err(io)?;
-            Ok(ArchiveSummary { blocks, digest })
-        })();
-        if out.is_err() {
-            let _ = fs::remove_file(&part);
+        let mut w = ArchiveWriter::create(path, self.network(), &self.genesis(), blocks)?;
+        for h in 1..=blocks {
+            let b = self
+                .block(h)?
+                .ok_or_else(|| StoreError::Corrupt(format!("block {h} is missing")))?;
+            w.push(&b)?;
         }
-        out
+        w.finish()
     }
 }
 

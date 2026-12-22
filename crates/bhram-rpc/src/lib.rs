@@ -44,7 +44,10 @@ pub trait Api: Send + Sync + 'static {
         before: Option<(u64, u32)>,
         limit: usize,
     ) -> ApiResult<History>;
-    fn validators(&self) -> ApiResult<Validators>;
+    /// `None`: the set deciding the next block.
+    fn validators(&self, height: Option<u64>) -> ApiResult<Validators>;
+    fn positions(&self, address: &str) -> ApiResult<Positions>;
+    fn note_proof(&self, id: [u8; 32]) -> ApiResult<NoteProof>;
     fn supply(&self) -> ApiResult<Supply>;
     fn epoch(&self) -> ApiResult<Epoch>;
     fn peers(&self) -> ApiResult<Peers>;
