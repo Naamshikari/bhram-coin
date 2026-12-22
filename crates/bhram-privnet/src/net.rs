@@ -179,10 +179,14 @@ impl Privnet {
         i.follow(&c);
         let r = match timeout(i.limits.start, c.start()).await {
             Ok(r) => r,
-            Err(_) => Err(Fault::NotSent(format!(
-                "{route} was not ready after {} s",
-                i.limits.start.as_secs_f32()
-            ))),
+            Err(_) => {
+                let waited = i.limits.start.as_secs_f32();
+                let doing = match &*c.state().borrow() {
+                    State::Connecting { percent, what } => format!(" ({percent}%, {what})"),
+                    _ => String::new(),
+                };
+                Err(Fault::NotSent(format!("{route} was not ready after {waited} s{doing}")))
+            }
         };
         match &r {
             Ok(()) => drop(i.state.send_replace(State::Ready)),

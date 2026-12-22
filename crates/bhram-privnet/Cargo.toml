@@ -16,7 +16,7 @@ tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell
 # The Nym mixnet inside the program. About 400 more crates.
 nym = ["dep:nym-sdk", "dep:nym-client-core", "dep:nym-client-core-gateways-storage", "dep:nym-gateway-requests", "dep:async-trait"]
 # For nodes: answer visitors that come through Tor or Nym.
-host = ["dep:axum", "dep:tower-service", "hyper/server"]
+host = ["dep:axum", "dep:tower-service", "hyper/server", "tokio/rt-multi-thread"]
 
 [dependencies]
 arti-client = { version = "=0.49.0", default-features = false, features = ["compression", "onion-service-client", "onion-service-service", "rustls", "static-sqlite", "tokio", "vanguards"], optional = true }
@@ -56,6 +56,7 @@ tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 seccompiler = "0.5"
+futures = "0.3"
 
 [[test]]
 name = "sealed"
@@ -64,6 +65,10 @@ required-features = ["host"]
 [[test]]
 name = "tornet"
 required-features = ["host", "tor"]
+
+[[test]]
+name = "nymnet"
+required-features = ["host", "nym"]
 
 [[bin]]
 name = "bhram-route-check"

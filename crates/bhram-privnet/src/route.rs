@@ -17,6 +17,8 @@ pub enum Route {
 pub struct Disclosure {
     pub hides: &'static [&'static str],
     pub still_visible: &'static [&'static str],
+    /// What it takes: time and data.
+    pub cost: &'static str,
 }
 
 impl Route {
@@ -36,6 +38,7 @@ impl Route {
                     "Your internet provider sees that you use BHRAM.",
                     "The first node that receives a payment on its quiet walk sees your node's address and may guess it started there.",
                 ],
+                cost: "Nothing extra.",
             },
             Route::Tor => Disclosure {
                 hides: &[
@@ -49,6 +52,7 @@ impl Route {
                     "Someone who watches both your connection and the node's can match them by time and size.",
                     "Tor's circuits are not yet protected against a future quantum computer. Someone who records traffic today could trace it later.",
                 ],
+                cost: "Slower: every payment first builds a path of its own, usually several seconds.",
             },
             Route::Nym => Disclosure {
                 hides: &[
@@ -58,10 +62,11 @@ impl Route {
                 ],
                 still_visible: &[
                     "Your internet provider, a Nym entry gateway and a public name service see that you use Nym.",
-                    "The entry gateway sees your internet address and how much you send, never to whom or what.",
+                    "The entry gateway sees your internet address, this computer's clock and how much you send, never to whom or what.",
                     "The node still sees which account you ask about and the payment itself.",
                     "Nym's packets are not yet protected against a future quantum computer.",
                 ],
+                cost: "Slower, and it sends cover traffic: up to about 8 MB a minute for each identity in use. Avoid it on mobile data.",
             },
         }
     }
@@ -177,6 +182,7 @@ mod tests {
     fn every_route_says_what_it_shows() {
         for r in [Route::Normal, Route::Tor, Route::Nym] {
             assert!(!r.disclosure().hides.is_empty() && !r.disclosure().still_visible.is_empty());
+            assert!(!r.disclosure().cost.is_empty());
         }
     }
 }

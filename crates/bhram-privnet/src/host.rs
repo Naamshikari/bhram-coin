@@ -3,7 +3,8 @@
 //! They get the node's public API and nothing else. Pass a router made
 //! with public access, never the one for this computer: visitors must
 //! not reach what only the owner may do.
-use crate::carrier::{Later, Stream};
+use crate::carrier::{Fault, Later, Stream};
+use crate::route::Target;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::Router;
@@ -68,6 +69,36 @@ pub async fn serve(mut door: impl Door, app: Router, limits: HostLimits) {
         });
     }
     while visits.join_next().await.is_some() {}
+}
+
+/// Serve for as long as the node runs: when a door closes or cannot be
+/// opened, try again. `opened` hears every address and every failure.
+pub async fn keep_serving<D, F>(
+    mut open: impl FnMut() -> F,
+    app: Router,
+    limits: HostLimits,
+    mut opened: impl FnMut(Result<Target, Fault>),
+) where
+    D: Door,
+    F: std::future::Future<Output = Result<(Target, D), Fault>>,
+{
+    let first = Duration::from_secs(5);
+    let mut pause = first;
+    loop {
+        match open().await {
+            Ok((to, door)) => {
+                opened(Ok(to));
+                let since = tokio::time::Instant::now();
+                serve(door, app.clone(), limits).await;
+                if since.elapsed() > Duration::from_secs(60) {
+                    pause = first;
+                }
+            }
+            Err(e) => opened(Err(e)),
+        }
+        tokio::time::sleep(pause).await;
+        pause = pause.saturating_mul(2).min(Duration::from_secs(300));
+    }
 }
 
 async fn visit(v: Visitor, app: Router) {

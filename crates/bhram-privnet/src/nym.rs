@@ -7,7 +7,7 @@
 use crate::carrier::{Carrier, Fault, Isolation, Later, State, Stream};
 use crate::route::{Route, Target};
 use nym_sdk::mixnet::{MixnetClient, MixnetClientBuilder, MixnetStream, Recipient, StreamId};
-use nym_sdk::DebugConfig;
+use nym_sdk::{DebugConfig, NymNetworkDetails, ShutdownToken, ShutdownTracker};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,8 +18,9 @@ use tokio::sync::{watch, Notify, OnceCell};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Instant};
 
-/// Makes one connected identity.
-pub type Maker = Arc<dyn Fn() -> Later<'static, Result<MixnetClient, Fault>> + Send + Sync>;
+/// Makes one connected identity, whose tasks all belong to the tracker.
+pub type Maker =
+    Arc<dyn Fn(ShutdownTracker) -> Later<'static, Result<MixnetClient, Fault>> + Send + Sync>;
 
 /// An identity costs traffic all the time (cover packets), so there are
 /// few, and one that nobody uses is closed.
@@ -40,23 +41,29 @@ fn not(e: impl std::fmt::Display) -> Fault {
     Fault::NotSent(e.to_string())
 }
 
-struct Identity {
-    client: tokio::sync::Mutex<Option<MixnetClient>>,
-    gone: Box<dyn Fn() -> bool + Send + Sync>,
-}
-impl Identity {
-    fn new(client: MixnetClient) -> Self {
-        let t = client.cancellation_token();
-        let gone = Box::new(move || t.is_cancelled());
-        Self { client: tokio::sync::Mutex::new(Some(client)), gone }
+/// Ends every task started with its tracker, also when connecting is
+/// given up halfway. (Left to itself nym-sdk would do this with a panic
+/// hook for the whole program, one more for each identity.)
+struct Stop(ShutdownToken);
+impl Stop {
+    fn new() -> (Self, ShutdownTracker) {
+        let t = ShutdownToken::new();
+        (Self(t.clone()), ShutdownTracker::new_from_external_shutdown_token(t))
     }
 }
-impl Drop for Identity {
-    /// Without this its tasks and its cover traffic would go on.
+impl Drop for Stop {
     fn drop(&mut self) {
-        if let (Some(c), Ok(rt)) = (self.client.get_mut().take(), tokio::runtime::Handle::try_current()) {
-            rt.spawn(c.disconnect());
-        }
+        self.0.cancel();
+    }
+}
+
+struct Identity {
+    client: tokio::sync::Mutex<MixnetClient>,
+    stop: Stop,
+}
+impl Identity {
+    fn gone(&self) -> bool {
+        self.stop.0.is_cancelled()
     }
 }
 
@@ -83,10 +90,12 @@ pub struct Nym(Arc<Inner>);
 
 impl Default for Nym {
     fn default() -> Self {
-        Self::with_maker(Arc::new(|| {
+        Self::with_maker(Arc::new(|tasks| {
             Box::pin(async {
                 let b = MixnetClientBuilder::new_ephemeral();
-                b.debug_config(quiet())
+                b.network_details(NymNetworkDetails::new_mainnet())
+                    .debug_config(quiet())
+                    .custom_shutdown(tasks)
                     // By number, so its name is not looked up.
                     .no_hostname(true)
                     .build()
@@ -126,6 +135,11 @@ impl Drop for Nym {
 }
 
 impl Inner {
+    async fn new_identity(&self) -> Result<Arc<Identity>, Fault> {
+        let (stop, tasks) = Stop::new();
+        let client = (self.make)(tasks).await?;
+        Ok(Arc::new(Identity { client: tokio::sync::Mutex::new(client), stop }))
+    }
     fn close(&self) {
         let old = std::mem::take(&mut *lock(&self.pool));
         if let Some(k) = &old.keeper {
@@ -144,15 +158,15 @@ impl Inner {
                     busy || w.used.elapsed() < IDLE
                 });
                 let awake = p.asked.is_some_and(|a| a.elapsed() < SPARE);
-                if !awake || p.spare.as_ref().is_some_and(|s| (s.gone)()) {
+                if !awake || p.spare.as_ref().is_some_and(|s| s.gone()) {
                     p.spare = None;
                 }
                 awake && p.spare.is_none()
             };
             if want {
-                match (self.make)().await {
-                    Ok(c) => {
-                        lock(&self.pool).spare = Some(Arc::new(Identity::new(c)));
+                match self.new_identity().await {
+                    Ok(i) => {
+                        lock(&self.pool).spare = Some(i);
                         pause = Duration::from_secs(5);
                         self.state.send_if_modified(|s| {
                             let changed = *s != State::Ready;
@@ -181,7 +195,7 @@ impl Inner {
                 return Err(not("Nym is not started"));
             }
             p.asked = Some(Instant::now());
-            let gone = |w: &Place| w.identity.get().is_some_and(|i| (i.gone)());
+            let gone = |w: &Place| w.identity.get().is_some_and(|i| i.gone());
             if p.places.get(&apart).is_some_and(gone) {
                 p.places.remove(&apart);
             }
@@ -203,11 +217,11 @@ impl Inner {
             w.identity.clone()
         };
         let made = cell.get_or_try_init(|| async {
-            let spare = lock(&self.pool).spare.take().filter(|s| !(s.gone)());
+            let spare = lock(&self.pool).spare.take().filter(|s| !s.gone());
             self.wake.notify_one();
             match spare {
                 Some(s) => Ok(s),
-                None => (self.make)().await.map(|c| Arc::new(Identity::new(c))),
+                None => self.new_identity().await,
             }
         });
         made.await.cloned()
@@ -230,8 +244,8 @@ impl Carrier for Nym {
             i.close();
             let what = "registering with a Nym gateway".into();
             i.state.send_replace(State::Connecting { percent: 0, what });
-            let first = match (i.make)().await {
-                Ok(c) => Arc::new(Identity::new(c)),
+            let first = match i.new_identity().await {
+                Ok(first) => first,
                 Err(e) => {
                     i.state.send_replace(State::Failed(e.to_string()));
                     return Err(e);
@@ -257,7 +271,6 @@ impl Carrier for Nym {
             let id = self.0.identity(apart).await?;
             let mut stream = {
                 let mut c = id.client.lock().await;
-                let c = c.as_mut().ok_or_else(|| not("the Nym identity was closed"))?;
                 c.open_stream(to, Some(REPLIES)).await.map_err(not)?
             };
             // Nothing of the request has been sent up to here, so silence
@@ -309,28 +322,38 @@ mod service {
     /// The node's Nym address, open for visitors.
     pub struct NymDoor {
         listener: MixnetListener,
-        _identity: Identity,
+        _client: MixnetClient,
+        _stop: Stop,
     }
 
     /// Connect the node under its lasting address. Its keys and its entry
     /// gateway are kept in `dir`; the address changes if either is lost.
     pub async fn open_door(dir: &Path) -> Result<(Target, NymDoor), Fault> {
-        let client = MixnetClientBuilder::new_with_storage(Kept::open(dir).map_err(not)?)
-            .debug_config(quiet())
-            .no_hostname(true)
-            .build()
-            .map_err(not)?
-            .connect_to_mixnet()
-            .await
-            .map_err(not)?;
-        NymDoor::of(client)
+        let kept = Kept::open(dir).map_err(not)?;
+        let maker: Maker = Arc::new(move |tasks| {
+            let b = MixnetClientBuilder::new_with_storage(kept.clone());
+            Box::pin(async {
+                b.network_details(NymNetworkDetails::new_mainnet())
+                    .debug_config(quiet())
+                    .custom_shutdown(tasks)
+                    .no_hostname(true)
+                    .build()
+                    .map_err(not)?
+                    .connect_to_mixnet()
+                    .await
+                    .map_err(not)
+            })
+        });
+        NymDoor::with_maker(maker).await
     }
     impl NymDoor {
         /// For a test network of one's own.
-        pub fn of(mut client: MixnetClient) -> Result<(Target, Self), Fault> {
+        pub async fn with_maker(make: Maker) -> Result<(Target, Self), Fault> {
+            let (stop, tasks) = Stop::new();
+            let mut client = make(tasks).await?;
             let to = Target::Nym(client.nym_address().to_string());
             let listener = client.listener().map_err(not)?;
-            Ok((to, Self { listener, _identity: Identity::new(client) }))
+            Ok((to, Self { listener, _client: client, _stop: stop }))
         }
     }
     impl Door for NymDoor {

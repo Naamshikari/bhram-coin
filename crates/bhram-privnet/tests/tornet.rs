@@ -12,6 +12,8 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
+mod own_network;
+
 use axum::extract::{ConnectInfo, Request, State as Keep};
 use bhram_privnet::host::{serve, HostLimits};
 use bhram_privnet::tor::Tor;
@@ -27,50 +29,6 @@ use std::time::{Duration, Instant};
 
 const RELAYS: usize = 8;
 const AUTHORITIES: usize = 3;
-
-/// Runs the test again inside its own network and reports how it went.
-fn outside() -> bool {
-    if std::env::var_os("BHRAM_OWN_NETWORK").is_some() {
-        return false;
-    }
-    let up = "import socket,fcntl,struct;fcntl.ioctl(socket.socket(socket.AF_INET,\
-              socket.SOCK_DGRAM),0x8914,struct.pack('16sh',b'lo',0x49))";
-    let ok = Command::new("unshare")
-        .args(["--map-root-user", "--net", "sh", "-c", "python3 -c \"$UP\" && exec \"$0\" --nocapture"])
-        .arg(std::env::current_exe().unwrap())
-        .env("UP", up)
-        .env("BHRAM_OWN_NETWORK", "1")
-        .status()
-        .unwrap();
-    assert!(ok.success(), "the test failed in its own network; see above");
-    true
-}
-fn guard() {
-    let links = std::fs::read_to_string("/proc/net/dev").unwrap();
-    let links: Vec<_> = links.lines().filter_map(|l| l.split_once(':')).map(|l| l.0.trim()).collect();
-    assert_eq!(links, ["lo"]);
-    let e = std::net::TcpStream::connect("1.1.1.1:443").unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::NetworkUnreachable);
-}
-fn no_udp() {
-    use seccompiler::{
-        SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
-    };
-    let is = |n, op, v| SeccompCondition::new(n, SeccompCmpArgLen::Dword, op, v).unwrap();
-    let udp = |family| {
-        let kind = is(1, SeccompCmpOp::MaskedEq(0xf), 2);
-        SeccompRule::new(vec![is(0, SeccompCmpOp::Eq, family), kind]).unwrap()
-    };
-    let socket = if cfg!(target_arch = "x86_64") { 41 } else { 198 };
-    let filter = SeccompFilter::new(
-        [(socket, vec![udp(2), udp(10)])].into_iter().collect(),
-        SeccompAction::Allow,
-        SeccompAction::KillProcess,
-        std::env::consts::ARCH.try_into().unwrap(),
-    );
-    let program: seccompiler::BpfProgram = filter.unwrap().try_into().unwrap();
-    seccompiler::apply_filter_all_threads(&program).unwrap();
-}
 
 struct Net {
     dir: PathBuf,
@@ -208,14 +166,13 @@ fn node(log: Log) -> axum::Router {
 
 #[test]
 fn real_tor_on_a_network_of_our_own() {
-    if outside() {
+    if own_network::outside() {
         return;
     }
-    guard();
     let dir = tempfile::tempdir().unwrap();
     let mut net = Net::start(dir.path());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    no_udp();
+    own_network::no_udp();
     rt.block_on(run(&mut net, dir.path()));
 }
 
