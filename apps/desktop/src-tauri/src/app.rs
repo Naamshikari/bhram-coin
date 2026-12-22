@@ -348,3 +348,13 @@ pub fn ask<T: Send + 'static>(
     rx.recv().map_err(gone)
 }
 
+
+#[cfg(all(test, unix))]
+impl Core {
+    fn genesis_for_tests(&self) -> bhram_core::GenesisHash {
+        link::genesis(&self.node_dir, None).ok().flatten().unwrap_or_default()
+    }
+}
+#[cfg(all(test, unix))]
+#[path = "devnet_tests.rs"]
+mod devnet_tests;

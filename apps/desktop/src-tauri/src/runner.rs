@@ -81,6 +81,11 @@ impl Runner {
         given.and(started)
     }
 
+    #[cfg(test)]
+    pub fn id(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
     }
