@@ -51,6 +51,8 @@ pub enum Kind {
     Published,
     Contract,
     Asset,
+    /// Opening, keeping or claiming on an island.
+    Island,
     Other,
 }
 
@@ -232,7 +234,7 @@ impl Ready {
         Ready {
             private: self.private && has(M::PrivatePool),
             offline: self.offline && has(M::Offline),
-            island: self.island && has(M::Offline),
+            island: self.island && has(M::Island),
             zones: self.zones && has(M::Zones),
             programs: self.programs && has(M::Programs),
             safe: self.safe && has(M::Programs),

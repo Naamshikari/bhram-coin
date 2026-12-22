@@ -161,14 +161,13 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
     }
 }
 
-/// What was paid without a transaction of this wallet: rewards, and what
-/// modules pay out. (list, complete)
+/// Rewards appear in blocks without a transaction. (list, complete)
 pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
     let mut out = Vec::new();
     let mut before = String::new();
     for _ in 0..10 {
         let page = http.read::<rpc::History>(&format!("/v1/address/{address}/history?limit=200{before}"))?;
-        out.extend(page.items.into_iter().filter(|i| !matches!(i.kind, rpc::HistoryKind::Tx)));
+        out.extend(page.items.into_iter().filter(|i| matches!(i.kind, rpc::HistoryKind::VoteReward | rpc::HistoryKind::DutyReward)));
         match page.next {
             None => return Some((out, true)),
             Some(n) if n.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:,".contains(&b)) => before = format!("&before={n}"),

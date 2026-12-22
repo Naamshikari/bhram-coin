@@ -4,7 +4,7 @@ use crate::view::*;
 use bhram_wallet::bhram::{Bhram, LockView as Terms};
 use bhram_wallet::host::files::{Files, SystemClock};
 use bhram_wallet::host::Clock;
-use bhram_wallet::model::{Chain, NoteFact, PositionKind, Unlock};
+use bhram_wallet::model::{Chain, NoteFact, PositionKind, TxFact, Unlock};
 use bhram_wallet::request::PaymentRequest;
 use bhram_wallet::{amount, Action, Id, Presence, Secret, Status, Template, Wallet, WalletError};
 use pollster::block_on;
@@ -608,22 +608,23 @@ impl<C: Chain> Desk<C> {
     }
 
     /// Own payments in any state plus everything proven on the chain, each
-    /// once; and the heights where that already says what a module paid.
-    pub fn payments(&self) -> Answer<(Vec<Payment>, BTreeSet<u64>)> {
+    /// once.
+    pub fn payments(&self) -> Answer<Vec<Payment>> {
         let own = self.wallet.payments().map_err(say)?;
         let mut out: Vec<Payment> = own.iter().map(own_payment).collect();
-        let mut told = BTreeSet::new();
-        for t in self.wallet.history(0, usize::MAX).map_err(say)? {
-            let mine = own.iter().any(|p| p.id == t.id);
-            // Of a call made here only the coins that went in are listed.
-            if t.kind == "private_out" || (t.kind == "program_called" && !mine) {
-                told.insert(t.height);
-            }
-            if mine {
+        let all = self.wallet.history(0, usize::MAX).map_err(say)?;
+        let made = |t: &TxFact| own.iter().any(|p| p.id == t.id);
+        // What a module paid out may be in the line of its transaction
+        // already. Of a call made here only the coins that went in are.
+        let told: BTreeSet<u64> = all.iter()
+            .filter(|t| t.kind == "private_out" || (t.kind == "program_called" && !made(t))).map(|t| t.height).collect();
+        for t in all {
+            if made(&t) || (t.is_payout() && told.contains(&t.height)) {
                 continue;
             }
             let incoming = t.received > t.sent;
             let kind = match t.kind.as_str() {
+                _ if t.is_payout() => Kind::Payout,
                 "faucet" => Kind::Faucet,
                 "stake" => Kind::Staked,
                 "unstake" => Kind::Unstaked,
@@ -660,7 +661,7 @@ impl<C: Chain> Desk<C> {
                 reason: None,
             });
         }
-        Ok((out, told))
+        Ok(out)
     }
 
     /// Fill in the wallet's part of the view.
@@ -774,6 +775,9 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } =>
             (Kind::Contract, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
         Action::AssetSend { to, .. } => (Kind::Asset, 0, to.clone()),
+        Action::IslandLock { amount, .. } => (Kind::Note, *amount, String::new()),
+        Action::IslandOpen { .. } | Action::IslandJoin { .. } => (Kind::Island, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
+        Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandClaim { .. } | Action::IslandReport { .. } => (Kind::Island, 0, String::new()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {

@@ -8,7 +8,6 @@ use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Settings, Store};
 use crate::view::*;
 use crate::link;
-use bhram_rpc::HistoryKind;
 use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::host::Clock;
@@ -333,14 +332,12 @@ impl Core {
         v.wallet.address
     }
 
-    /// Everything of this wallet, newest first: its transactions, and what
-    /// it was paid without one.
+    /// Everything of this wallet, newest first, rewards included.
     fn payments(&self) -> Vec<Payment> {
-        let (mut out, told) = self.desk.payments().unwrap_or_default();
-        let list = self.earned.iter().flat_map(|e| &e.0);
-        out.extend(list.filter(|i| !matches!(i.kind, HistoryKind::ModulePayout) || !told.contains(&i.height)).map(|i| Payment {
+        let mut out = self.desk.payments().unwrap_or_default();
+        out.extend(self.earned.iter().flat_map(|e| &e.0).map(|i| Payment {
             id: i.id.clone(),
-            kind: if matches!(i.kind, HistoryKind::ModulePayout) { Kind::Payout } else { Kind::Reward },
+            kind: Kind::Reward,
             amount: Micro(i.received.0),
             fee: Micro(0),
             other: String::new(),
@@ -386,7 +383,7 @@ impl Core {
             earn.epoch_ends_ms = Some(e.ends_ms);
         }
         if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
-            earn.earned = complete.then(|| Micro(list.iter().filter(|i| !matches!(i.kind, HistoryKind::ModulePayout)).fold(0u64, |n, i| n.saturating_add(i.received.0))));
+            earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
         }
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
