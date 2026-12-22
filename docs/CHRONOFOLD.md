@@ -11,6 +11,7 @@ Three laws, each a tested rule
 Science-based parts, all chosen by the owner
 - Light-speed check (offline): UWB secure ranging bounds the distance of the other phone. Missing UWB is shown as "distance not checked", never as near.
 - Quantum input to the daily witness lottery: the public CURBy beacon (NIST and University of Colorado, daily) is mixed in. It must only add randomness: the internal beacon alone must stay secure, a missing or late value must not stop the draw, and whoever submits the value must not gain a choice.
+  Status 22 Dec: CURBy's quantum output could not be confirmed live (last copy seen is dated 22 Aug 2025). The slot is built, the source is off, and nothing may claim quantum randomness is in use until a live source is proven.
 - Half-life limit: the offline limit falls exponentially with age and is exactly zero at 6 hours. Integer arithmetic only.
 - Adaptive network: links that deliver well are strengthened, poor ones dropped, with random exploration and address-group diversity kept so an attacker with fast nodes cannot surround a victim.
 - Compression of proofs is part of the first release (bhram-fold). A versioned slot is kept for lattice folding and for quantum money.
