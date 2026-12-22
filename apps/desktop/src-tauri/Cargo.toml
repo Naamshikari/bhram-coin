@@ -26,11 +26,13 @@ bhram-rpc = { path = "../../../crates/bhram-rpc", default-features = false }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 getrandom = "=0.4.4"
 pollster = "0.4"
-rustix = { version = "1", features = ["process"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 tempfile = "3"

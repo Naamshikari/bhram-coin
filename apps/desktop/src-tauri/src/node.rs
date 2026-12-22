@@ -4,42 +4,56 @@ use bhram_rpc as rpc;
 use bhram_wallet::host::{Node, Reply, Unreachable};
 use serde::de::DeserializeOwned;
 use std::io::Read;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 /// Largest answer read. A page of history is far below this.
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 
-/// A node's web address plus the only way it may be reached.
-#[derive(Clone)]
+/// Where the node is and the only way it may be reached. Clones share the
+/// target, so a changed setting reaches the wallet's copy at once.
+#[derive(Clone, Default)]
 pub struct Http {
-    base: String,
-    agent: Option<ureq::Agent>,
+    to: Arc<RwLock<Option<(String, ureq::Agent)>>>,
 }
 
 impl Http {
-    /// With `socks` set every request goes through it, names included. If
-    /// the proxy cannot be set up there is no agent and every request
-    /// fails; there is no direct way around it.
     pub fn new(base: &str, socks: Option<&str>) -> Http {
+        let h = Http::default();
+        h.point_at(base, socks);
+        h
+    }
+
+    /// Until the next `point_at` every request fails.
+    pub fn disconnect(&self) {
+        if let Ok(mut t) = self.to.write() {
+            *t = None;
+        }
+    }
+
+    /// With `socks` set every request goes through it, names included. If
+    /// the proxy cannot be set up nothing is reachable; there is no direct
+    /// way around it.
+    pub fn point_at(&self, base: &str, socks: Option<&str>) {
+        self.disconnect();
         let mut c = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .timeout_connect(Some(Duration::from_secs(if socks.is_some() { 30 } else { 5 })))
             .timeout_global(Some(Duration::from_secs(if socks.is_some() { 60 } else { 15 })));
-        let mut usable = true;
         if let Some(at) = socks {
-            match ureq::Proxy::new(&format!("socks5://{at}")) {
-                Ok(p) => c = c.proxy(Some(p)),
-                Err(_) => usable = false,
-            }
+            let Ok(p) = ureq::Proxy::new(&format!("socks5://{at}")) else { return };
+            c = c.proxy(Some(p));
         }
-        Http { base: base.trim_end_matches('/').to_string(), agent: usable.then(|| c.build().into()) }
+        if let Ok(mut t) = self.to.write() {
+            *t = Some((base.trim_end_matches('/').to_string(), c.build().into()));
+        }
     }
 
     fn ask(&self, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
-        let agent = self.agent.as_ref().ok_or(Unreachable)?;
-        let url = format!("{}{path}", self.base);
+        let (base, agent) = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        let url = format!("{base}{path}");
         let r = match body {
             None => agent.get(&url).call(),
             Some(b) => agent.post(&url).header("content-type", "application/json").send(b),
@@ -142,6 +156,22 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
         remote,
         ..Default::default()
     }
+}
+
+/// Rewards appear in blocks without a transaction. (list, complete)
+pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
+    let mut out = Vec::new();
+    let mut before = String::new();
+    for _ in 0..10 {
+        let page = http.read::<rpc::History>(&format!("/v1/address/{address}/history?limit=200{before}"))?;
+        out.extend(page.items.into_iter().filter(|i| !matches!(i.kind, rpc::HistoryKind::Tx)));
+        match page.next {
+            None => return Some((out, true)),
+            Some(n) if n.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:,".contains(&b)) => before = format!("&before={n}"),
+            Some(_) => return None,
+        }
+    }
+    Some((out, false))
 }
 
 #[cfg(test)]

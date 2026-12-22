@@ -1,0 +1,269 @@
+//! What the window can ask for. Names and shapes match ui/src/api.ts.
+//! Every command runs off the window's thread, so nothing freezes.
+use crate::app::{ask, Core};
+use crate::desk::{Act, Typed};
+use crate::settings::{Change, Settings};
+use crate::view::*;
+use crate::State;
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
+
+type Answer<T> = Result<T, String>;
+type St<'a> = tauri::State<'a, State>;
+
+fn on<T: Send + 'static>(s: &St<'_>, f: impl FnOnce(&mut Core) -> Answer<T> + Send + 'static) -> Answer<T> {
+    ask(&s.sender()?, |c| {
+        c.touch();
+        f(c)
+    })?
+}
+
+#[tauri::command(async)]
+pub fn view(s: St<'_>) -> Answer<View> {
+    on(&s, |c| Ok(c.view()))
+}
+
+#[tauri::command(async)]
+pub fn touch(s: St<'_>) -> Answer<()> {
+    on(&s, |_| Ok(()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    #[serde(flatten)]
+    settings: Settings,
+    data_dir: String,
+    version: &'static str,
+    platform: &'static str,
+}
+
+fn settings_view(app: &AppHandle, mut settings: Settings) -> SettingsView {
+    // The system has the last word on what really starts at login.
+    if let Ok(on) = app.autolaunch().is_enabled() {
+        settings.start_at_login = on;
+    }
+    SettingsView {
+        settings,
+        data_dir: app.path().app_local_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        version: env!("CARGO_PKG_VERSION"),
+        platform: std::env::consts::OS,
+    }
+}
+
+#[tauri::command(async)]
+pub fn settings(app: AppHandle, s: St<'_>) -> Answer<SettingsView> {
+    Ok(settings_view(&app, on(&s, |c| Ok(c.settings.clone()))?))
+}
+
+#[tauri::command(async)]
+pub fn settings_save(app: AppHandle, s: St<'_>, change: Change) -> Answer<SettingsView> {
+    let (login, zoom) = (change.start_at_login, change.zoom);
+    let next = on(&s, move |c| c.settings.with(change))?;
+    if let Some(on) = login {
+        let a = app.autolaunch();
+        let done = if on { a.enable() } else { a.disable() };
+        // Removing an entry that is not there is what was wanted.
+        if a.is_enabled().ok() != Some(on) {
+            return Err(match done {
+                Err(e) => format!("The system did not accept that: {e}"),
+                Ok(()) => "The system did not accept that.".into(),
+            });
+        }
+    }
+    let saved = on(&s, move |c| c.save(next).map(|()| c.settings.clone()))?;
+    if let (Some(z), Some(w)) = (zoom, app.get_webview_window("main")) {
+        w.set_zoom(f64::from(z) / 100.0).map_err(|e| e.to_string())?;
+    }
+    Ok(settings_view(&app, saved))
+}
+
+#[derive(Serialize)]
+pub struct Words {
+    words: Vec<String>,
+    ask: [usize; 3],
+}
+
+#[tauri::command(async)]
+pub fn wallet_words(s: St<'_>) -> Answer<Words> {
+    on(&s, |c| c.desk.words().map(|(words, ask)| Words { words, ask }))
+}
+#[tauri::command(async)]
+pub fn wallet_check(s: St<'_>, answers: Vec<String>) -> Answer<()> {
+    on(&s, move |c| c.desk.check_words(&answers))
+}
+#[tauri::command(async)]
+pub fn wallet_create(s: St<'_>, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.desk.create(&password.0))
+}
+#[tauri::command(async)]
+pub fn wallet_cancel(s: St<'_>) -> Answer<()> {
+    on(&s, |c| {
+        c.desk.cancel_words();
+        Ok(())
+    })
+}
+#[tauri::command(async)]
+pub fn wallet_restore(s: St<'_>, words: Typed, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.desk.restore_words(&words.0, &password.0))
+}
+#[tauri::command(async)]
+pub fn wallet_join(s: St<'_>, parts: Vec<Typed>, password: Typed) -> Answer<()> {
+    on(&s, move |c| {
+        let parts: Vec<String> = parts.iter().map(|p| p.0.clone()).collect();
+        c.desk.restore_parts(&parts, &password.0)
+    })
+}
+#[tauri::command(async)]
+pub fn wallet_unlock(s: St<'_>, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.desk.unlock(&password.0))
+}
+#[tauri::command(async)]
+pub fn wallet_lock(s: St<'_>) -> Answer<()> {
+    on(&s, |c| {
+        c.desk.lock();
+        Ok(())
+    })
+}
+#[tauri::command(async)]
+pub fn wallet_reveal(s: St<'_>, password: Typed) -> Answer<Vec<String>> {
+    on(&s, move |c| c.desk.reveal(&password.0))
+}
+#[tauri::command(async)]
+pub fn wallet_password(s: St<'_>, old: Typed, new: Typed) -> Answer<()> {
+    on(&s, move |c| c.desk.change_password(&old.0, &new.0))
+}
+#[tauri::command(async)]
+pub fn wallet_split(s: St<'_>, password: Typed, need: u8, total: u8) -> Answer<Vec<String>> {
+    on(&s, move |c| c.desk.split(&password.0, need, total))
+}
+
+#[tauri::command(async)]
+pub fn wallet_backup(app: AppHandle, s: St<'_>, password: Typed) -> Answer<Option<String>> {
+    // Check the password before asking for a place.
+    let bytes = on(&s, move |c| c.desk.backup(&password.0))?;
+    let Some(to) = app.dialog().file().set_file_name("bhram-backup.bhram")
+        .add_filter("BHRAM backup", &["bhram"]).blocking_save_file() else { return Ok(None) };
+    let to = to.into_path().map_err(|e| e.to_string())?;
+    crate::settings::write_atomic(&to, &bytes).map_err(|e| format!("The copy could not be saved there: {e}"))?;
+    // Read it back: a backup that was not written is worse than none.
+    if std::fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
+        return Err("The copy could not be read back. Try another place.".into());
+    }
+    Ok(Some(to.display().to_string()))
+}
+
+#[tauri::command(async)]
+pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
+    const MAX: u64 = 32 * 1024 * 1024;
+    let Some(from) = app.dialog().file().add_filter("BHRAM backup", &["bhram"]).blocking_pick_file()
+        else { return Ok(false) };
+    let from = from.into_path().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read;
+        let f = std::fs::File::open(&from).map_err(|e| format!("That file could not be opened: {e}"))?;
+        f.take(MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("That file could not be read: {e}"))?;
+    }
+    on(&s, move |c| c.desk.import(&bytes, &password.0))?;
+    Ok(true)
+}
+
+#[tauri::command(async)]
+pub fn prepare(s: St<'_>, act: Act) -> Answer<Preview> {
+    on(&s, move |c| c.desk.prepare(&act))
+}
+#[tauri::command(async)]
+pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
+    on(&s, move |c| c.desk.confirm(&draft))
+}
+#[tauri::command(async)]
+pub fn faucet(s: St<'_>) -> Answer<Payment> {
+    on(&s, |c| c.desk.faucet(crate::link::FAUCET))
+}
+
+#[derive(Serialize)]
+pub struct Code {
+    uri: String,
+    size: usize,
+    dark: String,
+}
+#[tauri::command(async)]
+pub fn receive_code(s: St<'_>, amount: String) -> Answer<Code> {
+    on(&s, move |c| c.desk.receive_code(&amount).map(|(uri, size, dark)| Code { uri, size, dark }))
+}
+
+#[derive(Serialize)]
+pub struct Page {
+    items: Vec<Payment>,
+    more: bool,
+}
+#[tauri::command(async)]
+pub fn history(s: St<'_>, before: Option<String>) -> Answer<Page> {
+    on(&s, move |c| c.desk.history(before.as_deref()).map(|(items, more)| Page { items, more }))
+}
+
+#[tauri::command(async)]
+pub fn node_help(s: St<'_>, on: bool) -> Answer<()> {
+    self::on(&s, move |c| {
+        let next = Settings { helping: on, ..c.settings.clone() };
+        c.save(next)
+    })?;
+    s.set_stay(on);
+    Ok(())
+}
+#[tauri::command(async)]
+pub fn node_retry(s: St<'_>) -> Answer<()> {
+    on(&s, |c| {
+        c.retry();
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn open_data_dir(app: AppHandle) -> Answer<()> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(program).arg(&dir).spawn().map(|_| ())
+        .map_err(|_| format!("Your files are in {}", dir.display()))
+}
+
+/// A build without the owner's key cannot check who made an update, so it
+/// does not look for any.
+pub fn updates_configured(app: &AppHandle) -> bool {
+    app.config().plugins.0.get("updater").is_some_and(|u| {
+        u["pubkey"].as_str().is_some_and(|k| !k.trim().is_empty())
+            && u["endpoints"].as_array().is_some_and(|e| !e.is_empty())
+    })
+}
+
+async fn find(app: &AppHandle, s: &St<'_>) -> Answer<Option<tauri_plugin_updater::Update>> {
+    if !updates_configured(app) {
+        return Err("This copy cannot check for updates.".into());
+    }
+    if on(s, |c| Ok(c.settings.socks().is_some()))? {
+        return Err("Updates are fetched directly, which would show your internet address. Set the connection to Direct to check.".into());
+    }
+    app.updater().map_err(|e| e.to_string())?.check().await
+        .map_err(|e| format!("Could not check for updates: {e}"))
+}
+
+#[tauri::command]
+pub async fn update_check(app: AppHandle, s: St<'_>) -> Answer<UpdateView> {
+    let found = find(&app, &s).await?.map(|u| u.version);
+    on(&s, move |c| {
+        c.updates.available = found;
+        Ok(c.updates.clone())
+    })
+}
+
+#[tauri::command]
+pub async fn update_install(app: AppHandle, s: St<'_>) -> Answer<()> {
+    let Some(u) = find(&app, &s).await? else { return Err("This is the newest version.".into()) };
+    // The signature is checked before anything is replaced.
+    u.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update was not installed: {e}"))?;
+    app.restart()
+}

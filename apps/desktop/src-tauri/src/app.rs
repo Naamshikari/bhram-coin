@@ -1,0 +1,278 @@
+//! One worker thread owns the wallet and the node. The window's requests
+//! queue here, so no two of them can ever touch money at the same time,
+//! and the window itself never waits.
+use crate::desk::Desk;
+use crate::node::{look, rewards, Http, Seen};
+use crate::runner::{disk_use, Runner};
+use crate::settings::{Loaded, Settings, Store};
+use crate::view::*;
+use crate::link;
+use bhram_wallet::host::files::SystemClock;
+use bhram_wallet::host::Clock;
+use bhram_wallet::node::HttpChain;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+pub type Money = Desk<HttpChain<Http>>;
+pub type Job = Box<dyn FnOnce(&mut Core) + Send>;
+
+const TICK: Duration = Duration::from_millis(1500);
+/// A tick this late means the computer slept.
+const SLEPT_MS: u64 = 20_000;
+
+pub struct Core {
+    pub desk: Money,
+    pub settings: Settings,
+    store: Store,
+    /// The settings file was unreadable: stay off the network until the
+    /// person has looked at the connection setting.
+    held: bool,
+    http: Http,
+    runner: Option<Runner>,
+    node_dir: PathBuf,
+    seen: Seen,
+    height: u64,
+    disk: Option<u64>,
+    earned: Option<(Vec<bhram_rpc::HistoryItem>, bool)>,
+    trouble: Option<String>,
+    pub updates: UpdateView,
+    touched_ms: u64,
+    last_tick_ms: u64,
+    ticks: u64,
+    last: Option<View>,
+    push: Box<dyn Fn(&View) + Send>,
+}
+
+impl Core {
+    pub fn new(
+        dir: &Path,
+        program: Option<PathBuf>,
+        updates: UpdateView,
+        push: Box<dyn Fn(&View) + Send>,
+    ) -> Result<Core, String> {
+        let store = Store::new(dir);
+        let (settings, held) = match store.load() {
+            Loaded::Ok(s) => (s, false),
+            Loaded::Damaged => (Settings::default(), true),
+        };
+        let node_dir = dir.join("node");
+        let http = Http::default();
+        let rules = bhram_wallet::bhram::Bhram::new(link::genesis()?);
+        let chain = HttpChain::new(http.clone(), link::genesis()?);
+        let now = SystemClock.now_ms();
+        let mut c = Core {
+            desk: Desk::new(dir, chain, rules),
+            settings,
+            store,
+            held,
+            http,
+            runner: program.map(|p| Runner::new(p, node_dir.clone(), link::PORT)),
+            node_dir,
+            seen: Seen::default(),
+            height: 0,
+            disk: None,
+            earned: None,
+            trouble: None,
+            updates,
+            touched_ms: now,
+            last_tick_ms: now,
+            ticks: 0,
+            last: None,
+            push,
+        };
+        c.connect();
+        Ok(c)
+    }
+
+    /// Make the running parts agree with the settings.
+    fn connect(&mut self) {
+        self.seen = Seen::default();
+        self.http.disconnect();
+        if self.held {
+            self.trouble = Some("Your settings could not be read, so BHRAM stayed offline. Choose the connection in Settings again.".into());
+            return;
+        }
+        self.trouble = None;
+        match self.settings.socks() {
+            Some(socks) => {
+                // The peer network cannot use a proxy, so nothing of ours
+                // may talk to it while one is chosen.
+                if let Some(r) = &mut self.runner {
+                    r.stop();
+                }
+                self.http.point_at(&self.settings.remote, Some(socks));
+            }
+            None => match &mut self.runner {
+                Some(r) => {
+                    r.stop();
+                    r.retry();
+                    self.trouble = r.start(&self.settings).err();
+                    self.http.point_at(&r.base(), None);
+                }
+                None => self.trouble = Some("The node program is missing from this installation. Install BHRAM again.".into()),
+            },
+        }
+    }
+
+    pub fn retry(&mut self) {
+        self.connect();
+    }
+
+    pub fn save(&mut self, next: Settings) -> Result<(), String> {
+        let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping);
+        let reconnect = self.held || network(&next) != network(&self.settings);
+        self.store.save(&next)?;
+        self.held = false;
+        self.settings = next;
+        if reconnect {
+            self.connect();
+        }
+        Ok(())
+    }
+
+    pub fn touch(&mut self) {
+        self.touched_ms = SystemClock.now_ms();
+    }
+
+    pub fn tick(&mut self) {
+        let now = SystemClock.now_ms();
+        let slept = now.saturating_sub(self.last_tick_ms) > SLEPT_MS;
+        self.last_tick_ms = now;
+        self.ticks = self.ticks.wrapping_add(1);
+        let limit = u64::from(self.settings.lock_after_minutes) * 60_000;
+        if limit > 0 && self.desk.is_open() && now.saturating_sub(self.touched_ms) >= limit {
+            self.desk.lock();
+        }
+        if self.held {
+            return;
+        }
+        let remote = self.settings.socks().is_some();
+        if !remote {
+            if let Some(r) = &mut self.runner {
+                if slept {
+                    r.retry();
+                }
+                self.trouble = r.keep(&self.settings).err();
+            }
+        }
+        self.seen = look(&self.http, link::NETWORK, remote);
+        if !remote && (self.disk.is_none() || self.ticks.is_multiple_of(40)) {
+            self.disk = Some(disk_use(&self.node_dir));
+        }
+        if self.seen.usable && self.desk.is_open() {
+            // Failing to ask changes nothing: the last checked numbers and
+            // every pending payment stay as they are.
+            let _ = self.desk.sync();
+            if self.seen.node.height != self.height || self.earned.is_none() {
+                self.height = self.seen.node.height;
+                if let Some(a) = self.desk_address() {
+                    self.earned = rewards(&self.http, &a);
+                }
+            }
+        }
+        if !self.desk.is_open() {
+            self.earned = None;
+        }
+    }
+
+    fn desk_address(&self) -> Option<String> {
+        let mut v = View::default();
+        self.desk.show(&mut v);
+        v.wallet.address
+    }
+
+    pub fn view(&self) -> View {
+        let mut v = View { node: self.seen.node.clone(), network: self.seen.network.clone(), ..Default::default() };
+        v.node.helping = self.settings.helping;
+        v.node.disk_bytes = self.disk.filter(|_| !v.node.remote);
+        if let Some(t) = &self.trouble {
+            v.node = NodeView { phase: Phase::Failed, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
+        }
+        v.update = self.updates.clone();
+        v.faucet = link::FAUCET > 0;
+        self.desk.show(&mut v);
+        if let (Some(e), Some(earn)) = (&self.seen.epoch, &mut v.earn) {
+            earn.epoch_ends_ms = Some(e.ends_ms);
+        }
+        if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
+            earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
+            v.payments.extend(list.iter().take(50).map(|i| Payment {
+                id: i.id.clone(),
+                kind: Kind::Reward,
+                amount: Micro(i.received.0),
+                fee: Micro(0),
+                other: String::new(),
+                state: PaymentState::Final,
+                time_ms: Some(i.time_ms),
+                height: Some(i.height),
+                reason: None,
+            }));
+            v.payments.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));
+            v.payments.truncate(50);
+        }
+        // Without the network's rules there is nothing true to say here.
+        v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
+            x.min_bond = Micro(link::MIN_BOND);
+            x.wait_ms = Some(e.length_ms.saturating_mul(link::UNBOND_EPOCHS));
+            if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {
+                x.state = ValidatorState::Active;
+            }
+            x
+        });
+        v
+    }
+
+    /// Tell the window, if anything changed.
+    pub fn publish(&mut self) {
+        let v = self.view();
+        if self.last.as_ref() != Some(&v) {
+            (self.push)(&v);
+            self.last = Some(v);
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.desk.lock();
+        self.http.disconnect();
+        if let Some(r) = &mut self.runner {
+            r.stop();
+        }
+    }
+}
+
+/// Runs until every sender is gone.
+pub fn work(mut core: Core, jobs: Receiver<Job>) {
+    let mut next = std::time::Instant::now();
+    loop {
+        let wait = next.saturating_duration_since(std::time::Instant::now());
+        match jobs.recv_timeout(wait) {
+            Ok(job) => {
+                job(&mut core);
+                core.publish();
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                core.tick();
+                core.publish();
+                next = std::time::Instant::now() + TICK;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    core.close();
+}
+
+/// Run `f` on the worker and wait for its answer.
+pub fn ask<T: Send + 'static>(
+    jobs: &Sender<Job>,
+    f: impl FnOnce(&mut Core) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gone = |_| "BHRAM is closing.".to_string();
+    jobs.send(Box::new(move |c| {
+        let _ = tx.send(f(c));
+    }))
+    .map_err(|_| "BHRAM is closing.".to_string())?;
+    rx.recv().map_err(gone)
+}
+

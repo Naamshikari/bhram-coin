@@ -120,7 +120,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
-  node_retry: () => null, open_data_dir: () => null,
+  node_retry: () => null, open_data_dir: () => null, touch: () => null,
   update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
 };
 window.__TAURI__ = {

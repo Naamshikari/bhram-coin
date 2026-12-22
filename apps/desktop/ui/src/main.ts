@@ -102,6 +102,14 @@ document.addEventListener("keydown", (e) => {
   else if (e.key.toLowerCase() === "l") { e.preventDefault(); void lock(); }
 });
 
+let told = 0;
+for (const e of ["pointerdown", "keydown", "wheel"])
+  document.addEventListener(e, () => {
+    if (!shell || Date.now() - told < 20_000) return;
+    told = Date.now();
+    void call("touch", {}).catch(() => undefined);
+  }, { passive: true, capture: true });
+
 async function start(): Promise<void> {
   [view, settings] = await Promise.all([call("view", {}), call("settings", {})]);
   onView((v) => {

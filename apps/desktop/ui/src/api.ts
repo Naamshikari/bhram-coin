@@ -180,6 +180,8 @@ export interface Commands {
   faucet: { args: Record<string, never>; result: Payment };
   node_help: { args: { on: boolean }; result: null };
   node_retry: { args: Record<string, never>; result: null };
+  /** The person is here: do not lock yet. */
+  touch: { args: Record<string, never>; result: null };
   open_data_dir: { args: Record<string, never>; result: null };
   update_check: { args: Record<string, never>; result: UpdateView };
   update_install: { args: Record<string, never>; result: null };
