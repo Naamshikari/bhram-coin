@@ -61,7 +61,7 @@ Counterexamples came first. Each rule switched off alone breaks it; the shortest
 | Bad | Finals possible for one note | Ledger loses | Shops |
 |---|---|---|---|
 | 0-2 | 1 | 0 | 0 on `Island-final` |
-| 3 | 2 | 0 | up to one extra copy of every live note, `E` in total; slashed bonds return at least `E/2` |
+| 3 | 2 | 0 | up to one extra copy of every live note, `E` in total; slashed bonds give back up to `E/2`, first come, and the cheats' friends may be first |
 | 4 | 3 | 0 | up to `2E`, slashed bonds as above |
 | 5+ | no limit | 0 | no limit |
 

@@ -60,6 +60,9 @@ impl Book {
             broken: false,
         })
     }
+    pub fn count(&self) -> u64 {
+        self.count
+    }
     pub fn write(&mut self, log: &mut dyn Persist, body: &[u8]) -> Result<()> {
         if self.broken {
             return Err(Error::Journal("the last write failed; restart"));

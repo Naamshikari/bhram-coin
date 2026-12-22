@@ -117,6 +117,11 @@ impl Keeper {
     pub fn commit(&self) -> bhram_core::OwnerCommit {
         self.key.keys().commit()
     }
+    /// Records in the log. After [`Keeper::open`] the caller marks this
+    /// number again, in case the power went between log and mark.
+    pub fn records(&self) -> u64 {
+        self.book.count()
+    }
     /// Notes seen so far.
     pub fn notes(&self) -> usize {
         self.seen.len()

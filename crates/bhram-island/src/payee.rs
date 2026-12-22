@@ -1,7 +1,7 @@
 //! The receiving till: one payment from request to answer.
 
 use crate::error::{ensure, Error, Result};
-use crate::params::{Params, QUORUM};
+use crate::params::{Params, KEEPERS, QUORUM};
 use crate::types::*;
 use bhram_core::{GenesisHash, Hash32, OwnerCommit};
 
@@ -51,6 +51,12 @@ impl Till {
     }
     pub fn payment(&self) -> Option<&Spend> {
         self.payment.as_ref().map(|p| &p.2)
+    }
+    /// Seats that have not voted yet, to ask again.
+    pub fn missing(&self) -> Vec<u8> {
+        (0..KEEPERS as u8)
+            .filter(|s| !self.votes.iter().any(|v| v.seat == *s))
+            .collect()
     }
     pub fn certificate(&self) -> Option<&Certificate> {
         self.certificate.as_ref()
