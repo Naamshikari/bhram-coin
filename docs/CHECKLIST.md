@@ -17,9 +17,9 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 11 | Wallet keys Ed25519 + ML-DSA-87, SLH-DSA backup, 7-day cancellable recovery | core, wallet | building | |
 | 12 | 24 words, encrypted file, split backup, light client | wallet | built | |
 | 13 | Agent budgets | script, wallet | built | |
-| 14 | Private pool: shield, transfer, unshield, turnstile | private | building | design check found no break; margin being raised (P1) |
+| 14 | Private pool: shield, transfer, unshield, turnstile | private | built | design check found no break; 101.8 proven bits by the 2020 bound, proof 158 KB, 1.5 s and 288 MB; ledger test open until the new core is in |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | open | specification and 66 vectors exist (private 86cbec8) |
+| 16 | Second independent proof verifier | verify2 | built | c5796f0: 67 vectors agree, 8,099 damaged proofs refused, native = wasm32; comparison with the first program on the damage file still open; not wired into the node yet |
 | 17 | Proof compression per epoch | fold | building | |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
@@ -59,3 +59,8 @@ Two things matter above all: money that works without internet, solved as far as
 
 Online and offline carry equal weight (owner, 03:46). Security is a goal of its own: list every attack that works on Bitcoin (majority of hash power, reorganisation, quantum break of keys, public payments, lost keys) and show for each, by test or proof, what happens here, including where Bitcoin stays stronger (age, spread of members, years under attack).
 Open problem, no design yet: people price things in stable money, BHRAM's price would move.
+
+Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Bound to reach: nobody below one third of all bonded weight can stop or break payments, not by luck of a draw either; zones inherit the whole network's security. Six-hour redraw and the zone court are kept only as fallbacks. For every open problem: look for the solution that removes the problem before one that limits it.
+
+## Ideas for later
+- AI on the network: docs/ideas/AI-SWARM.md (owner: later, not now, not to be lost)
