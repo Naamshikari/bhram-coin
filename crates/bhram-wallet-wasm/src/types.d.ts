@@ -4,10 +4,14 @@ export type Micro = string;
 export type Id = string;
 
 export type Presence = "none" | "locked" | "open";
-export interface Info { address: string; network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number }
+export interface Info {
+  address: string;
+  /** For private payments, about 2,500 letters. null: this network has no pool. */
+  private_address: string | null;
+  network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number }
 export interface Balance {
-  available: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro;
-  /** Rewards that only the node vouches for. Spendable, not counted in available. */
+  available: Micro; private: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro;
+  /** What the node claims but could not prove. Not usable. */
   reported: Micro;
 }
 export type Template =
@@ -27,6 +31,15 @@ export type Action =
   | { do: "lock_up"; template: Template; amount: Micro; note?: string }
   | { do: "release"; note: Id; how: Unlock; to?: string }
   | { do: "combine" }
+  | { do: "private_in"; amount: Micro }
+  | { do: "private_send"; to: string; amount: Micro; note?: string }
+  | { do: "private_out"; amount: Micro; to?: string }
+  | { do: "private_combine" }
+  | { do: "offline_deposit"; amount: Micro }
+  | { do: "offline_withdraw"; amount: Micro }
+  | { do: "offline_register"; evidence?: string }
+  | { do: "offline_make"; amount: Micro }
+  | { do: "offline_claim"; note: Id }
   | { do: "cancel"; payment: Id };
 export interface Preview {
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
@@ -36,10 +49,10 @@ export interface Preview {
 export type State = "pending" | "final" | "refused";
 export interface Payment {
   id: Id; draft: string; action: Action; inputs: Id[]; input_total: Micro; change: Micro; fee: Micro; raw: string;
-  created_ms: number; base_height: number; valid_until: number; state: State;
+  created_ms: number; private: boolean; base_height: number; valid_until: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
 }
-export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; fee: Micro; with: string[] }
+export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; private_received: Micro; private_sent: Micro; fee: Micro; with: string[] }
 export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number }
 export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }
@@ -48,14 +61,33 @@ export type LockView =
   | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms: number | null; payees: string[]; available_now: Micro; next_period_ms: number };
 export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boolean; lock: LockView }
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
-export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number }
+export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number;
+  /** Why private or offline money could not be refreshed. The rest was. */
+  private_error: string | null; offline_error: string | null }
+/** draft: ready to give. bonded: handed over, the chain does not know yet. settling: shown to the chain. */
+export type OfflineState = { state: "draft" } | { state: "bonded" } | { state: "settling"; until_ms: number }
+  | { state: "final"; height: number; time_ms: number } | { state: "refused" };
+export type OfflineNote = OfflineState & {
+  id: Id; value: Micro; role: "ready" | "given" | "received"; with: string | null;
+  usable_until_ms: number;
+  /** Received notes: be online and claim before this, or the money is lost. */
+  claim_before_ms: number;
+  contested: boolean;
+};
+export interface OfflineInfo { device: string; fresh_until_ms: number; notes: OfflineNote[] }
+export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms: number; device_registered: boolean; chip: boolean; flagged: boolean }
+export interface JoinView { to: string; amount: Micro; words: number; note: Id }
+export interface OfferView { from: string; amount: Micro; words: number; note: Id; claim_before_ms: number; warned: boolean; chip: boolean }
+export type OfflineStep = { step: "connected"; words: number } | ({ step: "offered" } & OfferView) | { step: "accepted" } | { step: "refused" }
+  | ({ step: "received" } & OfflineNote) | { step: "delivered" } | { step: "noted" };
 export interface ImportReport {
   address: string; created_ms: number; new_on_this_device: boolean; payments_added: number; payments_already_here: number;
   unfinished_payments: number; history_entries: number; recovery_secret: boolean;
 }
 export interface Request { to: string; amount: Micro | null; note: string | null }
 
-export type Slot = "wallet" | "guard";
+/** "phone": this device's offline cash. Never copy it to another device. */
+export type Slot = "wallet" | "guard" | "phone";
 export type Expect = { kind: "anything" } | { kind: "nothing" } | { kind: "digest"; digest: Uint8Array };
 /** What the page provides. */
 export interface Host {

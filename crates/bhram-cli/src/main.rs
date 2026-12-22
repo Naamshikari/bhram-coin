@@ -10,6 +10,7 @@ use bhram_wallet::host::files::{Files, SystemClock};
 use bhram_wallet::host::Node;
 use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
+use bhram_wallet::offline::Step;
 use bhram_wallet::request::{qr, PaymentRequest};
 use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
@@ -99,6 +100,10 @@ enum Cmd {
     Release { note: Id2, #[command(subcommand)] how: ReleaseCmd },
     /// Payments out of a group's money.
     Shared { #[command(subcommand)] what: SharedCmd },
+    /// Private money: `in`, `send`, `out`, `combine`, `address`.
+    Private { #[command(subcommand)] what: PrivateCmd },
+    /// Cash without internet, from device to device.
+    Offline { #[command(subcommand)] what: OfflineCmd },
     /// Also look at the locked notes of this address.
     Watch { address: String },
     /// Make a payment request, as text and QR code.
@@ -150,6 +155,38 @@ enum SharedCmd {
     Show { text: String },
     Approve { text: String },
     Send { text: String },
+}
+
+#[derive(Subcommand)]
+enum PrivateCmd {
+    /// Your private address. Long: send it as a file or a link.
+    Address,
+    In { amount: String, #[command(flatten)] go: Go },
+    /// `to` is a private address, or `@file` with one in it.
+    Send { to: String, amount: String, #[arg(long)] note: Option<String>, #[command(flatten)] go: Go },
+    Out { amount: String, #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
+    /// Join the two smallest private notes.
+    Combine { #[command(flatten)] go: Go },
+}
+#[derive(Subcommand)]
+enum OfflineCmd {
+    /// What this device holds.
+    Notes,
+    /// The deposit and whether this device may pay offline.
+    Account,
+    Deposit { amount: String, #[command(flatten)] go: Go },
+    Withdraw { amount: String, #[command(flatten)] go: Go },
+    /// Let this device pay offline.
+    Register { #[command(flatten)] go: Go },
+    /// Make a note while online, to be given later.
+    Make { amount: String, #[command(flatten)] go: Go },
+    /// Show a received note to the chain, or take back an own one.
+    Claim { note: Id2, #[command(flatten)] go: Go },
+    /// Hand over a note. Messages are lines of hex on standard input and
+    /// output, to be piped or pasted between the two devices.
+    Give { #[arg(long)] yes: bool },
+    /// Take a note of exactly this amount, the same way.
+    Take { amount: String, #[arg(long)] yes: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +272,24 @@ fn ask(q: &str) -> Res<bool> {
     Ok(matches!(s.trim(), "y" | "Y" | "yes"))
 }
 
+/// Standard input carries the other device's messages here, so a question
+/// goes to the terminal itself.
+fn ask_terminal(q: &str) -> Res<bool> {
+    let a = rpassword::prompt_password(format!("{q} Type yes: "))?;
+    Ok(a.trim() == "yes")
+}
+fn say(m: &[u8]) -> Res<()> {
+    let mut o = std::io::stdout();
+    writeln!(o, "{}", bhram_core::hash::to_hex(m))?;
+    Ok(o.flush()?)
+}
+fn hear() -> Res<Vec<u8>> {
+    let mut s = String::new();
+    std::io::stdin().lock().take(4 * 1024 * 1024).read_line(&mut s)?;
+    if s.is_empty() { return other("the other device hung up"); }
+    from_hex(s.trim(), 2 * 1024 * 1024).map_err(|_| Fail::Other("a line that is not hex".into()))
+}
+
 fn read_text(prompt: &str) -> Res<Zeroizing<String>> {
     let mut s = Zeroizing::new(String::new());
     if std::io::stdin().is_terminal() {
@@ -289,6 +344,46 @@ impl App {
         }
         let x = block_on(self.w.confirm(&p.draft))?;
         self.follow(x.id, go)
+    }
+
+    fn give(&mut self, yes: bool) -> Res<()> {
+        self.open()?;
+        let (v, send) = block_on(self.w.offline_join(&hear()?))?;
+        for m in &send { say(m)?; }
+        eprintln!("Pay {} offline to {}. Both screens must show {:06}.", amount::format(v.amount), v.to, v.words);
+        loop {
+            match block_on(self.w.offline_receive(&hear()?))?.0 {
+                Step::Accepted => {
+                    if !yes && !ask_terminal("Hand it over? This cannot be undone.")? { self.w.offline_stop(); return other("nothing was given"); }
+                    say(&block_on(self.w.offline_give())?)?;
+                }
+                Step::Delivered => { eprintln!("Delivered."); return Ok(()); }
+                Step::Refused => return other("the other side said no"),
+                _ => {}
+            }
+        }
+    }
+    fn take(&mut self, value: u64, yes: bool) -> Res<()> {
+        self.open()?;
+        say(&block_on(self.w.offline_invite(value))?)?;
+        loop {
+            let (step, reply) = block_on(self.w.offline_receive(&hear()?))?;
+            if let Some(r) = reply { say(&r)?; }
+            match step {
+                Step::Connected { words } => eprintln!("Both screens must show {words:06}."),
+                Step::Offered(o) => {
+                    let q = format!("{} from {}{}. Take it?", amount::format(o.amount), o.from, if o.warned { ", WARNED: maybe a copy" } else { "" });
+                    let ok = yes || ask_terminal(&q)?;
+                    say(&block_on(self.w.offline_answer(ok))?)?;
+                    if !ok { return other("refused"); }
+                }
+                Step::Received(n) => {
+                    eprintln!("Received {}. It is bonded, not final: be online within a day and run offline claim {}.", amount::format(n.value), n.id);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
     }
 
     fn follow(&mut self, id: Id, go: Go) -> Res<()> {
@@ -419,7 +514,7 @@ impl App {
             Cmd::Balance => {
                 self.open()?;
                 let b = self.w.balance()?;
-                self.show(&b, |b| [("Available", b.available), ("Pending", b.pending), ("Staked", b.staked), ("Bonded", b.bonded),
+                self.show(&b, |b| [("Available", b.available), ("Private", b.private), ("Pending", b.pending), ("Staked", b.staked), ("Bonded", b.bonded),
                     ("Coming back", b.unbonding), ("Locked", b.locked), ("Rewards, as the node reports them", b.reported)]
                     .iter().filter(|(n, v)| *v > 0 || *n == "Available")
                     .map(|(n, v)| format!("{n}: {}", amount::format(*v))).collect::<Vec<_>>().join("\n"))?;
@@ -501,6 +596,41 @@ impl App {
                     SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
                 }
             }
+            Cmd::Private { what } => match what {
+                PrivateCmd::Address => {
+                    self.open()?;
+                    let a = self.w.info()?.private_address.ok_or_else(|| Fail::Other("this network has no private pool".into()))?;
+                    self.show(&a, String::clone)?;
+                }
+                PrivateCmd::In { amount, go } => self.pay(Action::PrivateIn { amount: coins(&amount)? }, go)?,
+                PrivateCmd::Send { to, amount, note, go } => {
+                    let to = match to.strip_prefix('@') { Some(f) => std::fs::read_to_string(f)?.trim().to_string(), None => to };
+                    self.pay(Action::PrivateSend { to, amount: coins(&amount)?, note }, go)?;
+                }
+                PrivateCmd::Out { amount, to, go } => self.pay(Action::PrivateOut { amount: coins(&amount)?, to }, go)?,
+                PrivateCmd::Combine { go } => self.pay(Action::PrivateCombine {}, go)?,
+            },
+            Cmd::Offline { what } => match what {
+                OfflineCmd::Notes => {
+                    self.open()?;
+                    let i = block_on(self.w.offline_info())?;
+                    self.show(&i, |i| lines(i.notes.iter().map(|n| format!("{} {} {:?} {}", n.id, amount::format(n.value), n.role,
+                        serde_json::to_string(&n.status).unwrap_or_default()))))?;
+                }
+                OfflineCmd::Account => {
+                    self.open()?;
+                    let a = block_on(self.w.offline_account())?;
+                    self.show(&a, |a| format!("Free deposit: {}\nThis device may pay: {}\nSecurity chip: {}\nFlagged as copier: {}",
+                        amount::format(a.free), a.device_registered, a.chip, a.flagged))?;
+                }
+                OfflineCmd::Deposit { amount, go } => self.pay(Action::OfflineDeposit { amount: coins(&amount)? }, go)?,
+                OfflineCmd::Withdraw { amount, go } => self.pay(Action::OfflineWithdraw { amount: coins(&amount)? }, go)?,
+                OfflineCmd::Register { go } => self.pay(Action::OfflineRegister { evidence: None }, go)?,
+                OfflineCmd::Make { amount, go } => self.pay(Action::OfflineMake { amount: coins(&amount)? }, go)?,
+                OfflineCmd::Claim { note, go } => self.pay(Action::OfflineClaim { note: note.0 }, go)?,
+                OfflineCmd::Give { yes } => self.give(yes)?,
+                OfflineCmd::Take { amount, yes } => { let v = coins(&amount)?; self.take(v, yes)? }
+            },
             Cmd::Watch { address } => {
                 self.open()?;
                 block_on(self.w.watch(&address))?;

@@ -55,7 +55,9 @@ impl Light {
         if self.sets.contains_key(&1) { return Ok(()); }
         let g = Genesis::from_bytes(&src.genesis().await?).map_err(|_| bad("a genesis file that cannot be read"))?;
         if g.hash() != self.genesis { return Err(WalletError::WrongNetwork(g.hash().to_string())); }
-        let l = bhram_ledger::Ledger::genesis(&g).map_err(|_| bad("an impossible genesis file"))?;
+        // The hash above covers the whole file. The founding validators do not
+        // depend on its modules, whose code a wallet does not carry.
+        let l = bhram_ledger::Ledger::genesis(&Genesis { modules: Vec::new(), ..g }).map_err(|_| bad("an impossible genesis file"))?;
         let set = l.validators_at(1).ok_or(WalletError::Internal("genesis set"))?;
         self.sets.insert(1, (*set).clone());
         Ok(())
@@ -84,6 +86,10 @@ impl Light {
 
     /// The block at `height`, proven final.
     pub async fn block(&mut self, src: &impl Blocks, height: u64) -> Result<Block> {
+        self.certified(src, height).await.map(|(b, _)| b)
+    }
+    /// The same with the commit that proves it.
+    pub async fn certified(&mut self, src: &impl Blocks, height: u64) -> Result<(Block, Commit)> {
         self.start(src).await?;
         let mut want = vec![height];
         let mut last = None;
@@ -97,7 +103,7 @@ impl Light {
                 want.pop();
                 // A step on the way: start from here next time.
                 if !want.is_empty() { self.remember(h, set); }
-                last = Some(b);
+                last = Some((b, c));
                 continue;
             }
             // Someone else signed: find out who, and whether to believe it.
@@ -111,15 +117,18 @@ impl Light {
             if set.verify_commit(&self.genesis, &before_commit).is_ok() {
                 self.remember(h, new);
                 want.pop();
-                last = Some(b);
+                last = Some((b, c));
                 continue;
             }
             let mid = from.saturating_add(h.saturating_sub(from).div_euclid(2));
             if mid <= from || mid >= h { return Err(bad("a change of validators nobody vouches for")); }
             want.push(mid);
         }
-        last.filter(|b| want.is_empty() && b.header.height == height).ok_or_else(|| bad("too many changes of validators"))
+        last.filter(|(b, _)| want.is_empty() && b.header.height == height).ok_or_else(|| bad("too many changes of validators"))
     }
+
+    /// The set known to have decided `height`, after `block` proved it.
+    pub fn set_of(&self, height: u64) -> Option<&ValidatorSet> { self.sets.range(..=height).next_back().map(|(_, s)| s) }
 
     /// All blocks after `from` up to `to`, newest first: the top one proven
     /// by signatures, the others because each names the one before it.

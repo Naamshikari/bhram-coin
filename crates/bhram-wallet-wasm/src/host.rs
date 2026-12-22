@@ -34,7 +34,7 @@ fn why(e: JsValue) -> StorageError {
         .or_else(|| e.as_string()).unwrap_or_else(|| "the page could not save".into());
     StorageError(t.chars().filter(|c| !c.is_control()).take(300).collect())
 }
-fn name(s: Slot) -> &'static str { match s { Slot::Wallet => "wallet", Slot::Guard => "guard" } }
+fn name(s: Slot) -> &'static str { match s { Slot::Wallet => "wallet", Slot::Guard => "guard", Slot::Phone => "phone" } }
 fn set(o: &Object, k: &str, v: &JsValue) -> Result<(), StorageError> { Reflect::set(o, &k.into(), v).map(|_| ()).map_err(why) }
 
 impl Storage for Page {

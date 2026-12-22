@@ -6,6 +6,7 @@ use crate::words::Secret;
 use bhram_core::hash::{sha3_256, tagged_hash};
 use bhram_core::{Address, Allowance, Amount, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
     Lock, Mnemonic, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, params};
+use bhram_private::SpendingKey;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use zeroize::Zeroizing;
@@ -52,7 +53,7 @@ fn owner(address: &str) -> Result<OwnerCommit> {
 fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
 /// The open wallet's signing keys.
-pub struct Keys { wallet: KeyPair, validator: KeyPair }
+pub struct Keys { wallet: KeyPair, validator: KeyPair, pool: SpendingKey }
 
 pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
     let bad = |_| WalletError::Internal("keys");
@@ -159,7 +160,11 @@ impl Bhram {
                 outputs.push(self.locked_output(me, template, *amount, p.now_ms)?);
                 Payload::Transfer
             }
-            Action::Combine {} | Action::Cancel { .. } => Payload::Transfer,
+            // Private payments are built by the pool side.
+            Action::Combine {} | Action::Cancel { .. } | Action::PrivateIn { .. } | Action::PrivateSend { .. }
+            | Action::PrivateOut { .. } | Action::PrivateCombine {} => Payload::Transfer,
+            Action::OfflineDeposit { .. } | Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. }
+            | Action::OfflineMake { .. } | Action::OfflineClaim { .. } => return Err(WalletError::Internal("no offline call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
@@ -273,7 +278,12 @@ impl Protocol for Bhram {
     fn network(&self) -> &str { params::NETWORK_ID }
     type Keys = Keys;
     fn unlock(&self, secret: &Secret) -> Result<Keys> {
-        Ok(Keys { wallet: keys(secret, KeyRole::Wallet)?, validator: keys(secret, KeyRole::Validator)? })
+        Ok(Keys { wallet: keys(secret, KeyRole::Wallet)?, validator: keys(secret, KeyRole::Validator)?,
+            pool: SpendingKey::from_mnemonic(&mnemonic(secret)?, "", 0) })
+    }
+    fn offline(&self) -> Option<GenesisHash> { Some(self.genesis) }
+    fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState) -> Option<crate::pool::Pool> {
+        Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved))
     }
     fn address_of(&self, keys: &Keys) -> String { keys.wallet.address().to_string() }
     fn valid_address(&self, a: &str) -> bool { a.parse::<Address>().is_ok() }
@@ -350,17 +360,38 @@ impl Protocol for Bhram {
     }
 
     fn fee(&self, action: &Action, _: usize, _: bool) -> Result<u64> {
-        Ok(if matches!(action, Action::Faucet { .. }) { 0 } else { params::MIN_FEE_MICRO })
+        Ok(match action {
+            Action::Faucet { .. } => 0,
+            Action::PrivateIn { .. } => crate::pool::FEE,
+            _ => params::MIN_FEE_MICRO,
+        })
     }
 
     fn sign(&self, keys: &Keys, p: &Plan<'_>) -> Result<Signed> {
         let k = &keys.wallet;
-        let mut tx = self.build(k.commit(), &keys.validator, p)?;
+        let mut into_pool = 0;
+        let mut freed = 0;
+        let mut tx = if let Action::PrivateIn { amount: v } = p.action {
+            into_pool = *v;
+            // An ordinary payment of the change alone has the right inputs.
+            let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
+            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until)?
+        } else if let Some(call) = p.call {
+            let (deposit, release, _) = call.quote();
+            (into_pool, freed) = (deposit.micro(), release.micro());
+            let mut out = Vec::new();
+            for v in [freed, p.change] {
+                if v > 0 { out.push(TxOut { value: amount(v)?, owner: k.commit(), lock: None }); }
+            }
+            let inputs = p.notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
+            Tx::new(self.genesis, Payload::Module { kind: call.kind(), body: call.body() }, inputs, out, amount(p.fee)?, p.valid_until)
+        } else { self.build(k.commit(), &keys.validator, p)? };
         tx.sign(k).map_err(core)?;
         if matches!(p.action, Action::Bond { .. }) { tx.sign(&keys.validator).map_err(core)?; }
+        if let Some(d) = p.device { tx.sign(d).map_err(core)?; }
         // Check our own work with the rules every node uses.
         tx.check(&self.genesis).map_err(core)?;
-        let bring = if matches!(p.action, Action::Faucet { .. }) { 0 } else { p.income };
+        let bring = if matches!(p.action, Action::Faucet { .. }) { 0 } else if p.call.is_some() { freed } else { p.income };
         if let Some(n) = p.extra {
             // A draw needs the note's owner; other locks compare with "me".
             let mut g = gate_note(n)?;
@@ -370,7 +401,7 @@ impl Protocol for Bhram {
         }
         let whole = p.extra.map_or(bring, |n| n.value);
         let value_in = p.notes.iter().try_fold(whole, |a, n| a.checked_add(n.value)).ok_or(WalletError::Internal("sum"))?;
-        if value_in != tx.total_out().map_err(core)?.micro() { return Err(WalletError::Internal("the amounts do not add up")); }
+        if Some(value_in) != tx.total_out().map_err(core)?.micro().checked_add(into_pool) { return Err(WalletError::Internal("the amounts do not add up")); }
         let bytes = tx.to_bytes();
         if bytes.len() > params::MAX_TX_BYTES { return Err(WalletError::NotAllowed("too large for one transaction".into())); }
         Ok(Signed { id: Id(tx.hash().0), bytes })
@@ -393,7 +424,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, now_ms: NOW }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, now_ms: NOW, call: None, device: None }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! What the wallet remembers and what it asks of the chain.
 use crate::error::Result;
+use bhram_offline::module::Call;
+use crate::pool::{FeedItem, Pool, PoolState, Record};
 use crate::words::Secret;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +52,28 @@ pub enum Action {
     Release { note: Id, how: Unlock, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String> },
     /// Join small notes into one.
     Combine {},
+    /// Move money into the private pool, to your own private address.
+    PrivateIn { #[serde(with = "crate::amount::micro")] amount: u64 },
+    /// Pay a private address (bhrp1...) out of private money.
+    PrivateSend { to: String, #[serde(with = "crate::amount::micro")] amount: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// Take private money out, to yourself or straight to `to`.
+    PrivateOut { #[serde(with = "crate::amount::micro")] amount: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String> },
+    /// Join the two smallest private notes.
+    PrivateCombine {},
+    /// Money that backs offline notes. The first deposit opens the account
+    /// and starts its seven days.
+    OfflineDeposit { #[serde(with = "crate::amount::micro")] amount: u64 },
+    OfflineWithdraw { #[serde(with = "crate::amount::micro")] amount: u64 },
+    /// Let this device pay offline. `evidence`: what its security chip
+    /// says about itself, hex.
+    OfflineRegister { #[serde(default, skip_serializing_if = "Option::is_none")] evidence: Option<String> },
+    /// Make an offline note on this device, ready to be given.
+    OfflineMake { #[serde(with = "crate::amount::micro")] amount: u64 },
+    /// Show a received note to the chain and be paid after the waiting
+    /// time, or take back one of our own that was never given.
+    OfflineClaim { note: Id },
     /// Give up on an unfinished payment by spending the same money back to
     /// yourself. Only one of the two can ever become final.
     Cancel { payment: Id },
@@ -89,7 +113,8 @@ impl Action {
     pub fn amount(&self) -> u64 {
         match self {
             Self::Send { amount, .. } | Self::Stake { amount } | Self::Bond { amount }
-            | Self::LockUp { amount, .. } => *amount,
+            | Self::LockUp { amount, .. } | Self::PrivateIn { amount } | Self::PrivateSend { amount, .. }
+            | Self::PrivateOut { amount, .. } | Self::OfflineDeposit { amount } | Self::OfflineMake { amount } => *amount,
             _ => 0,
         }
     }
@@ -146,6 +171,9 @@ pub struct TxFact {
     pub sent: u64,
     #[serde(with = "crate::amount::micro")]
     pub fee: u64,
+    /// The same for private notes.
+    #[serde(default, with = "crate::amount::micro")] pub private_received: u64,
+    #[serde(default, with = "crate::amount::micro")] pub private_sent: u64,
     /// Counterparty addresses, for display.
     #[serde(default)] pub with: Vec<String>,
 }
@@ -164,6 +192,10 @@ pub trait Protocol {
     fn address_of(&self, keys: &Self::Keys) -> String;
     fn address(&self, secret: &Secret) -> Result<String> { Ok(self.address_of(&self.unlock(secret)?)) }
     fn valid_address(&self, address: &str) -> bool;
+    /// Set if the network has offline cash.
+    fn offline(&self) -> Option<bhram_core::GenesisHash> { None }
+    /// The private side of this wallet, if the network has one.
+    fn pool(&self, _keys: &Self::Keys, _saved: &PoolState) -> Option<Pool> { None }
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
     /// why it cannot be done.
@@ -194,11 +226,18 @@ pub struct Plan<'a> {
     pub turn: u64,
     /// Last block that may contain it.
     pub valid_until: u64,
+    /// An offline-cash call, and this device's key if it has to sign too.
+    pub call: Option<&'a Call>,
+    pub device: Option<&'a bhram_core::KeyPair>,
     pub now_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signed { pub id: Id, pub bytes: Vec<u8> }
+
+/// A proven record and what shows it to a device without internet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OfflineRecord { pub value: Vec<u8>, pub certificate: Vec<u8> }
 
 /// The chain as seen through one node. Everything returned as a fact has
 /// been checked against certified blocks by the implementation; what a node
@@ -222,15 +261,36 @@ pub trait Chain {
     /// were checked and none contains the transaction.
     async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
+    /// The private pool's record in a certified state. None: this network
+    /// has no pool, or nothing was ever paid into it.
+    async fn pool_record(&self, _trust: &mut String) -> Result<Option<Record>> { Ok(None) }
+    /// Payments of the pool after the first `after`, in chain order; as
+    /// many as the node likes to give at once.
+    async fn pool_feed(&self, _after: u64) -> Result<Vec<FeedItem>> { Ok(Vec::new()) }
+    /// Offline notes an address made, newest first. Only a hint.
+    async fn offline_lots(&self, _address: &str) -> Result<Vec<Id>> { Ok(Vec::new()) }
+    /// A record of the offline module, proven in a certified state.
+    async fn offline_record(&self, _trust: &mut String, _key: Id) -> Result<Option<OfflineRecord>> { Ok(None) }
+    /// (record key, who) of everyone flagged after `after`, in key order.
+    async fn offline_flags(&self, _after: Option<Id>) -> Result<Vec<(Id, String)>> { Ok(Vec::new()) }
+    /// The validators of the newest certified block.
+    async fn validators_now(&self, _trust: &mut String) -> Result<Option<bhram_ledger::ValidatorSet>> { Ok(None) }
 }
 
-/// Exactly four states. "Draft" is a preview and is never stored.
+/// A payment has exactly four states; two more exist for offline notes
+/// alone. "Draft" is a preview and is never stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
     Draft,
     Pending,
     Final { height: u64, time_ms: u64 },
+    /// Offline notes only: handed over, and the chain does not know yet.
+    /// Backed by the giver's bond, not final.
+    Bonded,
+    /// Offline notes only: shown to the chain, paid at that time unless a
+    /// copy turns up.
+    Settling { until_ms: u64 },
     /// Proven impossible. `by`: another final transaction used the same
     /// money. Without `by`: its last valid block has passed without it.
     Refused { #[serde(default, skip_serializing_if = "Option::is_none")] by: Option<Id> },
@@ -238,7 +298,7 @@ pub enum Status {
 
 impl Status {
     fn rank(&self) -> u8 {
-        match self { Self::Draft => 0, Self::Pending => 1, Self::Refused { .. } => 2, Self::Final { .. } => 3 }
+        match self { Self::Draft => 0, Self::Pending | Self::Bonded | Self::Settling { .. } => 1, Self::Refused { .. } => 2, Self::Final { .. } => 3 }
     }
 }
 
@@ -262,6 +322,8 @@ pub struct Payment {
     /// (0: no limit).
     pub base_height: u64,
     pub valid_until: u64,
+    /// Paid with private notes; `inputs` are their one-time ids.
+    #[serde(default)] pub private: bool,
     #[serde(flatten)] pub status: Status,
     pub sends: u32,
     pub last_send_ms: u64,
@@ -284,6 +346,7 @@ pub struct State {
     pub trust: String,
     /// Other addresses whose locked notes may concern this wallet.
     #[serde(default)] pub watched: BTreeSet<String>,
+    #[serde(default)] pub pool: PoolState,
 }
 
 impl State {
@@ -322,6 +385,7 @@ impl State {
             self.synced_ms = other.synced_ms;
             self.trust = other.trust;
         }
+        if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
     }
 
@@ -346,8 +410,10 @@ impl State {
     /// where a payment becomes final or refused.
     pub fn settle(&mut self) {
         let mut spent: BTreeMap<Id, &TxFact> = BTreeMap::new();
-        let known: BTreeMap<Id, &TxFact> = self.history.iter().map(|t| (t.id, t)).collect();
-        for t in &self.history { for n in &t.spent { spent.insert(*n, t); } }
+        // The chain's own history last: its times are proven.
+        let all = || self.pool.history.iter().chain(&self.history);
+        let known: BTreeMap<Id, &TxFact> = all().map(|t| (t.id, t)).collect();
+        for t in all() { for n in &t.spent { spent.insert(*n, t); } }
         for p in &mut self.payments {
             if p.status != Status::Pending { continue; }
             if let Some(t) = known.get(&p.id).or_else(|| p.inputs.iter().find_map(|i| spent.get(i))) {
