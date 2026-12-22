@@ -25,7 +25,10 @@ sw.addEventListener("install", (e) => {
 sw.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith("bhram-") && k !== CACHE).map((k) => caches.delete(k)))));
 });
-sw.addEventListener("message", (e) => { if (e.data === "use-new-version") void sw.skipWaiting(); });
+sw.addEventListener("message", (e) => {
+  if (e.data === "use-new-version") void sw.skipWaiting();
+  else if (e.data === "which-version") e.ports[0]?.postMessage(BUILD);
+});
 sw.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== sw.location.origin || !(url.pathname in FILES)) return;

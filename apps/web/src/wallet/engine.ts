@@ -1,0 +1,72 @@
+// What the page needs from the Rust wallet (crates/bhram-wallet through
+// crates/bhram-wallet-wasm). Names and meanings follow that crate; amounts
+// cross the border as decimal strings of micro units, ids as hex.
+// All rules live there. Nothing in this folder decides about money.
+import type { Micro } from "../lib/format.ts";
+
+export type Presence = "none" | "locked" | "open";
+export interface Info { address: string; network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number }
+export interface Balance { available: Micro; pending: Micro; staked: Micro; bonded: Micro; unbonding: Micro; locked: Micro }
+export type Action =
+  | { do: "send"; to: string; amount: Micro; note?: string }
+  | { do: "stake"; amount: Micro }
+  | { do: "unstake"; position: string }
+  | { do: "withdraw"; position: string }
+  | { do: "combine" }
+  | { do: "cancel"; payment: string };
+export interface Preview { draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; change: Micro; notes_used: number; same_as_pending: string | null }
+/** pending: not decided. final: in a certified block. refused: proven impossible. */
+export type State = "pending" | "final" | "refused";
+export interface Payment { id: string; action: Action; fee: Micro; state: State; height?: number; time_ms?: number; created_ms: number; sends: number; node_said?: string }
+export interface TxFact { id: string; height: number; time_ms: number; kind: string; received: Micro; sent: Micro; fee: Micro; with: string[] }
+export interface Position { id: string; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number }
+export interface Request { to: string; amount: Micro | null; note: string | null }
+export interface ImportReport { address: string; new_on_this_device: boolean; payments_added: number; payments_already_here: number; unfinished_payments: number; history_entries: number }
+
+export type Slot = "wallet" | "guard";
+export type Expect = { kind: "anything" } | { kind: "nothing" } | { kind: "digest"; digest: Uint8Array };
+/** What the browser provides to Rust. */
+export interface Host {
+  load(slot: Slot): Promise<Uint8Array | null>;
+  /** Compare and replace as one step. `digest` hashes the stored bytes. */
+  swap(slot: Slot, expect: Expect, bytes: Uint8Array, digest: (b: Uint8Array) => Uint8Array): Promise<"done" | "conflict">;
+  /** null: no complete answer. The request may or may not have arrived. */
+  get(path: string): Promise<{ status: number; body: Uint8Array } | null>;
+  post(path: string, json: string): Promise<{ status: number; body: Uint8Array } | null>;
+  now(): number;
+}
+
+export interface Engine {
+  presence(): Promise<Presence>;
+  create(password: string): Promise<Info>;
+  restore(password: string, words: string): Promise<Info>;
+  open(password: string): Promise<Info>;
+  lock(): void;
+  info(): Info;
+  reveal(password: string): Promise<string>;
+  confirm_backup(answers: [number, string][]): Promise<void>;
+  change_password(old: string, next: string): Promise<void>;
+  balance(): Balance;
+  payments(): Payment[];
+  history(skip: number, limit: number): TxFact[];
+  positions(): Position[];
+  sync(): Promise<{ height: number }>;
+  resend(all: boolean): Promise<number>;
+  prepare(action: Action): Promise<Preview>;
+  confirm(draft: string): Promise<Payment>;
+  max_sendable(): Micro;
+  export_backup(password: string, backupPassword: string): Promise<Uint8Array>;
+  import_backup(file: Uint8Array, backupPassword: string, newPassword: string): Promise<ImportReport>;
+  parse_amount(text: string): Micro;
+  write_request(r: Request): string;
+  read_request(text: string): Request;
+  qr(text: string): { size: number; dark: string };
+  /** Test coins. Only in a test network build. */
+  faucet?(): Promise<Payment>;
+}
+export type EngineFactory = (host: Host) => Promise<Engine>;
+
+export class WalletError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) { super(message); this.code = code; }
+}

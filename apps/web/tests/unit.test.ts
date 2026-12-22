@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { amount, millions } from "../src/lib/format.ts";
+import { isAddress, NodeClient, NodeError, nodeUrl, readTx } from "../src/lib/rpc.ts";
+import { downloadsHtml, networkLine, parseRelease } from "../src/site/release.ts";
+import { CSP_HEADER } from "../scripts/csp.ts";
+import { mockAddress } from "../mock/node.ts";
+
+const root = join(import.meta.dirname, "..");
+const read = (f: string): string => readFileSync(join(root, f), "utf8");
+const walk = (d: string): string[] => readdirSync(join(root, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
+
+test("amounts are exact at every size", () => {
+  assert.equal(amount("0"), "0");
+  assert.equal(amount("1"), "0.000001");
+  assert.equal(amount("1500000"), "1.5");
+  assert.equal(amount("369000000000000"), "369,000,000");
+  assert.equal(amount("18446744073709551615"), "18,446,744,073,709.551615");
+  for (const bad of ["-1", "1.5", "1e9", "", "abc", null, "1".repeat(30)]) assert.equal(amount(bad as string), "unknown");
+  assert.equal(millions("12999999999999"), 12);
+  assert.equal(millions(null), 0);
+});
+
+test("only https, or this computer, can be a node", () => {
+  assert.equal(nodeUrl("node.example"), "https://node.example");
+  assert.equal(nodeUrl(" https://node.example/x/ "), "https://node.example/x");
+  assert.equal(nodeUrl("http://127.0.0.1:8645"), "http://127.0.0.1:8645");
+  for (const bad of ["", "http://node.example", "javascript:alert(1)", "https://user:pw@node.example", "https://a.example/?x=1", "ftp://a.example", "http://127.0.0.1.evil.example"])
+    assert.throws(() => nodeUrl(bad), NodeError, bad);
+});
+
+test("a node's answer is checked field by field", async (t) => {
+  const answer = (status: number, body: string): void => { t.mock.method(globalThis, "fetch", async () => new Response(body, { status })); };
+  const c = new NodeClient("https://node.example");
+  answer(200, JSON.stringify({ network: "bhram-testnet-4", height: -4, peers: "9", validators: 1.5, quorum: 5, syncing: "yes" }));
+  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", version: null, height: null, headHash: null, headTimeMs: null, peers: null, validators: null, approvalsNeeded: 5, syncing: null, epoch: null });
+  answer(200, "<html>"); await assert.rejects(c.status(), (e: NodeError) => e.code === "UNREADABLE" && !e.answered);
+  answer(503, '{"error":{"code":"BUSY","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => !e.answered, "a 503 decides nothing");
+  answer(429, '{"error":{"code":"SLOW","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => !e.answered);
+  answer(422, '{"error":{"code":"NOTE_SPENT","message":"x"}}'); await assert.rejects(c.submit("00"), (e: NodeError) => e.answered && e.code === "NOTE_SPENT");
+  answer(200, JSON.stringify({ hash: "b".repeat(64) })); await assert.rejects(c.tx("a".repeat(64)), /different payment/);
+});
+
+test("text from a node loses control and direction characters", () => {
+  const t = readTx({ hash: "a".repeat(64), kind: "transfer", state: "refused", reason: "no\u202Egnp.exe\u0000\n", amount: "12", from: "<img>", to: mockAddress("x") });
+  assert.equal(t?.reason, "nognp.exe");
+  assert.equal(t?.from, null);
+  assert.ok(isAddress(t?.to));
+  assert.equal(readTx({ hash: "nope" }), null);
+  assert.equal(readTx({ hash: "a".repeat(64), kind: "__proto__" })?.kind, "other");
+});
+
+test("release file: missing means not yet available, broken stops the build", () => {
+  const base = { version: null, date: null, source: null, network: { id: "bhram-testnet-4", open: false, publicNodes: [] }, files: [] };
+  const empty = parseRelease(base);
+  assert.equal(downloadsHtml(empty).split("Not yet available").length - 1, 3);
+  assert.match(networkLine(empty), /not open yet/);
+  const file = { platform: "linux", name: "bhram_0.2.0_amd64.deb", url: "https://dl.example/bhram.deb", bytes: 12345678, sha256: "a".repeat(64), what: "Debian package" };
+  const one = downloadsHtml(parseRelease({ ...base, version: "0.2.0", files: [file] }));
+  assert.equal(one.split("Not yet available").length - 1, 2);
+  assert.ok(one.includes("a".repeat(64)) && one.includes("not signed"));
+  for (const bad of [{ sha256: "" }, { url: "http://dl.example/x" }, { url: "javascript:1" }, { name: '"><script>' }, { bytes: 0 }, { platform: "beos" }])
+    assert.throws(() => parseRelease({ ...base, version: "0.2.0", files: [{ ...file, ...bad }] }), Error, JSON.stringify(bad));
+  assert.throws(() => parseRelease({ ...base, files: [file] }), /without a version/);
+});
+
+test("content policy allows no inline code and no third party", () => {
+  assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*(?!["';\s]|$)/.test(CSP_HEADER.replace(/127\.0\.0\.1:\*|localhost:\*/g, "")));
+  assert.match(CSP_HEADER, /default-src 'none'/);
+  assert.match(CSP_HEADER, /script-src 'self' 'wasm-unsafe-eval'/);
+  assert.match(CSP_HEADER, /require-trusted-types-for 'script'/);
+});
+
+test("no code path turns text into markup or code", () => {
+  for (const f of [...walk("src"), ...walk("parts")].filter((x) => /\.(ts|html)$/.test(x)))
+    assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|\beval\(|new Function|srcdoc/.test(read(f)), f);
+});
+
+test("the words on the site stay true", () => {
+  const pages = ["index.html", "how/index.html", "run/index.html", "limits/index.html", "terms/index.html", "network/index.html", "wallet/index.html", ...walk("parts"), ...walk("src")];
+  const all = pages.map(read).join("\n");
+  for (const bad of [/unhackable|100% safe|guaranteed|risk.?free|bank.?grade|military/i, /fully private|anonymous cash|untraceable/i, /quantum.?proof|quantum.?safe cash/i, /trusted by|as seen in|\d[\d,.]*\+? (users|customers)/i, /to the moon|invest now|buy bhram/i, /coming soon/i])
+    assert.ok(!bad.test(all), String(bad));
+  assert.match(read("limits/index.html"), /Nobody independent has checked/);
+  assert.match(read("index.html"), /The coins are worth nothing/);
+  assert.match(read("src/wallet/main.ts"), /You trust the site that sends you this page/);
+});
