@@ -1,6 +1,6 @@
 import { type LockView, call } from "../api.ts";
 import { h, put } from "../dom.ts";
-import { amount, fullDate } from "../format.ts";
+import { amount, fullDate, lockLine } from "../format.ts";
 import { type Screen, amountField, button, field, head, problem } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
@@ -31,13 +31,13 @@ export function advanced(): Screen {
       h("p", { class: "note" }, "This cannot be undone. The network uses its own clock, which can differ from yours by a few seconds."),
       bad.el, h("div", { class: "actions" }, go)),
     h("h2", null, "Other conditions"),
-    h("p", { class: "quiet" }, "Payments against a secret, payments that need several approvals and allowances are made with the bhram command. When one can be claimed by this wallet, it appears in the list above.")),
+    h("p", { class: "quiet" }, "Payments against a secret, payments that need several approvals and allowances are made with the bhram command. When this wallet can take one, it appears in the list above.")),
     update(v) {
       const key = JSON.stringify(v.locks);
       if (key === last) return;
       last = key;
       put(locks, v.locks.length ? h("ul", { class: "locks" }, ...v.locks.map((l) => h("li", null,
-        h("div", null, h("strong", null, NAMES[l.template]), h("p", null, l.summary)),
+        h("div", null, h("strong", null, NAMES[l.template]), h("p", null, lockLine(l))),
         h("span", { class: "sum" }, amount(l.amount)),
         l.claimable ? ask("Claim", () => ({ do: "claim", id: l.id }), "Claim", "The coins move to your balance.", oops) : null)))
         : h("p", { class: "quiet" }, "None."));

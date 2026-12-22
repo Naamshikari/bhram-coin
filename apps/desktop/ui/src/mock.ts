@@ -15,7 +15,7 @@ const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replace
 const state = q.get("node") ?? "synced";
 const view: View = {
   wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
-  balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", arriving: q.get("pays") ? "12000000" : "0" },
+  balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
   payments: q.get("pays") ? [
     pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
     pay({ kind: "received", amount: "125500000", timeMs: now - 42 * min }),
@@ -36,10 +36,11 @@ const view: View = {
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
   earn: { staked: q.get("pays") ? "1000000000" : "0", stakes: q.get("pays") ? [{ id: "s1", amount: "600000000" }, { id: "s2", amount: "400000000" }] : [],
     leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
-  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", unbondDays: 7, readyMs: null },
+  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null },
   locks: q.get("pays") ? [
-    { id: "a1", template: "timelock", amount: "250000000", summary: "Can be spent from 1 March 2027", claimable: false },
-    { id: "b2", template: "multi_key", amount: "80000000", summary: "Needs 2 of 3 approvals, 2 given", claimable: true }] : [],
+    { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
+    { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
+    { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };

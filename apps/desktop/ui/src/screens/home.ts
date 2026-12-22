@@ -8,7 +8,7 @@ export function home(ctx: Ctx): Screen {
   const whole = h("span"), part = h("span", { class: "part" });
   const unit = h("span", { class: "unit" }, "BHRAM");
   const sum = h("p", { class: "balance" }, whole, part, unit);
-  const arriving = h("p", { class: "under" });
+  const held = h("p", { class: "under" });
   const ring = edge(240, 96, "Progress of checking the network's history");
   const line = h("p", { class: "coin-line" });
   const notice = h("div", { class: "notice", role: "status" });
@@ -21,7 +21,7 @@ export function home(ctx: Ctx): Screen {
 
   const el = h("section", { "aria-label": "Home" },
     h("div", { class: "hero" },
-      h("div", null, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, arriving,
+      h("div", null, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held,
         h("div", { class: "actions" },
           button("Send", "primary", () => ctx.go("send")),
           button("Receive", "plain", () => ctx.go("receive")))),
@@ -59,7 +59,7 @@ export function home(ctx: Ctx): Screen {
       text(whole, b ? b.whole : "Not checked yet");
       sum.classList.toggle("none", !b); show(unit, b !== null);
       text(part, b?.part ? `.${b.part}` : "");
-      text(arriving, v.balance && v.balance.arriving !== "0" ? `${amount(v.balance.arriving)} on the way` : "");
+      text(held, v.balance && v.balance.held !== "0" ? `${amount(v.balance.held)} held by payments waiting for approval` : "");
       ring.set(progress(v.node), v.node.phase);
       text(line, nodeLine(v.node));
       setNotice(v);

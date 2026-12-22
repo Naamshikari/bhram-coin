@@ -1,0 +1,543 @@
+//! The wallet as the window uses it. All rules are in bhram-wallet; this
+//! only orders the steps and words the answers.
+use crate::view::*;
+use bhram_wallet::bhram::{Bhram, LockView as Terms};
+use bhram_wallet::host::files::{Files, SystemClock};
+use bhram_wallet::host::Clock;
+use bhram_wallet::model::{Chain, NoteFact, PositionKind, Unlock};
+use bhram_wallet::request::PaymentRequest;
+use bhram_wallet::{amount, Action, Id, Presence, Secret, Status, Template, Wallet, WalletError};
+use pollster::block_on;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use zeroize::{Zeroize, Zeroizing};
+
+pub type Answer<T> = Result<T, String>;
+
+/// What the window may ask for. Amounts are the typed text.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum Act {
+    Send { to: String, amount: String },
+    Stake { amount: String },
+    Unstake { position: String },
+    Withdraw { position: String },
+    Bond { amount: String },
+    Unbond,
+    Lock { to: String, amount: String, until_ms: u64 },
+    Claim { id: String },
+    Cancel { payment: String },
+}
+
+/// Words that were shown and are not a wallet yet.
+struct Fresh {
+    secret: Secret,
+    ask: [usize; 3],
+    checked: Option<[String; 3]>,
+}
+
+pub struct Desk<C> {
+    dir: PathBuf,
+    wallet: Wallet<Files, C, Bhram, SystemClock>,
+    fresh: Option<Fresh>,
+}
+
+const HISTORY_PAGE: usize = 50;
+
+fn say(e: WalletError) -> String {
+    match e {
+        WalletError::Offline => "BHRAM is not connected yet. Nothing was sent. Try again in a moment.".into(),
+        WalletError::BadAddress(_) => {
+            "This is not a BHRAM address. One starts with bhr1. Check for a missing or wrong letter.".into()
+        }
+        WalletError::BadAmount(_) => "Type an amount above zero, for example 12.5.".into(),
+        WalletError::Insufficient { available, needed } => {
+            format!("You have {available}. This needs {needed} including the fee.")
+        }
+        e => e.to_string(),
+    }
+}
+
+fn random3(n: usize) -> Answer<[usize; 3]> {
+    let mut out = [0usize; 3];
+    for i in 0..3 {
+        loop {
+            let mut b = [0u8; 1];
+            getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+            // 240 is a multiple of 24, so every position is equally likely.
+            let pick = usize::from(b[0]);
+            if pick < 240 && !out[..i].contains(&(pick % n)) {
+                out[i] = pick % n;
+                break;
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+fn id(text: &str) -> Answer<Id> {
+    text.parse().map_err(|()| "That item no longer exists.".to_string())
+}
+
+impl<C: Chain> Desk<C> {
+    pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
+        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.wallet.info().is_ok()
+    }
+
+    // ---- first run ----
+
+    /// New words. Nothing is saved: closing now loses nothing, because
+    /// there is nothing yet.
+    pub fn words(&mut self) -> Answer<(Vec<String>, [usize; 3])> {
+        if block_on(self.wallet.presence()).map_err(say)? != Presence::None {
+            return Err(say(WalletError::WalletExists));
+        }
+        let secret = Secret::generate().map_err(say)?;
+        let list: Vec<String> = secret.words().map_err(say)?.split(' ').map(str::to_owned).collect();
+        let ask = random3(list.len())?;
+        self.fresh = Some(Fresh { secret, ask, checked: None });
+        Ok((list, ask))
+    }
+
+    pub fn check_words(&mut self, answers: &[String]) -> Answer<()> {
+        let f = self.fresh.as_mut().ok_or("Start again: the words are gone.")?;
+        let words = f.secret.words().map_err(say)?;
+        let list: Vec<&str> = words.split(' ').collect();
+        let mut kept: [String; 3] = Default::default();
+        for (n, at) in f.ask.iter().enumerate() {
+            let given = answers.get(n).map(|a| a.trim().to_lowercase()).unwrap_or_default();
+            if list.get(*at) != Some(&given.as_str()) {
+                return Err(format!("Word {} does not match. Look at your paper again.", at + 1));
+            }
+            kept[n] = given;
+        }
+        f.checked = Some(kept);
+        Ok(())
+    }
+
+    pub fn create(&mut self, password: &str) -> Answer<()> {
+        let f = self.fresh.take().ok_or("Start again: the words are gone.")?;
+        let Some(kept) = &f.checked else {
+            self.fresh = Some(f);
+            return Err("Check the three words first.".into());
+        };
+        // Keep the words if the password is refused, so nobody has to
+        // write down a second set.
+        if let Err(e) = block_on(self.wallet.restore(password, f.secret.clone())) {
+            self.fresh = Some(f);
+            return Err(say(e));
+        }
+        let proof: Vec<(usize, &str)> =
+            f.ask.iter().zip(kept).map(|(at, w)| (at + 1, w.as_str())).collect();
+        block_on(self.wallet.confirm_backup(&proof)).map_err(say)
+    }
+
+    pub fn cancel_words(&mut self) {
+        self.fresh = None;
+    }
+
+    /// Bring a wallet back. If a locked one is here, it is set aside under
+    /// a dated name first and put back if this fails.
+    pub fn restore(&mut self, password: &str, secret: Secret) -> Answer<()> {
+        bhram_wallet::vault::check_new_password(password).map_err(say)?;
+        self.replacing(|w| block_on(w.restore(password, secret)).map(|_| ()))?;
+        let words = self.wallet_words(password)?;
+        let list: Vec<&str> = words.split(' ').collect();
+        // Typing all the words is the best proof that they are written down.
+        let proof: Vec<(usize, &str)> = list.iter().take(3).enumerate().map(|(i, w)| (i + 1, *w)).collect();
+        block_on(self.wallet.confirm_backup(&proof)).map_err(say)
+    }
+
+    pub fn restore_words(&mut self, words: &str, password: &str) -> Answer<()> {
+        self.restore(password, Secret::from_words(words).map_err(say)?)
+    }
+
+    pub fn restore_parts(&mut self, parts: &[String], password: &str) -> Answer<()> {
+        self.restore(password, Secret::from_shares(parts).map_err(say)?)
+    }
+
+    pub fn import(&mut self, file: &[u8], password: &str) -> Answer<()> {
+        self.replacing(|w| block_on(w.import_backup(file, password, password)).map(|_| ()))
+    }
+
+    fn replacing(
+        &mut self,
+        make: impl FnOnce(&mut Wallet<Files, C, Bhram, SystemClock>) -> bhram_wallet::Result<()>,
+    ) -> Answer<()> {
+        let presence = block_on(self.wallet.presence()).map_err(say)?;
+        if presence == Presence::Open {
+            return Err(say(WalletError::WalletExists));
+        }
+        let path = Files::new(&self.dir).wallet_path();
+        let aside = self.dir.join(format!("wallet-set-aside-{}.bhram", SystemClock.now_ms()));
+        let moved = presence == Presence::Locked;
+        if moved {
+            std::fs::rename(&path, &aside).map_err(|e| format!("The old wallet file could not be set aside: {e}"))?;
+        }
+        make(&mut self.wallet).map_err(|e| {
+            if moved && !path.exists() {
+                let _ = std::fs::rename(&aside, &path);
+            }
+            say(e)
+        })
+    }
+
+    // ---- safety ----
+
+    pub fn unlock(&mut self, password: &str) -> Answer<()> {
+        block_on(self.wallet.open(password)).map(|_| ()).map_err(say)
+    }
+    pub fn lock(&mut self) {
+        self.wallet.lock();
+        self.fresh = None;
+    }
+    fn wallet_words(&self, password: &str) -> Answer<Zeroizing<String>> {
+        block_on(self.wallet.reveal(password)).map_err(say)
+    }
+    pub fn reveal(&self, password: &str) -> Answer<Vec<String>> {
+        Ok(self.wallet_words(password)?.split(' ').map(str::to_owned).collect())
+    }
+    pub fn split(&self, password: &str, need: u8, total: u8) -> Answer<Vec<String>> {
+        let parts = block_on(self.wallet.reveal_shares(password, need, total)).map_err(say)?;
+        Ok(parts.iter().map(|p| p.to_string()).collect())
+    }
+    pub fn change_password(&mut self, old: &str, new: &str) -> Answer<()> {
+        block_on(self.wallet.change_password(old, new)).map_err(say)
+    }
+    pub fn backup(&self, password: &str) -> Answer<Vec<u8>> {
+        block_on(self.wallet.export_backup(password, password)).map_err(say)
+    }
+
+    // ---- money ----
+
+    fn address(&self) -> Answer<String> {
+        Ok(self.wallet.info().map_err(say)?.address)
+    }
+
+    /// Text typed or pasted as recipient: an address or a payment link.
+    fn recipient(&self, text: &str) -> Answer<PaymentRequest> {
+        let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a);
+        let network = bhram_wallet::model::Protocol::network(self.wallet.protocol());
+        let text = text.trim();
+        if text.starts_with("bhram:") {
+            return PaymentRequest::from_text(text, network, ok).map_err(say);
+        }
+        if !ok(text) {
+            return Err(say(WalletError::BadAddress(String::new())));
+        }
+        Ok(PaymentRequest { address: text.into(), network: network.into(), amount: None, note: None })
+    }
+
+    fn money(text: &str) -> Answer<u64> {
+        // "12,5" is how much of the world writes it.
+        let text = text.trim().replace(',', ".");
+        amount::parse(&text).ok().filter(|v| *v > 0).ok_or_else(|| say(WalletError::BadAmount("")))
+    }
+
+    fn action(&self, act: &Act) -> Answer<Action> {
+        Ok(match act {
+            Act::Send { to, amount } => {
+                let r = self.recipient(to)?;
+                let typed = amount.trim();
+                let value = match (typed, r.amount) {
+                    ("max", _) => self.wallet.max_sendable().map_err(say)?,
+                    ("", Some(asked)) => asked,
+                    _ => Self::money(typed)?,
+                };
+                if value == 0 {
+                    return Err("There is nothing to send yet.".into());
+                }
+                Action::Send { to: r.address, amount: value, note: r.note }
+            }
+            Act::Stake { amount } => Action::Stake { amount: Self::money(amount)? },
+            Act::Unstake { position } => Action::Unstake { position: id(position)? },
+            Act::Withdraw { position } => Action::Withdraw { position: id(position)? },
+            Act::Bond { amount } => Action::Bond { amount: Self::money(amount)? },
+            Act::Unbond => Action::Unbond { amount: self.wallet.balance().map_err(say)?.bonded },
+            Act::Lock { to, amount, until_ms } => {
+                let to = if to.trim().is_empty() { self.address()? } else { self.recipient(to)?.address };
+                Action::LockUp {
+                    template: Template::Timelock { to, unlock_at_ms: *until_ms },
+                    amount: Self::money(amount)?,
+                    note: None,
+                }
+            }
+            Act::Claim { id: note } => {
+                let note = id(note)?;
+                let all = self.wallet.notes().map_err(say)?;
+                let n = all.iter().find(|n| n.id == note).ok_or("That item no longer exists.")?;
+                let how = self.way_out(n, &self.address()?).ok_or("This cannot be taken yet.")?;
+                Action::Release { note, how, to: None }
+            }
+            Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
+        })
+    }
+
+    pub fn prepare(&mut self, act: &Act) -> Answer<Preview> {
+        let action = self.action(act)?;
+        let me = self.address()?;
+        let p = block_on(self.wallet.prepare(action)).map_err(say)?;
+        let to = match &p.action {
+            Action::Send { to, .. } => to.clone(),
+            _ => String::new(),
+        };
+        let free = self.wallet.balance().map_err(say)?.available;
+        // Moves that bring money pay the fee out of what they bring.
+        let amount = match (&p.action, p.receives) {
+            (Action::Unstake { position }, _) => self
+                .wallet.positions().map_err(say)?.iter().find(|x| x.id == *position).map_or(0, |x| x.amount),
+            (Action::Unbond { amount }, _) => *amount,
+            (_, 0) => p.amount,
+            (_, got) => got,
+        };
+        Ok(Preview {
+            own: to == me,
+            draft: p.draft,
+            to,
+            amount: Micro(amount),
+            fee: Micro(p.fee),
+            total: Micro(p.total),
+            left: Micro(free.saturating_sub(p.total)),
+            again: p.same_as_pending.is_some(),
+        })
+    }
+
+    pub fn confirm(&mut self, draft: &str) -> Answer<Payment> {
+        block_on(self.wallet.confirm(draft)).map(|p| own_payment(&p)).map_err(say)
+    }
+
+    pub fn faucet(&mut self, micro: u64) -> Answer<Payment> {
+        let p = block_on(self.wallet.prepare(Action::Faucet { amount: micro })).map_err(say)?;
+        self.confirm(&p.draft)
+    }
+
+    pub fn sync(&mut self) -> Result<(), WalletError> {
+        block_on(self.wallet.sync()).map(|_| ())
+    }
+
+    /// (link, side length, dark squares as an SVG path)
+    pub fn receive_code(&self, typed: &str) -> Answer<(String, usize, String)> {
+        let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
+        let r = PaymentRequest {
+            address: self.address()?,
+            network: bhram_wallet::model::Protocol::network(self.wallet.protocol()).into(),
+            amount,
+            note: None,
+        };
+        let squares = r.qr().map_err(say)?;
+        let mut path = String::new();
+        for (y, row) in squares.iter().enumerate() {
+            for (x, dark) in row.iter().enumerate() {
+                if *dark {
+                    path.push_str(&format!("M{x} {y}h1v1h-1z"));
+                }
+            }
+        }
+        Ok((r.to_text().map_err(say)?, squares.len(), path))
+    }
+
+    /// How this wallet could take a locked note now, if at all.
+    fn way_out(&self, n: &NoteFact, me: &str) -> Option<Unlock> {
+        let rules = self.wallet.protocol();
+        let now = SystemClock.now_ms();
+        let mut ways = vec![Unlock::Key, Unlock::Refund];
+        if let Ok(Some(Terms::Allowance { to, available_now, .. })) = rules.describe(n, me, now) {
+            if to == me && available_now > 0 {
+                ways.insert(0, Unlock::Draw { amount: available_now });
+            }
+        }
+        ways.into_iter().find(|w| bhram_wallet::model::Protocol::release(rules, me, n, w, now).is_ok())
+    }
+
+    fn locks(&self, me: &str) -> Vec<LockView> {
+        let now = SystemClock.now_ms();
+        let notes = self.wallet.notes().unwrap_or_default();
+        notes
+            .iter()
+            .filter_map(|n| {
+                let terms = self.wallet.protocol().describe(n, me, now).ok()??;
+                let mut v = LockView {
+                    id: n.id.to_string(),
+                    template: "timelock",
+                    amount: Micro(n.value),
+                    claimable: self.way_out(n, me).is_some(),
+                    at_ms: None,
+                    refund: false,
+                    needed: 0,
+                    members: 0,
+                    now: Micro(0),
+                };
+                match terms {
+                    Terms::Timelock { unlock_at_ms, .. } => v.at_ms = Some(unlock_at_ms),
+                    Terms::Hashlock { refund_to, refund_at_ms, .. } => {
+                        v.template = "hashlock";
+                        v.at_ms = Some(refund_at_ms);
+                        v.refund = refund_to == me;
+                    }
+                    Terms::MultiKey { needed, members } => {
+                        v.template = "multi_key";
+                        v.needed = usize::from(needed);
+                        v.members = members.len();
+                    }
+                    Terms::Allowance { to, available_now, next_period_ms, .. } => {
+                        v.template = "allowance";
+                        v.at_ms = Some(next_period_ms);
+                        v.now = Micro(if to == me { available_now } else { 0 });
+                    }
+                }
+                Some(v)
+            })
+            .collect()
+    }
+
+    pub fn history(&self, before: Option<&str>) -> Answer<(Vec<Payment>, bool)> {
+        let all = self.payments()?;
+        let from = match before {
+            None => 0,
+            Some(b) => all.iter().position(|p| p.id == b).map_or(all.len(), |i| i + 1),
+        };
+        let rest = all.get(from..).unwrap_or(&[]);
+        Ok((rest.iter().take(HISTORY_PAGE).cloned().collect(), rest.len() > HISTORY_PAGE))
+    }
+
+    /// Own payments in any state plus everything proven on the chain,
+    /// newest first, each once.
+    fn payments(&self) -> Answer<Vec<Payment>> {
+        let own = self.wallet.payments().map_err(say)?;
+        let mut out: Vec<Payment> = own.iter().map(own_payment).collect();
+        for t in self.wallet.history(0, usize::MAX).map_err(say)? {
+            if own.iter().any(|p| p.id == t.id) {
+                continue;
+            }
+            let incoming = t.received > t.sent;
+            let kind = match t.kind.as_str() {
+                "faucet" => Kind::Faucet,
+                "stake" => Kind::Staked,
+                "unstake" => Kind::Unstaked,
+                "bond" => Kind::Bonded,
+                "unbond" => Kind::Unbonded,
+                "withdraw" => Kind::Withdrawn,
+                "transfer" if incoming => Kind::Received,
+                "transfer" => Kind::Sent,
+                _ => Kind::Other,
+            };
+            let amount = if incoming { t.received - t.sent } else { (t.sent - t.received).saturating_sub(t.fee) };
+            out.push(Payment {
+                id: t.id.to_string(),
+                kind,
+                amount: Micro(amount),
+                fee: Micro(if incoming { 0 } else { t.fee }),
+                other: if matches!(kind, Kind::Sent | Kind::Received) { t.with.first().cloned().unwrap_or_default() } else { String::new() },
+                state: PaymentState::Final,
+                time_ms: Some(t.time_ms),
+                height: Some(t.height),
+                reason: None,
+            });
+        }
+        // Undecided first, then by time.
+        out.sort_by_key(|p| (p.state != PaymentState::Pending, core::cmp::Reverse(p.time_ms)));
+        Ok(out)
+    }
+
+    /// Fill in the wallet's part of the view.
+    pub fn show(&self, v: &mut View) {
+        let Ok(info) = self.wallet.info() else {
+            v.wallet = WalletView {
+                state: match block_on(self.wallet.presence()) {
+                    Ok(Presence::None) => WalletState::None,
+                    // Unreadable is not "no wallet": offering to create one
+                    // would look as if the old one were gone.
+                    _ => WalletState::Locked,
+                },
+                address: None,
+            };
+            return;
+        };
+        v.wallet = WalletView { state: WalletState::Open, address: Some(info.address.clone()) };
+        let checked = info.synced_ms > 0;
+        let b = self.wallet.balance().unwrap_or_default();
+        v.balance = checked.then_some(BalanceView { spendable: Micro(b.available), held: Micro(b.pending) });
+        v.payments = self.payments().unwrap_or_default();
+        v.payments.truncate(HISTORY_PAGE);
+        v.locks = self.locks(&info.address);
+        let now = SystemClock.now_ms();
+        let positions = self.wallet.positions().unwrap_or_default();
+        let of = |k: PositionKind| positions.iter().filter(move |p| p.kind == k);
+        v.earn = checked.then(|| EarnView {
+            staked: Micro(b.staked),
+            stakes: of(PositionKind::Stake).map(|p| StakeView { id: p.id.to_string(), amount: Micro(p.amount) }).collect(),
+            leaving: of(PositionKind::Unbonding)
+                .map(|p| LeavingView {
+                    id: p.id.to_string(),
+                    amount: Micro(p.amount),
+                    ready_ms: p.ready_ms,
+                    ready: p.ready_ms.is_some_and(|t| t <= now),
+                })
+                .collect(),
+            earned: None,
+            epoch_ends_ms: None,
+        });
+        v.validator = checked.then(|| ValidatorView {
+            state: if b.bonded > 0 { ValidatorState::Joining } else { ValidatorState::No },
+            bond: Micro(b.bonded),
+            min_bond: Micro(0),
+            wait_ms: None,
+            ready_ms: None,
+        });
+    }
+}
+
+fn own_payment(p: &bhram_wallet::Payment) -> Payment {
+    let (kind, amount, other) = match &p.action {
+        Action::Send { to, amount, .. } => (Kind::Sent, *amount, to.clone()),
+        Action::Stake { amount } => (Kind::Staked, *amount, String::new()),
+        Action::Unstake { .. } => (Kind::Unstaked, p.input_total.saturating_sub(p.change + p.fee), String::new()),
+        Action::Bond { amount } => (Kind::Bonded, *amount, String::new()),
+        Action::Unbond { amount } => (Kind::Unbonded, *amount, String::new()),
+        Action::Withdraw { .. } => (Kind::Withdrawn, 0, String::new()),
+        Action::Faucet { amount } => (Kind::Faucet, *amount, String::new()),
+        Action::LockUp { amount, .. } => (Kind::Locked, *amount, String::new()),
+        Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
+    };
+    let (state, time_ms, height, reason) = match &p.status {
+        Status::Final { height, time_ms } => (PaymentState::Final, *time_ms, Some(*height), None),
+        Status::Refused { by: Some(_) } => (
+            PaymentState::Refused, p.created_ms, None,
+            Some("Another payment used the same coins first, for example from another computer with this wallet.".to_string()),
+        ),
+        Status::Refused { by: None } => (
+            PaymentState::Refused, p.created_ms, None,
+            Some("The network did not take it in time. It can no longer happen, so it is safe to send again.".to_string()),
+        ),
+        Status::Pending | Status::Draft => (
+            PaymentState::Pending, p.created_ms, None,
+            p.node_said.as_ref().map(|s| format!("Not approved yet. The last answer was: {s}")),
+        ),
+    };
+    Payment {
+        id: p.id.to_string(), kind, amount: Micro(amount), fee: Micro(p.fee), other, state,
+        time_ms: Some(time_ms), height, reason,
+    }
+}
+
+/// Text from the window that must not linger.
+pub struct Typed(pub String);
+impl Drop for Typed {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+impl<'de> Deserialize<'de> for Typed {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Typed)
+    }
+}
+
+#[cfg(test)]
+#[path = "desk_tests.rs"]
+mod tests;

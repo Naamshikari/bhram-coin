@@ -1,6 +1,6 @@
 import { type Act, type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
-import { amount, count, fullDate } from "../format.ts";
+import { amount, fullDate, span } from "../format.ts";
 import { type Ctx, type Screen, amountField, button, dialog, facts, head, onEnter, problem } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
@@ -82,8 +82,8 @@ export function validator(ctx: Ctx): Screen {
   });
   const leave = ask("Stop validating", () => ({ do: "unbond" }), "Stop", "You stop with the next round. The bond comes back after the waiting time.", bad);
   const days = (): string => {
-    const d = v().validator?.unbondDays;
-    return d ? `The bond comes back ${count(d)} ${d === 1 ? "day" : "days"} after you stop.` : "The bond comes back only after a waiting time.";
+    const ms = v().validator?.waitMs;
+    return ms ? `It comes back about ${span(ms)} after you stop.` : "It comes back only after a waiting time.";
   };
   const wait = h("p");
   return {

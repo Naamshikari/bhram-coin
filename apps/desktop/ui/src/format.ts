@@ -1,5 +1,5 @@
 // Turning values into words. Display only: no sums, no decisions.
-import type { NodeView, Payment } from "./api.ts";
+import type { LockView, NodeView, Payment } from "./api.ts";
 
 const DECIMALS = 6;
 
@@ -98,3 +98,23 @@ export function paymentTitle(p: Payment): string {
 
 export const incoming = (p: Payment): boolean =>
   p.kind === "received" || p.kind === "faucet" || p.kind === "reward" || p.kind === "withdrawn";
+
+/** "3 days", "20 hours", "4 minutes": one unit is enough. */
+export function span(ms: number): string {
+  const say = (n: number, unit: string): string => `${count(n)} ${unit}${n === 1 ? "" : "s"}`;
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 90) return say(min, "minute");
+  if (min < 48 * 60) return say(Math.round(min / 60), "hour");
+  return say(Math.round(min / 1440), "day");
+}
+
+export function lockLine(l: LockView): string {
+  const at = l.atMs === null ? "" : fullDate(l.atMs);
+  switch (l.template) {
+    case "timelock": return l.claimable ? "The date has passed" : `Can be spent from ${at}`;
+    case "hashlock": return l.refund ? (l.claimable ? "Was not claimed; you can take it back" : `Comes back to you if not claimed by ${at}`)
+      : `Yours with the secret, until ${at}`;
+    case "multi_key": return `Needs ${l.needed} of ${l.members} approvals`;
+    case "allowance": return l.now === "0" ? `Next amount from ${at}` : `${amount(l.now)} can be taken now`;
+  }
+}

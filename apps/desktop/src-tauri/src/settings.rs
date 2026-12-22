@@ -18,6 +18,8 @@ pub struct Settings {
     pub start_at_login: bool,
     pub route: Route,
     pub proxy: String,
+    /// Web address of the node to ask when the route is not direct.
+    pub remote: String,
     pub peers: Vec<String>,
     pub zoom: u16,
     pub lock_after_minutes: u16,
@@ -31,6 +33,7 @@ impl Default for Settings {
             start_at_login: false,
             route: Route::Direct,
             proxy: String::new(),
+            remote: String::new(),
             peers: Vec::new(),
             zoom: 100,
             lock_after_minutes: 15,
@@ -46,6 +49,7 @@ pub struct Change {
     pub start_at_login: Option<bool>,
     pub route: Option<Route>,
     pub proxy: Option<String>,
+    pub remote: Option<String>,
     pub peers: Option<Vec<String>>,
     pub zoom: Option<u16>,
     pub lock_after_minutes: Option<u16>,
@@ -56,7 +60,7 @@ const MAX_PEERS: usize = 32;
 
 /// `name:port`, `1.2.3.4:port` or `[::1]:port`.
 pub fn check_host_port(text: &str) -> Result<(), String> {
-    let bad = || format!("“{}” is not an address. Write it as name:port, for example node.example.org:8646.", clip(text));
+    let bad = || format!("“{}” is not an address. Write it as name:port, for example 127.0.0.1:1080.", clip(text));
     let (host, port) = text.rsplit_once(':').ok_or_else(bad)?;
     let name_ok = !host.is_empty()
         && host.len() <= 253
@@ -70,6 +74,29 @@ pub fn check_host_port(text: &str) -> Result<(), String> {
     } else {
         Err(bad())
     }
+}
+
+/// `<key>@<host>:<port>`, as another computer shows it.
+pub fn check_peer(text: &str) -> Result<(), String> {
+    let bad = || "That is not a computer's address. Copy it from the other person's Node page, all of it.".to_string();
+    let (id, hosts) = text.split_once('@').unwrap_or((text, ""));
+    if !(52..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(bad());
+    }
+    hosts.split(',').filter(|h| !h.is_empty()).try_for_each(check_host_port).map_err(|_| bad())
+}
+
+/// A public node. Only https, or http to an .onion name (Tor encrypts it).
+pub fn check_remote(text: &str) -> Result<(), String> {
+    let bad = || "Type the web address of a public node, starting with https://.".to_string();
+    let (scheme, rest) = text.split_once("://").ok_or_else(bad)?;
+    let host = rest.split(':').next().unwrap_or("");
+    let port_ok = rest.split_once(':').is_none_or(|(_, p)| p.parse::<u16>().is_ok_and(|p| p > 0));
+    let host_ok = host.contains('.')
+        && host.len() <= 253
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let scheme_ok = scheme == "https" || (scheme == "http" && host.ends_with(".onion"));
+    if host_ok && port_ok && scheme_ok { Ok(()) } else { Err(bad()) }
 }
 
 /// Never cuts inside a character.
@@ -95,6 +122,9 @@ impl Settings {
         if let Some(v) = c.proxy {
             s.proxy = v.trim().to_string();
         }
+        if let Some(v) = c.remote {
+            s.remote = v.trim().trim_end_matches('/').to_string();
+        }
         if let Some(v) = c.route {
             s.route = v;
         }
@@ -115,10 +145,13 @@ impl Settings {
         if self.route == Route::Proxy {
             check_host_port(&self.proxy)?;
         }
+        if self.route != Route::Direct {
+            check_remote(&self.remote)?;
+        }
         if self.peers.len() > MAX_PEERS {
             return Err(format!("At most {MAX_PEERS} computers can be listed."));
         }
-        self.peers.iter().try_for_each(|p| check_host_port(p))?;
+        self.peers.iter().try_for_each(|p| check_peer(p))?;
         if ![100, 125, 150, 200].contains(&self.zoom) || self.lock_after_minutes > 24 * 60 {
             return Err("That value is not possible.".into());
         }
@@ -193,11 +226,36 @@ mod tests {
         let s = Settings::default();
         assert!(s.with(Change { route: Some(Route::Proxy), ..Default::default() }).is_err());
         let p = s
-            .with(Change { route: Some(Route::Proxy), proxy: Some(" 127.0.0.1:1080 ".into()), ..Default::default() })
+            .with(Change {
+                route: Some(Route::Proxy),
+                proxy: Some(" 127.0.0.1:1080 ".into()),
+                remote: Some("https://node.example.org/".into()),
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(p.socks(), Some("127.0.0.1:1080"));
         assert_eq!(p.with(Change { route: Some(Route::Tor), ..Default::default() }).unwrap().socks(), Some(TOR));
         assert_eq!(s.socks(), None);
+        // Hidden routes need a node to ask; there is no silent fallback.
+        assert!(s.with(Change { route: Some(Route::Tor), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn public_nodes_and_computers() {
+        for ok in ["https://node.example.org", "https://node.example.org:8443", "http://abcdef.onion"] {
+            assert!(check_remote(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "node.example.org", "http://node.example.org", "https://me:pw@node.example.org", "https://a.b/x",
+            "https://", "ftp://a.b", "https://a.b:0"] {
+            assert!(check_remote(bad).is_err(), "{bad}");
+        }
+        let key = "7f".repeat(32);
+        for ok in [key.clone(), format!("{key}@203.0.113.5:8644"), format!("{key}@a.example:1,[::1]:2")] {
+            assert!(check_peer(&ok).is_ok(), "{ok}");
+        }
+        for bad in ["a.example:1".to_string(), format!("{key}@a.example"), format!("{key} @a.example:1"), String::new()] {
+            assert!(check_peer(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -205,7 +263,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let store = Store::new(&d.path().join("x"));
         assert_eq!(store.load(), Loaded::Ok(Settings::default()));
-        let s = Settings { route: Route::Tor, helping: true, ..Default::default() };
+        let s = Settings { route: Route::Tor, remote: "https://node.example.org".into(), helping: true, ..Default::default() };
         store.save(&s).unwrap();
         assert_eq!(store.load(), Loaded::Ok(s));
         std::fs::write(d.path().join("x/settings.json"), "{\"route\":\"tor\"").unwrap();

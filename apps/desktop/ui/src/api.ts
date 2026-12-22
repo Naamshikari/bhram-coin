@@ -67,8 +67,8 @@ export interface ValidatorView {
   state: "no" | "joining" | "active" | "leaving";
   bond: Micro;
   minBond: Micro;
-  /** Waiting time before a bond can be taken back, in days. */
-  unbondDays: number | null;
+  /** Waiting time before a bond can be taken back. */
+  waitMs: number | null;
   readyMs: number | null;
 }
 
@@ -76,8 +76,16 @@ export interface LockView {
   id: string;
   template: "timelock" | "hashlock" | "multi_key" | "allowance";
   amount: Micro;
-  summary: string;
+  /** Can be taken by this wallet now. */
   claimable: boolean;
+  /** Unlock, refund or next-period time. */
+  atMs: number | null;
+  /** Hash lock: this wallet gets it back, rather than being paid by it. */
+  refund: boolean;
+  needed: number;
+  members: number;
+  /** Allowance: what can be taken in this period. */
+  now: Micro;
 }
 
 export interface UpdateView {
@@ -90,7 +98,7 @@ export interface UpdateView {
 export interface View {
   wallet: { state: "none" | "locked" | "open"; address: string | null };
   /** null until the first full check of this wallet's coins. */
-  balance: { spendable: Micro; arriving: Micro } | null;
+  balance: { spendable: Micro; /** In payments not decided yet, change included. */ held: Micro } | null;
   payments: Payment[];
   node: NodeView;
   network: NetworkView | null;

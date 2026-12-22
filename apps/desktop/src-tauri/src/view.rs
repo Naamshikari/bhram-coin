@@ -58,6 +58,7 @@ pub enum Phase {
     Looking,
     Syncing,
     Synced,
+    Stalled,
     Alone,
     Failed,
 }
@@ -85,7 +86,6 @@ pub struct NodeView {
 pub struct NetworkView {
     pub id: String,
     pub validators: usize,
-    pub approvals_needed: usize,
     pub epoch: u64,
     pub minted: Micro,
     pub burned: Micro,
@@ -110,7 +110,7 @@ pub struct WalletView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BalanceView {
     pub spendable: Micro,
-    pub arriving: Micro,
+    pub held: Micro,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -153,17 +153,22 @@ pub struct ValidatorView {
     pub state: ValidatorState,
     pub bond: Micro,
     pub min_bond: Micro,
-    pub unbond_days: Option<u64>,
+    pub wait_ms: Option<u64>,
     pub ready_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LockView {
     pub id: String,
     pub template: &'static str,
     pub amount: Micro,
-    pub summary: String,
     pub claimable: bool,
+    pub at_ms: Option<u64>,
+    pub refund: bool,
+    pub needed: usize,
+    pub members: usize,
+    pub now: Micro,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
