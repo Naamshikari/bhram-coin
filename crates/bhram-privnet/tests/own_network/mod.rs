@@ -11,8 +11,12 @@ pub fn outside() -> bool {
         guard();
         return false;
     }
-    let up = "import socket,fcntl,struct;fcntl.ioctl(socket.socket(socket.AF_INET,\
-              socket.SOCK_DGRAM),0x8914,struct.pack('16sh',b'lo',0x49))";
+    // Loopback comes up, with the extra addresses 10.10.0.1 to 10.29.0.1.
+    let up = "import socket as s,fcntl,struct\n\
+              k=s.socket(s.AF_INET,s.SOCK_DGRAM)\n\
+              fcntl.ioctl(k,0x8914,struct.pack('16sh',b'lo',0x49))\n\
+              for i in range(10,30):\n \
+              fcntl.ioctl(k,0x8916,struct.pack('16sHH4s8x',b'lo:%d'%i,2,0,bytes([10,i,0,1])))";
     let ok = Command::new("unshare")
         .args(["--map-root-user", "--net", "sh", "-c", "python3 -c \"$UP\" && exec \"$0\" --nocapture"])
         .arg(std::env::current_exe().unwrap())

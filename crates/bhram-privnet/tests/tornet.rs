@@ -17,7 +17,7 @@ mod own_network;
 use axum::extract::{ConnectInfo, Request, State as Keep};
 use bhram_privnet::host::{serve, HostLimits};
 use bhram_privnet::tor::Tor;
-use bhram_privnet::{Consent, Direct, Limits, Outcome, Privnet, Route, State, Target};
+use bhram_privnet::{Carrier, Consent, Direct, Isolation, Limits, Outcome, Privnet, Route, State, Target};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -34,8 +34,10 @@ struct Net {
     dir: PathBuf,
     relays: Vec<Child>,
 }
+/// Not 127.x: Tor ignores `OutboundBindAddress` there, so all relays would
+/// seem to come from one address, and they close such connections.
 fn at(i: usize) -> String {
-    format!("127.{}.0.1", 10 + i)
+    format!("10.{}.0.1", 10 + i)
 }
 fn word(file: PathBuf, n: usize) -> String {
     std::fs::read_to_string(file).unwrap().split_whitespace().nth(n).unwrap().into()
@@ -83,13 +85,14 @@ impl Net {
         let relays = (0..RELAYS).map(|i| {
             let (d, a) = (dir.join(i.to_string()), at(i));
             let dd = d.display();
+            let level = if std::env::var_os("BHRAM_TEST_LOG").is_some() { "info" } else { "notice" };
             let mut c = format!(
                 "TestingTorNetwork 1\nDataDirectory {dd}\nNickname n{i}\nAddress {a}\n\
                  ORPort {a}:5000\nOutboundBindAddress {a}\nSocksPort 0\nAssumeReachable 1\n\
                  ExitRelay 1\nExitPolicy accept *:*\nExitPolicyRejectPrivate 0\n\
                  ServerDNSResolvConfFile /dev/null\nServerDNSAllowBrokenConfig 1\n\
-                 ServerDNSDetectHijacking 0\nServerDNSTestAddresses\nLog notice file {dd}/log\n\
-                 ContactInfo t@t.invalid\nShutdownWaitLength 0\nMaxMemInQueues 64 MB\nNumCPUs 1\n{}",
+                 ServerDNSDetectHijacking 0\nServerDNSTestAddresses\nLog {level} file {dd}/log\n\
+                 ContactInfo t@t.invalid\nShutdownWaitLength 0\nMaxMemInQueues 512 MB\nNumCPUs 1\n{}",
                 known.concat()
             );
             if i < AUTHORITIES {
@@ -172,7 +175,8 @@ fn real_tor_on_a_network_of_our_own() {
     if let Ok(f) = std::env::var("BHRAM_TEST_LOG") {
         tracing_subscriber::fmt().with_env_filter(f).with_writer(std::io::stderr).init();
     }
-    let dir = tempfile::tempdir().unwrap();
+    let mut dir = tempfile::tempdir().unwrap();
+    dir.disable_cleanup(std::env::var_os("BHRAM_TEST_LOG").is_some());
     let mut net = Net::start(dir.path());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     own_network::no_udp();
@@ -197,17 +201,14 @@ async fn run(net: &mut Net, dir: &Path) {
     let log = Log::default();
     let (onion, door) = net.tor(&dir.join("node")).host(80).await.unwrap();
     assert_eq!(onion.route(), Route::Tor);
-    let reachable = door.reachable();
     tokio::spawn(serve(door, node(log.clone()), HostLimits::default()));
-    tokio::time::timeout(Duration::from_secs(120), reachable).await.unwrap();
-    say("onion service published");
 
     let tor = Arc::new(net.tor(&dir.join("wallet")));
     let limits = Limits { tries: 2, dial: Duration::from_secs(60), ..Limits::default() };
     let w = Privnet::open(
         Some(dir.join("route.json")),
         vec![open_node, onion.clone()],
-        vec![Arc::new(Direct::default()), tor],
+        vec![Arc::new(Direct::default()), tor.clone()],
         limits,
     )
     .unwrap();
@@ -229,6 +230,16 @@ async fn run(net: &mut Net, dir: &Path) {
     say("wallet connected to Tor");
     let seen = seen.await.unwrap();
     assert!(seen.iter().any(|s| matches!(s, State::Connecting { .. })), "{seen:?}");
+
+    // `TorDoor::reachable` cannot be used here: Arti says so only when the
+    // address is published for two days in turn, and the second needs the
+    // shared random values that a network this young does not have yet.
+    while let Err(e) = tor.dial(&onion, Isolation::fresh().unwrap()).await {
+        assert!(since.elapsed() < Duration::from_secs(150), "{e}");
+        println!("         not yet: {e}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    say("onion service found");
 
     let r = w.general().unwrap().get("/v1/status").await.unwrap();
     assert_eq!((r.status, r.body.len()), (200, 200_000));
