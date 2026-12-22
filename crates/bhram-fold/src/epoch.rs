@@ -19,7 +19,7 @@ use crate::wires::{BuildError, Builder, Program, Values, Word, F};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, Decode, Encode, Reader};
 use bhram_private::circuit::Statement;
-use bhram_private::proof::{self as pool, Proof};
+use bhram_private::proof::Proof;
 use p3_field::PrimeField32;
 
 /// Which kind of argument a record carries. 1 is this one: a hash-based
@@ -270,7 +270,7 @@ impl Compactor {
             return Err(FoldError::Count);
         }
         for (i, (p, proof)) in payments.iter().zip(proofs).enumerate() {
-            pool::verify(&p.statement, proof).map_err(|_| FoldError::BadRawProof(i))?;
+            bhram_private::second::verify(&p.statement, proof).map_err(|_| FoldError::BadRawProof(i))?;
         }
         self.run_unchecked(epoch, first, payments, proofs)
     }
@@ -368,7 +368,7 @@ pub fn check_directly(payments: &[Payment], proofs: &[&Proof]) -> Result<(), Fol
         return Err(FoldError::Coverage);
     }
     for (i, (p, proof)) in payments.iter().zip(proofs).enumerate() {
-        pool::verify(&p.statement, proof).map_err(|_| FoldError::BadRawProof(i))?;
+        bhram_private::second::verify(&p.statement, proof).map_err(|_| FoldError::BadRawProof(i))?;
     }
     Ok(())
 }

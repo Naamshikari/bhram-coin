@@ -175,7 +175,7 @@ fn forge(compactor: &Compactor, size: usize) -> (Record, Vec<Payment>) {
     let (s, w) = common::honest(9, [700, 300, 700, 400], 0, 0);
     let t = bhram_private::trace::generate(&w, s.tree, 0, 0);
     let p = pool::prove_trace(&s, t, [3; 32]).unwrap_or_else(|_| die("false pool proof"));
-    if pool::verify(&s, &p).is_ok() {
+    if bhram_private::second::verify(&s, &p).is_ok() {
         die("the false pool proof passed the native check");
     }
     let list: Vec<Payment> = (0..size).map(|_| Payment { id: [1; 32], statement: s.clone() }).collect();
@@ -285,7 +285,7 @@ fn main() {
     let mut total = Clock::new();
     let mut c = Clock::new();
     for (p, proof) in payments.iter().zip(&proofs) {
-        if pool::verify(&p.statement, proof).is_err() {
+        if bhram_private::second::verify(&p.statement, proof).is_err() {
             die("a pool proof in the inputs is not valid");
         }
     }

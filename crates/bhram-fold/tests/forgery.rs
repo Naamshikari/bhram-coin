@@ -43,7 +43,7 @@ fn false_payment() -> (Statement, Proof) {
     let (s, w) = honest(9, [700, 300, 700, 400], 0, 0);
     let t = trace::generate(&w, s.tree, 0, 0);
     let p = proof::prove_trace(&s, t, [3; 32]).unwrap();
-    assert!(proof::verify(&s, &p).is_err());
+    assert!(bhram_private::second::verify(&s, &p).is_err());
     (s, p)
 }
 
@@ -52,7 +52,7 @@ fn the_circuit_refuses_what_the_native_check_refuses() {
     let c = compactor();
     let try_it = |statement: &Statement, proof: &Proof| -> bool {
         let p = Payment { id: [1; 32], statement: statement.clone() };
-        let native = proof::verify(statement, proof).is_ok();
+        let native = bhram_private::second::verify(statement, proof).is_ok();
         let circuit = match c.run_unchecked(0, 0, &[p], &[proof]) {
             Ok((program, values)) => holds(&program, &values),
             Err(_) => false,
@@ -150,6 +150,7 @@ fn every_constraint_is_alive() {
     use p3_air::BaseAir;
     let used = tables::used_rows(&program);
     let mut silent = 0;
+    let mut wrong = vec![];
     let mut checked = 0;
     for (t, air) in airs.iter().enumerate() {
         let fixed: Matrix = air.preprocessed_trace().unwrap();
@@ -158,10 +159,6 @@ fn every_constraint_is_alive() {
         let mut quiet = vec![];
         for r in 0..used[t] {
             for c in 0..width {
-                // All of the small tables, a sample of the large one.
-                if t == 0 && (r * width + c) % 7 != 0 {
-                    continue;
-                }
                 let at = r * width + c;
                 let old = traces[t].values[at];
                 traces[t].values[at] = old + F::ONE;
@@ -177,7 +174,7 @@ fn every_constraint_is_alive() {
         }
         // What no constraint sees must be seen on a bus. The bus check
         // reads all tables, so take some of them, spread out.
-        let step = (quiet.len() / 40).max(1);
+        let step = (quiet.len() / 400).max(1);
         let mut free = 0;
         for at in quiet.iter().step_by(step) {
             let old = traces[t].values[*at];
@@ -187,15 +184,25 @@ fn every_constraint_is_alive() {
                 // Only cells of a row that has no use for them.
                 let (r, c) = (at / width, at % width);
                 let unused = match t {
-                    // Carries outside the additions, path bits outside
-                    // paths, state bits on rows 30 and 31.
-                    0 => (272..280).contains(&c) || c == 328,
+                    // Row 2 sets the state afresh, so before it the
+                    // state (bits d, limbs a and c) is not read; nor are
+                    // carries outside the half-rounds, or the path bit
+                    // but on the first row of a step up a path.
+                    0 => {
+                        let node = fixed.values[r * fixed.width + bhram_fold::blake::pre::NODE] == F::ONE;
+                        let r = r % 32;
+                        ((128..272).contains(&c) && r < 2)
+                            || ((272..280).contains(&c) && (r < 3 || r == 31))
+                            || (c == 328 && (r > 0 || !node))
+                    }
                     // Operands a gate multiplies by zero.
                     1 => c < 15,
                     2 => true,
                     _ => false,
                 };
-                assert!(unused, "{} row {r} column {c} can be anything", air.name());
+                if !unused {
+                    wrong.push((air.name().to_string(), r, c));
+                }
             }
             traces[t].values[*at] = old;
         }
@@ -208,5 +215,6 @@ fn every_constraint_is_alive() {
         println!("{}: {} constraints, {} never broken: {dead:?}", air.name(), all.len(), dead.len());
         assert!(dead.is_empty());
     }
+    assert!(wrong.is_empty(), "can be anything: {wrong:?}");
     println!("{checked} cells changed, {silent} free cells among those sampled");
 }

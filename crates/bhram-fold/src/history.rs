@@ -5,7 +5,7 @@
 //! checked. Records may come late, never, or be wrong.
 
 use crate::epoch::{Checker, FoldError, Payment, Record};
-use bhram_private::proof::{self as pool, Proof};
+use bhram_private::proof::Proof;
 
 /// Raw proofs are kept at least this many blocks after their epoch ended,
 /// covered or not, so that others can still fetch and check them.
@@ -37,7 +37,7 @@ impl EpochProofs {
         if self.closed.is_some() {
             return Err(FoldError::Coverage);
         }
-        pool::verify(&payment.statement, &raw)
+        bhram_private::second::verify(&payment.statement, &raw)
             .map_err(|_| FoldError::BadRawProof(self.entries.len()))?;
         self.entries.push(Entry { payment, raw: Some(raw), covered: false });
         Ok(())
@@ -140,7 +140,7 @@ pub fn sync(
             continue;
         }
         let raw = raw.as_ref().ok_or(FoldError::Coverage)?;
-        pool::verify(&p.statement, raw).map_err(|_| FoldError::BadRawProof(i))?;
+        bhram_private::second::verify(&p.statement, raw).map_err(|_| FoldError::BadRawProof(i))?;
     }
     Ok(())
 }
