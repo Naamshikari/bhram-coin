@@ -1,0 +1,45 @@
+[package]
+name = "bhram-private"
+description = "BHRAM 2 private pool: hidden sender, receiver and amount, with a hash-based zero-knowledge STARK and a public turnstile."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The ledger module. Nodes turn it on; wallets need only the rest.
+ledger = ["dep:bhram-ledger"]
+
+[dependencies]
+bhram-ledger = { path = "../bhram-ledger", default-features = false, optional = true }
+bhram-core = { path = "../bhram-core", default-features = false }
+# Proof system. All Plonky3 crates move together, exact version.
+p3-air = "=0.8.0"
+p3-baby-bear = "=0.8.0"
+p3-blake3 = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = "=0.8.0"
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = "=0.8.0"
+blake3 = { version = "=1.8.9", default-features = false }
+postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
+rand_chacha = { version = "=0.10.0", default-features = false }
+rand_core = { version = "=0.10.1", default-features = false }
+# Note encryption.
+ml-kem = { version = "=0.3.8", features = ["zeroize"] }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc", "derive"] }
+
+[dev-dependencies]
+bhram-core = { path = "../bhram-core" }
+proptest = "=1.12.0"
+serde_json = "1"

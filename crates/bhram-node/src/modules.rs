@@ -3,6 +3,9 @@
 use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::Offline;
+use bhram_private::module::PrivatePool;
+use bhram_private::state::{meta_key, Meta};
+use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
 use bhram_ledger::{Genesis, Ledger, Module, ModuleId, ModuleVersion};
 use std::sync::Arc;
@@ -11,7 +14,7 @@ use std::sync::Arc;
 /// genesis lists them, and a node whose list differs from its genesis
 /// refuses to start.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(Offline::default())]
+    vec![Arc::new(PrivatePool), Arc::new(Offline::default())]
 }
 /// The list a new genesis carries.
 pub fn versions() -> Vec<ModuleVersion> {
@@ -47,17 +50,68 @@ pub fn index(
     after: &Ledger,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut feed = Feed::open(store)?;
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
             continue;
         };
+        if bhram_private::KINDS.contains(kind) {
+            // It is final, so it parses.
+            if let Ok((body, _)) = bhram_private::body::parse(tx) {
+                let e = FeedEntry {
+                    height: block.header.height,
+                    time_ms: block.header.time_ms,
+                    tx: tx.hash().0,
+                    raw: Compact::of(&body).to_bytes(),
+                };
+                out.push(feed.next(&e));
+            }
+        }
         if offline::KINDS.contains(kind) {
             if let Ok(call) = Call::parse(*kind, body) {
                 offline_facts(store, &call, after, &mut out)?;
             }
         }
     }
+    if feed.grew {
+        let counted = record_of(after, ModuleId::PrivatePool, &meta_key())
+            .and_then(|b| Meta::from_bytes(&b).ok())
+            .map(|m| m.payments);
+        if counted != Some(feed.count) {
+            // A wallet would refuse this list, so it should be seen here.
+            tracing::error!(listed = feed.count, ?counted, "the private feed has gaps");
+        }
+    }
     Ok(out)
+}
+
+struct Feed {
+    count: u64,
+    grew: bool,
+}
+impl Feed {
+    fn open(store: &Store) -> Result<Self, StoreError> {
+        Ok(Self {
+            count: feed_count(store)?,
+            grew: false,
+        })
+    }
+    fn next(&mut self, e: &FeedEntry) -> (Vec<u8>, Vec<u8>) {
+        self.count = self.count.saturating_add(1);
+        self.grew = true;
+        ([FEED_PREFIX, &self.count.to_be_bytes()].concat(), e.to_bytes())
+    }
+}
+/// Payments of the private pool listed so far.
+pub fn feed_count(store: &Store) -> Result<u64, StoreError> {
+    match store.index_last(FEED_PREFIX, 1)?.first() {
+        None => Ok(0),
+        Some((k, _)) => k
+            .as_slice()
+            .try_into()
+            .map(u64::from_be_bytes)
+            .map_err(|_| StoreError::Corrupt("a key of the private feed".into())),
+    }
 }
 
 fn offline_facts(

@@ -543,15 +543,7 @@ impl Api for NodeApi {
         let rows = s
             .index_after(prefix, Some(&after.to_be_bytes()), limit)
             .map_err(broken)?;
-        let last = s.index_last(prefix, 1).map_err(broken)?;
-        let count = match last.first() {
-            None => 0,
-            Some((k, _)) => k
-                .as_slice()
-                .try_into()
-                .map(u64::from_be_bytes)
-                .map_err(|_| broken("a damaged key in the private feed"))?,
-        };
+        let count = modules::feed_count(s).map_err(broken)?;
         let items = rows
             .iter()
             .map(|(_, v)| {
