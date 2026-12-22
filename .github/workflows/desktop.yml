@@ -1,10 +1,12 @@
 # Tests, then builds the desktop app for Windows, macOS and Linux.
 #
-# Push any commit to the branch `installers` to get everything: the
-# installers for Windows, macOS and Linux are then under Actions, on the page
-# of that run, below "Artifacts". Starting this workflow by hand or pushing a
-# version tag (v1.2.3) does the same. An ordinary push or pull request runs on
-# Linux only: Windows and macOS use up included minutes much faster.
+# Push any commit to one of two branches to get installers. They are then
+# under Actions, on the page of that run, below "Artifacts":
+#   installers      Windows and Linux
+#   installers-all  Windows, macOS and Linux (x64 and arm64)
+# Starting this workflow by hand or pushing a version tag (v1.2.3) makes all
+# of them too. An ordinary push or pull request runs on Linux only: Windows
+# and macOS use up included minutes much faster.
 #
 # Installers are made even if a test fails, and the run then ends red. A
 # release needs both.
@@ -16,7 +18,7 @@ name: Desktop
 
 on:
   push:
-    branches: [main, installers]
+    branches: [main, installers, installers-all]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -46,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/installers' || startsWith(github.ref, 'refs/tags/v')) && '["ubuntu-22.04","macos-15","windows-2022"]' || '["ubuntu-22.04"]') }}
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/installers-all' || startsWith(github.ref, 'refs/tags/v')) && '["ubuntu-22.04","macos-15","windows-2022"]' || github.ref == 'refs/heads/installers' && '["ubuntu-22.04","windows-2022"]' || '["ubuntu-22.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -117,10 +119,13 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/installers' || startsWith(github.ref, 'refs/tags/v'))
+          ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/installers-all' || startsWith(github.ref, 'refs/tags/v'))
           && '[{"name": "linux-x64", "os": "ubuntu-22.04", "args": "--bundles deb,rpm,appimage"},
           {"name": "linux-arm64", "os": "ubuntu-22.04-arm", "args": "--bundles deb,rpm,appimage"},
           {"name": "macos-universal", "os": "macos-15", "args": "--target universal-apple-darwin --bundles app,dmg"},
+          {"name": "windows-x64", "os": "windows-2022", "args": "--bundles nsis"}]'
+          || github.ref == 'refs/heads/installers'
+          && '[{"name": "linux-x64", "os": "ubuntu-22.04", "args": "--bundles deb,rpm,appimage"},
           {"name": "windows-x64", "os": "windows-2022", "args": "--bundles nsis"}]'
           || '[{"name": "linux-x64", "os": "ubuntu-22.04", "args": "--bundles deb,rpm,appimage"}]') }}
     runs-on: ${{ matrix.os }}

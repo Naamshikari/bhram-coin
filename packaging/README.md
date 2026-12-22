@@ -11,9 +11,12 @@ libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev rpm patchelf file`.
 | macOS 11 and later | `.dmg`, one file for Intel and Apple processors |
 | Linux (x64, arm64) | `.deb`, `.rpm`, `.AppImage` |
 
-`.github/workflows/desktop.yml` tests and builds all of them on every push to
-`main`. A tag such as `v0.2.0` also makes a draft release that you publish by
-hand. A Mac or Windows installer can only be made on that system.
+`.github/workflows/desktop.yml` makes them on GitHub. Push any commit to the
+branch `installers` for Windows and Linux, or to `installers-all` for macOS as
+well. They are then under Actions, on the page of that run, below "Artifacts",
+each with a note on what the system says about unsigned software. A tag such as
+`v0.2.0` also makes a draft release that you publish by hand; that is refused
+while a part of the app does not reach the network. A Mac or Windows installer can only be made on that system.
 
 ## What you have to do once
 
