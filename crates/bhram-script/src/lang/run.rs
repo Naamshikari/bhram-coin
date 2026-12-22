@@ -114,12 +114,7 @@ impl<'p> Machine<'p> {
     }
 
     /// `Some` if the block returned.
-    fn block(
-        &mut self,
-        vars: &mut Vars<'p>,
-        stmts: &'p [Stmt],
-        pos: Pos,
-    ) -> Result<Option<Value>> {
+    fn block(&mut self, vars: &mut Vars<'p>, stmts: &'p [Stmt], pos: Pos) -> Result<Option<Value>> {
         self.nested(pos, |m| {
             let start = vars.len();
             for s in stmts {

@@ -428,32 +428,30 @@ fn a_new_key_votes_from_the_next_epoch_and_the_old_one_stays_punishable() {
 }
 
 #[test]
-fn silent_validators_leave_without_loss_and_can_return() {
-    let mut c = Chain::new(4, 12 * HEARTBEAT_MS);
-    c.silent = vec![key(1, 3).commit()];
-    c.until_epoch(1);
-    assert_eq!(
-        c.ledger
-            .validators_at(c.ledger.height() + 1)
-            .unwrap()
-            .members()
-            .len(),
-        3
-    );
+fn validators_silent_for_a_day_of_epochs_leave_without_loss_and_can_return() {
+    let mut c = Chain::new(4, 11 * HEARTBEAT_MS);
+    let size = |c: &Chain| {
+        c.ledger.validators_at(c.ledger.height() + 1).unwrap().members().len()
+    };
+    let gone = key(1, 3).commit();
+    // One vote in between starts the count again.
+    c.silent = vec![gone];
+    c.until_epoch(5);
+    c.silent.clear();
+    c.beat();
+    c.beat();
+    c.silent = vec![gone];
+    c.until_epoch(5 + DORMANT_EPOCHS as u64);
+    assert_eq!(size(&c), 4);
+    c.until_epoch(6 + DORMANT_EPOCHS as u64);
+    assert_eq!(size(&c), 3);
     let owner = key(2, 3);
     c.fund(&owner, 1);
     let tx = c.bond(&owner, &key(1, 3), amt(1));
     c.block(MIN_BLOCK_MS, &[tx]);
     c.silent.clear();
-    c.until_epoch(2);
-    assert_eq!(
-        c.ledger
-            .validators_at(c.ledger.height() + 1)
-            .unwrap()
-            .members()
-            .len(),
-        4
-    );
+    c.until_epoch(c.ledger.epoch() + 1);
+    assert_eq!(size(&c), 4);
 }
 
 #[test]
@@ -826,4 +824,40 @@ fn a_wallet_can_check_a_note_from_a_header_and_a_commit() {
     c.block(MIN_BLOCK_MS, &[tx]);
     assert!(c.ledger.prove_note(&paid).is_none());
     assert!(old.verify(&c.ledger.state_root()).is_err());
+}
+
+/// Twenty years of daily epochs through real blocks with seven bonded
+/// validators, so the whole validator share is really paid.
+#[test]
+fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
+    const DAY: u64 = 24 * 3600 * 1000;
+    let mut c = Chain::new(1, DAY);
+    for i in 0..7 {
+        let (w, v, x) = (key(4, i), key(5, i), key(6, i));
+        c.fund(&w, 10);
+        c.fund(&x, 1);
+        let tx = c.pay(&x, &w, MICRO_PER_BHRAM);
+        c.block(MIN_BLOCK_MS, &[tx]);
+        let tx = c.bond(&w, &v, bhram(1000));
+        c.block(MIN_BLOCK_MS, &[tx]);
+        c.signers.push(v);
+    }
+    c.block(DAY, &[]);
+    c.block(DAY, &[]);
+    let mut issued = c.ledger.supply().issued;
+    for day in 0..20 * 365 {
+        // Only the last block is needed to build the next one.
+        c.blocks.drain(..c.blocks.len() - 1);
+        let r = c.block(DAY, &[]);
+        let e = r.epoch.expect("every block opens an epoch");
+        // The carried remainder is worth less than one micro-unit.
+        let exact = emission::epoch_pool(issued, DAY, 0).unwrap().0;
+        assert!(e.pool == exact || e.pool == exact + 1, "day {day}");
+        // Nobody did duty: a fifth stays unissued.
+        assert_eq!(e.issued, e.pool - e.pool / 5);
+        issued += e.issued;
+        assert_eq!(c.ledger.supply().issued, issued);
+        assert!(issued <= SUPPLY_CAP_MICRO);
+    }
+    println!("issued after 20 years: {} of {} BHRAM", issued / MICRO_PER_BHRAM, SUPPLY_CAP_BHRAM);
 }

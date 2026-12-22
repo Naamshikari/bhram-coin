@@ -48,7 +48,9 @@ pub(crate) struct Validator {
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
     pub founding: bool,
-    /// Silent for a whole epoch; out of the set until it bonds again.
+    /// Epochs in a row without one counted vote.
+    pub silent_epochs: u8,
+    /// Silent for too long; out of the set until it bonds again.
     pub dormant: bool,
     /// Caught signing two different votes. Permanent.
     pub banned: bool,
@@ -259,6 +261,7 @@ impl Ledger {
                     bond: 0,
                     unbonding: Vec::new(),
                     founding: true,
+                    silent_epochs: 0,
                     dormant: false,
                     banned: false,
                 },
@@ -855,6 +858,7 @@ impl Encode for Validator {
         put_list(o, &old);
         self.bond.encode(o);
         put_list(o, &self.unbonding);
+        self.silent_epochs.encode(o);
         o.push(self.founding as u8 | (self.dormant as u8) << 1 | (self.banned as u8) << 2);
     }
 }
@@ -872,6 +876,7 @@ impl Decode for Validator {
                 .collect(),
             bond: r.u64()?,
             unbonding: r.list(MAX_UNBONDS_PER_VALIDATOR, "unbondings")?,
+            silent_epochs: r.u8()?,
             founding: false,
             dormant: false,
             banned: false,

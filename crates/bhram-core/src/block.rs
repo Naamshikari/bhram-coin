@@ -89,7 +89,13 @@ impl Block {
     /// Header, commit and transactions belong together. Whether the
     /// commit has a quorum and the transactions apply is the ledger's.
     pub fn check_shape(&self) -> Result<()> {
-        let rule = |ok: bool, why| if ok { Ok(()) } else { Err(CoreError::Rule(why)) };
+        let rule = |ok: bool, why| {
+            if ok {
+                Ok(())
+            } else {
+                Err(CoreError::Rule(why))
+            }
+        };
         if self.txs.len() > MAX_BLOCK_TXS {
             return Err(CoreError::TooLarge("block"));
         }
@@ -243,7 +249,9 @@ impl Vote {
             return Err(CoreError::Rule("these votes do not conflict"));
         }
         if a.block >= b.block {
-            return Err(CoreError::Rule("evidence votes must differ and be in order"));
+            return Err(CoreError::Rule(
+                "evidence votes must differ and be in order",
+            ));
         }
         Ok(())
     }
@@ -375,7 +383,9 @@ impl Commit {
         if strictly_ascending(&ids) {
             Ok(())
         } else {
-            Err(CoreError::Rule("commit signers must be distinct and sorted"))
+            Err(CoreError::Rule(
+                "commit signers must be distinct and sorted",
+            ))
         }
     }
     /// Every signature is a valid precommit by a validator `keys_of`

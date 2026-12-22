@@ -639,6 +639,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-sim"
+version = "0.2.0"
+dependencies = [
+ "bhram-consensus",
+ "bhram-core",
+ "bhram-ledger",
+]
+
+[[package]]
 name = "bhram-store"
 version = "0.2.0"
 dependencies = [

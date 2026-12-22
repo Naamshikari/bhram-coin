@@ -143,6 +143,7 @@ impl Ledger {
                     bond: 0,
                     unbonding: Vec::new(),
                     founding: false,
+                    silent_epochs: 0,
                     dormant: false,
                     banned: false,
                 }
@@ -155,6 +156,7 @@ impl Ledger {
             return Err(Error::TooSmall);
         }
         v.dormant = false;
+        v.silent_epochs = 0;
         self.validators.insert(name, v);
         self.totals.bonded = add(self.totals.bonded, amount)?;
         Ok(())
