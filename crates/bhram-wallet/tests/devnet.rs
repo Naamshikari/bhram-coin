@@ -177,7 +177,7 @@ impl Net {
             ["offline", "address", a] => {
                 let me = a.parse::<Address>().ok()?.commit();
                 let lots: Vec<String> = (1..200u64).map(|n| bhram_offline::module::lot_id(&me, n))
-                    .take_while(|i| l.prove_module(bhram_ledger::ModuleId::Offline, &bhram_offline::module::lot_key(i)).is_some())
+                    .filter(|i| l.prove_module(bhram_ledger::ModuleId::Offline, &bhram_offline::module::lot_key(i)).is_some())
                     .map(|i| i.to_string()).collect();
                 json!({ "account": a, "devices": [], "lots": lots, "more": false })
             }
@@ -431,6 +431,8 @@ fn bonding_a_validator_and_following_the_new_set() {
     let seed = block_on(a.reveal_validator_seed(PW)).unwrap();
     let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
     d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap());
+    // Its leader chain counts from a later block, and two epochs on.
+    for _ in 0..bhram_ledger::params::CHAIN_LEAD_HEIGHTS { d.mine(); }
     d.epochs(3);
     assert_eq!(d.0.borrow().sets.last().unwrap().members().len(), 2);
     block_on(a.sync()).unwrap();
@@ -601,7 +603,7 @@ fn a_recovery_is_seen_stopped_and_at_last_taken_over() {
     let left = truth(&d, &oa) - 3 * B;
     assert_eq!((v[0].left, new.balance().unwrap().recovered, new.balance().unwrap().locked), (left, left, 3 * B));
     let o = old.balance().unwrap();
-    assert_eq!((o.passed_on, o.available), (left, 0));
+    assert_eq!((o.passed_on, o.available, o.locked), (left + 3 * B, 0, 0), "the lock passed on too");
     assert_eq!(old.info().unwrap().taken_over.unwrap().state, Rs::InForce);
     for a in [send(&na, B), Action::CancelRecovery {}, Action::Combine {}] { assert!(block_on(old.prepare(a)).is_err()); }
 
