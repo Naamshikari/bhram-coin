@@ -264,4 +264,6 @@ fn an_offline_note_on_a_real_network() {
         std::thread::sleep(Duration::from_secs(2));
     }
     assert_eq!(b.has("available"), before + 10_000_000 - fee, "paid once");
+    let h = b.run(&["history"]);
+    assert_eq!((h[0]["kind"].as_str(), h[0]["received"].as_str()), (Some("offline_paid"), Some("10000000")), "{h}");
 }

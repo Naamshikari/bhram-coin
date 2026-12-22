@@ -447,6 +447,14 @@ pub struct Payment {
 /// Kind of the transaction with which this wallet takes another one over.
 pub const TAKES: &str = "recovery_started";
 
+/// Not a transaction: a module paid by itself. The history says
+/// `offline_paid` or `island_paid` where it knows the module; `id` is then
+/// that of the note.
+pub const PAYOUT: &str = "module_payout";
+impl TxFact {
+    pub fn is_payout(&self) -> bool { [PAYOUT, "offline_paid", "island_paid"].contains(&self.kind.as_str()) }
+}
+
 pub const HISTORY_KEEP: usize = 5_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -300,9 +300,10 @@ impl Desk {
         let lock = Lock::from_bytes(&p.lock.value).map_err(|_| broken())?;
         if lock.spend_key != self.key.commit() { return Ok(()); }
         let new = Mine { lock: put(&lock), proof: hex::encode(proof), set: put(set), at_ms: now_ms, closed: false };
+        let full = self.data.notes.len() >= MAX_ENTRIES;
         match self.data.notes.iter_mut().find(|m| m.lock == new.lock) {
             Some(m) => (m.proof, m.set) = (new.proof, new.set),
-            None if self.data.notes.len() >= MAX_ENTRIES => return Err(no("too many island notes on this device")),
+            None if full => return Err(no("too many island notes on this device")),
             None => self.data.notes.push(new),
         }
         Ok(())

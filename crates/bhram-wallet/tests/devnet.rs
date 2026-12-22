@@ -131,6 +131,9 @@ impl Net {
                 let me = a.parse::<Address>().ok()?.commit();
                 let mut items = vec![];
                 for (r, (b, _)) in self.receipts.iter().zip(&self.blocks) {
+                    for (i, n) in r.module_notes.iter().enumerate().filter(|(_, n)| n.owner == me) {
+                        items.push((r.height, 100_000 + i, json!({ "kind": "module_payout", "id": n.id.to_string(), "height": r.height })));
+                    }
                     for (i, t) in r.txs.iter().enumerate() {
                         let signer = b.txs[i].signer_commits().contains(&me);
                         if signer || t.spent.iter().chain(&t.created).any(|n| n.owner == me) {
@@ -876,6 +879,8 @@ fn a_note_goes_from_hand_to_hand_and_is_paid() {
     }
     assert_eq!(truth(&d, &bb), before + 20 * B - 1_000);
     assert_eq!(b.balance().unwrap().available, truth(&d, &bb));
+    let h = b.history(0, 1).unwrap();
+    assert_eq!((h[0].kind.as_str(), h[0].received), ("offline_paid", 20 * B));
     // The bond comes back and can be taken out.
     d.mine_after(40 * HOUR);
     d.mine_after(60_000);
@@ -1140,6 +1145,8 @@ fn a_note_signed_twice_is_caught_and_the_bond_pays() {
     assert_eq!(sync(&mut b).island_error, None);
     assert_eq!(truth(&d, &bb), had + 10 * B, "the only claim gets the whole note");
     assert_eq!(block_on(b.island_sales()).unwrap()[0].state, SaleState::Closed);
+    let h = b.history(0, 1).unwrap();
+    assert_eq!((h[0].kind.as_str(), h[0].received), ("island_paid", 10 * B));
     d.0.borrow().ledger.audit().unwrap();
 }
 

@@ -561,11 +561,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // Start over, but never forget something proven because this
             // node does not mention it.
             let all = self.chain.history(&mut trust, &address, 0).await?;
-            if s.state.history.iter().all(|t| all.iter().any(|a| a.id == t.id)) {
+            // A payout that was spent since cannot be proven again; it stays.
+            let kept: Vec<TxFact> = s.state.history.iter().filter(|t| t.is_payout() && !all.iter().any(|a| a.id == t.id)).cloned().collect();
+            if s.state.history.iter().all(|t| t.is_payout() || all.iter().any(|a| a.id == t.id)) {
                 let before = s.state.history.len();
                 s.state.history.clear();
                 s.state.notes.clear();
-                r.new_transactions = r.new_transactions.saturating_add(s.state.learn(all).saturating_sub(before));
+                r.new_transactions = r.new_transactions.saturating_add(s.state.learn(all).saturating_add(kept.len()).saturating_sub(before));
+                s.state.history.extend(kept);
+                s.state.history.sort_by_key(|t| t.height);
             }
         }
         // Most notes come from proven transactions. Epoch rewards and other

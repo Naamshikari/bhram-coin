@@ -90,6 +90,35 @@ impl<N: Node> HttpChain<N> {
         Ok(Some((p.height, proof)))
     }
 
+    /// Notes a module paid by itself in this block, such as a settled
+    /// offline note. The note's id proves module and height, the state
+    /// proves owner and amount; one that is spent already is left out.
+    async fn payouts(&self, trust: &mut String, address: &str, height: u64, ids: &[Id]) -> Result<Vec<TxFact>> {
+        const MOST_IN_BLOCK: u32 = 4_096;
+        let mut open: BTreeMap<Id, Option<ModuleId>> = ids.iter().map(|i| (*i, None)).collect();
+        let modules: Vec<ModuleId> = (0..=u8::MAX).filter_map(ModuleId::from_u8).collect();
+        for n in 1..=MOST_IN_BLOCK {
+            if open.values().all(Option::is_some) { break; }
+            for m in &modules {
+                let id = Id(bhram_core::hash::tagged_hash("module-note", &[&self.genesis.0, &[*m as u8], &height.to_le_bytes(), &n.to_le_bytes()]));
+                if let Some(x) = open.get_mut(&id) { *x = Some(*m); }
+            }
+        }
+        if open.values().any(Option::is_none) { return Err(bad("a payout that no module made in that block")); }
+        let mut l = Light::load(self.genesis, trust);
+        let time_ms = l.block(self, height).await?.header.time_ms;
+        *trust = l.save();
+        let notes = self.prove_notes(trust, address, ids).await?;
+        Ok(notes.into_iter().map(|n| TxFact { id: n.id, height, time_ms,
+            kind: match open.get(&n.id).copied().flatten() {
+                Some(ModuleId::Offline) => "offline_paid",
+                Some(ModuleId::Island) => "island_paid",
+                _ => crate::model::PAYOUT,
+            }.into(),
+            created: vec![NoteFact { height, ..n }], spent: vec![], received: 0, sent: 0, fee: 0,
+            private_received: 0, private_sent: 0, contracts: vec![], with: vec![] }).collect())
+    }
+
     /// The modules of the network, by its genesis file.
     async fn has(&self, module: ModuleId) -> Result<bool> {
         if let Some(m) = self.modules.get() { return Ok(m.contains(&module)); }
@@ -177,13 +206,19 @@ impl<N: Node> Chain for HttpChain<N> {
         let me = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
         // The node only tells us where to look.
         let mut at: BTreeMap<u64, Vec<Id>> = BTreeMap::new();
+        let mut payouts: BTreeMap<u64, Vec<Id>> = BTreeMap::new();
         let (mut before, mut count) = (None::<String>, 0usize);
         'pages: loop {
             let q = before.as_deref().map(|b| format!("&before={b}")).unwrap_or_default();
             let h: HistoryJ = self.get(&format!("/v1/address/{address}/history?limit={PAGE}{q}")).await?;
             for i in &h.items {
                 if i.height <= after { break 'pages; }
-                if i.kind == "tx" { at.entry(i.height).or_default().push(i.id); }
+                match i.kind.as_str() {
+                    "tx" => at.entry(i.height).or_default().push(i.id),
+                    crate::model::PAYOUT => payouts.entry(i.height).or_default().push(i.id),
+                    // Rewards reach the wallet as proven notes.
+                    _ => {}
+                }
                 count = count.saturating_add(1);
                 if count > MAX_ITEMS { return Err(bad("an endless history")); }
             }
@@ -193,8 +228,9 @@ impl<N: Node> Chain for HttpChain<N> {
                 None => break,
             }
         }
-        let mut l = Light::load(self.genesis, trust);
         let mut out = Vec::new();
+        for (height, ids) in payouts { out.extend(self.payouts(trust, address, height, &ids).await?); }
+        let mut l = Light::load(self.genesis, trust);
         for (height, ids) in at {
             let b = l.block(self, height).await?;
             let mut found = 0usize;
@@ -210,6 +246,8 @@ impl<N: Node> Chain for HttpChain<N> {
             if found < ids.len() { return Err(bad("a transaction that is not in its block")); }
         }
         *trust = l.save();
+        // Stable: in a block, modules pay before the transactions.
+        out.sort_by_key(|t| t.height);
         Ok(out)
     }
 
