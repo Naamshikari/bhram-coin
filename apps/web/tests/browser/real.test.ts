@@ -60,7 +60,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   const a = await create(), b = await create();
   assert.equal(a.words.split(" ").length, 24); assert.match(a.address, /^bhr1[a-z0-9]{59}$/); assert.notEqual(a.address, b.address);
 
-  await button(a.page, "Get test coins").click(); await total(a.page, "100");
+  await button(a.page, "Get coins").click(); await total(a.page, "100");
   const before = ((await devnet("/test/posts")) as string[]).length;
   await tab(a.page, "Send"); await a.page.getByLabel("To").fill(b.address); await a.page.getByLabel("Amount").fill("7");
   await button(a.page, "Review payment").click();
@@ -116,8 +116,29 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await budgets(a.page); await a.page.getByText("8 left").waitFor({ timeout: 40_000 }); await button(a.page, "Take back").click(); await button(a.page, "Take them").click(); await final(a.page);
   assert.equal(await devnet(`/test/notes/${a.address}`), "90997000");
 
-  // What this core does not have is said, not imitated.
-  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Private coins/ }).click(); await a.page.getByText("Not in this version yet.").waitFor();
+  // Private: A moves 30 in and pays B 12; the network never sees the 12.
+  const open2 = async (p: Page, n: RegExp): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: n }).click(); };
+  await b.page.evaluate(() => { navigator.clipboard.writeText = async (t: string) => { (window as unknown as { copied: string }).copied = t; }; });
+  await tab(b.page, "Receive"); await button(b.page, "Copy private address").click();
+  const hidden = await b.page.evaluate(() => (window as unknown as { copied: string }).copied); assert.match(hidden, /^bhrp1[a-z0-9]{2000,}$/);
+  await open2(a.page, /^Private coins/); await a.page.getByLabel("Amount to move").fill("30"); await button(a.page, "Make private").click(); await button(a.page, "Make private").click(); await final(a.page);
+  await open2(a.page, /^Private coins/); await total(a.page, "30");
+  await a.page.getByLabel("To").fill(b.address); await a.page.getByLabel("Amount to send").fill("12"); await button(a.page, "Review payment").click(); await a.page.getByText("This is a public address.").waitFor();
+  await a.page.getByLabel("To").fill(hidden); await button(a.page, "Review payment").click(); await a.page.getByText("Nobody but the two of you").waitFor();
+  const seen = ((await devnet("/test/posts")) as string[]).length;
+  await button(a.page, "Send privately").click(); await a.page.getByRole("heading", { name: /Pending|Final/ }).waitFor({ timeout: 180_000 }); await final(a.page);
+  const raw = ((await devnet("/test/posts")) as string[]).slice(seen).join(""), twelve = "001bb70000000000";
+  assert.ok(raw.length > 1000 && !raw.includes(twelve), "12 coins are nowhere in what was sent");
+  await open2(b.page, /^Private coins/); await total(b.page, "12");
+  await tab(b.page, "Wallet"); await b.page.locator(".rows li", { hasText: "Received privately" }).filter({ hasText: "+12" }).waitFor();
+
+  // Split backup: two of three parts in another browser.
+  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Split backup/ }).click(); await a.page.getByLabel("Password").fill(PASSWORD); await button(a.page, "Continue").click();
+  await a.page.locator(".share").nth(2).waitFor({ timeout: 20_000 }); const parts = await a.page.locator(".share").allInnerTexts();
+  const e = await open(); await button(e.page, "I have a split backup").click();
+  await e.page.getByLabel("The parts").fill(`${parts[2]}\n${parts[0]}`); await e.page.getByLabel("Password for this browser").fill("fifth password"); await e.page.getByLabel("Password again").fill("fifth password");
+  await button(e.page, "Restore wallet").click(); await tab(e.page, "Receive"); assert.equal((await e.page.locator(".give .addr").first().innerText()).replace(/\s/g, ""), a.address);
+  await e.ctx.close();
 
   for (const s of [a, b, c, d]) { assert.deepEqual(s.errors, []); await s.ctx.close(); }
 });
@@ -133,4 +154,17 @@ test("real wallet: a changed core is not run", { skip }, async () => {
   assert.equal(await button(page, "Create a wallet").count(), 0);
   assert.ok((await page.locator("main").innerText()).length > 20, "the page says something");
   await ctx.close();
+});
+
+test("real compiler: programs are checked, tested and faults are explained", { skip: skip || (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
+  const a = await create();
+  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Programs/ }).click();
+  await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
+  for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
+    await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();
+    await button(a.page, "Run tests").click(); await a.page.getByRole("heading", { name: /^All \d+ tests pass$/ }).waitFor({ timeout: 30_000 });
+  }
+  await a.page.getByLabel("Program", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
+  await a.page.getByText("did you mean `action`?").waitFor();
+  assert.deepEqual(a.errors, []); await a.ctx.close();
 });

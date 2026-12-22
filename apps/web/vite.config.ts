@@ -16,6 +16,9 @@ const core = resolve(root, "core/bhram_wallet"), wasm = `${core}_bg.wasm`;
 const coreHash = existsSync(wasm) ? `sha256-${createHash("sha256").update(readFileSync(wasm)).digest("base64")}` : null;
 /** A test network of its own, for the browser tests only. */
 const genesis = process.env["BHRAM_TEST_GENESIS"] ?? release.network.genesis;
+// The compiler of BHRAM Script, from the same script.
+const script = resolve(root, "core/bhram_script_wasm"), scriptWasm = `${script}_bg.wasm`;
+const scriptHash = existsSync(scriptWasm) ? `sha256-${createHash("sha256").update(readFileSync(scriptWasm)).digest("base64")}` : null;
 const none = resolve(root, "src/wallet/no-core.ts");
 
 /** Shared head, header and footer, and values from release.json, at build time. */
@@ -52,9 +55,11 @@ export default defineConfig({
   base: "/",
   appType: "mpa",
   plugins: [parts()],
-  resolve: { alias: [{ find: "#core-js", replacement: coreHash ? `${core}.js` : none }, { find: /^#core-wasm(?=\?|$)/, replacement: coreHash ? wasm : none }] },
+  resolve: { alias: [{ find: "#core-js", replacement: coreHash ? `${core}.js` : none }, { find: /^#core-wasm(?=\?|$)/, replacement: coreHash ? wasm : none },
+    { find: "#script-js", replacement: scriptHash ? `${script}.js` : none }, { find: /^#script-wasm(?=\?|$)/, replacement: scriptHash ? scriptWasm : none }] },
   define: {
     __CORE_HASH__: JSON.stringify(coreHash), __GENESIS__: JSON.stringify(genesis),
+    __SCRIPT_HASH__: JSON.stringify(scriptHash),
     __DEMO__: JSON.stringify(demo),
     __PUBLIC_NODES__: JSON.stringify(release.network.publicNodes),
     __NETWORK_OPEN__: JSON.stringify(process.env["BHRAM_TEST_OPEN"] === "1" || release.network.open),

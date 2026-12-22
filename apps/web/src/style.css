@@ -304,3 +304,16 @@ a.row:hover b, button.row:hover b { text-decoration: underline; text-decoration-
 .gap { margin-top: 2.6rem; }
 .nb { white-space: nowrap; }
 input { text-overflow: ellipsis; }
+
+/* wallet: takeover alarm, split backup, programs */
+.stopper { border-left-color: var(--stop); margin-bottom: 28px; }
+.stopper .btn { margin-top: 14px; }
+.share { overflow-wrap: anywhere; line-height: 1.7; }
+textarea.code { font: 400 14px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 0; tab-size: 2; overflow: auto; resize: vertical; white-space: pre; }
+.answer { margin-top: 28px; }
+.answer h3 { margin: 28px 0 10px; }
+.answer pre { overflow-x: auto; font: 400 14px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 0; color: var(--soft); padding: 8px 0; }
+.answer details { border-top: 1px solid var(--line); padding: 12px 0; }
+.answer summary { cursor: pointer; }
+.claims { list-style: none; padding: 0; }
+.claims li { padding: 6px 0; overflow-wrap: anywhere; }
