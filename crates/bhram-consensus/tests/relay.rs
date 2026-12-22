@@ -79,6 +79,16 @@ impl Two {
         let now = self.now();
         f.handle(now, [7; 32], m).unwrap();
     }
+    /// "I stand in this round of height 2."
+    fn here(&self, round: u32) -> Msg {
+        let digest = Here::digest(&self.genesis.hash(), 2, round);
+        Msg::Here(Here {
+            height: 2,
+            round,
+            validator: self.key.commit(),
+            sig: self.key.sign(SigPurpose::Handshake, &digest).unwrap(),
+        })
+    }
     /// The second block as its leader proposed it.
     fn proposal(&self, sigs: CommitSigs) -> Msg {
         let block = (*self.blocks[1].0).clone();
@@ -172,19 +182,7 @@ fn a_block_without_its_raw_proofs_is_not_taken_from_others() {
 fn a_claimed_round_far_away_does_not_hang_the_node() {
     let t = two();
     let mut f = t.follower();
-    let round = u32::MAX - 1;
-    let digest = Here::digest(&t.genesis.hash(), 2, round);
-    let sig = t.key.sign(SigPurpose::Handshake, &digest).unwrap();
-    let validator = t.key.commit();
-    t.send(
-        &mut f,
-        Msg::Here(Here {
-            height: 2,
-            round,
-            validator,
-            sig,
-        }),
-    );
+    t.send(&mut f, t.here(u32::MAX - 1));
     let Status::Deciding { round } = f.status() else {
         panic!("{:?}", f.status());
     };
@@ -194,4 +192,35 @@ fn a_claimed_round_far_away_does_not_hang_the_node() {
     assert!(f.next_deadline() > 5_000, "it rests before it goes on");
     t.send(&mut f, t.proposal(t.blocks[0].1.split().1));
     assert_eq!(t.decide(&mut f), 2);
+}
+
+/// Each `Here` of a new round goes to the log, a few kilobytes at a time.
+/// One validator gets 32 of them in ten seconds.
+#[test]
+fn one_validator_cannot_fill_the_log() {
+    let t = two();
+    let mut f = t.follower();
+    let mut now = t.now();
+    let mut say = |f: &mut Follower, from: u32, ms: u64| {
+        now.mono_ms += ms;
+        for r in from..from + 100 {
+            f.handle(now, [7; 32], t.here(r)).unwrap();
+        }
+    };
+    say(&mut f, 1, 0);
+    let one = t.here(1).to_bytes().len();
+    let size = |f: Follower| f.into_parts().1 .0.len();
+    let first = size(f);
+    assert!(
+        first > 31 * one && first < 40 * one,
+        "{first} of {one} each"
+    );
+
+    // Ten seconds later the next ones count again.
+    let mut f = t.follower();
+    say(&mut f, 1, 0);
+    say(&mut f, 200, 9_999);
+    say(&mut f, 300, 1);
+    let both = size(f);
+    assert!(both > 62 * one && both < 80 * one, "{both} of {one} each");
 }
