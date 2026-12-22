@@ -66,7 +66,11 @@ pub enum Template {
     /// Any `needed` of the members together.
     MultiKey { needed: u8, members: Vec<String> },
     /// `to` may take up to `limit` per period; the rest stays locked.
-    Allowance { to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool },
+    Allowance { to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool,
+        /// End of the budget; then you can take back what is left.
+        #[serde(default, skip_serializing_if = "Option::is_none")] expires_at_ms: Option<u64>,
+        /// Only these can be paid from it. Empty: anyone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] payees: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,7 +162,7 @@ pub trait Protocol {
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
     /// why it cannot be done.
-    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, now_ms: u64) -> Result<u64>;
+    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64>;
     /// Does this wallet have any say in a note it does not own?
     fn concerns(&self, me: &str, note: &NoteFact) -> bool;
     /// Address of a multi-key group, or the address whose notes to watch

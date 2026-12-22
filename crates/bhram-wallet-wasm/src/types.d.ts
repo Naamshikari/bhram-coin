@@ -14,7 +14,7 @@ export type Template =
   | { template: "timelock"; to: string; unlock_at_ms: number }
   | { template: "hashlock"; to: string; hash: Id; refund_to?: string; refund_at_ms: number }
   | { template: "multi_key"; needed: number; members: string[] }
-  | { template: "allowance"; to: string; limit: Micro; period_ms: number; revocable: boolean };
+  | { template: "allowance"; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms?: number; payees?: string[] };
 export type Unlock = { by: "key" } | { by: "claim"; preimage: string } | { by: "refund" } | { by: "draw"; amount: Micro };
 export type Action =
   | { do: "send"; to: string; amount: Micro; note?: string }
@@ -45,7 +45,7 @@ export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }
   | { template: "hashlock"; to: string; hash: Id; refund_to: string; refund_at_ms: number }
   | { template: "multi_key"; needed: number; members: string[] }
-  | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; available_now: Micro; next_period_ms: number };
+  | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms: number | null; payees: string[]; available_now: Micro; next_period_ms: number };
 export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boolean; lock: LockView }
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
 export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number }
