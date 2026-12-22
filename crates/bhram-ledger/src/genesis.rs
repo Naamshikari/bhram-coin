@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::module::{ModuleVersion, MAX_PARAMS_BYTES};
 use crate::outside::{outside_day, Source, OUTSIDE_FROM_MS};
 use crate::params::*;
+use crate::validators::{Member, ValidatorSet};
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
@@ -68,6 +69,18 @@ impl Genesis {
         // can never share a chain with a build that has it.
         let faucet = cfg!(feature = "testnet") as u8;
         GenesisHash(tagged_hash("genesis", &[&[faucet], &self.to_bytes()]))
+    }
+    /// The set that decides the first blocks. Needs no module code, so a
+    /// light client can start from the genesis file alone.
+    pub fn first_set(&self) -> Result<ValidatorSet> {
+        self.validate()?;
+        let members = self.validators.iter().map(|v| Member {
+            id: v.keys.commit(),
+            keys: v.keys.clone(),
+            weight: START_BOND,
+        });
+        let mix = tagged_hash("beacon-start", &[&self.hash().0]);
+        ValidatorSet::new(members.collect(), Hash32(mix))
     }
     pub fn validate(&self) -> Result<()> {
         if self.time_ms == 0 || self.time_ms > MAX_TIME_MS {

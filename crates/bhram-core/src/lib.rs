@@ -42,4 +42,4 @@ pub use lock::{Allowance, Lock, Unlock};
 pub use merkle::{BodyProof, TxProof};
 pub use mnemonic::Mnemonic;
 pub use params::NETWORK_ID;
-pub use tx::{BackupAuth, Note, Payload, Recovery, Signer, Tx, TxIn, TxKind, TxOut};
+pub use tx::{BackupAuth, ModuleProof, Note, Payload, Recovery, Signer, Tx, TxIn, TxKind, TxOut};

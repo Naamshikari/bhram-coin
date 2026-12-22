@@ -86,15 +86,35 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
     }
     assert_eq!(c.ledger.epoch(), 0);
     let hour = |c: &mut Chain| c.block(3600 * 1000, &[]);
-    // The bonds are too fresh to draw by.
-    hour(&mut c);
-    assert_eq!(set_of(&c).members().len(), 1);
-    hour(&mut c);
+    // Leader chains begin to count up to a hundred heights after their
+    // registration, so not all come in at one boundary. Until more than a
+    // hundred are there, and for one epoch more because their bonds are
+    // too fresh to draw by, everybody who sits votes by bond.
+    let starts = c.ledger.validator_info();
+    let last = starts.iter().map(|v| v.chain.first_height).max().unwrap();
+    while c.ledger.height() < last {
+        c.beat();
+    }
+    let mut early = 0;
+    while set_of(&c).total() != seats::SEATS {
+        let s = set_of(&c);
+        let by_bond = |m: &Member| m.weight >= bhram(100).micro();
+        assert!(s.members().len() <= 100 && s.members().iter().all(by_bond));
+        early += 1;
+        assert!(early < 8, "no draw");
+        hour(&mut c);
+    }
     let first = set_of(&c);
     assert_eq!(first.total(), seats::SEATS);
     assert_eq!(first.quorum(), 67);
-    assert_eq!(first.members().len(), 100, "equal bonds, one seat each");
-    assert!(first.members().iter().all(|m| m.weight == 1));
+    // The one starter weighs as much as all 105 others together while the
+    // start lasts; each of them has one seat.
+    let starter = c.signers[0].commit();
+    let half = first.get(&starter).unwrap().weight;
+    assert_eq!(half, 50);
+    assert_eq!(first.members().len(), 51, "equal bonds, one seat each");
+    let one = |m: &Member| m.weight == 1 || m.id == starter;
+    assert!(first.members().iter().all(one));
 
     // The same people for the rest of the day, another seed every hour.
     let ids = |s: &ValidatorSet| s.members().iter().map(|m| m.id).collect::<Vec<_>>();
@@ -117,9 +137,11 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
             };
             let tx = c.act(&owners[i as usize], p, &[], &[]);
             c.block(MIN_BLOCK_MS, &[tx]);
+            // One block passes the hour, the next one turns the epoch.
             hour(&mut c);
+            c.beat();
             let now = set_of(&c);
-            assert_eq!(now.members().len(), 99);
+            assert_eq!(now.members().len(), 50);
             assert!(now.members().iter().all(|m| first.get(&m.id).is_some()));
             break;
         }

@@ -24,6 +24,10 @@ pub enum Error {
     BlockFull(&'static str),
     /// A module refused.
     Module(String),
+    /// The same, counted in time.
+    NotYetTime {
+        at_ms: u64,
+    },
     NotYet {
         epoch: u64,
     },
@@ -54,6 +58,7 @@ impl Error {
             self,
             Error::BlockFull(_)
                 | Error::NotYet { .. }
+                | Error::NotYetTime { .. }
                 | Error::EarlierClaimMissing
                 | Error::Spend(GateError::TooEarly)
         )
@@ -87,6 +92,7 @@ impl fmt::Display for Error {
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
             Error::Module(w) => f.write_str(w),
             Error::TooMany(w) => write!(f, "too many {w}"),
+            Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),
             Error::AlreadyLeaving => f.write_str("already on its way out"),
             Error::Evidence(w) => write!(f, "evidence refused: {w}"),
