@@ -130,7 +130,8 @@ export function dialog(title: string, build: (close: () => void) => Node[], onCl
   d.addEventListener("close", () => { d.remove(); onClose?.(); });
   document.body.append(d);
   d.showModal();
-  d.querySelector<HTMLElement>("input, .btn.primary")?.focus();
+  // A long text begins at its first line, not at its button.
+  d.querySelector<HTMLElement>("input, .btn.primary")?.focus({ preventScroll: true });
 }
 
 /** `part` puts the medal of that part of the app beside its name. */

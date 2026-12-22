@@ -201,7 +201,7 @@ test("on an island nothing is paid without a look at the amount, and strange kee
   await p.getByText("Not paid yet: 3 of 5 keepers").waitFor();
   await p.getByText("Not safe: five signed, but you never approved this island").waitFor();
   await press(p, "Read a message");
-  await p.getByLabel("Message").fill("bhram-island-ask:AAAA");
+  await p.getByRole("textbox", { name: "Message" }).fill("bhram-island-ask:AAAA");
   await press(p, "Continue");
   await p.getByRole("dialog").getByText("12.5").waitFor();
   await p.getByRole("button", { name: "Pay", exact: true }).click();

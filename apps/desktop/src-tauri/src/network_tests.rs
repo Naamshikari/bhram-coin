@@ -129,9 +129,11 @@ fn every_part_works() {
     /// Prepare, confirm, wait until it is final.
     #[track_caller]
     fn act(a: &mut Core, what: &str, act: Act) -> (Preview, View) {
+        let begun = Instant::now();
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
         let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
         let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
+        eprintln!("{what}: {} s", begun.elapsed().as_secs());
         (d, v.into_iter().next().unwrap())
     }
     let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);

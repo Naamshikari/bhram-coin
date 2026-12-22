@@ -184,7 +184,7 @@ export function island(ctx: Ctx): Screen {
     ["Back online", "BHRAM shows what you received to the network by itself. Be online before the time next to it is over."]));
   let last = "?";
   const row = (title: string, line: string, sum: string, alarm: boolean, ...buttons: (HTMLElement | null)[]): HTMLElement =>
-    h("li", null, h("div", null, h("strong", null, title), h("p", { class: alarm ? "bad" : "" }, line)), h("span", { class: "sum" }, sum), h("div", { class: "actions" }, ...buttons));
+    h("li", null, h("div", null, h("strong", null, title), h("p", { class: alarm ? "bad" : "" }, line)), h("span", { class: "sum" }, sum), buttons.some(Boolean) ? h("div", { class: "actions" }, ...buttons) : null);
   const sales = (v: NonNullable<View["island"]>, bads: Problem): HTMLElement => h("ul", { class: "locks" }, ...v.sales.map((s) => row(
     "You asked for", `${saleLine(s)}${s.claimBeforeMs && (s.state === "final" || s.state === "bonded") ? `. Be online before ${fullDate(s.claimBeforeMs)}` : ""}`, amount(s.amount), bad(s),
     s.state === "waiting" ? button("Ask keepers", "plain", () => collect(s)) : null,
