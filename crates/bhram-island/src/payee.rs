@@ -121,10 +121,7 @@ impl Till {
 
     /// Anything a keeper said. Junk is an error and changes nothing.
     pub fn hear(&mut self, check: &dyn Check, m: Message, now_ms: u64) -> Result<()> {
-        let (lock, roster, spend) = self
-            .payment
-            .as_ref()
-            .ok_or(Error::Rule("no payment yet"))?;
+        let (lock, roster, spend) = self.payment.as_ref().ok_or(Error::Rule("no payment yet"))?;
         match m {
             Message::Vote(v) => {
                 ensure(
@@ -161,10 +158,7 @@ impl Till {
 
     /// Take the payer's bond instead of five keepers. The shop decides.
     pub fn accept_bonded(&mut self, p: &Params, now_ms: u64, last_sync_ms: u64) -> Result<()> {
-        let (lock, _, _) = self
-            .payment
-            .as_ref()
-            .ok_or(Error::Rule("no payment yet"))?;
+        let (lock, _, _) = self.payment.as_ref().ok_or(Error::Rule("no payment yet"))?;
         ensure(self.proof.is_none(), "this note was copied")?;
         ensure(!lock.bond.is_zero(), "this note has no fallback")?;
         ensure(

@@ -125,7 +125,10 @@ fn a_cheating_keeper_is_slashed_and_nobody_else_can_be() {
     let l = w.lock(&a, bhr(20), false, DAY).unwrap();
     let (s1, _) = spend(&a, &l, shop(30), 1);
     let (s2, _) = spend(&a, &l, shop(31), 2);
-    let (v1, v2) = (w.votes(&l, &s1, &[3])[0].clone(), w.votes(&l, &s2, &[3])[0].clone());
+    let (v1, v2) = (
+        w.votes(&l, &s1, &[3])[0].clone(),
+        w.votes(&l, &s2, &[3])[0].clone(),
+    );
     let (k3, k4) = (w.keepers[3].id(), w.keepers[4].id());
     assert!(KeeperProof::new(k3, v1.clone(), v1.clone()).is_err());
     // The same two votes said to be another keeper's.
@@ -195,11 +198,15 @@ fn three_bad_keepers_cost_shops_and_not_the_ledger() {
     assert!(sold <= 300 * BHR);
     assert_eq!(shops_lost, 0, "one copy is covered by three half bonds");
     for i in [4, 5, 6] {
-        let r: KeeperRec = read(&w.host, &keeper_key(&w.keepers[i].id())).unwrap().unwrap();
+        let r: KeeperRec = read(&w.host, &keeper_key(&w.keepers[i].id()))
+            .unwrap()
+            .unwrap();
         assert!(r.slashed && r.bond.is_zero());
     }
     for i in 0..4 {
-        let r: KeeperRec = read(&w.host, &keeper_key(&w.keepers[i].id())).unwrap().unwrap();
+        let r: KeeperRec = read(&w.host, &keeper_key(&w.keepers[i].id()))
+            .unwrap()
+            .unwrap();
         assert!(!r.slashed);
     }
 }
@@ -233,7 +240,10 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     let twice = yes(&w, &[1, 2, 3, 4, 4]);
     assert!(w.join(0, &new, &owner, twice).is_err());
     let back = yes(&w, &[1, 2, 3, 4, 5]);
-    assert!(w.join(0, &Key::toy(0), &owner, back.clone()).is_err(), "old key");
+    assert!(
+        w.join(0, &Key::toy(0), &owner, back.clone()).is_err(),
+        "old key"
+    );
     w.join(0, &new, &owner, back).unwrap();
     // New roster for new notes; the new keeper has no say on the old one.
     assert!(w.lock(&a, bhr(20), false, DAY).is_err(), "old number");
@@ -298,7 +308,9 @@ fn a_full_block_does_not_eat_certificates() {
     p.min_note = 1;
     let mut w = W::new(p, Toy, (0..7).map(Key::toy).collect(), 100, 0);
     let a = payer(&mut w, 20);
-    let l: Vec<Lock> = (0..100).map(|_| w.lock(&a, bhr(1), true, DAY).unwrap()).collect();
+    let l: Vec<Lock> = (0..100)
+        .map(|_| w.lock(&a, bhr(1), true, DAY).unwrap())
+        .collect();
     w.wait(4 * DAY);
     let open: Vec<&Lock> = l.iter().filter(|l| w.note(l).is_some()).collect();
     assert!(!open.is_empty() && open.len() < 100);

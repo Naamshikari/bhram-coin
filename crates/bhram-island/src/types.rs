@@ -133,7 +133,10 @@ codec!(Request, 64, { payee, number });
 impl Request {
     /// All that payer and keepers sign and see. Hides the payee.
     pub fn challenge(&self) -> Hash32 {
-        Hash32(tagged_hash("island/request", &[&self.payee.0, &self.number.0]))
+        Hash32(tagged_hash(
+            "island/request",
+            &[&self.payee.0, &self.number.0],
+        ))
     }
 }
 
@@ -438,7 +441,10 @@ pub const MAX_PROOF_BYTES: usize = 512 * 1024;
 /// other side already knows the lock; see [`crate::ledger`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    Ask { spend: Box<Spend>, proof: Vec<u8> },
+    Ask {
+        spend: Box<Spend>,
+        proof: Vec<u8>,
+    },
     Vote(Box<Vote>),
     /// The keeper saw another payment first. Together with one's own it
     /// is a [`CopyProof`].

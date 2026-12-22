@@ -136,7 +136,12 @@ impl Air {
         let Some(group) = self.group(from) else {
             return;
         };
-        let start = self.busy_until.get(&group).copied().unwrap_or(0).max(now_us);
+        let start = self
+            .busy_until
+            .get(&group)
+            .copied()
+            .unwrap_or(0)
+            .max(now_us);
         let mut t = start;
         let size = self.link.frame_bytes.max(1);
         let frames = (bytes.len() as u64).div_ceil(size).max(1);

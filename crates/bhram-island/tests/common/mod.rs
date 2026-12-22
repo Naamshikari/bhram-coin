@@ -120,7 +120,10 @@ impl Host for Mem {
         self.signers.contains(w)
     }
     fn first_from(&self, k: &Hash32) -> Option<(Hash32, Vec<u8>)> {
-        self.records.range(*k..).next().map(|(k, v)| (*k, v.clone()))
+        self.records
+            .range(*k..)
+            .next()
+            .map(|(k, v)| (*k, v.clone()))
     }
     fn put(&mut self, k: Hash32, v: Vec<u8>) -> Result<()> {
         assert!(v.len() <= 64 * 1024);
@@ -189,7 +192,9 @@ impl<C: Check + Copy> World<C> {
             burned: 0,
             signers: vec![],
         };
-        let owners: Vec<Key> = (0..7).map(|i| Key(Key::toy(900 + i).0, keepers[0].1)).collect();
+        let owners: Vec<Key> = (0..7)
+            .map(|i| Key(Key::toy(900 + i).0, keepers[0].1))
+            .collect();
         let mut w = Self {
             rules: Islands { p, check },
             host,
@@ -282,7 +287,13 @@ impl<C: Check + Copy> World<C> {
         self.rules.on_block(&mut self.host).unwrap();
         self.audit();
     }
-    pub fn lock(&mut self, who: &Key, value: Amount, fallback: bool, spend_ms: u64) -> Result<Lock> {
+    pub fn lock(
+        &mut self,
+        who: &Key,
+        value: Amount,
+        fallback: bool,
+        spend_ms: u64,
+    ) -> Result<Lock> {
         let c = Call::Lock {
             owner: who.id(),
             island: self.island,

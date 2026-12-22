@@ -25,6 +25,7 @@ libfuzzer-sys = "0.4"
 bhram-core = { path = "../crates/bhram-core" }
 bhram-script = { path = "../crates/bhram-script" }
 bhram-offline = { path = "../crates/bhram-offline" }
+bhram-island = { path = "../crates/bhram-island" }
 
 [[bin]]
 name = "decode"
@@ -41,5 +42,11 @@ doc = false
 [[bin]]
 name = "offline"
 path = "fuzz_targets/offline.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "island"
+path = "fuzz_targets/island.rs"
 test = false
 doc = false

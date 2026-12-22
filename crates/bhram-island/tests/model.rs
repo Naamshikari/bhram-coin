@@ -167,10 +167,7 @@ impl Island {
     }
     /// What the payer's locked money still owes, all in one place.
     fn close(&self, st: &mut State) {
-        let copied = (st.claims
-            | st.certified.map_or(0, |c| 1 << c))
-        .count_ones()
-            > 1;
+        let copied = (st.claims | st.certified.map_or(0, |c| 1 << c)).count_ones() > 1;
         let mut pot = BOND + if st.certified.is_some() { 0 } else { VALUE };
         let losers: Vec<usize> = (0..SPENDS)
             .filter(|s| st.claims >> s & 1 == 1 && st.certified != Some(*s as u8))
@@ -257,7 +254,11 @@ impl Model for Island {
             let i = i as u8;
             if !k.retired {
                 if k.memory.is_none() {
-                    out.extend((0..SPENDS as u8).filter(|s| self.signed(*s)).map(|s| Action::Ask(i, s)));
+                    out.extend(
+                        (0..SPENDS as u8)
+                            .filter(|s| self.signed(*s))
+                            .map(|s| Action::Ask(i, s)),
+                    );
                 }
                 if let Some(s) = k.memory {
                     if k.sent >> s & 1 == 0 {
@@ -426,7 +427,9 @@ impl Model for Island {
             Property::always("no double Island-final", |_: &Self, s: &State| {
                 s.finals.count_ones() <= 1
             }),
-            Property::always("a certificate in time is paid", |_: &Self, s: &State| !s.robbed),
+            Property::always("a certificate in time is paid", |_: &Self, s: &State| {
+                !s.robbed
+            }),
             Property::always("money is conserved", |_: &Self, s: &State| {
                 let out = s.paid.iter().sum::<u8>() + s.back + s.fines;
                 if s.closed {
@@ -453,14 +456,17 @@ impl Model for Island {
             Property::sometimes("three payments: somebody loses", |_: &Self, s: &State| {
                 s.closed && s.claims == 3 && s.certified == Some(2) && s.paid[0] < VALUE
             }),
-            Property::always("a copy never pays with one's own friend", |m: &Self, s: &State| {
-                // Honest shops 0 and 1 gave at most two notes' worth of
-                // goods; the payer gets back `back` and what spend 2 got.
-                !s.closed
-                    || m.0.honest_payer
-                    || (s.claims & 3 | s.certified.map_or(0, |c| 1 << c & 3)).count_ones() < 2
-                    || 2 * VALUE + s.back + s.paid[2] < VALUE + BOND
-            }),
+            Property::always(
+                "a copy never pays with one's own friend",
+                |m: &Self, s: &State| {
+                    // Honest shops 0 and 1 gave at most two notes' worth of
+                    // goods; the payer gets back `back` and what spend 2 got.
+                    !s.closed
+                        || m.0.honest_payer
+                        || (s.claims & 3 | s.certified.map_or(0, |c| 1 << c & 3)).count_ones() < 2
+                        || 2 * VALUE + s.back + s.paid[2] < VALUE + BOND
+                },
+            ),
             Property::always("no note stays stuck", |m: &Self, s: &State| {
                 let mut a = Vec::new();
                 m.actions(s, &mut a);
@@ -469,10 +475,13 @@ impl Model for Island {
             Property::sometimes("island payment settles", |_: &Self, s: &State| {
                 s.closed && s.finals == 1 && s.certified == Some(0) && s.back == BOND
             }),
-            Property::sometimes("split vote ends in a refund or a claim", |_: &Self, s: &State| {
-                let votes = |c: u8| s.keepers.iter().filter(|k| k.sent >> c & 1 == 1).count();
-                s.closed && votes(0) == 2 && votes(1) == 2 && s.certified.is_none()
-            }),
+            Property::sometimes(
+                "split vote ends in a refund or a claim",
+                |_: &Self, s: &State| {
+                    let votes = |c: u8| s.keepers.iter().filter(|k| k.sent >> c & 1 == 1).count();
+                    s.closed && votes(0) == 2 && votes(1) == 2 && s.certified.is_none()
+                },
+            ),
         ]
     }
 }
@@ -535,15 +544,45 @@ fn every_rule_is_needed() {
         ..GOOD
     };
     println!("-- quorum 4");
-    broken(Design { quorum: 4, ..few.clone() }, DOUBLE);
+    broken(
+        Design {
+            quorum: 4,
+            ..few.clone()
+        },
+        DOUBLE,
+    );
     println!("-- sign before writing");
-    broken(Design { journal_first: false, ..few.clone() }, DOUBLE);
+    broken(
+        Design {
+            journal_first: false,
+            ..few.clone()
+        },
+        DOUBLE,
+    );
     println!("-- lost disk or older copy of it, same key");
-    broken(Design { lost_disk_retires: false, ..few.clone() }, DOUBLE);
+    broken(
+        Design {
+            lost_disk_retires: false,
+            ..few.clone()
+        },
+        DOUBLE,
+    );
     println!("-- bonded claim paid at once");
-    broken(Design { claims_wait: false, ..few.clone() }, ROBBED);
+    broken(
+        Design {
+            claims_wait: false,
+            ..few.clone()
+        },
+        ROBBED,
+    );
     println!("-- early refund");
-    broken(Design { refund_waits: false, ..few.clone() }, ROBBED);
+    broken(
+        Design {
+            refund_waits: false,
+            ..few.clone()
+        },
+        ROBBED,
+    );
     println!("-- armed for two islands");
     let short = Design {
         crashes: 0,
@@ -551,11 +590,29 @@ fn every_rule_is_needed() {
         island_only: true,
         ..few.clone()
     };
-    broken(Design { lock_on_chain: false, ..short.clone() }, DOUBLE);
+    broken(
+        Design {
+            lock_on_chain: false,
+            ..short.clone()
+        },
+        DOUBLE,
+    );
     println!("-- two tills, one request");
-    broken(Design { request_number: false, ..few.clone() }, DOUBLE);
+    broken(
+        Design {
+            request_number: false,
+            ..few.clone()
+        },
+        DOUBLE,
+    );
     println!("-- chain halt over t2");
-    broken(Design { clock_stops: false, ..few.clone() }, ROBBED);
+    broken(
+        Design {
+            clock_stops: false,
+            ..few.clone()
+        },
+        ROBBED,
+    );
     println!("-- certificate against today's roster");
     broken(
         Design {

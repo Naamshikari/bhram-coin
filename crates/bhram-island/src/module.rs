@@ -85,9 +85,13 @@ pub enum Call {
         approvals: Vec<Approval>,
     },
     /// Give up a seat. `owner` signs; the keeper key may be lost.
-    Leave { keeper: OwnerCommit },
+    Leave {
+        keeper: OwnerCommit,
+    },
     /// Pay out earnings, and the bond once its time is over.
-    Collect { keeper: OwnerCommit },
+    Collect {
+        keeper: OwnerCommit,
+    },
     /// Lock a note. Brings value, bond (if `fallback`) and fee.
     Lock {
         owner: OwnerCommit,
@@ -529,7 +533,12 @@ impl Islands {
 impl<C: Check> Islands<C> {
     /// Money in and out. Cheap; refuses junk before any signature is
     /// checked.
-    pub fn quote(&self, h: &dyn Read, call: &Call, fee_from_note: Amount) -> Result<(Amount, Amount)> {
+    pub fn quote(
+        &self,
+        h: &dyn Read,
+        call: &Call,
+        fee_from_note: Amount,
+    ) -> Result<(Amount, Amount)> {
         let zero = Amount::ZERO;
         Ok(match call {
             Call::Join { island, .. } => {
@@ -724,10 +733,7 @@ impl<C: Check> Islands<C> {
                 let k = old.key(a.seat)?;
                 let r: KeeperRec = need(h, &keeper_key(&k.commit()), "no such keeper")?;
                 ensure(!r.slashed, "a cheating keeper has no say")?;
-                ensure(
-                    self.check.check(k, &d, &a.sig),
-                    "an approval is not valid",
-                )?;
+                ensure(self.check.check(k, &d, &a.sig), "an approval is not valid")?;
             }
         }
         if let Some(s) = i.seats.get_mut(usize::from(seat)) {

@@ -50,7 +50,9 @@ impl Book {
     pub fn open(records: usize, mark: u64) -> Result<Self> {
         let count = records as u64;
         if mark == 0 || count < mark {
-            return Err(Error::Journal("an older copy; this key must not sign again"));
+            return Err(Error::Journal(
+                "an older copy; this key must not sign again",
+            ));
         }
         if count > mark.saturating_add(1) {
             return Err(Error::Journal("log and mark do not belong together"));

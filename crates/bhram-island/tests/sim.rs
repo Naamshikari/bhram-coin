@@ -8,8 +8,8 @@ mod common;
 use bhram_core::{Decode, Encode, Hash32, OwnerCommit};
 use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::module::*;
-use bhram_island::payee::{Rank, Status, Till};
 use bhram_island::params::QUORUM;
+use bhram_island::payee::{Rank, Status, Till};
 use bhram_island::payer::Purse;
 use bhram_island::radio::{Air, Link, Rng};
 use bhram_island::*;
@@ -62,7 +62,13 @@ enum Ev {
     /// Payment, one of its two tills.
     Spend(usize, usize),
     Ask(usize, usize, u32),
-    Reply { keeper: usize, life: u32, to: usize, sale: u32, m: Message },
+    Reply {
+        keeper: usize,
+        life: u32,
+        to: usize,
+        sale: u32,
+        m: Message,
+    },
     Crash(usize),
     Restart(usize),
     Split,
@@ -176,7 +182,11 @@ fn run(s: &Setup, seed: u64) -> Report {
     let end = t + 30 * SEC;
     if s.storm {
         for _ in 0..40 {
-            at(&mut events, r.below(end), Ev::Crash(s.bad + r.below(7 - s.bad as u64) as usize));
+            at(
+                &mut events,
+                r.below(end),
+                Ev::Crash(s.bad + r.below(7 - s.bad as u64) as usize),
+            );
         }
         for _ in 0..20 {
             let from = r.below(end);
@@ -188,7 +198,11 @@ fn run(s: &Setup, seed: u64) -> Report {
             at(&mut events, from + r.below(60 * SEC), Ev::Heal);
         }
     }
-    let lost_disk = if s.storm { s.bad + r.below(7 - s.bad as u64) as usize } else { 99 };
+    let lost_disk = if s.storm {
+        s.bad + r.below(7 - s.bad as u64) as usize
+    } else {
+        99
+    };
 
     // `sale` numbers: payment * 2 + which till.
     loop {
@@ -217,7 +231,14 @@ fn run(s: &Setup, seed: u64) -> Report {
                             (true, _) | (_, 0) => {
                                 let mut disk = Disk::default();
                                 let mut k = keeper(&keys[i], w.island, i as u8, &mut disk);
-                                match k.answer(&Toy, lock, roster, &spend, lock.locked_ms, &mut disk) {
+                                match k.answer(
+                                    &Toy,
+                                    lock,
+                                    roster,
+                                    &spend,
+                                    lock.locked_ms,
+                                    &mut disk,
+                                ) {
                                     Ok(Answer::Vote(v)) => Message::Vote(v),
                                     _ => continue,
                                 }
@@ -226,7 +247,13 @@ fn run(s: &Setup, seed: u64) -> Report {
                             _ => continue,
                         }
                     } else {
-                        let Device { k: Some(k), disk, off, .. } = &mut dev[i] else {
+                        let Device {
+                            k: Some(k),
+                            disk,
+                            off,
+                            ..
+                        } = &mut dev[i]
+                        else {
                             continue; // switched off
                         };
                         if s.storm && r.below(400) == 0 {
@@ -243,7 +270,13 @@ fn run(s: &Setup, seed: u64) -> Report {
                             Err(_) => continue,
                         }
                     };
-                    let e = Ev::Reply { keeper: i, life: dev[i].life, to: d.from, sale, m };
+                    let e = Ev::Reply {
+                        keeper: i,
+                        life: dev[i].life,
+                        to: d.from,
+                        sale,
+                        m,
+                    };
                     at(&mut events, now + KEEPER_US, e);
                 }
                 Message::Ask { spend, .. } => {
@@ -251,7 +284,9 @@ fn run(s: &Setup, seed: u64) -> Report {
                     let lock = pays[pi].lock;
                     let x = &mut pays[pi].sales[ti];
                     let known = x.till.payment().is_some();
-                    x.till.receive(&Toy, &lock, &roster, *spend, wall(0)).unwrap();
+                    x.till
+                        .receive(&Toy, &lock, &roster, *spend, wall(0))
+                        .unwrap();
                     if !known {
                         at(&mut events, now + TILL_US, Ev::Ask(pi, ti, 0));
                     }
@@ -293,14 +328,20 @@ fn run(s: &Setup, seed: u64) -> Report {
                         copy: false,
                     });
                     // The second copy comes now or a little later.
-                    let wait = if j == 1 { r.below(20) * r.below(500) * MS } else { 0 };
+                    let wait = if j == 1 {
+                        r.below(20) * r.below(500) * MS
+                    } else {
+                        0
+                    };
                     at(&mut events, now + wait, Ev::Spend(i, j));
                 }
             }
             // The payer hands the payment over and repeats it until the
             // till has it.
             Ev::Spend(i, j) => {
-                if pays[i].sales[j].till.payment().is_some() || now > pays[i].sales[j].from_us + 40 * SEC {
+                if pays[i].sales[j].till.payment().is_some()
+                    || now > pays[i].sales[j].from_us + 40 * SEC
+                {
                     continue;
                 }
                 let c = pays[i].sales[j].till.request().challenge();
@@ -315,7 +356,10 @@ fn run(s: &Setup, seed: u64) -> Report {
                     p.pay(&payers[who], &pays[i].lock, c, d).unwrap()
                 };
                 let sale = (i * 2 + j) as u32;
-                let m = Message::Ask { spend: Box::new(spend), proof: vec![0; s.proof] };
+                let m = Message::Ask {
+                    spend: Box::new(spend),
+                    proof: vec![0; s.proof],
+                };
                 let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
                 air.send(now, 7 + TILLS + who, &[pays[i].sales[j].phone], &bytes);
                 let wait = air.free_at(7 + TILLS + who).max(now) + s.retry_us;
@@ -348,7 +392,11 @@ fn run(s: &Setup, seed: u64) -> Report {
                 for a in (1..missing.len()).rev() {
                     missing.swap(a, r.below(a as u64 + 1) as usize);
                 }
-                let need = if tries % 2 == 0 { QUORUM - votes } else { missing.len() };
+                let need = if tries % 2 == 0 {
+                    QUORUM - votes
+                } else {
+                    missing.len()
+                };
                 x.asked = rank[x.phone - 7].next(&missing, need);
                 let sale = (i * 2 + j) as u32;
                 let phone = x.phone;
@@ -366,7 +414,13 @@ fn run(s: &Setup, seed: u64) -> Report {
                 let wait = air.free_at(phone).max(now) + s.retry_us;
                 at(&mut events, wait, Ev::Ask(i, j, tries + 1));
             }
-            Ev::Reply { keeper, life, to, sale, m } => {
+            Ev::Reply {
+                keeper,
+                life,
+                to,
+                sale,
+                m,
+            } => {
                 // Whatever was not sent when the power went is gone.
                 if dev[keeper].life == life && (bad(keeper) || dev[keeper].k.is_some()) {
                     let bytes = [&sale.to_le_bytes()[..], &m.to_bytes()].concat();
@@ -387,7 +441,14 @@ fn run(s: &Setup, seed: u64) -> Report {
                     dev[i].disk.bytes.clear();
                 }
                 let d = &mut dev[i];
-                match Keeper::open(G, w.island, i as u8, &d.disk.bytes, d.disk.mark, key_of(&keys[i])) {
+                match Keeper::open(
+                    G,
+                    w.island,
+                    i as u8,
+                    &d.disk.bytes,
+                    d.disk.mark,
+                    key_of(&keys[i]),
+                ) {
                     Ok((k, good)) => {
                         d.disk.bytes.truncate(good);
                         d.disk.mark = d.disk.mark.max(k.records());
@@ -435,7 +496,11 @@ fn run(s: &Setup, seed: u64) -> Report {
                 // Everybody gets online some time before t2, a cheat's
                 // victims with only a bond first of all.
                 let span = 3 * DAY + 20 * HOUR;
-                let when = if s.bonded { r.below(span / 2) } else { r.below(span) };
+                let when = if s.bonded {
+                    r.below(span / 2)
+                } else {
+                    r.below(span)
+                };
                 claims.push((when, i, j, s.done_us.is_some()));
             }
         }
@@ -468,7 +533,10 @@ fn run(s: &Setup, seed: u64) -> Report {
         assert_eq!(c.is_some(), *certified);
         let done = w.claim(till.payment().unwrap(), till.request(), c);
         if *certified {
-            let paid = w.note(&x.lock).and_then(|n| n.certified).map(|w| w.challenge);
+            let paid = w
+                .note(&x.lock)
+                .and_then(|n| n.certified)
+                .map(|w| w.challenge);
             if done.is_err() || paid != Some(till.request().challenge()) {
                 rep.refused_certificates += 1;
                 rep.short_final += x.lock.value.micro();
@@ -486,7 +554,9 @@ fn run(s: &Setup, seed: u64) -> Report {
         .filter(|c| c.2 != 9)
         .map(|c| pays[c.1].lock.value.micro())
         .sum();
-    let got: u64 = (0..TILLS).map(|t| w.balance(&OwnerCommit([100 + t as u8; 32]))).sum();
+    let got: u64 = (0..TILLS)
+        .map(|t| w.balance(&OwnerCommit([100 + t as u8; 32])))
+        .sum();
     rep.short_bonded = owed.saturating_sub(got).saturating_sub(rep.short_final);
     // No honest keeper lost his bond; no honest payer was flagged.
     for q in s.bad..7 {
@@ -522,7 +592,13 @@ fn all(name: &str, s: &Setup, runs: u64) -> Report {
         sum.short_bonded += r.short_bonded;
     }
     sum.times.sort_unstable();
-    let q = |p: usize| sum.times.get(sum.times.len() * p / 100).copied().unwrap_or(0) / MS;
+    let q = |p: usize| {
+        sum.times
+            .get(sum.times.len() * p / 100)
+            .copied()
+            .unwrap_or(0)
+            / MS
+    };
     println!(
         "{name}: {runs} runs, honest {} final {:.2}% within 2 s {:.2}% bonded {:.2}% | ms median {} p95 {} p99 {} | cheats {} final once {} caught at the till {} DOUBLE {} | certificates refused {} | shops short: bonded {} BHRAM | crashes {}",
         sum.honest,
@@ -555,8 +631,23 @@ const BLE: Setup = Setup {
 #[test]
 fn no_double_final_and_no_certificate_loses() {
     for (name, s) in [
-        ("storm, Wi-Fi", Setup { storm: true, cheats: 300, every_us: 1_500 * MS, ..WIFI }),
-        ("storm, Bluetooth", Setup { storm: true, cheats: 300, ..BLE }),
+        (
+            "storm, Wi-Fi",
+            Setup {
+                storm: true,
+                cheats: 300,
+                every_us: 1_500 * MS,
+                ..WIFI
+            },
+        ),
+        (
+            "storm, Bluetooth",
+            Setup {
+                storm: true,
+                cheats: 300,
+                ..BLE
+            },
+        ),
     ] {
         let r = all(name, &s, seeds(6));
         assert!(r.cheats > 0 && r.cheat_final > 0 && r.caught_at_till > 0 && r.crashes > 0);
@@ -574,10 +665,37 @@ fn ninety_five_percent_within_two_seconds() {
     let ble = all("calm, Bluetooth", &BLE, runs);
     let near = 33 * 1024;
     let far = 250 * 1024;
-    all("calm, Wi-Fi, unknown lock, 7 witnesses", &Setup { proof: near, ..WIFI }, runs);
-    all("calm, Bluetooth, unknown lock, 7 witnesses", &Setup { proof: near, every_us: 20 * SEC, ..BLE }, runs);
-    all("calm, Wi-Fi, unknown lock, 100 witnesses", &Setup { proof: far, every_us: 20 * SEC, ..WIFI }, runs);
-    all("calm, Wi-Fi, no bad keeper", &Setup { bad: 0, ..WIFI }, runs);
+    all(
+        "calm, Wi-Fi, unknown lock, 7 witnesses",
+        &Setup {
+            proof: near,
+            ..WIFI
+        },
+        runs,
+    );
+    all(
+        "calm, Bluetooth, unknown lock, 7 witnesses",
+        &Setup {
+            proof: near,
+            every_us: 20 * SEC,
+            ..BLE
+        },
+        runs,
+    );
+    all(
+        "calm, Wi-Fi, unknown lock, 100 witnesses",
+        &Setup {
+            proof: far,
+            every_us: 20 * SEC,
+            ..WIFI
+        },
+        runs,
+    );
+    all(
+        "calm, Wi-Fi, no bad keeper",
+        &Setup { bad: 0, ..WIFI },
+        runs,
+    );
     for (name, r) in [("Wi-Fi", calm), ("Bluetooth", ble)] {
         assert!(
             r.in_two_s * 100 >= r.honest * 95,
@@ -591,15 +709,28 @@ fn ninety_five_percent_within_two_seconds() {
 #[test]
 #[ignore = "FAILS: about 65% within 2 s in the storm"]
 fn ninety_five_percent_within_two_seconds_in_the_storm() {
-    let s = Setup { storm: true, cheats: 300, every_us: 1_500 * MS, ..WIFI };
+    let s = Setup {
+        storm: true,
+        cheats: 300,
+        every_us: 1_500 * MS,
+        ..WIFI
+    };
     let r = all("storm, Wi-Fi", &s, seeds(3));
-    assert!(r.in_two_s * 100 >= r.honest * 95, "KILLED: under 95% within 2 s");
+    assert!(
+        r.in_two_s * 100 >= r.honest * 95,
+        "KILLED: under 95% within 2 s"
+    );
 }
 
 /// The simulator can see a double final: with three bad keepers it does.
 #[test]
 fn three_bad_keepers_show_up() {
-    let s = Setup { bad: 3, cheats: 500, storm: true, ..WIFI };
+    let s = Setup {
+        bad: 3,
+        cheats: 500,
+        storm: true,
+        ..WIFI
+    };
     let r = all("three bad, storm, Wi-Fi", &s, 3);
     assert!(r.double > 0);
 }
