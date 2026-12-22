@@ -19,7 +19,7 @@ What this changes:
 - **Changing validators does not pause.** The old group closes its books while the new one already works. The rules for that come from a 2026 paper (RAI) and are credited below.
 - **Old markers can be thrown away.** Markers are kept for two "eras". A note that slept longer comes back with a short proof that its marker is in none of the old eras.
 - **Small groups cannot steal.** A zone (a side network) must prove every step. Its 7 witnesses can stop it, never rob it, and users can always leave with their money.
-- **A phone checks a payment in about 0.2 to 0.3 s** (one certificate and one short path; estimated in section 8, not measured on a phone).
+- **Final in about 0.4 s worldwide at 10,000 validators** (p99 0.6 s), private payments included: the phone checks about 300 randomly drawn votes instead of 6,667, a method from Algorand's compact certificates (section 5.15; a model, not measured on phones or a network).
 
 Honest limits:
 - None of the parts is new. The combination is, as far as we found.
@@ -216,7 +216,7 @@ To check a received payment, a phone verifies:
 1. the certificate (raw signatures up to about 100 validators, or one folded proof above);
 2. one path to the batch root;
 3. the validator-set chain since its last sync: one certificate per epoch change.
-Estimates in section 8: about 0.2 to 0.3 s at 100 to 10,000 validators with folding, dominated by download. No phone was measured.
+Estimates in section 8: about 0.2 to 0.3 s at 100 to 10,000 validators with folding, dominated by download, but folding itself adds 2 s. Faster: streamed raw votes up to about 1,000 validators, sampled certificates above (section 5.15). No phone was measured.
 
 ### 5.14 Keys and the restored backup
 - **Votes use stateless signatures only.**
@@ -225,6 +225,51 @@ Estimates in section 8: about 0.2 to 0.3 s at 100 to 10,000 validators with fold
 - **XMSS is rejected.** A restored backup that reuses an index can leak the power to forge the key (chain worker), which is worse than a double vote.
 - **Folding ML-DSA inside a round:** no published measurement found. ML-DSA needs SHAKE and NTTs inside the circuit [D]; open question.
 - **Stale lock journal:** a validator restarted from a stale journal sits out the epoch (C3 rule). A double signature on a marker is evidence and costs the bond.
+
+### 5.15 Speed: under 1 s at 10,000 validators
+Goal set by the owner: final within 1 s worldwide with 10,000 validators; public payments towards the light-speed floor (mark about 0.21 s); the private part done at the tap in about 0.1 s.
+
+What stood in the way [M, latency model]: at 10,000 validators a certificate holds 6,667 votes. A phone that downloads and checks them all needs 2.2 to 2.4 s (Falcon or ML-DSA hybrid); folding them takes 2 s. The network part (payer to validators to payee) is only about 0.2 s.
+
+**1. One round.** The payee accepts first votes of more than 2/3 (variant `FastFinal`). In the event simulator: p50 137 ms instead of 224 ms, no conflict in any scenario [M]. Price: a marker where two payments met stays locked when no side can be proven final (32 to 38 of 420 forks in the runs [M]); only the cheater's note is locked.
+
+**2. Sampled certificates (adopted from compact certificates; not ours).** Micali, Reyzin, Vlachos, Wahby and Zeldovich (IEEE S&P 2021, eprint 2020/1568) [S]; deployed as Algorand state proofs with Falcon [S]. Here used per payment, on the payee's phone:
+- An untrusted **aggregator** near the payee collects the validators' votes. It sends the payee a Merkle root over the votes it holds, their claimed weight w (share of all bonded weight) and a signer bitmap (n bits).
+- **Only then** does the payee draw k votes by weight with its own secret randomness and ask for them with their paths. Every drawn vote must be valid.
+- **Soundness** [D]: if the valid votes weigh at most 2/3, one draw passes with probability at most (2/3)/w, all k with at most (2/(3w))^k. With k = 128 / log2(1.5 w) that is 2^-128: 219 draws at w = 1, 296 at 0.9, 754 at 0.75. Then the true weight is above 2/3 except with probability 2^-128, and Theorem 1 applies unchanged.
+- **Why the root comes first.** If an attacker learned the draws before the votes were fixed, it could deliver its payment first to exactly the drawn validators. The root fixes the votes; the payee's draws come after it. Asking validators directly is unsafe for the same reason.
+- **Why interactive.** With draws taken from a hash of the root (Fiat-Shamir), the aggregator can try many roots; Algorand adds 64 bits for this (targets 192 classical, 256 post-quantum) [S]. The payee's secret randomness leaves nothing to grind. The forwardable form stays available for third parties (row below).
+- **Liveness is unchanged.** If fewer than 3/4 of the weight has voted for the payment, the payee falls back to the full certificate (streamed or folded, 2 to 2.4 s). Stopping payments still needs 1/3 of all bonds; between 1/4 and 1/3 offline, payments get slower, not stopped.
+- **Lying aggregators, tested** [M, `sample.rs`, 10,000 validators with heavy-tailed bonds, true votes just under 2/3, 20,000 trials per row, few bits so failures show]: fake votes on the smallest, largest or random validators were accepted 272, 294 and 319 times against a bound of 312 on the mean (6 bits); at 8 bits 77 against 78. A liar that grinds 16 roots, as Fiat-Shamir allows, was accepted 4,212 times against 5,000 at 6 bits, 271 against 312 at 10 bits: the grinding term is real. Honest certificates passed 20,000 of 20,000 at 128 bits.
+
+**3. Raw votes streamed.** Up to about 1,000 validators the payee checks votes as they arrive instead of after the last one, so the check hides inside the wait.
+
+**4. Pre-proven private notes (proposal, for the private worker to check).** The heavy proof does not depend on the payee, so it is made and sent ahead:
+- The wallet keeps its balance in notes of fixed sizes (two of each power of two, re-split in the background), so any amount up to the balance is paid by whole notes and no change is made at the tap.
+- Ahead of time, per note, one STARK proves: the note is in a certified anchor, its marker, the owner's authority over a one-time key rk, and m = H1(value, rho, r) for the output with the same value. Validators check it ahead.
+- At the tap the payer only: encapsulates (ML-KEM) to the payee's address, derives the one-time address X, signs (marker, X, m, fee) with rk, uploads a few KB. Validators compute the output commitment H2(X, m). Estimated 4 ms on a phone, not measured.
+- Leaks, stated: the marker becomes visible when the proof is sent ahead (not linkable to the payee); the number of notes in a payment shows roughly the amount's binary weight unless padded to a fixed count with zero notes; more notes mean more markers to store (section 8).
+
+Results [M, latency model, 400 trials per row, worldwide validators, payee a phone at 3.1 MB/s, 4x slower than a server core]:
+
+| design | 100 validators p50 / p99 | 1,000 | 10,000 |
+|---|---|---|---|
+| light-speed floor, one round (vacuum, no jitter) | 72 / 110 ms | 68 / 114 ms | 68 / 114 ms |
+| public, Ed25519 + Falcon-512, raw votes streamed | **203** / 278 ms | 298 / 376 ms | 2,271 / 2,397 ms |
+| public, Ed25519 + Falcon-512, sampled (interactive, 128 bits, root at 90%) | 388 / 589 ms | 398 / 594 ms | **411 / 607 ms** |
+| same, root taken at 75% (as with a quarter offline) | 545 / 748 ms | 563 / 756 ms | 594 / 787 ms |
+| same, Fiat-Shamir 256 bits (forwardable) | 494 / 581 ms | 509 / 598 ms | 534 / 623 ms |
+| public, Ed25519 + ML-DSA-65, sampled (interactive, 128 bits, 90%) | 670 / 871 ms | 680 / 876 ms | 693 / 889 ms |
+| private, pre-proven notes, Falcon, sampled | 401 / 623 ms | 407 / 622 ms | **420 / 635 ms** |
+| private, pre-proven notes, Falcon, raw votes streamed | 210 / 294 ms | 308 / 383 ms | 2,281 / 2,405 ms |
+| private, split proof (150 ms at the tap), Falcon, sampled | 643 / 898 ms | 649 / 882 ms | 662 / 895 ms |
+
+Reading it [D]:
+- **1 s at 10,000 validators is reached in the model**, public and private, with Falcon (p99 0.61 to 0.64 s) and with today's ML-DSA-65 (p99 0.89 s). A payee picks per payment whichever path ends first: streamed raw votes up to about 1,000 validators, sampling above.
+- **The 0.21 s mark** is beaten only at about 100 validators (203 ms with post-quantum votes) and only barely. The floor is two one-way trips (payer to validators, validators to payee); no design that needs 2/3 of all weight can do with fewer. In fibre those two trips already take about 193 ms here; the vacuum floor is 72 ms. The rest is the network: straighter routes or hollow-core fibre, not the protocol.
+- **Private at the tap:** about 4 ms estimated with pre-proven notes, against 150 ms for the split proof; the private payment then lands within 10 to 20 ms of a public one.
+- **Costs.** Validators sign per 10 ms window (mean wait 5 ms). An aggregator then takes in n x 730 B per window: 730 MB/s at 10,000 validators (a 10 Gbit/s server; ML-DSA: 3.4 GB/s, several servers). A validator sends one vote per window to each aggregator: 50 aggregators, 3.7 MB/s. The phone downloads about 330 KB (Falcon) or 1.1 MB (ML-DSA) per payment; at 10 MB/s instead of 3.1 the sampled rows drop by about 100 ms (Falcon) and 250 ms (ML-DSA) [D].
+- **Not measured:** no phone, no aggregator, no network; Falcon verification on a phone taken as 4x a server core; the pre-proven note circuit does not exist.
 
 ## 6. Proofs
 
@@ -437,7 +482,7 @@ Costs for BHRAM assume a main network where bonds have value. **On today's test 
 | Unicity | seconds (BFT core) [S] | the BFT core's committee stalling | aggregators prove, core checks one proof per shard per round | spent IDs unlinkable, receivers see history | ownership by secp256k1 in the implementation | tree grows | proof layer reported live |
 | RAI | 372 ms median, 6 regions [S] | 1/3 of seats (fast path p lowers it) | every committee member | no | no | account chains | paper, prototype, TLA+ |
 | BHRAM today | 1 to 2 s target | 25% of bonds every ~18 days (draw) above 100 validators; any block stop | every validator, 15 private payments a block | pool | designed so | nullifiers forever | test network |
-| **Candidate** | ~0.5 s (raw, ≤ 100) to ~2 to 4.5 s (folded, 1,000 to 10,000) [D] | **1/3 of all bonds; a stopped chain does not stop payments** | every validator checks markers; proofs checked once per batch | yes, by default in the pool | designed so (stateless signatures, STARKs) | two eras | simulator only |
+| **Candidate** | ~0.2 s (≤ 100, streamed) to ~0.4 s p50, 0.6 s p99 (10,000, sampled) [M, model]; 2 to 4.5 s on the folded fallback | **1/3 of all bonds; a stopped chain does not stop payments** | every validator checks markers; proofs checked once per batch | yes, by default in the pool | designed so (stateless signatures, STARKs) | two eras | simulator only |
 
 ## 11. What goes beyond each source, or does not
 
@@ -490,9 +535,11 @@ Costs for BHRAM assume a main network where bonds have value. **On today's test 
 0. **Measure** on GitHub runners or the owner's machine, never here:
    - the tree of fold records;
    - stateless signature folding with BLAKE3;
-   - ML-DSA raw at 100 to 300 validators.
+   - ML-DSA raw at 100 to 300 validators;
+   - Falcon-512 and ML-DSA-65 verification on a mid-range phone, and the sampled check end to end (aggregator in one region, validators in nine).
 1. **Port RAI's TLA+ models** to bond weights, p = 0 and single markers. Model-check our two changes. Stop if either fails.
 2. **Public notes by certificates** with up to about 100 validators and raw signatures; the back office unchanged; R8.
+2b. **Sampled certificates and streamed votes** for payees (section 5.15): a client-side change; validators only sign per 10 ms window. The full certificate stays the fallback.
 3. **Private notes:** rho, anchors, unshield in blocks. Validators check raw proofs (below the crossover).
 4. **Zones** with transition proofs.
 5. **Eras and archives** paid by duty.
@@ -501,6 +548,8 @@ Costs for BHRAM assume a main network where bonds have value. **On today's test 
 
 ## 14. Open questions and owner decisions
 1. **Owner:**
+   - Falcon-512 (FN-DSA) beside Ed25519 in payment votes? It makes sampled checks about 0.28 s faster than ML-DSA-65; ML-DSA-65 also stays under 1 s (p99 0.89 s, model).
+   - Pre-proven private notes in fixed sizes (section 5.15): accept the stated leaks, or pad to a fixed number of notes?
    - Which operations may wait for blocks? Proposed: unshield, bonds, programs with shared state, time-limited rights.
    - May a stateless hash signature stand in for ML-DSA in votes above a few hundred validators?
    - Epoch length (forks and changes resolve per epoch; proposal 10 minutes) and era length (proposal 7 days).
@@ -512,6 +561,7 @@ Costs for BHRAM assume a main network where bonds have value. **On today's test 
 7. Stable prices (open in the checklist): untouched here.
 
 ## Sources
+- Micali, Reyzin, Vlachos, Wahby, Zeldovich, [Compact Certificates of Collective Knowledge](https://eprint.iacr.org/2020/1568), IEEE S&P 2021; [Algorand state proof specification](https://specs.algorand.co/crypto/crypto-state-proofs) (targets 192 classical, 256 post-quantum; at most 480 and 640 reveals).
 - Morais, "Validator Changes and Equivocation Tolerance for Payments" (RAI), eprint 2026/3288, read from the owner's copy.
 - [FastPay](https://arxiv.org/abs/2003.11506), read via [ar5iv](https://ar5iv.labs.arxiv.org/html/2003.11506).
 - [Carbon](https://ar5iv.labs.arxiv.org/html/2209.09580).
