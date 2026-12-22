@@ -32,3 +32,7 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 | Root cause of the vote problem | root-cause | `ad3d283ae75194366` |
 | Second proof verifier (never shows it private/fold code) | verify2 | `a122f57c0d86a02bc` |
 | Desktop interface design | gui | `ab4371caf5b199185` |
+
+## Standing permission (owner, 22 Dec, 06:05)
+His phone keeps pressing Stop by accident when he sends a message, and that kills every worker. He answered: always start them again by yourself, without asking. If he really wants to stop he will write it.
+At a restart: save WIP in all worktrees, run hand/digest.py in the scratchpad, start each worker again with COMMON.md and its notes.
