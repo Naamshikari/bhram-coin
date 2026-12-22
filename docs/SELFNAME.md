@@ -86,7 +86,7 @@ On the shared build server (2 processors, busy), release build. **No phone was m
 | Tap | 12,277 bytes; 5.9 ms to pay, 1.7 ms to check |
 | Linking, 1,000 pairs of notes | five simple distinguishers, best advantage 2.6% (noise 3.1%) |
 | Timing | the last bond to join made the note: 88% if armed at once, 12% after a random wait of up to a day |
-| Honest payers through crashes, restores, rolled-back disks | @@SIM@@ |
+| Honest payers through crashes, restores, rolled-back disks | 20,000 taps, 16,277 crashes, 105 restores, 21 rolled-back disks: no honest bond cut. The research note asks for 1,000,000; run it with `TAPS=1000000` on the heavy runners |
 
 Rejected shapes (measured): 64 pairs at rate 1/32: 1,200 MB; at rate 1/8: 303 MB but 247 KB. Linking against a real attacker is not measured, only these distinguishers.
 

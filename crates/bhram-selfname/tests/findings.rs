@@ -1,5 +1,5 @@
 //! One test per finding of docs/reviews/DESIGN-CHECK-1.md, section 2.
-//! Each fails when its fix is taken out (docs/SELFNAME.md, section 11).
+//! Each fails when its fix is taken out (docs/SELFNAME.md, section 7).
 mod common;
 use bhram_core::encoding::Encode;
 use bhram_selfname::circuit::Shape;
