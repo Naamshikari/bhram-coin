@@ -8,7 +8,13 @@ use proptest::prelude::*;
 
 type W = World<Toy>;
 fn world() -> W {
-    W::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), 100, 1_000)
+    W::new(
+        Params::V1,
+        Toy,
+        (0..7).map(Key::keeper).collect(),
+        100,
+        1_000,
+    )
 }
 /// A wallet with money, old enough for a fallback.
 fn payer(w: &mut W, n: u64) -> Key {

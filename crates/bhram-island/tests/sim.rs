@@ -11,8 +11,8 @@ use bhram_island::module::*;
 use bhram_island::params::QUORUM;
 use bhram_island::payee::{Rank, Status, Till};
 use bhram_island::payer::Purse;
-use common::radio::{Air, Link, Rng};
 use bhram_island::*;
+use common::radio::{Air, Link, Rng};
 use common::*;
 use std::collections::BTreeMap;
 

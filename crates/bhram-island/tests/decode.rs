@@ -5,8 +5,8 @@ mod common;
 use bhram_core::{Decode, Encode, Hash32};
 use bhram_island::ledger::LockProof;
 use bhram_island::module::*;
-use common::radio::Rng;
 use bhram_island::*;
+use common::radio::Rng;
 use common::*;
 
 fn same<T: Decode + Encode>(b: &[u8]) -> bool {

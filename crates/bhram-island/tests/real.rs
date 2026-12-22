@@ -109,7 +109,8 @@ fn ready(spend_ms: u64, lock_at: Option<u64>) -> Ready {
         while c.ledger.epoch() == 0 {
             c.block(HEARTBEAT_MS, &[]);
         }
-        let votes: Vec<Tx> = (0..4)
+        // Three of four are enough; a fourth would come too late.
+        let votes: Vec<Tx> = (0..3)
             .map(|i| {
                 let v = key(1, i);
                 let p = Payload::EmergencyVote {
@@ -210,7 +211,9 @@ fn from_lock_to_certificate_on_a_real_chain() {
     till.receive(&Real, &lock, &roster, s.clone(), now).unwrap();
     for i in [6usize, 1, 2, 5, 3] {
         let mut disk = Ram::default();
-        let make = |s: &[u8; 32]| Ok(Box::new(KeyPair::from_seed(s, KeyRole::Validator)?) as Box<dyn Sign>);
+        let make = |s: &[u8; 32]| {
+            Ok(Box::new(KeyPair::from_seed(s, KeyRole::Validator)?) as Box<dyn Sign>)
+        };
         let mut k = Keeper::create(g, island, i as u8, &secrets[i], make, &mut disk).unwrap();
         let Answer::Vote(v) = k.answer(&Real, &lock, &roster, &s, now, &mut disk).unwrap() else {
             panic!()
@@ -272,9 +275,12 @@ fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
     let (_, store) = c.ledger.module(ModuleId::Island).unwrap();
     let lock = Lock::from_bytes(store.get(&lock_key(&id)).unwrap()).unwrap();
     let shop = Till::new(g, key(3, 9).commit(), [42; 32]);
+    let mut disk = Ram::default();
+    let mut purse = Purse::create(g, &mut disk).unwrap();
     let c1 = shop.request().challenge();
+    let paid = purse.pay(payer.as_ref(), &lock, c1, &mut disk).unwrap();
     let claim = Call::Claim {
-        spend: Box::new(Spend::sign(payer.as_ref(), &g, id, c1).unwrap()),
+        spend: Box::new(paid),
         request: *shop.request(),
         certificate: None,
     };
