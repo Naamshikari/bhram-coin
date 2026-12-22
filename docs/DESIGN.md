@@ -29,3 +29,6 @@ Floor: 60 fps on a normal laptop and a recent phone, still pictures for reduced 
 - The coin is modelled anew, cleanly, not derived from the AI-made picture, whose muddled details caused the mess. Same figure, same pose, same order of parts; every symbol readable, deliberate, perfect up close.
 - Symbols of the mysteries of earth and universe: atom, pyramids of Giza, pyramid with the eye (the only eye; the hood stays empty), and others of that kind.
 - On scroll the rings turn: one clockwise, the next counter-clockwise; the figure stands still.
+
+## As built (site, 22 Dec 2026)
+The approved gold and red coin is drawn by `apps/web/src/site/stage.ts` from two picture layers of the final model (`coin-still`, `coin-rings`; made by `apps/visual/coin/turn.py`). Scenes in order: tossed in and at rest; the four laws, each brought to the top by the outer ring while the inner rings run the other way and the figure stands still; from phone to phone without a signal; the empty hood; at rest again. It draws only while something moves. Readers without JavaScript, without WebGL 2 or with reduced motion get still pictures. Colours: black #000, gold #D8B981, light #F6E6C2, red #8B2226. Type: Mona Sans, widest cut for headings.
