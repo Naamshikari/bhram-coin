@@ -22,3 +22,7 @@ Principle: a copy cannot be made impossible, so it must cost more than it gains.
 
 ## Known limits, to be shown in the app
 With k copies the cheat gains k notes and loses note + bond: break-even is k = 4 with a chip and k = 6 without. Beyond that only the chip, the flags, the 7 days, the small limit and the 6 hours hold it back. The simulator must print this table for k = 1 to 1000 and find the cheapest attack.
+
+## State, 22 Dec 2026 (core 9fccb77, ledger aea12ad)
+51 tests pass in crates/bhram-offline. The ones that carry the promises: `tests/ledger.rs` (note, copy and wallet recovery on the real ledger with real signatures), `module.rs` (copy paid from the bond, flag for good, half-life, bounded payouts), `phone.rs` (one signature per note through crashes, freshness, one hop), `properties.rs` (money conserved for random runs, no payout over the bound), `transfer.rs` (payment over five bad channels, simulated), `attest.rs` (a real App Attest object; Android chains are made up).
+Not done here: real phones and radios, a real Android attestation, the chip tier is off until the genesis file names an app. The simulator (`offline-sim`) prints the table for k = 1 to 1000.

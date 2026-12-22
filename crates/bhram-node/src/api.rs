@@ -518,11 +518,15 @@ impl Api for NodeApi {
         let next = if more { rows.last().map(|(k, _)| hex::encode(k)) } else { None };
         let flags = rows
             .iter()
-            .map(|(k, v)| OfflineFlag {
-                key: hex::encode(k),
-                who: hex::encode(v),
+            .map(|(k, v)| {
+                let who = <[u8; 32]>::try_from(v.as_slice())
+                    .map_err(|_| broken("a damaged flag in the index"))?;
+                Ok(OfflineFlag {
+                    key: hex::encode(k),
+                    who: addr(&OwnerCommit(who)),
+                })
             })
-            .collect();
+            .collect::<ApiResult<_>>()?;
         Ok(OfflineFlags { flags, next })
     }
 

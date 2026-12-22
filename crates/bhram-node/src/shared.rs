@@ -154,9 +154,9 @@ impl<'a> Import<'a> {
         for b in &run {
             let own = (b.header.height == commit.height).then_some(&commit);
             let (next, receipt) = self.ledger.after_block(b, Parent::Proven).map_err(|e| e.to_string())?;
-            self.store
-                .append(&record(b, own, &receipt, &self.ledger, &next))
-                .map_err(|e| e.to_string())?;
+            let mut f = record(b, own, &receipt, &self.ledger, &next);
+            f.index = modules::index(self.store, b, &next).map_err(|e| e.to_string())?;
+            self.store.append(&f).map_err(|e| e.to_string())?;
             self.ledger = next;
         }
         Ok(())

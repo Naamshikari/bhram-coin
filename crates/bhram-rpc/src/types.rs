@@ -317,6 +317,7 @@ api! {
         /// Key of the ledger record that says so; prove it with
         /// `/v1/module/2/record/{key}/proof`.
         pub key: String,
+        /// Address of the wallet or the phone.
         pub who: String,
     }
     /// In key order.

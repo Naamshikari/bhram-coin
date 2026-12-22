@@ -1,6 +1,7 @@
 //! The step from "decided" to "stored": the only place that writes the
 //! chain. A block, its certificate and every index go to disk as one
 //! write, and only then does anyone see the new state.
+use crate::modules;
 use crate::shared::Shared;
 use bhram_consensus::wal::WalStore;
 use bhram_consensus::wire::Sealed;
@@ -230,6 +231,7 @@ impl App for NodeApp {
                 .map_err(|e| format!("a final block does not apply: {e}"))?,
         };
         let mut f = record(block, commit, &receipt, &self.ledger, &next);
+        f.index = modules::index(&self.shared.store, block, &next).map_err(|e| e.to_string())?;
         if next.height().is_multiple_of(CHECKPOINT_EVERY) {
             f.checkpoint = Some(next.snapshot());
         }
