@@ -219,6 +219,23 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
     assert!(w.state.bonds[&left].flag.is_some());
 }
 
+/// S5: the money waits for the roots to expire and then for the last note
+/// armed under them. With today's numbers the settlement time alone would
+/// cover it; this holds the rule if they change.
+#[test]
+fn s5_a_leaving_bond_waits_for_roots_and_notes() {
+    let mut w = World::new(14);
+    let a = w.bonded();
+    let id = hash::bond_id(&a.s);
+    let owner = w.state.bonds[&id].owner;
+    w.host.signer = Some(owner);
+    let t0 = w.now;
+    w.state.unbond(&mut w.host, &id, t0).unwrap();
+    let last = t0 + rules::ROOT_LIFE_MS + rules::drain_ms(&rules::Params::V1);
+    assert!(w.state.withdraw(&mut w.host, &id, last).is_err());
+    w.state.withdraw(&mut w.host, &id, last + 1).unwrap();
+}
+
 /// S6: only an owner with a hardware-bound device gets a bond.
 #[test]
 fn s6_no_bond_without_hardware() {
