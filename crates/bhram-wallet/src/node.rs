@@ -5,7 +5,8 @@ use crate::host::{Node, Reply};
 use crate::light::{Blocks, Light};
 use crate::model::*;
 use crate::bhram::Bhram;
-use bhram_core::{Address, Encode, GenesisHash, OwnerCommit, Payload, Tx};
+use bhram_core::{Address, Decode, Encode, GenesisHash, OwnerCommit, Payload, Tx};
+use bhram_ledger::NoteProof;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash }
 #[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64 }
 #[derive(Deserialize)] struct RawJ { raw: String }
 #[derive(Deserialize)] struct BlockJ { raw: String, commit: String }
+#[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
 #[derive(Deserialize)] struct NotesJ { height: u64, notes: Vec<NoteJ>, next: Option<String> }
 #[derive(Deserialize)] struct NoteJ { id: Id, value: Micro, lock: Option<RawJ> }
 #[derive(Deserialize)] struct HistoryJ { items: Vec<ItemJ>, next: Option<String> }
@@ -163,6 +165,36 @@ impl<N: Node> Chain for HttpChain<N> {
             if Some(next) <= after { return Err(bad("an unreadable list of notes")); }
             after = Some(next);
         }
+    }
+
+    async fn prove_notes(&self, trust: &mut String, address: &str, ids: &[Id]) -> Result<Vec<NoteFact>> {
+        let owner = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
+        let mut l = Light::load(self.genesis, trust);
+        let mut roots = BTreeMap::new();
+        let mut out = Vec::new();
+        for id in ids {
+            let p: ProofJ = match self.get(&format!("/v1/note/{id}/proof")).await {
+                Ok(p) => p,
+                // Spent a moment ago, or never there.
+                Err(WalletError::Node { .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            let root = match roots.get(&p.height) {
+                Some(r) => *r,
+                None => {
+                    let r = l.block(self, p.height).await?.header.state_root;
+                    roots.insert(p.height, r);
+                    r
+                }
+            };
+            let Ok(proof) = NoteProof::from_bytes(&unhex(&p.raw)?) else { continue };
+            let Ok(n) = proof.verify(&root) else { continue };
+            if n.id.0 != id.0 || n.owner != owner { continue; }
+            out.push(NoteFact { id: *id, value: n.value.micro(), height: p.height, owner: None, proven: true,
+                lock: n.lock.as_ref().map(|l| hex::encode(l.to_bytes())) });
+        }
+        *trust = l.save();
+        Ok(out)
     }
 
     async fn positions(&self, address: &str) -> Result<Vec<Position>> {

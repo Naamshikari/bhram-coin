@@ -8,6 +8,7 @@ use bhram_core::{Address, Amount, CoreError, Decode, Encode, GenesisHash, Hash32
     Lock, Mnemonic, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, params};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use zeroize::Zeroizing;
 
 /// What one faucet request may take at most.
 pub const FAUCET_MICRO: u64 = 100 * crate::amount::MICRO;
@@ -46,8 +47,26 @@ fn owner(address: &str) -> Result<OwnerCommit> {
 fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
 pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
-    let m = Mnemonic::from_entropy(secret.bytes()).map_err(|_| WalletError::Internal("words"))?;
-    KeyPair::from_mnemonic(&m, "", role, 0).map_err(|_| WalletError::Internal("keys"))
+    let bad = |_| WalletError::Internal("keys");
+    match role {
+        KeyRole::Wallet => KeyPair::from_mnemonic(&mnemonic(secret)?, "", role, 0).map_err(bad),
+        KeyRole::Validator => {
+            let seed = validator_seed(secret)?;
+            KeyPair::from_seed(&seed).map_err(bad)
+        }
+    }
+}
+
+fn mnemonic(secret: &Secret) -> Result<Mnemonic> {
+    Mnemonic::from_entropy(secret.bytes()).map_err(|_| WalletError::Internal("words"))
+}
+
+/// The voting key a node gets, as the 32 bytes `KeyPair::from_seed` takes.
+/// It is a one-way hash: a stolen node can lose the bond, but the words and
+/// the wallet key cannot be worked out from it.
+pub fn validator_seed(secret: &Secret) -> Result<Zeroizing<[u8; 32]>> {
+    let root = mnemonic(secret)?.seed("");
+    Ok(Zeroizing::new(tagged_hash("wallet-validator-seed", &[root.as_slice()])))
 }
 
 pub(crate) fn lock_of(note: &NoteFact) -> Result<Option<Lock>> {
@@ -81,7 +100,7 @@ impl Bhram {
                 refund_to: text(*refund_to), refund_at_ms: *refund_at_ms },
             Lock::MultiKey { threshold, members } => LockView::MultiKey { needed: *threshold,
                 members: members.iter().map(|m| text(*m)).collect() },
-            Lock::Allowance { spender, limit, period_ms, start_ms, revocable, .. } => {
+            Lock::Allowance(bhram_core::Allowance { spender, limit, period_ms, start_ms, revocable, .. }) => {
                 let p = now_ms.checked_sub(*start_ms).and_then(|e| e.checked_div(*period_ms));
                 let next = p.map_or(0, |p| p.saturating_add(1)).saturating_mul(*period_ms).saturating_add(*start_ms);
                 let left = gate_note(note).map(|n| bhram_script::drawable(&n, now_ms).micro()).unwrap_or(0);
@@ -108,9 +127,9 @@ impl Bhram {
                 let members: Vec<OwnerCommit> = list.into_iter().collect();
                 (Lock::multi_key_owner(*needed, &members), Lock::MultiKey { threshold: *needed, members })
             }
-            Template::Allowance { to, limit, period_ms, revocable } => (me, Lock::Allowance { spender: owner(to)?,
-                limit: amount(*limit)?, period_ms: *period_ms, start_ms: now_ms, period: 0, spent: Amount::ZERO,
-                revocable: *revocable }),
+            Template::Allowance { to, limit, period_ms, revocable } => (me, Lock::Allowance(bhram_core::Allowance { spender: owner(to)?,
+                limit: amount(*limit)?, period_ms: *period_ms, start_ms: now_ms, expires_at_ms: None, payees: vec![], period: 0, spent: Amount::ZERO,
+                revocable: *revocable })),
         };
         lock.check(&own).map_err(core)?;
         Ok(TxOut { value: amount(value)?, owner: own, lock: Some(lock) })
@@ -264,13 +283,14 @@ impl Protocol for Bhram {
                 if now_ms < *refund_at_ms { return no("the refund time has not come yet"); }
                 Ok(note.value)
             }
-            (Lock::Allowance { spender, .. }, Unlock::Draw { amount }) => {
+            (Lock::Allowance(bhram_core::Allowance { spender, payees, .. }), Unlock::Draw { amount }) => {
+                if !payees.is_empty() { return no("this allowance can only pay certain people, which this version cannot do"); }
                 if *spender != me { return no("this allowance is for someone else"); }
                 let left = bhram_script::drawable(&gate_note(note)?, now_ms).micro();
                 if *amount == 0 || *amount > left { return no("more than can be taken in this period"); }
                 Ok(*amount)
             }
-            (Lock::Allowance { revocable, .. }, Unlock::Key) => {
+            (Lock::Allowance(bhram_core::Allowance { revocable, .. }), Unlock::Key) => {
                 if holder != me { return no("only the giver can take it back"); }
                 if !revocable { return no("this allowance cannot be taken back"); }
                 Ok(note.value)
@@ -285,7 +305,7 @@ impl Protocol for Bhram {
         match lock {
             Lock::Hashlock { refund_to, .. } => refund_to == me,
             Lock::MultiKey { members, .. } => members.contains(&me),
-            Lock::Allowance { spender, .. } => spender == me,
+            Lock::Allowance(a) => a.spender == me,
             Lock::Timelock { .. } => false,
         }
     }

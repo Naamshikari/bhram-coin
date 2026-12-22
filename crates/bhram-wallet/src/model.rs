@@ -34,7 +34,7 @@ impl<'de> Deserialize<'de> for Id {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// `note` stays on this device; the chain never sees it.
-    Send { to: String, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] note: Option<String> },
+    Send { to: String, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     Stake { #[serde(with = "crate::amount::micro")] amount: u64 },
     Unstake { position: Id },
     /// Put money behind the validator that belongs to these words.
@@ -45,9 +45,9 @@ pub enum Action {
     /// Free test money. Only exists on the test network.
     Faucet { #[serde(with = "crate::amount::micro")] amount: u64 },
     /// Pay into a BHRAM Script template.
-    LockUp { template: Template, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] note: Option<String> },
+    LockUp { template: Template, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     /// Take money out of a template, to yourself or straight to `to`.
-    Release { note: Id, how: Unlock, #[serde(default)] to: Option<String> },
+    Release { note: Id, how: Unlock, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String> },
     /// Join small notes into one.
     Combine {},
     /// Give up on an unfinished payment by spending the same money back to
@@ -62,7 +62,7 @@ pub enum Template {
     Timelock { to: String, unlock_at_ms: u64 },
     /// `to` can take it with the secret behind `hash` (SHA3-256); from
     /// `refund_at_ms` on it goes back to `refund_to` (default: you).
-    Hashlock { to: String, hash: Id, #[serde(default)] refund_to: Option<String>, refund_at_ms: u64 },
+    Hashlock { to: String, hash: Id, #[serde(default, skip_serializing_if = "Option::is_none")] refund_to: Option<String>, refund_at_ms: u64 },
     /// Any `needed` of the members together.
     MultiKey { needed: u8, members: Vec<String> },
     /// `to` may take up to `limit` per period; the rest stays locked.
@@ -103,8 +103,8 @@ pub struct NoteFact {
     /// Address the note belongs to, if that is not this wallet: a shared or
     /// refundable note this wallet has a say in.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub owner: Option<String>,
-    /// False: only the node says so. Epoch rewards appear without a
-    /// transaction, so there is no certified transaction to check.
+    /// True: seen in a certified transaction, or proven against the state
+    /// of a certified block. False: only the node says so; never spent.
     #[serde(default = "yes")] pub proven: bool,
 }
 fn yes() -> bool { true }
@@ -143,7 +143,7 @@ pub struct TxFact {
     #[serde(with = "crate::amount::micro")]
     pub fee: u64,
     /// Counterparty addresses, for display.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub with: Vec<String>,
+    #[serde(default)] pub with: Vec<String>,
 }
 
 /// What a node said to a submitted transaction. None of it is proof.
@@ -203,6 +203,9 @@ pub trait Chain {
     async fn history(&self, trust: &mut String, address: &str, after: u64) -> Result<Vec<TxFact>>;
     /// What the node claims to be unspent. Not proof of anything.
     async fn reported_notes(&self, address: &str) -> Result<Vec<NoteFact>>;
+    /// Those of `ids` that provably belong to `address` and were unspent in
+    /// a certified state. The rest is left out, not judged.
+    async fn prove_notes(&self, trust: &mut String, address: &str, ids: &[Id]) -> Result<Vec<NoteFact>>;
     async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
@@ -353,6 +356,6 @@ impl State {
 
     pub fn free_notes(&self) -> Vec<NoteFact> {
         let reserved = self.reserved();
-        self.notes.values().filter(|n| n.lock.is_none() && n.owner.is_none() && !reserved.contains(&n.id)).cloned().collect()
+        self.notes.values().filter(|n| n.proven && n.lock.is_none() && n.owner.is_none() && !reserved.contains(&n.id)).cloned().collect()
     }
 }

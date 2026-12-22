@@ -137,6 +137,11 @@ impl Chain for ToyChain {
             .chain(self.0.fake.borrow().iter())
             .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
     }
+    async fn prove_notes(&self, _: &mut String, a: &str, ids: &[Id]) -> Result<Vec<NoteFact>> {
+        // Only what the ledger really has can be proven.
+        Ok(self.0.ledger.borrow().coins.iter().filter(|(id, c)| c.owner == a && ids.contains(id))
+            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
+    }
     async fn positions(&self, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
     async fn faucet_turn(&self, _: &str) -> Result<u64> { Ok(0) }
     async fn absent(&self, _: &mut String, id: Id, from: u64, to: u64) -> Result<bool> {
@@ -394,7 +399,9 @@ fn a_node_that_hides_things_cannot_change_an_outcome() {
     w.net.set(Net::HideSpends);
     let _ = block_on(a.sync());
     assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
-    assert_eq!(a.balance().unwrap().available, 50, "the spent note is not offered again");
+    // 50 plus the change of 5, which the state proves although the history
+    // hides where it came from. The spent 100 is not offered again.
+    assert_eq!(a.balance().unwrap().available, 55);
     // Invented income is shown apart and never called available.
     w.net.set(Net::Good);
     w.fake.borrow_mut().insert(Id([5; 32]), Coin { owner: a.info().unwrap().address, value: 1_000_000, height: 1 });
