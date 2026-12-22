@@ -47,12 +47,18 @@ pub enum ModuleId {
     PrivatePool = 1,
     Offline = 2,
     Zones = 3,
+    Programs = 4,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
-        [Self::PrivatePool, Self::Offline, Self::Zones]
-            .into_iter()
-            .find(|m| *m as u8 == n)
+        [
+            Self::PrivatePool,
+            Self::Offline,
+            Self::Zones,
+            Self::Programs,
+        ]
+        .into_iter()
+        .find(|m| *m as u8 == n)
     }
 }
 
@@ -219,6 +225,7 @@ pub struct Cx<'a> {
     pub(crate) mine: ModuleState,
     pub(crate) id: ModuleId,
     pub(crate) signers: Vec<OwnerCommit>,
+    pub(crate) spent: Vec<Note>,
     pub(crate) created: Vec<Note>,
 }
 impl Cx<'_> {
@@ -246,6 +253,10 @@ impl Cx<'_> {
     }
     pub fn signed_by(&self, who: &OwnerCommit) -> bool {
         self.signers.contains(who)
+    }
+    /// The notes this transaction spent; empty outside one.
+    pub fn spent(&self) -> &[Note] {
+        &self.spent
     }
     pub fn bucket(&self) -> u64 {
         self.mine.bucket
@@ -342,6 +353,7 @@ impl fmt::Display for ModuleId {
             Self::PrivatePool => "private pool",
             Self::Offline => "offline cash",
             Self::Zones => "zones",
+            Self::Programs => "programs",
         })
     }
 }
@@ -353,6 +365,7 @@ impl Ledger {
         &mut self,
         id: ModuleId,
         signers: Vec<OwnerCommit>,
+        spent: &[Note],
         f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
     ) -> Result<(R, Vec<Note>)> {
         let mine = self
@@ -364,6 +377,7 @@ impl Ledger {
             mine,
             id,
             signers,
+            spent: spent.to_vec(),
             created: Vec::new(),
         };
         let r = f(&mut cx)?;
@@ -419,7 +433,7 @@ impl Ledger {
         }
         tx.check_signatures()?;
 
-        let (_, created) = self.with_module(id, tx.signer_commits(), |cx| {
+        let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
             cx.mine.bucket = add(cx.mine.bucket, quote.deposit.micro())?;
             module.apply(cx, tx, *kind, body)?;
             cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
@@ -431,7 +445,7 @@ impl Ledger {
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_block(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_block(cx))?;
             notes.extend(made);
         }
         Ok(notes)
@@ -439,7 +453,7 @@ impl Ledger {
     pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_epoch(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_epoch(cx))?;
             notes.extend(made);
         }
         Ok(notes)

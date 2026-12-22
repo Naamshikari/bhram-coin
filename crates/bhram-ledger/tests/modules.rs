@@ -21,6 +21,8 @@ struct Vault {
 const PAY_TWICE: u32 = 1;
 const FORGET: u32 = 2;
 const FAIL_IN_BLOCK: u32 = 3;
+/// Does the expensive work of a deposit, then refuses it.
+const REFUSE: u32 = 4;
 
 struct Rec(OwnerCommit, u64, u64);
 impl Encode for Rec {
@@ -72,6 +74,9 @@ impl Module for Vault {
     }
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         self.proofs.fetch_add(1, Ordering::Relaxed);
+        if self.fault.load(Ordering::Relaxed) == REFUSE && kind == 40 {
+            return Err(Error::Module("no".into()));
+        }
         match kind {
             40 => {
                 let amount = Amount::from_bytes(body)?;
@@ -250,6 +255,40 @@ fn nobody_gets_free_or_unbounded_verification() {
         .collect();
     let (b, refused) = c.build(MIN_BLOCK_MS, &four);
     assert_eq!((b.unwrap().txs.len(), refused.len()), (3, 0));
+}
+
+#[test]
+fn refused_work_cannot_stall_a_proposer() {
+    let (mut c, v) = chain();
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 9);
+    c.fund(&b, 1);
+    let val = key(1, 3);
+    // Two different blocks of one height, signed by validator 3.
+    let double = c.double(&val, c.ledger.height());
+    let mut txs: Vec<Tx> = c.ledger.notes_of(&a.commit())[..8]
+        .iter()
+        .map(|n| {
+            let left = n.value.micro() - 10_000 - MIN_FEE_MICRO;
+            c.signed(
+                module(40, amt(10_000).to_bytes()),
+                vec![n.id],
+                vec![(a.commit(), left)],
+                MIN_FEE_MICRO,
+                &[&a],
+            )
+        })
+        .collect();
+    let payment = c.pay(&b, &a, 5);
+    txs.extend([payment.clone(), double.clone()]);
+    v.fault.store(REFUSE, Ordering::Relaxed);
+    let done = v.proofs.load(Ordering::Relaxed);
+    let (block, refused) = c.build(MIN_BLOCK_MS, &txs);
+    // 100 units each: the fourth passes the limit of 300, the other
+    // four are not tried and stay in the pool.
+    assert_eq!(v.proofs.load(Ordering::Relaxed) - done, 4);
+    assert_eq!(refused.len(), 4);
+    assert_eq!(block.unwrap().txs, vec![payment, double]);
 }
 
 #[test]
