@@ -17,18 +17,18 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 ## Workers
 | Part | Branches | id |
 |---|---|---|
-| Chain (core, ledger, consensus, zones) | core, ledger | affc70449b9ce1e9e |
-| Node, network, API | nodes | a31f54a2cfb4730d6 |
-| Wallet, CLI | money | a09aae71d2539d4f0 |
-| Desktop, installers, workflows | desktop | a3b738a03864a1d3e |
-| Private pool, compression | private, fold | ab405dc00f4fb2696 |
-| Offline, self-naming, island | offline, selfname, island | ac14c831e7c2039f4 |
-| Language | lang | a472fe06694c37d19 |
-| Design, public site | design | ae634d6bdff417646 |
-| Web wallet, phone apps | web | ad9d0f1154c5402f4 |
-| Tor, Nym | privnet | a023fa3699e51f317 |
-| Online invention | beyond | a764d5b707571ec89 |
-| Offline invention | beyond-offline | abb4276e57e582cb4 |
-| Root cause of the vote problem | root-cause | `a602326cffebb8a87` |
-| Second proof verifier (never shows it private/fold code) | verify2 | `ade5a9ec54970d678` |
-| Desktop interface design | gui | `a2c5e32b47c3acae3` |
+| Chain (core, ledger, consensus, zones) | core, ledger | ae083375ee7f7d941 |
+| Node, network, API | nodes | ae7c36d7ad1464300 |
+| Wallet, CLI | money | a2f53c33df1f8c551 |
+| Desktop, installers, workflows | desktop | ab88106711329b5d8 |
+| Private pool, compression | private, fold | a08e2fd911a9b232b |
+| Offline, self-naming, island | offline, selfname, island | a196d1b8e897cd9b5 |
+| Language | lang | a484566c0fb7e8461 |
+| Design, public site | design | acf31021253376099 |
+| Web wallet, phone apps | web | a50c7511bb02047c6 |
+| Tor, Nym | privnet | a1ed4274c8c6a3572 |
+| Online invention | beyond | a1c1f2f315b5cd88c |
+| Offline invention | beyond-offline | a9f03bf6414f6b7ff |
+| Root cause of the vote problem | root-cause | `ad3d283ae75194366` |
+| Second proof verifier (never shows it private/fold code) | verify2 | `a122f57c0d86a02bc` |
+| Desktop interface design | gui | `ab4371caf5b199185` |
