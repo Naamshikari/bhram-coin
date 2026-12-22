@@ -240,6 +240,10 @@ struct Shared {
 #[derive(Clone)]
 pub struct Network(Arc<Shared>);
 
+/// The public name that belongs to a node's secret.
+pub fn peer_id(secret: &[u8; 32]) -> PeerId {
+    iroh::SecretKey::from_bytes(secret).public()
+}
 fn cap(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN)
 }
@@ -385,6 +389,16 @@ impl Network {
     }
     pub fn broadcast_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
         self.0.spread(Kind::Consensus, msg, None)
+    }
+    /// To one peer only.
+    pub fn send_consensus(&self, to: PeerId, msg: &[u8]) -> Result<(), NetError> {
+        let frame = wire::frame(Kind::Consensus, msg).ok_or(NetError::TooLarge)?;
+        let s = self.0.lock();
+        let p = s.peers.get(&to).ok_or(NetError::NotConnected)?;
+        p.consensus.try_send(frame).map_err(|_| {
+            self.0.dropped.fetch_add(1, Ordering::Relaxed);
+            NetError::Timeout
+        })
     }
     /// Say again what may have been lost, ignoring what peers were sent
     /// before. The caller decides how often.
