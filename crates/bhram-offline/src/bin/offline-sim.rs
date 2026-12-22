@@ -9,20 +9,11 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bhram_core::params::MICRO_PER_BHRAM;
-use bhram_offline::module;
 use bhram_offline::params::{Decay, Params, MAX_LEAVES};
 use bhram_offline::testbed::*;
-use bhram_offline::{LotKind, Tier};
+use bhram_offline::Tier;
 
 const KS: [u64; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 50, 100, 200, 500, 750, 1000];
-
-/// Outcome in micro-BHRAM.
-#[derive(Clone, Copy)]
-struct Outcome {
-    gang: i128,
-    /// What the real victims are still missing, together.
-    victims_lost: i128,
-}
 
 /// The gang's gain with `k` real victims and `s` own names, by formula.
 /// `s = None`: as many names as it takes to get all compensation.
@@ -53,53 +44,6 @@ fn formula(p: &Params, tier: Tier, value: u64, k: u64, s: Option<u64>) -> Outcom
     Outcome {
         gang: k * v + own - v - bond,
         victims_lost: k * v - real,
-    }
-}
-
-/// The same on the ledger. `late` of the real victims come online only
-/// after the payout.
-fn ledger(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outcome {
-    let mut w = World::new(*p);
-    let thief = Phone::new(1, tier == Tier::Chip);
-    let v = bhram_core::Amount::from_micro(value).unwrap();
-    let bond = v.mul_div(p.tier(tier).bond_ratio, 1).unwrap();
-    w.join(&thief, bond);
-    w.fund(&thief.owner, v);
-    w.wait(p.wallet_age_ms);
-    let start = w.host.total();
-    let note = w.issue(&thief, LotKind::Note, v, 1).unwrap();
-    let from = chain_of(&note, &[], &[]);
-    let name =
-        |i: u64| bhram_core::OwnerCommit(bhram_core::hash::tagged_hash("sim", &[&i.to_le_bytes()]));
-    let now = w.host.time_ms;
-    let give = |w: &mut World, i: u64| {
-        let hop = steal_sign(&thief, &from, &note, &note, 1, name(i), i, now);
-        w.redeem(&note.id, &[hop], None).is_ok()
-    };
-    // The gang is online first.
-    for i in 0..s {
-        give(&mut w, 1_000_000 + i);
-    }
-    for i in 0..k - late {
-        give(&mut w, i);
-    }
-    w.wait(7 * HOUR);
-    for i in k - late..k {
-        give(&mut w, i);
-    }
-    w.wait(72 * HOUR);
-    assert_eq!(w.host.total(), start, "money appeared or vanished");
-    let got = |i| i128::from(w.balance(&name(i)));
-    let free = module::account(&w.host, &thief.owner)
-        .unwrap()
-        .unwrap()
-        .free;
-    let own: i128 = (0..s).map(|i| got(1_000_000 + i)).sum();
-    let real: i128 = (0..k).map(got).sum();
-    let goods = i128::from(k) * i128::from(value);
-    Outcome {
-        gang: goods + own + i128::from(free.micro()) - i128::from((value) + bond.micro()),
-        victims_lost: goods - real,
     }
 }
 
@@ -150,7 +94,7 @@ fn copies(p: &Params) {
             (1000, 0),
             (20, 1000),
         ] {
-            let real = ledger(p, tier, v, k, s, 0);
+            let real = gang(p, tier, v, k, s, 0);
             // The ledger keeps at most MAX_LEAVES claims.
             let seen = (k + s).min(u64::from(MAX_LEAVES));
             let f = formula(p, tier, v, seen - s, Some(s));
@@ -322,7 +266,7 @@ fn main() {
     for tier in [Tier::Chip, Tier::Plain] {
         let v = p.tier(tier).limit;
         for s in [2u64, 10, 200] {
-            let r = ledger(&p, tier, v, 0, s, 0);
+            let r = gang(&p, tier, v, 0, s, 0);
             println!(
                 "  farming compensation, {tier:?}, {s} own names, nobody real: {}",
                 show(r.gang)
@@ -346,7 +290,7 @@ fn main() {
         "    if the pool made everybody whole instead, {harmed} own names would take {} per chip note",
         show(harmed * i128::from(p.chip.limit) - whole)
     );
-    let late = ledger(&p, Tier::Chip, p.chip.limit, 3, 0, 1);
+    let late = gang(&p, Tier::Chip, p.chip.limit, 3, 0, 1);
     println!("  late victims: 3 copies, one comes online after the payout and gets nothing;");
     println!(
         "    victims miss {} together (on time: {})",

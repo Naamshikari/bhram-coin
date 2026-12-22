@@ -9,8 +9,8 @@ use crate::outside::{outside_day, Source, Tally};
 use crate::params::*;
 use crate::recovery::RecoveryRecord;
 use crate::table::Table;
-use crate::validators::{Member, ValidatorSet};
-use bhram_core::chain::CHAIN_LEN;
+use crate::validators::ValidatorSet;
+use bhram_core::chain::{CHAIN_LEN, CHAIN_MAX_GAP};
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root};
@@ -50,6 +50,7 @@ pub(crate) struct Unbonding {
     pub id: Hash32,
     pub amount: u64,
     pub ready_epoch: u64,
+    pub ready_ms: u64,
 }
 
 /// A registered leader chain and how far it has been shown.
@@ -71,6 +72,12 @@ impl Leads {
     pub fn leads(&self, height: u64, epoch: u64) -> bool {
         epoch >= self.from_epoch && self.chain.position(height).is_some()
     }
+    /// Hashes between the last element shown and the one for `height`;
+    /// `None` if that one is not new.
+    pub fn gap(&self, height: u64) -> Option<u32> {
+        let p = self.chain.position(height)?;
+        p.checked_sub(self.known.position).filter(|g| *g > 0)
+    }
 }
 impl Encode for Leads {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -90,6 +97,13 @@ impl Decode for Leads {
     }
 }
 impl Validator {
+    /// The chain that counts at `height`, and whether it is the next one.
+    pub fn leads_at(&self, height: u64, epoch: u64) -> Option<(&Leads, bool)> {
+        let now = [(Some(&self.chain), false), (self.next_chain.as_ref(), true)];
+        now.into_iter()
+            .filter_map(|(c, next)| Some((c?, next)))
+            .find(|(c, _)| c.leads(height, epoch))
+    }
     pub fn chain_at(&self, height: u64, epoch: u64) -> bool {
         self.chain.leads(height, epoch) || self.next_chain.is_some_and(|c| c.leads(height, epoch))
     }
@@ -117,8 +131,8 @@ pub(crate) struct Validator {
     /// Earlier keys and the last height each was used at.
     pub old_keys: Vec<(u64, PublicKeys)>,
     pub bond: u64,
-    /// The bond when the running epoch began: what the next draw goes
-    /// by, so nobody can shift it after the randomness starts to show.
+    /// The weight it was due when the running epoch began: what the next
+    /// draw goes by, so nobody can shift it once the randomness shows.
     pub settled: u64,
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
@@ -137,8 +151,8 @@ pub(crate) struct Stake {
     pub amount: u64,
     /// First epoch it can answer for.
     pub from_epoch: u64,
-    /// Set once the owner asked for it back.
-    pub ready_epoch: Option<u64>,
+    /// Epoch and time, set once the owner asked for it back.
+    pub ready: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,6 +166,8 @@ pub(crate) struct FaucetUse {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
     pub issued: u64,
+    /// Issued by the emission alone, without test coins.
+    pub minted: u64,
     pub burned: u64,
     pub insurance: u64,
     pub fees: u64,
@@ -194,6 +210,12 @@ pub struct Ledger {
     pub(crate) epoch: u64,
     pub(crate) epoch_ends_ms: u64,
     pub(crate) epoch_first: u64,
+    pub(crate) epoch_opened_ms: u64,
+    /// The minimum bond of this epoch, the one before it was raised, and
+    /// when that was.
+    pub(crate) min_bond: u64,
+    pub(crate) old_min_bond: u64,
+    pub(crate) raised_ms: u64,
     /// Challenge seed: the id of the block that opened this epoch.
     /// Unknown inside that block itself.
     pub(crate) seed: Option<BlockHash>,
@@ -285,6 +307,8 @@ pub struct Receipt {
 pub struct Supply {
     pub cap: u64,
     pub issued: u64,
+    /// Of that by the emission, not by the test faucet.
+    pub minted: u64,
     pub burned: u64,
     /// Not issued yet.
     pub remaining: u64,
@@ -312,8 +336,16 @@ pub struct ValidatorInfo {
     pub banned: bool,
     /// The leader chain in use or, before that, the first one.
     pub chain: LeaderChain,
-    /// (id, amount, epoch from which it can be withdrawn)
-    pub unbonding: Vec<(Hash32, u64, u64)>,
+    pub unbonding: Vec<ReleaseInfo>,
+}
+
+/// Part of a bond on its way out. It can leave once both have passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub id: Hash32,
+    pub amount: u64,
+    pub ready_epoch: u64,
+    pub ready_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +354,8 @@ pub struct StakeInfo {
     pub owner: OwnerCommit,
     pub amount: u64,
     pub from_epoch: u64,
-    pub ready_epoch: Option<u64>,
+    /// Epoch and time from which it can be withdrawn.
+    pub ready: Option<(u64, u64)>,
     pub answered: bool,
 }
 
@@ -345,7 +378,6 @@ impl Ledger {
         let running = check_modules(g, modules)?;
         let mut validators = Table::new();
         let mut key_owner = Table::new();
-        let mut members = Vec::new();
         for v in &g.validators {
             let id = v.keys.commit();
             validators.insert(
@@ -367,15 +399,10 @@ impl Ledger {
                 },
             );
             key_owner.insert(v.keys.commit(), id);
-            members.push(Member {
-                id,
-                keys: v.keys.clone(),
-                weight: MIN_BOND,
-            });
         }
         let genesis_hash = g.hash();
-        let mix = Hash32(tagged_hash("beacon-start", &[&genesis_hash.0]));
-        let set = Arc::new(ValidatorSet::new(members, mix)?);
+        let set = Arc::new(g.first_set()?);
+        let mix = *set.seed();
         let mut l = Self {
             genesis: Arc::new(g.clone()),
             genesis_hash,
@@ -385,6 +412,10 @@ impl Ledger {
             epoch: 0,
             epoch_ends_ms: add(g.time_ms, g.epoch_ms)?,
             epoch_first: 1,
+            epoch_opened_ms: g.time_ms,
+            min_bond: min_bond(0),
+            old_min_bond: 0,
+            raised_ms: 0,
             seed: None,
             totals: Totals::default(),
             notes: Table::new(),
@@ -464,6 +495,7 @@ impl Ledger {
         Supply {
             cap: SUPPLY_CAP_MICRO,
             issued: t.issued,
+            minted: self.totals.minted,
             burned: t.burned,
             remaining: SUPPLY_CAP_MICRO.saturating_sub(t.issued),
             in_notes: t.notes,
@@ -505,7 +537,12 @@ impl Ledger {
                 unbonding: v
                     .unbonding
                     .iter()
-                    .map(|u| (u.id, u.amount, u.ready_epoch))
+                    .map(|u| ReleaseInfo {
+                        id: u.id,
+                        amount: u.amount,
+                        ready_epoch: u.ready_epoch,
+                        ready_ms: u.ready_ms,
+                    })
                     .collect(),
             })
             .collect()
@@ -518,7 +555,7 @@ impl Ledger {
                 owner: s.owner,
                 amount: s.amount,
                 from_epoch: s.from_epoch,
-                ready_epoch: s.ready_epoch,
+                ready: s.ready,
                 answered: self.answered.contains(id),
             })
             .collect()
@@ -531,7 +568,7 @@ impl Ledger {
     /// nothing to answer (not active yet, leaving, or no closed epoch).
     pub fn challenge(&self, stake: &Hash32) -> Option<Challenge> {
         let s = self.stakes.get(stake)?;
-        if s.from_epoch > self.epoch || s.ready_epoch.is_some() {
+        if s.from_epoch > self.epoch || s.ready.is_some() {
             return None;
         }
         // Between blocks the seed may still be the current tip.
@@ -949,12 +986,25 @@ impl Ledger {
     pub fn leader_chain(&self, key: &OwnerCommit) -> Option<LeaderChain> {
         let height = self.height.checked_add(1)?;
         let v = self.validators.get(self.key_owner.get(key)?)?;
-        let next = v.next_chain.as_ref();
-        [Some(&v.chain), next]
-            .into_iter()
-            .flatten()
-            .find(|c| c.leads(height, self.epoch))
-            .map(|c| c.chain)
+        let (c, _) = v.leads_at(height, self.epoch)?;
+        // Too long silent: no block of its own until it caught up.
+        c.gap(height)
+            .is_some_and(|g| g <= CHAIN_MAX_GAP)
+            .then_some(c.chain)
+    }
+
+    /// The chain and height a validator should show an element for now
+    /// (`Payload::ChainCatchUp`), before the gap since its last one grows
+    /// too large to check. `None` while there is no need.
+    pub fn catch_up_due(&self, key: &OwnerCommit) -> Option<(LeaderChain, u64)> {
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let (c, _) = v.leads_at(self.height, self.epoch)?;
+        let gap = c.gap(self.height)?;
+        if v.banned || gap <= CHAIN_MAX_GAP / 2 {
+            return None;
+        }
+        let too_far = gap.saturating_sub(CHAIN_MAX_GAP);
+        Some((c.chain, self.height.checked_sub(u64::from(too_far))?))
     }
 
     /// The chain a validator should register now: number and first
@@ -969,6 +1019,11 @@ impl Ledger {
         }
         let first = v.chain.chain.last_height().checked_add(1)?.max(soon);
         Some((v.chain.chain.number.checked_add(1)?, first))
+    }
+
+    /// The least a new validator must bond now.
+    pub fn min_bond(&self) -> u64 {
+        self.min_bond.max(START_BOND)
     }
 
     /// First height a double vote is still punished for. Full commits
@@ -1026,6 +1081,10 @@ impl Ledger {
         self.epoch.encode(o);
         self.epoch_ends_ms.encode(o);
         self.epoch_first.encode(o);
+        self.epoch_opened_ms.encode(o);
+        self.min_bond.encode(o);
+        self.old_min_bond.encode(o);
+        self.raised_ms.encode(o);
         put_option(o, &self.seed);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);
@@ -1113,15 +1172,17 @@ impl Encode for Unbonding {
         self.id.encode(o);
         self.amount.encode(o);
         self.ready_epoch.encode(o);
+        self.ready_ms.encode(o);
     }
 }
 impl Decode for Unbonding {
-    const MAX_BYTES: usize = 48;
+    const MAX_BYTES: usize = 56;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             id: Decode::decode(r)?,
             amount: r.u64()?,
             ready_epoch: r.u64()?,
+            ready_ms: r.u64()?,
         })
     }
 }
@@ -1130,17 +1191,22 @@ impl Encode for Stake {
         self.owner.encode(o);
         self.amount.encode(o);
         self.from_epoch.encode(o);
-        put_option(o, &self.ready_epoch);
+        put_option(o, &self.ready.map(|x| x.0));
+        put_option(o, &self.ready.map(|x| x.1));
     }
 }
 impl Decode for Stake {
-    const MAX_BYTES: usize = 64;
+    const MAX_BYTES: usize = 72;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             owner: Decode::decode(r)?,
             amount: r.u64()?,
             from_epoch: r.u64()?,
-            ready_epoch: r.option()?,
+            ready: match (r.option()?, r.option()?) {
+                (Some(epoch), Some(ms)) => Some((epoch, ms)),
+                (None, None) => None,
+                _ => return Err(CoreError::Invalid("release")),
+            },
         })
     }
 }
@@ -1163,6 +1229,7 @@ impl Encode for Totals {
     fn encode(&self, o: &mut Vec<u8>) {
         for n in [
             self.issued,
+            self.minted,
             self.burned,
             self.insurance,
             self.fees,
@@ -1176,10 +1243,11 @@ impl Encode for Totals {
     }
 }
 impl Decode for Totals {
-    const MAX_BYTES: usize = 72;
+    const MAX_BYTES: usize = 80;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             issued: r.u64()?,
+            minted: r.u64()?,
             burned: r.u64()?,
             insurance: r.u64()?,
             fees: r.u64()?,

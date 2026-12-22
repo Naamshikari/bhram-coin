@@ -159,6 +159,14 @@ impl Chain {
         let zone = self.genesis.zone.is_some();
         *secret(k, 1 + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
     }
+    /// Six-hour steps until what was asked for by now may leave.
+    pub fn until_released(&mut self) {
+        let epoch = self.ledger.epoch() + UNBONDING_EPOCHS;
+        let ms = self.ledger.time_ms() + unbonding_ms(self.genesis.epoch_ms);
+        while self.ledger.epoch() < epoch || self.ledger.time_ms() < ms {
+            self.block(DAY_MS / 4, &[]);
+        }
+    }
     pub fn seated(&self, k: &KeyPair) -> bool {
         let set = self.ledger.validators_at(self.ledger.height() + 1).unwrap();
         set.get(&k.commit()).is_some()
