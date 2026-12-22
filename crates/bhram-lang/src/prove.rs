@@ -683,8 +683,7 @@ impl Prover<'_> {
                         None => v,
                         Some(old) => either(&c, &v, &old),
                     });
-                    for r in p.reads.iter().skip(path.reads.len()) {
-                        let _ = r;
+                    if p.reads.len() > path.reads.len() {
                         return gap("map inside an expression call");
                     }
                 }

@@ -5,7 +5,8 @@ use crate::params::{KEEPERS, QUORUM};
 use bhram_core::encoding::{put_bytes, put_list, Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
-    Amount, CoreError, GenesisHash, Hash32, HybridSig, KeyPair, KeyRole, OwnerCommit, PublicKeys, SigPurpose,
+    Amount, CoreError, GenesisHash, Hash32, HybridSig, KeyPair, KeyRole, OwnerCommit, PublicKeys,
+    SigPurpose,
 };
 
 type Decoded<T> = core::result::Result<T, CoreError>;

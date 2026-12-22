@@ -32,11 +32,21 @@ fn call(c: &Chain, from: &KeyPair, call: &Call, put: u64, take: u64, also: &[&Ke
     )
 }
 
-#[test]
-fn a_note_and_a_copy_on_the_real_ledger() {
+/// A chain on which a wallet, open for seven days, made a note of 25 in the
+/// newest block. The validators agreed on the emergency lock for `lock_at`,
+/// if given.
+struct Issued {
+    c: Chain,
+    wallet: Arc<KeyPair>,
+    phone: Arc<KeyPair>,
+    helper: Arc<KeyPair>,
+    lot: Lot,
+}
+fn issued(lock_at: Option<u64>) -> Issued {
     let mut c = Chain::new(4, 24 * HOUR);
     c.genesis.modules = vec![ModuleVersion::of(&Offline::default())];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::default())]).unwrap();
+    let (wallet, phone, helper) = (key(3, 1), key(6, 1), key(3, 9));
     // A node with other chip settings is on another chain.
     let other = attest::ChipSettings {
         apple: Some(attest::apple::AppleApp {
@@ -46,10 +56,6 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         android: None,
     };
     assert!(Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::new(other))]).is_err());
-    let net = c.net();
-    let (wallet, phone) = (key(3, 1), key(6, 1));
-    let (b, d) = (key(6, 2), key(6, 3));
-    let helper = key(3, 9);
     c.fund(&wallet, 3);
     c.fund(&helper, 1);
     let me = wallet.commit();
@@ -74,6 +80,24 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     };
     let young = call(&c, &wallet, &issue, bhram(25).micro(), 0, &[]);
     assert!(c.why(&young).to_string().contains("7 days"));
+    if let Some(at_ms) = lock_at {
+        while c.ledger.time_ms() < at_ms - 30 * HOUR {
+            c.block(HOUR, &[]);
+        }
+        // Three of four are enough; a fourth would come too late.
+        let votes: Vec<Tx> = (0..3)
+            .map(|i| {
+                let v = key(1, i);
+                let p = Payload::EmergencyVote {
+                    validator: v.commit(),
+                    at_ms,
+                };
+                c.signed(p, vec![], vec![], 0, &[&v])
+            })
+            .collect();
+        c.block(2_000, &votes);
+        assert_eq!(c.ledger.emergency().lock.locks_at_ms, Some(at_ms));
+    }
     while c.ledger.time_ms() < T0 + 169 * HOUR {
         c.block(HOUR, &[]);
     }
@@ -81,8 +105,6 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         2_000,
         &[call(&c, &wallet, &issue, bhram(25).micro(), 0, &[])],
     );
-
-    // The certificate the phone takes along.
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
     let lot = store
         .iter()
@@ -92,6 +114,92 @@ fn a_note_and_a_copy_on_the_real_ledger() {
                 .filter(|l| module::lot_key(&l.id) == *k)
         })
         .unwrap();
+    Issued {
+        c,
+        wallet,
+        phone,
+        helper,
+        lot,
+    }
+}
+fn sum_of(c: &Chain, who: &OwnerCommit) -> u64 {
+    let notes = c.ledger.notes_of(who);
+    notes.iter().map(|n| n.value.micro()).sum()
+}
+
+/// Under the emergency lock no hop can be settled, because anybody might
+/// have forged it. When the note's time is over, value and bond go back to
+/// the offline account of the wallet that made it, and stay there.
+#[test]
+fn the_emergency_lock_stops_claims_and_the_value_stays() {
+    let at_ms = T0 + 170 * HOUR;
+    let Issued {
+        mut c,
+        wallet,
+        phone,
+        helper,
+        lot,
+    } = issued(Some(at_ms));
+    let (net, me, shop) = (c.net(), wallet.commit(), key(6, 2));
+    let start = verify_chain(&Params::V1, &net, &lot, &[], |_| None).unwrap();
+    let payer = testbed::Phone {
+        owner: me,
+        key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
+        chip: None,
+    };
+    let hop = steal_sign(
+        &payer,
+        &start,
+        &lot,
+        &lot,
+        1,
+        shop.commit(),
+        1,
+        c.ledger.time_ms(),
+    )
+    .hop;
+    let hop = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    let redeem = Call::Redeem {
+        note: lot.id,
+        hops: vec![hop],
+        claim: None,
+    };
+    let claim = call(&c, &helper, &redeem, 0, 0, &[]);
+    c.ledger.check_tx(&claim).unwrap();
+    while c.ledger.time_ms() < at_ms {
+        c.block(HOUR / 2, &[]);
+    }
+    assert!(c.ledger.locked());
+    assert!(c.why(&claim).to_string().contains("only backup keys"));
+    for _ in 0..48 {
+        c.block(HOUR, &[]);
+    }
+    assert_eq!(sum_of(&c, &shop.commit()), 0);
+    let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
+    let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
+    assert_eq!(account.free, bhram(125 + 25));
+    let out = Call::Withdraw {
+        owner: me,
+        amount: account.free,
+    };
+    let out = call(&c, &wallet, &out, 0, account.free.micro(), &[]);
+    assert!(c.why(&out).to_string().contains("only backup keys"));
+    c.ledger.audit().unwrap();
+}
+
+#[test]
+fn a_note_and_a_copy_on_the_real_ledger() {
+    let Issued {
+        mut c,
+        wallet,
+        phone,
+        helper,
+        lot,
+    } = issued(None);
+    let (net, me) = (c.net(), wallet.commit());
+    let (b, d) = (key(6, 2), key(6, 3));
+
+    // The certificate the phone takes along.
     let (block, commit) = c.blocks.last().unwrap();
     let cert = Certificate {
         header: block.header.clone(),
@@ -185,7 +293,10 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         steal_sign(&thief, &start, &lot, &lot, 1, d.commit(), 2, now).hop,
         &phone,
     );
-    let at = verify_chain(&Params::V1, &net, &lot, &[to_b.clone()], |_| None).unwrap();
+    let at = verify_chain(&Params::V1, &net, &lot, std::slice::from_ref(&to_b), |_| {
+        None
+    })
+    .unwrap();
     let payout = key(3, 2).commit();
     let bp = testbed::Phone {
         owner: payout,
@@ -217,7 +328,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         &[],
     );
     let before = c.ledger.supply();
-    c.block(2_000, &[free.clone()]);
+    c.block(2_000, std::slice::from_ref(&free));
     assert!(c.why(&free).to_string().contains("known"));
     let after = c.ledger.supply();
     assert_eq!(
@@ -237,15 +348,8 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     for _ in 0..8 {
         c.block(HOUR, &[]);
     }
-    let got = |o: &OwnerCommit| {
-        c.ledger
-            .notes_of(o)
-            .iter()
-            .map(|n| n.value.micro())
-            .sum::<u64>()
-    };
-    assert_eq!(got(&payout), bhram(25).micro());
-    assert_eq!(got(&d.commit()), bhram(25).micro());
+    assert_eq!(sum_of(&c, &payout), bhram(25).micro());
+    assert_eq!(sum_of(&c, &d.commit()), bhram(25).micro());
 }
 /// A real recovery with the backup key, while a note is out.
 #[test]

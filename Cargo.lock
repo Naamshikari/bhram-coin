@@ -690,6 +690,7 @@ dependencies = [
  "argon2 0.5.3",
  "bhram-consensus",
  "bhram-core",
+ "bhram-island",
  "bhram-ledger",
  "bhram-net",
  "bhram-offline",

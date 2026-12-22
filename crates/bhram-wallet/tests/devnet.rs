@@ -921,6 +921,7 @@ fn a_device_never_signs_a_note_away_twice() {
     d.0.borrow_mut().down = false;
     assert!(matches!(block_on(a.prepare(Action::OfflineMake { amount: 7 * B })), Err(WalletError::NotAllowed(_))));
     sync(&mut a);
+    assert_eq!(block_on(a.resend(true)).unwrap(), 1);
     d.mine();
     sync(&mut a);
     act(&mut a, &d, Action::OfflineDeposit { amount: 50 * B });
@@ -1043,7 +1044,7 @@ fn five_neighbours_finish_a_payment_without_internet() {
     let s = heard(block_on(b.island_receive(&m)).unwrap().0);
     assert_eq!((s.id, s.state, s.votes), (early.id, SaleState::Waiting, 0));
     assert!(block_on(b.island_accept(s.id)).is_err(), "no bond stands behind it");
-    let before = k[1].storage().files.borrow().clone();
+    let before = k[1].storage().files.borrow()[&Slot::Keeper].clone();
     for (i, w) in k.iter_mut().take(5).enumerate() {
         // The till is closed and opened again in the middle.
         if i == 3 { b.lock(); block_on(b.open(PW)).unwrap(); }
@@ -1057,11 +1058,11 @@ fn five_neighbours_finish_a_payment_without_internet() {
     // An older copy of a keeper's file is never used again.
     let short = block_on(b.island_round(early.id)).unwrap().short;
     k[1].lock();
-    let now = std::mem::replace(&mut *k[1].storage().files.borrow_mut(), before);
+    let now = k[1].storage().files.borrow_mut().insert(Slot::Keeper, before).unwrap();
     block_on(k[1].open(PW)).unwrap();
     assert!(block_on(k[1].island_receive(&short)).is_err());
     k[1].lock();
-    *k[1].storage().files.borrow_mut() = now;
+    k[1].storage().files.borrow_mut().insert(Slot::Keeper, now);
     block_on(k[1].open(PW)).unwrap();
     assert!(matches!(block_on(k[1].island_receive(&short)).unwrap().0, Heard::Voted { .. }));
 
@@ -1078,9 +1079,9 @@ fn five_neighbours_finish_a_payment_without_internet() {
 
     // The second note is never paid and comes back by itself.
     let left = truth(&d, &aa);
-    d.mine_after(11 * HOUR);
-    for _ in 0..40 { d.mine_after(3 * HOUR); }
-    for _ in 0..500 { d.mine_after(9 * 60_000); if truth(&d, &aa) != left { break; } }
+    // Longer gaps between blocks count as a halt of the chain and move
+    // the note's end, so this takes many blocks.
+    for _ in 0..600 { d.mine_after(9 * 60_000); if truth(&d, &aa) != left { break; } }
     assert_eq!(truth(&d, &aa), left + 12 * B + 12_000);
     assert_eq!(sync(&mut a).island_error, None);
     assert_eq!(block_on(a.island_notes()).unwrap().iter().find(|x| x.id == n[1].id).unwrap().state, NoteState::Closed);

@@ -287,7 +287,6 @@ impl Desk {
 
     pub fn looked(&self) -> u64 { self.data.looked }
     pub fn looked_up_to(&mut self, n: u64) { self.data.looked = self.data.looked.max(n); }
-    pub fn last_set(&self) -> Option<&str> { self.data.sets.last().map(String::as_str) }
     /// Notes whose proof is missing or signed by validators who may have
     /// left since: a payee who synced later would not know them.
     pub fn old_proofs(&self, set: &ValidatorSet) -> Vec<Id> {
