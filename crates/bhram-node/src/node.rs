@@ -1,9 +1,10 @@
 //! Puts the parts together and runs them until told to stop.
-use crate::api::NodeApi;
+use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
 use crate::core::{voter_id, Core};
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
+use bhram_core::params::HEARTBEAT_MS;
 use bhram_core::{Decode, Encode, KeyPair};
 use bhram_ledger::Genesis;
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
@@ -236,6 +237,14 @@ async fn housekeeping(
         for e in waiting.iter().filter(|e| !e.quiet).take(200) {
             let _ = net.repeat_tx(&e.raw);
         }
+        // Every minute brings a block, payments or not. If none comes,
+        // the peers we have may be hiding it.
+        let ledger = shared.ledger();
+        let last = ledger.time_ms().max(shared.genesis.time_ms);
+        if now_ms().saturating_sub(last) > HEARTBEAT_MS.saturating_mul(3) {
+            net.look_around();
+        }
+        drop(ledger);
         if keep > 0 && tick.is_multiple_of(30) {
             let shared = shared.clone();
             let _ = tokio::task::spawn_blocking(move || {

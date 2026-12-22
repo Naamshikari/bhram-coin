@@ -218,7 +218,7 @@ impl Api for NodeApi {
 
     fn block(&self, height: u64) -> ApiResult<bhram_rpc::Block> {
         let (b, stored) = self.block_at(height)?;
-        let c = Commit::from_bytes(&stored.commit).map_err(broken)?;
+        let c = stored.commit.as_ref().map(|c| Commit::from_bytes(c)).transpose().map_err(broken)?;
         Ok(bhram_rpc::Block {
             height,
             hash: b.hash().to_string(),
@@ -236,10 +236,10 @@ impl Api for NodeApi {
                     amount_out: sum(t.output_notes().iter()),
                 })
                 .collect(),
-            signers: c.sigs.iter().map(|s| s.validator.to_string()).collect(),
-            round: c.round,
+            signers: c.iter().flat_map(|c| &c.sigs).map(|s| s.validator.to_string()).collect(),
+            round: c.as_ref().map_or(0, |c| c.round),
             raw: hex::encode(&stored.block),
-            commit: hex::encode(&stored.commit),
+            commit: stored.commit.map(hex::encode),
         })
     }
 
@@ -516,6 +516,43 @@ impl Api for NodeApi {
             })
             .collect();
         Ok(OfflineFlags { flags, next })
+    }
+
+    fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
+        let s = &self.0.store;
+        let prefix = modules::FEED_PREFIX;
+        let rows = s
+            .index_after(prefix, Some(&after.to_be_bytes()), limit)
+            .map_err(broken)?;
+        let last = s.index_last(prefix, 1).map_err(broken)?;
+        let count = match last.first() {
+            None => 0,
+            Some((k, _)) => k
+                .as_slice()
+                .try_into()
+                .map(u64::from_be_bytes)
+                .map_err(|_| broken("a damaged key in the private feed"))?,
+        };
+        let items = rows
+            .iter()
+            .map(|(_, v)| {
+                let e = modules::FeedEntry::read(v)
+                    .ok_or_else(|| broken("a damaged entry in the private feed"))?;
+                Ok(PrivatePayment {
+                    height: e.height,
+                    time_ms: e.time_ms,
+                    tx: TxHash(e.tx).to_string(),
+                    raw: hex::encode(e.raw),
+                })
+            })
+            .collect::<ApiResult<_>>()?;
+        Ok(PrivateFeed { count, items })
+    }
+
+    fn recovery(&self, address_: &str) -> ApiResult<Recovery> {
+        address(address_)?;
+        // Replaced when the ledger with recoveries is merged.
+        Err(ApiError::Unavailable("this ledger has no recoveries".into()))
     }
 
     fn supply(&self) -> ApiResult<Supply> {

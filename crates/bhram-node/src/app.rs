@@ -84,7 +84,7 @@ impl Detail {
 /// Turn a final block and what it did into one store record.
 pub fn record(
     block: &Block,
-    commit: &Commit,
+    commit: Option<&Commit>,
     receipt: &Receipt,
     before: &Ledger,
     after: &Ledger,
@@ -95,7 +95,7 @@ pub fn record(
         height: block.header.height,
         hash: block.hash().0,
         block: block.to_bytes(),
-        commit: commit.to_bytes(),
+        commit: commit.map(Encode::to_bytes),
         next_set: new.filter(|n| Some(n) != old.as_ref()).map(|n| n.to_bytes()),
         ..FinalBlock::default()
     };
@@ -220,7 +220,7 @@ impl App for NodeApp {
                 .after_block(block)
                 .map_err(|e| format!("a final block does not apply: {e}"))?,
         };
-        let mut f = record(block, commit, &receipt, &self.ledger, &next);
+        let mut f = record(block, Some(commit), &receipt, &self.ledger, &next);
         if next.height().is_multiple_of(CHECKPOINT_EVERY) {
             f.checkpoint = Some(next.snapshot());
         }
@@ -237,7 +237,7 @@ impl App for NodeApp {
         let b = self.shared.store.block(height).ok()??;
         Some((
             Arc::new(Block::from_bytes(&b.block).ok()?),
-            Commit::from_bytes(&b.commit).ok()?,
+            Commit::from_bytes(&b.commit?).ok()?,
         ))
     }
     fn evidence(&mut self, a: Vote, b: Vote) {

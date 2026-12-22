@@ -86,6 +86,18 @@ impl Api for Fake {
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
         Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
     }
+    fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
+        Ok(PrivateFeed { count: after + limit as u64, items: vec![] })
+    }
+    fn recovery(&self, a: &str) -> ApiResult<Recovery> {
+        Ok(Recovery {
+            address: a.into(),
+            height: 1,
+            waiting: Some(WaitingRecovery { new_owner: "n".into(), at_ms: 5 }),
+            heir: a.into(),
+            raw: String::new(),
+        })
+    }
     fn supply(&self) -> ApiResult<Supply> {
         Err(ApiError::Internal)
     }
@@ -178,6 +190,9 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
+        ("/v1/private/feed?after=x", 400, "BAD_REQUEST"),
+        ("/v1/private/feed?after=-1", 400, "BAD_REQUEST"),
+        ("/v1/private/feed?limit=201", 400, "BAD_REQUEST"),
         ("/v1/fee", 405, "WRONG_METHOD"),
         ("/v1/address/a/notes?limit=0", 400, "BAD_REQUEST"),
         ("/v1/address/a/notes?limit=201", 400, "BAD_REQUEST"),
@@ -197,6 +212,10 @@ async fn answers_and_errors_have_the_documented_shape() {
     let r = get(at, "/v1/offline/flags", "").await;
     assert!(r.contains("None50"), "{r}");
     assert_eq!(code(&get(at, "/v1/offline/address/bhr1q", "").await), 200);
+    let r = get(at, "/v1/private/feed?after=7&limit=3", "").await;
+    assert!(r.ends_with(r#"{"count":10,"items":[]}"#), "{r}");
+    let r = get(at, "/v1/address/bhr1q/recovery", "").await;
+    assert!(r.contains(r#""waiting":{"new_owner":"n","at_ms":5},"heir":"bhr1q""#), "{r}");
     let r = send(at, "/v1/tx", r#"{"raw":"00ff"}"#).await;
     assert!(r.contains(r#""state":"pending""#), "{r}");
     let r = send(at, "/v1/fee", "{}").await;

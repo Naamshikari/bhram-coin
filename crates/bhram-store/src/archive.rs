@@ -1,4 +1,6 @@
-//! Backup file: every block with its certificate, in order.
+//! Backup file: every block in order, with its certificate if the node
+//! still had it. Of a run of blocks without one, the next certificate
+//! proves them all.
 //!
 //! No keys and no derived state are in it. Restoring means verifying
 //! and replaying every block, so a tampered backup cannot change a
@@ -9,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"BHRAMBK1";
+const MAGIC: &[u8; 8] = b"BHRAMBK2";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveHeader {
@@ -117,7 +119,8 @@ impl ArchiveWriter {
         self.out.put(&b.height.to_le_bytes())?;
         self.out.put(&b.hash)?;
         self.out.put_sized(&b.block)?;
-        self.out.put_sized(&b.commit)?;
+        // A real one is never empty.
+        self.out.put_sized(b.commit.as_deref().unwrap_or(&[]))?;
         self.next = self.next.saturating_add(1);
         Ok(())
     }
@@ -214,7 +217,7 @@ fn walk(
             height,
             hash,
             block,
-            commit,
+            commit: Some(commit).filter(|c| !c.is_empty()),
         })?;
     }
     let digest: Hash = r.hash.clone().finalize().into();
@@ -232,14 +235,3 @@ fn walk(
     })
 }
 
-impl From<StoredBlock> for FinalBlock {
-    fn from(b: StoredBlock) -> Self {
-        FinalBlock {
-            height: b.height,
-            hash: b.hash,
-            block: b.block,
-            commit: b.commit,
-            ..Default::default()
-        }
-    }
-}

@@ -696,7 +696,7 @@ fn backup(dir: &Path, api: Option<SocketAddr>, file: &Path) -> Res {
                     height,
                     hash: bytes(&b.hash)?.try_into().map_err(|_| "bad block hash")?,
                     block: bytes(&b.raw)?,
-                    commit: bytes(&b.commit)?,
+                    commit: b.commit.as_deref().map(bytes).transpose()?,
                 })
                 .map_err(text)?;
             }
@@ -715,9 +715,9 @@ fn restore(dir: &Path, file: &Path) -> Res {
     if store.tip().map_err(text)?.is_some() {
         return Err("this node already has blocks; restore into a new folder".into());
     }
-    let mut ledger = modules::new_ledger(&g).map_err(text)?;
+    let mut import = shared::Import::new(modules::new_ledger(&g).map_err(text)?, &store);
     let sum = bhram_store::read_archive(file, NETWORK_ID, g.hash().0, |b| {
-        shared::import(&mut ledger, &store, &b.block, &b.commit).map_err(|why| {
+        import.push(&b.block, b.commit.as_deref()).map_err(|why| {
             StoreError::Refused {
                 height: b.height,
                 why,
@@ -725,6 +725,7 @@ fn restore(dir: &Path, file: &Path) -> Res {
         })
     })
     .map_err(text)?;
+    let ledger = import.finish()?;
     if ledger.height() > 0 {
         store
             .save_checkpoint(ledger.height(), &ledger.snapshot())

@@ -21,6 +21,8 @@ pub mod growth;
 mod limit;
 mod link;
 mod quic;
+#[cfg(test)]
+mod siege;
 mod stem;
 mod wire;
 
@@ -59,6 +61,10 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_secs(1);
 const TELL_EVERY: Duration = Duration::from_secs(120);
+/// A link this old may be the first one after a restart.
+const ANCHOR_AGE: Duration = Duration::from_secs(600);
+/// Between two extra links tried because nothing new arrives.
+const LOOK_AROUND: Duration = Duration::from_secs(60);
 const BAN: Duration = Duration::from_secs(30 * 60);
 const MAX_BANS: usize = 4096;
 const MAX_HANDSHAKES: usize = 64;
@@ -231,6 +237,7 @@ struct State {
     banned_ips: HashMap<IpAddr, Instant>,
     /// When to try one more link than we need.
     explore: Instant,
+    looked: Instant,
 }
 
 struct Shared {
@@ -323,6 +330,7 @@ impl Network {
                 banned: HashMap::new(),
                 banned_ips: HashMap::new(),
                 explore: Instant::now() + growth::next_try(&mut rand::rng()),
+                looked: Instant::now(),
             }),
             handler,
             consensus,
@@ -473,6 +481,18 @@ impl Network {
         if let Some(p) = self.0.lock().peers.get_mut(&peer) {
             p.useful = p.useful.saturating_add(1);
             p.score = p.score.saturating_add(1).min(20);
+        }
+    }
+
+    /// Nothing new has come for too long. Perhaps nothing happened,
+    /// perhaps all our peers keep it from us: try one more link soon,
+    /// at most one a minute.
+    pub fn look_around(&self) {
+        let mut s = self.0.lock();
+        let now = Instant::now();
+        if now >= s.looked + LOOK_AROUND {
+            s.looked = now;
+            s.explore = now;
         }
     }
 
@@ -835,8 +855,25 @@ async fn maintain(net: Arc<Shared>) {
             tokio::spawn(dial(net.clone(), addr));
         }
         if ticks.is_multiple_of(30) {
+            keep_anchors(&net);
             net.save_book().await;
         }
+    }
+}
+/// Note the steady links that have lasted longest, for the next start.
+fn keep_anchors(net: &Arc<Shared>) {
+    let mut s = net.lock();
+    let mut old: Vec<(Instant, PeerId)> = s
+        .peers
+        .iter()
+        .filter(|(_, p)| !p.inbound && p.kept && p.since.elapsed() >= ANCHOR_AGE)
+        .map(|(id, p)| (p.since, *id))
+        .collect();
+    // While cut off, the ones noted before stay noted.
+    if !old.is_empty() {
+        old.sort_unstable_by_key(|(since, _)| *since);
+        let ids: Vec<PeerId> = old.into_iter().map(|(_, id)| id).collect();
+        s.book.anchor(&ids);
     }
 }
 /// After a new link had its trial, give up the poorest.
@@ -1102,10 +1139,11 @@ async fn read_stream(
                     return Err(ReadFail::Malformed);
                 }
                 let mut s = net.lock();
-                let local = s.peers.get(&from).is_some_and(|p| p.local);
+                let teller = s.peers.get(&from).map(|p| (p.local, p.group));
+                let local = teller.is_some_and(|t| t.0);
                 for a in std::iter::once(told.me).chain(told.others) {
                     if a.id != net.me {
-                        s.book.add(net.clean(a, local), Source::Peer(from));
+                        s.book.add_from(net.clean(a, local), Source::Peer(from), teller.map(|t| t.1));
                     }
                 }
             }

@@ -4,7 +4,7 @@ use crate::pool::{Added, Entry, Pool, Refusal};
 use crate::modules;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ValidatorSet};
+use bhram_ledger::{verify_headers, Error as LedgerError, Genesis, Ledger, ValidatorSet};
 use bhram_net::Network;
 use bhram_store::{Store, StoreError};
 use lru::LruCache;
@@ -114,31 +114,66 @@ pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
     Ok(ledger)
 }
 
-/// Verify one block against the state before it and store it. Used for
-/// restoring a backup; the same rules as for blocks from the network.
-pub fn import(
-    ledger: &mut Ledger,
-    store: &Store,
-    block: &[u8],
-    commit: &[u8],
-) -> Result<(), String> {
-    let block = Block::from_bytes(block).map_err(|e| e.to_string())?;
-    let commit = Commit::from_bytes(commit).map_err(|e| e.to_string())?;
-    let h = block.header.height;
-    let set = ledger
-        .validators_at(h)
-        .ok_or("the block does not follow the one before")?;
-    if commit.block != block.hash() || commit.height != h {
-        return Err("the certificate is for another block".into());
+/// Takes blocks in order, verifies them against the state before and
+/// stores them: the same rules as for blocks from the network. Used for
+/// restoring a backup. Blocks without a certificate of their own wait
+/// for the next one that has it and proves them all.
+pub struct Import<'a> {
+    ledger: Ledger,
+    store: &'a Store,
+    waiting: Vec<Block>,
+}
+impl<'a> Import<'a> {
+    pub fn new(ledger: Ledger, store: &'a Store) -> Self {
+        Self {
+            ledger,
+            store,
+            waiting: Vec::new(),
+        }
     }
-    set.verify_commit(&ledger.genesis_hash(), &commit)
-        .map_err(|e| e.to_string())?;
-    let (next, receipt) = ledger.after_block(&block).map_err(|e| e.to_string())?;
-    store
-        .append(&record(&block, &commit, &receipt, ledger, &next))
-        .map_err(|e| e.to_string())?;
-    *ledger = next;
-    Ok(())
+    pub fn push(&mut self, block: &[u8], commit: Option<&[u8]>) -> Result<(), String> {
+        self.waiting.push(Block::from_bytes(block).map_err(|e| e.to_string())?);
+        let Some(commit) = commit else {
+            if u64::try_from(self.waiting.len()).is_ok_and(|n| n >= bhram_store::COMMIT_EVERY) {
+                return Err("too many blocks in a row without a certificate".into());
+            }
+            return Ok(());
+        };
+        let commit = Commit::from_bytes(commit).map_err(|e| e.to_string())?;
+        let run = std::mem::take(&mut self.waiting);
+        let next = self.ledger.height().saturating_add(1);
+        let set = self
+            .ledger
+            .validators_at(next)
+            .filter(|_| run.first().is_some_and(|b| b.header.height == next))
+            .ok_or("the block does not follow the one before")?;
+        let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
+        // One set must have decided the whole run, or the certificate
+        // proves nothing about its last blocks.
+        let earlier = headers.split_last().map_or(&[][..], |(_, e)| e);
+        if earlier.iter().any(|h| h.next_validators != set.hash()) {
+            return Err("the validators changed without a certificate".into());
+        }
+        verify_headers(&self.ledger.genesis_hash(), &set, &commit, &headers)
+            .map_err(|e| e.to_string())?;
+        for b in &run {
+            let own = (b.header.height == commit.height).then_some(&commit);
+            let (next, receipt) = self.ledger.after_block(b).map_err(|e| e.to_string())?;
+            self.store
+                .append(&record(b, own, &receipt, &self.ledger, &next))
+                .map_err(|e| e.to_string())?;
+            self.ledger = next;
+        }
+        Ok(())
+    }
+    /// Nothing may be left over.
+    pub fn finish(self) -> Result<Ledger, String> {
+        if self.waiting.is_empty() {
+            Ok(self.ledger)
+        } else {
+            Err("the last block has no certificate".into())
+        }
+    }
 }
 
 /// Answer to someone handing us a transaction.

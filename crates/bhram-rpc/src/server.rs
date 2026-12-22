@@ -274,6 +274,18 @@ async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
 }
+async fn private_feed(State(c): Shared, q: PageQuery) -> Reply<PrivateFeed> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = match q.after {
+        None => 0,
+        Some(n) => n.parse().map_err(|_| bad("after must be a whole number"))?,
+    };
+    call(&c, move |a| a.private_feed(after, limit)).await.map(Json)
+}
+async fn recovery(State(c): Shared, Path(addr): Path<String>) -> Reply<Recovery> {
+    call(&c, move |a| a.recovery(&addr)).await.map(Json)
+}
 async fn submit(
     State(c): Shared,
     b: Result<Json<SubmitTx>, JsonRejection>,
@@ -462,6 +474,8 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/module/{id}/record/{key}/proof", get(module_proof))
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))
+        .route("/v1/private/feed", get(private_feed))
+        .route("/v1/address/{addr}/recovery", get(recovery))
         .route("/v1/validators", get(validators))
         .route("/v1/supply", simple!(supply))
         .route("/v1/epoch", simple!(epoch))

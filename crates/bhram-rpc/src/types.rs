@@ -113,7 +113,9 @@ api! {
         /// Canonical bytes of the block and of its commit, as hex: all
         /// a wallet needs to check them itself.
         pub raw: String,
-        pub commit: String,
+        /// Missing for an old block whose certificate was dropped: the
+        /// next one that is still here proves it through the hashes.
+        pub commit: Option<String>,
     }
     pub struct TxSummary {
         pub hash: String,
@@ -253,6 +255,46 @@ api! {
         pub raw: String,
     }
 
+    /// Payments of the private pool in chain order, for wallets that
+    /// look for their own. A wallet asks for all of them, so a node
+    /// learns nothing from the question. The pool's record on the chain
+    /// carries a running hash, so nothing can be left out unnoticed.
+    pub struct PrivateFeed {
+        /// Payments of the pool so far.
+        pub count: u64,
+        /// Those after the first `after`.
+        pub items: Vec<PrivatePayment>,
+    }
+    pub struct PrivatePayment {
+        pub height: u64,
+        pub time_ms: u64,
+        /// The transaction it came in.
+        pub tx: String,
+        /// The payment without its proof, canonical bytes as hex.
+        pub raw: String,
+    }
+
+    /// Whether the rights of an address are passing, or have passed, to
+    /// another by recovery with the backup key.
+    pub struct Recovery {
+        pub address: String,
+        pub height: u64,
+        /// A recovery still inside its waiting time. The normal keys can
+        /// cancel it until then.
+        pub waiting: Option<WaitingRecovery>,
+        /// Who holds the rights now; the address itself if nobody else.
+        pub heir: String,
+        /// What the ledger says about this address, a missing recovery
+        /// included, proved against the state root in the header of
+        /// block `height`. Canonical bytes, as hex.
+        pub raw: String,
+    }
+    pub struct WaitingRecovery {
+        pub new_owner: String,
+        /// From this block time on it is in force.
+        pub at_ms: u64,
+    }
+
     /// That the chain contains a block of a finished epoch, proved
     /// against the state root in the header of block `height`.
     pub struct BlockProof {
@@ -390,7 +432,8 @@ pub fn typescript() -> String {
         TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, Duty, Positions, NoteProof, ModuleProof, BlockProof,
-        OfflineAccount, OfflineFlag, OfflineFlags, Supply,
+        OfflineAccount, OfflineFlag, OfflineFlags, PrivateFeed, PrivatePayment, Recovery,
+        WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
     );
     out

@@ -32,6 +32,39 @@ pub fn lot_prefix(owner: &[u8; 32]) -> Vec<u8> {
 /// Followed by the ledger's record key; the value is who is flagged.
 pub const FLAG_PREFIX: &[u8] = b"offline/flag/";
 
+/// Payments of the private pool: the key goes on with their number from
+/// 1, eight bytes big-endian, so that they stay in chain order.
+pub const FEED_PREFIX: &[u8] = b"private/feed/";
+pub struct FeedEntry {
+    pub height: u64,
+    pub time_ms: u64,
+    pub tx: [u8; 32],
+    /// The payment without its proof.
+    pub raw: Vec<u8>,
+}
+impl FeedEntry {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [
+            self.height.to_be_bytes().as_slice(),
+            &self.time_ms.to_be_bytes(),
+            &self.tx,
+            &self.raw,
+        ]
+        .concat()
+    }
+    pub fn read(b: &[u8]) -> Option<Self> {
+        let (height, b) = b.split_first_chunk()?;
+        let (time_ms, b) = b.split_first_chunk()?;
+        let (tx, raw) = b.split_first_chunk()?;
+        Some(Self {
+            height: u64::from_be_bytes(*height),
+            time_ms: u64::from_be_bytes(*time_ms),
+            tx: *tx,
+            raw: raw.to_vec(),
+        })
+    }
+}
+
 pub fn record_proof(l: &Ledger, id: u8, key: [u8; 32]) -> Option<bhram_ledger::ModuleProof> {
     l.prove_module(ModuleId::from_u8(id)?, &Hash32(key))
 }
