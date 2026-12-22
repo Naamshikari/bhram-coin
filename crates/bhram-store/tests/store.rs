@@ -37,6 +37,7 @@ fn block(h: u64) -> FinalBlock {
         touched: vec![([9; 32], 0), ([9; 32], 1), ([8; 32], 1)],
         notes_created: vec![([9; 32], id(5, h))],
         notes_spent: if h > 3 { vec![([9; 32], id(5, h - 3))] } else { vec![] },
+        next_set: (h == 4 || h == 7).then(|| vec![h as u8]),
         checkpoint: h.is_multiple_of(10).then(|| vec![h as u8; 700_000]),
     }
 }
@@ -123,6 +124,8 @@ fn unspent_notes_and_item_details() {
     assert!(s.owned(&[8; 32], None, 9).unwrap().is_empty());
     assert_eq!(s.item(4, 1).unwrap(), Some(id(3, 4).to_vec()));
     assert_eq!(s.item(4, 2).unwrap(), None);
+    let sets = [4, 5, 7, 8, 99].map(|h| s.set_at(h).unwrap());
+    assert_eq!(sets, [None, Some(vec![4]), Some(vec![4]), Some(vec![7]), Some(vec![7])]);
 }
 
 /// N12: two programs on one data folder.

@@ -590,7 +590,9 @@ name = "bhram-node"
 version = "0.2.0"
 dependencies = [
  "argon2",
+ "bhram-consensus",
  "bhram-core",
+ "bhram-ledger",
  "bhram-net",
  "bhram-rpc",
  "bhram-store",
@@ -599,6 +601,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "keyring",
+ "lru 0.16.4",
  "rpassword",
  "serde",
  "serde_json",

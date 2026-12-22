@@ -1,0 +1,649 @@
+//! Answers for the JSON API, from the store and the present state.
+use crate::app::Detail;
+use crate::shared::{Shared, Taken, Trouble};
+use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
+use bhram_core::*;
+use bhram_ledger::{Ledger, PayoutReason};
+use bhram_rpc::*;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct NodeApi(pub Arc<Shared>);
+
+fn broken(e: impl std::fmt::Display) -> ApiError {
+    tracing::error!(error = %e, "answering a question failed");
+    ApiError::Internal
+}
+fn address(s: &str) -> ApiResult<Address> {
+    Address::from_str(s).map_err(|e| ApiError::Bad(format!("not a BHRAM address: {e}")))
+}
+fn addr(c: &OwnerCommit) -> String {
+    Address(*c).to_string()
+}
+fn micro(a: Amount) -> Micro {
+    Micro(a.micro())
+}
+fn note(n: &bhram_core::Note) -> bhram_rpc::Note {
+    bhram_rpc::Note {
+        id: n.id.to_string(),
+        owner: addr(&n.owner),
+        value: micro(n.value),
+        lock: n.lock.as_ref().map(|l| bhram_rpc::Lock {
+            kind: match l {
+                bhram_core::Lock::Timelock { .. } => "timelock",
+                bhram_core::Lock::Hashlock { .. } => "hashlock",
+                bhram_core::Lock::MultiKey { .. } => "multi_key",
+                bhram_core::Lock::Allowance { .. } => "allowance",
+            }
+            .into(),
+            raw: hex::encode(l.to_bytes()),
+        }),
+    }
+}
+fn kind(k: TxKind) -> String {
+    match k {
+        TxKind::Transfer => "transfer",
+        TxKind::Bond => "bond",
+        TxKind::Unbond => "unbond",
+        TxKind::Withdraw => "withdraw",
+        TxKind::RotateKey => "rotate_key",
+        TxKind::Evidence => "evidence",
+        TxKind::DutyAnswer => "duty_answer",
+        TxKind::Stake => "stake",
+        TxKind::Unstake => "unstake",
+        #[allow(unreachable_patterns)]
+        _ => "faucet",
+    }
+    .into()
+}
+fn sum<'a>(notes: impl Iterator<Item = &'a bhram_core::Note>) -> Micro {
+    Micro(notes.fold(0u64, |t, n| t.saturating_add(n.value.micro())))
+}
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+/// End of the epoch the last block is in.
+fn epoch_ends(s: &Shared, l: &Ledger) -> u64 {
+    let g = &s.genesis;
+    l.time_ms()
+        .saturating_sub(g.time_ms)
+        .checked_div(g.epoch_ms)
+        .unwrap_or(0)
+        .saturating_add(1)
+        .saturating_mul(g.epoch_ms)
+        .saturating_add(g.time_ms)
+}
+
+impl NodeApi {
+    fn block_at(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
+        let b = self
+            .0
+            .store
+            .block(h)
+            .map_err(broken)?
+            .ok_or(ApiError::NotFound("block"))?;
+        Ok((bhram_core::Block::from_bytes(&b.block).map_err(broken)?, b))
+    }
+    fn detail(&self, h: u64, i: u32) -> ApiResult<Detail> {
+        self.0
+            .store
+            .item(h, i)
+            .map_err(broken)?
+            .and_then(|b| Detail::read(&b))
+            .ok_or(ApiError::Internal)
+    }
+    fn waiting(&self, tx: &bhram_core::Tx, l: &Ledger, state: TxState, reason: Option<String>) -> bhram_rpc::Tx {
+        let inputs = tx.inputs.iter().filter_map(|i| l.note(&i.note));
+        bhram_rpc::Tx {
+            hash: tx.hash().to_string(),
+            state,
+            reason,
+            kind: kind(tx.kind()),
+            fee: micro(tx.fee),
+            inputs: inputs.map(|n| note(&n)).collect(),
+            outputs: tx.output_notes().iter().map(note).collect(),
+            height: None,
+            time_ms: None,
+            raw: hex::encode(tx.to_bytes()),
+        }
+    }
+    fn health(&self, l: &Ledger) -> (Health, String) {
+        let s = &self.0;
+        match s.trouble() {
+            Some(Trouble::DiskFull) => {
+                return (
+                    Health::DiskFull,
+                    "The disk is full. Free some space; the node then continues by itself.".into(),
+                )
+            }
+            Some(Trouble::Failed(why)) => {
+                return (Health::Failed, format!("This node stopped taking part: {why}"))
+            }
+            None => {}
+        }
+        let peers = s.net().map(|n| n.peers()).unwrap_or_default();
+        let ahead = peers.iter().filter(|p| p.status.height > l.height().saturating_add(2));
+        // One peer's claim is not enough to call ourselves behind.
+        if ahead.count().saturating_mul(2) > peers.len() {
+            return (Health::Syncing, "Fetching blocks from other nodes.".into());
+        }
+        let alone_is_enough = s.voter.is_some_and(|v| {
+            l.validators_at(l.height().saturating_add(1))
+                .and_then(|set| set.get(&v).map(|m| m.weight >= set.quorum()))
+                .unwrap_or(false)
+        });
+        if peers.is_empty() && !alone_is_enough {
+            return (
+                Health::Alone,
+                "No other node found yet. Check the internet connection and the seed list.".into(),
+            );
+        }
+        let quiet_ms = now_ms().saturating_sub(l.time_ms().max(s.genesis.time_ms));
+        if quiet_ms > HEARTBEAT_MS.saturating_mul(2) {
+            return (
+                Health::Stalled,
+                "No new block for a while: too few validators are taking part. Payments wait."
+                    .into(),
+            );
+        }
+        (Health::Ok, "Up to date.".into())
+    }
+}
+
+impl Api for NodeApi {
+    fn status(&self) -> ApiResult<Status> {
+        let s = &self.0;
+        let l = s.ledger();
+        let (health, message) = self.health(&l);
+        let peers = s.net().map(|n| n.peers()).unwrap_or_default();
+        let validator = s.voter.map(|v| {
+            let set = l.validators_at(l.height().saturating_add(1));
+            let active = set.is_some_and(|set| set.get(&v).is_some());
+            let voting = s.voting.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let silent_because = if !active {
+                Some("This validator is not in the voting set; bond coins to join.".into())
+            } else if voting.asking_peers {
+                Some("Asking other validators what they last saw, so as never to vote twice.".into())
+            } else if voting.sign_from > l.height().saturating_add(1) {
+                Some(format!(
+                    "This data is older than its last vote. Silent until block {}.",
+                    voting.sign_from
+                ))
+            } else {
+                None
+            };
+            OwnValidator {
+                key: v.to_string(),
+                active,
+                silent_because,
+            }
+        });
+        Ok(Status {
+            network: NETWORK_ID.into(),
+            genesis: s.genesis.hash().to_string(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            health,
+            message,
+            height: l.height(),
+            block: l.tip().to_string(),
+            block_time_ms: l.time_ms(),
+            state_root: l.state_root().to_string(),
+            epoch: l.epoch(),
+            peers: u32::try_from(peers.len()).unwrap_or(u32::MAX),
+            claimed_height: peers.iter().map(|p| p.status.height).max().unwrap_or(0),
+            first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
+            pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
+            validator,
+        })
+    }
+
+    fn genesis(&self) -> ApiResult<Genesis> {
+        let g = &self.0.genesis;
+        Ok(Genesis {
+            network: NETWORK_ID.into(),
+            hash: g.hash().to_string(),
+            time_ms: g.time_ms,
+            epoch_ms: g.epoch_ms,
+            validators: g
+                .validators
+                .iter()
+                .map(|v| GenesisValidator {
+                    key: v.keys.commit().to_string(),
+                    owner: addr(&v.owner),
+                })
+                .collect(),
+            raw: hex::encode(g.to_bytes()),
+        })
+    }
+
+    fn block(&self, height: u64) -> ApiResult<bhram_rpc::Block> {
+        let (b, stored) = self.block_at(height)?;
+        let c = Commit::from_bytes(&stored.commit).map_err(broken)?;
+        Ok(bhram_rpc::Block {
+            height,
+            hash: b.hash().to_string(),
+            parent: b.header.parent.to_string(),
+            time_ms: b.header.time_ms,
+            proposer: b.header.proposer.to_string(),
+            state_root: b.header.state_root.to_string(),
+            txs: b
+                .txs
+                .iter()
+                .map(|t| TxSummary {
+                    hash: t.hash().to_string(),
+                    kind: kind(t.kind()),
+                    fee: micro(t.fee),
+                    amount_out: sum(t.output_notes().iter()),
+                })
+                .collect(),
+            signers: c.sigs.iter().map(|s| s.validator.to_string()).collect(),
+            round: c.round,
+            raw: hex::encode(&stored.block),
+            commit: hex::encode(&stored.commit),
+        })
+    }
+
+    fn tx(&self, hash: [u8; 32]) -> ApiResult<bhram_rpc::Tx> {
+        let s = &self.0;
+        if let Some((h, i)) = s.store.find_tx(&hash).map_err(broken)? {
+            let (b, _) = self.block_at(h).map_err(|e| match e {
+                ApiError::NotFound(_) => ApiError::Unavailable(format!(
+                    "this payment is final in block {h}, which this node no longer keeps"
+                )),
+                e => e,
+            })?;
+            let tx = usize::try_from(i)
+                .ok()
+                .and_then(|i| b.txs.get(i))
+                .ok_or(ApiError::Internal)?;
+            let d = self.detail(h, i)?;
+            return Ok(bhram_rpc::Tx {
+                hash: tx.hash().to_string(),
+                state: TxState::Final,
+                reason: None,
+                kind: kind(tx.kind()),
+                fee: micro(tx.fee),
+                inputs: d.spent.iter().map(note).collect(),
+                outputs: d.created.iter().map(note).collect(),
+                height: Some(h),
+                time_ms: Some(b.header.time_ms),
+                raw: hex::encode(tx.to_bytes()),
+            });
+        }
+        let id = TxHash(hash);
+        let waiting = s.pool().get(&id).cloned();
+        if let Some(e) = waiting {
+            return Ok(self.waiting(&e.tx, &s.ledger(), TxState::Pending, None));
+        }
+        if let Some(why) = s.refusal(&id) {
+            return Ok(bhram_rpc::Tx {
+                hash: id.to_string(),
+                state: TxState::Refused,
+                reason: Some(why),
+                kind: String::new(),
+                fee: Micro(0),
+                inputs: vec![],
+                outputs: vec![],
+                height: None,
+                time_ms: None,
+                raw: String::new(),
+            });
+        }
+        Err(ApiError::NotFound("transaction"))
+    }
+
+    fn notes(&self, address_: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<Notes> {
+        let a = address(address_)?;
+        let l = self.0.ledger();
+        let ids = self
+            .0
+            .store
+            .owned(&a.0 .0, after, limit.saturating_add(1))
+            .map_err(broken)?;
+        let more = ids.len() > limit;
+        let page = ids.get(..limit.min(ids.len())).unwrap_or(&[]);
+        Ok(Notes {
+            address: a.to_string(),
+            height: l.height(),
+            next: page
+                .last()
+                .filter(|_| more)
+                .map(|n| NoteId(*n).to_string()),
+            // A note spent between the two reads is simply left out.
+            notes: page
+                .iter()
+                .filter_map(|id| l.note(&NoteId(*id)))
+                .map(|n| note(&n))
+                .collect(),
+        })
+    }
+
+    fn history(
+        &self,
+        address_: &str,
+        before: Option<(u64, u32)>,
+        limit: usize,
+    ) -> ApiResult<History> {
+        let a = address(address_)?;
+        let rows = self
+            .0
+            .store
+            .history(&a.0 .0, before, limit)
+            .map_err(broken)?;
+        let next = (rows.len() == limit)
+            .then(|| rows.last().map(|r| format!("{}-{}", r.height, r.index)))
+            .flatten();
+        let mut items = Vec::new();
+        for r in rows {
+            let d = self.detail(r.height, r.index)?;
+            let time_ms = match self.block_at(r.height) {
+                Ok((b, _)) => b.header.time_ms,
+                Err(ApiError::NotFound(_)) => 0,
+                Err(e) => return Err(e),
+            };
+            let mine = |n: &&bhram_core::Note| n.owner == a.0;
+            items.push(HistoryItem {
+                kind: match d.reward {
+                    None => HistoryKind::Tx,
+                    Some(PayoutReason::Votes) => HistoryKind::VoteReward,
+                    Some(PayoutReason::Duty) => HistoryKind::DutyReward,
+                },
+                id: Hash32(r.id).to_string(),
+                height: r.height,
+                time_ms,
+                received: sum(d.created.iter().filter(mine)),
+                spent: sum(d.spent.iter().filter(mine)),
+            });
+        }
+        Ok(History {
+            address: a.to_string(),
+            height: self.0.ledger().height(),
+            items,
+            next,
+        })
+    }
+
+    fn validators(&self, height: Option<u64>) -> ApiResult<Validators> {
+        let l = self.0.ledger();
+        let next = l.height().saturating_add(1);
+        let height = height.unwrap_or(next);
+        let set = match l.validators_at(height) {
+            Some(s) => s,
+            None if height == 0 || height > next => return Err(ApiError::NotFound("height")),
+            // The sets are only in the state. Rebuilding an old state
+            // would cost minutes, so say so instead.
+            None => {
+                return self
+                    .0
+                    .set_at(height)
+                    .map_err(broken)?
+                    .map(|set| sets(height, &set, None))
+                    .ok_or(ApiError::NotFound("validator set for that height"))
+            }
+        };
+        Ok(sets(height, &set, (height == next).then_some(&l)))
+    }
+
+    fn positions(&self, address_: &str) -> ApiResult<Positions> {
+        let a = address(address_)?;
+        let s = &self.0;
+        let l = s.ledger();
+        let ends = epoch_ends(s, &l);
+        // The release opens with the first block of the ready epoch.
+        let when = |ready: u64| {
+            let more = ready.saturating_sub(l.epoch().saturating_add(1));
+            ends.saturating_add(more.saturating_mul(s.genesis.epoch_ms))
+        };
+        let mut positions = Vec::new();
+        for st in l.stake_info().into_iter().filter(|x| x.owner == a.0) {
+            let duty = l.challenge(&st.id).map(|c| Duty {
+                epoch: c.epoch,
+                done: st.answered,
+                answer: (!st.answered)
+                    .then(|| self.duty_answer(&c))
+                    .flatten()
+                    .map(hex::encode),
+            });
+            positions.push(Position {
+                kind: if st.ready_epoch.is_some() {
+                    PositionKind::Unbonding
+                } else {
+                    PositionKind::Stake
+                },
+                id: st.id.to_string(),
+                amount: Micro(st.amount),
+                ready_epoch: st.ready_epoch,
+                ready_ms: st.ready_epoch.map(when),
+                duty,
+            });
+        }
+        for v in l.validator_info().into_iter().filter(|v| v.owner == a.0) {
+            if v.bond > 0 {
+                positions.push(Position {
+                    kind: PositionKind::Bond,
+                    id: v.id.to_string(),
+                    amount: Micro(v.bond),
+                    ready_epoch: None,
+                    ready_ms: None,
+                    duty: None,
+                });
+            }
+            for (id, amount, ready) in v.unbonding {
+                positions.push(Position {
+                    kind: PositionKind::Unbonding,
+                    id: id.to_string(),
+                    amount: Micro(amount),
+                    ready_epoch: Some(ready),
+                    ready_ms: Some(when(ready)),
+                    duty: None,
+                });
+            }
+        }
+        Ok(Positions {
+            address: a.to_string(),
+            height: l.height(),
+            positions,
+            faucet_turns: l.faucet_count(&a.0),
+        })
+    }
+
+    fn note_proof(&self, id: [u8; 32]) -> ApiResult<NoteProof> {
+        let l = self.0.ledger();
+        let p = l
+            .prove_note(&NoteId(id))
+            .ok_or(ApiError::NotFound("unspent note"))?;
+        Ok(NoteProof {
+            id: NoteId(id).to_string(),
+            height: l.height(),
+            state_root: l.state_root().to_string(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn supply(&self) -> ApiResult<Supply> {
+        let l = self.0.ledger();
+        let s = l.supply();
+        let held = [
+            s.in_notes,
+            s.bonded,
+            s.staked,
+            s.private_pool,
+            s.offline,
+            s.insurance,
+            s.fees_this_epoch,
+            s.burned,
+        ];
+        let total: u128 = held.iter().map(|v| u128::from(*v)).sum();
+        Ok(Supply {
+            height: l.height(),
+            cap: Micro(s.cap),
+            issued: Micro(s.issued),
+            burned: Micro(s.burned),
+            remaining: Micro(s.remaining),
+            in_notes: Micro(s.in_notes),
+            in_bonds: Micro(s.bonded),
+            in_stakes: Micro(s.staked),
+            in_private_pool: Micro(s.private_pool),
+            in_offline: Micro(s.offline),
+            insurance: Micro(s.insurance),
+            fees: Micro(s.fees_this_epoch),
+            balanced: total == u128::from(s.issued),
+        })
+    }
+
+    fn epoch(&self) -> ApiResult<Epoch> {
+        let l = self.0.ledger();
+        let stakes = l.stake_info();
+        let live = stakes.iter().filter(|s| s.ready_epoch.is_none());
+        Ok(Epoch {
+            height: l.height(),
+            epoch: l.epoch(),
+            ends_ms: epoch_ends(&self.0, &l),
+            length_ms: self.0.genesis.epoch_ms,
+            stakes: u32::try_from(live.clone().count()).unwrap_or(u32::MAX),
+            staked: Micro(live.fold(0, |t: u64, s| t.saturating_add(s.amount))),
+        })
+    }
+
+    fn peers(&self) -> ApiResult<Peers> {
+        let Some(net) = self.0.net() else {
+            return Err(ApiError::Unavailable("the network is starting".into()));
+        };
+        let list = net.peers();
+        Ok(Peers {
+            count: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            peers: list
+                .iter()
+                .map(|p| Peer {
+                    id: p.id.to_string(),
+                    inbound: p.inbound,
+                    address: p.ip.map(|a| a.to_string()),
+                    connected_secs: p.connected_secs,
+                    height: p.status.height,
+                    rtt_ms: p.rtt_ms,
+                })
+                .collect(),
+            me: Some(net.seed().to_string()),
+        })
+    }
+
+    fn submit(&self, raw: Vec<u8>) -> ApiResult<Submitted> {
+        let s = &self.0;
+        let (hash, taken) = s.take(&raw, true);
+        let Some(hash) = hash else {
+            return Err(ApiError::Bad(match taken {
+                Taken::Broken(why) => why,
+                _ => "not a transaction".into(),
+            }));
+        };
+        let answer = |state, reason, height| Submitted {
+            hash: hash.to_string(),
+            state,
+            reason,
+            height,
+        };
+        Ok(match taken {
+            Taken::Pending { new } => {
+                // Sent again: the first try may have been lost.
+                let quiet = s.pool().get(&hash).is_none_or(|e| e.quiet);
+                if let Some(net) = s.net() {
+                    let sent = if new || quiet {
+                        net.submit_tx(&raw)
+                    } else {
+                        net.repeat_tx(&raw).map(|_| ())
+                    };
+                    if let Err(e) = sent {
+                        return Err(broken(e));
+                    }
+                }
+                answer(TxState::Pending, None, None)
+            }
+            Taken::Final { height } => answer(TxState::Final, None, Some(height)),
+            Taken::Refused(why) | Taken::Broken(why) => {
+                answer(TxState::Refused, Some(why), None)
+            }
+            Taken::NotYet => {
+                return Err(ApiError::Unavailable(
+                    "it spends coins from a payment that is still waiting; send it again once \
+                     that one is final"
+                        .into(),
+                ))
+            }
+            Taken::Full => {
+                return Err(ApiError::Unavailable(
+                    "too many payments are waiting; raise the fee or try again later".into(),
+                ))
+            }
+        })
+    }
+
+    fn fee(&self, _: Option<u32>) -> ApiResult<Fee> {
+        // A flat minimum until blocks fill up; then a little more buys a
+        // place in the next one.
+        let busy = self.0.pool().len() > 1_000;
+        Ok(Fee {
+            fee: Micro(if busy {
+                MIN_FEE_MICRO.saturating_mul(2)
+            } else {
+                MIN_FEE_MICRO
+            }),
+            minimum: Micro(MIN_FEE_MICRO),
+        })
+    }
+}
+
+impl NodeApi {
+    fn duty_answer(&self, c: &bhram_ledger::duty::Challenge) -> Option<Vec<u8>> {
+        let first = c.record.first_height;
+        let bodies: Option<Vec<Hash32>> = (first..first.checked_add(c.record.blocks)?)
+            .map(|h| self.block_at(h).ok().map(|(b, _)| b.header.body))
+            .collect();
+        let (b, _) = self.block_at(c.height).ok()?;
+        c.answer(
+            &bhram_core::Block::body_bytes(&b.last_commit, &b.txs),
+            &bodies?,
+        )
+    }
+}
+
+fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> Validators {
+    let mut list = Vec::new();
+    match now {
+        Some(l) => {
+            for v in l.validator_info() {
+                list.push(Validator {
+                    id: v.id.to_string(),
+                    key: v.key.to_string(),
+                    owner: addr(&v.owner),
+                    bond: Some(Micro(v.bond)),
+                    weight: Micro(set.get(&v.key).map_or(0, |m| m.weight)),
+                    banned: v.banned,
+                });
+            }
+        }
+        None => {
+            for m in set.members() {
+                list.push(Validator {
+                    id: String::new(),
+                    key: m.id.to_string(),
+                    owner: String::new(),
+                    bond: None,
+                    weight: Micro(m.weight),
+                    banned: false,
+                });
+            }
+        }
+    }
+    Validators {
+        height,
+        total_weight: Micro(set.total()),
+        quorum: Micro(set.quorum()),
+        validators: list,
+        raw: hex::encode(set.to_bytes()),
+    }
+}

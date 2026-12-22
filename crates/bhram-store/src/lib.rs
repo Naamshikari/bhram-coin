@@ -38,6 +38,8 @@ const ITEMS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("items");
 const HISTORY: TableDefinition<(&[u8; 32], u64, u32), &[u8; 32]> = TableDefinition::new("history");
 /// Unspent notes by owner: (owner, note).
 const OWNED: TableDefinition<(&[u8; 32], &[u8; 32]), ()> = TableDefinition::new("owned");
+/// Validator sets by the first height they decide.
+const SETS: TableDefinition<u64, &[u8]> = TableDefinition::new("sets");
 /// Checkpoint pieces: (height, piece number).
 const CHECKPOINTS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("checkpoints");
 
@@ -121,6 +123,8 @@ pub struct FinalBlock {
     /// Changes to the set of unspent notes: (owner, note).
     pub notes_spent: Vec<(Hash, Hash)>,
     pub notes_created: Vec<(Hash, Hash)>,
+    /// The set deciding the next height, if this block changed it.
+    pub next_set: Option<Vec<u8>>,
     /// Complete ledger state after this block, when one is due.
     pub checkpoint: Option<Vec<u8>>,
 }
@@ -287,6 +291,7 @@ impl Store {
             w.open_table(HISTORY)?;
             w.open_table(ITEMS)?;
             w.open_table(OWNED)?;
+            w.open_table(SETS)?;
             w.open_table(CHECKPOINTS)?;
         }
         w.commit()?;
@@ -313,6 +318,9 @@ impl Store {
         !self.failed.load(Ordering::Acquire)
     }
 
+    pub fn has_space(&self) -> bool {
+        self.check_space().is_ok()
+    }
     fn check_space(&self) -> Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
         // If the platform cannot tell, the write itself will.
@@ -391,6 +399,10 @@ impl Store {
                     }
                 }
             }
+            if let Some(set) = &b.next_set {
+                w.open_table(SETS)?
+                    .insert(b.height.saturating_add(1), set.as_slice())?;
+            }
             if let Some(state) = &b.checkpoint {
                 put_checkpoint(w, b.height, state)?;
             }
@@ -458,6 +470,14 @@ impl Store {
         let t = r.open_table(ITEMS)?;
         let v = t.get((height, index))?;
         Ok(v.map(|v| v.value().to_vec()))
+    }
+    /// The changed validator set in force at `height`; `None` while it
+    /// is still the genesis set.
+    pub fn set_at(&self, height: u64) -> Result<Option<Vec<u8>>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(SETS)?;
+        let row = t.range(0..=height)?.next_back().transpose()?;
+        Ok(row.map(|(_, v)| v.value().to_vec()))
     }
     /// Unspent notes of an owner, in note order, after `after`.
     pub fn owned(&self, owner: &Hash, after: Option<Hash>, limit: usize) -> Result<Vec<Hash>> {
