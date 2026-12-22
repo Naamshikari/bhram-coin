@@ -2,9 +2,9 @@
 //!
 //! The wallet knows the genesis hash. From there it only accepts a block if
 //! more than two thirds of a validator set it already accepted signed it,
-//! or if a newer set signed it, that set is named by the block before, and
-//! more than a third of the weight it already accepted signed too. If the
-//! sets differ too much, it steps through the blocks in between.
+//! or if a newer set signed it and the block before, signed by two thirds
+//! of an accepted set, names that newer set. Between the two it looks for
+//! the block where the set changed, halving the distance each time.
 use crate::error::{Result, WalletError};
 use bhram_core::{Block, Commit, Decode, Encode, GenesisHash};
 use bhram_ledger::{Genesis, ValidatorSet};
@@ -108,10 +108,7 @@ impl Light {
             if b.header.parent != before.hash() || before.header.next_validators != new.hash() {
                 return Err(bad("validators the block before does not name"));
             }
-            let known: u64 = c.sigs.iter().filter_map(|s| set.get(&s.validator)).map(|m| m.weight)
-                .fold(0, u64::saturating_add);
-            let enough = u128::from(known).saturating_mul(3) > u128::from(set.total());
-            if enough || set.verify_commit(&self.genesis, &before_commit).is_ok() {
+            if set.verify_commit(&self.genesis, &before_commit).is_ok() {
                 self.remember(h, new);
                 want.pop();
                 last = Some(b);
