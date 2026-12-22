@@ -71,12 +71,16 @@ fn honest_payment_settles_and_the_bond_returns() {
     let now = w.host.time_ms;
     let start = chain_of(&n, &[], &[]);
     let hop = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
-    let at = chain_of(&n, &[hop.clone()], &[]);
+    let at = chain_of(&n, std::slice::from_ref(&hop), &[]);
     w.wait(HOUR);
-    w.redeem(&n.id, &[hop.clone()], Some(claim_sign(&b, &at, &n.id)))
-        .unwrap();
+    w.redeem(
+        &n.id,
+        std::slice::from_ref(&hop),
+        Some(claim_sign(&b, &at, &n.id)),
+    )
+    .unwrap();
     assert!(
-        w.redeem(&n.id, &[hop.clone()], None).is_err(),
+        w.redeem(&n.id, std::slice::from_ref(&hop), None).is_err(),
         "nothing new"
     );
     w.wait(6 * HOUR - 1);
@@ -134,8 +138,8 @@ fn copy_is_caught_flagged_and_paid_by_the_bond() {
     let to_b = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
     let to_c = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
     let (at_b, at_c) = (
-        chain_of(&n, &[to_b.clone()], &[]),
-        chain_of(&n, &[to_c.clone()], &[]),
+        chain_of(&n, std::slice::from_ref(&to_b), &[]),
+        chain_of(&n, std::slice::from_ref(&to_c), &[]),
     );
     w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at_b, &n.id)))
         .unwrap();
@@ -195,7 +199,7 @@ fn copy_found_after_settlement_still_costs_the_bond() {
     let start = chain_of(&n, &[], &[]);
     let to_b = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
     let to_c = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
-    let at_b = chain_of(&n, &[to_b.clone()], &[]);
+    let at_b = chain_of(&n, std::slice::from_ref(&to_b), &[]);
     w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at_b, &n.id)))
         .unwrap();
     w.wait(20 * HOUR);
@@ -222,12 +226,16 @@ fn a_relay_answers_with_his_own_bond() {
     let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
     let now = w.host.time_ms;
     let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
-    let at_b = chain_of(&n, &[h0.clone()], &[]);
+    let at_b = chain_of(&n, std::slice::from_ref(&h0), &[]);
     let to_c = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
     let to_d = steal_sign(&b, &at_b, &n, &relay, 2, d.id(), 3, now);
     // B also claims for himself: a third receiver, the chain.
-    w.redeem(&n.id, &[h0.clone()], Some(claim_sign(&b, &at_b, &n.id)))
-        .unwrap();
+    w.redeem(
+        &n.id,
+        std::slice::from_ref(&h0),
+        Some(claim_sign(&b, &at_b, &n.id)),
+    )
+    .unwrap();
     for (to, who) in [(to_c, &c), (to_d, &d)] {
         let hops = [h0.clone(), to];
         let at = chain_of(&n, &hops, &[&relay]);
@@ -256,9 +264,9 @@ fn an_out_of_date_history_harms_nobody() {
     let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
     let now = w.host.time_ms;
     let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
-    let at_b = chain_of(&n, &[h0.clone()], &[]);
+    let at_b = chain_of(&n, std::slice::from_ref(&h0), &[]);
     let h1 = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
-    w.redeem(&n.id, &[h0.clone()], None).unwrap();
+    w.redeem(&n.id, std::slice::from_ref(&h0), None).unwrap();
     w.wait(29 * HOUR);
     w.redeem(&n.id, &[h0, h1], None).unwrap();
     w.wait(3 * DAY);
@@ -373,10 +381,10 @@ fn a_chip_phone_must_use_its_chip() {
     // The software key was stolen, the chip was not.
     a.chip = None;
     let h = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
-    assert!(w.redeem(&n.id, &[h.clone()], None).is_err());
+    assert!(w.redeem(&n.id, std::slice::from_ref(&h), None).is_err());
     a.chip = Some(SoftChip::new(77));
     let wrong = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
-    assert!(w.redeem(&n.id, &[wrong.clone()], None).is_err());
+    assert!(w.redeem(&n.id, std::slice::from_ref(&wrong), None).is_err());
     let c = steal_sign(&a, &start, &n, &n, 1, Phone::new(3, false).id(), 1, now);
     let proof = Box::new(CopyProof::new(wrong, c).unwrap());
     let call = Call::CopyProof {
@@ -470,7 +478,7 @@ fn too_late_is_too_late() {
     let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
     let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
     w.wait(30 * HOUR);
-    assert!(w.redeem(&n.id, &[x.clone()], None).is_err());
+    assert!(w.redeem(&n.id, std::slice::from_ref(&x), None).is_err());
     w.wait(7 * HOUR);
     // Bond and value are back with the issuer, but the flag still lands.
     assert_eq!(free(&w, &a), bhr(400).micro());
@@ -531,11 +539,12 @@ fn a_relay_who_claims_after_passing_on_loses_his_bond() {
         let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
         let now = w.host.time_ms;
         let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
-        let at_b = chain_of(&n, &[h0.clone()], &[]);
+        let at_b = chain_of(&n, std::slice::from_ref(&h0), &[]);
         let h1 = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
         let claim = claim_sign(&b, &at_b, &n.id);
         if claim_first {
-            w.redeem(&n.id, &[h0.clone()], Some(claim)).unwrap();
+            w.redeem(&n.id, std::slice::from_ref(&h0), Some(claim))
+                .unwrap();
             w.redeem(&n.id, &[h0, h1], None).unwrap();
         } else {
             w.redeem(&n.id, &[h0.clone(), h1], None).unwrap();
@@ -570,7 +579,7 @@ fn a_copy_shown_while_payouts_queue_up_still_pays_the_harmed() {
         let now = w.host.time_ms;
         let to_b = steal_sign(&a, &start, &n, &n, i, b.id(), 1, now);
         let to_c = steal_sign(&a, &start, &n, &n, i, c.id(), 2, now);
-        let at = chain_of(&n, &[to_b.clone()], &[]);
+        let at = chain_of(&n, std::slice::from_ref(&to_b), &[]);
         w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at, &n.id)))
             .unwrap();
         if i == N - 1 {
@@ -609,7 +618,7 @@ fn a_recovered_wallet_keeps_its_word_and_its_deposit() {
     w.host.heirs.insert(a.owner, new.owner);
     let now = w.host.time_ms;
     let hop = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
-    let at = chain_of(&n, &[hop.clone()], &[]);
+    let at = chain_of(&n, std::slice::from_ref(&hop), &[]);
     w.redeem(&n.id, &[hop], Some(claim_sign(&b, &at, &n.id)))
         .unwrap();
     // The old keys open nothing.
@@ -726,7 +735,7 @@ fn the_flagged_wallet_gets_no_compensation() {
     let start = chain_of(&n, &[], &[]);
     for (i, p) in [&b, &second, &helper].into_iter().enumerate() {
         let hop = steal_sign(&a, &start, &n, &n, 1, p.id(), i as u64, now);
-        let at = chain_of(&n, &[hop.clone()], &[]);
+        let at = chain_of(&n, std::slice::from_ref(&hop), &[]);
         let claim = claim_sign(p, &at, &n.id);
         w.redeem(&n.id, &[hop], Some(claim)).unwrap();
     }
