@@ -17,15 +17,22 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 ## Workers
 | Part | Branches | id |
 |---|---|---|
-| Chain (core, ledger, consensus, zones) | core, ledger | affc70449b9ce1e9e |
-| Node, network, API | nodes | a31f54a2cfb4730d6 |
-| Wallet, CLI | money | a09aae71d2539d4f0 |
-| Desktop, installers, workflows | desktop | a3b738a03864a1d3e |
-| Private pool, compression | private, fold | ab405dc00f4fb2696 |
-| Offline, self-naming, island | offline, selfname, island | ac14c831e7c2039f4 |
-| Language | lang | a472fe06694c37d19 |
-| Design, public site | design | ae634d6bdff417646 |
-| Web wallet, phone apps | web | ad9d0f1154c5402f4 |
-| Tor, Nym | privnet | a023fa3699e51f317 |
-| Online invention | beyond | a764d5b707571ec89 |
-| Offline invention | beyond-offline | abb4276e57e582cb4 |
+| Chain (core, ledger, consensus, zones) | core, ledger | abc2a6306b945c6e2 |
+| Node, network, API | nodes | a084d3385f34d8743 |
+| Wallet, CLI | money | a04b841975d451ccc |
+| Desktop, installers, workflows | desktop | a865b130acafd55f9 |
+| Private pool, compression | private, fold | a47a9161fcac7246c |
+| Offline, self-naming, island | offline, selfname, island | ae5afdbe27efe4f09 |
+| Language | lang | aa0bb4d08632495d8 |
+| Design, public site | design | aa9c8311ffc567516 |
+| Web wallet, phone apps | web | a06e539565295ec0a |
+| Tor, Nym | privnet | a94fcc7da73741a14 |
+| Online invention | beyond | afdf9eb36c292623c |
+| Offline invention | beyond-offline | aa57a2f7acf7cb976 |
+| Root cause of the vote problem | root-cause | `a230d8181bb5aa89e` |
+| Second proof verifier (never shows it private/fold code) | verify2 | `ac1f97286a9469222` |
+| Desktop interface design | gui | `ac70b9ab72a1da8cf` |
+
+## Standing permission (owner, 22 Dec, 06:05)
+His phone keeps pressing Stop by accident when he sends a message, and that kills every worker. He answered: always start them again by yourself, without asking. If he really wants to stop he will write it.
+At a restart: save WIP in all worktrees, run hand/digest.py in the scratchpad, start each worker again with COMMON.md and its notes.
