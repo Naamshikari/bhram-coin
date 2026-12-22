@@ -103,7 +103,8 @@ private fun word(s: RadioState) = when (s) { RadioState.Missing -> "not on this 
         when (s.stage) {
             Stage.Looking -> {
                 Title(if (asks) "Ask for ${money(amount!!)}" else "Give a note"); Soft(if (asks) "Hold the phones together. If nothing happens, let them film this screen." else "Hold the phones together, or film the code on their screen.")
-                if (s.progress > 0) Text("${s.progress}%"); pictures(true)
+                // The camera asks for its permission only after the question above.
+                if (s.progress > 0) Text("${s.progress}%"); if (x != null) pictures(true)
                 Section("Ways across"); RadioKind.entries.forEach { k -> Fact(word(k), s.radios[k]?.let(::word) ?: "starting") }
             }
             Stage.Compare, Stage.Waiting, Stage.HandOver -> if (m != null) {
