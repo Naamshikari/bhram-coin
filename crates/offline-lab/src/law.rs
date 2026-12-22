@@ -64,3 +64,11 @@ pub fn clear(n: u32, m: u32, s: u32) -> u32 {
     let fewest = n / (m + 1) + 1;
     n - fewest + 1 + s
 }
+
+/// Without a deposit: if a payee with `a` signed echoes is not paid, at
+/// least this many of the shops that signed for him have echoed somebody
+/// else, too, and the chain has both signatures. A rival's echoes come
+/// from the `n - a` shops outside, so his own count fell that far.
+pub fn proven_liars(n: u32, a: u32) -> u32 {
+    (2 * a).saturating_sub(n)
+}

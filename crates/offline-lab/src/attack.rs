@@ -305,7 +305,7 @@ pub fn crooked_circle(w: &World, asked: f64, r: &mut Rng) -> (f64, f64, f64) {
             }
         }
     }
-    let bonds = f64::from(w.circles[a].n()) * w.set.bond;
+    let bonds = w.behind(a);
     let mut due = 0.0;
     for ((_, b), x) in &used {
         due += x;

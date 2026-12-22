@@ -148,8 +148,8 @@ fn a_circle_of_crooks_pays_for_itself() {
             ..Setup::new(Kind::City, WIFI)
         };
         let w = World::new(set, &mut r);
-        let (sold, due, lost) = crooked_circle(&w, 10.0, &mut r);
-        assert!(sold > 0.0 && due <= 1_200.0 && lost < 1e-9);
+        let (sold, due, lost) = crooked_circle(&w, 5.0, &mut r);
+        assert!(sold > 0.0 && due <= 400.0 && lost < 1e-9);
     }
 }
 

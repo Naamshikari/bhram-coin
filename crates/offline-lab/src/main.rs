@@ -117,7 +117,7 @@ fn sense(runs: u64) {
                 people,
             );
         }
-        for bond in [30.0, 300.0] {
+        for bond in [50.0, 200.0, 300.0] {
             go(&format!("bond {bond}"), Setup { bond, ..s }, people);
         }
         go("three times the people", s, people * 3);
@@ -225,13 +225,13 @@ fn liars(runs: u64) {
             println!("{line}");
         }
     }
-    println!("\nA WHOLE CIRCLE OF CROOKS, twelve shops with bonds of 100, in the other circles (BHRAM)");
+    println!("\nA WHOLE CIRCLE OF CROOKS, twelve shops with bonds of 100, of which 400 stand behind their notes in the other circles (BHRAM)");
     for (place, set) in places() {
         let mut worst = (0.0f64, 0.0f64, 0.0f64);
         for seed in 0..runs {
             let mut r = Rng(seed * 31 + 3);
             let w = World::new(set, &mut r);
-            let x = crooked_circle(&w, 10.0, &mut r);
+            let x = crooked_circle(&w, 5.0, &mut r);
             worst = (worst.0.max(x.0), worst.1.max(x.1), worst.2.max(x.2));
         }
         println!(

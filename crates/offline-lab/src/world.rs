@@ -6,7 +6,7 @@
 //! The numbers are assumptions, not measurements; `main` varies the ones
 //! that matter.
 
-use crate::law::covered;
+use crate::law::{covered, needed, proven_liars};
 use crate::rng::Rng;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +66,8 @@ pub struct Setup {
     /// A jammer in the middle of the place with this reach.
     pub jam: f64,
     pub hours: f64,
-    /// Bond of one shop. A circle's bonds stand behind its notes in other
-    /// circles, a fixed share for each; 0 switches this off.
+    /// Bond of one shop. Some of a circle's bonds stand behind its notes in
+    /// other circles, see [`World::behind`]; 0 switches this off.
     pub bond: f64,
     /// Wallets may lock 3 or 5 times deposits where a circle is hard to
     /// hear.
@@ -354,11 +354,19 @@ impl World {
         (own || circle.s > 0) && covered(circle.n(), m, own, self.others(c, j, heard), circle.s)
     }
 
-    /// What the bonds of circle `a` have set aside for circle `b`.
+    /// What stands behind the notes of circle `a` in all other circles:
+    /// the bonds of the fewest liars who can make the law fail. So only
+    /// liars ever pay, never the honest members.
+    pub fn behind(&self, a: usize) -> f64 {
+        let c = &self.circles[a];
+        let echoes = needed(c.n(), 1, c.s).unwrap_or(0);
+        f64::from(proven_liars(c.n(), echoes)) * self.set.bond
+    }
+    /// The part of it set aside for circle `b`, by its number of shops.
     pub fn share(&self, a: usize, b: usize) -> f64 {
         let (na, nb) = (self.circles[a].n(), self.circles[b].n());
         let others = self.shops.len() as f64 - f64::from(na);
-        f64::from(na) * self.set.bond * f64::from(nb) / others.max(1.0)
+        self.behind(a) * f64::from(nb) / others.max(1.0)
     }
 
     /// Ordinary days, before the event: which circles does a shop hear

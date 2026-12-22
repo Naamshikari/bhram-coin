@@ -82,6 +82,10 @@ fn signed_echoes_every_small_circle() {
                     let mine: Vec<&u32> = report.iter().filter(|b| *b >> p & 1 == 1).collect();
                     let a = mine.len() as u32;
                     let s = mine.iter().filter(|b| b.count_ones() > 1).count() as u32;
+                    if t.m() == 1 && !out.paid.contains_key(&p) {
+                        // Claim 7: enough liars are proven to pay for him.
+                        assert!(s >= proven_liars(n, a), "{n} {t:?} {report:?}");
+                    }
                     if holds(n, t.m(), a, s) {
                         assert_eq!(out.paid.get(&p), Some(&VALUE), "{n} {t:?} {report:?}");
                         sold += VALUE;
@@ -260,4 +264,30 @@ fn a_thief_who_picks_the_list_picks_the_liars() {
     // stand; three crooked shops in it are more than `s`, and a stranger's
     // circle is not taken at all.
     assert!(!covered(n, 1, false, 3, 2));
+}
+
+/// Claim 7, and why only liars may pay. Four of twelve lie and, with the
+/// help of what honest shops echo in good faith, make two payments of
+/// every note look covered, both to friends. The second friend is not
+/// paid by the note and asks the circle's bonds.
+#[test]
+fn crooks_inside_cannot_reach_honest_bonds() {
+    let a = needed(12, 1, 2).unwrap_or(0);
+    assert_eq!(a, 8);
+    // Shops 0 to 3 lie, 4 to 7 heard the first friend, 8 to 11 the other.
+    let mut report = vec![0b11; 4];
+    report.extend([0b01; 4]);
+    report.extend([0b10; 4]);
+    for p in 0..2 {
+        let seen = report.iter().filter(|b| *b >> p & 1 == 1).count() as u32;
+        assert!(covered(12, 1, false, seen, 2), "friend {p}");
+    }
+    let out = chain(12, 2, Terms::NOTE_ONLY, &report);
+    assert_eq!((out.paid.len(), out.liars.len()), (1, 4));
+    // If all twelve bonds stood behind the note, the crooks would lose 4
+    // and draw up to 12. With the bonds of the proven liars they lose 4
+    // and draw at most 4.
+    let behind = proven_liars(12, a);
+    assert_eq!(behind, 4);
+    assert!(behind as usize <= out.liars.len());
 }
