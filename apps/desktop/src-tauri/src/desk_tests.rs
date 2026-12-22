@@ -197,6 +197,9 @@ fn refusals_say_what_to_do() {
     for bad in ["", "0", "-1", "1e3", "1.0000001", "one", "é"] {
         assert!(why(&someone(), bad).contains("above zero"), "{bad}");
     }
+    for unclear in ["1,250", "1,250,000"] {
+        assert!(why(&someone(), unclear).contains("above zero") || why(&someone(), unclear).contains("without commas"));
+    }
     assert!(why(&someone(), "5").contains("including the fee"));
     let all = d.prepare(&Act::Send { to: someone(), amount: "max".into() }).unwrap();
     assert_eq!((all.left, all.total), (Micro(0), Micro(5_000_000)));

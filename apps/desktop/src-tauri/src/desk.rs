@@ -239,6 +239,11 @@ impl<C: Chain> Desk<C> {
 
     fn money(text: &str) -> Answer<u64> {
         // "12,5" is how much of the world writes it.
+        // But 1,250 is one thousand to others, and to this app when it
+        // shows a sum: never guess with money.
+        if text.trim().split_once(',').is_some_and(|(_, after)| after.len() == 3) {
+            return Err("Write the amount without commas, for example 1250 or 1.25.".into());
+        }
         let text = text.trim().replace(',', ".");
         amount::parse(&text).ok().filter(|v| *v > 0).ok_or_else(|| say(WalletError::BadAmount("")))
     }
@@ -486,7 +491,7 @@ impl<C: Chain> Desk<C> {
             earned: None,
             epoch_ends_ms: None,
         });
-        v.validator = checked.then(|| ValidatorView {
+        v.validator = checked.then_some(ValidatorView {
             state: if b.bonded > 0 { ValidatorState::Joining } else { ValidatorState::No },
             bond: Micro(b.bonded),
             min_bond: Micro(0),
