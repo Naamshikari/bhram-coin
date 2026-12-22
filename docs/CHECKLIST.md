@@ -6,8 +6,8 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 |---|---|---|---|---|
 | 1 | Supply cap, 3.69% emission, 50/10/40 fees, 80/20 pool, n/7 below seven | ledger | built | |
 | 2 | BFT finality 1 to 2 s, up to 100 validators, blocks as record | consensus | building | |
-| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | open | |
-| 4 | New node syncs to the same state root | node | open | |
+| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | built | `bhram devnet --check` PASSED, repeated by the coordinator 22 Dec 03:35 (branch nodes, before the key change; repeat after it) |
+| 4 | New node syncs to the same state root | node | built | same run, step 6 |
 | 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | C4: 25% of bonds can stop a drawn chain about every 18 days; remedy being compared |
 | 6 | drand input to the lottery | ledger | open | |
 | 7 | Quantum beacon slot, on when a live source is proven | ledger | building | |
