@@ -611,6 +611,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-lang"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-script",
+ "bhram-vm",
+ "proptest",
+]
+
+[[package]]
 name = "bhram-ledger"
 version = "0.2.0"
 dependencies = [
@@ -727,6 +737,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-programs"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-ledger",
+ "bhram-vm",
+ "proptest",
+]
+
+[[package]]
 name = "bhram-rpc"
 version = "0.2.0"
 dependencies = [
@@ -751,6 +772,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-script-cli"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
+]
+
+[[package]]
+name = "bhram-script-wasm"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "bhram-sim"
 version = "0.2.0"
 dependencies = [
@@ -772,15 +813,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-vm"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "proptest",
+]
+
+[[package]]
 name = "bhram-wallet"
 version = "0.2.0"
 dependencies = [
  "argon2 0.6.0",
  "bhram-core",
+ "bhram-lang",
  "bhram-ledger",
  "bhram-offline",
  "bhram-private",
+ "bhram-programs",
  "bhram-script",
+ "bhram-vm",
  "bip39",
  "chacha20poly1305 0.11.0",
  "getrandom 0.4.4",

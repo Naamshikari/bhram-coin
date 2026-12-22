@@ -87,16 +87,17 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// Ask the node what the call would do and write that into it as a
     /// limit. Afterwards nothing worse can happen, whoever lied.
     pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until: u64, slip_bps: u16) -> Result<i128> {
-        let Some(run) = &mut o.run else { return Ok(0i128.saturating_sub(o.fee.into())) };
+        if o.run.is_none() { return Ok(0i128.saturating_sub(o.fee.into())); }
         let s = self.open_session()?;
         let me = s.vault.address();
-        let raw = self.protocol.unsigned(me, notes, change, &Order { run: None, call: None, ..o.clone() }, valid_until)?;
+        let raw = self.protocol.unsigned(me, notes, change, o, valid_until)?;
         let expected = self.chain.try_call(&raw, me).await?;
         let mut spends: BTreeMap<Hash32, u64> = BTreeMap::new();
         for n in o.notes.iter().filter_map(|i| s.state.assets.get(i)) {
             let e = spends.entry(Hash32(n.asset.0)).or_default();
             *e = e.saturating_add(n.units);
         }
+        let Some(run) = &mut o.run else { return Err(WalletError::Internal("run")) };
         let worst = programs::agree(run, owner(me)?, &expected, slip_bps, o.fee, &spends)?;
         o.body = bhram_core::Encode::to_bytes(run);
         let mut native = 0i128;

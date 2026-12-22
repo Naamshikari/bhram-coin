@@ -558,7 +558,7 @@ fn a_recovery_is_seen_stopped_and_at_last_taken_over() {
     let ((mut old, oa), (mut new, na)) = (wallet(&d), wallet(&d));
     act(&mut old, &d, Action::Faucet { amount: 60 * B });
     act(&mut old, &d, Action::Faucet { amount: 40 * B });
-    act(&mut old, &d, Action::Stake { amount: 5 * B });
+    act(&mut old, &d, Action::Stake { amount: 10 * B });
     let now = d.0.borrow().now;
     act(&mut old, &d, Action::LockUp { template: Template::Timelock { to: oa.clone(), unlock_at_ms: now + HOUR }, amount: 3 * B, note: None });
     assert_eq!((sync(&mut old).recovery_error, old.info().unwrap().taken_over), (None, None));

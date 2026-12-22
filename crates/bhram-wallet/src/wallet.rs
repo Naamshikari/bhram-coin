@@ -735,6 +735,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             | Action::PrivateOut { amount: 0, .. }) {
             return Err(WalletError::BadAmount("must be more than zero"));
         }
+        if matches!(action, Action::Stake { amount } if amount < bhram_ledger::params::MIN_STAKE) {
+            return Err(WalletError::BadAmount("below the smallest stake, 10 BHRAM"));
+        }
         if action.amount() > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }
         match &action {
             Action::Send { to, note, .. } => {
