@@ -126,7 +126,7 @@ def sky(m, signs):
         t = math.pi / 2 - k / 9 * math.tau - (NINE if k == 0 else 0); c = 3 if k == 3 else 6 if k == 6 else 9 if k == 0 else None; at = lambda rr, a: (rr * math.cos(a), rr * math.sin(a)); wide = lambda q: node / 2 if q % 3 == 0 else .020
         if c: text(signs, str(c), .738, .128, t, WORDS, 0, bold=max(1, round(.0008 * U))); put(m, [line([at(rr, t + s * .064 / .738) for rr in (.687, .789)], .0030) for s in ((-1,) if k == 0 else (-1, 1))])
         else: put(m, [line([at(rr, t) for rr in (.687, .725)], .0030), line([at(rr, t) for rr in (.751, .789)], .0030)] + place([area([(0, 1), (.62, 0), (0, -1), (-.62, 0)])], *at(.738, t), .0105, t - math.pi / 2))
-        a0, a1 = t - wide(k) / .738 - .008, math.pi / 2 - (k + 1) / 9 * math.tau + wide(k + 1) / .738 + .008; n = NUMBERS[k]; mid = (a0 + a1) / 2; w = width(n, .0330); text(m, n, up, .0330, mid)
+        a0, a1 = t - wide(k) / .738 - .008, math.pi / 2 - (k + 1) / 9 * math.tau + wide(k + 1) / .738 + .008; n = NUMBERS[k]; mid = (a0 + a1) / 2; z = min(.0330, .0330 * ((a0 - a1) * up - .012) / width(n, .0330)); w = width(n, z); text(m, n, up, z, mid)
         for s in (-1, 1):                                          # the room beside a number is ruled like a scale
             e = mid + s * (w / 2 + .012) / up; f = a0 if s > 0 else a1; cnt = int(abs(f - e) * up / .0082)
             for i in range(cnt + 1): q = e + (f - e) * i / max(1, cnt); put(m, [line([at(up - (.012 if i % 3 == 0 else .007), q), at(up + (.012 if i % 3 == 0 else .007), q)], .0022)])
@@ -157,7 +157,7 @@ def build():
     body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b, cu = carved(body, cut); H += b - cu + deep * (1 - np.clip(b / .004, 0, 1)); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1)); del body, cut
     for q in (R2[0] + .0076, R2[1] - .0076):                       # a row of pearls on either side
         m = canvas(); n = int(math.tau * q / .0085); put(m, [disc(q * math.cos(i / n * math.tau), q * math.sin(i / n * math.tau), .0026) for i in range(n)]); lay(m, .0024, .0070)
-    m = canvas(); s = canvas(); sky(m, s); lay(m, .0022, .0120); s = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, round(.0005 * U))); lay(s, .0030, .0185, soft=.8)
+    m = canvas(); s = canvas(); sky(m, s); lay(m, .0022, .0120); s = cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, int(.0004 * U))); lay(s, .0030, .0185, soft=.8)
     # the field
     inside = R < FIELD_R; H = np.where(inside, -.0170, H); rough = rock(9, 26, 7) * .00085 + np.minimum(rock(12, 14, 6), 0) * .0016; H += inside * rough; H += .0090 * np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1); raised = np.maximum(raised, np.clip(1 - np.abs(R - (FIELD_R - .0045)) / .0042, 0, 1))
     m = canvas(); geometry(m); lay(m, .0011, .0040, .55); m = canvas(); small(m); lay(m, .0012, .0042, .60)

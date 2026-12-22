@@ -26,15 +26,15 @@ def skin(h, mark, raised, K):
     e = np.clip(ground, 0, 1)[..., None]; red = mix(lin("#64101a"), lin("#96202a"), np.clip(.5 + noise(16) * .3, 0, 1)); gold = gold * (1 - e) + e * .05; soil = soil * (1 - e) + e * red; dirt = dirt * (1 - e[..., 0]) + e[..., 0] * .86
     rough = np.clip(.50 - .20 * worn + .10 * cloth - .06 * bright + noise(1.4) * .02, .2, .9); rough = rough * (1 - e[..., 0]) + .20 * e[..., 0]
     S = np.zeros((n, n, 8), np.uint8); r8 = lambda c: np.clip(np.sqrt(np.clip(c, 0, 1)) * 255, 0, 255); S[..., :3] = r8(gold); S[..., 3] = rough * 255; S[..., 4:7] = r8(soil); S[..., 7] = dirt * 255; return S
-def scratch(h, mark, K):
+def scratch(h, mark, raised, K):
     """Grain and the finest scratches of use, far below what a hand would feel."""
-    n = len(h); u = K / 1280; g = np.random.default_rng(17); a = G(g.standard_normal((n, n), np.float32), .8 * u); a /= a.std(); out = a * .055 * u
+    n = len(h); u = K / 1280; g = np.random.default_rng(17); a = G(g.standard_normal((n, n), np.float32), .8 * u); a /= a.std(); out = a * .055 * u * (1 - .78 * np.clip(raised, 0, 1))                        # what stands out has been polished
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) - n / 2; r = np.hypot(x, y); L = 4096; b = cv2.GaussianBlur(np.tile(g.normal(size=(L, 512)).astype(np.float32), (3, 1)), (0, 0), .55, sigmaY=34)[L:2 * L]; b /= b.std()      # the rim is brushed along its run
     b = cv2.remap(b, ((r - .957 * K) / (.05 * K) * 500).astype(np.float32), ((np.arctan2(y, x) / (2 * np.pi) + .5) * (L - 1)).astype(np.float32), cv2.INTER_LINEAR); out = np.where((r > .957 * K) & (mark == 8), b * .030 * u + out * .15, out); s = np.zeros((n, n), np.float32)
     for _ in range(2600): x, y = g.uniform(0, n, 2); t = g.uniform(0, np.pi); l = g.uniform(15, 130) * u; cv2.line(s, (int(x), int(y)), (int(x + l * np.cos(t)), int(y + l * np.sin(t))), float(g.uniform(.3, 1)), 1, cv2.LINE_AA)
     return h + (out - G(s, .5 * u) * .16 * u) * (mark > 0)
 def paint(h, mark, raised, K):
-    n = len(h); S = skin(h / K, mark, raised, K); b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, K))
+    n = len(h); S = skin(h / K, mark, raised, K); b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, raised, K))
     lib.satin(ptr(x), ptr(f32(mark)), S.ctypes.data_as(B8), n, ptr(b), len(b), ptr(f32(KEY)), ptr(rgb)); rgb[mark == 0] = lin("#02030a") * .6
     # the enamel is glass poured into a channel: it stands a little domed, and the window runs along it as one soft line
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) - n / 2; r = np.hypot(x, y) / K; c = np.cos(np.arctan2(y, x) - np.arctan2(-.58, -.22)); t = (r - .85) / .037

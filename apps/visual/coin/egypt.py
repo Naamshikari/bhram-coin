@@ -54,6 +54,7 @@ def lay(item, h, w):
     return out, (tot if side else max(a[1] for a in q)), (max(a[2] for a in q) if side else tot)
 # where something lies over the band, in degrees clockwise from the top: hood tip, moon, spear point, scarab, great disc, plate, great disc, owl, sun
 COVER = [(358.8, 361.2), (41.0, 49.6), (53.6, 57.2), (85.0, 95.6), (138.2, 156.0), (166.0, 194.0), (204.0, 221.8), (264.4, 275.4), (310.8, 319.2)]
+LOW = .5                                                       # what lies under a disc is cut smaller and nearer the middle, so that nothing of it peeps out
 def spread(blocks, r, least):
     """Deals the blocks, in their order, over the open stretches and the covered ones, so that none lies half under a disc.
     Gives for every block its middle (degrees clockwise) and whether it is covered; None when they do not fit."""
@@ -61,12 +62,12 @@ def spread(blocks, r, least):
     for (a, b), (c, _) in zip(q, q[1:]): arcs += [(a, b, True), (b - (360 if b > 360 else 0), c, False)]
     arcs = arcs[1:]; n = len(blocks); W = [b[1] for b in blocks]; best = [(0.0, [])] + [None] * n      # best[i]: the first i blocks are dealt
     for a, b, hid in arcs:
-        L = math.radians(b - a) * r; new = [None] * (n + 1)
+        L = math.radians(min(b - a, 11.5) if hid else b - a) * r; new = [None] * (n + 1)
         for i in range(n + 1):
             if best[i] is None: continue
             s = 0.0
             for j in range(i, n + 1):
-                if j > i: s += W[j - 1] * (.74 if hid else 1)
+                if j > i: s += W[j - 1] * (LOW if hid else 1)
                 k = j - i; g = (L - s) / (k + 1) if not hid else L - s
                 if g < (least if not hid else 0): break
                 if hid and any(blocks[t][2] for t in range(i, j)): break
@@ -76,7 +77,7 @@ def spread(blocks, r, least):
     if best[n] is None: return None
     out = []; i = 0
     for (a, b, hid), k in zip(arcs, best[n][1]):
-        w = [W[t] * (.74 if hid else 1) for t in range(i, i + k)]; g = (math.radians(b - a) * r - sum(w)) / (k + 1); u = math.radians(a) * r
+        w = [W[t] * (LOW if hid else 1) for t in range(i, i + k)]; L = math.radians(b - a) * r; g = (L - sum(w)) / (k + 1) if not hid else min(.004, (math.radians(11.5) * r - sum(w)) / (k + 1)); u = math.radians(a) * r + (0 if not hid else (L - sum(w) - g * (k + 1)) / 2)
         for x in w: u += g + x / 2; out.append((u / r, hid)); u += x / 2
         i += k
     return best[n][0], out
@@ -95,12 +96,12 @@ def carve(size, unit, r, h):
     where[p:p + 1] = inner
     ends = {}; px = lambda p: (size / 2 + p[0] * unit, size / 2 - p[1] * unit); fine = lambda q: np.round(np.array([px(p) for p in q]) * 16).astype(np.int32); wd = lambda w: max(1, int(w * unit))
     for s, (pieces, w, _), (turn, hid) in zip(seq, items, where):
-        mid = math.pi / 2 - turn; low = .74 if hid else 1; at = lambda x, y: ((r + y) * math.cos(mid - x / r), (r + y) * math.sin(mid - x / r))
+        mid = math.pi / 2 - turn; low = LOW if hid else 1; at = lambda x, y: ((r + y) * math.cos(mid - x / r), (r + y) * math.sin(mid - x / r))
         if s in ("(", ")"): ends[s] = mid; continue
         if s == "|":
-            for dx in (-.0038, .0038): cv2.polylines(body, [fine([at(dx * low, q * h * .54 * low - (.007 if hid else 0)) for q in (-1, 1)])], False, 255, wd(.0024), cv2.LINE_8, 4)
+            for dx in (-.0038, .0038): cv2.polylines(body, [fine([at(dx * low, q * h * .54 * low - (.020 if hid else 0)) for q in (-1, 1)])], False, 255, wd(.0024), cv2.LINE_8, 4)
             continue
-        for code, x, y, k in pieces: stamp(code, body, cut, *px(at(x * low, y * low - (.007 if hid else 0))), k * unit * low, mid - x * low / r - math.pi / 2)
+        for code, x, y, k in pieces: stamp(code, body, cut, *px(at(x * low, y * low - (.020 if hid else 0))), k * unit * low, mid - x * low / r - math.pi / 2)
     A, B = ends["("], ends[")"]; f = h * .51; e = f / r * .5                    # the ring around the name, with its bar at the end
     arc = lambda rr, a0, a1: [(rr * math.cos(t), rr * math.sin(t)) for t in np.linspace(a0, a1, 60)]; end = lambda base, s: [((r + s * f * math.cos(t)) * math.cos(base - s * f * .8 * math.sin(t) / r), (r + s * f * math.cos(t)) * math.sin(base - s * f * .8 * math.sin(t) / r)) for t in np.linspace(0, math.pi, 30)]
     cv2.polylines(body, [fine(arc(r + f, A - e, B + e) + end(B + e, 1) + arc(r - f, B + e, A - e) + end(A - e, -1))], True, 255, wd(.0040), cv2.LINE_8, 4)
