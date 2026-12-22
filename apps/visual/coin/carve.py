@@ -2,8 +2,7 @@
 
 dx is the distance from the middle line, y runs down the plan of 1600. Strokes on
 cloth are (dx, y, outer width, inner width, height).
-  carve.py <n>            carves and saves figure.npz
-  carve.py <n> look ...   and draws it in clay: front | angle | near cx cy half"""
+  carve.py <n> [fine]     carves and saves figure-<n>.npz"""
 import sys
 from relief import *
 from PIL import Image, ImageDraw, ImageFont
@@ -95,11 +94,11 @@ def carve(n):
     # ---- sleeves: cloth hung over a raised forearm
     sleeve = np.zeros((n, n), bool)
     for s in (-1, 1):
-        m = r.mask(X(s, [(96, 470), (128, 452), (172, 458), (220, 490), (264, 548), (294, 614), (317, 668), (340, 712), (362, 752), (346, 776), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1206), (262, 1136), (212, 1024), (172, 900), (140, 760), (112, 610)]))
+        m = r.mask(X(s, [(96, 470), (128, 452), (172, 458), (220, 490), (264, 548), (294, 614), (317, 668), (340, 712), (351, 755), (337, 782), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1206), (262, 1136), (212, 1024), (172, 900), (140, 760), (112, 610)]))
         z = body([(s * 110, 480, 58), (s * 170, 460, 40), (s * 220, 490, 40), (s * 262, 550, 44), (s * 180, 560, 76), (s * 120, 620, 62), (s * 240, 660, 92), (s * 340, 716, 66), (s * 300, 730, 92), (s * 355, 755, 74), (s * 250, 800, 88), (s * 160, 800, 66), (s * 310, 900, 66), (s * 240, 960, 74), (s * 190, 950, 62), (s * 300, 1130, 54), (s * 296, 1200, 46), (s * 250, 1090, 60)])
         F = [st(s, p, 6) for p in (
             # over the forearm, then straight down: broad ones first
-            [(352, 750, 7, 9, 5), (318, 738, 10, 12, 11), (292, 772, 15, 13, 14), (284, 860, 14, 15, 14), (286, 990, 13, 15, 13), (298, 1120, 9, 12, 10), (299, 1192, 5, 6, 4)],
+            [(343, 753, 7, 9, 5), (318, 738, 10, 12, 11), (292, 772, 15, 13, 14), (284, 860, 14, 15, 14), (286, 990, 13, 15, 13), (298, 1120, 9, 12, 10), (299, 1192, 5, 6, 4)],
             [(340, 726, 8, 9, 4), (300, 708, 12, 13, 12), (258, 742, 17, 16, 17), (243, 850, 19, 17, 19), (250, 990, 16, 15, 16), (278, 1120, 9, 11, 9), (294, 1186, 4, 5, 2)],
             [(312, 676, 10, 11, 2), (262, 676, 15, 15, 12), (208, 728, 22, 18, 19), (188, 840, 23, 17, 19), (204, 970, 17, 14, 15), (246, 1096, 9, 9, 6)],
             [(272, 640, 10, 12, 0), (226, 654, 16, 15, 9), (176, 706, 20, 16, 15), (150, 800, 17, 14, 13), (166, 900, 12, 10, 8), (196, 996, 7, 8, 1)],
@@ -115,7 +114,7 @@ def carve(n):
             [(176, 566, 5, 5, 0), (202, 606, 8, 7, 9), (236, 640, 6, 6, 4), (260, 656, 4, 4, 0)])]
         r.lay(z + r.folds(F, 1.2, 3.0), m, 9, 12, CLOTH)
         sleeve |= m
-        e = spline([(362, 752), (346, 776), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1204)], 3); zz = np.interp(np.linspace(0, 1, len(e)), [0, .12, .3, .6, .85, 1], [72, 72, 64, 58, 52, 42])
+        e = spline([(351, 755), (337, 782), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1204)], 3); zz = np.interp(np.linspace(0, 1, len(e)), [0, .12, .3, .6, .85, 1], [72, 72, 64, 58, 52, 42])
         r.tube([(AX + s * a, b, c, 5.4) for (a, b), c in zip(e, zz)], 1, TRIM, smooth=False); e2 = e[6:-14] - [11, 0]; r.tube([(AX + s * a, b, c + 6, 2.4) for (a, b), c in zip(e2, zz[6:-14])], 1, TRIM, smooth=False)
 
     # ---- the hood: nothing inside
@@ -180,15 +179,16 @@ def carve(n):
     def hand(box):
         h, k = r.h.copy(), r.mark.copy(); r.solids(q, box, SKIN); back = cv2.dilate(sleeve.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(13 * r.k) | 1,) * 2)) > 0; r.h[back] = h[back]; r.mark[back] = k[back]
     def finger(p, rad, k0=5): [bone(p[i], p[i + 1], rad[i], rad[i + 1], k0 if i == 0 else 2.2) for i in range(len(p) - 1)]
-    bone((AX - 236, 836, 34), (AX - 320, 806, 52), 46, 28, 4); bone((AX - 320, 806, 52), (458, 798, 60), 28, 22, 8)                       # forearm, wrist
-    K = [(398, 792, 78), (388, 779, 68), (390, 766, 58), (402, 756, 49)]
-    for a, w0 in zip(K, (17, 18, 18, 17)): bone((452, 798, 60), a, 21, w0, 9)
-    finger([K[0], (366, 780, 86), (340, 755, 86), (330, 724, 81)], [14.5, 11.6, 9.6, 6.2]); finger([K[1], (356, 760, 75), (336, 722, 76), (338, 684, 71)], [15.5, 12.4, 10.4, 6.6])
-    finger([K[2], (368, 738, 63), (362, 694, 64), (372, 652, 59)], [15.5, 12.8, 10.8, 6.8]); finger([K[3], (394, 726, 53), (398, 684, 54), (412, 646, 50)], [15, 12.2, 10.2, 6.6]); finger([(442, 788, 56), (440, 750, 56), (446, 716, 55), (462, 690, 51)], [17, 14, 11.6, 7.2], 7)
+    A = lambda p, d=-34: (p[0] + d, *p[1:])
+    bone((AX - 236, 836, 34), (AX - 330, 808, 52), 46, 27, 4); bone((AX - 330, 808, 52), (446, 799, 60), 27, 22, 6)                       # forearm, wrist
+    K = [A(q) for q in ((420, 792, 78), (410, 779, 68), (412, 766, 58), (424, 756, 49))]
+    for a, w0, b in zip(K, (16, 17, 17, 16), ((474, 806, 66), (476, 801, 61), (478, 795, 54), (476, 789, 47))): bone(A(b), a, 18, w0, 4)
+    finger([K[0], A((388, 780, 86)), A((362, 755, 86)), A((352, 724, 81))], [14.5, 11.6, 9.8, 6.4]); finger([K[1], A((378, 760, 75)), A((358, 722, 76)), A((360, 682, 71))], [15.5, 12.4, 10.6, 6.8])
+    finger([K[2], A((390, 738, 63)), A((384, 692, 64)), A((394, 648, 59))], [15.5, 12.8, 11, 7]); finger([K[3], A((416, 726, 53)), A((421, 683, 54)), A((436, 644, 50))], [15, 12.2, 10.4, 6.8]); finger([A((460, 786, 58)), A((459, 750, 58)), A((466, 716, 57)), A((481, 692, 53))], [16, 13.6, 11.6, 7.2], 5)
     hand((300, 610, 560, 900))
     q.clear(); c = top + up * -172; G = lambda u, v, z: (*(c + up * v + rt * u), Z + z)
     bone((AX + 236, 836, 34), (AX + 318, 806, 54), 46, 28, 4); bone((AX + 318, 806, 54), G(-50, -4, -4), 28, 23, 8)
-    for v in (24, 6, -12, -29): bone(G(-46, -2, -6), G(4, v, -14), 21, 13, 8)
+    for v in (24, 6, -12, -29): bone(G(-46, v * .35 - 2, -6), G(4, v, -14), 17, 13, 4)
     for v, w, e in ((27, 11.2, 0), (7.5, 11.6, 3), (-12.5, 11.2, 1), (-31, 9.8, -4)): finger([G(12, v, -8), G(24 + e * .5, v, 7), G(6, v - .5, 21), G(-19 - e, v - 1.5, 15)], [w * 1.0, w * 1.02, w * .98, w * .72], 2.5)
     finger([G(-42, 8, 4), G(-31, 34, 14), G(-10, 47, 23), G(14, 47, 20)], [18, 13.6, 11.8, 7.6], 7)
     hand((1060, 700, 1290, 900))
@@ -196,12 +196,11 @@ def carve(n):
     # ---- the plate with the name
     out = [(AX - 168, 1458), (AX + 168, 1458), (AX + 168, 1572), (AX - 168, 1572)]; m = r.mask(out, False); r.h[m] = 44 * r.k; r.mark[m] = DEEP
     plate(out, [[(AX - 156, 1470), (AX + 156, 1470), (AX + 156, 1560), (AX - 156, 1560)]], 44, 30, 5); text("BHRAM", AX, 1515, 62, 44, 20, 4.5, 1.04, .07)
-    r.h = cv2.GaussianBlur(r.h, (0, 0), .5 * r.k)                  # the finest burr comes off, .6 of a thousandth of the coin
+    r.h = cv2.GaussianBlur(r.h, (0, 0), .45 * r.k)                  # the finest burr comes off, .6 of a thousandth of the coin
     return r
 
 if __name__ == "__main__":
     import time
-    n = int(sys.argv[1]); t = time.time(); r = carve(n); np.savez(WORK / f"figure-{n}.npz", h=r.h / r.k, mark=r.mark.astype(np.uint8)); print("carved", round(time.time() - t, 1), "s", r.h.max() / r.k)
-    for a in sys.argv[2:]:
-        p = a.split(","); k = p[0]; size, spp = int(p[1]), int(p[2]); cam = ("front", .5, .515, .49) if k == "front" else ("angle", -34, 14, .52, .5, .51) if k == "angle" else ("front", *[float(v) for v in p[3:6]])
-        t = time.time(); im = develop(light(r.h, r.mark, cam, size, spp)); cv2.imwrite(str(WORK / f"{k}.png"), im); print(k, round(time.time() - t, 1), "s")
+    n = int(sys.argv[1]); t = time.time(); fine = "fine" in sys.argv; r = carve(n * 2 if fine else n); h, mark = r.h / r.k, r.mark
+    if fine: h = cv2.resize(h, (n, n), interpolation=cv2.INTER_AREA); mark = mark[1::2, 1::2]        # carved twice as large, so that steep walls have no steps
+    np.savez(WORK / f"figure-{n}.npz", h=h, mark=mark.astype(np.uint8)); print("carved", round(time.time() - t, 1), "s", r.h.max() / r.k)

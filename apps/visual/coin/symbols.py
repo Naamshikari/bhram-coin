@@ -30,17 +30,17 @@ def atom():
     return out
 
 def flower_of_life():
-    r = 1 / 3 * .90; out = [ring(0, 0, .97, .05), ring(0, 0, .905, .022)]
+    r = 1 / 3 * .90; out = [ring(0, 0, .965, .07)]
     for i in range(-3, 4):
         for j in range(-3, 4):
             x, y = (i + j / 2) * r, j * r * math.sqrt(3) / 2
-            if math.hypot(x, y) < 2.01 * r: out.append(ring(x, y, r, .026))
+            if math.hypot(x, y) < 2.01 * r: out.append(ring(x, y, r, .038))
     return out
 
 def metatron():
     r = .185; c = [(0, 0)] + [P(.385, a) for a in np.arange(6) / 6 * T + math.pi / 2] + [P(.77, a) for a in np.arange(6) / 6 * T + math.pi / 2]
-    out = [line([c[i], c[j]], .014) for i in range(13) for j in range(i)]
-    return out + [ring(x, y, r, .034) for x, y in c]
+    out = [line([c[i], c[j]], .017) for i in range(13) for j in range(i)]
+    return out + [ring(x, y, r - .008, .036) for x, y in c]
 
 def sri_yantra():
     """Nine interlocking triangles by the classical rule: the height in 48 parts."""
@@ -49,31 +49,31 @@ def sri_yantra():
     full = lambda i: math.sqrt(R * R - y(L[i]) ** 2)
     half = [full(i) * (1 - trim[i] / 24) for i in range(9)]
     side = lambda j, q: half[j] * (q - apex[j]) / (y(L[j]) - apex[j])                      # half-width of triangle j at height q
-    for _ in range(60):                                                                 # corners come to lie exactly on a side of another triangle
-        for i in range(9):
-            if trim[i]:
-                q = y(L[i]); near = [side(j, q) for j in range(9) if j != i and min(y(L[j]), apex[j]) < q < max(y(L[j]), apex[j])]
-                near = [n for n in near if n > .03]
-                if near: half[i] += (min(near, key=lambda n: abs(n - half[i])) - half[i]) * .5
+    pick = {}                                                                          # the three inner triangles end exactly on the side of another; solved together
+    for i in (3, 4, 5):
+        if trim[i]:
+            q = y(L[i]); near = [(abs(side(j, q) - half[i]), j) for j in range(9) if j != i and min(y(L[j]), apex[j]) < q < max(y(L[j]), apex[j])]; pick[i] = min(near)[1]
+    for _ in range(400):
+        for i, j in pick.items(): half[i] += (side(j, y(L[i])) - half[i]) * .3
     out = []
     for i in range(9):
-        w = half[i]; out.append(line([(-w, y(L[i])), (w, y(L[i])), (0, apex[i])], .021, True))
-    return out + [ring(0, 0, R + .03, .03), ring(0, 0, .97, .045), disc(0, (y(20) + y(23)) / 2 - .012, .026)] + [line([P(R + .055, a - .09), P(.945, a), P(R + .055, a + .09)], .018) for a in np.arange(16) / 16 * T]
+        w = half[i]; out.append(line([(-w, y(L[i])), (w, y(L[i])), (0, apex[i])], .030, True))
+    return out + [ring(0, 0, R + .03, .036), ring(0, 0, .97, .045), disc(0, (y(20) + y(23)) / 2 - .012, .026)] + [line([P(R + .055, a - .09), P(.945, a), P(R + .055, a + .09)], .024) for a in np.arange(16) / 16 * T]
 
 def ouroboros():
     """The snake that eats its tail."""
-    n = 220; a0, a1 = math.radians(112), math.radians(112 + 338); out, inn = [], []
+    n = 260; a0, a1 = math.radians(112), math.radians(112 + 336); out, inn = [], []; W = lambda t: .028 + .130 * min(1, t * 2.4) ** .8 * (1 - .22 * max(0, t - .84) / .16)
     for i in range(n + 1):
-        t = i / n; a = a0 + (a1 - a0) * t; w = .035 + .125 * min(1, t * 2.6) ** .8 * (1 - .25 * max(0, t - .8) / .2)
-        out.append(P(.76 + w, a)); inn.append(P(.76 - w, a))
+        t = i / n; a = a0 + (a1 - a0) * t; w = W(t); out.append(P(.76 + w, a)); inn.append(P(.76 - w, a))
     body = [area(out + inn[::-1])]
-    for i in range(1, 27):
-        t = .10 + i * .0325; a = a0 + (a1 - a0) * t; w = (.035 + .125 * min(1, t * 2.6) ** .8) * .80
-        pts = [P(.76 + w * s, a + .055 * (1 - s * s)) for s in np.linspace(-1, 1, 15)]; body.append(cut(line(pts, .020)))
-    c, s = math.cos(a1), math.sin(a1); tx, ty = -s, c   # head looks along the tangent
-    H = lambda u, v: (.76 * c + u * tx + v * c, .76 * s + u * ty + v * s)
-    head = [H(-.05, .13), H(.06, .185), H(.19, .175), H(.33, .09), H(.36, .02), H(.20, .005), H(.36, -.03), H(.31, -.09), H(.18, -.165), H(.05, -.17), H(-.05, -.13)]
-    return body + [cut(line(head, .06, True)), area(head), cut(disc(*H(.15, .085), .028))]
+    for i in range(1, 25):
+        t = .12 + i * .0325; a = a0 + (a1 - a0) * t; w = W(t) * .82; body.append(cut(line([P(.76 + w * q, a + .060 * (1 - q * q)) for q in np.linspace(-1, 1, 15)], .026)))
+    c, s = math.cos(a1), math.sin(a1); tx, ty = -s, c
+    H = lambda u, v: (.76 * c + (u - v * 0) * tx + (v - .30 * u * u) * c, .76 * s + u * ty + (v - .30 * u * u) * s)          # the head follows the bend of the ring
+    top = [(-.06, .125), (.03, .150), (.10, .182), (.18, .182), (.27, .150), (.36, .105), (.42, .060), (.43, .030), (.36, .018), (.24, .012), (.15, -.002)]; low = [(.24, -.022), (.34, -.040), (.375, -.064), (.33, -.098), (.24, -.135), (.13, -.170), (.04, -.165), (-.06, -.125)]
+    smooth = lambda q: [tuple(v) for v in np.stack([np.interp(np.linspace(0, len(q) - 1, 60), range(len(q)), [k[j] for k in q]) for j in (0, 1)], 1)]
+    head = [H(*q) for q in smooth(top) + smooth(low)]
+    return body + [cut(line(head, .07, True)), area(head), cut(disc(*H(.20, .098), .032)), cut(line([H(-.02, -.10), H(.0, 0), H(-.02, .10)], .026))]
 
 def hummingbird():
     """After the lines on the Nazca plain: one line, never crossing itself."""
@@ -82,25 +82,24 @@ def hummingbird():
     for i, (x, l) in enumerate([(.13, .86), (.045, .93), (-.04, .88), (-.125, .74), (-.21, .55)]):
         w += [(x, .13 + .02 * (i % 2)), (x - .02 - .05 * i / 4, l), (x - .062 - .05 * i / 4, l), (x - .047, .13)]
     t = [(-.34, .075), (-.42, .20), (-.455, .18), (-.43, .075), (-.60, .055), (-.93, .185), (-.955, .15), (-.70, .035), (-1.0, .055), (-1.0, .0)]
-    up = h + w + t; return [line(up + [(x, -y) for x, y in up[::-1]], .024, True)]
+    up = h + w + t; return [line(up + [(x, -y) for x, y in up[::-1]], .036, True)]
 
 def stonehenge():
     """The plan: thirty sarsens under their ring of lintels, bluestones, five trilithons, the altar stone."""
     def stone(r, a, w, d): c, s = math.cos(a), math.sin(a); return area([(r * c + u * c - v * s, r * s + u * s + v * c) for u, v in ((-d, -w), (d, -w), (d, w), (-d, w))])
-    axis = math.radians(40); out = [ring(0, 0, .97, .022)]
-    out += [stone(.80, axis + (i + .5) / 30 * T, .055, .034) for i in range(30)] + [ring(0, 0, .80, .016)]
-    out += [disc(*P(.62, i / 40 * T), .017) for i in range(40)]
+    axis = math.radians(40); out = [ring(0, 0, .965, .040)]
+    out += [stone(.80, axis + (i + .5) / 30 * T, .055, .034) for i in range(30)] + [ring(0, 0, .80, .026)]
+    out += [disc(*P(.62, i / 40 * T), .024) for i in range(40)]
     for d, r in ((180, .40), (128, .41), (232, .41), (82, .43), (278, .43)):
         a = axis + math.radians(d); out += [stone(r, a - .20, .062, .038), stone(r, a + .20, .062, .038)]
-    out += [disc(*P(.235, axis + math.radians(d)), .017) for d in range(60, 301, 20)]
+    out += [disc(*P(.235, axis + math.radians(d)), .024) for d in range(60, 301, 20)]
     return out + [stone(.10, axis + math.pi, .11, .026), disc(*P(.97, axis), .05)]
 
 def saturn():
-    tilt = math.radians(20); c, s = math.cos(tilt), math.sin(tilt)
-    out = [disc(0, 0, .43)] + [cut(oval(.43, .10, tilt, .016, x=-s * y, y=c * y, span=(math.pi, T))) for y in (.12, .26)]
-    for a, b, w in ((.96, .27, .070), (.80, .21, .046), (.67, .165, .030)):
-        out += [cut(oval(a, b, tilt, w + .05, span=(math.pi, T))), oval(a, b, tilt, w, span=(math.pi - .28 * (.96 / a) ** .5, T + .28 * (.96 / a) ** .5))]
-    return out + [star(.62, .68, .12), star(-.68, -.60, .09)]
+    tilt = math.radians(20); c, s = math.cos(tilt), math.sin(tilt); E = ((.97, .285, .080), (.76, .205, .055))
+    out = [oval(a, b, tilt, w) for a, b, w in E] + [cut(disc(0, 0, .50)), disc(0, 0, .44)] + [cut(oval(.44, .10, tilt, .026, x=-s * y, y=c * y, span=(math.pi, T))) for y in (.15, .30)]
+    out += [cut(oval(a, b, tilt, w + .075, span=(math.pi + .35, T - .35))) for a, b, w in E] + [oval(a, b, tilt, w, span=(math.pi - .02, T + .02)) for a, b, w in E]
+    return out + [star(.66, .74, .17, 4, .2), star(-.70, -.66, .13, 4, .2)]
 
 def galaxy():
     out = [disc(0, 0, .15)]; rng = np.random.default_rng(3)
@@ -146,16 +145,16 @@ def dna():
     return out
 
 def golden_spiral():
-    g = (1 + 5 ** .5) / 2; w, h = 1.86, 1.86 / g; x, y = -w / 2, -h / 2; out = [line([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], .022, True)]; sp = []
+    g = (1 + 5 ** .5) / 2; w, h = 1.86, 1.86 / g; x, y = -w / 2, -h / 2; out = [line([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], .036, True)]; sp = []
     for i in range(9):
         k = i % 4
         if k == 0: q = h; c, a = (x + q, y), (math.pi, math.pi / 2); cutl = [(x + q, y), (x + q, y + h)]; x += q; w -= q
         elif k == 1: q = w; c, a = (x, y + h - q), (math.pi / 2, 0); cutl = [(x, y + h - q), (x + w, y + h - q)]; h -= q
         elif k == 2: q = h; c, a = (x + w - q, y + h), (0, -math.pi / 2); cutl = [(x + w - q, y), (x + w - q, y + h)]; w -= q
         else: q = w; c, a = (x + w, y + q), (-math.pi / 2, -math.pi); cutl = [(x, y + q), (x + w, y + q)]; y += q; h -= q
-        if q > .06: out.append(line(cutl, .016))
+        if q > .06: out.append(line(cutl, .028))
         sp += [(c[0] + q * math.cos(t), c[1] + q * math.sin(t)) for t in np.linspace(*a, 24)]
-    return out + [line(sp, .050)]
+    return out + [line(sp, .075)]
 
 PULSARS = [  # galactic longitude, period in seconds
     (263.6, .0893), (184.6, .0331), (228.9, .2531), (47.4, .2265), (145.0, .7145), (197.0, .5307), (98.4, .5385), (68.1, .5580), (52.4, .3587),
@@ -164,27 +163,56 @@ def pulsar_map():
     """Fourteen pulsars seen from the Sun, at their true directions; ticks give each period in binary."""
     out = [disc(0, 0, .035)]
     for i, (l, p) in enumerate(PULSARS):
-        a = math.radians(l); r = .52 + .40 * ((i * 5) % 14) / 13; out.append(line([P(.07, a), P(r, a)], .020))
+        a = math.radians(l); r = .52 + .40 * ((i * 5) % 14) / 13; out.append(line([P(.07, a), P(r, a)], .034))
         bits = bin(int(round(p * 1000)))[2:]
         for k, b in enumerate(bits):
-            q = r - .035 - k * .036
+            q = r - .035 - k * .048
             if q < .16: break
-            c, s = math.cos(a), math.sin(a); e = .034 if b == "1" else .012; out.append(line([(q * c - e * s, q * s + e * c), (q * c + e * s, q * s - e * c)], .014))
-    return out + [line([(0, 0), (.98, 0)], .012)]
+            c, s = math.cos(a), math.sin(a); e = .050 if b == "1" else .022; out.append(line([(q * c - e * s, q * s + e * c), (q * c + e * s, q * s - e * c)], .024))
+    return out + [line([(0, 0), (.98, 0)], .034)]
 
-def tree_of_life():
-    n = [(0, .86), (.42, .60), (-.42, .60), (.42, .10), (-.42, .10), (0, -.12), (.42, -.40), (-.42, -.40), (0, -.60), (0, -.88)]
-    e = [(0, 1), (0, 2), (0, 5), (1, 2), (1, 5), (1, 3), (2, 5), (2, 4), (3, 4), (3, 5), (3, 6), (4, 5), (4, 7), (5, 6), (5, 8), (5, 7), (6, 7), (6, 8), (6, 9), (7, 8), (7, 9), (8, 9)]
-    out = [line([n[a], n[b]], .030) for a, b in e]
-    for x, y in n: out += [cut(disc(x, y, .125)), ring(x, y, .105, .036), disc(x, y, .038)]
+def light_cone():
+    """What can still be reached, above; what could have reached us, below; and one life through the middle."""
+    k = .84; out = [line([(-.62, -k), (.62, k)], .050), line([(.62, -k), (-.62, k)], .050), oval(.62, .13, 0, .050, y=k), oval(.62, .13, 0, .050, y=-k)]
+    out += [oval(.94, .20, 0, .026), cut(disc(0, 0, .13))]
+    return out + [line([(.14 * math.sin(q * 3.1) * (1 - abs(q)) + .10 * q, q * .78) for q in np.linspace(-1, 1, 40)], .050), disc(0, 0, .085)]
+
+def snow_crystal():
+    out = []
+    for i in range(6):
+        a = i / 6 * T + math.pi / 2; out.append(line([(0, 0), P(.95, a)], .060))
+        for r, l in ((.40, .17), (.60, .27), (.79, .16)):
+            for q in (-1, 1): x, y = P(r, a); u, v = P(l, a + q * math.pi / 3); out.append(line([(x, y), (x + u, y + v)], .046))
+        out.append(line([P(.22, a), P(.22, a + T / 6)], .046))
+    return out
+
+def sunflower():
+    """Every seed turns by the golden angle from the one before; the spirals make themselves."""
+    g = math.pi * (3 - 5 ** .5); return [disc(*P(.94 * math.sqrt((i + .6) / 120), i * g), .026 + .026 * math.sqrt(i / 120)) for i in range(120)]
+
+def moon():
+    """One month: eight phases around the Earth."""
+    out = [disc(0, 0, .20)]
+    for i in range(8):
+        a = math.pi / 2 - i / 8 * T; x, y = P(.74, a); r = .185; f = 1 - 2 * abs(i / 8 - .5) * 1.0; out.append(ring(x, y, r, .030)); k = math.cos(i / 8 * T)
+        if i == 0: continue
+        w = 1 if i <= 4 else -1; t = np.linspace(-math.pi / 2, math.pi / 2, 24); out.append(area([(x + w * r * math.cos(q), y + r * math.sin(q)) for q in t] + [(x + w * k * r * math.cos(q), y + r * math.sin(q)) for q in t[::-1]]))
+    return out
+
+def eclipse():
+    out = [ring(0, 0, .43, .085)]
+    for i in range(24):
+        a = i / 24 * T; l = (.96, .66, .80, .66)[i % 4]; w = (.050, .030, .040, .030)[i % 4]; c, s = math.cos(a), math.sin(a); out.append(area([(.53 * c - w * s, .53 * s + w * c), (l * c, l * s), (.53 * c + w * s, .53 * s - w * c)]))
     return out
 
 def three_six_nine():
-    """Doubling runs 1 2 4 8 7 5 and never meets 3, 6, 9; those three stand apart."""
-    p = {i: P(.78, math.pi / 2 - i / 9 * T) for i in range(1, 10)}
-    out = [ring(0, 0, .97, .040), ring(0, 0, .78, .018), line([p[i] for i in (1, 2, 4, 8, 7, 5)], .018, True), line([p[3], p[6], p[9]], .050, True)]
-    for i, q in p.items(): out += [cut(disc(*q, .085 if i % 3 == 0 else .06)), disc(*q, .062 if i % 3 == 0 else .036)]
-    return out
+    """Doubling runs 1 2 4 8 7 5 and never meets 3, 6, 9; those three stand apart, as figures."""
+    p = {i: P(.74, math.pi / 2 - i / 9 * T) for i in range(1, 10)}
+    out = [ring(0, 0, .74, .030), line([p[i] for i in (1, 2, 4, 8, 7, 5)], .030, True), line([p[3], p[6], p[9]], .060, True)]
+    for i, q in p.items(): out += [cut(disc(*q, .25 if i % 3 == 0 else .085))] + ([] if i % 3 == 0 else [disc(*q, .058)])
+    def six(x, y, f=1): return [ring(x, y - .055 * f, .085, .055), line([(x + f * u, y + f * v) for u, v in ((-.085, -.05), (-.075, .06), (-.02, .145), (.065, .175))], .055)]
+    x, y = p[3]; out += [arc(x - .01, y + .078, .078, math.radians(150), math.radians(-90), .055), arc(x - .01, y - .083, .088, math.radians(90), math.radians(-150), .055)]
+    return out + six(*p[6]) + six(*p[9], -1)
 
 def gears():
     """A pair of wheels from the oldest known computer: 64 teeth drive 38."""
@@ -233,20 +261,13 @@ def eye_pyramid():
         if q1[1] < 1.0 and abs(i) > 0 and q0[1] > .2: out.append(line([q0, q1], .022))
     return out
 
-RING = [("Flower of Life", flower_of_life), ("Saturn", saturn), ("Metatron's cube", metatron), ("Ouroboros", ouroboros), ("Golden spiral", golden_spiral),
-        ("Stonehenge", stonehenge), ("DNA", dna), ("Sri Yantra", sri_yantra), ("Spiral galaxy", galaxy), ("Three, six, nine", three_six_nine),
-        ("Hummingbird of Nazca", hummingbird), ("Pulsar map", pulsar_map), ("Tree of life", tree_of_life), ("Antikythera wheels", gears)]
+RING = [("Flower of Life", flower_of_life), ("Saturn", saturn), ("Metatron's cube", metatron), ("Ouroboros", ouroboros), ("Sunflower", sunflower), ("Golden spiral", golden_spiral),
+        ("Stonehenge", stonehenge), ("DNA", dna), ("Sri Yantra", sri_yantra), ("Light cone", light_cone), ("Spiral galaxy", galaxy), ("Three, six, nine", three_six_nine),
+        ("Hummingbird of Nazca", hummingbird), ("Phases of the Moon", moon), ("Pulsar map", pulsar_map), ("Snow crystal", snow_crystal), ("Antikythera wheels", gears), ("Eclipse", eclipse)]
 FIELD = {"atom": atom, "black hole": black_hole, "giza": giza, "eye": eye_pyramid}
 
-# --- the script of the outer ring --------------------------------------------
-# Each letter is its place in the alphabet, written with five strokes on a stem:
-# 16 and 8 hang from the top, 4 crosses the middle, 2 and 1 stand at the foot.
-def letter(ch, w=.105):
-    n = ord(ch) - 64; out = [line([(0, -1), (0, 1)], w * 1.25)]; s = .62
-    for bit, stroke in ((16, [(0, 1), (-s, .52)]), (8, [(0, 1), (s, .52)]), (4, [(-s * .8, 0), (s * .8, 0)]), (2, [(-s, -.52), (0, -1)]), (1, [(s, -.52), (0, -1)])):
-        if n & bit: out.append(line(stroke, w))
-    return out
-LAWS = ["NOTHING COMES FROM NOTHING", "ONE THING IS NOT IN TWO PLACES", "TIME GOES ONE WAY"]
+# the words of the outer ring: the three laws of the money, and how much of it there will ever be
+LAWS = ["NOTHING COMES FROM NOTHING", "ONE THING IS NOT IN TWO PLACES", "TIME GOES ONE WAY", "369 000 000"]
 
 def place(shapes, x, y, scale, turn=0.0, wide=1.0):
     """The same strokes somewhere else on the coin."""
@@ -288,7 +309,6 @@ def draw(shapes, size, pad=1.06):
     return m
 if __name__ == "__main__":
     import cv2
-    cells = [(n, f()) for n, f in RING] + [(n, f()) for n, f in FIELD.items()]; Z = 380; sheet = np.zeros((Z * 3, Z * 6), np.uint8)
+    cells = [(n, f()) for n, f in RING] + [(n, f()) for n, f in FIELD.items()]; Z = 330; sheet = np.zeros((Z * 4, Z * 6), np.uint8)
     for i, (n, s) in enumerate(cells): sheet[i // 6 * Z:(i // 6 + 1) * Z, i % 6 * Z:(i % 6 + 1) * Z] = cv2.resize(draw(s, Z), (Z, Z), interpolation=cv2.INTER_AREA)
     cv2.imwrite("/home/claude/coinwork/symbols.png", sheet)
-    row = np.hstack([cv2.resize(draw(letter(c), 140), (140, 140), interpolation=cv2.INTER_AREA)[:, 25:115] for c in "TIMEGOESONEWAY"]); cv2.imwrite("/home/claude/coinwork/letters.png", row)
