@@ -1,7 +1,7 @@
 import { type LockView, call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, fullDate, lockLine } from "../format.ts";
-import { type Screen, amountField, button, field, head, problem } from "../ui.ts";
+import { type Screen, amountField, button, field, head, problem, say } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
 const NAMES: Record<LockView["template"], string> = {
@@ -15,6 +15,12 @@ export function advanced(): Screen {
   const sum = amountField("Amount");
   const date = field("Can be spent from", { type: "datetime-local" });
   const locks = h("div");
+  const from = field("Their address", { placeholder: "bhr1…", class: "address-in", spellcheck: "false" }, "Coins they set aside or locked for you then appear in the list above.");
+  const nope = problem();
+  const look = button("Look for them", "plain", async () => {
+    await call("watch", { address: from.input.value });
+    from.input.value = ""; say("This wallet now looks at that address too");
+  }, nope);
   let last = "?";
   const go = button("Review", "primary", async () => {
     const at = new Date(date.input.value).getTime();
@@ -30,8 +36,10 @@ export function advanced(): Screen {
     h("div", { class: "narrow" }, to.el, sum.el, date.el,
       h("p", { class: "note" }, "This cannot be undone. The network uses its own clock, which can differ from yours by a few seconds."),
       bad.el, h("div", { class: "actions" }, go)),
+    h("h2", null, "Coins someone locked for you"),
+    h("div", { class: "narrow" }, from.el, nope.el, h("div", { class: "actions" }, look)),
     h("h2", null, "Other conditions"),
-    h("p", { class: "quiet" }, "Payments against a secret, payments that need several approvals and allowances are made with the bhram command. When this wallet can take one, it appears in the list above.")),
+    h("p", { class: "quiet" }, "Payments against a secret, payments that need several approvals and allowances are made with the bhram command.")),
     update(v) {
       const key = JSON.stringify(v.locks);
       if (key === last) return;

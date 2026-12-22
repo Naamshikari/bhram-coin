@@ -44,15 +44,26 @@ pub fn genesis(node_dir: &Path, shipped: Option<&Path>) -> Result<Option<Genesis
     Ok(Some(hash))
 }
 
+/// Where to listen. Many computers have IPv6 switched off, and a node told
+/// to use it there would not start at all. A port taken by another
+/// program is replaced by a free one.
+fn listen(port: u16) -> String {
+    let free = |host: &str| std::net::UdpSocket::bind(format!("{host}:{port}")).is_ok();
+    let port = if free("0.0.0.0") { port } else { 0 };
+    let six = std::net::UdpSocket::bind("[::]:0").is_ok();
+    format!("\"0.0.0.0:{port}\"{}", if six { format!(", \"[::]:{port}\"") } else { String::new() })
+}
+
 /// `config.toml` for the node program. The app owns this file.
 pub fn node_config(s: &Settings) -> String {
     // Every peer text was checked by `settings`: letters, digits and @.:-[],
     let seeds: Vec<String> = s.peers.iter().map(|p| format!("\"{p}\"")).collect();
     // Not helping: still a full node for this wallet, but it takes no calls.
     let (port, inbound) = if s.helping { (PEER_PORT, 32) } else { (0, 0) };
+    let listen = listen(port);
     format!(
         "# Written by the BHRAM app at every start.\n\
-         [network]\nlisten = [\"0.0.0.0:{port}\", \"[::]:{port}\"]\nseeds = [{}]\nmax_inbound = {inbound}\n\
+         [network]\nlisten = [{listen}]\nseeds = [{}]\nmax_inbound = {inbound}\n\
          [api]\nlisten = \"127.0.0.1:{PORT}\"\n",
         seeds.join(", ")
     )
@@ -162,6 +173,8 @@ mod tests {
         assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
         s.helping = true;
         assert!(node_config(&s).contains("max_inbound = 32"));
+        let six = std::net::UdpSocket::bind("[::]:0").is_ok();
+        assert_eq!(off.contains("\"[::]:0\""), six, "IPv6 only where the computer has it");
     }
 
     #[test]

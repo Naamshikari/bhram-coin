@@ -173,7 +173,7 @@ impl Core {
         let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
         let r = self.runner.as_mut().ok_or("The node program is missing from this installation. Install BHRAM again.")?;
         let done = r.vote(&seed, &owner, &self.settings);
-        self.http.disconnect();
+        self.seen = Seen::default();
         self.votes_for = link::votes_for(&self.node_dir);
         done
     }

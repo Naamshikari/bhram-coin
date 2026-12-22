@@ -271,6 +271,8 @@ export interface Commands {
   node_help: { args: { on: boolean }; result: null };
   /** Asks for the network file. false = closed without choosing. */
   network_choose: { args: Record<string, never>; result: boolean };
+  /** Show locked coins at someone else's address that are meant for you. */
+  watch: { args: { address: string }; result: null };
   node_retry: { args: Record<string, never>; result: null };
   /** The person is here: do not lock yet. */
   touch: { args: Record<string, never>; result: null };

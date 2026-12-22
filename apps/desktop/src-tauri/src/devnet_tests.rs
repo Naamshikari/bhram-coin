@@ -66,9 +66,9 @@ fn real_network() {
     let (words, ask) = c.desk.words().unwrap();
     c.desk.check_words(&ask.map(|i| words[i].clone())).unwrap();
     c.desk.create(PW).unwrap();
-    let v = until(&mut c, "joining", |v| v.node.phase == Phase::Synced && v.balance.is_some());
+    let v = until(&mut c, "joining", |v| v.node.phase == Phase::Synced && v.node.height > 0 && v.balance.is_some());
     assert_eq!(spendable(&v), Some(0));
-    assert!(v.node.peers > 0 && v.node.height > 0, "{:?}", v.node);
+    assert!(v.node.peers > 0, "{:?}", v.node);
     c.desk.faucet(link::FAUCET).unwrap();
     until(&mut c, "test coins", |v| spendable(v) == Some(link::FAUCET));
 
@@ -112,7 +112,8 @@ fn real_network() {
     let left = left - 6_000_000 - made.fee.0;
     assert_eq!((v.budgets[0].name.as_str(), v.budgets[0].left, v.budgets[0].total), ("Assistant", Micro(2_000_000), Micro(6_000_000)));
     assert!(v.locks.is_empty());
-    other.sync().unwrap();
+    let me = v.wallet.address.clone().unwrap();
+    other.watch(&me).unwrap();
     let mut o = View::default();
     other.show(&mut o);
     assert_eq!((o.locks.len(), o.locks[0].now), (1, Micro(2_000_000)));

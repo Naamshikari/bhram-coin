@@ -144,6 +144,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
+  watch: (a) => { if (!a.address.startsWith("bhr1")) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing or wrong letter."); return null; },
   node_retry: () => null, network_choose: () => true, open_data_dir: () => null, touch: () => null,
   update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
 };

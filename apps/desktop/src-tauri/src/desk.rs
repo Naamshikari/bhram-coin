@@ -355,6 +355,16 @@ impl<C: Chain> Desk<C> {
         self.confirm(&p.draft)
     }
 
+    /// Coins locked for this wallet sit at the giver's address, so the
+    /// wallet has to be told whose.
+    pub fn watch(&mut self, address: &str) -> Answer<()> {
+        let from = self.recipient(address)?.address;
+        block_on(self.wallet.watch(&from)).map_err(say)?;
+        // Without a connection the next check finds them.
+        let _ = self.sync();
+        Ok(())
+    }
+
     pub fn sync(&mut self) -> Result<(), WalletError> {
         block_on(self.wallet.sync()).map(|_| ())
     }

@@ -240,6 +240,10 @@ pub fn node_help(s: St<'_>, on: bool) -> Answer<()> {
     Ok(())
 }
 #[tauri::command(async)]
+pub fn watch(s: St<'_>, address: String) -> Answer<()> {
+    on(&s, move |c| c.desk.watch(&address))
+}
+#[tauri::command(async)]
 pub fn node_retry(s: St<'_>) -> Answer<()> {
     on(&s, |c| {
         c.retry();

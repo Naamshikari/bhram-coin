@@ -196,6 +196,7 @@ fn main() {
             commands::history,
             commands::faucet,
             commands::node_help,
+            commands::watch,
             commands::node_retry,
             commands::network_choose,
             commands::open_data_dir,

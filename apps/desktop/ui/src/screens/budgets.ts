@@ -23,7 +23,7 @@ export function budgets(_: Ctx): Screen {
       const at = ends.input.value ? new Date(`${ends.input.value}T23:59:59`).getTime() : null;
       const d = await call("prepare", { act: { do: "budget", name: name.input.value, to: to.input.value, limit: limit.input.value,
         total: total.input.value, periodMs: Number(period.value), endsMs: at, only: only.input.value } });
-      close(); review("New budget", d, "Create budget", "This amount leaves your balance now. Stop the budget at any time to get back what is left.");
+      close(); review("New budget", d, "Create budget", "This amount leaves your balance now. Stop the budget at any time to get back what is left. The program finds the budget by your address.");
     }, oops);
     const form = h("div", null, name.el, to.el, h("div", { class: "pair" }, limit.el, h("div", { class: "field" }, h("label", { for: "period" }, "Renews"), period)),
       total.el, h("div", { class: "pair" }, ends.el, only.el), oops.el, h("div", { class: "actions" }, go));
@@ -36,6 +36,7 @@ export function budgets(_: Ctx): Screen {
       head("Budgets", "Let an AI agent or another program pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it."),
       h("div", { class: "actions first" }, make), h("h2", null, "Your budgets"), list, bad.el, h("h2", null, "What a program can do"),
       h("dl", { class: "terms" },
+        h("div", null, h("dt", null, "It needs"), h("dd", null, h("p", null, "Its own BHRAM wallet, and your address to find the budget. Never give it your words or password."))),
         h("div", null, h("dt", null, "It can"), h("dd", null, h("p", null, "Pay up to the limit in each period, without asking you first. Unless you name who it may pay, it can pay anyone, itself included."))),
         h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."), h("p", null, UNREVIEWED))))),
     update(v) {
