@@ -536,7 +536,14 @@ fn a_backup_payment_spends_only_plain_notes_of_its_wallet() {
     assert_eq!(run(plain.clone()), Ok(()));
     let mut foreign = plain.clone();
     foreign.owner = new.commit();
-    assert_eq!(run(foreign), Err(WrongUnlock));
+    assert_eq!(run(foreign.clone()), Err(WrongUnlock));
+    // Unless that wallet was recovered to this one.
+    let to_us = |_: &OwnerCommit| old.commit();
+    let inherited = check_spends(&tx, &[foreign.clone()], &at(T), to_us);
+    assert_eq!(inherited, Ok(()));
+    foreign.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
+    let locked = check_spends(&tx, &[foreign], &at(T), to_us);
+    assert_eq!(locked, Err(WrongUnlock));
     let mut locked = plain.clone();
     locked.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
     assert_eq!(run(locked), Err(WrongUnlock));
