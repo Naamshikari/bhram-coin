@@ -37,6 +37,7 @@ fn block(h: u64) -> FinalBlock {
         touched: vec![([9; 32], 0), ([9; 32], 1), ([8; 32], 1)],
         notes_created: vec![([9; 32], id(5, h))],
         notes_spent: if h > 3 { vec![([9; 32], id(5, h - 3))] } else { vec![] },
+        index: vec![(format!("a/{h:03}").into_bytes(), vec![h as u8]), (b"b/one".to_vec(), vec![h as u8])],
         next_set: (h == 4 || h == 7).then(|| vec![h as u8]),
         checkpoint: h.is_multiple_of(10).then(|| vec![h as u8; 700_000]),
     }
@@ -58,6 +59,13 @@ fn blocks_survive_reopen_with_every_index() {
     assert_eq!((b.block, b.commit), (block(13).block, block(13).commit));
     assert_eq!(s.find_tx(&id(3, 13)).unwrap(), Some((13, 1)));
     assert_eq!(s.find_tx(&id(4, 13)).unwrap(), None);
+    let key = |h: u64| (format!("{h:03}").into_bytes(), vec![h as u8]);
+    assert_eq!(s.index_after(b"a/", None, 2).unwrap(), [key(1), key(2)]);
+    assert_eq!(s.index_after(b"a/", Some(b"023"), 9).unwrap(), [key(24), key(25)]);
+    assert_eq!(s.index_last(b"a/", 2).unwrap(), [key(25), key(24)]);
+    assert_eq!(s.index_last(b"a", 99).unwrap().len(), 25);
+    assert_eq!(s.index_after(b"b/", None, 9).unwrap(), [(b"one".to_vec(), vec![1])]);
+    assert!(s.index_after(b"c/", None, 9).unwrap().is_empty());
     assert_eq!(s.checkpoint().unwrap(), Some((20, vec![20; 700_000])));
     assert_eq!(s.verify(None).unwrap(), 25);
     assert!(s.save_checkpoint(24, b"x").is_err());
