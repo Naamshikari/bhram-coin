@@ -166,7 +166,7 @@ impl Ledger {
     }
 
     /// Voting validators with real money behind them, or starters.
-    fn bonded_members(&self) -> usize {
+    pub(crate) fn bonded_members(&self) -> usize {
         self.last_set
             .members()
             .iter()

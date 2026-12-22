@@ -123,7 +123,10 @@ fn a_phone_never_signs_the_same_note_to_two_people() {
     assert_ne!(h1.hop, h2.hop);
     // Two signatures, and still nothing anyone could use against A.
     assert!(CopyProof::new(h1.clone(), h2.clone()).is_err());
-    assert_eq!(find_copy(&[h1.clone()], &[h2.clone()]), None);
+    assert_eq!(
+        find_copy(std::slice::from_ref(&h1), std::slice::from_ref(&h2)),
+        None
+    );
     // B gave up. A may not try C, nor claim on chain.
     let to_c = invitation(&c, 3, s.now);
     assert!(pay(&mut j, &s.a, &start, &s.note, &s.note, 1, &to_c, s.now, &mut disk).is_err());
@@ -190,7 +193,14 @@ fn an_honest_relay_cannot_be_framed_by_replay() {
     let h1 = steal_from(&s, &start, &i1);
     let mut j = Journal::new(s.b.id());
     let mut disk = Disk::default();
-    let at = match accept(&mut j, &held(&s.note, &[h1.clone()], &[]), &i1, s.now).unwrap() {
+    let at = match accept(
+        &mut j,
+        &held(&s.note, std::slice::from_ref(&h1), &[]),
+        &i1,
+        s.now,
+    )
+    .unwrap()
+    {
         Accepted::New(c) => c,
         Accepted::Again(_) => panic!("new"),
     };
@@ -209,7 +219,7 @@ fn an_honest_relay_cannot_be_framed_by_replay() {
     // The gang signs the same note to B again, with a fresh invitation.
     let i2 = invitation(&s.b, 3, s.now);
     let h2 = steal_from(&s, &start, &i2);
-    let again = held(&s.note, &[h2.clone()], &[]);
+    let again = held(&s.note, std::slice::from_ref(&h2), &[]);
     assert!(accept(&mut j, &again, &i2, s.now).is_err());
     let offered = held(&s.note, &[], &[]);
     let r = j.check_offer(
@@ -353,7 +363,7 @@ fn two_honest_phones_of_one_owner_cannot_collide() {
         s.now,
     );
     let y = steal_from(&s, &start, &invitation(&Phone::new(3, false), 1, s.now));
-    assert!(verify_chain(&P, &GENESIS, &s.note, &[x.clone()], |_| None).is_err());
+    assert!(verify_chain(&P, &GENESIS, &s.note, std::slice::from_ref(&x), |_| None).is_err());
     assert!(CopyProof::new(x, y).is_err());
     // Their diaries do not warn either.
     assert!(Journal::new(s.a.id()).compare(&j.diary()).is_empty());
@@ -451,7 +461,7 @@ fn flags_travel_are_checked_and_stay_small() {
     let x = steal_from(&s, &start, &invitation(&s.b, 1, s.now));
     let y = steal_from(&s, &start, &invitation(&c, 2, s.now));
     let flag = Flag {
-        proof: find_copy(&[x.clone()], &[y.clone()]).unwrap(),
+        proof: find_copy(std::slice::from_ref(&x), std::slice::from_ref(&y)).unwrap(),
         lot: proven(&s.note),
     };
     let flag = Flag::from_bytes(&flag.to_bytes()).unwrap();
@@ -769,7 +779,7 @@ fn one_hop_is_all() {
     let now = w.host.time_ms;
     let start = chain_of(&n, &[], &[]);
     let h1 = raw(&a, &start, &n, &n, 1, &invitation(&b, 1, now), now);
-    let at = chain_of(&n, &[h1.clone()], &[]);
+    let at = chain_of(&n, std::slice::from_ref(&h1), &[]);
     // B passes it on with a relay lot he made up.
     let lot = Lot {
         id: Hash32([5; 32]),
@@ -788,7 +798,7 @@ fn one_hop_is_all() {
         &Params::V1,
         &GENESIS,
         &clock(now),
-        &held(&n, &[h1.clone()], &[]),
+        &held(&n, std::slice::from_ref(&h1), &[]),
         &b.id(),
         &TrustAll,
         &FlagStore::default(),
