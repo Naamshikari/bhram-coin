@@ -17,7 +17,7 @@ Principle: a copy cannot be made impossible, so it must cost more than it gains.
 ## Parameters
 - Phone key in a security chip with valid attestation: up to 100 BHRAM per note, bond 3 times the note.
 - No chip (computer, older phone): up to 25 BHRAM per note, bond 5 times the note. (25 is a proposal.)
-- Note age: full limit for 1 hour, falls to zero at 6 hours. Settlement after the first redeem: 6 hours.
+- Note age: with a chip, full limit for 1 hour, then a half-life curve to exactly zero at 6 hours. Without a chip the note lives 30 minutes. Settlement after the first redeem: 6 hours.
 - Total live offline value per wallet is capped by its free bond. Payout order: harmed receivers, then the insurance pool within its cap, then burn. Total payout never exceeds note + bond - penalty.
 
 ## Known limits, to be shown in the app
