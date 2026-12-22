@@ -58,9 +58,15 @@ pub const MAX_PREIMAGE_BYTES: usize = 64;
 /// Size of the pieces a block body is committed in.
 pub const BODY_CHUNK_BYTES: usize = 1024;
 pub const MAX_DUTY_ANSWER_BYTES: usize = 4096;
-/// Room for one private pool proof (about 136 KB) with its notes and signers.
-pub const MAX_TX_BYTES: usize = 192 * 1024;
-/// Transaction kinds that belong to ledger modules.
-pub const MODULE_KINDS: core::ops::RangeInclusive<u8> = 32..=63;
+/// Room for the largest module proof with its notes and signers.
+pub const MAX_TX_BYTES: usize = 232 * 1024;
+/// Largest raw module proof; refused while decoding, before it is copied.
+/// A private pool proof is about 159 KB, the proof that arms a self-naming
+/// note about 198 KB.
+pub const MAX_MODULE_PROOF_BYTES: usize = 208 * 1024;
+/// Transaction kinds that belong to ledger modules: 32 to 37 private pool,
+/// 38, 39 and 47 to 55 zones, 40 to 46 offline cash, 56 to 63 programs,
+/// 64 to 71 islands. The rest is free.
+pub const MODULE_KINDS: core::ops::RangeInclusive<u8> = 32..=95;
 pub const MAX_BLOCK_TXS: usize = 4_096;
 pub const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;

@@ -33,9 +33,12 @@ fn body(tx: &mut Tx) -> &mut Recovery {
 
 #[test]
 fn an_address_commits_to_the_backup_key() {
-    let (k, backup) = (key(1), BackupKeyPair::from_seed(&[1; 32]).unwrap());
+    let (k, backup) = (
+        key(1),
+        BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap(),
+    );
     let keys = k.public();
-    assert_eq!(keys.backup(), Some(&backup.public().hash()));
+    assert_eq!(keys.backup(), &backup.public().hash());
     assert_eq!(keys.ml_dsa().len(), 2592);
     let with = |b| {
         let ml = keys.ml_dsa().try_into().unwrap();
@@ -47,10 +50,10 @@ fn an_address_commits_to_the_backup_key() {
     let m = Mnemonic::from_entropy(&[5; 32]).unwrap();
     for i in 0..2 {
         let k = KeyPair::from_mnemonic(&m, "x", KeyRole::Wallet, i).unwrap();
-        let b = BackupKeyPair::from_mnemonic(&m, "x", i).unwrap();
-        let other = BackupKeyPair::from_mnemonic(&m, "x", i + 1).unwrap();
-        assert_eq!(k.public().backup(), Some(&b.public().hash()));
-        assert_ne!(k.public().backup(), Some(&other.public().hash()));
+        let b = BackupKeyPair::from_mnemonic(&m, "x", KeyRole::Wallet, i).unwrap();
+        let other = BackupKeyPair::from_mnemonic(&m, "x", KeyRole::Wallet, i + 1).unwrap();
+        assert_eq!(k.public().backup(), &b.public().hash());
+        assert_ne!(k.public().backup(), &other.public().hash());
     }
 }
 
@@ -59,7 +62,8 @@ fn wallet_and_validator_keys_do_not_stand_in_for_each_other() {
     let wallet = key(1);
     let val = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
     assert_eq!(val.public().ml_dsa().len(), 1952);
-    assert_eq!(val.public().backup(), None);
+    let vb = BackupKeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+    assert_eq!(val.public().backup(), &vb.public().hash());
     assert_ne!(wallet.public().ed25519(), val.public().ed25519());
     let d = [3; 32];
     let sig = |k: &KeyPair| k.sign(SigPurpose::Transaction, &d).unwrap();
@@ -81,7 +85,11 @@ fn wallet_and_validator_keys_do_not_stand_in_for_each_other() {
             validator: validator.commit(),
             owner: owner.commit(),
             amount: amt(5),
-            lottery_key: validator.lottery_key(),
+            chain: LeaderChain {
+                number: 0,
+                first_height: 1,
+                end: Hash32([9; 32]),
+            },
         };
         let mut tx = Tx::new(NET, payload, vec![input(1)], vec![], amt(MIN_FEE_MICRO), 0);
         tx.sign(validator).unwrap();
@@ -98,7 +106,7 @@ fn wallet_and_validator_keys_do_not_stand_in_for_each_other() {
 #[test]
 fn a_recovery_checks_and_round_trips() {
     let (old, new) = (key(1), key(2));
-    let backup = BackupKeyPair::from_seed(&[1; 32]).unwrap();
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
     let tx = recovery(&old, &backup, &new);
     tx.check(&NET).unwrap();
     assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
@@ -140,7 +148,7 @@ fn a_recovery_checks_and_round_trips() {
 #[test]
 fn a_recovery_cannot_name_a_wallet_it_has_no_key_for() {
     let (victim, new) = (key(3), key(2));
-    let wrong = BackupKeyPair::from_seed(&[1; 32]).unwrap();
+    let wrong = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
     let mut tx = recovery(&victim, &wrong, &new);
     assert_ne!(body(&mut tx).owner(), victim.commit());
 }
@@ -148,7 +156,11 @@ fn a_recovery_cannot_name_a_wallet_it_has_no_key_for() {
 #[test]
 fn a_recovery_moves_no_money() {
     let (old, new) = (key(1), key(2));
-    let tx = recovery(&old, &BackupKeyPair::from_seed(&[1; 32]).unwrap(), &new);
+    let tx = recovery(
+        &old,
+        &BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap(),
+        &new,
+    );
     let shape = |edit: &dyn Fn(&mut Tx)| {
         let mut t = tx.clone();
         edit(&mut t);
@@ -177,4 +189,30 @@ fn cancelling_needs_the_normal_keys() {
     assert!(tx.check(&NET).is_err());
     tx.sign(&old).unwrap();
     tx.check(&NET).unwrap();
+}
+
+#[test]
+fn a_device_key_signs_and_has_no_backup() {
+    for role in [KeyRole::Wallet, KeyRole::Validator] {
+        let k = KeyPair::device(&[1; 32], role).unwrap();
+        assert_eq!(k.role(), role);
+        assert_eq!(
+            k.commit(),
+            KeyPair::device(&[1; 32], role).unwrap().commit()
+        );
+        assert!(!k.public().has_backup());
+        let normal = KeyPair::from_seed(&[1; 32], role).unwrap();
+        assert!(normal.public().has_backup());
+        assert_ne!(k.public().ed25519(), normal.public().ed25519());
+        assert_ne!(k.public().ml_dsa(), normal.public().ml_dsa());
+        let sig = k.sign(SigPurpose::Transaction, &[2; 32]).unwrap();
+        let keys = PublicKeys::from_bytes(&k.public().to_bytes()).unwrap();
+        keys.verify(SigPurpose::Transaction, &[2; 32], &sig)
+            .unwrap();
+    }
+    // The backup key of the same seed names another wallet.
+    let k = KeyPair::device(&[1; 32], KeyRole::Wallet).unwrap();
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
+    let mut tx = recovery(&k, &backup, &key(2));
+    assert_ne!(body(&mut tx).owner(), k.commit());
 }

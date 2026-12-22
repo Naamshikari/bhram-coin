@@ -1,0 +1,16 @@
+[package]
+name = "bhram-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic simulator: many real BHRAM nodes on one fake network, one seed per run"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core" }
+bhram-ledger = { path = "../bhram-ledger" }
+bhram-consensus = { path = "../bhram-consensus" }
