@@ -4,6 +4,7 @@ use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
+use bhram_programs::Programs;
 use bhram_private::state::{meta_key, Meta};
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 /// genesis lists them, and a node whose list differs from its genesis
 /// refuses to start.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(PrivatePool), Arc::new(Offline::default())]
+    vec![Arc::new(PrivatePool), Arc::new(Offline::default()), Arc::new(Programs)]
 }
 /// The list a new genesis carries.
 pub fn versions() -> Vec<ModuleVersion> {

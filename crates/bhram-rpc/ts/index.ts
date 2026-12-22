@@ -229,6 +229,44 @@ export type OfflineFlags = { flags: Array<OfflineFlag>,
 next: string | null, };
 
 /**
+ * An unspent note of an asset that a contract made.
+ */
+export type AssetNote = { id: string, asset: string, 
+/**
+ * The asset's smallest units, as a decimal string.
+ */
+units: string, };
+
+/**
+ * In the order of their ids.
+ */
+export type AssetNotes = { notes: Array<AssetNote>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+
+/**
+ * `raw` is a transaction with a contract call, signed or not;
+ * `signers` are the addresses that will sign it.
+ */
+export type TryRun = { raw: string, signers: Array<string>, };
+export type AssetChange = { account: string, 
+/**
+ * All zeros: BHRAM.
+ */
+asset: string, 
+/**
+ * Smallest units as a decimal string, below zero if it gives.
+ */
+units: string, };
+
+/**
+ * What a call would do now. Nothing is kept or sent on.
+ */
+export type Tried = { fee: Micro, changes: Array<AssetChange>, };
+
+/**
  * Payments of the private pool in chain order, for wallets that
  * look for their own. A wallet asks for all of them, so a node
  * learns nothing from the question. The pool's record on the chain
