@@ -293,7 +293,10 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         steal_sign(&thief, &start, &lot, &lot, 1, d.commit(), 2, now).hop,
         &phone,
     );
-    let at = verify_chain(&Params::V1, &net, &lot, &[to_b.clone()], |_| None).unwrap();
+    let at = verify_chain(&Params::V1, &net, &lot, std::slice::from_ref(&to_b), |_| {
+        None
+    })
+    .unwrap();
     let payout = key(3, 2).commit();
     let bp = testbed::Phone {
         owner: payout,
@@ -325,7 +328,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         &[],
     );
     let before = c.ledger.supply();
-    c.block(2_000, &[free.clone()]);
+    c.block(2_000, std::slice::from_ref(&free));
     assert!(c.why(&free).to_string().contains("known"));
     let after = c.ledger.supply();
     assert_eq!(
