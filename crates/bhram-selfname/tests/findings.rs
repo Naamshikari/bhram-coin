@@ -476,10 +476,10 @@ fn s6_two_copies_of_the_app_cannot_both_pay() {
     };
     // `b` read the hardware before `a` paid, and writes after.
     a.pay(&note.id(), &w.request(who(1))).unwrap();
-    struct Late(Chip, Chip);
+    struct Late(std::cell::Cell<Option<[u8; 32]>>, Chip);
     impl Guard for Late {
         fn head(&self) -> [u8; 32] {
-            self.0.head()
+            self.0.take().unwrap_or(self.1.head())
         }
         fn advance(&mut self, from: &[u8; 32], to: [u8; 32]) -> bhram_selfname::Result<()> {
             self.1.advance(from, to)
@@ -488,10 +488,12 @@ fn s6_two_copies_of_the_app_cannot_both_pay() {
     let mut late = Payer {
         s: b.s,
         journal: std::mem::take(&mut b.journal),
-        guard: Late(b.guard.clone(), a.guard.clone()),
+        guard: Late(Some(b.guard.head()).into(), a.guard.clone()),
         vault: clone_vault(&b.vault),
     };
-    assert!(late.pay(&note.id(), &w.request(who(2))).is_err());
+    let req = w.request(who(2));
+    assert!(late.pay(&note.id(), &req).is_err());
+    assert_eq!(late.pay(&note.id(), &req), Err(Error::RolledBack));
 }
 
 /// S6: the three kinds of lock on random histories. Up to four disks of one

@@ -84,6 +84,8 @@ Expiry follows the time of arming, which is public. Fixed values and one bond si
 | S7 | unbounded work per block, tree filled for good | one queue, reused places, also those of cut bonds | `s7_*` |
 | **S8** | **found here, critical:** S4 was first repaired with 35 pairs. A cheat who paid a shop then needs 2^35 hashes, seconds on a graphics card, to find a friend's request with the same `c`. One opening serves both, the friend claims first, the shop is refused and nobody is named | 77 pairs; fits the same memory at rate 1/16 | `s8_*` |
 
+Each repair was taken out again, one at a time (25 changes to the code on 22 Dec); every time at least one of these tests failed.
+
 S8 leaves a chance of under 1 in 1,000 for a hundred cards of 10^10 hashes a second working for the whole claim time, for one note of at most 100. A quantum search would need about 2^38 steps one after another in 30 hours.
 
 ## 8. Measured
