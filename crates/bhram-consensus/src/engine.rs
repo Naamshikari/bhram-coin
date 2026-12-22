@@ -658,13 +658,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     fn own_vote_seen(&mut self, v: &Vote) {
         self.own_step_seen(v.height, v.round, v.kind, v.block);
     }
-    fn own_step_seen(
-        &mut self,
-        height: u64,
-        round: u32,
-        kind: VoteKind,
-        block: Option<BlockHash>,
-    ) {
+    fn own_step_seen(&mut self, height: u64, round: u32, kind: VoteKind, block: Option<BlockHash>) {
         let Some(p) = &mut self.probing else { return };
         let known = height <= p.first_tip
             || p.logged
@@ -1073,7 +1067,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             if !self.app.check(b, Parent::Proven) {
                 // Final for the others, impossible for us: our rules or
                 // our state differ. Continuing would mean guessing.
-                return Err(Fatal::Engine(format!("final block {h} does not apply here")));
+                return Err(Fatal::Engine(format!(
+                    "final block {h} does not apply here"
+                )));
             }
             self.apply_final(b, (h == c.height).then_some(c))?;
         }
