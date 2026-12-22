@@ -386,6 +386,20 @@ fn price(runs: u64) {
     }
 }
 
+/// LoRa carries short codes, no signatures: nothing on bonds.
+fn lora(runs: u64) {
+    println!("\nDRAWN CIRCLES BY LORA, without bonds, {runs} runs each. {HEAD}");
+    for adoption in [0.1, 0.3, 0.6] {
+        let set = Setup {
+            adoption,
+            bond: 0.0,
+            ..last(Kind::City, LORA_LOW)
+        };
+        let name = format!("city {:.0}%, LoRa low", adoption * 100.0);
+        line(&name, &sum(set, 1_000, runs));
+    }
+}
+
 fn main() {
     let runs: u64 = std::env::args()
         .nth(1)
@@ -410,6 +424,9 @@ fn main() {
     }
     if on("planted") {
         planted(runs * 4);
+    }
+    if on("lora") {
+        lora(runs);
     }
     if on("price") {
         price(runs);
