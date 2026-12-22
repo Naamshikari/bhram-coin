@@ -3,6 +3,7 @@
 // plan's: Bonded, Settling, Final.
 import { type Act, type Handover, type OfflineNote, type OfflineStep, type View, call } from "../api.ts";
 import { h, put, s, show, text } from "../dom.ts";
+import { CLAIM_MS, SETTLE_MS } from "../times.ts";
 import { burnt, numerals, plate, seal } from "../engrave.ts";
 import { amount, fullDate, short, span, split } from "../format.ts";
 import { type Ctx, type Problem, type Screen, amountField, button, copy, dialog, facts, head, onEnter, problem, tabs, terms, unconnected } from "../ui.ts";
@@ -143,9 +144,6 @@ export function offline(ctx: Ctx): Screen {
   };
 }
 
-/** From crates/bhram-offline/src/params.rs; tests/contract.test.ts compares. */
-export const CLAIM_MS = 24 * 3_600_000, SETTLE_MS = 6 * 3_600_000;
-
 /** How much of a note is there: what is left of its time, or, while it
  * settles, how far it has become final. 1 = whole. */
 function whole(n: OfflineNote, lifeMs: number, now: number): number {
@@ -166,12 +164,15 @@ function note(n: OfflineNote, lifeMs: number, mine: string, bad: Problem): HTMLE
   const settling = n.state === "settling" && !n.contested, fire = burnt(settling ? 1 : part, n.id);
   // Settling spreads out from the giver's seal until it reaches the far corner.
   live.style.clipPath = settling ? `circle(${(14 + 70 * part).toFixed(1)}% at 81% 50%)` : fire.keep;
+  // The seal burns with the paper it is printed on.
+  const ash = h("span", { class: "ash", "aria-hidden": "true" });
+  ash.style.clipPath = fire.lost;
   const kind = n.contested ? "copied" : n.state === "settling" ? "settling" : n.state;
   return h("li", { class: `bill cash ${kind}` },
-    n.contested ? h("span", { class: "copy", "aria-hidden": "true" }) : null, h("span", { class: "paper", "aria-hidden": "true" }), gone, live, fire.edge,
+    n.contested ? h("span", { class: "copy", "aria-hidden": "true" }) : null, h("span", { class: "paper", "aria-hidden": "true" }), gone, live,
     h("div", { class: "bill-sum" },
       h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null), numerals(sum.whole)),
-    h("div", { class: "bill-seal" }, seal(n.role === "ready" ? mine : n.with ?? mine)),
+    h("div", { class: "bill-seal" }, seal(n.role === "ready" ? mine : n.with ?? mine)), ash, fire.edge,
     h("div", { class: "bill-words" }, h("div", null, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), h("p", { class: n.contested ? "bad" : "" }, line(n))),
       n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null));
 }

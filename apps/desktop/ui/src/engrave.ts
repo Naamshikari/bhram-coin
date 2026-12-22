@@ -122,8 +122,8 @@ const lobed = (R: number, lobes: number, depth: number, phase: number, turn: num
 
 /**
  * A seal that belongs to one address. One changed letter redraws all of it:
- * the petals, the code around the edge and, nearly always, the sign. Small seals keep only what can
- * still be told apart at that size: the outline and the sign.
+ * the petals, the code around the edge and, nearly always, the sign. Small
+ * seals keep only what can still be told apart: the outline and the sign.
  */
 export function seal(address: string, small = false): SVGElement {
   const b = spread(address), at = (i: number): number => b[i] ?? 0;
@@ -185,15 +185,16 @@ export function plate(w: number, hgt: number, seed: string, focus: number, layer
 }
 
 /** What is left of a note after `part` of it burned from the right: the shape
- * to keep, and the edge that still glows. Uneven, as paper leaves it. */
-export function burnt(part: number, seed: string): { keep: string; edge: SVGElement } {
+ * to keep, the shape that is gone, and the edge that still glows. Uneven, as paper leaves it. */
+export function burnt(part: number, seed: string): { keep: string; lost: string; edge: SVGElement } {
   const b = spread(seed), pts: [number, number][] = [], steps = 44, whole = part >= 1 || part <= 0;
   for (let i = 0; i <= steps; i++) {
     const v = whole ? 0 : (((b[i % 32] ?? 0) & 31) / 31 - 0.500) * 1.300 + Math.sin(i * 0.430 + (b[3] ?? 0)) * 1.100;
     pts.push([part * 100 + v, (i / steps) * 100]);
   }
+  const line = pts.map(([x, y]) => `${f(x)}% ${f(y)}%`).join(",");
   return {
-    keep: `polygon(0 0,${pts.map(([x, y]) => `${f(x)}% ${f(y)}%`).join(",")},0 100%)`,
+    keep: `polygon(0 0,${line},0 100%)`, lost: `polygon(100% 0,${line},100% 100%)`,
     edge: s("svg", { class: "plate glow", viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" },
       whole ? null : s("path", { d: pts.map(([x, y], i) => `${i ? "L" : "M"}${f(x)} ${f(y)}`).join("") })),
   };

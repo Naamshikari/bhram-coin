@@ -14,7 +14,7 @@ const STATE_TEXT: Record<Payment["state"], [string, string]> = {
 };
 
 export function send(ctx: Ctx): Screen {
-  const el = h("section", { class: "wide sending", "aria-label": "Send" });
+  const el = h("section", { "aria-label": "Send" });
   let watching: string | null = null;
   let show: ((p: Payment) => void) | null = null;
 
@@ -32,6 +32,7 @@ export function send(ctx: Ctx): Screen {
 
   const form = (): void => {
     watching = null;
+    el.className = "wide form";
     put(el, head("Send"), to.el, sum.el, h("div", { class: "between" }, free, all), bad.el,
       h("div", { class: "actions" }, review));
     queueMicrotask(() => (to.input.value ? sum.input : to.input).focus());
@@ -46,6 +47,7 @@ export function send(ctx: Ctx): Screen {
     }, oops, "Signing");
     const sum = split(p.amount), have = Number(p.total) + Number(p.left);
     const leaves = have > 0 ? Math.min(100, (Number(p.total) / have) * 100) : 0;
+    el.className = "wide sending";
     put(el, head("Check and send"),
       h("div", { class: "bill" }, plate(1076, 384, p.to, 0.81, "live"),
         h("div", { class: "bill-sum" },

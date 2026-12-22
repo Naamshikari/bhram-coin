@@ -29,7 +29,7 @@ export function dial(): { el: HTMLElement; set(n: NodeView): void; stop(): void 
     return g;
   });
   const hand = s("path", { class: "hand", d: `M${C} 1.500l5 -9h-10z` });
-  const done = s("circle", { cx: C, cy: C, r: 215, pathLength: 1000, transform: `rotate(-90 ${C} ${C})` });
+  const done = s("circle", { cx: C, cy: C, r: 215, fill: "none", stroke: "#fff", "stroke-width": 26, pathLength: 1000, transform: `rotate(-90 ${C} ${C})` });
   const band = ringBand(C, 205, 225, 60, 4);
   const svg = s("svg", { class: "dial-face", viewBox: "-8 -14 576 588", role: "img", "aria-label": "Seconds since the last block, and how much of the history is checked" },
     s("mask", { id: "checked", maskUnits: "userSpaceOnUse", x: 0, y: 0, width: 560, height: 560 }, done),

@@ -255,6 +255,8 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 /* ---- pages that use the whole window ---- */
 .shell>main>section.wide{max-width:1188px;padding:44px 56px 64px}
 .wide .head p{max-width:76ch}
+.sending .head p{max-width:none}
+section.form>*{max-width:560px}
 
 /* ---- home ---- */
 .home{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,520px);grid-template-areas:"money dial" "list dial";grid-template-rows:auto 1fr;column-gap:52px}
@@ -280,7 +282,7 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 .dial-face .hand.off{display:none}
 .dial-face .numerals path{stroke-width:1}
 .dial-face .unread{opacity:.2}
-.dial-face .ink:not(.unread){opacity:1;stroke-width:.75}
+.dial-face .ink:not(.unread){opacity:.85;stroke-width:.7}
 .dial-face[data-state=failed] .rule,.dial-face[data-state=alone] .rule{stroke:var(--bad)}
 .jewels{display:flex;justify-content:center;gap:9px;margin-top:14px;min-height:9px}
 .jewels i{width:7px;height:7px;transform:rotate(45deg);border:1px solid var(--metal);background:rgba(180,196,226,.28)}
@@ -304,10 +306,10 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 .bill-sum :is(p,h2),.note-body text{text-shadow:0 0 3px #000,0 0 3px #000,0 0 5px #000,0 0 5px #000}
 .bill-sum .part{font-size:.5em;color:var(--quiet);margin:0}
 .bill .field{stroke-width:.55;opacity:.4}
-.bill>:not(svg):not(.copy):not(.paper){position:relative}
+.bill>:not(svg):not(.copy):not(.paper):not(.ash){position:relative}
 .sending .bill{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px;align-items:center;padding:38px 48px 34px;min-height:384px}
-.sending .bill .big{font-size:124px;letter-spacing:-.045em;margin-left:-7px}
-.sending .bill .big .unit{font-size:17px;letter-spacing:0;color:var(--soft)}
+.sending .bill .big{font-size:124px;letter-spacing:-.025em;margin-left:-8px}
+.sending .bill .big .unit{margin-left:8px;font-size:17px;letter-spacing:0;color:var(--soft)}
 .sending .bill .numerals{height:38px;margin:14px 0 26px}
 .sending .bill .address{margin:8px 0 0;max-width:600px;grid-template-columns:repeat(8,1fr);font-size:20px}
 /* A hundred marks: one for each hundredth of what you have. */
@@ -326,6 +328,7 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 .passage-words p:first-child{color:var(--ink)}
 .way{stroke:var(--shade);stroke-width:1;stroke-dasharray:1 7}
 .way.gone{stroke:var(--metal);stroke-dasharray:0 100;transition:stroke-dasharray .7s var(--ease)}
+.lintel{fill:#000;stroke:var(--metal);stroke-width:1}
 .gate .half{fill:#000;stroke:var(--metal);stroke-width:1;transition:transform .5s var(--ease)}
 .note-move{transform:translate(244px,130px);transition:transform .8s .15s var(--ease)}
 .note-body .paper{fill:#000}
@@ -333,7 +336,7 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 .note-body text{font:850 34px Mona;font-stretch:125%;letter-spacing:-.04em;fill:var(--ink)}
 .passage[data-state=pending] .way.gone,.passage[data-state=refused] .way.gone{stroke-dasharray:4 100}
 .passage[data-state=pending] .half{animation:guard 2.6s ease-in-out infinite}
-@keyframes guard{50%{stroke:var(--shade)}}
+@keyframes guard{50%{stroke:#7f8fae}}
 .passage[data-state=final] .way.gone{stroke-dasharray:100 0}
 .passage[data-state=final] .up{transform:translateY(-70px)}
 .passage[data-state=final] .down{transform:translateY(70px)}
@@ -342,16 +345,18 @@ ul.locks p{color:var(--quiet);font-size:13.5px}
 .passage[data-state=refused] .note-body{opacity:.5}
 
 /* ---- offline notes ---- */
-ul.notes{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr));gap:26px 24px}
+ul.notes{list-style:none;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px 24px}
 .cash{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:176px auto;column-gap:16px}
 .cash .plate,.cash .paper,.cash .copy{position:absolute;inset:0 0 auto;height:176px}
 .cash .paper{background:#000;z-index:-2}
 .cash .plate.gone{opacity:.24}
 .cash.settling .plate.gone{opacity:.36}
-.cash .bill-sum{padding:34px 0 0 34px}
+.cash .ash{position:absolute;inset:0 0 auto;height:176px;background:rgba(0,0,0,.74)}
+.cash .glow{z-index:1}
+.cash .bill-sum{z-index:2;padding:34px 0 0 34px}
 .cash .big{font-size:64px;letter-spacing:-.05em;margin-left:-3px}
 .cash .numerals{height:26px;margin-top:14px}
-.cash .bill-seal{align-self:center;padding-right:32px;min-width:176px;display:grid;justify-items:center}
+.cash .bill-seal{align-self:center;padding-right:32px;display:grid;justify-items:center}
 .cash .bill-seal .seal{width:132px}
 .bill-words{grid-column:1/-1;padding-top:10px;display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
 .glow path{fill:none;stroke:var(--ink);stroke-width:1.4;vector-effect:non-scaling-stroke}
@@ -408,6 +413,8 @@ dialog p+.field,dialog .field{margin-top:18px}
   .home .when{display:none}
   .sending .bill{grid-template-columns:minmax(0,1fr) 230px;padding:30px 34px 26px;min-height:270px}
   .sending .bill .big{font-size:72px}
+  .sending .bill .address{font-size:16px}
+  .passage-words{font-size:13px}.passage-words p:last-child{white-space:nowrap;justify-self:end}
 }
 @media (max-width:800px){
   .shell>main>section.wide{padding:28px 24px 44px}
@@ -425,10 +432,12 @@ dialog p+.field,dialog .field{margin-top:18px}
 }
 @media (max-width:600px){
   .home{display:block}.home .dial{display:none}
+  ul.notes{grid-template-columns:minmax(0,1fr)}
   .sending .bill{grid-template-columns:minmax(0,1fr);padding:26px}.sending .bill .big{font-size:56px}.sending .bill-seal{width:160px}
   .sending .bill .address{grid-template-columns:repeat(4,1fr)}
   .passage-words{grid-template-columns:1fr}.passage-words p:nth-child(n){text-align:left;padding:0}
-  .figures{grid-template-columns:1fr 1fr}
+  .figures{grid-template-columns:1fr 1fr}.figures>div:last-child{text-align:left}
+  .passage-words{gap:6px}.passage-words p:last-child{justify-self:start}
   .hero,.node-top,.receive,.result{grid-template-columns:minmax(0,1fr);gap:22px}
   .hero .coin{display:none}.qr,.ring{width:180px}.result .edge{width:88px}
   .words{grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(12,auto)}
@@ -436,7 +445,7 @@ dialog p+.field,dialog .field{margin-top:18px}
   .terms>div{grid-template-columns:1fr;gap:4px}
   .notice,.aside{flex-direction:column;align-items:flex-start;gap:12px}
   .row{gap:16px;flex-wrap:wrap}
-  .pay{grid-template-columns:6px minmax(0,1fr) auto}.pay .when{display:none}
+  .pay{grid-template-columns:38px minmax(0,1fr) auto}.pay .when{display:none}
   h1,.start-body h1{font-size:28px}
 }
 @media (prefers-reduced-motion:reduce){

@@ -23,8 +23,8 @@ export function passage(micro: string, from: string, to: string, validators: num
     const half = (dir: 1 | -1): SVGElement => {
       const y = (v: number): number => Y + dir * v;
       return s("path", { class: `half ${dir < 0 ? "up" : "down"}`, style: `--i:${i}`,
-        d: `M${x} ${y(0)}V${y(166)}h${-cap}v${dir * 5}h${w + cap * 2}v${-dir * 5}h${-cap}V${y(0)}` +
-          (w > 6 ? `M${x + w / 2} ${y(0)}V${y(152)}M${x} ${y(156)}h${w}M${x} ${y(152)}h${w}` : "") });
+        d: `M${x} ${y(0)}V${y(171)}h${-cap}v${dir * 5}h${w + cap * 2}v${-dir * 5}h${-cap}V${y(0)}` +
+          (w > 6 ? `M${x + w / 2} ${y(0)}V${y(157)}M${x} ${y(161)}h${w}M${x} ${y(157)}h${w}` : "") });
     };
     pillars.push(half(-1), half(1));
   }
@@ -39,7 +39,10 @@ export function passage(micro: string, from: string, to: string, validators: num
   const picture = s("svg", { class: "passage-picture", viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" },
     s("line", { class: "way", x1: 200, x2: W - 200, y1: Y, y2: Y }), s("line", { class: "way gone", x1: 200, x2: W - 200, y1: Y, y2: Y, pathLength: 100 }),
     place(seal(from), 0, Y - 98, 196, 196), place(seal(to), W - 196, Y - 98, 196, 196),
-    s("g", { class: "gate" }, ...pillars), s("g", { class: "note-move" }, note));
+    // Floor and lintel: the opened halves slide behind them.
+    s("clipPath", { id: "gateway" }, s("rect", { x: GATE - 110, y: 9, width: 220, height: H - 18 })),
+    s("g", { "clip-path": "url(#gateway)" }, s("g", { class: "gate" }, ...pillars)),
+    ...[2, H - 9].map((y) => s("rect", { class: "lintel", x: GATE - 98, y, width: 196, height: 7 })), s("g", { class: "note-move" }, note));
   const mid = h("p"), end = h("p");
   const el = h("div", { class: "passage" }, picture,
     h("div", { class: "passage-words" }, h("p", null, "Signed by you"), mid, end));
@@ -50,7 +53,7 @@ export function passage(micro: string, from: string, to: string, validators: num
       const who = n === 1 ? "1 validator" : `${count(n)} validators`;
       text(mid, state === "final" ? (n ? "More than two thirds of the vote agreed" : "Approved") : state === "refused" ? "Refused"
         : n > 1 ? `${who}: more than two thirds of the vote must agree` : n === 1 ? "1 validator must agree" : "Waiting for validators");
-      text(end, state === "final" ? `With ${short(to)}` : short(to));
+      text(end, short(to));
     },
   };
 }
