@@ -4,9 +4,10 @@
 use crate::desk::Desk;
 use crate::node::{look, rewards, Http, Seen};
 use crate::runner::{disk_use, Runner};
-use crate::settings::{Loaded, Settings, Store};
+use crate::settings::{write_atomic, Loaded, Settings, Store};
 use crate::view::*;
 use crate::link;
+use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::host::Clock;
 use bhram_wallet::node::HttpChain;
@@ -28,6 +29,9 @@ pub struct Core {
     /// The settings file was unreadable: stay off the network until the
     /// person has looked at the connection setting.
     held: bool,
+    /// Set until this copy knows which network it belongs to.
+    no_network: Option<String>,
+    dir: PathBuf,
     http: Http,
     runner: Option<Runner>,
     node_dir: PathBuf,
@@ -44,10 +48,17 @@ pub struct Core {
     push: Box<dyn Fn(&View) + Send>,
 }
 
+const NO_NETWORK: &str = "This copy does not know which network to join yet. Choose the network file (genesis.bhram) you were given.";
+
+fn money(dir: &Path, http: &Http, g: bhram_core::GenesisHash) -> Money {
+    Desk::new(dir, HttpChain::new(http.clone(), g), Bhram::new(g))
+}
+
 impl Core {
     pub fn new(
         dir: &Path,
         program: Option<PathBuf>,
+        shipped: Option<PathBuf>,
         updates: UpdateView,
         push: Box<dyn Fn(&View) + Send>,
     ) -> Result<Core, String> {
@@ -58,14 +69,19 @@ impl Core {
         };
         let node_dir = dir.join("node");
         let http = Http::default();
-        let rules = bhram_wallet::bhram::Bhram::new(link::genesis()?);
-        let chain = HttpChain::new(http.clone(), link::genesis()?);
+        let (known, no_network) = match link::genesis(&node_dir, shipped.as_deref()) {
+            Ok(Some(g)) => (g, None),
+            Ok(None) => (Default::default(), Some(NO_NETWORK.to_string())),
+            Err(e) => (Default::default(), Some(e)),
+        };
         let now = SystemClock.now_ms();
         let mut c = Core {
-            desk: Desk::new(dir, chain, rules),
+            desk: money(dir, &http, known),
             settings,
             store,
             held,
+            no_network,
+            dir: dir.into(),
             http,
             runner: program.map(|p| Runner::new(p, node_dir.clone(), link::PORT)),
             node_dir,
@@ -91,6 +107,9 @@ impl Core {
         self.http.disconnect();
         if self.held {
             self.trouble = Some("Your settings could not be read, so BHRAM stayed offline. Choose the connection in Settings again.".into());
+            return;
+        }
+        if self.no_network.is_some() {
             return;
         }
         self.trouble = None;
@@ -119,6 +138,21 @@ impl Core {
         self.connect();
     }
 
+    /// Join the network of this file. Only possible once: a wallet folder
+    /// belongs to one network.
+    pub fn choose_network(&mut self, file: &[u8]) -> Result<(), String> {
+        if self.no_network.is_none() {
+            return Err("This copy already belongs to a network.".into());
+        }
+        let hash = link::read_genesis(file)?;
+        write_atomic(&self.node_dir.join(link::GENESIS), file)
+            .map_err(|e| format!("The network file could not be saved: {e}"))?;
+        self.desk = money(&self.dir, &self.http, hash);
+        self.no_network = None;
+        self.connect();
+        Ok(())
+    }
+
     pub fn save(&mut self, next: Settings) -> Result<(), String> {
         let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping);
         let reconnect = self.held || network(&next) != network(&self.settings);
@@ -144,7 +178,7 @@ impl Core {
         if limit > 0 && self.desk.is_open() && now.saturating_sub(self.touched_ms) >= limit {
             self.desk.lock();
         }
-        if self.held {
+        if self.held || self.no_network.is_some() {
             return;
         }
         let remote = self.settings.socks().is_some();
@@ -188,6 +222,9 @@ impl Core {
         v.node.disk_bytes = self.disk.filter(|_| !v.node.remote);
         if let Some(t) = &self.trouble {
             v.node = NodeView { phase: Phase::Failed, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
+        }
+        if let Some(t) = &self.no_network {
+            v.node = NodeView { phase: Phase::Nonet, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
         }
         v.update = self.updates.clone();
         v.faucet = link::FAUCET > 0;

@@ -1,32 +1,142 @@
 //! The few places where the app meets the rest of BHRAM.
-use crate::settings::Settings;
-use bhram_core::GenesisHash;
-use std::path::Path;
+use crate::settings::{write_atomic, Settings};
+use bhram_core::{Decode, GenesisHash};
+use bhram_ledger::Genesis;
+use std::path::{Path, PathBuf};
 
 pub const NETWORK: &str = bhram_core::params::NETWORK_ID;
-/// Own port, so a node started by hand on 8645 is not disturbed.
+/// Own ports, so a node someone runs by hand on 8644 and 8645 is left alone.
 pub const PORT: u16 = 8655;
-pub const MIN_BOND: u64 = 1_000 * bhram_core::params::MICRO_PER_BHRAM;
-pub const UNBOND_EPOCHS: u64 = 4;
+pub const PEER_PORT: u16 = 8654;
+pub const MIN_BOND: u64 = bhram_ledger::params::MIN_BOND;
+pub const UNBOND_EPOCHS: u64 = bhram_ledger::params::UNBONDING_EPOCHS;
 /// Test coins per request. Zero on a network without a faucet.
 pub const FAUCET: u64 = 100 * bhram_core::params::MICRO_PER_BHRAM;
+/// The network's first block, as a file. Everyone on one network has the
+/// same one; it is what makes two networks different.
+pub const GENESIS: &str = "genesis.bhram";
+/// Unlocks the node's own keys where the system has no key store. Those
+/// keys only name this computer; no coin can be moved with them.
+const UNLOCK: &str = "unlock";
 
-pub fn genesis() -> Result<GenesisHash, String> {
-    Ok(GenesisHash([0; 32]))
+/// Check a genesis file and return what identifies its network.
+pub fn read_genesis(bytes: &[u8]) -> Result<GenesisHash, String> {
+    let bad = |_| "That is not a network file for this version of BHRAM.".to_string();
+    let g = Genesis::from_bytes(bytes).map_err(bad)?;
+    g.validate().map_err(bad)?;
+    Ok(g.hash())
 }
 
-/// Options for the node program.
-pub fn node_args(dir: &Path, port: u16, s: &Settings) -> Vec<String> {
-    let mut a = vec![
-        "run".to_string(),
-        "--data".into(),
-        dir.display().to_string(),
-        "--api".into(),
-        format!("127.0.0.1:{port}"),
-    ];
-    for p in &s.peers {
-        a.push("--seed".into());
-        a.push(p.clone());
+/// The network this installation belongs to: the file in the data folder,
+/// or, on the first start, the one that came with the app.
+pub fn genesis(node_dir: &Path, shipped: Option<&Path>) -> Result<Option<GenesisHash>, String> {
+    let own = node_dir.join(GENESIS);
+    match std::fs::read(&own) {
+        Ok(b) => return read_genesis(&b).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("The network file could not be read: {e}")),
+    }
+    let Some(b) = shipped.and_then(|p| std::fs::read(p).ok()) else { return Ok(None) };
+    let hash = read_genesis(&b)?;
+    write_atomic(&own, &b).map_err(|e| format!("The network file could not be saved: {e}"))?;
+    Ok(Some(hash))
+}
+
+/// `config.toml` for the node program. The app owns this file.
+pub fn node_config(s: &Settings) -> String {
+    // Every peer text was checked by `settings`: letters, digits and @.:-[],
+    let seeds: Vec<String> = s.peers.iter().map(|p| format!("\"{p}\"")).collect();
+    // Not helping: still a full node for this wallet, but it takes no calls.
+    let (port, inbound) = if s.helping { (PEER_PORT, 32) } else { (0, 0) };
+    format!(
+        "# Written by the BHRAM app at every start.\n\
+         [network]\nlisten = [\"0.0.0.0:{port}\", \"[::]:{port}\"]\nseeds = [{}]\nmax_inbound = {inbound}\n\
+         [api]\nlisten = \"127.0.0.1:{PORT}\"\n",
+        seeds.join(", ")
+    )
+}
+
+fn unlock_file(dir: &Path) -> Option<PathBuf> {
+    let p = dir.join(UNLOCK);
+    p.is_file().then_some(p)
+}
+
+/// Options to run the node. Nothing secret is among them.
+pub fn run_args(dir: &Path) -> Vec<String> {
+    let mut a = vec!["run".to_string(), "--dir".into(), dir.display().to_string()];
+    if let Some(p) = unlock_file(dir) {
+        a.extend(["--passphrase-file".into(), p.display().to_string()]);
     }
     a
+}
+
+/// First start: let the node program make its own keys.
+pub fn prepare(program: &Path, dir: &Path, s: &Settings) -> Result<(), String> {
+    write_atomic(&dir.join("config.toml"), node_config(s).as_bytes())
+        .map_err(|e| format!("The node's settings could not be saved: {e}"))?;
+    if dir.join("keys.json").is_file() {
+        return Ok(());
+    }
+    let init = |more: &[String]| {
+        let mut c = std::process::Command::new(program);
+        c.args(["init", "--dir"]).arg(dir).args(more).stdin(std::process::Stdio::null());
+        crate::runner::no_console(&mut c);
+        c.output().map_err(|e| format!("The node program could not be started: {e}"))
+    };
+    if init(&[])?.status.success() {
+        return Ok(());
+    }
+    // No key store here, as on many small Linux systems.
+    let mut b = [0u8; 24];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    let word: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let file = dir.join(UNLOCK);
+    write_private(&file, word.as_bytes()).map_err(|e| format!("The node's keys could not be made: {e}"))?;
+    let out = init(&["--passphrase-file".into(), file.display().to_string()])?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&file);
+    let why: String = String::from_utf8_lossy(&out.stderr).trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    Err(format!("The node could not be prepared: {why}"))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nodes_settings_follow_the_switch() {
+        let mut s = Settings { peers: vec!["ab@h.example:1".into(), "cd@[::1]:2".into()], ..Default::default() };
+        let off = node_config(&s);
+        assert!(off.contains("max_inbound = 0") && off.contains("0.0.0.0:0"));
+        assert!(off.contains(r#"seeds = ["ab@h.example:1", "cd@[::1]:2"]"#));
+        assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
+        s.helping = true;
+        assert!(node_config(&s).contains("max_inbound = 32"));
+    }
+
+    #[test]
+    fn a_wrong_network_file_is_refused() {
+        assert!(read_genesis(b"").is_err());
+        assert!(read_genesis(&[7; 500]).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(genesis(d.path(), None).unwrap(), None);
+        std::fs::write(d.path().join(GENESIS), b"junk").unwrap();
+        assert!(genesis(d.path(), None).is_err(), "never replaced silently");
+    }
 }

@@ -12,6 +12,7 @@ const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
   amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, ...p });
 
+const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
 const view: View = {
   wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
@@ -30,6 +31,7 @@ const view: View = {
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
     lastBlockMs: now - 2000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
+    ...(state === "nonet" ? { message: "This copy does not know which network to join yet. Choose the network file (genesis.bhram) you were given." } : {}),
     address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
   },
   network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, epoch: 132,
@@ -41,6 +43,20 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
+  ready: { private: all, offline: all, budgets: all, zones: all, nym: all },
+  hidden: all ? { balance: "812250000", address: "bhrp1x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u", pool: "48210000000000", proofSecs: 4 } : null,
+  offline: all ? { limit: "25000000", bondTimes: 5, freeBond: "2400000000", fromMs: null, lastSyncMs: now - 3 * min, fresh: q.get("fresh") !== "0", notes: [
+    { id: "o1", amount: "20000000", mine: true, state: "bonded", worth: "20000000", untilMs: now + 338 * min },
+    { id: "o2", amount: "10000000", mine: false, state: "bonded", worth: "7200000", untilMs: now + 216 * min },
+    { id: "o3", amount: "5000000", mine: false, state: "settling", worth: "5000000", untilMs: now + 290 * min },
+    { id: "o4", amount: "15000000", mine: false, state: "copied", worth: "15000000", untilMs: null }] } : null,
+  budgets: all ? [
+    { id: "g1", name: "Travel assistant", limit: "50000000", spent: "18400000", periodMs: 1440 * min, renewsMs: now + 400 * min, endsMs: now + 40 * 1440 * min, stopped: false },
+    { id: "g2", name: "Server costs", limit: "200000000", spent: "191500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, stopped: false },
+    { id: "g3", name: "Old shopping bot", limit: "20000000", spent: "0", periodMs: 1440 * min, renewsMs: now, endsMs: null, stopped: true }] : [],
+  zones: all ? [
+    { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", witnesses: 9, open: true },
+    { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", witnesses: 4, open: false }] : [],
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
@@ -69,10 +85,11 @@ const drafts = new Map<string, Payment>();
 const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
-    unbond: "unbonded", lock: "locked", claim: "received", cancel: "other" } as const;
+    unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
+    hide: "other", sendhidden: "sent", reveal: "other", offline: "locked", takeback: "other", budget: "locked", stopbudget: "other", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
-  if ("to" in a && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+  if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
   let n = 0n;
   if ("amount" in a) {
     n = a.amount === "max" ? have - fee : micro(a.amount);
@@ -87,6 +104,17 @@ const prepare = (a: Act): Preview => {
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
+const square = (): { size: number; dark: string } => {
+    let dark = "", seed = 7;
+    for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
+      const f = (cx: number, cy: number): boolean | null => {
+        const d = Math.max(Math.abs(x - cx), Math.abs(y - cy)); return d <= 4 ? d !== 2 && d !== 4 : null; };
+      const fixed = f(3, 3) ?? f(37, 3) ?? f(3, 37);
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      if (fixed ?? ((seed >> 16) & 1) === 1) dark += `M${x} ${y}h1v1h-1z`;
+    }
+    return { size: 41, dark };
+};
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
   settings_save: (a) => (settings = { ...settings, ...a.change }),
@@ -105,22 +133,17 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
+  handover: () => ({ text: "bhk1q8zr5x0v7m2nd9w4ktc3ysuf6hjgle7pa0qx5rvz8k2mw4n9dty3cs6fu", ...square() }),
+  offline_accept: () => { throw new Error("This note is damaged. Ask for it again."); },
   receive_code: (a) => {
     if (a.amount.trim()) micro(a.amount);
-    let dark = "", seed = 7;
-    for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
-      const f = (cx: number, cy: number): boolean | null => {
-        const d = Math.max(Math.abs(x - cx), Math.abs(y - cy)); return d <= 4 ? d !== 2 && d !== 4 : null; };
-      const fixed = f(3, 3) ?? f(37, 3) ?? f(3, 37);
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      if (fixed ?? ((seed >> 16) & 1) === 1) dark += `M${x} ${y}h1v1h-1z`;
-    }
-    return { uri: `bhram:${ADDRESS}`, size: 41, dark };
+    const { size, dark } = square();
+    return { uri: `bhram:${ADDRESS}`, size, dark };
   },
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
-  node_retry: () => null, open_data_dir: () => null, touch: () => null,
+  node_retry: () => null, network_choose: () => true, open_data_dir: () => null, touch: () => null,
   update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
 };
 window.__TAURI__ = {

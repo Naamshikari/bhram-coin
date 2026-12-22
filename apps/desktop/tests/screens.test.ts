@@ -79,6 +79,18 @@ test("numbers that are not known are never shown", () => open("wallet=open&node=
   assert.equal(await p.locator("dl").last().locator("dd").first().innerText(), "—");
 }));
 
+test("a part that is not connected explains itself and offers nothing to press", () => open("wallet=open&pays=1", async (p) => {
+  for (const name of ["Private", "Offline cash", "Budgets", "Zones"]) {
+    await go(p, name);
+    await p.getByText("Not ready in this version.").waitFor();
+    assert.equal(await p.locator("main button, main input").count(), 0, name);
+  }
+  await go(p, "Settings");
+  await p.getByLabel("Connection").selectOption("nym");
+  await p.getByText("Your connection was not changed.").waitFor();
+  assert.equal(await p.getByLabel("Connection").inputValue(), "direct");
+}));
+
 test("a message never moves the buttons", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Send");
   const where = (): Promise<unknown> => p.getByRole("button", { name: "Review" }).boundingBox();
@@ -92,8 +104,9 @@ test("a message never moves the buttons", () => open("wallet=open&pays=1", async
 test("everything can be reached and named without a mouse", async () => {
   for (const size of [{ width: 1000, height: 700 }, { width: 500, height: 350 }])
     await open("wallet=open&pays=1", async (p) => {
-      for (const [i, name] of ["Home", "Send", "Receive", "History", "Earn", "Node", "Advanced", "Settings"].entries()) {
-        await p.keyboard.press(`Control+${i + 1}`);
+      for (const [i, name] of ["Home", "Send", "Receive", "History", "Private", "Offline cash", "Budgets", "Zones", "Earn", "Node", "Advanced", "Settings"].entries()) {
+        if (i < 9) await p.keyboard.press(`Control+${i + 1}`);
+        else { await p.locator("nav").getByRole("button", { name, exact: true }).focus(); await p.keyboard.press("Enter"); }
         assert.equal(await p.locator("nav [aria-current=page]").getAttribute("aria-label"), name);
         const bad = await p.evaluate(() => {
           const out: string[] = [];
@@ -113,12 +126,12 @@ test("everything can be reached and named without a mouse", async () => {
     }, size);
 });
 
-test("text is readable against its background", () => open("wallet=open&pays=1", async (p) => {
+test("text is readable against its background", () => open("wallet=open&pays=1&all=1", async (p) => {
   const lum = (c: string): number => {
     const [r = 0, g = 0, b = 0] = (c.match(/[\d.]+/g) ?? []).map(Number).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  for (const name of ["Home", "Earn", "Node", "Settings"]) {
+  for (const name of ["Home", "Offline cash", "Budgets", "Earn", "Node", "Settings"]) {
     await go(p, name);
     const colours = await p.evaluate(() => [...document.querySelectorAll("p,span,dt,dd,strong,h1,h2,label")].filter((e) => e.textContent?.trim() && !e.closest(".btn.primary,#says"))
       .map((e) => [getComputedStyle(e).color, (e.textContent ?? "").slice(0, 30)] as const));

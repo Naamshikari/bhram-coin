@@ -40,6 +40,8 @@ export function home(ctx: Ctx): Screen {
     if (p === "failed") {
       put(notice, h("p", null, v.node.message ?? "BHRAM stopped following the network."),
         button("Try again", "plain", async () => { await call("node_retry", {}); }));
+    } else if (p === "nonet") {
+      put(notice, h("p", null, v.node.message ?? ""), button("Choose network file", "plain", async () => { await call("network_choose", {}); }));
     } else if (p === "alone") {
       put(notice, h("p", null, "Not connected to anyone. Your balance is what this computer last checked, and payments wait until it is connected."),
         button("Fix connection", "plain", () => ctx.go("node")));

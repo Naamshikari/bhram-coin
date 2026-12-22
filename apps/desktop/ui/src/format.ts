@@ -68,6 +68,7 @@ export function nodeLine(n: NodeView): string {
     case "starting": return "Starting";
     case "looking": return "Looking for other computers";
     case "alone": return "Not connected to anyone";
+    case "nonet": return "No network chosen";
     case "failed": return "Stopped";
     case "syncing": {
       const p = progress(n);

@@ -30,13 +30,20 @@ export function settings(ctx: Ctx): Screen {
   let want = s.route;
   const use = button("Use this connection", "primary", async () => {
     await save({ route: want, proxy: proxy.input.value.trim(), remote: remote.input.value.trim() });
-    say(want === "tor" ? "Connecting through Tor" : "Connecting through the proxy");
+    say(want === "proxy" ? "Connecting through the proxy" : `Connecting through ${want === "tor" ? "Tor" : "Nym"}`);
   }, bad);
+  const about = h("p", { class: "note" });
   const hidden = h("div", { class: "narrow inset" },
-    h("p", { class: "note" }, "The network between nodes cannot run through Tor or a proxy yet. While this is on, your own node is off and the wallet asks a node you name."),
+    about, h("p", { class: "note" }, "The network between nodes cannot run this way yet. While this is on, your own node is off and the wallet asks a node you name."),
     proxy.el, remote.el, bad.el, h("div", { class: "actions" }, use));
   onEnter(hidden, () => use);
-  const layout = (): void => { show(hidden, want !== "direct"); show(proxy.el, want === "proxy"); };
+  const words: Record<Settings["route"], string> = {
+    direct: "", proxy: "",
+    tor: "Tor hides your internet address from everyone here. It must already be running on this computer.",
+    nym: "Nym also hides when you send, against someone who can watch the whole internet. It is slower.",
+  };
+  const layout = (): void => {
+    text(about, words[want]); show(hidden, want !== "direct"); show(proxy.el, want === "proxy"); };
   layout();
 
   const upText = h("p", { class: "hint", role: "status" });
@@ -65,8 +72,9 @@ export function settings(ctx: Ctx): Screen {
       h("h2", null, "This computer"),
       toggle("Start when I sign in", "Opens quietly in the background so your node stays up to date.", s.startAtLogin,
         (on) => save({ startAtLogin: on })).el,
-      pick("route", "Connection", "Tor hides your internet address. It must already be running on this computer.", s.route,
-        [["direct", "Direct"], ["tor", "Through Tor"], ["proxy", "Through a proxy"]], async (v) => {
+      pick("route", "Connection", "Normal sends your payments through a few other computers first, so it is hard to tell where they began. Tor and Nym also hide your internet address.", s.route,
+        [["direct", "Normal"], ["tor", "Tor"], ["nym", ctx.view().ready.nym ? "Nym" : "Nym (not ready yet)"], ["proxy", "Own proxy"]], async (v) => {
+          if (v === "nym" && !ctx.view().ready.nym) throw new Error("Nym is not ready in this version. Your connection was not changed.");
           want = v as Settings["route"];
           layout();
           if (want === "direct") await save({ route: want });
@@ -76,10 +84,9 @@ export function settings(ctx: Ctx): Screen {
       pick("zoom", "Text size", "Makes everything in the window larger.", String(s.zoom),
         [["100", "Normal"], ["125", "125%"], ["150", "150%"], ["200", "200%"]], (v) => save({ zoom: Number(v) })),
       h("h2", null, "Updates"),
-      h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
+      h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version} for ${SYSTEM[s.platform]}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
       h("h2", null, "About"),
       h("p", { class: "quiet" }, "BHRAM is a test network. Its coins have no value, and it has not been reviewed by outside experts yet. Amounts and addresses are public to everyone."),
-      line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); })),
-      h("p", { class: "hint" }, `BHRAM ${s.version} for ${SYSTEM[s.platform]}`)),
+      line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); }))),
   };
 }

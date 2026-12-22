@@ -6,7 +6,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long a node may take to finish writing before it is stopped hard.
-const PATIENCE: Duration = Duration::from_secs(12);
+/// Windows has no polite request for a program without a window, so there
+/// it only helps if the node notices that its input closed.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 15 });
 /// Restart delays after unexpected exits.
 const BACKOFF: [u64; 5] = [1, 3, 10, 30, 60];
 
@@ -19,6 +21,15 @@ pub struct Runner {
     /// Not before this moment, after an unexpected exit.
     not_before: Option<Instant>,
     last_words: Option<String>,
+}
+
+/// Windows would otherwise flash a black window.
+pub fn no_console(_c: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _c.creation_flags(0x0800_0000);
+    }
 }
 
 /// The node beside this program. Never one from the search path: another
@@ -39,30 +50,21 @@ impl Runner {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Everything the child is told. No secret is ever on the command line,
-    /// where other programs could read it.
-    pub fn args(&self, s: &Settings) -> Vec<String> {
-        crate::link::node_args(&self.dir, self.port, s)
-    }
-
     pub fn start(&mut self, s: &Settings) -> Result<(), String> {
         if self.alive() {
             return Ok(());
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
+        crate::link::prepare(&self.program, &self.dir, s)?;
         let log = self.dir.join("node.log");
         rotate(&log);
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
         let mut c = Command::new(&self.program);
-        c.args(self.args(s))
+        c.args(crate::link::run_args(&self.dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::from(out.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(out));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // no console window
-        }
+        no_console(&mut c);
         self.child = Some(c.spawn().map_err(|e| format!("The node could not be started: {e}"))?);
         Ok(())
     }
@@ -178,7 +180,7 @@ mod tests {
 
     fn script(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("node.sh");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(&p, format!("#!/bin/sh\n[ $1 = init ] && {{ touch \"$3/keys.json\"; exit 0; }}\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }

@@ -5,19 +5,24 @@ import { type Ctx, type Route, type Screen } from "./ui.ts";
 import { advanced } from "./screens/advanced.ts";
 import { earn, validator } from "./screens/earn.ts";
 import { history } from "./screens/history.ts";
+import { budgets } from "./screens/budgets.ts";
 import { home } from "./screens/home.ts";
 import { node } from "./screens/node.ts";
+import { offline } from "./screens/offline.ts";
+import { hidden } from "./screens/private.ts";
 import { receive } from "./screens/receive.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
+import { zones } from "./screens/zones.ts";
 
 const NAV: [Route, string][] = [
   ["home", "Home"], ["send", "Send"], ["receive", "Receive"], ["history", "History"],
+  ["private", "Private"], ["offline", "Offline cash"], ["budgets", "Budgets"], ["zones", "Zones"],
   ["earn", "Earn"], ["node", "Node"], ["advanced", "Advanced"], ["settings", "Settings"],
 ];
 const SCREENS: Record<Route, (c: Ctx) => Screen> = {
-  home, send, receive, history, earn, validator, node, advanced, settings: settingsScreen,
+  home, send, receive, history, private: hidden, offline, budgets, zones, earn, validator, node, advanced, settings: settingsScreen,
 };
 
 const app = document.getElementById("app") as HTMLElement;
@@ -64,7 +69,7 @@ function render(): void {
   const items = NAV.map(([r, label]) => {
     const b = h("button", { type: "button", "aria-label": label, title: label, onclick: () => go(r) }, icon(r), h("span", null, label));
     nav.set(r, b);
-    return h("li", { class: r === "advanced" ? "gap" : "" }, b);
+    return h("li", { class: r === "private" || r === "earn" || r === "advanced" ? "gap" : "" }, b);
   });
   const line = h("span");
   const foot = h("button", { type: "button", class: "side-status", onclick: () => go("node") },
@@ -98,7 +103,7 @@ async function lock(): Promise<void> {
 document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !shell || document.querySelector("dialog[open]")) return;
   const n = Number(e.key);
-  if (n >= 1 && n <= NAV.length) { e.preventDefault(); go((NAV[n - 1] as [Route, string])[0]); }
+  if (n >= 1 && n <= 9) { e.preventDefault(); go((NAV[n - 1] as [Route, string])[0]); }
   else if (e.key.toLowerCase() === "l") { e.preventDefault(); void lock(); }
 });
 

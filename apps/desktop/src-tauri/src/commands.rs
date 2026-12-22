@@ -156,18 +156,23 @@ pub fn wallet_backup(app: AppHandle, s: St<'_>, password: Typed) -> Answer<Optio
     Ok(Some(to.display().to_string()))
 }
 
+/// Let the person choose a file. None: they closed the file window.
+fn pick(app: &AppHandle, kind: &str, max: u64) -> Answer<Option<Vec<u8>>> {
+    use std::io::Read;
+    let Some(p) = app.dialog().file().add_filter(kind, &["bhram"]).blocking_pick_file() else { return Ok(None) };
+    let p = p.into_path().map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    let read = std::fs::File::open(&p).and_then(|f| f.take(max + 1).read_to_end(&mut b));
+    read.map_err(|e| format!("That file could not be read: {e}"))?;
+    if b.len() as u64 > max {
+        return Err("That file is far too large.".into());
+    }
+    Ok(Some(b))
+}
+
 #[tauri::command(async)]
 pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
-    const MAX: u64 = 32 * 1024 * 1024;
-    let Some(from) = app.dialog().file().add_filter("BHRAM backup", &["bhram"]).blocking_pick_file()
-        else { return Ok(false) };
-    let from = from.into_path().map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    {
-        use std::io::Read;
-        let f = std::fs::File::open(&from).map_err(|e| format!("That file could not be opened: {e}"))?;
-        f.take(MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("That file could not be read: {e}"))?;
-    }
+    let Some(bytes) = pick(&app, "BHRAM backup", 32 * 1024 * 1024)? else { return Ok(false) };
     on(&s, move |c| c.desk.import(&bytes, &password.0))?;
     Ok(true)
 }
@@ -196,6 +201,20 @@ pub fn receive_code(s: St<'_>, amount: String) -> Answer<Code> {
     on(&s, move |c| c.desk.receive_code(&amount).map(|(uri, size, dark)| Code { uri, size, dark }))
 }
 
+/// Offline notes and budgets are not connected yet. The window does not
+/// offer them; if it asks anyway the answer is a plain no.
+const NOT_READY: &str = "This is not ready in this version. Nothing was done.";
+#[tauri::command(async)]
+pub fn handover(id: String) -> Answer<Code> {
+    let _ = id;
+    Err(NOT_READY.into())
+}
+#[tauri::command(async)]
+pub fn offline_accept(text: String) -> Answer<()> {
+    let _ = text;
+    Err(NOT_READY.into())
+}
+
 #[derive(Serialize)]
 pub struct Page {
     items: Vec<Payment>,
@@ -221,6 +240,13 @@ pub fn node_retry(s: St<'_>) -> Answer<()> {
         c.retry();
         Ok(())
     })
+}
+
+#[tauri::command(async)]
+pub fn network_choose(app: AppHandle, s: St<'_>) -> Answer<bool> {
+    let Some(b) = pick(&app, "BHRAM network", 4 * 1024 * 1024)? else { return Ok(false) };
+    on(&s, move |c| c.choose_network(&b))?;
+    Ok(true)
 }
 
 #[tauri::command(async)]

@@ -3,7 +3,7 @@
 // for updates. Half a set of keys is an error, never a silent downgrade.
 export type Env = Record<string, string | undefined>;
 
-export function overlay(env: Env): Record<string, unknown> {
+export function overlay(env: Env, genesis = false): Record<string, unknown> {
   const has = (k: string): boolean => Boolean(env[k]?.trim());
   const all = (what: string, keys: string[]): boolean => {
     const missing = keys.filter((k) => !has(k));
@@ -13,6 +13,8 @@ export function overlay(env: Env): Record<string, unknown> {
   };
   const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram"] };
   const out: Record<string, unknown> = { bundle };
+  // The network's first block, if the owner has made one already.
+  if (genesis) bundle["resources"] = { "../../../packaging/genesis.bhram": "genesis.bhram" };
 
   if (all("updates", ["BHRAM_UPDATE_PUBKEY", "BHRAM_UPDATE_URL", "TAURI_SIGNING_PRIVATE_KEY"])) {
     const url = env["BHRAM_UPDATE_URL"] ?? "";

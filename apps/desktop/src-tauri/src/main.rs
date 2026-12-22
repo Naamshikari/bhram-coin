@@ -103,7 +103,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     let handle = app.handle().clone();
     let updates = view::UpdateView { configured: commands::updates_configured(app.handle()), ..Default::default() };
-    let core = Core::new(&dir, runner::program(), updates, Box::new(move |v| {
+    let shipped = app.path().resource_dir().ok().map(|d| d.join(link::GENESIS));
+    let core = Core::new(&dir, runner::program(), shipped, updates, Box::new(move |v| {
         let _ = handle.emit("view", v);
     }))?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -189,10 +190,13 @@ fn main() {
             commands::prepare,
             commands::confirm,
             commands::receive_code,
+            commands::handover,
+            commands::offline_accept,
             commands::history,
             commands::faucet,
             commands::node_help,
             commands::node_retry,
+            commands::network_choose,
             commands::open_data_dir,
             commands::update_check,
             commands::update_install,

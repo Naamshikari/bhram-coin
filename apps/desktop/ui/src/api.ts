@@ -23,7 +23,7 @@ export interface Payment {
   reason: string | null;
 }
 
-export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "stalled" | "alone" | "failed";
+export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "stalled" | "alone" | "nonet" | "failed";
 
 export interface NodeView {
   phase: NodePhase;
@@ -88,6 +88,69 @@ export interface LockView {
   now: Micro;
 }
 
+/** Parts whose other half is connected. The rest only explain themselves. */
+export interface Ready {
+  private: boolean;
+  offline: boolean;
+  budgets: boolean;
+  zones: boolean;
+  nym: boolean;
+}
+
+export interface PrivateView {
+  balance: Micro;
+  address: string;
+  /** Everything in the pool. Public, so anyone can check it. */
+  pool: Micro;
+  /** Seconds a proof took here last time. null = none made yet. */
+  proofSecs: number | null;
+}
+
+export interface OfflineNote {
+  id: string;
+  amount: Micro;
+  mine: boolean;
+  state: "bonded" | "settling" | "final" | "copied";
+  /** Falls from the full amount to zero between one and six hours. */
+  worth: Micro;
+  /** When it is worth nothing, or when it becomes final. */
+  untilMs: number | null;
+}
+
+export interface OfflineView {
+  limit: Micro;
+  /** Bond per coin: 3 with a security chip, 5 without. */
+  bondTimes: number;
+  freeBond: Micro;
+  /** A new wallet waits before it can make notes. null = it can. */
+  fromMs: number | null;
+  lastSyncMs: number | null;
+  /** Synced within a day, so other people's notes can be judged. */
+  fresh: boolean;
+  notes: OfflineNote[];
+}
+
+export interface BudgetView {
+  id: string;
+  name: string;
+  limit: Micro;
+  spent: Micro;
+  periodMs: number;
+  renewsMs: number;
+  endsMs: number | null;
+  stopped: boolean;
+}
+
+export interface ZoneView {
+  id: string;
+  name: string;
+  balance: Micro;
+  reserve: Micro;
+  issued: Micro;
+  witnesses: number;
+  open: boolean;
+}
+
 export interface UpdateView {
   /** False until the owner has published an update key. */
   configured: boolean;
@@ -105,14 +168,18 @@ export interface View {
   earn: EarnView | null;
   validator: ValidatorView | null;
   locks: LockView[];
+  ready: Ready;
+  hidden: PrivateView | null;
+  offline: OfflineView | null;
+  budgets: BudgetView[];
+  zones: ZoneView[];
   update: UpdateView;
   faucet: boolean;
 }
 
 export interface Settings {
   startAtLogin: boolean;
-  /** "direct" | "tor" (127.0.0.1:9050) | "proxy" */
-  route: "direct" | "tor" | "proxy";
+    route: "direct" | "tor" | "nym" | "proxy";
   proxy: string;
   /** Web address of the node to ask when the route is not direct. */
   remote: string;
@@ -134,7 +201,18 @@ export type Act =
   | { do: "unbond" }
   | { do: "lock"; to: string; amount: string; untilMs: number }
   | { do: "claim"; id: string }
-  | { do: "cancel"; payment: string };
+  | { do: "cancel"; payment: string }
+  | { do: "hide"; amount: string }
+  | { do: "sendhidden"; to: string; amount: string }
+  | { do: "reveal"; amount: string }
+  | { do: "offline"; amount: string }
+  | { do: "takeback"; id: string }
+  | { do: "budget"; name: string; amount: string; periodMs: number; endsMs: number | null }
+  | { do: "stopbudget"; id: string }
+  | { do: "zone"; from: string; to: string; amount: string };
+
+/** What a prepared offline note or a budget hands over. Shown once. */
+export interface Handover { text: string; size: number; dark: string }
 
 /** The exact cost. Nothing is signed until this draft is confirmed. */
 export interface Preview {
@@ -175,10 +253,14 @@ export interface Commands {
   wallet_import: { args: { password: string }; result: boolean };
   prepare: { args: { act: Act }; result: Preview };
   confirm: { args: { draft: string }; result: Payment };
+  handover: { args: { id: string }; result: Handover };
+  offline_accept: { args: { text: string }; result: OfflineNote };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
   node_help: { args: { on: boolean }; result: null };
+  /** Asks for the network file. false = closed without choosing. */
+  network_choose: { args: Record<string, never>; result: boolean };
   node_retry: { args: Record<string, never>; result: null };
   /** The person is here: do not lock yet. */
   touch: { args: Record<string, never>; result: null };

@@ -22,6 +22,7 @@ tauri-plugin-updater = { version = "=2.14.1", default-features = false, features
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-autostart = "=2.7.0"
 bhram-core = { path = "../../../crates/bhram-core" }
+bhram-ledger = { path = "../../../crates/bhram-ledger" }
 bhram-rpc = { path = "../../../crates/bhram-rpc", default-features = false }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 ctrlc = { version = "3", features = ["termination"] }

@@ -60,6 +60,8 @@ pub enum Phase {
     Synced,
     Stalled,
     Alone,
+    /// No network file yet.
+    Nonet,
     Failed,
 }
 
@@ -171,6 +173,17 @@ pub struct LockView {
     pub now: Micro,
 }
 
+/// Parts whose other half is connected. All off until it is: the window
+/// then explains the part and offers nothing to press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Ready {
+    pub private: bool,
+    pub offline: bool,
+    pub budgets: bool,
+    pub zones: bool,
+    pub nym: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateView {
     pub configured: bool,
@@ -188,6 +201,12 @@ pub struct View {
     pub earn: Option<EarnView>,
     pub validator: Option<ValidatorView>,
     pub locks: Vec<LockView>,
+    pub ready: Ready,
+    // Filled by the crates that provide them; see `ready`.
+    pub hidden: Option<()>,
+    pub offline: Option<()>,
+    pub budgets: [(); 0],
+    pub zones: [(); 0],
     pub update: UpdateView,
     pub faucet: bool,
 }
