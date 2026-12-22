@@ -16,6 +16,7 @@ mod node;
 mod pool;
 mod private_check;
 mod shared;
+mod warnings;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
 use bhram_ledger::{Genesis, GenesisValidator};
@@ -593,9 +594,15 @@ fn status(c: &Client, json: bool) -> Res {
     if let Some(p) = s.private_pool_stopped {
         println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
     }
+    if let Some(n) = &s.lock_notice {
+        println!("lock       {}", warnings::lock_text(n));
+    }
     if let Some(v) = s.validator {
         println!("validator  {}", v.key);
         println!("voting     {}", v.silent_because.unwrap_or_else(|| "yes".into()));
+        if let Some(t) = v.need.as_ref().and_then(warnings::bond_text) {
+            println!("bond       {t}");
+        }
     }
     Ok(())
 }

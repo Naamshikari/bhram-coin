@@ -1,54 +1,12 @@
 //! Against `swtpm`, a complete TPM 2.0 in software: the commands on the
 //! wire are the real ones, only the chip is not.
 #![cfg(unix)]
-use bhram_counter::{Chip, Counter, Refused};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use bhram_counter::simulator::Tpm;
+use bhram_counter::{Counter, Refused};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 
-struct Tpm(Child, u16);
-impl Drop for Tpm {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-struct Wire(TcpStream);
-impl Chip for Wire {
-    fn ask(&mut self, command: &[u8]) -> Result<Vec<u8>, String> {
-        let mut a = vec![0; 4096];
-        self.0.write_all(command).map_err(|e| e.to_string())?;
-        let n = self.0.read(&mut a).map_err(|e| e.to_string())?;
-        a.truncate(n);
-        Ok(a)
-    }
-}
-fn connect(port: u16) -> Result<Box<dyn Chip>, Refused> {
-    for _ in 0..100 {
-        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {
-            return Ok(Box::new(Wire(s)));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err(Refused::NoChip)
-}
-fn tpm(state: &Path) -> Tpm {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    std::fs::create_dir_all(state).unwrap();
-    let c = Command::new("swtpm")
-        .args(["socket", "--tpm2", "--flags", "not-need-init,startup-clear", "--tpmstate"])
-        .arg(format!("dir={}", state.display()))
-        .args(["--server", &format!("type=tcp,port={port},bindaddr=127.0.0.1")])
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("install swtpm");
-    Tpm(c, port)
-}
 fn counter(file: &Path, t: &Tpm) -> Counter {
-    let port = t.1;
-    Counter::over(file, move || connect(port)).simulated()
+    t.counter(file)
 }
 
 #[test]
@@ -56,9 +14,9 @@ fn counter(file: &Path, t: &Tpm) -> Counter {
 fn a_restored_file_does_not_turn_the_number_back() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("keeper-counter.json");
-    let t = tpm(&d.path().join("chip"));
-    let port = t.1;
-    assert_eq!(Counter::over(&file, move || connect(port)).get(), Err(Refused::Virtual));
+    let t = Tpm::start(&d.path().join("chip"));
+    let port = t.port();
+    assert_eq!(Counter::over(&file, move || Tpm::connect(port)).get(), Err(Refused::Virtual));
     assert!(!file.exists());
     let c = counter(&file, &t);
     let first = c.get().unwrap();
@@ -73,7 +31,7 @@ fn a_restored_file_does_not_turn_the_number_back() {
 
     // The computer was off; the chip remembers.
     drop(t);
-    let t = tpm(&d.path().join("chip"));
+    let t = Tpm::start(&d.path().join("chip"));
     assert_eq!(counter(&file, &t).get(), Ok(first + 20));
 
     // The file is lost, or the chip was cleared: another number, never an
@@ -83,7 +41,7 @@ fn a_restored_file_does_not_turn_the_number_back() {
     assert_ne!(second, first);
     drop(t);
     std::fs::remove_dir_all(d.path().join("chip")).unwrap();
-    let t = tpm(&d.path().join("chip"));
+    let t = Tpm::start(&d.path().join("chip"));
     assert!(counter(&file, &t).set(5).is_err());
     let third = counter(&file, &t).get().unwrap();
     assert!(third != first + 20 && third != first);
@@ -103,7 +61,7 @@ fn a_restored_file_does_not_turn_the_number_back() {
 #[ignore = "needs swtpm"]
 fn an_owner_password_or_a_full_chip_is_said() {
     let d = tempfile::tempdir().unwrap();
-    let t = tpm(&d.path().join("chip"));
+    let t = Tpm::start(&d.path().join("chip"));
     // Fill its memory; every counter still answers afterwards.
     let mut made = Vec::new();
     let full = loop {
@@ -118,9 +76,9 @@ fn an_owner_password_or_a_full_chip_is_said() {
     assert!(!made.is_empty() && made.iter().all(|(c, n)| c.get() == Ok(*n)));
 
     let d = tempfile::tempdir().unwrap();
-    let t = tpm(&d.path().join("chip"));
+    let t = Tpm::start(&d.path().join("chip"));
     // HierarchyChangeAuth(owner, "x")
-    let mut c = connect(t.1).unwrap();
+    let mut c = Tpm::connect(t.port()).unwrap();
     let cmd = [0x80u8, 2, 0, 0, 0, 30, 0, 0, 1, 0x29, 0x40, 0, 0, 1, 0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 0, 0, 0, 0, 1, b'x'];
     assert_eq!(c.ask(&cmd).unwrap()[6..10], [0; 4]);
     drop(c);

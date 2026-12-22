@@ -20,6 +20,7 @@ import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
 import { zones } from "./screens/zones.ts";
+import { bondSign, lockSign } from "./warnings.ts";
 
 const NAV: [Route, string][] = [
   ["home", "Core"], ["send", "Send"], ["receive", "Receive"], ["history", "Ledger"],
@@ -35,6 +36,13 @@ const SCREENS: Record<Route, (c: Ctx) => Screen> = {
   home, send, receive, history, private: hidden, offline, island, zones, budgets, safe, programs,
   earn, validator, node, recovery, settings: settingsScreen,
 };
+
+/** The first of these that has something to say is seen on every screen. A
+ * takeover comes first: it means the words themselves are known. */
+const ALARMS: [(v: View) => string, string, Route][] = [
+  [alarm, "Open recovery", "recovery"], [lockSign, "Open offline", "offline"],
+  [leaving, "Open vault", "safe"], [bondSign, "Open validator", "validator"],
+];
 
 const app = document.getElementById("app") as HTMLElement;
 let view: View;
@@ -96,7 +104,8 @@ function render(typed?: string): void {
   const lockButton = h("button", { type: "button", class: "side-lock", "aria-label": "Lock", title: "Lock", onclick: () => void lock() },
     icon("lock"), h("span", null, "Lock"));
   const main = h("main", { tabindex: "-1" });
-  const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText, button("Open recovery", "plain", () => go("recovery")), button("Open vault", "plain", () => go("safe")));
+  const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText,
+    ...ALARMS.map(([, label, to]) => button(label, "plain", () => go(to))));
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
       h("div", { class: "brand" }, h("img", { src: "mark.svg", alt: "" }), h("span", null, "BHRAM")),
@@ -111,13 +120,10 @@ function render(typed?: string): void {
 function status(): void {
   if (!shell) return;
   text(shell.line, nodeLine(view.node));
-  // A takeover comes first: it means the words themselves are known.
-  const taken = alarm(view), out = leaving(view);
-  text(shell.alarmText, taken || out);
-  show(shell.alarm, taken !== "" || out !== "");
-  const [first, second] = shell.alarm.querySelectorAll("button");
-  if (first) show(first, taken !== "");
-  if (second) show(second, taken === "");
+  const said = ALARMS.map(([what]) => what(view)), at = said.findIndex((t) => t !== "");
+  text(shell.alarmText, said[at] ?? "");
+  show(shell.alarm, at >= 0);
+  shell.alarm.querySelectorAll("button").forEach((b, i) => show(b, i === at));
   shell.foot.dataset["phase"] = view.node.phase;
 }
 

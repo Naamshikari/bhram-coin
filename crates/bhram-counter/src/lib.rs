@@ -17,6 +17,8 @@
 mod chip;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(feature = "simulator")]
+pub mod simulator;
 #[cfg(windows)]
 mod windows;
 
@@ -74,6 +76,7 @@ type Open = Box<dyn Fn() -> Result<Box<dyn Chip>> + Send>;
 pub struct Counter {
     file: PathBuf,
     open: Open,
+    /// Only ever in tests: such a number protects nobody.
     may_be_virtual: bool,
 }
 
@@ -89,10 +92,6 @@ impl Counter {
     /// With another way to the chip.
     pub fn over(file: impl Into<PathBuf>, open: impl Fn() -> Result<Box<dyn Chip>> + Send + 'static) -> Self {
         Self { file: file.into(), open: Box::new(open), may_be_virtual: false }
-    }
-    /// For tests only: the number of a simulated chip protects nobody.
-    pub fn simulated(self) -> Self {
-        Self { may_be_virtual: true, ..self }
     }
 
     fn chip(&self) -> Result<Box<dyn Chip>> {

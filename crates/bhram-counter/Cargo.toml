@@ -10,6 +10,10 @@ rust-version.workspace = true
 [lints.rust]
 unsafe_code = "deny"
 
+[features]
+# Tests only: a chip in software.
+simulator = []
+
 [dependencies]
 getrandom = "=0.4.4"
 hex = "0.4"
@@ -21,4 +25,5 @@ zeroize = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.61", features = ["Win32_System_TpmBaseServices"] }
 
 [dev-dependencies]
+bhram-counter = { path = ".", features = ["simulator"] }
 tempfile = "3"

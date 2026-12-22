@@ -2,6 +2,7 @@
 use crate::app::{Detail, Source};
 use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
+use crate::warnings;
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
@@ -189,6 +190,7 @@ impl Api for NodeApi {
                 key: v.to_string(),
                 active,
                 silent_because,
+                need: own_need(&l, &v),
             }
         });
         Ok(Status {
@@ -215,6 +217,7 @@ impl Api for NodeApi {
                     Accepted::Second => Checker::Second,
                 },
             }),
+            lock_notice: warnings::lock(&l),
         })
     }
 
@@ -453,6 +456,7 @@ impl Api for NodeApi {
                         number: v.chain.number,
                         first_height: v.chain.first_height,
                     }),
+                    need: needs.remove(&v.id),
                 });
             }
             for r in v.unbonding {
@@ -807,10 +811,17 @@ impl NodeApi {
     }
 }
 
+/// What the bond behind this voting key needs.
+pub fn own_need(l: &Ledger, key: &OwnerCommit) -> Option<BondNeed> {
+    let id = l.validator_info().into_iter().find(|v| v.key == *key)?.id;
+    warnings::bonds(l).remove(&id)
+}
+
 fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> Validators {
     let mut list = Vec::new();
     match now {
         Some(l) => {
+            let mut needs = warnings::bonds(l);
             for v in l.validator_info() {
                 list.push(Validator {
                     id: v.id.to_string(),
@@ -836,6 +847,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     weight: Micro(m.weight),
                     banned: false,
                     chain: None,
+                    need: None,
                 });
             }
         }

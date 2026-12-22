@@ -45,6 +45,9 @@ pub struct Core {
     disk: Option<u64>,
     earned: Option<(Vec<bhram_rpc::HistoryItem>, bool)>,
     trouble: Option<String>,
+    /// Signs of the emergency lock. Kept while the network is out of
+    /// reach: that is when they matter most.
+    lock: Option<bhram_rpc::LockNotice>,
     pub updates: UpdateView,
     touched_ms: u64,
     last_tick_ms: u64,
@@ -62,6 +65,23 @@ const GONE: &str = "The node program is missing from this installation. Install 
 
 fn money(dir: &Path, http: &Http, g: bhram_core::GenesisHash) -> Money {
     Desk::new(dir, HttpChain::new(http.clone(), g), Bhram::new(g))
+}
+
+fn need_view(n: &bhram_rpc::BondNeed) -> NeedView {
+    let next = n.next.as_ref();
+    NeedView {
+        minimum: Micro(n.minimum.0),
+        short: Micro(n.short.0),
+        counts_until_ms: n.counts_until_ms,
+        next_minimum: next.map(|x| Micro(x.minimum.0)),
+        next_short: Micro(next.map_or(0, |x| x.short.0)),
+        earliest_ms: next.map(|x| x.earliest_ms),
+        about_ms: next.and_then(|x| x.about_ms),
+        due: n.due.map(|d| match d {
+            bhram_rpc::Due::Now => Due::Now,
+            bhram_rpc::Due::Soon => Due::Soon,
+        }),
+    }
 }
 
 impl Core {
@@ -103,6 +123,7 @@ impl Core {
             disk: None,
             earned: None,
             trouble: None,
+            lock: None,
             updates,
             touched_ms: now,
             last_tick_ms: now,
@@ -306,6 +327,9 @@ impl Core {
             }
         }
         self.seen = look(&self.http, link::NETWORK, remote);
+        if self.seen.lock.is_some() || self.seen.node.phase == Phase::Synced {
+            self.lock = self.seen.lock.clone();
+        }
         self.live.follow(!remote, self.votes_for.clone());
         if !remote && (self.disk.is_none() || self.ticks.is_multiple_of(40)) {
             self.disk = Some(disk_use(&self.node_dir));
@@ -385,9 +409,25 @@ impl Core {
         if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
             earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
         }
+        v.lock_warning = self.lock.as_ref().map(|n| {
+            let (unclaimed, deposit) = self.desk.at_risk().map_or((None, 0), |(n, d)| (Some(n), d));
+            LockWarning {
+                locks_ms: n.locks_at_ms,
+                wanted_ms: n.wanted_ms,
+                votes: n.votes,
+                weight: Micro(n.weight.0),
+                total: Micro(n.total.0),
+                opened: n.opened.len(),
+                connected: v.node.phase == Phase::Synced,
+                unclaimed,
+                deposit: Micro(deposit),
+            }
+        });
+        let need = v.wallet.address.as_ref().and_then(|a| self.seen.needs.iter().find(|n| n.0 == *a));
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
             x.here = self.votes_here();
+            x.need = need.map(|n| need_view(&n.1));
             x.min_bond = Micro(link::min_bond(self.seen.network.as_ref().map_or(0, |n| n.minted.0)));
             x.wait_ms = Some(link::unbond_ms(e.length_ms));
             if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {

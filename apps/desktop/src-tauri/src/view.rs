@@ -179,6 +179,45 @@ pub struct ValidatorView {
     pub wait_ms: Option<u64>,
     pub ready_ms: Option<u64>,
     pub here: bool,
+    pub need: Option<NeedView>,
+}
+/// The bond against the network's minimum. Dates of the next rise are
+/// forecasts of the node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeedView {
+    pub minimum: Micro,
+    pub short: Micro,
+    pub counts_until_ms: Option<u64>,
+    pub next_minimum: Option<Micro>,
+    pub next_short: Micro,
+    pub earliest_ms: Option<u64>,
+    pub about_ms: Option<u64>,
+    pub due: Option<Due>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Due {
+    Now,
+    Soon,
+}
+/// Signs of the emergency lock. What is not claimed when it comes is lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockWarning {
+    pub locks_ms: Option<u64>,
+    pub wanted_ms: Option<u64>,
+    pub votes: u32,
+    pub weight: Micro,
+    pub total: Micro,
+    pub opened: usize,
+    /// This computer is up to date with the network now.
+    pub connected: bool,
+    /// Payments received without internet and not claimed yet. Unknown
+    /// while the wallet is locked.
+    pub unclaimed: Option<usize>,
+    /// Coins that can be taken out of the offline deposit.
+    pub deposit: Micro,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -592,6 +631,7 @@ pub struct View {
     pub recovery: Option<RecoveryView>,
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
+    pub lock_warning: Option<LockWarning>,
     pub update: UpdateView,
     pub faucet: bool,
 }

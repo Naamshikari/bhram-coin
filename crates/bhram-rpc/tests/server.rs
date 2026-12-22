@@ -32,8 +32,10 @@ impl Api for Fake {
                 key: "SECRETISH".into(),
                 active: true,
                 silent_because: None,
+                need: None,
             }),
             private_pool_stopped: None,
+            lock_notice: None,
         })
     }
     fn genesis(&self) -> ApiResult<Genesis> {

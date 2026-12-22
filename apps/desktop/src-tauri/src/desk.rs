@@ -159,9 +159,18 @@ fn id(text: &str) -> Answer<Id> {
 
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
+        Self::with(dir, Files::new(dir), chain, rules)
+    }
+    fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
             islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             no_vault: Default::default(), opened: None }
+    }
+
+    /// With another counter for its keeper.
+    #[cfg(all(test, unix))]
+    pub fn counting(dir: &Path, counter: bhram_counter::Counter, chain: C, rules: Bhram) -> Desk<C> {
+        Self::with(dir, Files::new(dir).with_mark(Box::new(counter)), chain, rules)
     }
 
     pub fn is_open(&self) -> bool {
@@ -515,6 +524,19 @@ impl<C: Chain> Desk<C> {
         Ok(())
     }
 
+    /// What the emergency lock would take: how many received payments are
+    /// not claimed yet, and the coins in the offline deposit that can be
+    /// taken out. `None` while the wallet is locked.
+    pub fn at_risk(&self) -> Option<(usize, u64)> {
+        if !self.is_open() {
+            return None;
+        }
+        let notes = self.offline.iter().flat_map(|o| &o.notes)
+            .filter(|n| n.role == NoteRole::Received && n.state == NoteState::Bonded).count();
+        let sales = self.island_sales.iter().filter(|s| island_side::unclaimed(s)).count();
+        Some((notes.saturating_add(sales), self.offline.as_ref().map_or(0, |o| o.free.0)))
+    }
+
     /// (link, side length, dark squares as an SVG path)
     pub fn receive_code(&self, typed: &str) -> Answer<(String, usize, String)> {
         let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
@@ -751,6 +773,7 @@ impl<C: Chain> Desk<C> {
             wait_ms: None,
             ready_ms: None,
             here: false,
+            need: None,
         });
     }
 }

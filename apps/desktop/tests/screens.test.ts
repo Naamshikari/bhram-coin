@@ -230,6 +230,28 @@ test("coins leaving the vault are seen on every screen and can be stopped", () =
   await p.locator("dialog").waitFor({ state: "detached" });
 }));
 
+test("a vote for the emergency lock sends people online to claim, on every screen", async () => {
+  await open("wallet=open&pays=1&all=1&lock=vote", async (p) => {
+    await p.getByText("A validator has voted for the network's emergency lock").waitFor();
+    await p.getByText("BHRAM is claiming one payment now. Leave this computer on. Take your offline deposit of 1,900 BHRAM back too").waitFor();
+    await press(p, "Open offline");
+    assert.equal(await p.locator(".alarm").isVisible(), true);
+  });
+  await open("wallet=open&pays=1&all=1&lock=set&node=alone", async (p) => { await p.getByText("Connect this computer to the internet now and leave it on.").waitFor(); });
+  await open("wallet=locked&all=1&lock=vote", async (p) => { await p.getByText("Unlock your wallet now, so that BHRAM can claim them.").waitFor(); });
+});
+
+test("a validator is told early that the smallest bond rises, and can add to its bond", async () => {
+  await open("wallet=open&pays=1&validator=active&here=1&bond=soon", async (p) => {
+    await p.locator(".alarm").getByText("The smallest bond rises to 10,000 BHRAM").waitFor();
+    await press(p, "Open validator");
+    await press(p, "Post a bond");
+    await p.getByRole("dialog").getByText("This is added to your bond.").waitFor();
+  });
+  await open("wallet=open&pays=1&validator=active&here=1&bond=now", async (p) => { await p.locator(".alarm").getByText("Your bond is 400 BHRAM too small. It counts until").waitFor(); });
+  await open("wallet=open&pays=1&validator=active&here=1", async (p) => { assert.equal(await p.locator(".alarm").isVisible(), false); });
+});
+
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");
   await p.getByRole("button", { name: "Learn more" }).click();

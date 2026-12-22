@@ -118,7 +118,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let told = live.clone();
     // The wallet is made on the thread that owns it and never leaves it.
     let worker = std::thread::Builder::new().name("bhram-worker".into()).spawn(move || {
+        // Seen once, a sign of the emergency lock opens the window: money
+        // that nobody claims in time is lost.
+        let warned = AtomicBool::new(false);
         let push = Box::new(move |v: &view::View| {
+            let sign = v.lock_warning.is_some();
+            if sign != warned.swap(sign, Ordering::SeqCst) && sign {
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || show(&app));
+            }
             let _ = handle.emit("view", v);
         });
         match Core::new(&dir, runner::program(), shipped, updates, push, told) {

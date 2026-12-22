@@ -6,6 +6,7 @@ use super::*;
 use crate::desk::ProgramAct;
 use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
+use pollster::block_on;
 use std::time::Instant;
 
 const PW: &str = "correct horse";
@@ -196,6 +197,153 @@ fn every_part_works() {
     assert_eq!((points.symbol.as_str(), points.amount.as_str()), ("Points", "12.50"));
     act(&mut a, "sending points", run(ProgramAct::SendAsset { asset: points.id.clone(), amount: "2.5".into(), to: cold }));
     until(&mut [&mut a], "fewer points", |v| v[0].assets.first().is_some_and(|x| x.amount == "10.00"));
+    a.close();
+}
+
+/// Seven keepers on seven computers with a chip each, a payer and a till,
+/// as the screens ask for it; then a vote for the emergency lock.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs BHRAM_PROGRAM and swtpm; run by the desktop workflow"]
+fn an_island() {
+    use crate::desk::IslandAct;
+    use bhram_core::{Encode, KeyPair, KeyRole, Payload, Tx};
+    use bhram_counter::simulator::Tpm;
+    const ISLAND: fn(IslandAct) -> Act = |act| Act::Island { act };
+    let d = tempfile::tempdir().unwrap();
+    let mut a = start(&d.path().join("a"));
+    let me = wallet(&mut a);
+    a.found(PW).unwrap();
+    until(&mut [&mut a], "the first blocks", |v| v[0].node.height > 0 && has(&v[0]).is_some());
+    a.desk.faucet(link::FAUCET).unwrap();
+    until(&mut [&mut a], "first coins", |v| has(&v[0]).is_some_and(|n| n >= link::FAUCET));
+    if !Path::new("/dev/tpmrm0").exists() {
+        let no = a.desk.island_key(false).unwrap_err();
+        assert!(no.contains("no security chip") && no.contains("cannot be a keeper"), "{no}");
+    }
+
+    let tpm = Tpm::start(&d.path().join("chips"));
+    let genesis = a.genesis_for_tests();
+    let person = |name: &str, http: &Http| {
+        let dir = d.path().join(name);
+        let mut k = Desk::counting(&dir, tpm.counter(dir.join("keeper-counter.json")), HttpChain::new(http.clone(), genesis), Bhram::new(genesis));
+        k.restore(PW, Secret::generate().unwrap()).unwrap();
+        k
+    };
+    let view = |k: &Money| { let mut v = View::default(); k.show(&mut v); v };
+    /// Until every one of them is final; the app's own part goes on.
+    #[track_caller]
+    fn settle(a: &mut Core, all: &mut [Money], what: &str, ids: &[String]) {
+        let end = Instant::now() + Duration::from_secs(300);
+        loop {
+            a.tick();
+            let done = all.iter_mut().zip(ids).filter(|(k, id)| {
+                let _ = k.sync();
+                k.payments().unwrap().iter().any(|p| p.id == **id && p.state == PaymentState::Final)
+            }).count();
+            if done == ids.len() { return; }
+            assert!(Instant::now() < end, "{what}: only {done}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    let act = |k: &mut Money, act: Act| { let p = k.prepare(&act).unwrap(); k.confirm(&p.draft).unwrap().id };
+    let mut keepers: Vec<Money> = (0..7).map(|n| person(&format!("k{n}"), &a.http)).collect();
+    keepers.iter_mut().for_each(|k| k.sync().unwrap());
+    for _ in 0..2 {
+        let ids: Vec<String> = keepers.iter_mut().map(|k| k.faucet(link::FAUCET).unwrap().id).collect();
+        settle(&mut a, &mut keepers, "coins for the keepers", &ids);
+    }
+    let keys: Vec<String> = keepers.iter_mut().map(|k| k.island_key(false).unwrap()).collect();
+    assert_eq!(keepers[3].island_key(false).unwrap(), keys[3], "the same one again");
+    let id = act(&mut keepers[0], ISLAND(IslandAct::Open { keepers: keys.join("\n"), bond: "100".into(), cap: "300".into(), fee: "0.1".into() }));
+    settle(&mut a, &mut keepers[..1], "the island", &[id]);
+    let island = view(&keepers[0]).island.unwrap().islands[0].id.clone();
+    let ids: Vec<String> = keepers.iter_mut().enumerate()
+        .map(|(n, k)| act(k, ISLAND(IslandAct::Join { island: island.clone(), seat: n as u8, approvals: String::new() }))).collect();
+    settle(&mut a, &mut keepers, "the bonds", &ids);
+
+    // The payer looks at the seven, and locks a note.
+    let seen = a.desk.island_look(&island).unwrap();
+    assert!(seen.open && !seen.approved && seen.seats.iter().zip(&keys).all(|(s, k)| s.keeper == *k), "{seen:?}");
+    a.desk.island_approve(&island, true).unwrap();
+    let p = a.prepare(&ISLAND(IslandAct::Lock { island: island.clone(), amount: "10".into(), fallback: false, minutes: 600 })).unwrap();
+    let p = a.confirm(&p.draft).unwrap();
+    until(&mut [&mut a], "the note", |v| state(&v[0], &p.id) == Some(PaymentState::Final) && v[0].island.as_ref().is_some_and(|i| i.notes.iter().any(|n| n.state == IslandNoteState::Ready)));
+
+    // The till. From here on nobody can reach a node.
+    let line = Http::default();
+    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    let mut till = person("till", &line);
+    till.sync().unwrap();
+    till.island_approve(&island, true).unwrap();
+    keepers.iter_mut().for_each(|k| k.sync().unwrap());
+    till.sync().unwrap();
+    line.disconnect();
+    a.http.disconnect();
+    let ask = till.island_sell("10").unwrap();
+    assert_eq!(a.desk.island_message(&ask.text).unwrap().amount, Some(Micro(10_000_000)));
+    let paid = a.desk.island_pay(&ask.text, None).unwrap();
+    let mut step = till.island_message(&paid.text).unwrap();
+    let sale = step.sale.clone().unwrap();
+    assert_eq!(sale.state, IslandSaleState::Waiting);
+    // Another computer with a copy of keeper 0's folder, taken before its
+    // vote, must not vote again.
+    let old = d.path().join("k0-backup");
+    std::fs::create_dir(&old).unwrap();
+    for f in std::fs::read_dir(d.path().join("k0")).unwrap().flatten() { std::fs::copy(f.path(), old.join(f.file_name())).unwrap(); }
+    for k in &mut keepers[..5] {
+        let round = till.island_round(&sale.id).unwrap();
+        let needs = k.island_message(&round.message.text).unwrap().reply.unwrap();
+        let full = till.island_message(&needs.text).unwrap().reply.unwrap();
+        let vote = k.island_message(&full.text).unwrap();
+        assert_eq!(vote.step, IslandStepKind::Voted);
+        step = till.island_message(&vote.reply.unwrap().text).unwrap();
+    }
+    let sale = step.sale.unwrap();
+    assert_eq!((sale.state, sale.votes), (IslandSaleState::Final, 5));
+    assert_eq!(till.at_risk(), Some((1, 0)), "not claimed yet");
+    drop(keepers.remove(0));
+    let mut copy = Desk::counting(&old, tpm.counter(old.join("keeper-counter.json")), HttpChain::new(line.clone(), genesis), Bhram::new(genesis));
+    copy.unlock(PW).unwrap();
+    let round = till.island_round(&sale.id).unwrap();
+    let no = copy.island_message(&round.message.text).unwrap_err();
+    assert!(no.contains("older copy"), "{no}");
+
+    // The only validator votes for the emergency lock. The app says so on
+    // the next look, and the till claims as soon as it is connected.
+    let http = Http::default();
+    http.point_at(&a.runner.as_ref().unwrap().base(), None);
+    a.http.point_at(&a.runner.as_ref().unwrap().base(), None);
+    assert!(a.view().lock_warning.is_none());
+    let seed: [u8; 32] = {
+        let hex = a.desk.voting_seed(PW).unwrap();
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    };
+    let key = KeyPair::from_seed(&seed, KeyRole::Validator).unwrap();
+    let at = SystemClock.now_ms() + 2 * 86_400_000;
+    let mut tx = Tx::new(genesis, Payload::EmergencyVote { validator: key.commit(), at_ms: at }, vec![], vec![], bhram_core::Amount::ZERO, 0);
+    tx.sign(&key).unwrap();
+    let hex: String = tx.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let r = block_on(bhram_wallet::host::Node::post(&http, "/v1/tx", &format!("{{\"raw\":\"{hex}\"}}"))).unwrap();
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v = until(&mut [&mut a], "the warning", |v| v[0].lock_warning.is_some());
+    let w = v[0].lock_warning.clone().unwrap();
+    assert_eq!((w.locks_ms, w.connected, w.unclaimed), (Some(at), true, Some(0)), "{w:?}");
+    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    let end = Instant::now() + Duration::from_secs(120);
+    while view(&till).island.unwrap().sales[0].state != IslandSaleState::Paid {
+        a.tick();
+        let _ = till.sync();
+        assert!(Instant::now() < end, "{:?}", view(&till).island);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(has(&view(&till)).is_some_and(|n| n > 9_900_000 && n < 10_000_000), "the note paid the fee");
+    assert_eq!(till.at_risk(), Some((0, 0)));
+    // Out of reach, the warning stays.
+    a.http.disconnect();
+    a.tick();
+    assert!(a.view().lock_warning.is_some_and(|w| !w.connected));
+    assert_eq!(a.view().wallet.address, Some(me));
     a.close();
 }
 

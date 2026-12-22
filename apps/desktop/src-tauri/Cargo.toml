@@ -41,6 +41,7 @@ zeroize = "1"
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+bhram-counter = { path = "../../../crates/bhram-counter", features = ["simulator"] }
 bhram-vm = { path = "../../../crates/bhram-vm" }
 tempfile = "3"
 

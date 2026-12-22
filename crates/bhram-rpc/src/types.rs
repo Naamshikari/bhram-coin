@@ -78,6 +78,25 @@ api! {
         pub validator: Option<OwnValidator>,
         /// Set while the private pool is stopped, at every node alike.
         pub private_pool_stopped: Option<PoolStop>,
+        /// Set as soon as one validator votes for the emergency lock or
+        /// somebody opens a canary. Offline and island money that is not
+        /// claimed when the lock comes is lost: go online and claim.
+        pub lock_notice: Option<LockNotice>,
+    }
+    /// The emergency lock: from its time on only backup keys count.
+    pub struct LockNotice {
+        /// Decided. It cannot be put off or taken back.
+        pub locks_at_ms: Option<u64>,
+        /// Validators that voted for it in this epoch.
+        pub votes: u32,
+        /// The earliest time one of them asks for.
+        pub wanted_ms: Option<u64>,
+        /// Their bonds, and all bonds. More than two thirds decide.
+        pub weight: Micro,
+        pub total: Micro,
+        /// Test keys that nobody should be able to sign with, and somebody
+        /// did. An Ed25519 one and an MlDsa87 one lock at once.
+        pub opened: Vec<String>,
     }
     /// The two independent checkers of private proofs disagreed about
     /// one. Nothing goes in or out of the pool until that is settled;
@@ -97,6 +116,8 @@ api! {
         pub active: bool,
         /// Why this node is not voting, if it is not.
         pub silent_because: Option<String>,
+        /// What its bond needs. Missing if it was never bonded or is banned.
+        pub need: Option<BondNeed>,
     }
 
     pub struct Genesis {
@@ -216,6 +237,38 @@ api! {
         /// Its leader chain. More bond has to name the same one. Missing
         /// for a past height.
         pub chain: Option<BondChain>,
+        /// Missing for a past height and for a banned one.
+        pub need: Option<BondNeed>,
+    }
+    /// One bond against the minimum, now and at its next rise. The dates
+    /// of the rise are forecasts.
+    pub struct BondNeed {
+        /// 0 for a starter while the start lasts.
+        pub minimum: Micro,
+        /// Missing now.
+        pub short: Micro,
+        /// The minimum rose and this bond met only the old one: it counts
+        /// until then.
+        pub counts_until_ms: Option<u64>,
+        pub next: Option<NextMinimum>,
+        /// Whether its owner should act.
+        pub due: Option<Due>,
+    }
+    pub struct NextMinimum {
+        pub minimum: Micro,
+        /// Missing then, with today's bond.
+        pub short: Micro,
+        pub earliest_ms: u64,
+        /// If as many validators as now go on voting. Missing if that is
+        /// more than a hundred years away.
+        pub about_ms: Option<u64>,
+    }
+    #[derive(Copy)]
+    pub enum Due {
+        /// Too small already.
+        Now,
+        /// Too small at the next rise, expected within six months.
+        Soon,
     }
 
     #[derive(Copy)]

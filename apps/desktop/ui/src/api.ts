@@ -76,6 +76,40 @@ export interface ValidatorView {
   readyMs: number | null;
   /** This computer has the voting key of this wallet. */
   here: boolean;
+  /** null: not bonded, or the node does not say. */
+  need: NeedView | null;
+}
+/** The bond against the network's minimum. Dates of its next rise are
+ * forecasts. */
+export interface NeedView {
+  minimum: Micro;
+  /** Missing now. */
+  short: Micro;
+  /** A bond that met the minimum before its rise counts until then. */
+  countsUntilMs: number | null;
+  nextMinimum: Micro | null;
+  nextShort: Micro;
+  earliestMs: number | null;
+  aboutMs: number | null;
+  due: "now" | "soon" | null;
+}
+
+/** Signs of the emergency lock. What is not claimed when it comes is lost. */
+export interface LockWarning {
+  /** Decided. */
+  locksMs: number | null;
+  /** The earliest time a validator voted for. */
+  wantedMs: number | null;
+  votes: number;
+  weight: Micro;
+  total: Micro;
+  /** Test keys somebody signed with, though nobody should be able to. */
+  opened: number;
+  connected: boolean;
+  /** null while the wallet is locked. */
+  unclaimed: number | null;
+  /** Coins that can be taken out of the offline deposit. */
+  deposit: Micro;
 }
 
 export interface LockView {
@@ -361,6 +395,7 @@ export interface View {
   recovery: RecoveryView | null;
   budgets: BudgetView[];
   zones: ZoneView[];
+  lockWarning: LockWarning | null;
   update: UpdateView;
   faucet: boolean;
 }

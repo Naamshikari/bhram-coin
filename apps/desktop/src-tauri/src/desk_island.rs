@@ -65,6 +65,10 @@ fn sale(s: Sale) -> IslandSale {
         copy_proof: s.copy_proof,
     }
 }
+/// Received here, and the chain does not know it yet.
+pub(super) fn unclaimed(s: &IslandSale) -> bool {
+    matches!(s.state, IslandSaleState::Final | IslandSaleState::Bonded | IslandSaleState::Unknown)
+}
 fn numbered(text: &str) -> Answer<Id> {
     text.trim().parse().map_err(|()| "That is not an island's number. One has 64 letters and digits.".to_string())
 }
@@ -120,7 +124,7 @@ impl<C: Chain> Desk<C> {
     /// loses the money when its time is over.
     fn claim_sales(&mut self) {
         let due: Vec<Id> = self.island_sales.iter()
-            .filter(|s| matches!(s.state, IslandSaleState::Final | IslandSaleState::Bonded | IslandSaleState::Unknown))
+            .filter(|s| unclaimed(s))
             .filter_map(|s| s.id.parse().ok()).collect();
         let busy: Vec<Id> = self.wallet.payments().unwrap_or_default().iter()
             .filter(|p| p.status == Status::Pending)
