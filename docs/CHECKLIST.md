@@ -61,3 +61,6 @@ Online and offline carry equal weight (owner, 03:46). Security is a goal of its 
 Open problem, no design yet: people price things in stable money, BHRAM's price would move.
 
 Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Bound to reach: nobody below one third of all bonded weight can stop or break payments, not by luck of a draw either; zones inherit the whole network's security. Six-hour redraw and the zone court are kept only as fallbacks. For every open problem: look for the solution that removes the problem before one that limits it.
+
+## Ideas to consider, not decided
+- Owner, 04:52: an AI model split over the members' computers. View: never let a language model decide about money (it can be talked into mistakes and differs between machines); possible later uses: paid useful work for members' idle computers, priced in BHRAM; a watching model on each node that can only warn.
