@@ -269,5 +269,7 @@ a.row:hover b, button.row:hover b { text-decoration: underline; text-decoration-
 .split h2.gap { margin-top: 52px; }
 .form-title { font-size: 1.15rem; margin: 2.4rem 0 1rem; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+.pair > .field { margin: 0; }
+.gap { margin-top: 2.6rem; }
 .nb { white-space: nowrap; }
 input { text-overflow: ellipsis; }
