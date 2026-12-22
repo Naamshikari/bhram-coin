@@ -10,6 +10,7 @@ description = "BHRAM peer network: encrypted QUIC links between peers named by k
 workspace = true
 
 [dependencies]
+bhram-core = { path = "../bhram-core" }
 bytes = "1"
 iroh = "1.7.0"
 iroh-mdns-address-lookup = "0.6.1"

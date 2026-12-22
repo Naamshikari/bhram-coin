@@ -15,6 +15,7 @@ default = ["server"]
 server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:lru", "dep:tracing"]
 
 [dependencies]
+bhram-core = { path = "../bhram-core" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"], optional = true }
 lru = { version = "0.16", optional = true }
 serde = { version = "1", features = ["derive"] }

@@ -14,7 +14,7 @@ mod server;
 pub use server::{router, serve, Access, Limits, Options};
 
 /// Largest transaction accepted, in bytes (hex doubles it).
-pub const MAX_TX_BYTES: usize = 128 * 1024;
+pub use bhram_core::params::MAX_TX_BYTES;
 pub const MAX_PAGE: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,11 @@ pub trait Api: Send + Sync + 'static {
     fn validators(&self, height: Option<u64>) -> ApiResult<Validators>;
     fn positions(&self, address: &str) -> ApiResult<Positions>;
     fn note_proof(&self, id: [u8; 32]) -> ApiResult<NoteProof>;
+    fn block_proof(&self, height: u64) -> ApiResult<BlockProof>;
+    fn module_proof(&self, module: u8, key: [u8; 32]) -> ApiResult<ModuleProof>;
+    fn offline_account(&self, address: &str) -> ApiResult<OfflineAccount>;
+    /// `after` is a key from an earlier answer.
+    fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags>;
     fn supply(&self) -> ApiResult<Supply>;
     fn epoch(&self) -> ApiResult<Epoch>;
     fn peers(&self) -> ApiResult<Peers>;

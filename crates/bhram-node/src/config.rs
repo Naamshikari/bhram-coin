@@ -64,7 +64,9 @@ pub struct Api {
     /// Let anyone on the network read chain data and send payments
     /// here, with limits for each caller. Off: this computer only.
     pub public: bool,
-    /// Web sites that may read a node that is not public.
+    /// Web sites that may use a node that is not public, and send
+    /// through one that is: `https://wallet.example`. None by default;
+    /// a wildcard is not possible.
     pub origins: Vec<String>,
 }
 impl Default for Api {
@@ -126,6 +128,15 @@ impl Config {
         let n = &self.network;
         if n.max_inbound > 200 || !(1..=50).contains(&n.max_outbound) {
             return Err("max_inbound is at most 200, max_outbound 1 to 50".into());
+        }
+        for o in &self.api.origins {
+            let host = o.strip_prefix("https://").or_else(|| o.strip_prefix("http://"));
+            let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-:[]".contains(&b);
+            if host.is_none_or(|h| h.is_empty() || !h.bytes().all(plain)) {
+                return Err(format!(
+                    "origin {o:?}: write a web site exactly, like \"https://wallet.example\""
+                ));
+            }
         }
         if !self.api.public && !self.api.listen.ip().is_loopback() {
             return Err(
@@ -191,6 +202,8 @@ mod tests {
         assert_eq!(load(&c.to_text().unwrap()).unwrap(), c);
         assert_eq!(load("").unwrap(), c);
         assert_eq!(Config::load(Path::new("/nonexistent")).unwrap(), c);
+        let site = "[api]\norigins = [\"https://wallet.example\", \"http://a:8\"]";
+        assert_eq!(load(site).unwrap().api.origins.len(), 2);
     }
     #[test]
     fn mistakes_are_named() {
@@ -201,6 +214,9 @@ mod tests {
             ("[network]\nrelays = [\"not a url\"]", "not a url"),
             ("[api]\nlisten = \"0.0.0.0:8645\"", "api.public"),
             ("[network]\nmax_outbound = 0", "max_outbound"),
+            ("[api]\norigins = [\"*\"]", "exactly"),
+            ("[api]\norigins = [\"https://*.example\"]", "exactly"),
+            ("[api]\norigins = [\"https://wallet.example/\"]", "exactly"),
             ("[api", "expected"),
         ] {
             let e = load(text).unwrap_err();

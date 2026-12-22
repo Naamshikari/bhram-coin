@@ -1,6 +1,7 @@
 //! State that the voting thread, the network and the API all look at.
 use crate::app::record;
 use crate::pool::{Added, Entry, Pool, Refusal};
+use crate::modules;
 use bhram_core::*;
 use std::result::Result;
 use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ValidatorSet};
@@ -70,11 +71,11 @@ fn chain(e: impl std::fmt::Display) -> OpenError {
 /// The state after the newest stored block: a saved state if there is a
 /// good one, then every later block run again.
 pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
-    let mut ledger = Ledger::genesis(genesis).map_err(chain)?;
+    let mut ledger = modules::new_ledger(genesis).map_err(chain)?;
     if let Some((h, bytes)) = store.checkpoint()? {
         let block = store.block(h)?.map(|b| Block::from_bytes(&b.block));
         match block {
-            Some(Ok(b)) => match Ledger::restore(genesis, &bytes, &b.header) {
+            Some(Ok(b)) => match Ledger::restore_with(genesis, modules::all(), &bytes, &b.header) {
                 Ok(l) => ledger = l,
                 Err(e) => tracing::warn!(error = %e, "saved state not used, replaying blocks"),
             },
@@ -202,7 +203,7 @@ impl Shared {
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
-        let l = Ledger::genesis(&self.genesis).map_err(|e| e.to_string())?;
+        let l = modules::new_ledger(&self.genesis).map_err(|e| e.to_string())?;
         Ok(l.validators_at(1).map(|s| s.as_ref().clone()))
     }
     pub fn poke(&self) {

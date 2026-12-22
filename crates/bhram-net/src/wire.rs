@@ -7,9 +7,11 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 /// The largest transaction the core accepts.
-pub const MAX_TX: usize = 128 * 1024;
-/// A full block (4 MiB) and what travels with it.
-pub const MAX_CONSENSUS: usize = 4 * 1024 * 1024 + 256 * 1024;
+pub const MAX_TX: usize = bhram_core::params::MAX_TX_BYTES;
+/// A full block with the signatures of a full validator set.
+pub const MAX_CONSENSUS: usize = bhram_core::params::MAX_BLOCK_BYTES
+    + <bhram_core::Commit as bhram_core::Decode>::MAX_BYTES
+    + 64 * 1024;
 pub const MAX_REQUEST: usize = 4 * 1024;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const MAX_CONTROL: usize = 32 * 1024;

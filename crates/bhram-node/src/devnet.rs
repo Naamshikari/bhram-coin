@@ -67,6 +67,8 @@ fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> {
         time_ms: crate::api::now_ms(),
         epoch_ms: epoch.saturating_mul(1000),
         validators,
+        modules: crate::modules::versions(),
+        zone: None,
     };
     g.validate().map_err(|e| e.to_string())?;
     let seeds: Vec<String> = secrets

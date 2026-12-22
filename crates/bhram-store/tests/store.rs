@@ -37,6 +37,7 @@ fn block(h: u64) -> FinalBlock {
         touched: vec![([9; 32], 0), ([9; 32], 1), ([8; 32], 1)],
         notes_created: vec![([9; 32], id(5, h))],
         notes_spent: if h > 3 { vec![([9; 32], id(5, h - 3))] } else { vec![] },
+        index: vec![(format!("a/{h:03}").into_bytes(), vec![h as u8]), (b"b/one".to_vec(), vec![h as u8])],
         next_set: (h == 4 || h == 7).then(|| vec![h as u8]),
         checkpoint: h.is_multiple_of(10).then(|| vec![h as u8; 700_000]),
     }
@@ -58,6 +59,14 @@ fn blocks_survive_reopen_with_every_index() {
     assert_eq!((b.block, b.commit), (block(13).block, block(13).commit));
     assert_eq!(s.find_tx(&id(3, 13)).unwrap(), Some((13, 1)));
     assert_eq!(s.find_tx(&id(4, 13)).unwrap(), None);
+    assert_eq!(s.hashes(24, 9).unwrap(), [id(1, 24), id(1, 25)]);
+    let key = |h: u64| (format!("{h:03}").into_bytes(), vec![h as u8]);
+    assert_eq!(s.index_after(b"a/", None, 2).unwrap(), [key(1), key(2)]);
+    assert_eq!(s.index_after(b"a/", Some(b"023"), 9).unwrap(), [key(24), key(25)]);
+    assert_eq!(s.index_last(b"a/", 2).unwrap(), [key(25), key(24)]);
+    assert_eq!(s.index_last(b"a", 99).unwrap().len(), 25);
+    assert_eq!(s.index_after(b"b/", None, 9).unwrap(), [(b"one".to_vec(), vec![1])]);
+    assert!(s.index_after(b"c/", None, 9).unwrap().is_empty());
     assert_eq!(s.checkpoint().unwrap(), Some((20, vec![20; 700_000])));
     assert_eq!(s.verify(None).unwrap(), 25);
     assert!(s.save_checkpoint(24, b"x").is_err());
@@ -391,4 +400,44 @@ fn changed_bytes_are_noticed() {
         Err(e) => panic!("wrong error {e}"),
         Ok(_) => panic!("damage was not noticed"),
     }
+}
+
+/// A block that is nothing but largest transactions, with the
+/// signatures of a full validator set, is stored, found, backed up and
+/// restored whole.
+#[test]
+fn the_largest_transactions_in_the_largest_block() {
+    use bhram_core::{params::*, Commit, Decode, Encode, GenesisHash, Payload, Tx};
+    let module = |body: usize| {
+        let kind = *MODULE_KINDS.start();
+        let p = Payload::Module { kind, body: vec![0xab; body] };
+        Tx::new(GenesisHash::ZERO, p, vec![], vec![], bhram_core::Amount::ZERO, 0).to_bytes()
+    };
+    let around = module(0).len();
+    let largest = module(MAX_TX_BYTES - around);
+    assert_eq!(largest.len(), MAX_TX_BYTES);
+    Tx::from_bytes(&largest).unwrap();
+    assert!(Tx::from_bytes(&module(MAX_TX_BYTES - around + 1)).is_err());
+
+    let mut b = block(1);
+    b.block = largest.iter().copied().cycle().take(MAX_BLOCK_BYTES).collect();
+    b.commit = vec![3; <Commit as Decode>::MAX_BYTES];
+    b.items = vec![tx(id(2, 1)); 1];
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(&dir.path().join("a"));
+    s.append(&b).unwrap();
+    drop(s);
+    let s = open(&dir.path().join("a"));
+    let got = s.block(1).unwrap().unwrap();
+    assert!(got.block == b.block && got.commit == b.commit);
+    let file = dir.path().join("backup");
+    s.export(&file).unwrap();
+    let mut seen = 0;
+    read_archive(&file, NET, GEN, |x| {
+        seen += 1;
+        assert!(x.block == b.block && x.commit == b.commit);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
 }

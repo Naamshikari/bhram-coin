@@ -16,4 +16,5 @@ thiserror = "2"
 fs4 = "0.13"
 
 [dev-dependencies]
+bhram-core = { path = "../bhram-core" }
 tempfile = "3"

@@ -1,13 +1,18 @@
 //! Answers for the JSON API, from the store and the present state.
 use crate::app::Detail;
+use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
-use bhram_ledger::{Ledger, PayoutReason};
+use bhram_ledger::{Ledger, ModuleId, PayoutReason};
 use bhram_rpc::*;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Most ids in one answer about an offline account.
+const MAX_DEVICES: usize = 100;
+const MAX_LOTS: usize = 1_000;
 
 pub struct NodeApi(pub Arc<Shared>);
 
@@ -66,17 +71,6 @@ pub fn now_ms() -> u64 {
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
-}
-/// End of the epoch the last block is in.
-fn epoch_ends(s: &Shared, l: &Ledger) -> u64 {
-    let g = &s.genesis;
-    l.time_ms()
-        .saturating_sub(g.time_ms)
-        .checked_div(g.epoch_ms)
-        .unwrap_or(0)
-        .saturating_add(1)
-        .saturating_mul(g.epoch_ms)
-        .saturating_add(g.time_ms)
 }
 
 impl NodeApi {
@@ -393,7 +387,7 @@ impl Api for NodeApi {
         let a = address(address_)?;
         let s = &self.0;
         let l = s.ledger();
-        let ends = epoch_ends(s, &l);
+        let ends = l.epoch_ends_ms();
         // The release opens with the first block of the ready epoch.
         let when = |ready: u64| {
             let more = ready.saturating_sub(l.epoch().saturating_add(1));
@@ -465,15 +459,82 @@ impl Api for NodeApi {
         })
     }
 
+    fn block_proof(&self, height: u64) -> ApiResult<BlockProof> {
+        let l = self.0.ledger();
+        let e = l
+            .epoch_of(height)
+            .ok_or(ApiError::NotFound("block of a finished epoch"))?;
+        let hashes = self.0.store.hashes(e.first_height, e.blocks).map_err(broken)?;
+        let hashes: Vec<_> = hashes.into_iter().map(BlockHash).collect();
+        let p = l
+            .prove_block(height, &hashes)
+            .ok_or_else(|| broken("stored block hashes do not give the epoch's root"))?;
+        Ok(BlockProof {
+            height: l.height(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn module_proof(&self, id: u8, key: [u8; 32]) -> ApiResult<ModuleProof> {
+        let l = self.0.ledger();
+        let p = modules::record_proof(&l, id, key).ok_or(ApiError::NotFound("record"))?;
+        Ok(ModuleProof {
+            height: l.height(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn offline_account(&self, address_: &str) -> ApiResult<OfflineAccount> {
+        let owner = address(address_)?.commit().0;
+        let s = &self.0.store;
+        let rows = |prefix: Vec<u8>, max: usize| s.index_last(&prefix, max.saturating_add(1)).map_err(broken);
+        let devices = rows(modules::device_prefix(&owner), MAX_DEVICES)?;
+        let lots = rows(modules::lot_prefix(&owner), MAX_LOTS)?;
+        Ok(OfflineAccount {
+            account: hex::encode(owner),
+            more: devices.len() > MAX_DEVICES || lots.len() > MAX_LOTS,
+            devices: devices.iter().take(MAX_DEVICES).map(|(k, _)| hex::encode(k)).collect(),
+            lots: lots.iter().take(MAX_LOTS).map(|(_, v)| hex::encode(v)).collect(),
+        })
+    }
+
+    fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
+        let mut rows = self
+            .0
+            .store
+            .index_after(modules::FLAG_PREFIX, after.as_ref().map(|a| a.as_slice()), limit.saturating_add(1))
+            .map_err(broken)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = if more { rows.last().map(|(k, _)| hex::encode(k)) } else { None };
+        let flags = rows
+            .iter()
+            .map(|(k, v)| OfflineFlag {
+                key: hex::encode(k),
+                who: hex::encode(v),
+            })
+            .collect();
+        Ok(OfflineFlags { flags, next })
+    }
+
     fn supply(&self) -> ApiResult<Supply> {
         let l = self.0.ledger();
         let s = l.supply();
+        let module = |id| {
+            s.modules
+                .iter()
+                .find(|(m, _)| *m == id)
+                .map_or(0, |(_, held)| *held)
+        };
+        let private_pool = module(ModuleId::PrivatePool);
+        let (offline, zones) = (module(ModuleId::Offline), module(ModuleId::Zones));
         let held = [
             s.in_notes,
             s.bonded,
             s.staked,
-            s.private_pool,
-            s.offline,
+            private_pool,
+            offline,
+            zones,
             s.insurance,
             s.fees_this_epoch,
             s.burned,
@@ -488,8 +549,9 @@ impl Api for NodeApi {
             in_notes: Micro(s.in_notes),
             in_bonds: Micro(s.bonded),
             in_stakes: Micro(s.staked),
-            in_private_pool: Micro(s.private_pool),
-            in_offline: Micro(s.offline),
+            in_private_pool: Micro(private_pool),
+            in_offline: Micro(offline),
+            in_zones: Micro(zones),
             insurance: Micro(s.insurance),
             fees: Micro(s.fees_this_epoch),
             balanced: total == u128::from(s.issued),
@@ -503,7 +565,7 @@ impl Api for NodeApi {
         Ok(Epoch {
             height: l.height(),
             epoch: l.epoch(),
-            ends_ms: epoch_ends(&self.0, &l),
+            ends_ms: l.epoch_ends_ms(),
             length_ms: self.0.genesis.epoch_ms,
             stakes: u32::try_from(live.clone().count()).unwrap_or(u32::MAX),
             staked: Micro(live.fold(0, |t: u64, s| t.saturating_add(s.amount))),

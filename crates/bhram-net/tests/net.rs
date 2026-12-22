@@ -103,8 +103,12 @@ async fn peers_exchange_votes_payments_questions_and_heights() {
         hash: [1; 32],
     });
     until("height", || b.peers()[0].status.height == 42).await;
+    // The largest transaction the core knows travels; one byte more not.
+    let largest = vec![5; bhram_core::params::MAX_TX_BYTES];
+    a.broadcast_tx(&largest).unwrap();
+    assert_eq!(recv(&mut rb.txs).await.bytes, largest);
     assert!(matches!(
-        a.broadcast_tx(&vec![0; MAX_TX + 1]),
+        a.broadcast_tx(&vec![0; bhram_core::params::MAX_TX_BYTES + 1]),
         Err(NetError::TooLarge)
     ));
     a.broadcast_consensus(&vec![7; MAX_CONSENSUS]).unwrap();

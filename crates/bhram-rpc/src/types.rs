@@ -245,6 +245,45 @@ api! {
         pub raw: String,
     }
 
+    /// One record of a ledger module, proved against the state root in
+    /// the header of block `height`. Check that block's commit first.
+    pub struct ModuleProof {
+        pub height: u64,
+        /// Canonical bytes, as hex.
+        pub raw: String,
+    }
+
+    /// That the chain contains a block of a finished epoch, proved
+    /// against the state root in the header of block `height`.
+    pub struct BlockProof {
+        pub height: u64,
+        /// Canonical bytes, as hex.
+        pub raw: String,
+    }
+
+    /// What a wallet has registered for offline cash. Ids as hex.
+    pub struct OfflineAccount {
+        pub account: String,
+        pub devices: Vec<String>,
+        /// Newest first.
+        pub lots: Vec<String>,
+        /// There are more than fit in one answer.
+        pub more: bool,
+    }
+    /// A wallet or phone that was proved to have copied a note.
+    pub struct OfflineFlag {
+        /// Key of the ledger record that says so; prove it with
+        /// `/v1/module/2/record/{key}/proof`.
+        pub key: String,
+        pub who: String,
+    }
+    /// In key order.
+    pub struct OfflineFlags {
+        pub flags: Vec<OfflineFlag>,
+        /// Give this as `after` for the rest.
+        pub next: Option<String>,
+    }
+
     pub struct Supply {
         pub height: u64,
         pub cap: Micro,
@@ -256,6 +295,7 @@ api! {
         pub in_stakes: Micro,
         pub in_private_pool: Micro,
         pub in_offline: Micro,
+        pub in_zones: Micro,
         pub insurance: Micro,
         /// Fees collected in the present epoch.
         pub fees: Micro,
@@ -349,7 +389,8 @@ pub fn typescript() -> String {
     emit!(
         TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
-        PositionKind, Position, Duty, Positions, NoteProof, Supply,
+        PositionKind, Position, Duty, Positions, NoteProof, ModuleProof, BlockProof,
+        OfflineAccount, OfflineFlag, OfflineFlags, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,
     );
     out

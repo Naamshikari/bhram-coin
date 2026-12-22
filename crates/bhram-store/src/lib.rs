@@ -22,6 +22,7 @@ use redb::{
     TableDefinition,
 };
 use sha3::{Digest, Sha3_256};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,6 +41,8 @@ const HISTORY: TableDefinition<(&[u8; 32], u64, u32), &[u8; 32]> = TableDefiniti
 const OWNED: TableDefinition<(&[u8; 32], &[u8; 32]), ()> = TableDefinition::new("owned");
 /// Validator sets by the first height they decide.
 const SETS: TableDefinition<u64, &[u8]> = TableDefinition::new("sets");
+/// Small facts the node looks up by prefix. Opaque to the store.
+const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("index");
 /// Checkpoint pieces: (height, piece number).
 const CHECKPOINTS: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("checkpoints");
 
@@ -123,6 +126,8 @@ pub struct FinalBlock {
     /// Changes to the set of unspent notes: (owner, note).
     pub notes_spent: Vec<(Hash, Hash)>,
     pub notes_created: Vec<(Hash, Hash)>,
+    /// Key and value; an existing key keeps its first value.
+    pub index: Vec<(Vec<u8>, Vec<u8>)>,
     /// The set deciding the next height, if this block changed it.
     pub next_set: Option<Vec<u8>>,
     /// Complete ledger state after this block, when one is due.
@@ -293,6 +298,7 @@ impl Store {
             w.open_table(OWNED)?;
             w.open_table(SETS)?;
             w.open_table(CHECKPOINTS)?;
+            w.open_table(INDEX)?;
         }
         w.commit()?;
         let store = Self {
@@ -399,6 +405,14 @@ impl Store {
                     }
                 }
             }
+            if !b.index.is_empty() {
+                let mut t = w.open_table(INDEX)?;
+                for (k, v) in &b.index {
+                    if t.get(k.as_slice())?.is_none() {
+                        t.insert(k.as_slice(), v.as_slice())?;
+                    }
+                }
+            }
             if let Some(set) = &b.next_set {
                 w.open_table(SETS)?
                     .insert(b.height.saturating_add(1), set.as_slice())?;
@@ -494,6 +508,57 @@ impl Store {
                 break;
             }
             out.push(note);
+        }
+        Ok(out)
+    }
+    /// Hashes of `count` blocks from `from` on; fewer if there are fewer.
+    pub fn hashes(&self, from: u64, count: u64) -> Result<Vec<Hash>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(HASHES)?;
+        let out = t
+            .range(from..from.saturating_add(count))?
+            .map(|row| Ok(*row?.1.value()))
+            .collect();
+        out
+    }
+    /// Index entries whose key starts with `prefix`, in key order, after
+    /// `after`. Keys come back without the prefix.
+    pub fn index_after(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(INDEX)?;
+        let from = [prefix, after.unwrap_or(&[])].concat();
+        let start = match after {
+            Some(_) => Bound::Excluded(from.as_slice()),
+            None => Bound::Included(from.as_slice()),
+        };
+        let mut out = Vec::new();
+        for row in t.range::<&[u8]>((start, Bound::Unbounded))?.take(limit) {
+            let (k, v) = row?;
+            let Some(k) = k.value().strip_prefix(prefix) else {
+                break;
+            };
+            out.push((k.to_vec(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+    /// The last ones, last first.
+    pub fn index_last(&self, prefix: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(INDEX)?;
+        // Keys go on for less than this after a prefix.
+        let end = [prefix, &[0xff; 64]].concat();
+        let mut out = Vec::new();
+        for row in t.range::<&[u8]>(prefix..=end.as_slice())?.rev().take(limit) {
+            let (k, v) = row?;
+            let Some(k) = k.value().strip_prefix(prefix) else {
+                break;
+            };
+            out.push((k.to_vec(), v.value().to_vec()));
         }
         Ok(out)
     }

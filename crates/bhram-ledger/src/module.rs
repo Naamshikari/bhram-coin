@@ -29,7 +29,7 @@ use crate::table::Table;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
-use bhram_core::{OwnerCommit, Reader, Tx};
+use bhram_core::{OwnerCommit, PublicKeys, Reader, Tx};
 use std::fmt;
 
 /// Work units for expensive proofs one block may ask for. One unit is
@@ -65,6 +65,11 @@ pub struct Quote {
     pub deposit: Amount,
     /// From the bucket to the transaction's outputs and fee.
     pub release: Amount,
+    /// New to this chain, into the bucket: coins locked on the main
+    /// network. Only in a zone.
+    pub import: Amount,
+    /// Out of the bucket and off this chain. Only in a zone.
+    pub export: Amount,
     /// Proof of cheating: may be free and unsigned, a few per block.
     pub evidence: bool,
 }
@@ -73,6 +78,10 @@ pub trait Module: Send + Sync {
     fn id(&self) -> ModuleId;
     /// Raise it with every change of behaviour.
     fn version(&self) -> u16;
+    /// Its settings, exactly as the genesis file must state them.
+    fn params(&self) -> Vec<u8> {
+        Vec::new()
+    }
     /// Transaction kinds it handles, within 32 to 63.
     fn kinds(&self) -> &[u8];
 
@@ -207,10 +216,41 @@ impl View<'_> {
     pub fn genesis_hash(&self) -> GenesisHash {
         self.ledger.genesis_hash
     }
+    /// Where this chain belongs, if it is a zone.
+    pub fn origin(&self) -> Option<crate::ZoneOrigin> {
+        self.ledger.genesis.zone
+    }
+    /// A validator by any key it ever used.
+    pub fn bonded(&self, key: &OwnerCommit) -> Option<Bonded> {
+        let l = self.ledger;
+        let name = l.key_owner.get(key)?;
+        let v = l.validators.get(name)?;
+        Some(Bonded {
+            name: *name,
+            keys: v.keys.clone(),
+            owner: v.owner,
+            bond: v.bond,
+            banned: v.banned,
+        })
+    }
     /// The network's validators, for certificates about them.
     pub fn validators(&self) -> &crate::ValidatorSet {
         &self.ledger.next_set
     }
+}
+
+/// A validator as modules see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bonded {
+    /// Permanent name.
+    pub name: OwnerCommit,
+    /// The key it votes with now.
+    pub keys: PublicKeys,
+    /// Who owns the bond and is paid.
+    pub owner: OwnerCommit,
+    /// Without what is on its way out.
+    pub bond: u64,
+    pub banned: bool,
 }
 
 /// What a module may do.
@@ -310,29 +350,51 @@ impl Cx<'_> {
         self.mine.bucket = add(self.mine.bucket, amount.micro())?;
         Ok(())
     }
+    /// Burn everything a validator has at stake and ban it for good, as
+    /// for a double vote on this chain. The module must have proof.
+    pub fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
+        self.ledger.slash(name)
+    }
     pub fn insurance(&self) -> u64 {
         self.ledger.totals.insurance
     }
 }
 
 /// Entry in the genesis file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleVersion {
     pub id: ModuleId,
     pub version: u16,
+    /// The module's own settings, in its own encoding. Fixed for the
+    /// life of the network.
+    pub params: Vec<u8>,
+}
+/// Largest [`ModuleVersion::params`].
+pub const MAX_PARAMS_BYTES: usize = 4096;
+impl ModuleVersion {
+    /// The entry a genesis file needs for this module.
+    pub fn of(m: &dyn Module) -> Self {
+        Self {
+            id: m.id(),
+            version: m.version(),
+            params: m.params(),
+        }
+    }
 }
 impl Encode for ModuleVersion {
     fn encode(&self, o: &mut Vec<u8>) {
         o.push(self.id as u8);
         self.version.encode(o);
+        put_bytes(o, &self.params);
     }
 }
 impl Decode for ModuleVersion {
-    const MAX_BYTES: usize = 3;
+    const MAX_BYTES: usize = 7 + MAX_PARAMS_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             id: ModuleId::from_u8(r.u8()?).ok_or(CoreError::Invalid("module"))?,
             version: r.u16()?,
+            params: r.bytes(MAX_PARAMS_BYTES, "module settings")?,
         })
     }
 }
@@ -410,7 +472,11 @@ impl Ledger {
         if value_in != add(tx.total_out()?.micro(), quote.deposit.micro())? {
             return Err(Error::Unbalanced);
         }
-        if quote.release.micro() > mine.bucket {
+        let foreign = !(quote.import.is_zero() && quote.export.is_zero());
+        if foreign && self.genesis.zone.is_none() {
+            return Err(Error::Module("only a zone imports or exports".into()));
+        }
+        if quote.release.micro() > add(mine.bucket, quote.import.micro())? {
             return Err(Error::Module("not enough in the module's bucket".into()));
         }
         self.verify_units = self.verify_units.saturating_add(quote.verify_units);
@@ -420,8 +486,14 @@ impl Ledger {
         tx.check_signatures()?;
 
         let (_, created) = self.with_module(id, tx.signer_commits(), |cx| {
-            cx.mine.bucket = add(cx.mine.bucket, quote.deposit.micro())?;
+            let come = add(quote.deposit.micro(), quote.import.micro())?;
+            cx.mine.bucket = add(cx.mine.bucket, come)?;
+            let t = &mut cx.ledger.totals;
+            t.issued = add(t.issued, quote.import.micro())?;
             module.apply(cx, tx, *kind, body)?;
+            cx.mine.bucket = sub(cx.mine.bucket, quote.export.micro(), "module export")?;
+            let t = &mut cx.ledger.totals;
+            t.issued = sub(t.issued, quote.export.micro(), "export")?;
             cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
             Ok(())
         })?;
@@ -455,6 +527,9 @@ impl Ledger {
             }
         }
         Ok(())
+    }
+    pub fn module_store(&self, id: ModuleId) -> Option<&Store> {
+        self.modules.get(&id).map(|m| &m.store)
     }
     /// A module's bucket and records, for reading from outside.
     pub fn module(&self, id: ModuleId) -> Option<(u64, &Store)> {

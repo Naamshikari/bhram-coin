@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
-use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::cors::{AllowOrigin, AllowPrivateNetwork, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,8 @@ impl Default for Limits {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub access: Access,
-    /// Extra web origins allowed to read a local node.
+    /// Web sites that may use a local node and send through a public one,
+    /// for example `https://wallet.example`. Exact; there is no wildcard.
     pub origins: Vec<String>,
     pub limits: Limits,
 }
@@ -60,6 +61,15 @@ impl Default for Options {
             origins: vec![],
             limits: Limits::default(),
         }
+    }
+}
+
+impl Options {
+    /// A web site that may do more than read public data.
+    fn named(&self, origin: &HeaderValue) -> bool {
+        origin
+            .to_str()
+            .is_ok_and(|o| local_origin(o) || self.origins.iter().any(|e| e == o))
     }
 }
 
@@ -241,6 +251,29 @@ async fn note_proof(State(c): Shared, Path(id): Path<String>) -> Reply<NoteProof
     let id = hash(&id, "note id")?;
     call(&c, move |a| a.note_proof(id)).await.map(Json)
 }
+async fn block_proof(State(c): Shared, Path(height): Path<String>) -> Reply<BlockProof> {
+    let h = height
+        .parse()
+        .map_err(|_| bad("height must be a whole number"))?;
+    call(&c, move |a| a.block_proof(h)).await.map(Json)
+}
+async fn module_proof(
+    State(c): Shared,
+    Path((id, key)): Path<(String, String)>,
+) -> Reply<ModuleProof> {
+    let id = id.parse().map_err(|_| bad("module must be a number"))?;
+    let key = hash(&key, "record key")?;
+    call(&c, move |a| a.module_proof(id, key)).await.map(Json)
+}
+async fn offline_account(State(c): Shared, Path(addr): Path<String>) -> Reply<OfflineAccount> {
+    call(&c, move |a| a.offline_account(&addr)).await.map(Json)
+}
+async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
+}
 async fn submit(
     State(c): Shared,
     b: Result<Json<SubmitTx>, JsonRejection>,
@@ -331,6 +364,16 @@ async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
             return r;
         }
     }
+    // Browsers name the site that sends; programs name none.
+    let stranger = req.headers().get(header::ORIGIN).is_some_and(|o| !c.opts.named(o));
+    if req.method() == Method::POST && stranger {
+        return Failure(
+            StatusCode::FORBIDDEN,
+            "WRONG_ORIGIN",
+            "this web site may not send through this node".into(),
+        )
+        .into_response();
+    }
     let mut r = next.run(req).await;
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -371,17 +414,24 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([header::CONTENT_TYPE])
         .max_age(Duration::from_secs(3600));
-    let cors = match opts.access {
-        // Public data, no cookies, no passwords: any site may read it.
-        Access::Public => cors.allow_origin(tower_http::cors::Any),
-        Access::Local => {
-            let extra = opts.origins.clone();
-            cors.allow_origin(AllowOrigin::predicate(move |o, _| {
-                o.to_str()
-                    .is_ok_and(|o| local_origin(o) || extra.iter().any(|e| e == o))
-            }))
-        }
-    };
+    let own = opts.clone();
+    // Public data, no cookies, no passwords: any site may read a public
+    // node. Sending is only for the named sites and this computer's own.
+    let anyone_reads = opts.access == Access::Public;
+    let known = own.clone();
+    let cors = cors
+        .allow_origin(AllowOrigin::predicate(move |o, req| {
+            let asked = req.headers.get(header::ACCESS_CONTROL_REQUEST_METHOD);
+            let reads = match asked {
+                Some(m) if req.method == Method::OPTIONS => m == "GET",
+                _ => req.method == Method::GET,
+            };
+            (anyone_reads && reads) || own.named(o)
+        }))
+        // Browsers ask before a web site may reach this computer.
+        .allow_private_network(AllowPrivateNetwork::predicate(move |o, _| {
+            !anyone_reads && known.named(o)
+        }));
     let ctx = Arc::new(Ctx {
         api,
         slots: Arc::new(Semaphore::new(opts.limits.concurrent.max(1))),
@@ -403,11 +453,15 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/genesis", simple!(genesis))
         .route("/v1/block/{height}", get(block))
+        .route("/v1/block/{height}/proof", get(block_proof))
         .route("/v1/tx/{hash}", get(tx))
         .route("/v1/address/{addr}/notes", get(notes))
         .route("/v1/address/{addr}/history", get(history))
         .route("/v1/address/{addr}/positions", get(positions))
         .route("/v1/note/{id}/proof", get(note_proof))
+        .route("/v1/module/{id}/record/{key}/proof", get(module_proof))
+        .route("/v1/offline/address/{addr}", get(offline_account))
+        .route("/v1/offline/flags", get(offline_flags))
         .route("/v1/validators", get(validators))
         .route("/v1/supply", simple!(supply))
         .route("/v1/epoch", simple!(epoch))
