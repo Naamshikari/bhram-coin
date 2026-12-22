@@ -53,7 +53,7 @@ jobs:
       - name: Core, tested from Python on the real ledger
         run: |
           export CARGO_TARGET_DIR="$PWD/apps/phone/core/target"
-          cargo test --locked --lib --manifest-path apps/phone/core/Cargo.toml
+          cargo test --locked --features bindgen --lib --manifest-path apps/phone/core/Cargo.toml
           cargo build --locked --manifest-path apps/web/devnet/Cargo.toml
           BHRAM_DEVNET="$CARGO_TARGET_DIR/debug/bhram-web-devnet" apps/phone/core/check.sh
       - name: App logic in Kotlin on the real ledger
