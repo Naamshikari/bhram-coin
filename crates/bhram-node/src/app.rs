@@ -51,18 +51,28 @@ fn parties(n: &Note) -> Vec<Hash> {
     out
 }
 
-/// What the store keeps about one transaction or reward, for display.
+/// Where the notes of a stored item come from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Tx,
+    Reward(PayoutReason),
+    /// A module paid it by itself, such as a settled offline note.
+    Module,
+}
+
+/// What the store keeps about one transaction or payout, for display.
 pub struct Detail {
     pub spent: Vec<Note>,
     pub created: Vec<Note>,
-    pub reward: Option<PayoutReason>,
+    pub source: Source,
 }
 impl Detail {
     fn to_bytes(&self) -> Vec<u8> {
-        let mut o = vec![match self.reward {
-            None => 0,
-            Some(PayoutReason::Votes) => 1,
-            Some(PayoutReason::Duty) => 2,
+        let mut o = vec![match self.source {
+            Source::Tx => 0,
+            Source::Reward(PayoutReason::Votes) => 1,
+            Source::Reward(PayoutReason::Duty) => 2,
+            Source::Module => 3,
         }];
         put_list(&mut o, &self.spent);
         put_list(&mut o, &self.created);
@@ -70,13 +80,15 @@ impl Detail {
     }
     pub fn read(b: &[u8]) -> Option<Self> {
         let mut r = Reader::new(b);
-        let reward = match r.u8().ok()? {
-            0 => None,
-            1 => Some(PayoutReason::Votes),
-            _ => Some(PayoutReason::Duty),
+        let source = match r.u8().ok()? {
+            0 => Source::Tx,
+            1 => Source::Reward(PayoutReason::Votes),
+            2 => Source::Reward(PayoutReason::Duty),
+            3 => Source::Module,
+            _ => return None,
         };
         Some(Self {
-            reward,
+            source,
             spent: r.list(1 << 16, "notes").ok()?,
             created: r.list(1 << 16, "notes").ok()?,
         })
@@ -132,7 +144,7 @@ pub fn record(
             Detail {
                 spent: t.spent.clone(),
                 created: t.created.clone(),
-                reward: None,
+                source: Source::Tx,
             },
         );
     }
@@ -143,7 +155,18 @@ pub fn record(
             Detail {
                 spent: vec![],
                 created: vec![p.note.clone()],
-                reward: Some(p.reason),
+                source: Source::Reward(p.reason),
+            },
+        );
+    }
+    for n in &receipt.module_notes {
+        push(
+            n.id.0,
+            false,
+            Detail {
+                spent: vec![],
+                created: vec![n.clone()],
+                source: Source::Module,
             },
         );
     }
@@ -408,6 +431,50 @@ mod tests {
         let before = store.sizes().unwrap();
         store.prune_commits(BLOCKS, MAX_BLOCK_BYTES / 2).unwrap();
         (before, store.sizes().unwrap())
+    }
+
+    /// A settled offline note comes in no transaction; its owner has to
+    /// find it all the same.
+    #[test]
+    fn what_a_module_pays_by_itself_is_listed() {
+        let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+        let chain = k.leader_chain(0, 1);
+        let g = Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: 3_600_000,
+            validators: vec![GenesisValidator {
+                keys: k.public().clone(),
+                chain: *chain.public(),
+                owner: k.commit(),
+            }],
+            modules: modules::versions(),
+            zone: None,
+            outside: 0,
+        };
+        let l = modules::new_ledger(&g).unwrap();
+        let time = l.time_ms() + bhram_core::params::HEARTBEAT_MS;
+        let reveal = chain.reveal(1).unwrap();
+        let (b, _) = l.build_block(time, k.commit(), reveal, None, None, &[]).unwrap();
+        let b = b.unwrap();
+        let (next, mut receipt) = l.after_block(&b, Parent::Proven).unwrap();
+        let who = KeyPair::from_seed(&[9; 32], KeyRole::Wallet).unwrap().commit();
+        let paid = Note {
+            id: NoteId([7; 32]),
+            value: Amount::from_micro(10).unwrap(),
+            owner: who,
+            lock: None,
+        };
+        receipt.module_notes = vec![paid.clone()];
+        let dir = tempfile::tempdir().unwrap();
+        let opts = Options { reserve_bytes: 0, ..Options::default() };
+        let store = Store::open(dir.path(), NETWORK_ID, g.hash().0, opts).unwrap();
+        store.append(&record(&b, None, &receipt, &l, &next)).unwrap();
+        let notes = store.owned(&who.0, None, 10).unwrap();
+        assert_eq!(notes, vec![paid.id.0]);
+        let row = store.history(&who.0, None, 10).unwrap().remove(0);
+        assert_eq!((row.height, row.id), (1, paid.id.0));
+        let d = Detail::read(&store.item(1, row.index).unwrap().unwrap()).unwrap();
+        assert!(d.source == Source::Module && d.created == vec![paid]);
     }
 
     /// `cargo test -p bhram-node size_per_day -- --nocapture`

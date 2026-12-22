@@ -87,10 +87,10 @@ items: Array<HistoryItem>,
  * Pass as `before` to get older ones.
  */
 next: string | null, };
-export type HistoryKind = "tx" | "vote_reward" | "duty_reward";
+export type HistoryKind = "tx" | "vote_reward" | "duty_reward" | "module_payout";
 export type HistoryItem = { kind: HistoryKind, 
 /**
- * Transaction hash, or the note id of a reward.
+ * Transaction hash, or the note id of a payout.
  */
 id: string, height: number, time_ms: number, 
 /**

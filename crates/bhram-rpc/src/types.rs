@@ -167,10 +167,10 @@ api! {
         pub next: Option<String>,
     }
     #[derive(Copy)]
-    pub enum HistoryKind { Tx, VoteReward, DutyReward }
+    pub enum HistoryKind { Tx, VoteReward, DutyReward, ModulePayout }
     pub struct HistoryItem {
         pub kind: HistoryKind,
-        /// Transaction hash, or the note id of a reward.
+        /// Transaction hash, or the note id of a payout.
         pub id: String,
         pub height: u64,
         pub time_ms: u64,
