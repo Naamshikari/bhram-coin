@@ -75,6 +75,9 @@ pub const MAX_TIME_MS: u64 = bhram_core::lock::MAX_TIME_MS;
 /// between is enough to make choosing a chain to suit a draw useless.
 pub const CHAIN_LEAD_HEIGHTS: u64 = 32;
 pub const CHAIN_LEAD_EPOCHS: u64 = 2;
+/// Catching up is free too, so a step must skip at least this many
+/// heights: hours, not blocks.
+pub const CATCH_UP_MIN: u32 = 1 << 14;
 /// Registering a chain is free, so few per block.
 pub const MAX_CHAINS_PER_BLOCK: u32 = 4;
 /// Leader chains inside zones have numbers from here on, so the same key

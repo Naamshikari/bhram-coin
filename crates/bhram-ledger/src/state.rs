@@ -10,7 +10,7 @@ use crate::params::*;
 use crate::recovery::RecoveryRecord;
 use crate::table::Table;
 use crate::validators::ValidatorSet;
-use bhram_core::chain::CHAIN_LEN;
+use bhram_core::chain::{CHAIN_LEN, CHAIN_MAX_GAP};
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root};
@@ -72,6 +72,12 @@ impl Leads {
     pub fn leads(&self, height: u64, epoch: u64) -> bool {
         epoch >= self.from_epoch && self.chain.position(height).is_some()
     }
+    /// Hashes between the last element shown and the one for `height`;
+    /// `None` if that one is not new.
+    pub fn gap(&self, height: u64) -> Option<u32> {
+        let p = self.chain.position(height)?;
+        p.checked_sub(self.known.position).filter(|g| *g > 0)
+    }
 }
 impl Encode for Leads {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -91,6 +97,13 @@ impl Decode for Leads {
     }
 }
 impl Validator {
+    /// The chain that counts at `height`, and whether it is the next one.
+    pub fn leads_at(&self, height: u64, epoch: u64) -> Option<(&Leads, bool)> {
+        let now = [(Some(&self.chain), false), (self.next_chain.as_ref(), true)];
+        now.into_iter()
+            .filter_map(|(c, next)| Some((c?, next)))
+            .find(|(c, _)| c.leads(height, epoch))
+    }
     pub fn chain_at(&self, height: u64, epoch: u64) -> bool {
         self.chain.leads(height, epoch) || self.next_chain.is_some_and(|c| c.leads(height, epoch))
     }
@@ -973,12 +986,25 @@ impl Ledger {
     pub fn leader_chain(&self, key: &OwnerCommit) -> Option<LeaderChain> {
         let height = self.height.checked_add(1)?;
         let v = self.validators.get(self.key_owner.get(key)?)?;
-        let next = v.next_chain.as_ref();
-        [Some(&v.chain), next]
-            .into_iter()
-            .flatten()
-            .find(|c| c.leads(height, self.epoch))
-            .map(|c| c.chain)
+        let (c, _) = v.leads_at(height, self.epoch)?;
+        // Too long silent: no block of its own until it caught up.
+        c.gap(height)
+            .is_some_and(|g| g <= CHAIN_MAX_GAP)
+            .then_some(c.chain)
+    }
+
+    /// The chain and height a validator should show an element for now
+    /// (`Payload::ChainCatchUp`), before the gap since its last one grows
+    /// too large to check. `None` while there is no need.
+    pub fn catch_up_due(&self, key: &OwnerCommit) -> Option<(LeaderChain, u64)> {
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let (c, _) = v.leads_at(self.height, self.epoch)?;
+        let gap = c.gap(self.height)?;
+        if v.banned || gap <= CHAIN_MAX_GAP / 2 {
+            return None;
+        }
+        let too_far = gap.saturating_sub(CHAIN_MAX_GAP);
+        Some((c.chain, self.height.checked_sub(u64::from(too_far))?))
     }
 
     /// The chain a validator should register now: number and first
