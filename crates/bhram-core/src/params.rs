@@ -51,6 +51,9 @@ pub const MAX_PREIMAGE_BYTES: usize = 64;
 /// Size of the pieces a block body is committed in.
 pub const BODY_CHUNK_BYTES: usize = 1024;
 pub const MAX_DUTY_ANSWER_BYTES: usize = 4096;
-pub const MAX_TX_BYTES: usize = 128 * 1024;
+/// Room for one private pool proof (about 136 KB) with its notes and signers.
+pub const MAX_TX_BYTES: usize = 192 * 1024;
+/// Transaction kinds that belong to ledger modules.
+pub const MODULE_KINDS: core::ops::RangeInclusive<u8> = 32..=63;
 pub const MAX_BLOCK_TXS: usize = 4_096;
 pub const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
