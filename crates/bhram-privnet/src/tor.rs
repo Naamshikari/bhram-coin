@@ -181,6 +181,7 @@ mod service {
     use super::*;
     use crate::host::{Door, Visitor};
     use futures::stream::BoxStream;
+    use futures::FutureExt;
     use safelog::DisplayRedacted;
     use std::sync::atomic::{AtomicU64, Ordering};
     use tor_cell::relaycell::msg::Connected;
@@ -258,7 +259,7 @@ mod service {
     /// Only our one port exists; asking for anything else ends the circuit.
     async fn greet(call: StreamRequest, port: u16, circuit: u64) -> Option<Visitor> {
         let ours = matches!(call.request(),
-            IncomingStreamRequest::Begin(b) if b.port() == port);
+            IncomingStreamRequest::Begin(b) if b.port().get() == port);
         if !ours {
             let _ = call.shutdown_circuit();
             return None;

@@ -10,9 +10,11 @@
 mod own_network;
 
 use axum::extract::{ConnectInfo, Request, State as Keep};
-use bhram_privnet::host::{serve, HostLimits};
+use bhram_privnet::host::{serve, Door, HostLimits, Visitor};
 use bhram_privnet::nym::{Maker, Nym, NymDoor};
-use bhram_privnet::{Carrier, Consent, Direct, Fault, Limits, Outcome, Privnet, Route, State, Target};
+use bhram_privnet::{
+    Carrier, Consent, Direct, Fault, Later, Limits, Outcome, Privnet, Route, State, Target,
+};
 use futures::StreamExt;
 use nym_client_core_gateways_storage::{GatewayDetails, GatewaysDetailsStore};
 use nym_sdk::mixnet::{ed25519, x25519, Ephemeral, MixnetClientBuilder, MixnetClientStorage};
@@ -50,6 +52,15 @@ impl TopologyProvider for Known {
         Some(self.0.clone())
     }
 }
+struct Web(tokio::net::TcpListener);
+impl Door for Web {
+    fn next(&mut self) -> Later<'_, Option<Visitor>> {
+        Box::pin(async {
+            let (io, from) = self.0.accept().await.ok()?;
+            Some(Visitor { io: Box::new(io), circuit: from.port().into() })
+        })
+    }
+}
 fn random() -> [u8; 32] {
     let mut b = [0; 32];
     getrandom::fill(&mut b).unwrap();
@@ -72,7 +83,7 @@ impl Net {
             "/api/v1/epoch/key-rotation-info",
             axum::routing::get(move || async move { axum::Json(answer) }),
         );
-        tokio::spawn(async move { axum::serve(api, app).await });
+        tokio::spawn(serve(Web(api), app, HostLimits::default()));
 
         let (mut nodes, mut keys, mut gateways) = (vec![], HashMap::new(), vec![]);
         for n in 0..NODES {
@@ -149,7 +160,7 @@ impl Net {
             let key = keys.iter().find(|(at, _)| p.next_hop() == (**at).into()).unwrap().1;
             self.hops.fetch_add(1, Ordering::Relaxed);
             let framed = FramedNymPacket::from_mix_packet(p, false);
-            match process_framed_packet(framed, key).unwrap().processing_data {
+            match process_framed_packet(framed, key.inner()).unwrap().processing_data {
                 MixProcessingResultData::ForwardHop { packet, delay } => {
                     if let Some(d) = delay {
                         tokio::time::sleep(d.to_duration()).await;
@@ -202,7 +213,8 @@ impl Net {
                     .await
                     .map_err(|e| not(e.to_string()))?;
                 let to = client.nym_address().as_sphinx_destination().address.as_bytes();
-                net.clients.lock().unwrap().insert(to, router.await.unwrap());
+                let router = router.await.unwrap();
+                net.clients.lock().unwrap().insert(to, router);
                 Ok(client)
             })
         })
