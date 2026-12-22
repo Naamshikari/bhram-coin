@@ -40,7 +40,10 @@ def paint(h, mark, raised, K):
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) - n / 2; r = np.hypot(x, y) / K; c = np.cos(np.arctan2(y, x) - np.arctan2(-.58, -.22)); t = (r - .85) / .037
     glass = G((mark == 11).astype(np.float32), .7 * K / 1280) * (np.abs(t) < 1); room = np.clip(rgb[..., 0] / (cv2.blur(rgb[..., 0] * glass, (int(K * .05),) * 2) / (cv2.blur(glass, (int(K * .05),) * 2) + 1e-4) + 1e-4), 0, 1)
     line = np.exp(-((t - .62 * c) / .15) ** 2) * (.35 + .65 * np.abs(c)); rgb += (glass * line * room * .055)[..., None] * f32([1, .95, .90]); return rgb
-def finish(rgb, gain=1.30): x = np.maximum(rgb * gain, 0); y = x.max(2, keepdims=True) + 1e-6; x = x * (y / .20) ** .16; x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return np.clip(x, 0, 1) ** (1 / 2.2) * 255
+def grade(c):
+    """Brings the body of the gold to the emblem's own (#e8cda0 and #c4a46e); the lightest edges stay cream like #f5eedc, red and black stay as they are."""
+    l = c.mean(2); w = np.clip((l - 30) / 70, 0, 1) * np.clip((252 - l) / 50, 0, 1) * np.clip(1 - (c[..., 0] - c[..., 1] - 28) / 16, 0, 1); return c * (1 - w[..., None] * np.array([0, .018, .095], np.float32))
+def finish(rgb, gain=1.30): x = np.maximum(rgb * gain, 0); y = x.max(2, keepdims=True) + 1e-6; x = x * (y / .20) ** .16; x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return grade(np.clip(x, 0, 1) ** (1 / 2.2) * 255)
 if __name__ == "__main__":
     h, mark, r, N, pad = metals.load(24); size = int(sys.argv[1]); rgb = paint(h, mark, r, N / 2); n = len(h); alpha = (mark < 9.5).astype(np.float32); f = size / N * n; s = int(round(f)); rgb = cv2.resize(rgb, (s, s), interpolation=cv2.INTER_AREA); alpha = cv2.resize(alpha, (s, s), interpolation=cv2.INTER_AREA)
     c = (s - size) // 2; m = max(0, c - int(.004 * size)); rgb, alpha = rgb[m:s - m, m:s - m], alpha[m:s - m, m:s - m]; out = finish(rgb); a = np.clip(alpha, 0, 1)[..., None]
