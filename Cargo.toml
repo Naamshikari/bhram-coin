@@ -13,3 +13,7 @@ unsafe_code = "forbid"
 
 [profile.release]
 overflow-checks = true
+
+# Key generation is far too slow without optimisation, in tests too.
+[profile.dev.package."*"]
+opt-level = 3

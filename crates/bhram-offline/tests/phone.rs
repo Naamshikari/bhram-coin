@@ -790,3 +790,45 @@ fn one_hop_is_all() {
     w.wait(7 * HOUR);
     assert_eq!(w.balance(&b.owner), bhr(100).micro());
 }
+
+/// Phones sign with the stronger wallet keys, never with validator keys.
+#[test]
+fn a_validator_key_cannot_pay() {
+    use bhram_core::keys::{KeyPair, KeyRole};
+    let s = scene();
+    let v = Phone {
+        owner: s.a.owner,
+        key: KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap(),
+        chip: None,
+    };
+    let lot = Lot {
+        device: v.id(),
+        chip: None,
+        tier: Tier::Plain,
+        value: bhr(25),
+        ..s.note.clone()
+    };
+    let hop = raw(
+        &v,
+        &chain_of(&lot, &[], &[]),
+        &lot,
+        &lot,
+        1,
+        &invitation(&s.b, 1, s.now),
+        s.now,
+    );
+    println!(
+        "one signed hop is {} bytes with a validator key",
+        hop.to_bytes().len()
+    );
+    assert!(verify_chain(&P, &GENESIS, &lot, &[hop], |_| None).is_err());
+    let good = steal_from(
+        &s,
+        &chain_of(&s.note, &[], &[]),
+        &invitation(&s.b, 1, s.now),
+    );
+    println!(
+        "one signed hop is {} bytes with a wallet key and a P-256 chip",
+        good.to_bytes().len()
+    );
+}

@@ -63,8 +63,7 @@ impl Host for CxHost<'_, '_> {
         self.0.insurance()
     }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
-        // This version of the ledger has no recovery: nobody has an heir.
-        *who
+        self.0.heir(who)
     }
 }
 

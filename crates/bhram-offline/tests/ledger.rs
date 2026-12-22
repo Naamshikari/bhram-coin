@@ -173,7 +173,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     let sign = |hop: Hop, k: &KeyPair| SignedHop::sign_unchecked(&net, hop, k, None).unwrap();
     let thief = testbed::Phone {
         owner: me,
-        key: KeyPair::from_seed(&seed(6, 1)).unwrap(),
+        key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
         chip: None,
     };
     assert_eq!(thief.id(), phone.commit());
@@ -189,7 +189,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     let payout = key(5, 2).commit();
     let bp = testbed::Phone {
         owner: payout,
-        key: KeyPair::from_seed(&seed(6, 2)).unwrap(),
+        key: KeyPair::from_seed(&seed(6, 2), keys::KeyRole::Wallet).unwrap(),
         chip: None,
     };
     let claim = sign(claim_sign(&bp, &at, &lot.id).hop, &b);
