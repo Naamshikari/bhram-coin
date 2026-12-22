@@ -7,6 +7,7 @@ import { history } from "./screens/history.ts";
 import { budgets } from "./screens/budgets.ts";
 import { home } from "./screens/home.ts";
 import { island } from "./screens/island.ts";
+import { join } from "./screens/join.ts";
 import { node } from "./screens/node.ts";
 import { offline } from "./screens/offline.ts";
 import { hidden } from "./screens/private.ts";
@@ -46,7 +47,7 @@ const ctx: Ctx = {
   settings: () => settings,
   setSettings(s) { settings = s; },
   go,
-  async reload() { view = await call("view", {}); route = "home"; render(); },
+  async reload(typed) { view = await call("view", {}); route = "home"; render(typed); },
 };
 
 function swap(next: Screen, into: HTMLElement): void {
@@ -68,10 +69,18 @@ function go(to: Route): void {
   if (to !== "send") shell.main.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
 }
 
-function render(): void {
+/** Joining comes between the wallet and everything that needs a network. */
+const joining = (v: View): boolean => v.wallet.state === "open" && v.node.phase === "nonet";
+
+function render(typed?: string): void {
   if (view.wallet.state !== "open") {
     shell = null;
     swap(view.wallet.state === "none" ? welcome(ctx) : unlock(ctx), app);
+    return;
+  }
+  if (joining(view)) {
+    shell = null;
+    swap(join(ctx, typed), app);
     return;
   }
   const nav = new Map<Route, HTMLButtonElement>();

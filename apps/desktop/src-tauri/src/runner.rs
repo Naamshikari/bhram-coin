@@ -6,15 +6,16 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long a node may take to finish writing before it is stopped hard.
-/// Windows has no polite request for a program without a window, so there
-/// it only helps if the node notices that its input closed.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 15 });
+/// It is asked by closing its input, and on Unix by a signal as well.
+const PATIENCE: Duration = Duration::from_secs(15);
 /// Restart delays after unexpected exits.
 const BACKOFF: [u64; 5] = [1, 3, 10, 30, 60];
 
 pub struct Runner {
     program: PathBuf,
     dir: PathBuf,
+    /// The port that was wanted, and the one in use.
+    want: u16,
     port: u16,
     child: Option<Child>,
     fails: usize,
@@ -43,7 +44,7 @@ pub fn program() -> Option<PathBuf> {
 
 impl Runner {
     pub fn new(program: PathBuf, dir: PathBuf, port: u16) -> Runner {
-        Runner { program, dir, port, child: None, fails: 0, not_before: None, last_words: None }
+        Runner { program, dir, want: port, port, child: None, fails: 0, not_before: None, last_words: None }
     }
 
     pub fn base(&self) -> String {
@@ -55,7 +56,8 @@ impl Runner {
             return Ok(());
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
-        crate::link::prepare(&self.program, &self.dir, s)?;
+        self.port = crate::link::api_port(self.want);
+        crate::link::prepare(&self.program, &self.dir, s, self.port)?;
         let log = self.dir.join("node.log");
         rotate(&log);
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
@@ -74,11 +76,22 @@ impl Runner {
         self.stop();
         self.retry();
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
-        let given = crate::link::prepare(&self.program, &self.dir, s)
+        let given = crate::link::prepare(&self.program, &self.dir, s, self.port)
             .and_then(|()| crate::link::import_key(&self.program, &self.dir, seed, owner));
         // With or without the key, the wallet needs its node back.
         let started = self.start(s);
         given.and(started)
+    }
+
+    /// Make a new network with this wallet as its first validator and
+    /// return its first block. The node starts once that block is in place.
+    pub fn found(&mut self, seed: &str, owner: &str, s: &Settings) -> Result<Vec<u8>, String> {
+        self.stop();
+        self.retry();
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
+        crate::link::prepare(&self.program, &self.dir, s, self.port)?;
+        crate::link::import_key(&self.program, &self.dir, seed, owner)?;
+        crate::link::found(&self.program, &self.dir, owner)
     }
 
     #[cfg(test)]

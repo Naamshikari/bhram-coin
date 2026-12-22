@@ -12,8 +12,9 @@ export interface Ctx {
   settings(): Settings;
   setSettings(s: Settings): void;
   go(route: Route): void;
-  /** Re-read everything (after the wallet was opened, closed or made). */
-  reload(): Promise<void>;
+  /** Re-read everything (after the wallet was opened, closed or made). The
+   * password just typed saves asking again if a network is chosen next. */
+  reload(typed?: string): Promise<void>;
 }
 export interface Screen { el: HTMLElement; update?: (v: View) => void; leave?: () => void }
 

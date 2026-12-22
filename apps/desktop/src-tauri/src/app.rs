@@ -31,6 +31,8 @@ pub struct Core {
     held: bool,
     /// Set until this copy knows which network it belongs to.
     no_network: Option<String>,
+    /// Parts the network was made with.
+    parts: Vec<bhram_ledger::ModuleId>,
     dir: PathBuf,
     http: Http,
     runner: Option<Runner>,
@@ -49,7 +51,10 @@ pub struct Core {
     push: Box<dyn Fn(&View) + Send>,
 }
 
-const NO_NETWORK: &str = "This copy does not know which network to join yet. Choose the network file (genesis.bhram) you were given.";
+const NO_NETWORK: &str = "";
+/// Which network the wallet file has been used on.
+const WALLET_NETWORK: &str = "wallet-network";
+const GONE: &str = "The node program is missing from this installation. Install BHRAM again.";
 
 fn money(dir: &Path, http: &Http, g: bhram_core::GenesisHash) -> Money {
     Desk::new(dir, HttpChain::new(http.clone(), g), Bhram::new(g))
@@ -72,12 +77,13 @@ impl Core {
         let http = Http::default();
         let (known, no_network) = match link::genesis(&node_dir, shipped.as_deref()) {
             Ok(Some(g)) => (g, None),
-            Ok(None) => (Default::default(), Some(NO_NETWORK.to_string())),
-            Err(e) => (Default::default(), Some(e)),
+            Ok(None) => (link::Network::default(), Some(NO_NETWORK.to_string())),
+            Err(e) => (link::Network::default(), Some(e)),
         };
         let now = SystemClock.now_ms();
         let mut c = Core {
-            desk: money(dir, &http, known),
+            desk: money(dir, &http, known.hash),
+            parts: known.parts,
             settings,
             store,
             held,
@@ -131,7 +137,7 @@ impl Core {
                     self.trouble = r.start(&self.settings).err();
                     self.http.point_at(&r.base(), None);
                 }
-                None => self.trouble = Some("The node program is missing from this installation. Install BHRAM again.".into()),
+                None => self.trouble = Some(GONE.into()),
             },
         }
     }
@@ -140,19 +146,74 @@ impl Core {
         self.connect();
     }
 
-    /// Join the network of this file. Only possible once: a wallet folder
-    /// belongs to one network.
-    pub fn choose_network(&mut self, file: &[u8]) -> Result<(), String> {
+    /// Before anything about the network is decided.
+    fn may_choose(&self) -> Result<(), String> {
         if self.no_network.is_none() {
             return Err("This copy already belongs to a network.".into());
         }
-        let hash = link::read_genesis(file)?;
-        write_atomic(&self.node_dir.join(link::GENESIS), file)
+        Ok(())
+    }
+
+    /// Join the network of an invitation or a network file. Only possible
+    /// once: a wallet folder belongs to one network.
+    pub fn join(&mut self, given: &[u8], password: &str) -> Result<(), String> {
+        self.may_choose()?;
+        let (genesis, peer) = link::read_invite(given)?;
+        // A wrong password must not leave a half-changed copy behind.
+        self.desk.check_password(password)?;
+        if let Some(p) = peer.filter(|p| !self.settings.peers.contains(p)) {
+            let peers = self.settings.peers.iter().cloned().chain([p]).collect();
+            let next = self.settings.with(crate::settings::Change { peers: Some(peers), ..Default::default() })?;
+            self.store.save(&next)?;
+            self.settings = next;
+        }
+        self.belong(&genesis, password)
+    }
+
+    /// Begin a new network. This computer is its first validator.
+    pub fn found(&mut self, password: &str) -> Result<(), String> {
+        self.may_choose()?;
+        if self.settings.socks().is_some() {
+            return Err("Your connection is set to Tor or a proxy, and a new network cannot begin there. Join one instead.".into());
+        }
+        let seed = self.desk.voting_seed(password)?;
+        let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
+        // Without this computer no payment is approved, so it stays on when
+        // the window closes, and lets others in.
+        let next = Settings { helping: true, ..self.settings.clone() };
+        let r = self.runner.as_mut().ok_or(GONE)?;
+        let genesis = r.found(&seed, &owner, &next)?;
+        self.store.save(&next)?;
+        self.held = false;
+        self.settings = next;
+        self.votes_for = link::votes_for(&self.node_dir);
+        self.belong(&genesis, password)
+    }
+
+    fn belong(&mut self, genesis: &[u8], password: &str) -> Result<(), String> {
+        let net = link::read_genesis(genesis)?;
+        // A wallet kept from another network remembers that one's blocks
+        // and coins. Its words start afresh here; the old file is set aside.
+        let (mark, id) = (self.dir.join(WALLET_NETWORK), net.hash.to_string());
+        let moved = self.desk.was_used() && std::fs::read_to_string(&mark).ok().as_deref() != Some(id.as_str());
+        let words = if moved { Some(self.desk.wallet_words(password)?) } else { None };
+        write_atomic(&self.node_dir.join(link::GENESIS), genesis)
             .map_err(|e| format!("The network file could not be saved: {e}"))?;
-        self.desk = money(&self.dir, &self.http, hash);
+        self.desk = money(&self.dir, &self.http, net.hash);
+        self.parts = net.parts;
         self.no_network = None;
         self.connect();
-        Ok(())
+        match words {
+            Some(w) => self.desk.restore_words(&w, password)?,
+            None => self.desk.unlock(password)?,
+        }
+        write_atomic(&mark, id.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// For someone who should join this network.
+    pub fn invite(&self) -> Result<String, String> {
+        let g = std::fs::read(self.node_dir.join(link::GENESIS)).map_err(|_| "Join or start a network first.")?;
+        Ok(link::invite(&g, self.seen.node.address.as_deref()))
     }
 
     /// This node holds the voting key of the open wallet.
@@ -171,8 +232,9 @@ impl Core {
         }
         let seed = self.desk.voting_seed(password)?;
         let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
-        let r = self.runner.as_mut().ok_or("The node program is missing from this installation. Install BHRAM again.")?;
+        let r = self.runner.as_mut().ok_or(GONE)?;
         let done = r.vote(&seed, &owner, &self.settings);
+        self.http.point_at(&r.base(), None);
         self.seen = Seen::default();
         self.votes_for = link::votes_for(&self.node_dir);
         done
@@ -221,7 +283,11 @@ impl Core {
                 if slept {
                     r.retry();
                 }
+                let was = r.base();
                 self.trouble = r.keep(&self.settings).err();
+                if r.base() != was {
+                    self.http.point_at(&r.base(), None);
+                }
             }
         }
         self.seen = look(&self.http, link::NETWORK, remote);
@@ -261,7 +327,7 @@ impl Core {
             v.node = NodeView { phase: Phase::Nonet, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
         }
         v.update = self.updates.clone();
-        v.ready = READY;
+        v.ready = READY.on(&self.parts);
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
         if let (Some(e), Some(earn)) = (&self.seen.epoch, &mut v.earn) {
@@ -353,7 +419,7 @@ pub fn ask<T: Send + 'static>(
 #[cfg(all(test, unix))]
 impl Core {
     fn genesis_for_tests(&self) -> bhram_core::GenesisHash {
-        link::genesis(&self.node_dir, None).ok().flatten().unwrap_or_default()
+        link::genesis(&self.node_dir, None).ok().flatten().unwrap_or_default().hash
     }
 }
 #[cfg(all(test, unix))]

@@ -4,7 +4,7 @@ import { call } from "../api.ts";
 import { edge, h, put, show, text } from "../dom.ts";
 import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem, say } from "../ui.ts";
 
-function frame(...kids: (Node | null)[]): HTMLElement {
+export function frame(...kids: (Node | null)[]): HTMLElement {
   const ring = edge(320, 120, "");
   ring.set(1);
   ring.el.setAttribute("aria-hidden", "true");
@@ -79,8 +79,9 @@ export function welcome(ctx: Ctx): Screen {
   const password = (): void => {
     const p = problem(), pair = passwordPair();
     const go = button("Create wallet", "primary", async () => {
-      await call("wallet_create", { password: pair.read() });
-      ready();
+      const typed = pair.read();
+      await call("wallet_create", { password: typed });
+      ready(typed);
     }, p, "Protecting your wallet");
     const form = h("div", null, ...pair.els);
     onEnter(form, () => go);
@@ -89,11 +90,11 @@ export function welcome(ctx: Ctx): Screen {
     form.querySelector("input")?.focus();
   };
 
-  const ready = (): void => {
+  const ready = (typed: string): void => {
     put(body, head("Your wallet is ready.",
       "Keep the paper somewhere safe and dry. If you want extra safety, split the words into parts so that no single place holds all of them."),
     h("div", { class: "actions stack" },
-      button("Open wallet", "primary", () => ctx.reload()),
+      button("Open wallet", "primary", () => ctx.reload(typed)),
       button("Make a split backup", "plain", () => splitDialog())));
   };
 
@@ -131,7 +132,7 @@ function restoreForm(ctx: Ctx, back: () => void): Node[] {
       await call("wallet_restore", { words: area.value, password });
     }
     area.value = "";
-    await ctx.reload();
+    await ctx.reload(password);
   }, p, "Restoring");
   const form = h("div", null, h("div", { class: "field" }, label, area, seen), h("p", { class: "links" }, swap, file), ...pair.els);
   onEnter(form, () => go);
@@ -145,7 +146,7 @@ function importDialog(ctx: Ctx): void {
     const p = problem();
     const pw = field("Password of the backup", { type: "password", autocomplete: "current-password" }, "It becomes the password on this computer too.");
     const go = button("Choose file", "primary", async () => {
-      if (await call("wallet_import", { password: pw.input.value })) { close(); await ctx.reload(); }
+      if (await call("wallet_import", { password: pw.input.value })) { close(); await ctx.reload(pw.input.value); }
     }, p, "Opening");
     onEnter(pw.el, () => go);
     return [h("p", null, "A file you saved from Settings with “Save copy”."), pw.el, p.el, h("div", { class: "actions" }, go)];
@@ -174,8 +175,9 @@ export function unlock(ctx: Ctx): Screen {
     const go = button("Unlock", "primary", async () => {
       try { await call("wallet_unlock", { password: pw.input.value }); }
       catch (e) { pw.input.select(); throw e; }
+      const typed = pw.input.value;
       pw.input.value = "";
-      await ctx.reload();
+      await ctx.reload(typed);
     }, p, "Unlocking");
     onEnter(pw.el, () => go);
     put(body, head("Welcome back."), pw.el, p.el,

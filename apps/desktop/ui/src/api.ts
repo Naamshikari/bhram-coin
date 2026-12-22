@@ -335,8 +335,14 @@ export interface Commands {
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
   node_help: { args: { on: boolean }; result: null };
-  /** Asks for the network file. false = closed without choosing. */
-  network_choose: { args: Record<string, never>; result: boolean };
+  /** Begin a new network with this computer as its first validator. */
+  network_start: { args: { password: string }; result: null };
+  network_join: { args: { invitation: string; password: string }; result: null };
+  /** Asks for the invitation file. false = closed without choosing. */
+  network_choose: { args: { password: string }; result: boolean };
+  network_invite: { args: Record<string, never>; result: string };
+  /** Asks where to save. null = closed without choosing. */
+  network_invite_save: { args: Record<string, never>; result: string | null };
   /** Show locked coins at someone else's address that are meant for you. */
   watch: { args: { address: string }; result: null };
   node_retry: { args: Record<string, never>; result: null };

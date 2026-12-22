@@ -262,10 +262,33 @@ pub fn node_retry(s: St<'_>) -> Answer<()> {
 }
 
 #[tauri::command(async)]
-pub fn network_choose(app: AppHandle, s: St<'_>) -> Answer<bool> {
-    let Some(b) = pick(&app, "BHRAM network", 4 * 1024 * 1024)? else { return Ok(false) };
-    on(&s, move |c| c.choose_network(&b))?;
+pub fn network_start(s: St<'_>, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.found(&password.0))?;
+    s.set_stay(true);
+    Ok(())
+}
+#[tauri::command(async)]
+pub fn network_join(s: St<'_>, invitation: String, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.join(invitation.as_bytes(), &password.0))
+}
+#[tauri::command(async)]
+pub fn network_choose(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
+    let Some(b) = pick(&app, "BHRAM invitation", 4 * 1024 * 1024)? else { return Ok(false) };
+    on(&s, move |c| c.join(&b, &password.0))?;
     Ok(true)
+}
+#[tauri::command(async)]
+pub fn network_invite(s: St<'_>) -> Answer<String> {
+    on(&s, |c| c.invite())
+}
+#[tauri::command(async)]
+pub fn network_invite_save(app: AppHandle, s: St<'_>) -> Answer<Option<String>> {
+    let text = on(&s, |c| c.invite())?;
+    let Some(to) = app.dialog().file().set_file_name("bhram-invitation.bhram")
+        .add_filter("BHRAM invitation", &["bhram"]).blocking_save_file() else { return Ok(None) };
+    let to = to.into_path().map_err(|e| e.to_string())?;
+    crate::settings::write_atomic(&to, text.as_bytes()).map_err(|e| format!("The invitation could not be saved there: {e}"))?;
+    Ok(Some(to.display().to_string()))
 }
 
 #[tauri::command(async)]

@@ -46,6 +46,39 @@ test("first run: words first, then checked, then the password", () => open("", a
   await p.locator("nav").waitFor();
 }));
 
+test("a new wallet starts or joins a network before anything else, without typing the password twice", () => open("node=nonet&balance=none&net=none", async (p) => {
+  await press(p, "Create a wallet");
+  const words = await p.locator(".words li").allTextContents();
+  await press(p, "I have written them down");
+  for (const n of [4, 12, 20]) await p.getByLabel(`Word ${n}`).fill(words[n - 1] ?? "");
+  await p.keyboard.press("Enter");
+  await p.getByLabel("Password", { exact: true }).fill("correct horse");
+  await p.getByLabel("Password again").fill("correct horse");
+  await press(p, "Create wallet");
+  await press(p, "Open wallet");
+  await p.getByRole("heading", { name: "Choose your network." }).waitFor();
+  assert.equal(await p.locator("nav").count(), 0);
+  await press(p, "I have an invitation");
+  assert.equal(await p.locator("input").count(), 0);
+  await p.getByLabel("Invitation").fill("hello");
+  await press(p, "Join network");
+  await p.getByText("This is not an invitation").waitFor();
+  await press(p, "Back");
+  await press(p, "Start a new network");
+  await press(p, "Start network");
+  await p.locator("nav").waitFor();
+}));
+
+test("an unlocked wallet without a network asks for its password before joining", () => open("wallet=open&node=nonet&balance=none&net=none", async (p) => {
+  await press(p, "I have an invitation");
+  await p.getByLabel("Your password").fill("correct horse");
+  await p.getByLabel("Invitation").fill("bhram-join:abc.def");
+  await press(p, "Join network");
+  await go(p, "Network");
+  await press(p, "Copy invitation").catch(() => undefined);
+  await p.getByRole("button", { name: "Save as file" }).waitFor();
+}));
+
 test("a locked wallet offers to unlock it, never to create one", () => open("wallet=locked", async (p) => {
   assert.equal(await p.getByRole("button", { name: /create/i }).count(), 0);
   assert.equal(await p.evaluate(() => (document.activeElement as HTMLInputElement).type), "password");

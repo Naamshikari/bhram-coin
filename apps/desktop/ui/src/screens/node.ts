@@ -47,6 +47,12 @@ export function node(ctx: Ctx): Screen {
   onEnter(add.el, () => go);
   draw();
 
+  const inviteBad = problem();
+  const invite = h("div", { class: "row" }, h("div", null, h("strong", null, "Invite someone"),
+    h("p", { class: "hint" }, "Send them the invitation. With it their BHRAM joins this network and finds this computer. It says nothing about your wallet."), inviteBad.el),
+  h("div", { class: "actions tight" },
+    button("Copy invitation", "plain", async () => { await copy(await call("network_invite", {}), "Invitation copied"); }, inviteBad),
+    button("Save as file", "quiet", async () => { if (await call("network_invite_save", {})) say("Invitation saved"); }, inviteBad)));
   const mineText = h("strong"), share = h("div", { class: "row" }, h("div", null, mineText,
     h("p", { class: "hint" }, "Give this to a friend so their BHRAM can connect to yours. It says nothing about your wallet.")),
   button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
@@ -55,11 +61,12 @@ export function node(ctx: Ctx): Screen {
       "BHRAM has no central server. This computer checks every block itself and talks to others directly."),
     h("div", { class: "node-top" }, h("div", { class: "ring" }, ring.el, line), mine.el),
     help.el,
-    h("h2", null, "Connections"), share, peers, h("div", { class: "inline" }, add.el, go), bad.el,
+    h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el,
     h("h2", null, "The whole network"), all.el),
     update(v) {
       ring.set(progress(v.node), v.node.phase);
       text(line, v.node.phase === "failed" ? v.node.message ?? "Stopped" : nodeLine(v.node));
+      show(invite, !v.node.remote);
       show(share, v.node.address !== null);
       text(mineText, "This computer's address");
       help.set(v.node.helping);

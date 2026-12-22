@@ -217,7 +217,7 @@ impl<C: Chain> Desk<C> {
         self.wallet.lock();
         self.fresh = None;
     }
-    fn wallet_words(&self, password: &str) -> Answer<Zeroizing<String>> {
+    pub fn wallet_words(&self, password: &str) -> Answer<Zeroizing<String>> {
         block_on(self.wallet.reveal(password)).map_err(say)
     }
     pub fn reveal(&self, password: &str) -> Answer<Vec<String>> {
@@ -230,6 +230,13 @@ impl<C: Chain> Desk<C> {
     pub fn split(&self, password: &str, need: u8, total: u8) -> Answer<Vec<String>> {
         let parts = block_on(self.wallet.reveal_shares(password, need, total)).map_err(say)?;
         Ok(parts.iter().map(|p| p.to_string()).collect())
+    }
+    /// The open wallet has seen a network before.
+    pub fn was_used(&self) -> bool {
+        self.wallet.info().is_ok_and(|i| i.synced_ms > 0) || self.wallet.payments().is_ok_and(|p| !p.is_empty())
+    }
+    pub fn check_password(&self, password: &str) -> Answer<()> {
+        self.wallet_words(password).map(|_| ())
     }
     pub fn change_password(&mut self, old: &str, new: &str) -> Answer<()> {
         block_on(self.wallet.change_password(old, new)).map_err(say)

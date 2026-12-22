@@ -31,7 +31,6 @@ const view: View = {
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
     lastBlockMs: now - 2000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
-    ...(state === "nonet" ? { message: "This copy does not know which network to join yet. Choose the network file (genesis.bhram) you were given." } : {}),
     address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
   },
   network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, epoch: 132,
@@ -110,6 +109,7 @@ const prepare = (a: Act): Preview => {
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
+const joined = (): null => { view.node.phase = "synced"; view.node.message = null; push(); return null; };
 const square = (): { size: number; dark: string } => {
     let dark = "", seed = 7;
     for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
@@ -164,7 +164,10 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
   watch: (a) => { if (!a.address.startsWith("bhr1")) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing or wrong letter."); return null; },
-  node_retry: () => null, network_choose: () => true, open_data_dir: () => null, touch: () => null,
+  node_retry: () => null, network_choose: () => { joined(); return true; },
+  network_start: () => joined(),
+  network_join: (a) => { if (!a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return joined(); },
+  network_invite: () => "bhram-join:AAAA.BBBB", network_invite_save: () => "/tmp/x", open_data_dir: () => null, touch: () => null,
   update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
 };
 window.__TAURI__ = {

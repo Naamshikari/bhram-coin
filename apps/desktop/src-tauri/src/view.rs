@@ -210,6 +210,20 @@ pub struct Ready {
     pub recovery: bool,
     pub nym: bool,
 }
+impl Ready {
+    /// What works on a network that was made with these parts.
+    pub fn on(self, parts: &[bhram_ledger::ModuleId]) -> Ready {
+        use bhram_ledger::ModuleId as M;
+        let has = |m: M| parts.contains(&m);
+        Ready {
+            private: self.private && has(M::PrivatePool),
+            offline: self.offline && has(M::Offline),
+            island: self.island && has(M::Offline),
+            zones: self.zones && has(M::Zones),
+            ..self
+        }
+    }
+}
 pub const READY: Ready = Ready {
     private: true,
     offline: true,

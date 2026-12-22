@@ -16,6 +16,7 @@ const toReview = async (p: Page): Promise<void> => {
 const sent = async (p: Page): Promise<void> => { await toReview(p); await btn(p, "Send 40 BHRAM"); await p.getByRole("button", { name: "Done" }).or(p.getByRole("button", { name: "Try again" })).waitFor(); };
 const O = "wallet=open&pays=1";
 const A = `${O}&all=1`;
+const N = "wallet=open&node=nonet&balance=none&net=none";
 const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["01-welcome", ""],
   ["02-words", "", (p) => btn(p, "Create a wallet")],
@@ -24,6 +25,8 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["05-ready", "", async (p) => { await btn(p, "Create a wallet"); await btn(p, "I have written them down"); for (const [l, w] of [["Word 4", "about"], ["Word 12", "accident"], ["Word 20", "act"]] as const) await p.getByLabel(l).fill(w); await btn(p, "Continue"); await p.getByLabel("Password", { exact: true }).fill("correct horse"); await p.getByLabel("Password again").fill("correct horse"); await btn(p, "Create wallet"); await p.getByText("Your wallet is ready").waitFor(); }],
   ["06-restore", "", async (p) => { await btn(p, "I already have a wallet"); await p.getByLabel("Your 24 words").fill("abandon ability able about"); }],
   ["07-unlock", "wallet=locked", async (p) => { await p.getByLabel("Password").fill("nope"); await btn(p, "Unlock"); await p.getByText("not right").waitFor(); }],
+  ["08-network-choose", N], ["08-network-join", N, async (p) => { await btn(p, "I have an invitation"); await p.getByLabel("Invitation").fill("bhram-ask:abc"); await p.getByLabel("Your password").fill("correct horse"); await btn(p, "Join network"); await p.getByText("not an invitation").waitFor(); }],
+  ["09-network-start", N, (p) => btn(p, "Start a new network")],
   ["10-home", O], ["11-home-empty", "wallet=open"], ["12-home-syncing", `${O}&node=syncing`],
   ["13-home-alone", `${O}&node=alone`], ["14-home-first-sync", "wallet=open&node=looking&balance=none&net=none"], ["15-home-failed", `${O}&node=failed`],
   ["16-payment-details", O, async (p) => { await p.locator(".pay.refused").click(); }],
@@ -50,7 +53,6 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["73-settings-tor", O, async (p) => { await nav("Settings")(p); await p.getByLabel("Connection").selectOption("tor"); await p.getByLabel("Node to ask").waitFor(); }],
   ["74-settings-end", O, async (p) => { await nav("Settings")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
   ["53-node-end", O, async (p) => { await nav("Network")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
-  ["19-home-no-network", "wallet=open&node=nonet&balance=none&net=none"],
   ["18-home-stalled", `${O}&node=stalled`],
   ["70-settings", A, nav("Settings")],
   ["71-reveal", O, async (p) => { await nav("Settings")(p); await btn(p, "Show"); await p.getByLabel("Password", { exact: true }).fill("x"); await btn(p, "Show words"); await p.getByText("two minutes").waitFor(); }],
