@@ -212,8 +212,10 @@ impl Core {
             match out {
                 Ok(out) => {
                     for o in &out {
-                        if let Output::Broadcast(m) = o {
-                            self.show(&e, m);
+                        match o {
+                            Output::Broadcast(m) => self.show(&e, m),
+                            Output::Final { height, .. } => self.shared.feed.settle(*height),
+                            Output::Send(..) => {}
                         }
                     }
                     self.send(out);
@@ -333,6 +335,8 @@ impl Core {
     }
 
     fn publish(&self, e: &Voter) {
+        // Also blocks that came whole from a peer.
+        self.shared.feed.settle(e.app.ledger.height());
         let mut v = self.shared.voting.lock().unwrap_or_else(|p| p.into_inner());
         v.asking_peers = e.status() == Status::Probing;
         v.mute = e.mute();

@@ -9,7 +9,7 @@ export type Micro = string;
 export type PaymentState = "draft" | "pending" | "final" | "refused";
 export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
-  | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked"
+  | "bonded" | "unbonded" | "withdrawn" | "reward" | "payout" | "locked"
   | "hidden" | "senthidden" | "gothidden" | "recovery" | "recoverystopped" | "collected" | "revealed" | "deposit" | "note"
   | "published" | "contract" | "asset" | "other";
 
@@ -114,6 +114,8 @@ export interface PrivateView {
   address: string;
   /** Why private coins could not be checked, if they could not. */
   problem: string | null;
+  /** The network has stopped the pool: its two checks disagreed. */
+  stopped: boolean;
 }
 
 export interface OfflineNote {

@@ -92,6 +92,8 @@ pub struct Seen {
     pub validator: Option<rpc::OwnValidator>,
     /// The node is on our network and up to date enough to be asked.
     pub usable: bool,
+    /// The private pool takes no payments any more.
+    pub pool_stopped: bool,
 }
 
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
@@ -129,6 +131,7 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
             burned: Micro(x.burned.0),
             cap: Micro(x.cap.0),
         }),
+        pool_stopped: s.private_pool_stopped.is_some(),
         epoch: http.read("/v1/epoch"),
         usable: !matches!(s.health, rpc::Health::Failed | rpc::Health::DiskFull),
         validator: s.validator,
@@ -158,7 +161,8 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
     }
 }
 
-/// Rewards appear in blocks without a transaction. (list, complete)
+/// What was paid without a transaction of this wallet: rewards, and what
+/// modules pay out. (list, complete)
 pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
     let mut out = Vec::new();
     let mut before = String::new();
