@@ -171,6 +171,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     pub async fn offline_info(&mut self) -> Result<OfflineInfo> {
         let now = self.clock.now_ms();
+        // From here on this device can get ready to be paid, and the key
+        // it shows is kept.
+        if self.phone().await?.disk.is_none() { self.save_phone().await?; }
         Ok(self.phone().await?.info(now))
     }
     /// The phone's security chip, if the app can reach one.

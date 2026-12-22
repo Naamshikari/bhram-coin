@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 bhram-core = { path = "../bhram-core" }
+bhram-lang = { path = "../bhram-lang" }
 bhram-wallet = { path = "../bhram-wallet" }
 clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
 pollster = "0.4"

@@ -62,7 +62,7 @@ fn private_free(pool: Option<&Pool>, ids: &[Id]) -> Result<()> {
     if ids.iter().all(|i| have.contains(i)) { Ok(()) } else { Err(WalletError::NoteUsed) }
 }
 
-struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. */ lost: Option<Secret>,
+struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. */ lost: Option<Secret>, /** A contract call. */ order: Option<crate::programs::Order>,
     action: Action, private: bool, notes: Vec<NoteFact>, extra: Option<NoteFact>, claims: Vec<Id>,
     change: u64, fee: u64, income: u64, turn: u64, base: u64, at: u64 }
 
@@ -77,6 +77,9 @@ pub struct Wallet<S, C, P: Protocol, K> {
 #[path = "wallet_offline.rs"]
 mod offline_side;
 pub use offline_side::NoteText;
+#[path = "wallet_programs.rs"]
+mod program_side;
+pub use program_side::read_package;
 #[path = "wallet_recovery.rs"]
 mod recovery_side;
 pub use recovery_side::{RecoveryState, RecoveryView};
@@ -146,6 +149,8 @@ pub struct Preview {
     /// Set if an unfinished payment to the same place with the same amount
     /// exists, so the app can ask "again?".
     pub same_as_pending: Option<Id>,
+    /// Only for contracts.
+    #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -154,6 +159,8 @@ pub struct SyncReport { pub height: u64, pub new_transactions: usize, pub finish
     pub private_error: Option<String>,
     /// The same for offline cash.
     pub offline_error: Option<String>,
+    /// Why the assets of contracts could not be refreshed.
+    pub program_error: Option<String>,
     /// The same warning as in `Info`.
     pub taken_over: Option<RecoveryView>,
     /// Whether somebody takes this wallet over could not be checked.
@@ -559,17 +566,21 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         for n in reported.iter().filter(|n| !s.state.notes.contains_key(&n.id)).take(MAX_PROOFS) {
             unknown.entry(n.owner.clone()).or_default().push(n.id);
         }
+        let mut paid = Vec::new();
         for (owner, ids) in unknown {
             for mut n in self.chain.prove_notes(&mut trust, owner.as_deref().unwrap_or(&address), &ids).await? {
                 n.owner = owner.clone();
+                if owner.is_none() { paid.push((n.id, n.value)); }
                 s.state.notes.insert(n.id, n);
             }
         }
+        if let Some(g) = self.protocol.offline() { crate::programs::credit(&g, &mut s.state.history, &paid); }
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);
         }
         s.state.positions = positions;
+        if let Err(e) = Self::sync_assets(&self.chain, &mut s.state, &address, &mut trust).await { r.program_error = Some(e.to_string()); }
         if let Some(pool) = &mut s.pool {
             let r2 = Self::sync_pool(&self.chain, pool, &mut s.state, &mut trust).await;
             match r2 {
@@ -628,6 +639,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         st.synced_height = 0;
         st.history.clear();
         st.notes.clear();
+        st.assets.clear();
         st.pool = PoolState::default();
         let s = self.session_mut()?;
         s.pool = None;
@@ -711,6 +723,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let leads = if matches!(action, Action::Bond { .. }) {
             self.chain.positions(&me).await?.into_iter().find(|p| p.kind == PositionKind::Bond).and_then(|p| p.leads)
         } else { None };
+        let mut order = self.order(&action, now).await?;
         let st = &self.open_session()?.state;
         let holders = st.signs_for(&me);
         if st.is_taken() && !matches!(action, Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {}) {
@@ -724,6 +737,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             | Action::OfflineWithdraw { amount: 0 } | Action::OfflineMake { amount: 0 } | Action::PrivateSend { amount: 0, .. }
             | Action::PrivateOut { amount: 0, .. }) {
             return Err(WalletError::BadAmount("must be more than zero"));
+        }
+        if matches!(action, Action::Stake { amount } if amount < bhram_ledger::params::MIN_STAKE) {
+            return Err(WalletError::BadAmount("below the smallest stake, 10 BHRAM"));
         }
         if action.amount() > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }
         match &action {
@@ -760,7 +776,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
 
         let max = self.protocol.max_inputs();
-        let fees = |n: usize, change: bool| self.protocol.fee(&action, n, change);
+        let set_fee = order.as_ref().map(|o| o.fee);
+        let fees = |n: usize, change: bool| set_fee.map_or_else(|| self.protocol.fee(&action, n, change), Ok);
         let free = st.free_notes();
         let coin = |n: &NoteFact| Coin { value: n.value, id: n.id };
         let need = |income: u64, fee: u64| income.checked_sub(fee).filter(|v| *v > 0)
@@ -816,7 +833,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     return Err(WalletError::NotAllowed("this payment is already decided".into()));
                 }
                 let notes: Vec<NoteFact> = p.inputs.iter().filter_map(|i| st.notes.get(i)).cloned().collect();
-                if notes.len() != p.inputs.len() || notes.iter().any(|n| n.lock.is_some()) {
+                let assets = p.inputs.iter().filter(|i| st.assets.contains_key(i)).count();
+                if notes.len().saturating_add(assets) != p.inputs.len() || notes.iter().any(|n| n.lock.is_some()) {
                     return Err(WalletError::NotAllowed("refresh first: this payment may already be going through".into()));
                 }
                 let fee = fees(notes.len(), true)?;
@@ -850,7 +868,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             _ => {
                 if matches!(action, Action::PrivateIn { .. }) { pool()?; }
                 if let Action::OfflineWithdraw { amount } = action { income = amount; }
-                let c = coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees)?;
+                let c = coins::choose(free.iter().map(coin).collect(), order.as_ref().map_or(action.amount(), |o| o.deposit), max, &fees)?;
                 let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
                 (notes, None, c.change, c.fee)
             }
@@ -861,18 +879,31 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 (a, b) => a == b,
             }).map(|p| p.id);
 
-        let claims = self.protocol.claims(&me, &action, turn);
+        let mut claims = self.protocol.claims(&me, &action, turn);
+        let mut net = None;
+        if let Some(o) = &mut order {
+            claims.extend(&o.notes);
+            o.fee = fee;
+            let slip = if let Action::ProgramCall { slip_bps, .. } = action { slip_bps } else { 0 };
+            net = Some(self.limit(o, &notes, change, base.saturating_add(LIFE_BLOCKS), slip).await?);
+        }
         let used = st.reserved();
         if claims.iter().any(|c| used.contains(c)) { return Err(WalletError::NoteUsed); }
         let amount = action.amount();
         // A lock or release pays its own fee, out of what it brings.
         let outside = income > 0;
         let collect = matches!(action, Action::Collect { .. });
-        let preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
+        let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, action: action.clone() };
-        self.keep_draft(&preview.draft, Draft { action, private, notes, extra, claims, change, fee,
+            notes_used: notes.len(), same_as_pending, action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+        if let Some(n) = net {
+            // What the call leaves behind of the budget is not a cost.
+            let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
+            (preview.total, preview.receives) = if n < 0 { (units, 0) } else { (0, units) };
+            preview.amount = preview.total.saturating_sub(fee);
+        }
+        self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, at: now });
         Ok(preview)
     }
@@ -939,7 +970,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             pool.sign(&d.notes, &to, value, d.fee, valid_until)?
         } else { self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
             extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, heir_of: &heir_of,
-            valid_until, now_ms: now, call: call.as_ref(),
+            valid_until, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
             device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key) })? };
         let input_total = if d.lost.is_some() { 0 } else { d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))
             .ok_or(WalletError::Internal("sum"))? };

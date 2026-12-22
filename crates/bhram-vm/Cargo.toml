@@ -1,0 +1,16 @@
+[package]
+name = "bhram-vm"
+description = "BHRAM Core: the small bytecode of BHRAM Script, its verifier and its interpreter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+
+[dev-dependencies]
+proptest = "=1.12.0"

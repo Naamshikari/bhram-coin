@@ -50,6 +50,13 @@ export type Action =
   | { do: "offline_register"; evidence?: string }
   | { do: "offline_make"; amount: Micro }
   | { do: "offline_claim"; note: Id }
+  /** package: hex. It can never be removed. */
+  | { do: "program_publish"; package: string }
+  /** values: one text for each parameter, such as "10.0 BHRAM", "@bhr1...", "5". budget: BHRAM it may touch, the rest comes back. */
+  | { do: "program_start"; package: Id; assets?: Id[]; values: string[]; budget?: Micro }
+  | { do: "program_call"; contract: Id; call: string; values: string[]; budget?: Micro; slip_bps?: number }
+  | { do: "program_upgrade"; contract: Id; change: { change: "announce"; package: Id } | { change: "withdraw" } | { change: "activate" } }
+  | { do: "asset_send"; asset: Id; /** Smallest units. */ units: string; to: string }
   | { do: "cancel_recovery" }
   | { do: "collect"; from: string }
   /** Only as an answer: made by `prepare_recovery`. */
@@ -58,7 +65,19 @@ export type Action =
 export interface Preview {
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
   notes_used: number; same_as_pending: Id | null;
+  /** Only for contracts: show all of it. */
+  call?: CallPreview;
 }
+/** asset null: BHRAM, fee included. gives: at most this leaves; otherwise at least this comes. The network enforces it. */
+export interface AssetChange { asset: Id | null; symbol: string; decimals: number; gives: boolean; units: string }
+export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; promises: string[]; can_change: boolean }
+export interface Named { name: string; type: string; value?: string }
+export interface ActionView { name: string; params: Named[]; uses: string[]; fee: Micro }
+export interface PackageView { package: Id; name: string; bytes: number; promises: string[]; can_change: boolean; create: ActionView; actions: ActionView[]; publish_fee: Micro }
+export interface ContractView { contract: Id; package: Id; name: string; promises: string[]; terms: Named[]; state: Named[]; holds: Named[];
+  assets: [string, Id | null][]; actions: ActionView[]; changes_so_far: number; can_change: boolean; pending: { package: Id; from_ms: number } | null }
+/** Anybody can give an asset any name, also "BHRAM". Always show part of the id beside the symbol. */
+export interface AssetBalance { asset: Id; symbol: string; decimals: number; issuer: Id | null; units: string }
 /** pending: not decided, also after a timeout or a node's refusal. refused: proven impossible. */
 export type State = "pending" | "final" | "refused";
 export interface Payment {
@@ -66,7 +85,7 @@ export interface Payment {
   created_ms: number; private: boolean; base_height: number; valid_until: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
 }
-export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; private_received: Micro; private_sent: Micro; fee: Micro; with: string[] }
+export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; private_received: Micro; private_sent: Micro; fee: Micro; /** Contracts it started or called. */ contracts?: Id[]; with: string[] }
 export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number; /** A recovered wallet. */ owner?: string }
 export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }
@@ -77,7 +96,7 @@ export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boole
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
 export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number;
   /** Why private or offline money could not be refreshed. The rest was. */
-  private_error: string | null; offline_error: string | null;
+  private_error: string | null; offline_error: string | null; program_error: string | null;
   /** The warning of `Info.taken_over`, and why it could not be checked. */
   taken_over: RecoveryView | null; recovery_error: string | null }
 /** draft: ready to give. bonded: handed over, the chain does not know yet. settling: shown to the chain. */

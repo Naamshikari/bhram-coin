@@ -50,6 +50,18 @@ pub mod micro {
     }
 }
 
+/// The same for an amount that may be missing.
+pub mod micro_option {
+    use serde::{Deserialize, Deserializer, Serializer};
+    #[derive(Deserialize)] struct Amount(#[serde(with = "super::micro")] u64);
+    pub fn serialize<S: Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        match v { Some(v) => s.collect_str(v), None => s.serialize_none() }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        Ok(Option::<Amount>::deserialize(d)?.map(|a| a.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

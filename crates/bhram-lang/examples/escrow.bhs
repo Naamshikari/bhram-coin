@@ -1,0 +1,70 @@
+language 1;
+
+// A shop escrow. The buyer's money waits until the buyer, or a judge
+// both sides chose, releases it. After the deadline the buyer can take
+// it back alone. It can only ever go to the buyer or the seller.
+contract Escrow {
+  terms {
+    buyer: Key,
+    seller: Key,
+    judge: Key,
+    deadline: Time,
+  }
+  holds { pot: Coin<BHRAM> }
+
+  create(buyer: Key, seller: Key, judge: Key, deadline: Time, pot: Coin<BHRAM>)
+    needs value(pot) > 0.0 BHRAM
+    needs buyer != seller and judge != buyer and judge != seller
+    needs before(deadline)
+  {
+    keep;
+  }
+
+  action release()
+    needs signed(buyer) or signed(judge)
+    ensures paid(seller) == old(value(pot))
+  {
+    pay(pot, seller);
+    close;
+  }
+
+  action refund()
+    needs signed(seller) or signed(judge) or (signed(buyer) and after(deadline))
+    ensures paid(buyer) == old(value(pot))
+  {
+    pay(pot, buyer);
+    close;
+  }
+}
+
+test "the buyer releases and the seller is paid" {
+  let buyer1 = key("buyer");
+  let seller1 = key("seller");
+  create(buyer1, seller1, key("judge"), now() + 7 days, 5.0 BHRAM);
+  expect value(pot) == 5.0 BHRAM;
+  fails call release() by seller1: "signed(buyer)";
+  call release() by buyer1;
+  expect paid(seller1) == 5.0 BHRAM;
+  expect close;
+}
+
+test "the buyer cannot take the money back early" {
+  let buyer1 = key("buyer");
+  create(buyer1, key("seller"), key("judge"), now() + 7 days, 5.0 BHRAM);
+  fails call refund() by buyer1;
+  wait 7 days;
+  call refund() by buyer1;
+  expect paid(buyer1) == 5.0 BHRAM;
+}
+
+test "the judge decides" {
+  create(key("buyer"), key("seller"), key("judge"), now() + 7 days, 5.0 BHRAM);
+  call refund() by key("judge");
+  expect paid(key("buyer")) == 5.0 BHRAM;
+  expect close;
+}
+
+test "nobody is judge in their own case" {
+  fails create(key("buyer"), key("seller"), key("seller"), now() + 7 days, 5.0 BHRAM);
+  fails create(key("buyer"), key("seller"), key("judge"), now() + 7 days, 0.0 BHRAM);
+}

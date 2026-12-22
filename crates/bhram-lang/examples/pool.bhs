@@ -1,0 +1,119 @@
+language 1;
+use std.math;
+
+// A swap pool: x * y = k with a fee of 0.30 %. Shares are an asset of
+// their own. Every rounding goes against the caller and for the pool.
+//
+// 1000 of the first shares stay in the pool for ever, so it is never
+// empty. Money enters only through `add` and `swap`, which count it:
+// nobody can raise the price of a share with a gift.
+contract Pool<A, B> {
+  asset Share { decimals 6, cap 1_000_000_000_000.0 }
+  const FEE_BPS: Int = 30;
+  const LOCKED: Int = 1_000;
+
+  holds {
+    a: Coin<A>,
+    b: Coin<B>,
+    locked: Coin<Share>,
+    right: MintRight<Share>,
+  }
+
+  invariant value(a) > amount<A>(0) and value(b) > amount<B>(0);
+  invariant units(value(locked)) == LOCKED;
+
+  create(a: Coin<A>, b: Coin<B>, to: Key)
+    needs value(a) > amount<A>(0) and value(b) > amount<B>(0)
+  {
+    let all = geometric_mean(units(value(a)), units(value(b)));
+    check all > LOCKED, "the first deposit is too small";
+    locked = mint(right, amount<Share>(LOCKED));
+    pay(mint(right, amount<Share>(all - LOCKED)), to);
+    keep;
+  }
+
+  // Both sides in the pool's proportion; what does not fit comes back.
+  action add(da: Coin<A>, db: Coin<B>, least: Amount<Share>, to: Key)
+    ensures paid<Share>(to) >= least
+    // A share is worth no less than before.
+    ensures wide(units(value(a))) * wide(units(old(supply(Share)))) >= wide(units(old(value(a)))) * wide(units(supply(Share)))
+    ensures wide(units(value(b))) * wide(units(old(supply(Share)))) >= wide(units(old(value(b)))) * wide(units(supply(Share)))
+  {
+    let all = supply(Share);
+    let by_a = mul_div_down(all, value(da), value(a));
+    let by_b = mul_div_down(all, value(db), value(b));
+    let n = amount<Share>(min(units(by_a), units(by_b)));
+    check n > 0.0 Share, "too small for one share";
+    let part_a = take(da, mul_div_up(value(a), n, all));
+    let part_b = take(db, mul_div_up(value(b), n, all));
+    put(a, part_a);
+    put(b, part_b);
+    pay(da, to);
+    pay(db, to);
+    pay(mint(right, n), to);
+    keep;
+  }
+
+  action leave(shares: Coin<Share>, least_a: Amount<A>, least_b: Amount<B>, to: Key)
+    needs value(shares) > 0.0 Share
+    ensures paid<A>(to) >= least_a and paid<B>(to) >= least_b
+  {
+    let all = supply(Share);
+    let n = value(shares);
+    burn(shares);
+    pay(take(a, mul_div_down(value(a), n, all)), to);
+    pay(take(b, mul_div_down(value(b), n, all)), to);
+    keep;
+  }
+
+  action buy_b(x: Coin<A>, least: Amount<B>, to: Key)
+    needs value(x) > amount<A>(0)
+    ensures paid<B>(to) >= least
+    ensures wide(units(value(a))) * wide(units(value(b))) >= old(wide(units(value(a))) * wide(units(value(b))))
+  {
+    let counted = mul_div_down(value(x), 10_000 - FEE_BPS, 10_000);
+    let out = mul_div_down(value(b), counted, value(a) + counted);
+    check out > amount<B>(0), "too small to buy anything";
+    put(a, x);
+    pay(take(b, out), to);
+    keep;
+  }
+
+  action buy_a(x: Coin<B>, least: Amount<A>, to: Key)
+    needs value(x) > amount<B>(0)
+    ensures paid<A>(to) >= least
+    ensures wide(units(value(a))) * wide(units(value(b))) >= old(wide(units(value(a))) * wide(units(value(b))))
+  {
+    let counted = mul_div_down(value(x), 10_000 - FEE_BPS, 10_000);
+    let out = mul_div_down(value(a), counted, value(b) + counted);
+    check out > amount<A>(0), "too small to buy anything";
+    put(b, x);
+    pay(take(a, out), to);
+    keep;
+  }
+}
+
+test "swap, and leave with the fees" {
+  let ana = key("ana");
+  let ben = key("ben");
+  create(amount<A>(1_000_000), amount<B>(4_000_000), ana);
+  expect paid<Share>(ana) == amount<Share>(1_999_000);
+  call buy_b(amount<A>(10_000), amount<B>(39_000), ben);
+  expect paid<B>(ben) == amount<B>(39_486);
+  fails call buy_b(amount<A>(10_000), amount<B>(39_486), ben);
+  call leave(amount<Share>(1_999_000), amount<A>(0), amount<B>(0), ana);
+  expect value(a) > amount<A>(0);
+}
+
+// The first depositor of an empty pool used to be able to make a share
+// so dear that the next deposit rounds to nothing.
+test "inflating a share does not rob the next deposit" {
+  let eve = key("eve");
+  let ana = key("ana");
+  fails create(amount<A>(1), amount<B>(1), eve): "too small";
+  create(amount<A>(1_001), amount<B>(1_001), eve);
+  call leave(amount<Share>(1), amount<A>(0), amount<B>(0), eve);
+  fails call add(amount<A>(0), amount<B>(1_000_000), amount<Share>(0), eve): "too small";
+  call add(amount<A>(5_000), amount<B>(5_000), amount<Share>(4_990), ana);
+  expect paid<Share>(ana) >= amount<Share>(4_990);
+}

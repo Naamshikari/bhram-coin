@@ -590,7 +590,7 @@ impl Ledger {
         l.apply_tx(tx).map(|_| ())
     }
 
-    fn new_block_limits(&mut self) {
+    pub(crate) fn new_block_limits(&mut self) {
         self.faucet_block = 0;
         self.evidence_block = 0;
         self.module_notes = 0;
@@ -813,7 +813,16 @@ impl Ledger {
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);
         let mut txs = Vec::new();
+        // Work spent on module transactions that were then refused. They
+        // pay nothing, so without a limit they could stall a proposer.
+        // This is about choosing, not about which blocks are valid.
+        let mut wasted = 0u32;
         for tx in candidates {
+            if wasted > crate::module::MAX_VERIFY_UNITS
+                && matches!(tx.payload, bhram_core::Payload::Module { .. })
+            {
+                continue;
+            }
             let len = tx.to_bytes().len();
             if size.saturating_add(len) > MAX_BLOCK_BYTES || txs.len() >= MAX_BLOCK_TXS {
                 break;
@@ -825,9 +834,18 @@ impl Ledger {
                     size += len;
                     txs.push(tx.clone());
                 }
-                // Stays in the pool; perhaps the next block has room.
-                Err(e) if e.is_temporary() => {}
-                Err(e) => refused.push((tx.hash(), e)),
+                Err(e) => {
+                    // A full block is noticed before the work is done.
+                    if !matches!(e, Error::BlockFull(_)) {
+                        let units = trial.verify_units.saturating_sub(l.verify_units);
+                        wasted = wasted.saturating_add(units);
+                    }
+                    // A temporary one stays in the pool; perhaps the
+                    // next block has room.
+                    if !e.is_temporary() {
+                        refused.push((tx.hash(), e));
+                    }
+                }
             }
         }
         if self.check_time(time_ms, txs.is_empty()).is_err() {
