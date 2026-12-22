@@ -2,6 +2,7 @@
 //! bonds: the starters' privilege, the rising minimum, the hand-over.
 mod common;
 use bhram_core::*;
+use bhram_ledger::emission::share;
 use bhram_ledger::params::*;
 use bhram_ledger::*;
 use common::*;
@@ -182,4 +183,103 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
     assert_eq!(c.why(&tx), Error::TooSmall);
     let tx = c.bond(&news[8].0, &news[8].1, bhram(900 - 1));
     assert_eq!(c.why(&tx), Error::TooSmall);
+}
+
+/// Ten validators with 1000 each are warned a year ahead that 10,000 will
+/// be asked for, and do nothing. The chain goes on: blocks, votes, fees
+/// and everybody's payments. New coins stop until bonds are topped up.
+#[test]
+fn nobody_tops_up_and_the_chain_goes_on() {
+    let ten_million = 10_000_000 * MICRO_PER_BHRAM;
+    let mut c = Chain::new(1, DAY_MS);
+    let rich = key(6, 0);
+    c.fund(&rich, 10);
+    let all: Vec<_> = (0..10u8).map(|i| (key(4, i), key(5, i))).collect();
+    for (w, v) in &all {
+        c.fund(w, 10);
+        let tx = c.pay(&rich, w, MIN_FEE_MICRO);
+        c.block(MIN_BLOCK_MS, &[tx]);
+        let tx = c.bond(w, v, bhram(1_000));
+        c.block(MIN_BLOCK_MS, &[tx]);
+        c.signers.push(v.clone());
+    }
+    c.until_chains_begin();
+    let of = |c: &Chain, k: &KeyPair| {
+        let all = c.ledger.bond_outlook();
+        *all.iter().find(|o| o.id == k.commit()).unwrap()
+    };
+    // A starter is told about the end of the start, the others about
+    // nothing below the bond they have.
+    let o = of(&c, &key(1, 0));
+    assert_eq!((o.minimum, o.short), (0, 0));
+    let next = o.next.unwrap();
+    assert_eq!(
+        (next.at_minted, next.minimum),
+        (START_ENDS, bhram(1_000).micro())
+    );
+    assert_eq!(o.next_short, next.minimum - o.bond);
+    let o = of(&c, &all[0].1);
+    assert_eq!((o.short, o.next_short), (0, 0));
+
+    while minted(&c) < START_ENDS {
+        day(&mut c);
+    }
+    let o = of(&c, &all[0].1);
+    let next = o.next.unwrap();
+    assert_eq!(
+        (next.at_minted, next.minimum),
+        (ten_million, bhram(10_000).micro())
+    );
+    assert_eq!(o.next_short, bhram(9_000).micro());
+    assert_eq!((o.short, o.counts_until_ms), (0, None));
+    while minted(&c) < ten_million {
+        c.blocks.drain(..c.blocks.len() - 1);
+        day(&mut c);
+    }
+    let raised = c.ledger.time_ms();
+    let about = next.about_ms.unwrap();
+    assert!(raised.abs_diff(about) <= 2 * DAY_MS, "{raised} {about}");
+    assert!(next.earliest_ms < raised);
+    let o = of(&c, &all[0].1);
+    assert_eq!(o.short, bhram(9_000).micro());
+    assert_eq!(o.counts_until_ms, Some(raised + RAISE_GRACE_MS));
+    assert_eq!(o.next, None, "there is no higher level");
+
+    // A week in which everything is as before.
+    for _ in 0..6 {
+        assert!(day(&mut c).epoch.unwrap().issued > 0);
+        assert!(set(&c).members().len() >= 10);
+    }
+    for _ in 0..3 {
+        day(&mut c);
+    }
+    // Then the seven largest bonds decide, nothing new is minted, and
+    // everybody still pays whom they like.
+    assert_eq!(of(&c, &all[0].1).counts_until_ms, None);
+    let before = minted(&c);
+    for _ in 0..30 {
+        let tx = c.pay(&rich, &key(7, 0), MICRO_PER_BHRAM);
+        let r = c.block(DAY_MS, &[tx]);
+        assert_eq!(r.epoch.unwrap().issued, 0);
+        assert_eq!(set(&c).members().len(), FULL_PAYOUT_MIN_VALIDATORS);
+    }
+    assert_eq!(minted(&c), before);
+    assert_eq!(c.balance(&key(7, 0)), 30 * MICRO_PER_BHRAM);
+
+    // Two of those without a seat top up from what they earned: they are
+    // back, and two sevenths of the pool are paid again.
+    let out: Vec<_> = all.iter().filter(|(_, v)| !c.seated(v)).take(2).collect();
+    assert_eq!(out.len(), 2);
+    let more: Vec<_> = out
+        .iter()
+        .map(|(w, v)| c.bond(w, v, bhram(9_000)))
+        .collect();
+    c.block(DAY_MS, &more);
+    for _ in 0..3 {
+        day(&mut c);
+    }
+    assert!(out.iter().all(|(_, v)| c.seated(v)));
+    let e = day(&mut c).epoch.unwrap();
+    let part = emission::open_part(e.pool, 2);
+    assert_eq!(e.issued, part - share(part, POOL_DUTY_BPS));
 }
