@@ -153,6 +153,7 @@ fn build() -> Value {
                 validator: v.commit(),
                 owner: a.commit(),
                 amount: amt(9),
+                lottery_key: v.lottery_key(),
             },
             vec![&a, &v],
         ),
@@ -170,6 +171,7 @@ fn build() -> Value {
             Payload::RotateKey {
                 validator: v.commit(),
                 new_validator: b.commit(),
+                lottery_key: b.lottery_key(),
             },
             vec![&a, &b],
         ),
@@ -254,6 +256,7 @@ fn build() -> Value {
     .unwrap();
     let last_commit = Some(commit);
     let txs_in_block = vec![first.clone()];
+    let draw = v.lottery_prove(&[9; 32]).unwrap();
     let header = BlockHeader {
         genesis: net,
         height: 2,
@@ -263,6 +266,7 @@ fn build() -> Value {
         body: Block::body_hash(&last_commit, &txs_in_block),
         state_root: id(2),
         next_validators: id(3),
+        lottery: draw,
     };
     let whole = Block {
         header: header.clone(),
@@ -287,6 +291,12 @@ fn build() -> Value {
         "signature": {
             "by": "wallet 0", "purpose": "transaction", "digest": hex([9; 32]),
             "ed25519_then_ml_dsa_65": hex(a.sign(SigPurpose::Transaction, &[9; 32]).unwrap().to_bytes()),
+        },
+        "lottery": {
+            "by": "validator 0", "message": hex([9; 32]),
+            "key": hex(v.lottery_key().to_bytes()),
+            "proof": hex(draw.to_bytes()),
+            "value": hex(v.lottery_key().verify(&[9; 32], &draw).unwrap()),
         },
         "locks": locks.iter().map(|(name, owner, lock)| json!({
             "name": name, "owner": Address(*owner).to_string(), "bytes": hex(lock.to_bytes()),

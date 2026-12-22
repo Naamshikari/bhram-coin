@@ -28,6 +28,7 @@ impl Person<'_> {
         let o = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
             .args(args).stdin(Stdio::null()).output().unwrap();
+        if !o.stderr.is_empty() { eprintln!("{} {args:?}: {}", self.name, String::from_utf8_lossy(&o.stderr)); }
         let text = if o.stdout.is_empty() { &o.stderr } else { &o.stdout };
         (o.status.code(), serde_json::from_slice(text).unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(text))))
     }

@@ -273,6 +273,7 @@ impl<'a> World<'a> {
                 .iter()
                 .map(|k| GenesisValidator {
                     keys: k.public().clone(),
+                    lottery_key: k.lottery_key(),
                     owner: k.commit(),
                 })
                 .collect(),
@@ -445,6 +446,7 @@ impl<'a> World<'a> {
                 validator: validator.commit(),
                 owner: owner.commit(),
                 amount: Amount::from_micro(1_000_000_000).expect("amount"),
+                lottery_key: validator.lottery_key(),
             };
             let change = TxOut {
                 value: Amount::from_micro(99_000_000).expect("amount"),

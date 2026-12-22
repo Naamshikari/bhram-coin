@@ -292,6 +292,7 @@ impl App {
     }
 
     fn follow(&mut self, id: Id, go: Go) -> Res<()> {
+        let mut trouble = String::new();
         let end = go.wait.map(|s| Instant::now().checked_add(Duration::from_secs(s)));
         loop {
             let p = self.w.payment(id)?;
@@ -303,7 +304,11 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(500));
             // Trouble on the way decides nothing; keep asking.
-            let _ = block_on(self.w.sync());
+            if let Err(e) = block_on(self.w.sync()) {
+                let text = e.to_string();
+                if text != trouble { eprintln!("{text} Still waiting."); }
+                trouble = text;
+            } else { trouble.clear(); }
         }
     }
 }

@@ -33,9 +33,10 @@ const LIFE_BLOCKS: u64 = 240;
 /// chain is at most this old.
 const STALE_MS: u64 = 10 * 60_000;
 
-struct Session {
+struct Session<Keys> {
     vault: Vault,
     secret: Secret,
+    keys: Keys,
     state: State,
     /// Digest of the file our state is based on.
     disk: [u8; 32],
@@ -56,9 +57,9 @@ fn still_free(st: &State, inputs: &[Id], notes: &[Id], replaces: Option<Id>) -> 
 struct Draft { action: Action, notes: Vec<NoteFact>, extra: Option<NoteFact>, claims: Vec<Id>,
     change: u64, fee: u64, income: u64, turn: u64, base: u64, at: u64 }
 
-pub struct Wallet<S, C, P, K> {
+pub struct Wallet<S, C, P: Protocol, K> {
     storage: S, chain: C, protocol: P, clock: K,
-    session: Option<Session>,
+    session: Option<Session<P::Keys>>,
     drafts: BTreeMap<String, Draft>,
 }
 
@@ -147,7 +148,7 @@ fn read_state(b: &[u8]) -> Result<State> {
     serde_json::from_slice(b).map_err(|_| WalletError::BadFile("the contents do not fit this version"))
 }
 
-impl Session {
+impl<Keys> Session<Keys> {
     fn seal(&self) -> Result<Vec<u8>> {
         let s = Zeroizing::new(serde_json::to_vec(&self.state).map_err(|_| WalletError::Internal("state"))?);
         self.vault.seal(&self.secret, &s)
@@ -160,8 +161,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn protocol(&self) -> &P { &self.protocol }
-    fn open_session(&self) -> Result<&Session> { self.session.as_ref().ok_or(WalletError::Locked) }
-    fn session_mut(&mut self) -> Result<&mut Session> { self.session.as_mut().ok_or(WalletError::Locked) }
+    fn open_session(&self) -> Result<&Session<P::Keys>> { self.session.as_ref().ok_or(WalletError::Locked) }
+    fn session_mut(&mut self) -> Result<&mut Session<P::Keys>> { self.session.as_mut().ok_or(WalletError::Locked) }
 
     // ---- opening and closing ----
 
@@ -187,9 +188,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if self.storage.load(Slot::Wallet).await.map_err(storage)?.is_some() {
             return Err(WalletError::WalletExists);
         }
-        let address = self.protocol.address(&secret)?;
+        let keys = self.protocol.unlock(&secret)?;
+        let address = self.protocol.address_of(&keys);
         let vault = Vault::create(password, self.protocol.network(), &address, self.clock.now_ms())?;
-        let mut s = Session { vault, secret, state, disk: [0; 32] };
+        let mut s = Session { vault, secret, keys, state, disk: [0; 32] };
         let bytes = s.seal()?;
         s.disk = digest(&bytes);
         match self.storage.swap(Slot::Wallet, Expect::Nothing, &bytes).await.map_err(storage)? {
@@ -224,12 +226,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if l.is_backup { return Err(WalletError::BadFile("this is a backup file; import it instead")); }
         if l.network != self.protocol.network() { return Err(WalletError::WrongNetwork(l.network)); }
         let Opened { vault, secret, state } = self.guarded(|| Vault::open(&bytes, password)).await?;
-        if self.protocol.address(&secret)? != vault.address() {
+        let keys = self.protocol.unlock(&secret)?;
+        if self.protocol.address_of(&keys) != vault.address() {
             return Err(WalletError::BadFile("the address does not belong to the words"));
         }
         let mut state = read_state(&state)?;
         state.settle();
-        self.session = Some(Session { vault, secret, state, disk: digest(&bytes) });
+        self.session = Some(Session { vault, secret, keys, state, disk: digest(&bytes) });
         self.drafts.clear();
         self.info()
     }
@@ -709,7 +712,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let replaces = if let Action::Cancel { payment } = d.action { Some(payment) } else { None };
         still_free(&s.state, &inputs, &note_ids, replaces)?;
 
-        let signed = self.protocol.sign(&s.secret, &Plan { action: &d.action, notes: &d.notes,
+        let signed = self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
             extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn,
             valid_until: d.base.saturating_add(LIFE_BLOCKS), now_ms: now })?;
         let input_total = d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))
@@ -834,7 +837,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
 
     pub async fn shared_start(&self, note: Id, to: &str) -> Result<String> {
         let n = self.shared_note(note)?;
-        self.protocol.shared_start(&self.open_session()?.secret, &n, to)
+        self.protocol.shared_start(&self.open_session()?.keys, &n, to)
     }
     /// Show this before approving.
     pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {
@@ -843,7 +846,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     }
     pub async fn shared_approve(&self, text: &str) -> Result<String> {
         let (n, tx) = self.shared_tx(text)?;
-        self.protocol.shared_approve(&self.open_session()?.secret, &n, tx)
+        self.protocol.shared_approve(&self.open_session()?.keys, &n, tx)
     }
     /// Save and send once enough members signed.
     pub async fn shared_send(&mut self, text: &str) -> Result<Payment> {

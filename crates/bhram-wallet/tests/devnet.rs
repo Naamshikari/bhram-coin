@@ -31,8 +31,8 @@ struct Dev(Rc<RefCell<Net>>);
 impl Dev {
     fn new(validators: u8) -> Self {
         let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32]).unwrap()).collect();
-        let genesis = Genesis { modules: vec![], time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
-            .map(|k| GenesisValidator { keys: k.public().clone(), owner: k.commit() }).collect() };
+        let genesis = Genesis { modules: vec![], zone: None, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
+            .map(|k| GenesisValidator { keys: k.public().clone(), lottery_key: k.lottery_key(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis(&genesis).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
@@ -45,8 +45,9 @@ impl Dev {
         n.now += ms;
         let pool = std::mem::take(&mut n.pool);
         let last = n.blocks.last().map(|b| b.1.clone());
-        let proposer = n.sets.last().unwrap().members()[0].id;
-        let (b, _) = n.ledger.build_block(n.now, proposer, last, &pool).unwrap();
+        let proposer = n.sets.last().unwrap().proposer(&n.ledger.genesis_hash(), n.ledger.height() + 1, 0).id;
+        let lottery = n.keys.iter().find(|k| k.commit() == proposer).unwrap().lottery_prove(&n.ledger.lottery_message()).unwrap();
+        let (b, _) = n.ledger.build_block(n.now, proposer, lottery, last, &pool).unwrap();
         let Some(b) = b else { return };
         let h = b.header.height;
         let set = n.sets.last().unwrap().clone();

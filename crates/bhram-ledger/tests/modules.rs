@@ -273,7 +273,13 @@ fn a_faulty_module_cannot_create_a_coin() {
     let last = c.blocks.last().map(|b| b.1.clone());
     assert!(c
         .ledger
-        .build_block(c.ledger.time_ms() + MIN_BLOCK_MS, p, last, &[good])
+        .build_block(
+            c.ledger.time_ms() + MIN_BLOCK_MS,
+            p,
+            c.lottery(&p),
+            last,
+            &[good]
+        )
         .is_err());
     assert_eq!(c.ledger.snapshot(), before, "nothing half done");
 

@@ -13,7 +13,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root};
 use bhram_core::{
     Amount, Block, BlockHash, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32,
-    Lock, Note, NoteId, OwnerCommit, PublicKeys, Reader, Tx, TxHash,
+    Lock, LotteryKey, LotteryProof, Note, NoteId, OwnerCommit, PublicKeys, Reader, Tx, TxHash,
 };
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
@@ -51,10 +51,14 @@ pub(crate) struct Unbonding {
 pub(crate) struct Validator {
     pub owner: OwnerCommit,
     pub keys: PublicKeys,
-    pub next_keys: Option<PublicKeys>,
+    pub lottery_key: LotteryKey,
+    pub next_keys: Option<(PublicKeys, LotteryKey)>,
     /// Earlier keys and the last height each was used at.
     pub old_keys: Vec<(u64, PublicKeys)>,
     pub bond: u64,
+    /// The bond when the running epoch began: what the next draw goes
+    /// by, so nobody can shift it after the randomness starts to show.
+    pub settled: u64,
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
     pub founding: bool,
@@ -147,6 +151,11 @@ pub struct Ledger {
     pub(crate) evidence_block: u32,
     /// Precommits counted this epoch.
     pub(crate) signed: BTreeMap<OwnerCommit, u64>,
+    /// The beacon: every block's leader has added its value.
+    pub(crate) mix: Hash32,
+    /// Seats from the last draw; empty while everybody votes.
+    pub(crate) drawn: BTreeMap<OwnerCommit, u64>,
+    pub(crate) drawn_day: u64,
     /// Set that decided the last block, and the set for the next one.
     pub(crate) last_set: Arc<ValidatorSet>,
     pub(crate) next_set: Arc<ValidatorSet>,
@@ -277,9 +286,11 @@ impl Ledger {
                 Validator {
                     owner: v.owner,
                     keys: v.keys.clone(),
+                    lottery_key: v.lottery_key,
                     next_keys: None,
                     old_keys: Vec::new(),
                     bond: 0,
+                    settled: 0,
                     unbonding: Vec::new(),
                     founding: true,
                     silent_epochs: 0,
@@ -291,11 +302,13 @@ impl Ledger {
             members.push(Member {
                 id,
                 keys: v.keys.clone(),
+                lottery: v.lottery_key,
                 weight: MIN_BOND,
             });
         }
-        let set = Arc::new(ValidatorSet::new(members)?);
         let genesis_hash = g.hash();
+        let mix = Hash32(tagged_hash("beacon-start", &[&genesis_hash.0]));
+        let set = Arc::new(ValidatorSet::new(members, mix)?);
         let mut l = Self {
             genesis: Arc::new(g.clone()),
             genesis_hash,
@@ -317,6 +330,9 @@ impl Ledger {
             faucet_block: 0,
             evidence_block: 0,
             signed: BTreeMap::new(),
+            mix,
+            drawn: BTreeMap::new(),
+            drawn_day: 0,
             last_set: set.clone(),
             next_set: set,
             epoch_bodies: Arc::new(Vec::new()),
@@ -486,11 +502,18 @@ impl Ledger {
         &mut self,
         time_ms: u64,
         proposer: &OwnerCommit,
+        lottery: &LotteryProof,
         last_commit: &Option<Commit>,
     ) -> Result<(Option<EpochSummary>, Vec<Note>)> {
-        if self.next_set.get(proposer).is_none() {
-            return Err(Error::Block("proposer is not a validator"));
-        }
+        let leader = self
+            .next_set
+            .get(proposer)
+            .ok_or(Error::Block("proposer is not a validator"))?;
+        let value = leader
+            .lottery
+            .verify(&self.lottery_message(), lottery)
+            .map_err(|_| Error::Block("lottery proof"))?;
+        self.mix = Hash32(tagged_hash("beacon", &[&self.mix.0, &value]));
         match last_commit {
             None if self.height == 0 => {}
             Some(c) if self.height > 0 => {
@@ -566,7 +589,8 @@ impl Ledger {
         block.check_shape()?;
         self.check_time(h.time_ms, block.txs.is_empty())?;
         let mut l = self.clone();
-        let (epoch, module_notes) = l.open_block(h.time_ms, &h.proposer, &block.last_commit)?;
+        let (epoch, module_notes) =
+            l.open_block(h.time_ms, &h.proposer, &h.lottery, &block.last_commit)?;
         let mut txs = Vec::with_capacity(block.txs.len());
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
@@ -599,13 +623,14 @@ impl Ledger {
         &self,
         time_ms: u64,
         proposer: OwnerCommit,
+        lottery: LotteryProof,
         last_commit: Option<Commit>,
         candidates: &[Tx],
     ) -> Result<(Option<Block>, Vec<(TxHash, Error)>)> {
         let mut l = self.clone();
         let mut refused = Vec::new();
         self.check_time(time_ms, false)?;
-        l.open_block(time_ms, &proposer, &last_commit)?;
+        l.open_block(time_ms, &proposer, &lottery, &last_commit)?;
         let mut size = Block::body_bytes(&last_commit, &[])
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);
@@ -641,6 +666,7 @@ impl Ledger {
             body,
             state_root: l.root,
             next_validators: l.next_set.hash(),
+            lottery,
         };
         Ok((
             Some(Block {
@@ -765,6 +791,20 @@ impl Ledger {
         })
     }
 
+    /// What the leader of the next block signs with its lottery key. One
+    /// message per height and epoch seed, whatever the round, so a leader
+    /// has one value to give and can only give it or not.
+    pub fn lottery_message(&self) -> [u8; 32] {
+        tagged_hash(
+            "beacon-message",
+            &[
+                &self.genesis_hash.0,
+                &self.next_set.seed().0,
+                &self.height.saturating_add(1).to_le_bytes(),
+            ],
+        )
+    }
+
     /// First height a double vote is still punished for. Full commits
     /// below it are needed only where an epoch opened.
     pub fn oldest_evidence_height(&self) -> u64 {
@@ -829,6 +869,13 @@ impl Ledger {
         self.totals.encode(o);
         (self.signed.len() as u32).encode(o);
         for (id, n) in &self.signed {
+            id.encode(o);
+            n.encode(o);
+        }
+        self.mix.encode(o);
+        self.drawn_day.encode(o);
+        (self.drawn.len() as u32).encode(o);
+        for (id, n) in &self.drawn {
             id.encode(o);
             n.encode(o);
         }
@@ -993,7 +1040,9 @@ impl Encode for Validator {
     fn encode(&self, o: &mut Vec<u8>) {
         self.owner.encode(o);
         self.keys.encode(o);
-        put_option(o, &self.next_keys);
+        self.lottery_key.encode(o);
+        put_option(o, &self.next_keys.as_ref().map(|k| k.0.clone()));
+        put_option(o, &self.next_keys.as_ref().map(|k| k.1));
         let old: Vec<OldKey> = self
             .old_keys
             .iter()
@@ -1001,6 +1050,7 @@ impl Encode for Validator {
             .collect();
         put_list(o, &old);
         self.bond.encode(o);
+        self.settled.encode(o);
         put_list(o, &self.unbonding);
         self.silent_epochs.encode(o);
         o.push(self.founding as u8 | (self.dormant as u8) << 1 | (self.banned as u8) << 2);
@@ -1012,13 +1062,19 @@ impl Decode for Validator {
         let mut v = Self {
             owner: Decode::decode(r)?,
             keys: Decode::decode(r)?,
-            next_keys: r.option()?,
+            lottery_key: Decode::decode(r)?,
+            next_keys: match (r.option()?, r.option()?) {
+                (Some(a), Some(b)) => Some((a, b)),
+                (None, None) => None,
+                _ => return Err(CoreError::Invalid("next keys")),
+            },
             old_keys: r
                 .list::<OldKey>(MAX_OLD_KEYS, "old keys")?
                 .into_iter()
                 .map(|k| (k.0, k.1))
                 .collect(),
             bond: r.u64()?,
+            settled: r.u64()?,
             unbonding: r.list(MAX_UNBONDS_PER_VALIDATOR, "unbondings")?,
             silent_epochs: r.u8()?,
             founding: false,

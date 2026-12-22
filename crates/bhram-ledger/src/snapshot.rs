@@ -74,6 +74,12 @@ impl Ledger {
         for _ in 0..r.length(MAX_VALIDATORS * 2, "voters")? {
             signed.insert(OwnerCommit::decode(r)?, r.u64()?);
         }
+        let mix = Hash32::decode(r)?;
+        let drawn_day = r.u64()?;
+        let mut drawn = BTreeMap::new();
+        for _ in 0..r.length(MAX_VALIDATORS, "seats")? {
+            drawn.insert(OwnerCommit::decode(r)?, r.u64()?);
+        }
         let mut l = Self {
             genesis: Arc::new(genesis.clone()),
             genesis_hash: genesis.hash(),
@@ -95,6 +101,9 @@ impl Ledger {
             faucet_block,
             evidence_block,
             signed,
+            mix,
+            drawn,
+            drawn_day,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),

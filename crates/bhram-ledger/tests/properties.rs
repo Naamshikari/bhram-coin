@@ -86,6 +86,7 @@ fn history(seed: u64, blocks: usize) -> Chain {
                             Payload::RotateKey {
                                 validator: b.key,
                                 new_validator: new.commit(),
+                                lottery_key: new.lottery_key(),
                             },
                             &[],
                             &[&new],

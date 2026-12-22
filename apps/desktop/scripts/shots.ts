@@ -52,6 +52,7 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["53-node-end", O, async (p) => { await nav("Network")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
   ["19-home-no-network", "wallet=open&node=nonet&balance=none&net=none"],
   ["18-home-stalled", `${O}&node=stalled`],
+  ["70-settings", A, nav("Settings")],
   ["71-reveal", O, async (p) => { await nav("Settings")(p); await btn(p, "Show"); await p.getByLabel("Password", { exact: true }).fill("x"); await btn(p, "Show words"); await p.getByText("two minutes").waitFor(); }],
   ["72-split", O, async (p) => { await nav("Settings")(p); await btn(p, "Make parts"); await p.locator("dialog").getByLabel("Password").fill("x"); await p.locator("dialog").getByRole("button", { name: "Make parts" }).click(); await p.getByText("Part 1").waitFor(); }],
 ];

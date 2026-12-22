@@ -164,7 +164,9 @@ impl Chain for ToyChain {
 struct Toy;
 impl Protocol for Toy {
     fn network(&self) -> &str { "toy" }
-    fn address(&self, s: &Secret) -> Result<String> { Ok(format!("a{}", &h(&[s.words()?.as_bytes()]).to_string()[..20])) }
+    type Keys = String;
+    fn unlock(&self, s: &Secret) -> Result<String> { Ok(format!("a{}", &h(&[s.words()?.as_bytes()]).to_string()[..20])) }
+    fn address_of(&self, k: &String) -> String { k.clone() }
     fn valid_address(&self, a: &str) -> bool { a.starts_with('a') }
     fn release(&self, _: &str, _: &NoteFact, _: &Unlock, _: Option<&str>, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
     fn concerns(&self, _: &str, _: &NoteFact) -> bool { false }
@@ -172,8 +174,8 @@ impl Protocol for Toy {
     fn claims(&self, _: &str, _: &Action, _: u64) -> Vec<Id> { vec![] }
     fn max_inputs(&self) -> usize { 16 }
     fn fee(&self, _: &Action, _: usize, _: bool) -> Result<u64> { Ok(FEE) }
-    fn sign(&self, s: &Secret, p: &Plan<'_>) -> Result<Signed> {
-        let me = self.address(s)?;
+    fn sign(&self, me: &String, p: &Plan<'_>) -> Result<Signed> {
+        let me = me.clone();
         let mut pays = vec![];
         if let Action::Send { to, amount, .. } = p.action { pays.push((to.clone(), *amount)); }
         if p.change > 0 { pays.push((me.clone(), p.change)); }
