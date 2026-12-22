@@ -570,7 +570,7 @@ fn s6_no_lock_opens_twice_on_random_histories() {
     fn run<L: Lock<Disk> + Clone>(new: impl Fn(Fuse) -> L, seed: u64) -> [u32; 4] {
         let mut w = World::new(seed);
         let mut seen = [0; 4];
-        for _ in 0..60 {
+        for _ in 0..250 {
             let fuse = Fuse::default();
             let lock = new(fuse.clone());
             let s = w.rng.digest();
