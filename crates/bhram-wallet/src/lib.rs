@@ -4,6 +4,7 @@
     clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::string_slice))]
 
 pub mod amount;
+pub mod bhram;
 pub mod coins;
 pub mod error;
 pub mod host;
