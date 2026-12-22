@@ -611,7 +611,7 @@ fn s6_no_lock_opens_twice_on_random_histories() {
                     continue;
                 }
                 fuse.0
-                    .set((r[1] < 100).then_some((u32::from(r[2] % 4), r[3] % 2 == 0)));
+                    .set((r[1] < 100).then_some((u32::from(r[2] % 4), r[3].is_multiple_of(2))));
                 let (note, req) = (notes[r[4] as usize % notes.len()], &reqs[r[5] as usize % 3]);
                 match disks[i].pay(&note, req) {
                     Ok(_) => {
