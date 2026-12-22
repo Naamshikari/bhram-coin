@@ -47,6 +47,8 @@ export function home(ctx: Ctx): Screen {
       put(notice, h("p", null, p === "syncing"
         ? "Checking the network's history. The balance can still change until this is done."
         : "Looking for other computers. The balance is from the last time this computer was connected."));
+    } else if (p === "stalled") {
+      put(notice, h("p", null, "Too few validators are online to approve payments. Yours will go through when enough of them are back."));
     } else show(notice, false);
   };
 

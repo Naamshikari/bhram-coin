@@ -30,8 +30,9 @@ const view: View = {
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
     lastBlockMs: now - 2000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
+    address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
   },
-  network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, approvalsNeeded: 5, epoch: 132,
+  network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, epoch: 132,
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
   earn: { staked: q.get("pays") ? "1000000000" : "0", stakes: q.get("pays") ? [{ id: "s1", amount: "600000000" }, { id: "s2", amount: "400000000" }] : [],
     leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
@@ -42,7 +43,7 @@ const view: View = {
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
-let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", peers: q.get("pays") ? ["node.example.org:8646"] : [], zoom: 100,
+let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
 
 const listeners: ((e: { payload: unknown }) => void)[] = [];

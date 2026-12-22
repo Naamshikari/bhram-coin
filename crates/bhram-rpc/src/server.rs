@@ -1,0 +1,413 @@
+use crate::*;
+use axum::body::Body;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use lru::LruCache;
+use serde::Deserialize;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// This computer only. Requests naming another host are refused, so
+    /// a web page cannot reach the node by pointing its own domain here.
+    Local,
+    /// Anyone. Per-address limits apply and peers' addresses are hidden.
+    Public,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Requests per second for one address, and how many at once.
+    pub per_sec: f64,
+    pub burst: f64,
+    /// Requests being answered at the same time.
+    pub concurrent: usize,
+    pub timeout: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            per_sec: 20.0,
+            burst: 60.0,
+            concurrent: 64,
+            timeout: Duration::from_secs(15),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub access: Access,
+    /// Extra web origins allowed to read a local node.
+    pub origins: Vec<String>,
+    pub limits: Limits,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            access: Access::Local,
+            origins: vec![],
+            limits: Limits::default(),
+        }
+    }
+}
+
+struct Ctx {
+    api: Arc<dyn Api>,
+    opts: Options,
+    slots: Arc<Semaphore>,
+    buckets: Mutex<LruCache<IpAddr, (f64, Instant)>>,
+}
+type Shared = State<Arc<Ctx>>;
+
+struct Failure(StatusCode, &'static str, String);
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let body = ErrorBody {
+            error: ErrorInfo {
+                code: self.1.to_owned(),
+                message: self.2,
+            },
+        };
+        (self.0, Json(body)).into_response()
+    }
+}
+impl From<ApiError> for Failure {
+    fn from(e: ApiError) -> Self {
+        match e {
+            ApiError::Bad(m) => bad(m),
+            ApiError::NotFound(w) => {
+                Failure(StatusCode::NOT_FOUND, "NOT_FOUND", format!("{w} not found"))
+            }
+            ApiError::Unavailable(m) => Failure(StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE", m),
+            ApiError::Internal => Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "the node could not answer; see its log".into(),
+            ),
+        }
+    }
+}
+fn bad(m: impl Into<String>) -> Failure {
+    Failure(StatusCode::BAD_REQUEST, "BAD_REQUEST", m.into())
+}
+type Reply<T> = Result<Json<T>, Failure>;
+
+/// Run one call on a blocking thread, a bounded number at a time. The
+/// slot stays taken until the work really ends, even if the caller left.
+async fn call<T: Send + 'static>(
+    ctx: &Arc<Ctx>,
+    f: impl FnOnce(&dyn Api) -> ApiResult<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let Ok(slot) = ctx.slots.clone().try_acquire_owned() else {
+        return Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "the node is busy; try again in a moment".into(),
+        ));
+    };
+    let api = ctx.api.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        f(api.as_ref())
+    });
+    match tokio::time::timeout(ctx.opts.limits.timeout, job).await {
+        Ok(Ok(r)) => Ok(r?),
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, "API call failed");
+            Err(ApiError::Internal.into())
+        }
+        Err(_) => Err(Failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "TIMEOUT",
+            "no answer in time; the result is unknown, ask again".into(),
+        )),
+    }
+}
+
+fn hash(s: &str, what: &str) -> Result<[u8; 32], Failure> {
+    let v = unhex(s, 32).filter(|v| v.len() == 32);
+    v.and_then(|v| v.try_into().ok())
+        .ok_or_else(|| bad(format!("{what} must be 64 hex digits")))
+}
+fn unhex(s: &str, max: usize) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || s.len() / 2 > max {
+        return None;
+    }
+    let digit = |b: &u8| (*b as char).to_digit(16);
+    s.as_bytes()
+        .chunks(2)
+        .map(|c| match c {
+            [a, b] => u8::try_from(digit(a)? * 16 + digit(b)?).ok(),
+            _ => None,
+        })
+        .collect()
+}
+fn page(limit: Option<usize>) -> Result<usize, Failure> {
+    match limit {
+        None => Ok(50),
+        Some(n) if (1..=MAX_PAGE).contains(&n) => Ok(n),
+        Some(_) => Err(bad(format!("limit must be 1 to {MAX_PAGE}"))),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    after: Option<String>,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+type PageQuery = Result<Query<Page>, QueryRejection>;
+fn query(q: PageQuery) -> Result<Page, Failure> {
+    q.map(|q| q.0)
+        .map_err(|_| bad("unknown or malformed query parameter"))
+}
+fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Failure> {
+    b.map(|b| b.0).map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => Failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "TOO_LARGE",
+            "the request is too large".into(),
+        ),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => Failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "NOT_JSON",
+            "send JSON with content-type application/json".into(),
+        ),
+        _ => bad("the body is not the expected JSON"),
+    })
+}
+
+async fn block(State(c): Shared, Path(height): Path<String>) -> Reply<Block> {
+    let h = height
+        .parse()
+        .map_err(|_| bad("height must be a whole number"))?;
+    call(&c, move |a| a.block(h)).await.map(Json)
+}
+async fn tx(State(c): Shared, Path(h): Path<String>) -> Reply<Tx> {
+    let h = hash(&h, "transaction hash")?;
+    call(&c, move |a| a.tx(h)).await.map(Json)
+}
+async fn notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<Notes> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.notes(&addr, after, limit))
+        .await
+        .map(Json)
+}
+async fn history(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<History> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let before = q
+        .before
+        .map(|b| {
+            b.split_once('-')
+                .and_then(|(h, i)| Some((h.parse().ok()?, i.parse().ok()?)))
+                .ok_or_else(|| bad("before must be a value from an earlier answer"))
+        })
+        .transpose()?;
+    call(&c, move |a| a.history(&addr, before, limit))
+        .await
+        .map(Json)
+}
+async fn submit(
+    State(c): Shared,
+    b: Result<Json<SubmitTx>, JsonRejection>,
+) -> Reply<Submitted> {
+    let raw = unhex(&body(b)?.raw, MAX_TX_BYTES)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| bad("raw must be one transaction as hex"))?;
+    call(&c, move |a| a.submit(raw)).await.map(Json)
+}
+async fn fee(State(c): Shared, b: Result<Json<FeeRequest>, JsonRejection>) -> Reply<Fee> {
+    let b = body(b)?;
+    call(&c, move |a| a.fee(b.bytes)).await.map(Json)
+}
+async fn peers(State(c): Shared) -> Reply<Peers> {
+    let mut p = call(&c, |a| a.peers()).await?;
+    if c.opts.access == Access::Public {
+        p.peers.clear();
+        p.me = None;
+    }
+    Ok(Json(p))
+}
+async fn status(State(c): Shared) -> Reply<Status> {
+    let mut s = call(&c, |a| a.status()).await?;
+    if c.opts.access == Access::Public {
+        s.validator = None;
+    }
+    Ok(Json(s))
+}
+/// For service managers: 200 while the node does its work, else 503.
+async fn health(State(c): Shared) -> Response {
+    match call(&c, |a| a.status()).await {
+        Ok(s) => {
+            let ok = matches!(s.health, Health::Ok | Health::Syncing | Health::Alone);
+            let code = if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            let body = serde_json::json!({ "health": s.health, "message": s.message });
+            (code, Json(body)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+fn local_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[').and_then(|h| h.split_once(']')) {
+        Some((v6, _)) => v6,
+        None => host.split(':').next().unwrap_or(""),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+fn local_origin(origin: &str) -> bool {
+    // The desktop app's own windows.
+    if matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost") {
+        return true;
+    }
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    rest.and_then(|r| HeaderValue::from_str(r).ok())
+        .is_some_and(|h| local_host(&HeaderMap::from_iter([(header::HOST, h)])))
+}
+
+async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
+    if c.opts.access == Access::Local {
+        if !local_host(req.headers()) {
+            return Failure(
+                StatusCode::FORBIDDEN,
+                "WRONG_HOST",
+                "this node answers only on this computer".into(),
+            )
+            .into_response();
+        }
+    } else if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        if let Some(wait) = c.over_limit(from.ip()) {
+            let mut r = Failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "SLOW_DOWN",
+                format!("too many requests; try again in {wait} s"),
+            )
+            .into_response();
+            r.headers_mut().insert(header::RETRY_AFTER, wait.into());
+            return r;
+        }
+    }
+    let mut r = next.run(req).await;
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    r
+}
+impl Ctx {
+    /// Seconds to wait, if this address asked too often.
+    fn over_limit(&self, ip: IpAddr) -> Option<u64> {
+        // One home or server usually holds a whole IPv6 /64.
+        let key = match ip {
+            IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
+            v4 => v4,
+        };
+        let l = &self.opts.limits;
+        let now = Instant::now();
+        let mut b = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let (level, at) = b.get_or_insert_mut(key, || (l.burst, now));
+        *level = (*level + now.duration_since(*at).as_secs_f64() * l.per_sec).min(l.burst);
+        *at = now;
+        if *level < 1.0 {
+            return Some(((1.0 - *level) / l.per_sec).ceil().max(1.0) as u64);
+        }
+        *level -= 1.0;
+        None
+    }
+}
+
+macro_rules! simple { ($name:ident) => {
+    get(|State(c): Shared| async move { call(&c, |a| a.$name()).await.map(Json) })
+} }
+
+pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
+    let cors = CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(3600));
+    let cors = match opts.access {
+        // Public data, no cookies, no passwords: any site may read it.
+        Access::Public => cors.allow_origin(tower_http::cors::Any),
+        Access::Local => {
+            let extra = opts.origins.clone();
+            cors.allow_origin(AllowOrigin::predicate(move |o, _| {
+                o.to_str()
+                    .is_ok_and(|o| local_origin(o) || extra.iter().any(|e| e == o))
+            }))
+        }
+    };
+    let ctx = Arc::new(Ctx {
+        api,
+        slots: Arc::new(Semaphore::new(opts.limits.concurrent.max(1))),
+        buckets: Mutex::new(LruCache::new(
+            NonZeroUsize::new(10_000).unwrap_or(NonZeroUsize::MIN),
+        )),
+        opts,
+    });
+    let missing = || async { Failure(StatusCode::NOT_FOUND, "NOT_FOUND", "no such path".into()) };
+    let wrong = || async {
+        Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "WRONG_METHOD",
+            "that path does not take this method".into(),
+        )
+    };
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/status", get(status))
+        .route("/v1/genesis", simple!(genesis))
+        .route("/v1/block/{height}", get(block))
+        .route("/v1/tx/{hash}", get(tx))
+        .route("/v1/address/{addr}/notes", get(notes))
+        .route("/v1/address/{addr}/history", get(history))
+        .route("/v1/validators", simple!(validators))
+        .route("/v1/supply", simple!(supply))
+        .route("/v1/epoch", simple!(epoch))
+        .route("/v1/peers", get(peers))
+        .route("/v1/tx", post(submit))
+        .route("/v1/fee", post(fee))
+        .fallback(missing)
+        .method_not_allowed_fallback(wrong)
+        .layer(RequestBodyLimitLayer::new(MAX_TX_BYTES * 2 + 1024))
+        .layer(middleware::from_fn_with_state(ctx.clone(), guard))
+        .layer(cors)
+        .with_state(ctx)
+}
+
+/// Serve until `stop` resolves, then finish the requests in progress.
+pub async fn serve(
+    listener: TcpListener,
+    api: Arc<dyn Api>,
+    opts: Options,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = router(api, opts).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).with_graceful_shutdown(stop).await
+}

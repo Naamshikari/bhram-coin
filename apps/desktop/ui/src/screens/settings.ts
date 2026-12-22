@@ -23,13 +23,21 @@ export function settings(ctx: Ctx): Screen {
     return h("div", { class: "row" }, h("div", null, h("label", { for: id }, label), h("p", { class: "hint", id: `${id}-d` }, detail)), el);
   };
 
-  const bad = problem(), upBad = problem();
-  const proxy = field("Proxy address", { placeholder: "127.0.0.1:1080" }, "A SOCKS5 proxy. If it stops, BHRAM stops too rather than connecting directly.");
-  proxy.input.value = s.proxy;
-  const useProxy = button("Use proxy", "plain", () => save({ route: "proxy", proxy: proxy.input.value.trim() }).then(() => say("Connecting through the proxy")), bad);
-  onEnter(proxy.el, () => useProxy);
-  const proxyBox = h("div", { class: "narrow" }, proxy.el, bad.el, h("div", { class: "actions" }, useProxy));
-  show(proxyBox, s.route === "proxy");
+  const upBad = problem(), bad = problem();
+  const remote = field("Node to ask", { placeholder: "https://node.example.org" }, "Someone who runs a public BHRAM node. BHRAM checks its answers here, but it sees which addresses are yours and could hold back news.");
+  const proxy = field("Proxy address", { placeholder: "127.0.0.1:1080" }, "A SOCKS5 proxy. If it stops, BHRAM stops too and never connects around it.");
+  remote.input.value = s.remote; proxy.input.value = s.proxy;
+  let want = s.route;
+  const use = button("Use this connection", "primary", async () => {
+    await save({ route: want, proxy: proxy.input.value.trim(), remote: remote.input.value.trim() });
+    say(want === "tor" ? "Connecting through Tor" : "Connecting through the proxy");
+  }, bad);
+  const hidden = h("div", { class: "narrow inset" },
+    h("p", { class: "note" }, "The network between nodes cannot run through Tor or a proxy yet. While this is on, your own node is off and the wallet asks a node you name."),
+    proxy.el, remote.el, bad.el, h("div", { class: "actions" }, use));
+  onEnter(hidden, () => use);
+  const layout = (): void => { show(hidden, want !== "direct"); show(proxy.el, want === "proxy"); };
+  layout();
 
   const upText = h("p", { class: "hint", role: "status" });
   const check = button("Check now", "plain", async () => {
@@ -57,13 +65,14 @@ export function settings(ctx: Ctx): Screen {
       h("h2", null, "This computer"),
       toggle("Start when I sign in", "Opens quietly in the background so your node stays up to date.", s.startAtLogin,
         (on) => save({ startAtLogin: on })).el,
-      pick("route", "Connection", "Tor hides your internet address from the other computers. It must already be running.", s.route,
+      pick("route", "Connection", "Tor hides your internet address. It must already be running on this computer.", s.route,
         [["direct", "Direct"], ["tor", "Through Tor"], ["proxy", "Through a proxy"]], async (v) => {
-          show(proxyBox, v === "proxy");
-          if (v === "proxy") { proxy.input.focus(); if (!proxy.input.value) return; }
-          await save({ route: v as Settings["route"] });
+          want = v as Settings["route"];
+          layout();
+          if (want === "direct") await save({ route: want });
+          else (want === "proxy" ? proxy : remote).input.focus();
         }),
-      proxyBox,
+      hidden,
       pick("zoom", "Text size", "Makes everything in the window larger.", String(s.zoom),
         [["100", "Normal"], ["125", "125%"], ["150", "150%"], ["200", "200%"]], (v) => save({ zoom: Number(v) })),
       h("h2", null, "Updates"),

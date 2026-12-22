@@ -1,7 +1,10 @@
 import { call } from "../api.ts";
-import { edge, h, put, text } from "../dom.ts";
-import { amount, bytes, count, nodeLine, people, progress, when } from "../format.ts";
-import { type Ctx, type Screen, button, facts, field, head, onEnter, problem, say, toggle } from "../ui.ts";
+import { edge, h, put, show, text } from "../dom.ts";
+import { amount, bytes, count, nodeLine, people, progress, short, when } from "../format.ts";
+import { type Ctx, type Screen, button, copy, facts, field, head, onEnter, problem, say, toggle } from "../ui.ts";
+
+/** The key is long; its ends and the place are what people compare. */
+const brief = (p: string): string => { const [id = "", at = ""] = p.split("@"); return at ? `${short(id)} at ${at}` : short(id); };
 
 export function node(ctx: Ctx): Screen {
   const n = (): ReturnType<Ctx["view"]>["node"] => ctx.view().node;
@@ -18,19 +21,19 @@ export function node(ctx: Ctx): Screen {
     ["Disk space used", () => bytes(n().diskBytes)],
   ]);
   const all = facts([
-    ["Validators", () => { const x = net(); return x ? `${count(x.validators)}, ${count(x.approvalsNeeded)} must approve each block` : "—"; }],
+    ["Validators", () => { const x = net(); return x ? `${count(x.validators)}, more than two thirds approve each block` : "—"; }],
     ["Coins in existence", () => { const x = net(); return x ? `${amount(x.minted)} of ${amount(x.cap)}` : "—"; }],
     ["Destroyed with fees", () => { const x = net(); return x ? amount(x.burned) : "—"; }],
     ["Network", () => net()?.id ?? "—"],
   ]);
 
   const bad = problem();
-  const add = field("Add a computer", { placeholder: "name or number, then :port" },
-    "BHRAM finds others by itself once it knows one. Ask someone who runs it for their address.");
+  const add = field("Connect to someone", { placeholder: "Paste their computer's address" },
+    "One is enough; BHRAM finds the others through it. Computers in the same home find each other without this.");
   const peers = h("ul", { class: "plain" });
   const draw = (): void => {
     const list = ctx.settings().peers;
-    put(peers, ...list.map((p) => h("li", null, h("span", null, p), button("Remove", "quiet", async () => {
+    put(peers, ...list.map((p) => h("li", null, h("span", { title: p }, brief(p)), button("Remove", "quiet", async () => {
       ctx.setSettings(await call("settings_save", { change: { peers: ctx.settings().peers.filter((x) => x !== p) } }));
       draw();
     }, bad))));
@@ -44,16 +47,21 @@ export function node(ctx: Ctx): Screen {
   onEnter(add.el, () => go);
   draw();
 
+  const mineText = h("strong"), share = h("div", { class: "row" }, h("div", null, mineText,
+    h("p", { class: "hint" }, "Give this to a friend so their BHRAM can connect to yours. It says nothing about your wallet.")),
+  button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
   return {
     el: h("section", { "aria-label": "Node" }, head("Node",
       "BHRAM has no central server. This computer checks every block itself and talks to others directly."),
     h("div", { class: "node-top" }, h("div", { class: "ring" }, ring.el, line), mine.el),
     help.el,
-    h("h2", null, "Known computers"), peers, h("div", { class: "inline" }, add.el, go), bad.el,
+    h("h2", null, "Connections"), share, peers, h("div", { class: "inline" }, add.el, go), bad.el,
     h("h2", null, "The whole network"), all.el),
     update(v) {
       ring.set(progress(v.node), v.node.phase);
       text(line, v.node.phase === "failed" ? v.node.message ?? "Stopped" : nodeLine(v.node));
+      show(share, v.node.address !== null);
+      text(mineText, "This computer's address");
       help.set(v.node.helping);
       mine.update(); all.update();
     },

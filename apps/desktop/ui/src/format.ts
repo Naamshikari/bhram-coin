@@ -56,7 +56,7 @@ export const people = (n: number): string => (n === 1 ? "1 computer" : `${count(
 
 /** 0..1 of the history held, or null when nobody can tell us the end. */
 export function progress(n: NodeView): number | null {
-  if (n.phase === "synced") return 1;
+  if (n.phase === "synced" || n.phase === "stalled") return 1;
   if (n.target === null || n.target <= 0) return null;
   return Math.min(1, n.height / n.target);
 }
@@ -74,7 +74,8 @@ export function nodeLine(n: NodeView): string {
       // Never round up to 100: only "synced" may claim to be complete.
       return p === null ? "Catching up" : `Catching up, ${Math.min(99, Math.floor(p * 100))}%`;
     }
-    case "synced": return `Up to date, ${people(n.peers)}`;
+    case "stalled": return "Waiting for validators";
+    case "synced": return n.remote ? "Up to date, through another node" : `Up to date, ${people(n.peers)}`;
   }
 }
 

@@ -43,7 +43,7 @@ nav li.gap{margin-top:18px}
 .side-status{display:flex;gap:9px;align-items:baseline;background:none;border:0;padding:0 10px;text-align:left;color:var(--soft)}
 .side-status:hover{color:var(--ink)}
 .dot{width:6px;height:6px;border-radius:50%;background:#55555c;flex:none;transform:translateY(-1.5px)}
-[data-phase=synced] .dot{background:var(--gold)}
+[data-phase=synced] .dot,[data-phase=stalled] .dot{background:var(--gold)}
 [data-phase=failed] .dot,[data-phase=alone] .dot{background:var(--bad)}
 .shell>main{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#2b2b30 transparent;scrollbar-gutter:stable}
 .shell>main>section{max-width:900px;margin:0 auto;padding:52px 48px 72px;animation:in .18s var(--ease)}
@@ -100,6 +100,7 @@ input[type=datetime-local]{color-scheme:dark}
 .with-unit span{position:absolute;right:16px;top:0;line-height:60px;color:var(--quiet);font-size:14px;pointer-events:none}
 .between{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:4px}
 .between .btn{margin-right:-12px}
+.inset{padding:4px 0 26px}
 .inline{display:flex;gap:12px;align-items:flex-start;max-width:560px}
 .inline .field{flex:1;margin:0}
 .inline .btn{margin-top:31px;height:46px}

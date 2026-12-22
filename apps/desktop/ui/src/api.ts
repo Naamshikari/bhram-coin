@@ -23,7 +23,7 @@ export interface Payment {
   reason: string | null;
 }
 
-export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "alone" | "failed";
+export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "stalled" | "alone" | "failed";
 
 export interface NodeView {
   phase: NodePhase;
@@ -38,12 +38,15 @@ export interface NodeView {
   version: string;
   /** Set when phase is "failed". */
   message: string | null;
+  /** What to give someone who wants to connect to this computer. */
+  address: string | null;
+  /** Through Tor or a proxy: someone else's node is asked instead. */
+  remote: boolean;
 }
 
 export interface NetworkView {
   id: string;
   validators: number;
-  approvalsNeeded: number;
   epoch: number;
   minted: Micro;
   burned: Micro;
@@ -103,6 +106,8 @@ export interface Settings {
   /** "direct" | "tor" (127.0.0.1:9050) | "proxy" */
   route: "direct" | "tor" | "proxy";
   proxy: string;
+  /** Web address of the node to ask when the route is not direct. */
+  remote: string;
   peers: string[];
   zoom: number;
   lockAfterMinutes: number;
@@ -142,7 +147,7 @@ export interface Commands {
   settings: { args: Record<string, never>; result: Settings };
   settings_save: {
     args: { change: Partial<Pick<Settings,
-      "startAtLogin" | "route" | "proxy" | "peers" | "zoom" | "lockAfterMinutes">> };
+      "startAtLogin" | "route" | "proxy" | "remote" | "peers" | "zoom" | "lockAfterMinutes">> };
     result: Settings;
   };
   wallet_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };
