@@ -25,7 +25,7 @@ export function receive(ctx: Ctx): Screen {
   want.input.addEventListener("input", () => { window.clearTimeout(wait); wait = window.setTimeout(() => void draw(), 200); });
   void draw();
   return {
-    el: h("section", { "aria-label": "Receive" }, head("Receive", "Anyone can pay this address. It is safe to share, but every payment to it is public."),
+    el: h("section", { "aria-label": "Receive" }, head("Receive", "Anyone can pay this address. It is safe to share, but every payment to it is public.", "receive"),
       h("div", { class: "receive" }, code,
         h("div", null, h("h2", { class: "small" }, "Your address"), addressBlock(address),
           h("div", { class: "actions" }, button("Copy address", "primary", () => copy(address, "Address copied"))),

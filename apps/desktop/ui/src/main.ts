@@ -1,5 +1,6 @@
 import { type Settings, type View, call, onView } from "./api.ts";
 import { h, icon, put, show, text } from "./dom.ts";
+import { emblem, metals } from "./emblem.ts";
 import { nodeLine } from "./format.ts";
 import { type Ctx, type Route, type Screen } from "./ui.ts";
 import { earn, validator } from "./screens/earn.ts";
@@ -21,10 +22,10 @@ import { unlock, welcome } from "./screens/start.ts";
 import { zones } from "./screens/zones.ts";
 
 const NAV: [Route, string][] = [
-  ["home", "Home"], ["send", "Send"], ["receive", "Receive"], ["history", "History"],
-  ["private", "Private"], ["offline", "Offline cash"], ["zones", "Zones"],
-  ["budgets", "Budgets"], ["safe", "Safe"], ["programs", "Programs"],
-  ["earn", "Earn"], ["node", "Network"], ["settings", "Settings"],
+  ["home", "Core"], ["send", "Send"], ["receive", "Receive"], ["history", "Ledger"],
+  ["private", "Shielded"], ["offline", "Offline"], ["zones", "Zones"],
+  ["budgets", "Limits"], ["safe", "Vault"], ["programs", "Contracts"],
+  ["earn", "Staking"], ["node", "Nodes"], ["settings", "Settings"],
 ];
 /** The first of each group. */
 const GROUPS = new Set<Route>(["private", "budgets", "earn"]);
@@ -85,7 +86,7 @@ function render(typed?: string): void {
   }
   const nav = new Map<Route, HTMLButtonElement>();
   const items = NAV.map(([r, label]) => {
-    const b = h("button", { type: "button", "aria-label": label, title: label, onclick: () => go(r) }, icon(r), h("span", null, label));
+    const b = h("button", { type: "button", "aria-label": label, title: label, onclick: () => go(r) }, emblem(r), h("span", null, label));
     nav.set(r, b);
     return h("li", { class: GROUPS.has(r) ? "gap" : "" }, b);
   });
@@ -133,6 +134,7 @@ for (const e of ["pointerdown", "keydown", "wheel"])
   }, { passive: true, capture: true });
 
 async function start(): Promise<void> {
+  document.body.append(metals());
   [view, settings] = await Promise.all([call("view", {}), call("settings", {})]);
   onView((v) => {
     const changed = v.wallet.state !== view.wallet.state && v.wallet.state !== "open";

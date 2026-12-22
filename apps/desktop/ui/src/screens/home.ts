@@ -1,6 +1,5 @@
 import { type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
-import { numerals } from "../engrave.ts";
 import { amount, split } from "../format.ts";
 import { dial } from "../dial.ts";
 import { type Ctx, type Screen, button, problem } from "../ui.ts";
@@ -11,7 +10,6 @@ export function home(ctx: Ctx): Screen {
   const unit = h("span", { class: "unit" }, "BHRAM");
   const sum = h("p", { class: "balance" }, whole, part, unit);
   const held = h("p", { class: "under" });
-  const cut = h("div", { class: "cut-number" });
   const face = dial();
   const notice = h("div", { class: "notice", role: "status" });
   const bad = problem();
@@ -21,18 +19,18 @@ export function home(ctx: Ctx): Screen {
   const pays = list(nothing);
   const all = button("See all", "quiet", () => ctx.go("history"));
 
-  const el = h("section", { class: "wide", "aria-label": "Home" },
-    h("div", { class: "home" },
-      h("div", { class: "home-money" }, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, cut, held,
+  const el = h("section", { class: "wide", "aria-label": "Core" },
+    h("div", { class: "hero" },
+      h("div", { class: "home-money" }, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held,
         h("div", { class: "actions" },
           button("Send", "primary", () => ctx.go("send")),
           button("Receive", "plain", () => ctx.go("receive")))),
-      face.el,
-      h("div", { class: "home-list" }, notice,
+      face.el),
+    h("div", { class: "home-list" }, notice,
         h("div", { class: "title-row" }, h("h2", null, "Recent payments"), all),
-        pays.el)));
+        pays.el));
 
-  let noticeKey = "", written = "";
+  let noticeKey = "";
   const setNotice = (v: View): void => {
     const p = v.node.phase;
     const key = `${p}|${v.node.message ?? ""}|${v.balance === null}`;
@@ -63,7 +61,6 @@ export function home(ctx: Ctx): Screen {
       sum.classList.toggle("none", !b); sum.classList.toggle("long", (b?.whole.length ?? 0) > 6); show(unit, b !== null);
       text(part, b?.part ? `.${b.part}` : "");
       text(held, v.balance && v.balance.held !== "0" ? `${amount(v.balance.held)} held by payments waiting for approval` : "");
-      if (written !== (b?.whole ?? "")) { written = b?.whole ?? ""; put(cut, numerals(written)); }
       face.set(v.node);
       setNotice(v);
       show(test, v.faucet && v.node.phase === "synced");

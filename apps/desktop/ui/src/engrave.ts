@@ -35,43 +35,6 @@ export function strip(x0: number, x1: number, y: number, amp: number, period: nu
   return d;
 }
 
-/* ---- numbers, as they were cut into walls ---- */
-
-/** Width in a box 24 high, and the outline. One sign for each power of ten:
- * stroke, heel bone, coil of rope, lotus, finger, tadpole, the god Heh. */
-const coil = curve(54, (i) => { const a = (i / 54) * TAU * 2.35 - 0.5, r = 1.2 + 7.6 * (i / 54); return [10 + r * Math.cos(a), 10.5 + r * Math.sin(a)]; }, false);
-const TENS: [number, string][] = [
-  [7, "M2 2h3v20H2z"],
-  [20, "M2 22V11a8 8 0 0 1 16 0v11h-3.600V11a4.400 4.400 0 0 0-8.800 0v11z"],
-  [20, `${coil}C2 18 6 21 14 22`],
-  [22, "M11 22v-9M6 22h10M11 13C7 12 4 8.500 2.500 3 6.500 4 9.500 7 11 13ZM11 13c4-1 7-4.500 8.500-10C15.500 4 12.500 7 11 13ZM11 13C8.600 9 8.600 5 11 2c2.400 3 2.400 7 0 11Z"],
-  [15, "M4 22V10c0-5 3-8 8-8 1 2.500-.5 4-2.200 5C8.300 8 8 9.500 8 12v10zM11.700 2.300 9.500 5"],
-  [24, "M21 7.500a5 5 0 1 0-9.300 2.600C8 11 4.500 14 2 20c4-3 8-4.200 11.500-4.600 4.500-.5 7.500-3.400 7.500-7.900ZM13.500 15.400 15 21"],
-  [22, "M11 8.500a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 3v6.500c0 2 3 2.500 8 2.500s8-.5 8-2.500V3M11 12v6M11 18c-4 0-6 1.500-6 4h12c0-2.500-2-4-6-4Z"],
-];
-
-/** A whole number in Egyptian numerals. null when it needs a sign that
- * never existed (ten million and up). `whole` may carry commas. */
-export function numerals(whole: string, inRow = 4): SVGElement | null {
-  const digits = whole.replaceAll(",", "");
-  if (!/^\d{1,7}$/.test(digits) || /^0+$/.test(digits)) return null;
-  const marks: SVGElement[] = [];
-  let x = 0;
-  [...digits].forEach((d, i) => {
-    const n = Number(d), [w, path] = TENS[digits.length - 1 - i] as [number, string];
-    if (!n) return;
-    const rows = n > inRow ? 2 : 1, top = Math.ceil(n / rows), k = 1 / rows, step = (w + (rows === 1 ? 1.5 : 3)) * k;
-    for (let j = 0; j < n; j++) {
-      const r = j < top ? 0 : 1, c = r ? j - top : j;
-      marks.push(s("path", { d: path, transform: `translate(${f(x + c * step)} ${f(r * 12.400)}) scale(${rows === 1 ? 1 : 0.48})` }));
-    }
-    x += top * step + 5;
-  });
-  const wide = Math.max(1, x - 5);
-  return s("svg", { class: "numerals", viewBox: `-1 0 ${f(wide + 2)} 24`, "aria-hidden": "true",
-    style: `aspect-ratio:${f(wide + 2)}/24` }, ...marks);
-}
-
 /* ---- the seal of an address ---- */
 
 /** Sixteen signs from walls and from the sky. The one in the middle of a
@@ -146,7 +109,7 @@ export function seal(address: string, small = false): SVGElement {
   return s("svg", { class: "seal", viewBox: "-102 -102 204 204", "aria-hidden": "true" },
     s("circle", { class: "rule", r: 100 }), s("path", { class: "code", d: code }),
     s("path", { class: "ink", d: wide }), s("path", { class: "ink two", d: star }),
-    s("circle", { class: "eyelet", r: 27 }), s("circle", { class: "rule", r: 27 }),
+    s("circle", { class: "eyelet", r: 27 }), s("circle", { class: "rule", r: 27 }), s("circle", { class: "rule faint", r: 23.500 }),
     s("path", { class: "sign", d: sign, transform: "translate(-17.400 -17.400) scale(1.450)" }));
 }
 

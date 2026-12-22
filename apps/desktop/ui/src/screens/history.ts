@@ -19,7 +19,7 @@ export function history(): Screen {
     draw(); show(more, r.more);
   }, bad);
   return {
-    el: h("section", { "aria-label": "History" }, head("History"), pays.el, h("div", { class: "actions" }, more), bad.el),
+    el: h("section", { "aria-label": "Ledger" }, head("Ledger", "Every payment of this wallet, newest first.", "history"), pays.el, h("div", { class: "actions" }, more), bad.el),
     update(v) { recent = v.payments; draw(); if (!recent.length) show(more, false); },
   };
 }

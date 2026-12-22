@@ -1,4 +1,4 @@
-// The four pictures shown to the owner: node scripts/sample.ts <folder>
+// The pictures shown to the owner: node scripts/sample.ts <folder>
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
@@ -12,11 +12,22 @@ const review = async (p: Page): Promise<void> => {
   await p.getByRole("button", { name: "Review", exact: true }).click(); await p.getByText("Check and send").waitFor();
 };
 const go = async (p: Page): Promise<void> => { await review(p); await p.getByRole("button", { name: "Send 40 BHRAM" }).click(); await p.getByRole("button", { name: "Done" }).waitFor(); };
-const Q = "wallet=open&pays=1&all=1&ago=17";
+const Q = "wallet=open&pays=1&all=1";
+const tell = async (p: Page, m: string): Promise<void> => { await p.getByLabel("Their message").fill(m); await p.getByRole("button", { name: "Continue" }).click(); };
 const SHOTS: [string, string, (p: Page) => Promise<void>][] = [
-  ["home", Q, async () => undefined], ["send", Q, review], ["sending", `${Q}&end=pending`, go],
-  ["sent", Q, async (p) => { await go(p); await p.getByRole("heading", { name: "Sent" }).waitFor(); await p.waitForTimeout(1300); }],
-  ["offline", Q, (p) => nav(p, "Offline cash")],
+  ["core", Q, async (p) => { await p.waitForTimeout(3200); }],
+  ["send", Q, async (p) => { await nav(p, "Send"); await p.getByLabel("To", { exact: true }).fill(OTHER); await p.getByLabel("Amount").fill("40"); }],
+  ["review", Q, review], ["waiting", `${Q}&end=pending`, async (p) => { await go(p); await p.waitForTimeout(1400); }],
+  ["sent", Q, async (p) => { await go(p); await p.waitForTimeout(3600); }],
+  ["offline", Q, (p) => nav(p, "Offline")],
+  ["handover", Q, async (p) => {
+    await nav(p, "Offline"); await p.getByRole("button", { name: "Give", exact: true }).click();
+    await tell(p, "request"); await p.getByRole("button", { name: "Same number, go on" }).click(); await tell(p, "answer");
+    await p.getByRole("button", { name: "Hand it over" }).click(); await p.waitForTimeout(700);
+  }],
+  ["vault", Q, (p) => nav(p, "Vault")], ["nodes", Q, async (p) => { await nav(p, "Nodes"); await p.waitForTimeout(4600); }],
+  ["receive", Q, (p) => nav(p, "Receive")], ["ledger", Q, (p) => nav(p, "Ledger")], ["shielded", Q, (p) => nav(p, "Shielded")], ["zones", Q, (p) => nav(p, "Zones")],
+  ["limits", Q, (p) => nav(p, "Limits")], ["contracts", Q, (p) => nav(p, "Contracts")], ["staking", Q, (p) => nav(p, "Staking")], ["settings", Q, (p) => nav(p, "Settings")],
 ];
 mkdirSync(out, { recursive: true });
 const s = await preview(4187);
@@ -27,7 +38,7 @@ try {
     page.on("pageerror", (e) => { console.error(name, e.message); process.exitCode = 1; });
     await page.goto(`${s.url}?${q}`); await page.waitForSelector("h1");
     await act(page); await page.waitForTimeout(500);
-    await page.screenshot({ path: join(out, `sample-${name}.png`) });
+    await page.screenshot({ path: join(out, `${process.argv[5] ?? "sample"}-${name}.png`) });
     await page.close();
   }
 } finally { await s.close(); }
