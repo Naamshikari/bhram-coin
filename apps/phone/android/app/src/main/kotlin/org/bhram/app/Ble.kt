@@ -8,10 +8,13 @@ import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.pm.PackageManager
 import android.os.ParcelUuid
+import org.bhram.core.NearbyPieces
+import org.bhram.core.PhoneException
 import org.bhram.logic.Radio
 import org.bhram.logic.RadioKind
 import org.bhram.logic.RadioListener
 import org.bhram.logic.RadioState
+import org.bhram.logic.Room
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -27,10 +30,14 @@ object BleIds {
     val service: UUID = UUID.fromString("6d2b7a10-4b48-5241-4d00-0b4852414d31")
     /** Two bytes, little endian: the number of the channel. */
     val channel: UUID = UUID.fromString("6d2b7a11-4b48-5241-4d00-0b4852414d31")
+    /** Read by every phone near: does anyone else hold this note? Empty
+     * while there is no offer. Whoever does writes the answer in pieces. */
+    val question: UUID = UUID.fromString("6d2b7a12-4b48-5241-4d00-0b4852414d31")
+    val answer: UUID = UUID.fromString("6d2b7a13-4b48-5241-4d00-0b4852414d31")
 }
 
 @SuppressLint("MissingPermission") // `allowed` looks first
-class BleRadio(private val activity: MainActivity) : Radio {
+class BleRadio(private val activity: MainActivity) : Radio, Room {
     override val kind = RadioKind.Bluetooth
     override val mtu = 1724
     private val manager = activity.getSystemService(BluetoothManager::class.java)
@@ -38,6 +45,11 @@ class BleRadio(private val activity: MainActivity) : Radio {
     private var close: MutableList<() -> Unit> = mutableListOf()
     private val tried = ConcurrentHashMap<String, Long>()
     @Volatile private var open = false
+    @Volatile private var question = ByteArray(0)
+    @Volatile private var heard: ((ByteArray) -> Unit)? = null
+    private val pieces = ConcurrentHashMap<String, NearbyPieces>()
+
+    override fun ask(question: ByteArray, heard: (ByteArray) -> Unit) { this.heard = heard; this.question = question }
 
     private fun allowed() = listOf(BLUETOOTH_SCAN, BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE).all { activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
@@ -63,12 +75,20 @@ class BleRadio(private val activity: MainActivity) : Radio {
         var gatt: BluetoothGattServer? = null
         gatt = manager.openGattServer(activity, object : BluetoothGattServerCallback() {
             override fun onCharacteristicReadRequest(d: BluetoothDevice, id: Int, offset: Int, c: BluetoothGattCharacteristic) {
-                val v = byteArrayOf(number.toByte(), (number shr 8).toByte())
+                val v = if (c.uuid == BleIds.question) question else byteArrayOf(number.toByte(), (number shr 8).toByte())
                 gatt?.sendResponse(d, id, BluetoothGatt.GATT_SUCCESS, offset, if (offset < v.size) v.copyOfRange(offset, v.size) else ByteArray(0))
+            }
+            override fun onCharacteristicWriteRequest(d: BluetoothDevice, id: Int, c: BluetoothGattCharacteristic, prepared: Boolean, reply: Boolean, offset: Int, v: ByteArray?) {
+                val ok = c.uuid == BleIds.answer && !prepared && offset == 0 && v != null
+                if (reply) gatt?.sendResponse(d, id, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
+                if (!ok || pieces.size >= 16 && d.address !in pieces) return
+                try { pieces.getOrPut(d.address) { NearbyPieces() }.take(v!!)?.let { heard?.invoke(it) } } catch (_: PhoneException) { }
             }
         })
         gatt?.addService(BluetoothGattService(BleIds.service, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply {
             addCharacteristic(BluetoothGattCharacteristic(BleIds.channel, BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ))
+            addCharacteristic(BluetoothGattCharacteristic(BleIds.question, BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ))
+            addCharacteristic(BluetoothGattCharacteristic(BleIds.answer, BluetoothGattCharacteristic.PROPERTY_WRITE, BluetoothGattCharacteristic.PERMISSION_WRITE))
         })
         close += { gatt?.close() }
         val ad = a.bluetoothLeAdvertiser ?: return listener.onState(kind, RadioState.Missing)

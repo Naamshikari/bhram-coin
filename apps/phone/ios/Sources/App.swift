@@ -21,6 +21,8 @@ struct Network: Decodable {
             Root().environmentObject(home).environmentObject(home.model).preferredColorScheme(.dark)
                 // No picture of the wallet in the app switcher.
                 .overlay { if phase != .active { C.void.ignoresSafeArea().overlay(Image("Coin").resizable().frame(width: 120, height: 120).accessibilityHidden(true)) } }
+                .onChange(of: phase) { _, p in if p == .active && home.model.shown.gate == .open { home.ear.start() } else if p == .background { home.ear.stop() } }
+                .onReceive(home.model.$shown.map { $0.gate == .open }.removeDuplicates()) { open in if open { home.ear.start() } else { home.ear.stop() } }
                 .onOpenURL { home.link = $0.absoluteString }
         }
     }
@@ -32,6 +34,8 @@ final class Home: ObservableObject {
     let model: AppModel
     /// A payment link another app opened.
     @Published var link: String?
+    /// Answers the question of a shop near here, while the wallet is open.
+    private(set) lazy var ear = Ear { [weak self] q in (try? self?.model.wallet.nearbyReply(question: q)) ?? nil }
     init() {
         let v = vault
         do { model = try AppModel(store: v, node: HttpNode(), genesis: Network.own.genesis, hasWallet: { v.hasWallet }, onLock: { v.close() }) } catch { fatalError("the wallet core did not start: \(error)") }

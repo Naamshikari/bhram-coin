@@ -51,6 +51,7 @@ fun Root(activity: MainActivity) {
 @Composable
 private fun Wallet(activity: MainActivity) {
     val app = activity.app
+    DisposableEffect(Unit) { activity.ear.start(); onDispose { activity.ear.stop() } }
     var tab by remember { mutableStateOf(Tab.Money) }
     val over = remember { mutableStateListOf<Over>() }
     var said by remember { mutableStateOf<String?>(null) }

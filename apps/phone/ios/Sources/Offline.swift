@@ -131,7 +131,8 @@ private struct HandStages: View {
                     Fact("Distance", s.distance == .near ? "near" : s.distance == .far ? "far away" : s.distance == nil ? "measuring" : "not checked")
                     if s.distance == .far { Problem("The phone at the other end is not next to you. Do not go on unless you know why.") }
                     if asks { Fact("Security chip", m.chip ? "proven" : "none"); if let c = m.claimBeforeMs { Fact("Be online before", date(c)) } }
-                    if m.warned { Problem("This note has already been found twice. Do not take it.") }
+                    if s.copyNear { Problem("Another phone near you holds the same note. Do not take it.") }
+                    else if m.warned { Problem("This note has already been found twice. Do not take it.") }
                     if s.stage == .waiting { Soft(asks ? "Waiting for them to hand it over." : "Waiting for the other phone."); pictures(camera: true) }
                     else if s.stage == .handOver {
                         Soft("They are ready to take it. This cannot be undone. Give a note to one person only: a second copy costs you the bond and marks this wallet for good."); Problem(problem)

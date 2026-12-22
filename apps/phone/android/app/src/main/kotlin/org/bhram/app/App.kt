@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.bhram.core.PhoneException
 import org.bhram.core.PhoneWallet
 import org.bhram.logic.AppModel
 import org.bhram.logic.AppState
@@ -47,7 +48,7 @@ class App : Application() {
 class MainActivity : ComponentActivity() {
     val app get() = application as App
     private var asked: ((Boolean) -> Unit)? = null
-    private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> asked?.invoke(r.values.all { it }); asked = null }
+    private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> asked?.invoke(r.values.all { it }); asked = null; if (app.state.gate == Gate.Open) ear.start() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +60,10 @@ class MainActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent) }
     private fun take(i: Intent?) { i?.data?.takeIf { it.scheme == "bhram" }?.let { app.link = it.toString() } }
+    /** Answers the question of a shop near here, while the wallet is open. */
+    val ear by lazy { Ear(applicationContext) { q -> try { app.model.wallet.nearbyReply(q) } catch (_: PhoneException) { null } } }
+    override fun onStart() { super.onStart(); if (app.state.gate == Gate.Open) ear.start() }
+    override fun onStop() { ear.stop(); super.onStop() }
     override fun onUserInteraction() { super.onUserInteraction(); app.model.touch() }
 
     fun need(permissions: List<String>, then: (Boolean) -> Unit) {

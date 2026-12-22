@@ -31,6 +31,12 @@ interface Radio {
     fun close()
 }
 
+/** A radio that can also put a question to every phone near here. */
+interface Room {
+    /** `heard` is called with each complete answer, from any thread. */
+    fun ask(question: ByteArray, heard: (ByteArray) -> Unit)
+}
+
 /** Measures the distance with this phone's own radio. */
 interface Ranger {
     /** What the other phone needs to find our pulses. Empty: cannot measure. */
@@ -58,6 +64,8 @@ data class ExchangeState(
     /** Null while it is being measured. */
     val distance: HowFar? = null,
     val claimBeforeMs: ULong? = null,
+    /** Another phone near here holds the same note. */
+    val copyNear: Boolean = false,
     val problem: String? = null,
 )
 
@@ -109,13 +117,18 @@ class Exchange(private val talk: Talk, private val radios: List<Radio>, private 
 
     private fun event(e: TalkEvent) {
         when (e) {
-            is TalkEvent.Met -> set(state.copy(stage = Stage.Compare, meeting = e.meeting))
+            is TalkEvent.Met -> { set(state.copy(stage = Stage.Compare, meeting = e.meeting)); askAround() }
             is TalkEvent.Measure -> measure(e)
             is TalkEvent.Agreed -> { agreed = true; if (confirmed) set(state.copy(stage = Stage.HandOver)) }
             is TalkEvent.Refused -> set(state.copy(stage = Stage.Refused))
             is TalkEvent.Received -> set(state.copy(stage = Stage.Received, claimBeforeMs = e.claimBeforeMs))
             is TalkEvent.Delivered -> set(state.copy(stage = Stage.Delivered))
         }
+    }
+    /** Receiver: is there a second phone with this note? */
+    private fun askAround() {
+        val q = talk.nearbyQuestion() ?: return
+        for (r in radios) (r as? Room)?.ask(q) { a -> tasks.offer { guard { if (talk.nearbyIsCopy(a)) set(state.copy(copyNear = true, meeting = talk.meeting())) } } }
     }
     private fun measure(e: TalkEvent.Measure) {
         val r = ranger

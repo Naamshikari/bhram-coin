@@ -115,7 +115,8 @@ private fun word(s: RadioState) = when (s) { RadioState.Missing -> "not on this 
                 Fact("Distance", when (s.distance) { HowFar.NEAR -> "near"; HowFar.FAR -> "far away"; HowFar.NOT_CHECKED -> "not checked"; null -> "measuring" })
                 if (s.distance == HowFar.FAR) Problem("The phone at the other end is not next to you. Do not go on unless you know why.")
                 if (asks) { Fact("Security chip", if (m.chip) "proven" else "none"); m.claimBeforeMs?.let { Fact("Be online before", date(it)) } }
-                if (m.warned) Problem("This note has already been found twice. Do not take it.")
+                if (s.copyNear) Problem("Another phone near you holds the same note. Do not take it.")
+                else if (m.warned) Problem("This note has already been found twice. Do not take it.")
                 when {
                     s.stage == Stage.Waiting -> { Soft(if (asks) "Waiting for them to hand it over." else "Waiting for the other phone."); pictures(true) }
                     s.stage == Stage.HandOver -> { Soft("They are ready to take it. This cannot be undone. Give a note to one person only: a second copy costs you the bond and marks this wallet for good.")

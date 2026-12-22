@@ -23,7 +23,7 @@ use bhram_offline::frames::{self, Receiver, Sender};
 use bhram_offline::proximity::{Distance, Protection, Ranging};
 use bhram_wallet::offline::Step;
 use pollster::block_on;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -354,9 +354,54 @@ impl PacketStream {
     }
 }
 
+/// The answer to a question into the room, cut for a radio that takes `size`
+/// bytes at once: place, number of pieces, contents.
+#[uniffi::export]
+pub fn nearby_pieces(answer: Vec<u8>, size: u32) -> Result<Vec<Vec<u8>>> {
+    let part = usize::try_from(size).map_err(broken)?.saturating_sub(2).max(1);
+    let n = u8::try_from(answer.len().div_ceil(part)).ok().filter(|n| *n > 0).ok_or_else(|| no("the answer does not fit this radio"))?;
+    Ok((0..n).zip(answer.chunks(part)).map(|(k, c)| [&[k, n], c].concat()).collect())
+}
+/// Puts one phone's pieces together again, in any order.
+#[derive(uniffi::Object, Default)]
+pub struct NearbyPieces(Mutex<BTreeMap<u8, Vec<u8>>>);
+#[uniffi::export]
+impl NearbyPieces {
+    #[uniffi::constructor]
+    pub fn new() -> Self { Self::default() }
+    /// The whole answer once the last piece is there. Junk is ignored.
+    pub fn take(&self, piece: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        let mut have = self.0.lock().map_err(broken)?;
+        let Some((&[k, n], part)) = piece.split_first_chunk::<2>() else { return Ok(None) };
+        if k >= n || part.is_empty() || part.len() > MAX_PIECE { return Ok(None); }
+        have.insert(k, part.to_vec());
+        if !(0..n).all(|k| have.contains_key(&k)) { return Ok(None); }
+        let all = (0..n).filter_map(|k| have.get(&k)).flatten().copied().collect();
+        have.clear();
+        Ok(Some(all))
+    }
+}
+const MAX_PIECE: usize = 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_answer_survives_being_cut() {
+        let a: Vec<u8> = (0..3_500u32).map(|n| n as u8).collect();
+        for size in [20, 185, 514] {
+            let mut p = nearby_pieces(a.clone(), size).unwrap();
+            assert!(p.iter().all(|p| p.len() <= size as usize));
+            p.reverse();
+            let box_ = NearbyPieces::new();
+            assert_eq!(box_.take(vec![]).unwrap(), None);
+            assert_eq!(box_.take(vec![3, 3, 1]).unwrap(), None);
+            let got: Vec<_> = p.iter().map(|p| box_.take(p.clone()).unwrap()).collect();
+            assert_eq!(got.iter().flatten().collect::<Vec<_>>(), [&a]);
+            assert_eq!(got.last().unwrap().as_ref(), Some(&a));
+        }
+        assert!(nearby_pieces(a, 5).is_err() && nearby_pieces(vec![], 100).is_err());
+    }
     #[test]
     fn a_stream_is_cut_at_the_right_places() {
         let s = PacketStream::new();

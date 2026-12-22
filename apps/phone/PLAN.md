@@ -51,13 +51,16 @@ The code is a second lock inside the wallet file: Argon2id with 64 MiB, and afte
 
 No carrier is needed for certain. Each takes packets of at least 240 bytes and may lose them. This is for speed and against loss, not for secrecy. UWB carries no data: neither system gives apps a way to do that.
 
+## A second phone with the same note
+Once a note is offered, the receiver's phone puts a 48-byte question where every phone near can read it over Bluetooth LE. An open wallet reads it (`Ear`); the core says whether it holds that note, and if so the phone answers with a signature by the note's giver. The receiver then sees "Another phone near you holds the same note" and can only refuse. The giver's own phone stays silent. The question tells nothing to anyone who does not know the note.
+
 ## Distance
 - Android 16 with UWB: provisioned STS with the session's own key, double-sided.
 - iPhone: tokens inside the encrypted session. Apple does not say whether the measurement is double-sided, so the app reports "no" and the screen always says "not checked".
 - Android and iPhone cannot measure each other.
 
 ## Known gaps
-- The question to phones nearby whether somebody else offers the same note (`bhram_offline::nearby`) is not connected in the wallet yet, so neither app asks it.
+- A second phone with the same note is found only over Bluetooth, only while its wallet is open, and only if its app is unchanged. A finding is a warning; silence proves nothing. The carrying over Bluetooth has never run.
 - No notification when a payment becomes final; the app has to be open.
 - Tor, Nym and stem routing (`bhram-privnet`) are not in the apps yet.
 - English only.

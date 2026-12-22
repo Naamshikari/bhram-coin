@@ -21,6 +21,11 @@ protocol Radio: AnyObject {
     func send(_ packet: Data)
     func close()
 }
+/// A radio that can also put a question to every phone near here.
+protocol Room: AnyObject {
+    /// `heard` is called with each complete answer, from any thread.
+    func ask(_ question: Data, heard: @escaping (Data) -> Void)
+}
 /// Measures the distance with this phone's own radio.
 protocol Ranger: AnyObject {
     /// What the other phone needs to find our pulses. Empty: cannot measure.
@@ -47,6 +52,8 @@ struct ExchangeState {
     /// Nil while it is being measured.
     var distance: HowFar?
     var claimBeforeMs: UInt64?
+    /// Another phone near here holds the same note.
+    var copyNear = false
     var problem: String?
 }
 
@@ -91,9 +98,16 @@ final class Exchange: ObservableObject, RadioListener, @unchecked Sendable {
         guard state.stage != .failed else { return }
         guarded { for r in radios where state.radios[r.kind] == .ready && r.free() { if let p = try talk.nextPacket(mtu: r.mtu) { r.send(p) } } }
     }
+    /// Receiver: is there a second phone with this note?
+    private func askAround() {
+        guard let q = try? talk.nearbyQuestion() else { return }
+        for case let r as Room in radios {
+            r.ask(q) { a in self.line.async { self.guarded { if try self.talk.nearbyIsCopy(answer: a) { self.state.copyNear = true; self.state.meeting = try self.talk.meeting() } } } }
+        }
+    }
     private func event(_ e: TalkEvent) {
         switch e {
-        case .met(let m): state.meeting = m; state.stage = .compare
+        case .met(let m): state.meeting = m; state.stage = .compare; askAround()
         case .measure(let key, let token, let iStart):
             guard let ranger, !token.isEmpty else { state.distance = .notChecked; return }
             DispatchQueue.global().async {
