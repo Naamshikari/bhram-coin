@@ -26,6 +26,13 @@ breaks this is refused whole.
   together weigh at least as much as all newcomers together, who bond at
   least 100 from the first day. After a rise, small bonds keep their seat
   for a week.
+- **If nobody tops up after a rise**: blocks, votes, fees and everybody's
+  payments go on. After the week only the seven largest of the small bonds
+  sit, and nothing new is minted until bonds are topped up: n topped-up
+  bonds open n/7 again. **Seven small bonds also protect less: one stranger
+  with a bond of more than twice the other six together would then decide
+  alone.** `Ledger::bond_outlook` tells every validator the coming minimum,
+  what it lacks and about when, long before.
 - **Fees**: 50 % burned, 10 % insurance, 40 % to the validators that signed.
 - **Pay is per validator, not per coin bonded**, as decided. Splitting one
   bond over many validators therefore earns more.

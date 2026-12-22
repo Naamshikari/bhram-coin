@@ -106,7 +106,8 @@ fn seven_validators_through_good_and_bad_days() {
         until("the proof", 30, || net.nodes[1].get("/v1/block/1/proof"));
     let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
         &hex::decode(&p.raw).unwrap()).unwrap();
-    let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
+    // Node 2 may be a block behind node 1.
+    let (_, root) = until("that height", 30, || root_at(&net.nodes[2], p.height));
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     // The sum and the test coins drawn so far, both at one block.

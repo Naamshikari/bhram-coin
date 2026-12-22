@@ -187,7 +187,7 @@ fn from_lock_to_certificate_on_a_real_chain() {
     );
     let (lock, roster) = LockProof::from_bytes(&proof)
         .unwrap()
-        .check(&g, &[set.clone()])
+        .check(&g, std::slice::from_ref(&set))
         .unwrap();
     assert_eq!((lock.value, lock.owner), (value, payer.commit()));
     assert!(LockProof::from_bytes(&proof)
@@ -257,7 +257,7 @@ fn from_lock_to_certificate_on_a_real_chain() {
         .is_err());
     let tx = free(2_000, &[&shop], vec![]);
     println!("claim with certificate: {} bytes", tx.to_bytes().len());
-    c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
     assert_eq!(c.balance(&shop), value.micro() - 2_000);
     assert!(c.ledger.check_tx(&tx).is_err(), "once");
     c.ledger.audit().unwrap();
