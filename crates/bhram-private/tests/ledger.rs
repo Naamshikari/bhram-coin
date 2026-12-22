@@ -1,5 +1,6 @@
 //! The pool inside the real ledger: real blocks, real fees, supply audit
-//! after every block.
+//! after every block. Run with
+//! `--release --features ledger,bhram-ledger/testnet`.
 #![cfg(all(feature = "ledger", not(debug_assertions)))]
 #[path = "../../bhram-ledger/tests/common/mod.rs"]
 mod common;

@@ -110,7 +110,7 @@ No phone was available. 556 MB may be too much for a browser tab on an older one
 
 ## Tests
 
-`cargo test --release -p bhram-private --features ledger` (the proof tests need `--release`).
+`cargo test --release -p bhram-private --features ledger,bhram-ledger/testnet` (the proof tests need `--release`).
 
 - `circuit.rs`: every one of the 681,984 cells of a trace is changed once; each change breaks a constraint except in a listed set of unused cells, and each of the 823 constraints is broken by some change. Plus: slots borrowed from another valid trace, false membership, dummies with value, wrong keys, second nullifiers, wrapped values, every public value.
 - `proof.rs`: the same frauds through the real prover, refused by the real verifier; one proof against 100 altered statements; wrong heights; damaged and hostile bytes; masks.

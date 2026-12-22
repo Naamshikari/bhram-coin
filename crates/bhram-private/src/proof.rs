@@ -13,11 +13,12 @@ use p3_challenger::{HashChallenger, SerializingChallenger32};
 use p3_commit::ExtensionMmcs;
 use p3_dft::Radix2DitParallel;
 use p3_field::extension::BinomialExtensionField;
+use p3_fri::verifier::FriError;
 use p3_fri::{FriParameters, HidingFriPcs};
 use p3_matrix::dense::RowMajorMatrix;
-use p3_merkle_tree::MerkleTreeHidingMmcs;
+use p3_merkle_tree::{MerkleTreeError, MerkleTreeHidingMmcs, PrunedProofError};
 use p3_symmetric::{CompressionFunctionFromHasher, SerializingHasher};
-use p3_uni_stark::{StarkConfig, StarkGenericConfig};
+use p3_uni_stark::{PcsError, StarkConfig, StarkGenericConfig, VerificationError};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 use zeroize::Zeroizing;
@@ -32,7 +33,7 @@ type FoldTree = ExtensionMmcs<BabyBear, Challenge, TraceTree>;
 type Pcs = HidingFriPcs<BabyBear, Radix2DitParallel<BabyBear>, TraceTree, FoldTree, ChaCha20Rng>;
 type Challenger = SerializingChallenger32<BabyBear, HashChallenger<u8, Blake3, 32>>;
 pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
-type RawProof = p3_uni_stark::Proof<Config>;
+pub type RawProof = p3_uni_stark::Proof<Config>;
 
 /// FRI rate is 2^-LOG_BLOWUP.
 pub const LOG_BLOWUP: usize = 6;
@@ -137,31 +138,98 @@ pub fn prove_trace(
     Ok(Proof(bytes))
 }
 
+/// Why a proof was refused. The names are those of docs/PRIVATE-SPEC.md,
+/// so two verifiers can be compared. Callers get [`PoolError::BadProof`]
+/// for all of them; a refusal is a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Size,
+    ValueRange,
+    Encoding,
+    Shape,
+    Height,
+    Grinding,
+    InputTree,
+    FinalPolynomial,
+    FoldTree,
+    Constraints,
+    /// A challenge fell on a point where the check is undefined. Chance
+    /// below 2^-100; no known proof does it.
+    BadChallenge,
+    /// The library panicked. No known proof does it.
+    Panic,
+}
+
 /// Check a proof. Time and memory are bounded by [`MAX_PROOF_BYTES`] and
 /// the fixed parameters. Never panics: the library documents that hostile
 /// input may still make it panic, so that is caught and is a refusal.
 pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
+    explain(statement, proof).map_err(|why| match why {
+        Reason::ValueRange => PoolError::ValueRange,
+        _ => PoolError::BadProof,
+    })
+}
+
+/// [`verify`] with the reason.
+pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
     if proof.0.len() > MAX_PROOF_BYTES {
-        return Err(PoolError::BadProof);
+        return Err(Reason::Size);
     }
-    let public = statement.to_field().ok_or(PoolError::ValueRange)?;
-    let check = || -> Result<(), PoolError> {
-        let raw: RawProof = postcard::from_bytes(&proof.0).map_err(|_| PoolError::BadProof)?;
+    let public = statement.to_field().ok_or(Reason::ValueRange)?;
+    let check = || -> Result<(), Reason> {
+        let raw: RawProof = postcard::from_bytes(&proof.0).map_err(|_| Reason::Encoding)?;
         // One proof, one encoding.
-        let again = postcard::to_allocvec(&raw).map_err(|_| PoolError::BadProof)?;
+        let again = postcard::to_allocvec(&raw).map_err(|_| Reason::Encoding)?;
+        if again != proof.0 {
+            return Err(Reason::Encoding);
+        }
+        // The library takes any number of roots per commitment and only
+        // ever looks at the first.
+        let c = &raw.commitments;
+        let folds = &raw.opening_proof.1.commit_phase_commits;
+        if [&c.trace, &c.quotient_chunks]
+            .into_iter()
+            .chain(&c.random)
+            .chain(folds)
+            .any(|root| root.num_roots() != 1)
+        {
+            return Err(Reason::Shape);
+        }
         // The height is the prover's claim. The selectors describe
         // exactly 2^LOG_ROWS rows, so no other height means anything.
-        if again != proof.0 || raw.degree_bits != LOG_DEGREE {
-            return Err(PoolError::BadProof);
+        if raw.degree_bits != LOG_DEGREE {
+            return Err(Reason::Height);
         }
         // The verifier uses no randomness; the seed only fills the type.
         let config = config([0; 32]);
         debug_assert_eq!(config.is_zk(), 1);
-        p3_uni_stark::verify(&config, &PoolAir::default(), &raw, &public)
-            .map_err(|_| PoolError::BadProof)
+        p3_uni_stark::verify(&config, &PoolAir::default(), &raw, &public).map_err(|e| reason(&e))
     };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
-        .unwrap_or(Err(PoolError::BadProof))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(Reason::Panic))
+}
+
+fn reason(e: &VerificationError<PcsError<Config>>) -> Reason {
+    let tree = |e: &MerkleTreeError, wrong: Reason| match e {
+        MerkleTreeError::CapMismatch
+        | MerkleTreeError::MalformedPrunedProof(
+            PrunedProofError::InconsistentDuplicateOpenings { .. }
+            | PrunedProofError::InconsistentGroupOpening { .. },
+        ) => wrong,
+        _ => Reason::Shape,
+    };
+    match e {
+        VerificationError::OodEvaluationMismatch { .. } => Reason::Constraints,
+        VerificationError::OodPointInDomain => Reason::BadChallenge,
+        VerificationError::InvalidOpeningArgument(e) => match e {
+            FriError::InvalidPowWitness(_) => Reason::Grinding,
+            FriError::FinalPolyMismatch => Reason::FinalPolynomial,
+            FriError::OpeningPointMatchesQueryPoint { .. } => Reason::BadChallenge,
+            FriError::InputError(e) => tree(e, Reason::InputTree),
+            FriError::CommitPhaseMmcsError(e) => tree(e, Reason::FoldTree),
+            _ => Reason::Shape,
+        },
+        _ => Reason::Shape,
+    }
 }
 
 /// Proven bits of security (unique decoding, up to the Johnson bound),

@@ -197,6 +197,27 @@ fn only_the_one_height_is_accepted() {
     }
 }
 
+/// Plonky3 0.8 looks only at the first root of a commitment and would
+/// accept a proof that carries more. A second verifier would not, and two
+/// nodes must never disagree about a proof.
+#[test]
+fn a_commitment_has_one_root() {
+    let (s, _, p) = sample();
+    for which in 0..4 {
+        let mut raw: Raw = postcard::from_bytes(&p.0).unwrap();
+        let place = match which {
+            0 => &mut raw.commitments.trace,
+            1 => &mut raw.commitments.quotient_chunks,
+            2 => raw.commitments.random.as_mut().unwrap(),
+            _ => &mut raw.opening_proof.1.commit_phase_commits[1],
+        };
+        let root = place.roots()[0];
+        *place = p3_merkle_tree::MerkleCap::new(vec![root, [7; 32]]);
+        let q = Proof(postcard::to_allocvec(&raw).unwrap());
+        assert_eq!(proof::explain(s, &q), Err(proof::Reason::Shape));
+    }
+}
+
 /// Same statement, same witness: proofs share nothing that is opened.
 /// And the openings look random although most of the trace is bits:
 /// without masks, a column of zeros opens to zero everywhere.
