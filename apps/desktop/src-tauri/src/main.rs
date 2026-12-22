@@ -189,6 +189,7 @@ fn main() {
             commands::wallet_backup,
             commands::prepare,
             commands::confirm,
+            commands::validator_key,
             commands::receive_code,
             commands::handover,
             commands::offline_accept,

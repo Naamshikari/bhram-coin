@@ -38,7 +38,7 @@ const view: View = {
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
   earn: { staked: q.get("pays") ? "1000000000" : "0", stakes: q.get("pays") ? [{ id: "s1", amount: "600000000" }, { id: "s2", amount: "400000000" }] : [],
     leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
-  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null },
+  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null, here: q.get("here") === "1" },
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
@@ -133,6 +133,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
+  validator_key: () => { if (view.validator) view.validator.here = true; return null; },
   handover: () => ({ text: "bhk1q8zr5x0v7m2nd9w4ktc3ysuf6hjgle7pa0qx5rvz8k2mw4n9dty3cs6fu", ...square() }),
   offline_accept: () => { throw new Error("This note is damaged. Ask for it again."); },
   receive_code: (a) => {

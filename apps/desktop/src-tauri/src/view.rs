@@ -157,6 +157,7 @@ pub struct ValidatorView {
     pub min_bond: Micro,
     pub wait_ms: Option<u64>,
     pub ready_ms: Option<u64>,
+    pub here: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

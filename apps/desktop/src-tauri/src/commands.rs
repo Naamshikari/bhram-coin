@@ -179,7 +179,7 @@ pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool>
 
 #[tauri::command(async)]
 pub fn prepare(s: St<'_>, act: Act) -> Answer<Preview> {
-    on(&s, move |c| c.desk.prepare(&act))
+    on(&s, move |c| c.prepare(&act))
 }
 #[tauri::command(async)]
 pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
@@ -188,6 +188,11 @@ pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
 #[tauri::command(async)]
 pub fn faucet(s: St<'_>) -> Answer<Payment> {
     on(&s, |c| c.desk.faucet(crate::link::FAUCET))
+}
+
+#[tauri::command(async)]
+pub fn validator_key(s: St<'_>, password: Typed) -> Answer<()> {
+    on(&s, move |c| c.vote_here(&password.0))
 }
 
 #[derive(Serialize)]

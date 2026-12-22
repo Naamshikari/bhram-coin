@@ -202,6 +202,10 @@ impl<C: Chain> Desk<C> {
     pub fn reveal(&self, password: &str) -> Answer<Vec<String>> {
         Ok(self.wallet_words(password)?.split(' ').map(str::to_owned).collect())
     }
+    /// Votes, never spends. Goes to this computer's node and nowhere else.
+    pub fn voting_seed(&self, password: &str) -> Answer<Zeroizing<String>> {
+        block_on(self.wallet.reveal_validator_seed(password)).map_err(say)
+    }
     pub fn split(&self, password: &str, need: u8, total: u8) -> Answer<Vec<String>> {
         let parts = block_on(self.wallet.reveal_shares(password, need, total)).map_err(say)?;
         Ok(parts.iter().map(|p| p.to_string()).collect())
@@ -488,6 +492,7 @@ impl<C: Chain> Desk<C> {
             min_bond: Micro(0),
             wait_ms: None,
             ready_ms: None,
+            here: false,
         });
     }
 }

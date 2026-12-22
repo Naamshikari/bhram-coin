@@ -91,6 +91,20 @@ test("a part that is not connected explains itself and offers nothing to press",
   assert.equal(await p.getByLabel("Connection").inputValue(), "direct");
 }));
 
+test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
+  await go(p, "Earn");
+  await p.getByRole("button", { name: "Learn more" }).click();
+  assert.equal(await p.getByRole("button", { name: "Post a bond" }).isVisible(), false);
+  await p.getByRole("button", { name: "Set up this computer" }).click();
+  const d = p.getByRole("dialog");
+  await d.getByRole("button", { name: "Set up" }).click();
+  await p.getByText("Tick the box if this is true.").waitFor();
+  await d.getByRole("checkbox").check();
+  await d.getByLabel("Password").fill("correct horse");
+  await d.getByRole("button", { name: "Set up" }).click();
+  await p.getByRole("button", { name: "Post a bond" }).waitFor();
+}));
+
 test("a message never moves the buttons", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Send");
   const where = (): Promise<unknown> => p.getByRole("button", { name: "Review" }).boundingBox();

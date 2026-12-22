@@ -70,6 +70,8 @@ export interface ValidatorView {
   /** Waiting time before a bond can be taken back. */
   waitMs: number | null;
   readyMs: number | null;
+  /** This computer has the voting key of this wallet. */
+  here: boolean;
 }
 
 export interface LockView {
@@ -179,7 +181,7 @@ export interface View {
 
 export interface Settings {
   startAtLogin: boolean;
-    route: "direct" | "tor" | "nym" | "proxy";
+  route: "direct" | "tor" | "nym" | "proxy";
   proxy: string;
   /** Web address of the node to ask when the route is not direct. */
   remote: string;
@@ -255,6 +257,7 @@ export interface Commands {
   confirm: { args: { draft: string }; result: Payment };
   handover: { args: { id: string }; result: Handover };
   offline_accept: { args: { text: string }; result: OfflineNote };
+  validator_key: { args: { password: string }; result: null };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };

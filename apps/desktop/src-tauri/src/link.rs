@@ -15,9 +15,11 @@ pub const FAUCET: u64 = 100 * bhram_core::params::MICRO_PER_BHRAM;
 /// The network's first block, as a file. Everyone on one network has the
 /// same one; it is what makes two networks different.
 pub const GENESIS: &str = "genesis.bhram";
-/// Unlocks the node's own keys where the system has no key store. Those
-/// keys only name this computer; no coin can be moved with them.
+/// Unlocks the node's own keys where the system has no key store. They
+/// name this computer and, on a validator, vote; they never move coins.
 const UNLOCK: &str = "unlock";
+/// Address of the wallet whose voting key this node holds. Public.
+const VOTES_FOR: &str = "votes-for";
 
 /// Check a genesis file and return what identifies its network.
 pub fn read_genesis(bytes: &[u8]) -> Result<GenesisHash, String> {
@@ -63,7 +65,7 @@ fn unlock_file(dir: &Path) -> Option<PathBuf> {
 
 /// Options to run the node. Nothing secret is among them.
 pub fn run_args(dir: &Path) -> Vec<String> {
-    let mut a = vec!["run".to_string(), "--dir".into(), dir.display().to_string()];
+    let mut a = vec!["run".to_string(), "--stop-with-stdin".into(), "--dir".into(), dir.display().to_string()];
     if let Some(p) = unlock_file(dir) {
         a.extend(["--passphrase-file".into(), p.display().to_string()]);
     }
@@ -97,8 +99,40 @@ pub fn prepare(program: &Path, dir: &Path, s: &Settings) -> Result<(), String> {
         return Ok(());
     }
     let _ = std::fs::remove_file(&file);
-    let why: String = String::from_utf8_lossy(&out.stderr).trim().chars().filter(|c| !c.is_control()).take(200).collect();
-    Err(format!("The node could not be prepared: {why}"))
+    Err(format!("The node could not be prepared: {}", short(&out.stderr)))
+}
+
+/// The wallet this node votes for.
+pub fn votes_for(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(VOTES_FOR)).ok()
+}
+
+/// Hand the voting key to the node program. It travels through a pipe
+/// only: never an option, the environment or a file of ours.
+pub fn import_key(program: &Path, dir: &Path, seed: &str, owner: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(program);
+    c.args(["keys", "import", "--stdin", "--dir"]).arg(dir);
+    if let Some(p) = unlock_file(dir) {
+        c.arg("--passphrase-file").arg(p);
+    }
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    crate::runner::no_console(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("The node program could not be started: {e}"))?;
+    let sent = match child.stdin.take() {
+        Some(mut i) => i.write_all(seed.as_bytes()).and_then(|()| i.write_all(b"\n")),
+        None => Ok(()),
+    };
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() || sent.is_err() {
+        return Err(format!("The node did not take the voting key: {}", short(&out.stderr)));
+    }
+    write_atomic(&dir.join(VOTES_FOR), owner.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn short(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).trim().chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

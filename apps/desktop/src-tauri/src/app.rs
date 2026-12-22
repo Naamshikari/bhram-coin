@@ -1,7 +1,7 @@
 //! One worker thread owns the wallet and the node. The window's requests
 //! queue here, so no two of them can ever touch money at the same time,
 //! and the window itself never waits.
-use crate::desk::Desk;
+use crate::desk::{Act, Desk};
 use crate::node::{look, rewards, Http, Seen};
 use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Settings, Store};
@@ -35,6 +35,7 @@ pub struct Core {
     http: Http,
     runner: Option<Runner>,
     node_dir: PathBuf,
+    votes_for: Option<String>,
     seen: Seen,
     height: u64,
     disk: Option<u64>,
@@ -84,6 +85,7 @@ impl Core {
             dir: dir.into(),
             http,
             runner: program.map(|p| Runner::new(p, node_dir.clone(), link::PORT)),
+            votes_for: link::votes_for(&node_dir),
             node_dir,
             seen: Seen::default(),
             height: 0,
@@ -151,6 +153,38 @@ impl Core {
         self.no_network = None;
         self.connect();
         Ok(())
+    }
+
+    /// This node holds the voting key of the open wallet.
+    fn votes_here(&self) -> bool {
+        self.settings.socks().is_none() && self.votes_for.is_some() && self.votes_for == self.desk_address()
+    }
+
+    /// First half of becoming a validator: without it a bond would sit
+    /// behind a key that no computer votes with.
+    pub fn vote_here(&mut self, password: &str) -> Result<(), String> {
+        if self.settings.socks().is_some() {
+            return Err("A validator cannot run through Tor or a proxy. Choose the normal connection in Settings first.".into());
+        }
+        if self.held || self.no_network.is_some() {
+            return Err("Join the network first.".into());
+        }
+        let seed = self.desk.voting_seed(password)?;
+        let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
+        let r = self.runner.as_mut().ok_or("The node program is missing from this installation. Install BHRAM again.")?;
+        let done = r.vote(&seed, &owner, &self.settings);
+        self.http.disconnect();
+        self.votes_for = link::votes_for(&self.node_dir);
+        done
+    }
+
+    /// Everything that could make a payment harmful, checked here too and
+    /// not only in the window.
+    pub fn prepare(&mut self, act: &Act) -> Result<Preview, String> {
+        if matches!(act, Act::Bond { .. }) && !self.votes_here() {
+            return Err("This computer does not have your voting key yet. Set it up first, or your bond would earn nothing.".into());
+        }
+        self.desk.prepare(act)
     }
 
     pub fn save(&mut self, next: Settings) -> Result<(), String> {
@@ -250,6 +284,7 @@ impl Core {
         }
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
+            x.here = self.votes_here();
             x.min_bond = Micro(link::MIN_BOND);
             x.wait_ms = Some(e.length_ms.saturating_mul(link::UNBOND_EPOCHS));
             if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {

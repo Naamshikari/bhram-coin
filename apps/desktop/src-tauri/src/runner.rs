@@ -69,6 +69,18 @@ impl Runner {
         Ok(())
     }
 
+    /// Give the node this wallet's voting key and start it again.
+    pub fn vote(&mut self, seed: &str, owner: &str, s: &Settings) -> Result<(), String> {
+        self.stop();
+        self.retry();
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
+        let given = crate::link::prepare(&self.program, &self.dir, s)
+            .and_then(|()| crate::link::import_key(&self.program, &self.dir, seed, owner));
+        // With or without the key, the wallet needs its node back.
+        let started = self.start(s);
+        given.and(started)
+    }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
     }
@@ -216,6 +228,35 @@ mod tests {
         assert!(said.contains("größe"), "{said}");
         r.retry();
         assert!(r.keep(&s).is_ok());
+    }
+
+    #[test]
+    fn the_voting_key_travels_through_the_pipe_only() {
+        let d = tempfile::tempdir().unwrap();
+        let (seen, args) = (d.path().join("seen"), d.path().join("args"));
+        let mut r = runner(d.path(), &format!(
+            "if [ $1 = keys ]; then echo \"$@\" > {}; env >> {}; cat > {}; exit 0; fi\ncat >/dev/null",
+            args.display(), args.display(), seen.display()));
+        let seed = "ab".repeat(32);
+        r.vote(&seed, "bhr1me", &Settings::default()).unwrap();
+        assert!(r.alive());
+        r.stop();
+        assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), seed);
+        assert!(!std::fs::read_to_string(&args).unwrap().contains(&seed));
+        assert_eq!(crate::link::votes_for(&d.path().join("node")).as_deref(), Some("bhr1me"));
+        for f in std::fs::read_dir(d.path().join("node")).unwrap().flatten() {
+            assert!(!String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).contains(&seed));
+        }
+    }
+
+    #[test]
+    fn a_refused_voting_key_is_not_called_ready() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = runner(d.path(), "[ $1 = keys ] && { echo 'has another key' >&2; exit 1; }\ncat >/dev/null");
+        let e = r.vote("00", "bhr1me", &Settings::default()).unwrap_err();
+        assert!(e.contains("has another key"), "{e}");
+        assert!(r.alive(), "the wallet still has its node");
+        assert_eq!(crate::link::votes_for(&d.path().join("node")), None);
     }
 
     #[test]

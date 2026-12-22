@@ -1,7 +1,7 @@
 import { type Act, type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
 import { amount, fullDate, span } from "../format.ts";
-import { type Ctx, type Screen, amountField, button, dialog, facts, head, onEnter, problem } from "../ui.ts";
+import { type Ctx, type Screen, amountField, button, dialog, facts, field, head, onEnter, problem, say } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
 function amountDialog(title: string, lead: string, verb: string, act: (amount: string) => Act, note?: string): void {
@@ -80,6 +80,20 @@ export function validator(ctx: Ctx): Screen {
       p.el, h("div", { class: "actions" }, go)];
     });
   });
+  const setup = button("Set up this computer", "primary", () => dialog("Set up this computer", (close) => {
+    const p = problem(), pw = field("Password", { type: "password", autocomplete: "current-password" });
+    const sure = h("input", { type: "checkbox", id: "only" });
+    const go = button("Set up", "primary", async () => {
+      if (!sure.checked) throw new Error("Tick the box if this is true.");
+      await call("validator_key", { password: pw.input.value });
+      close(); say("This computer can vote now. Post a bond to begin.");
+    }, p, "Setting up");
+    const form = h("div", null, h("p", null, "The node on this computer gets a voting key made from your 24 words. It can vote, and it can lose the bond, but it cannot spend. The node restarts once."),
+      pw.el, h("div", { class: "tick" }, sure, h("label", { for: "only" }, "No other computer votes with this wallet.")),
+      p.el, h("div", { class: "actions" }, go));
+    onEnter(form, () => go);
+    return [form];
+  }));
   const leave = ask("Stop validating", () => ({ do: "unbond" }), "Stop", "You stop with the next round. The bond comes back after the waiting time.", bad);
   const days = (): string => {
     const ms = v().validator?.waitMs;
@@ -94,13 +108,15 @@ export function validator(ctx: Ctx): Screen {
       h("div", null, h("dt", null, "The risk"), h("dd", null, h("p", null, "If your validator approves two different versions of the same block, the network destroys the bond. This happens by accident when the same wallet runs on two computers. The rest of your balance is never touched."))),
       h("div", null, h("dt", null, "Being online"), h("dd", null, h("p", null, "Your computer must stay on, awake and connected. While it is off you earn nothing, and if a third of all validators are off, nobody's payments are approved."))),
       h("div", null, h("dt", null, "The reward"), h("dd", null, h("p", null, "Validators share 80% of each round's new coins and 40% of fees, by how many approvals they signed. On this test network the coins have no value.")))),
-    status, bad.el, h("div", { class: "actions" }, join, leave, button("Back", "quiet", () => ctx.go("earn")))),
+    status, bad.el, h("div", { class: "actions" }, setup, join, leave, button("Back", "quiet", () => ctx.go("earn")))),
     update(x) {
       const val = x.validator;
       text(wait, days());
-      show(join, val?.state === "no");
+      show(setup, val !== null && !val.here && val.state !== "leaving");
+      show(join, val?.state === "no" && val.here);
       show(leave, val?.state === "active" || val?.state === "joining");
       text(status, !val ? "The network's validator rules are not known yet. Wait until this computer is up to date."
+        : !val.here && (val.state === "active" || val.state === "joining") ? `You have a bond of ${amount(val.bond)} BHRAM, but this computer does not vote for it. Set it up only if no other computer does.`
         : val.state === "active" ? `You are a validator with a bond of ${amount(val.bond)} BHRAM.`
           : val.state === "joining" ? "Your bond is posted. You start with the next round."
             : val.state === "leaving" ? `Your bond of ${amount(val.bond)} BHRAM is returning${val.readyMs ? `, ready ${fullDate(val.readyMs)}` : ""}.` : "");
