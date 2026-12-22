@@ -103,9 +103,10 @@ struct Rules {
     blind: bool,        // members echo without looking into seals; whoever is paid checks the seal
     claims: bool,       // a claimed confirmation without a proof is written down as "held", not believed and not dropped
     payee_looks: bool,  // (with blind) the payee does check the newest seal he has
+    keep_books: bool,   // (with blind) an own older echo binds until a seal names the note as released
     promote: bool,      // tempting short cut: a payment seen alone at the close counts as spent
 }
-const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, promote: false };
+const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, keep_books: true, promote: false };
 const ONE: Rules = Rules { second_round: false, one_round: true, ..ALL };
 const FINAL: Rules = Rules { blind: true, claims: true, ..ALL };
 
@@ -119,27 +120,28 @@ fn votes(n: &Net, s: &S, l: usize, f: impl Fn(&M) -> bool) -> usize {
     n.bad + n.lists[l].iter().filter(|&&i| f(&s.m[i])).count()
 }
 // Is the first count for x or y in epoch e valid for somebody who installed `inst` seals?
-fn certified(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize) -> bool {
+fn certified(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize) -> bool { counted(n, s, r, z, e, inst, !r.blind) }
+fn counted(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize, look: bool) -> bool {
     if votes(n, s, e, |m| m.page[e].echo == z) < n.quorum(e) { return false; }
     if e == 0 { return true; }
     // One round: a seal that saw only this payment is as good as an empty one. If it saw the rival,
     // early echoes prove nothing about the older epoch and both lists must have signed.
     let held = r.one_round || r.claims;
-    let fits = |v: u8| r.blind || v == FREE || (held && v == if z == X { OX } else { OY });
+    let fits = |v: u8| !look || v == FREE || (held && v == if z == X { OX } else { OY });
     let both_lists = votes(n, s, e - 1, |m| m.page[e].echo == z) >= n.quorum(e - 1);
     if inst >= e { return fits(s.seal[e - 1]) || (held && s.seal[e - 1] >= OX && both_lists); }
     if inst > 0 && r.newest_seal && !fits(s.seal[inst - 1]) { return false; }
     !r.joint
-        || votes(n, s, e, |m| m.page[e].echo == z && !m.page[e].early) >= n.quorum(e)
+        || (!r.blind && votes(n, s, e, |m| m.page[e].echo == z && !m.page[e].early) >= n.quorum(e)) // a late echo looked into the seal
         || both_lists
 }
 fn certified_d(n: &Net, s: &S, e: usize) -> bool { votes(n, s, e, |m| m.page[e].echo_d) >= n.quorum(e) }
 fn is_final(n: &Net, s: &S, r: &Rules, z: u8, e: usize) -> bool {
     if !r.second_round { return (0..=e).any(|k| certified(n, s, r, z, e, k)); }
     votes(n, s, e, |m| m.page[e].conf == z) >= n.quorum(e) && (!r.blind || !r.payee_looks || e == 0 || {
-        // The payee knows the seal before this epoch, or only the one before that.
-        let fits = |v: u8| v == FREE || v == if z == X { OX } else { OY };
-        (e - 1..=e).any(|k| k == 0 || (s.seal[k - 1] != OPEN && fits(s.seal[k - 1])))
+        // The payee knows the seal before this epoch, or only the one before that. In the second case
+        // he needs the first count under both member lists.
+        (e - 1..=e).any(|k| (0..k).all(|j| s.seal[j] != OPEN) && counted(n, s, r, z, e, k, true))
     })
 }
 fn is_final_d(n: &Net, s: &S, e: usize) -> bool { votes(n, s, e, |m| m.page[e].conf_d) >= n.quorum(e) }
@@ -185,7 +187,8 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
             if member && me.page[e].echo == 0 {
                 let free = r.blind || base == FREE || (r.one_round && match base { OX => z == X, OY => z == Y, OXY => !r.frozen, _ => false });
                 let ok = (free || (early && !r.newest_seal))
-                    && (!r.own_books || (inst..e).all(|k| me.page[k].echo == 0 || me.page[k].echo == z));
+                    && (!r.own_books || (if r.blind && r.keep_books { 0 } else { inst }..e).all(|k| me.page[k].echo == 0 || me.page[k].echo == z
+                        || (k..inst).any(|j| s.seal[j] == FREE)));
                 if ok { put(format!("echoes {} in epoch {e}{}", name(z), if early { ", early" } else { "" }), &|m| { m.page[e].echo = z; m.page[e].early = early; }); }
             }
             for c in 0..=e {
@@ -388,6 +391,7 @@ fn main() {
             for (what, r) in [
                 ("the payee does not look into the seal", Rules { payee_looks: false, ..FINAL }),
                 ("own books of open epochs not checked", Rules { own_books: false, ..FINAL }),
+                ("own older echoes dropped once a seal is there, released or not", Rules { keep_books: false, ..FINAL }),
                 ("one list is enough while the old epoch is open", Rules { joint: false, ..FINAL }),
                 ("confirms after its own report", Rules { stop: false, ..FINAL }),
                 ("two epochs open behind the current one", Rules { one_open: false, ..FINAL }),
@@ -403,10 +407,15 @@ fn main() {
             let sec = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(30);
             let seven = Net { lists: [vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4]], bad: 2, class: vec![0; 5], child: true };
             walk("7 members, 2 crooked, payment on top", &seven, ALL, sec);
+            let plain = Net { child: false, lists: seven.lists.clone(), class: seven.class.clone(), bad: 2 };
+            walk("7 members, 2 crooked, round 2 protocol", &plain, FINAL, sec);
+            let turn = Net { lists: [vec![0, 1, 2, 3, 4], vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5, 0]], bad: 2, class: (0..6).collect(), child: false };
+            walk("7 members, 2 crooked, one replaced in every epoch, round 2 protocol", &turn, FINAL, sec);
             let moving = Net { lists: [vec![0, 1, 2, 3, 4], vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5, 0]], bad: 2, class: (0..6).collect(), child: true };
             walk("7 members, 2 crooked, one replaced in every epoch, payment on top", &moving, ALL, sec);
-            let over = Net { lists: [vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4]], bad: 3, class: vec![0; 5], child: false };
-            walk("8 members, 3 crooked (over one third, must fail)", &over, ALL, sec);
+            // 3 of 7: two counts of 5 may share only crooked members. (3 of 8 stops payments but cannot double them: 6 + 6 - 8 = 4.)
+            let over = Net { lists: [vec![0, 1, 2, 3], vec![0, 1, 2, 3], vec![0, 1, 2, 3]], bad: 3, class: vec![0; 4], child: false };
+            walk("7 members, 3 crooked (over one third, must fail)", &over, ALL, sec);
         }
     }
 }
