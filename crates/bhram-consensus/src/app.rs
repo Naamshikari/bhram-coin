@@ -25,6 +25,18 @@ pub trait Signer {
         pol_round: Option<u32>,
     ) -> Option<Vote>;
     fn sign_probe(&mut self, digest: &[u8; 32]) -> Option<HybridSig>;
+    /// The furthest height and round it was told of by `will_sign`, from a
+    /// place that no backup of the node's data contains (the key store, a
+    /// separate signer). `None` if it keeps no such record: the node is
+    /// safe without it, but notices an old disk later.
+    fn last_signed(&self) -> Option<(u64, u32)> {
+        None
+    }
+    /// Told before every new vote. `true` once it is recorded for good;
+    /// `false` if it cannot be: then there is no vote.
+    fn will_sign(&mut self, _height: u64, _round: u32) -> bool {
+        true
+    }
     /// This validator's lottery value for a block it leads.
     fn lottery(&mut self, message: &[u8; 32]) -> Option<LotteryProof>;
 }
