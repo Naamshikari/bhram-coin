@@ -62,7 +62,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
     s("rect", { class: "paper", x: 0, y: 0, width: 206, height: 112 }),
     place(plate(206, 112, to, 0.800, "live"), 0, 0, 206, 112),
     place(seal(to), 128, 25, 62, 62),
-    s("text", { x: 25, y: 68, class: "note-sum" }, amount(micro)));
+    s("text", { x: 25, y: 68, class: "note-sum", style: `font-size:${Math.min(36, 150 / amount(micro).length).toFixed(1)}px` }, amount(micro)));
   const picture = s("svg", { class: "passage-picture", viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" },
     s("path", { class: "way", d: `M${SEAL + 12} ${Y}H${W - SEAL - 12}` }), s("path", { class: "way gone", d: `M${SEAL + 12} ${Y}H${W - SEAL - 12}`, pathLength: 100 }),
     s("clipPath", { id: "gateway" }, clip),
@@ -96,7 +96,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
   };
   const words = (): void => {
     const n = voters.length, who = n === 1 ? "1 validator" : `${count(n)} validators`;
-    text(left, scene === "start" && all.length ? "" : handed ? `Signed by you. ${people(handed)} ${handed === 1 ? "has" : "have"} it` : "Signed by you");
+    text(left, scene === "start" && all.length ? "" : handed ? `Signed by you\n${people(handed)} ${handed === 1 ? "has" : "have"} it` : "Signed by you");
     const of = even() ? `${count(signed.size)} of ${count(n)} signed` : `${Math.floor((weight(signed.values()) / (total() || 1)) * 100)}% of the vote signed`;
     text(mid, state === "refused" ? "Refused"
       : scene === "open" || scene === "final" ? (signed.size ? `${of}, more than two thirds of the vote` : n ? "More than two thirds of the vote agreed" : "Approved")

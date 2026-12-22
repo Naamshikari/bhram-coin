@@ -16,15 +16,16 @@ export function door(): { el: HTMLElement; set(v: SafeView | null): void; stop()
   let marks = "", spokes = "", bolts = "";
   for (let i = 0; i < 288; i++) marks += `M${at(186, i / 288)}L${at(i % 12 === 0 ? 170 : i % 6 === 0 ? 176 : 181, i / 288)}`;
   for (let i = 0; i < 6; i++) {
-    const t = i / 6, w = 0.012;
-    spokes += `M${at(22, t - 0.060)}L${at(92, t - w)}L${at(92, t + w)}L${at(22, t + 0.060)}Z`;
+    // A spoke swells at the hub and ends in a grip outside the rim.
+    const t = i / 6;
+    spokes += `M${at(20, t - 0.050)}Q${at(40, t - 0.014)} ${at(80, t - 0.009)}L${at(98, t - 0.007)}L${at(101, t - 0.011)}L${at(104, t - 0.010)}L${at(105, t)}L${at(104, t + 0.010)}L${at(101, t + 0.011)}L${at(98, t + 0.007)}L${at(80, t + 0.009)}Q${at(40, t + 0.014)} ${at(20, t + 0.050)}Z`;
   }
-  for (let i = 0; i < 12; i++) { const [x, y] = at(119, (i + 0.500) / 12).split(" ").map(Number) as [number, number]; bolts += `M${x + 5} ${y}a5 5 0 1 0 -10 0a5 5 0 1 0 10 0Z`; }
+  for (let i = 0; i < 12; i++) { const [x, y] = at(117, (i + 0.500) / 12).split(" ").map(Number) as [number, number]; bolts += `M${x + 5} ${y}a5 5 0 1 0 -10 0a5 5 0 1 0 10 0Z`; }
   const arcs = s("g"), hours = s("g", { class: "hours" }, ...[6, 12, 18, 24].map((n) => {
     const [x, y] = at(158, n / 24).split(" ").map(Number) as [number, number];
     return s("text", { x, y: y + 5, "text-anchor": "middle" }, String(n));
   }));
-  const wheel = s("g", { class: "wheel" }, s("path", { class: "cast", d: spokes }), s("circle", { class: "rim", r: 92 }), s("circle", { class: "rim", r: 84 }),
+  const wheel = s("g", { class: "wheel" }, s("circle", { class: "felly", r: 86 }), s("circle", { class: "rim", r: 90 }), s("circle", { class: "rim", r: 82 }), s("path", { class: "cast", d: spokes }),
     s("circle", { class: "hub", r: 24 }), s("circle", { class: "rim", r: 24 }), s("circle", { class: "enamel", r: 15 }), s("circle", { class: "rim", r: 15 }));
   const svg = s("svg", { viewBox: "-202 -202 404 404", role: "img", "aria-label": "Hours until coins leave" },
     s("circle", { class: "leaf", r: 200 }), s("circle", { class: "rim bold", r: 200 }), s("circle", { class: "rim", r: 188 }),

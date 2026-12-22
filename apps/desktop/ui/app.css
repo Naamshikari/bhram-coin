@@ -288,11 +288,11 @@ nav button[aria-current] .emblem .line{stroke:var(--light)}
 .dial{text-align:center}
 .dial-plate{position:relative}
 .dial-face{display:block;width:100%;height:auto;overflow:visible}
-.dial-plate img{position:absolute;left:9%;top:9%;width:82%;height:82%;border-radius:50%}
+.dial-plate img{position:absolute;left:7%;top:7%;width:86%;height:86%;border-radius:50%}
 .dial-face line{stroke:#5d4a34;stroke-width:1.500;transition:stroke .35s var(--ease)}
 .dial-face .on{stroke:var(--light)}
 .dial-face[data-state=failed] line,.dial-face[data-state=alone] line,.dial-face[data-state=nonet] line{stroke:#7a3431}
-.glint{position:absolute;inset:8.600%;border-radius:50%;opacity:0;pointer-events:none;
+.glint{position:absolute;inset:6.600%;border-radius:50%;opacity:0;pointer-events:none;
   background:conic-gradient(from 0deg,transparent 0 68%,rgba(255,238,200,.95) 94%,transparent 100%);
   -webkit-mask:radial-gradient(closest-side,transparent 92.500%,#000 94.500%);mask:radial-gradient(closest-side,transparent 92.500%,#000 94.500%)}
 .struck .glint{animation:round 1.500s cubic-bezier(.3,0,.4,1)}
@@ -343,11 +343,12 @@ nav button[aria-current] .emblem .line{stroke:var(--light)}
 .passage-picture{display:block;width:100%;height:auto;overflow:visible}
 .passage-words{display:grid;grid-template-columns:200px 1fr 200px;gap:20px;color:var(--soft);font-size:14.500px;margin-top:18px;text-align:center;min-height:46px}
 .passage-words p{text-wrap:balance}
+.passage-words p:first-child{white-space:pre-line}
 .passage-words p:nth-child(2){color:var(--ink);font-weight:600;font-size:17px;font-variant-numeric:lining-nums tabular-nums}
 .way{fill:none;stroke:var(--shade);stroke-width:1;stroke-dasharray:1 7}
 .way.gone{stroke:var(--metal);stroke-dasharray:0 100;transition:stroke-dasharray .6s var(--ease)}
 .lintel{fill:#0d0906;stroke:var(--metal);stroke-width:1}
-.beam-fill{fill:url(#bar);transform:scaleX(0);transition:transform .25s var(--ease)}
+.beam-fill{fill:#e6ca96;transform:scaleX(0);transition:transform .25s var(--ease)}
 .notch{fill:none;stroke:#c93b3d;stroke-width:2}
 .stone{fill:#0d0906;stroke:var(--metal-2);stroke-width:.9}
 .groove,.flute{fill:none;stroke:#6b5236;stroke-width:.7}
@@ -358,7 +359,7 @@ nav button[aria-current] .emblem .line{stroke:var(--light)}
 .half{transition:transform .6s cubic-bezier(.5,0,.2,1)}
 [data-scene=open] .up,[data-scene=final] .up{transform:translateY(-74px)}
 [data-scene=open] .down,[data-scene=final] .down{transform:translateY(74px)}
-.home-seal circle,.far-seal circle{fill:#000}
+.home-seal>circle,.far-seal>circle{fill:#000}
 .far-seal .seal{opacity:.42;transition:opacity .5s .5s var(--ease)}
 [data-scene=final] .far-seal .seal{opacity:1}
 .note-move{transform:translate(-6px,130px) scale(.86);opacity:0;transition:transform .45s var(--ease),opacity .2s}
@@ -366,7 +367,7 @@ nav button[aria-current] .emblem .line{stroke:var(--light)}
 .note-sum{font:850 36px Mona;font-stretch:125%;letter-spacing:-.04em;fill:var(--ink)}
 [data-scene=signed] .note-move,[data-scene=proving] .note-move{transform:translate(96px,130px);opacity:1}
 [data-scene=handed] .note-move,[data-scene=block] .note-move,[data-scene=again] .note-move,[data-scene=open] .note-move{transform:translate(200px,130px);opacity:1}
-[data-scene=final] .note-move{transform:translate(764px,130px);opacity:1;transition:transform .85s .1s cubic-bezier(.5,0,.2,1)}
+[data-scene=final] .note-move{transform:translate(779px,130px);opacity:1;transition:transform .85s .1s cubic-bezier(.5,0,.2,1)}
 [data-scene=handed] .way.gone,[data-scene=block] .way.gone,[data-scene=again] .way.gone{stroke-dasharray:14 100}
 [data-scene=open] .way.gone{stroke-dasharray:50 100}
 [data-scene=final] .way.gone{stroke-dasharray:100 0}
@@ -426,6 +427,7 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px))}
 .handover{margin:2px 0 20px}
 .handover svg{display:block;width:100%;height:auto;overflow:visible}
 .handover .unknown{fill:#000;stroke:var(--shade);stroke-dasharray:3 6}
+.handover .spot:has(.seal) .unknown{stroke:none}
 .handover .arrive{animation:strike .5s var(--ease);transform-origin:78px 78px}
 .carry{transform:translate(70px,50px);transition:transform .8s cubic-bezier(.5,0,.2,1)}
 [data-stage=ready] .carry{transform:translate(118px,50px)}
@@ -436,6 +438,7 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px))}
 /* ---- the vault ---- */
 .vault{align-items:start}
 .vault>div:first-child{padding-top:34px}
+.vault .locks{margin-top:28px;border-top:1px solid var(--line)}
 .vault .balance{font-size:clamp(40px,5.200vw,70px)}
 .door{text-align:center}
 .door svg{display:block;width:100%;height:auto}
@@ -444,6 +447,7 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px))}
 .door .band{fill:none;stroke:url(#gold);stroke-width:.55;opacity:.9}
 .door .well{fill:#070504}
 .door .bolts{fill:url(#patina);stroke:var(--metal);stroke-width:.8}
+.door .felly{fill:none;stroke:url(#patina);stroke-width:8}
 .door .hub{fill:#0d0906}
 .door .enamel{fill:url(#enamel)}
 .door .wheel .cast{stroke:var(--metal);stroke-width:.9}

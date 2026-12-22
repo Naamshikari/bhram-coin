@@ -95,7 +95,7 @@ export function medal(name: string): SVGElement {
     s("path", { class: "ground", d: ground }), s("path", { class: "mill", d: mill }),
     s("path", { class: "band", d: ringBand(0, 48.500, 54.500, 40, 3) }),
     ...[59, 55.200, 47.800, 40.500].map((r, i) => s("circle", { class: i ? "rim" : "rim bold", r })),
-    s("g", { transform: `${d.turn ? `rotate(${d.turn}) ` : ""}scale(2.550) translate(-12 -12)` },
+    s("g", { transform: `${d.turn ? `rotate(${d.turn}) ` : ""}scale(2.850) translate(-12 -12)` },
       s("path", { class: "cast", "fill-rule": "evenodd", d: d.body }), s("path", { class: "line", d: d.line }), s("path", { class: "fine", d: d.fine })));
 }
 

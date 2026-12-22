@@ -32,10 +32,11 @@ export function sky(): { el: HTMLElement; set(n: NodeView): void; stop(): void }
       const [x, y] = spot(i, n);
       let q = held.get(p);
       if (!q) {
-        q = { line: s("path", { class: "link", pathLength: 1 }), star: s("g", { class: "star" }, s("path", { class: "gem", d: "M0 -13 9 0 0 13 -9 0Z" }), s("path", { class: "facet", d: "M0 -13V13M-9 0H9" }), named ? s("text", { y: y > 0 ? 30 : -21, "text-anchor": "middle" }, p.slice(0, 6)) : null) };
+        q = { line: s("path", { class: "link", pathLength: 1 }), star: s("g", { class: "star" }, s("path", { class: "gem", d: "M0 -13 9 0 0 13 -9 0Z" }), s("path", { class: "facet", d: "M0 -13V13M-9 0H9" }), named ? s("text", { "text-anchor": "middle" }, p.slice(0, 6)) : null) };
         held.set(p, q); lines.append(q.line); stars.append(q.star);
       }
       q.line.setAttribute("d", `M${x.toFixed(1)} ${y.toFixed(1)}L0 0`);
+      q.star.querySelector("text")?.setAttribute("y", y > 0 ? "30" : "-21");
       q.star.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
     });
     svg.setAttribute("aria-label", `Connected to ${n} computers`);

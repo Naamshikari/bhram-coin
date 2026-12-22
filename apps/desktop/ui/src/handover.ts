@@ -29,7 +29,7 @@ export function handover(side: "give" | "receive", mine: string): { el: HTMLElem
       if (sum && sum !== drawn) {
         drawn = sum;
         note.replaceChildren(s("rect", { class: "paper", width: 176, height: 96 }), place(plate(176, 96, sum + known, 0.800, "live"), 0, 0, 176, 96),
-          place(seal(side === "give" ? mine : known), 110, 21, 54, 54), s("text", { x: 20, y: 59, class: "note-sum" }, amount(sum)));
+          place(seal(side === "give" ? mine : known), 110, 21, 54, 54), s("text", { x: 20, y: 59, class: "note-sum", style: `font-size:${Math.min(34, 130 / amount(sum).length).toFixed(1)}px` }, amount(sum)));
       }
       void el.getBoundingClientRect();
       el.dataset["stage"] = stage;
