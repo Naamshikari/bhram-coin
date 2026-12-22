@@ -142,7 +142,7 @@ pub enum BuildError {
     /// A wire that is read but made nowhere, or the like. A mistake here,
     /// never caused by input.
     Program(&'static str),
-    /// Rejection sampling ran past two digests. One proof in about 2^34.
+    /// Rejection sampling ran past two digests. Fewer than one proof in 2^30.
     Unlucky,
 }
 

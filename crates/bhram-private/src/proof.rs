@@ -36,8 +36,8 @@ pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 pub type RawProof = p3_uni_stark::Proof<Config>;
 
 /// FRI rate is 2^-LOG_BLOWUP.
-pub const LOG_BLOWUP: usize = 6;
-pub const QUERIES: usize = 30;
+pub const LOG_BLOWUP: usize = 5;
+pub const QUERIES: usize = 36;
 /// Proof-of-work bits before the queries, before the challenge that
 /// batches all openings, and before each folding challenge. The last two
 /// cost the prover almost nothing and carry the proof over 100 bits even
@@ -50,7 +50,7 @@ pub const LOG_DEGREE: usize = LOG_ROWS + 1;
 const RANDOM_CODEWORDS: usize = 5;
 
 /// Hard limit, checked before anything is parsed.
-pub const MAX_PROOF_BYTES: usize = 150 * 1024;
+pub const MAX_PROOF_BYTES: usize = 170 * 1024;
 
 pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
     FriParameters {

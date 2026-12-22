@@ -91,8 +91,8 @@ pub enum FoldError {
     BadProof,
     /// A raw pool proof given to the compactor is not valid.
     BadRawProof(usize),
-    /// The circuit cannot follow this proof's transcript. By design once
-    /// in about 2^29; it keeps its raw proof.
+    /// The circuit cannot follow this proof's transcript. By design, for
+    /// fewer than one proof in 2^30; that one keeps its raw proof.
     Unlucky(usize),
     /// A mistake in this crate.
     Internal,

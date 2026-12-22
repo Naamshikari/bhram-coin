@@ -276,28 +276,24 @@ impl PoolProof {
 }
 
 /// The top levels of a tree are checked once, not once per query.
-const LOG_TOPS: usize = 2;
-const TOPS: usize = 1 << LOG_TOPS;
+const LOG_TOPS: usize = 4;
 
 struct Paths {
     /// From each leaf up to its top node.
     siblings: Vec<Vec<Digest>>,
-    tops: [Digest; TOPS],
+    /// `[l][i]`: node i, l levels above the lowest shared level. Branches
+    /// that no query enters are not in a proof.
+    tops: Vec<Vec<Option<Digest>>>,
 }
 
 /// Merkle paths from the shared form: at each level, from the left, the
 /// siblings that are not computed from other leaves.
-///
-/// Fails if all queries fell into one half of the tree, once in 2^29.
-fn full_paths(
-    leaves: &[(usize, Digest)],
-    pruned: &[Digest],
-    height: usize,
-) -> Result<Paths, BuildError> {
+fn full_paths(leaves: &[(usize, Digest)], pruned: &[Digest], height: usize) -> Paths {
     let mut nodes: BTreeMap<usize, Digest> = leaves.iter().copied().collect();
     let mut pruned = pruned.iter();
-    let mut paths = vec![Vec::with_capacity(height); leaves.len()];
-    let height = height - LOG_TOPS;
+    let low = height - LOG_TOPS;
+    let mut siblings = vec![Vec::with_capacity(low); leaves.len()];
+    let mut tops = vec![];
     for level in 0..height {
         let mut parents = BTreeMap::new();
         let known: Vec<usize> = nodes.keys().copied().collect();
@@ -313,25 +309,24 @@ fn full_paths(
             let up = crate::blake::compress(&crate::blake::IV8, &block, crate::blake::NODE_TAIL);
             parents.insert(i / 2, up);
         }
-        for ((leaf, _), path) in leaves.iter().zip(&mut paths) {
-            path.push(nodes.get(&(leaf >> level ^ 1)).copied().unwrap_or_default());
+        if level < low {
+            for ((leaf, _), path) in leaves.iter().zip(&mut siblings) {
+                path.push(nodes.get(&(leaf >> level ^ 1)).copied().unwrap_or_default());
+            }
+        } else {
+            tops.push((0..1 << (height - level)).map(|i| nodes.get(&i).copied()).collect());
         }
         nodes = parents;
     }
-    let mut tops = [[0; 8]; TOPS];
-    for i in 0..TOPS {
-        if !nodes.contains_key(&i) {
-            if !nodes.contains_key(&(i ^ 1)) {
-                return Err(BuildError::Unlucky);
-            }
-            nodes.insert(i, pruned.next().copied().unwrap_or_default());
-        }
-        tops[i] = nodes.get(&i).copied().unwrap_or_default();
-    }
-    Ok(Paths { siblings: paths, tops })
+    Paths { siblings, tops }
 }
 
 /// Check that all leaves are where `bits` say, under one root.
+///
+/// Every node of the top levels is hashed once. A pair of children has a
+/// flag, 1 if a query enters it. Only then must their hash be the parent
+/// and the parent's own pair be flagged; and a query can only take a
+/// flagged node.
 fn open(
     b: &mut Builder,
     leaves: &[Vec<Word>],
@@ -340,21 +335,59 @@ fn open(
     paths: &Paths,
     root: &[Word; 8],
 ) {
-    let tops: [[Word; 8]; TOPS] = paths.tops.map(|d| b.digest(&d));
-    let joined = |l: &[Word; 8], r: &[Word; 8]| [*l, *r].concat();
-    let left = b.hash(&joined(&tops[0], &tops[1]));
-    let right = b.hash(&joined(&tops[2], &tops[3]));
-    b.hash_to(&joined(&left, &right), root);
-    let tops = tops.map(|t| b.digest_numbers(&t));
+    let (zero, x) = (b.fixed(F::ZERO), b.x());
+    // Digests are four coefficients per number, so the fifth is free.
+    let x4 = b.power_of_2(x, 2);
+    let mut lowest = vec![];
+    let mut parents: Vec<[Num; 4]> = vec![b.digest_numbers(root)];
+    let mut parent_flags: Option<Vec<Num>> = None;
+    for level in paths.tops.iter().rev() {
+        let mut flags = vec![];
+        let mut numbers = vec![];
+        for (p, pair) in level.chunks(2).enumerate() {
+            let known = pair.iter().all(Option::is_some);
+            let flag = b.num(E::from_bool(known));
+            let words: Vec<[Word; 8]> =
+                pair.iter().map(|d| b.digest(&d.unwrap_or_default())).collect();
+            let up = b.hash(&words.concat());
+            let up = b.digest_numbers(&up);
+            for (u, parent) in up.iter().zip(&parents[p]) {
+                let d = b.sub(*u, *parent);
+                let c = [F::ONE, F::ZERO, F::ZERO, F::ZERO, F::ZERO];
+                b.gate_into([Some(flag), Some(d), None], c, zero);
+            }
+            if let Some(above) = &parent_flags {
+                // flag (1 - flag of the pair the parent is in) = 0
+                let c = [F::NEG_ONE, F::ONE, F::ZERO, F::ZERO, F::ZERO];
+                b.gate_into([Some(flag), Some(above[p / 2]), None], c, zero);
+            }
+            flags.push(flag);
+            numbers.extend(words.iter().map(|w| b.digest_numbers(w)));
+        }
+        lowest = numbers
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, flags[i / 2]))
+            .collect();
+        parents = numbers;
+        parent_flags = Some(flags);
+    }
+    let marked: Vec<[Num; 4]> = lowest
+        .into_iter()
+        .map(|(n, flag)| [b.mul_add(flag, x4, n[0]), n[1], n[2], n[3]])
+        .collect();
     for (i, leaf) in leaves.iter().enumerate() {
-        let mut row = tops.to_vec();
+        let mut row = marked.clone();
         for bit in top_bits[i] {
             row = row
                 .chunks(2)
                 .map(|c| core::array::from_fn(|k| b.select(*bit, c[0][k], c[1][k])))
                 .collect();
         }
-        let top = b.digest_of_numbers(&row[0]);
+        let mut top = row[0];
+        // A digest has no fifth coefficient: this fails without the flag.
+        top[0] = b.sub(top[0], x4);
+        let top = b.digest_of_numbers(&top);
         b.open_path(leaf, bits[i], &paths.siblings[i], &top);
     }
 }
@@ -780,7 +813,7 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (*i, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &opened.pruned, LOG_TOP)?;
+        let paths = full_paths(&known, &opened.pruned, LOG_TOP);
         let bits: Vec<_> = queries.iter().map(|q| &q.0[..LOG_TOP - LOG_TOPS]).collect();
         let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
         open(b, &leaves, &bits, &top, &paths, root);
@@ -889,7 +922,7 @@ pub fn verify(
             .zip(&leaves)
             .map(|(i, l)| (i >> done, leaf_digest(l, b)))
             .collect();
-        let paths = full_paths(&known, &round.pruned, LOG_TOP - done)?;
+        let paths = full_paths(&known, &round.pruned, LOG_TOP - done);
         let bits: Vec<_> = queries.iter().map(|q| &q.0[done..LOG_TOP - LOG_TOPS]).collect();
         let top: Vec<_> = queries.iter().map(|q| &q.1[LOG_TOP - LOG_TOPS..LOG_TOP]).collect();
         open(b, &leaves, &bits, &top, &paths, root);
