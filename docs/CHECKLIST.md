@@ -44,7 +44,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 38 | First coin without a faucet: the paper's rule (named starting keys, no bond below 100,000 minted, ends by itself at 1,000,000) | ledger | open | |
 | 39 | Old code removed from the PC after his yes on the list | coordinator | open | |
 | 40 | Lottery randomness safe against quantum computers (hash-chain reveals in place of the Ristretto VRF) | core, ledger | open | |
-| 41 | Emergency lock if Ed25519 and ML-DSA both break | core, ledger | open | needs owner's yes |
+| 41 | Emergency lock (canary proof of both breaks, or 2/3 validator vote with 24 h notice): only the backup key signs | core, ledger | open | owner said yes 22 Dec |
 | 42 | Recovery wait, takeover and cancel in the ledger; private and offline notes of a recovered wallet | ledger, private, offline | building | |
 
 ## Website rule
@@ -52,3 +52,4 @@ The site describes the finished product in full: no "not built yet", "demo", "te
 
 ## Order of work (owner, 22 Dec)
 Build first at normal effort. The deepest effort is kept for: reading the whole system for faults and loopholes, and the next round of invention. Reviewers never review their own work, and a finding counts only with a running example.
+Agreed 22 Dec: a small design check at the deepest effort in the middle (private proof, both inventions, consensus), then six attack teams at the end (forge coins, steal, stop the network, break privacy, cheat offline, break the language), fixes, the same attacks again, then the invention round.
