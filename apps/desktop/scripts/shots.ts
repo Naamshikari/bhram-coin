@@ -33,10 +33,16 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["30-receive", O, nav("Receive")], ["31-history", O, nav("History")],
   ["40-earn", O, nav("Earn")], ["41-validator", O, async (p) => { await nav("Earn")(p); await btn(p, "Learn more"); }],
   ["42-bond", O, async (p) => { await nav("Earn")(p); await btn(p, "Learn more"); await btn(p, "Post a bond"); }],
+  ["43-stake-review", O, async (p) => { await nav("Earn")(p); await btn(p, "Stake"); await p.getByLabel("Amount").fill("250"); await btn(p, "Review"); await p.getByText("Left to spend after").waitFor(); }],
+  ["17-pending-details", O, async (p) => { await p.locator(".pay.pending").click(); }],
   ["50-node", O, nav("Node")], ["51-node-syncing", `${O}&node=syncing`, nav("Node")], ["52-node-alone", "wallet=open&node=alone&net=none", nav("Node")],
   ["60-advanced", O, nav("Advanced")], ["70-settings", O, nav("Settings")],
+  ["73-settings-tor", O, async (p) => { await nav("Settings")(p); await p.getByLabel("Connection").selectOption("tor"); await p.getByLabel("Node to ask").waitFor(); }],
+  ["74-settings-end", O, async (p) => { await nav("Settings")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
+  ["53-node-end", O, async (p) => { await nav("Node")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
+  ["18-home-stalled", `${O}&node=stalled`],
   ["71-reveal", O, async (p) => { await nav("Settings")(p); await btn(p, "Show"); await p.getByLabel("Password", { exact: true }).fill("x"); await btn(p, "Show words"); await p.getByText("two minutes").waitFor(); }],
-  ["72-split", O, async (p) => { await nav("Settings")(p); await btn(p, "Make parts"); }],
+  ["72-split", O, async (p) => { await nav("Settings")(p); await btn(p, "Make parts"); await p.locator("dialog").getByLabel("Password").fill("x"); await p.locator("dialog").getByRole("button", { name: "Make parts" }).click(); await p.getByText("Part 1").waitFor(); }],
 ];
 const SIZES: [string, number, number][] = [["1400x900", 1400, 900], ["1000x700", 1000, 700]];
 if (process.argv.includes("--small")) SIZES.push(["500x350-at-200", 500, 350]);
