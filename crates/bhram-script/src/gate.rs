@@ -95,7 +95,10 @@ pub fn check_spends(
         // emergency lock (ledger).
         return if heir(&owner) != owner {
             Err(GateError::NotSigned)
-        } else if notes.iter().all(|n| heir(&n.owner) == owner && n.lock.is_none()) {
+        } else if notes
+            .iter()
+            .all(|n| heir(&n.owner) == owner && n.lock.is_none())
+        {
             Ok(())
         } else {
             Err(GateError::WrongUnlock)

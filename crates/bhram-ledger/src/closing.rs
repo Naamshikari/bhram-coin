@@ -50,6 +50,7 @@ impl Ledger {
 
         self.choose_validators(record.blocks)?;
         self.signed.clear();
+        self.emergency.votes.clear();
         self.answered = Table::new();
         self.audit()?;
         Ok(summary)
