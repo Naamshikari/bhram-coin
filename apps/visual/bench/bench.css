@@ -1,0 +1,4 @@
+@font-face { font-family: Mona; src: url("../fonts/mona-sans.woff2") format("woff2"); font-weight: 200 900; font-stretch: 75% 125%; }
+* { margin: 0; box-sizing: border-box; } body { background: #000; color: #f2eee6; font: 400 18px/1.55 Mona; overflow: hidden; height: 100vh; }
+canvas { position: absolute; inset: 0; width: 100vw; height: 100vh; }
+#over { position: absolute; inset: 0; }

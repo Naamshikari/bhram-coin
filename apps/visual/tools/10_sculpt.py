@@ -98,12 +98,14 @@ wings = poly((500,460),(440,410),(330,500),(230,640),(200,740),(260,760),(360,70
 medals = [(533,375,97,9),(322,337,38,9),(1272,338,39,9),(100,810,63,16),(1503,812,63,16),(380,945,124,8),(347,1128,55,9),(1250,1127,62,9),(1347,815,58,7),(487,1300,123,22),(1105,1300,125,22),(647,1355,42,10),(942,1357,42,10),(370,625,52,8)]
 
 H = np.zeros((S, S), np.float32)
-H += 24 * (step(754, 763, r) - step(783, 790, r))            # the rim
-H += 5 * (step(683, 688, r) - step(693, 699, r))             # thin rings
-H += 5 * (step(604, 609, r) - step(616, 622, r))
-H -= 4 * (step(618, 626, r) - step(676, 684, r))             # bed of the enamel
-H -= 5 * (1 - step(596, 606, r))                             # field, slightly hollow
-H -= 7 * np.clip(1 - (r / 606) ** 2, 0, 1)
+rings = 5 * (step(683, 688, r) - step(693, 699, r)) + 5 * (step(604, 609, r) - step(616, 622, r)) \
+    - 4 * (step(618, 626, r) - step(676, 684, r))            # thin rings and the bed of the enamel
+cover = np.maximum(up(np.maximum(hood, robe), 1.2), 0)
+for x, y, R, h in medals:
+    cover = np.maximum(cover, 1 - step(R - 3, R + 5, np.hypot(xx - x, yy - y)))
+H -= 7 * np.clip(1 - (r / 606) ** 2, 0, 1)                   # field, slightly hollow
+H += (rings - 5 * (1 - step(596, 606, r))) * (1 - np.clip(cover, 0, 1))
+H += 15 * (step(754, 763, r) - step(783, 790, r))            # the rim
 bump = np.zeros((S, S), np.float32)
 def over(top):                                               # the higher form hides the lower
     global bump
@@ -115,22 +117,40 @@ for x, y, R, h in medals:
 over(9 * up(poly((1062,236),(955,443),(1170,443)), .9))
 over(8 * up(poly((1255,842),(1158,1010),(1352,1010)), .9))
 body = puff(robe); body /= body.max()
-over(up(7 * (robe > 0) + 25 * body, 1.5))
+over(up(7 * (robe > 0), 1.5) + 25 * up(body, 3))
 hd = puff(hood); hd /= hd.max()
-over(up(16 * (hood > 0) + 30 * hd, 1.5))
+over(up(16 * (hood > 0), 1.5) + 30 * up(hd, 3))
 for m, h in ((handl, 26), (handr, 30)):
-    k = puff(m); over(up(8 * (m > 0) + (h - 8) * k / k.max(), 1.2))
+    k = puff(m); over(up(8 * (m > 0), 1.2) + (h - 8) * up(k / k.max(), 2))
 k = puff(shaft); over(up(10 * (shaft > 0) + 14 * k / k.max(), 1.0))
 k = puff(fork); over(up(8 * (fork > 0) + 13 * k / k.max(), .9))
 f = puff(face); f /= f.max()
-bump = bump * (1 - up(face, 1.6)) + up(face, 1.6) * (12 - 34 * up(f, 1.5))   # empty hood
+deep = 1 - step(400, 545, yy)                                # the hood is empty; the chest closes it below
+well = up(face, 1.6) * (.35 + .65 * deep)
+bump = bump * (1 - well) + well * (14 - 38 * up(f, 3) * deep)
 plate = up(poly((658,1470),(934,1470),(934,1552),(658,1552)), .8)
 bump = bump * (1 - plate) + 20 * plate
 H += bump
 inside = 1 - step(764, 772, r)
-total = H + detail * .40 * inside * (1 - .75 * up(face, 3) * (yy < 445))
-total = G(total, .7)
+total = H + detail * .40 * inside * (1 - .9 * up(face, 3) * (1 - step(390, 440, yy)))
+total = G(total, .7).astype(np.float32)
 np.save(out / "height.npy", total)
-np.save(out / "coh.npy", coh)
-cv2.imwrite(str(out / "base.png"), (base * 255).astype(np.uint8))
-cv2.imwrite(str(out / "enamel.png"), (enamel * 255).astype(np.uint8))
+
+# --- what the visual module loads -----------------------------------------
+# Grey pictures only, one value per tile, because colour is stored coarser.
+n = lambda ax: cv2.Scharr(total, cv2.CV_32F, *ax) / 32
+nx, ny = -n((1, 0)), n((0, 1))                               # y up
+ln = np.sqrt(nx * nx + ny * ny + 1)
+hp = total - G(total, 14)
+cavity = np.clip(.5 + hp / 16, 0, 1)                          # high places are polished by hands
+tone = np.clip(base / (G(base, 60) * .55 + .24), 0, 1.6) / 1.6
+patina = np.clip(.62 * tone + .5 * cavity - .12, 0, 1)
+patina *= 1 - .96 * up(face, 2) * (1 - step(425, 560, yy))
+patina = patina * inside + (1 - inside) * .66
+lo, hi = -36.0, 60.0
+assert total[r < 780].min() > lo and total.max() < hi, (total.min(), total.max())
+tiles = lambda size, *a: np.vstack([cv2.resize(t.astype(np.float32), (size, size), interpolation=cv2.INTER_AREA) for t in a])
+save = lambda name, a, k: cv2.imwrite(str(out / name), np.round(np.clip(a, 0, 1) * 255).astype(np.uint8), [cv2.IMWRITE_WEBP_QUALITY, k])
+for size, name in ((1360, "relief-l"), (800, "relief-s")):
+    save(f"{name}.webp", tiles(size, nx / ln * .5 + .5, ny / ln * .5 + .5), 88)
+save("matter.webp", tiles(720, (total - lo) / (hi - lo), patina, enamel), 86)
