@@ -216,11 +216,18 @@ api! {
         pub id: String,
         pub amount: Micro,
         pub ready_epoch: Option<u64>,
-        /// Estimate; the chain counts epochs, not hours.
+        /// Not before this time, and not before that epoch opened.
         pub ready_ms: Option<u64>,
         /// Stakes only: this epoch's question, with the answer built
         /// from this node's stored history, ready to be signed.
         pub duty: Option<Duty>,
+        /// Bonds only: the leader chain registered for this validator.
+        /// Adding to the bond must repeat it.
+        pub chain: Option<BondChain>,
+    }
+    pub struct BondChain {
+        pub number: u32,
+        pub first_height: u64,
     }
     pub struct Duty {
         pub epoch: u64,
@@ -432,7 +439,7 @@ pub fn typescript() -> String {
     emit!(
         TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
-        PositionKind, Position, Duty, Positions, NoteProof, ModuleProof, BlockProof,
+        PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, ErrorBody, ErrorInfo,

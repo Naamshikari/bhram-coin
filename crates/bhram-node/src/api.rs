@@ -413,16 +413,17 @@ impl Api for NodeApi {
                     .map(hex::encode),
             });
             positions.push(Position {
-                kind: if st.ready_epoch.is_some() {
+                kind: if st.ready.is_some() {
                     PositionKind::Unbonding
                 } else {
                     PositionKind::Stake
                 },
                 id: st.id.to_string(),
                 amount: Micro(st.amount),
-                ready_epoch: st.ready_epoch,
-                ready_ms: st.ready_epoch.map(when),
+                ready_epoch: st.ready.map(|r| r.0),
+                ready_ms: st.ready.map(|(epoch, ms)| when(epoch).max(ms)),
                 duty,
+                chain: None,
             });
         }
         for v in l.validator_info().into_iter().filter(|v| v.owner == a.0) {
@@ -434,16 +435,21 @@ impl Api for NodeApi {
                     ready_epoch: None,
                     ready_ms: None,
                     duty: None,
+                    chain: Some(BondChain {
+                        number: v.chain.number,
+                        first_height: v.chain.first_height,
+                    }),
                 });
             }
-            for (id, amount, ready) in v.unbonding {
+            for r in v.unbonding {
                 positions.push(Position {
                     kind: PositionKind::Unbonding,
-                    id: id.to_string(),
-                    amount: Micro(amount),
-                    ready_epoch: Some(ready),
-                    ready_ms: Some(when(ready)),
+                    id: r.id.to_string(),
+                    amount: Micro(r.amount),
+                    ready_epoch: Some(r.ready_epoch),
+                    ready_ms: Some(when(r.ready_epoch).max(r.ready_ms)),
                     duty: None,
+                    chain: None,
                 });
             }
         }
@@ -627,7 +633,7 @@ impl Api for NodeApi {
     fn epoch(&self) -> ApiResult<Epoch> {
         let l = self.0.ledger();
         let stakes = l.stake_info();
-        let live = stakes.iter().filter(|s| s.ready_epoch.is_none());
+        let live = stakes.iter().filter(|s| s.ready.is_none());
         Ok(Epoch {
             height: l.height(),
             epoch: l.epoch(),

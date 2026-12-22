@@ -620,12 +620,29 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
                 client: c,
                 owner: &owner,
             };
+            // More for the same validator repeats its chain; a new one
+            // starts a little ahead, so that the block it lands in is
+            // early enough.
+            let known = w
+                .positions()?
+                .positions
+                .into_iter()
+                .filter(|p| p.id == key.commit().to_string())
+                .find_map(|p| p.chain);
+            let (number, first) = match known {
+                Some(c) => (c.number, c.first_height),
+                None => {
+                    let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
+                    let ahead = bhram_ledger::params::CHAIN_LEAD_HEIGHTS.saturating_add(120);
+                    (0, s.height.saturating_add(ahead))
+                }
+            };
             report(w.send(
                 Payload::Bond {
                     validator: key.commit(),
                     owner: owner.commit(),
                     amount,
-                    lottery_key: key.lottery_key(),
+                    chain: *key.leader_chain(number, first).public(),
                 },
                 0,
                 Some(&key),
@@ -657,7 +674,8 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
             let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
             let mut any = false;
             for p in w.positions()?.positions {
-                if p.ready_epoch.is_some_and(|e| e <= s.epoch) {
+                let due = p.ready_ms.is_some_and(|t| t <= s.block_time_ms);
+                if due && p.ready_epoch.is_some_and(|e| e <= s.epoch) {
                     any = true;
                     let id = bhram_core::Hash32::from_str(&p.id).map_err(text)?;
                     report(w.send(Payload::Withdraw { id }, p.amount.0, None)?)?;
