@@ -99,7 +99,7 @@ function plan(vw: number, vh: number): { keys: Key[]; laws: { top: number; step:
     { at: dark.y + way * .74, arc: vh * (wide ? .16 : .05), pose: { ...small, x: b.x, y: b.y, yaw: TAU * 2, light: 1 } }, { at: dark.y + way, pose: { ...small, x: b.x, y: b.y, yaw: TAU * 2, light: 1 } });
 
   // The hood: so close that only its emptiness is left.
-  const big = wide ? Math.min(vh * 1.3, vw * .8) : vw * 1.25, close: Pose = { ...REST, x: wide ? vw * .73 : vw / 2, y: (wide ? vh * .5 : vh * .25) + big * .5, r: big, yaw: TAU * 2, words: -400, walls: 330, sky: -260, spot: 1, spotY: .46, spotR: wide ? .56 : .45 };
+  const big = wide ? Math.min(vh * 1.3, vw * .8) : vw * 1.25, close: Pose = { ...REST, x: wide ? vw * .73 : vw / 2, y: (wide ? vh * .5 : vh * .22) + big * .5, r: big, yaw: TAU * 2, words: -400, walls: 330, sky: -260, spot: 1, spotY: .46, spotR: wide ? .56 : .45 };
   const nearer = { ...close, r: big * 1.16, y: close.y + big * .16 * .5, words: -440, walls: 370, sky: -300 }, out = hood.y + hood.h - vh;
   keys.push({ at: hood.y, pose: close }, { at: out, pose: nearer, linear: true }, { at: out + vh * .7, pose: { ...nearer, y: nearer.y - vh * .7, light: 0, rim: 0 }, linear: true });
 

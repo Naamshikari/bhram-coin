@@ -83,7 +83,7 @@ button { cursor: pointer; }
 .phones i { flex: none; width: clamp(96px, 13vw, 190px); aspect-ratio: 9 / 18.5; border: 1px solid #d8b981b3; border-radius: 12% / 6%; background: center / 74% no-repeat; }
 .phones b { flex: 1; max-width: 340px; height: 2px; background: repeating-linear-gradient(90deg, #c0393b 0 3px, transparent 3px 15px); }
 html:not(.live) .phones .to { background-image: url("/coin-320.webp"); }
-html:not(.live) .hood .pin { background: url("/coin-1440.webp") right -10vw top -4vw / min(90vw, 1300px) no-repeat; min-height: 60vw; }
+html:not(.live) .hood .pin { background: linear-gradient(90deg, #000 32%, transparent 62%), url("/coin-1440.webp") right -10vw top -4vw / min(90vw, 1300px) no-repeat; min-height: 60vw; }
 html:not(.live) .hood .col { max-width: 24em; }
 @media (min-width: 861px) { html:not(.live) .dark .pin { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 64px; align-items: center; } html:not(.live) .phones { order: 1; } }
 .live .laws { height: 520vh; }
@@ -297,7 +297,7 @@ a.row:hover b, button.row:hover b { text-decoration: underline; text-decoration-
   .phones i { width: clamp(76px, 12vh, 130px); }
   .live .hood .col { max-width: none; }
   .live .hood .pin { align-content: end; padding-bottom: 12vh; }
-  html:not(.live) .hood .pin { padding-top: 92vw; background-size: 150vw; background-position: center -14vw; }
+  html:not(.live) .hood .pin { padding-top: 92vw; background: linear-gradient(transparent 46vw, #000 86vw), url("/coin-1440.webp") center -14vw / 150vw no-repeat; }
   .live .dark .col > * + * { margin-top: .8em; }
   .live .dark .col dl { margin-top: 14px; }
   .live .dark .col dl div { padding: 8px 0; }
