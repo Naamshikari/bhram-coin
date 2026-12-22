@@ -77,14 +77,14 @@ Claims: `CanaryClaim` (kind 13) carries the canary, a claimant and the canary's 
 - Ed25519 canary **and** an ML-DSA-87 canary opened: lock from the next block.
 
 ### Trigger B: validators
-`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; at least 2/3 of the bonded weight, and `at_ms` at least 24 hours after the block that reaches the quorum. Votes count within one epoch; then they lapse. The lock cannot be undone on chain; only a new release ends it.
+`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; more than 2/3 of the bonded weight (of all bonds, not of the day's drawn seats), and `at_ms` at least 24 hours and at most 30 days after the vote. Votes count within one epoch; then they lapse. The same vote can bring a set lock forward, never put it off. The lock cannot be undone on chain; only a new release ends it.
 
 The ledger names a time rather than a height, because heights do not measure time (60-second heartbeats).
 
 **Trigger B is worthless if validator signatures are already forgeable**: then votes, commits and the lock itself can be forged. It is for the window in which a break is announced but not yet in hand.
 
 ### What the lock does
-- Accepted: `Recover` (waiting ones take effect at once, new ones without a wait, `CancelRecovery` refused), `BackupTransfer` (kind 15: plain notes of one wallet spent with its backup key, only under the lock), `CanaryClaim`, and module transactions that do not rest on normal signatures.
+- Accepted: `Recover` (waiting ones take effect at once, new ones without a wait, `CancelRecovery` refused), `BackupTransfer` (kind 15: plain notes of one wallet, and of wallets recovered to it, spent with its backup key, only under the lock), `CanaryClaim`, and module transactions that do not rest on normal signatures.
 - Refused: every spend, bond, stake or vote that rests on normal wallet signatures; `Evidence` (it could be forged to frame validators); offline settlements.
 - It never freezes, moves, creates or assigns coins, and it cannot name a wallet: it only changes which signatures count.
 
@@ -95,5 +95,6 @@ The ledger names a time rather than a height, because heights do not measure tim
 - **Wallets that return years later**: their notes stay where they are. `Recover` or `BackupTransfer` with the backup key works at any time; there is no deadline.
 
 ### Not covered
+- **Locked notes** (timelock, hashlock, multi_key, allowance), bonds and stakes have no backup path: they stay where they are until a new release gives them one. Nothing is lost, but it cannot be moved under the lock.
 - The lock rests on the backup keys. If SLH-DSA (SHA-2) breaks as well, nothing on chain is left that is safe.
 - The emergency switch of a new release is outside this document.

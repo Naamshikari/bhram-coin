@@ -80,6 +80,8 @@ impl Ledger {
         }
         let mix = Hash32::decode(r)?;
         let chains_block = r.u32()?;
+        let emergency = crate::emergency::Emergency::read(r)?;
+        let emergency_block = r.u32()?;
         let tally = crate::outside::Tally::decode(r)?;
         let drawn_day = r.u64()?;
         let mut drawn = BTreeMap::new();
@@ -117,6 +119,8 @@ impl Ledger {
             drawn,
             drawn_day,
             chains_block,
+            emergency,
+            emergency_block,
             tally,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),

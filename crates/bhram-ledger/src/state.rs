@@ -1,6 +1,7 @@
 //! The state and the block transition.
 
 use crate::duty::{Challenge, EpochRecord};
+use crate::emergency::Emergency;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
 use crate::light::{BlockProof, ModuleProof, NoteProof};
@@ -28,6 +29,7 @@ pub(crate) const NOTES_SECTION: usize = 0;
 pub(crate) const MODULES_SECTION: usize = 1;
 pub(crate) const EPOCHS_SECTION: usize = 12;
 pub(crate) const RECOVERIES_SECTION: usize = 13;
+pub(crate) const LOCK_SECTION: usize = 15;
 pub(crate) const MODULES_TREE: &str = "state-modules";
 pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
     tagged_hash(
@@ -242,6 +244,8 @@ pub struct Ledger {
     pub(crate) recoveries: Table<OwnerCommit, RecoveryRecord>,
     pub(crate) heir_depth: Table<OwnerCommit, u64>,
     pub(crate) chains_block: u32,
+    pub(crate) emergency: Emergency,
+    pub(crate) emergency_block: u32,
     pub(crate) tally: Tally,
     /// Set that decided the last block, and the set for the next one.
     pub(crate) last_set: Arc<ValidatorSet>,
@@ -434,6 +438,8 @@ impl Ledger {
             recoveries: Table::new(),
             heir_depth: Table::new(),
             chains_block: 0,
+            emergency: Emergency::default(),
+            emergency_block: 0,
             tally: Tally::default(),
             last_set: set.clone(),
             next_set: set,
@@ -590,13 +596,14 @@ impl Ledger {
         l.apply_tx(tx).map(|_| ())
     }
 
-    fn new_block_limits(&mut self) {
+    pub(crate) fn new_block_limits(&mut self) {
         self.faucet_block = 0;
         self.evidence_block = 0;
         self.module_notes = 0;
         self.free_module_txs = 0;
         self.verify_units = 0;
         self.chains_block = 0;
+        self.emergency_block = 0;
     }
 
     fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {
@@ -813,7 +820,16 @@ impl Ledger {
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);
         let mut txs = Vec::new();
+        // Work spent on module transactions that were then refused. They
+        // pay nothing, so without a limit they could stall a proposer.
+        // This is about choosing, not about which blocks are valid.
+        let mut wasted = 0u32;
         for tx in candidates {
+            if wasted > crate::module::MAX_VERIFY_UNITS
+                && matches!(tx.payload, bhram_core::Payload::Module { .. })
+            {
+                continue;
+            }
             let len = tx.to_bytes().len();
             if size.saturating_add(len) > MAX_BLOCK_BYTES || txs.len() >= MAX_BLOCK_TXS {
                 break;
@@ -825,9 +841,18 @@ impl Ledger {
                     size += len;
                     txs.push(tx.clone());
                 }
-                // Stays in the pool; perhaps the next block has room.
-                Err(e) if e.is_temporary() => {}
-                Err(e) => refused.push((tx.hash(), e)),
+                Err(e) => {
+                    // A full block is noticed before the work is done.
+                    if !matches!(e, Error::BlockFull(_)) {
+                        let units = trial.verify_units.saturating_sub(l.verify_units);
+                        wasted = wasted.saturating_add(units);
+                    }
+                    // A temporary one stays in the pool; perhaps the
+                    // next block has room.
+                    if !e.is_temporary() {
+                        refused.push((tx.hash(), e));
+                    }
+                }
             }
         }
         if self.check_time(time_ms, txs.is_empty()).is_err() {
@@ -939,6 +964,7 @@ impl Ledger {
             self.epoch_table.root().0,
             self.recoveries.root().0,
             self.heir_depth.root().0,
+            self.emergency.lock.leaf(),
         ]
     }
 
@@ -1099,6 +1125,8 @@ impl Ledger {
         }
         self.mix.encode(o);
         self.chains_block.encode(o);
+        self.emergency.encode(o);
+        self.emergency_block.encode(o);
         self.tally.encode(o);
         self.drawn_day.encode(o);
         (self.drawn.len() as u32).encode(o);
@@ -1128,7 +1156,11 @@ pub(crate) fn check_modules(
     let count = kinds.len();
     kinds.sort_unstable();
     kinds.dedup();
-    if kinds.len() != count || kinds.iter().any(|k| !(32..64).contains(k)) {
+    if kinds.len() != count
+        || kinds
+            .iter()
+            .any(|k| !bhram_core::params::MODULE_KINDS.contains(k))
+    {
         return Err(Error::Genesis("module transaction kinds"));
     }
     Ok(Arc::new(modules))
