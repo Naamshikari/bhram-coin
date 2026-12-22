@@ -33,7 +33,11 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
     let mut c = Chain::new(3, DAY_MS);
     let starters: Vec<_> = (0..3).map(|i| key(1, i)).collect();
     let mut saved = false;
+    let mut days = 0;
     while minted(&c) < START_ENDS {
+        days += 1;
+        let at = minted(&c) / MICRO_PER_BHRAM;
+        assert!(days < 200, "minting stands still at {at} BHRAM");
         let before = c.ledger.supply();
         let min = min_bond(before.minted);
         let bonds: Vec<u64> = starters.iter().map(|v| bond_of(&c, v)).collect();
@@ -54,10 +58,11 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
             assert!(bond_of(&c, v) <= min.max(*old));
             saved |= bond_of(&c, v) == 100 * MICRO_PER_BHRAM;
         }
-        // Three of seven parts are open, less the unearned duty share;
-        // in the first epoch of a new minimum nobody has it yet.
+        // Three of seven parts are open, less the unearned duty share, on
+        // every day: also right after the minimum rose, when nobody has
+        // it yet. (Once that day paid nothing, and so did all after it.)
         let part = (u128::from(e.pool) * 3 / 7) as u64;
-        assert!(e.issued == part - part / 5 || e.issued == 0, "{e:?}");
+        assert_eq!(e.issued, part - part / 5, "{e:?}");
     }
     assert!(saved);
     // Now 1000 are needed and they have 100. They keep their seats for a
@@ -104,9 +109,7 @@ fn starters_and_newcomers_need_each_other() {
         c.signers.push(v.clone());
     }
     for (_, v, _) in &news {
-        while !c.seated(v) {
-            c.block(3600 * 1000, &[]);
-        }
+        c.until_seated(v);
     }
     let s = set(&c);
     let w = |k: &KeyPair| s.get(&k.commit()).unwrap().weight;
@@ -119,9 +122,10 @@ fn starters_and_newcomers_need_each_other() {
     // A bond counts for what it is: the largest newcomers may well weigh
     // less than a starter, but never less than they paid for.
     assert_eq!(w(&news[0].1), 1_000 * MICRO_PER_BHRAM);
-    // Test coins do not shorten the start.
-    assert!(c.ledger.supply().issued > 3_000 * MICRO_PER_BHRAM);
-    assert!(minted(&c) < 3_000 * MICRO_PER_BHRAM);
+    // Test coins do not shorten the start: 100 and five times 1000 came
+    // from the faucet, and none of them counts as minted.
+    let s = c.ledger.supply();
+    assert_eq!(s.issued - s.minted, 5_100 * MICRO_PER_BHRAM);
 }
 
 /// The minimum rises from 100 to 1000. Eight have it, two do not.
@@ -140,7 +144,12 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
         c.block(MIN_BLOCK_MS, &[tx]);
         c.signers.push(v.clone());
     }
-    while !c.seated(&news[9].1) || minted(&c) < START_ENDS {
+    c.until_chains_begin();
+    for _ in 0..4 {
+        day(&mut c);
+    }
+    assert!(c.seated(&news[9].1) && minted(&c) < START_ENDS);
+    while minted(&c) < START_ENDS {
         day(&mut c);
     }
     // The block that reaches the million opens the first epoch after the

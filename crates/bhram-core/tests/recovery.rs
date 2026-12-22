@@ -190,3 +190,29 @@ fn cancelling_needs_the_normal_keys() {
     tx.sign(&old).unwrap();
     tx.check(&NET).unwrap();
 }
+
+#[test]
+fn a_device_key_signs_and_has_no_backup() {
+    for role in [KeyRole::Wallet, KeyRole::Validator] {
+        let k = KeyPair::device(&[1; 32], role).unwrap();
+        assert_eq!(k.role(), role);
+        assert_eq!(
+            k.commit(),
+            KeyPair::device(&[1; 32], role).unwrap().commit()
+        );
+        assert!(!k.public().has_backup());
+        let normal = KeyPair::from_seed(&[1; 32], role).unwrap();
+        assert!(normal.public().has_backup());
+        assert_ne!(k.public().ed25519(), normal.public().ed25519());
+        assert_ne!(k.public().ml_dsa(), normal.public().ml_dsa());
+        let sig = k.sign(SigPurpose::Transaction, &[2; 32]).unwrap();
+        let keys = PublicKeys::from_bytes(&k.public().to_bytes()).unwrap();
+        keys.verify(SigPurpose::Transaction, &[2; 32], &sig)
+            .unwrap();
+    }
+    // The backup key of the same seed names another wallet.
+    let k = KeyPair::device(&[1; 32], KeyRole::Wallet).unwrap();
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
+    let mut tx = recovery(&k, &backup, &key(2));
+    assert_ne!(body(&mut tx).owner(), k.commit());
+}

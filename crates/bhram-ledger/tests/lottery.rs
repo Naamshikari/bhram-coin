@@ -90,11 +90,7 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
     // registration, so not all come in at one boundary. Until more than a
     // hundred are there, and for one epoch more because their bonds are
     // too fresh to draw by, everybody who sits votes by bond.
-    let starts = c.ledger.validator_info();
-    let last = starts.iter().map(|v| v.chain.first_height).max().unwrap();
-    while c.ledger.height() < last {
-        c.beat();
-    }
+    c.until_chains_begin();
     let mut early = 0;
     while set_of(&c).total() != seats::SEATS {
         let s = set_of(&c);

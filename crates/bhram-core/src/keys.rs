@@ -154,6 +154,10 @@ impl PublicKeys {
             &[self.ed.as_bytes(), self.ml_dsa()],
         ))
     }
+    /// Can a backup key speak for this one? See [`KeyPair::device`].
+    pub fn has_backup(&self) -> bool {
+        self.backup != no_backup()
+    }
     pub fn commit(&self) -> OwnerCommit {
         let normal = self.normal_hash();
         match &self.ml {
@@ -185,6 +189,12 @@ impl PublicKeys {
             _ => Err(CoreError::BadSignature),
         }
     }
+}
+
+/// Stands where the hash of a backup key would. It is the hash of a name
+/// under another tag, so nobody can show a key for it.
+fn no_backup() -> Hash32 {
+    Hash32(tagged_hash("no-backup-key", &[]))
 }
 
 /// The owner commitment of a wallet, from the hashes of its normal keys
@@ -351,14 +361,39 @@ impl KeyPair {
         Self::derive(seed, role, role.raw_tag(), 0)
     }
 
+    /// A key that lives in one device and dies with it: for one offline
+    /// note, a phone's chip, a keeper. It has no backup key, so no
+    /// recovery can ever name it and it can do nothing under the
+    /// emergency lock. Quick to make: the backup key is the slow part.
+    /// Not for a wallet: whoever loses the seed loses what it owns.
+    ///
+    /// Never the same key as [`KeyPair::from_seed`] of the same seed.
+    pub fn device(seed: &[u8; 32], role: KeyRole) -> Result<Self> {
+        let tag: &[u8] = match role {
+            KeyRole::Wallet => b"device-wallet",
+            KeyRole::Validator => b"device-validator",
+        };
+        Self::with_backup(seed, role, tag, 0, no_backup())
+    }
+
+    fn derive(secret: &[u8], role: KeyRole, tag: &[u8], index: u32) -> Result<Self> {
+        let backup = BackupKeyPair::derive(secret, tag, index)?.public().hash();
+        Self::with_backup(secret, role, tag, index, backup)
+    }
+
     /// Independent secrets from one, so no scheme learns anything about
     /// another's key.
-    fn derive(secret: &[u8], role: KeyRole, tag: &[u8], index: u32) -> Result<Self> {
+    fn with_backup(
+        secret: &[u8],
+        role: KeyRole,
+        tag: &[u8],
+        index: u32,
+        backup: Hash32,
+    ) -> Result<Self> {
         let part =
             |alg: &str| Zeroizing::new(tagged_hash(alg, &[tag, &index.to_le_bytes(), secret]));
         let ed = SigningKey::from_bytes(&part("key/ed25519"));
         let ed_pub = *ed.verifying_key().as_bytes();
-        let backup = BackupKeyPair::derive(secret, tag, index)?.public().hash();
         let (ml, public) = match role {
             KeyRole::Wallet => {
                 let (ml, ml_pub) = ml_pair(&part("key/ml-dsa-87"))?;
