@@ -2,3 +2,5 @@
 build/
 local.properties
 app/src/main/jniLibs/
+devnet.out
+emulator.log

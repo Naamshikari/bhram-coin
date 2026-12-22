@@ -1,0 +1,141 @@
+# Builds and tests the phone apps. Never on an ordinary push: the iPhone part
+# needs a Mac runner, which uses up included minutes ten times as fast.
+#
+# Start it by hand (Actions, Phone apps, Run workflow) or with a version tag.
+#
+# What it proves: the Rust core works from Kotlin and Swift, both apps compile,
+# the app logic pays and hands over a note on the real ledger, and the storage
+# works on an emulator and a simulator. What it cannot prove: anything about
+# NFC, Bluetooth, Wi-Fi, cameras, distance or a real security chip.
+name: Phone apps
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      android: { description: Android, type: boolean, default: true }
+      emulator: { description: Android on an emulator, type: boolean, default: true }
+      iphone: { description: iPhone (Mac runner), type: boolean, default: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: "1.97.0"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  android:
+    if: github.event_name == 'push' || inputs.android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: Rust
+        run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            apps/phone/core/target
+          key: phone-android-${{ env.RUST }}-${{ hashFiles('apps/phone/core/Cargo.lock', 'apps/phone/android/**/*.kts') }}
+          restore-keys: phone-android-${{ env.RUST }}-
+      - name: Core, tested from Python on the real ledger
+        run: |
+          export CARGO_TARGET_DIR="$PWD/apps/phone/core/target"
+          cargo test --locked --lib --manifest-path apps/phone/core/Cargo.toml
+          cargo build --locked --manifest-path apps/web/devnet/Cargo.toml
+          BHRAM_DEVNET="$CARGO_TARGET_DIR/debug/bhram-web-devnet" apps/phone/core/check.sh
+      - name: App logic in Kotlin on the real ledger
+        working-directory: apps/phone/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          source ../devnet.sh ../core/target/debug/bhram-web-devnet
+          ./gradlew --no-daemon :logic:test
+      - name: App
+        working-directory: apps/phone/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          ./build-core.sh
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+      - name: On an emulator
+        if: github.event_name == 'push' || inputs.emulator
+        working-directory: apps/phone/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"; image="system-images;android-35;google_apis;x86_64"
+          # `yes` ends with an error when nobody reads it any more.
+          (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
+          echo no | "$tools/avdmanager" create avd --force --name test --package "$image" --device pixel_7
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
+          ./gradlew --no-daemon :app:connectedDebugAndroidTest
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: bhram-android-debug
+          path: |
+            apps/phone/android/app/build/outputs/apk/debug/*.apk
+            apps/phone/android/*/build/reports
+          if-no-files-found: warn
+
+  iphone:
+    if: github.event_name == 'push' || inputs.iphone
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: Tools
+        run: |
+          rustup toolchain install $RUST --profile minimal && rustup default $RUST
+          brew install xcodegen
+          # The newest Xcode here: the ML-DSA chip key needs the iOS 26 SDK.
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/phone/core/target
+          key: phone-ios-${{ env.RUST }}-${{ hashFiles('apps/phone/core/Cargo.lock') }}
+          restore-keys: phone-ios-${{ env.RUST }}-
+      - name: Core and project
+        run: |
+          apps/phone/ios/make.sh
+          CARGO_TARGET_DIR="$PWD/apps/phone/core/target" cargo build --locked --manifest-path apps/web/devnet/Cargo.toml
+      - name: Tests in the simulator
+        working-directory: apps/phone/ios
+        run: |
+          source ../devnet.sh ../core/target/debug/bhram-web-devnet
+          id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")][-1])')"
+          TEST_RUNNER_BHRAM_DEVNET_URL="$BHRAM_DEVNET_URL" TEST_RUNNER_BHRAM_GENESIS="$BHRAM_GENESIS" \
+            xcodebuild test -project BHRAM.xcodeproj -scheme BHRAM -destination "id=$id" -derivedDataPath DerivedData -resultBundlePath Tests.xcresult
+      - name: Compiles for a real iPhone (unsigned)
+        working-directory: apps/phone/ios
+        run: xcodebuild build -project BHRAM.xcodeproj -scheme BHRAM -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
+      - name: Pack the simulator app
+        if: always()
+        run: cd apps/phone/ios && ditto -c -k --keepParent DerivedData/Build/Products/Debug-iphonesimulator/BHRAM.app BHRAM-simulator.zip || true
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: bhram-iphone-simulator
+          path: |
+            apps/phone/ios/BHRAM-simulator.zip
+            apps/phone/ios/Tests.xcresult
+          if-no-files-found: warn

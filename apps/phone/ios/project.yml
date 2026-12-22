@@ -66,6 +66,4 @@ targets:
 schemes:
   BHRAM:
     build: { targets: { BHRAM: all, BHRAMTests: [test] } }
-    test:
-      targets: [BHRAMTests]
-      environmentVariables: [{ variable: BHRAM_DEVNET_URL, value: "$(BHRAM_DEVNET_URL)", isEnabled: true }, { variable: BHRAM_GENESIS, value: "$(BHRAM_GENESIS)", isEnabled: true }]
+    test: { targets: [BHRAMTests] }
