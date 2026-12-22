@@ -398,7 +398,7 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 
     whole tx     = unsigned(tx) | list of signers | module proof
     signer       = keys | signature                          (layout: KEYS.md; not needed to check the pool's proof)
-    module proof = 0 (none) | 1 | proof length (u32, 1 to 174,080) | proof bytes | 2 | tagged hash (32)      (first number: u8)
+    module proof = 0 (none) | 1 | proof length (u32, 1 to 212,992; the pool refuses more than 174,080, see 7.1) | proof bytes | 2 | tagged hash (32)      (first number: u8)
 
 Nothing follows the module proof. Where another number or byte than the ones above stands, or bytes are left over, the transaction does not decode.
 
