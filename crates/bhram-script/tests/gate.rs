@@ -344,6 +344,19 @@ fn an_agent_can_only_pay_its_payees() {
     });
     assert_eq!(run(vec![a.clone(), trick]), Err(WrongPayee));
 
+    // When the whole note is taken nothing returns, so the first output
+    // is a payment too.
+    let mut last = n.clone();
+    last.value = amt(4_000);
+    assert_eq!(draw(&last, last.value, T), Ok(None));
+    let drain = |first: &KeyPair| {
+        let outs = vec![out(first.commit(), 2_000), out(shop.commit(), 2_000 - FEE)];
+        let tx = spend(&[(&last, Unlock::Draw)], outs, &[&agent]);
+        check_spends(&tx, std::slice::from_ref(&last), &at(T))
+    };
+    assert_eq!(drain(&rail), Ok(()));
+    assert_eq!(drain(&agent), Err(WrongPayee));
+
     // The agent's own note cannot be mixed in, whatever it pays for.
     let own = note(2, agent.commit(), 9_000, None);
     let tx = spend(
