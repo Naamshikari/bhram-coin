@@ -70,6 +70,39 @@ There is no limit on liars in the rest of the circle.
 
 **Claim 8, passing on. [D]** With `m = 1` a part can be paid on from hand to hand inside a circle: at each step the order with the most counted echoes is the real one. A covered holder who has not passed it on owns it, if no more than the circle's `s` shops lie in all. *Reason:* at each step Claim 2 leaves one winner. Tested, not written out as a full proof.
 
+**Claims 9 to 11 answer: what if more shops lie than the circle allowed for?** They were added after planted shops broke the version before (section 7).
+
+**Claim 9, any number of liars. [D]** Payees are members of the circle, each holds `a` *signed* echoes, `2a > n`. Say `p` shops echo everybody. Then at most `k(p)` payees of one note exist: `floor((n - p)/(a - p))` for `p < a`, and `n - p` for `p >= a`. If the notes locked for the circle at one time are worth at most
+
+    L = B · min over p of  p / (k(p) - 1)          (B: bond of one shop, set aside for this)
+
+then every such payee is paid in full, from the note or from the bonds of the proven liars, **whatever number of the other shops lie**, and the crooks together do not gain.
+*Settlement.* A payment has a claim if it shows `a` signed echoes and the payee himself echoed no other payment of that note. The claim with most echoes given once gets the note, the others the bonds of all shops that echoed twice.
+*Proof.* Let `p` count the shops that echoed a note twice; all others echoed it once, crooks among them included. Each claim needs `a - p` of those for itself, and at least one, the payee. So there are at most `k(p)` claims, all but one on the bonds. For note `i`, `k(p_i) - 1 <= p_i · B / L`. Summed over all notes, the bonds owe at most the largest `p_i` times `B`, and at least that many bonds are forfeit. The chain pays out no more than the note and those bonds, all of it the crooks' money, so what honest payees sold is what the crooks lost. ∎
+*It cannot be cheaper:* with a tenth more locked, somebody is short in every circle from 3 to 16 (test `a_tenth_more_and_somebody_is_short`); by Claim 3 this is so for every protocol that accepts with `a` echoes.
+
+| Circle of 12, echoes asked for | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|
+| Safe to lock, in bonds of one shop | 1.2 | 1.75 | 2.67 | 4.5 | 10 | no limit |
+
+So trust has a price that can be read from a table. With bonds of 100 and 8 echoes only 175 BHRAM per circle are safe against *any* number of liars; above that the payee relies on fewer than four crooks among twelve. Larger locks can ask for more echoes. Notes above the limit must be marked, or their claims would eat the bonds of the others.
+
+**Claim 10, shops outside the circle. [D]** For them there is no bound in Claim 9: once the liars alone reach `a`, they can satisfy every shop in the city, because nobody honest is asked. Remedy: **a shop outside also asks its own circle, which writes the note down by the same law.** Then one note reaches at most one honest shop per circle in which no more than `s` lie, even if the note's circle consists of crooks only.
+*Proof.* Claim 2 with `m = 1` for the shop's own circle. ∎ A shop without neighbours is a circle of one, so each lonely farm still counts as one.
+
+**Claim 11, a circle drawn by lot. [D]** Let the chain draw the twelve from `N` neighbouring shops, after registration has closed, one draw for everybody, say every month. A thief with `b` of the `N` shops cannot choose where his shops sit. Chance per draw that he has
+
+| His shops | 4 of 12: a second copy, covered by Claim 9 | 8 of 12: one copy per circle outside |
+|---|---|---|
+| 4 of 36 | 0.8% | 0 |
+| 7 of 36 | 15% | 0 |
+| 12 of 36 | 64% | 0.5% |
+| 10 of 100 | 1.7% | 0.00001% |
+| 20 of 100 | 19% | 0.02% |
+| 33 of 100 | 61% | 1.2% |
+
+(exact; checked against 200,000 draws for one case.) The draw comes again, so a patient thief waits. What he may expect per draw is that chance times the money he can lock times the circles he can reach; the limit on one circle's locks must keep this below his bonds. A third of all shops in crooked hands is not survivable. Needs a random number nobody can steer; the ledger has to provide it. Drawing committees by lot is a known technique; the use here is not claimed as new.
+
 **Echoes needed, the payee's own included** (computed by `tests/law.rs`)
 
 | Circle | Liars allowed | **No deposit (`m = 1`)** | Deposit 3 (`m = 3`) | Deposit 5 (`m = 5`) |
@@ -143,6 +176,8 @@ One kind of note with two locks. The first is the circle or the name. The second
 A false circle hurts only those who approve it. For a private person the app offers only circles of which he has met at least half: paid there, or been paid, on three different days.
 
 **"May I pretend to be a shop?"** To the world, yes; it gains nothing. To a circle he must convince every member. The app lets a member sign only for a shop that he tapped in person and that his own radio heard on 20 of the last 30 business days. A box in a drawer passes the second test, so this is a price, not a proof. Then comes the bond. A thief who gets one shop into the circle is one of the `s`. In a circle of 12 (8 echoes) he needs four before a second copy can be sold, and loses four bonds and four names for good. No office decides who is a shop, so nobody can be bribed or forced to.
+
+**"May I plant more than that?"** This broke the version before. A thief with 8 of the 12 shops of the market's circle sold one note to all 88 other stalls, and in the city to 287 shops: they took the circle's notes only because they heard it well. Three rules came out of it: ask your own circle too (Claim 10); never take notes of a stranger's circle with fewer than five shops (two crooks *are* a circle of two); and where more than twelve shops are in reach, the twelve are drawn by lot (Claim 11).
 
 **"What do I learn by listening?"** Being heard is what makes a payment safe, so something is always heard.
 
