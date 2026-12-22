@@ -112,7 +112,7 @@ proptest! {
         let mut store = MemoryStore::default();
         let (mut paid_in, mut paid_out) = (0u128, 0u128);
         let mut spent = HashSet::new();
-        let mut leaves = WalletTree::new(0);
+        let mut leaves = WalletTree::new();
         for (n, (op, a, b)) in ops.into_iter().enumerate() {
             let m = meta(&store).unwrap();
             let (kind, v, fee) = match op {
@@ -168,10 +168,12 @@ fn turnstile_edges() {
     let go = |store: &mut MemoryStore, n: u64, i: u64, o: u64| {
         apply(
             store,
-            &plain(n),
-            &Moves {
-                into_pool: amount(i),
-                out_of_pool: amount(o),
+            &Verified {
+                payment: Compact::of(&plain(n)),
+                moves: Moves {
+                    into_pool: amount(i),
+                    out_of_pool: amount(o),
+                },
             },
         )
     };
@@ -245,7 +247,7 @@ fn a_full_tree_starts_another() {
 
 #[test]
 fn frontier_and_paths_equal_the_whole_tree() {
-    let (mut f, mut w) = (Frontier::default(), WalletTree::new(0));
+    let (mut f, mut w) = (Frontier::default(), WalletTree::new());
     assert_eq!(f.root, w.root());
     let mut paths: Vec<Path> = vec![];
     for n in 0..70u32 {
@@ -332,14 +334,12 @@ fn a_public_deposit_is_worth_what_was_paid() {
 /// one tree and every node above them.
 #[derive(Debug, Clone)]
 struct WalletTree {
-    number: u32,
     levels: Vec<Vec<Digest>>,
 }
 
 impl WalletTree {
-    fn new(number: u32) -> Self {
+    fn new() -> Self {
         Self {
-            number,
             levels: vec![Vec::new(); DEPTH + 1],
         }
     }

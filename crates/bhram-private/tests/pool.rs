@@ -84,6 +84,7 @@ fn story() -> &'static Story {
         };
 
         let mut tx = shield(
+            &alice,
             &terms(),
             vec![TxIn {
                 note: NoteId([1; 32]),
@@ -286,6 +287,52 @@ fn the_wallet_spends_the_notes_it_was_told() {
     }
     assert!(late.agrees(&state::meta(&s.end).unwrap()) && copy.agrees(&day));
     assert_eq!(late.balance().unwrap(), amount(990_000));
+}
+
+/// With the same 32 bytes for everything: what is published says nothing
+/// to someone who knows them, and different payments share nothing.
+#[test]
+fn weak_entropy_is_hedged() {
+    let (alice, bob, carol) = (person(1).0, person(2).0, person(3).0);
+    let make = |payer: &SpendingKey, to: &SpendingKey, v| {
+        let input = TxIn {
+            note: NoteId([1; 32]),
+            unlock: Unlock::Key,
+        };
+        let tx = shield(
+            payer,
+            &terms(),
+            vec![input],
+            vec![],
+            &to.address(),
+            amount(v),
+            &[0; 32],
+        );
+        body::parse(&tx.unwrap()).unwrap().0
+    };
+    let first = make(&alice, &bob, 5);
+    // An outsider who knows the entropy and guesses address and amount.
+    let guess = make(&carol, &bob, 5);
+    assert!(guess
+        .commitments
+        .iter()
+        .all(|c| !first.commitments.contains(c)));
+    // The payer's own next payment.
+    for other in [make(&alice, &bob, 6), make(&alice, &carol, 5)] {
+        assert!(other
+            .commitments
+            .iter()
+            .all(|c| !first.commitments.contains(c)));
+        assert!(other
+            .nullifiers
+            .iter()
+            .all(|c| !first.nullifiers.contains(c)));
+        let start = |s: &Sealed| s.as_bytes()[..1120].to_vec();
+        for s in &other.sealed {
+            assert!(first.sealed.iter().all(|f| start(f) != start(s)));
+        }
+    }
+    assert_eq!(make(&alice, &bob, 5), first);
 }
 
 #[test]
@@ -599,7 +646,15 @@ fn addresses() {
         note: NoteId([1; 32]),
         unlock: Unlock::Key,
     };
-    let got = shield(&terms(), vec![input], vec![], &weak, amount(5), &[1; 32]);
+    let got = shield(
+        &person(1).0,
+        &terms(),
+        vec![input],
+        vec![],
+        &weak,
+        amount(5),
+        &[1; 32],
+    );
     assert_eq!(got.err(), Some(PoolError::BadKey));
 }
 

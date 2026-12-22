@@ -117,6 +117,10 @@ class Transcript:
             if v < P: return v
     def ext(s): return tuple(s.base() for _ in range(5))
     def bits(s, n): return s.word() & ((1 << n) - 1)
+    def work(s, witness, n):
+        s.byte()
+        s.fe(witness)
+        if s.bits(n): raise Refuse("GRINDING")
     def fe(s, v): s.absorb((v * R % P).to_bytes(4, "little"))
     def exts(s, vs):
         for e in vs:
@@ -150,17 +154,19 @@ SEED_STARK = seed(b"p3-uni-stark", [
 ], [12, 11, 333, 0, 32, 8, 1, 0])
 SEED_PCS = seed(b"p3-fri-pcs",
     [step(A, "Message", "claimed_evaluations", f"Fixed({w})", EXT) for w in (10, 338, 338, *[10] * 8)] + [
+    step(A, "Pow", "batch_pow", "Fixed(14)", BASE),
     step(A, "Challenge", "alpha", "Scalar", EXT),
     step("Begin", "Protocol", "low_degree_test", "None", "Marker"),
     step("End", "Protocol", "low_degree_test", "None", "Marker"),
 ], [3, 1, 1, 1, 2, 8, *[1] * 8])
 SEED_FRI = seed(b"p3-fri", [
     step(A, "Message", "commit_phase_commitment", "Scalar", "Opaque"),
+    step(A, "Pow", "commit_pow", "Fixed(8)", BASE),
     step(A, "Challenge", "fold_challenge", "Scalar", EXT)] * 3 + [
     step(A, "Message", "final_poly", "Fixed(8)", EXT),
     step(A, "Pow", "query_pow", "Fixed(20)", BASE),
-    step(A, "Challenge", "query_indices", "Fixed(28)", "Bits(18)"),
-], [6, 3, 3, 3, 3])
+    step(A, "Challenge", "query_indices", "Fixed(36)", "Bits(17)"),
+], [5, 3, 3, 3, 3])
 
 
 # ---- section 5: proof bytes ----
@@ -245,12 +251,12 @@ def check_shape(p):
     lens(p["local"], 333); lens(p["next"], 333); lens(p["chunks"], 8, 5); lens(p["mask"], 5)
     shape(len(p["extra"]) == 3)
     lens(p["extra"][0], 1, 1, 5); lens(p["extra"][1], 1, 2, 5); lens(p["extra"][2], 8, 1, 5)
-    shape(p["batch_pow"] == p["point_pow"] == 0 and p["fold_pow"] == [0, 0, 0])
+    shape(p["point_pow"] == 0 and len(p["fold_pow"]) == 3)
     lens(p["folds"], 3); lens(p["steps"], 3); lens(p["final"], 8); lens(p["inputs"], 3)
     for sib, (salt, _) in p["steps"]:
-        lens(sib, 28, 7); lens(salt, 28, 1, 5)
+        lens(sib, 36, 7); lens(salt, 36, 1, 5)
     for (rows, (salt, _)), w in zip(p["inputs"], WIDTHS):
-        lens(rows, 28, len(w)); lens(salt, 28, len(w), 5)
+        lens(rows, 36, len(w)); lens(salt, 36, len(w), 5)
         for row in rows:
             for m, n in zip(row, w): shape(len(m) == n)
 
@@ -282,7 +288,7 @@ def rev(i, n): return int(format(i, f"0{n}b")[::-1], 2)
 
 
 def verify(st, raw):
-    if len(raw) > 153600: raise Refuse("SIZE")
+    if len(raw) > 174080: raise Refuse("SIZE")
     if st["in"] >> 49 or st["out"] >> 49: raise Refuse("VALUE_RANGE")
     pub = publics(st)
     p = parse(raw)
@@ -306,20 +312,19 @@ def verify(st, raw):
     for tree in claims:
         for m in tree:
             for _, vals in m: t.exts(vals)
+    t.work(p["batch_pow"], 14)
     batch = t.ext()
     t.seed(SEED_FRI)
     betas = []
-    for c in p["folds"]:
-        t.absorb(c[0]); betas.append(t.ext())
+    for c, w in zip(p["folds"], p["fold_pow"]):
+        t.absorb(c[0]); t.work(w, 8); betas.append(t.ext())
     t.exts(p["final"])
-    t.byte()
-    t.fe(p["query_pow"])
-    if t.bits(20): raise Refuse("GRINDING")
-    idx = [t.bits(18) for _ in range(28)]
+    t.work(p["query_pow"], 20)
+    idx = [t.bits(17) for _ in range(36)]
 
     for (rows, (salt, hashes)), root in zip(p["inputs"], (p["random"], p["trace"], p["quotient"])):
         leaves = [b"".join(fbytes(m) + fbytes(s) for m, s in zip(row, sl)) for row, sl in zip(rows, salt)]
-        tree_check(root[0], 18, idx, leaves, hashes, "INPUT_TREE")
+        tree_check(root[0], 17, idx, leaves, hashes, "INPUT_TREE")
 
     pw, at_z = [ONE], []
     total = sum(len(v) for tr in claims for m in tr for _, v in m)
@@ -331,8 +336,8 @@ def verify(st, raw):
                 s = ZERO
                 for i, v in enumerate(vals): s = eadd(s, emul(pw[k + i], v))
                 at_z.append((k, s)); k += len(vals)
-    g18 = ROOTS(18)
-    xs = [31 * pow(g18, rev(i, 18), P) % P for i in idx]
+    g17 = ROOTS(17)
+    xs = [31 * pow(g17, rev(i, 17), P) % P for i in idx]
     dens = [esub(z, lift(xx)) for xx in xs for z in (zeta, znext)]
     if ZERO in dens: raise Refuse("BAD_CHALLENGE")
     inv = batch_inv(dens)
@@ -353,7 +358,7 @@ def verify(st, raw):
             sib.insert(i % 8, cur)
             i >>= 3
             fold_rows[r].append((i, sib))
-            h = 15 - 3 * r
+            h = 14 - 3 * r
             start = pow(ROOTS(h + 3), rev(i, h), P)
             pts = [start * pow(ROOTS(3), rev(j, 3), P) % P for j in range(8)]
             cur = ZERO
@@ -364,14 +369,14 @@ def verify(st, raw):
                         term = emul(term, esub(betas[r], lift(pts[l])))
                         den = den * (pts[j] - pts[l]) % P
                 cur = eadd(cur, escale(term, pow(den, -1, P)))
-        x_end = pow(g18, rev(i, 18), P)
+        x_end = pow(g17, rev(i, 17), P)
         want = ZERO
         for c in reversed(p["final"]): want = eadd(escale(want, x_end), c)
         if want != cur: raise Refuse("FINAL_POLYNOMIAL")
     for r in range(3):
         salt, hashes = p["steps"][r][1]
         leaves = [fbytes([c for e in row for c in e] + sl[0]) for (_, row), sl in zip(fold_rows[r], salt)]
-        tree_check(p["folds"][r][0], 15 - 3 * r, [i for i, _ in fold_rows[r]], leaves, hashes, "FOLD_TREE")
+        tree_check(p["folds"][r][0], 14 - 3 * r, [i for i, _ in fold_rows[r]], leaves, hashes, "FOLD_TREE")
 
     # quotient from its eight chunks
     g14 = ROOTS(14)

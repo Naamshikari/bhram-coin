@@ -2,7 +2,7 @@
 
 Written so that someone who has never seen `crates/bhram-private` or Plonky3's verifier can write a second verifier that gives the same answer to every byte string. The two must agree, or nodes would split; so every rule that refuses a proof is here, including those that only fix the form.
 
-Two things not to read before you are done: `crates/bhram-private/src/{circuit,proof}.rs` and `crates/bhram-private/tools/spec_check.py`. The last is the author's own transcription of this text into Python; it agrees with the program on all 66 test vectors, which is the evidence that this document is complete. Where this text and the program disagree, that is a bug in one of them: report it, do not adjust to either.
+Two things not to read before you are done: `crates/bhram-private/src/{circuit,proof}.rs` and `crates/bhram-private/tools/spec_check.py`. The last is the author's own transcription of this text into Python; it agrees with the program on all 67 test vectors, which is the evidence that this document is complete. Where this text and the program disagree, that is a bug in one of them: report it, do not adjust to either.
 
 Origin: everything marked [P3] is the format of **Plonky3 0.8.0** (crates `p3-uni-stark`, `p3-fri`, `p3-merkle-tree`, `p3-challenger`, `p3-baby-bear`, `p3-field`, `p3-symmetric`, `p3-blake3`, all exactly 0.8.0). The rest is BHRAM's own. The circuit has had no outside review. Limits and strength: PRIVATE-POOL.md.
 
@@ -212,6 +212,18 @@ then, with `u_h = c[C][h] + pack_h(d'[l]) - c'[l][h]` and `t = 2^16 u_1 + u_0`:
 
 Count: 256+2+8+32+64+80+128+32+176+4+1+1+1+2+12+15+6+1+2 = 823.
 
+### 4.5 Cells that are free, and why that is harmless
+
+Three column runs may hold other values than the prover's program writes, whole slots at a time. A second verifier does nothing about it; it is stated because an unconstrained cell is where one looks for a mistake.
+
+| column | free in | why nothing depends on it |
+|---|---|---|
+| nk (all 16) | slot 0 | read only in K_NULL rows (slots 2 and 33), and set anew at the end of slots 0 and 31 from the key just hashed (18). Before the first OWNER there is nothing to keep. From slot 1 on it is held by 19, and across slots 3..31 it holds input 0's key, which nobody reads any more |
+| pos | OWNER, NOTE, NULL and output slots (0, 1, 2, 31, 32, 33, 62, 63), each slot by itself | the path uses it only from the first NODE slot on, where 27 sets it from the hashed position; 28 forces it to 0 at the top. The nullifier hashes the message words, not this column |
+| real | slots 62 and 63, 0 or 1 but the same in both | it belongs to an input: 32 and 23 use it in (I+1, 1) and (I+30, 31), and 33 holds it from slot I to there. Outputs have no dummy flag: their value always counts |
+
+Changing them changes nothing that is public or added up. The test `unused_column_runs` rewrites each whole run and checks that exactly these are free.
+
 ## 5. Proof bytes [P3]
 
 Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number followed by the items; an option is one byte 0 (nothing) or 1 (then the value); digests are 32 bytes; field elements as in section 2; structures are their fields in order without any marker.
@@ -227,9 +239,9 @@ Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number foll
 | 8 | quotient chunks at zeta | list of lists of E | 8 of 5 |
 | 9 | mask at zeta | option of list of E | present, 5 |
 | 10 | extra columns | list(tree) of list(matrix) of list(point) of list of E | mask tree: 1,1,5; trace tree: 1,2,5; quotient tree: 8,1,5 |
-| 11 | (unused witness) | F | 0 |
+| 11 | batch witness | F | |
 | 12 | fold roots | list of lists of digests | 3 of 1 |
-| 13 | (unused witnesses) | list of F | 3, all 0 |
+| 13 | fold witnesses | list of F | 3 |
 | 14 | input openings | list(tree) of { rows, salts, hashes } | 3, below |
 | 15 | fold openings | list(round) of { siblings, salts, hashes } | 3, below |
 | 16 | final polynomial | list of E, constant first | 8 |
@@ -237,7 +249,7 @@ Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number foll
 | 18 | height | LEB128 | 12 |
 | 19 | (unused witness) | F | 0 |
 
-Trees are always in the order mask, trace, quotient. For 14: `rows` is list(28 queries) of list(matrix) of list of F with row widths mask [10], trace [338], quotient [10 x 8]; `salts` is list(28) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(28) of list of 7 E; `salts` is list(28) of list(1) of list of 5 F; `hashes` as before.
+Trees are always in the order mask, trace, quotient. For 14: `rows` is list(36 queries) of list(matrix) of list of F with row widths mask [10], trace [338], quotient [10 x 8]; `salts` is list(36) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(36) of list of 7 E; `salts` is list(36) of list(1) of list of 5 F; `hashes` as before.
 
 Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
 
@@ -254,6 +266,8 @@ State: byte buffers `in` and `out`.
     challenge E:  five challenges F, constant first
     n bits:       u32 & (2^n - 1)
     absorb F:     absorb its 4-byte form.  absorb E: its coefficients in order
+
+    work(w, n):   next byte (discard it); absorb F(w); if (n bits) != 0: refuse, GRINDING
 
 Bytes left in `out` are used by the next challenge unless something is absorbed in between.
 
@@ -288,7 +302,7 @@ Three constant seeds describe the protocol. They are derived in Plonky3 from the
 In this order; stop at the first failure.
 
 **7.1 Form.**
-1. more than 153,600 bytes: `SIZE`. 2. Values, section 3: `VALUE_RANGE`. 3. Parse: `ENCODING`. 4. More than one root in any of fields 1, 2, 3, 12: `SHAPE`. 5. Height is not 12: `HEIGHT`. 6. Anything else in section 5 with another shape, and unused witnesses that are not 0: `SHAPE`. (Hash counts are only known after 7.2; a wrong count is `SHAPE` as well.)
+1. more than 174,080 bytes: `SIZE`. 2. Values, section 3: `VALUE_RANGE`. 3. Parse: `ENCODING`. 4. More than one root in any of fields 1, 2, 3, 12: `SHAPE`. 5. Height is not 12: `HEIGHT`. 6. Anything else in section 5 with another shape, or field 19 not 0: `SHAPE`. (Only the number of `hashes` in 14 and 15 is not known yet; a wrong count is `SHAPE` in 7.4.)
 
 *Height: the prover states it, but the selectors describe exactly 2^11 rows. 12 = 11 + 1 for the masking rows. Roots: Plonky3 0.8.0 accepts further roots and never looks at them; BHRAM refuses them.*
 
@@ -302,16 +316,19 @@ In this order; stop at the first failure.
         mask at zeta (field 9) then its 5 extra values
         trace at zeta (4) then extra; trace at zeta*g(11) (5) then extra
         quotient chunk i at zeta (8) then extra, i = 0..7
+    work(batch witness, 14)
     gamma = challenge E
     absorb seed FRI
-    for r in 0..2: absorb fold root r; beta_r = challenge E
+    for r in 0..2: absorb fold root r; work(fold witness r, 8); beta_r = challenge E
     absorb the final polynomial (8 elements)
-    next byte (discard it); absorb F(query witness); if 20 bits != 0: GRINDING
-    q_0 .. q_27 = 18 bits each
+    work(query witness, 20)
+    q_0 .. q_35 = 17 bits each
 
-If `zeta^2048 = 1`: `BAD_CHALLENGE` (no way to cause it is known).
+If `zeta^2048 = 1`: `BAD_CHALLENGE`, before anything after zeta (no way to cause it is known).
 
-**7.3 Domains.** Every committed column is a polynomial of degree < 2^12, given at the 2^18 points `x_i = 31 * g(18)^rev(i, 18)`; row i of a tree is the row of values at `x_i`.
+*The work before gamma and each beta_r makes trying again for a lucky challenge expensive; without it these steps would be worth less than 100 bits by the bound of 2020 (PRIVATE-POOL.md, Strength).*
+
+**7.3 Domains.** Every committed column is a polynomial of degree < 2^12, given at the 2^17 points `x_i = 31 * g(17)^rev(i, 17)`; row i of a tree is the row of values at `x_i`.
 
 **7.4 Trees.** Binary, `node = BLAKE3(left || right)`. The leaf at i is BLAKE3 of, for each matrix in order, its row then its salt, as byte forms. (Leaves are 60, 1372, 480 and 180 bytes long, never 64, so none can pass for a node.) To check opened leaves at indices I (with repeats) against a root in a tree of depth D:
 
@@ -320,22 +337,22 @@ If `zeta^2048 = 1`: `BAD_CHALLENGE` (no way to cause it is known).
 - `hashes` must be used up exactly, else `SHAPE`;
 - the last node must equal the root, else fail.
 
-Check the three input trees with D = 18, I = the q_j. Failure is `INPUT_TREE`.
+Check the three input trees with D = 17, I = the q_j. Failure is `INPUT_TREE`.
 
 **7.5 Low degree.** Number all claimed values of 7.2 from 0 in the order absorbed (10 + 338 + 338 + 80 = 766). For query index i, with x = x_i:
 
     f = sum over openings (point z, values v_n numbered n = s, s+1, ...; opened row entries u_n of the same matrix)
         of ( sum_n gamma^n (v_n - u_n) ) / (z - x)
 
-(The trace row is used twice, for zeta and for zeta*g(11), with different numbers.) A zero denominator is `BAD_CHALLENGE`. Then for r = 0, 1, 2 with h = 15 - 3r:
+(The trace row is used twice, for zeta and for zeta*g(11), with different numbers.) A zero denominator is `BAD_CHALLENGE`. Then for r = 0, 1, 2 with h = 14 - 3r:
 
     put f at place (i mod 8) among the 7 siblings of this query, the others in order: y_0..y_7
     i = floor(i / 8)
     f = value at beta_r of the polynomial of degree < 8 that is y_j at  g(h+3)^rev(i, h) * g(3)^rev(j, 3)
 
-After the three rounds: `f` must equal the final polynomial at `g(18)^rev(i, 18)` (i is now below 2^9), else `FINAL_POLYNOMIAL`. All 28 queries are checked before going on.
+After the three rounds: `f` must equal the final polynomial at `g(17)^rev(i, 17)` (i is now below 2^8), else `FINAL_POLYNOMIAL`. All 36 queries are checked before going on.
 
-Then each fold tree r: depth 15 - 3r, leaves at the reduced indices i of that round, leaf = BLAKE3(y_0..y_7 as byte forms || 5 salts); equal indices must have equal y and salt. Failure is `FOLD_TREE`.
+Then each fold tree r: depth 14 - 3r, leaves at the reduced indices i of that round, leaf = BLAKE3(y_0..y_7 as byte forms || 5 salts); equal indices must have equal y and salt. Failure is `FOLD_TREE`.
 
 **7.6 Constraints.** Quotient chunk j lives on the coset `s_j * <g(11)>`, `s_j = 31 * g(14)^j`, with vanishing polynomial `Z_j(X) = (X/s_j)^2048 - 1`. With `Q_j = sum_{n<5} (chunk j)[n] * X^n` (X the generator of E, chunk entries themselves in E):
 
@@ -378,7 +395,7 @@ No interface takes a ready-made commitment. Whoever could append one could put a
 - `changes`: a name, the expected answer, optionally another `statement`, optionally a `change` of the base proof: remove `remove` bytes at `at`, put `insert` there and then `zeros` zero bytes.
 - `transaction`: a file and the statement that follows from it.
 
-66 proofs: 2 accepted, 64 refused, with each reason except `BAD_CHALLENGE`. The refused files include one whose committed column is not of low degree although the statement is true, and one with twice the rows that satisfies every constraint.
+67 proofs: 2 accepted, 65 refused, with each reason except `BAD_CHALLENGE`. The refused files include one whose committed column is not of low degree although the statement is true, and one with twice the rows that satisfies every constraint.
 
 Beyond these, compare the two verifiers on random damage of the valid proofs; both answers and reasons must be equal. `cargo run --release -p bhram-private --example answers -- vectors.json` prints the program's answer for each entry of any file in this format, one per line.
 

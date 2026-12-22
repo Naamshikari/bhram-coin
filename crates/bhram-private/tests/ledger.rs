@@ -53,6 +53,7 @@ fn shield_pay_unshield_in_blocks() {
     let note = c.ledger.notes_of(&public.commit())[0].clone();
     let change = note.value.micro() - 60_000_000 - MIN_POOL_FEE_MICRO;
     let mut tx = shield(
+        &alice,
         &terms,
         vec![TxIn {
             note: note.id,
