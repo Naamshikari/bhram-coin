@@ -93,6 +93,11 @@ export function paymentTitle(p: Payment): string {
     case "withdrawn": return "Returned to balance";
     case "reward": return "Reward";
     case "locked": return pending ? "Locking" : "Locked payment";
+    case "hidden": return pending ? "Making private" : "Made private";
+    case "senthidden": return p.state === "refused" ? "Not sent" : pending ? "Sending privately" : "Sent privately";
+    case "revealed": return pending ? "Making public" : "Made public";
+    case "deposit": return pending ? "Paying into deposit" : "Offline deposit";
+    case "note": return pending ? "Preparing a note" : "Offline note";
     case "other": return "Payment";
   }
 }

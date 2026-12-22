@@ -27,6 +27,19 @@ const profile = process.argv.includes("--debug") ? "debug" : "release";
 const exe = target.includes("windows") ? ".exe" : "";
 const out = process.env["CARGO_TARGET_DIR"] ?? join(root, "target");
 
+// ---- 0. nothing unfinished leaves the house ----
+// A screen that does not reach the network stops the release. `--unfinished`
+// makes a build for testing, never for people.
+const open = [...(/pub const READY: Ready = Ready \{([\s\S]*?)\};/.exec(readFileSync(join(shell, "src/view.rs"), "utf8"))?.[1] ?? "missing: false")
+  .matchAll(/(\w+): false/g)].map((m) => m[1]);
+if (open.length) {
+  const what = `not connected to the network: ${open.join(", ")}`;
+  if (!process.argv.includes("--unfinished")) throw new Error(`No release while a part is ${what}.`);
+  console.log(`! For testing only, ${what}`);
+}
+
+if (process.argv.includes("--check")) process.exit(0);
+
 // ---- 1. the node program ----
 const bin = join(shell, "binaries");
 mkdirSync(bin, { recursive: true });

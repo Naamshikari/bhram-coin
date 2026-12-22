@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { latest } from "./latest.ts";
 import { overlay } from "./overlay.ts";
 
@@ -35,4 +37,12 @@ test("the update file needs a signature for every installer", () => {
   assert.deepEqual(Object.keys(r.platforms).sort(), ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"]);
   assert.deepEqual(r.platforms["windows-x86_64"], { url: "https://x/v1/BHRAM_1.0.0_x64-setup.exe", signature: "SIG" });
   assert.throws(() => latest(d, "one", "https://x", new Date(0)), /not a version/);
+});
+
+test("a release stops while a part does not reach the network", () => {
+  const view = readFileSync(new URL("../apps/desktop/src-tauri/src/view.rs", import.meta.url), "utf8");
+  const unfinished = /pub const READY: Ready = Ready \{[\s\S]*?: false[\s\S]*?\};/.test(view);
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL("build.ts", import.meta.url)), "--check"], { encoding: "utf8" });
+  assert.equal(r.status === 0, !unfinished, r.stderr);
+  if (unfinished) assert.match(r.stderr, /No release while a part is not connected/);
 });

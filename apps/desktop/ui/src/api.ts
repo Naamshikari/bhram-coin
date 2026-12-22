@@ -7,7 +7,8 @@ export type Micro = string;
 export type PaymentState = "draft" | "pending" | "final" | "refused";
 export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
-  | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked" | "other";
+  | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked"
+  | "hidden" | "senthidden" | "revealed" | "deposit" | "note" | "other";
 
 export interface Payment {
   id: string;

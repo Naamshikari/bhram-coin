@@ -32,6 +32,11 @@ pub enum Kind {
     Withdrawn,
     Reward,
     Locked,
+    Hidden,
+    SentHidden,
+    Revealed,
+    Deposit,
+    Note,
     Other,
 }
 
@@ -191,15 +196,112 @@ pub struct BudgetView {
     pub payees: usize,
 }
 
-/// Parts whose other half is connected. Off until it is: the window
-/// then explains the part and offers nothing to press.
+/// Parts that reach the network from this build. packaging/build.ts makes
+/// no release while one is false.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Ready {
     pub private: bool,
     pub offline: bool,
-    pub budgets: bool,
+    pub island: bool,
     pub zones: bool,
+    pub budgets: bool,
+    pub safe: bool,
+    pub programs: bool,
+    pub recovery: bool,
     pub nym: bool,
+}
+pub const READY: Ready = Ready {
+    private: true,
+    offline: true,
+    island: false,
+    zones: false,
+    budgets: true,
+    safe: false,
+    programs: false,
+    recovery: false,
+    nym: false,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrivateView {
+    pub balance: Micro,
+    pub address: String,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteRole {
+    Ready,
+    Given,
+    Received,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteState {
+    Draft,
+    Bonded,
+    Settling,
+    Final,
+    Refused,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineNote {
+    pub id: String,
+    pub amount: Micro,
+    pub role: NoteRole,
+    pub state: NoteState,
+    pub with: Option<String>,
+    pub usable_until_ms: u64,
+    pub claim_before_ms: u64,
+    pub settles_ms: Option<u64>,
+    pub contested: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineView {
+    pub opened: bool,
+    pub registered: bool,
+    pub free: Micro,
+    pub limit: Micro,
+    pub bond_times: u64,
+    pub life_ms: u64,
+    pub from_ms: u64,
+    pub fresh_until_ms: u64,
+    pub flagged: bool,
+    pub notes: Vec<OfflineNote>,
+}
+
+/// One message for the other device. `size` 0: too long for a picture.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Handover {
+    pub text: String,
+    pub size: usize,
+    pub dark: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepKind {
+    Joined,
+    Connected,
+    Offered,
+    Accepted,
+    Refused,
+    Received,
+    Delivered,
+    Noted,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineStep {
+    pub step: StepKind,
+    pub amount: Option<Micro>,
+    pub with: Option<String>,
+    pub digits: Option<String>,
+    pub claim_before_ms: Option<u64>,
+    pub warned: bool,
+    pub reply: Vec<Handover>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -220,9 +322,13 @@ pub struct View {
     pub validator: Option<ValidatorView>,
     pub locks: Vec<LockView>,
     pub ready: Ready,
-    // Filled by the crates that provide them; see `ready`.
-    pub hidden: Option<()>,
-    pub offline: Option<()>,
+    pub hidden: Option<PrivateView>,
+    pub offline: Option<OfflineView>,
+    // Filled by the crates that provide them; see `READY`.
+    pub island: Option<()>,
+    pub safe: Option<()>,
+    pub programs: [(); 0],
+    pub recovery: Option<()>,
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
     pub update: UpdateView,

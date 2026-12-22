@@ -206,18 +206,28 @@ pub fn receive_code(s: St<'_>, amount: String) -> Answer<Code> {
     on(&s, move |c| c.desk.receive_code(&amount).map(|(uri, size, dark)| Code { uri, size, dark }))
 }
 
-/// Offline notes are not connected yet. The window does not
-/// offer them; if it asks anyway the answer is a plain no.
-const NOT_READY: &str = "This is not ready in this version. Nothing was done.";
 #[tauri::command(async)]
-pub fn handover(id: String) -> Answer<Code> {
-    let _ = id;
-    Err(NOT_READY.into())
+pub fn offline_invite(s: St<'_>, amount: String) -> Answer<Handover> {
+    on(&s, move |c| c.desk.offline_invite(&amount))
 }
 #[tauri::command(async)]
-pub fn offline_accept(text: String) -> Answer<()> {
-    let _ = text;
-    Err(NOT_READY.into())
+pub fn offline_message(s: St<'_>, text: String) -> Answer<OfflineStep> {
+    on(&s, move |c| c.desk.offline_message(&text))
+}
+#[tauri::command(async)]
+pub fn offline_answer(s: St<'_>, yes: bool) -> Answer<Handover> {
+    on(&s, move |c| c.desk.offline_answer(yes))
+}
+#[tauri::command(async)]
+pub fn offline_give(s: St<'_>) -> Answer<Handover> {
+    on(&s, |c| c.desk.offline_give())
+}
+#[tauri::command(async)]
+pub fn offline_stop(s: St<'_>) -> Answer<()> {
+    on(&s, |c| {
+        c.desk.offline_stop();
+        Ok(())
+    })
 }
 
 #[derive(Serialize)]

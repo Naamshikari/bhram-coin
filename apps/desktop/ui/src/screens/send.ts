@@ -62,7 +62,7 @@ export function send(ctx: Ctx): Screen {
     const ring = edge(120, 60, "Payment progress");
     const title = h("h1", { tabindex: "-1" }), lead = h("p");
     const foot = h("div", { class: "actions" });
-    put(el, h("div", { class: "result" }, ring.el,
+    put(el, h("div", { class: "result" }, h("div", { class: "seal" }, ring.el, h("img", { src: "coin.webp", alt: "" })),
       h("div", { role: "status" }, title, h("p", { class: "big" }, amount(first.amount), h("span", null, " BHRAM")), lead, foot)));
     let state = "";
     show = (p) => {

@@ -41,8 +41,8 @@
     "publisher": "BHRAM",
     "copyright": "BHRAM contributors",
     "license": "MIT OR Apache-2.0",
-    "shortDescription": "Wallet and node for the BHRAM test network",
-    "longDescription": "BHRAM keeps your coins on your own computer and helps run a peer-to-peer network with a fixed supply. This is a test network: coins have no value.",
+    "shortDescription": "Wallet and node for the BHRAM network",
+    "longDescription": "BHRAM keeps your coins on your own computer and helps run a peer-to-peer network with a fixed supply.",
     "createUpdaterArtifacts": false
   },
   "plugins": {

@@ -163,7 +163,9 @@ jobs:
         run: |
           # Empty values mean "not set up yet".
           for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL; do [ -n "${!v}" ] || unset "$v"; done
-          node packaging/build.ts ${{ matrix.args }}
+          # Only a version tag makes a release; everything else is a test build.
+          case "$GITHUB_REF" in refs/tags/v*) kind= ;; *) kind=--unfinished ;; esac
+          node packaging/build.ts ${{ matrix.args }} $kind
 
       - name: Start the installed Linux app
         if: matrix.name == 'linux-x64'
@@ -210,4 +212,4 @@ jobs:
           fi
           cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Draft release, published by the owner by hand
-        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Test network. Coins have no value. Compare your download with SHA256SUMS.txt."
+        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Compare your download with SHA256SUMS.txt."

@@ -12,6 +12,9 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "desk_offline.rs"]
+mod offline_side;
+
 pub type Answer<T> = Result<T, String>;
 
 /// What the window may ask for. Amounts are the typed text.
@@ -29,6 +32,14 @@ pub enum Act {
     Cancel { payment: String },
     Budget { name: String, to: String, limit: String, total: String, period_ms: u64, ends_ms: Option<u64>, only: String },
     StopBudget { id: String },
+    Hide { amount: String },
+    SendHidden { to: String, amount: String },
+    Reveal { amount: String },
+    Deposit { amount: String },
+    Undeposit { amount: String },
+    Register,
+    Note { amount: String },
+    Settle { id: String },
 }
 
 /// Words that were shown and are not a wallet yet.
@@ -42,6 +53,10 @@ pub struct Desk<C> {
     dir: PathBuf,
     wallet: Wallet<Files, C, Bhram, SystemClock>,
     fresh: Option<Fresh>,
+    private_problem: Option<String>,
+    /// As of the last look at the chain or at this device's notes.
+    offline: Option<OfflineView>,
+    account: Option<bhram_wallet::offline::OfflineAccount>,
 }
 
 const HISTORY_PAGE: usize = 50;
@@ -85,7 +100,7 @@ fn id(text: &str) -> Answer<Id> {
 
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None }
+        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, offline: None, account: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -196,6 +211,9 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.open(password)).map(|_| ()).map_err(say)
     }
     pub fn lock(&mut self) {
+        self.offline = None;
+        self.account = None;
+        self.private_problem = None;
         self.wallet.lock();
         self.fresh = None;
     }
@@ -313,6 +331,21 @@ impl<C: Chain> Desk<C> {
                 }
                 Action::Release { note, how: Unlock::Key, to: None }
             }
+            Act::Hide { amount } => Action::PrivateIn { amount: Self::money(amount)? },
+            Act::SendHidden { to, amount } => {
+                let to = to.trim();
+                if !to.starts_with("bhrp1") {
+                    return Err("This is not a private address. One starts with bhrp1 and is very long.".into());
+                }
+                Action::PrivateSend { to: to.into(), amount: Self::money(amount)?, note: None }
+            }
+            Act::Reveal { amount } => Action::PrivateOut { amount: Self::money(amount)?, to: None },
+            Act::Deposit { amount } => Action::OfflineDeposit { amount: Self::money(amount)? },
+            Act::Undeposit { amount } => Action::OfflineWithdraw { amount: Self::money(amount)? },
+            // A computer has no security chip to show evidence from.
+            Act::Register => Action::OfflineRegister { evidence: None },
+            Act::Note { amount } => Action::OfflineMake { amount: Self::money(amount)? },
+            Act::Settle { id: note } => Action::OfflineClaim { note: id(note)? },
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -366,7 +399,10 @@ impl<C: Chain> Desk<C> {
     }
 
     pub fn sync(&mut self) -> Result<(), WalletError> {
-        block_on(self.wallet.sync()).map(|_| ())
+        let report = block_on(self.wallet.sync())?;
+        self.private_problem = report.private_error;
+        self.offline_sync();
+        Ok(())
     }
 
     /// (link, side length, dark squares as an SVG path)
@@ -379,15 +415,7 @@ impl<C: Chain> Desk<C> {
             note: None,
         };
         let squares = r.qr().map_err(say)?;
-        let mut path = String::new();
-        for (y, row) in squares.iter().enumerate() {
-            for (x, dark) in row.iter().enumerate() {
-                if *dark {
-                    path.push_str(&format!("M{x} {y}h1v1h-1z"));
-                }
-            }
-        }
-        Ok((r.to_text().map_err(say)?, squares.len(), path))
+        Ok((r.to_text().map_err(say)?, squares.len(), dark_path(&squares)))
     }
 
     /// How this wallet could take a locked note now, if at all.
@@ -562,6 +590,12 @@ impl<C: Chain> Desk<C> {
         v.balance = checked.then_some(BalanceView { spendable: Micro(b.available), held: Micro(b.pending) });
         v.payments = self.payments().unwrap_or_default();
         v.payments.truncate(HISTORY_PAGE);
+        v.hidden = info.private_address.clone().filter(|_| checked).map(|address| PrivateView {
+            balance: Micro(b.private),
+            address,
+            problem: self.private_problem.clone(),
+        });
+        v.offline = self.offline.clone();
         v.locks = self.locks(&info.address);
         v.budgets = self.budgets(&info.address);
         let now = SystemClock.now_ms();
@@ -592,6 +626,17 @@ impl<C: Chain> Desk<C> {
     }
 }
 
+/// The dark squares of a code as one SVG path.
+pub fn dark_path(squares: &[Vec<bool>]) -> String {
+    let mut path = String::new();
+    for (y, row) in squares.iter().enumerate() {
+        for (x, _) in row.iter().enumerate().filter(|(_, dark)| **dark) {
+            path.push_str(&format!("M{x} {y}h1v1h-1z"));
+        }
+    }
+    path
+}
+
 fn own_payment(p: &bhram_wallet::Payment) -> Payment {
     let (kind, amount, other) = match &p.action {
         Action::Send { to, amount, .. } => (Kind::Sent, *amount, to.clone()),
@@ -602,6 +647,12 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::Withdraw { .. } => (Kind::Withdrawn, 0, String::new()),
         Action::Faucet { amount } => (Kind::Faucet, *amount, String::new()),
         Action::LockUp { amount, .. } => (Kind::Locked, *amount, String::new()),
+        Action::PrivateIn { amount } => (Kind::Hidden, *amount, String::new()),
+        Action::PrivateSend { amount, .. } => (Kind::SentHidden, *amount, String::new()),
+        Action::PrivateOut { amount, .. } => (Kind::Revealed, *amount, String::new()),
+        Action::OfflineDeposit { amount } => (Kind::Deposit, *amount, String::new()),
+        Action::OfflineMake { amount } => (Kind::Note, *amount, String::new()),
+        Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. } | Action::OfflineClaim { .. } | Action::PrivateCombine {} => (Kind::Other, 0, String::new()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {

@@ -59,7 +59,7 @@ export function home(ctx: Ctx): Screen {
     update(v) {
       const b = v.balance ? split(v.balance.spendable) : null;
       text(whole, b ? b.whole : "Not checked yet");
-      sum.classList.toggle("none", !b); show(unit, b !== null);
+      sum.classList.toggle("none", !b); sum.classList.toggle("long", (b?.whole.length ?? 0) > 6); show(unit, b !== null);
       text(part, b?.part ? `.${b.part}` : "");
       text(held, v.balance && v.balance.held !== "0" ? `${amount(v.balance.held)} held by payments waiting for approval` : "");
       ring.set(progress(v.node), v.node.phase);

@@ -66,7 +66,7 @@ function details(p: Payment): void {
         }, bad) : null),
   ]);
 }
-const outgoing = new Set<Payment["kind"]>(["sent", "staked", "bonded", "locked"]);
+const outgoing = new Set<Payment["kind"]>(["sent", "staked", "bonded", "locked", "hidden", "senthidden", "revealed"]);
 
 const line = (k: string, v: string): HTMLElement => h("div", null, h("dt", null, k), h("dd", null, v));
 
