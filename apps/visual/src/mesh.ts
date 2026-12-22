@@ -37,16 +37,36 @@ export function edge(perReed: number): Mesh {
 }
 const clampSlope = (x: number): number => Math.max(-3, Math.min(3, x));
 /** A plate in the plane z = 0 with a little thickness; the values are 0 to 1 across it, from the top left. */
-export function plate(w: number, h: number, thick: number): Mesh {
+export function plate(w: number, h: number, thick: number, both = false): Mesh {
   const data: number[] = [], index: number[] = [], x = w / 2, y = h / 2;
   const quad = (p: number[][], n: number[], uv: number[][]): void => { const b = data.length / 8; p.forEach((q, i) => data.push(...q, ...n, ...uv[i]!)); index.push(b, b + 1, b + 2, b, b + 2, b + 3); };
   const full = [[0, 1], [1, 1], [1, 0], [0, 0]], none = [[0, 0], [0, 0], [0, 0], [0, 0]];
   quad([[-x, -y, 0], [x, -y, 0], [x, y, 0], [-x, y, 0]], [0, 0, 1], full);
-  quad([[x, -y, -thick], [-x, -y, -thick], [-x, y, -thick], [x, y, -thick]], [0, 0, -1], none);
+  quad([[x, -y, -thick], [-x, -y, -thick], [-x, y, -thick], [x, y, -thick]], [0, 0, -1], both ? [[1, 1], [0, 1], [0, 0], [1, 0]] : none);
   quad([[-x, -y, -thick], [x, -y, -thick], [x, -y, 0], [-x, -y, 0]], [0, -1, 0], none);
   quad([[x, y, -thick], [-x, y, -thick], [-x, y, 0], [x, y, 0]], [0, 1, 0], none);
   quad([[x, -y, -thick], [x, y, -thick], [x, y, 0], [x, -y, 0]], [1, 0, 0], none);
   quad([[-x, y, -thick], [-x, -y, -thick], [-x, -y, 0], [-x, y, 0]], [-1, 0, 0], none);
+  return pack(data, index);
+}
+/** Unit disc with a rim, for the pierced copies. */
+export function wheel(spokes: number, thick: number): Mesh {
+  const data: number[] = [0, 0, 0, 0, 0, 1, 0, 0], index: number[] = [], n = spokes + 1;
+  for (let k = 0; k <= spokes; k++) { const a = k / spokes * 2 * Math.PI; data.push(Math.cos(a), Math.sin(a), 0, 0, 0, 1, 0, 0); if (k) index.push(0, k, k + 1); }
+  for (let k = 0; k <= spokes; k++) { const a = k / spokes * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a); data.push(c, s, 0, c, s, 0, 0, 0, c, s, -thick, c, s, 0, 0, 0); const b = 1 + n + k * 2; if (k < spokes) index.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
+  return pack(data, index);
+}
+/** A flat body with round corners: the phone. The first value is 1 on the frame. */
+export function slab(w: number, h: number, thick: number, radius: number): Mesh {
+  const line: [number, number, number, number][] = [], steps = 10;
+  for (const [cx, cy, from] of [[w / 2 - radius, h / 2 - radius, 0], [-w / 2 + radius, h / 2 - radius, 1], [-w / 2 + radius, -h / 2 + radius, 2], [w / 2 - radius, -h / 2 + radius, 3]] as const)
+    for (let i = 0; i <= steps; i++) { const a = (from + i / steps) * Math.PI / 2; line.push([cx + radius * Math.cos(a), cy + radius * Math.sin(a), Math.cos(a), Math.sin(a)]); }
+  const data: number[] = [], index: number[] = [], n = line.length, b = .018;
+  // glass, bevel, side, bevel, back: distance inward, height, normal, frame or not
+  const rows: [number, number, number, number, number][] = [[b * 1.4, 0, 0, 1, 0], [b * 1.4, 0, 0, 1, 1], [b, .001, .5, .86, 1], [0, -b, 1, .1, 1], [0, -thick + b, 1, -.1, 1], [b, -thick, .5, -.86, 1], [b, -thick, 0, -1, 1]];
+  for (const [inset, z, side, up, frame] of rows) for (const [x, y, nx, ny] of line) data.push(x - nx * inset, y - ny * inset, z, nx * side, ny * side, up, frame, 0);
+  for (let r = 0; r < rows.length - 1; r++) for (let k = 0; k < n; k++) { const a0 = r * n + k, a1 = r * n + (k + 1) % n; index.push(a0, a0 + n, a1, a1, a0 + n, a1 + n); }
+  for (const [r, flip] of [[0, false], [rows.length - 1, true]] as const) for (let k = 1; k < n - 1; k++) { const o = r * n; index.push(o, o + (flip ? k + 1 : k), o + (flip ? k : k + 1)); }
   return pack(data, index);
 }
 function grid(index: number[], rows: number, cols: number): void {

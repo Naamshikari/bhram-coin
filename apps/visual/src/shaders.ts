@@ -57,7 +57,8 @@ struct Skin { vec3 f0; vec3 body; float rough; float open; float lit; float haze
 vec3 shine(vec3 P, vec3 N, vec3 V, Skin s, vec3 T, float comb) {
   float nv = clamp(dot(N, V), .02, 1.);
   vec3 F = s.f0 + (max(vec3(1. - s.rough), s.f0) - s.f0) * pow(1. - nv, 5.);
-  float a = s.rough * s.rough;
+  vec3 nx = dFdx(N), ny = dFdy(N);
+  float a = sqrt(min(pow(s.rough, 4.) + min(.55 * (dot(nx, nx) + dot(ny, ny)), .22), 1.));
   vec3 R = reflect(-V, N), c = vec3(0);
   for (int i = 0; i < 3; i++) {
     if (uCardI[i].r + uCardI[i].g + uCardI[i].b <= 0.) continue;
@@ -149,10 +150,10 @@ void main() {
     float lathe = (hash(vec2(floor(r * 1500.), 3.)) - .5) * .10 * g2 * max(rim, 1. - smoothstep(.0, .35, uStrike));
     n = normalize(vec3(sl + g + out2 * lathe, sqrt(max(1. - dot(sl, sl), .04))));
     float pol = smoothstep(.12, .86, pat);
-    s.f0 = mix(DEEP, BRONZE, pol * pol * .94 + .06 * pol); s.body = DEEP * .35 * (1. - pol);
+    s.f0 = mix(DEEP, BRONZE, pol * (.42 + .58 * pol)); s.body = DEEP * (1. - .7 * pol);
     s.rough = mix(.64, .37, pol) + .06 * (grain(p * 34.) - .5);
     float cup = en * (1. - smoothstep(.35, .75, pat));
-    s.f0 = mix(s.f0, vec3(.045), cup); s.body = mix(s.body, OXBLOOD * 1.5, cup); s.rough = mix(s.rough, .22, cup); s.haze = mix(.55, .2, cup);
+    s.f0 = mix(s.f0, vec3(.045), cup); s.body = mix(s.body, OXBLOOD * 3.2, cup); s.rough = mix(s.rough, .22, cup); s.haze = mix(.55, .2, cup);
     vec4 ha = texture(uHorA, uv), hb = texture(uHorB, uv);
     vec3 L = transpose(M) * normalize(uCardAt[0] - vP), R = transpose(M) * reflect(-V, M * n);
     float lh = max(length(L.xy), 1e-3), rh = max(length(R.xy), 1e-3);
@@ -208,6 +209,80 @@ void main() {
   vec3 N = normalize(M * n);
   o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) * uFade, 1.);
 }`;
+
+// --- a leaf: one payment in the note's past ----------------------------------
+export const LEAF_FRAG = `${HEAD}${LIGHT}
+in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
+uniform mat4 uModel; uniform float uNo, uFine, uWarm;
+float rule(float d, float w, float b) { return 1. - smoothstep(w - b, w + b, abs(d)); }
+/* engine-turned lines as on a banknote, different for every payment */
+float leaf(vec2 p, float b) {
+  vec2 q = abs(p); float e = max(q.x, q.y), h = .012 * rule(e - .455, .004, b) + .008 * rule(e - .435, .0018, b);
+  float a = atan(p.y, p.x), r = length(p), n = 5. + mod(uNo * 3., 7.), k = .5 + .5 * hash(vec2(uNo, 4.));
+  float f = r * 26. + (1.4 + k) * cos(n * a + uNo) + .8 * cos((n + 4.) * a - uNo * 2.);
+  float g = r * 26. - (1.4 + k) * cos(n * a - uNo) - .8 * cos((n + 3.) * a + uNo);
+  float in0 = 1. - smoothstep(.375 - b, .375 + b, r), w = b * 26., thin = 1. - smoothstep(.12, .5, w);
+  h += .0045 * in0 * thin * max(rule(abs(fract(f * .5) - .5) - .25, .055, w * .6), rule(abs(fract(g * .5) - .5) - .25, .055, w * .6));
+  h += .010 * rule(r - .392, .004, b);
+  /* seven seats, the five that signed stand high */
+  for (int i = 0; i < 7; i++) { vec2 c = vec2((float(i) - 3.) * .034, -.418); float on = mod(float(i) * 3. + uNo, 7.) < 5. ? 1. : .25; h += .010 * on * (1. - smoothstep(.0085 - b, .0085 + b, length(p - c))); }
+  return h;
+}
+void main() {
+  vec3 V = normalize(uEye - vP); mat3 M = mat3(uModel); float sc = length(M[0]); M /= sc;
+  vec2 p = vUv - .5; float px = max(length(dFdx(p)), length(dFdy(p)));
+  vec3 n = vN; Skin s; s.haze = .5; float pol = .55, front = step(.5, abs(vN.z));
+  if (front > .5) {
+    float b = max(px * .9, .0012), e = b, h = leaf(p, b);
+    vec2 sl = -vec2(leaf(p + vec2(e, 0), b) - h, leaf(p + vec2(0, e), b) - h) / e * .8;
+    sl += grainSlope(p * 150. + uNo) * .10 * uFine * (1. - smoothstep(.0014, .005, px));
+    sl += vec2(cos(p.x * 5. + uNo), cos(p.y * 4. - uNo)) * .025;
+    sl = clamp(sl, -1., 1.);
+    n = normalize(vec3(sl.x * sign(vN.z), -sl.y, sign(vN.z)));
+    pol = clamp(.50 + h * 34., 0., 1.);
+  }
+  s.f0 = mix(DEEP, BRONZE, pol * pol); s.body = DEEP * .4 * (1. - pol); s.rough = mix(.52, .32, pol); s.open = 1.; s.lit = 1.;
+  vec3 N = normalize(M * n);
+  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + uWarm * vec3(1., .42, .12), 1.);
+}`;
+
+// --- phone, floor, sieve, lamp ------------------------------------------------
+export const THING_FRAG = `${HEAD}${LIGHT}
+in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
+uniform mat4 uModel; uniform float uWhat, uFine, uFade; uniform sampler2D uText; uniform vec3 uGlow;
+void main() {
+  vec3 V = normalize(uEye - vP); mat3 M = mat3(uModel); M /= length(M[0]); vec3 n = normalize(vN), N; Skin s;
+  s.haze = .3; s.open = 1.; s.lit = 1.; s.body = vec3(0);
+  if (uWhat < .5) {                                 /* phone: black glass in a dark metal frame */
+    float glass = step(.9, vN.z) * (1. - vUv.x);
+    s.f0 = mix(vec3(.30, .27, .24), vec3(.05), glass); s.rough = mix(.34, .10, glass);
+    N = normalize(M * n);
+    vec3 c = shine(vP, N, V, s, M[0], 0.);
+    o = vec4(c + uGlow * glass * exp(-dot(vL.xy, vL.xy) * 26.), 1.);
+  } else if (uWhat < 1.5) {                         /* floor */
+    vec2 p = vL.xy * length(uModel[0]);
+    float d = length(vL.xy), px = max(length(dFdx(p)), length(dFdy(p))), g = 1. - smoothstep(.002, .02, px);
+    vec2 sl = grainSlope(p * 46.) * .10 * g + grainSlope(p * 9.) * .05;
+    N = normalize(M * normalize(vec3(sl, 1.)));
+    s.f0 = vec3(.10, .085, .07) * (.75 + .5 * grain(p * 5.)); s.body = vec3(.030, .026, .022); s.rough = .50; s.haze = .6;
+    o = vec4(shine(vP, N, V, s, M[0], 0.) * uFade * (1. - smoothstep(.35, 1., d * 2.)), 1.);
+  } else {                                          /* sieve: a coin pierced by one share of a secret */
+    vec2 p = vL.xy, u = p * .5 + .5; float n0 = float(textureSize(uText, 0).x);
+    vec2 g = u * n0, i = floor(g), f = (g - i - .5) / n0 * 2.;
+    float on = texelFetch(uText, ivec2(i.x, n0 - 1. - i.y), 0).r, R = .80 / n0, d = length(f), px = max(fwidth(p.x), fwidth(p.y)), r = length(p);
+    float in0 = 1. - smoothstep(.862, .864, r);
+    float hole = on * in0 * (1. - smoothstep(R - px * .6, R + px * .6, d));
+    float bevel = on * in0 * smoothstep(R * 1.35, R, d);
+    n.xy += -normalize(f + 1e-5) * bevel * .7 + normalize(p + 1e-5) * (smoothstep(.885, .872, r) * smoothstep(.858, .87, r) - smoothstep(.96, .975, r)) * .8 + grainSlope(p * 180.) * .12 * uFine;
+    N = normalize(M * normalize(n));
+    s.f0 = BRONZE * .8; s.rough = .36; s.haze = .5;
+    o = vec4(shine(vP, N, V, s, M * vec3(-p.y, p.x, 0.) / max(r, .01), .6 * (1. - bevel)), 1. - hole);
+  }
+}`;
+export const LAMP_VERT = `${HEAD}uniform mat4 uView; uniform vec3 uAt, uRight, uUp; uniform float uSize; out vec2 vQ;
+void main() { vec2 q = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); vQ = q; gl_Position = uView * vec4(uAt + (uRight * q.x + uUp * q.y) * uSize, 1.); }`;
+export const LAMP_FRAG = `${HEAD}in vec2 vQ; out vec4 o; uniform vec3 uI; uniform float uWide;
+void main() { float r = length(vQ); float c = uWide > .5 ? exp(-r * r * 3.2) * (1. - smoothstep(.8, 1., r)) : smoothstep(.12, .07, r) + (.05 * exp(-r * r * 16.) + .012 * exp(-abs(vQ.y) * 90.) * exp(-vQ.x * vQ.x * 7.)) * (1. - smoothstep(.8, 1., r)); o = vec4(uI * c, 1.); }`;
 
 // --- preparing the relief on the graphics card, once -------------------------
 export const FLAT_VERT = `${HEAD}out vec2 vUv; void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); vUv = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }`;

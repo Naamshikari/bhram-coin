@@ -88,7 +88,7 @@ up = lambda a, s=0: cv2.resize(G(a.astype(np.float32), s) if s else a.astype(np.
 
 robe = poly((795,470),(700,455),(645,465),(590,482),(560,512),(545,560),(525,625),(500,690),(480,735),(470,790),(452,830),(452,870),(470,905),(490,960),(505,1050),(522,1105),(548,1145),(590,1165),(612,1190),(640,1225),(665,1262),(672,1400),(664,1470),(930,1470),(926,1400),(930,1262),(960,1222),(1000,1182),(1012,1165),(1062,1150),(1084,1100),(1104,1000),(1124,950),(1146,890),(1158,835),(1160,780),(1112,722),(1092,640),(1072,580),(1046,520),(1002,478),(950,464),(890,455))
 hood = poly((795,85),(762,150),(735,215),(704,300),(682,360),(660,400),(645,450),(655,505),(690,535),(735,552),(760,600),(795,560),(835,600),(860,552),(905,535),(938,505),(950,450),(932,400),(905,320),(872,250),(842,180),(818,120))
-face = poly((797,245),(742,292),(738,325),(705,395),(676,440),(664,462),(690,500),(735,520),(797,470),(858,520),(902,500),(930,462),(918,440),(888,392),(856,325),(852,292))
+face_drawn = poly((797,245),(742,292),(738,325),(705,395),(676,440),(664,462),(690,500),(735,520),(797,470),(858,520),(902,500),(930,462),(918,440),(888,392),(856,325),(852,292))
 handl = poly((468,800),(430,775),(395,745),(372,712),(358,684),(378,690),(394,730),(402,682),(418,684),(424,735),(436,690),(450,690),(446,738),(462,712),(470,722),(466,760),(500,790),(505,820))
 handr = poly((1150,775),(1165,730),(1180,712),(1225,722),(1245,745),(1240,795),(1215,828),(1165,832),(1120,840),(1105,800))
 arm = lambda *p, w: cv2.polylines(np.zeros((q, q), np.uint8), [np.round(np.array(p) / Q).astype(np.int32)], False, 1, max(1, round(w / Q)))
@@ -118,12 +118,33 @@ over(9 * up(poly((1062,236),(955,443),(1170,443)), .9))
 over(8 * up(poly((1255,842),(1158,1010),(1352,1010)), .9))
 body = puff(robe); body /= body.max()
 over(up(7 * (robe > 0), 1.5) + 25 * up(body, 3))
-hd = puff(hood); hd /= hd.max()
-over(up(16 * (hood > 0), 1.5) + 30 * up(hd, 3))
+# The hood is one heavy fold of cloth: a rolled hem around the opening, then a
+# clean fall to the outline, with the crease that runs down from the point.
+# Distances to the two drawn curves give it; the picture only adds the seams.
+def curve(*pts):                                              # smooth closed outline through points
+    p = np.array(pts, np.float32); n = len(p)
+    t = np.linspace(0, n, 900, endpoint=False); i = t.astype(int); f = (t - i)[:, None]
+    a, b, c, d = (p[(i + k) % n] for k in (-1, 0, 1, 2))
+    q4 = .5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f ** 3)
+    m = np.zeros((S, S), np.uint8); cv2.fillPoly(m, [np.round(q4 * 16).astype(np.int32)], 1, cv2.LINE_8, 4)
+    return m
+outline = curve((795,84),(796,84),(818,122),(842,180),(872,250),(905,322),(932,400),(949,448),(940,500),(905,537),(860,556),(834,602),(797,640),(760,602),(735,554),(690,537),(656,502),(646,448),(660,400),(684,358),(706,300),(736,215),(764,150),(793,84))
+opening = curve((797,262),(799,262),(826,280),(853,306),(858,335),(886,388),(914,434),(925,462),(900,492),(866,516),(846,548),(826,600),(797,636),(768,600),(748,548),(728,516),(694,492),(669,462),(680,434),(708,388),(736,335),(741,306),(768,280),(795,262))
+din = cv2.distanceTransform(1 - opening, cv2.DIST_L2, 5); dout = cv2.distanceTransform(outline, cv2.DIST_L2, 5)
+ring0 = outline * (1 - opening)
+t = din / (din + dout + 1e-3)
+hem = np.sqrt(np.clip(1 - ((din - 11) / 12) ** 2, 0, 1)) * (din < 23)
+fall = np.sqrt(np.clip(1 - (np.clip(t, 0, 1) * .93) ** 2.2, 0, 1))
+crease = 9 * np.exp(-np.abs(xx - 797) / 13) * step(262, 236, yy) * step(84, 120, yy)
+cloth = (15 + 27 * fall + 7 * hem + crease) * ring0
+cloth = G(cloth, 1.4)
+over(cloth)
+calm = G(np.maximum(ring0, 0).astype(np.float32), 5)          # here the picture speaks softly
 for m, h in ((handl, 26), (handr, 30)):
     k = puff(m); over(up(8 * (m > 0), 1.2) + (h - 8) * up(k / k.max(), 2))
 k = puff(shaft); over(up(10 * (shaft > 0) + 14 * k / k.max(), 1.0))
 k = puff(fork); over(up(8 * (fork > 0) + 13 * k / k.max(), .9))
+face = opening[::Q, ::Q]
 f = puff(face); f /= f.max()
 deep = 1 - step(400, 545, yy)                                # the hood is empty; the chest closes it below
 well = up(face, 1.6) * (.35 + .65 * deep)
@@ -132,7 +153,7 @@ plate = up(poly((658,1470),(934,1470),(934,1552),(658,1552)), .8)
 bump = bump * (1 - plate) + 20 * plate
 H += bump
 inside = 1 - step(764, 772, r)
-total = H + detail * .40 * inside * (1 - .9 * up(face, 3) * (1 - step(390, 440, yy)))
+total = H + detail * .40 * inside * (1 - .62 * calm) * (1 - .9 * up(face, 3) * (1 - step(390, 440, yy)))
 total = G(total, .7).astype(np.float32)
 np.save(out / "height.npy", total)
 

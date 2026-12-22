@@ -1,0 +1,1 @@
+{ "extends": "../web/tsconfig.json", "include": ["src", "bench"], "compilerOptions": { "types": ["vite/client", "node"], "skipLibCheck": true } }

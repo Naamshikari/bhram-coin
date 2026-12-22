@@ -1,14 +1,23 @@
 // Draws one frame. It keeps nothing about time: the same frame description
 // always gives the same picture.
-import { cross, lens, look, mul, sub, times, undo, unit, type M4, type V3 } from "./math.ts";
-import { edge, face, plate, under, type Mesh } from "./mesh.ts";
+import { cross, lens, look, sub, times, undo, unit, type M4, type V3 } from "./math.ts";
+import { edge, face, plate, slab, under, wheel, type Mesh } from "./mesh.ts";
 import * as S from "./shaders.ts";
 
 /** A rectangle of light. The first one is the key and casts the shadows. */
 export interface Card { at: V3; aim: V3; size: readonly [number, number]; light: V3; up?: V3 }
 export interface Coin { kind: "coin"; at: M4; strike: number; warm?: number }
 export interface Plate { kind: "plate"; at: M4; size: readonly [number, number, number]; text: string; depth: number; polish?: number; fade?: number }
-export type Item = Coin | Plate;
+/** One payment of the past: a thin square leaf, side 1 before scaling. */
+export interface Leaf { kind: "leaf"; at: M4; no: number; warm?: number }
+export interface Phone { kind: "phone"; at: M4; glow?: V3 }
+export interface Floor { kind: "floor"; at: M4; fade?: number }
+/** A coin pierced by one of two shares; `share` names a grid made by `pierce`. */
+export interface Sieve { kind: "sieve"; at: M4; share: string }
+/** A light one can see. Wide: a soft glow, otherwise a point. */
+export interface Lamp { kind: "lamp"; at: V3; size: number; light: V3; wide?: boolean }
+export type Item = Coin | Plate | Leaf | Phone | Floor | Sieve | Lamp;
+export const PHONE = { w: .72, h: 1.5, thick: .075 };
 export interface Frame {
   eye: V3; aim: V3; up?: V3; fov: number; shift?: readonly [number, number];
   cards: Card[]; around: V3; items: Item[]; exposure: number; glow: number;
@@ -100,6 +109,7 @@ export class Stage {
   private bind(p: Prog, name: string, t: WebGLTexture, unitNo: number): void {
     this.gl.activeTexture(this.gl.TEXTURE0 + unitNo); this.gl.bindTexture(this.gl.TEXTURE_2D, t); this.gl.uniform1i(p.u(name), unitNo);
   }
+  private show(s: Shape): void { this.gl.bindVertexArray(s.vao); this.gl.drawElements(this.gl.TRIANGLES, s.count, this.gl.UNSIGNED_INT, 0); }
   private full(): void { this.gl.bindVertexArray(this.none); this.gl.drawArrays(this.gl.TRIANGLES, 0, 3); }
 
   private prepare(relief: ImageBitmap, matter: ImageBitmap): void {
@@ -138,6 +148,12 @@ export class Stage {
     if (near) gl.texParameterf(gl.TEXTURE_2D, near.TEXTURE_MAX_ANISOTROPY_EXT, 8);
     this.texts.set(id, t);
   }
+  /** A grid of holes, n by n; 1 is a hole. */
+  pierce(id: string, n: number, holes: Uint8Array): void {
+    const gl = this.gl, t = this.tex(n, n, gl.R8);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, n, n, gl.RED, gl.UNSIGNED_BYTE, holes.map((x) => x * 255));
+    this.texts.set(id, t);
+  }
   has(id: string): boolean { return this.texts.has(id); }
 
   size(cssW: number, cssH: number, ratio: number): void {
@@ -165,9 +181,13 @@ export class Stage {
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK);
     const view = times(lens(f.fov, w / h, .05, 60, f.shift ?? [0, 0]), look(f.eye, f.aim, f.up ?? [0, 1, 0]));
     const coin = f.items.find((i): i is Coin => i.kind === "coin");
+    const vec = (p: Prog, n: string, v: V3): void => gl.uniform3f(p.u(n), v[0], v[1], v[2]);
+    const set = new Set<string>();
     const begin = (name: string, v: string, fr: string): Prog => {
       const p = this.prog(name, v, fr); gl.useProgram(p.p);
-      gl.uniformMatrix4fv(p.u("uView"), false, view); gl.uniform3fv(p.u("uEye"), f.eye as number[]); gl.uniform3fv(p.u("uAround"), f.around as number[]);
+      if (set.has(name)) return p;
+      set.add(name);
+      gl.uniformMatrix4fv(p.u("uView"), false, view); vec(p, "uEye", f.eye); vec(p, "uAround", f.around);
       const at: number[] = [], u: number[] = [], wv: number[] = [], i: number[] = [], hh: number[] = [];
       for (let k = 0; k < 3; k++) {
         const c = f.cards[k];
@@ -176,24 +196,45 @@ export class Stage {
         at.push(...c.at); u.push(...side); wv.push(...top); i.push(...c.light); hh.push(c.size[0] / 2, c.size[1] / 2);
       }
       gl.uniform3fv(p.u("uCardAt"), at); gl.uniform3fv(p.u("uCardU"), u); gl.uniform3fv(p.u("uCardW"), wv); gl.uniform3fv(p.u("uCardI"), i); gl.uniform2fv(p.u("uCardH"), hh);
-      const r = f.ring; gl.uniform4f(p.u("uRingAt"), ...(r ? [...r.at, r.radius] as [number, number, number, number] : [0, 0, 0, 0] as const)); gl.uniform3fv(p.u("uRingI"), (r?.light ?? [0, 0, 0]) as number[]);
+      const r = f.ring; gl.uniform4f(p.u("uRingAt"), r?.at[0] ?? 0, r?.at[1] ?? 0, r?.at[2] ?? 0, r?.radius ?? 0); vec(p, "uRingI", (r?.light ?? [0, 0, 0]));
       return p;
     };
+    const shade = (p: Prog, on: boolean): void => { const c = on ? coin : undefined; gl.uniform1f(p.u("uDiscOn"), c ? 1 : 0); if (c) gl.uniformMatrix4fv(p.u("uDiscInv"), false, undo(c.at)); };
     for (const it of f.items) {
       if (it.kind === "coin") {
         const p = begin("coin", S.COIN_VERT, S.COIN_FRAG);
         gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uStrike"), it.strike); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0); gl.uniform1f(p.u("uDiscOn"), 0);
         this.bind(p, "uHigh", this.high, 0); this.bind(p, "uSkin", this.skin, 1); this.bind(p, "uHorA", this.horA, 2); this.bind(p, "uHorB", this.horB, 3);
         for (const [part, s] of [[0, this.shape("face", () => face(this.q.rings, this.q.spokes))], [1, this.shape("under", () => under(270))], [2, this.shape("edge", () => edge(this.q.name === "low" ? 4 : 6))]] as const) {
-          gl.uniform1f(p.u("uPart"), part); gl.bindVertexArray(s.vao); gl.drawElements(gl.TRIANGLES, s.count, gl.UNSIGNED_INT, 0);
+          gl.uniform1f(p.u("uPart"), part); this.show(s);
         }
+      } else if (it.kind === "leaf") {
+        const p = begin("leaf", S.PLATE_VERT, S.LEAF_FRAG);
+        gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uNo"), it.no); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0);
+        shade(p, true);
+        this.show(this.shape("leaf", () => plate(1, 1, .010, true)));
+      } else if (it.kind === "phone" || it.kind === "floor" || it.kind === "sieve") {
+        const p = begin("thing", S.PLATE_VERT, S.THING_FRAG);
+        gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uWhat"), it.kind === "phone" ? 0 : it.kind === "floor" ? 1 : 2); gl.uniform1f(p.u("uFine"), this.q.fine);
+        gl.uniform1f(p.u("uFade"), it.kind === "floor" ? it.fade ?? 1 : 1); vec(p, "uGlow", (it.kind === "phone" ? it.glow ?? [0, 0, 0] : [0, 0, 0]));
+        shade(p, it.kind === "floor");
+        this.bind(p, "uText", it.kind === "sieve" ? this.texts.get(it.share)! : this.skin, 0);
+        if (it.kind === "sieve") gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+        this.show(it.kind === "phone" ? this.shape("phone", () => slab(PHONE.w, PHONE.h, PHONE.thick, .115)) : it.kind === "floor" ? this.shape("floor", () => plate(1, 1, .001)) : this.shape("wheel", () => wheel(220, .05)));
+        gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      } else if (it.kind === "lamp") {
+        const p = this.prog("lamp", S.LAMP_VERT, S.LAMP_FRAG), z = unit(sub(f.eye, f.aim)), r = unit(cross(f.up ?? [0, 1, 0], z)), u = cross(z, r); gl.useProgram(p.p);
+        gl.uniformMatrix4fv(p.u("uView"), false, view); vec(p, "uAt", it.at); vec(p, "uRight", r); vec(p, "uUp", u);
+        gl.uniform1f(p.u("uSize"), it.size); vec(p, "uI", it.light); gl.uniform1f(p.u("uWide"), it.wide ? 1 : 0);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.bindVertexArray(this.none); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.enable(gl.CULL_FACE); gl.depthMask(true); gl.disable(gl.BLEND);
       } else {
         const t = this.texts.get(it.text); if (!t) continue;
         const p = begin("plate", S.PLATE_VERT, S.PLATE_FRAG), [pw, ph, thick] = it.size;
         gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform2f(p.u("uSize"), pw, ph); gl.uniform1f(p.u("uDepth"), it.depth); gl.uniform1f(p.u("uPolish"), it.polish ?? .5); gl.uniform1f(p.u("uFade"), it.fade ?? 1); gl.uniform1f(p.u("uFine"), this.q.fine);
-        gl.uniform1f(p.u("uDiscOn"), coin ? 1 : 0); if (coin) gl.uniformMatrix4fv(p.u("uDiscInv"), false, undo(coin.at));
+        shade(p, true);
         this.bind(p, "uText", t, 0);
-        const s = this.shape(`plate ${it.size.join(" ")}`, () => plate(pw, ph, thick)); gl.bindVertexArray(s.vao); gl.drawElements(gl.TRIANGLES, s.count, gl.UNSIGNED_INT, 0);
+        this.show(this.shape(`plate ${it.size.join(" ")}`, () => plate(pw, ph, thick)));
       }
     }
     // to one sample, then the glare of the lens, then to the screen
@@ -214,4 +255,3 @@ export class Stage {
   }
   close(): void { this.gl.getExtension("WEBGL_lose_context")?.loseContext(); this.lost = true; }
 }
-export const facing = (c: V3, k: number): V3 => mul(c, k);
