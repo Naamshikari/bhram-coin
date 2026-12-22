@@ -10,7 +10,7 @@ use bhram_offline::ledger::{Certificate, Handover, KnownValidators};
 use bhram_offline::module::{self, Call, Offline};
 use bhram_offline::testbed::{claim_sign, ladder_of, steal_sign};
 use bhram_offline::*;
-use common::{bhram, key, Chain, T0};
+use common::{amt, bhram, key, Chain, T0};
 use std::sync::Arc;
 
 const HOUR: u64 = 3_600_000;
@@ -47,9 +47,9 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     };
     assert!(Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::new(other))]).is_err());
     let net = c.net();
-    let (wallet, phone) = (key(5, 1), key(6, 1));
+    let (wallet, phone) = (key(3, 1), key(6, 1));
     let (b, d) = (key(6, 2), key(6, 3));
-    let helper = key(5, 9);
+    let helper = key(3, 9);
     c.fund(&wallet, 3);
     c.fund(&helper, 1);
     let me = wallet.commit();
@@ -186,7 +186,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
         &phone,
     );
     let at = verify_chain(&Params::V1, &net, &lot, &[to_b.clone()], |_| None).unwrap();
-    let payout = key(5, 2).commit();
+    let payout = key(3, 2).commit();
     let bp = testbed::Phone {
         owner: payout,
         key: KeyPair::from_seed(&seed(6, 2), keys::KeyRole::Wallet).unwrap(),
@@ -246,6 +246,163 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     };
     assert_eq!(got(&payout), bhram(25).micro());
     assert_eq!(got(&d.commit()), bhram(25).micro());
+}
+/// A real recovery with the backup key, while a note is out.
+#[test]
+fn a_recovered_wallet_on_the_real_ledger() {
+    use bhram_core::params::RECOVERY_WAIT_MS;
+    let mut c = Chain::new(4, 24 * HOUR);
+    c.genesis.modules = vec![ModuleVersion::of(&Offline::default())];
+    c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Offline::default())]).unwrap();
+    let net = c.net();
+    let (wallet, phone, helper, new) = (key(3, 1), key(6, 1), key(3, 9), key(3, 7));
+    c.fund(&wallet, 3);
+    c.fund(&helper, 1);
+    c.fund(&new, 1);
+    let me = wallet.commit();
+    let deposit = Call::Deposit {
+        owner: me,
+        amount: bhram(250),
+    };
+    c.block(
+        2_000,
+        &[call(&c, &wallet, &deposit, bhram(250).micro(), 0, &[])],
+    );
+    let reg = Call::Device {
+        owner: me,
+        device: phone.commit(),
+        evidence: None,
+    };
+    c.block(2_000, &[call(&c, &wallet, &reg, 0, 0, &[&phone])]);
+    // The backup key names the new wallet; this takes seven days.
+    let notes = c.ledger.notes_of(&me);
+    let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
+    let backup = BackupKeyPair::from_seed(&seed(3, 1), keys::KeyRole::Wallet).unwrap();
+    let inputs = notes
+        .iter()
+        .map(|n| TxIn {
+            note: n.id,
+            unlock: Unlock::Key,
+        })
+        .collect();
+    let mut tx = Tx::recover(
+        net,
+        wallet.public().normal_hash(),
+        &backup,
+        new.commit(),
+        inputs,
+        amt(total - MIN_FEE_MICRO),
+        amt(MIN_FEE_MICRO),
+        0,
+    )
+    .unwrap();
+    tx.sign(&new).unwrap();
+    c.block(2_000, &[tx]);
+    let at = c.ledger.time_ms() + RECOVERY_WAIT_MS;
+    while c.ledger.time_ms() < at - 10 * 60_000 {
+        let gap = (at - 10 * 60_000 - c.ledger.time_ms()).min(HOUR);
+        c.block(gap.max(2_000), &[]);
+    }
+    // Ten minutes before the end the old keys still lock a note.
+    let issue = |value, secret| Call::Issue {
+        owner: me,
+        device: phone.commit(),
+        kind: LotKind::Note,
+        value,
+        ladder: ladder_of(secret).top(),
+    };
+    c.block(
+        2_000,
+        &[call(
+            &c,
+            &wallet,
+            &issue(bhram(20), 1),
+            bhram(20).micro(),
+            0,
+            &[],
+        )],
+    );
+    while c.ledger.time_ms() < at {
+        c.block(60_000, &[]);
+    }
+    assert_eq!(c.ledger.heir(&me), new.commit());
+    // The old phone pays with it now. B is paid in full.
+    let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
+    let lot = Lot::from_bytes(
+        store
+            .get(&module::lot_key(&module::lot_id(&me, 1)))
+            .unwrap(),
+    )
+    .unwrap();
+    let old = testbed::Phone {
+        owner: me,
+        key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
+        chip: None,
+    };
+    let b = key(6, 2);
+    let start = verify_chain(&Params::V1, &net, &lot, &[], |_| None).unwrap();
+    let hop = steal_sign(
+        &old,
+        &start,
+        &lot,
+        &lot,
+        1,
+        b.commit(),
+        1,
+        c.ledger.time_ms(),
+    )
+    .hop;
+    let hop = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    let show = Call::Redeem {
+        note: lot.id,
+        hops: vec![hop],
+        claim: None,
+    };
+    c.block(2_000, &[call(&c, &helper, &show, 0, 0, &[])]);
+    // The old wallet keys take nothing out and lock nothing; the new do.
+    // The fee comes from notes of the signer's own.
+    let take = Call::Withdraw {
+        owner: me,
+        amount: bhram(50),
+    };
+    let by = |c: &Chain, who: &KeyPair, x: &Call, take: u64| {
+        let n = c.ledger.notes_of(&who.commit());
+        let have: u64 = n.iter().map(|n| n.value.micro()).sum();
+        let p = Payload::Module {
+            kind: x.kind(),
+            body: x.body(),
+        };
+        let ids = n.iter().map(|n| n.id).collect();
+        c.signed(
+            p,
+            ids,
+            vec![(who.commit(), have + take - MIN_FEE_MICRO)],
+            MIN_FEE_MICRO,
+            &[who],
+        )
+    };
+    let mut stolen = by(&c, &helper, &take, bhram(50).micro());
+    stolen.sign(&wallet).unwrap();
+    assert!(c.why(&stolen).to_string().contains("owner did not sign"));
+    let good = by(&c, &new, &take, bhram(50).micro());
+    c.block(2_000, &[good]);
+    for _ in 0..32 {
+        c.block(HOUR, &[]);
+    }
+    let got: u64 = c
+        .ledger
+        .notes_of(&b.commit())
+        .iter()
+        .map(|n| n.value.micro())
+        .sum();
+    assert_eq!(got, bhram(20).micro());
+    let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
+    let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
+    assert_eq!(
+        account.free,
+        bhram(200),
+        "the bond is back, for the new wallet"
+    );
 }
 fn seed(kind: u8, i: u8) -> [u8; 32] {
     let mut s = [kind; 32];

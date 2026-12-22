@@ -53,6 +53,7 @@ pub trait Host {
     fn time_ms(&self) -> u64;
     fn epoch(&self) -> u64;
     fn genesis(&self) -> GenesisHash;
+    /// This very key signed; an heir's signature does not count here.
     fn signed_by(&self, who: &OwnerCommit) -> bool;
     fn get(&self, key: &Hash32) -> Option<Vec<u8>>;
     fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<()>;

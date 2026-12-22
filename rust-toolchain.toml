@@ -1,0 +1,5 @@
+# Stable only, never nightly. Nodes must all compute the same results, and
+# some crates switch to other code paths on a nightly compiler.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

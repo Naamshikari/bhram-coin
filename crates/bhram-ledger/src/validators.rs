@@ -22,10 +22,13 @@ pub struct Member {
 pub struct ValidatorSet {
     members: Vec<Member>,
     total: u64,
+    /// From the beacon, new with every epoch: nobody knew it when these
+    /// members chose their keys. Decides who leads.
+    seed: Hash32,
 }
 
 impl ValidatorSet {
-    pub fn new(mut members: Vec<Member>) -> Result<Self> {
+    pub fn new(mut members: Vec<Member>, seed: Hash32) -> Result<Self> {
         members.sort_by_key(|m| m.id);
         let distinct = members
             .windows(2)
@@ -42,10 +45,17 @@ impl ValidatorSet {
             .iter()
             .try_fold(0u64, |t, m| t.checked_add(m.weight))
             .ok_or(Error::Overflow)?;
-        Ok(Self { members, total })
+        Ok(Self {
+            members,
+            total,
+            seed,
+        })
     }
     pub fn members(&self) -> &[Member] {
         &self.members
+    }
+    pub fn seed(&self) -> &Hash32 {
+        &self.seed
     }
     pub fn total(&self) -> u64 {
         self.total
@@ -79,6 +89,7 @@ impl ValidatorSet {
                 "proposer",
                 &[
                     &genesis.0,
+                    &self.seed.0,
                     &height.to_le_bytes(),
                     &(cycle as u64).to_le_bytes(),
                     &(step as u64).to_le_bytes(),
@@ -108,20 +119,27 @@ impl ValidatorSet {
         Ok(v.verify(genesis, &m.keys)?)
     }
 
-    /// A commit is final when members holding a quorum of weight signed
-    /// a precommit for exactly this block, height and round. Weight is
-    /// counted first, so junk costs no signature work.
-    pub fn verify_commit(&self, genesis: &GenesisHash, c: &Commit) -> Result<()> {
+    /// Members with a quorum of weight; the caller knows they are
+    /// distinct.
+    pub fn check_signers<'a>(&self, who: impl Iterator<Item = &'a OwnerCommit>) -> Result<()> {
         let mut weight = 0u64;
-        for s in &c.sigs {
+        for id in who {
             let m = self
-                .get(&s.validator)
+                .get(id)
                 .ok_or(Error::Commit("signer is not a validator"))?;
             weight = weight.checked_add(m.weight).ok_or(Error::Overflow)?;
         }
         if weight < self.quorum() {
             return Err(Error::Commit("less than a quorum"));
         }
+        Ok(())
+    }
+
+    /// A commit is final when members holding a quorum of weight signed
+    /// a precommit for exactly this block, height and round. Weight is
+    /// counted first, so junk costs no signature work.
+    pub fn verify_commit(&self, genesis: &GenesisHash, c: &Commit) -> Result<()> {
+        self.check_signers(c.sigs.iter().map(|s| &s.validator))?;
         // Also refuses repeated or unsorted signers.
         c.verify_signatures(genesis, |id| self.get(id).map(|m| &m.keys))
             .map_err(|_| Error::Commit("bad signature"))?;
@@ -137,12 +155,13 @@ impl Encode for ValidatorSet {
             m.keys.encode(o);
             m.weight.encode(o);
         }
+        self.seed.encode(o);
     }
 }
 /// Canonical: exactly the bytes `encode` writes, and only sets `new`
 /// accepts.
 impl Decode for ValidatorSet {
-    const MAX_BYTES: usize = 4 + MAX_VALIDATORS * (40 + PublicKeys::MAX_BYTES);
+    const MAX_BYTES: usize = 36 + MAX_VALIDATORS * (40 + PublicKeys::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         let n = r.length(MAX_VALIDATORS, "validators")?;
         let mut members: Vec<Member> = Vec::new();
@@ -157,6 +176,6 @@ impl Decode for ValidatorSet {
             }
             members.push(m);
         }
-        Self::new(members).map_err(|_| CoreError::Invalid("validator set"))
+        Self::new(members, Decode::decode(r)?).map_err(|_| CoreError::Invalid("validator set"))
     }
 }

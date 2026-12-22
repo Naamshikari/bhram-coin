@@ -240,3 +240,19 @@ pub fn verify_headers(
     }
     set.verify_commit(genesis, commit)
 }
+
+/// The state root over a section with this root.
+pub(crate) fn section_root(
+    sections: u64,
+    index: usize,
+    section: &Hash32,
+    path: &[Hash32],
+) -> Result<Hash32> {
+    Ok(merkle_root_from_path(
+        STATE_TREE,
+        sections,
+        index as u64,
+        &section.0,
+        path,
+    )?)
+}

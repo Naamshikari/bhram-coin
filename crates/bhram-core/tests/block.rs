@@ -29,7 +29,7 @@ fn block(parent_commit: ParentCommit, txs: Vec<Tx>) -> Block {
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
-        lottery: val(1).lottery_prove(&[0; 32]).unwrap(),
+        reveal: Hash32([4; 32]),
         outside: None,
     };
     Block {
