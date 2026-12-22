@@ -32,9 +32,12 @@ impl Ledger {
         self.stakes.encode(&mut o);
         self.answered.encode(&mut o);
         self.faucet.encode(&mut o);
+        self.recoveries.encode(&mut o);
+        self.heir_depth.encode(&mut o);
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
         put_list(&mut o, &self.epoch_bodies);
+        put_list(&mut o, &self.epoch_hashes);
         let epochs: Vec<EpochRecord> = self.epochs.values().copied().collect();
         put_list(&mut o, &epochs);
         put_length(&mut o, self.modules.len());
@@ -65,6 +68,8 @@ impl Ledger {
         }
         let (height, time_ms, epoch) = (r.u64()?, r.u64()?, r.u64()?);
         let (epoch_ends_ms, epoch_first) = (r.u64()?, r.u64()?);
+        let (epoch_opened_ms, min_bond) = (r.u64()?, r.u64()?);
+        let (old_min_bond, raised_ms) = (r.u64()?, r.u64()?);
         let seed = r.option()?;
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
@@ -72,6 +77,14 @@ impl Ledger {
         let mut signed = BTreeMap::new();
         for _ in 0..r.length(MAX_VALIDATORS * 2, "voters")? {
             signed.insert(OwnerCommit::decode(r)?, r.u64()?);
+        }
+        let mix = Hash32::decode(r)?;
+        let chains_block = r.u32()?;
+        let tally = crate::outside::Tally::decode(r)?;
+        let drawn_day = r.u64()?;
+        let mut drawn = BTreeMap::new();
+        for _ in 0..r.length(MAX_VALIDATORS, "seats")? {
+            drawn.insert(OwnerCommit::decode(r)?, r.u64()?);
         }
         let mut l = Self {
             genesis: Arc::new(genesis.clone()),
@@ -82,6 +95,10 @@ impl Ledger {
             epoch,
             epoch_ends_ms,
             epoch_first,
+            epoch_opened_ms,
+            min_bond,
+            old_min_bond,
+            raised_ms,
             seed,
             totals,
             notes: Table::read(r)?,
@@ -91,14 +108,22 @@ impl Ledger {
             stakes: Table::read(r)?,
             answered: Table::read(r)?,
             faucet: Table::read(r)?,
+            recoveries: Table::read(r)?,
+            heir_depth: Table::read(r)?,
             faucet_block,
             evidence_block,
             signed,
+            mix,
+            drawn,
+            drawn_day,
+            chains_block,
+            tally,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),
+            epoch_hashes: Arc::new(r.list(1 << 20, "blocks")?),
             epochs: Map::new_sync(),
-            epochs_sum: Hash32::default(),
+            epoch_table: Table::new(),
             modules: BTreeMap::new(),
             running,
             module_notes,
@@ -107,7 +132,7 @@ impl Ledger {
             root: Hash32::default(),
         };
         for e in r.list::<EpochRecord>(1 << 26, "epochs")? {
-            l.epochs_sum = e.chain(&l.epochs_sum);
+            l.epoch_table.insert(e.key(), e);
             l.epochs.insert_mut(e.first_height, e);
         }
         let ids: Vec<_> = l.running.iter().map(|m| m.id()).collect();

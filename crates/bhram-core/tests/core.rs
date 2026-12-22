@@ -91,10 +91,12 @@ fn every_signed_field_is_covered() {
 fn both_signature_halves_are_needed() {
     let tx = transfer();
     let len = tx.to_bytes().len();
-    // The signature is the last thing encoded: 64 bytes, then ML-DSA.
+    // The signature comes last but for the proof byte: 64 bytes, then
+    // ML-DSA.
+    assert_eq!(tx.to_bytes()[len - 1], 0, "no proof");
     for from_end in [HybridSig::WALLET_BYTES - 1, 4627 + 1, 4627, 1] {
         let mut bytes = tx.to_bytes();
-        bytes[len - from_end] ^= 1;
+        bytes[len - 1 - from_end] ^= 1;
         let bad = Tx::from_bytes(&bytes).unwrap();
         assert_eq!(bad.check(&NET), Err(CoreError::BadSignature));
         // The id does not depend on signatures; the block leaf does.
@@ -109,7 +111,7 @@ fn a_half_cannot_be_reused_with_another_partner_key() {
     let mixed = PublicKeys::wallet(
         a.public().ed25519(),
         b.public().ml_dsa().try_into().unwrap(),
-        *a.public().backup().unwrap(),
+        *a.public().backup(),
     )
     .unwrap();
     let d = [3; 32];
@@ -171,7 +173,7 @@ fn weak_and_non_canonical_ed25519_keys_are_refused() {
             Err(CoreError::BadPublicKey),
             "{bad:02x?}"
         );
-        assert!(PublicKeys::validator(&bad, &ml65).is_err());
+        assert!(PublicKeys::validator(&bad, &ml65, backup).is_err());
     }
 }
 
@@ -250,7 +252,11 @@ fn payload_signers_are_required() {
             validator: val.commit(),
             owner: owner.commit(),
             amount: amt(10),
-            lottery_key: val.lottery_key(),
+            chain: LeaderChain {
+                number: 0,
+                first_height: 1,
+                end: Hash32([9; 32]),
+            },
         },
         vec![input(1)],
         vec![],
@@ -315,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (12..32).chain(64..=255u8) {
+    for k in (17..32).chain(64..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -548,7 +554,7 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
-        lottery: val(1).lottery_prove(&[0; 32]).unwrap(),
+        reveal: Hash32([4; 32]),
         outside: None,
     };
     let block = Block {

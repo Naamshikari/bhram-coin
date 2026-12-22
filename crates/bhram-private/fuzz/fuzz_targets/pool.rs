@@ -43,25 +43,26 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let tx = sample();
-    let (mut b, moves) = body::parse(tx).unwrap();
-    let real = b.proof.0.clone();
+    let (b, moves) = body::parse(tx).unwrap();
+    let mut p = body::proof(tx).unwrap();
+    let real = p.0.clone();
     // Patches: 3 bytes of place, 1 of length, the bytes. A length of 255
     // cuts the proof there.
     let mut rest = bytes;
     while let Some(([a0, a1, a2, len], tail)) = rest.split_first_chunk::<4>() {
         let at = u32::from_le_bytes([*a0, *a1, *a2, 0]) as usize % real.len();
         if *len == 255 {
-            b.proof.0.truncate(at);
+            p.0.truncate(at);
             rest = tail;
             continue;
         }
         let n = (*len as usize % 16).min(tail.len());
         let (new, tail) = tail.split_at(n);
-        for (x, y) in b.proof.0.iter_mut().skip(at).zip(new) {
+        for (x, y) in p.0.iter_mut().skip(at).zip(new) {
             *x = *y;
         }
         rest = tail;
     }
-    let ok = proof::verify(&body::statement(tx, &b, &moves), &b.proof).is_ok();
-    assert_eq!(ok, b.proof.0 == real);
+    let ok = proof::verify(&body::statement(tx, &b, &moves), &p).is_ok();
+    assert_eq!(ok, p.0 == real);
 });

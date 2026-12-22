@@ -65,7 +65,8 @@ fn build() -> Value {
         k(KeyRole::Validator, 0),
         k(KeyRole::Validator, 1),
     );
-    let spare = BackupKeyPair::from_mnemonic(&phrase, "", 0).unwrap();
+    let v_chain = v.leader_chain(0, 1);
+    let spare = BackupKeyPair::from_mnemonic(&phrase, "", KeyRole::Wallet, 0).unwrap();
     let amt = |m| Amount::from_micro(m).unwrap();
     let id = |n| Hash32([n; 32]);
     let keys = |name: &str, k: &KeyPair| {
@@ -73,7 +74,7 @@ fn build() -> Value {
             "name": name,
             "ed25519": hex(k.public().ed25519()),
             "ml_dsa_sha3": hex(sha3_256(k.public().ml_dsa())),
-            "backup_hash": k.public().backup().map(|h| h.to_string()),
+            "backup_hash": k.public().backup().to_string(),
             "owner_commit": k.commit().to_string(),
             "address": k.address().to_string(),
         })
@@ -156,7 +157,7 @@ fn build() -> Value {
                 validator: v.commit(),
                 owner: a.commit(),
                 amount: amt(9),
-                lottery_key: v.lottery_key(),
+                chain: *v_chain.public(),
             },
             vec![&a, &v],
         ),
@@ -174,7 +175,11 @@ fn build() -> Value {
             Payload::RotateKey {
                 validator: v.commit(),
                 new_validator: v1.commit(),
-                lottery_key: v1.lottery_key(),
+                chain: LeaderChain {
+                    number: 0,
+                    first_height: 1_000,
+                    end: Hash32([7; 32]),
+                },
             },
             vec![&a, &v1],
         ),
@@ -280,7 +285,6 @@ fn build() -> Value {
     let (kept, sigs) = commit.split();
     let parent_commit = Some(kept);
     let txs_in_block = vec![first.clone(), recovery.clone()];
-    let draw = v.lottery_prove(&[9; 32]).unwrap();
     let header = BlockHeader {
         genesis: net,
         height: 2,
@@ -291,7 +295,7 @@ fn build() -> Value {
         tx_root: Block::tx_root(&txs_in_block),
         state_root: id(2),
         next_validators: id(3),
-        lottery: draw,
+        reveal: v_chain.reveal(2).unwrap(),
         outside: Some(OutsideValue {
             source: 1,
             round: 7,
@@ -324,12 +328,17 @@ fn build() -> Value {
             "by": "wallet 0", "purpose": "transaction", "digest": hex([9; 32]),
             "type_then_ed25519_then_ml_dsa_87": hex(a.sign(SigPurpose::Transaction, &[9; 32]).unwrap().to_bytes()),
         },
-        "lottery": {
-            "by": "validator 0", "message": hex([9; 32]),
-            "key": hex(v.lottery_key().to_bytes()),
-            "proof": hex(draw.to_bytes()),
-            "value": hex(v.lottery_key().verify(&[9; 32], &draw).unwrap()),
+        "leader_chain": {
+            "by": "validator 0", "number": 0, "first_height": 1,
+            "end": v_chain.public().end.to_string(),
+            "height_1": v_chain.reveal(1).unwrap().to_string(),
+            "height_2": v_chain.reveal(2).unwrap().to_string(),
+            "height_1025": v_chain.reveal(1025).unwrap().to_string(),
         },
+        "canaries": CanaryScheme::ALL.iter().map(|s| {
+            let c = Canary { scheme: *s, index: 0 };
+            json!({ "scheme": *s as u8, "index": 0, "public_sha3": hex(sha3_256(&c.public_key().unwrap())) })
+        }).collect::<Vec<_>>(),
         "locks": locks.iter().map(|(name, owner, lock)| json!({
             "name": name, "owner": Address(*owner).to_string(), "bytes": hex(lock.to_bytes()),
         })).collect::<Vec<_>>(),
