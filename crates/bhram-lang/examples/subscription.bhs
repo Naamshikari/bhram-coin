@@ -1,0 +1,92 @@
+language 1;
+use std.time;
+
+// A subscription. The customer puts in money once; the shop can take the
+// agreed price once per period, never more, never early. The customer
+// can leave at any time with everything not yet due.
+contract Subscription {
+  terms {
+    customer: Key,
+    shop: Key,
+    price: Amount<BHRAM>,
+    period: Int,
+    start: Time,
+  }
+  state { taken: Int }
+  holds { budget: Coin<BHRAM> }
+
+  create(customer: Key, shop: Key, price: Amount<BHRAM>, period: Int, budget: Coin<BHRAM>)
+    needs price > 0.0 BHRAM
+    needs period >= 1 hours
+  {
+    start = now();
+    taken = 0;
+    keep;
+  }
+
+  // The first period is due at once.
+  action collect()
+    needs signed(shop)
+    ensures paid(shop) == price
+    ensures value(budget) == old(value(budget)) - price
+  {
+    check taken < periods(start, period, now()) + 1, "nothing is due yet";
+    taken += 1;
+    pay(take(budget, price), shop);
+    keep;
+  }
+
+  action top_up(more: Coin<BHRAM>) {
+    put(budget, more);
+    keep;
+  }
+
+  // What is due goes to the shop, the rest back to the customer.
+  action cancel()
+    needs signed(customer)
+    ensures paid(shop) + paid(customer) == old(value(budget))
+  {
+    let open = periods(start, period, now()) + 1 - taken;
+    var due = value(budget);
+    // Compared without multiplying first, which could overflow.
+    if open <= div_down(units(value(budget)), units(price)) {
+      due = price * open;
+    }
+    pay(take(budget, due), shop);
+    pay(budget, customer);
+    close;
+  }
+}
+
+test "one price per period" {
+  let ana = key("ana");
+  let shop1 = key("shop");
+  create(ana, shop1, 2.0 BHRAM, 30 days, 10.0 BHRAM);
+  call collect() by shop1;
+  fails call collect() by shop1: "nothing is due yet";
+  wait 30 days;
+  call collect() by shop1;
+  expect value(budget) == 6.0 BHRAM;
+  fails call collect() by ana;
+}
+
+test "the customer leaves with what is not due" {
+  let ana = key("ana");
+  let shop1 = key("shop");
+  create(ana, shop1, 2.0 BHRAM, 30 days, 10.0 BHRAM);
+  wait 31 days;
+  fails call cancel() by shop1;
+  call cancel() by ana;
+  expect paid(shop1) == 4.0 BHRAM;
+  expect paid(ana) == 6.0 BHRAM;
+  expect close;
+}
+
+test "after a long time the shop gets at most the budget" {
+  let ana = key("ana");
+  create(ana, key("shop"), 3.0 BHRAM, 1 days, 10.0 BHRAM);
+  wait 3650 days;
+  call cancel() by ana;
+  expect paid(key("shop")) == 10.0 BHRAM;
+  expect paid(ana) == 0.0 BHRAM;
+}

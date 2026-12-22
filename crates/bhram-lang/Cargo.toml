@@ -1,0 +1,17 @@
+[package]
+name = "bhram-lang"
+description = "The BHRAM Script language: from source text to BHRAM Core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+bhram-vm = { path = "../bhram-vm" }
+
+[dev-dependencies]
+proptest = "=1.12.0"
