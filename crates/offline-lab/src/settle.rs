@@ -55,3 +55,45 @@ pub fn settle(lock: &Lock, orders: &BTreeSet<u32>, echoes: &BTreeSet<(u32, u32)>
     }
     out
 }
+
+/// One step of a part that is passed on: number of the step, who gives,
+/// who gets. `from` signs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Step {
+    pub hop: u32,
+    pub from: u32,
+    pub to: u32,
+}
+/// Who owns a part at the end (no deposit, `m = 1`). At every step the
+/// order with the most echoes given only once is the real one. Also
+/// returns the steps taken.
+pub fn owner(
+    n: u32,
+    payer: u32,
+    orders: &BTreeSet<Step>,
+    echoes: &BTreeSet<(u32, Step)>,
+) -> (u32, Vec<Step>) {
+    let mut at = payer;
+    let mut way = Vec::new();
+    loop {
+        let hop = way.len() as u32;
+        let here: Vec<Step> = orders
+            .iter()
+            .filter(|o| o.hop == hop && o.from == at)
+            .copied()
+            .collect();
+        let count = |o: &Step| {
+            (0..n)
+                .filter(|shop| {
+                    let gave = |x: &Step| echoes.contains(&(*shop, *x));
+                    gave(o) && here.iter().filter(|x| gave(x)).count() == 1
+                })
+                .count()
+        };
+        let Some(real) = here.iter().max_by_key(|o| (count(o), Reverse(o.to))) else {
+            return (at, way);
+        };
+        way.push(*real);
+        at = real.to;
+    }
+}

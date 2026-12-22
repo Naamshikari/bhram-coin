@@ -166,3 +166,69 @@ fn a_name_needs_no_echo_from_others() {
     let out = settle(&lock, &orders, &BTreeSet::from([(0, 2)]));
     assert_eq!(out.paid, BTreeMap::from([(2, 7)]));
 }
+
+/// "Go on spending": a part wanders through a circle in which nobody
+/// hears everybody, up to `s` shops lie, and any holder may be a cheat who
+/// gives it to several people at once, at any later time, too. Whoever was
+/// covered and has not passed it on owns it on the chain.
+#[test]
+fn a_part_can_be_passed_on() {
+    let (mut covered_steps, mut cheats, mut longest) = (0, 0, 0);
+    for seed in 0..20_000 {
+        let mut r = Rng(seed);
+        let n = 4 + r.below(12) as u32;
+        let s = allowance(n as usize);
+        let liars = r.below(s as usize + 1) as u32;
+        let ear = r.between(0.4, 1.0);
+        let mut orders: BTreeSet<Step> = BTreeSet::new();
+        let mut echoes: BTreeSet<(u32, Step)> = BTreeSet::new();
+        // Honest books: what a shop echoed at a step of a giver.
+        let mut book: BTreeMap<(u32, u32, u32), Step> = BTreeMap::new();
+        // Everybody who was covered at some time, and where he stands.
+        let mut holders: Vec<(u32, u32)> = vec![(0, 0)];
+        let mut gave: BTreeSet<u32> = BTreeSet::new();
+        let mut next = 1;
+        for _ in 0..1 + r.below(8) {
+            let (hop, from) = holders[r.below(holders.len())];
+            // A holder who gave before and gives again is a cheat.
+            let copies = if r.chance(0.3) { 2 + r.below(3) } else { 1 };
+            cheats += u32::from(copies > 1 || gave.contains(&from));
+            let mut calls: Vec<(Step, u32)> = Vec::new();
+            for _ in 0..copies {
+                let step = Step { hop, from, to: next };
+                next += 1;
+                orders.insert(step);
+                for shop in 0..n {
+                    if r.chance(ear) {
+                        calls.push((step, shop));
+                    }
+                }
+            }
+            gave.insert(from);
+            r.shuffle(&mut calls);
+            let mut got: BTreeMap<Step, u32> = BTreeMap::new();
+            for (step, shop) in calls {
+                let first = *book.entry((shop, hop, from)).or_insert(step);
+                if shop < liars || first == step {
+                    echoes.insert((shop, step));
+                    *got.entry(step).or_default() += 1;
+                }
+            }
+            for (step, a) in got {
+                if covered(n, 1, false, a, s) {
+                    covered_steps += 1;
+                    holders.push((hop + 1, step.to));
+                    longest = longest.max(hop + 1);
+                }
+            }
+        }
+        let (end, _) = owner(n, 0, &orders, &echoes);
+        for (_, who) in holders.iter().skip(1) {
+            if !gave.contains(who) {
+                assert_eq!(end, *who, "seed {seed}: covered and not the owner");
+            }
+        }
+    }
+    assert!(covered_steps > 5_000 && cheats > 5_000 && longest >= 4);
+    println!("{covered_steps} covered steps, {cheats} cheats, longest way {longest}");
+}
