@@ -141,7 +141,7 @@ mod tests {
     use bhram_core::*;
 
     fn tx(note: u8, fee: u64) -> Tx {
-        let unlock = Unlock::Owner;
+        let unlock = Unlock::Key;
         Tx::new(
             GenesisHash::ZERO,
             Payload::Transfer,

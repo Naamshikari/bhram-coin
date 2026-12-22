@@ -7,6 +7,7 @@ use bhram_consensus::{App, Tip};
 use bhram_core::encoding::put_list;
 use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
+use std::result::Result;
 use bhram_ledger::{Ledger, PayoutReason, Receipt, ValidatorSet};
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
@@ -39,7 +40,7 @@ fn parties(n: &Note) -> Vec<Hash> {
     let mut out = vec![n.owner.0];
     match &n.lock {
         Some(Lock::Hashlock { refund_to, .. }) => out.push(refund_to.0),
-        Some(Lock::Allowance { spender, .. }) => out.push(spender.0),
+        Some(Lock::Allowance(a)) => out.push(a.spender.0),
         Some(Lock::MultiKey { members, .. }) => out.extend(members.iter().map(|m| m.0)),
         _ => {}
     }

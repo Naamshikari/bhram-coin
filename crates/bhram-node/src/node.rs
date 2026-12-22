@@ -49,7 +49,6 @@ impl Handler for NoQuestions {
 
 pub struct Running {
     pub net: Network,
-    pub api: std::net::SocketAddr,
     pub shared: Arc<Shared>,
     stop: watch::Sender<bool>,
     voting: Option<std::thread::JoinHandle<()>>,
@@ -148,7 +147,6 @@ pub async fn start(s: Start) -> Result<Running, String> {
     tracing::info!(%api, peer = %net.seed(), "node running");
     Ok(Running {
         net,
-        api,
         shared,
         stop,
         voting: Some(voting),
@@ -167,6 +165,12 @@ impl Running {
         self.net.shutdown().await;
         let _ = tokio::time::timeout(Duration::from_secs(5), &mut self.serving).await;
         tracing::info!("stopped");
+    }
+    /// A failed write closed the database, and there is room again.
+    pub fn wants_restart(&self) -> bool {
+        self.shared.trouble() == Some(crate::shared::Trouble::DiskFull)
+            && !self.shared.store.writable()
+            && self.shared.store.has_space()
     }
     /// The voting thread ended without being asked to.
     pub fn broken(&self) -> bool {

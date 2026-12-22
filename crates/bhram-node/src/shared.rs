@@ -2,12 +2,13 @@
 use crate::app::record;
 use crate::pool::{Added, Entry, Pool, Refusal};
 use bhram_core::*;
+use std::result::Result;
 use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ValidatorSet};
 use bhram_net::Network;
 use bhram_store::{Store, StoreError};
 use lru::LruCache;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use tokio::sync::mpsc;
 
 /// Why the node stopped taking part.

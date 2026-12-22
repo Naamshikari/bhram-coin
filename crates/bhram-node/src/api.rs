@@ -34,7 +34,7 @@ fn note(n: &bhram_core::Note) -> bhram_rpc::Note {
                 bhram_core::Lock::Timelock { .. } => "timelock",
                 bhram_core::Lock::Hashlock { .. } => "hashlock",
                 bhram_core::Lock::MultiKey { .. } => "multi_key",
-                bhram_core::Lock::Allowance { .. } => "allowance",
+                bhram_core::Lock::Allowance(_) => "allowance",
             }
             .into(),
             raw: hex::encode(l.to_bytes()),

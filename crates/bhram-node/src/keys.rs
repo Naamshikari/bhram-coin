@@ -71,6 +71,12 @@ impl Secrets {
             validator: with_validator.then(random).transpose()?,
         })
     }
+    pub fn copy(&self) -> Self {
+        Self {
+            node: self.node.clone(),
+            validator: self.validator.clone(),
+        }
+    }
     pub fn voting_key(&self) -> Result<Option<KeyPair>> {
         self.validator
             .as_ref()

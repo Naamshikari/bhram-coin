@@ -240,6 +240,10 @@ struct Shared {
 #[derive(Clone)]
 pub struct Network(Arc<Shared>);
 
+/// The public name that belongs to a node's secret.
+pub fn peer_id(secret: &[u8; 32]) -> PeerId {
+    iroh::SecretKey::from_bytes(secret).public()
+}
 fn cap(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN)
 }
