@@ -15,7 +15,7 @@ struct Setup {
     roster: Roster,
 }
 fn setup() -> Setup {
-    let keys: Vec<Key> = (0..7).map(Key::toy).collect();
+    let keys: Vec<Key> = (0..7).map(Key::keeper).collect();
     let payer = Key::toy(20);
     let island = Hash32([5; 32]);
     Setup {
@@ -285,7 +285,7 @@ fn sizes() {
     println!(
         "payment {} bytes, vote {}, certificate {}, roster {}, lock {}",
         a.to_bytes().len(),
-        bhram_core::HybridSig::BYTES + 73,
+        bhram_core::HybridSig::VALIDATOR_BYTES + 73,
         <Certificate as bhram_core::Decode>::MAX_BYTES,
         s.roster.to_bytes().len(),
         s.lock.to_bytes().len()

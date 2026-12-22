@@ -1,6 +1,7 @@
 //! A ledger in memory, toy signatures for long runs, disks that fail.
 #![allow(dead_code)]
 use bhram_core::hash::tagged_hash;
+use bhram_core::keys::KeyRole;
 use bhram_core::{
     Amount, Decode, Encode, GenesisHash, Hash32, HybridSig, KeyPair, OwnerCommit, PublicKeys,
 };
@@ -28,24 +29,27 @@ fn toy(keys: &PublicKeys, digest: &[u8; 32]) -> [u8; 32] {
 }
 impl Check for Toy {
     fn check(&self, keys: &PublicKeys, digest: &[u8; 32], sig: &HybridSig) -> bool {
-        sig.to_bytes()[..32] == toy(keys, digest)
+        sig.role() == keys.role() && sig.to_bytes()[1..33] == toy(keys, digest)
     }
 }
 #[derive(Clone)]
 pub struct Key(pub Arc<KeyPair>, pub bool);
 impl Key {
     pub fn toy(n: u64) -> Self {
-        Self(Arc::new(seeded(n)), true)
+        Self(Arc::new(seeded(n, KeyRole::Wallet)), true)
+    }
+    pub fn keeper(n: u64) -> Self {
+        Self(Arc::new(seeded(n, KeyRole::Validator)), true)
     }
     pub fn real(n: u64) -> Self {
-        Self(Arc::new(seeded(n)), false)
+        Self(Arc::new(seeded(n, KeyRole::Wallet)), false)
     }
     pub fn id(&self) -> OwnerCommit {
         self.0.commit()
     }
 }
-fn seeded(n: u64) -> KeyPair {
-    KeyPair::from_seed(&tagged_hash("test-key", &[&n.to_le_bytes()])).unwrap()
+fn seeded(n: u64, role: KeyRole) -> KeyPair {
+    KeyPair::from_seed(&tagged_hash("test-key", &[&n.to_le_bytes()]), role).unwrap()
 }
 impl Sign for Key {
     fn keys(&self) -> &PublicKeys {
@@ -55,8 +59,13 @@ impl Sign for Key {
         if !self.1 {
             return self.0.sign_digest(digest);
         }
-        let mut b = vec![0; HybridSig::BYTES];
-        b[..32].copy_from_slice(&toy(self.0.public(), digest));
+        let (tag, len) = match self.0.public().role() {
+            KeyRole::Wallet => (0, HybridSig::WALLET_BYTES),
+            KeyRole::Validator => (1, HybridSig::VALIDATOR_BYTES),
+        };
+        let mut b = vec![0; len];
+        b[0] = tag;
+        b[1..33].copy_from_slice(&toy(self.0.public(), digest));
         Ok(HybridSig::from_bytes(&b)?)
     }
 }

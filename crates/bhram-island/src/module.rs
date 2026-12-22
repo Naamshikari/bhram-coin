@@ -703,6 +703,7 @@ impl<C: Check> Islands<C> {
     ) -> Result<()> {
         let mut i: IslandRec = need(h, &island_key(id), "no such island")?;
         let me = keys.commit();
+        ensure(is_keeper(keys), "not a keeper's key")?;
         ensure(
             h.signed_by(&me) && h.signed_by(owner),
             "keeper and owner must both sign",

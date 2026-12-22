@@ -108,7 +108,7 @@ fn run(s: &Setup, seed: u64) -> Report {
         max_note: 25 * BHR,
         ..Params::V1
     };
-    let keys: Vec<Key> = (0..7).map(Key::toy).collect();
+    let keys: Vec<Key> = (0..7).map(Key::keeper).collect();
     let mut w = World::new(p, Toy, keys.clone(), 20_000, 1_000);
     let payers: Vec<Key> = (20..30).map(Key::toy).collect();
     for k in &payers {

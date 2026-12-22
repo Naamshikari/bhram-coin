@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 type W = World<Toy>;
 fn world() -> W {
-    W::new(Params::V1, Toy, (0..7).map(Key::toy).collect(), 100, 1_000)
+    W::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), 100, 1_000)
 }
 /// A wallet with money, old enough for a fallback.
 fn payer(w: &mut W, n: u64) -> Key {
@@ -222,7 +222,7 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     assert!(w.run(&[w.owners[1].id()], &leave).is_err(), "not the owner");
     w.run(&[o0], &leave).unwrap();
     assert!(w.lock(&a, bhr(20), false, DAY).is_err(), "empty seat");
-    let (new, owner) = (Key::toy(50), Key::toy(51));
+    let (new, owner) = (Key::keeper(50), Key::toy(51));
     w.fund(owner.id(), 100);
     let yes = |w: &W, seats: &[u8]| -> Vec<Approval> {
         let mut d = Disk::default();
@@ -241,7 +241,7 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     assert!(w.join(0, &new, &owner, twice).is_err());
     let back = yes(&w, &[1, 2, 3, 4, 5]);
     assert!(
-        w.join(0, &Key::toy(0), &owner, back.clone()).is_err(),
+        w.join(0, &Key::keeper(0), &owner, back.clone()).is_err(),
         "old key"
     );
     w.join(0, &new, &owner, back).unwrap();
@@ -258,7 +258,7 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     assert!(c.verify(&Toy, &G, &l, &w.roster_now()).is_err());
     w.claim(&s, &r, Some(&c)).unwrap();
     let (s2, r2) = spend(&a, &l2, shop(30), 2);
-    w.keepers[0] = Key::toy(1);
+    w.keepers[0] = Key::keeper(1);
     assert!(l2.roster == 2 && w.claim(&s2, &r2, Some(&c)).is_err());
     // His bond stays until the last note he counts for, and evidence
     // about it, are over: 10 + 7 days.
@@ -306,7 +306,7 @@ fn limits() {
 fn a_full_block_does_not_eat_certificates() {
     let mut p = Params::V1;
     p.min_note = 1;
-    let mut w = W::new(p, Toy, (0..7).map(Key::toy).collect(), 100, 0);
+    let mut w = W::new(p, Toy, (0..7).map(Key::keeper).collect(), 100, 0);
     let a = payer(&mut w, 20);
     let l: Vec<Lock> = (0..100)
         .map(|_| w.lock(&a, bhr(1), true, DAY).unwrap())
@@ -356,7 +356,7 @@ proptest! {
     /// never pays out more than was locked with it, and time closes all.
     #[test]
     fn money_is_conserved(ops in prop::collection::vec(op(), 1..60)) {
-        let mut w = W::new(Params::V1, Toy, (0..7).map(Key::toy).collect(), 200, 3_333);
+        let mut w = W::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), 200, 3_333);
         let payers: Vec<Key> = (20..23).map(|n| payer(&mut w, n)).collect();
         let mut locks: Vec<(usize, Lock)> = vec![];
         let pick = |locks: &Vec<(usize, Lock)>, i: u8| locks.get(i as usize % locks.len().max(1)).copied();

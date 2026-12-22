@@ -45,13 +45,13 @@ fn read_all(b: &[u8]) -> usize {
         }
     }
     let _ = bhram_island::payer::Purse::open(G, b, 1);
-    let _ = bhram_island::keeper::Keeper::open(G, Hash32::ZERO, 0, b, 1, key_of(&Key::toy(0)));
+    let _ = bhram_island::keeper::Keeper::open(G, Hash32::ZERO, 0, b, 1, key_of(&Key::keeper(0)));
     n
 }
 
 #[test]
 fn hostile_bytes() {
-    let mut w = World::new(Params::V1, Toy, (0..7).map(Key::toy).collect(), 100, 0);
+    let mut w = World::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), 100, 0);
     let a = Key::toy(20);
     w.fund(a.id(), 1_000);
     let l = w.lock(&a, bhr(5), false, DAY).unwrap();

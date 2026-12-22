@@ -2,6 +2,7 @@
 //! lock without internet.
 #[path = "../../bhram-ledger/tests/common/mod.rs"]
 mod chain;
+use bhram_core::keys::KeyRole;
 use bhram_core::params::*;
 use bhram_core::{Decode, Encode, Hash32, KeyPair, OwnerCommit, Payload, Tx};
 use bhram_island::journal::Persist;
@@ -69,7 +70,7 @@ fn from_lock_to_certificate_on_a_real_chain() {
     let secrets: Vec<[u8; 32]> = (0..7u8).map(|i| [60 + i; 32]).collect();
     let keepers: Vec<KeyPair> = secrets
         .iter()
-        .map(|s| KeyPair::from_seed(s).unwrap())
+        .map(|s| KeyPair::from_seed(s, KeyRole::Validator).unwrap())
         .collect();
     let open = Call::Open {
         salt: Hash32::ZERO,
@@ -160,7 +161,7 @@ fn from_lock_to_certificate_on_a_real_chain() {
     till.receive(&Real, &lock, &roster, s.clone(), now).unwrap();
     for i in [6usize, 1, 2, 5, 3] {
         let mut disk = Ram::default();
-        let make = |s: &[u8; 32]| Ok(Box::new(KeyPair::from_seed(s)?) as Box<dyn Sign>);
+        let make = |s: &[u8; 32]| Ok(Box::new(KeyPair::from_seed(s, KeyRole::Validator)?) as Box<dyn Sign>);
         let mut k = Keeper::create(g, island, i as u8, &secrets[i], make, &mut disk).unwrap();
         let Answer::Vote(v) = k.answer(&Real, &lock, &roster, &s, now, &mut disk).unwrap() else {
             panic!()

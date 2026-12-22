@@ -5,7 +5,7 @@ use crate::params::{KEEPERS, QUORUM};
 use bhram_core::encoding::{put_bytes, put_list, Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
-    Amount, CoreError, GenesisHash, Hash32, HybridSig, KeyPair, OwnerCommit, PublicKeys, SigPurpose,
+    Amount, CoreError, GenesisHash, Hash32, HybridSig, KeyPair, KeyRole, OwnerCommit, PublicKeys, SigPurpose,
 };
 
 type Decoded<T> = core::result::Result<T, CoreError>;
@@ -149,7 +149,7 @@ pub struct Spend {
     pub keys: PublicKeys,
     pub sig: HybridSig,
 }
-codec!(Spend, 64 + PublicKeys::MAX_BYTES + HybridSig::BYTES, { lock, challenge, keys, sig });
+codec!(Spend, 64 + PublicKeys::MAX_BYTES + HybridSig::WALLET_BYTES, { lock, challenge, keys, sig });
 impl Spend {
     fn digest(genesis: &GenesisHash, lock: &Hash32, challenge: &Hash32) -> [u8; 32] {
         tagged_hash("island/spend", &[&genesis.0, &lock.0, &challenge.0])
@@ -174,12 +174,20 @@ impl Spend {
             self.keys.commit() == lock.spend_key,
             "signed by someone else",
         )?;
+        ensure(self.keys.role() == KeyRole::Wallet, "not a wallet key")?;
         let d = Self::digest(genesis, &self.lock, &self.challenge);
         ensure(
             check.check(&self.keys, &d, &self.sig),
             "the payer's signature is not valid",
         )
     }
+}
+
+/// Keepers sign with keys of the validator kind (Ed25519 and ML-DSA-65):
+/// five votes travel by radio, and a vote only has to hold for as long as
+/// its note, at most ten days. Money moves only with wallet keys.
+pub fn is_keeper(keys: &PublicKeys) -> bool {
+    keys.role() == KeyRole::Validator
 }
 
 /// One keeper's word that `challenge` is the first payment he saw for
@@ -192,7 +200,7 @@ pub struct Vote {
     pub at_ms: u64,
     pub sig: HybridSig,
 }
-codec!(Vote, 73 + HybridSig::BYTES, { lock, challenge, seat, at_ms, sig });
+codec!(Vote, 73 + HybridSig::VALIDATOR_BYTES, { lock, challenge, seat, at_ms, sig });
 impl Vote {
     /// The seat is left out: a key has one seat in its life, and who
     /// turns a vote round must not be able to change its meaning.
@@ -219,6 +227,7 @@ impl Vote {
         })
     }
     pub fn verify(&self, check: &dyn Check, genesis: &GenesisHash, key: &PublicKeys) -> Result<()> {
+        ensure(is_keeper(key), "not a keeper's key")?;
         let d = Self::digest(genesis, &self.lock, &self.challenge, self.at_ms);
         ensure(
             check.check(key, &d, &self.sig),
@@ -308,7 +317,7 @@ impl Encode for Certificate {
     }
 }
 impl Decode for Certificate {
-    const MAX_BYTES: usize = 64 + QUORUM * (9 + HybridSig::BYTES);
+    const MAX_BYTES: usize = 64 + QUORUM * (9 + HybridSig::VALIDATOR_BYTES);
     fn decode(r: &mut Reader<'_>) -> Decoded<Self> {
         let (lock, challenge) = (Decode::decode(r)?, Decode::decode(r)?);
         let mut votes: Vec<(u8, u64, HybridSig)> = Vec::with_capacity(QUORUM);
@@ -496,7 +505,7 @@ pub struct Approval {
     pub seat: u8,
     pub sig: HybridSig,
 }
-codec!(Approval, 1 + HybridSig::BYTES, { seat, sig });
+codec!(Approval, 1 + HybridSig::VALIDATOR_BYTES, { seat, sig });
 impl Approval {
     pub fn digest(
         genesis: &GenesisHash,
