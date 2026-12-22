@@ -80,6 +80,9 @@ impl<K: Key, V: Encode + Decode + Clone> Table<K, V> {
     pub fn len(&self) -> usize {
         self.map.size()
     }
+    pub fn from(&self, k: &K) -> impl Iterator<Item = (&K, &V)> {
+        self.map.range(*k..)
+    }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.map.iter()
     }

@@ -20,6 +20,10 @@ pub enum Error {
     KeyInUse,
     TooSmall,
     TooMany(&'static str),
+    /// No room for more of this in one block; try the next one.
+    BlockFull(&'static str),
+    /// A module refused.
+    Module(String),
     NotYet {
         epoch: u64,
     },
@@ -27,6 +31,8 @@ pub enum Error {
     Evidence(&'static str),
     Duty(&'static str),
     Faucet(&'static str),
+    /// A faucet claim whose predecessor is not in a block yet.
+    EarlierClaimMissing,
     Block(&'static str),
     Commit(&'static str),
     StateRootMismatch,
@@ -34,6 +40,19 @@ pub enum Error {
     /// The money no longer adds up. Never expected; the node must stop.
     Supply(&'static str),
     Snapshot(&'static str),
+}
+impl Error {
+    /// The transaction may still be valid in a later block; a mempool
+    /// should keep it.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            Error::BlockFull(_)
+                | Error::NotYet { .. }
+                | Error::EarlierClaimMissing
+                | Error::Spend(GateError::TooEarly)
+        )
+    }
 }
 impl From<CoreError> for Error {
     fn from(e: CoreError) -> Self {
@@ -60,11 +79,14 @@ impl fmt::Display for Error {
             Error::ValidatorBanned => f.write_str("this validator was caught cheating"),
             Error::KeyInUse => f.write_str("a validator already used this key"),
             Error::TooSmall => f.write_str("below the minimum amount"),
+            Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
+            Error::Module(w) => f.write_str(w),
             Error::TooMany(w) => write!(f, "too many {w}"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),
             Error::AlreadyLeaving => f.write_str("already on its way out"),
             Error::Evidence(w) => write!(f, "evidence refused: {w}"),
             Error::Duty(w) => write!(f, "duty answer refused: {w}"),
+            Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),
             Error::Block(w) => write!(f, "block refused: {w}"),
             Error::Commit(w) => write!(f, "commit refused: {w}"),

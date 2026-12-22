@@ -6,11 +6,12 @@
 use crate::duty::EpochRecord;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
+use crate::module::{Module, ModuleState, Store};
 use crate::params::MAX_VALIDATORS;
-use crate::state::{Ledger, Totals};
+use crate::state::{check_modules, Ledger, Totals};
 use crate::table::Table;
 use crate::validators::ValidatorSet;
-use bhram_core::encoding::put_list;
+use bhram_core::encoding::{put_length, put_list};
 use bhram_core::{BlockHeader, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
@@ -36,12 +37,28 @@ impl Ledger {
         put_list(&mut o, &self.epoch_bodies);
         let epochs: Vec<EpochRecord> = self.epochs.values().copied().collect();
         put_list(&mut o, &epochs);
+        put_length(&mut o, self.modules.len());
+        for (id, m) in &self.modules {
+            o.push(*id as u8);
+            m.bucket.encode(&mut o);
+            m.store.0.encode(&mut o);
+        }
         o
     }
 
     /// `header` must be the final header of the snapshot's height; the
     /// caller has checked its commit.
     pub fn restore(genesis: &Genesis, bytes: &[u8], header: &BlockHeader) -> Result<Self> {
+        Self::restore_with(genesis, Vec::new(), bytes, header)
+    }
+
+    pub fn restore_with(
+        genesis: &Genesis,
+        modules: Vec<Arc<dyn Module>>,
+        bytes: &[u8],
+        header: &BlockHeader,
+    ) -> Result<Self> {
+        let running = check_modules(genesis, modules)?;
         let r = &mut Reader::new(bytes);
         if r.u32()? != MAGIC || GenesisHash::decode(r)? != genesis.hash() {
             return Err(Error::Snapshot("other format or network"));
@@ -50,6 +67,7 @@ impl Ledger {
         let (epoch_ends_ms, epoch_first) = (r.u64()?, r.u64()?);
         let seed = r.option()?;
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
+        let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
         let totals = Totals::decode(r)?;
         let mut signed = BTreeMap::new();
         for _ in 0..r.length(MAX_VALIDATORS * 2, "voters")? {
@@ -81,11 +99,28 @@ impl Ledger {
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),
             epochs: Map::new_sync(),
             epochs_sum: Hash32::default(),
+            modules: BTreeMap::new(),
+            running,
+            module_notes,
+            free_module_txs,
+            verify_units,
             root: Hash32::default(),
         };
         for e in r.list::<EpochRecord>(1 << 26, "epochs")? {
             l.epochs_sum = e.chain(&l.epochs_sum);
             l.epochs.insert_mut(e.first_height, e);
+        }
+        let ids: Vec<_> = l.running.iter().map(|m| m.id()).collect();
+        if r.length(8, "modules")? != ids.len() {
+            return Err(Error::Snapshot("other modules"));
+        }
+        for id in ids {
+            if r.u8()? != id as u8 {
+                return Err(Error::Snapshot("other modules"));
+            }
+            let bucket = r.u64()?;
+            let store = Store(Table::read(r)?);
+            l.modules.insert(id, ModuleState { bucket, store });
         }
         if r.remaining() != 0 {
             return Err(Error::Snapshot("trailing bytes"));

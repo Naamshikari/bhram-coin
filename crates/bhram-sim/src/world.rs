@@ -276,6 +276,7 @@ impl<'a> World<'a> {
                     owner: k.commit(),
                 })
                 .collect(),
+            modules: vec![],
         };
         let mut nodes = Vec::new();
         for i in 0..plan.n + plan.joiners + plan.followers {
@@ -978,6 +979,8 @@ impl<'a> World<'a> {
                 blocks: vec![(Arc::new(bad), cert)],
             });
         }
+        // What cannot be written as bytes cannot be sent.
+        lies.retain(|m| Msg::from_bytes(&m.to_bytes()).is_ok());
         for j in 0..self.nodes.len() {
             if j == i {
                 continue;

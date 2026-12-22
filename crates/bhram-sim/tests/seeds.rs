@@ -33,3 +33,24 @@ fn sweep() {
         check(seed, &fix);
     }
 }
+
+/// A check that never fails proves nothing. With half the weight
+/// cheating the protocol promises nothing, and the simulator must see
+/// two final blocks at one height.
+#[test]
+fn too_many_cheaters_do_fork_and_it_is_noticed() {
+    let fix = Fixture::default();
+    let forked = (0..200).any(|seed| {
+        let plan = Plan {
+            byzantine: 2,
+            partitions: true,
+            chaos_ms: 60_000,
+            ..Plan::calm(4, 60_000)
+        };
+        matches!(
+            run(seed, &plan, &fix),
+            Err(bhram_sim::Failure::TwoBlocks { .. })
+        )
+    });
+    assert!(forked);
+}
