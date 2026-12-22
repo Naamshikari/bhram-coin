@@ -30,6 +30,8 @@ const MAX_EPOCH_PATH: usize = 20;
 pub struct EpochRecord {
     pub epoch: u64,
     pub first_height: u64,
+    /// Time of its first block.
+    pub opened_ms: u64,
     pub blocks: u64,
     /// Merkle root over `BlockHeader::body` of the epoch's blocks.
     pub root: Hash32,
@@ -140,17 +142,19 @@ impl Encode for EpochRecord {
     fn encode(&self, o: &mut Vec<u8>) {
         self.epoch.encode(o);
         self.first_height.encode(o);
+        self.opened_ms.encode(o);
         self.blocks.encode(o);
         self.root.encode(o);
         self.hashes.encode(o);
     }
 }
 impl Decode for EpochRecord {
-    const MAX_BYTES: usize = 88;
+    const MAX_BYTES: usize = 96;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             epoch: r.u64()?,
             first_height: r.u64()?,
+            opened_ms: r.u64()?,
             blocks: r.u64()?,
             root: Hash32::decode(r)?,
             hashes: Hash32::decode(r)?,

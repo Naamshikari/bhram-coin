@@ -20,7 +20,7 @@ impl Drop for Net {
 }
 
 fn start(dir: &Path, program: &Path, genesis: &Path) -> Core {
-    Core::new(dir, Some(program.into()), Some(genesis.into()), UpdateView::default(), Box::new(|_| {})).unwrap()
+    Core::new(dir, Some(program.into()), Some(genesis.into()), UpdateView::default(), Box::new(|_| {}), crate::feed::Live::new(Box::new(|_| {}))).unwrap()
 }
 #[track_caller]
 fn until(c: &mut Core, what: &str, ok: impl Fn(&View) -> bool) -> View {

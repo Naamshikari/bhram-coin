@@ -19,6 +19,7 @@ pub mod light;
 pub mod module;
 pub mod outside;
 pub mod params;
+pub mod recovery;
 pub mod seats;
 mod snapshot;
 mod state;
@@ -30,8 +31,9 @@ pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
+pub use recovery::{RecoveryProof, RecoveryRecord};
 pub use state::{
-    EpochSummary, Ledger, Payout, PayoutReason, Receipt, StakeInfo, Supply, TxReceipt,
-    ValidatorInfo,
+    EpochSummary, Ledger, Parent, Payout, PayoutReason, Receipt, ReleaseInfo, StakeInfo, Supply,
+    TxReceipt, ValidatorInfo,
 };
 pub use validators::{Member, ValidatorSet};

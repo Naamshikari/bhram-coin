@@ -1,0 +1,26 @@
+// Whole numbers. Every function says which way it rounds.
+
+fn min(a: Int, b: Int) -> Int {
+  if a < b { return a; }
+  return b;
+}
+fn max(a: Int, b: Int) -> Int {
+  if a > b { return a; }
+  return b;
+}
+// a - b, or 0 when b is larger.
+fn less(a: Int, b: Int) -> Int {
+  if a > b { return a - b; }
+  return 0;
+}
+// x * bps / 10_000. 25 bps are 0.25 %.
+fn bps_down(x: Int, bps: Int) -> Int {
+  return mul_div_down(x, bps, 10_000);
+}
+fn bps_up(x: Int, bps: Int) -> Int {
+  return mul_div_up(x, bps, 10_000);
+}
+// sqrt(a * b), rounded down.
+fn geometric_mean(a: Int, b: Int) -> Int {
+  return sqrt(wide(a) * wide(b));
+}

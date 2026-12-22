@@ -130,7 +130,7 @@ impl Chain for ToyChain {
             .map(|(i, t)| TxFact { id: t.id(), height: i as u64 + 1, time_ms: 0, kind: "transfer".into(),
                 spent: t.spends.clone(), received: 0, sent: 0, private_received: 0, private_sent: 0,
                 created: t.pays.iter().enumerate().filter(|(_, p)| p.0 == a && p.1 > 0).map(|(n, p)| NoteFact {
-                    id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true }).collect(), fee: t.fee, with: vec![] }).collect())
+                    id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true }).collect(), fee: t.fee, contracts: vec![], with: vec![] }).collect())
     }
     async fn reported_notes(&self, a: &str) -> Result<Vec<NoteFact>> {
         Ok(self.0.ledger.borrow().coins.iter().filter(|(_, c)| c.owner == a)
@@ -168,8 +168,8 @@ impl Protocol for Toy {
     fn unlock(&self, s: &Secret) -> Result<String> { Ok(format!("a{}", &h(&[s.words()?.as_bytes()]).to_string()[..20])) }
     fn address_of(&self, k: &String) -> String { k.clone() }
     fn valid_address(&self, a: &str) -> bool { a.starts_with('a') }
-    fn release(&self, _: &str, _: &NoteFact, _: &Unlock, _: Option<&str>, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
-    fn concerns(&self, _: &str, _: &NoteFact) -> bool { false }
+    fn release(&self, _: &[String], _: &NoteFact, _: &Unlock, _: Option<&str>, _: u64) -> Result<u64> { Err(WalletError::NoteUsed) }
+    fn concerns(&self, _: &[String], _: &NoteFact) -> bool { false }
     fn watch_after(&self, _: &str, _: &Template) -> Result<Option<String>> { Ok(None) }
     fn claims(&self, _: &str, _: &Action, _: u64) -> Vec<Id> { vec![] }
     fn max_inputs(&self) -> usize { 16 }

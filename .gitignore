@@ -1,8 +1,9 @@
-target/
-node_modules/
-dist/
 *.key
 *.pem
 *.sqlite*
 .env*
 /data/
+crates/bhram-script-wasm/playground/pkg/
+dist/
+node_modules/
+target/

@@ -4,7 +4,7 @@ use bhram_ledger::{Member, ValidatorSet};
 
 fn main() {
     let keys: Vec<_> = (0..100u8)
-        .map(|i| KeyPair::from_seed(&[i; 32]).expect("key"))
+        .map(|i| KeyPair::from_seed(&[i; 32], KeyRole::Validator).expect("key"))
         .collect();
     let net = GenesisHash([1; 32]);
     println!("header {} bytes at most", BlockHeader::MAX_BYTES);
@@ -16,7 +16,6 @@ fn main() {
                 .map(|k| Member {
                     id: k.commit(),
                     keys: k.public().clone(),
-                    lottery: k.lottery_key(),
                     weight: 1,
                 })
                 .collect(),

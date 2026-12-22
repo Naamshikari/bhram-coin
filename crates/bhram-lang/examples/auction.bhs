@@ -1,0 +1,79 @@
+language 1;
+
+// An open auction for a lot of any asset. The leading bid is held here;
+// whoever is outbid is paid back in the same step.
+contract Auction<Lot> {
+  enum Phase { Open, Bid }
+
+  terms { seller: Key, least: Amount<BHRAM>, end: Time }
+  state { leader: Key, phase: Phase }
+  holds { lot: Coin<Lot>, bid: Coin<BHRAM> }
+
+  // Without a bid, no money is held.
+  invariant phase == Phase.Bid or value(bid) == 0.0 BHRAM;
+
+  create(seller: Key, least: Amount<BHRAM>, end: Time, lot: Coin<Lot>)
+    needs least > 0.0 BHRAM
+    needs before(end)
+    needs value(lot) > amount<Lot>(0)
+  {
+    leader = seller;
+    phase = Phase.Open;
+    bid = zero<BHRAM>();
+    keep;
+  }
+
+  action offer(from: Key, money: Coin<BHRAM>)
+    needs before(end)
+    needs value(money) >= least
+    // At least 1 % more than the last bid.
+    needs value(money) >= value(bid) + mul_div_up(value(bid), 1, 100)
+    ensures paid<BHRAM>(old(leader)) == old(value(bid))
+    ensures value(bid) == old(value(money))
+  {
+    let last = take(bid, value(bid));
+    pay(last, leader);
+    put(bid, money);
+    leader = from;
+    phase = Phase.Bid;
+    keep;
+  }
+
+  // Anyone may settle. With no bid the lot goes back.
+  action finish()
+    needs after(end)
+    ensures paid<Lot>(leader) == old(value(lot))
+    ensures paid<BHRAM>(seller) == old(value(bid))
+  {
+    pay(lot, leader);
+    pay(bid, seller);
+    close;
+  }
+}
+
+test "the highest bid wins and the others are paid back" {
+  let shop = key("shop");
+  let ana = key("ana");
+  let ben = key("ben");
+  create(shop, 1.0 BHRAM, now() + 1 days, amount<Lot>(100));
+  fails call offer(ana, 0.5 BHRAM);
+  call offer(ana, 1.0 BHRAM);
+  fails call offer(ben, 1.0 BHRAM);
+  call offer(ben, 2.0 BHRAM);
+  expect paid<BHRAM>(ana) == 1.0 BHRAM;
+  fails call finish();
+  wait 1 days;
+  fails call offer(ana, 9.0 BHRAM);
+  call finish();
+  expect paid<Lot>(ben) == amount<Lot>(100);
+  expect paid<BHRAM>(shop) == 2.0 BHRAM;
+  expect close;
+}
+
+test "without a bid the lot goes back" {
+  let shop = key("shop");
+  create(shop, 1.0 BHRAM, now() + 1 days, amount<Lot>(100));
+  wait 1 days;
+  call finish();
+  expect paid<Lot>(shop) == amount<Lot>(100);
+}

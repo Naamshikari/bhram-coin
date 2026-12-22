@@ -2,13 +2,16 @@
 // All money logic lives in Rust. Amounts arrive as decimal strings of
 // micro units and are only ever formatted here, never added up.
 
+import type { Pulse, Step } from "./live.ts";
+
 export type Micro = string;
 
 export type PaymentState = "draft" | "pending" | "final" | "refused";
 export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
   | "bonded" | "unbonded" | "withdrawn" | "reward" | "locked"
-  | "hidden" | "senthidden" | "gothidden" | "revealed" | "deposit" | "note" | "other";
+  | "hidden" | "senthidden" | "gothidden" | "recovery" | "recoverystopped" | "collected" | "revealed" | "deposit" | "note"
+  | "published" | "contract" | "asset" | "other";
 
 export interface Payment {
   id: string;
@@ -171,18 +174,71 @@ export interface SafeView {
   leaving: { id: string; amount: Micro; to: string; readyMs: number }[];
 }
 
+/** One thing a contract can be asked to do. */
+export interface ProgramAction { name: string; /** Name and type of each value, as in BHRAM Script. */ needs: [string, string][]; fee: Micro }
+
+/** A contract, proven against the chain. Its texts are its author's. */
 export interface ProgramView {
   id: string;
+  code: string;
   name: string;
-  holds: Micro;
-  about: string;
-  /** Its public state in words, as the program describes itself. */
+  holds: [string, string][];
+  /** Its fixed terms and its public state. */
   rows: [string, string][];
+  /** Checked by the network at every call. */
+  promises: string[];
+  canChange: boolean;
+  /** Announced new code. */
+  next: { code: string; fromMs: number } | null;
+  actions: ProgramAction[];
+}
+export interface CodeView {
+  id: string;
+  name: string;
+  bytes: number;
+  promises: string[];
+  canChange: boolean;
+  create: ProgramAction;
+  actions: ProgramAction[];
+  /** Assets its starter chooses. */
+  openAssets: string[];
+  publishFee: Micro;
+}
+/** An asset that a contract made. Names can be copied; the number cannot. */
+export interface AssetView {
+  id: string;
+  symbol: string;
+  amount: string;
+  issuer: string | null;
+}
+/** What a call does at worst: the network refuses anything worse. */
+export interface CallView {
+  name: string;
+  changes: { gives: boolean; amount: string; symbol: string; asset: string | null }[];
+  signsInside: boolean;
+  promises: string[];
+  canChange: boolean;
+}
+
+/** One wallet passing to another with its backup key. */
+export interface Takeover {
+  address: string;
+  to: string | null;
+  /** "nothing": not on the network yet, or stopped. */
+  state: "nothing" | "waiting" | "done";
+  endsMs: number | null;
+  /** Coins of the recovered wallet that are not brought here yet. */
+  left: Micro;
 }
 
 export interface RecoveryView {
   waitMs: number;
-  running: { to: string; endsMs: number; mine: boolean } | null;
+  /** Somebody takes this wallet over. Must be impossible to miss. */
+  against: Takeover | null;
+  /** Wallets this one takes over. */
+  takes: Takeover[];
+  /** Why it could not be checked, if it could not. */
+  unsure: string | null;
 }
 
 export interface BudgetView {
@@ -236,6 +292,9 @@ export interface View {
   island: IslandView | null;
   safe: SafeView | null;
   programs: ProgramView[];
+  /** Code published by this wallet: number and name. */
+  codes: [string, string][];
+  assets: AssetView[];
   recovery: RecoveryView | null;
   budgets: BudgetView[];
   zones: ZoneView[];
@@ -281,7 +340,20 @@ export type Act =
   | { do: "safestop"; id: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
+  | { do: "collect"; from: string }
+  | { do: "stoprecovery" }
+  | { do: "program"; act: ProgramAct }
   | { do: "zone"; from: string; to: string; amount: string };
+
+/** `values` as typed. The app adds what BHRAM Script needs around them. */
+export type ProgramAct =
+  | { do: "publish"; code: string }
+  | { do: "start"; code: string; assets: string[]; values: string[]; budget: string }
+  | { do: "call"; program: string; name: string; values: string[]; budget: string; slipBps: number }
+  | { do: "announce"; program: string; code: string }
+  | { do: "unannounce"; program: string }
+  | { do: "activate"; program: string }
+  | { do: "sendasset"; asset: string; amount: string; to: string };
 
 /** One message for the other device. No picture when it is too long for one. */
 export interface Handover { text: string; size: number; dark: string }
@@ -298,6 +370,8 @@ export interface Preview {
   self: boolean;
   /** The same payment is already waiting for approval. */
   again: boolean;
+  /** Only for contracts. */
+  call: CallView | null;
 }
 
 export interface Commands {
@@ -324,6 +398,8 @@ export interface Commands {
   /** Asks for the file. false = the person closed the file window. */
   wallet_import: { args: { password: string }; result: boolean };
   prepare: { args: { act: Act }; result: Preview };
+  /** Taking over the wallet of these words. Confirmed like any payment. */
+  recovery_prepare: { args: { words: string }; result: Preview };
   confirm: { args: { draft: string }; result: Payment };
   offline_invite: { args: { amount: string }; result: Handover };
   offline_message: { args: { text: string }; result: OfflineStep };
@@ -334,6 +410,12 @@ export interface Commands {
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
+  program_look: { args: { number: string }; result: ProgramView };
+  code_look: { args: { number: string }; result: CodeView };
+  /** A ready contract by name, or a file. null = the person closed the file window. */
+  code_open: { args: { ready: string | null }; result: CodeView | null };
+  live_steps: { args: { payment: string }; result: Step[] };
+  live_pulse: { args: Record<string, never>; result: Pulse[] };
   node_help: { args: { on: boolean }; result: null };
   /** Begin a new network with this computer as its first validator. */
   network_start: { args: { password: string }; result: null };

@@ -54,7 +54,7 @@ impl Wallet<'_> {
     }
 
     /// Unlocked coins worth at least `need`, largest first.
-    fn coins(&self, need: u64) -> Res<(Vec<TxIn>, u64)> {
+    pub fn coins(&self, need: u64) -> Res<(Vec<TxIn>, u64)> {
         let mut all = Vec::new();
         let mut after = String::new();
         loop {

@@ -12,8 +12,16 @@ pub const NETWORK: &str = bhram_core::params::NETWORK_ID;
 /// because a second person is signed in to this computer.
 pub const PORT: u16 = 8655;
 pub const PEER_PORT: u16 = 8654;
-pub const MIN_BOND: u64 = bhram_ledger::params::MIN_BOND;
-pub const UNBOND_EPOCHS: u64 = bhram_ledger::params::UNBONDING_EPOCHS;
+/// The least a newcomer must bond once this much exists. It grows with the
+/// network. The network itself goes by newly made coins without the
+/// faucet's, so this is never too little.
+pub fn min_bond(issued: u64) -> u64 {
+    bhram_ledger::params::min_bond(issued).max(bhram_ledger::params::START_BOND)
+}
+/// From asking for a bond back to having it: both must have passed.
+pub fn unbond_ms(epoch_ms: u64) -> u64 {
+    bhram_ledger::params::unbonding_ms(epoch_ms).max(epoch_ms.saturating_mul(bhram_ledger::params::UNBONDING_EPOCHS))
+}
 /// Test coins per request. Zero on a network without a faucet.
 pub const FAUCET: u64 = 100 * bhram_core::params::MICRO_PER_BHRAM;
 /// The network's first block, as a file. Everyone on one network has the

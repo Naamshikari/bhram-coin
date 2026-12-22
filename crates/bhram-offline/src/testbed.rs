@@ -13,6 +13,7 @@ use crate::number::{slot_at, Ladder};
 use crate::params::*;
 use crate::types::*;
 use bhram_core::hash::tagged_hash;
+use bhram_core::keys::KeyRole;
 use bhram_core::params::MICRO_PER_BHRAM;
 use bhram_core::{Amount, GenesisHash, Hash32, KeyPair, OwnerCommit};
 use std::collections::BTreeMap;
@@ -204,7 +205,11 @@ impl Phone {
     pub fn new(n: u64, chip: bool) -> Self {
         Self {
             owner: OwnerCommit(tagged_hash("test/wallet", &[&n.to_le_bytes()])),
-            key: KeyPair::from_seed(&tagged_hash("test/phone", &[&n.to_le_bytes()])).unwrap(),
+            key: KeyPair::from_seed(
+                &tagged_hash("test/phone", &[&n.to_le_bytes()]),
+                KeyRole::Wallet,
+            )
+            .unwrap(),
             chip: chip.then(|| SoftChip::new(n)),
         }
     }
@@ -436,5 +441,61 @@ pub fn invitation(to: &Phone, nonce: u64, now_ms: u64) -> Invitation {
         from_ms: now_ms,
         until_ms: now_ms + 120_000,
         session: Hash32(tagged_hash("test/session", &[&nonce.to_le_bytes()])),
+    }
+}
+
+/// Outcome in micro-BHRAM.
+#[derive(Debug, Clone, Copy)]
+pub struct Outcome {
+    pub gang: i128,
+    /// What the real victims are still missing, together.
+    pub victims_lost: i128,
+}
+
+/// What a gang earns with one note, on the real rules: `k` copies to
+/// real people for goods and `s` to its own names, to get back what is
+/// paid to "harmed receivers". `late` of the real victims come online only
+/// after the payout.
+pub fn gang(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outcome {
+    let mut w = World::new(*p);
+    let thief = Phone::new(1, tier == Tier::Chip);
+    let v = Amount::from_micro(value).unwrap();
+    let bond = v.mul_div(p.tier(tier).bond_ratio, 1).unwrap();
+    w.join(&thief, bond);
+    w.fund(&thief.owner, v);
+    w.wait(p.wallet_age_ms);
+    let start = w.host.total();
+    let note = w.issue(&thief, LotKind::Note, v, 1).unwrap();
+    let from = chain_of(&note, &[], &[]);
+    let name = |i: u64| OwnerCommit(tagged_hash("sim", &[&i.to_le_bytes()]));
+    let now = w.host.time_ms;
+    let give = |w: &mut World, i: u64| {
+        let hop = steal_sign(&thief, &from, &note, &note, 1, name(i), i, now);
+        w.redeem(&note.id, &[hop], None).is_ok()
+    };
+    // The gang is online first.
+    for i in 0..s {
+        give(&mut w, 1_000_000 + i);
+    }
+    for i in 0..k - late {
+        give(&mut w, i);
+    }
+    w.wait(7 * HOUR);
+    for i in k - late..k {
+        give(&mut w, i);
+    }
+    w.wait(72 * HOUR);
+    assert_eq!(w.host.total(), start, "money appeared or vanished");
+    let got = |i| i128::from(w.balance(&name(i)));
+    let free = crate::module::account(&w.host, &thief.owner)
+        .unwrap()
+        .unwrap()
+        .free;
+    let own: i128 = (0..s).map(|i| got(1_000_000 + i)).sum();
+    let real: i128 = (0..k).map(got).sum();
+    let goods = i128::from(k) * i128::from(value);
+    Outcome {
+        gang: goods + own + i128::from(free.micro()) - i128::from((value) + bond.micro()),
+        victims_lost: goods - real,
     }
 }

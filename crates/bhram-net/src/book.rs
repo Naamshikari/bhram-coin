@@ -11,11 +11,18 @@ use std::time::{Duration, Instant};
 const MAX_ENTRIES: usize = 2000;
 /// Never-reached entries kept from one teller.
 const MAX_PER_TELLER: usize = 64;
+/// The same for everyone in the teller's neighbourhood together: a new
+/// key costs nothing, a new address does.
+const MAX_PER_TELLER_GROUP: usize = 256;
 /// Never-reached entries kept in one network neighbourhood.
 const MAX_PER_GROUP: usize = 16;
 /// Failures in a row before an entry that never worked is dropped.
 const GIVE_UP: u32 = 8;
 const HUNGRY_WAIT: Duration = Duration::from_secs(30);
+/// Links that come back first after a restart (see [`Book::anchor`]).
+pub const ANCHORS: usize = 2;
+/// Only peers that worked this recently are told to others.
+const RECENT_SECS: u64 = 14 * 24 * 3600;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +41,11 @@ struct Entry {
     /// Unix seconds of the last completed handshake.
     #[serde(default)]
     last_ok: Option<u64>,
+    /// Where the one who told us was.
+    #[serde(default)]
+    told_from: Option<Group>,
+    #[serde(default)]
+    anchor: bool,
     #[serde(skip)]
     failures: u32,
     #[serde(skip)]
@@ -83,6 +95,10 @@ impl Book {
     /// Returns true if the peer is now in the book. `addr` must already
     /// be sanitised when it came from a stranger.
     pub fn add(&mut self, addr: PeerAddr, source: Source) -> bool {
+        self.add_from(addr, source, None)
+    }
+    /// `from`: where the peer that told us is.
+    pub fn add_from(&mut self, addr: PeerAddr, source: Source, from: Option<Group>) -> bool {
         if let Some(e) = self.entries.get_mut(&addr.id) {
             let trusted = matches!(source, Source::Config | Source::Lan)
                 || source == Source::Peer(addr.id);
@@ -112,13 +128,13 @@ impl Book {
         }
         if let Source::Peer(teller) = source {
             let group = Group::of(addr.ips.first().map(|a| a.ip()));
-            let fresh = |e: &&Entry| e.last_ok.is_none();
-            let same_teller = |e: &&Entry| e.source == Source::Peer(teller);
-            let same_group = |e: &&Entry| Group::of(e.addr.ips.first().map(|a| a.ip())) == group;
-            let new = self.entries.values().filter(fresh);
-            if new.clone().filter(same_teller).count() >= MAX_PER_TELLER
-                || new.filter(same_group).count() >= MAX_PER_GROUP
-            {
+            let (mut told, mut near, mut around) = (0usize, 0usize, 0usize);
+            for e in self.entries.values().filter(|e| e.last_ok.is_none()) {
+                told += usize::from(e.source == Source::Peer(teller));
+                near += usize::from(Group::of(e.addr.ips.first().map(|a| a.ip())) == group);
+                around += usize::from(from.is_some() && e.told_from == from);
+            }
+            if told >= MAX_PER_TELLER || near >= MAX_PER_GROUP || around >= MAX_PER_TELLER_GROUP {
                 return false;
             }
         }
@@ -131,6 +147,8 @@ impl Book {
                 addr,
                 source,
                 last_ok: None,
+                told_from: from,
+                anchor: false,
                 failures: 0,
                 not_before: None,
                 tried: None,
@@ -147,6 +165,14 @@ impl Book {
             .filter(|(_, e)| e.last_ok.is_none() && e.source != Source::Config)
             .max_by_key(|(_, e)| e.failures)
             .map(|(id, _)| *id);
+        // All of them worked once: the one not seen for longest.
+        let victim = victim.or_else(|| {
+            self.entries
+                .iter()
+                .filter(|(_, e)| e.source != Source::Config && !e.anchor)
+                .min_by_key(|(_, e)| e.last_ok)
+                .map(|(id, _)| *id)
+        });
         victim.is_some_and(|id| self.entries.remove(&id).is_some())
     }
 
@@ -191,9 +217,23 @@ impl Book {
         }
     }
 
-    /// Up to `n` peers to dial now. Configured ones first, then a random
-    /// mix that prefers neighbourhoods we are not connected to yet. When
-    /// `hungry`, nobody waits longer than [`HUNGRY_WAIT`].
+    /// The links to look for first after a restart. A restart is the
+    /// moment to surround a node: all its links are chosen anew. So it
+    /// starts with a few that were there long before.
+    pub fn anchor(&mut self, ids: &[PeerId]) {
+        for (id, e) in &mut self.entries {
+            let is = ids.iter().take(ANCHORS).any(|a| a == id);
+            self.dirty |= e.anchor != is;
+            e.anchor = is;
+        }
+    }
+
+    /// Up to `n` peers to dial now: configured ones, then anchors, then
+    /// at the toss of a coin, each time, one that worked before or one
+    /// never tried. Neighbourhoods we have no link to come first. If
+    /// peers that worked always won, whoever once filled the book with
+    /// his own would be all we ever try. When `hungry`, nobody waits
+    /// longer than [`HUNGRY_WAIT`].
     pub fn candidates(
         &self,
         n: usize,
@@ -212,21 +252,28 @@ impl Book {
             .filter(|e| !skip(&e.addr.id) && ready(e))
             .collect();
         all.shuffle(&mut rand::rng());
-        all.sort_by_key(|e| {
-            let group = Group::of(e.addr.ips.first().map(|a| a.ip()));
-            (
-                e.source != Source::Config,
-                e.last_ok.is_none(),
-                used.contains(&group),
-            )
-        });
+        let group = |e: &Entry| Group::of(e.addr.ips.first().map(|a| a.ip()));
+        all.sort_by_key(|e| used.contains(&group(e)));
+        let rank = |e: &Entry| match e {
+            e if e.source == Source::Config => 0,
+            e if e.anchor => 1,
+            e if e.last_ok.is_some() => 2,
+            _ => 3,
+        };
+        let part = |r: u8| all.iter().copied().filter(move |e| rank(e) == r);
+        let mut first = part(0).chain(part(1));
+        let (mut known, mut new) = (part(2), part(3));
         let mut groups = used.to_vec();
         let mut out = Vec::new();
-        for e in all {
-            if out.len() >= n {
+        while out.len() < n {
+            let next = first.next().or_else(|| match rand::random() {
+                true => known.next().or_else(|| new.next()),
+                false => new.next().or_else(|| known.next()),
+            });
+            let Some(e) = next else {
                 break;
-            }
-            let group = Group::of(e.addr.ips.first().map(|a| a.ip()));
+            };
+            let group = group(e);
             let stranger = matches!(e.source, Source::Peer(_));
             if stranger && groups.iter().filter(|g| **g == group).count() >= 2 {
                 continue;
@@ -239,10 +286,11 @@ impl Book {
 
     /// Random peers that really worked, to tell others about.
     pub fn sample(&self, n: usize) -> Vec<PeerAddr> {
+        let since = unix_now().saturating_sub(RECENT_SECS);
         let mut good: Vec<_> = self
             .entries
             .values()
-            .filter(|e| e.last_ok.is_some() && e.addr.is_dialable())
+            .filter(|e| e.last_ok.is_some_and(|t| t >= since) && e.addr.is_dialable())
             .map(|e| e.addr.clone())
             .collect();
         good.shuffle(&mut rand::rng());
@@ -347,6 +395,60 @@ mod tests {
         assert_eq!(c[0].id, id(21), "configured peers come first");
         assert!(c.iter().any(|a| a.id == id(20)));
         assert_eq!(c.len(), 4, "at most two from one neighbourhood");
+    }
+
+    #[test]
+    fn new_keys_from_one_place_cannot_fill_the_book() {
+        let mut b = Book::open(None);
+        let from = |ip: [u8; 4]| Some(Group::of(Some(ip.into())));
+        for n in 0..2000u32 {
+            let ip = [8, (n >> 8) as u8, n as u8, 1];
+            // A new key after every fifty lies.
+            b.add_from(peer(n, ip), Source::Peer(id(90_000 + n / 50)), from([4, 4, 4, n as u8]));
+        }
+        assert_eq!(b.len(), MAX_PER_TELLER_GROUP);
+        assert!(b.add_from(peer(5000, [3, 3, 3, 3]), Source::Peer(id(1)), from([5, 5, 5, 5])));
+    }
+
+    #[test]
+    fn a_book_full_of_old_friends_still_takes_new_ones() {
+        let mut b = Book::open(None);
+        for n in 0..MAX_ENTRIES as u32 {
+            b.add(peer(n, [8, (n >> 8) as u8, n as u8, 1]), Source::Lan);
+            b.succeeded(&id(n), None);
+            b.entries.get_mut(&id(n)).unwrap().last_ok = Some(u64::from(n) + 5);
+        }
+        b.anchor(&[id(0)]);
+        assert!(b.add(peer(9999, [3, 3, 3, 3]), Source::Peer(id(7))));
+        assert_eq!(b.len(), MAX_ENTRIES);
+        assert!(b.entries.contains_key(&id(0)), "anchors stay");
+        assert!(!b.entries.contains_key(&id(1)), "the one not seen for longest went");
+        assert!(b.sample(9).is_empty(), "nobody is told of long gone peers");
+    }
+
+    #[test]
+    fn anchors_come_first_after_a_restart_and_strangers_get_a_chance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.json");
+        let mut b = Book::open(Some(path.clone()));
+        for n in 0..200u32 {
+            b.add(peer(n, [8, 0, n as u8, 1]), Source::Lan);
+            if n < 100 {
+                b.succeeded(&id(n), None);
+            }
+        }
+        b.anchor(&[id(42), id(17), id(3)]);
+        let (p, bytes) = b.take_save().unwrap();
+        write_atomic(&p, &bytes).unwrap();
+        let b = Book::open(Some(path));
+        let mut new = 0;
+        for _ in 0..50 {
+            let c = b.candidates(8, |_| false, &[], false);
+            let first: Vec<_> = c[..2].iter().map(|a| a.id).collect();
+            assert!(first.contains(&id(42)) && first.contains(&id(17)));
+            new += c[2..].iter().filter(|a| (100..200).any(|n| a.id == id(n))).count();
+        }
+        assert!((90..210).contains(&new), "about half were never tried before: {new} of 300");
     }
 
     #[test]

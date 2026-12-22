@@ -179,7 +179,7 @@ fn hostile_peers_do_no_harm() {
     let tasks = [
         rt.spawn({
             let me = mallory.0.commit();
-            let key = KeyPair::from_seed(&[66; 32]).unwrap();
+            let key = KeyPair::from_seed(&[66; 32], KeyRole::Validator).unwrap();
             async move {
                 // N1, N3: a height nobody can check, and votes for it.
                 liar.set_status(bhram_net::Status { height: u64::MAX, hash: [9; 32] });

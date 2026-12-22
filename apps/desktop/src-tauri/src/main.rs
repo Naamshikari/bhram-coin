@@ -6,6 +6,7 @@
 mod app;
 mod commands;
 mod desk;
+mod feed;
 mod link;
 mod node;
 mod runner;
@@ -25,6 +26,7 @@ const QUIET: &str = "--quiet";
 
 pub struct State {
     pub jobs: Mutex<Option<Sender<Job>>>,
+    pub live: std::sync::Arc<feed::Live>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Closing the window keeps the node running.
     stay: AtomicBool,
@@ -106,12 +108,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let shipped = app.path().resource_dir().ok().map(|d| d.join(link::GENESIS));
     let (tx, rx) = std::sync::mpsc::channel();
     let (made, ready) = std::sync::mpsc::channel();
+    let window = app.handle().clone();
+    let live = feed::Live::new(Box::new(move |n| {
+        let _ = match n {
+            feed::News::Step(payment, step) => window.emit("step", serde_json::json!({ "payment": payment, "step": step })),
+            feed::News::Pulse(p) => window.emit("pulse", p),
+        };
+    }));
+    let told = live.clone();
     // The wallet is made on the thread that owns it and never leaves it.
     let worker = std::thread::Builder::new().name("bhram-worker".into()).spawn(move || {
         let push = Box::new(move |v: &view::View| {
             let _ = handle.emit("view", v);
         });
-        match Core::new(&dir, runner::program(), shipped, updates, push) {
+        match Core::new(&dir, runner::program(), shipped, updates, push, told) {
             Ok(core) => {
                 let _ = made.send(Ok(core.settings.helping));
                 work(core, rx);
@@ -124,6 +134,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let stay = ready.recv()??;
     app.manage(State {
         jobs: Mutex::new(Some(tx)),
+        live,
         worker: Mutex::new(Some(worker)),
         stay: AtomicBool::new(stay),
         closing: AtomicBool::new(false),
@@ -200,6 +211,7 @@ fn main() {
             commands::wallet_split,
             commands::wallet_backup,
             commands::prepare,
+            commands::recovery_prepare,
             commands::confirm,
             commands::validator_key,
             commands::receive_code,
@@ -210,6 +222,11 @@ fn main() {
             commands::offline_stop,
             commands::history,
             commands::faucet,
+            commands::program_look,
+            commands::code_look,
+            commands::code_open,
+            commands::live_steps,
+            commands::live_pulse,
             commands::node_help,
             commands::watch,
             commands::node_retry,

@@ -2,6 +2,7 @@
 //! queue here, so no two of them can ever touch money at the same time,
 //! and the window itself never waits.
 use crate::desk::{Act, Desk};
+use crate::feed::{listen, Live};
 use crate::node::{look, rewards, Http, Seen};
 use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Settings, Store};
@@ -12,6 +13,7 @@ use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::host::Clock;
 use bhram_wallet::node::HttpChain;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -49,6 +51,7 @@ pub struct Core {
     ticks: u64,
     last: Option<View>,
     push: Box<dyn Fn(&View) + Send>,
+    pub live: Arc<Live>,
 }
 
 const NO_NETWORK: &str = "";
@@ -67,6 +70,7 @@ impl Core {
         shipped: Option<PathBuf>,
         updates: UpdateView,
         push: Box<dyn Fn(&View) + Send>,
+        live: Arc<Live>,
     ) -> Result<Core, String> {
         let store = Store::new(dir);
         let (settings, held) = match store.load() {
@@ -104,8 +108,10 @@ impl Core {
             ticks: 0,
             last: None,
             push,
+            live,
         };
         c.connect();
+        listen(&c.live, c.http.clone()).map_err(|e| e.to_string())?;
         Ok(c)
     }
 
@@ -249,6 +255,14 @@ impl Core {
         self.desk.prepare(act)
     }
 
+    pub fn confirm(&mut self, draft: &str) -> Result<Payment, String> {
+        let p = self.desk.confirm(draft)?;
+        if let Some((begun, sent, private)) = self.desk.made(&p.id) {
+            self.live.signed(&p.id, begun, sent, private);
+        }
+        Ok(p)
+    }
+
     pub fn save(&mut self, next: Settings) -> Result<(), String> {
         let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping);
         let reconnect = self.held || network(&next) != network(&self.settings);
@@ -291,6 +305,7 @@ impl Core {
             }
         }
         self.seen = look(&self.http, link::NETWORK, remote);
+        self.live.follow(!remote, self.votes_for.clone());
         if !remote && (self.disk.is_none() || self.ticks.is_multiple_of(40)) {
             self.disk = Some(disk_use(&self.node_dir));
         }
@@ -352,8 +367,8 @@ impl Core {
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
             x.here = self.votes_here();
-            x.min_bond = Micro(link::MIN_BOND);
-            x.wait_ms = Some(e.length_ms.saturating_mul(link::UNBOND_EPOCHS));
+            x.min_bond = Micro(link::min_bond(self.seen.network.as_ref().map_or(0, |n| n.minted.0)));
+            x.wait_ms = Some(link::unbond_ms(e.length_ms));
             if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {
                 x.state = ValidatorState::Active;
             }
@@ -365,6 +380,12 @@ impl Core {
     /// Tell the window, if anything changed.
     pub fn publish(&mut self) {
         let v = self.view();
+        if !self.desk.is_open() {
+            self.live.forget();
+        }
+        for p in v.payments.iter().filter(|p| p.state == PaymentState::Refused) {
+            self.live.refused(&p.id, SystemClock.now_ms(), p.reason.as_deref().unwrap_or_default());
+        }
         if self.last.as_ref() != Some(&v) {
             (self.push)(&v);
             self.last = Some(v);

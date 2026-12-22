@@ -7,7 +7,7 @@ use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::{self, Digest};
 use crate::keys::{PoolAddress, SpendingKey, ViewingKey};
-use crate::proof::{self, Proof};
+use crate::proof;
 use crate::sealed::{NoteSecret, Scanner, Sealed};
 use crate::state::Meta;
 use crate::trace::{InputWitness, OutputWitness, Witness};
@@ -356,21 +356,28 @@ impl PoolWallet {
                 dummy: false,
             })
             .collect();
-        let mut rng = rng(entropy, &key.spend);
+        let tx = Tx::new(
+            terms.network,
+            Payload::Module {
+                kind,
+                body: Vec::new(),
+            },
+            Vec::new(),
+            outputs,
+            terms.fee,
+            terms.valid_until,
+        );
+        let paid_to = pay.map(|(to, _)| to.to_bytes()).unwrap_or_default();
+        let mut rng = rng(
+            entropy,
+            &key.spend,
+            &[&paid_to, &paid.to_bytes(), &chosen.concat()],
+            &tx,
+        );
         let made = [pay.unwrap_or((&own, Amount::ZERO)), (&own, change)];
         build(
             Plan {
-                tx: Tx::new(
-                    terms.network,
-                    Payload::Module {
-                        kind,
-                        body: Vec::new(),
-                    },
-                    Vec::new(),
-                    outputs,
-                    terms.fee,
-                    terms.valid_until,
-                ),
+                tx,
                 kind,
                 root,
                 tree,
@@ -386,7 +393,12 @@ impl PoolWallet {
 /// Move `amount` from ordinary notes into the pool, to `to`. `inputs`
 /// must be worth `amount` + `change` + fee. Returns the transaction with
 /// its proof; the owners of the inputs still have to sign it.
+///
+/// `payer` is any key of the depositor. It only strengthens `entropy`: if
+/// that were weak, nobody without the payer's words could test which
+/// address was paid.
 pub fn shield(
+    payer: &SpendingKey,
     terms: &Terms,
     inputs: Vec<TxIn>,
     change: Vec<TxOut>,
@@ -394,20 +406,22 @@ pub fn shield(
     amount: Amount,
     entropy: &[u8; 32],
 ) -> Result<Tx, PoolError> {
-    let mut rng = rng(entropy, &to.owner);
+    let tx = Tx::new(
+        terms.network,
+        Payload::Module {
+            kind: SHIELD,
+            body: Vec::new(),
+        },
+        inputs,
+        change,
+        terms.fee,
+        terms.valid_until,
+    );
+    let paid = [to.to_bytes(), amount.to_bytes()];
+    let mut rng = rng(entropy, &payer.spend, &[&paid[0], &paid[1]], &tx);
     build(
         Plan {
-            tx: Tx::new(
-                terms.network,
-                Payload::Module {
-                    kind: SHIELD,
-                    body: Vec::new(),
-                },
-                inputs,
-                change,
-                terms.fee,
-                terms.valid_until,
-            ),
+            tx,
             kind: SHIELD,
             root: empty()[DEPTH],
             tree: 0,
@@ -419,9 +433,15 @@ pub fn shield(
     )
 }
 
-/// Fresh system randomness, hedged with a secret.
-fn rng(entropy: &[u8; 32], secret: &Digest) -> ChaCha20Rng {
-    ChaCha20Rng::from_seed(*Zeroizing::new(tagged_hash("pool-rng", &[entropy, secret])))
+/// Fresh system randomness, hedged with a secret and with everything that
+/// is being paid. If `entropy` repeats, two different payments still use
+/// unrelated numbers; if it is known, an outsider still lacks the secret.
+fn rng(entropy: &[u8; 32], secret: &Digest, payment: &[&[u8]], tx: &Tx) -> ChaCha20Rng {
+    let what = tagged_hash("pool-rng-payment", payment);
+    ChaCha20Rng::from_seed(*Zeroizing::new(tagged_hash(
+        "pool-rng",
+        &[entropy, secret, &what, &tx.hash().0],
+    )))
 }
 
 struct Plan<'a> {
@@ -489,7 +509,7 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
         inputs,
         outputs: [out_a, out_b],
     };
-    let mut body = Body {
+    let body = Body {
         root: plan.root,
         tree: plan.tree,
         nullifiers: [
@@ -502,7 +522,6 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
         ],
         sealed: [sealed_a, sealed_b],
         deposit: plan.deposit,
-        proof: Proof(Vec::new()),
     };
     let mut tx = plan.tx;
     tx.payload = Payload::Module {
@@ -512,10 +531,7 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
     let (_, moves) = body::parse(&tx)?;
     let mut masks = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(masks.as_mut_slice());
-    body.proof = proof::prove(&body::statement(&tx, &body, &moves), &witness, &masks)?;
-    tx.payload = Payload::Module {
-        kind: plan.kind,
-        body: body.to_bytes(),
-    };
+    let proof = proof::prove(&body::statement(&tx, &body, &moves), &witness, &masks)?;
+    tx.proof = bhram_core::ModuleProof::Raw(proof.0);
     Ok(tx)
 }

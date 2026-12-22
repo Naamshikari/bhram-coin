@@ -32,7 +32,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "LockView", "BudgetView", "Ready", "PrivateView", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "CallView", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
@@ -44,6 +44,22 @@ test("fixed words are the same on both sides", () => {
   assert.deepEqual(list("Phase"), words("NodePhase"));
   assert.deepEqual(list("Kind"), words("PaymentKind"));
   assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
+});
+
+test("what the window draws of a payment is what the app tells", () => {
+  const live = read("../ui/src/live.ts"), feed = rust("feed");
+  for (const [type, name] of [["Step", "What"], ["Pulse", "Beat"]] as const) {
+    const ts = new RegExp(`export type ${type} =([\\s\\S]*?\\));`).exec(live)?.[1] ?? "", rs = new RegExp(`pub enum ${name} \\{([\\s\\S]*?)\\n\\}`).exec(feed)?.[1] ?? "";
+    const kinds = [...ts.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/\{ (what: [^}]*)\}/g)].flatMap((m) => {
+      const [what, ...rest] = (m[1] as string).split(";").map((x) => x.trim()).filter(Boolean);
+      const keys = rest.map((x) => x.split(/\??:/)[0] as string).sort().join();
+      return [...(what as string).matchAll(/"(\w+)"/g)].map((k) => `${k[1]}(${keys})`);
+    });
+    const made = [...rs.replace(/\/\/\/.*|#\[.*\]/g, "").matchAll(/^ {4}(\w+)(?: \{([^}]*)\})?,/gm)].map((m) =>
+      `${(m[1] as string).toLowerCase()}(${[...(m[2] ?? "").matchAll(/(\w+):/g)].map((f) => camel(f[1] as string)).sort().join()})`);
+    assert.ok(made.length > 2);
+    assert.deepEqual(sorted(kinds), sorted(made), type);
+  }
 });
 
 test("the drawn life of a note is the network's own", async () => {
@@ -66,4 +82,12 @@ test("the window can load nothing from outside", () => {
   assert.match(c.app.security.csp, /default-src 'none'/);
   assert.doesNotMatch(c.app.security.csp, /https:|\*|unsafe-eval|script-src[^;]*unsafe/);
   assert.equal(c.plugins.updater.pubkey, "", "the owner's key comes from the release settings only");
+});
+
+test("every colour and size the style sheet names is defined", () => {
+  const css = readFileSync(new URL("../ui/app.css", import.meta.url), "utf8");
+  const src = readdirSync(new URL("../ui/src", import.meta.url), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"))
+    .map((f) => readFileSync(new URL(`../ui/src/${f.replaceAll("\\", "/")}`, import.meta.url), "utf8")).join("\n");
+  const missing = [...new Set([...(css + src).matchAll(/var\((--[\w-]+)\)/g)].map((m) => m[1] ?? ""))].filter((n) => !css.includes(`${n}:`) && !src.includes(`"${n}"`) && !src.includes(`${n}:`));
+  assert.deepEqual(missing, []);
 });

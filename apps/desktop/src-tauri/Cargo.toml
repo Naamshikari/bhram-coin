@@ -22,7 +22,9 @@ tauri-plugin-updater = { version = "=2.14.1", default-features = false, features
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-autostart = "=2.7.0"
 bhram-core = { path = "../../../crates/bhram-core" }
+bhram-lang = { path = "../../../crates/bhram-lang" }
 bhram-ledger = { path = "../../../crates/bhram-ledger" }
+bhram-programs = { path = "../../../crates/bhram-programs" }
 bhram-rpc = { path = "../../../crates/bhram-rpc", default-features = false }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 base64 = "=0.23.1"
@@ -39,6 +41,7 @@ zeroize = "1"
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+bhram-vm = { path = "../../../crates/bhram-vm" }
 tempfile = "3"
 
 [profile.release]

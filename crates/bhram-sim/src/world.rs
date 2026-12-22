@@ -1,12 +1,12 @@
 use crate::disk::{Disk, Files, Pool};
 use crate::Rng;
-use bhram_consensus::wire::{Here, ProbeReply, Votes};
+use bhram_consensus::wire::{Here, ProbeReply, Sealed, Votes};
 use bhram_consensus::{Config, Engine, Fatal, KeySigner, LedgerApp, Msg, Now, Output, PeerId};
 use bhram_core::{
-    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, NoteId, Payload, SigPurpose, Tx, TxIn,
-    TxOut, Unlock, Vote, VoteKind,
+    Amount, BlockHash, Decode, Encode, Hash32, KeyPair, KeyRole, NoteId, Payload, SigPurpose, Tx,
+    TxIn, TxOut, Unlock, Vote, VoteKind,
 };
-use bhram_ledger::{Genesis, GenesisValidator, Ledger};
+use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -42,6 +42,8 @@ pub struct Plan {
     /// Validators that bond while the network runs and join the set at
     /// the next epoch.
     pub joiners: usize,
+    /// Everybody drops old commits.
+    pub prunes: bool,
     /// Fixed events for scenario tests: turn an instance off or on, stop
     /// or start the flow of transactions.
     pub script: Vec<(u64, Step)>,
@@ -89,6 +91,7 @@ impl Plan {
             blocks_after: 3,
             bytes: r.chance(10),
             joiners,
+            prunes: true,
             script: vec![],
         }
     }
@@ -111,6 +114,7 @@ impl Plan {
             blocks_after: 1,
             bytes: true,
             joiners: 0,
+            prunes: false,
             script: vec![],
         }
     }
@@ -168,6 +172,7 @@ type Node = Engine<LedgerApp<Disk, Pool>, KeySigner, Disk>;
 /// ("twins"): every double vote a real node could send appears.
 struct Instance {
     key: Option<Arc<KeyPair>>,
+    signer: Option<KeySigner>,
     honest: bool,
     engine: Option<Node>,
     disk: Disk,
@@ -224,21 +229,28 @@ impl Ord for Queued {
 /// once: key generation is slow.
 pub struct Fixture {
     pub keys: Vec<Arc<KeyPair>>,
+    /// The same keys with their leader chains, which are slow to make.
+    signers: Vec<KeySigner>,
     pub claims: Vec<Arc<KeyPair>>,
 }
 impl Default for Fixture {
     fn default() -> Self {
-        let make = |a: u8, i: u8| {
+        let make = |a: u8, i: u8, role| {
             let mut s = [a; 32];
             s[1] = i;
-            Arc::new(KeyPair::from_seed(&s).expect("key"))
+            Arc::new(KeyPair::from_seed(&s, role).expect("key"))
         };
+        let keys: Vec<_> = (0..20).map(|i| make(1, i, KeyRole::Validator)).collect();
         Self {
-            keys: (0..20).map(|i| make(1, i)).collect(),
-            claims: (0..60).map(|i| make(3, i)).collect(),
+            signers: keys.iter().cloned().map(KeySigner::new).collect(),
+            keys,
+            claims: (0..60).map(|i| make(3, i, KeyRole::Wallet)).collect(),
         }
     }
 }
+
+/// First height of a joiner's leader chain.
+const JOIN_HEIGHT: u64 = 72;
 
 struct World<'a> {
     plan: Plan,
@@ -277,16 +289,18 @@ impl<'a> World<'a> {
         let genesis = Genesis {
             time_ms: T0,
             epoch_ms: plan.epoch_ms,
-            validators: fix.keys[..plan.n]
+            validators: fix.signers[..plan.n]
                 .iter()
-                .map(|k| GenesisValidator {
-                    keys: k.public().clone(),
-                    lottery_key: k.lottery_key(),
-                    owner: k.commit(),
+                .enumerate()
+                .map(|(i, k)| GenesisValidator {
+                    keys: k.key.public().clone(),
+                    chain: *k.chain(1, 1).public(),
+                    owner: fix.claims[i].commit(),
                 })
                 .collect(),
             modules: vec![],
             zone: None,
+            outside: 0,
         };
         let mut nodes = Vec::new();
         for i in 0..plan.n + plan.joiners + plan.followers {
@@ -305,7 +319,9 @@ impl<'a> World<'a> {
             };
             for _ in 0..copies {
                 let disk = Disk::default();
+                disk.0.borrow_mut().prunes = plan.prunes && !cheat;
                 nodes.push(Instance {
+                    signer: key.is_some().then(|| fix.signers[i].clone()),
                     key: key.clone(),
                     honest: !cheat,
                     engine: None,
@@ -461,7 +477,9 @@ impl<'a> World<'a> {
                 validator: validator.commit(),
                 owner: owner.commit(),
                 amount: Amount::from_micro(1_000_000_000).expect("amount"),
-                lottery_key: validator.lottery_key(),
+                chain: *self.fix.signers[self.plan.n + j]
+                    .chain(1, JOIN_HEIGHT)
+                    .public(),
             };
             let change = TxOut {
                 value: Amount::from_micro(99_000_000).expect("amount"),
@@ -542,7 +560,9 @@ impl<'a> World<'a> {
             .ok_or(Failure::StateDiffers)?;
         let blocks = any.disk.0.borrow().blocks[..common].to_vec();
         for (b, _) in &blocks {
-            replay.apply_block(b).map_err(|_| Failure::StateDiffers)?;
+            replay
+                .apply_block(b, Parent::Proven)
+                .map_err(|_| Failure::StateDiffers)?;
         }
         replay.audit().map_err(|_| Failure::StateDiffers)?;
         for n in self.nodes.iter().filter(|n| n.honest) {
@@ -777,7 +797,7 @@ impl<'a> World<'a> {
         let app = app.map_err(fail)?;
         let e = Engine::new(
             app,
-            n.key.clone().map(KeySigner),
+            n.signer.clone(),
             n.disk.clone(),
             Config::default(),
             now,
@@ -1057,7 +1077,9 @@ impl<'a> World<'a> {
         }
         // A block that breaks the rules, or a time far off.
         let known = self.nodes[i].disk.0.borrow().blocks.last().cloned();
-        if let Some((b, c)) = known {
+        let before = self.nodes[i].disk.0.borrow().blocks.len().checked_sub(2);
+        let parent = before.and_then(|k| self.nodes[i].disk.0.borrow().blocks[k].1.clone());
+        if let Some((b, Some(c))) = known {
             let mut bad = (*b).clone();
             match self.r.below(3) {
                 0 => bad.header.state_root = Hash32([1; 32]),
@@ -1074,14 +1096,19 @@ impl<'a> World<'a> {
                 Some(id),
                 None,
             ) {
-                lies.push(Msg::Proposal(v, Arc::new(bad.clone())));
+                let sigs = parent.clone().map(|c| c.split().1);
+                let sealed = Sealed {
+                    block: bad.clone(),
+                    sigs,
+                };
+                lies.push(Msg::Proposal(v, Arc::new(sealed)));
             }
             let mut cert = c.clone();
             cert.block = id;
             cert.height = bad.header.height;
             lies.push(Msg::Blocks {
                 tip: u64::MAX,
-                blocks: vec![(Arc::new(bad), cert)],
+                blocks: vec![(Arc::new(bad), Some(cert))],
             });
         }
         // What cannot be written as bytes cannot be sent.

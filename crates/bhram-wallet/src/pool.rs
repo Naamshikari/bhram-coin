@@ -67,7 +67,7 @@ impl Round {
         self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms,
             kind: if sent > 0 { "private_send" } else { "private_received" }.into(),
             spent: gone.into_iter().map(|n| n.0).collect(), created: vec![], received: 0, sent: 0,
-            private_received: received, private_sent: sent, fee: 0, with: vec![] });
+            private_received: received, private_sent: sent, fee: 0, contracts: vec![], with: vec![] });
         Ok(())
     }
 }
@@ -200,7 +200,7 @@ impl Pool {
 pub fn shield(key: &SpendingKey, genesis: GenesisHash, inputs: Vec<TxIn>, change: Vec<TxOut>,
     value: u64, fee: u64, valid_until: u64) -> Result<Tx> {
     let terms = Terms { network: genesis, fee: amount(fee)?, valid_until };
-    bhram_private::shield(&terms, inputs, change, &key.address(), amount(value)?, &random()?).map_err(pool)
+    bhram_private::shield(key, &terms, inputs, change, &key.address(), amount(value)?, &random()?).map_err(pool)
 }
 
 /// Our own work, read back with the rules every node uses.

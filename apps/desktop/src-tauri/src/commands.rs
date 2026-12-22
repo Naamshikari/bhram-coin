@@ -1,11 +1,12 @@
 //! What the window can ask for. Names and shapes match ui/src/api.ts.
 //! Every command runs off the window's thread, so nothing freezes.
 use crate::app::{ask, Core};
-use crate::desk::{Act, Typed};
+use crate::desk::{Act, Typed, MAX_CODE};
 use crate::settings::{Change, Settings};
 use crate::view::*;
 use crate::State;
 use serde::Serialize;
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
@@ -157,9 +158,9 @@ pub fn wallet_backup(app: AppHandle, s: St<'_>, password: Typed) -> Answer<Optio
 }
 
 /// Let the person choose a file. None: they closed the file window.
-fn pick(app: &AppHandle, kind: &str, max: u64) -> Answer<Option<Vec<u8>>> {
+fn pick(app: &AppHandle, kind: &str, ends: &[&str], max: u64) -> Answer<Option<(PathBuf, Vec<u8>)>> {
     use std::io::Read;
-    let Some(p) = app.dialog().file().add_filter(kind, &["bhram"]).blocking_pick_file() else { return Ok(None) };
+    let Some(p) = app.dialog().file().add_filter(kind, ends).blocking_pick_file() else { return Ok(None) };
     let p = p.into_path().map_err(|e| e.to_string())?;
     let mut b = Vec::new();
     let read = std::fs::File::open(&p).and_then(|f| f.take(max + 1).read_to_end(&mut b));
@@ -167,12 +168,12 @@ fn pick(app: &AppHandle, kind: &str, max: u64) -> Answer<Option<Vec<u8>>> {
     if b.len() as u64 > max {
         return Err("That file is far too large.".into());
     }
-    Ok(Some(b))
+    Ok(Some((p, b)))
 }
 
 #[tauri::command(async)]
 pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
-    let Some(bytes) = pick(&app, "BHRAM backup", 32 * 1024 * 1024)? else { return Ok(false) };
+    let Some((_, bytes)) = pick(&app, "BHRAM backup", &["bhram"], 32 * 1024 * 1024)? else { return Ok(false) };
     on(&s, move |c| c.desk.import(&bytes, &password.0))?;
     Ok(true)
 }
@@ -182,12 +183,45 @@ pub fn prepare(s: St<'_>, act: Act) -> Answer<Preview> {
     on(&s, move |c| c.prepare(&act))
 }
 #[tauri::command(async)]
+pub fn recovery_prepare(s: St<'_>, words: Typed) -> Answer<Preview> {
+    on(&s, move |c| c.desk.recover(&words.0))
+}
+#[tauri::command(async)]
 pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
-    on(&s, move |c| c.desk.confirm(&draft))
+    on(&s, move |c| c.confirm(&draft))
 }
 #[tauri::command(async)]
 pub fn faucet(s: St<'_>) -> Answer<Payment> {
     on(&s, |c| c.desk.faucet(crate::link::FAUCET))
+}
+
+/// Look at a contract, or at published code, by its number.
+#[tauri::command(async)]
+pub fn program_look(s: St<'_>, number: String) -> Answer<ProgramView> {
+    on(&s, move |c| c.desk.program(&number))
+}
+#[tauri::command(async)]
+pub fn code_look(s: St<'_>, number: String) -> Answer<CodeView> {
+    on(&s, move |c| c.desk.code(&number))
+}
+/// Read a contract from a ready one or, without a name, from a file.
+#[tauri::command(async)]
+pub fn code_open(app: AppHandle, s: St<'_>, ready: Option<String>) -> Answer<Option<CodeView>> {
+    if let Some(name) = ready {
+        return on(&s, move |c| c.desk.template(&name)).map(Some);
+    }
+    let Some((path, bytes)) = pick(&app, "BHRAM contract", &["bhs", "bhp"], MAX_CODE as u64)? else { return Ok(None) };
+    let text = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bhs"));
+    on(&s, move |c| c.desk.open_code(bytes, text)).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn live_steps(s: St<'_>, payment: String) -> Answer<Vec<crate::feed::Step>> {
+    Ok(s.live.steps(&payment))
+}
+#[tauri::command(async)]
+pub fn live_pulse(s: St<'_>) -> Answer<Vec<crate::feed::Pulse>> {
+    Ok(s.live.pulses())
 }
 
 #[tauri::command(async)]
@@ -273,7 +307,7 @@ pub fn network_join(s: St<'_>, invitation: String, password: Typed) -> Answer<()
 }
 #[tauri::command(async)]
 pub fn network_choose(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
-    let Some(b) = pick(&app, "BHRAM invitation", 4 * 1024 * 1024)? else { return Ok(false) };
+    let Some((_, b)) = pick(&app, "BHRAM invitation", &["bhram"], 4 * 1024 * 1024)? else { return Ok(false) };
     on(&s, move |c| c.join(&b, &password.0))?;
     Ok(true)
 }

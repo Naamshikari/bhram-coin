@@ -50,7 +50,7 @@ export function sky(): { el: HTMLElement; set(n: NodeView): void; stop(): void }
     });
     return h("li", { title: `${b.signers.length} of ${b.total} signatures` },
       s("svg", { viewBox: "-32 -32 64 64", "aria-hidden": "true" }, s("circle", { class: "rim", r: 30 }), ...parts, s("circle", { class: "rim", r: 18 }), s("path", { class: "gem", d: "M0 -11 7.500 0 0 11 -7.500 0Z" })),
-      h("div", null, h("strong", null, `Block ${count(b.height)}`), h("p", null, `${b.signers.length} of ${b.total} signed, ${(b.tookMs / 1000).toFixed(1)} s`), h("p", { "data-ms": String(b.ms) })));
+      h("div", null, h("strong", null, `Block ${count(b.height)}`), h("p", null, `${b.signers.length} of ${b.total} signed${b.tookMs === null ? "" : `, ${(b.tookMs / 1000).toFixed(1)} s`}`), h("p", { "data-ms": String(b.ms) })));
   };
   let ready = false;
   const off = pulses((p) => {

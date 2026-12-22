@@ -1,14 +1,16 @@
 //! The step from "decided" to "stored": the only place that writes the
 //! chain. A block, its certificate and every index go to disk as one
 //! write, and only then does anyone see the new state.
+use crate::modules;
 use crate::shared::Shared;
 use bhram_consensus::wal::WalStore;
+use bhram_consensus::wire::Sealed;
 use bhram_consensus::{App, Tip};
 use bhram_core::encoding::put_list;
 use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Ledger, PayoutReason, Receipt, ValidatorSet};
+use bhram_ledger::{Ledger, Parent, PayoutReason, Receipt, ValidatorSet};
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -84,7 +86,7 @@ impl Detail {
 /// Turn a final block and what it did into one store record.
 pub fn record(
     block: &Block,
-    commit: &Commit,
+    commit: Option<&Commit>,
     receipt: &Receipt,
     before: &Ledger,
     after: &Ledger,
@@ -95,7 +97,7 @@ pub fn record(
         height: block.header.height,
         hash: block.hash().0,
         block: block.to_bytes(),
-        commit: commit.to_bytes(),
+        commit: commit.map(Encode::to_bytes),
         next_set: new.filter(|n| Some(n) != old.as_ref()).map(|n| n.to_bytes()),
         ..FinalBlock::default()
     };
@@ -165,23 +167,31 @@ impl App for NodeApp {
     fn has_work(&self) -> bool {
         self.shared.pool().has_public()
     }
-    fn lottery_message(&self) -> [u8; 32] {
-        self.ledger.lottery_message()
+    fn leader_chain(&self, who: &OwnerCommit) -> Option<LeaderChain> {
+        self.ledger.leader_chain(who)
     }
     fn propose(
         &mut self,
         proposer: OwnerCommit,
-        lottery: LotteryProof,
+        reveal: Hash32,
         time_ms: u64,
-    ) -> Result<Option<Block>, String> {
+    ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => Some(self.stored(h).ok_or("the last commit is missing")?.1),
+            h => match self.stored(h).ok_or("the last block is missing")?.1 {
+                Some(c) => Some(c),
+                // Stopped in the middle of a run from a peer; the next
+                // block brings the commit.
+                None => return Ok(None),
+            },
         };
+        let (kept, sigs) = last.map(|c| c.split()).unzip();
         let candidates = self.shared.pool().candidates(MAX_BLOCK_BYTES);
+        // No outside beacon is fetched yet; a block without its value is
+        // valid and the draw then rests on the leaders' own values.
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, lottery, last, &candidates)
+            .build_block(time_ms, proposer, reveal, None, kept, &candidates)
             .map_err(|e| e.to_string())?;
         for (hash, why) in refused {
             // Some only did not fit this block (a per-block limit): they
@@ -191,14 +201,14 @@ impl App for NodeApp {
                 self.shared.refuse(&hash, why.to_string());
             }
         }
-        Ok(block)
+        Ok(block.map(|block| Sealed { block, sigs }))
     }
-    fn check(&mut self, block: &Block) -> bool {
+    fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
             return true;
         }
-        match self.ledger.after_block(block) {
+        match self.ledger.after_block(block, parent) {
             Ok(next) => {
                 while self.ready.len() >= 8 {
                     self.ready.pop_first();
@@ -212,15 +222,16 @@ impl App for NodeApp {
             }
         }
     }
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String> {
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
         let (next, receipt) = match self.ready.remove(&block.hash()) {
             Some(r) => r,
             None => self
                 .ledger
-                .after_block(block)
+                .after_block(block, Parent::Proven)
                 .map_err(|e| format!("a final block does not apply: {e}"))?,
         };
         let mut f = record(block, commit, &receipt, &self.ledger, &next);
+        f.index = modules::index(&self.shared.store, block, &next).map_err(|e| e.to_string())?;
         if next.height().is_multiple_of(CHECKPOINT_EVERY) {
             f.checkpoint = Some(next.snapshot());
         }
@@ -231,13 +242,17 @@ impl App for NodeApp {
         self.ledger = next;
         self.ready.clear();
         self.shared.became_final(block, &self.ledger);
+        self.shared.feed.finished(block, commit.map(|c| c.round));
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         let b = self.shared.store.block(height).ok()??;
         Some((
             Arc::new(Block::from_bytes(&b.block).ok()?),
-            Commit::from_bytes(&b.commit).ok()?,
+            match b.commit {
+                Some(c) => Some(Commit::from_bytes(&c).ok()?),
+                None => None,
+            },
         ))
     }
     fn evidence(&mut self, a: Vote, b: Vote) {
@@ -304,5 +319,117 @@ impl WalStore for WalFile {
         bhram_net::write_atomic(&self.path, bytes)?;
         sync_dir(&self.path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bhram_ledger::{Genesis, GenesisValidator};
+    use bhram_store::{Options, Sizes, Store, COMMIT_EVERY};
+
+    /// Blocks of `n` validators, each with `payments` ordinary payments,
+    /// stored as the node stores them. Bytes per block, before and after
+    /// old certificates are dropped.
+    fn weigh(n: u8, payments: usize) -> (Sizes, Sizes) {
+        const BLOCKS: u64 = 2 * COMMIT_EVERY + 1;
+        let key = |k: u8, role| KeyPair::from_seed(&[k; 32], role).unwrap();
+        let keys: Vec<_> = (1..=n).map(|k| key(k, KeyRole::Validator)).collect();
+        let chain = keys[0].leader_chain(0, 1);
+        let g = Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: 3_600_000,
+            validators: keys
+                .iter()
+                .map(|k| GenesisValidator {
+                    keys: k.public().clone(),
+                    // Only the first one leads here.
+                    chain: match k.commit() == keys[0].commit() {
+                        true => *chain.public(),
+                        false => LeaderChain { end: Hash32(k.commit().0), ..*chain.public() },
+                    },
+                    owner: k.commit(),
+                })
+                .collect(),
+            modules: modules::versions(),
+            zone: None,
+            outside: 0,
+        };
+        let id = g.hash();
+        let dir = tempfile::tempdir().unwrap();
+        let opts = Options { reserve_bytes: 0, ..Options::default() };
+        let store = Store::open(dir.path(), NETWORK_ID, id.0, opts).unwrap();
+        let mut l = modules::new_ledger(&g).unwrap();
+        let people: Vec<_> =
+            (0..payments.max(1) as u8).map(|k| key(200 + k, KeyRole::Wallet)).collect();
+        let mut last: Option<Commit> = None;
+        let amt = |m| Amount::from_micro(m).unwrap();
+        for h in 1..=BLOCKS {
+            let txs: Vec<Tx> = people
+                .iter()
+                .take(payments)
+                .map(|p| {
+                    let mut tx = match l.notes_of(&p.commit()).first() {
+                        None => {
+                            let gift = Payload::Faucet { to: p.commit(), amount: amt(50_000_000), nonce: 0 };
+                            Tx::new(id, gift, vec![], vec![], Amount::ZERO, 0)
+                        }
+                        // To a stranger, with change: the usual shape.
+                        Some(n) => {
+                            let out = |v, owner| TxOut { value: amt(v), owner, lock: None };
+                            let fee = bhram_core::params::MIN_FEE_MICRO;
+                            let change = n.value.micro() - 1_000 - fee;
+                            let outs = vec![out(1_000, OwnerCommit([h as u8; 32])), out(change, p.commit())];
+                            let input = TxIn { note: n.id, unlock: Unlock::Key };
+                            Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), 0)
+                        }
+                    };
+                    tx.sign(p).unwrap();
+                    tx
+                })
+                .collect();
+            let gap = if payments == 0 { bhram_core::params::HEARTBEAT_MS } else { 1_000 };
+            let time = l.time_ms().max(g.time_ms) + gap;
+            let kept = last.as_ref().map(|c| c.split().0);
+            let reveal = chain.reveal(h).unwrap();
+            let (b, refused) = l.build_block(time, keys[0].commit(), reveal, None, kept, &txs).unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let b = b.unwrap();
+            assert_eq!(b.txs.len(), payments);
+            let quorum = usize::from(n) * 2 / 3 + 1;
+            let votes = keys.iter().take(quorum).map(|k| {
+                Vote::sign(k, &id, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap()
+            });
+            let c = Commit::from_votes(h, 0, b.hash(), votes).unwrap();
+            let (next, receipt) = l.after_block(&b, Parent::Proven).unwrap();
+            store.append(&record(&b, Some(&c), &receipt, &l, &next)).unwrap();
+            (l, last) = (next, Some(c));
+        }
+        let before = store.sizes().unwrap();
+        store.prune_commits(BLOCKS, MAX_BLOCK_BYTES / 2).unwrap();
+        (before, store.sizes().unwrap())
+    }
+
+    /// `cargo test -p bhram-node size_per_day -- --nocapture`
+    #[test]
+    fn size_per_day() {
+        const MIB: f64 = 1024.0 * 1024.0;
+        for (n, payments, per_day, what) in [
+            (7u8, 0usize, 1_440.0, "nobody pays, a block a minute"),
+            (7, 1, 86_400.0, "one payment every second"),
+            (7, 10, 86_400.0, "ten payments every second"),
+            (100, 1, 86_400.0, "one payment every second"),
+        ] {
+            let (all, kept) = weigh(n, payments);
+            let blocks = (2 * COMMIT_EVERY + 1) as f64;
+            let day = |bytes: u64| bytes as f64 / blocks * per_day / MIB;
+            println!(
+                "{n} validators, {what}: blocks {:.0} MiB a day, lists {:.0}, certificates {:.0} \
+                 at first and {:.0} once old",
+                day(all.blocks), day(all.indexes), day(all.commits), day(kept.commits)
+            );
+            assert!(kept.commits < all.commits / 10, "{all:?} {kept:?}");
+            assert_eq!(kept.blocks, all.blocks);
+        }
     }
 }

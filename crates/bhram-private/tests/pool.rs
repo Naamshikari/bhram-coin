@@ -1,7 +1,8 @@
 //! The whole pool, from 24 words to the turnstile.
 #![cfg(not(debug_assertions))] // Real proofs: run with --release.
 use bhram_core::{
-    Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, NoteId, Payload, Tx,
+    Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, ModuleProof, NoteId,
+    Payload, Tx,
     TxIn, TxOut, Unlock,
 };
 use bhram_private::body::{self, Body, Compact};
@@ -84,6 +85,7 @@ fn story() -> &'static Story {
         };
 
         let mut tx = shield(
+            &alice,
             &terms(),
             vec![TxIn {
                 note: NoteId([1; 32]),
@@ -288,6 +290,52 @@ fn the_wallet_spends_the_notes_it_was_told() {
     assert_eq!(late.balance().unwrap(), amount(990_000));
 }
 
+/// With the same 32 bytes for everything: what is published says nothing
+/// to someone who knows them, and different payments share nothing.
+#[test]
+fn weak_entropy_is_hedged() {
+    let (alice, bob, carol) = (person(1).0, person(2).0, person(3).0);
+    let make = |payer: &SpendingKey, to: &SpendingKey, v| {
+        let input = TxIn {
+            note: NoteId([1; 32]),
+            unlock: Unlock::Key,
+        };
+        let tx = shield(
+            payer,
+            &terms(),
+            vec![input],
+            vec![],
+            &to.address(),
+            amount(v),
+            &[0; 32],
+        );
+        body::parse(&tx.unwrap()).unwrap().0
+    };
+    let first = make(&alice, &bob, 5);
+    // An outsider who knows the entropy and guesses address and amount.
+    let guess = make(&carol, &bob, 5);
+    assert!(guess
+        .commitments
+        .iter()
+        .all(|c| !first.commitments.contains(c)));
+    // The payer's own next payment.
+    for other in [make(&alice, &bob, 6), make(&alice, &carol, 5)] {
+        assert!(other
+            .commitments
+            .iter()
+            .all(|c| !first.commitments.contains(c)));
+        assert!(other
+            .nullifiers
+            .iter()
+            .all(|c| !first.nullifiers.contains(c)));
+        let start = |s: &Sealed| s.as_bytes()[..1120].to_vec();
+        for s in &other.sealed {
+            assert!(first.sealed.iter().all(|f| start(f) != start(s)));
+        }
+    }
+    assert_eq!(make(&alice, &bob, 5), first);
+}
+
 #[test]
 fn a_viewing_key_sees_but_cannot_spend() {
     let s = story();
@@ -411,13 +459,26 @@ fn nothing_can_be_changed_in_transit() {
         &edit(pay, |b| b.tree += 1),
         PoolError::UnknownRoot,
     );
-    let foreign = body::parse(&s.steps[2].1).unwrap().0.proof;
-    refused(
-        "proof of another",
-        before,
-        &edit(pay, |b| b.proof = foreign),
-        bad,
-    );
+    // The proof is beside the signers, outside the id: it can be swapped
+    // or dropped in transit, and then the payment is refused.
+    let mut other = pay.clone();
+    other.proof = s.steps[2].1.proof.clone();
+    assert_eq!(other.hash(), pay.hash());
+    refused("proof of another", before, &other, bad);
+    let none = PoolError::Rule("a private payment carries its proof");
+    // A pruned proof is refused by the chain's own check already.
+    let pruned = PoolError::Encoding(bhram_core::CoreError::Rule("a pruned proof cannot be checked"));
+    for (proof, why) in [(ModuleProof::None, none), (pay.proof.pruned(), pruned)] {
+        let mut t = pay.clone();
+        t.proof = proof;
+        refused("no proof", before, &t, why);
+    }
+    let mut long = pay.clone();
+    long.proof = ModuleProof::Raw(vec![0; bhram_private::proof::MAX_PROOF_BYTES + 1]);
+    // The chain's own decoder stops it, at the pool's own limit.
+    assert_eq!(bhram_core::params::MAX_MODULE_PROOF_BYTES, bhram_private::proof::MAX_PROOF_BYTES);
+    let too_large = PoolError::Encoding(bhram_core::CoreError::TooLarge("module proof"));
+    refused("too long a proof", before, &long, too_large);
 
     let (before, out) = &s.steps[2];
     let with = |f: &dyn Fn(&mut Tx)| {
@@ -599,7 +660,15 @@ fn addresses() {
         note: NoteId([1; 32]),
         unlock: Unlock::Key,
     };
-    let got = shield(&terms(), vec![input], vec![], &weak, amount(5), &[1; 32]);
+    let got = shield(
+        &person(1).0,
+        &terms(),
+        vec![input],
+        vec![],
+        &weak,
+        amount(5),
+        &[1; 32],
+    );
     assert_eq!(got.err(), Some(PoolError::BadKey));
 }
 

@@ -3,11 +3,10 @@
 
 use crate::encoding::{put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
-use crate::hash::{tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit};
-use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
+use crate::hash::{tagged_hash, BlockHash, GenesisHash, Hash32, OwnerCommit, TxHash};
+use crate::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
 use crate::lock::strictly_ascending;
-use crate::lottery::LotteryProof;
-use crate::merkle::body_root;
+use crate::merkle::{body_root, tx_root, TxProof};
 use crate::params::*;
 use crate::tx::Tx;
 use alloc::vec::Vec;
@@ -22,13 +21,44 @@ pub struct BlockHeader {
     pub proposer: OwnerCommit,
     /// [`Block::body_hash`] of the parent commit and the transactions.
     pub body: Hash32,
+    /// [`Block::tx_root`] of the same transactions.
+    pub tx_root: Hash32,
     /// Ledger state after this block.
     pub state_root: Hash32,
     /// Validator set for the next height.
     pub next_validators: Hash32,
-    /// The proposer's share of the epoch's randomness. The ledger decides
-    /// its message and checks it against the proposer's registered key.
-    pub lottery: LotteryProof,
+    /// The proposer's element of its leader chain for this height: its
+    /// share of the randomness. Checked by the ledger with
+    /// [`crate::LeaderChain::verify`].
+    pub reveal: Hash32,
+    /// A value from an outside beacon, as the proposer saw it. Means
+    /// nothing here: the ledger knows the sources and which one counts.
+    pub outside: Option<OutsideValue>,
+}
+
+/// One value of a public randomness beacon outside BHRAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutsideValue {
+    pub source: u8,
+    pub round: u64,
+    pub value: Hash32,
+}
+impl Encode for OutsideValue {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.push(self.source);
+        self.round.encode(out);
+        self.value.encode(out);
+    }
+}
+impl Decode for OutsideValue {
+    const MAX_BYTES: usize = 41;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            source: r.u8()?,
+            round: r.u64()?,
+            value: Decode::decode(r)?,
+        })
+    }
 }
 impl BlockHeader {
     pub fn hash(&self) -> BlockHash {
@@ -44,13 +74,15 @@ impl Encode for BlockHeader {
         self.time_ms.encode(out);
         self.proposer.encode(out);
         self.body.encode(out);
+        self.tx_root.encode(out);
         self.state_root.encode(out);
         self.next_validators.encode(out);
-        self.lottery.encode(out);
+        self.reveal.encode(out);
+        put_option(out, &self.outside);
     }
 }
 impl Decode for BlockHeader {
-    const MAX_BYTES: usize = 2 + 8 + 8 + 6 * 32 + LotteryProof::MAX_BYTES;
+    const MAX_BYTES: usize = 2 + 8 + 8 + 8 * 32 + 1 + OutsideValue::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         if r.u16()? != PROTOCOL_VERSION {
             return Err(CoreError::Invalid("block version"));
@@ -62,35 +94,78 @@ impl Decode for BlockHeader {
             time_ms: r.u64()?,
             proposer: Decode::decode(r)?,
             body: Decode::decode(r)?,
+            tx_root: Decode::decode(r)?,
             state_root: Decode::decode(r)?,
             next_validators: Decode::decode(r)?,
-            lottery: Decode::decode(r)?,
+            reveal: Decode::decode(r)?,
+            outside: r.option()?,
         })
     }
 }
 
-/// Decoding refuses a block whose header does not match its body.
+/// Decoding refuses a block whose header does not match its contents.
+///
+/// The signatures that finalised the parent are not part of the block,
+/// only their hash is. They travel beside it as [`CommitSigs`] and can be
+/// deleted later without changing any block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub header: BlockHeader,
     /// What finalised the parent; `None` only in block 1.
-    pub last_commit: Option<Commit>,
+    pub parent_commit: Option<ParentCommit>,
     pub txs: Vec<Tx>,
 }
 impl Block {
     pub fn hash(&self) -> BlockHash {
         self.header.hash()
     }
-    pub fn body_hash(last_commit: &Option<Commit>, txs: &[Tx]) -> Hash32 {
-        body_root(&Self::body_bytes(last_commit, txs))
+    pub fn body_hash(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Hash32 {
+        body_root(&Self::body_bytes(parent_commit, txs))
     }
-    /// The encoded parent commit and transactions: everything in the
-    /// block after its header. [`crate::BodyProof`] proves pieces of it.
-    pub fn body_bytes(last_commit: &Option<Commit>, txs: &[Tx]) -> Vec<u8> {
+    /// What the body commits to: the parent commit and each
+    /// transaction's [`Tx::committed_bytes`], in which a module proof
+    /// stands as its hash. [`crate::BodyProof`] proves pieces of it, so
+    /// duty answers still work after raw proofs were dropped.
+    pub fn body_bytes(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Vec<u8> {
         let mut out = Vec::new();
-        put_option(&mut out, last_commit);
-        put_list(&mut out, txs);
+        put_option(&mut out, parent_commit);
+        u32::try_from(txs.len())
+            .unwrap_or(u32::MAX)
+            .encode(&mut out);
+        for tx in txs {
+            out.extend_from_slice(&tx.committed_bytes());
+        }
         out
+    }
+    /// The same block with every raw module proof replaced by its hash.
+    /// Same id, header and body; only for serving history, since no
+    /// ledger can apply it.
+    pub fn pruned(&self) -> Self {
+        let mut b = self.clone();
+        for tx in &mut b.txs {
+            tx.proof = tx.proof.pruned();
+        }
+        b
+    }
+    pub fn tx_root(txs: &[Tx]) -> Hash32 {
+        tx_root(&Self::ids(txs))
+    }
+    fn ids(txs: &[Tx]) -> Vec<TxHash> {
+        txs.iter().map(Tx::hash).collect()
+    }
+    /// Proof for wallets that transaction `index` is in this block; they
+    /// check it with [`TxProof::verify`] against the header's `tx_root`.
+    pub fn prove_tx(&self, index: u32) -> Result<TxProof> {
+        TxProof::build(&Self::ids(&self.txs), index)
+    }
+    /// The parent's complete commit, if `sigs` are the very signatures
+    /// this block names. They are not verified here: that is
+    /// [`Commit::verify_signatures`], with the validators' keys.
+    pub fn check_parent_sigs(&self, sigs: &CommitSigs) -> Result<Commit> {
+        self.parent_commit
+            .as_ref()
+            .ok_or(CoreError::Rule("this block has no parent commit"))?
+            .join(sigs)
     }
     /// Header, commit and transactions belong together. Whether the
     /// commit has a quorum and the transactions apply is the ledger's.
@@ -107,10 +182,11 @@ impl Block {
         }
         rule(self.header.height > 0, "block height 0 is genesis")?;
         rule(
-            self.header.body == Self::body_hash(&self.last_commit, &self.txs),
+            self.header.body == Self::body_hash(&self.parent_commit, &self.txs)
+                && self.header.tx_root == Self::tx_root(&self.txs),
             "block body does not match its header",
         )?;
-        match &self.last_commit {
+        match &self.parent_commit {
             None => rule(self.header.height == 1, "parent commit is missing"),
             Some(c) => rule(
                 c.block == self.header.parent
@@ -124,7 +200,8 @@ impl Block {
 impl Encode for Block {
     fn encode(&self, out: &mut Vec<u8>) {
         self.header.encode(out);
-        out.extend_from_slice(&Self::body_bytes(&self.last_commit, &self.txs));
+        put_option(out, &self.parent_commit);
+        put_list(out, &self.txs);
     }
 }
 impl Decode for Block {
@@ -132,7 +209,7 @@ impl Decode for Block {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let block = Self {
             header: Decode::decode(r)?,
-            last_commit: r.option()?,
+            parent_commit: r.option()?,
             txs: r.list(MAX_BLOCK_TXS, "transactions")?,
         };
         block.check_shape()?;
@@ -200,6 +277,9 @@ impl Vote {
         block: Option<BlockHash>,
         pol_round: Option<u32>,
     ) -> Result<Self> {
+        if key.role() != KeyRole::Validator {
+            return Err(CoreError::Rule("only a validator key votes"));
+        }
         let digest = vote_digest(genesis, height, round, &block, &pol_round);
         let vote = Self {
             kind,
@@ -300,7 +380,7 @@ impl Encode for Vote {
     }
 }
 impl Decode for Vote {
-    const MAX_BYTES: usize = 1 + 8 + 4 + 33 + 5 + 32 + HybridSig::BYTES;
+    const MAX_BYTES: usize = 1 + 8 + 4 + 33 + 5 + 32 + HybridSig::VALIDATOR_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let vote = Self {
             kind: match r.u8()? {
@@ -314,7 +394,7 @@ impl Decode for Vote {
             block: r.option()?,
             pol_round: r.option()?,
             validator: Decode::decode(r)?,
-            sig: Decode::decode(r)?,
+            sig: HybridSig::decode_validator(r)?,
         };
         vote.check_shape()?;
         Ok(vote)
@@ -333,11 +413,11 @@ impl Encode for CommitSig {
     }
 }
 impl Decode for CommitSig {
-    const MAX_BYTES: usize = 32 + HybridSig::BYTES;
+    const MAX_BYTES: usize = 32 + HybridSig::VALIDATOR_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             validator: Decode::decode(r)?,
-            sig: Decode::decode(r)?,
+            sig: HybridSig::decode_validator(r)?,
         })
     }
 }
@@ -394,6 +474,18 @@ impl Commit {
             ))
         }
     }
+    /// The part a block keeps, and the signatures that go beside it.
+    pub fn split(&self) -> (ParentCommit, CommitSigs) {
+        let sigs = CommitSigs(self.sigs.iter().map(|s| s.sig.clone()).collect());
+        let kept = ParentCommit {
+            height: self.height,
+            round: self.round,
+            block: self.block,
+            signers: self.sigs.iter().map(|s| s.validator).collect(),
+            sigs: sigs.hash(),
+        };
+        (kept, sigs)
+    }
     /// Every signature is a valid precommit by a validator `keys_of`
     /// knows. Returns how many there are, each validator once. The
     /// caller compares that with its quorum; zero is a valid answer.
@@ -432,5 +524,92 @@ impl Decode for Commit {
         };
         commit.check_order()?;
         Ok(commit)
+    }
+}
+
+/// What a block says about how its parent was finalised: everything in a
+/// [`Commit`] but the signatures, which it names by hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentCommit {
+    pub height: u64,
+    pub round: u32,
+    pub block: BlockHash,
+    /// Strictly ascending.
+    pub signers: Vec<OwnerCommit>,
+    /// [`CommitSigs::hash`].
+    pub sigs: Hash32,
+}
+impl ParentCommit {
+    /// Put the signatures back. Refuses any but the ones named here.
+    pub fn join(&self, sigs: &CommitSigs) -> Result<Commit> {
+        if sigs.0.len() != self.signers.len() || sigs.hash() != self.sigs {
+            return Err(CoreError::Rule("these are not the parent's signatures"));
+        }
+        let pairs = self.signers.iter().zip(&sigs.0);
+        let commit = Commit {
+            height: self.height,
+            round: self.round,
+            block: self.block,
+            sigs: pairs
+                .map(|(validator, sig)| CommitSig {
+                    validator: *validator,
+                    sig: sig.clone(),
+                })
+                .collect(),
+        };
+        commit.check_order()?;
+        Ok(commit)
+    }
+}
+impl Encode for ParentCommit {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.height.encode(out);
+        self.round.encode(out);
+        self.block.encode(out);
+        put_list(out, &self.signers);
+        self.sigs.encode(out);
+    }
+}
+impl Decode for ParentCommit {
+    const MAX_BYTES: usize = 80 + MAX_VALIDATORS * 32;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let kept = Self {
+            height: r.u64()?,
+            round: r.u32()?,
+            block: Decode::decode(r)?,
+            signers: r.list(MAX_VALIDATORS, "commit signers")?,
+            sigs: Decode::decode(r)?,
+        };
+        if strictly_ascending(&kept.signers) {
+            Ok(kept)
+        } else {
+            Err(CoreError::Rule(
+                "commit signers must be distinct and sorted",
+            ))
+        }
+    }
+}
+
+/// The signatures of a commit alone, in the order of its signers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSigs(pub Vec<HybridSig>);
+impl CommitSigs {
+    pub fn hash(&self) -> Hash32 {
+        Hash32(tagged_hash("commit-sigs", &[&self.to_bytes()]))
+    }
+}
+impl Encode for CommitSigs {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_list(out, &self.0);
+    }
+}
+impl Decode for CommitSigs {
+    const MAX_BYTES: usize = 4 + MAX_VALIDATORS * HybridSig::VALIDATOR_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let sigs: Vec<HybridSig> = r.list(MAX_VALIDATORS, "commit signatures")?;
+        if sigs.iter().any(|s| s.role() != KeyRole::Validator) {
+            return Err(CoreError::Invalid("vote signature"));
+        }
+        Ok(Self(sigs))
     }
 }

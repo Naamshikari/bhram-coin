@@ -11,7 +11,8 @@ use bhram_core::{Decode, GenesisHash, KeyRole, Tx};
 
 const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
     abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-const ADDRESS: &str = "bhr1qq3k4u5atl3l7rlhpch7s2ph9efca0udtum38gjlnrenwwrpxuyt5uqthnm";
+/// The same as keys/list[0] in crates/bhram-core/tests/vectors.json.
+const ADDRESS: &str = "bhr1qrm64rm6kf20dq6hpdm9x29m5876xf0e2uv7k5tqjsjrqxe5r8jjgu27926";
 const PASSWORD: &str = "correct horse battery staple";
 
 fn need(ok: bool, what: &'static str) -> Result<()> { if ok { Ok(()) } else { Err(WalletError::Internal(what)) } }
@@ -34,7 +35,7 @@ pub fn run() -> Result<Vec<&'static str>> {
     let fee = b.fee(&action, 1, true)?;
     let change = note.value.checked_sub(fee).and_then(|v| v.checked_sub(1_000_000)).ok_or(WalletError::Internal("fee"))?;
     let notes = [note];
-    let signed = b.sign(&b.unlock(&s)?, &Plan { action: &action, notes: &notes, extra: None, change, fee, income: 0, turn: 0,
+    let signed = b.sign(&b.unlock(&s)?, &Plan { action: &action, notes: &notes, extra: None, change, fee, income: 0, turn: 0, leads: None, order: None, heir_of: &[],
         valid_until: 9, call: None, device: None, now_ms: 1 })?;
     let mut tx = Tx::from_bytes(&signed.bytes).map_err(|_| WalletError::Internal("transaction"))?;
     need(tx.hash().0 == signed.id.0 && tx.check_signatures().is_ok(), "signatures")?;
@@ -68,6 +69,8 @@ mod tests {
     #[test]
     fn address() {
         let s = super::Secret::from_words(super::WORDS).unwrap();
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../bhram-core/tests/vectors.json")).unwrap();
+        assert_eq!((&v["keys"]["mnemonic"], &v["keys"]["list"][0]["address"]), (&super::WORDS.into(), &super::ADDRESS.into()));
         assert_eq!(super::Protocol::address(&super::Bhram::new(super::GenesisHash([7; 32])), &s).unwrap(), super::ADDRESS);
     }
 }

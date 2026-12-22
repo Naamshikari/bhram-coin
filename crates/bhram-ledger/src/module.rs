@@ -29,7 +29,7 @@ use crate::table::Table;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
-use bhram_core::{LotteryKey, OwnerCommit, PublicKeys, Reader, Tx};
+use bhram_core::{OwnerCommit, PublicKeys, Reader, Tx};
 use std::fmt;
 
 /// Work units for expensive proofs one block may ask for. One unit is
@@ -47,12 +47,18 @@ pub enum ModuleId {
     PrivatePool = 1,
     Offline = 2,
     Zones = 3,
+    Programs = 4,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
-        [Self::PrivatePool, Self::Offline, Self::Zones]
-            .into_iter()
-            .find(|m| *m as u8 == n)
+        [
+            Self::PrivatePool,
+            Self::Offline,
+            Self::Zones,
+            Self::Programs,
+        ]
+        .into_iter()
+        .find(|m| *m as u8 == n)
     }
 }
 
@@ -84,6 +90,13 @@ pub trait Module: Send + Sync {
     }
     /// Transaction kinds it handles, within 32 to 63.
     fn kinds(&self) -> &[u8];
+    /// Must a transaction of this kind carry a proof beside its signers
+    /// (`Tx::proof`), which `apply` verifies? The proof is outside the
+    /// transaction id, so with `false` the ledger refuses any: whoever
+    /// passes a payment on could otherwise attach waste to it.
+    fn takes_proof(&self, _kind: u8) -> bool {
+        false
+    }
 
     /// Cheap checks only: decode, look things up, state the money. The
     /// ledger refuses the transaction here if it does not pay, does not
@@ -216,6 +229,15 @@ impl View<'_> {
     pub fn genesis_hash(&self) -> GenesisHash {
         self.ledger.genesis_hash
     }
+    /// Who holds the rights of `who` now, followed to the end; `who`
+    /// itself until a recovery is in force.
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
+    }
+    /// The least a new validator must bond now.
+    pub fn min_bond(&self) -> u64 {
+        self.ledger.min_bond()
+    }
     /// Where this chain belongs, if it is a zone.
     pub fn origin(&self) -> Option<crate::ZoneOrigin> {
         self.ledger.genesis.zone
@@ -228,8 +250,7 @@ impl View<'_> {
         Some(Bonded {
             name: *name,
             keys: v.keys.clone(),
-            lottery_key: v.lottery_key,
-            owner: v.owner,
+            owner: l.heir(&v.owner),
             bond: v.bond,
             banned: v.banned,
         })
@@ -247,7 +268,6 @@ pub struct Bonded {
     pub name: OwnerCommit,
     /// The key it votes with now.
     pub keys: PublicKeys,
-    pub lottery_key: LotteryKey,
     /// Who owns the bond and is paid.
     pub owner: OwnerCommit,
     /// Without what is on its way out.
@@ -261,6 +281,7 @@ pub struct Cx<'a> {
     pub(crate) mine: ModuleState,
     pub(crate) id: ModuleId,
     pub(crate) signers: Vec<OwnerCommit>,
+    pub(crate) spent: Vec<Note>,
     pub(crate) created: Vec<Note>,
 }
 impl Cx<'_> {
@@ -286,8 +307,17 @@ impl Cx<'_> {
     pub fn signers(&self) -> &[OwnerCommit] {
         &self.signers
     }
+    /// Did whoever holds the rights of `who` now sign?
     pub fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.signers.contains(who)
+        self.signers.contains(&self.heir(who))
+    }
+    /// See [`Ledger::heir`].
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
+    }
+    /// The notes this transaction spent; empty outside one.
+    pub fn spent(&self) -> &[Note] {
+        &self.spent
     }
     pub fn bucket(&self) -> u64 {
         self.mine.bucket
@@ -406,6 +436,7 @@ impl fmt::Display for ModuleId {
             Self::PrivatePool => "private pool",
             Self::Offline => "offline cash",
             Self::Zones => "zones",
+            Self::Programs => "programs",
         })
     }
 }
@@ -417,6 +448,7 @@ impl Ledger {
         &mut self,
         id: ModuleId,
         signers: Vec<OwnerCommit>,
+        spent: &[Note],
         f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
     ) -> Result<(R, Vec<Note>)> {
         let mine = self
@@ -428,6 +460,7 @@ impl Ledger {
             mine,
             id,
             signers,
+            spent: spent.to_vec(),
             created: Vec::new(),
         };
         let r = f(&mut cx)?;
@@ -448,6 +481,9 @@ impl Ledger {
             .find(|m| m.kinds().contains(kind))
             .cloned()
             .ok_or(Error::Core(CoreError::UnknownTxKind(*kind)))?;
+        if module.takes_proof(*kind) != matches!(tx.proof, bhram_core::ModuleProof::Raw(_)) {
+            return Err(Error::Module("a proof is missing or not wanted".into()));
+        }
         let id = module.id();
         let mine = self
             .modules
@@ -487,7 +523,7 @@ impl Ledger {
         }
         tx.check_signatures()?;
 
-        let (_, created) = self.with_module(id, tx.signer_commits(), |cx| {
+        let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
             let come = add(quote.deposit.micro(), quote.import.micro())?;
             cx.mine.bucket = add(cx.mine.bucket, come)?;
             let t = &mut cx.ledger.totals;
@@ -502,10 +538,34 @@ impl Ledger {
         Ok((quote.release.micro(), quote.deposit.micro(), created))
     }
 
+    /// Try something with a module on a copy of the ledger, as in the
+    /// next block, and forget the copy. For wallets that show what a
+    /// transaction would do before it is signed: `signers` are believed,
+    /// `spent` notes are not taken, and no other rule is checked.
+    pub fn try_module<R>(
+        &self,
+        id: ModuleId,
+        signers: Vec<OwnerCommit>,
+        spent: &[Note],
+        deposit: Amount,
+        time_ms: u64,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let mut l = self.clone();
+        l.height = add(l.height, 1)?;
+        l.time_ms = l.time_ms.max(time_ms);
+        l.new_block_limits();
+        let (r, _) = l.with_module(id, signers, spent, |cx| {
+            cx.mine.bucket = add(cx.mine.bucket, deposit.micro())?;
+            f(cx)
+        })?;
+        Ok(r)
+    }
+
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_block(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_block(cx))?;
             notes.extend(made);
         }
         Ok(notes)
@@ -513,7 +573,7 @@ impl Ledger {
     pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), |cx| m.on_epoch(cx))?;
+            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_epoch(cx))?;
             notes.extend(made);
         }
         Ok(notes)

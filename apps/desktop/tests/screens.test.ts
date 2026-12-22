@@ -157,6 +157,29 @@ test("both sides compare the same number before money moves", () => open("wallet
   await p.getByText("They have it.").waitFor();
 }));
 
+test("someone taking the wallet over is seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&taken=waiting", async (p) => {
+  for (const name of ["Core", "Send", "Settings"]) { await go(p, name); await p.getByText("Someone is taking this wallet over.").waitFor(); }
+  await press(p, "Open recovery");
+  await press(p, "Stop it");
+  await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
+  await p.getByText("Waiting for approval").first().waitFor();
+}));
+
+test("a recovery shows whose wallet it is before anything is signed", () => open("wallet=open&pays=1&all=1&takes=1", async (p) => {
+  assert.equal(await p.locator(".alarm").isVisible(), false);
+  await go(p, "Settings");
+  await p.locator("main").getByRole("button", { name: "Open", exact: true }).click();
+  await p.getByRole("button", { name: "Bring coins here" }).waitFor();
+  await press(p, "Recover a wallet");
+  await p.getByLabel("The 24 words").fill("abandon ability");
+  await press(p, "Review");
+  await p.getByText("There must be 24 words.").waitFor();
+  await p.getByLabel("The 24 words").fill("abandon ".repeat(24));
+  await press(p, "Review");
+  await p.getByRole("dialog").getByText("bhr1p5c8").waitFor();
+  await press(p, "Start the seven days");
+}));
+
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");
   await p.getByRole("button", { name: "Learn more" }).click();

@@ -1,6 +1,7 @@
 //! What the wallet remembers and what it asks of the chain.
-use crate::error::Result;
+use crate::error::{Result, WalletError};
 use bhram_offline::module::Call;
+use crate::programs::{AssetHeld, AssetName, CodeChange, Order};
 use crate::pool::{FeedItem, Pool, PoolState, Record};
 use crate::words::Secret;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -41,7 +42,9 @@ pub enum Action {
     Unstake { position: Id },
     /// Put money behind the validator that belongs to these words.
     Bond { #[serde(with = "crate::amount::micro")] amount: u64 },
-    Unbond { #[serde(with = "crate::amount::micro")] amount: u64 },
+    /// `position`: the bond, if it is not behind the validator of these
+    /// words.
+    Unbond { #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] position: Option<Id> },
     /// Take out a stake or bond whose waiting time is over.
     Withdraw { position: Id },
     /// Free test money. Only exists on the test network.
@@ -74,6 +77,29 @@ pub enum Action {
     /// Show a received note to the chain and be paid after the waiting
     /// time, or take back one of our own that was never given.
     OfflineClaim { note: Id },
+    /// Hand the wallet `from` over to this one with its backup key. Needs
+    /// its words, so it is prepared with `prepare_recovery`.
+    Recover { from: String },
+    /// Stop somebody from taking this wallet over with its backup key.
+    CancelRecovery {},
+    /// Bring the ordinary money of a recovered wallet here.
+    Collect { from: String },
+    /// Publish the code of a contract, hex. It can never be removed.
+    ProgramPublish { package: String },
+    /// Start a contract from published code. `assets`: one for each asset
+    /// the code leaves open. `values`: one text for each parameter.
+    /// `budget`: BHRAM the call may touch; the rest comes straight back.
+    ProgramStart { package: Id, #[serde(default, skip_serializing_if = "Vec::is_empty")] assets: Vec<Id>, values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64> },
+    /// Call an action of a contract. `slip_bps`: how much worse than shown
+    /// it may turn out, in hundredths of a percent.
+    ProgramCall { contract: Id, call: String, values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
+        #[serde(default)] slip_bps: u16 },
+    /// Change the code of a contract that allows it.
+    ProgramUpgrade { contract: Id, change: CodeChange },
+    /// Pay an asset that a contract created. `units`: its smallest units.
+    AssetSend { asset: Id, #[serde(with = "crate::amount::micro")] units: u64, to: String },
     /// Give up on an unfinished payment by spending the same money back to
     /// yourself. Only one of the two can ever become final.
     Cancel { payment: Id },
@@ -150,6 +176,19 @@ pub struct Position {
     pub amount: u64,
     /// When it can be taken out, for money on its way back.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ready_ms: Option<u64>,
+    /// A recovered wallet it belongs to, if not this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub owner: Option<String>,
+    /// Bonds: number and first height of the validator's leader chain, as
+    /// the node says. Adding to the bond has to repeat it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub leads: Option<(u32, u64)>,
+}
+
+/// The ledger's record that an address passes to another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Takeover {
+    pub new_owner: String,
+    /// In force in every block with this time or a later one.
+    pub at_ms: u64,
 }
 
 /// A transaction that touched this wallet, proven to be in a certified block.
@@ -174,6 +213,8 @@ pub struct TxFact {
     /// The same for private notes.
     #[serde(default, with = "crate::amount::micro")] pub private_received: u64,
     #[serde(default, with = "crate::amount::micro")] pub private_sent: u64,
+    /// Contracts it started or called.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub contracts: Vec<Id>,
     /// Counterparty addresses, for display.
     #[serde(default)] pub with: Vec<String>,
 }
@@ -198,10 +239,11 @@ pub trait Protocol {
     fn pool(&self, _keys: &Self::Keys, _saved: &PoolState) -> Option<Pool> { None }
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
-    /// why it cannot be done.
-    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64>;
+    /// why it cannot be done. `me`: this wallet's address, then those of
+    /// wallets whose rights it holds after a recovery.
+    fn release(&self, me: &[String], note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64>;
     /// Does this wallet have any say in a note it does not own?
-    fn concerns(&self, me: &str, note: &NoteFact) -> bool;
+    fn concerns(&self, me: &[String], note: &NoteFact) -> bool;
     /// Address of a multi-key group, or the address whose notes to watch
     /// after creating this lock.
     fn watch_after(&self, me: &str, template: &Template) -> Result<Option<String>>;
@@ -212,6 +254,15 @@ pub trait Protocol {
     /// Signed transaction bytes. The same arguments must give a transaction
     /// with the same id.
     fn sign(&self, keys: &Self::Keys, plan: &Plan<'_>) -> Result<Signed>;
+    /// A contract call before anybody signed it, to ask what it would do.
+    fn unsigned(&self, _me: &str, _notes: &[NoteFact], _change: u64, _order: &Order, _valid_until: u64) -> Result<Vec<u8>> {
+        Err(WalletError::NotAllowed("this network has no contracts".into()))
+    }
+    /// Start handing over the wallet of `lost` to this one. `note`: a plain
+    /// note of that wallet; it pays the fee, the rest goes back to it.
+    fn recover(&self, _keys: &Self::Keys, _lost: &Secret, _note: &NoteFact, _fee: u64, _valid_until: u64) -> Result<Signed> {
+        Err(WalletError::NotAllowed("this network has no recovery".into()))
+    }
 }
 
 pub struct Plan<'a> {
@@ -224,12 +275,18 @@ pub struct Plan<'a> {
     pub income: u64,
     /// Faucet turn number.
     pub turn: u64,
+    /// The leader chain an existing bond has.
+    pub leads: Option<(u32, u64)>,
+    /// Addresses whose rights this wallet holds after a recovery.
+    pub heir_of: &'a [String],
     /// Last block that may contain it.
     pub valid_until: u64,
     /// An offline-cash call, and this device's key if it has to sign too.
     pub call: Option<&'a Call>,
     pub device: Option<&'a bhram_core::KeyPair>,
     pub now_ms: u64,
+    /// A contract call or publication.
+    pub order: Option<&'a Order>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -261,6 +318,11 @@ pub trait Chain {
     /// were checked and none contains the transaction.
     async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
+    /// Is this address passing to another one? Proven either way, also
+    /// that it is not. An error means: nobody knows.
+    async fn recovery(&self, _trust: &mut String, _address: &str) -> Result<Option<Takeover>> {
+        Err(WalletError::NotAllowed("this node says nothing about recoveries".into()))
+    }
     /// The private pool's record in a certified state. None: this network
     /// has no pool, or nothing was ever paid into it.
     async fn pool_record(&self, _trust: &mut String) -> Result<Option<Record>> { Ok(None) }
@@ -273,6 +335,15 @@ pub trait Chain {
     async fn offline_record(&self, _trust: &mut String, _key: Id) -> Result<Option<OfflineRecord>> { Ok(None) }
     /// (record key, who) of everyone flagged after `after`, in key order.
     async fn offline_flags(&self, _after: Option<Id>) -> Result<Vec<(Id, String)>> { Ok(Vec::new()) }
+    /// A record of the contracts module, proven in a certified state.
+    async fn program_record(&self, _trust: &mut String, _key: Id) -> Result<Option<Vec<u8>>> { Ok(None) }
+    /// Asset notes of an address. Only a hint. None: no contracts here.
+    async fn asset_notes(&self, _address: &str) -> Result<Option<Vec<Id>>> { Ok(None) }
+    /// What an unsigned call would change for `address`: (asset, units,
+    /// below zero if it gives). The node's word, never a fact.
+    async fn try_call(&self, _unsigned: &[u8], _address: &str) -> Result<Vec<(Id, i128)>> {
+        Err(WalletError::NotAllowed("this node cannot try out contracts".into()))
+    }
     /// The validators of the newest certified block.
     async fn validators_now(&self, _trust: &mut String) -> Result<Option<bhram_ledger::ValidatorSet>> { Ok(None) }
 }
@@ -331,6 +402,9 @@ pub struct Payment {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub node_said: Option<String>,
 }
 
+/// Kind of the transaction with which this wallet takes another one over.
+pub const TAKES: &str = "recovery_started";
+
 pub const HISTORY_KEEP: usize = 5_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +420,16 @@ pub struct State {
     pub trust: String,
     /// Other addresses whose locked notes may concern this wallet.
     #[serde(default)] pub watched: BTreeSet<String>,
+    /// Time of the newest block seen.
+    #[serde(default)] pub chain_ms: u64,
+    /// Somebody takes this very wallet over, or has done so.
+    #[serde(default)] pub taken: Option<Takeover>,
+    /// Wallets this one takes over. None: nothing on chain about it.
+    #[serde(default)] pub takes: BTreeMap<String, Option<Takeover>>,
     #[serde(default)] pub pool: PoolState,
+    /// Proven notes of assets that contracts created, and their names.
+    #[serde(default)] pub assets: BTreeMap<Id, AssetHeld>,
+    #[serde(default)] pub asset_names: BTreeMap<Id, AssetName>,
 }
 
 impl State {
@@ -376,14 +459,19 @@ impl State {
     pub fn merge(&mut self, other: Self) {
         self.backed_up |= other.backed_up;
         self.watched.extend(other.watched);
+        for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
         for p in other.payments { self.merge_payment(p); }
         if other.synced_height > self.synced_height {
             self.notes = other.notes;
+            self.assets = other.assets;
+            self.asset_names.extend(other.asset_names);
             self.positions = other.positions;
             self.history = other.history;
             self.synced_height = other.synced_height;
             self.synced_ms = other.synced_ms;
             self.trust = other.trust;
+            self.chain_ms = other.chain_ms;
+            self.taken = other.taken;
         }
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
@@ -399,6 +487,19 @@ impl State {
             None => self.payments.push(p),
         }
     }
+
+    /// Addresses this wallet can sign for: its own first, then the wallets
+    /// it has taken over.
+    pub fn signs_for(&self, me: &str) -> Vec<String> {
+        let force = |t: &Takeover| t.at_ms <= self.chain_ms;
+        let mut out = vec![me.to_string()];
+        // One recovered wallet may itself have recovered another.
+        while let Some(a) = self.takes.iter().find(|(a, t)| !out.contains(a)
+            && t.as_ref().is_some_and(|t| force(t) && out.contains(&t.new_owner))).map(|(a, _)| a.clone()) { out.push(a); }
+        out
+    }
+    /// The rights of this address belong to somebody else by now.
+    pub fn is_taken(&self) -> bool { self.taken.as_ref().is_some_and(|t| t.at_ms <= self.chain_ms) }
 
     /// Notes that belong to payments that can still happen.
     pub fn reserved(&self) -> BTreeSet<Id> {
@@ -425,6 +526,7 @@ impl State {
         }
         // Our own proof beats the node's claim that a note is unspent.
         self.notes.retain(|id, _| !spent.contains_key(id));
+        self.assets.retain(|id, _| !spent.contains_key(id));
         let extra = self.history.len().saturating_sub(HISTORY_KEEP);
         self.history.drain(..extra);
     }
