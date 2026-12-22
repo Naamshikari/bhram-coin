@@ -433,6 +433,25 @@ pub fn designs(n: u32) -> Vec<Design> {
             ..base.clone()
         },
         Design {
+            name: "public, one round, Ed25519 + ML-DSA-65, sampled certificate (interactive, 128 bits, wait for 90%)",
+            vote_bytes: SIG_ED_MLDSA.0,
+            vote_verify_ms: SIG_ED_MLDSA.1,
+            batch_ms: 10.0,
+            sample: Some(interactive),
+            ..base.clone()
+        },
+        Design {
+            name: "private, pre-proven notes, one round, ML-DSA-65, sampled (interactive, 128 bits, 90%), payee phone",
+            proof_ms: 4.0,
+            upload_kb: 12.0,
+            batch_ms: 10.0,
+            check_ms: 2.0,
+            vote_bytes: SIG_ED_MLDSA.0,
+            vote_verify_ms: SIG_ED_MLDSA.1,
+            sample: Some(interactive),
+            ..base.clone()
+        },
+        Design {
             name: "public, one round, Ed25519 + Falcon-512, sampled certificate (Fiat-Shamir, 256 bits, wait for 90%)",
             vote_bytes: SIG_ED_FALCON.0,
             vote_verify_ms: SIG_ED_FALCON.1,
