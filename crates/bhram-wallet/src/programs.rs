@@ -1,0 +1,363 @@
+//! BHRAM Script contracts and the assets they create.
+//!
+//! What a call does is decided by code the wallet did not write, so it is
+//! handled like this: contract and code are read with proofs, the node is
+//! asked what the call would do now, the person sees that, and exactly
+//! that goes into the signed transaction as a limit. If the node lied, or
+//! the contract changed in between, the network refuses the call. The node
+//! is never trusted with more than the choice of what to show.
+use crate::amount::MICRO;
+use crate::error::{Result, WalletError};
+use crate::model::*;
+use bhram_core::{Amount, Decode, Encode, Hash32, OwnerCommit};
+use bhram_programs::{Contract, Guarantee, Limit, Run, Step, NATIVE, PUBLISH, RUN, UPGRADE};
+use bhram_vm::{effect, fees, Asset, Func, Package, Type, Value};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A run is refused in blocks later than this after it was prepared.
+const RUN_LIFE_MS: u64 = 60 * 60_000;
+/// Most a wallet lets a moving price slip: a tenth.
+const MAX_SLIP_BPS: u16 = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CodeChange {
+    /// Say in public that this code comes after the contract's waiting time.
+    Announce { package: Id },
+    /// Take the announcement back.
+    Withdraw,
+    /// The waiting time is over: use the new code. Anyone may.
+    Activate,
+}
+
+/// A note of an asset that a contract created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetHeld { pub asset: Id, #[serde(with = "crate::amount::micro")] pub units: u64 }
+
+/// How an asset calls itself. Anybody can give an asset any name, also
+/// "BHRAM" or that of a bank: only `asset`, its id, tells two apart, and a
+/// screen has to show that too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetName { pub symbol: String, pub decimals: u8, /** The contract that can make more of it. */ pub issuer: Id }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssetBalance {
+    pub asset: Id,
+    pub symbol: String,
+    pub decimals: u8,
+    pub issuer: Option<Id>,
+    /// Smallest units, not used by an unfinished payment.
+    #[serde(with = "crate::amount::micro")] pub units: u64,
+}
+
+/// What a call changes for this wallet, at worst.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssetChange {
+    /// None: BHRAM itself, fee included.
+    pub asset: Option<Id>,
+    pub symbol: String,
+    pub decimals: u8,
+    /// True: this much leaves at most. False: this much comes at least.
+    pub gives: bool,
+    #[serde(with = "crate::amount::micro")] pub units: u64,
+}
+
+/// The part of a preview that only calls of contracts have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CallPreview {
+    pub contract: Option<Id>,
+    pub package: Id,
+    pub name: String,
+    /// The network refuses the call if it would be worse than this.
+    pub changes: Vec<AssetChange>,
+    /// The contract sees this wallet's signature and may act on it.
+    pub signs_inside: bool,
+    /// What the code promises, in its author's words; checked by the
+    /// network at every call.
+    pub promises: Vec<String>,
+    /// Somebody can replace the code after a public waiting time.
+    pub can_change: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Named { pub name: String, #[serde(rename = "type")] pub kind: String, #[serde(skip_serializing_if = "Option::is_none")] pub value: Option<String> }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActionView { pub name: String, pub params: Vec<Named>, pub uses: Vec<&'static str>,
+    #[serde(with = "crate::amount::micro")] pub fee: u64 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Pending { pub package: Id, pub from_ms: u64 }
+
+/// A contract as proven against a certified block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContractView {
+    pub contract: Id,
+    pub package: Id,
+    pub name: String,
+    pub promises: Vec<String>,
+    pub terms: Vec<Named>,
+    pub state: Vec<Named>,
+    pub holds: Vec<Named>,
+    /// Ids of its assets, by the name its code uses. None: BHRAM.
+    pub assets: Vec<(String, Option<Id>)>,
+    pub actions: Vec<ActionView>,
+    pub changes_so_far: u64,
+    pub can_change: bool,
+    pub pending: Option<Pending>,
+}
+
+/// Code as published, or about to be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PackageView { pub package: Id, pub name: String, pub bytes: usize, pub promises: Vec<String>, pub can_change: bool,
+    pub create: ActionView, pub actions: Vec<ActionView>, #[serde(with = "crate::amount::micro")] pub publish_fee: u64 }
+
+fn no<T>(w: impl Into<String>) -> Result<T> { Err(WalletError::NotAllowed(w.into())) }
+fn bad(w: &str) -> WalletError { WalletError::BadNode(w.into()) }
+fn h(i: Id) -> Hash32 { Hash32(i.0) }
+
+/// Code and what follows from it.
+pub struct Code { pub id: Id, pub bytes: Vec<u8>, pub package: Package }
+
+impl Code {
+    /// The bytes are checked again although the network did: this wallet
+    /// signs what they say.
+    pub fn read(bytes: Vec<u8>) -> Result<Self> {
+        let package = Package::from_bytes(&bytes).map_err(|e| WalletError::NotAllowed(format!("this is not a contract package: {e}")))?;
+        if package.to_bytes() != bytes { return no("this package is not in its one encoding"); }
+        bhram_vm::verify(&package).map_err(|e| WalletError::NotAllowed(format!("this contract breaks the rules: {e}")))?;
+        Ok(Self { id: Id(Package::hash(&bytes)), bytes, package })
+    }
+
+    fn arguments(&self, f: &Func, values: &[String]) -> Result<Vec<Value>> {
+        bhram_lang::read_arguments(&self.package, &f.params, values)
+            .map_err(|e| WalletError::NotAllowed(match &e.help { Some(x) => format!("{} ({x})", e.message), None => e.message.clone() }))
+    }
+
+    fn action(&self, f: &Func, assets: u64) -> ActionView {
+        let sizes = self.package.sizes();
+        let args = f.params.iter().fold(0u64, |s, q| s.saturating_add(sizes.measure(&q.ty).bytes));
+        ActionView { name: f.name.clone(),
+            params: f.params.iter().map(|q| Named { name: q.name.clone(), kind: bhram_lang::show_type(&self.package, &q.ty), value: None }).collect(),
+            uses: effect::ALL.iter().filter(|e| f.effects & e.0 != 0).map(|e| e.1).collect(),
+            fee: self.fee(f.cost, usize::try_from(args).unwrap_or(usize::MAX), 0, assets) }
+    }
+
+    /// The same sum as `bhram_programs::price`.
+    fn fee(&self, own: u64, args: usize, notes: usize, assets: u64) -> u64 {
+        let bytes = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        fees::run(fees::run_cost(notes).saturating_add(own)
+            .saturating_add(fees::step_cost(bytes, fees::state_bytes(&self.package), args)), assets)
+    }
+
+    pub fn view(&self) -> PackageView {
+        PackageView { package: self.id, name: self.package.name.clone(), bytes: self.bytes.len(), promises: self.package.claims.clone(),
+            can_change: self.package.upgrade.is_some(), create: self.action(&self.package.create, fees::own_assets(&self.package)),
+            actions: self.package.actions.iter().map(|a| self.action(a, 0)).collect(), publish_fee: fees::publish(self.bytes.len()) }
+    }
+
+    pub fn contract(&self, id: Id, c: &Contract) -> Result<ContractView> {
+        let p = &self.package;
+        let odd = |_| bad("a contract that does not fit its code");
+        let named = |fields: &[bhram_vm::Field], bytes: &[u8]| -> Result<Vec<Named>> {
+            let v = p.decode_values(fields, bytes).map_err(odd)?;
+            Ok(fields.iter().zip(&v).map(|(f, v)| Named { name: f.name.clone(), kind: bhram_lang::show_type(p, &f.ty),
+                value: Some(bhram_lang::show_value(p, &f.ty, v)) }).collect())
+        };
+        Ok(ContractView { contract: id, package: self.id, name: p.name.clone(), promises: p.claims.clone(),
+            terms: named(&p.terms, &c.terms)?, state: named(&p.state, &c.state)?,
+            holds: p.holds.iter().zip(&c.holds).filter_map(|(f, n)| match f.ty {
+                Type::Coin(a) => Some(Named { name: f.name.clone(), kind: bhram_lang::show_type(p, &f.ty), value: Some(bhram_lang::show_amount(p, a, *n)) }),
+                _ => None }).collect(),
+            assets: p.assets.iter().zip(&c.assets).map(|(a, id)| (match a {
+                Asset::Native => "BHRAM".into(), Asset::Own { symbol, .. } => symbol.clone(), Asset::Param { name } => name.clone() },
+                (*id != NATIVE).then_some(Id(id.0)))).collect(),
+            actions: self.view().actions, changes_so_far: c.seq, can_change: p.upgrade.is_some(),
+            pending: c.pending.first().map(|x| Pending { package: Id(x.package.0),
+                from_ms: x.at_ms.saturating_add(p.upgrade.as_ref().map_or(0, |u| u.delay_ms)) }) })
+    }
+}
+
+/// A module transaction worked out before its BHRAM notes are chosen.
+#[derive(Clone)]
+pub struct Order {
+    pub kind: u8,
+    pub body: Vec<u8>,
+    /// BHRAM into the purse, from the notes.
+    pub deposit: u64,
+    pub fee: u64,
+    /// Asset notes it uses up.
+    pub notes: Vec<Id>,
+    pub run: Option<Run>,
+    pub call: Option<CallPreview>,
+}
+
+/// Everything about the wallet and the chain a call is built from.
+pub struct Facts<'a> { pub me: OwnerCommit, pub now_ms: u64, pub held: &'a BTreeMap<Id, AssetHeld>, pub free: &'a dyn Fn(&Id) -> bool }
+
+/// Asset notes worth at least `units`, the largest first.
+fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
+    let mut out = Vec::new();
+    for (asset, units) in need {
+        let mut mine: Vec<(u64, Id)> = f.held.iter().filter(|(i, n)| n.asset.0 == asset.0 && (f.free)(i)).map(|(i, n)| (n.units, *i)).collect();
+        mine.sort_by(|a, b| b.cmp(a));
+        let mut sum = 0u64;
+        for (n, i) in mine {
+            if sum >= *units { break; }
+            sum = sum.saturating_add(n);
+            out.push(h(i));
+        }
+        if sum < *units { return no(format!("there is not enough of the asset {asset}: {sum} of {units} units")); }
+    }
+    if out.len() > bhram_programs::MAX_ASSET_NOTES { return no("too many small asset notes for one payment; send some to yourself first"); }
+    Ok(out)
+}
+
+pub fn publish(code: &Code) -> Order {
+    Order { kind: PUBLISH, body: code.bytes.clone(), deposit: 0, fee: fees::publish(code.bytes.len()), notes: Vec::new(), run: None,
+        call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), signs_inside: false,
+            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some() }) }
+}
+
+pub fn upgrade(contract: Id, change: CodeChange) -> Order {
+    let change = match change {
+        CodeChange::Announce { package } => bhram_programs::Change::Announce(h(package)),
+        CodeChange::Withdraw => bhram_programs::Change::Withdraw,
+        CodeChange::Activate => bhram_programs::Change::Activate,
+    };
+    Order { kind: UPGRADE, body: bhram_programs::Upgrade { instance: h(contract), change }.to_bytes(), deposit: 0, fee: fees::MIN_FEE,
+        notes: Vec::new(), run: None, call: None }
+}
+
+fn order(f: &Facts<'_>, deposit: u64, fee: u64, notes: Vec<Hash32>, step: Step, call: Option<CallPreview>) -> Result<Order> {
+    let run = Run { version: bhram_programs::RUN_VERSION, owner: f.me,
+        deposit: Amount::from_micro(deposit).map_err(|_| WalletError::BadAmount("more than can ever exist"))?,
+        notes: notes.clone(), steps: vec![step], guarantees: Vec::new(), before_ms: f.now_ms.saturating_add(RUN_LIFE_MS) };
+    Ok(Order { kind: RUN, body: run.to_bytes(), deposit, fee, notes: notes.iter().map(|n| Id(n.0)).collect(), run: Some(run), call })
+}
+
+/// Pay an asset to somebody.
+pub fn send(f: &Facts<'_>, asset: Id, units: u64, to: OwnerCommit) -> Result<Order> {
+    let notes = pick(f, &BTreeMap::from([(h(asset), units)]))?;
+    let fee = fees::run(fees::run_cost(notes.len()).saturating_add(SEND_COST), 0);
+    order(f, 0, fee, notes, Step::Send { asset: h(asset), units, to }, None)
+}
+const SEND_COST: u64 = fees::COST_PER_NOTE;
+
+/// Start a contract (`at`: None) or call one.
+pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id], action: &str, values: &[String], budget: Option<u64>) -> Result<Order> {
+    let p = &code.package;
+    let (index, func) = match at {
+        None => (0, &p.create),
+        Some(_) => match p.action(action).and_then(|i| Some((i, p.actions.get(usize::from(i))?))) {
+            Some(x) => x,
+            None => return no(format!("this contract has no action \"{action}\"; it has: {}",
+                p.actions.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
+        },
+    };
+    let args = code.arguments(func, values)?;
+    // Which asset a coin among the arguments is.
+    let mut more = given.iter();
+    let ids: Vec<Option<Hash32>> = match at {
+        Some((_, c)) => c.assets.iter().copied().map(Some).collect(),
+        None => p.assets.iter().map(|a| match a {
+            Asset::Native => Some(NATIVE), Asset::Param { .. } => more.next().map(|i| h(*i)), Asset::Own { .. } => None }).collect(),
+    };
+    let mut need: BTreeMap<Hash32, u64> = BTreeMap::new();
+    for a in &args {
+        if let Value::Coin { asset, amount } = a {
+            let id = ids.get(usize::from(*asset)).copied().flatten().ok_or_else(|| WalletError::NotAllowed("an asset of this contract is not chosen".into()))?;
+            let n = need.entry(id).or_default();
+            *n = n.checked_add(*amount).ok_or(WalletError::BadAmount("too large"))?;
+        }
+    }
+    let coins = need.remove(&NATIVE).unwrap_or(0);
+    // Storage money. What is not needed comes straight back.
+    let sizes = p.sizes();
+    let bytes = |t: &Type| usize::try_from(sizes.measure(t).bytes).unwrap_or(usize::MAX);
+    let storage = match at {
+        None => fees::contract_deposit(p.terms.iter().fold(0usize, |s, t| s.saturating_add(bytes(&t.ty))), fees::state_bytes(p), p.holds.len(), p.assets.len()),
+        Some(_) => p.maps.iter().fold(0u64, |s, m| s.saturating_add(fees::entry_deposit(bytes(&m.key), sizes.measure(&m.value).bytes))),
+    };
+    let deposit = match budget {
+        Some(b) if b < coins => return no("the budget is less than the BHRAM this call pays in"),
+        Some(b) => b,
+        None => coins.checked_add(storage.min(100 * MICRO)).ok_or(WalletError::BadAmount("too large"))?,
+    };
+    let notes = pick(f, &need)?;
+    let raw: Vec<u8> = args.iter().flat_map(Value::to_bytes).collect();
+    let signs = func.effects & effect::SIGNERS != 0;
+    let lend = if signs { vec![f.me] } else { Vec::new() };
+    let fee = code.fee(func.cost, raw.len(), notes.len(), if at.is_none() { fees::own_assets(p) } else { 0 });
+    let step = match at {
+        None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },
+        Some((id, _)) => Step::Call { instance: h(id), package: h(code.id), action: index, seq: None, lend, args: raw },
+    };
+    let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
+        promises: p.claims.clone(), can_change: p.upgrade.is_some() };
+    order(f, deposit, fee, notes, step, Some(view))
+}
+
+/// Turn what the node expects into what this wallet agrees to.
+pub fn agree(run: &mut Run, me: OwnerCommit, expected: &[(Id, i128)], slip_bps: u16, fee: u64, spends: &BTreeMap<Hash32, u64>) -> Result<Vec<(Hash32, bool, u64)>> {
+    if slip_bps > MAX_SLIP_BPS { return no("a price may slip by a tenth at most"); }
+    let mut net: BTreeMap<Hash32, i128> = BTreeMap::new();
+    for (a, n) in expected {
+        if net.insert(h(*a), *n).is_some() { return Err(bad("the same asset twice in a preview")); }
+    }
+    let part = |n: u64| u64::try_from(u128::from(n).saturating_mul(slip_bps.into()) / 10_000).unwrap_or(u64::MAX);
+    let mut out = Vec::new();
+    let (mut gives, mut gets) = (Vec::new(), Vec::new());
+    for (asset, n) in net {
+        let units = u64::try_from(n.unsigned_abs()).map_err(|_| bad("an impossible amount in a preview"))?;
+        if units == 0 { continue; }
+        if n < 0 {
+            // Never more than what goes into the purse, whatever the node says.
+            let all = if asset == NATIVE { run.deposit.micro().saturating_add(fee) } else { spends.get(&asset).copied().unwrap_or(0) };
+            if units > all { return Err(bad("a preview that spends more than the payment holds")); }
+            let units = units.saturating_add(part(units)).min(all);
+            gives.push(Limit { asset, units });
+            out.push((asset, true, units));
+        } else {
+            let units = units.saturating_sub(part(units));
+            gets.push(Limit { asset, units });
+            out.push((asset, false, units));
+        }
+    }
+    if gives.len().max(gets.len()) > bhram_programs::MAX_LIMITS { return no("this call moves too many different assets at once"); }
+    run.guarantees = vec![Guarantee { account: me, gives, gets }];
+    Ok(out)
+}
+
+/// Asset notes a transaction uses up, and the contracts it starts or calls.
+pub fn traces(tx: &bhram_core::Tx) -> (Vec<Id>, Vec<Id>) {
+    let bhram_core::Payload::Module { kind: RUN, body } = &tx.payload else { return Default::default() };
+    let Ok(run) = Run::from_bytes(body) else { return Default::default() };
+    let hash = tx.hash().0;
+    let at = run.steps.iter().enumerate().filter_map(|(i, s)| match s {
+        Step::Create { .. } => Some(Id(bhram_programs::instance_id(&hash, u32::try_from(i).ok()?).0)),
+        Step::Call { instance, .. } => Some(Id(instance.0)),
+        Step::Send { .. } => None,
+    }).collect();
+    (run.notes.iter().map(|n| Id(n.0)).collect(), at)
+}
+
+pub fn package_key(id: Id) -> Id { Id(bhram_programs::package_key(&h(id)).0) }
+pub fn asset_key(id: Id) -> Id { Id(bhram_programs::asset_key(&h(id)).0) }
+/// Published code, from its record.
+pub fn code(id: Id, record: Vec<u8>) -> Result<Code> {
+    let c = Code::read(record.split_first().map(|r| r.1.to_vec()).unwrap_or_default())?;
+    if c.id != id { return Err(bad("other code than was asked for")); }
+    Ok(c)
+}
+/// Two things a record can be.
+pub fn contract(record: &[u8]) -> Result<Contract> { Contract::from_bytes(record).map_err(|_| WalletError::NotAllowed("this is not a contract".into())) }
+pub fn held(record: &[u8], me: &OwnerCommit) -> Option<AssetHeld> {
+    bhram_programs::AssetNote::from_bytes(record).ok().filter(|n| n.owner == *me).map(|n| AssetHeld { asset: Id(n.asset.0), units: n.units })
+}
+pub fn asset_name(record: &[u8]) -> Option<AssetName> {
+    let a = bhram_programs::AssetRecord::from_bytes(record).ok()?;
+    let symbol = String::from_utf8(a.symbol).ok().filter(|s| bhram_vm::is_name(s))?;
+    Some(AssetName { symbol, decimals: a.decimals, issuer: Id(a.issuer.0) })
+}
