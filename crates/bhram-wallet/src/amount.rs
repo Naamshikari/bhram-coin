@@ -38,6 +38,18 @@ pub fn format(micro: u64) -> String {
     format!("{whole}.{}", f.trim_end_matches('0'))
 }
 
+/// Amounts in JSON are decimal strings of micro units, as in the node API:
+/// a number may pass through a float on its way.
+pub mod micro {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> { s.collect_str(v) }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        let t = String::deserialize(d)?;
+        let ok = !t.is_empty() && t.len() <= 20 && t.bytes().all(|b| b.is_ascii_digit());
+        t.parse().ok().filter(|_| ok).ok_or_else(|| serde::de::Error::custom("an amount in micro units, as text"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

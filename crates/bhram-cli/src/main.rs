@@ -1,0 +1,565 @@
+//! BHRAM wallet for the command line. All rules are in `bhram-wallet`.
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod http;
+
+use bhram_core::hash::from_hex;
+use bhram_core::GenesisHash;
+use bhram_wallet::bhram::{secret_hash, Bhram, FAUCET_MICRO};
+use bhram_wallet::host::files::{Files, SystemClock};
+use bhram_wallet::host::Node;
+use bhram_wallet::model::{PositionKind, Protocol, TxFact};
+use bhram_wallet::node::HttpChain;
+use bhram_wallet::request::{qr, PaymentRequest};
+use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, Secret, Status, Template, Unlock, Wallet, WalletError};
+use clap::{Parser, Subcommand};
+use http::Http;
+use pollster::block_on;
+use serde::Serialize;
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+#[derive(Parser)]
+#[command(name = "bhram-wallet", version, about = "BHRAM wallet. A test network: the coins have no value.")]
+struct Args {
+    /// Folder with the wallet file.
+    #[arg(long, global = true, env = "BHRAM_WALLET_DIR", default_value = "bhram-wallet-data")]
+    dir: PathBuf,
+    /// Address of a node.
+    #[arg(long, global = true, env = "BHRAM_NODE", default_value = "http://127.0.0.1:8645")]
+    node: String,
+    /// Reach the node only through this SOCKS5 proxy, such as Tor: 127.0.0.1:9050.
+    #[arg(long, global = true, env = "BHRAM_SOCKS")]
+    socks: Option<String>,
+    /// Genesis hash of the network. Remembered after the first time.
+    #[arg(long, global = true, env = "BHRAM_GENESIS")]
+    genesis: Option<String>,
+    /// Read passwords from this file, one per line in the order asked.
+    #[arg(long, global = true)]
+    password_file: Option<PathBuf>,
+    /// Answer in JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Make a new wallet and show its 24 words.
+    Create,
+    /// Restore from 24 words, read from the keyboard or standard input.
+    Restore { /** Shares instead of words, one per line. */ #[arg(long)] shares: bool },
+    /// Address, network and backup state.
+    Info,
+    /// Show the 24 words again.
+    Words { /** Split them: this many shares are needed. */ #[arg(long, requires = "total")] needed: Option<u8>,
+        #[arg(long, requires = "needed")] total: Option<u8> },
+    /// Prove that the words are written down: `confirm-words 3=word 11=word 20=word`.
+    ConfirmWords { answers: Vec<String> },
+    /// Change the password.
+    Password,
+    /// Ask the node for news and send unfinished payments again.
+    Sync { /** Read everything from the start. */ #[arg(long)] all: bool },
+    /// Money by kind.
+    Balance,
+    /// Transactions in blocks, newest first.
+    History { #[arg(long, default_value_t = 20)] limit: usize, #[arg(long, default_value_t = 0)] skip: usize },
+    /// Payments made here and what became of them.
+    Payments,
+    /// Stakes, bond and money on its way back.
+    Positions,
+    /// Notes in a lock.
+    Locks,
+    /// Pay an address or a payment request.
+    Send { to: String, /** Not needed if the request names it. */ amount: Option<String>,
+        /** Kept on this device only. */ #[arg(long)] note: Option<String>, #[command(flatten)] go: Go },
+    /// Free test coins.
+    Faucet { #[arg(default_value = "100")] amount: String, #[command(flatten)] go: Go },
+    Stake { amount: String, #[command(flatten)] go: Go },
+    Unstake { position: Id2, #[command(flatten)] go: Go },
+    /// Put money behind the validator of these words.
+    Bond { amount: String, #[command(flatten)] go: Go },
+    Unbond { amount: String, #[command(flatten)] go: Go },
+    /// Take out a stake or bond whose waiting time is over.
+    Withdraw { position: Id2, #[command(flatten)] go: Go },
+    /// Join small notes.
+    Combine { #[command(flatten)] go: Go },
+    /// Take back an unfinished payment by spending the same money first.
+    Cancel { payment: Id2, #[command(flatten)] go: Go },
+    /// Pay into a lock.
+    Lock { #[command(subcommand)] how: LockCmd },
+    /// Take money out of a lock.
+    Release { note: Id2, #[command(subcommand)] how: ReleaseCmd },
+    /// Payments out of a group's money.
+    Shared { #[command(subcommand)] what: SharedCmd },
+    /// Also look at the locked notes of this address.
+    Watch { address: String },
+    /// Make a payment request, as text and QR code.
+    Request { amount: Option<String>, #[arg(long)] note: Option<String> },
+    /// Write an encrypted backup file.
+    Export { file: PathBuf },
+    /// Read a backup file.
+    Import { file: PathBuf },
+    /// Hash for a hashlock, from its secret in hex.
+    SecretHash { preimage: String },
+    /// Compute known answers on this machine.
+    SelfTest,
+}
+
+#[derive(clap::Args, Clone, Copy)]
+struct Go {
+    /// Do not ask before paying.
+    #[arg(long)]
+    yes: bool,
+    /// Wait until the payment is decided, at most this many seconds.
+    #[arg(long, value_name = "SECONDS", num_args = 0..=1, default_missing_value = "120")]
+    wait: Option<u64>,
+}
+
+#[derive(Subcommand)]
+enum LockCmd {
+    /// Usable by `to` after some seconds.
+    Time { to: String, amount: String, #[arg(long)] seconds: u64, #[command(flatten)] go: Go },
+    /// For whoever at `to` knows the secret; back to you afterwards.
+    Hash { to: String, amount: String, hash: Id2, #[arg(long)] refund_seconds: u64, #[command(flatten)] go: Go },
+    /// For a group, any `needed` of which can pay.
+    Group { amount: String, needed: u8, members: Vec<String>, #[command(flatten)] go: Go },
+    /// `to` may take up to `limit` per period.
+    Allowance { to: String, amount: String, limit: String, #[arg(long)] period_seconds: u64,
+        #[arg(long)] final_: bool, #[command(flatten)] go: Go },
+}
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    Key { #[command(flatten)] go: Go },
+    Claim { preimage: String, #[command(flatten)] go: Go },
+    Refund { #[command(flatten)] go: Go },
+    Draw { amount: String, #[command(flatten)] go: Go },
+}
+#[derive(Subcommand)]
+enum SharedCmd {
+    Start { note: Id2, to: String },
+    Show { text: String },
+    Approve { text: String },
+    Send { text: String },
+}
+
+#[derive(Clone, Copy)]
+struct Id2(Id);
+impl std::str::FromStr for Id2 {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> { s.parse().map(Self).map_err(|()| "64 hex characters expected") }
+}
+
+enum Fail { Wallet(WalletError), Other(String), /** The payment was made but is still undecided. */ Undecided }
+impl From<WalletError> for Fail { fn from(e: WalletError) -> Self { Self::Wallet(e) } }
+impl From<std::io::Error> for Fail { fn from(e: std::io::Error) -> Self { Self::Other(e.to_string()) } }
+impl From<serde_json::Error> for Fail { fn from(e: serde_json::Error) -> Self { Self::Other(e.to_string()) } }
+type Res<T> = Result<T, Fail>;
+fn other<T>(s: impl Into<String>) -> Res<T> { Err(Fail::Other(s.into())) }
+
+type W = Wallet<Files, HttpChain<Http>, Bhram, SystemClock>;
+
+struct App { json: bool, passwords: Option<std::vec::IntoIter<Zeroizing<String>>>, w: W, network: String }
+
+fn main() -> ExitCode {
+    let a = Args::parse();
+    let json = a.json;
+    match run(a) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Fail::Undecided) => ExitCode::from(3),
+        Err(f) => {
+            let (code, text) = match f {
+                Fail::Wallet(e) => (e.code(), e.to_string()),
+                Fail::Other(s) => ("FAILED", s),
+                Fail::Undecided => ("UNDECIDED", String::new()),
+            };
+            if json { eprintln!("{}", serde_json::json!({ "error": { "code": code, "message": text } })); }
+            else { eprintln!("{text}"); }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn hash(text: &str) -> Option<GenesisHash> { from_hex(text.trim(), 32).ok()?.try_into().ok().map(GenesisHash) }
+
+/// The network this folder belongs to. A node is asked only the first time,
+/// and then a person has to agree.
+fn genesis(a: &Args) -> Res<GenesisHash> {
+    let file = a.dir.join("genesis");
+    let saved = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(hash(&t).ok_or_else(|| Fail::Other(format!("{} is damaged", file.display())))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let given = a.genesis.as_deref().map(|g| hash(g).ok_or_else(|| Fail::Other("--genesis is not 64 hex characters".into()))).transpose()?;
+    match (saved, given) {
+        (Some(s), Some(g)) if s != g => other("this wallet folder belongs to another network"),
+        (Some(s), _) => Ok(s),
+        (None, Some(g)) => { remember(&a.dir, &file, &g)?; Ok(g) }
+        (None, None) => {
+            let r = block_on(Http::new(&a.node, a.socks.as_deref()).get("/v1/status")).map_err(|_| WalletError::Offline)?;
+            let v: serde_json::Value = serde_json::from_slice(&r.body)?;
+            let g = v.get("genesis").and_then(|g| g.as_str()).and_then(hash)
+                .ok_or_else(|| Fail::Other("the node does not say which network it is on".into()))?;
+            if !std::io::stdin().is_terminal() || a.json {
+                return other(format!("which network? The node says {g}. If that is right, add --genesis {g}"));
+            }
+            if !ask(&format!("The node is on the network {g}. Compare this with a source you trust. Use it?"))? {
+                return other("stopped");
+            }
+            remember(&a.dir, &file, &g)?;
+            Ok(g)
+        }
+    }
+}
+fn remember(dir: &Path, file: &Path, g: &GenesisHash) -> Res<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(file, g.to_string())?;
+    Ok(())
+}
+
+fn ask(q: &str) -> Res<bool> {
+    eprint!("{q} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut s = String::new();
+    std::io::stdin().lock().read_line(&mut s)?;
+    Ok(matches!(s.trim(), "y" | "Y" | "yes"))
+}
+
+fn read_text(prompt: &str) -> Res<Zeroizing<String>> {
+    let mut s = Zeroizing::new(String::new());
+    if std::io::stdin().is_terminal() {
+        // Not shown while typing: people look over shoulders.
+        eprintln!("{prompt}");
+        return Ok(Zeroizing::new(rpassword::read_password()?));
+    }
+    std::io::stdin().lock().take(16 * 1024).read_to_string(&mut s)?;
+    Ok(s)
+}
+
+fn coins(t: &str) -> Res<u64> {
+    match amount::parse(t)? { 0 => Err(WalletError::BadAmount("must be more than zero").into()), v => Ok(v) }
+}
+
+fn after(seconds: u64) -> u64 {
+    use bhram_wallet::host::Clock;
+    SystemClock.now_ms().saturating_add(seconds.saturating_mul(1000))
+}
+
+impl App {
+    fn password(&mut self, prompt: &str) -> Res<Zeroizing<String>> {
+        if let Some(p) = &mut self.passwords { return p.next().ok_or_else(|| Fail::Other("the password file has too few lines".into())); }
+        Ok(Zeroizing::new(rpassword::prompt_password(format!("{prompt}: "))?))
+    }
+    fn new_password(&mut self, prompt: &str) -> Res<Zeroizing<String>> {
+        let p = self.password(prompt)?;
+        if self.passwords.is_none() && self.password("Again")? != p { return other("the two passwords differ"); }
+        Ok(p)
+    }
+    fn open(&mut self) -> Res<Zeroizing<String>> {
+        if block_on(self.w.presence())? == Presence::None { return Err(WalletError::NoWallet.into()); }
+        let p = self.password("Password")?;
+        block_on(self.w.open(&p))?;
+        Ok(p)
+    }
+    fn show<T: Serialize>(&self, v: &T, people: impl FnOnce(&T) -> String) -> Res<()> {
+        let s = if self.json { serde_json::to_string(v)? } else { people(v) };
+        writeln!(std::io::stdout(), "{s}")?;
+        Ok(())
+    }
+
+    fn pay(&mut self, a: Action, go: Go) -> Res<()> {
+        self.open()?;
+        // A fresh view first; without a node the last view may still do.
+        match block_on(self.w.sync()) { Ok(_) | Err(WalletError::Offline) => {} Err(e) => return Err(e.into()) }
+        let p = block_on(self.w.prepare(a))?;
+        if !go.yes {
+            if !std::io::stdin().is_terminal() { return other("add --yes to pay without being asked"); }
+            eprintln!("{}", preview(&p));
+            if !ask("Pay?")? { return other("nothing was paid"); }
+        }
+        let x = block_on(self.w.confirm(&p.draft))?;
+        self.follow(x.id, go)
+    }
+
+    fn follow(&mut self, id: Id, go: Go) -> Res<()> {
+        let end = go.wait.map(|s| Instant::now().checked_add(Duration::from_secs(s)));
+        loop {
+            let p = self.w.payment(id)?;
+            let time_left = matches!(end, Some(Some(e)) if Instant::now() < e);
+            if p.status != Status::Pending || !time_left {
+                let open = p.status == Status::Pending && go.wait.is_some();
+                self.show(&p, payment)?;
+                return if open { Err(Fail::Undecided) } else { Ok(()) };
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            // Trouble on the way decides nothing; keep asking.
+            let _ = block_on(self.w.sync());
+        }
+    }
+}
+
+fn run(a: Args) -> Res<()> {
+    if let Cmd::SelfTest = a.cmd {
+        let done = bhram_wallet::selftest::run()?;
+        println!("{}", if a.json { serde_json::to_string(&done)? } else { format!("all correct: {}", done.join(", ")) });
+        return Ok(());
+    }
+    if let Cmd::SecretHash { preimage } = &a.cmd {
+        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?));
+        return Ok(());
+    }
+    let passwords = a.password_file.as_ref().map(|f| {
+        let t = Zeroizing::new(std::fs::read_to_string(f)?);
+        Ok::<_, Fail>(t.lines().map(|l| Zeroizing::new(l.to_string())).collect::<Vec<_>>().into_iter())
+    }).transpose()?;
+    let g = genesis(&a)?;
+    let rules = Bhram::new(g);
+    let network = rules.network().to_string();
+    let w = Wallet::new(Files::new(&a.dir), HttpChain::new(Http::new(&a.node, a.socks.as_deref()), g), rules, SystemClock);
+    let mut app = App { json: a.json, passwords, w, network };
+    app.run(a.cmd)
+}
+
+impl App {
+    fn run(&mut self, cmd: Cmd) -> Res<()> {
+        match cmd {
+            Cmd::Create => {
+                if block_on(self.w.presence())? != Presence::None { return Err(WalletError::WalletExists.into()); }
+                let p = self.new_password("New password")?;
+                let i = block_on(self.w.create(&p))?;
+                let words = block_on(self.w.reveal(&p))?;
+                if self.json { println!("{}", serde_json::json!({ "address": i.address, "words": words.as_str() })); }
+                else {
+                    println!("Address: {}\n\nWrite these 24 words on paper. Whoever has them has the money.\n{}", i.address, numbered(&words));
+                    println!("\nThen run confirm-words with three of them.");
+                }
+            }
+            Cmd::Restore { shares } => {
+                if block_on(self.w.presence())? != Presence::None { return Err(WalletError::WalletExists.into()); }
+                let t = if shares && std::io::stdin().is_terminal() {
+                    let mut all = Zeroizing::new(String::new());
+                    loop {
+                        let s = read_text("Next share, or an empty line when done (not shown):")?;
+                        if s.trim().is_empty() { break; }
+                        all.push_str(&s);
+                        all.push('\n');
+                    }
+                    all
+                } else { read_text(if shares { "" } else { "The 24 words, in order (not shown):" })? };
+                let s = if shares {
+                    let list: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                    Secret::from_shares(&list)?
+                } else { Secret::from_words(&t)? };
+                let p = self.new_password("New password")?;
+                let i = block_on(self.w.restore(&p, s))?;
+                self.show(&i, |i| format!("Restored {}. Run sync to read its history.", i.address))?;
+            }
+            Cmd::Info => {
+                self.open()?;
+                let i = self.w.info()?;
+                self.show(&i, |i| format!("Address: {}\nNetwork: {}\nWords backed up: {}\nSeen up to block {}", i.address,
+                    i.network, if i.backed_up { "yes" } else { "NO. If this device breaks, the money is gone." }, i.synced_height))?;
+            }
+            Cmd::Words { needed, total } => {
+                let p = self.open()?;
+                if let (Some(n), Some(t)) = (needed, total) {
+                    let s = block_on(self.w.reveal_shares(&p, n, t))?;
+                    let list: Vec<&str> = s.iter().map(|x| x.as_str()).collect();
+                    self.show(&list, |l| format!("Any {n} of these restore the wallet. Keep them in different places.\n\n{}", l.join("\n\n")))?;
+                } else {
+                    let w = block_on(self.w.reveal(&p))?;
+                    self.show(&w.as_str(), |w| numbered(w))?;
+                }
+            }
+            Cmd::ConfirmWords { answers } => {
+                self.open()?;
+                let list: Vec<(usize, &str)> = answers.iter().map(|a| a.split_once('=')
+                    .and_then(|(n, w)| Some((n.parse().ok()?, w))).ok_or_else(|| Fail::Other("write them like 3=word".into())))
+                    .collect::<Res<_>>()?;
+                block_on(self.w.confirm_backup(&list))?;
+                self.show(&true, |_| "Correct. The words are marked as backed up.".into())?;
+            }
+            Cmd::Password => {
+                let old = self.open()?;
+                let new = self.new_password("New password")?;
+                block_on(self.w.change_password(&old, &new))?;
+                self.show(&true, |_| "The password was changed. Older copies of the file still open with the old one.".into())?;
+            }
+            Cmd::Sync { all } => {
+                self.open()?;
+                let r = block_on(async { if all { self.w.resync().await } else { self.w.sync().await } })?;
+                self.show(&r, |r| format!("Block {}. {} new, {} payments decided, {} sent again.", r.height, r.new_transactions,
+                    r.finished.len(), r.resent))?;
+            }
+            Cmd::Balance => {
+                self.open()?;
+                let b = self.w.balance()?;
+                self.show(&b, |b| [("Available", b.available), ("Pending", b.pending), ("Staked", b.staked), ("Bonded", b.bonded),
+                    ("Coming back", b.unbonding), ("Locked", b.locked), ("Rewards, as the node reports them", b.reported)]
+                    .iter().filter(|(n, v)| *v > 0 || *n == "Available")
+                    .map(|(n, v)| format!("{n}: {}", amount::format(*v))).collect::<Vec<_>>().join("\n"))?;
+            }
+            Cmd::History { limit, skip } => {
+                self.open()?;
+                let h = self.w.history(skip, limit)?;
+                self.show(&h, |h| lines(h.iter().map(history)))?;
+            }
+            Cmd::Payments => { self.open()?; let p = self.w.payments()?; self.show(&p, |p| lines(p.iter().map(payment)))?; }
+            Cmd::Positions => {
+                self.open()?;
+                let p = self.w.positions()?;
+                self.show(&p, |p| lines(p.iter().map(|p| format!("{} {} {}", p.id, match p.kind {
+                    PositionKind::Stake => "stake", PositionKind::Bond => "bond", PositionKind::Unbonding => "coming back" },
+                    amount::format(p.amount)))))?;
+            }
+            Cmd::Locks => {
+                self.open()?;
+                let l = self.w.locks()?;
+                let json = self.json;
+                self.show(&l, |l| lines(l.iter().map(|x| format!("{} {} {}{}", x.id, amount::format(x.value),
+                    serde_json::to_string(&x.lock).unwrap_or_default(), if x.mine || json { "" } else { " (not yours alone)" }))))?;
+            }
+            Cmd::Send { to, amount: value, note, go } => {
+                let a = if to.starts_with("bhram:") {
+                    let r = PaymentRequest::from_text(&to, &self.network, |a| self.w.protocol().valid_address(a))?;
+                    let typed = value.as_deref().map(coins).transpose()?;
+                    let amount = match (r.amount, typed) {
+                        (Some(a), Some(b)) if a != b => return other("the request asks for a different amount"),
+                        (Some(a), _) | (None, Some(a)) => a,
+                        (None, None) => return other("the request names no amount; add one"),
+                    };
+                    Action::Send { to: r.address, amount, note: note.or(r.note) }
+                } else {
+                    let v = value.ok_or_else(|| Fail::Other("how much?".into()))?;
+                    Action::Send { to, amount: coins(&v)?, note }
+                };
+                self.pay(a, go)?;
+            }
+            Cmd::Faucet { amount, go } => self.pay(Action::Faucet { amount: coins(&amount)?.min(FAUCET_MICRO) }, go)?,
+            Cmd::Stake { amount, go } => self.pay(Action::Stake { amount: coins(&amount)? }, go)?,
+            Cmd::Unstake { position, go } => self.pay(Action::Unstake { position: position.0 }, go)?,
+            Cmd::Bond { amount, go } => self.pay(Action::Bond { amount: coins(&amount)? }, go)?,
+            Cmd::Unbond { amount, go } => self.pay(Action::Unbond { amount: coins(&amount)? }, go)?,
+            Cmd::Withdraw { position, go } => self.pay(Action::Withdraw { position: position.0 }, go)?,
+            Cmd::Combine { go } => self.pay(Action::Combine {}, go)?,
+            Cmd::Cancel { payment, go } => self.pay(Action::Cancel { payment: payment.0 }, go)?,
+            Cmd::Lock { how } => {
+                let (template, value, go) = match how {
+                    LockCmd::Time { to, amount, seconds, go } => (Template::Timelock { to, unlock_at_ms: after(seconds) }, amount, go),
+                    LockCmd::Hash { to, amount, hash, refund_seconds, go } => (Template::Hashlock { to, hash: hash.0, refund_to: None,
+                        refund_at_ms: after(refund_seconds) }, amount, go),
+                    LockCmd::Group { amount, needed, members, go } => (Template::MultiKey { needed, members }, amount, go),
+                    LockCmd::Allowance { to, amount, limit, period_seconds, final_, go } => (Template::Allowance { to, limit: coins(&limit)?,
+                        period_ms: period_seconds.saturating_mul(1000), revocable: !final_ }, amount, go),
+                };
+                self.pay(Action::LockUp { template, amount: coins(&value)?, note: None }, go)?;
+            }
+            Cmd::Release { note, how } => {
+                let (how, go) = match how {
+                    ReleaseCmd::Key { go } => (Unlock::Key, go),
+                    ReleaseCmd::Claim { preimage, go } => (Unlock::Claim { preimage }, go),
+                    ReleaseCmd::Refund { go } => (Unlock::Refund, go),
+                    ReleaseCmd::Draw { amount, go } => (Unlock::Draw { amount: coins(&amount)? }, go),
+                };
+                self.pay(Action::Release { note: note.0, how, to: None }, go)?;
+            }
+            Cmd::Shared { what } => {
+                self.open()?;
+                match what {
+                    SharedCmd::Start { note, to } => { let t = block_on(self.w.shared_start(note.0, &to))?; self.show(&t, String::clone)?; }
+                    SharedCmd::Show { text } => {
+                        let v = self.w.shared_view(&text)?;
+                        self.show(&v, |v| format!("Pays {} to {} (fee {}). Signed by {} of {} needed:\n{}", amount::format(v.receives), v.to,
+                            amount::format(v.fee), v.signed_by.len(), v.needed, v.signed_by.join("\n")))?;
+                    }
+                    SharedCmd::Approve { text } => { let t = block_on(self.w.shared_approve(&text))?; self.show(&t, String::clone)?; }
+                    SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
+                }
+            }
+            Cmd::Watch { address } => {
+                self.open()?;
+                block_on(self.w.watch(&address))?;
+                self.show(&true, |_| "Added. Run sync.".into())?;
+            }
+            Cmd::Request { amount: value, note } => {
+                self.open()?;
+                let r = PaymentRequest { address: self.w.info()?.address, network: self.network.clone(),
+                    amount: value.as_deref().map(coins).transpose()?, note };
+                let t = r.to_text()?;
+                let code = qr(&t)?;
+                self.show(&t, |t| format!("{}\n{t}", squares(&code)))?;
+            }
+            Cmd::Export { file } => {
+                let p = self.open()?;
+                let b = self.new_password("Password for the backup file")?;
+                let bytes = block_on(self.w.export_backup(&p, &b))?;
+                let mut o = std::fs::OpenOptions::new();
+                o.write(true).create_new(true);
+                #[cfg(unix)]
+                { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+                let mut f = o.open(&file)?;
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+                self.show(&true, |_| format!("Backup written to {}", file.display()))?;
+            }
+            Cmd::Import { file } => {
+                let mut bytes = Vec::new();
+                let max = bhram_wallet::vault::MAX_FILE_BYTES as u64;
+                std::fs::File::open(&file)?.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+                let exists = block_on(self.w.presence())? != Presence::None;
+                if exists { self.open()?; }
+                let b = self.password("Password of the backup file")?;
+                let n = if exists { Zeroizing::new(String::new()) } else { self.new_password("New password for this device")? };
+                let r = block_on(self.w.import_backup(&bytes, &b, &n))?;
+                self.show(&r, |r| format!("Restored {}\nPayments added: {}\nPayments already here: {}\nUnfinished: {}\nHistory entries: {}",
+                    r.address, r.payments_added, r.payments_already_here, r.unfinished_payments, r.history_entries))?;
+            }
+            Cmd::SelfTest | Cmd::SecretHash { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+fn lines(i: impl Iterator<Item = String>) -> String {
+    let v: Vec<String> = i.collect();
+    if v.is_empty() { "None.".into() } else { v.join("\n") }
+}
+fn numbered(words: &str) -> String {
+    let w: Vec<String> = words.split(' ').enumerate().map(|(i, w)| format!("{:>2} {w:<9}", i.saturating_add(1))).collect();
+    w.chunks(4).map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
+}
+fn preview(p: &Preview) -> String {
+    let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"), _ => String::new() };
+    let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
+    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
+    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
+}
+fn payment(p: &Payment) -> String {
+    let s = match &p.status {
+        Status::Draft => "draft".into(),
+        Status::Pending => "pending: not decided yet, the same payment is sent again until it is".into(),
+        Status::Final { height, .. } => format!("final in block {height}"),
+        Status::Refused { by: Some(b) } => format!("refused: the money was used by {b}"),
+        Status::Refused { by: None } => "refused: its time ran out, nothing was paid".into(),
+    };
+    let said = p.node_said.as_ref().map(|n| format!(" (the node says: {n})")).unwrap_or_default();
+    format!("{} {} fee {} {s}{said}", p.id, amount::format(p.action.amount()), amount::format(p.fee))
+}
+fn history(t: &TxFact) -> String {
+    let (sign, v) = if t.received >= t.sent { ("+", t.received.saturating_sub(t.sent)) } else { ("-", t.sent.saturating_sub(t.received)) };
+    format!("block {} {} {sign}{} {}", t.height, t.kind, amount::format(v), t.id)
+}
+/// Two rows of squares per line of text, light on dark terminals included.
+fn squares(q: &[Vec<bool>]) -> String {
+    let n = q.len();
+    let dark = |y: usize, x: usize| y.checked_sub(2).and_then(|y| q.get(y)).and_then(|r| x.checked_sub(2).and_then(|x| r.get(x))).copied().unwrap_or(false);
+    let side = n.saturating_add(4);
+    (0..side).step_by(2).map(|y| (0..side).map(|x| match (dark(y, x), dark(y.saturating_add(1), x)) {
+        (false, false) => '\u{2588}', (false, true) => '\u{2580}', (true, false) => '\u{2584}', (true, true) => ' ' }).collect::<String>())
+        .collect::<Vec<_>>().join("\n")
+}

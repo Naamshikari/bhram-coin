@@ -12,11 +12,12 @@ pub mod light;
 pub mod model;
 pub mod node;
 pub mod request;
+pub mod selftest;
 pub mod vault;
 pub mod wallet;
 pub mod words;
 
 pub use error::{Result, WalletError};
 pub use model::{Action, Id, Payment, Status, Template, Unlock};
-pub use wallet::{Balance, ImportReport, Info, Presence, Preview, SyncReport, Wallet};
+pub use wallet::{Balance, ImportReport, Info, LockedNote, Presence, Preview, SyncReport, Wallet};
 pub use words::{word_list, Secret};
