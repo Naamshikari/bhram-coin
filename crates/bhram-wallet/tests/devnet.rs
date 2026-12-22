@@ -113,6 +113,10 @@ impl Net {
                 let next = more.then(|| { let x = items.last().unwrap(); format!("{}-{}", x.0, x.1) });
                 json!({ "address": a, "height": l.height(), "items": items.into_iter().map(|x| x.2).collect::<Vec<_>>(), "next": next })
             }
+            ["note", id, "proof"] => {
+                let p = l.prove_note(&NoteId(bhram_core::hash::from_hex(id, 32).ok()?.try_into().ok()?))?;
+                json!({ "height": l.height(), "raw": hx(&p) })
+            }
             ["address", a, "positions"] => {
                 let me = a.parse::<Address>().ok()?.commit();
                 let ready = |e: u64| self.genesis.time_ms + e * EPOCH_MS;
@@ -310,16 +314,23 @@ fn bonding_a_validator_and_following_the_new_set() {
     // The new validator starts to vote.
     let words = block_on(a.reveal(PW)).unwrap();
     let s = Secret::from_words(&words).unwrap();
-    d.0.borrow_mut().keys.push(bhram_wallet::bhram::keys(&s, KeyRole::Validator).unwrap());
+    assert_eq!(block_on(a.reveal_validator_seed("not the password")).err(), Some(WalletError::WrongPassword));
+    // What a node does with the exported seed.
+    let seed = block_on(a.reveal_validator_seed(PW)).unwrap();
+    let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
+    d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed).unwrap());
     d.epochs(3);
     assert_eq!(d.0.borrow().sets.last().unwrap().members().len(), 2);
     block_on(a.sync()).unwrap();
-    assert!(a.balance().unwrap().reported > 0, "rewards are there, but only the node says so");
+    let b = a.balance().unwrap();
+    assert_eq!((b.available, b.reported), (truth(&d, &aa), 0), "epoch rewards are proven from the state");
+    assert!(b.available > 400 * B - 10_000 && a.notes().unwrap().iter().any(|n| !a.history(0, 99).unwrap().iter().any(|t| t.height == n.height)));
     act(&mut a, &d, Action::Unbond { amount: 1_500 * B });
     assert_eq!(a.balance().unwrap().unbonding, 1_500 * B);
-    // Rewards can be spent like anything else.
-    let b = a.balance().unwrap();
-    act(&mut a, &d, send(&aa, b.available + 1));
+    // Rewards can be spent like anything else: this takes every note.
+    let all = a.max_sendable().unwrap();
+    assert_eq!(all + 1_000, a.balance().unwrap().available);
+    act(&mut a, &d, send(&aa, all));
     // A wallet that was away the whole time checks its way to the end.
     let g = d.genesis_hash();
     let mut late = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
@@ -376,6 +387,20 @@ fn a_lying_node_is_caught() {
     // A made-up transaction in the history of an honest block.
     d.tamper(|p, mut v| { if p.contains("/history") { v["items"] = json!([{ "kind": "tx", "id": "11".repeat(32), "height": 3 }]); } v });
     assert!(matches!(block_on(a.sync()), Err(WalletError::BadNode(_))));
+
+    // Invented money, with a proof that belongs to another note.
+    let me = aa.clone();
+    d.tamper(move |p, mut v| {
+        if p.contains(&format!("{me}/notes")) {
+            let mut n = v["notes"][0].clone();
+            n["id"] = json!("22".repeat(32));
+            n["value"] = json!("5000000");
+            v["notes"].as_array_mut().unwrap().push(n);
+        }
+        v
+    });
+    block_on(a.sync()).unwrap();
+    assert_eq!((a.balance().unwrap().available, a.balance().unwrap().reported), (before.available, 5_000_000));
 
     // Hiding a payment does not make the wallet pay it again.
     d.honest();

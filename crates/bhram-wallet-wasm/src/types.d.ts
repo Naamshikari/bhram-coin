@@ -17,15 +17,15 @@ export type Template =
   | { template: "allowance"; to: string; limit: Micro; period_ms: number; revocable: boolean };
 export type Unlock = { by: "key" } | { by: "claim"; preimage: string } | { by: "refund" } | { by: "draw"; amount: Micro };
 export type Action =
-  | { do: "send"; to: string; amount: Micro; note?: string | null }
+  | { do: "send"; to: string; amount: Micro; note?: string }
   | { do: "stake"; amount: Micro }
   | { do: "unstake"; position: Id }
   | { do: "bond"; amount: Micro }
   | { do: "unbond"; amount: Micro }
   | { do: "withdraw"; position: Id }
   | { do: "faucet"; amount: Micro }
-  | { do: "lock_up"; template: Template; amount: Micro; note?: string | null }
-  | { do: "release"; note: Id; how: Unlock; to?: string | null }
+  | { do: "lock_up"; template: Template; amount: Micro; note?: string }
+  | { do: "release"; note: Id; how: Unlock; to?: string }
   | { do: "combine" }
   | { do: "cancel"; payment: Id };
 export interface Preview {
@@ -39,7 +39,7 @@ export interface Payment {
   created_ms: number; base_height: number; valid_until: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
 }
-export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; fee: Micro; with?: string[] }
+export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; fee: Micro; with: string[] }
 export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number }
 export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }

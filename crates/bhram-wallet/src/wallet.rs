@@ -24,6 +24,8 @@ const DRAFT_LIFE_MS: u64 = 10 * 60_000;
 const RESEND_MAX_MS: u64 = 5 * 60_000;
 const MAX_LOCAL_PAYMENTS: usize = 10_000;
 const MAX_WATCHED: usize = 64;
+/// Proofs asked for in one refresh; the next one goes on.
+const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
 const LIFE_BLOCKS: u64 = 240;
@@ -85,8 +87,7 @@ pub struct Balance {
     /// Yours, but in a BHRAM Script lock.
     #[serde(with = "crate::amount::micro")]
     pub locked: u64,
-    /// Rewards that only the node vouches for. Usable like other money; not
-    /// counted in `available`.
+    /// What the node claims but could not prove. Not usable.
     #[serde(with = "crate::amount::micro")]
     pub reported: u64,
 }
@@ -416,7 +417,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // shown did that. Either it happened this second, or an earlier
         // answer left something out.
         let listed: std::collections::BTreeSet<Id> = reported.iter().map(|n| n.id).collect();
-        let lost: Vec<Id> = s.state.notes.values().filter(|n| n.proven && !listed.contains(&n.id) && !gone.contains(&n.id))
+        let lost: Vec<Id> = s.state.notes.values().filter(|n| n.proven && n.owner.is_none() && !listed.contains(&n.id) && !gone.contains(&n.id))
             .map(|n| n.id).collect();
         let mut gap = false;
         if !lost.is_empty() {
@@ -450,9 +451,20 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 r.new_transactions = r.new_transactions.saturating_add(s.state.learn(all).saturating_sub(before));
             }
         }
-        // Notes come from proven transactions. Rewards have none; those are
-        // kept apart as "reported", and only while the node still lists them.
-        s.state.notes.retain(|_, n| n.proven);
+        // Most notes come from proven transactions. Epoch rewards and other
+        // people's locks do not; the node has to prove those from the state.
+        // What it only claims is shown apart while it claims it.
+        s.state.notes.retain(|i, n| n.proven && (n.owner.is_none() || listed.contains(i)));
+        let mut unknown: BTreeMap<Option<String>, Vec<Id>> = BTreeMap::new();
+        for n in reported.iter().filter(|n| !s.state.notes.contains_key(&n.id)).take(MAX_PROOFS) {
+            unknown.entry(n.owner.clone()).or_default().push(n.id);
+        }
+        for (owner, ids) in unknown {
+            for mut n in self.chain.prove_notes(&mut trust, owner.as_deref().unwrap_or(&address), &ids).await? {
+                n.owner = owner.clone();
+                s.state.notes.insert(n.id, n);
+            }
+        }
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);
@@ -639,11 +651,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 (small, None, change, fee)
             }
             _ => {
-                // Proven money first. A reward the node only claims to exist
-                // is used when nothing else reaches.
-                let sure = free.iter().filter(|n| n.proven).map(coin).collect();
-                let c = coins::choose(sure, action.amount(), max, &fees)
-                    .or_else(|_| coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees))?;
+                let c = coins::choose(free.iter().map(coin).collect(), action.amount(), max, &fees)?;
                 let notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
                 (notes, None, c.change, c.fee)
             }
@@ -792,6 +800,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 /// Payments out of a multi-key lock. The text travels between members by
 /// any means; nobody has to trust it.
 impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
+    /// The seed of this wallet's voting key as 64 hex characters, for
+    /// `bhram keys import --stdin`. It can vote and can lose the bond by
+    /// voting twice, so only one node may have it. It cannot spend.
+    pub async fn reveal_validator_seed(&self, password: &str) -> Result<Zeroizing<String>> {
+        // Same check, and the same wait after mistakes, as for the words.
+        drop(self.reveal(password).await?);
+        let seed = crate::bhram::validator_seed(&self.open_session()?.secret)?;
+        Ok(Zeroizing::new(hex::encode(*seed)))
+    }
+
     /// Notes in a lock that this wallet owns or has a say in.
     pub fn locks(&self) -> Result<Vec<LockedNote>> {
         let s = self.open_session()?;

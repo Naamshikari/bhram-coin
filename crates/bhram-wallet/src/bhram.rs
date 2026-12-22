@@ -8,6 +8,7 @@ use bhram_core::{Address, Amount, CoreError, Decode, Encode, GenesisHash, Hash32
     Lock, Mnemonic, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, params};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use zeroize::Zeroizing;
 
 /// What one faucet request may take at most.
 pub const FAUCET_MICRO: u64 = 100 * crate::amount::MICRO;
@@ -46,8 +47,26 @@ fn owner(address: &str) -> Result<OwnerCommit> {
 fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
 pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
-    let m = Mnemonic::from_entropy(secret.bytes()).map_err(|_| WalletError::Internal("words"))?;
-    KeyPair::from_mnemonic(&m, "", role, 0).map_err(|_| WalletError::Internal("keys"))
+    let bad = |_| WalletError::Internal("keys");
+    match role {
+        KeyRole::Wallet => KeyPair::from_mnemonic(&mnemonic(secret)?, "", role, 0).map_err(bad),
+        KeyRole::Validator => {
+            let seed = validator_seed(secret)?;
+            KeyPair::from_seed(&seed).map_err(bad)
+        }
+    }
+}
+
+fn mnemonic(secret: &Secret) -> Result<Mnemonic> {
+    Mnemonic::from_entropy(secret.bytes()).map_err(|_| WalletError::Internal("words"))
+}
+
+/// The voting key a node gets, as the 32 bytes `KeyPair::from_seed` takes.
+/// It is a one-way hash: a stolen node can lose the bond, but the words and
+/// the wallet key cannot be worked out from it.
+pub fn validator_seed(secret: &Secret) -> Result<Zeroizing<[u8; 32]>> {
+    let root = mnemonic(secret)?.seed("");
+    Ok(Zeroizing::new(tagged_hash("wallet-validator-seed", &[root.as_slice()])))
 }
 
 pub(crate) fn lock_of(note: &NoteFact) -> Result<Option<Lock>> {

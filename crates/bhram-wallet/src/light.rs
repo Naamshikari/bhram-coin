@@ -6,8 +6,8 @@
 //! more than a third of the weight it already accepted signed too. If the
 //! sets differ too much, it steps through the blocks in between.
 use crate::error::{Result, WalletError};
-use bhram_core::{Block, Commit, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
-use bhram_ledger::{Genesis, Member, ValidatorSet};
+use bhram_core::{Block, Commit, Decode, Encode, GenesisHash};
+use bhram_ledger::{Genesis, ValidatorSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -33,19 +33,8 @@ pub struct Light { genesis: GenesisHash, sets: BTreeMap<u64, ValidatorSet> }
 
 fn bad(why: &str) -> WalletError { WalletError::BadNode(why.into()) }
 
-pub fn parse_set(b: &[u8]) -> Result<ValidatorSet> {
-    let e = |_| bad("a validator list that cannot be read");
-    let mut r = Reader::new(b);
-    let n = r.length(bhram_core::params::MAX_VALIDATORS, "validators").map_err(e)?;
-    let mut m = Vec::new();
-    for _ in 0..n {
-        m.push(Member { id: OwnerCommit::decode(&mut r).map_err(e)?, keys: PublicKeys::decode(&mut r).map_err(e)?,
-            weight: r.u64().map_err(e)? });
-    }
-    if r.remaining() != 0 { return Err(bad("a validator list that cannot be read")); }
-    let set = ValidatorSet::new(m).map_err(|_| bad("an impossible validator list"))?;
-    if set.to_bytes() != b { return Err(bad("a validator list in the wrong form")); }
-    Ok(set)
+fn parse_set(b: &[u8]) -> Result<ValidatorSet> {
+    ValidatorSet::from_bytes(b).map_err(|_| bad("a validator list that cannot be read"))
 }
 
 impl Light {
