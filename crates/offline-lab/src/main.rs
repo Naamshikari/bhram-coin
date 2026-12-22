@@ -40,7 +40,11 @@ fn line(name: &str, t: &[Tally; 3]) {
 }
 const HEAD: &str = "percent of tries: ok = covered + named + chip | fails: money elsewhere, too quiet, too little | today, today without ageing | poor, rich | shop hears enough: no deposit, 3, 5; five of seven | sendings per payment";
 
-/// The design as it stands: no deposits, bonds of 100 behind a circle.
+/// The design as it stands: also the own circle, and drawn circles.
+fn last(kind: Kind, radio: Radio) -> Setup {
+    outsiders(best(kind, radio))[2].1
+}
+/// Before that: no deposits, bonds of 100 behind a circle.
 fn best(kind: Kind, radio: Radio) -> Setup {
     Setup {
         bond: 100.0,
@@ -50,17 +54,24 @@ fn best(kind: Kind, radio: Radio) -> Setup {
 }
 fn honest(runs: u64) {
     println!("\nPAYMENTS THAT GO THROUGH, {runs} runs each. {HEAD}");
-    let steps: [(&str, f64, bool); 3] = [
-        ("first version: deposits, no partners", 0.0, true),
-        ("partners, deposits", 100.0, true),
-        ("partners, no deposits", 100.0, false),
+    let steps: [(&str, f64, bool, bool); 3] = [
+        ("first version: deposits, no partners", 0.0, true, false),
+        ("partners, no deposits", 100.0, false, false),
+        ("own circle too, drawn circles", 100.0, false, true),
     ];
-    for (name, bond, deposits) in steps {
+    for (name, bond, deposits, new) in steps {
         println!("{name}");
-        let with = |s: Setup| Setup {
-            bond,
-            deposits,
-            ..s
+        let with = |s: Setup| {
+            let s = Setup {
+                bond,
+                deposits,
+                ..s
+            };
+            if new {
+                outsiders(s)[2].1
+            } else {
+                s
+            }
         };
         for radio in [PHONES, WIFI, LORA] {
             let s = with(Setup::new(Kind::Village, radio));
@@ -87,16 +98,16 @@ fn honest(runs: u64) {
 }
 /// One number changed at a time.
 fn sense(runs: u64) {
-    println!("\nWHAT MATTERS, no deposits, partners; {runs} runs each. {HEAD}");
+    println!("\nWHAT MATTERS, final design; {runs} runs each. {HEAD}");
     let half = |r: Radio, by: f64| Radio {
         name: r.name,
         sure: r.sure * by,
         max: r.max * by,
     };
     for (place, s, people) in [
-        ("village, phones", best(Kind::Village, PHONES), 250),
-        ("market, phones", best(Kind::Market, PHONES), 1_000),
-        ("city 30%, Wi-Fi", best(Kind::City, WIFI), 1_000),
+        ("village, phones", last(Kind::Village, PHONES), 250),
+        ("market, phones", last(Kind::Market, PHONES), 1_000),
+        ("city 30%, Wi-Fi", last(Kind::City, WIFI), 1_000),
     ] {
         let k = if people == 250 { runs * 4 } else { runs };
         println!("{place}");
@@ -136,7 +147,7 @@ fn weeks(runs: u64) {
         for pass_on in [false, true] {
             let mut days = [0.0; 7];
             for seed in 0..runs {
-                let s = best(Kind::Village, radio);
+                let s = last(Kind::Village, radio);
                 let d = week(s, 250, pass_on, &mut Rng(seed * 77 + 9));
                 for (a, b) in days.iter_mut().zip(d) {
                     *a += b / runs as f64;
