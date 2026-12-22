@@ -494,6 +494,167 @@ fn s6_two_copies_of_the_app_cannot_both_pay() {
     assert!(late.pay(&note.id(), &w.request(who(2))).is_err());
 }
 
+/// S6: the three kinds of lock on random histories. Up to four disks of one
+/// owner, copied from each other at any moment, share one piece of
+/// hardware; every write and every use of the hardware can break before or
+/// after it lands; old copies give up their notes at random and go on.
+/// No note is ever opened for two requests.
+#[test]
+fn s6_no_lock_opens_twice_on_random_histories() {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    type R = bhram_selfname::Result<()>;
+    #[derive(Clone, Default)]
+    struct Fuse(Rc<Cell<Option<(u32, bool)>>>);
+    impl Fuse {
+        fn write<T>(
+            &self,
+            act: impl FnOnce() -> bhram_selfname::Result<T>,
+        ) -> bhram_selfname::Result<T> {
+            match self.0.get() {
+                Some((0, lands)) => {
+                    self.0.set(None);
+                    if lands {
+                        let _ = act();
+                    }
+                    Err(Error::Storage)
+                }
+                left => {
+                    self.0.set(left.map(|(n, l)| (n - 1, l)));
+                    act()
+                }
+            }
+        }
+    }
+    #[derive(Clone)]
+    struct Disk(MemStore, Fuse);
+    impl Durable for Disk {
+        fn put(&mut self, k: &[u8], v: &[u8]) -> R {
+            let Self(store, fuse) = self;
+            fuse.write(|| store.put(k, v))
+        }
+        fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+            self.0.get(k)
+        }
+    }
+    /// One piece of hardware, whatever it is.
+    #[derive(Clone, Default)]
+    struct Hw<T>(Rc<RefCell<T>>, Fuse);
+    impl Guard for Hw<Chip> {
+        fn head(&self) -> [u8; 32] {
+            self.0.borrow().head()
+        }
+        fn advance(&mut self, from: &[u8; 32], to: [u8; 32]) -> R {
+            self.1.write(|| self.0.borrow_mut().advance(from, to))
+        }
+    }
+    impl OneUseKeys for Hw<Keystore> {
+        fn make(&mut self, n: &[u8; 32]) -> R {
+            self.0.borrow_mut().make(n)
+        }
+        fn use_up(&mut self, n: &[u8; 32]) -> R {
+            self.1.write(|| self.0.borrow_mut().use_up(n))
+        }
+    }
+    impl CountingKey for Hw<u64> {
+        fn count(&mut self) -> bhram_selfname::Result<u64> {
+            self.1.write(|| {
+                *self.0.borrow_mut() += 1;
+                Ok(*self.0.borrow())
+            })
+        }
+    }
+    /// Payments made, refusals of an old disk, tries cut off by a crash.
+    fn run<L: Lock<Disk> + Clone>(new: impl Fn(Fuse) -> L, seed: u64) -> [u32; 3] {
+        let mut w = World::new(seed);
+        let mut seen = [0; 3];
+        for _ in 0..60 {
+            let fuse = Fuse::default();
+            let lock = new(fuse.clone());
+            let s = w.rng.digest();
+            let mut p = Payer {
+                s,
+                journal: Disk(MemStore::default(), fuse.clone()),
+                guard: lock,
+                vault: Vault::default(),
+            };
+            let mut notes = Vec::new();
+            for slot in 0..2 {
+                let fresh = w.rng.fresh();
+                notes.push(
+                    p.prepare(COIN, (rules::epoch_of(w.now), slot), fresh)
+                        .unwrap()
+                        .id(),
+                );
+            }
+            let copy = |p: &Payer<Disk, L>| Payer {
+                s,
+                journal: p.journal.clone(),
+                guard: p.guard.clone(),
+                vault: clone_vault(&p.vault),
+            };
+            let mut disks = vec![p];
+            let mut opened: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+            let reqs = [w.request(who(1)), w.request(who(2)), w.request(who(3))];
+            for _ in 0..30 {
+                let r = w.rng.digest();
+                let i = r[0] as usize % disks.len();
+                if r[1] < 40 {
+                    let c = copy(&disks[i]);
+                    if disks.len() < 4 {
+                        disks.push(c);
+                    } else {
+                        disks[r[2] as usize % 4] = c;
+                    }
+                    continue;
+                }
+                fuse.0
+                    .set((r[1] < 100).then_some((u32::from(r[2] % 4), r[3] % 2 == 0)));
+                let (note, req) = (notes[r[4] as usize % 2], &reqs[r[5] as usize % 3]);
+                match disks[i].pay(&note, req) {
+                    Ok(_) => {
+                        seen[0] += 1;
+                        let first = opened.entry(note).or_insert_with(|| req.to_bytes());
+                        assert_eq!(*first, req.to_bytes(), "opened for two");
+                    }
+                    Err(Error::RolledBack | Error::Spent) => {
+                        seen[1] += 1;
+                        if r[6] < 60 {
+                            let _ = disks[i].abandon_armed();
+                            // What an even older copy still has.
+                            if r[7] < 128 {
+                                disks[i].vault = clone_vault(&disks[0].vault);
+                            }
+                        }
+                    }
+                    Err(Error::Storage) => seen[2] += 1,
+                    Err(_) => {}
+                }
+                fuse.0.set(None);
+            }
+        }
+        seen
+    }
+    for (name, seen) in [
+        ("running hash", run(|f| Hw::<Chip>(Rc::default(), f), 21)),
+        (
+            "one-use keys",
+            run(|f| OneUse(Hw::<Keystore>(Rc::default(), f)), 22),
+        ),
+        (
+            "counting key",
+            run(|f| Counted(Hw::<u64>(Rc::default(), f)), 23),
+        ),
+    ] {
+        println!(
+            "{name}: paid {}, refused as old {}, cut off {}",
+            seen[0], seen[1], seen[2]
+        );
+        assert!(seen.iter().all(|n| *n > 50), "{name}: {seen:?}");
+    }
+}
+
 /// S7: cut bonds do not fill the tree for good.
 #[test]
 fn s7_a_cut_bond_gives_its_place_back() {

@@ -7,7 +7,8 @@
 //! * Hardware that an older copy of the disk does not bring back makes
 //!   that request the only one ([`Lock`]). Either it holds the journal's
 //!   running hash ([`Guard`]; if the two disagree, no armed note is ever
-//!   opened again), or a key per note that works once ([`OneUse`]).
+//!   opened again), or it counts its own uses ([`Counted`], the same
+//!   rule), or it has a key per note that works once ([`OneUse`]).
 //! * `x` and the tap key live in a [`Vault`] bound to the device; a backup
 //!   or a restore from the words never has them.
 //! * The payee journals its request per note before sending it.
@@ -174,6 +175,95 @@ impl<D: Durable, K: OneUseKeys> Lock<D> for OneUse<K> {
     }
 }
 
+/// A hardware key that counts how often it was used, and puts the count
+/// into what it signs. On iPhones an App Attest key: Apple's `counter` is
+/// "the number of times your app has used the attested key to sign an
+/// assertion", and the key does not survive a restore from a backup.
+pub trait CountingKey {
+    /// Use the key; the count, this use included: 1 for a new key, one more
+    /// each time, over all copies of the disk. After an error it may or
+    /// may not have counted.
+    fn count(&mut self) -> Result<u64>;
+}
+
+/// A [`Lock`] from one counting key.
+///
+/// Why it holds: a request is written down only by a disk that has every
+/// use of the key on file up to the one just made. Two copies of a disk
+/// have the same count on file, and the key gives the next number to one
+/// of them only. So the disks that ever wrote something down are one line
+/// of descent, and each has all earlier requests. A crash between the use
+/// and the writing breaks the line: every armed note is given up, as with
+/// an old disk, and its value comes back after the claim time.
+#[derive(Default, Clone)]
+pub struct Counted<K>(pub K);
+/// The last use on file, and what it was for.
+struct Used {
+    count: u64,
+    entry: Option<(Digest, Request)>,
+}
+impl Encode for Used {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.count.encode(o);
+        put_entry(o, self.entry.as_ref());
+    }
+}
+impl Decode for Used {
+    const MAX_BYTES: usize = 8 + 1 + 32 + Request::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
+        Ok(Self {
+            count: r.u64()?,
+            entry: entry(r)?,
+        })
+    }
+}
+const USED: &[u8] = b"used";
+impl<D: Durable, K: CountingKey> Lock<D> for Counted<K> {
+    fn mint(&mut self, _: &Digest) -> Result<()> {
+        Ok(())
+    }
+    fn fix(&mut self, journal: &mut D, note: &Digest, req: &Request) -> Result<()> {
+        let last = match journal.get(USED) {
+            Some(b) => Used::from_bytes(&b).map_err(|_| Error::Storage)?,
+            None => Used {
+                count: 0,
+                entry: None,
+            },
+        };
+        // The second write of the last payment, if a crash cut it off.
+        if let Some((id, old)) = &last.entry {
+            journal.put(&key(b'j', id), &old.to_bytes())?;
+        }
+        let k = key(b'j', note);
+        match journal.get(&k) {
+            Some(old) if old != req.to_bytes() => Err(Error::Reserved),
+            Some(_) => Ok(()),
+            None => {
+                let count = self.0.count()?;
+                if Some(count) != last.count.checked_add(1) {
+                    return Err(Error::RolledBack);
+                }
+                let used = Used {
+                    count,
+                    entry: Some((*note, req.clone())),
+                };
+                journal.put(USED, &used.to_bytes())?;
+                journal.put(&k, &req.to_bytes())
+            }
+        }
+    }
+    fn forget(&mut self, _: &Digest) -> Result<()> {
+        Ok(())
+    }
+    fn renew(&mut self, journal: &mut D) -> Result<()> {
+        let used = Used {
+            count: self.0.count()?,
+            entry: None,
+        };
+        journal.put(USED, &used.to_bytes())
+    }
+}
+
 #[derive(Clone)]
 pub struct ArmedNote {
     pub record: NoteRecord,
@@ -209,14 +299,7 @@ impl Step {
 impl Encode for Step {
     fn encode(&self, o: &mut Vec<u8>) {
         o.extend_from_slice(&self.prev);
-        match &self.entry {
-            None => o.push(0),
-            Some((id, req)) => {
-                o.push(1);
-                o.extend_from_slice(id);
-                req.encode(o);
-            }
-        }
+        put_entry(o, self.entry.as_ref());
     }
 }
 impl Decode for Step {
@@ -224,15 +307,29 @@ impl Decode for Step {
     fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
         Ok(Self {
             prev: r.array()?,
-            entry: if r.bool()? {
-                Some((r.array()?, Decode::decode(r)?))
-            } else {
-                None
-            },
+            entry: entry(r)?,
         })
     }
 }
 const STEP: &[u8] = b"step";
+
+fn put_entry(o: &mut Vec<u8>, entry: Option<&(Digest, Request)>) {
+    match entry {
+        None => o.push(0),
+        Some((id, req)) => {
+            o.push(1);
+            o.extend_from_slice(id);
+            req.encode(o);
+        }
+    }
+}
+fn entry(r: &mut Reader<'_>) -> core::result::Result<Option<(Digest, Request)>, CoreError> {
+    Ok(if r.bool()? {
+        Some((r.array()?, Decode::decode(r)?))
+    } else {
+        None
+    })
+}
 
 /// Everything random about a new note, fresh from the operating system.
 pub struct Fresh {
