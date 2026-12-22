@@ -106,10 +106,12 @@ struct Rules {
     keep_books: bool,   // (with blind) an own older echo binds until a seal names the note as released
     forget: bool,       // (with blind) books older than one epoch are gone unless the note is held
     first_hold: bool,   // the two-list way past a hold works only in the epoch right after the hold began
+    hold_seen: bool,    // a payment only seen at the close is held as well (needed if the first count is final)
     promote: bool,      // tempting short cut: a payment seen alone at the close counts as spent
 }
-const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, keep_books: true, forget: false, first_hold: true, promote: false };
+const ALL: Rules = Rules { newest_seal: true, own_books: true, joint: true, stop: true, one_open: true, second_round: true, final_parent: true, one_round: false, hand_on: true, frozen: true, blind: false, claims: false, payee_looks: true, keep_books: true, forget: false, first_hold: true, hold_seen: false, promote: false };
 const ONE: Rules = Rules { second_round: false, one_round: true, ..ALL };
+const FAST: Rules = Rules { second_round: false, hold_seen: true, ..FINAL };
 const FINAL: Rules = Rules { blind: true, claims: true, forget: true, ..ALL };
 
 struct Net { lists: [Vec<usize>; E], bad: usize, class: Vec<usize>, child: bool }
@@ -139,8 +141,8 @@ fn counted(n: &Net, s: &S, r: &Rules, z: u8, e: usize, inst: usize, look: bool) 
 }
 fn certified_d(n: &Net, s: &S, e: usize) -> bool { votes(n, s, e, |m| m.page[e].echo_d) >= n.quorum(e) }
 fn is_final(n: &Net, s: &S, r: &Rules, z: u8, e: usize) -> bool {
-    if !r.second_round { return (0..=e).any(|k| certified(n, s, r, z, e, k)); }
-    votes(n, s, e, |m| m.page[e].conf == z) >= n.quorum(e) && (!r.blind || !r.payee_looks || e == 0 || {
+    if !r.second_round && !r.blind { return (0..=e).any(|k| certified(n, s, r, z, e, k)); }
+    (if r.second_round { votes(n, s, e, |m| m.page[e].conf == z) >= n.quorum(e) } else { certified(n, s, r, z, e, e) }) && (!r.blind || !r.payee_looks || e == 0 || {
         // The payee knows the seal before this epoch, or only the one before that. In the second case
         // he needs the first count under both member lists.
         (e - 1..=e).any(|k| (0..k).all(|j| s.seal[j] != OPEN) && counted(n, s, r, z, e, k, true))
@@ -253,8 +255,8 @@ fn steps(n: &Net, s: &S, r: &Rules, out: &mut Vec<(String, S)>) {
                 if before == SX || before == SY { results.insert(before); continue; } // an older entry always stands
                 for lie in 0..4u8 {
                     if n.bad == 0 && lie > 0 { continue; }
-                    let x = cx || lie & 1 == 1 || before == OX || before == OXY;
-                    let y = cy || lie & 2 == 2 || before == OY || before == OXY;
+                    let x = cx || (r.hold_seen && sx) || lie & 1 == 1 || before == OX || before == OXY;
+                    let y = cy || (r.hold_seen && sy) || lie & 2 == 2 || before == OY || before == OXY;
                     // A proof can be shown only for what was really counted.
                     // It is checked with the seal before in hand; a proof from the epoch before may also arrive late,
                     // but only for a payment that the seal holds.
@@ -413,6 +415,11 @@ fn main() {
                     && everything(&format!("rule off, one member replaced: {what}"), &swap, r, 4_000_000) { println!("   >>> this rule was not shown to be needed"); }
             }
         }
+        "fast" => {
+            let cap = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(12_000_000);
+            everything("first count final, 4 members, 1 crooked, ALL RULES", &same(false), FAST, cap);
+            everything("first count final, one member replaced, ALL RULES", &swap, FAST, cap);
+        }
         "hunt" => {
             // One note, members replaced, random orders: how fast is a missing rule found?
             let sec = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(30);
@@ -422,6 +429,12 @@ fn main() {
                 ("rule off: two-list way past an old hold", Rules { first_hold: false, ..FINAL }),
                 ("rule off: the payee does not look into the seal", Rules { payee_looks: false, ..FINAL }),
                 ("rule off: two epochs open behind the current one", Rules { one_open: false, ..FINAL }),
+                ("FIRST COUNT FINAL, ALL RULES", FAST),
+                ("first count final, rule off: seen payments held", Rules { hold_seen: false, ..FAST }),
+                ("first count final, rule off: two-list way past an old hold", Rules { first_hold: false, ..FAST }),
+                ("first count final, rule off: the payee looks", Rules { payee_looks: false, ..FAST }),
+                ("first count final, rule off: books kept", Rules { keep_books: false, ..FAST }),
+                ("first count final, rule off: both lists", Rules { joint: false, ..FAST }),
             ] { walk(&format!("4 members, 1 crooked, one replaced per epoch, {what}"), &turn, r, sec); }
         }
         "big" => everything_big("4 members, 1 crooked, one replaced, ALL RULES", &swap, ALL, a.get(2).and_then(|x| x.parse().ok()).unwrap_or(40_000_000)),
@@ -436,6 +449,8 @@ fn main() {
             let moving = Net { lists: [vec![0, 1, 2, 3, 4], vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5, 0]], bad: 2, class: (0..6).collect(), child: true };
             walk("7 members, 2 crooked, one replaced in every epoch, payment on top", &moving, ALL, sec);
             // 3 of 7: two counts of 5 may share only crooked members. (3 of 8 stops payments but cannot double them: 6 + 6 - 8 = 4.)
+            walk("7 members, 2 crooked, first count final", &plain, FAST, sec);
+            walk("7 members, 2 crooked, one replaced in every epoch, first count final", &turn, FAST, sec);
             let over = Net { lists: [vec![0, 1, 2, 3], vec![0, 1, 2, 3], vec![0, 1, 2, 3]], bad: 3, class: vec![0; 4], child: false };
             walk("7 members, 3 crooked (over one third, must fail)", &over, ALL, sec);
         }
