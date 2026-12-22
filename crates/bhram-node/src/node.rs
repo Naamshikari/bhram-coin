@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::core::Core;
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
-use bhram_core::params::HEARTBEAT_MS;
+use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
 use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
@@ -313,6 +313,19 @@ async fn housekeeping(
             net.look_around();
         }
         drop(ledger);
+        if tick.is_multiple_of(30) {
+            let shared = shared.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                // Younger ones may still be needed as evidence.
+                let below = shared.ledger().oldest_evidence_height();
+                match shared.store.prune_commits(below, MAX_BLOCK_BYTES / 2) {
+                    Ok((0, _)) => {}
+                    Ok((n, bytes)) => tracing::info!(count = n, bytes, "old certificates dropped"),
+                    Err(e) => tracing::warn!(error = %e, "old certificates not dropped"),
+                }
+            })
+            .await;
+        }
         if keep > 0 && tick.is_multiple_of(30) {
             let shared = shared.clone();
             let _ = tokio::task::spawn_blocking(move || {

@@ -1,6 +1,6 @@
 //! Real links on localhost, honest and hostile.
 use bhram_net::{
-    Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Status,
+    Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Seed, Status,
     MAX_CONSENSUS, MAX_TX,
 };
 use iroh::endpoint::{presets, Connection};
