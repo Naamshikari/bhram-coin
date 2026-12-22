@@ -64,22 +64,22 @@ try {
   for (let i = 0; i < 20 && !(await page.locator("h1").count()); i++) await page.clock.runFor(50);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.clock.runFor(300);
-  await hold(2.6);
+  await hold(2.4);
   await press(nav("Send")); await hold(0.2);
   await paste(page.getByLabel("To", { exact: true }), OTHER); await hold(0.3);
   await press(page.getByLabel("Amount"), 0.4);
   for (const k of "40") { await page.keyboard.type(k); await hold(0.2); }
   await hold(0.4);
-  await press(button("Review"), 0.5); await hold(1.3);
-  await press(button("Send 40 BHRAM"), 0.6); await hold(3.9);
-  await press(button("Play slowly"), 0.6); await hold(7.4);
-  await press(nav("Offline"), 0.6); await hold(1.3);
+  await press(button("Review"), 0.5); await hold(1.1);
+  await press(button("Send 40 BHRAM"), 0.6); await hold(3.4);
+  await press(button("Play slowly"), 0.6); await hold(6.1);
+  await press(nav("Offline"), 0.5); await hold(1.1);
   await press(button("Give"), 0.5); await hold(0.4);
-  await paste(page.getByLabel("Their message"), letters("request")); await press(button("Continue"), 0.35); await hold(1.2);
+  await paste(page.getByLabel("Their message"), letters("request")); await press(button("Continue"), 0.35); await hold(0.9);
   await press(button("Same number, go on"), 0.4); await hold(0.3);
   await paste(page.getByLabel("Their message"), letters("answer")); await press(button("Continue"), 0.35); await hold(0.6);
-  await press(button("Hand it over"), 0.45); await hold(1.2);
-  await paste(page.getByLabel("Their message"), letters("receipt")); await press(button("Continue"), 0.35); await hold(1.8);
+  await press(button("Hand it over"), 0.45); await hold(1);
+  await paste(page.getByLabel("Their message"), letters("receipt")); await press(button("Continue"), 0.35); await hold(1.6);
 } finally {
   ff.stdin.end();
   await new Promise((r) => ff.once("close", r));

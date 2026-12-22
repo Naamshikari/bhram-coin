@@ -427,16 +427,17 @@ ul.notes{list-style:none;padding:0;display:grid;grid-template-columns:repeat(2,m
 .bill-words p.bad{color:var(--bad)}
 .cash.copied :is(.rule,.ink,.code){stroke:#d9655f}
 .cash .copy{border:1px solid #d9655f;transform:translate(9px,-9px);z-index:-3;opacity:.7}
-dialog:has(.handover){width:min(760px,calc(100vw - 32px))}
+/* It stays where it is while its steps differ in height. */
+dialog:has(.handover){width:min(760px,calc(100vw - 32px));margin-top:4vh}
 .handover{margin:2px 0 20px}
 .handover svg{display:block;width:100%;height:auto;overflow:visible}
 .handover .unknown{fill:#000;stroke:var(--shade);stroke-dasharray:3 6}
 .handover .spot:has(.seal) .unknown{stroke:none}
 .handover .arrive{animation:strike .5s var(--ease);transform-origin:78px 78px}
-.carry{transform:translate(70px,50px);transition:transform .8s cubic-bezier(.5,0,.2,1)}
-[data-stage=ready] .carry{transform:translate(118px,50px)}
+.carry{transform:translate(142px,50px);transition:transform .8s cubic-bezier(.5,0,.2,1)}
+[data-stage=ready] .carry{transform:translate(176px,50px)}
 [data-stage=crossing] .carry{transform:translate(232px,50px)}
-[data-stage=done] .carry{transform:translate(394px,50px)}
+[data-stage=done] .carry{transform:translate(396px,50px)}
 [data-stage=refused] .carry{opacity:.6}
 
 /* ---- the vault ---- */

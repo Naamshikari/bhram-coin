@@ -95,7 +95,9 @@ const network: unknown[] = [];
 const run = (): void => {
   // Begins just before the second block, so that one arrives while you look.
   const lead = Number(q.get("lead") ?? 5000), t0 = Date.now() - lead;
+  // Later in the recording computers were stopped on purpose; ?until=60000 shows that too.
   for (const x of NETWORK) {
+    if (x.ms > Number(q.get("until") ?? 20_000)) break;
     const pulse = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) };
     const go = (): void => {
       network.push(pulse); tell("pulse", pulse);

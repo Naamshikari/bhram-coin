@@ -20,7 +20,7 @@ export function handover(side: "give" | "receive", mine: string): { el: HTMLElem
   (side === "give" ? giver : taker).append(place(seal(mine), 0, 0, 2 * R, 2 * R));
   let known = "", drawn = "";
   const el = h("div", { class: "handover" }, s("svg", { viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" },
-    s("path", { class: "way", d: `M${2 * R + 14} ${Y}H${W - 2 * R - 14}` }), giver, taker, note));
+    s("path", { class: "way", d: `M${2 * R + 14} ${Y}H${W - 2 * R - 14}` }), note, giver, taker));
   el.dataset["stage"] = "start";
   return {
     el,

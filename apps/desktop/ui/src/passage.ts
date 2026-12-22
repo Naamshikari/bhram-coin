@@ -194,7 +194,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
   const startRun = (): void => { halt ??= ticker(40, run); run(); };
 
   function again(): void {
-    at = 0; speed = 0.350; handed = 0; el.classList.remove("everywhere"); el.classList.add("rewind");
+    at = 0; speed = 0.420; handed = 0; el.classList.remove("everywhere"); el.classList.add("rewind");
     peers.replaceChildren(); dark(); go("start"); show(slow, false); words();
     // One frame without transitions, so the note is back at once.
     void el.getBoundingClientRect(); el.classList.remove("rewind");
