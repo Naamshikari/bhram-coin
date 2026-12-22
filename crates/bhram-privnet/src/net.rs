@@ -2,7 +2,7 @@ use crate::carrier::{Carrier, Fault, Isolation, State};
 use crate::http::{self, Reply};
 use crate::route::{Route, Target};
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha3::{Digest, Sha3_256};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const MAX_ACCOUNTS: usize = 1024;
-const MAX_HELD: usize = 4096;
+const MAX_SENT: usize = 4096;
 const MAX_FILE: u64 = 1024 * 1024;
 const SUBMIT: &str = "/v1/tx";
 
@@ -25,93 +25,54 @@ pub struct Limits {
     pub dial: Duration,
     /// From connected until the whole answer is here.
     pub answer: Duration,
-    /// How often [`Privnet::pay`] sends the same bytes.
-    pub tries: u32,
-    /// Wait after the first try; doubles each time, plus a random part.
-    pub pause: Duration,
+    /// Wait before connecting again after a failure; doubles up to five
+    /// minutes.
+    pub again: Duration,
     pub max_answer: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             start: Duration::from_secs(180),
-            dial: Duration::from_secs(90),
-            answer: Duration::from_secs(120),
-            tries: 4,
-            pause: Duration::from_secs(2),
+            dial: Duration::from_secs(60),
+            answer: Duration::from_secs(60),
+            again: Duration::from_secs(5),
             max_answer: 24 * 1024 * 1024,
         }
     }
 }
 
-/// What the person said yes to when leaving Tor or Nym.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Consent {
-    No,
-    /// Use the normal route from now on. Payments already handed to Tor
-    /// or Nym still never go out the normal way.
-    NewPayments,
-    /// Those too.
-    WaitingPaymentsToo,
-}
-
+/// The list of payments sent privately cannot be read. Going on without
+/// it could let one of them out into the open, so nothing starts.
 #[derive(Debug, thiserror::Error)]
-pub enum SwitchError {
-    #[error("the normal route shows your internet address to the node; the person must agree first")]
-    NeedsConsent,
-    #[error("this version of the app has no {0} route")]
-    NotInThisBuild(Route),
-    #[error("the choice could not be saved: {0}")]
-    NotSaved(String),
-}
-/// The saved choice cannot be read. Assuming "normal" could expose
-/// someone who chose Tor, so nothing starts.
-#[derive(Debug, thiserror::Error)]
-#[error("the saved connection choice cannot be read: {0}")]
+#[error("the list of privately sent payments cannot be read: {0}")]
 pub struct OpenError(pub String);
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// The node decided; its answer says how.
-    Answered(Reply),
-    /// The node may have it. Pending, never failed: send the same bytes
-    /// again later.
-    Pending(Fault),
-    /// Certain that nothing was sent. Sending the same bytes later is
-    /// still the right thing.
-    NotSent(Fault),
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Saved {
-    route: Route,
-    /// Payments sent by Tor or Nym and not yet settled, newest last.
-    #[serde(default)]
-    held: VecDeque<(String, Route)>,
-}
+/// Payments given to Tor or Nym, newest last: SHA3-256 of the raw bytes in
+/// lower-case hex, and the route. `bhram` reads the file, and never sends
+/// one of these the normal way.
+type Sent = VecDeque<(String, Route)>;
 
 struct Inner {
-    carriers: Vec<Arc<dyn Carrier>>,
+    carrier: Arc<dyn Carrier>,
     nodes: Vec<Target>,
     limits: Limits,
     file: Option<PathBuf>,
-    saved: Mutex<Saved>,
+    sent: Mutex<Sent>,
     accounts: Mutex<HashMap<[u8; 32], Isolation>>,
     state: watch::Sender<State>,
     follow: Mutex<Option<JoinHandle<()>>>,
-    /// Starting and switching never overlap.
+    /// Starting and stopping never overlap.
     turn: tokio::sync::Mutex<()>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
-        if let Some(t) = lock(&self.follow).take() {
-            t.abort();
-        }
+        self.unfollow();
     }
 }
 
-/// The wallet's connection to the network. Cheap to clone.
+/// The wallet's connection to the network over one route. There is no
+/// other route in here that a request could take. Cheap to clone.
 #[derive(Clone)]
 pub struct Privnet(Arc<Inner>);
 
@@ -129,24 +90,28 @@ fn no_answer_in(d: Duration) -> String {
 }
 
 impl Privnet {
-    /// `file` keeps the chosen route. `carriers` are the routes this
-    /// build has; a node is used only on the route its address is for.
+    /// `file` keeps which payments were sent. Every node must have an
+    /// address on the carrier's route.
     pub fn open(
         file: Option<PathBuf>,
         nodes: Vec<Target>,
-        carriers: Vec<Arc<dyn Carrier>>,
+        carrier: Arc<dyn Carrier>,
         limits: Limits,
     ) -> Result<Self, OpenError> {
-        let saved = match &file {
+        let route = carrier.route();
+        if nodes.is_empty() || nodes.iter().any(|n| n.route() != route) {
+            return Err(OpenError(format!("give the {route} address of at least one node")));
+        }
+        let sent = match &file {
             Some(p) => load(p)?,
-            None => Saved::default(),
+            None => Sent::default(),
         };
         Ok(Self(Arc::new(Inner {
-            carriers,
+            carrier,
             nodes,
             limits,
             file,
-            saved: Mutex::new(saved),
+            sent: Mutex::new(sent),
             accounts: Mutex::default(),
             state: watch::Sender::new(State::Off),
             follow: Mutex::default(),
@@ -155,7 +120,7 @@ impl Privnet {
     }
 
     pub fn route(&self) -> Route {
-        lock(&self.0.saved).route
+        self.0.carrier.route()
     }
     pub fn state(&self) -> State {
         self.0.state.borrow().clone()
@@ -165,18 +130,12 @@ impl Privnet {
         self.0.state.subscribe()
     }
 
-    /// Connect the chosen route, or fail within [`Limits::start`]. A
-    /// failure changes nothing about which route is chosen.
+    /// Connect, or fail within [`Limits::start`].
     pub async fn start(&self) -> Result<(), Fault> {
         let _turn = self.0.turn.lock().await;
         let i = &self.0;
-        let route = self.route();
-        let Some(c) = i.carrier(route) else {
-            let why = format!("this version of the app has no {route} route");
-            i.state.send_replace(State::Failed(why.clone()));
-            return Err(Fault::NotSent(why));
-        };
-        i.follow(&c);
+        let c = &i.carrier;
+        i.follow();
         let r = match timeout(i.limits.start, c.start()).await {
             Ok(r) => r,
             Err(_) => {
@@ -185,7 +144,7 @@ impl Privnet {
                     State::Connecting { percent, what } => format!(" ({percent}%, {what})"),
                     _ => String::new(),
                 };
-                Err(Fault::NotSent(format!("{route} was not ready after {waited} s{doing}")))
+                Err(Fault::NotSent(format!("{} was not ready after {waited} s{doing}", c.route())))
             }
         };
         match &r {
@@ -199,42 +158,29 @@ impl Privnet {
         r
     }
 
-    /// Choose another route. The only way a route ever changes. Call
-    /// [`Privnet::start`] afterwards.
-    pub async fn switch(&self, to: Route, consent: Consent) -> Result<(), SwitchError> {
-        let _turn = self.0.turn.lock().await;
-        let i = &self.0;
-        let from = self.route();
-        if i.carrier(to).is_none() {
-            return Err(SwitchError::NotInThisBuild(to));
-        }
-        if from.hides_address() && !to.hides_address() && consent == Consent::No {
-            return Err(SwitchError::NeedsConsent);
-        }
-        i.save(|s| {
-            s.route = to;
-            if consent == Consent::WaitingPaymentsToo {
-                s.held.clear();
+    /// Keep the route up for as long as this runs. While it is down,
+    /// requests fail; that is all that happens.
+    pub async fn keep(&self) {
+        let mut pause = self.0.limits.again;
+        loop {
+            if self.start().await.is_ok() {
+                pause = self.0.limits.again;
+                let mut state = self.watch();
+                // The carrier reconnects by itself unless it says failed.
+                let over = |s: &State| matches!(s, State::Failed(_) | State::Off);
+                if state.wait_for(over).await.is_err() {
+                    return;
+                }
             }
-        })
-        .map_err(SwitchError::NotSaved)?;
-        if from != to {
-            i.unfollow();
-            i.state.send_replace(State::Off);
-            lock(&i.accounts).clear();
-            if let Some(c) = i.carrier(from) {
-                let _ = timeout(Duration::from_secs(5), c.stop()).await;
-            }
+            tokio::time::sleep(pause).await;
+            pause = pause.saturating_mul(2).min(Duration::from_secs(300));
         }
-        Ok(())
     }
 
     pub async fn stop(&self) {
         let _turn = self.0.turn.lock().await;
         self.0.unfollow();
-        if let Some(c) = self.0.carrier(self.route()) {
-            let _ = timeout(Duration::from_secs(5), c.stop()).await;
-        }
+        let _ = timeout(Duration::from_secs(5), self.0.carrier.stop()).await;
         self.0.state.send_replace(State::Off);
     }
 
@@ -259,66 +205,12 @@ impl Privnet {
     pub fn general(&self) -> Result<Session, Fault> {
         self.account("")
     }
-
-    /// Send one signed transaction, trying again with the identical
-    /// bytes on a new circuit until the node answers or the tries are
-    /// used up.
-    pub async fn pay(&self, raw: &[u8]) -> Outcome {
-        let body = Bytes::from(format!("{{\"raw\":\"{}\"}}", hex(raw)));
-        let mut last = Fault::NotSent("no try was allowed".into());
-        let mut maybe = false;
-        let mut pause = self.0.limits.pause;
-        for n in 0..self.0.limits.tries {
-            if n > 0 {
-                tokio::time::sleep(pause + jitter(pause)).await;
-                pause = pause.saturating_mul(2);
-            }
-            match self.0.submit(body.clone()).await {
-                Ok(r) if r.status == 200 || decided(r.status) => return Outcome::Answered(r),
-                Ok(r) => {
-                    maybe = true;
-                    last = Fault::NoAnswer(format!("the node is busy ({})", r.status));
-                }
-                Err(e @ Fault::NeedsConsent(_)) => {
-                    return if maybe { Outcome::Pending(e) } else { Outcome::NotSent(e) }
-                }
-                Err(e) => {
-                    maybe |= e.maybe_sent();
-                    last = e;
-                }
-            }
-        }
-        if maybe {
-            Outcome::Pending(last)
-        } else {
-            Outcome::NotSent(last)
-        }
-    }
-
-    /// The payment is final or refused: it needs no guarding any more.
-    pub fn settled(&self, raw: &[u8]) -> Result<(), String> {
-        let id = hex(&sha(hex(raw).as_bytes()));
-        if !lock(&self.0.saved).held.iter().any(|(h, _)| *h == id) {
-            return Ok(());
-        }
-        self.0.save(|s| s.held.retain(|(h, _)| *h != id))
-    }
 }
 
-/// Client errors are decisions, except "wait" and "too slow".
-fn decided(status: u16) -> bool {
-    (400..500).contains(&status) && status != 408 && status != 429
-}
-fn jitter(max: Duration) -> Duration {
-    let mut b = [0u8; 2];
-    let _ = getrandom::fill(&mut b);
-    max.mul_f32(f32::from(u16::from_le_bytes(b)) / f32::from(u16::MAX))
-}
-
-fn load(p: &std::path::Path) -> Result<Saved, OpenError> {
+fn load(p: &std::path::Path) -> Result<Sent, OpenError> {
     use std::io::Read;
     let f = match std::fs::File::open(p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sent::default()),
         r => r.map_err(|e| OpenError(e.to_string()))?,
     };
     let mut b = Vec::new();
@@ -327,30 +219,15 @@ fn load(p: &std::path::Path) -> Result<Saved, OpenError> {
 }
 
 impl Inner {
-    fn carrier(&self, r: Route) -> Option<Arc<dyn Carrier>> {
-        self.carriers.iter().find(|c| c.route() == r).cloned()
-    }
-    /// Write first, then believe it.
-    fn save(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
-        let mut s = lock(&self.saved);
-        let mut new = Saved { route: s.route, held: s.held.clone() };
-        change(&mut new);
-        if let Some(p) = &self.file {
-            let b = serde_json::to_vec(&new).map_err(|e| e.to_string())?;
-            crate::write_private(p, &b).map_err(|e| e.to_string())?;
-        }
-        *s = new;
-        Ok(())
-    }
     fn unfollow(&self) {
         if let Some(t) = lock(&self.follow).take() {
             t.abort();
         }
     }
     /// Show what the carrier reports.
-    fn follow(&self, c: &Arc<dyn Carrier>) {
+    fn follow(&self) {
         self.unfollow();
-        let (mut from, to) = (c.state(), self.state.clone());
+        let (mut from, to) = (self.carrier.state(), self.state.clone());
         let first = State::Connecting { percent: 0, what: "starting".into() };
         if *to.borrow() != State::Ready {
             to.send_replace(first);
@@ -362,68 +239,60 @@ impl Inner {
             }
         }));
     }
+    /// Written down before it is sent, so a crash cannot lose it.
+    fn note(&self, id: String) -> Result<(), String> {
+        let mut s = lock(&self.sent);
+        if s.iter().any(|(h, _)| *h == id) {
+            return Ok(());
+        }
+        let mut new = s.clone();
+        new.push_back((id, self.carrier.route()));
+        while new.len() > MAX_SENT {
+            new.pop_front();
+        }
+        if let Some(p) = &self.file {
+            let b = serde_json::to_vec(&new).map_err(|e| e.to_string())?;
+            crate::write_private(p, &b).map_err(|e| e.to_string())?;
+        }
+        *s = new;
+        Ok(())
+    }
 
+    /// Send one signed payment, on a circuit of its own.
     async fn submit(&self, body: Bytes) -> Result<Reply, Fault> {
         #[derive(Deserialize)]
         struct Raw {
             raw: String,
         }
         let raw = serde_json::from_slice::<Raw>(&body)
-            .map_err(|_| Fault::NotSent("that is not a payment".into()))?
-            .raw
-            .to_ascii_lowercase();
-        let id = hex(&sha(raw.as_bytes()));
-        let (route, held) = {
-            let s = lock(&self.saved);
-            (s.route, s.held.iter().find(|(h, _)| *h == id).map(|(_, r)| *r))
-        };
-        match (route.hides_address(), held) {
-            (false, Some(first)) => return Err(Fault::NeedsConsent(first)),
-            // Written down before it is sent, so a crash cannot lose it.
-            (true, None) => self
-                .save(|s| {
-                    s.held.push_back((id, route));
-                    while s.held.len() > MAX_HELD {
-                        s.held.pop_front();
-                    }
-                })
-                .map_err(|e| Fault::NotSent(format!("cannot save: {e}")))?,
-            _ => {}
-        }
-        self.ask(route, Isolation::fresh()?, SUBMIT, Some(body)).await
+            .ok()
+            .map(|r| r.raw.to_ascii_lowercase())
+            .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| Fault::NotSent("that is not a payment".into()))?;
+        self.ready()?;
+        self.note(hex(&sha(raw.as_bytes()))).map_err(|e| Fault::NotSent(format!("cannot save: {e}")))?;
+        self.ask(Isolation::fresh()?, SUBMIT, Some(body)).await
     }
 
-    /// `route` is what the caller checked against; if it changed since,
-    /// nothing is sent.
-    async fn ask(
-        &self,
-        route: Route,
-        apart: Isolation,
-        path: &str,
-        json: Option<Bytes>,
-    ) -> Result<Reply, Fault> {
-        let not = |m: String| Fault::NotSent(m);
+    fn ready(&self) -> Result<(), Fault> {
+        let route = self.carrier.route();
         let state = self.state.borrow().clone();
-        match state {
-            State::Ready => {}
-            State::Off => return Err(not(format!("{route} is not started"))),
-            State::Connecting { percent, .. } => {
-                return Err(not(format!("{route} is still connecting ({percent}%)")))
-            }
-            State::Failed(why) => return Err(not(why)),
-        }
-        if lock(&self.saved).route != route {
-            return Err(not("the route was just changed".into()));
-        }
-        let c = self.carrier(route).ok_or_else(|| not(format!("no {route} route")))?;
-        let nodes: Vec<&Target> = self.nodes.iter().filter(|t| t.route() == route).collect();
+        Err(Fault::NotSent(match state {
+            State::Ready => return Ok(()),
+            State::Off => format!("{route} is not started"),
+            State::Connecting { percent, .. } => format!("{route} is still connecting ({percent}%)"),
+            State::Failed(why) => why,
+        }))
+    }
+
+    async fn ask(&self, apart: Isolation, path: &str, json: Option<Bytes>) -> Result<Reply, Fault> {
+        self.ready()?;
+        let not = |m: String| Fault::NotSent(m);
         // The same node for the same circuit, and another one for others.
-        let n = u128::try_from(nodes.len()).unwrap_or(1).max(1);
+        let n = u128::try_from(self.nodes.len()).unwrap_or(1).max(1);
         let pick = usize::try_from(apart.0 % n).unwrap_or(0);
-        let node = nodes
-            .get(pick)
-            .ok_or_else(|| not(format!("no node address for the {route} route")))?;
-        let io = timeout(self.limits.dial, c.dial(node, apart))
+        let node = self.nodes.get(pick).ok_or_else(|| not("no node address".into()))?;
+        let io = timeout(self.limits.dial, self.carrier.dial(node, apart))
             .await
             .map_err(|_| not(format!("cannot reach the node: {}", no_answer_in(self.limits.dial))))??;
         timeout(self.limits.answer, http::ask(io, path, json, self.limits.max_answer))
@@ -447,16 +316,14 @@ impl Session {
         } else {
             self.apart
         };
-        let route = lock(&self.net.saved).route;
-        self.net.ask(route, apart, path, None).await
+        self.net.ask(apart, path, None).await
     }
     /// A payment is recognised by its path and goes on its own circuit.
-    pub async fn post(&self, path: &str, json: &str) -> Result<Reply, Fault> {
-        let body = Bytes::copy_from_slice(json.as_bytes());
+    pub async fn post(&self, path: &str, json: &[u8]) -> Result<Reply, Fault> {
+        let body = Bytes::copy_from_slice(json);
         if path == SUBMIT {
             return self.net.submit(body).await;
         }
-        let route = lock(&self.net.saved).route;
-        self.net.ask(route, self.apart, path, Some(body)).await
+        self.net.ask(self.apart, path, Some(body)).await
     }
 }

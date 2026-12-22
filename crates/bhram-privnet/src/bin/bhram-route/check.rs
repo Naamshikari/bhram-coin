@@ -1,13 +1,9 @@
-//! Try the private routes on the real networks: a small node and a wallet
-//! in one program, meeting only through Tor or Nym.
-//!
-//!     cargo run --release -p bhram-privnet --features host,tor,nym --bin bhram-route-check
-//!
-//! `tor` or `nym` after `--` tries one route. A node address after `--`
-//! asks that node for its status instead of a node made here.
+//! `bhram-route check`: try the private routes on the real networks, with
+//! a small node and a wallet in one program that meet only through Tor or
+//! Nym. With a node address, that node is asked for its status instead.
 use axum::extract::{ConnectInfo, Request};
 use bhram_privnet::host::{serve, Door, HostLimits};
-use bhram_privnet::{Carrier, Consent, Limits, Outcome, Privnet, Route, State, Target};
+use bhram_privnet::{Carrier, Limits, Privnet, Route, State, Target};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
@@ -33,8 +29,7 @@ fn host(door: impl Door) -> Seen {
 async fn wallet(c: Arc<dyn Carrier>, to: Target, seen: Option<Seen>, since: Instant) -> Result<(), Bad> {
     let route = c.route();
     let say = |s: String| println!("[{route} {:>4} s] {s}", since.elapsed().as_secs());
-    let w = Privnet::open(None, vec![to], vec![c], Limits::default())?;
-    w.switch(route, Consent::No).await?;
+    let w = Privnet::open(None, vec![to], c, Limits::default())?;
     let mut states = w.watch();
     let show = tokio::spawn(async move {
         while states.changed().await.is_ok() {
@@ -56,9 +51,10 @@ async fn wallet(c: Arc<dyn Carrier>, to: Target, seen: Option<Seen>, since: Inst
     };
     for n in 1..=2u8 {
         let at = Instant::now();
-        match w.pay(&[n; 6000]).await {
-            Outcome::Answered(r) if r.status == 200 => {}
-            other => return Err(format!("test payment {n}: {other:?}").into()),
+        let body = format!("{{\"raw\":\"{}\"}}", format!("{n:02x}").repeat(6000));
+        let r = w.general()?.post("/v1/tx", body.as_bytes()).await?;
+        if r.status != 200 {
+            return Err(format!("test payment {n}: answer {}", r.status).into());
         }
         say(format!("test payment {n} answered in {:.1} s", at.elapsed().as_secs_f32()));
     }
@@ -72,7 +68,6 @@ async fn wallet(c: Arc<dyn Carrier>, to: Target, seen: Option<Seen>, since: Inst
     Ok(())
 }
 
-#[cfg(feature = "tor")]
 async fn tor(to: Option<Target>) -> Result<(), Bad> {
     use bhram_privnet::tor::Tor;
     let since = Instant::now();
@@ -93,7 +88,6 @@ async fn tor(to: Option<Target>) -> Result<(), Bad> {
     wallet(c, to, Some(seen), since).await
 }
 
-#[cfg(feature = "nym")]
 async fn nym(to: Option<Target>) -> Result<(), Bad> {
     use bhram_privnet::nym::{open_door, Nym};
     let since = Instant::now();
@@ -107,10 +101,8 @@ async fn nym(to: Option<Target>) -> Result<(), Bad> {
     wallet(c, to, Some(host(door)), since).await
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let ask = std::env::args().nth(1);
-    let to = match ask.as_deref() {
+pub async fn run(ask: Option<&str>) -> ExitCode {
+    let to = match ask {
         None | Some("tor" | "nym") => None,
         Some(a) => match a.parse::<Target>() {
             Ok(t) => Some(t),
@@ -120,23 +112,17 @@ async fn main() -> ExitCode {
             }
         },
     };
-    let want = |r: Route| match (&to, ask.as_deref()) {
+    let want = |r: Route| match (&to, ask) {
         (Some(t), _) => t.route() == r,
         (None, Some(a)) => a == r.to_string(),
         (None, None) => true,
     };
     let mut results: Vec<(Route, Result<(), Bad>)> = vec![];
-    #[cfg(feature = "tor")]
     if want(Route::Tor) {
         results.push((Route::Tor, tor(to.clone()).await));
     }
-    #[cfg(feature = "nym")]
     if want(Route::Nym) {
         results.push((Route::Nym, nym(to.clone()).await));
-    }
-    if results.is_empty() {
-        eprintln!("nothing was tried: build with --features host,tor,nym");
-        return ExitCode::from(2);
     }
     println!();
     let mut good = true;

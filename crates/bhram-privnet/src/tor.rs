@@ -90,8 +90,18 @@ impl Tor {
         c.address_filter().allow_local_addrs(false).allow_onion_addrs(true);
         Ok(Self::with_config(c.build().map_err(|e| why(&e))?))
     }
-    /// For a test network of one's own.
-    pub fn with_config(config: TorClientConfig) -> Self {
+    /// For a test network of one's own: `network` is Arti's `tor_network`.
+    #[cfg(feature = "own-network")]
+    pub fn on_network(dir: &Path, network: &serde_json::Value) -> Result<Self, String> {
+        let c = serde_json::json!({
+            "tor_network": network,
+            "storage": { "state_dir": dir.join("state"), "cache_dir": dir.join("cache"),
+                         "permissions": { "dangerously_trust_everyone": true } },
+        });
+        let c: TorClientConfigBuilder = serde_json::from_value(c).map_err(|e| e.to_string())?;
+        Ok(Self::with_config(c.build().map_err(|e| why(&e))?))
+    }
+    fn with_config(config: TorClientConfig) -> Self {
         Self { config, state: watch::Sender::new(State::Off), live: Mutex::default() }
     }
 

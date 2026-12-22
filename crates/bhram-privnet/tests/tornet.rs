@@ -1,10 +1,9 @@
-//! Real Tor, small and private: three directory authorities and five more
-//! relays (the `tor` program) on this computer, with our own Tor inside
-//! the program as wallet and as node.
+//! `bhram-route` on a real Tor network of our own, as it is used: one
+//! beside a node, open for visitors, and one beside a wallet.
 //!
 //! The guard: all of it runs in a network of its own whose only interface
-//! is loopback, so nothing outside can be reached, and the kernel ends our
-//! process if it makes a UDP socket, which any name lookup or clock
+//! is loopback, so nothing outside can be reached, and the kernel ends a
+//! process that makes a UDP socket, which any name lookup or clock
 //! request would need.
 //!
 //! Needs Linux, `tor`, `tor-gencert`, `python3` and `unshare`. Takes
@@ -13,252 +12,133 @@
 #![allow(clippy::unwrap_used)]
 
 mod own_network;
+#[path = "own_network/tor.rs"]
+mod tor_network;
 
-use axum::extract::{ConnectInfo, Request, State as Keep};
-use bhram_privnet::host::{serve, HostLimits};
-use bhram_privnet::tor::Tor;
-use bhram_privnet::{Carrier, Consent, Direct, Isolation, Limits, Outcome, Privnet, Route, State, Target};
+use axum::extract::{Request, State as Keep};
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Write;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-const RELAYS: usize = 8;
-const AUTHORITIES: usize = 3;
-
-struct Net {
-    dir: PathBuf,
-    relays: Vec<Child>,
-}
-/// Not 127.x: Tor ignores `OutboundBindAddress` there, so all relays would
-/// seem to come from one address, and they close such connections.
-fn at(i: usize) -> String {
-    format!("10.{}.0.1", 10 + i)
-}
-fn word(file: PathBuf, n: usize) -> String {
-    std::fs::read_to_string(file).unwrap().split_whitespace().nth(n).unwrap().into()
-}
-impl Net {
-    fn start(dir: &Path) -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut v3 = vec![];
-        let mut known = vec![];
-        for i in 0..RELAYS {
-            let d = dir.join(i.to_string());
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d.join("keys")).unwrap();
-            if i < AUTHORITIES {
-                let mut c = Command::new("tor-gencert")
-                    .args(["--create-identity-key", "-m", "12", "--passphrase-fd", "0"])
-                    .args(["-a", &format!("{}:7000", at(i)), "-i", "authority_identity_key"])
-                    .args(["-s", "authority_signing_key", "-c", "authority_certificate"])
-                    .current_dir(d.join("keys"))
-                    .stdin(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                c.stdin.take().unwrap().write_all(b"x\n").unwrap();
-                assert!(c.wait().unwrap().success());
-                let cert = std::fs::read_to_string(d.join("keys/authority_certificate")).unwrap();
-                let id = cert.lines().find_map(|l| l.strip_prefix("fingerprint ")).unwrap();
-                v3.push(id.to_string());
-            }
-            let ok = Command::new("tor")
-                .args(["--list-fingerprint", "--ignore-missing-torrc", "-f", "/nonexistent"])
-                .args(["--ORPort", "1", "--Nickname", &format!("n{i}"), "--DataDirectory"])
-                .arg(&d)
-                .args(["--DirAuthority", &format!("x {}:1 {}", at(i), "F".repeat(40))])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .unwrap();
-            assert!(ok.success());
-            if i < AUTHORITIES {
-                let id = word(d.join("fingerprint"), 1);
-                let (a, v) = (at(i), &v3[i]);
-                known.push(format!("DirAuthority n{i} orport=5000 no-v2 v3ident={v} {a}:7000 {id}\n"));
-            }
-        }
-        let relays = (0..RELAYS).map(|i| {
-            let (d, a) = (dir.join(i.to_string()), at(i));
-            let dd = d.display();
-            let level = if std::env::var_os("BHRAM_TEST_LOG").is_some() { "info" } else { "notice" };
-            let mut c = format!(
-                "TestingTorNetwork 1\nDataDirectory {dd}\nNickname n{i}\nAddress {a}\n\
-                 ORPort {a}:5000\nOutboundBindAddress {a}\nSocksPort 0\nAssumeReachable 1\n\
-                 ExitRelay 1\nExitPolicy accept *:*\nExitPolicyRejectPrivate 0\n\
-                 ServerDNSResolvConfFile /dev/null\nServerDNSAllowBrokenConfig 1\n\
-                 ServerDNSDetectHijacking 0\nServerDNSTestAddresses\nLog {level} file {dd}/log\n\
-                 ContactInfo t@t.invalid\nShutdownWaitLength 0\nMaxMemInQueues 512 MB\nNumCPUs 1\n{}",
-                known.concat()
-            );
-            if i < AUTHORITIES {
-                c += &format!(
-                    "AuthoritativeDirectory 1\nV3AuthoritativeDirectory 1\nDirPort {a}:7000\n\
-                     V3AuthVotingInterval 20\nV3AuthVoteDelay 4\nV3AuthDistDelay 4\n\
-                     TestingV3AuthInitialVotingInterval 20\nTestingV3AuthInitialVoteDelay 4\n\
-                     TestingV3AuthInitialDistDelay 4\nTestingDirAuthVoteExit *\n\
-                     TestingDirAuthVoteHSDir *\nTestingDirAuthVoteGuard *\n\
-                     TestingMinExitFlagThreshold 0\nMinUptimeHidServDirectoryV2 0\n"
-                );
-            }
-            std::fs::write(d.join("torrc"), c).unwrap();
-            Command::new("tor").arg("-f").arg(d.join("torrc")).stdout(Stdio::null()).spawn().unwrap()
-        });
-        let net = Self { relays: relays.collect(), dir: dir.into() };
-        let since = Instant::now();
-        loop {
-            let last = dir.join(format!("{}/cached-microdesc-consensus", RELAYS - 1));
-            let c = std::fs::read_to_string(last).unwrap_or_default();
-            if c.lines().filter(|l| l.starts_with("s ") && l.contains(" HSDir ")).count() == RELAYS {
-                println!("own Tor network ready after {} s", since.elapsed().as_secs());
-                return net;
-            }
-            assert!(since.elapsed() < Duration::from_secs(150), "no consensus");
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    }
-    /// Arti, told to know this network and no other.
-    fn tor(&self, dir: &Path) -> Tor {
-        let id = |i: usize, f: &str| word(self.dir.join(format!("{i}/{f}")), 1);
-        let relays: Vec<_> = (0..RELAYS)
-            .map(|i| serde_json::json!({
-                "rsa_identity": id(i, "fingerprint"), "ed_identity": id(i, "fingerprint-ed25519"),
-                "orports": [format!("{}:5000", at(i))],
-            }))
-            .collect();
-        let v3: Vec<_> = (0..AUTHORITIES)
-            .map(|i| {
-                let c = self.dir.join(format!("{i}/keys/authority_certificate"));
-                let c = std::fs::read_to_string(c).unwrap();
-                c.lines().find_map(|l| l.strip_prefix("fingerprint ")).unwrap().to_string()
-            })
-            .collect();
-        let c = serde_json::json!({
-            "tor_network": { "fallback_caches": relays, "authorities": { "v3idents": v3 } },
-            "storage": { "state_dir": dir.join("state"), "cache_dir": dir.join("cache"),
-                         "permissions": { "dangerously_trust_everyone": true } },
-        });
-        let c: arti_client::config::TorClientConfigBuilder = serde_json::from_value(c).unwrap();
-        Tor::with_config(c.build().unwrap())
-    }
-}
-impl Drop for Net {
-    fn drop(&mut self) {
-        for r in &mut self.relays {
-            let _ = r.kill();
-            let _ = r.wait();
-        }
-    }
-}
+use tor_network::Net;
 
 type Log = Arc<Mutex<Vec<(String, String)>>>;
+/// The public side of a node.
 fn node(log: Log) -> axum::Router {
-    async fn note(Keep(log): Keep<Log>, who: ConnectInfo<SocketAddr>, req: Request) -> String {
+    async fn note(Keep(log): Keep<Log>, req: Request) -> String {
+        let circuit = req.headers()["x-bhram-circuit"].to_str().unwrap().to_string();
         let path = req.uri().path().to_string();
         let body = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap();
-        let what = format!("{path} {}", String::from_utf8_lossy(&body));
-        log.lock().unwrap().push((who.0.ip().to_string(), what));
+        log.lock().unwrap().push((circuit, format!("{path} {}", String::from_utf8_lossy(&body))));
         "x".repeat(200_000)
     }
     axum::Router::new().fallback(note).with_state(log)
 }
 
+struct Route(Child);
+impl Route {
+    fn start(dir: &Path, config: &Value) -> (Self, BufReader<std::process::ChildStdout>) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-route"))
+            .args(["run", "--dir"]).arg(dir).arg("--stop-with-stdin")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let out = BufReader::new(c.stdout.take().unwrap());
+        (Self(c), out)
+    }
+    /// It ends by itself when its input closes.
+    fn end(mut self) {
+        drop(self.0.stdin.take());
+        let since = Instant::now();
+        while self.0.try_wait().unwrap().is_none() {
+            assert!(since.elapsed() < Duration::from_secs(10), "it did not stop");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+impl Drop for Route {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn ask(at: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let mut s = TcpStream::connect(at).unwrap();
+    let (method, body) = (if body.is_some() { "POST" } else { "GET" }, body.unwrap_or_default());
+    write!(s, "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut r = String::new();
+    s.read_to_string(&mut r).unwrap();
+    (r[9..12].parse().unwrap(), r.split_once("\r\n\r\n").unwrap().1.to_string())
+}
+
 #[test]
-fn real_tor_on_a_network_of_our_own() {
+fn a_wallet_and_a_node_meet_through_real_tor_only() {
     if own_network::outside() {
         return;
     }
-    if let Ok(f) = std::env::var("BHRAM_TEST_LOG") {
-        tracing_subscriber::fmt().with_env_filter(f).with_writer(std::io::stderr).init();
-    }
-    let mut dir = tempfile::tempdir().unwrap();
-    dir.disable_cleanup(std::env::var_os("BHRAM_TEST_LOG").is_some());
+    let dir = tempfile::tempdir().unwrap();
     let mut net = Net::start(dir.path());
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     own_network::no_udp();
-    rt.block_on(run(&mut net, dir.path()));
-}
-
-async fn run(net: &mut Net, dir: &Path) {
     let since = Instant::now();
     let say = |s: &str| println!("{:>4} s  {s}", since.elapsed().as_secs());
-
-    // A node that also listens in the open: the bait for a fallback.
-    let bait = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let open_node: Target = bait.local_addr().unwrap().to_string().parse().unwrap();
-    let bitten = Arc::new(AtomicUsize::new(0));
-    let b = bitten.clone();
-    tokio::spawn(async move {
-        while bait.accept().await.is_ok() {
-            b.fetch_add(1, Ordering::SeqCst);
+    let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
+        while !ok() {
+            assert!(since.elapsed() < Duration::from_secs(240), "{what}");
+            std::thread::sleep(Duration::from_secs(1));
         }
-    });
+        say(what);
+    };
 
+    let rt = tokio::runtime::Runtime::new().unwrap();
     let log = Log::default();
-    let (onion, door) = net.tor(&dir.join("node")).host(80).await.unwrap();
-    assert_eq!(onion.route(), Route::Tor);
-    tokio::spawn(serve(door, node(log.clone()), HostLimits::default()));
+    let api = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let to = api.local_addr().unwrap();
+    let app = node(log.clone());
+    rt.spawn(async move { axum::serve(api, app).await });
 
-    let tor = Arc::new(net.tor(&dir.join("wallet")));
-    let limits = Limits { tries: 2, dial: Duration::from_secs(60), ..Limits::default() };
-    let w = Privnet::open(
-        Some(dir.join("route.json")),
-        vec![open_node, onion.clone()],
-        vec![Arc::new(Direct::default()), tor.clone()],
-        limits,
-    )
-    .unwrap();
-    w.switch(Route::Tor, Consent::No).await.unwrap();
-    assert!(w.general().unwrap().get("/v1/early").await.is_err());
-    let mut states = w.watch();
-    let seen = tokio::spawn(async move {
-        let mut all = vec![];
-        while states.changed().await.is_ok() {
-            let s = states.borrow_and_update().clone();
-            all.push(s.clone());
-            if s == State::Ready {
-                break;
-            }
-        }
-        all
+    let (beside_node, beside_wallet) = (dir.path().join("a"), dir.path().join("b"));
+    let host = json!({ "visitors": { "ways": ["tor"], "to": to }, "tor_network": net.known() });
+    let (door, _) = Route::start(&beside_node, &host);
+    let address = || std::fs::read_to_string(beside_node.join("tor-address")).unwrap_or_default();
+    until("the node has an onion address", &mut || address().ends_with(".onion"));
+    let onion = address();
+
+    let config = json!({ "ask": { "way": "tor", "nodes": [onion], "api": "127.0.0.1:0" }, "tor_network": net.known() });
+    let (wallet, mut said) = Route::start(&beside_wallet, &config);
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    let at = serde_json::from_str::<Value>(&line).unwrap()["api"].as_str().unwrap().to_string();
+    // Asked at once, it says so and sends nothing.
+    assert_eq!(ask(&at, "/v1/early", None).0, 503);
+    let shown = || serde_json::from_str::<Value>(&ask(&at, "/route", None).1).unwrap();
+    assert_eq!((&shown()["way"], &shown()["state"]), (&json!("tor"), &json!("connecting")));
+    until("the wallet is connected to Tor", &mut || shown()["state"] == "ready");
+    until("first answer through six relays", &mut || {
+        let (code, body) = ask(&at, "/v1/status", None);
+        if code != 200 { println!("         not yet: {body}"); }
+        code == 200 && body.len() == 200_000
     });
-    w.start().await.unwrap();
-    say("wallet connected to Tor");
-    let seen = seen.await.unwrap();
-    assert!(seen.iter().any(|s| matches!(s, State::Connecting { .. })), "{seen:?}");
 
-    // `TorDoor::reachable` cannot be used here: Arti says so only when the
-    // address is published for two days in turn, and the second needs the
-    // shared random values that a network this young does not have yet.
-    while let Err(e) = tor.dial(&onion, Isolation::fresh().unwrap()).await {
-        assert!(since.elapsed() < Duration::from_secs(150), "{e}");
-        println!("         not yet: {e}");
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    say("onion service found");
-
-    let r = w.general().unwrap().get("/v1/status").await.unwrap();
-    assert_eq!((r.status, r.body.len()), (200, 200_000));
-    say("first answer through six relays");
-    let (alice, bob) = (w.account("alice").unwrap(), w.account("bob").unwrap());
     for _ in 0..2 {
-        alice.get("/v1/alice").await.unwrap();
-        bob.get("/v1/bob").await.unwrap();
+        assert_eq!(ask(&at, "/v1/address/alice/notes", None).0, 200);
+        assert_eq!(ask(&at, "/v1/address/bob/notes", None).0, 200);
     }
     for n in 0..3u8 {
-        assert!(matches!(w.pay(&[n; 6000]).await, Outcome::Answered(r) if r.status == 200));
+        let pay = format!("{{\"raw\":\"{}\"}}", format!("{n:02x}").repeat(6000));
+        assert_eq!(ask(&at, "/v1/tx", Some(&pay)).0, 200);
         say("a payment, on a circuit of its own");
     }
     let mut by: HashMap<String, Vec<String>> = HashMap::new();
     for (circuit, what) in log.lock().unwrap().clone() {
-        assert!(!circuit.contains("127."), "the node saw an address");
+        assert!(circuit.starts_with("fd00:"), "the node saw {circuit}");
         by.entry(circuit).or_default().push(what);
     }
-    // general, alice twice, bob twice, three payments.
+    // Status, alice twice, bob twice, three payments.
     let mut sizes: Vec<_> = by.values().map(Vec::len).collect();
     sizes.sort();
     assert_eq!(sizes, [1, 1, 1, 1, 2, 2], "{:?}", by.keys());
@@ -266,22 +146,23 @@ async fn run(net: &mut Net, dir: &Path) {
         assert!(w.iter().all(|x| x == &w[0]), "two people on one circuit");
     }
 
-    // Tor goes away in the middle: no request finds another way out.
+    // The node's program starts again: the same address, found again.
+    door.end();
+    std::fs::remove_file(beside_node.join("tor-address")).unwrap();
+    let (door, _) = Route::start(&beside_node, &host);
+    until("the node is back", &mut || address().ends_with(".onion"));
+    assert_eq!(address(), onion);
+
+    // Tor goes away: a payment finds no other way out.
     for r in &mut net.relays {
         r.kill().unwrap();
         r.wait().unwrap();
     }
     let n = log.lock().unwrap().len();
-    let paid = tokio::time::timeout(Duration::from_secs(200), w.pay(b"after")).await.unwrap();
-    assert!(!matches!(paid, Outcome::Answered(_)), "{paid:?}");
-    say(&format!("without Tor: {paid:?}"));
-    assert_eq!((log.lock().unwrap().len(), bitten.load(Ordering::SeqCst)), (n, 0));
-    assert_eq!(w.route(), Route::Tor);
-
-    // The bait does work, so its silence above means something.
-    w.switch(Route::Normal, Consent::NewPayments).await.unwrap();
-    w.start().await.unwrap();
-    let ask = w.general().unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(2), ask.get("/v1/status")).await;
-    assert_eq!(bitten.load(Ordering::SeqCst), 1);
+    let (code, why) = ask(&at, "/v1/tx", Some("{\"raw\":\"ffff\"}"));
+    assert!(code == 503 || code == 504, "{code}");
+    say(&format!("without Tor: {why}"));
+    assert_eq!(log.lock().unwrap().len(), n);
+    wallet.end();
+    door.end();
 }

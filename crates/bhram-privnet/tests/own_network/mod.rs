@@ -11,17 +11,11 @@ pub fn outside() -> bool {
         guard();
         return false;
     }
-    // Loopback comes up, with the extra addresses 10.10.0.1 to 10.29.0.1.
-    let up = "import socket as s,fcntl,struct\n\
-              k=s.socket(s.AF_INET,s.SOCK_DGRAM)\n\
-              fcntl.ioctl(k,0x8914,struct.pack('16sh',b'lo',0x49))\n\
-              for i in range(10,30):\n \
-              fcntl.ioctl(k,0x8916,struct.pack('16sHH4s8x',b'lo:%d'%i,2,0,bytes([10,i,0,1])))";
-    let ok = Command::new("unshare")
-        .args(["--map-root-user", "--net", "sh", "-c", "python3 -c \"$UP\" && exec \"$0\" --nocapture"])
+    let enter = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/own_network/enter.sh");
+    let ok = Command::new("sh")
+        .arg(enter)
         .arg(std::env::current_exe().unwrap())
-        .env("UP", up)
-        .env("BHRAM_OWN_NETWORK", "1")
+        .arg("--nocapture")
         .status()
         .unwrap();
     assert!(ok.success(), "the test failed in its own network; see above");
@@ -34,7 +28,8 @@ fn guard() {
     let e = std::net::TcpStream::connect("1.1.1.1:443").unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::NetworkUnreachable);
 }
-/// From here on a UDP socket is the end of this process.
+/// From here on a UDP socket is the end of this process, or of one that
+/// it starts.
 pub fn no_udp() {
     use seccompiler::{
         SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,

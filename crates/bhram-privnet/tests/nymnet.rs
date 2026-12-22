@@ -9,12 +9,11 @@
 
 mod own_network;
 
-use axum::extract::{ConnectInfo, Request, State as Keep};
+use axum::extract::{Request, State as Keep};
 use bhram_privnet::host::{serve, Door, HostLimits, Visitor};
 use bhram_privnet::nym::{Maker, Nym, NymDoor};
-use bhram_privnet::{
-    Carrier, Consent, Direct, Fault, Later, Limits, Outcome, Privnet, Route, State, Target,
-};
+use bhram_privnet::front::{onward, CIRCUIT};
+use bhram_privnet::{Fault, Later, Limits, Privnet, Reply, State};
 use futures::StreamExt;
 use nym_client_core_gateways_storage::{GatewayDetails, GatewaysDetailsStore};
 use nym_sdk::mixnet::{ed25519, x25519, Ephemeral, MixnetClientBuilder, MixnetClientStorage};
@@ -223,8 +222,8 @@ impl Net {
 
 type Log = Arc<Mutex<Vec<String>>>;
 fn node(log: Log) -> axum::Router {
-    async fn note(Keep(log): Keep<Log>, who: ConnectInfo<SocketAddr>, req: Request) -> String {
-        assert!(!who.0.ip().is_loopback());
+    async fn note(Keep(log): Keep<Log>, req: Request) -> String {
+        assert!(req.headers()[CIRCUIT].to_str().unwrap().starts_with("fd00:"));
         let path = req.uri().path().to_string();
         let body = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap();
         log.lock().unwrap().push(format!("{path} {}", String::from_utf8_lossy(&body)));
@@ -243,35 +242,28 @@ fn real_nym_clients_on_a_mixnet_of_our_own() {
     rt.block_on(run());
 }
 
+async fn pay(w: &Privnet, raw: &str) -> Result<Reply, Fault> {
+    w.general().unwrap().post("/v1/tx", format!("{{\"raw\":\"{raw}\"}}").as_bytes()).await
+}
 async fn run() {
     let since = Instant::now();
     let say = |s: &str| println!("{:>5.1} s  {s}", since.elapsed().as_secs_f32());
-    let bait = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let open_node: Target = bait.local_addr().unwrap().to_string().parse().unwrap();
-    let bitten = Arc::new(AtomicUsize::new(0));
-    let b = bitten.clone();
-    tokio::spawn(async move {
-        while bait.accept().await.is_ok() {
-            b.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-
     let net = Net::start().await;
     let (address, door) = NymDoor::with_maker(net.maker()).await.unwrap();
     let log = Log::default();
-    tokio::spawn(serve(door, node(log.clone()), HostLimits::default()));
+    let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = api.local_addr().unwrap();
+    let app = node(log.clone());
+    tokio::spawn(async move { axum::serve(api, app).await });
+    tokio::spawn(serve(door, onward(to), HostLimits::default()));
     say("the node is on the mixnet");
 
-    let nym: Arc<dyn Carrier> = Arc::new(Nym::with_maker(net.maker()));
     let limits = Limits {
-        tries: 2,
         dial: Duration::from_secs(20),
         answer: Duration::from_secs(60),
         ..Limits::default()
     };
-    let carriers = vec![Arc::new(Direct::default()) as Arc<dyn Carrier>, nym];
-    let w = Privnet::open(None, vec![open_node, address], carriers, limits).unwrap();
-    w.switch(Route::Nym, Consent::No).await.unwrap();
+    let w = Privnet::open(None, vec![address], Arc::new(Nym::with_maker(net.maker())), limits).unwrap();
     assert!(w.general().unwrap().get("/v1/early").await.is_err());
     assert_eq!(net.made.load(Ordering::SeqCst), 1);
     w.start().await.unwrap();
@@ -296,8 +288,7 @@ async fn run() {
     w.general().unwrap().get("/v1/status").await.unwrap();
     assert_eq!(settled(&net).await, before);
     for n in 0..2u8 {
-        let paid = w.pay(&[n; 6000]).await;
-        assert!(matches!(&paid, Outcome::Answered(r) if r.status == 200), "{paid:?}");
+        assert_eq!(pay(&w, &format!("{n:02x}").repeat(6000)).await.unwrap().status, 200);
         assert_eq!(settled(&net).await, before + 1 + usize::from(n));
         say("a payment, from an identity of its own");
     }
@@ -307,14 +298,14 @@ async fn run() {
 
     // The mixnet goes away: nothing finds another way out.
     net.up.store(false, Ordering::SeqCst);
-    let paid = w.pay(b"after").await;
-    assert!(matches!(paid, Outcome::NotSent(_)), "{paid:?}");
-    say(&format!("without Nym: {paid:?}"));
-    assert_eq!((log.lock().unwrap().len(), bitten.load(Ordering::SeqCst)), (5, 0));
+    let e = pay(&w, "ffff").await.unwrap_err();
+    assert!(!e.maybe_sent(), "{e}");
+    say(&format!("without Nym: {e}"));
+    assert_eq!(log.lock().unwrap().len(), 5);
 
     // Stopping ends the cover traffic too.
     net.up.store(true, Ordering::SeqCst);
     w.stop().await;
     assert_eq!(w.state(), State::Off);
-    assert!(matches!(w.pay(b"off").await, Outcome::NotSent(_)));
+    assert!(matches!(pay(&w, "0ff0").await, Err(Fault::NotSent(_))));
 }

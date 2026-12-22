@@ -41,9 +41,6 @@ pub enum Fault {
     /// The node may or may not have it.
     #[error("no answer: {0}")]
     NoAnswer(String),
-    /// Sending this payment here would undo the privacy it was given.
-    #[error("this payment was first sent by {0}; sending it another way needs your consent")]
-    NeedsConsent(Route),
 }
 impl Fault {
     pub fn maybe_sent(&self) -> bool {

@@ -23,7 +23,7 @@ debug = 0
 opt-level = 1
 
 [features]
-default = []
+default = ["host", "tor", "nym"]
 # Tor inside the program (Arti). About 250 more crates.
 tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-proto", "dep:futures", "dep:rustls", "dep:safelog"]
 # The Nym mixnet inside the program. About 400 more crates.
@@ -31,12 +31,15 @@ nym = ["dep:nym-sdk", "dep:nym-client-core", "dep:nym-client-core-gateways-stora
 # Only for tests/nymnet.rs: the parts of a mixnet of our own.
 own-mixnet = ["host", "nym", "dep:futures", "dep:nym-mixnet-client", "dep:nym-sphinx-forwarding", "dep:nym-sphinx-framing", "dep:nym-topology"]
 # For nodes: answer visitors that come through Tor or Nym.
-host = ["dep:axum", "dep:tower-service", "hyper/server", "tokio/rt-multi-thread"]
+host = ["dep:axum", "dep:tower-service", "dep:tracing-subscriber", "hyper/server", "tokio/rt-multi-thread", "tokio/signal"]
+# Only for tests: a Tor network of our own in place of the real one. Never
+# in a build for people.
+own-network = ["tor"]
 
 [dependencies]
 arti-client = { version = "=0.49.0", default-features = false, features = ["compression", "onion-service-client", "onion-service-service", "rustls", "static-sqlite", "tokio", "vanguards"], optional = true }
 async-trait = { version = "0.1", optional = true }
-axum = { version = "0.8", default-features = false, features = ["tokio"], optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 bytes = "1"
 futures = { version = "0.3", optional = true }
 getrandom = "0.3"
@@ -67,11 +70,10 @@ tor-proto = { version = "=0.49.0", optional = true }
 tor-rtcompat = { version = "=0.49.0", default-features = false, features = ["rustls", "tokio"], optional = true }
 tower-service = { version = "0.3", optional = true }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["json"] }
 tempfile = "3"
-tracing-subscriber = "0.3"
 tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -83,12 +85,16 @@ required-features = ["host"]
 
 [[test]]
 name = "tornet"
-required-features = ["host", "tor"]
+required-features = ["host", "nym", "own-network"]
 
 [[test]]
 name = "nymnet"
 required-features = ["own-mixnet"]
 
+[[example]]
+name = "own-tor"
+required-features = ["own-network"]
+
 [[bin]]
-name = "bhram-route-check"
-required-features = ["host"]
+name = "bhram-route"
+required-features = ["host", "tor", "nym"]

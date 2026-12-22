@@ -11,8 +11,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use bhram_privnet::host::{serve, Door, HostLimits, Visitor};
 use bhram_privnet::{
-    Carrier, Consent, Direct, Fault, Isolation, Later, Limits, Outcome, Privnet, Route, State,
-    Stream, SwitchError, Target,
+    Carrier, Fault, Isolation, Later, Limits, OpenError, Privnet, Reply, Route, State, Stream, Target,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,126 +214,106 @@ fn node(log: Log) -> axum::Router {
 
 struct World {
     net: Privnet,
-    tor: Arc<Fake>,
-    nym: Arc<Fake>,
+    way: Arc<Fake>,
     log: Log,
     dir: tempfile::TempDir,
 }
-fn onion() -> String {
-    format!("{}.onion", "b".repeat(56))
-}
-fn mixed() -> String {
+fn at(route: Route) -> String {
     let k = "F".repeat(43);
-    format!("{k}.{k}@{k}")
+    if route == Route::Tor { format!("{}.onion", "b".repeat(56)) } else { format!("{k}.{k}@{k}") }
 }
 fn quick() -> Limits {
     Limits {
         start: Duration::from_millis(300),
         dial: Duration::from_millis(300),
         answer: Duration::from_millis(400),
-        tries: 3,
-        pause: Duration::from_millis(5),
+        again: Duration::from_millis(20),
         max_answer: 10_000,
     }
 }
-fn world() -> World {
-    seal();
-    let (tor, nym) = (Fake::new(Route::Tor), Fake::new(Route::Nym));
-    let log = Log::default();
-    for (f, a) in [(&tor, onion()), (&nym, mixed())] {
-        let (tx, rx) = mpsc::channel(8);
-        f.doors.lock().unwrap().insert(a, tx);
-        tokio::spawn(serve(FakeDoor(rx), node(log.clone()), HostLimits::default()));
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let net = open(&dir, &tor, &nym);
-    World { net, tor, nym, log, dir }
-}
-fn open(dir: &tempfile::TempDir, tor: &Arc<Fake>, nym: &Arc<Fake>) -> Privnet {
-    let nodes = [onion(), mixed(), "127.0.0.1:9".into()];
-    Privnet::open(
-        Some(dir.path().join("route.json")),
-        nodes.iter().map(|s| s.parse().unwrap()).collect(),
-        vec![Arc::new(Direct::default()), tor.clone(), nym.clone()],
-        quick(),
-    )
-    .unwrap()
+fn open(dir: &tempfile::TempDir, way: &Arc<Fake>) -> Result<Privnet, OpenError> {
+    let node = at(way.route).parse().unwrap();
+    Privnet::open(Some(dir.path().join("sent.json")), vec![node], way.clone(), quick())
 }
 impl World {
+    fn off(route: Route) -> Self {
+        seal();
+        let way = Fake::new(route);
+        let log = Log::default();
+        let (tx, rx) = mpsc::channel(8);
+        way.doors.lock().unwrap().insert(at(route), tx);
+        tokio::spawn(serve(FakeDoor(rx), node(log.clone()), HostLimits::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let net = open(&dir, &way).unwrap();
+        World { net, way, log, dir }
+    }
     async fn on(route: Route) -> Self {
-        let w = world();
-        w.net.switch(route, Consent::No).await.unwrap();
+        let w = Self::off(route);
         w.net.start().await.unwrap();
         w
     }
     fn seen(&self) -> Vec<Seen> {
         self.log.lock().unwrap().clone()
     }
+    async fn pay(&self, raw: &str) -> Result<Reply, Fault> {
+        self.net.general().unwrap().post("/v1/tx", format!("{{\"raw\":\"{raw}\"}}").as_bytes()).await
+    }
+}
+fn not_sent<T>(r: Result<T, Fault>) -> bool {
+    matches!(r, Err(Fault::NotSent(_)))
 }
 
 #[tokio::test]
 async fn everything_works_with_the_real_network_sealed_off() {
-    for (route, other) in [(Route::Tor, Route::Nym), (Route::Nym, Route::Tor)] {
+    for route in [Route::Tor, Route::Nym] {
         let w = World::on(route).await;
         assert_eq!(w.net.state(), State::Ready);
         let r = w.net.general().unwrap().get("/v1/status").await.unwrap();
         assert_eq!((r.status, r.body), (200, br#"{"path":"/v1/status"}"#.to_vec()));
-        assert!(matches!(w.net.pay(&[7; 5000]).await, Outcome::Answered(r) if r.status == 200));
-        let used = |r| if r == Route::Tor { w.tor.dials() } else { w.nym.dials() };
-        assert_eq!((used(route), used(other)), (2, 0));
+        assert_eq!(w.pay(&"07".repeat(5000)).await.unwrap().status, 200);
+        assert_eq!(w.way.dials(), 2);
     }
 }
 
 #[tokio::test]
-async fn the_normal_route_is_the_only_one_that_touches_a_socket() {
-    let w = world();
-    assert_eq!(w.net.route(), Route::Normal);
-    w.net.start().await.unwrap();
-    // The seal is what stops it: this route really does open a socket.
-    let e = w.net.general().unwrap().get("/v1/status").await.unwrap_err();
-    assert!(e.to_string().contains("not permitted"), "{e}");
-    assert_eq!(w.tor.dials() + w.nym.dials(), 0);
-}
-
-#[tokio::test]
-async fn a_failed_route_never_becomes_another_one() {
+async fn a_failed_route_sends_nothing_and_recovers_by_itself() {
     for route in [Route::Tor, Route::Nym] {
         for mood in [Mood::Refuses, Mood::Stuck] {
-            let w = world();
-            let (mine, other) =
-                if route == Route::Tor { (&w.tor, &w.nym) } else { (&w.nym, &w.tor) };
-            w.net.switch(route, Consent::No).await.unwrap();
-            mine.mood(mood);
+            let w = World::off(route);
+            w.way.mood(mood);
             let e = w.net.start().await.unwrap_err();
             assert!(!e.maybe_sent());
             assert!(matches!(w.net.state(), State::Failed(_)), "{:?}", w.net.state());
-            let e = w.net.general().unwrap().get("/v1/status").await.unwrap_err();
-            assert!(matches!(e, Fault::NotSent(_)));
-            // A normal try would say "not permitted" here.
-            assert!(!e.to_string().contains("not permitted"), "{e}");
-            assert!(matches!(w.net.pay(b"money").await, Outcome::NotSent(_)));
-            assert_eq!((w.net.route(), other.dials(), w.seen().len()), (route, 0, 0));
-            // It can recover on the same route.
-            mine.mood(Mood::Good);
-            w.net.start().await.unwrap();
-            assert!(matches!(w.net.pay(b"money").await, Outcome::Answered(_)));
+            assert!(not_sent(w.net.general().unwrap().get("/v1/status").await));
+            assert!(not_sent(w.pay("aa").await));
+            assert_eq!((w.way.dials(), w.seen().len()), (0, 0));
+            let (net, mut state) = (w.net.clone(), w.net.watch());
+            let keeping = tokio::spawn(async move { net.keep().await });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            w.way.mood(Mood::Good);
+            state.wait_for(|s| *s == State::Ready).await.unwrap();
+            assert_eq!(w.pay("aa").await.unwrap().status, 200);
+            // Lost again, and back again.
+            w.way.state.send_replace(State::Failed("network gone".into()));
+            state.wait_for(|s| matches!(s, State::Failed(_))).await.unwrap();
+            assert!(not_sent(w.pay("bb").await));
+            state.wait_for(|s| *s == State::Ready).await.unwrap();
+            keeping.abort();
         }
         let w = World::on(route).await;
-        let mine = if route == Route::Tor { &w.tor } else { &w.nym };
-        mine.mood(Mood::Unreachable);
-        assert!(matches!(w.net.pay(b"money").await, Outcome::NotSent(_)));
-        assert_eq!((mine.dials(), w.tor.dials() + w.nym.dials()), (3, 3));
+        w.way.mood(Mood::Unreachable);
+        assert!(not_sent(w.pay("aa").await));
+        assert_eq!((w.way.dials(), w.seen().len()), (1, 0));
     }
 }
 
 #[tokio::test]
 async fn nothing_is_sent_before_the_route_is_ready() {
-    let w = world();
-    w.net.switch(Route::Tor, Consent::No).await.unwrap();
+    let w = World::off(Route::Tor);
     assert_eq!(w.net.state(), State::Off);
     let ask = w.net.general().unwrap();
-    assert!(matches!(ask.get("/v1/status").await, Err(Fault::NotSent(_))));
-    w.tor.mood(Mood::Stuck);
+    assert!(not_sent(ask.get("/v1/status").await));
+    w.way.mood(Mood::Stuck);
     let net = w.net.clone();
     let starting = tokio::spawn(async move { net.start().await });
     let mut state = w.net.watch();
@@ -343,17 +322,7 @@ async fn nothing_is_sent_before_the_route_is_ready() {
     let e = ask.get("/v1/status").await.unwrap_err();
     assert!(e.to_string().contains("50%"), "{e}");
     starting.await.unwrap().unwrap_err();
-    assert_eq!(w.tor.dials(), 0);
-}
-
-#[tokio::test]
-async fn a_lost_route_is_shown_and_stops_requests() {
-    let w = World::on(Route::Tor).await;
-    w.tor.state.send_replace(State::Failed("network gone".into()));
-    let mut state = w.net.watch();
-    state.wait_for(|s| matches!(s, State::Failed(_))).await.unwrap();
-    assert!(matches!(w.net.pay(b"x").await, Outcome::NotSent(_)));
-    assert_eq!(w.tor.dials(), 0);
+    assert_eq!(w.way.dials(), 0);
 }
 
 #[tokio::test]
@@ -367,10 +336,10 @@ async fn payments_and_accounts_do_not_share_circuits() {
             w.net.general().unwrap().get("/v1/status").await.unwrap();
         }
         w.net.account("alice").unwrap().get("/v1/address/a/history").await.unwrap();
-        for n in 0..5u8 {
-            w.net.pay(&[n]).await;
+        // The same payment twice as well: the second is a new visitor.
+        for raw in ["00", "01", "02", "03", "03", "ff"] {
+            w.pay(raw).await.unwrap();
         }
-        alice.post("/v1/tx", r#"{"raw":"ff"}"#).await.unwrap();
         for _ in 0..2 {
             alice.get("/v1/tx/aa").await.unwrap();
         }
@@ -387,16 +356,6 @@ async fn payments_and_accounts_do_not_share_circuits() {
             whose.dedup();
             assert_eq!(whose.len(), 1, "mixed circuit: {paths:?}");
         }
-        // Coming back later is a new visitor.
-        let before = w.net.account("alice").unwrap();
-        w.net.switch(Route::Normal, Consent::NewPayments).await.unwrap();
-        w.net.switch(route, Consent::No).await.unwrap();
-        w.net.start().await.unwrap();
-        let after = w.net.account("alice").unwrap();
-        before.get("/v1/before").await.unwrap();
-        after.get("/v1/after").await.unwrap();
-        let s = w.seen();
-        assert_ne!(s[s.len() - 1].circuit, s[s.len() - 2].circuit);
     }
 }
 
@@ -404,24 +363,23 @@ async fn payments_and_accounts_do_not_share_circuits() {
 async fn a_request_says_nothing_about_the_sender() {
     let w = World::on(Route::Tor).await;
     w.net.general().unwrap().get("/v1/status").await.unwrap();
-    w.net.pay(b"x").await;
+    w.pay("78").await.unwrap();
     let s = w.seen();
     assert_eq!(s[0].headers, ["connection: close", "host: localhost"]);
     let sent = ["connection: close", "content-length: 12", "content-type: application/json", "host: localhost"];
-    assert_eq!(s[1].headers, sent);
+    assert_eq!((&s[1].headers[..], &s[1].body[..]), (&sent.map(String::from)[..], &br#"{"raw":"78"}"#[..]));
     // Neither a header nor another host can be slipped into a path.
     for p in ["/a b", "/a\r\nx: y", "http://evil/", "//é", "", "/a#b", "/@"] {
-        let r = w.net.general().unwrap().get(p).await;
-        assert!(matches!(r, Err(Fault::NotSent(_))), "{p:?}");
+        assert!(not_sent(w.net.general().unwrap().get(p).await), "{p:?}");
     }
     assert_eq!(w.seen().len(), 2);
 }
 
 #[tokio::test]
 async fn a_nodes_answer_does_not_show_its_clock() {
-    let w = world();
-    let to: Target = onion().parse().unwrap();
-    let mut io = w.tor.dial(&to, Isolation::fresh().unwrap()).await.unwrap();
+    let w = World::off(Route::Tor);
+    let to: Target = at(Route::Tor).parse().unwrap();
+    let mut io = w.way.dial(&to, Isolation::fresh().unwrap()).await.unwrap();
     io.write_all(b"GET /v1/status HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     let mut all = String::new();
     io.read_to_string(&mut all).await.unwrap();
@@ -430,103 +388,63 @@ async fn a_nodes_answer_does_not_show_its_clock() {
 }
 
 #[tokio::test]
-async fn a_lost_answer_is_retried_with_the_same_bytes_on_a_new_circuit() {
+async fn no_answer_is_never_called_not_sent() {
     let w = World::on(Route::Tor).await;
-    w.tor.mood(Mood::LosesAnswers(2));
-    assert!(matches!(w.net.pay(b"\x00\xffpay").await, Outcome::Answered(_)));
-    let s = w.seen();
-    assert_eq!(s.len(), 3);
-    assert!(s.iter().all(|x| x.body == br#"{"raw":"00ff706179"}"#));
-    assert!(s[0].circuit != s[1].circuit && s[1].circuit != s[2].circuit);
-    // All answers lost: pending, not failed.
-    w.tor.mood(Mood::LosesAnswers(9));
-    assert!(matches!(w.net.pay(b"b").await, Outcome::Pending(Fault::NoAnswer(_))));
-    // A silent node cannot hold the wallet, and is not a "no".
-    w.tor.mood(Mood::Silent);
-    assert!(matches!(w.net.pay(b"c").await, Outcome::Pending(Fault::NoAnswer(_))));
-    // Lost first, unreachable later: still pending.
-    w.tor.mood(Mood::LosesAnswers(1));
-    let net = w.net.clone();
-    let paying = tokio::spawn(async move { net.pay(b"d").await });
-    while w.seen().len() < 7 {
-        tokio::task::yield_now().await;
+    for mood in [Mood::LosesAnswers(1), Mood::Silent] {
+        w.way.mood(mood);
+        assert!(matches!(w.pay("aa").await, Err(Fault::NoAnswer(_))), "{mood:?}");
     }
-    w.tor.mood(Mood::Unreachable);
-    assert!(matches!(paying.await.unwrap(), Outcome::Pending(_)));
 }
 
+/// `bhram` reads this list, and keeps these payments off the normal way.
 #[tokio::test]
-async fn a_private_payment_is_not_repeated_in_the_open() {
+async fn a_private_payment_is_written_down_before_it_is_sent() {
     let w = World::on(Route::Tor).await;
-    w.tor.mood(Mood::Silent);
-    assert!(matches!(w.net.pay(b"\xabsecret").await, Outcome::Pending(_)));
-    let no = w.net.switch(Route::Normal, Consent::No).await;
-    assert!(matches!(no, Err(SwitchError::NeedsConsent)));
-    assert_eq!(w.net.route(), Route::Tor);
+    let list = || -> Vec<(String, String)> {
+        serde_json::from_slice(&std::fs::read(w.dir.path().join("sent.json")).unwrap()).unwrap()
+    };
+    w.way.mood(Mood::Silent);
+    assert!(w.pay("AB736563726574").await.is_err());
+    // SHA3-256 of the lower-case text, worked out with Python's hashlib.
+    let id = "2f8f2668ebdeb164505b29a74354af2641731d30519ac2b4faae6ef550b85c09";
+    assert_eq!(list(), [(id.into(), "tor".into())]);
+    // Again, after a restart: once is enough.
+    let net = open(&w.dir, &w.way).unwrap();
+    net.start().await.unwrap();
+    let _ = net.general().unwrap().post("/v1/tx", br#"{"raw":"ab736563726574"}"#).await;
+    assert_eq!(list().len(), 1);
 
-    w.net.switch(Route::Normal, Consent::NewPayments).await.unwrap();
-    // Also after a restart, and also through the wallet's own call.
-    let net = open(&w.dir, &w.tor, &w.nym);
-    assert_eq!(net.route(), Route::Normal);
-    net.start().await.unwrap();
-    let held = Outcome::NotSent(Fault::NeedsConsent(Route::Tor));
-    assert_eq!(net.pay(b"\xabsecret").await, held);
-    let e = net.general().unwrap().post("/v1/tx", r#"{"raw":"AB736563726574"}"#).await;
-    assert_eq!(e, Err(Fault::NeedsConsent(Route::Tor)));
-    // A new payment may go, as agreed. (The seal is what stops it.)
-    let Outcome::NotSent(e) = net.pay(b"new").await else { panic!() };
-    assert!(e.to_string().contains("not permitted"));
-
-    // The other private route may take it.
-    net.switch(Route::Nym, Consent::No).await.unwrap();
-    net.start().await.unwrap();
-    assert!(matches!(net.pay(b"\xabsecret").await, Outcome::Answered(_)));
-    // Settled, or agreed to: not guarded any more.
-    net.settled(b"\xabsecret").unwrap();
-    net.switch(Route::Normal, Consent::NewPayments).await.unwrap();
-    net.start().await.unwrap();
-    let Outcome::NotSent(e) = net.pay(b"\xabsecret").await else { panic!() };
-    assert!(e.to_string().contains("not permitted"));
+    // What cannot be written down is not sent. (A folder in the way stops
+    // even an administrator.)
+    w.way.mood(Mood::Good);
+    let dials = w.way.dials();
+    std::fs::create_dir(w.dir.path().join("sent.new")).unwrap();
+    assert!(not_sent(w.pay("bb").await));
+    // Nor is what is not a payment.
+    for bad in ["", "xy"] {
+        assert!(not_sent(w.pay(bad).await));
+    }
+    assert_eq!(w.way.dials(), dials);
 }
 
 #[tokio::test]
-async fn an_unreadable_choice_is_not_taken_for_normal() {
-    let w = World::on(Route::Tor).await;
-    let file = w.dir.path().join("route.json");
-    assert_eq!(open(&w.dir, &w.tor, &w.nym).route(), Route::Tor);
-    std::fs::write(&file, b"{\"route\":\"to").unwrap();
-    let r = Privnet::open(Some(file.clone()), vec![], vec![], quick());
-    assert!(r.is_err());
-    // A choice this build cannot follow fails; it does not turn normal.
-    std::fs::write(&file, b"{\"route\":\"nym\"}").unwrap();
-    let net = Privnet::open(Some(file), vec![], vec![Arc::new(Direct::default())], quick()).unwrap();
-    assert!(net.start().await.unwrap_err().to_string().contains("no nym route"));
-    assert!(matches!(net.pay(b"x").await, Outcome::NotSent(_)));
-    let no = net.switch(Route::Tor, Consent::No).await;
-    assert!(matches!(no, Err(SwitchError::NotInThisBuild(Route::Tor))));
+async fn an_unreadable_list_or_a_wrong_address_stops_the_start() {
+    let w = World::off(Route::Tor);
+    std::fs::write(w.dir.path().join("sent.json"), b"[[\"aa\",\"to").unwrap();
+    assert!(open(&w.dir, &w.way).is_err());
+    for nodes in [vec![], vec![at(Route::Nym).parse().unwrap()]] {
+        assert!(Privnet::open(None, nodes, w.way.clone(), quick()).is_err());
+    }
 }
 
 #[tokio::test]
-async fn a_choice_that_cannot_be_saved_is_not_made() {
-    let w = World::on(Route::Tor).await;
-    // A folder in the way: writing fails even for an administrator.
-    std::fs::create_dir(w.dir.path().join("route.new")).unwrap();
-    let r = w.net.switch(Route::Normal, Consent::NewPayments).await;
-    assert!(matches!(r, Err(SwitchError::NotSaved(_))));
-    assert_eq!(w.net.route(), Route::Tor);
-    // And a payment that cannot be remembered as private is not sent.
-    assert!(matches!(w.net.pay(b"x").await, Outcome::NotSent(_)));
-    assert_eq!(w.tor.dials(), 0);
-}
-
-#[tokio::test]
-async fn busy_is_not_an_answer_and_size_is_bounded() {
+async fn busy_is_passed_on_and_size_is_bounded() {
     let w = World::on(Route::Tor).await;
     let r = w.net.general().unwrap().get("/v1/busy").await.unwrap();
     assert_eq!(r.status, 503);
     // A node that floods the wallet is cut off.
     let (tx, mut rx) = mpsc::channel::<Visitor>(1);
-    w.tor.doors.lock().unwrap().insert(onion(), tx);
+    w.way.doors.lock().unwrap().insert(at(Route::Tor), tx);
     tokio::spawn(async move {
         while let Some(mut v) = rx.recv().await {
             let _ = v.io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
@@ -535,6 +453,57 @@ async fn busy_is_not_an_answer_and_size_is_bounded() {
     });
     let e = w.net.general().unwrap().get("/v1/status").await.unwrap_err();
     assert!(e.maybe_sent());
+}
+
+/// What a wallet on this computer meets.
+#[tokio::test]
+async fn the_local_side_answers_only_programs_here_and_never_decides_a_payment() {
+    let w = World::off(Route::Tor);
+    let app = bhram_privnet::front::router(w.net.clone());
+    let ask = |head: &str, body: &str| {
+        let (app, text) = (app.clone(), format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()));
+        async move {
+            let (mut near, far) = tokio::io::duplex(64 * 1024);
+            let (tx, rx) = mpsc::channel(1);
+            tx.send(Visitor { io: Box::new(far), circuit: 1 }).await.unwrap();
+            drop(tx);
+            tokio::spawn(serve(FakeDoor(rx), app, HostLimits::default()));
+            near.write_all(text.as_bytes()).await.unwrap();
+            let mut s = String::new();
+            near.read_to_string(&mut s).await.unwrap();
+            let (code, body) = (s[9..12].to_string(), s.split_once("\r\n\r\n").unwrap().1.to_string());
+            (code, body)
+        }
+    };
+    let here = "\r\nhost: 127.0.0.1:8655";
+    let (code, body) = ask(&format!("GET /route HTTP/1.1{here}"), "").await;
+    assert_eq!(code, "200");
+    assert!(body.contains(r#""way":"tor","state":"connecting""#), "{body}");
+    // Not connected: no decision about the payment, in no known form.
+    let pay = format!("POST /v1/tx HTTP/1.1{here}\r\ncontent-type: application/json");
+    let (code, body) = ask(&pay, r#"{"raw":"aa"}"#).await;
+    assert!(code == "503" && body.contains(r#""maybe_sent":false"#) && !body.contains("\"error\""), "{body}");
+
+    w.net.start().await.unwrap();
+    assert_eq!(ask(&pay, r#"{"raw":"aa"}"#).await.0, "200");
+    w.way.mood(Mood::Silent);
+    let (code, body) = ask(&pay, r#"{"raw":"bb"}"#).await;
+    assert!(code == "504" && body.contains(r#""maybe_sent":true"#), "{body}");
+    w.way.mood(Mood::Good);
+
+    // A web page in this computer's browser gets nothing.
+    let n = w.seen().len();
+    for head in [
+        "GET /v1/status HTTP/1.1\r\nhost: evil.example:8655".to_string(),
+        format!("GET /v1/status HTTP/1.1{here}\r\norigin: https://evil.example"),
+        format!("{pay}\r\norigin: https://evil.example"),
+        "GET /v1/status HTTP/1.0".into(),
+    ] {
+        assert_eq!(ask(&head, "").await.0, "403", "{head}");
+    }
+    assert_eq!(ask(&format!("GET /elsewhere HTTP/1.1{here}"), "").await.0, "404");
+    assert_eq!(ask(&format!("DELETE /v1/tx HTTP/1.1{here}"), "").await.0, "405");
+    assert_eq!(w.seen().len(), n);
 }
 
 #[tokio::test]

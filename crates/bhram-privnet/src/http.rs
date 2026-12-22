@@ -19,11 +19,16 @@ fn plain(path: &str) -> bool {
         && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/?&=._-~:,%".contains(&b))
 }
 
-pub(crate) async fn ask(
+pub(crate) async fn ask(io: Stream, path: &str, json: Option<Bytes>, max: usize) -> Result<Reply, Fault> {
+    ask_as(io, path, json, max, None).await
+}
+/// With a header of ours, for the node on this computer.
+pub(crate) async fn ask_as(
     io: Stream,
     path: &str,
     json: Option<Bytes>,
     max: usize,
+    more: Option<(&'static str, String)>,
 ) -> Result<Reply, Fault> {
     if !plain(path) {
         return Err(Fault::NotSent("unusable request path".into()));
@@ -37,6 +42,9 @@ pub(crate) async fn ask(
         .header(header::CONNECTION, "close");
     if post {
         req = req.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some((name, value)) = more {
+        req = req.header(name, value);
     }
     let req = req
         .body(Full::new(json.unwrap_or_default()))
