@@ -191,12 +191,18 @@ impl Module for Programs {
         let mut found: BTreeMap<Hash32, u128> = BTreeMap::new();
         let mut entries: BTreeMap<Hash32, u64> = BTreeMap::new();
         let mut stated: BTreeMap<Hash32, u64> = BTreeMap::new();
+        // Many contracts share few packages.
+        let mut packages: BTreeMap<Hash32, Package> = BTreeMap::new();
         for (k, b) in store.iter() {
             match b.first() {
                 Some(&tag::INSTANCE) => {
                     let c = Contract::from_bytes(b)?;
                     native += u128::from(c.deposit);
-                    for (asset, n) in holdings(store, &c)? {
+                    if !packages.contains_key(&c.package) {
+                        packages.insert(c.package, load(store, &c.package)?);
+                    }
+                    let p = packages.get(&c.package).ok_or(Error::UnknownRecord)?;
+                    for (asset, n) in held_by(p, &c)? {
                         if asset == NATIVE {
                             native += u128::from(n);
                         } else {
@@ -241,10 +247,6 @@ impl Module for Programs {
 }
 
 /// What a contract holds, by asset id.
-fn holdings(store: &Store, c: &Contract) -> Result<Vec<(Hash32, u64)>> {
-    let p = load(store, &c.package)?;
-    held_by(&p, c)
-}
 fn held_by(p: &Package, c: &Contract) -> Result<Vec<(Hash32, u64)>> {
     if p.holds.len() != c.holds.len() {
         return Err(Error::Supply("contract does not fit its package"));

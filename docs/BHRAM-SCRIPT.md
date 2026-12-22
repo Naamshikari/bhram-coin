@@ -181,15 +181,63 @@ Code works on numbered registers with fixed types: for an action the terms, stat
 
 One unit is meant to be about 10 ns. An action's cost is fixed when it is compiled: the worst path, with every value at its largest and every loop at its maximum. It is what the call pays, so the price is known before signing. While running, the interpreter counts with the real sizes; that count is never larger. `c(x)` is the size of x in cells: 1 for simple values, 1 + the parts for structs and lists, 1 + n/32 for bytes.
 
-COSTTABLE
+| Instruction | Cost |
+|---|---|
+| start of an action | 500 |
+| `+` `-` `*` `not` `<` `<=`, conversions, `len`, `x[i]` of bytes, moving a coin, `now`, `self_id`, `supply` | 4 |
+| `div_down` `div_up` `rem` `shl` `shr` | 6 |
+| `mul_div_down` `mul_div_up` | 12 |
+| `sqrt`, `signed` | 40 |
+| `==` | 4 + 4 c(the smaller) |
+| copying x; reading x out of a list or struct | 4 + 4 c(x) |
+| writing x into a list or struct | 4 + 4 c(x); `push` 6 + 4 c(x) |
+| `remove` from a list l | 4 + 4 c(l) |
+| making a struct | 8 + 4 (sum of its parts and itself) |
+| a literal | 6 + its bytes |
+| `sha3(b)` | 200 + 40 c(b) |
+| `value` `take` `put` `zero` `discard` | 6 |
+| `mint` `burn` `retire` | 10 |
+| `paid` | 150 |
+| `pay` | 3,000 |
+| `owe`, `settle` | 30 and 3,200 |
+| `has(m, k)` | 1,000 |
+| `m[k]` | 1,000 + 8 c(value) |
+| `m[k] = v` | 4,000 + 8 c(v) |
+| `remove(m, k)` | 4,000 |
+| `check` | 2 |
+| return | 4 + 4 (sum of the results) |
 
-`If` costs 2 and its dearer side; `Loop` 2 and, per round of its maximum, 3 and its body; a call 20, one per register of the function, 4 per cell passed, and the function.
+`If` costs 2 and its dearer side; `Loop` 2 and, per round of its maximum, 3 and its body; a call 20, one per register of the function, 4 per cell passed, and the function. The table in the code is `crates/bhram-vm/src/cost.rs`.
+
+Measured by `tests/cost.rs` in a release build on a busy 2-CPU machine: the dearest instruction took 6.5 ns per unit, so an action of the largest cost about 13 ms. Slower computers were not measured.
 
 ## 8. On the network
 
 Kinds: 56 publish, 57 run, 58 upgrade. 59 to 62 are reserved, 63 is reserved for private execution.
 
-NETWORKRULES
+**Publish.** The body is the package. It is verified and stored for ever under its hash. The fee is at least 0.001 BHRAM + 100 micro-BHRAM for each byte + 400 bytes + 1 micro-BHRAM per 100 units of checking (100 units per byte).
+
+**Run.** The body, in this order: version (1), `owner`, `deposit`, asset notes to spend, steps (1 to 8), guarantees (up to 8), `before`.
+
+- The transaction spends at least one BHRAM note, which is why it cannot happen twice. `owner` signs.
+- `deposit` and the asset notes, whose owners all sign, go into the **purse** of the transaction. What programs pay to `owner` goes into the purse too, so one step can use what the step before earned. What is left at the end becomes notes of `owner`.
+- A step is one of: *create* (package, an asset for each open place, lent signatures, arguments), *call* (contract, package, action, optionally the expected change number, lent signatures, arguments), *send* (asset, amount, receiver). Arguments are the encoded values of the parameters; a coin is the amount to take from the purse.
+- `signed(k)` is true in a step only if k signed the transaction and is in the step's list.
+- `before` must be later than the block's time and at most 7 days after it.
+
+**Guarantees.** For an account and each asset: *gives at most*, *receives at least*. Every signer signs all of them. After the last step the network counts, over the whole transaction, what each account's spent notes brought and what new notes it got; the fee and storage deposits count as given, an output behind a lock does not count as received. Any account that ends with less of an asset than before must have a guarantee that allows it, otherwise the transaction is refused. Without a guarantee nothing may leave.
+
+**Fees.** At least 0.001 BHRAM + 1 micro-BHRAM per 100 units of cost + 0.02 BHRAM for each asset a new contract makes. Cost is the sum of the actions' costs, 20,000 per step and per transaction, 4 per byte of package, state and arguments, 3,000 per asset note and per send. Fees are divided like all others: 50 % burned, 10 % insurance, 40 % validators. `bhram-script cost` shows them.
+
+**Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A refused transaction pays nothing; a proposer therefore stops trying module transactions after 300 units of refused work.
+
+**Storage.** A contract and each map entry lay down 100 micro-BHRAM for each byte they can ever need, plus 200 bytes a record (400 for a contract). It goes back to whoever paid it when the contract closes or the entry is removed. A contract with map entries cannot close.
+
+**Records** (values of the module's table; all start with a tag byte): package, its costs, contract, map entry, asset, asset note, work of the current block. A contract holds: format version (1), mode (0, public), package hash, asset ids, state commitment, terms, state, held amounts, change number, number of map entries, deposit, who paid it, announced code. The state commitment is `SHA3-256` with the tag `program-state` over the format byte 1, the terms and the state. Ids: contract = hash of transaction id and step; asset = hash of contract id and place; BHRAM = 32 zero bytes. Every record can be proven from a block header with the ledger's module proof.
+
+**Counting again.** While a run is applied, the module keeps its own books of what was placed into and taken out of contracts, deposits and notes, and compares them with the change of each supply and of its own BHRAM. At every epoch it counts all records from the start: BHRAM against its bucket, and each asset's notes and holdings against its supply. A difference stops the block, not only the transaction.
+
+**What `prove` does.** `bhram-script prove` asks the solver z3, for every way through an action and every promise, for a state that keeps the invariants and a call for which the code ends and the promise is false. "Proven" means there is none, if the translation in `crates/bhram-lang/src/prove.rs` and z3 are right. It covers all values, but loops and lists only up to the stated number of rounds. It does not show that a call succeeds, that the promise says what people need, or anything about the bytecode, the ledger or the price of a share. "Can break" means some calls would be refused for that promise. The network relies on none of this.
 
 ## 9. Versions and upgrades
 
