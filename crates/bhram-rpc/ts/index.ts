@@ -207,6 +207,57 @@ export type OfflineFlags = { flags: Array<OfflineFlag>,
  * Give this as `after` for the rest.
  */
 next: string | null, };
+
+/**
+ * Payments of the private pool in chain order, for wallets that
+ * look for their own. A wallet asks for all of them, so a node
+ * learns nothing from the question. The pool's record on the chain
+ * carries a running hash, so nothing can be left out unnoticed.
+ */
+export type PrivateFeed = { 
+/**
+ * Payments of the pool so far.
+ */
+count: number, 
+/**
+ * Those after the first `after`.
+ */
+items: Array<PrivatePayment>, };
+export type PrivatePayment = { height: number, time_ms: number, 
+/**
+ * The transaction it came in.
+ */
+tx: string, 
+/**
+ * The payment without its proof, canonical bytes as hex.
+ */
+raw: string, };
+
+/**
+ * Whether the rights of an address are passing, or have passed, to
+ * another by recovery with the backup key.
+ */
+export type Recovery = { address: string, height: number, 
+/**
+ * A recovery still inside its waiting time. The normal keys can
+ * cancel it until then.
+ */
+waiting: WaitingRecovery | null, 
+/**
+ * Who holds the rights now; the address itself if nobody else.
+ */
+heir: string, 
+/**
+ * What the ledger says about this address, a missing recovery
+ * included, proved against the state root in the header of
+ * block `height`. Canonical bytes, as hex.
+ */
+raw: string, };
+export type WaitingRecovery = { new_owner: string, 
+/**
+ * From this block time on it is in force.
+ */
+at_ms: number, };
 export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.

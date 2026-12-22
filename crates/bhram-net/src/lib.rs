@@ -23,6 +23,8 @@ mod link;
 mod quic;
 #[cfg(test)]
 mod siege;
+#[cfg(test)]
+mod spies;
 mod stem;
 mod wire;
 
