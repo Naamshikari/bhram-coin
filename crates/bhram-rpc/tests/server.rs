@@ -176,6 +176,19 @@ async fn answers_and_errors_have_the_documented_shape() {
     assert!(r.contains(r#""fee":"1000""#), "{r}");
 }
 
+#[tokio::test]
+async fn the_largest_transaction_passes_and_one_byte_more_does_not() {
+    assert_eq!(MAX_TX_BYTES, bhram_core::params::MAX_TX_BYTES);
+    for access in [Access::Local, Access::Public] {
+        let at = start(Options { access, ..Options::default() }).await;
+        let body = |n: usize| format!("{{ \"raw\": \"{}\" }}", "ab".repeat(n));
+        let r = send(at, "/v1/tx", &body(MAX_TX_BYTES)).await;
+        assert!(r.contains(r#""state":"pending""#), "{r}");
+        let r = send(at, "/v1/tx", &body(MAX_TX_BYTES + 1)).await;
+        assert!((400..=413).contains(&code(&r)), "{r}");
+    }
+}
+
 /// N5: malformed requests and a bug in one handler never stop the node.
 #[tokio::test]
 async fn nothing_sent_here_stops_the_server() {

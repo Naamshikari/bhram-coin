@@ -14,7 +14,7 @@ mod server;
 pub use server::{router, serve, Access, Limits, Options};
 
 /// Largest transaction accepted, in bytes (hex doubles it).
-pub const MAX_TX_BYTES: usize = 128 * 1024;
+pub use bhram_core::params::MAX_TX_BYTES;
 pub const MAX_PAGE: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
