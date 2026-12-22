@@ -5,7 +5,7 @@ use crate::core::Core;
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
 use bhram_core::params::HEARTBEAT_MS;
-use bhram_core::{Decode, Encode, KeyPair};
+use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
@@ -198,6 +198,10 @@ impl Running {
     }
 }
 
+fn carries_proof(raw: &[u8]) -> bool {
+    Tx::from_bytes(raw).is_ok_and(|t| matches!(t.kind(), TxKind::Module(_)))
+}
+
 /// Check payments from peers, two at a time, and pass good ones on.
 async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Message>) {
     let slots = Arc::new(Semaphore::new(2));
@@ -225,6 +229,12 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                         Offence::Invalid
                     };
                     net.report(m.from, bad);
+                }
+                // An honest node passes on only what it checked itself,
+                // so this is a race, and rare. A proof costs far more to
+                // check than to invent: who sends many is dropped.
+                Taken::Refused(_) if !ours && carries_proof(&m.bytes) => {
+                    net.report(m.from, Offence::Unhelpful);
                 }
                 _ => {}
             }

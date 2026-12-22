@@ -63,6 +63,7 @@ fn kind(k: TxKind) -> String {
         TxKind::CanaryClaim => "canary_claim",
         TxKind::EmergencyVote => "emergency_vote",
         TxKind::BackupTransfer => "backup_transfer",
+        TxKind::ChainCatchUp => "chain_catch_up",
         // Of a module: the pool, offline cash, zones, programs.
         TxKind::Module(n) => return format!("module_{n}"),
         #[allow(unreachable_patterns)]
