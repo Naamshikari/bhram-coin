@@ -17,7 +17,7 @@ const tell = async (p: Page, m: string): Promise<void> => { await p.getByLabel("
 const SHOTS: [string, string, (p: Page) => Promise<void>][] = [
   ["core", Q, async (p) => { await p.waitForTimeout(3200); }],
   ["send", Q, async (p) => { await nav(p, "Send"); await p.getByLabel("To", { exact: true }).fill(OTHER); await p.getByLabel("Amount").fill("40"); }],
-  ["review", Q, review], ["waiting", `${Q}&end=pending`, async (p) => { await go(p); await p.waitForTimeout(1400); }],
+  ["review", Q, review], ["waiting", `${Q}&end=pending&upto=1730`, async (p) => { await go(p); await p.waitForTimeout(1900); }],
   ["sent", Q, async (p) => { await go(p); await p.waitForTimeout(3600); }],
   ["offline", Q, (p) => nav(p, "Offline")],
   ["handover", Q, async (p) => {
