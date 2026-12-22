@@ -7,7 +7,7 @@ import sys
 from relief import *
 from PIL import Image, ImageDraw, ImageFont
 AX = 797.0
-DARK, CLOTH, TRIM, SKIN, METAL, BONE, WING, DEEP = 0, 1, 2, 3, 4, 5, 6, 7
+DARK, CLOTH, TRIM, SKIN, METAL, BONE, WING, DEEP = 0, 1, 2, 3, 4, 5, 6, 7; import relief; FOLD = relief.DEEP
 rng = np.random.default_rng(11)
 
 def carve(n):
@@ -50,6 +50,13 @@ def carve(n):
             for g, hh in ((.20, 4.2), (.40, 6.0), (.62, 5.2), (.82, 3.8)):
                 A = np.stack([np.interp(u, np.linspace(0, 1, len(a)), a[:, c]) for c in (0, 1)], 1); B = np.stack([np.interp(u, np.linspace(0, 1, len(b)), b[:, c]) for c in (0, 1)], 1); pull = 1 - .16 * np.sin(np.pi * g); L = A + (B - A) * g; L = L[0] + (L - L[0]) * pull
                 gap = np.linalg.norm(B - A, axis=1); r.stroke(F, st(s, [(x, y, q * .15 + 1, q * .11 + 1, hh * np.sin(np.pi * min(.97, max(.03, t)) ** .7)) for (x, y), q, t in zip(L, gap, u)]), 1.2, 1.0)
+        g = np.random.default_rng(31 + s)
+        for k in range(5):                                          # veins leave the bones and branch towards the edge
+            a, b = fingers[k], fingers[k + 1]
+            for t0 in (.26, .42, .58, .72, .86):
+                for f0, f1, src in ((0, .46, a), (1, .56, b)):
+                    u = np.linspace(0, 1, 7); P_ = [np.array([np.interp(t0 + .17 * v, np.linspace(0, 1, len(c)), c[:, j]) for j in (0, 1)]) for v in u for c in (a, b)]; q = np.array([P_[2 * i] * (1 - (f0 + (f1 - f0) * v)) + P_[2 * i + 1] * (f0 + (f1 - f0) * v) for i, v in enumerate(u)]); q[1:-1] += g.normal(size=(5, 2)) * 2.0
+                    r.stroke(F, st(s, [(x, y, 1.9 - 1.0 * v, 1.9 - 1.0 * v, F_ + 1.9 * (1 - .6 * v)) for (x, y), v, F_ in zip(q, u, [F[int(np.clip(y, 0, 1599) * r.k), int(np.clip(AX + s * x, 0, 1599) * r.k)] / FOLD for x, y in q])]), .8, .3)
         r.lay(z + F, m, 3, 3, WING)
         B = lambda p, mk=BONE: r.tube([(AX + s * x, y, zz, q) for x, y, zz, q in p], .9, mk)
         for i, a in enumerate(fingers[:5]):
@@ -95,8 +102,8 @@ def carve(n):
     # ---- sleeves: cloth hung over a raised forearm
     sleeve = np.zeros((n, n), bool)
     for s in (-1, 1):
-        m = r.mask(X(s, [(96, 470), (128, 452), (172, 458), (220, 490), (264, 548), (294, 614), (317, 668), (340, 712), (351, 755), (337, 782), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1206), (262, 1136), (212, 1024), (172, 900), (140, 760), (112, 610)]))
-        z = body([(s * 110, 480, 58), (s * 170, 460, 40), (s * 220, 490, 40), (s * 262, 550, 44), (s * 180, 560, 76), (s * 120, 620, 62), (s * 240, 660, 92), (s * 340, 716, 66), (s * 300, 730, 92), (s * 355, 755, 74), (s * 250, 800, 88), (s * 160, 800, 66), (s * 310, 900, 66), (s * 240, 960, 74), (s * 190, 950, 62), (s * 300, 1130, 54), (s * 296, 1200, 46), (s * 250, 1090, 60)])
+        m = r.mask(X(s, [(96, 462), (134, 442), (184, 447), (236, 480), (280, 538), (308, 606), (328, 664), (346, 712), (351, 755), (337, 782), (322, 814), (309, 872), (307, 960), (313, 1050), (311, 1134), (298, 1206), (262, 1136), (212, 1024), (172, 900), (140, 760), (112, 610)]))
+        z = body([(s * 110, 480, 58), (s * 180, 449, 42), (s * 236, 482, 42), (s * 278, 542, 44), (s * 180, 560, 76), (s * 120, 620, 62), (s * 240, 660, 92), (s * 340, 716, 66), (s * 300, 730, 92), (s * 355, 755, 74), (s * 250, 800, 88), (s * 160, 800, 66), (s * 310, 900, 66), (s * 240, 960, 74), (s * 190, 950, 62), (s * 300, 1130, 54), (s * 296, 1200, 46), (s * 250, 1090, 60)])
         F = [st(s, p, 6) for p in (
             # over the forearm, then straight down: broad ones first
             [(343, 753, 7, 9, 5), (318, 738, 10, 12, 11), (292, 772, 15, 13, 14), (284, 860, 14, 15, 14), (286, 990, 13, 15, 13), (298, 1120, 9, 12, 10), (299, 1192, 5, 6, 4)],
@@ -109,7 +116,7 @@ def carve(n):
             [(222, 920, 5, 5, 0), (228, 1000, 8, 7, 9), (250, 1080, 6, 6, 5), (268, 1130, 4, 4, 0)],
             [(240, 664, 6, 6, 0), (204, 690, 7, 8, 8), (176, 742, 7, 8, 8), (170, 790, 5, 5, 0)],
             # from the shoulder, wide and slow
-            [(150, 466, 22, 18, 0), (196, 512, 30, 24, 9), (240, 584, 28, 24, 15), (272, 640, 20, 17, 9), (302, 684, 12, 12, 1)],
+            [(158, 456, 22, 18, 0), (208, 502, 32, 26, 10), (252, 576, 30, 26, 16), (280, 636, 21, 18, 10), (302, 684, 12, 12, 1)],
             [(122, 486, 16, 14, 0), (140, 560, 26, 20, 12), (176, 626, 25, 19, 14), (222, 660, 15, 14, 6), (258, 672, 9, 9, 0)],
             [(108, 540, 10, 9, 0), (118, 620, 17, 13, 9), (138, 690, 17, 14, 10), (160, 726, 10, 10, 2)],
             [(176, 566, 5, 5, 0), (202, 606, 8, 7, 9), (236, 640, 6, 6, 4), (260, 656, 4, 4, 0)])]
@@ -149,9 +156,14 @@ def carve(n):
             c = np.array([np.interp((i + .5) * 9.4, l, p[:, j]) for j in range(3)]); e = np.array([np.interp((i + .5) * 9.4 + 1, l, p[:, j]) for j in range(3)]) - c; e /= np.linalg.norm(e[:2]); g = np.array([-e[1], e[0]]); flat = i % 2 == 0
             if flat: r.tube([(AX + s * (c[0] + e[0] * 6.3 * np.cos(t) + g[0] * 3.7 * np.sin(t)), c[1] + e[1] * 6.3 * np.cos(t) + g[1] * 3.7 * np.sin(t), c[2], 1.55) for t in np.linspace(0, 2 * np.pi, 25)], 1, TRIM, smooth=False)
             else: r.tube([(AX + s * (c[0] - e[0] * 5.4), c[1] - e[1] * 5.4, c[2] - .5, 1.6), (AX + s * c[0], c[1], c[2] + 1.6, 1.75), (AX + s * (c[0] + e[0] * 5.4), c[1] + e[1] * 5.4, c[2] - .5, 1.6)], 1, TRIM)
+    D = lambda y, w, h: [(AX, y - h), (AX + w, y), (AX, y + h), (AX - w, y)]
+    for s in (-1, 1):                                              # a string of beads outside the chain
+        p = spline([(88, 486, 40), (80, 540, 60), (56, 606, 74), (30, 652, 80)], 1); l = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p[:, :2], axis=0), axis=1))])
+        for i, t in enumerate(np.arange(3, l[-1], 6.6)): x, y, zz = (np.interp(t, l, p[:, j]) for j in range(3)); q = 3.9 if i % 6 == 0 else 2.6; r.tube([(AX + s * x, y - .01, zz, q), (AX + s * x, y + .01, zz, q)], 1, TRIM, smooth=False)
+        r.tube([(AX + s * a, b, c, 1.3) for a, b, c in ((70, 492, 34), (44, 520, 56), (17, 538, 66))], 1, TRIM)                       # the choker
+    plate(D(552, 13, 17), [D(552, 7.5, 10)], 62, 7, 3); gem(AX, 552, 6, 8, 62, 7)
     wire(circle(AX, 648, 8), 78, 2.6); m = np.hypot(r.x - AX, r.y - 692); q = m < 34; r.h[q] = np.maximum(r.h[q], (70 + 3 * np.clip((34 - m[q]) / 3, 0, 1)) * r.k); r.mark[q] = DEEP; wire(circle(AX, 692, 33), 76, 5.2); wire(circle(AX, 692, 23), 73, 1.1)
     q = m < 11; r.h[q] = np.maximum(r.h[q], (71 + np.sqrt(np.maximum(0, 121 - m[q] ** 2)) * .9) * r.k); r.mark[q] = TRIM
-    D = lambda y, w, h: [(AX, y - h), (AX + w, y), (AX, y + h), (AX - w, y)]
     m = r.mask(D(874, 72, 128), False); r.h[m] = np.maximum(r.h[m], 58 * r.k); r.mark[m] = DEEP; plate(D(874, 78, 138), [D(874, 63, 112)], 60, 17, 7); wire(D(874, 53, 94), 59, 1.2)
     for y, w, h in ((1034, 17, 24), (1104, 27, 40), (1180, 19, 27), (1268, 29, 58)): plate(D(y, w, h), [D(y, w * .66, h * .66)], 57, 11, 3.6 if w < 20 else 4.6); gem(AX, y, w * .46, h * .46, 57, 12)
     gem(AX, 1392, 15, 62, 60, 16)
@@ -169,15 +181,17 @@ def carve(n):
     M([(0, 4, Z, 9.5), (0, -120, Z, 9.5), (0, -330, Z - 4, 10.5), (0, -592, Z - 14, 12)])
     for v, q in ((-14, 14), (-30, 17.5), (-47, 13.5), (-62, 16.5), (-77, 13)): M([(-q * .62, v, Z, 6.4), (0, v, Z + q * .42, 6.8), (q * .62, v, Z, 6.4)])
     for v in np.arange(-232, -322, -8.5): M([(-9.5, v - 3, Z - 2, 3.6), (0, v, Z + 7, 4.2), (9.5, v + 3, Z - 2, 3.6)])
-    M([(-70, 158, Z + 2, 7), (-75, 104, Z + 2, 8.2), (-67, 52, Z + 2, 9.6), (-38, 15, Z + 1, 11), (0, 3, Z + 1, 12), (38, 15, Z + 1, 11), (67, 52, Z + 2, 9.6), (75, 104, Z + 2, 8.2), (70, 158, Z + 2, 7)]); M([(0, 0, Z + 3, 12), (0, 60, Z + 3, 10), (0, 190, Z + 3, 7.2)])
-    for u, v, w, l in ((-70, 150, 23, 66), (70, 150, 23, 66), (0, 180, 25, 74)):     # barbs: four planes meeting on a ridge
+    M([(-84, 196, Z + 2, 8), (-91, 128, Z + 2, 9.6), (-81, 64, Z + 2, 11.4), (-46, 18, Z + 1, 13), (0, 3, Z + 1, 14), (46, 18, Z + 1, 13), (81, 64, Z + 2, 11.4), (91, 128, Z + 2, 9.6), (84, 196, Z + 2, 8)]); M([(0, 0, Z + 3, 14), (0, 74, Z + 3, 11.6), (0, 236, Z + 3, 8.2)])
+    for u, v, w, l in ((-84, 188, 28, 80), (84, 188, 28, 80), (0, 226, 30, 88)):     # barbs: four planes meeting on a ridge
         p = [T(u + a, v + b, 0)[:2] for a, b in ((0, l), (w, -10), (0, 6), (-w, -10))]; m = r.mask(p, False); X_, Y_ = r.x - top[0], r.y - top[1]; a = np.abs(X_ * rt[0] + Y_ * rt[1] - u); b = X_ * up[0] + Y_ * up[1] - v; width = np.clip((l - b) / (l + 10) * w, .1, None)
         zz = (Z - 1 + 17 * np.clip(1 - a / width, 0, 1) * np.clip((l - b) / 26, 0, 1) ** .7) * r.k; g = m & (zz > r.h); r.h[g] = zz[g]; r.mark[g] = METAL
 
     # ---- hands
     q = []
     def bone(a, b, ra, rb, k): q.append((*a, ra, *b, rb, k))
-    def hand(box):
+    def hand(box, about, g=1.12):
+        for i, v in enumerate(q):
+            for j in (0, 4): q[i] = (*q[i][:j], *[about[c] + (q[i][j + c] - about[c]) * g for c in range(3)], q[i][j + 3] * g, *q[i][j + 4:])
         h, k = r.h.copy(), r.mark.copy(); r.solids(q, box, SKIN); back = cv2.dilate(sleeve.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(13 * r.k) | 1,) * 2)) > 0; r.h[back] = h[back]; r.mark[back] = k[back]
     def finger(p, rad, k0=5): [bone(p[i], p[i + 1], rad[i], rad[i + 1], k0 if i == 0 else 2.2) for i in range(len(p) - 1)]
     A = lambda p, d=-34: (p[0] + d, *p[1:])
@@ -186,18 +200,19 @@ def carve(n):
     for a, w0, b in zip(K, (16, 17, 17, 16), ((474, 806, 66), (476, 801, 61), (478, 795, 54), (476, 789, 47))): bone(A(b), a, 18, w0, 4)
     finger([K[0], A((388, 780, 86)), A((362, 755, 86)), A((352, 724, 81))], [14.5, 11.6, 9.8, 6.4]); finger([K[1], A((378, 760, 75)), A((358, 722, 76)), A((360, 682, 71))], [15.5, 12.4, 10.6, 6.8])
     finger([K[2], A((390, 738, 63)), A((384, 692, 64)), A((394, 648, 59))], [15.5, 12.8, 11, 7]); finger([K[3], A((416, 726, 53)), A((421, 683, 54)), A((436, 644, 50))], [15, 12.2, 10.4, 6.8]); finger([A((460, 786, 58)), A((459, 750, 58)), A((466, 716, 57)), A((481, 692, 53))], [16, 13.6, 11.6, 7.2], 5)
-    hand((300, 610, 560, 900))
+    hand((280, 580, 560, 900), (450, 800, 60))
     q.clear(); c = top + up * -172; G = lambda u, v, z: (*(c + up * v + rt * u), Z + z)
     bone((AX + 236, 826, 44), (AX + 318, 805, 54), 31, 26, 4); bone((AX + 318, 805, 54), G(-50, -4, -4), 26, 23, 5)
     for v in (24, 6, -12, -29): bone(G(-46, v * .35 - 2, -6), G(4, v, -14), 17, 13, 4)
     for v, w, e in ((27, 11.2, 0), (7.5, 11.6, 3), (-12.5, 11.2, 1), (-31, 9.8, -4)): finger([G(12, v, -8), G(24 + e * .5, v, 7), G(6, v - .5, 21), G(-19 - e, v - 1.5, 15)], [w * 1.0, w * 1.02, w * .98, w * .72], 2.5)
     finger([G(-42, 8, 4), G(-31, 34, 14), G(-10, 47, 23), G(14, 47, 20)], [18, 13.6, 11.8, 7.6], 7)
-    hand((1060, 700, 1290, 900))
+    hand((1060, 690, 1300, 910), (*T(-20, -172, 0)[:2], Z))
 
     # ---- the plate with the name
     out = [(AX - 168, 1458), (AX + 168, 1458), (AX + 168, 1572), (AX - 168, 1572)]; m = r.mask(out, False); r.h[m] = 44 * r.k; r.mark[m] = DEEP
     plate(out, [[(AX - 156, 1470), (AX + 156, 1470), (AX + 156, 1560), (AX - 156, 1560)]], 44, 30, 5); text("BHRAM", AX, 1515, 62, 44, 20, 4.5, 1.04, .07)
-    r.h = cv2.GaussianBlur(r.h, (0, 0), .45 * r.k)                  # the finest burr comes off, .6 of a thousandth of the coin
+    r.h = cv2.GaussianBlur(r.h, (0, 0), .45 * r.k); g = np.random.default_rng(8).normal(size=(n, n)).astype(np.float32); a = cv2.GaussianBlur(g, (0, 0), .9 * r.k) - cv2.GaussianBlur(g, (0, 0), 2.2 * r.k); a /= a.std()
+    r.h += np.isin(r.mark, (CLOTH, DEEP)) * np.clip(a, -2.2, 2.2) * .20 * r.k; r.h += (r.mark == WING) * np.clip(a, -2, 2) * .13 * r.k                  # the finest burr comes off, .6 of a thousandth of the coin
     return r
 
 if __name__ == "__main__":

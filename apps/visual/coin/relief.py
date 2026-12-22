@@ -52,6 +52,12 @@ class Relief:
         """Strokes: list of points (x, y, left, right, height)."""
         F = np.zeros((s.n, s.n), np.float32)
         for q in strokes: s.stroke(F, q, power, soft)
+        for i, q in enumerate(strokes):                             # beside every fold a fine crease or two, as a graver leaves them
+            p = spline(q, 9); t = np.gradient(p[:, :2], axis=0); t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-9; u = np.linspace(0, 1, len(p)); high = p[:, 4].max()
+            if high < 6 or len(p) < 6: continue
+            for side, k, off, a, b in ((1, 2, .46, .12, .74), (-1, 3, .58, .30, .92), (1, 2, .74, .48, .97)):
+                w = p[:, k] * off + 1.2 * np.sin(u * 9 + i); x = p[:, 0] + side * t[:, 1] * w; y = p[:, 1] - side * t[:, 0] * w; e = np.sin(np.pi * np.clip((u - a) / (b - a), 0, 1)) ** .7; on = (u >= a) & (u <= b)
+                if on.sum() > 4: s.stroke(F, np.stack([x, y, 1.7 + 0 * u, 1.7 + 0 * u, -.085 * high * e - 1e-4], 1)[on], 1.2, 0)
         return F
     def stroke(s, F, q, power=1.35, soft=2.5):
         p = spline(q, 2.5); p[:, :4] *= s.k; p[:, 4] *= DEEP; p[:, :2] -= .5; p[:, 2:4] = np.maximum(p[:, 2:4], .6); p = f32(p); lib.ridge(ptr(F), s.n, ptr(p), len(p), C.c_float(power), C.c_float(soft * DEEP), ptr(s.a), ptr(s.b))

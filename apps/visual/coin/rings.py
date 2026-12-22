@@ -98,10 +98,10 @@ def _fib(n):
 # --- what stands above the rings: x, y, radius, height, sign ------------------------------------------------------------------
 G = lambda *codes: ("walls", codes)
 DISCS = [(-.405, -.615, .142, .040, atom), (.405, -.615, .142, .040, black_hole), (-.868, .000, .074, .016, G("G17")), (.868, .000, .074, .016, G("L1")), (-.602, .602, .052, .012, eclipse), (.602, .602, .052, .012, moon),
-         (-.215, -.735, .052, .014, light_cone), (.215, -.735, .052, .014, galaxy), (-.586, -.395, .070, .010, turning_field), (.586, -.395, .070, .010, saturn), (-.545, -.165, .108, .006, metatron), (-.345, .535, .138, .012, giza)]
+         (-.215, -.735, .052, .014, light_cone), (.215, -.735, .052, .014, galaxy), (-.508, -.402, .066, .010, turning_field), (.508, -.402, .066, .010, saturn), (-.545, -.165, .108, .006, metatron), (-.345, .535, .138, .012, giza)]
 PLATES = [([(.33, .720), (.187, .425), (.473, .425)], .012, eye_pyramid, (.33, .553, .140)), ([(.560, -.018), (.438, -.232), (.682, -.232)], .006, medallion_b, (.560, -.158, .112))]
 def words(m):
-    r = .929; size = .0385; length = lambda t, tr: width(t, size, WORDS, tr); gap = .070; track = .10
+    r = .930; size = .0430; length = lambda t, tr: width(t, size, WORDS, tr); gap = .070; track = .10
     for _ in range(4): track += (math.tau * r - 4 * gap - sum(length(t, track) for t in LAWS)) / size / sum(map(len, LAWS))
     a = math.pi / 2 + length(LAWS[0], track) / 2 / r
     for t in LAWS:
@@ -156,6 +156,7 @@ def medals():
     for x, y, q, z, sig in DISCS:
         d = q - np.hypot(X - x, Y - y); on = d > 0; e = max(.0065, q * .085); lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); h = z + np.where(d < e, .0085 * lip - .004, -.0065); H = np.where(on, h, H); raised = np.where(on, np.where(d < e, lip, 0), raised); inner = q - e
         if q > .1: H += on * .0022 * np.clip(1 - np.abs(d - e - .0085) / .0016, 0, 1)
+        c = np.hypot(X - x, Y - y); turned = np.sin(c * 1150) * .5 + np.sin(np.arctan2(Y - y, X - x) * (72 if q > .1 else 45) + c * 60) * .5; H += (d > e + .002) * turned * .00055      # engine-turned ground
         if isinstance(sig, tuple):
             for c in sig[1]: b = egypt.sign(c)[0]; s = inner * 1.52 / math.hypot(b.shape[0] - 40, b.shape[1] - 40) * 1.12; egypt.stamp(c, body, cut, C2 + x * U, C2 - y * U, s * U, 0)
         else: put(m, place(sig(), x, y - (.010 if sig is giza else 0), inner * (.80 if q > .1 else .90)))

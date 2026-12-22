@@ -22,15 +22,16 @@ def mix(a, b, t): t = t[..., None]; return np.array(a, np.float32) * (1 - t) + n
 def skin(kind, h, mark, raised, K):
     q = maps(h, mark, raised, K); n = len(h); S = np.zeros((n, n, 6), np.uint8); film = np.zeros((n, n), np.float32); give = film.copy()
     up = np.clip(.28 * q["fig"] + q["ridge"] * .75 + .85 * q["trim"] - .5 * q["hollow"] - .35 * q["crease"], 0, 1)
+    deep = G((mark == 11).astype(np.float32), .8)[..., None]           # the ground of the Egyptian band has a colour of its own
     if kind == "osmium":
-        c = mix((.020, .024, .034), (.42, .46, .54), up); edge = np.clip(q["ridge"] * 1.5 - .55, 0, 1) ** 1.5; c = c * (1 - edge[..., None]) + np.array((.34, .56, .98), np.float32) * edge[..., None]; rough = .50 - .24 * up
+        c = mix((.020, .024, .034), (.42, .46, .54), up); edge = np.clip(q["ridge"] * 1.5 - .55, 0, 1) ** 1.5; c = c * (1 - edge[..., None]) + np.array((.34, .56, .98), np.float32) * edge[..., None]; rough = .50 - .24 * up; c = c * (1 - deep) + deep * np.array((.115, .030, .270), np.float32); rough = rough * (1 - deep[..., 0]) + .42 * deep[..., 0]
     elif kind == "bismuth":
         # the skin grows thicker where metal stands higher: blue in the depth, violet on the slopes, rose and pale gold on what is worn
         slow = G(np.random.default_rng(4).normal(size=(n // 8, n // 8)).astype(np.float32), n / 60); slow = cv2.resize(slow / slow.std(), (n, n), interpolation=cv2.INTER_CUBIC)
         film = 143 - 50 * np.clip(up, 0, 1) - 60 * np.clip(h, -.02, .09) + 4 * slow; film = np.clip(film, 84, 156)
-        c = mix((.13, .13, .135), (.95, .94, .93), np.clip(up * .85 + .12, 0, 1)); rough = .44 - .20 * up
+        c = mix((.13, .13, .135), (.95, .94, .93), np.clip(up * .85 + .12, 0, 1)); rough = .44 - .20 * up; film = film * (1 - deep[..., 0]) + 110 * deep[..., 0]; c = c * (1 - deep) + .62 * deep
     elif kind == "antimatter":
-        c = mix((.0018, .0019, .0022), (.012, .013, .016), up); rough = .46 - .16 * up
+        c = mix((.0018, .0019, .0022), (.012, .013, .016), up); rough = .46 - .16 * up; c = c * (1 - deep) + deep * np.array((.030, .006, .075), np.float32)
         line = q["crease"] * q["fig"] * .62 + np.where(q["fig"] > 0, (mark == 2) * np.clip(.35 + q["ridge"], 0, 1), 0) * .75; signs = (1 - q["fig"]) * raised
         r = np.hypot(*((np.mgrid[0:n, 0:n].astype(np.float32) - n / 2) / K)); signs = signs * np.where(r > .952, .0, 1) ; signs = np.maximum(signs * .95, (1 - q["fig"]) * (r < .952) * q["crease"] * .25); rim = np.exp(-((r - .9775) / .0016) ** 2) * .8
         give = np.clip(np.maximum(np.maximum(line, signs), rim), 0, 1) * ~q["void"]
