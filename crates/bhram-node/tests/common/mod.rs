@@ -219,7 +219,7 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
 pub struct Person(pub KeyPair);
 impl Person {
     pub fn new(n: u8) -> Self {
-        Self(KeyPair::from_seed(&[n; 32]).unwrap())
+        Self(KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap())
     }
     pub fn address(&self) -> String {
         self.0.address().to_string()

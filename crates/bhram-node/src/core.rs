@@ -2,9 +2,9 @@
 //! writer of blocks. Everything reaches it through one queue.
 use crate::app::{NodeApp, WalFile};
 use crate::shared::{Shared, Trouble};
-use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Signer, Status};
+use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Status};
 use bhram_consensus::wire::Here;
-use bhram_core::{Decode, Encode, KeyPair, OwnerCommit, SigPurpose};
+use bhram_core::{Decode, Encode, OwnerCommit, SigPurpose};
 use bhram_net::{Message, Network, Offence, PeerId};
 use lru::LruCache;
 use std::collections::HashSet;
@@ -19,7 +19,7 @@ type Voter = Engine<NodeApp, KeySigner, WalFile>;
 pub struct Core {
     pub shared: Arc<Shared>,
     pub net: Network,
-    pub key: Option<Arc<KeyPair>>,
+    pub signer: Option<KeySigner>,
     pub wal: PathBuf,
     pub inbox: mpsc::Receiver<Message>,
     pub wake: mpsc::Receiver<()>,
@@ -160,7 +160,7 @@ impl Core {
         }
         let engine = Engine::new(
             NodeApp::new(self.shared.clone()),
-            self.key.clone().map(KeySigner),
+            self.signer.clone(),
             WalFile::new(self.wal.clone()),
             Config::default(),
             clock.now(),
@@ -210,7 +210,14 @@ impl Core {
                 }
             };
             match out {
-                Ok(out) => self.send(out),
+                Ok(out) => {
+                    for o in &out {
+                        if let Output::Broadcast(m) = o {
+                            self.show(&e, m);
+                        }
+                    }
+                    self.send(out);
+                }
                 Err(f) => return End::Failed(f),
             }
             self.publish(&e);
@@ -283,9 +290,23 @@ impl Core {
             self.net.relay_consensus(m);
             if !rest {
                 self.net.thank(m.from);
+                self.show(e, msg);
             }
         } else if vote.height > e.app.ledger.height() {
             self.net.report(m.from, Offence::Invalid);
+        }
+    }
+
+    /// Tell the app about a proposal or vote known to be genuine.
+    fn show(&self, e: &Voter, msg: &Msg) {
+        match msg {
+            Msg::Proposal(v, b) => self.shared.feed.proposed(v, &b.block),
+            Msg::Vote(v) => {
+                if let Some(set) = e.app.ledger.validators_at(v.height) {
+                    self.shared.feed.vote(v, &set);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -319,6 +340,10 @@ impl Core {
             Status::Deciding { round } => round,
             _ => 0,
         };
+        let round = v.round;
+        drop(v);
+        let next = e.app.ledger.height().saturating_add(1);
+        self.shared.feed.round(next, round);
     }
 
     fn save_state(&self, e: &Voter) {
@@ -330,11 +355,6 @@ impl Core {
             tracing::warn!(error = %e, "state not saved; the next start takes longer");
         }
     }
-}
-
-/// So that `KeySigner` and its trait stay in use on follower builds.
-pub fn voter_id(k: &Arc<KeyPair>) -> bhram_core::OwnerCommit {
-    KeySigner(k.clone()).id()
 }
 
 #[cfg(test)]

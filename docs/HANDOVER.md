@@ -29,3 +29,6 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 | Tor, Nym | privnet | a023fa3699e51f317 |
 | Online invention | beyond | a764d5b707571ec89 |
 | Offline invention | beyond-offline | abb4276e57e582cb4 |
+| Root cause of the vote problem | root-cause | `a602326cffebb8a87` |
+| Second proof verifier (never shows it private/fold code) | verify2 | `ade5a9ec54970d678` |
+| Desktop interface design | gui | `a2c5e32b47c3acae3` |

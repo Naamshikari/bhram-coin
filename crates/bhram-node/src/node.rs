@@ -1,14 +1,17 @@
 //! Puts the parts together and runs them until told to stop.
-use crate::api::NodeApi;
+use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
-use crate::core::{voter_id, Core};
+use crate::core::Core;
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
-use bhram_core::{Decode, Encode, KeyPair};
-use bhram_ledger::Genesis;
+use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
+use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
+use bhram_consensus::KeySigner;
+use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,12 +78,12 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .voting_key()
         .map_err(|e| e.to_string())?
         .map(Arc::new);
-    let voter = key.as_ref().map(voter_id);
+    let voter = key.as_ref().map(|k| k.commit());
     let (dir, config) = (s.dir.clone(), s.config.clone());
     // Opening may replay blocks for a while.
     let shared = tokio::task::spawn_blocking(move || {
         let store = open_store(&dir, &genesis, &config).map_err(|e| e.to_string())?;
-        Shared::open(genesis, store, voter).map_err(|e| e.to_string())
+        Shared::open(genesis, store, voter, !config.api.public).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -107,11 +110,20 @@ pub async fn start(s: Start) -> Result<Running, String> {
     shared.connect(net.clone(), wake);
 
     let wal = votes(&s.dir, key.as_deref());
+    let signer = key.map(KeySigner::new);
+    if let Some(s) = signer.clone() {
+        // The secrets it leads with take a second or more to make, which
+        // must not happen when its turn comes.
+        let l = shared.ledger();
+        tokio::task::spawn_blocking(move || ready_to_lead(&s, &l))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let core = Core {
         shared: shared.clone(),
         net: net.clone(),
-        key,
         wal,
+        signer: signer.clone(),
         inbox: rx.consensus,
         wake: woken,
         stop: stopped.clone(),
@@ -125,6 +137,12 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .spawn(move || core.run(&rt))
         .map_err(|e| e.to_string())?;
     tokio::spawn(payments(shared.clone(), net.clone(), rx.txs));
+    if let Some(s) = signer {
+        tokio::spawn(leader_chains(shared.clone(), net.clone(), s, stopped.clone()));
+    }
+    if shared.feed.on() {
+        tokio::spawn(watch_peers(shared.clone(), net.clone(), stopped.clone()));
+    }
     tokio::spawn(housekeeping(
         shared.clone(),
         net.clone(),
@@ -165,6 +183,7 @@ impl Running {
     pub async fn shutdown(mut self) {
         tracing::info!("stopping");
         self.stop.send_replace(true);
+        self.shared.feed.close();
         if let Some(t) = self.voting.take() {
             let _ = tokio::task::spawn_blocking(move || t.join()).await;
         }
@@ -184,6 +203,31 @@ impl Running {
     }
 }
 
+/// Tells the app who came and who left.
+async fn watch_peers(shared: Arc<Shared>, net: Network, mut stop: watch::Receiver<bool>) {
+    let mut known: HashSet<PeerId> = HashSet::new();
+    loop {
+        let now: HashMap<PeerId, bool> = net.peers().iter().map(|p| (p.id, p.inbound)).collect();
+        for id in known.iter().filter(|id| !now.contains_key(*id)) {
+            shared.feed.peer(id.to_string(), None);
+        }
+        for (id, inbound) in now.iter().filter(|(id, _)| !known.contains(*id)) {
+            shared.feed.peer(id.to_string(), Some(*inbound));
+        }
+        known = now.into_keys().collect();
+        tokio::select! {
+            _ = net.changed() => {}
+            // A change while we were looking wakes nobody.
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
+fn carries_proof(raw: &[u8]) -> bool {
+    Tx::from_bytes(raw).is_ok_and(|t| matches!(t.kind(), TxKind::Module(_)))
+}
+
 /// Check payments from peers, two at a time, and pass good ones on.
 async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Message>) {
     let slots = Arc::new(Semaphore::new(2));
@@ -196,6 +240,13 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
             let _slot = slot;
             let (hash, taken) = shared.take(&m.bytes, m.quiet);
             let ours = m.from == net.id();
+            if let Some(h) = hash {
+                if ours {
+                    shared.feed.handed(h, m.told, false);
+                } else if !m.quiet {
+                    shared.feed.came_back(h);
+                }
+            }
             match taken {
                 Taken::Pending { new: true } if !ours => net.relay_tx(&m),
                 // Went round in a circle: the network layer decides.
@@ -212,9 +263,60 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                     };
                     net.report(m.from, bad);
                 }
+                // An honest node passes on only what it checked itself,
+                // so this is a race, and rare. A proof costs far more to
+                // check than to invent: who sends many is dropped.
+                Taken::Refused(_) if !ours && carries_proof(&m.bytes) => {
+                    net.report(m.from, Offence::Unhelpful);
+                }
                 _ => {}
             }
         });
+    }
+}
+
+fn ready_to_lead(s: &KeySigner, l: &Ledger) {
+    if let Some(c) = l.leader_chain(&s.key.commit()) {
+        s.chain(c.number, c.first_height);
+    }
+}
+
+/// Keeps this validator able to lead: registers the next leader chain
+/// long before the present one ends, and shows an element of it if its
+/// turn did not come for long. Both are free and need no wallet.
+async fn leader_chains(
+    shared: Arc<Shared>,
+    net: Network,
+    signer: KeySigner,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+            _ = stop.changed() => return,
+        }
+        let (shared, net, signer) = (shared.clone(), net.clone(), signer.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let l = shared.ledger();
+            ready_to_lead(&signer, &l);
+            let due = [signer.renewal(&l), signer.catch_up(&l)];
+            for tx in due.into_iter().flatten() {
+                let raw = tx.to_bytes();
+                match shared.take(&raw, false).1 {
+                    Taken::Pending { new } => {
+                        if new {
+                            tracing::info!(kind = ?tx.kind(), "sent, to go on leading blocks");
+                        }
+                        let _ = net.repeat_tx(&raw);
+                    }
+                    Taken::Final { .. } => {}
+                    why => tracing::warn!(?why, "this validator will not be able to lead blocks"),
+                }
+            }
+        });
+        if done.await.is_err() {
+            tracing::error!("the leader chain check failed");
+        }
     }
 }
 
@@ -234,7 +336,30 @@ async fn housekeeping(
         tick = tick.wrapping_add(1);
         let waiting: Vec<_> = shared.pool().all();
         for e in waiting.iter().filter(|e| !e.quiet).take(200) {
-            let _ = net.repeat_tx(&e.raw);
+            if let Ok(n) = net.repeat_tx(&e.raw) {
+                shared.feed.handed_again(e.hash, n);
+            }
+        }
+        // Every minute brings a block, payments or not. If none comes,
+        // the peers we have may be hiding it.
+        let ledger = shared.ledger();
+        let last = ledger.time_ms().max(shared.genesis.time_ms);
+        if now_ms().saturating_sub(last) > HEARTBEAT_MS.saturating_mul(3) {
+            net.look_around();
+        }
+        drop(ledger);
+        if tick.is_multiple_of(30) {
+            let shared = shared.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                // Younger ones may still be needed as evidence.
+                let below = shared.ledger().oldest_evidence_height();
+                match shared.store.prune_commits(below, MAX_BLOCK_BYTES / 2) {
+                    Ok((0, _)) => {}
+                    Ok((n, bytes)) => tracing::info!(count = n, bytes, "old certificates dropped"),
+                    Err(e) => tracing::warn!(error = %e, "old certificates not dropped"),
+                }
+            })
+            .await;
         }
         if keep > 0 && tick.is_multiple_of(30) {
             let shared = shared.clone();

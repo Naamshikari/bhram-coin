@@ -7,8 +7,9 @@ use crate::config::{Config, FILE};
 use crate::devnet::{launch, local, prepare, Children, Made};
 use crate::keys::{self, PassphraseSource, Secrets};
 use crate::node::GENESIS;
-use bhram_core::{Amount, Encode, GenesisHash, Hash32, KeyPair, Payload, Tx};
-use bhram_rpc::{Block, Notes, Peers, Status, Submitted, Supply, TxState, Validators};
+use crate::private_check::{self, Secret};
+use bhram_core::{Amount, Encode, GenesisHash, Hash32, KeyPair, KeyRole, Payload, Tx};
+use bhram_rpc::{Block, EventKind, Events, Notes, Peers, Status, Submitted, Supply, TxState, Validators};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -90,6 +91,11 @@ impl Check {
             other => Err(format!("a payment is {other:?}: {}", s.reason.unwrap_or_default())),
         }
     }
+    /// Everything the event feed of node `i` still has.
+    fn watched(&self, i: usize) -> Res<Vec<EventKind>> {
+        let e: Events = self.api(i)?.get("/v1/events").map_err(text)?;
+        Ok(e.events.into_iter().map(|e| e.what).collect())
+    }
     fn block(&self, i: usize, h: u64) -> Option<Block> {
         self.api(i).ok()?.get(&format!("/v1/block/{h}")).ok()
     }
@@ -98,7 +104,7 @@ impl Check {
 fn person() -> Res<KeyPair> {
     let mut s = [0u8; 32];
     getrandom::fill(&mut s).map_err(text)?;
-    KeyPair::from_seed(&s).map_err(text)
+    KeyPair::from_seed(&s, KeyRole::Wallet).map_err(text)
 }
 
 pub fn run(root: &Path, epoch: u64, port: u16) -> Res {
@@ -157,6 +163,44 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     })?;
     c.done(&format!("a payment is final on all seven ({} ms)", took.as_millis()));
 
+    let seen = c.watched(3)?;
+    let handed = seen.iter().find_map(|e| match e {
+        EventKind::TxHanded { tx, .. } => Some(tx.clone()),
+        _ => None,
+    });
+    let handed = handed.ok_or("the event feed does not show the payment leaving")?;
+    let ended = seen.iter().any(|e| {
+        matches!(e, EventKind::Final { txs, took_ms: Some(_), .. } if txs.contains(&handed))
+    });
+    let votes = seen.iter().filter(|e| matches!(e, EventKind::Vote { .. })).count();
+    let quorum = seen.iter().any(|e| matches!(e, EventKind::Quorum { .. }));
+    if !ended || votes == 0 || !quorum {
+        return Err(format!("the event feed is not complete: {seen:?}"));
+    }
+    if format!("{:?}", c.watched(5)?).contains(&handed) {
+        return Err("a node names a payment that was handed in at another one".into());
+    }
+    c.done(&format!(
+        "the payer's node showed it live: handed over, {votes} single votes so far, final; \
+         no other node knows where it came from"
+    ));
+
+    let (mut hers, mut his) = (Secret::new()?, Secret::new()?);
+    let begin = Instant::now();
+    private_check::enter(&c.api(1)?, &ann, &hers, &hers, 10 * COIN)?;
+    hers.sync(&c.api(2)?)?;
+    hers.pay(&c.api(3)?, &his, 4 * COIN)?;
+    hers.sync(&c.api(4)?)?;
+    his.sync(&c.api(5)?)?;
+    if hers.balance()? != 6 * COIN - private_check::FEE || his.balance()? != 4 * COIN {
+        return Err("private balances are wrong".into());
+    }
+    c.done(&format!(
+        "money went into the private pool and from one to another in it, both final ({} ms, \
+         proofs included)",
+        begin.elapsed().as_millis()
+    ));
+
     c.kill(5);
     c.kill(6);
     let took = c.pay(1, &ann, &bob, 5 * COIN)?;
@@ -210,6 +254,22 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     c.done(&format!(
         "a new node with nothing copied everything; all eight have state {root_hash} at block {h}"
     ));
+
+    // The payee asks the new node only, which has checked every proof.
+    his.sync(&c.api(7)?)?;
+    his.leave(&c.api(7)?, &bob, 3 * COIN)?;
+    c.until("the private money is public again", 30, |c| {
+        (c.balance(7, &bob) == Some(51 * COIN)).then_some(())
+    })?;
+    let s: Supply = c.api(7)?.get("/v1/supply").map_err(text)?;
+    let left = 10 * COIN - 3 * COIN - 2 * private_check::FEE;
+    if s.in_private_pool.0 != left {
+        return Err(format!("the pool holds {} instead of {left}", s.in_private_pool.0));
+    }
+    if !c.watched(7)?.iter().any(|e| matches!(e, EventKind::Vote { .. })) {
+        return Err("a node without a vote does not hear the votes live".into());
+    }
+    c.done("the payee took private money out again through the new node, which heard the votes live");
 
     let s: Supply = c.api(7)?.get("/v1/supply").map_err(text)?;
     let v: Validators = c.api(7)?.get("/v1/validators").map_err(text)?;

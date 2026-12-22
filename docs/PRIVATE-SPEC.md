@@ -368,16 +368,16 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 
 **Context of a transaction.** Integers LE; a list is a u32 count then items; `lock` is one byte 0 or 1 and then the lock.
 
-    unsigned(tx) = version (u16) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield)
+    unsigned(tx) = version (u16, now 2) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield)
                    | body length (u32) | body | inputs | outputs | fee (u64) | valid_until (u64)
     body         = root | tree (u32) | nullifier 0 | nullifier 1 | commitment 0 | commitment 1
                    | sealed note 0 | sealed note 1 (1,169 bytes each) | deposit (u64)
-                   | proof length (u32) | proof
-    context      = tagged("pool-context", tagged("tx", unsigned(tx with an empty proof)))
+    id           = tagged("tx", unsigned(tx))
+    context      = tagged("pool-context", id)
 
-An empty proof has length 0, and the body length is that of the shortened body. value_in = deposit for a shield, else 0. value_out = 0 for a shield, else outputs + fee. `shield.tx` is a complete example.
+The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else outputs + fee. `shield.tx` is a complete example.
 
-**Rules of the ledger**, in this order: fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof. Nothing is written before all hold.
+**Rules of the ledger**, in this order: a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
 **Rule of the tree.** A commitment enters the tree in two ways only:
 
@@ -403,4 +403,4 @@ Beyond these, compare the two verifiers on random damage of the valid proofs; bo
 
 1. Plonky3 0.8.0 accepts a commitment with 2, 4, ... roots and looks only at the first. Harmless for soundness, but a stricter verifier would have disagreed. Fixed: refused in 7.1.
 2. The author expected 4 quotient chunks; there are 8, because the masking raises the degree that is rounded up to a power of two. The program was consistent; the first draft of this text was wrong.
-3. No other difference: the Python transcription accepts and refuses the 66 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs.
+3. No other difference: the Python transcription accepts and refuses the 67 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs (old parameters) and on 1,500 (rate 1/32, 36 queries, 22 Dec). It also compares the three seeds of section 6 as printed here with those it derives, so a change of parameters cannot leave an old constant in this text: after the change two of them were stale and are now corrected.

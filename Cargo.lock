@@ -651,6 +651,8 @@ dependencies = [
  "bhram-core",
  "bhram-ledger",
  "bhram-net",
+ "bhram-offline",
+ "bhram-private",
  "bhram-rpc",
  "bhram-store",
  "chacha20poly1305 0.10.1",

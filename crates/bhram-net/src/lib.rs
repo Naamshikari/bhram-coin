@@ -21,6 +21,10 @@ pub mod growth;
 mod limit;
 mod link;
 mod quic;
+#[cfg(test)]
+mod siege;
+#[cfg(test)]
+mod spies;
 mod stem;
 mod wire;
 
@@ -59,6 +63,10 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_secs(1);
 const TELL_EVERY: Duration = Duration::from_secs(120);
+/// A link this old may be the first one after a restart.
+const ANCHOR_AGE: Duration = Duration::from_secs(600);
+/// Between two extra links tried because nothing new arrives.
+const LOOK_AROUND: Duration = Duration::from_secs(60);
 const BAN: Duration = Duration::from_secs(30 * 60);
 const MAX_BANS: usize = 4096;
 const MAX_HANDSHAKES: usize = 64;
@@ -162,6 +170,8 @@ pub struct Message {
     /// [`Network::relay_tx`], but do not show it to anyone or put it in
     /// a block. It comes again, with `false` here, once it is public.
     pub quiet: bool,
+    /// Of a payment our own node made public: how many peers got it.
+    pub told: usize,
     hash: [u8; 32],
     _budget: OwnedSemaphorePermit,
 }
@@ -231,6 +241,7 @@ struct State {
     banned_ips: HashMap<IpAddr, Instant>,
     /// When to try one more link than we need.
     explore: Instant,
+    looked: Instant,
 }
 
 struct Shared {
@@ -323,6 +334,7 @@ impl Network {
                 banned: HashMap::new(),
                 banned_ips: HashMap::new(),
                 explore: Instant::now() + growth::next_try(&mut rand::rng()),
+                looked: Instant::now(),
             }),
             handler,
             consensus,
@@ -393,14 +405,15 @@ impl Network {
         self.0.spread(Kind::Tx, tx, None)
     }
     /// Send a payment that starts at this node: quietly first, if that
-    /// is on, so that nobody can tell it came from here.
-    pub fn submit_tx(&self, tx: &[u8]) -> Result<(), NetError> {
+    /// is on, so that nobody can tell it came from here. True if it set
+    /// out on that quiet leg; otherwise it was told to everyone and comes
+    /// back to us as a [`Message`].
+    pub fn submit_tx(&self, tx: &[u8]) -> Result<bool, NetError> {
         if tx.len() > MAX_TX {
             return Err(NetError::TooLarge);
         }
         let tx = Bytes::copy_from_slice(tx);
-        self.0.walk(tx, None);
-        Ok(())
+        Ok(self.0.walk(tx, None))
     }
     pub fn broadcast_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
         self.0.spread(Kind::Consensus, msg, None)
@@ -428,7 +441,7 @@ impl Network {
     /// Pass on a message the node has checked.
     pub fn relay_tx(&self, m: &Message) {
         if m.quiet {
-            self.0.walk(m.bytes.clone(), Some(m.from));
+            let _ = self.0.walk(m.bytes.clone(), Some(m.from));
             return;
         }
         self.0.brought(m);
@@ -476,6 +489,18 @@ impl Network {
         }
     }
 
+    /// Nothing new has come for too long. Perhaps nothing happened,
+    /// perhaps all our peers keep it from us: try one more link soon,
+    /// at most one a minute.
+    pub fn look_around(&self) {
+        let mut s = self.0.lock();
+        let now = Instant::now();
+        if now >= s.looked + LOOK_AROUND {
+            s.looked = now;
+            s.explore = now;
+        }
+    }
+
     /// Close every link politely and save the address book.
     pub async fn shutdown(&self) {
         self.0.stop.send_replace(true);
@@ -512,12 +537,12 @@ impl Shared {
     }
 
     /// One step of a payment's quiet leg.
-    fn walk(&self, tx: Bytes, from: Option<PeerId>) {
+    fn walk(&self, tx: Bytes, from: Option<PeerId>) -> bool {
         let hash = hash_of(Kind::Tx, &tx);
         let walked = {
             let mut s = self.lock();
             if s.seen.contains(&hash) {
-                return; // already public
+                return false; // already public
             }
             let outbound: Vec<PeerId> = s
                 .peers
@@ -542,18 +567,20 @@ impl Shared {
         if !walked {
             self.shout(tx);
         }
+        walked
     }
     /// Tell everyone, and our own node, that a payment is public.
     fn shout(&self, tx: Bytes) {
         let hash = hash_of(Kind::Tx, &tx);
         self.lock().stem.told(&hash);
-        let _ = self.spread(Kind::Tx, &tx, None);
+        let told = self.spread(Kind::Tx, &tx, None).unwrap_or(0);
         let cost = u32::try_from(tx.len().max(MIN_COST)).unwrap_or(u32::MAX);
         if let Ok(budget) = self.own_budget.clone().try_acquire_many_owned(cost) {
             let _ = self.txs.try_send(Message {
                 from: self.me,
                 bytes: tx,
                 quiet: false,
+                told,
                 hash,
                 _budget: budget,
             });
@@ -767,7 +794,7 @@ async fn accept_loop(net: Arc<Shared>, carrier: Arc<dyn Transport>) {
             let now = Instant::now();
             net.lock().banned_ips.get(&a.ip()).is_some_and(|t| *t > now)
         });
-        if banned || busy >= MAX_HANDSHAKES {
+        if banned || busy >= MAX_HANDSHAKES || net.cfg.max_inbound == 0 {
             knock.ignore();
             continue;
         }
@@ -835,8 +862,25 @@ async fn maintain(net: Arc<Shared>) {
             tokio::spawn(dial(net.clone(), addr));
         }
         if ticks.is_multiple_of(30) {
+            keep_anchors(&net);
             net.save_book().await;
         }
+    }
+}
+/// Note the steady links that have lasted longest, for the next start.
+fn keep_anchors(net: &Arc<Shared>) {
+    let mut s = net.lock();
+    let mut old: Vec<(Instant, PeerId)> = s
+        .peers
+        .iter()
+        .filter(|(_, p)| !p.inbound && p.kept && p.since.elapsed() >= ANCHOR_AGE)
+        .map(|(id, p)| (p.since, *id))
+        .collect();
+    // While cut off, the ones noted before stay noted.
+    if !old.is_empty() {
+        old.sort_unstable_by_key(|(since, _)| *since);
+        let ids: Vec<PeerId> = old.into_iter().map(|(_, id)| id).collect();
+        s.book.anchor(&ids);
     }
 }
 /// After a new link had its trial, give up the poorest.
@@ -953,7 +997,8 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
         Ok(q) => q,
         Err(code) => {
             link.close(code, b"");
-            if code != CLOSE_DUPLICATE {
+            // That we have no room for its call says nothing about ours.
+            if !inbound && code != CLOSE_DUPLICATE {
                 net.lock().book.failed(&id);
             }
             return;
@@ -983,8 +1028,9 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
         if mine {
             s.peers.remove(&id);
         }
-        // Accepting and hanging up at once is not success.
-        if started.elapsed() < Duration::from_secs(5) {
+        // Accepting and hanging up at once is not success. A link we gave
+        // up for a better one to the same peer is no failure.
+        if mine && !inbound && started.elapsed() < Duration::from_secs(5) {
             s.book.failed(&id);
         }
     }
@@ -1102,10 +1148,11 @@ async fn read_stream(
                     return Err(ReadFail::Malformed);
                 }
                 let mut s = net.lock();
-                let local = s.peers.get(&from).is_some_and(|p| p.local);
+                let teller = s.peers.get(&from).map(|p| (p.local, p.group));
+                let local = teller.is_some_and(|t| t.0);
                 for a in std::iter::once(told.me).chain(told.others) {
                     if a.id != net.me {
-                        s.book.add(net.clean(a, local), Source::Peer(from));
+                        s.book.add_from(net.clean(a, local), Source::Peer(from), teller.map(|t| t.1));
                     }
                 }
             }
@@ -1117,6 +1164,7 @@ async fn read_stream(
                         from,
                         bytes,
                         quiet: true,
+                        told: 0,
                         hash,
                         _budget: permit,
                     };
@@ -1143,6 +1191,7 @@ async fn read_stream(
                         from,
                         bytes,
                         quiet: false,
+                        told: 0,
                         hash,
                         _budget: permit,
                     };
@@ -1191,6 +1240,8 @@ fn lan(net: &Arc<Shared>, endpoint: &iroh::Endpoint, tag: &str) {
     let service = format!("bhram-{tag}");
     let found = MdnsAddressLookup::builder()
         .service_name(service)
+        // Who takes no calls should not invite any.
+        .advertise(net.cfg.max_inbound > 0)
         .build(net.me);
     let mdns = match found {
         Ok(m) => m,

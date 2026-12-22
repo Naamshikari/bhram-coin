@@ -244,7 +244,7 @@ fn driven_by_another_program() {
     let lines = format!("{pass}\n{}\n", hex::encode(seed));
     let o = wait(&["keys", "import", "--stdin", "--dir", d, "--passphrase-stdin"], &lines);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let commit = bhram_core::KeyPair::from_seed(&seed).unwrap().commit().to_string();
+    let commit = bhram_core::KeyPair::from_seed(&seed, bhram_core::KeyRole::Validator).unwrap().commit().to_string();
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(said.contains(&commit) && !said.contains(&hex::encode(seed)), "{said}");
     // No passphrase and no terminal: an error, not a question.

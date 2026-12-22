@@ -32,10 +32,11 @@ pub enum Msg {
     Status {
         height: u64,
     },
-    /// Final blocks with their commits, in order.
+    /// Final blocks in order. One whose commit was dropped is proved by
+    /// the next that has one; the last always has.
     Blocks {
         tip: u64,
-        blocks: Vec<(Arc<Block>, Commit)>,
+        blocks: Vec<(Arc<Block>, Option<Commit>)>,
     },
     /// A validator that just started asks what others know of it.
     Probe {
@@ -169,18 +170,19 @@ impl ProbeReply {
     }
 }
 
-struct Final(Arc<Block>, Commit);
+struct Final(Arc<Block>, Option<Commit>);
 impl Encode for Final {
     fn encode(&self, o: &mut Vec<u8>) {
         self.0.encode(o);
-        self.1.encode(o);
+        put_option(o, &self.1);
     }
 }
 impl Decode for Final {
-    const MAX_BYTES: usize = MAX_BLOCK_BYTES + Commit::MAX_BYTES;
+    const MAX_BYTES: usize = MAX_BLOCK_BYTES + 1 + Commit::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let (b, c) = (Block::decode(r)?, Commit::decode(r)?);
-        if c.block != b.hash() || c.height != b.header.height {
+        let (b, c) = (Block::decode(r)?, r.option::<Commit>()?);
+        let fits = |c: &Commit| c.block == b.hash() && c.height == b.header.height;
+        if !c.as_ref().is_none_or(fits) {
             return Err(CoreError::Rule("commit is for another block"));
         }
         Ok(Self(Arc::new(b), c))

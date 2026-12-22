@@ -8,3 +8,11 @@ Statements by Grok unless marked CHECKED. Recheck before use.
 - Unicity (arXiv 2606.02181, 2608.05316): self-contained tokens passed off chain, sharded uniqueness layer, proof layer reported live since September 2026. Closest to the online idea.
 - Carbon (arXiv 2209.09580): payments by reliable broadcast, about 1M tx/s claimed. monoCash (TDSC 2024): trusted monotonic counters.
 - Crunchfish; Mastercard multi-hop patent WO 2023/114035.
+
+## Finality without committees (Grok, second private chat, 22 Dec 2026, 04:55; statements by Grok, recheck)
+- Consensus number of single-owner asset transfer is 1 (Guerraoui and others, arXiv 1906.05574): payments need no consensus.
+- RAI, "Validator Changes and Equivocation Tolerance for Payments", eprint 2026/3288: payments by certificates that stay valid across validator changes, forks resolved within a few epochs, no full pause. To be read first.
+- FastPay arXiv 2003.11506; failures in practice: owner equivocation locks the coin, epoch changes, Sui stalls in May 2026.
+- Handel arXiv 1906.05132: 4,000 BLS signatures aggregated in under 900 ms over 2,000 AWS instances, 56 KB per node (not quantum-safe). STARK aggregation of hash-based signatures: eprint 2021/1048, 100 to 200 KB for thousands.
+- No published measurement for millions of members in one certificate found.
+- Suggested unexplored combination: single-owner certificates + aggregation of hash or lattice signatures by all members + RAI-like handover. Main argument against: membership changes, equivocation and signature size together, no composed proof.

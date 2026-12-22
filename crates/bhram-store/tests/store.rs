@@ -1,4 +1,6 @@
-use bhram_store::{read_archive, FinalBlock, Item, Hash, Options, Store, StoreError};
+use bhram_store::{
+    read_archive, FinalBlock, Hash, Item, Options, Store, StoreError, StoredBlock, COMMIT_EVERY,
+};
 use redb::{backends::InMemoryBackend, BackendError, StorageBackend};
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -32,7 +34,7 @@ fn block(h: u64) -> FinalBlock {
         height: h,
         hash: id(1, h),
         block: format!("block {h}").repeat(20).into_bytes(),
-        commit: format!("commit {h}").into_bytes(),
+        commit: Some(format!("commit {h}").into_bytes()),
         items: vec![tx(id(2, h)), tx(id(3, h))],
         touched: vec![([9; 32], 0), ([9; 32], 1), ([8; 32], 1)],
         notes_created: vec![([9; 32], id(5, h))],
@@ -40,6 +42,92 @@ fn block(h: u64) -> FinalBlock {
         index: vec![(format!("a/{h:03}").into_bytes(), vec![h as u8]), (b"b/one".to_vec(), vec![h as u8])],
         next_set: (h == 4 || h == 7).then(|| vec![h as u8]),
         checkpoint: h.is_multiple_of(10).then(|| vec![h as u8; 700_000]),
+    }
+}
+
+fn restored(b: StoredBlock) -> FinalBlock {
+    FinalBlock {
+        height: b.height,
+        hash: b.hash,
+        block: b.block,
+        commit: b.commit,
+        ..FinalBlock::default()
+    }
+}
+
+#[test]
+fn old_certificates_go_and_the_needed_ones_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    for h in 1..=140 {
+        let mut b = block(h);
+        b.commit = Some(vec![h as u8; 10_000]);
+        b.next_set = (h == 50).then(|| vec![1]);
+        if (100..104).contains(&h) {
+            b.block = vec![h as u8; 40_000];
+        }
+        s.append(&b).unwrap();
+    }
+    let before = s.sizes().unwrap();
+    assert!(before.commits >= 1_400_000 && before.blocks > 0 && before.indexes > 0);
+    let (n, bytes) = s.prune_commits(130, 100_000).unwrap();
+    // Whole stretches of 32 below 130: up to 128.
+    let kept: Vec<u64> = (1..=140).filter(|h| s.block(*h).unwrap().unwrap().commit.is_some()).collect();
+    let mut want = vec![32, 50, 64, 96];
+    want.push(101);
+    want.extend(128..=140);
+    assert_eq!(kept, want, "every 32nd, the last of a set, and between large blocks");
+    assert_eq!((n, bytes), (140 - kept.len() as u64, (140 - kept.len() as u64) * 10_000));
+    assert_eq!(s.sizes().unwrap().commits, before.commits - bytes);
+    assert_eq!(s.prune_commits(130, 100_000).unwrap(), (0, 0));
+    assert_eq!(s.verify(None).unwrap(), 140);
+    // The certificate of the newest block is never among them.
+    s.prune_commits(u64::MAX, usize::MAX).unwrap();
+    assert!(s.block(140).unwrap().unwrap().commit.is_some());
+    drop(s);
+    let s = open(dir.path());
+    assert_eq!(s.verify(None).unwrap(), 140);
+    let file = dir.path().join("backup");
+    s.export(&file).unwrap();
+    let copy = open(&dir.path().join("copy"));
+    let mut open_run = 0;
+    read_archive(&file, NET, GEN, |b| {
+        open_run = if b.commit.is_some() { 0 } else { open_run + 1 };
+        assert!(open_run < COMMIT_EVERY);
+        // Someone who copies it has the same gaps.
+        copy.append(&restored(b))
+    })
+    .unwrap();
+    assert_eq!(copy.verify(None).unwrap(), 140);
+    assert!(copy.block(2).unwrap().unwrap().commit.is_none());
+    assert_eq!(open_run, 0, "a backup ends with a certificate");
+}
+
+#[test]
+fn power_loss_while_certificates_are_dropped() {
+    let base = Disk::from(vec![]);
+    let s = Store::open_with_backend(base.clone(), NET, GEN, opts()).unwrap();
+    for h in 1..=70 {
+        s.append(&block(h)).unwrap();
+    }
+    drop(s);
+    let start = base.after_power_loss();
+    for fuse in 0.. {
+        let disk = Disk::from(start.clone());
+        let s = Store::open_with_backend(disk.clone(), NET, GEN, opts()).unwrap();
+        disk.0.fuse.store(fuse, Ordering::SeqCst);
+        let done = s.prune_commits(70, usize::MAX).is_ok();
+        let image = disk.after_power_loss();
+        std::mem::forget(s);
+        let after = Store::open_with_backend(Disk::from(image), NET, GEN, opts()).unwrap();
+        assert_eq!(after.verify(None).unwrap(), 70);
+        after.prune_commits(70, usize::MAX).unwrap();
+        let kept = (1..=70).filter(|h| after.block(*h).unwrap().unwrap().commit.is_some());
+        assert_eq!(kept.collect::<Vec<_>>(), [4, 7, 32, 64, 65, 66, 67, 68, 69, 70]);
+        if done {
+            assert!(fuse > 4, "the cut points were exercised");
+            break;
+        }
     }
 }
 
@@ -192,7 +280,7 @@ fn backup_round_trip_and_every_kind_of_damage() {
     }
     let sum = s.export(&file).unwrap();
     let fresh = open(&dir.path().join("b"));
-    let got = read_archive(&file, NET, GEN, |b| fresh.append(&b.into())).unwrap();
+    let got = read_archive(&file, NET, GEN, |b| fresh.append(&restored(b))).unwrap();
     assert_eq!(sum, got);
     assert_eq!(fresh.tip().unwrap(), s.tip().unwrap());
     assert!(!dir.path().join("backup.part").exists());
@@ -421,7 +509,7 @@ fn the_largest_transactions_in_the_largest_block() {
 
     let mut b = block(1);
     b.block = largest.iter().copied().cycle().take(MAX_BLOCK_BYTES).collect();
-    b.commit = vec![3; <Commit as Decode>::MAX_BYTES];
+    b.commit = Some(vec![3; <Commit as Decode>::MAX_BYTES]);
     b.items = vec![tx(id(2, 1)), tx(id(3, 1))];
     let dir = tempfile::tempdir().unwrap();
     let s = open(&dir.path().join("a"));
