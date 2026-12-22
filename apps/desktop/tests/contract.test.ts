@@ -46,6 +46,22 @@ test("fixed words are the same on both sides", () => {
   assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
 });
 
+test("what the window draws of a payment is what the app tells", () => {
+  const live = read("../ui/src/live.ts"), feed = rust("feed");
+  for (const [type, name] of [["Step", "What"], ["Pulse", "Beat"]] as const) {
+    const ts = new RegExp(`export type ${type} =([\\s\\S]*?\\));`).exec(live)?.[1] ?? "", rs = new RegExp(`pub enum ${name} \\{([\\s\\S]*?)\\n\\}`).exec(feed)?.[1] ?? "";
+    const kinds = [...ts.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/\{ (what: [^}]*)\}/g)].flatMap((m) => {
+      const [what, ...rest] = (m[1] as string).split(";").map((x) => x.trim()).filter(Boolean);
+      const keys = rest.map((x) => x.split(/\??:/)[0] as string).sort().join();
+      return [...(what as string).matchAll(/"(\w+)"/g)].map((k) => `${k[1]}(${keys})`);
+    });
+    const made = [...rs.replace(/\/\/\/.*|#\[.*\]/g, "").matchAll(/^ {4}(\w+)(?: \{([^}]*)\})?,/gm)].map((m) =>
+      `${(m[1] as string).toLowerCase()}(${[...(m[2] ?? "").matchAll(/(\w+):/g)].map((f) => camel(f[1] as string)).sort().join()})`);
+    assert.ok(made.length > 2);
+    assert.deepEqual(sorted(kinds), sorted(made), type);
+  }
+});
+
 test("the drawn life of a note is the network's own", async () => {
   const { CLAIM_MS, SETTLE_MS } = await import("../ui/src/times.ts");
   const params = read("../../../crates/bhram-offline/src/params.rs");

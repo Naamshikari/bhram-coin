@@ -25,10 +25,10 @@ export const PAYMENT: Step[] = [
 export const NETWORK: Pulse[] = [
   { ms: 0, what: "joined", peer: "8e18cc5653" }, { ms: 234, what: "joined", peer: "29f3ef9de5" }, { ms: 234, what: "joined", peer: "c012161f03" },
   { ms: 235, what: "joined", peer: "da0a09542a" }, { ms: 235, what: "joined", peer: "2612da5a98" }, { ms: 267, what: "joined", peer: "fe5c44902f" },
-  { ms: 6389, what: "block", height: 1, txs: 1, signers: [V.e, V.f, V.a, V.g, V.d], needed: 5, total: 7, tookMs: 2587 },
-  { ms: 9102, what: "block", height: 2, txs: 1, signers: [V.c, V.f, V.a, V.d, V.b], needed: 5, total: 7, tookMs: 2152 },
-  { ms: 14915, what: "block", height: 3, txs: 1, signers: [V.e, V.a, V.g, V.d, V.b], needed: 5, total: 7, tookMs: 4981 },
+  { ms: 6389, what: "block", height: 1, txs: 1, signers: [V.e, V.f, V.a, V.g, V.d], total: 7, tookMs: 2587 },
+  { ms: 9102, what: "block", height: 2, txs: 1, signers: [V.c, V.f, V.a, V.d, V.b], total: 7, tookMs: 2152 },
+  { ms: 14915, what: "block", height: 3, txs: 1, signers: [V.e, V.a, V.g, V.d, V.b], total: 7, tookMs: 4981 },
   { ms: 24936, what: "left", peer: "da0a09542a" }, { ms: 24936, what: "left", peer: "29f3ef9de5" }, { ms: 30698, what: "left", peer: "c012161f03" },
   { ms: 34251, what: "joined", peer: "c012161f03" },
-  { ms: 59734, what: "block", height: 4, txs: 1, signers: [V.e, V.a, V.g, V.d, V.b], needed: 5, total: 7, tookMs: 33456 },
+  { ms: 59734, what: "block", height: 4, txs: 1, signers: [V.e, V.a, V.g, V.d, V.b], total: 7, tookMs: 33456 },
 ];

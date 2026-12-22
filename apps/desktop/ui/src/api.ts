@@ -2,6 +2,8 @@
 // All money logic lives in Rust. Amounts arrive as decimal strings of
 // micro units and are only ever formatted here, never added up.
 
+import type { Pulse, Step } from "./live.ts";
+
 export type Micro = string;
 
 export type PaymentState = "draft" | "pending" | "final" | "refused";
@@ -354,6 +356,8 @@ export interface Commands {
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
+  live_steps: { args: { payment: string }; result: Step[] };
+  live_pulse: { args: Record<string, never>; result: Pulse[] };
   node_help: { args: { on: boolean }; result: null };
   /** Begin a new network with this computer as its first validator. */
   network_start: { args: { password: string }; result: null };

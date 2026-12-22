@@ -3,13 +3,14 @@
 //! ways. Runs on every system.
 //!   BHRAM_PROGRAM=<path of bhram> cargo test first_day -- --ignored
 use super::*;
+use crate::feed::{Beat, What};
 use std::time::Instant;
 
 const PW: &str = "correct horse";
 
 fn start(dir: &Path) -> Core {
     let program = PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"));
-    Core::new(dir, Some(program), None, UpdateView::default(), Box::new(|_| {})).unwrap()
+    Core::new(dir, Some(program), None, UpdateView::default(), Box::new(|_| {}), Live::new(Box::new(|_| {}))).unwrap()
 }
 fn wallet(c: &mut Core) -> String {
     let (words, ask) = c.desk.words().unwrap();
@@ -32,7 +33,7 @@ fn has(v: &View) -> Option<u64> { v.balance.as_ref().map(|b| b.spendable.0) }
 fn state(v: &View, id: &str) -> Option<PaymentState> { v.payments.iter().find(|p| p.id == id).map(|p| p.state) }
 fn pay(c: &mut Core, to: &str, amount: &str) -> Payment {
     let d = c.prepare(&Act::Send { to: to.into(), amount: amount.into() }).unwrap();
-    c.desk.confirm(&d.draft).unwrap()
+    c.confirm(&d.draft).unwrap()
 }
 
 #[test]
@@ -68,6 +69,19 @@ fn first_day() {
     until(&mut [&mut a, &mut b], "first coins", |v| has(&v[0]).is_some_and(|n| n >= link::FAUCET));
     let p = pay(&mut a, &addr_b, "12.5");
     until(&mut [&mut a, &mut b], "the payment", |v| state(&v[0], &p.id) == Some(PaymentState::Final) && has(&v[1]) == Some(12_500_000));
+    // The window can draw what really happened to it, in order.
+    let end = Instant::now() + Duration::from_secs(20);
+    let way = loop {
+        let w = a.live.steps(&p.id);
+        if w.last().is_some_and(|s| matches!(s.what, What::Final { .. })) { break w; }
+        assert!(Instant::now() < end, "{w:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let at = |f: fn(&What) -> bool| way.iter().position(|s| f(&s.what)).unwrap_or_else(|| panic!("a step is missing: {way:?}"));
+    let order = [at(|w| *w == What::Signed), at(|w| matches!(w, What::Handed { .. })), at(|w| matches!(w, What::Included { .. })),
+        at(|w| matches!(w, What::Vote { stage: 2, mine: true, .. })), at(|w| matches!(w, What::Passed { .. })), at(|w| matches!(w, What::Final { .. }))];
+    assert!(order.is_sorted() && way[0].what == What::Signed, "{way:?}");
+    assert!(a.live.pulses().iter().any(|p| matches!(p.what, Beat::Joined { .. })) && a.live.pulses().iter().any(|p| matches!(p.what, Beat::Block { .. })));
     let q = pay(&mut b, &addr_a, "2");
     until(&mut [&mut a, &mut b], "the payment back", |v| {
         state(&v[1], &q.id) == Some(PaymentState::Final) && has(&v[1]) == Some(10_500_000 - q.fee.0) && state(&v[0], &q.id) == Some(PaymentState::Final)

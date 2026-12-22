@@ -406,6 +406,15 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.confirm(draft)).map(|p| own_payment(&p)).map_err(say)
     }
 
+    /// When a payment was begun and first sent, and whether a proof was
+    /// made in between.
+    pub fn made(&self, id: &str) -> Option<(u64, u64, bool)> {
+        let all = self.wallet.payments().ok()?;
+        let p = all.iter().find(|p| p.id.to_string() == id)?;
+        let sent = if p.last_send_ms >= p.created_ms { p.last_send_ms } else { p.created_ms };
+        Some((p.created_ms, sent, p.private || matches!(p.action, Action::PrivateIn { .. })))
+    }
+
     pub fn faucet(&mut self, micro: u64) -> Answer<Payment> {
         let p = block_on(self.wallet.prepare(Action::Faucet { amount: micro })).map_err(say)?;
         self.confirm(&p.draft)

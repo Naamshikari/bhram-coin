@@ -156,7 +156,7 @@ test("both sides compare the same number before money moves", () => open("wallet
 }));
 
 test("someone taking the wallet over is seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&taken=waiting", async (p) => {
-  for (const name of ["Home", "Send", "Settings"]) { await go(p, name); await p.getByText("Someone is taking this wallet over.").waitFor(); }
+  for (const name of ["Core", "Send", "Settings"]) { await go(p, name); await p.getByText("Someone is taking this wallet over.").waitFor(); }
   await press(p, "Open recovery");
   await press(p, "Stop it");
   await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();

@@ -187,11 +187,20 @@ pub fn recovery_prepare(s: St<'_>, words: Typed) -> Answer<Preview> {
 }
 #[tauri::command(async)]
 pub fn confirm(s: St<'_>, draft: String) -> Answer<Payment> {
-    on(&s, move |c| c.desk.confirm(&draft))
+    on(&s, move |c| c.confirm(&draft))
 }
 #[tauri::command(async)]
 pub fn faucet(s: St<'_>) -> Answer<Payment> {
     on(&s, |c| c.desk.faucet(crate::link::FAUCET))
+}
+
+#[tauri::command(async)]
+pub fn live_steps(s: St<'_>, payment: String) -> Answer<Vec<crate::feed::Step>> {
+    Ok(s.live.steps(&payment))
+}
+#[tauri::command(async)]
+pub fn live_pulse(s: St<'_>) -> Answer<Vec<crate::feed::Pulse>> {
+    Ok(s.live.pulses())
 }
 
 #[tauri::command(async)]

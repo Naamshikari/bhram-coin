@@ -19,7 +19,7 @@ export interface Voter { who: string; weight: number }
 
 export type Pulse = { ms: number } & (
   | { what: "joined" | "left"; peer: string }
-  | { what: "block"; height: number; txs: number; signers: string[]; needed: number; total: number; tookMs: number });
+  | { what: "block"; height: number; txs: number; signers: string[]; total: number; /** Missing: this computer did not see it begin. */ tookMs: number | null });
 
 /** A build that cannot tell simply never answers. */
 function follow<T>(command: string, args: object, event: string, pick: (payload: unknown) => T | null, fn: (x: T) => void): () => void {
