@@ -106,8 +106,11 @@ pub fn api_port(want: u16) -> u16 {
 pub fn node_config(s: &Settings, api: u16) -> String {
     // Every peer text was checked by `settings`: letters, digits and @.:-[],
     let seeds: Vec<String> = s.peers.iter().map(|p| format!("\"{p}\"")).collect();
-    // Not helping: still a full node for this wallet, but it takes no calls.
-    let (port, inbound) = if s.helping { (PEER_PORT, 32) } else { (0, 0) };
+    // Not helping: still a full node for this wallet, on a port nobody was
+    // told, with room for a few. With no room at all, a computer in the same
+    // home that calls first is turned away, and each such call puts off our
+    // own call to it: the two would never meet.
+    let (port, inbound) = if s.helping { (PEER_PORT, 32) } else { (0, 4) };
     let listen = listen(port);
     format!(
         "# Written by the BHRAM app at every start.\n\
@@ -244,7 +247,7 @@ mod tests {
     fn the_nodes_settings_follow_the_switch() {
         let mut s = Settings { peers: vec!["ab@h.example:1".into(), "cd@[::1]:2".into()], ..Default::default() };
         let off = node_config(&s, 8655);
-        assert!(off.contains("max_inbound = 0") && off.contains("0.0.0.0:0"));
+        assert!(off.contains("max_inbound = 4") && off.contains("0.0.0.0:0"));
         assert!(off.contains(r#"seeds = ["ab@h.example:1", "cd@[::1]:2"]"#));
         assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
         s.helping = true;
