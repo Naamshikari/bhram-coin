@@ -17,21 +17,21 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 ## Workers
 | Part | Branches | id |
 |---|---|---|
-| Chain (core, ledger, consensus, zones) | core, ledger | ae083375ee7f7d941 |
-| Node, network, API | nodes | ae7c36d7ad1464300 |
-| Wallet, CLI | money | a2f53c33df1f8c551 |
-| Desktop, installers, workflows | desktop | ab88106711329b5d8 |
-| Private pool, compression | private, fold | a08e2fd911a9b232b |
-| Offline, self-naming, island | offline, selfname, island | a196d1b8e897cd9b5 |
-| Language | lang | a484566c0fb7e8461 |
-| Design, public site | design | acf31021253376099 |
-| Web wallet, phone apps | web | a50c7511bb02047c6 |
-| Tor, Nym | privnet | a1ed4274c8c6a3572 |
-| Online invention | beyond | a1c1f2f315b5cd88c |
-| Offline invention | beyond-offline | a9f03bf6414f6b7ff |
-| Root cause of the vote problem | root-cause | `ad3d283ae75194366` |
-| Second proof verifier (never shows it private/fold code) | verify2 | `a122f57c0d86a02bc` |
-| Desktop interface design | gui | `ab4371caf5b199185` |
+| Chain (core, ledger, consensus, zones) | core, ledger | abc2a6306b945c6e2 |
+| Node, network, API | nodes | a084d3385f34d8743 |
+| Wallet, CLI | money | a04b841975d451ccc |
+| Desktop, installers, workflows | desktop | a865b130acafd55f9 |
+| Private pool, compression | private, fold | a47a9161fcac7246c |
+| Offline, self-naming, island | offline, selfname, island | ae5afdbe27efe4f09 |
+| Language | lang | aa0bb4d08632495d8 |
+| Design, public site | design | aa9c8311ffc567516 |
+| Web wallet, phone apps | web | a06e539565295ec0a |
+| Tor, Nym | privnet | a94fcc7da73741a14 |
+| Online invention | beyond | afdf9eb36c292623c |
+| Offline invention | beyond-offline | aa57a2f7acf7cb976 |
+| Root cause of the vote problem | root-cause | `a230d8181bb5aa89e` |
+| Second proof verifier (never shows it private/fold code) | verify2 | `ac1f97286a9469222` |
+| Desktop interface design | gui | `ac70b9ab72a1da8cf` |
 
 ## Standing permission (owner, 22 Dec, 06:05)
 His phone keeps pressing Stop by accident when he sends a message, and that kills every worker. He answered: always start them again by yourself, without asking. If he really wants to stop he will write it.
