@@ -6,7 +6,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 |---|---|---|---|---|
 | 1 | Supply cap, 3.69% emission, 50/10/40 fees, 80/20 pool, n/7 below seven | ledger | built | |
 | 2 | BFT finality 1 to 2 s, up to 100 validators, blocks as record | consensus | building | |
-| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | built | `bhram devnet --check` PASSED, repeated by the coordinator 22 Dec 03:35 (branch nodes, before the key change; repeat after it) |
+| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | built | nodes 346de0e, new keys, private and offline modules in: `bhram devnet --check` and the long seven-validator test pass; repeat with contracts module and pool version 2 |
 | 4 | New node syncs to the same state root | node | built | same run, step 6 |
 | 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | C4: 25% of bonds can stop a drawn chain about every 18 days; remedy being compared |
 | 6 | drand input to the lottery | ledger | open | |
@@ -30,10 +30,10 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 24 | Island note | island | building | |
 | 25 | BHRAM Script language, people's programs on from day one | lang | building | |
 | 26 | Dormant safe, cycle clearing | lang | open | |
-| 27 | Peer network: node to node, no central server | net | building | |
+| 27 | Peer network: node to node, no central server | net | built | nodes 346de0e: two computers in one home link in ~1 s without an address (network namespaces, not real Wi-Fi) |
 | 28 | Adaptive (fungal) links with eclipse protection | net | open | |
 | 29 | Stem routing | net | open | |
-| 30 | Tor and Nym routes in the apps | privnet | open | |
+| 30 | Tor and Nym routes in the apps | privnet | building | 4223238: work inside own test networks; real networks and app wiring open |
 | 31 | Faucet with limits, impossible in a mainnet build | core | built | |
 | 32 | Website, network explorer, web wallet | web | building | |
 | 33 | Desktop app Windows, macOS (DMG), Linux | desktop | building | |
