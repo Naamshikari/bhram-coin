@@ -1,8 +1,8 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, Commands, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
-
+import type { Act, CodeView, Commands, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
+import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
 
 const q = new URLSearchParams(location.search);
@@ -55,8 +55,13 @@ const view: View = {
   island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
   safe: all ? { amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ id: "s1", amount: "250000000", to: ADDRESS, readyMs: now + 19 * 60 * min }] } : null,
   programs: all ? [
-    { id: "p1", name: "Shared flat", holds: "1240000000", about: "Three people pay in; rent leaves on the first of the month.", rows: [["Next payment", "1 January, 900 BHRAM"]] },
-    { id: "p2", name: "Harbour tickets", holds: "88000000", about: "Sells 200 tickets and pays the organiser after the event.", rows: [["Sold", "44 of 200"]] }] : [],
+    { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
+      promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
+      actions: [{ name: "release", needs: [], fee: "2100" }, { name: "refund", needs: [], fee: "2100" }] },
+    { id: "7a".repeat(32), code: "d1".repeat(32), name: "Loyalty", holds: [], rows: [["owner", `@${SHOP}`]], promises: ["supply(Point) <= 1000000 Point"], canChange: true, next: { code: "e2".repeat(32), fromMs: now + 5 * 1440 * min },
+      actions: [{ name: "give", needs: [["to", "Key"], ["n", "Amount<Point>"]], fee: "2400" }, { name: "redeem", needs: [["points", "Coin<Point>"]], fee: "2600" }] }] : [],
+  codes: all ? [["c0".repeat(32), "Escrow"]] : [],
+  assets: all ? [{ id: "9b".repeat(32), symbol: "Point", amount: "340", issuer: "7a".repeat(32) }] : [],
   recovery: all ? { waitMs: 7 * 1440 * min, unsure: null,
     against: q.get("taken") ? { address: ADDRESS, to: OTHER, state: q.get("taken") as "waiting" | "done", endsMs: now + 5 * 1440 * min, left: "0" } : null,
     takes: q.get("takes") ? [{ address: OTHER, to: ADDRESS, state: "done", endsMs: now - 60 * min, left: "310000000" },
@@ -82,26 +87,26 @@ const micro = (t: string): bigint => {
   if (!m) throw new Error("Type an amount, for example 12.5.");
   return BigInt(m[1] ?? "0") * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0") || "0");
 };
-const steps = new Map<string, unknown[]>();
+const steps = new Map<string, Step[]>();
 /** The recorded run, moved to now. Block numbers continue from the view's. */
 const BASE = 48_210;
 const tell = (name: string, payload: unknown): void => heard.filter(([n]) => n === name).forEach(([, f]) => f({ payload: structuredClone(payload) }));
 const play = (id: string, upTo: number): void => {
-  const t0 = Date.now(), list: unknown[] = [];
+  const t0 = Date.now(), list: Step[] = [];
   steps.set(id, list);
   for (const x of PAYMENT) if (x.ms <= upTo) setTimeout(() => {
-    const step = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) };
+    const step = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) } as Step;
     list.push(step); tell("step", { payment: id, step });
   }, x.ms);
 };
-const network: unknown[] = [];
+const network: Pulse[] = [];
 const run = (): void => {
   // Begins just before the second block, so that one arrives while you look.
   const lead = Number(q.get("lead") ?? 5000), t0 = Date.now() - lead;
   // Later in the recording computers were stopped on purpose; ?until=60000 shows that too.
   for (const x of NETWORK) {
     if (x.ms > Number(q.get("until") ?? 20_000)) break;
-    const pulse = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) };
+    const pulse = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) } as Pulse;
     const go = (): void => {
       network.push(pulse); tell("pulse", pulse);
       if (pulse.what === "block") { view.node.height = pulse.height; view.node.target = pulse.height; view.node.lastBlockMs = pulse.ms; push(); }
@@ -127,7 +132,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", budget: "locked", stopbudget: "other", program: "contract", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -141,7 +146,8 @@ const prepare = (a: Act): Preview => {
   const draft = crypto.randomUUID();
   drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null }));
   const out = "amount" in a ? n + fee : fee;
-  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false };
+  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
+    changes: [{ gives: true, amount: "240.000000", symbol: "BHRAM", asset: null }, { gives: false, amount: "12", symbol: "Point", asset: "9b".repeat(32) }] } };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
@@ -168,6 +174,9 @@ const step = (text: string): OfflineStep => {
   throw new Error("This is not a message for this payment. Copy all of it and try again.");
 };
 if (all && state === "synced" && q.get("steps") !== "0") run();
+const CODE: CodeView = { id: "c0".repeat(32), name: "Escrow", bytes: 1840, promises: ["paid(seller) == old(value(money))"], canChange: false,
+  create: { name: "create", needs: [["buyer", "Key"], ["seller", "Key"], ["until", "Time"], ["money", "Coin<BHRAM>"]], fee: "5200" },
+  actions: [{ name: "release", needs: [], fee: "2100" }, { name: "refund", needs: [], fee: "2100" }], openAssets: [], publishFee: "184000" };
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
   settings_save: (a) => (settings = { ...settings, ...a.change }),
@@ -189,7 +198,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     if (a.words.trim().split(/\s+/).length !== 24) throw new Error("There must be 24 words.");
     const draft = crypto.randomUUID();
     drafts.set(draft, pay({ kind: "recovery", amount: "0", state: "pending", height: null }));
-    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false };
+    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, call: null };
   },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
@@ -205,6 +214,9 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   },
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
+  live_steps: (a) => steps.get(a.payment) ?? [], live_pulse: () => network,
+  program_look: (a) => { const p = view.programs.find((x) => x.id === a.number.trim()); if (!p) throw new Error("That is not a contract number. One has 64 letters and digits."); return p; },
+  code_look: () => CODE, code_open: () => CODE,
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
   watch: (a) => { if (!a.address.startsWith("bhr1")) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing or wrong letter."); return null; },
   node_retry: () => null, network_choose: () => { joined(); return true; },
@@ -216,8 +228,6 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => {
     await new Promise((r) => setTimeout(r, 40));
-    if (cmd === "live_steps") return structuredClone(steps.get((args as { payment: string }).payment) ?? []);
-    if (cmd === "live_pulse") return structuredClone(network);
     return structuredClone((commands[cmd as keyof Commands] as (a: unknown) => unknown)(args ?? {}));
   } },
   event: { listen: async (n, fn) => { if (n === "view") listeners.push(fn); else heard.push([n, fn]); return () => { const i = heard.findIndex(([, f]) => f === fn); if (i >= 0) heard.splice(i, 1); }; } },

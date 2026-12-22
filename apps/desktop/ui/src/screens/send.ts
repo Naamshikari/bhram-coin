@@ -100,7 +100,7 @@ export function send(ctx: Ctx): Screen {
       text(lead, p.state === "refused" ? `${p.reason ?? "The network refused it."} This payment took nothing from your balance.` : p.reason ?? l);
       route.set(p.state);
       put(foot, ...(p.state === "refused"
-        ? [button("Try again", "primary", form), button("Back to home", "quiet", () => ctx.go("home"))]
+        ? [button("Try again", "primary", form), button("Back to Core", "quiet", () => ctx.go("home"))]
         : [button("Done", "primary", () => ctx.go("home")),
           p.state === "final" ? button("Send another", "quiet", form) : null].filter((x) => x !== null)));
       foot.querySelector<HTMLElement>(".primary")?.focus();

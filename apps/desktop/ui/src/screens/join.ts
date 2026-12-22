@@ -42,7 +42,7 @@ export function join(ctx: Ctx, known?: string): Screen {
     }, bad, "Opening");
     const form = h("div", null, h("div", { class: "field" }, h("label", { for: "invitation" }, "Invitation"), area), pw.el);
     onEnter(form, () => go);
-    show("Join a network.", "Ask someone who is already in for an invitation. They find it in BHRAM under Network.", bad,
+    show("Join a network.", "Ask someone who is already in for an invitation. They find it in BHRAM under Nodes.", bad,
       form,
       h("div", { class: "actions" }, go, file, button("Back", "quiet", first)));
   };
@@ -56,7 +56,7 @@ export function join(ctx: Ctx, known?: string): Screen {
     const form = h("div", null, pw.el);
     onEnter(form, () => go);
     show("Start a new network.",
-      "This computer becomes its first validator and approves every payment, so leave it switched on. BHRAM keeps running when you close the window. Invite others under Network; seven validators share the work so that no single computer is needed.",
+      "This computer becomes its first validator and approves every payment, so leave it switched on. BHRAM keeps running when you close the window. Invite others under Nodes; seven validators share the work so that no single computer is needed.",
       bad, form, h("div", { class: "actions" }, go, button("Back", "quiet", first)));
   };
 

@@ -1,5 +1,5 @@
 // The list of payments, shared by Home and History, and its detail view.
-import { type Act, type Payment, type Preview, call } from "../api.ts";
+import { type Act, type CallView, type Payment, type Preview, call } from "../api.ts";
 import { h, icon, put } from "../dom.ts";
 import { seal } from "../engrave.ts";
 import { amount, count, fullDate, groups, incoming, paymentTitle, short, split, when } from "../format.ts";
@@ -82,12 +82,24 @@ const outgoing = new Set<Payment["kind"]>(["sent", "staked", "bonded", "locked",
 
 const line = (k: string, v: string): HTMLElement => h("div", null, h("dt", null, k), h("dd", null, v));
 
+/** What a contract would do to this wallet at worst. */
+function effects(c: CallView): Node[] {
+  const side = (gives: boolean, title: string): Node[] => {
+    const list = c.changes.filter((x) => x.gives === gives);
+    return list.length ? [h("h3", null, title), h("ul", { class: "plain" }, ...list.map((x) => h("li", null, h("span", { title: x.asset ?? "" }, x.symbol || short(x.asset ?? "")), h("span", { class: "sum" }, x.amount))))] : [];
+  };
+  return [...side(true, "You give at most"), ...side(false, "You get at least"),
+    ...(c.changes.length ? [h("p", { class: "hint" }, "The network refuses it if it would turn out worse than this.")] : []),
+    ...(c.signsInside ? [h("p", { class: "note" }, "This contract sees your signature and may act in your name, within its rules, for this one use.")] : [])];
+}
+
 /** Second step of every action that is not a plain payment: the exact cost. */
 export function review(title: string, d: Preview, verb: string, note?: string): void {
   const bad = problem();
   dialog(title, (close) => [
     ...(d.amount === "0" ? [] : [h("p", { class: "big" }, amount(d.amount), h("span", null, " BHRAM"))]),
     ...(note ? [h("p", null, note)] : []),
+    ...(d.call ? effects(d.call) : []),
     h("dl", { class: "facts" }, line("Fee", `${amount(d.fee)} BHRAM`), line("Left to spend after", `${amount(d.left)} BHRAM`)),
     bad.el,
     h("div", { class: "actions" }, button(verb, "primary", async () => {

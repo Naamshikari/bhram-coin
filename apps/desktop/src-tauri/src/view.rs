@@ -43,6 +43,11 @@ pub enum Kind {
     Revealed,
     Deposit,
     Note,
+    /// Contract code, contracts started, called or changed, and the
+    /// assets they make.
+    Published,
+    Contract,
+    Asset,
     Other,
 }
 
@@ -226,6 +231,7 @@ impl Ready {
             offline: self.offline && has(M::Offline),
             island: self.island && has(M::Offline),
             zones: self.zones && has(M::Zones),
+            programs: self.programs && has(M::Programs),
             ..self
         }
     }
@@ -237,7 +243,7 @@ pub const READY: Ready = Ready {
     zones: false,
     budgets: true,
     safe: false,
-    programs: false,
+    programs: true,
     recovery: true,
     nym: false,
 };
@@ -355,6 +361,71 @@ pub struct OfflineStep {
     pub reply: Vec<Handover>,
 }
 
+/// A contract, proven against the chain. Texts are its author's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramView {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub holds: Vec<(String, String)>,
+    pub rows: Vec<(String, String)>,
+    pub promises: Vec<String>,
+    pub can_change: bool,
+    pub next: Option<NextCode>,
+    pub actions: Vec<ProgramAction>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextCode {
+    pub code: String,
+    pub from_ms: u64,
+}
+/// `needs`: name and type of each value, as in BHRAM Script.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProgramAction {
+    pub name: String,
+    pub needs: Vec<(String, String)>,
+    pub fee: Micro,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeView {
+    pub id: String,
+    pub name: String,
+    pub bytes: usize,
+    pub promises: Vec<String>,
+    pub can_change: bool,
+    pub create: ProgramAction,
+    pub actions: Vec<ProgramAction>,
+    pub open_assets: Vec<String>,
+    pub publish_fee: Micro,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssetView {
+    pub id: String,
+    pub symbol: String,
+    pub amount: String,
+    pub issuer: Option<String>,
+}
+/// What a call does at worst; the network refuses anything worse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallView {
+    pub name: String,
+    pub changes: Vec<CallChange>,
+    pub signs_inside: bool,
+    pub promises: Vec<String>,
+    pub can_change: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CallChange {
+    pub gives: bool,
+    pub amount: String,
+    pub symbol: String,
+    pub asset: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateView {
     pub configured: bool,
@@ -378,7 +449,10 @@ pub struct View {
     // Filled by the crates that provide them; see `READY`.
     pub island: Option<()>,
     pub safe: Option<()>,
-    pub programs: [(); 0],
+    pub programs: Vec<ProgramView>,
+    /// Published by this wallet: number and name.
+    pub codes: Vec<(String, String)>,
+    pub assets: Vec<AssetView>,
     pub recovery: Option<RecoveryView>,
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
@@ -397,4 +471,5 @@ pub struct Preview {
     #[serde(rename = "self")]
     pub own: bool,
     pub again: bool,
+    pub call: Option<CallView>,
 }

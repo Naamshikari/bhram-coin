@@ -1,6 +1,7 @@
 import { type Act, type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
-import { amount, fullDate, span } from "../format.ts";
+import { amount, fullDate, span, split } from "../format.ts";
+import { drums } from "../figures.ts";
 import { type Ctx, type Screen, amountField, button, dialog, facts, field, head, onEnter, problem, say } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
@@ -19,32 +20,35 @@ function amountDialog(title: string, lead: string, verb: string, act: (amount: s
 
 export function earn(ctx: Ctx): Screen {
   const v = (): View => ctx.view();
-  const staked = h("p", { class: "balance second" });
+  const whole = h("span"), part = h("span", { class: "part" }), column = h("div", { class: "column" });
   const mine = h("div");
   const bad = problem();
   bad.el.classList.add("free");
   let last = "";
-  const running = h("p", { class: "note" });
+  const running = h("p", { class: "under" });
   const f = facts([
     ["Earned so far", () => v().earn?.earned ? `${amount(v().earn?.earned ?? "")} BHRAM` : "—"],
     ["Next round ends", () => v().earn?.epochEndsMs ? fullDate(v().earn?.epochEndsMs ?? 0) : "—"],
   ]);
   return {
-    el: h("section", { "aria-label": "Stake and earn" },
+    el: h("section", { class: "wide", "aria-label": "Staking" },
       head("Staking", "Set coins aside and keep this computer online. A fifth of each round's new coins is shared among stakers whose computers can prove they hold the network's history.", "earn"),
-      h("h2", { class: "small" }, "Staked"), staked, running,
+      h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "Staked"),
+        h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), running,
       h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake",
         "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake",
         (a) => ({ do: "stake", amount: a })))),
-      mine, bad.el, f.el,
+      mine, bad.el), column), f.el,
       h("div", { class: "aside" }, h("div", null, h("h2", null, "Run a validator"),
         h("p", null, "Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk.")),
       button("Learn more", "plain", () => ctx.go("validator")))),
     update(x) {
-      text(staked, x.earn ? `${amount(x.earn.staked)} BHRAM` : "—");
+      const b = x.earn ? split(x.earn.staked) : null;
+      text(whole, b ? b.whole : "—"); text(part, b?.part ? `.${b.part}` : "");
       const key = JSON.stringify([x.earn?.stakes, x.earn?.leaving]);
       if (key !== last && x.earn) {
         last = key;
+        put(column, drums(x.earn.stakes.map((k) => Number(k.amount)), x.earn.leaving.map((k) => Number(k.amount))));
         put(mine, h("ul", { class: "locks" },
           ...x.earn.stakes.map((k) => h("li", null, h("div", null, h("strong", null, "Staked")), h("span", { class: "sum" }, amount(k.amount)),
             ask("Unstake", () => ({ do: "unstake", position: k.id }), "Unstake", "The coins come back after the network's waiting time and earn nothing until then.", bad))),

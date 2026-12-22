@@ -102,6 +102,9 @@ export function paymentTitle(p: Payment): string {
     case "revealed": return pending ? "Making public" : "Made public";
     case "deposit": return pending ? "Paying into deposit" : "Offline deposit";
     case "note": return pending ? "Preparing a note" : "Offline note";
+    case "published": return pending ? "Publishing a contract" : "Contract published";
+    case "contract": return p.state === "refused" ? "Contract refused" : pending ? "Asking a contract" : "Contract";
+    case "asset": return p.state === "refused" ? "Not sent" : pending ? "Sending an asset" : "Asset sent";
     case "other": return "Payment";
   }
 }

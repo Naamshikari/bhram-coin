@@ -2,6 +2,7 @@
 import { type RecoveryView, type Takeover, type View, call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, fullDate, short, span } from "../format.ts";
+import { pillars } from "../figures.ts";
 import { type Ctx, type Screen, button, dialog, head, problem, terms, unconnected } from "../ui.ts";
 import { ask, review } from "./payments.ts";
 
@@ -35,6 +36,12 @@ function start(): void {
   });
 }
 
+/** One pillar for each day of the wait; lit once the day is over. */
+function days(waitMs: number, endsMs: number): SVGElement {
+  const day = 86_400_000, all = Math.max(1, Math.round(waitMs / day)), over = Math.max(0, Math.min(all, Math.floor((waitMs - (endsMs - Date.now())) / day)));
+  return pillars(all, over, 0, `${over} of ${all} days are over`);
+}
+
 export function recovery(ctx: Ctx): Screen {
   const on = ctx.view().ready.recovery;
   const state = h("div", { class: "statement", role: "status" }), takes = h("div"), bad = problem();
@@ -42,7 +49,7 @@ export function recovery(ctx: Ctx): Screen {
   let last = "?";
   const mine = (r: RecoveryView): (Node | null)[] => {
     const t = r.against;
-    if (t?.state === "waiting") return [h("p", { class: "lead" }, "Someone is recovering this wallet."),
+    if (t?.state === "waiting") return [t.endsMs === null ? null : days(r.waitMs, t.endsMs), h("p", { class: "lead" }, "Someone is recovering this wallet."),
       h("p", { class: "quiet" }, `It passes to ${short(t.to ?? "")} on ${day(t)}, in ${left(t)}. If this is not you, stop it now and then move your coins to a new wallet: whoever did this has your 24 words.`),
       h("div", { class: "actions" }, ask("Stop it", () => ({ do: "stoprecovery" }), "Stop it", "The recovery ends as soon as the network approves this.", bad))];
     if (t?.state === "done") return [h("p", { class: "lead" }, "This wallet has a new owner."),
@@ -64,7 +71,7 @@ export function recovery(ctx: Ctx): Screen {
   };
   return {
     el: h("section", { "aria-label": "Recovery" },
-      head("Recovery", "If your main key is lost or stolen, a second key of a different kind takes the wallet back."),
+      head("Recovery", "If your main key is lost or stolen, a second key of a different kind takes the wallet back.", "recovery"),
       ...(on ? [state, takes, bad.el, h("div", { class: "actions" }, button("Recover a wallet", "plain", start))] : [unconnected()]),
       h("h2", null, "How it works"), terms(
         ["Two keys", "Your 24 words make both. The backup key rests on nothing but a hash function, the best understood part of cryptography, and is used only here."],

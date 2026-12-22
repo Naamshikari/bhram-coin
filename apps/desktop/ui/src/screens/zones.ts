@@ -2,6 +2,7 @@
 import { call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, count } from "../format.ts";
+import { zoneRing } from "../figures.ts";
 import { type Ctx, type Screen, amountField, button, dialog, head, onEnter, problem, terms, unconnected } from "../ui.ts";
 import { review } from "./payments.ts";
 
@@ -43,11 +44,12 @@ export function zones(ctx: Ctx): Screen {
       const k = JSON.stringify(v.zones);
       if (k === last) return;
       last = k;
-      put(list, v.zones.length ? h("ul", { class: "locks" }, ...v.zones.map((z) => h("li", null,
+      put(list, v.zones.length ? h("ul", { class: "locks zones" }, ...v.zones.map((z) => h("li", null,
+        zoneRing(z.validators, 7, Number(z.reserve) ? Number(z.issued) / Number(z.reserve) : 0),
         h("div", null, h("strong", null, z.name), h("p", null, z.open
           ? `${count(z.validators)} validators, ${amount(z.issued)} in use of ${amount(z.reserve)} in reserve`
           : `Opens with 7 validators, has ${count(z.validators)}`)),
-        h("span", { class: "sum" }, amount(z.balance))))) : h("p", { class: "quiet" }, "No zone is open."));
+        h("span", { class: "sum" }, amount(z.balance), h("small", null, " yours"))))) : h("p", { class: "quiet" }, "No zone is open."));
     },
   };
 }
