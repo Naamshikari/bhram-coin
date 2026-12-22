@@ -6,6 +6,9 @@ $setup = (Get-Item "packaging/out/*-setup.exe").FullName
 $app = Join-Path $env:LOCALAPPDATA "BHRAM"
 $data = Join-Path $env:LOCALAPPDATA "org.bhram.desktop"
 $owner = (Get-Content "packaging/windows/address.txt").Trim()
+# Never on a computer where somebody uses BHRAM: this test writes stand-in
+# files where a real wallet would be, and removes the app at the end.
+if ((Test-Path $app) -or (Test-Path $data)) { throw "BHRAM is or was used here ($data). Nothing was touched; run this on an empty computer." }
 function Ours { Get-Process -Name "bhram", "bhram-desktop" -ErrorAction SilentlyContinue }
 function Until($what, $seconds, $ok) {
   $end = (Get-Date).AddSeconds($seconds)

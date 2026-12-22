@@ -202,10 +202,10 @@ jobs:
           sudo apt-get install -y ./packaging/out/*.deb
           bash packaging/linux-smoke.sh
       - name: Open the Mac app
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         run: bash packaging/macos-smoke.sh
       - name: Install, replace and remove on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: ./packaging/windows-smoke.ps1
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
