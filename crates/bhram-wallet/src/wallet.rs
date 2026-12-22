@@ -723,6 +723,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let leads = if matches!(action, Action::Bond { .. }) {
             self.chain.positions(&me).await?.into_iter().find(|p| p.kind == PositionKind::Bond).and_then(|p| p.leads)
         } else { None };
+        self.offline_allowed(&action).await?;
         let mut order = self.order(&action, now).await?;
         let st = &self.open_session()?.state;
         let holders = st.signs_for(&me);

@@ -158,13 +158,50 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let device = self.phone().await?.device();
         let me = owner(&self.info()?.address)?;
         let mut trust = self.open_session()?.state.trust.clone();
+        let (_, now) = self.chain.tip(&mut trust).await?;
         let raw = self.chain.offline_record(&mut trust, Id(module::account_key(&me).0)).await?;
         let account = raw.map(|r| module::account_from(&r.value).map_err(off)).transpose()?;
         let d: Option<module::Device> = self.record(&mut trust, module::device_key(&device)).await?;
         let flagged = self.chain.offline_record(&mut trust, Id(module::flag_key(&me).0)).await?.is_some();
         Ok(OfflineAccount { opened: account.is_some(), free: account.as_ref().map_or(0, |a| a.free.micro()),
             can_make_from_ms: account.as_ref().map_or(0, |a| a.opened_ms.saturating_add(PARAMS.wallet_age_ms)),
-            device_registered: d.as_ref().is_some_and(|d| d.owner == me), chip: d.is_some_and(|d| d.chip.is_some()), flagged })
+            device_registered: d.as_ref().is_some_and(|d| d.owner == me),
+            chip: d.is_some_and(|d| d.chip.is_some() && now.saturating_sub(d.attested_ms) <= PARAMS.attest_ms), chain_ms: now, flagged })
+    }
+
+    /// Refuses what the chain would refuse today. Once signed it would stay
+    /// pending, and happen by itself on the day the chain allows it.
+    pub(super) async fn offline_allowed(&mut self, a: &Action) -> Result<()> {
+        let no = |m: String| Err(WalletError::NotAllowed(m));
+        let tier = |chip| PARAMS.tier(if chip { bhram_offline::Tier::Chip } else { bhram_offline::Tier::Plain });
+        let (Action::OfflineMake { amount } | Action::OfflineWithdraw { amount }) = a else { return Ok(()) };
+        let o = self.offline_account().await?;
+        let t = tier(o.chip);
+        let uses = |a: &Action| match a {
+            Action::OfflineMake { amount } => amount.saturating_mul(t.bond_ratio),
+            Action::OfflineWithdraw { amount } => *amount,
+            _ => 0,
+        };
+        if !o.opened { return no("make an offline deposit first".into()); }
+        if matches!(a, Action::OfflineMake { .. }) {
+            if o.flagged { return no("this wallet was proven to have copied an offline note".into()); }
+            if !o.device_registered { return no("register this device for offline payments first".into()); }
+            if o.chain_ms < o.can_make_from_ms {
+                let hours = o.can_make_from_ms.saturating_sub(o.chain_ms).div_ceil(3_600_000);
+                return no(format!("a new offline account waits seven days before its first note; {hours} hours are left"));
+            }
+            if *amount > 0 && !(PARAMS.min_note..=t.limit).contains(amount) {
+                return no(format!("on this device an offline note can be {} to {}", crate::amount::format(PARAMS.min_note), crate::amount::format(t.limit)));
+            }
+        }
+        // What is on its way uses the deposit too.
+        let waiting = self.open_session()?.state.payments.iter().filter(|p| p.status == Status::Pending)
+            .fold(0u64, |n, p| n.saturating_add(uses(&p.action)));
+        let (free, needed) = (o.free.saturating_sub(waiting), uses(a));
+        if needed > free {
+            return no(format!("this needs {} of the offline deposit; {} is free", crate::amount::format(needed), crate::amount::format(free)));
+        }
+        Ok(())
     }
 
     // Without internet from here on.

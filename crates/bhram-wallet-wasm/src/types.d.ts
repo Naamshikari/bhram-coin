@@ -110,7 +110,7 @@ export type OfflineNote = OfflineState & {
   contested: boolean;
 };
 export interface OfflineInfo { device: string; fresh_until_ms: number; notes: OfflineNote[] }
-export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms: number; device_registered: boolean; chip: boolean; flagged: boolean }
+export interface OfflineAccount { opened: boolean; free: Micro; can_make_from_ms: number; chain_ms: number; device_registered: boolean; chip: boolean; flagged: boolean }
 export interface JoinView { to: string; amount: Micro; words: number; note: Id }
 export interface OfferView { from: string; amount: Micro; words: number; note: Id; claim_before_ms: number; warned: boolean; chip: boolean }
 export type OfflineStep = { step: "connected"; words: number } | ({ step: "offered" } & OfferView) | { step: "accepted" } | { step: "refused" }

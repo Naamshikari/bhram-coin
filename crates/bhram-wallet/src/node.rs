@@ -286,6 +286,9 @@ impl<N: Node> Chain for HttpChain<N> {
         let who = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
         let p: ProofJ = self.get(&format!("/v1/address/{address}/recovery")).await?;
         let proof = RecoveryProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+        // Before the first block nobody can have started one. Only believed
+        // while this wallet has never seen a block.
+        if p.height == 0 && Light::load(self.genesis, trust).is_new() { return Ok(None); }
         // An old block would hide a recovery that started since.
         if p.height < self.tip(trust).await?.0.saturating_sub(MAX_LAG) { return Err(bad("an old proof about a recovery")); }
         let mut l = Light::load(self.genesis, trust);

@@ -431,8 +431,10 @@ fn bonding_a_validator_and_following_the_new_set() {
     let seed = block_on(a.reveal_validator_seed(PW)).unwrap();
     let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
     d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap());
-    // Its leader chain counts from a later block, and two epochs on.
-    for _ in 0..bhram_ledger::params::CHAIN_LEAD_HEIGHTS { d.mine(); }
+    // Its leader chain counts from the first block after the last one that
+    // could have held the bond (plus the ledger's wait), and two epochs on.
+    let first = a.positions().unwrap().iter().find_map(|p| p.leads).unwrap().1;
+    while d.0.borrow().ledger.height() < first { d.mine(); }
     d.epochs(3);
     assert_eq!(d.0.borrow().sets.last().unwrap().members().len(), 2);
     block_on(a.sync()).unwrap();
@@ -797,7 +799,12 @@ fn offline_pair(d: &Dev) -> ((W, String), (W, String)) {
     let i = block_on(a.offline_account()).unwrap();
     assert_eq!((i.opened, i.free, i.device_registered, i.chip, i.flagged), (true, 200 * B, true, false, false));
     let now = d.0.borrow().now;
+    let refused = |w: &mut W, a: Action| assert!(matches!(block_on(w.prepare(a.clone())), Err(WalletError::NotAllowed(_))), "{a:?}");
+    refused(&mut a, Action::OfflineMake { amount: B });
+    refused(&mut b, Action::OfflineMake { amount: B });
     d.mine_after(i.can_make_from_ms - now);
+    refused(&mut a, Action::OfflineMake { amount: 26 * B });
+    refused(&mut a, Action::OfflineWithdraw { amount: 201 * B });
     offline(&mut b);
     for w in [&mut a, &mut b] { assert_eq!(sync(w).offline_error, None); }
     ((a, aa), (b, bb))
@@ -899,6 +906,16 @@ fn a_device_never_signs_a_note_away_twice() {
     assert_eq!(offline(&mut b).notes.len(), 1);
 
     // A disk that fails: the signature stays inside.
+    // One that waits uses the deposit as well: of 200, 50 and 120 are taken.
+    let p = block_on(a.prepare(Action::OfflineMake { amount: 24 * B })).unwrap();
+    d.0.borrow_mut().down = true;
+    block_on(a.confirm(&p.draft)).unwrap();
+    d.0.borrow_mut().down = false;
+    assert!(matches!(block_on(a.prepare(Action::OfflineMake { amount: 7 * B })), Err(WalletError::NotAllowed(_))));
+    sync(&mut a);
+    d.mine();
+    sync(&mut a);
+    act(&mut a, &d, Action::OfflineDeposit { amount: 50 * B });
     act(&mut a, &d, Action::OfflineMake { amount: 7 * B });
     agree(&mut a, &mut b, 7 * B);
     a.storage().fail.set(true);
