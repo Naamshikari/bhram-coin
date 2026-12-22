@@ -2,9 +2,10 @@
 //! JSON; nothing is stored or sent anywhere.
 #![forbid(unsafe_code)]
 
-use bhram_core::hash::to_hex;
-use bhram_lang::{compile, format, show_type, Error, TEMPLATES};
-use bhram_vm::fees;
+use bhram_core::hash::{from_hex, to_hex};
+use bhram_core::Encode;
+use bhram_lang::{compile, format, read_arguments, show_type, Error, TEMPLATES};
+use bhram_vm::{fees, Package};
 use serde_json::{json, Value};
 
 fn error(e: &Error, source: &str) -> Value {
@@ -82,6 +83,35 @@ pub fn format_json(source: &str) -> Value {
     }
 }
 
+/// The bytes of a call's arguments, from a published package in hex, so
+/// that no source is needed. `action` is a name or `create`; `values` is
+/// a JSON list of texts.
+pub fn arguments_json(package: &str, action: &str, values: &str) -> Value {
+    let no = |m: String| json!({"ok": false, "error": {"message": m}});
+    let p = from_hex(package, bhram_vm::MAX_PACKAGE_BYTES)
+        .ok()
+        .and_then(|b| Package::from_bytes(&b).ok());
+    let Some(p) = p else {
+        return no("this is not a package".into());
+    };
+    let i = p.action(action);
+    let f = match i.and_then(|i| p.actions.get(usize::from(i))) {
+        Some(f) => f,
+        None if action == "create" => &p.create,
+        None => return no(format!("no action `{action}`")),
+    };
+    let Ok(values) = serde_json::from_str::<Vec<String>>(values) else {
+        return no("the values must be a list of texts".into());
+    };
+    match read_arguments(&p, &f.params, &values) {
+        Ok(v) => {
+            let b: Vec<u8> = v.iter().flat_map(Encode::to_bytes).collect();
+            json!({"ok": true, "action": i, "args": to_hex(&b)})
+        }
+        Err(e) => json!({"ok": false, "error": {"message": e.message, "help": e.help}}),
+    }
+}
+
 pub fn templates_json() -> Value {
     TEMPLATES
         .iter()
@@ -106,6 +136,10 @@ mod exports {
         super::format_json(source).to_string()
     }
     #[wasm_bindgen]
+    pub fn encode_args(package: &str, action: &str, values: &str) -> String {
+        super::arguments_json(package, action, values).to_string()
+    }
+    #[wasm_bindgen]
     pub fn templates() -> String {
         super::templates_json().to_string()
     }
@@ -128,6 +162,14 @@ mod tests {
                 .iter()
                 .all(|t| t["failed"].is_null()));
             assert_eq!(format_json(s)["source"], *s);
+        }
+        let safe = check_json(TEMPLATES.iter().find(|t| t.0 == "safe").unwrap().1);
+        let safe = safe["package"].as_str().unwrap();
+        let v = arguments_json(safe, "deposit", r#"["5.0 BHRAM"]"#);
+        assert_eq!(v["args"], "404b4c0000000000");
+        assert_eq!(v["action"], 0);
+        for (p, a, v) in [("00", "deposit", "[]"), (safe, "no", "[]"), (safe, "deposit", "[5]"), (safe, "deposit", "[]")] {
+            assert_eq!(arguments_json(p, a, v)["ok"], false);
         }
         let v = check_json("language 1;\ncontract A { ation }");
         assert_eq!(v["error"]["line"], 2);

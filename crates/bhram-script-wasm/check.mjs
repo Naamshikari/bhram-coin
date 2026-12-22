@@ -2,7 +2,7 @@
 // source that is built to break it.
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import init, { check, test, format, templates } from "./playground/pkg/bhram_script_wasm.js";
+import init, { check, test, format, templates, encode_args as encode } from "./playground/pkg/bhram_script_wasm.js";
 
 await init({ module_or_path: readFileSync(new URL("./playground/pkg/bhram_script_wasm_bg.wasm", import.meta.url)) });
 const all = JSON.parse(templates());
@@ -20,6 +20,8 @@ for (const bad of ["(".repeat(60000), "not ".repeat(30000), "1 + ".repeat(30000)
   const r = JSON.parse(check(base.replace("pay(pot, seller);", bad)));
   assert.equal(r.ok, false);
 }
+const safe = JSON.parse(check(all.find((t) => t.name === "safe").source)).package;
+assert.equal(JSON.parse(encode(safe, "deposit", '["5.0 BHRAM"]')).args, "404b4c0000000000");
 // Still alive afterwards.
 assert.ok(JSON.parse(check(base)).ok);
 console.log("ok");

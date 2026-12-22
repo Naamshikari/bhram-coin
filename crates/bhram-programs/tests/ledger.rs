@@ -4,7 +4,7 @@ use bhram_core::params::*;
 use bhram_core::*;
 use bhram_ledger::module::ModuleId;
 use bhram_ledger::params::MIN_BLOCK_MS;
-use bhram_ledger::Ledger;
+use bhram_ledger::{Error, Ledger};
 use bhram_programs::*;
 use bhram_vm::{fees, Value};
 use common::*;
@@ -219,6 +219,60 @@ fn nobody_cannot_take_money_hostage() {
     let s = example("escrow").replace("pay(pot, seller);", &format!("pay(pot, @{zero});"));
     let e = compile(&s).err().unwrap();
     assert!(e.message.contains("not a valid BHRAM address"), "{e:?}");
+}
+
+/// The wallet's way: preview, take the numbers shown as guarantees, sign.
+#[test]
+fn what_the_preview_shows_is_exactly_what_happens() {
+    let mut w = World::new(DAY);
+    let (shop, ana, _) = people();
+    w.c.fund(&shop, 1);
+    w.c.fund(&ana, 1);
+    let p = w.publish(&shop, SALE);
+    let id = w.start(&[&shop], 2 * M, create(&p, vec![], &[], vec![k(&shop), coin(M)]));
+    let mut buy = plan(5 * M, vec![call(&p, id, "buy", &[], vec![coin(5 * M), k(&ana)])]);
+    // A draft without guarantees or a signature.
+    buy.guarantees = Some(vec![]);
+    let mut draft = w.run_tx(&[&ana], buy.clone());
+    draft.signers.clear();
+    let who = [ana.commit()];
+    let root = w.c.ledger.state_root();
+    let seen = preview(&w.c.ledger, &draft, &who, 0).unwrap();
+    assert_eq!(w.c.ledger.state_root(), root);
+    // Not one who did not agree to sign.
+    let e = preview(&w.c.ledger, &draft, &[shop.commit()], 0).unwrap_err();
+    assert_eq!(e, Error::NotOwner);
+    let units = |k: &KeyPair| {
+        let mut n = 0;
+        for c in &seen.changes {
+            assert_eq!(c.asset, NATIVE);
+            if c.account == k.commit() {
+                n = c.units;
+            }
+        }
+        n
+    };
+    let before = (w.c.balance(&shop), w.c.balance(&ana));
+    assert_eq!(units(&ana), i128::from(M) - i128::from(5 * M + draft.fee.micro()));
+
+    let g = seen.guarantees(&who);
+    // One less than shown is refused; exactly that is accepted.
+    let mut tight = g.clone();
+    tight[0].gives[0].units -= 1;
+    buy.guarantees = Some(tight);
+    w.refused(&[&ana], buy.clone(), "more than the");
+    buy.guarantees = Some(g);
+    let tx = w.run_tx(&[&ana], buy);
+    assert_eq!(tx.fee, draft.fee);
+    // Padding by a stranger: same id, still signed, but refused.
+    let mut fat = tx.clone();
+    fat.proof = ModuleProof::Raw(vec![0; 1_000]);
+    assert_eq!(fat.hash(), tx.hash());
+    w.refused_tx(&fat, "carries no proof");
+    w.go(tx);
+    let after = (w.c.balance(&shop), w.c.balance(&ana));
+    assert_eq!(i128::from(after.0) - i128::from(before.0), units(&shop));
+    assert_eq!(i128::from(after.1) - i128::from(before.1), units(&ana));
 }
 
 /// Sells goods for 5 BHRAM: the buyer pays the seller inside the call.

@@ -577,7 +577,7 @@ impl Ledger {
         l.apply_tx(tx).map(|_| ())
     }
 
-    fn new_block_limits(&mut self) {
+    pub(crate) fn new_block_limits(&mut self) {
         self.faucet_block = 0;
         self.evidence_block = 0;
         self.module_notes = 0;

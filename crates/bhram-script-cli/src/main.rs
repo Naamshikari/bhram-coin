@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 
 use bhram_core::hash::to_hex;
+use bhram_core::Encode;
 use bhram_lang::prove::{judge, Verdict};
-use bhram_lang::{compile, format, show_type, Compiled, TEMPLATES};
+use bhram_lang::{compile, format, read_arguments, show_type, Compiled, TEMPLATES};
 use bhram_vm::{effect, fees, Func};
 use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
@@ -18,6 +19,8 @@ bhram-script: contracts for BHRAM 2 (a test network, its coins have no value)
   cost <file>                 what publishing and each action costs
   format <file> [--check]     lay the file out in the one style
   build <file> [<output>]     write the package that is published
+  args <file> <action> <values>...
+                              encode the values of a call, as the network reads them
   prove <file> [--rounds n]   ask the solver z3 whether a promise can break
 ";
 
@@ -224,6 +227,29 @@ fn build(path: &str, out: Option<&String>) -> Res {
     Ok(true)
 }
 
+/// `create` or an action, and one value for each parameter.
+fn args(path: &str, action: &str, values: &[String]) -> Res {
+    let c = load(path)?;
+    let p = &c.package;
+    let f = match action {
+        "create" => &p.create,
+        name => match p.actions.iter().find(|a| a.name == name) {
+            Some(f) => f,
+            None => {
+                let all: Vec<&str> = p.actions.iter().map(|a| a.name.as_str()).collect();
+                return Err(format!("no action `{name}`; there are: create, {}", all.join(", ")));
+            }
+        },
+    };
+    let v = read_arguments(p, &f.params, values)
+        .map_err(|e| format!("{}\n{}{}", signature(&c, f), e.message, match &e.help {
+            Some(h) => format!(" ({h})"),
+            None => String::new(),
+        }))?;
+    println!("{}", to_hex(&v.iter().flat_map(Encode::to_bytes).collect::<Vec<u8>>()));
+    Ok(true)
+}
+
 /// One question to z3, at most ten seconds.
 fn z3(question: &str) -> std::io::Result<String> {
     let mut child = Command::new("z3")
@@ -289,6 +315,7 @@ fn main() -> ExitCode {
         [c, f, flag] if c == "format" && flag == "--check" => tidy(f, true),
         [c, f] if c == "build" => build(f, None),
         [c, f, out] if c == "build" => build(f, Some(out)),
+        [c, f, action, rest @ ..] if c == "args" => args(f, action, rest),
         [c, f, rest @ ..] if c == "prove" => prove(f, rest),
         [] => {
             print!("{HELP}");

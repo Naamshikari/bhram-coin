@@ -15,10 +15,12 @@ mod hir;
 mod lex;
 mod parse;
 pub mod prove;
+mod read;
 pub mod scenario;
 
 pub use error::{Error, Pos, Result};
 pub use format::format;
+pub use read::{read_arguments, read_value};
 
 use bhram_vm::{Asset, Entry, Env, Instance, Outcome, Package, Trap, Type, Value};
 
@@ -171,6 +173,7 @@ pub fn show_value(p: &Package, t: &Type, v: &Value) -> String {
         (_, Value::Hash(h)) => format!("#{}", hex(h)),
         (_, Value::Bytes(b)) => format!("x\"{}\"", hex(b)),
         (Type::Amount(a), Value::Amount(n)) => show_amount(p, *a, *n),
+        (Type::Coin(a), Value::Coin { amount, .. }) => show_amount(p, *a, *amount),
         (Type::Enum(i), Value::Enum(n)) => p
             .enums
             .get(usize::from(*i))

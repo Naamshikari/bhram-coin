@@ -64,19 +64,19 @@ struct Parser<'s> {
     values: u32,
 }
 
+/// One expression and nothing after it.
+pub fn expression(source: &str) -> Result<Expr> {
+    let mut p = Parser::new(source)?;
+    let e = p.expr()?;
+    if p.now().kind != Kind::End {
+        return Err(p.expected("nothing more"));
+    }
+    Ok(e)
+}
+
 /// Parse a whole file. `library`: only functions, no `language` line.
 pub fn parse(source: &str, library: bool) -> Result<File> {
-    let tokens = lex(source)?
-        .into_iter()
-        .filter(|t| t.kind != Kind::Comment)
-        .collect();
-    let mut p = Parser {
-        tokens,
-        at: 0,
-        depth: 0,
-        inside: 0,
-        values: 0,
-    };
+    let mut p = Parser::new(source)?;
     if !library {
         p.header()?;
     }
@@ -113,6 +113,19 @@ pub fn parse(source: &str, library: bool) -> Result<File> {
 }
 
 impl<'s> Parser<'s> {
+    fn new(source: &'s str) -> Result<Self> {
+        let tokens = lex(source)?
+            .into_iter()
+            .filter(|t| t.kind != Kind::Comment)
+            .collect();
+        Ok(Self {
+            tokens,
+            at: 0,
+            depth: 0,
+            inside: 0,
+            values: 0,
+        })
+    }
     fn now(&self) -> Token<'s> {
         self.peek(0)
     }

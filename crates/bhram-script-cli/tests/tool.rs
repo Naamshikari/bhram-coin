@@ -62,6 +62,11 @@ fn from_a_template_to_a_package() {
         "pays 5.000000 BHRAM to bhr1",
     );
     d.bad(&["run", "escrow.bhs", "no such"], "there are");
+    // 5 BHRAM are 5,000,000 units, the lowest byte first.
+    d.good(&["args", "safe.bhs", "deposit", "5.0 BHRAM"], "404b4c0000000000");
+    d.bad(&["args", "safe.bhs", "deposit", "5.0 GOLD"], "`more`: expected");
+    d.bad(&["args", "safe.bhs", "deposit"], "1 values are needed, not 0");
+    d.bad(&["args", "safe.bhs", "steal"], "there are: create, deposit");
     d.good(&["format", "escrow.bhs", "--check"], "");
     d.good(&["build", "escrow.bhs"], "package ");
     let first = std::fs::read(d.0.join("escrow.pkg")).unwrap();

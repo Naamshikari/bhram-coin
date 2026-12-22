@@ -1,6 +1,7 @@
 //! Every example compiles, passes its own tests, formats to itself and
 //! compiles to the same bytes again.
-use bhram_lang::{compile, format};
+mod gen;
+use bhram_lang::{compile, format, read_arguments, read_value};
 use bhram_vm::{verify, Package};
 
 fn examples() -> Vec<(String, String)> {
@@ -58,6 +59,54 @@ fn examples_compile_and_pass_their_tests() {
         verify(&p).unwrap();
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+/// What a person types is what the wallet shows, for every type.
+#[test]
+fn arguments_read_back_as_they_are_shown() {
+    let source = "language 1;
+contract T<X> {
+  asset G { decimals 2, cap 100.00 }
+  enum E { A, B }
+  struct S { a: Int, e: E, k: Key, l: List<Amount<G>, 3> }
+  create() { keep; }
+  holds { right: MintRight<G> }
+  action go(a: Bool, b: Int, c: Wide, d: Time, e: Key, f: Hash, g: Bytes<40>,
+    h: Amount<BHRAM>, i: Coin<X>, j: S, k: List<S, 2>, l: Amount<G>, m: Coin<BHRAM>)
+  { pay(i, e); pay(m, e); keep; }
+}";
+    let c = compile(source).unwrap_or_else(|e| panic!("{}", e.show(source)));
+    let f = &c.package.actions[0].params;
+    let mut r = gen::Rng(7);
+    for _ in 0..300 {
+        let v: Vec<_> = f.iter().map(|f| gen::value(&c.package, &f.ty, &mut r)).collect();
+        let text: Vec<String> = f
+            .iter()
+            .zip(&v)
+            .map(|(f, v)| bhram_lang::show_value(&c.package, &f.ty, v))
+            .collect();
+        assert_eq!(read_arguments(&c.package, f, &text).unwrap(), v, "{text:?}");
+    }
+    let bad = |i: usize, s: &str, words: &str| {
+        let e = read_value(&c.package, &f[i].ty, s).unwrap_err();
+        let all = format!("{} {}", e.message, e.help.unwrap_or_default());
+        assert!(all.contains(words), "{s}: {all}");
+    };
+    bad(1, "-1", "negative");
+    bad(1, "1 + 1", "type Int");
+    bad(1, "18446744073709551616", "too large");
+    bad(1, "1 2", "nothing more");
+    bad(3, "1800000000", "ms");
+    bad(4, "x\"00\"", "type Key");
+    bad(6, &format!("x\"{}\"", "00".repeat(41)), "Bytes<40>");
+    // Another asset, or more decimals than there are, is never rounded.
+    bad(7, "5.00 G", "1.000000 BHRAM");
+    bad(7, "0.0000001 BHRAM", "6 decimals");
+    bad(11, "1.001 G", "2 decimals");
+    bad(8, "5 X", "amount<X>");
+    bad(9, "S(a: 1)", "type S");
+    bad(10, "[1, 2, 3]", "type List");
+    assert!(read_arguments(&c.package, f, &[]).is_err());
 }
 
 #[test]

@@ -229,7 +229,7 @@ impl World {
 }
 
 /// Digits, perhaps with a point, to the smallest unit.
-fn scaled(digits: &str, decimals: u8, pos: Pos) -> Result<u64> {
+pub(crate) fn scaled(digits: &str, decimals: u8, pos: Pos) -> Result<u64> {
     let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
     let places = usize::from(decimals);
     if part.len() > places {

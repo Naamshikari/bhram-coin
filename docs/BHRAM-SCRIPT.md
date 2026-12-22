@@ -227,6 +227,10 @@ Kinds: 56 publish, 57 run, 58 upgrade. 59 to 62 are reserved, 63 is reserved for
 
 **Guarantees.** For an account and each asset: *gives at most*, *receives at least*. Every signer signs all of them. After the last step the network counts, over the whole transaction, what each account's spent notes brought and what new notes it got; the fee and storage deposits count as given, an output behind a lock does not count as received. Any account that ends with less of an asset than before must have a guarantee that allows it, otherwise the transaction is refused. Without a guarantee nothing may leave.
 
+A signer whose address was recovered counts as its new key everywhere here. A locked note whose owner does not sign cannot pay for a run. No program transaction carries a proof beside its signatures.
+
+**Before signing.** `bhram_programs::preview` tries a run on a copy of the ledger and says what each account would end with; `Preview::guarantees` turns exactly that into the limits to sign. It is a forecast: another call may come first, and then the guarantees refuse the run. `bhram-script args` and `bhram_lang::read_arguments` turn typed values into argument bytes.
+
 **Fees.** At least 0.001 BHRAM + 1 micro-BHRAM per 100 units of cost + 0.02 BHRAM for each asset a new contract makes. Cost is the sum of the actions' costs, 20,000 per step and per transaction, 4 per byte of package, state and arguments, 3,000 per asset note and per send. Fees are divided like all others: 50 % burned, 10 % insurance, 40 % validators. `bhram-script cost` shows them.
 
 **Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A refused transaction pays nothing; a proposer therefore stops trying module transactions after 300 units of refused work.

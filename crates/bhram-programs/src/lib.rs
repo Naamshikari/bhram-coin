@@ -9,12 +9,14 @@
 #![forbid(unsafe_code)]
 
 pub mod body;
+pub mod preview;
 pub mod store;
 
 pub use body::*;
+pub use preview::{preview, NetChange, Preview};
 pub use store::*;
 
-use bhram_core::{Amount, Decode, Encode, Hash32, OwnerCommit, Payload, Tx};
+use bhram_core::{Amount, Decode, Encode, Hash32, ModuleProof, OwnerCommit, Payload, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 use bhram_vm::{fees, Asset, Entry, Env, Field, Instance, Outcome, Package, Storage, Type, Value};
@@ -125,6 +127,11 @@ impl Module for Programs {
     }
 
     fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
+        // Programs have no use for it, and nobody signs it: anyone could
+        // make somebody else's transaction larger.
+        if tx.proof != ModuleProof::None {
+            return no("a program transaction carries no proof");
+        }
         // A spent note is what makes a transaction unrepeatable.
         if tx.inputs.is_empty() {
             return no("a program transaction spends at least one BHRAM note");
@@ -528,6 +535,12 @@ impl<'c, 'l> Runner<'c, 'l> {
     }
 
     fn go(mut self, run: &Run) -> Result<()> {
+        self.steps(run)?;
+        self.guarantees(run)?;
+        self.count()
+    }
+    /// Everything but the guarantees and the count.
+    fn steps(&mut self, run: &Run) -> Result<()> {
         for (i, s) in run.steps.iter().enumerate() {
             let i = u32::try_from(i).map_err(|_| Error::Overflow)?;
             match s {
@@ -583,8 +596,7 @@ impl<'c, 'l> Runner<'c, 'l> {
         for (asset, n) in std::mem::take(&mut self.purse) {
             self.pay_out(asset, n, self.owner)?;
         }
-        self.guarantees(run)?;
-        self.count()
+        Ok(())
     }
 
     fn lent(&self, lend: &[OwnerCommit]) -> Result<Vec<[u8; 32]>> {

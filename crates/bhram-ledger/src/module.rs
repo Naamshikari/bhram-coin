@@ -528,6 +528,30 @@ impl Ledger {
         Ok((quote.release.micro(), quote.deposit.micro(), created))
     }
 
+    /// Try something with a module on a copy of the ledger, as in the
+    /// next block, and forget the copy. For wallets that show what a
+    /// transaction would do before it is signed: `signers` are believed,
+    /// `spent` notes are not taken, and no other rule is checked.
+    pub fn try_module<R>(
+        &self,
+        id: ModuleId,
+        signers: Vec<OwnerCommit>,
+        spent: &[Note],
+        deposit: Amount,
+        time_ms: u64,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let mut l = self.clone();
+        l.height = add(l.height, 1)?;
+        l.time_ms = l.time_ms.max(time_ms);
+        l.new_block_limits();
+        let (r, _) = l.with_module(id, signers, spent, |cx| {
+            cx.mine.bucket = add(cx.mine.bucket, deposit.micro())?;
+            f(cx)
+        })?;
+        Ok(r)
+    }
+
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
