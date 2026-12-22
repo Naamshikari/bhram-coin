@@ -49,3 +49,6 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 
 ## Website rule
 The site describes the finished product in full: no "not built yet", "demo", "test" or "no value" labels. In return the public build is blocked until every feature it describes is `checked` here, so that what it says is true on the day it is published. It never promises price, profit or safety beyond the evidence. The network name shown in the apps comes from the node.
+
+## Order of work (owner, 22 Dec)
+Build first at normal effort. The deepest effort is kept for: reading the whole system for faults and loopholes, and the next round of invention. Reviewers never review their own work, and a finding counts only with a running example.
