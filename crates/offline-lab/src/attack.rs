@@ -199,6 +199,8 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
             let bonds = on_bonds.iter().filter(short).count() as f64;
             Raid {
                 sold,
+                // He signs before the shops answer, so every refused try is
+                // one more order against him: the fine is certain.
                 net: sold + paid(false) - f64::from(terms.locked()),
                 lost: sold - paid(true) - bonds,
                 bonds,
@@ -210,7 +212,10 @@ pub fn raid(w: &World, rule: Rule, g: &Gang, route: &[usize], r: &mut Rng) -> Ra
             } else {
                 today::PLAIN
             };
-            let net = today::gain(tier, sold as i64, 100) as f64 / 1_000.0;
+            // His false names ask only if that pays; a refused try leaves
+            // no signature, so a single sale is no copy.
+            let with = |names| today::gain(tier, sold as i64, names) as f64 / 1_000.0;
+            let net = with(0).max(if sold > 1.0 { with(100) } else { 0.0 });
             Raid {
                 sold,
                 // He need not claim if that is worse than going home.
