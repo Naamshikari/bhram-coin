@@ -1,0 +1,6 @@
+// Draws mark.svg at the sizes where the full coin can no longer be read.  node marks.mjs
+import { chromium } from "../node_modules/playwright/index.mjs"; import { readFileSync, writeFileSync } from "node:fs";
+const svg = readFileSync(new URL("./mark.svg", import.meta.url), "utf8"), b = await chromium.launch(), out = [];
+for (const s of [16, 20, 24, 32, 40, 48, 64]) { const p = await b.newPage({ viewport: { width: s, height: s } }); await p.setContent(`<style>*{margin:0}svg{display:block;width:${s}px;height:${s}px}</style>${svg}`); const png = await p.screenshot({ omitBackground: true }); writeFileSync(new URL(`./mark-${s}.png`, import.meta.url), png); if ([16, 32, 48].includes(s)) out.push([s, png]); await p.close(); }
+await b.close(); let at = 6 + 16 * out.length; const head = Buffer.alloc(at); head.writeUInt16LE(1, 2); head.writeUInt16LE(out.length, 4);
+out.forEach(([s, d], i) => { const o = 6 + 16 * i; head[o] = head[o + 1] = s; head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(d.length, o + 8); head.writeUInt32LE(at, o + 12); at += d.length; }); writeFileSync(new URL("./favicon.ico", import.meta.url), Buffer.concat([head, ...out.map((x) => x[1])]));

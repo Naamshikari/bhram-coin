@@ -41,7 +41,7 @@ def clip(name, seconds=7.0, size=1440, fps=30):
 def layers(folder, sizes):
     w = Wheels(); folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
     around = [(np.cos(a) * .85, np.sin(a) * .85, .55, .34, .34, .22, .62, .59, .54) for a in np.arange(6) / 6 * 2 * np.pi]
-    flat = satin(w.rh, w.rm, w.S, [(.01, .01, 1, .5, .5, .3, 1.15, 1.09, .99)] + around, (.01, .01, 1, .9, .16, .152, .142)); soft = lambda m, s=.6: metals.G(m.astype(np.float32), s)
+    flat = satin(w.rh, w.rm, w.S, [(.01, .01, 1, .5, .5, .3, .98, .93, .85)] + around, (.01, .01, 1, .9, .16, .152, .142)); soft = lambda m, s=.6: metals.G(m.astype(np.float32), s)
     ring_all = (r > RINGS[2][0] - .003) & (r < RINGS[0][1] + .003); alone = ~(ring_all & ~w.fixed) & (r < 1.0005); a = soft(alone)
     L = np.array([-.34, -.78]) / np.hypot(.34, .78); shade = turned(w.fixed.astype(np.float32), 0); sh = metals.G(shade, 9); sh = cv2.warpAffine(sh, np.float32([[1, 0, -L[0] * 9], [0, 1, -L[1] * 9]]), (n, n)); under = np.clip(sh * 1.0, 0, 1) * .62 * soft(ring_all)
     out = {"still": (gild.finish(w.still), np.clip(a + (1 - a) * under, 0, 1), a)}
