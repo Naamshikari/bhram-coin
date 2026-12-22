@@ -140,6 +140,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("no tray: {e}");
         app.state::<State>().set_stay(false);
     }
+    // Being asked to end by the system is an ordinary Quit.
+    let handle = app.handle().clone();
+    if let Err(e) = ctrlc::set_handler(move || quit(&handle)) {
+        eprintln!("no stop signal: {e}");
+    }
     if !std::env::args().any(|a| a == QUIET) {
         show(app.handle());
     }

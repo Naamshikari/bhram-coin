@@ -1,0 +1,31 @@
+// Release settings that exist only when the owner has added their keys.
+// Without them the result is an honest unsigned build that does not look
+// for updates. Half a set of keys is an error, never a silent downgrade.
+export type Env = Record<string, string | undefined>;
+
+export function overlay(env: Env): Record<string, unknown> {
+  const has = (k: string): boolean => Boolean(env[k]?.trim());
+  const all = (what: string, keys: string[]): boolean => {
+    const missing = keys.filter((k) => !has(k));
+    if (missing.length === keys.length) return false;
+    if (missing.length) throw new Error(`${what}: ${missing.join(", ")} missing`);
+    return true;
+  };
+  const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram"] };
+  const out: Record<string, unknown> = { bundle };
+
+  if (all("updates", ["BHRAM_UPDATE_PUBKEY", "BHRAM_UPDATE_URL", "TAURI_SIGNING_PRIVATE_KEY"])) {
+    const url = env["BHRAM_UPDATE_URL"] ?? "";
+    if (!url.startsWith("https://")) throw new Error("updates: BHRAM_UPDATE_URL must start with https://");
+    bundle["createUpdaterArtifacts"] = true;
+    out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], windows: { installMode: "passive" } } };
+  }
+  if (has("BHRAM_WINDOWS_THUMBPRINT")) {
+    bundle["windows"] = { certificateThumbprint: env["BHRAM_WINDOWS_THUMBPRINT"], digestAlgorithm: "sha256",
+      timestampUrl: env["BHRAM_TIMESTAMP_URL"] ?? "http://timestamp.digicert.com" };
+  }
+  // The bundler itself reads the Apple values from the environment.
+  all("macOS signing", ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY"]);
+  all("macOS notarisation", ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"]);
+  return out;
+}

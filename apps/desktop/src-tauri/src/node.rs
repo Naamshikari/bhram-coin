@@ -209,11 +209,11 @@ mod tests {
 
     #[test]
     fn a_node_of_another_network_is_refused() {
-        let at = serve(vec![("/v1/status", json(&status("bhram-testnet-3", rpc::Health::Ok)))]);
-        let s = look(&Http::new(&at, None), "bhram-testnet-4", false);
+        let at = serve(vec![("/v1/status", json(&status("another-net", rpc::Health::Ok)))]);
+        let s = look(&Http::new(&at, None), "n", false);
         assert_eq!(s.node.phase, Phase::Failed);
         assert!(!s.usable && s.network.is_none());
-        assert!(s.node.message.unwrap().contains("bhram-testnet-3"));
+        assert!(s.node.message.unwrap().contains("another-net"));
     }
 
     #[test]

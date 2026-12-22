@@ -1,4 +1,7 @@
 dist/
 dist-mock/
 node_modules/
+shots/
 src-tauri/gen/
+src-tauri/binaries/
+src-tauri/tauri.release.json

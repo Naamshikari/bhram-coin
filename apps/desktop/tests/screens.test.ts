@@ -1,0 +1,127 @@
+// The real window in a real browser, with the stand-in app behind it.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { Page } from "playwright-core";
+import { preview } from "../scripts/browser.ts";
+
+let s: Awaited<ReturnType<typeof preview>>;
+before(async () => { s = await preview(4181); });
+after(async () => { await s?.close(); });
+
+const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
+async function open(query: string, run: (p: Page) => Promise<void>, size = { width: 1000, height: 700 }): Promise<void> {
+  const page = await s.browser.newPage({ viewport: size, reducedMotion: "reduce" });
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(`${s.url}?${query}`);
+    await page.waitForSelector("h1");
+    await run(page);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+const go = (p: Page, name: string): Promise<void> => p.locator("nav").getByRole("button", { name, exact: true }).click();
+const press = (p: Page, name: string): Promise<void> => p.getByRole("button", { name, exact: true }).click();
+
+test("first run: words first, then checked, then the password", () => open("", async (p) => {
+  await press(p, "Create a wallet");
+  await p.locator(".words li").first().waitFor();
+  const words = await p.locator(".words li").allTextContents();
+  assert.equal(words.length, 24);
+  assert.equal(await p.locator("input").count(), 0, "no password is asked before the words are safe");
+  await press(p, "I have written them down");
+  await p.getByLabel("Word 4").fill("wrong");
+  await press(p, "Continue");
+  await p.getByText("Word 4 does not match").waitFor();
+  for (const n of [4, 12, 20]) await p.getByLabel(`Word ${n}`).fill(words[n - 1] ?? "");
+  await p.keyboard.press("Enter");
+  await p.getByLabel("Password", { exact: true }).fill("correct horse");
+  await p.getByLabel("Password again").fill("correct house");
+  await press(p, "Create wallet");
+  await p.getByText("The two passwords are different.").waitFor();
+  await p.getByLabel("Password again").fill("correct horse");
+  await press(p, "Create wallet");
+  await press(p, "Open wallet");
+  await p.locator("nav").waitFor();
+}));
+
+test("a locked wallet offers to unlock it, never to create one", () => open("wallet=locked", async (p) => {
+  assert.equal(await p.getByRole("button", { name: /create/i }).count(), 0);
+  assert.equal(await p.evaluate(() => (document.activeElement as HTMLInputElement).type), "password");
+  await p.keyboard.type("nope"); await p.keyboard.press("Enter");
+  await p.getByRole("alert").getByText("not right").waitFor();
+  await p.keyboard.type("correct horse"); await p.keyboard.press("Enter");
+  await p.locator("nav").waitFor();
+}));
+
+for (const end of ["final", "refused", "pending"] as const)
+  test(`sending ends ${end} and says so`, () => open(`wallet=open&pays=1&end=${end}`, async (p) => {
+    await go(p, "Send");
+    await p.getByLabel("To", { exact: true }).fill(OTHER);
+    await p.getByLabel("Amount").fill("40");
+    await p.keyboard.press("Enter");
+    await p.getByText("40.001").waitFor();
+    await press(p, "Send 40 BHRAM");
+    if (end === "pending") {
+      await p.getByRole("heading", { name: "Waiting for approval" }).waitFor();
+      await p.waitForTimeout(1200);
+      assert.equal(await p.getByRole("heading", { name: /^(Sent|Not sent)$/ }).count(), 0, "no answer is not an answer");
+      await press(p, "Done");
+      assert.equal(await p.locator(".pay.pending").count(), 2);
+    } else await p.getByRole("heading", { name: end === "final" ? "Sent" : "Not sent", exact: true }).waitFor();
+  }));
+
+test("numbers that are not known are never shown", () => open("wallet=open&node=looking&balance=none&net=none", async (p) => {
+  await p.getByText("Not checked yet").waitFor();
+  assert.doesNotMatch(await p.locator("main").innerText(), /\b0\b/);
+  await go(p, "Node");
+  assert.equal(await p.locator("dl").last().locator("dd").first().innerText(), "—");
+}));
+
+test("a message never moves the buttons", () => open("wallet=open&pays=1", async (p) => {
+  await go(p, "Send");
+  const where = (): Promise<unknown> => p.getByRole("button", { name: "Review" }).boundingBox();
+  const first = await where();
+  await press(p, "Review");
+  await p.getByText("not a BHRAM address").waitFor();
+  assert.deepEqual(await where(), first);
+  await go(p, "Node");
+}));
+
+test("everything can be reached and named without a mouse", async () => {
+  for (const size of [{ width: 1000, height: 700 }, { width: 500, height: 350 }])
+    await open("wallet=open&pays=1", async (p) => {
+      for (const [i, name] of ["Home", "Send", "Receive", "History", "Earn", "Node", "Advanced", "Settings"].entries()) {
+        await p.keyboard.press(`Control+${i + 1}`);
+        assert.equal(await p.locator("nav [aria-current=page]").getAttribute("aria-label"), name);
+        const bad = await p.evaluate(() => {
+          const out: string[] = [];
+          for (const e of document.querySelectorAll<HTMLElement>("button, input, select, textarea")) {
+            const label = e.getAttribute("aria-label") ?? (e as HTMLInputElement).labels?.[0]?.textContent ?? e.textContent ?? "";
+            if (!label.trim()) out.push(e.outerHTML.slice(0, 80));
+          }
+          if (document.querySelectorAll("h1").length !== 1) out.push("one h1 expected");
+          const m = document.querySelector("main");
+          if (m && m.scrollWidth > m.clientWidth + 1) out.push("scrolls sideways");
+          return out;
+        });
+        assert.deepEqual(bad, [], `${name} at ${size.width}`);
+      }
+      await p.keyboard.press("Control+l");
+      await p.getByRole("button", { name: "Unlock" }).waitFor();
+    }, size);
+});
+
+test("text is readable against its background", () => open("wallet=open&pays=1", async (p) => {
+  const lum = (c: string): number => {
+    const [r = 0, g = 0, b = 0] = (c.match(/[\d.]+/g) ?? []).map(Number).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const name of ["Home", "Earn", "Node", "Settings"]) {
+    await go(p, name);
+    const colours = await p.evaluate(() => [...document.querySelectorAll("p,span,dt,dd,strong,h1,h2,label")].filter((e) => e.textContent?.trim() && !e.closest(".btn.primary,#says"))
+      .map((e) => [getComputedStyle(e).color, (e.textContent ?? "").slice(0, 30)] as const));
+    for (const [c, t] of colours) assert.ok((lum(c) + 0.05) / (lum("rgb(9,9,10)") + 0.05) >= 4.5, `${t}: ${c}`);
+  }
+}));

@@ -24,6 +24,7 @@ tauri-plugin-autostart = "=2.7.0"
 bhram-core = { path = "../../../crates/bhram-core" }
 bhram-rpc = { path = "../../../crates/bhram-rpc", default-features = false }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
+ctrlc = { version = "3", features = ["termination"] }
 getrandom = "=0.4.4"
 pollster = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }

@@ -1,0 +1,184 @@
+# Tests, then builds the desktop app for Windows, macOS and Linux.
+#
+# It works without any secret: the installers are then unsigned. Signing,
+# notarising and updates switch on when the owner adds the secrets listed
+# in packaging/README.md. Only official actions are used.
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  RUST: "1.97.0"
+  NODE: "22"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Rust
+        run: rustup toolchain install ${{ env.RUST }} --profile minimal --component clippy && rustup default ${{ env.RUST }}
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+      - name: Window
+        working-directory: apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm run build
+          npm test
+      - name: Installer scripts
+        run: node --test "packaging/*.test.ts"
+      - name: App
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-22.04, args: "--bundles deb,rpm,appimage" }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, args: "--bundles deb,rpm,appimage" }
+          - { name: macos-universal, os: macos-14, args: "--target universal-apple-darwin --bundles app,dmg" }
+          - { name: windows-x64, os: windows-2022, args: "--bundles nsis" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      # Never reachable from pull requests of forks: GitHub leaves them empty.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      BHRAM_UPDATE_PUBKEY: ${{ vars.BHRAM_UPDATE_PUBKEY }}
+      BHRAM_UPDATE_URL: ${{ vars.BHRAM_UPDATE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Rust
+        run: |
+          rustup toolchain install ${{ env.RUST }} --profile minimal
+          rustup default ${{ env.RUST }}
+      - name: Mac targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev rpm xvfb patchelf file
+
+      - name: Apple signing keys
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ID: ${{ secrets.APPLE_ID }}
+          PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # The bundler treats an empty value as a key, so set only real ones.
+          put() { [ -z "$2" ] || { echo "$1<<BHRAM_END"; echo "$2"; echo "BHRAM_END"; } >> "$GITHUB_ENV"; }
+          put APPLE_CERTIFICATE "$CERT"; put APPLE_CERTIFICATE_PASSWORD "$CERT_PASSWORD"; put APPLE_SIGNING_IDENTITY "$IDENTITY"
+          put APPLE_ID "$ID"; put APPLE_PASSWORD "$PASSWORD"; put APPLE_TEAM_ID "$TEAM"
+          [ -n "$CERT" ] || echo "::warning::macOS build is not signed or notarised (no certificate added yet)"
+      - name: Windows signing key
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_CERTIFICATE }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:PFX) { Write-Output "::warning::Windows build is not signed (no certificate added yet)"; exit 0 }
+          $file = Join-Path $env:RUNNER_TEMP "sign.pfx"
+          [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:PFX))
+          $pw = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $file
+          "BHRAM_WINDOWS_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: Build
+        shell: bash
+        run: |
+          # Empty values mean "not set up yet".
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL; do [ -n "${!v}" ] || unset "$v"; done
+          node packaging/build.ts ${{ matrix.args }}
+
+      - name: Start the installed Linux app
+        if: matrix.name == 'linux-x64'
+        run: |
+          sudo apt-get install -y ./packaging/out/*.deb
+          bash packaging/linux-smoke.sh
+      - name: Check the signatures
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        run: |
+          for f in packaging/out/*.dmg; do spctl --assess --type open --context context:primary-signature -v "$f"; xcrun stapler validate "$f"; done
+      - name: Check the Windows signature
+        if: runner.os == 'Windows' && env.BHRAM_WINDOWS_THUMBPRINT != ''
+        shell: pwsh
+        run: Get-ChildItem packaging/out/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_; if ($s.Status -ne 'Valid') { throw "$_ $($s.Status)" } }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bhram-${{ matrix.name }}
+          path: packaging/out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      UPDATES: ${{ vars.BHRAM_UPDATE_PUBKEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE }}" }
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Sums and update file
+        run: |
+          rm -f files/SHA256SUMS-*.txt
+          if [ -n "$UPDATES" ]; then
+            node packaging/latest.ts files "$TAG" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          fi
+          cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Draft release, published by the owner by hand
+        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Test network. Coins have no value. Compare your download with SHA256SUMS.txt."

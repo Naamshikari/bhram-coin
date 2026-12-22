@@ -1,0 +1,61 @@
+// The window and the app are written in two languages. These tests fail
+// when a name or a field exists on one side only.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+
+const read = (p: string): string => readFileSync(new URL(p, import.meta.url), "utf8");
+const api = read("../ui/src/api.ts");
+const rust = (f: string): string => read(`../src-tauri/src/${f}.rs`);
+const camel = (s: string): string => s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+const sorted = (x: Iterable<string>): string[] => [...x].sort();
+
+test("every command exists on both sides", () => {
+  const asked = [...(/export interface Commands \{([\s\S]*?)\n\}/.exec(api)?.[1] ?? "").matchAll(/^ {2}(\w+): \{/gm)].map((m) => m[1] as string);
+  const made = [...rust("commands").matchAll(/#\[tauri::command[^\]]*\]\npub (?:async )?fn (\w+)/g)].map((m) => m[1] as string);
+  const listed = [...rust("main").matchAll(/commands::(\w+),/g)].map((m) => m[1] as string);
+  assert.ok(asked.length > 20);
+  assert.deepEqual(sorted(made), sorted(asked));
+  assert.deepEqual(sorted(listed), sorted(asked));
+});
+
+/** Top-level field names of a TypeScript interface. */
+function fields(name: string): string[] {
+  const body = new RegExp(`export interface ${name} \\{([\\s\\S]*?)\\n\\}`).exec(api)?.[1];
+  assert.ok(body, name);
+  return sorted([...body.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1] as string));
+}
+function struct(file: string, name: string): string[] {
+  const body = new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`).exec(rust(file))?.[1];
+  assert.ok(body, name);
+  return sorted([...body.matchAll(/(?:rename = "(\w+)"\)\]\s+)?pub (\w+):/g)].map((m) => m[1] ?? camel(m[2] as string)));
+}
+
+test("every value has the same fields on both sides", () => {
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "LockView", "UpdateView", "Payment", "Preview"])
+    assert.deepEqual(struct("view", n), fields(n), n);
+  const s = struct("settings", "Settings").filter((f) => f !== "helping");
+  assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
+});
+
+test("fixed words are the same on both sides", () => {
+  const words = (type: string): string[] => sorted([...(new RegExp(`export type ${type} =([\\s\\S]*?);`).exec(api)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1] as string));
+  const list = (name: string): string[] => sorted([...(new RegExp(`pub enum ${name} \\{([\\s\\S]*?)\\n\\}`).exec(rust("view"))?.[1] ?? "").matchAll(/^ {4}(\w+),/gm)].map((m) => (m[1] as string).toLowerCase()));
+  assert.deepEqual(list("Phase"), words("NodePhase"));
+  assert.deepEqual(list("Kind"), words("PaymentKind"));
+  assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
+});
+
+test("nothing of the old networks, servers or scripts is left", () => {
+  const src = new URL("../ui/src/", import.meta.url), all = [api, ...["app", "commands", "desk", "link", "main", "node", "runner", "settings", "view"].map(rust),
+    ...readdirSync(src, { recursive: true }).filter((f) => String(f).endsWith(".ts")).map((f) => readFileSync(new URL(String(f), src), "utf8")),
+    read("../src-tauri/tauri.conf.json")].join("\n");
+  for (const old of [/ts\.net/, /tailscale/i, /testnet-[123]\b/, /nullifier/i, /daemon\.mjs/, /witness/i]) assert.doesNotMatch(all, old);
+});
+
+test("the window can load nothing from outside", () => {
+  const c = JSON.parse(read("../src-tauri/tauri.conf.json")) as { app: { security: { csp: string } }; plugins: { updater: { pubkey: string } } };
+  assert.match(c.app.security.csp, /default-src 'none'/);
+  assert.doesNotMatch(c.app.security.csp, /https:|\*|unsafe-eval|script-src[^;]*unsafe/);
+  assert.equal(c.plugins.updater.pubkey, "", "the owner's key comes from the release settings only");
+});
