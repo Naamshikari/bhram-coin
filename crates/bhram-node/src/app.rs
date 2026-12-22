@@ -114,9 +114,11 @@ pub fn record(
         next_set: new.filter(|n| Some(n) != old.as_ref()).map(|n| n.to_bytes()),
         ..FinalBlock::default()
     };
-    let mut push = |id: Hash, is_tx: bool, d: Detail| {
+    let mut push = |id: Hash, signers: &[OwnerCommit], d: Detail| {
         let i = u32::try_from(f.items.len()).unwrap_or(u32::MAX);
-        let mut touched = Vec::new();
+        // Whoever signed finds it too, also without a note in it: a new
+        // owner starting a recovery pays with the old owner's note.
+        let mut touched: Vec<_> = signers.iter().map(|s| (s.0, i)).collect();
         for n in &d.spent {
             for p in parties(n) {
                 f.notes_spent.push((p, n.id.0));
@@ -134,14 +136,14 @@ pub fn record(
         f.touched.extend(touched);
         f.items.push(Item {
             id,
-            is_tx,
+            is_tx: matches!(d.source, Source::Tx),
             detail: d.to_bytes(),
         });
     };
-    for t in &receipt.txs {
+    for (tx, t) in block.txs.iter().zip(&receipt.txs) {
         push(
             t.hash.0,
-            true,
+            &tx.signer_commits(),
             Detail {
                 spent: t.spent.clone(),
                 created: t.created.clone(),
@@ -152,7 +154,7 @@ pub fn record(
     for p in receipt.epoch.iter().flat_map(|e| &e.payouts) {
         push(
             p.note.id.0,
-            false,
+            &[],
             Detail {
                 spent: vec![],
                 created: vec![p.note.clone()],
@@ -163,7 +165,7 @@ pub fn record(
     for n in &receipt.module_notes {
         push(
             n.id.0,
-            false,
+            &[],
             Detail {
                 spent: vec![],
                 created: vec![n.clone()],
