@@ -1,8 +1,9 @@
 //! BHRAM types dressed as Malachite's `Context`.
 
+use crate::wire::Sealed;
 use arc_malachitebft_core_types as mc;
 use bhram_core::{
-    Block, BlockHash, Encode, GenesisHash, HybridSig, OwnerCommit, PublicKeys, Vote, VoteKind,
+    BlockHash, Encode, GenesisHash, HybridSig, OwnerCommit, PublicKeys, Vote, VoteKind,
 };
 use bhram_ledger::ValidatorSet;
 use mc::{NilOrVal, Round, VoteType};
@@ -48,10 +49,10 @@ impl mc::Address for Addr {}
 #[derive(Clone)]
 pub struct Value {
     pub id: BlockHash,
-    pub block: Arc<Block>,
+    pub block: Arc<Sealed>,
 }
 impl Value {
-    pub fn new(block: Arc<Block>) -> Self {
+    pub fn new(block: Arc<Sealed>) -> Self {
         Self {
             id: block.hash(),
             block,
@@ -387,7 +388,7 @@ pub fn vote_to_ballot(v: &Vote) -> Option<mc::SignedVote<Ctx>> {
     };
     Some(mc::SignedMessage::new(b, Sig(v.sig.clone())))
 }
-pub fn vote_to_proposal(v: &Vote, block: Arc<Block>) -> Option<mc::SignedProposal<Ctx>> {
+pub fn vote_to_proposal(v: &Vote, block: Arc<Sealed>) -> Option<mc::SignedProposal<Ctx>> {
     let value = Value::new(block);
     if v.kind != VoteKind::Proposal || v.block != Some(value.id) {
         return None;

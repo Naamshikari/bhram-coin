@@ -22,17 +22,11 @@ fn every_leader_adds_its_one_value() {
         .find(|k| k.commit() != b.header.proposer)
         .unwrap();
     let mut bad = b.clone();
-    bad.header.lottery = c.lottery(&other.commit());
-    assert_eq!(
-        c.ledger.apply_block(&bad),
-        Err(Error::Block("lottery proof"))
-    );
+    bad.header.reveal = c.reveal(&other.commit());
+    assert_eq!(c.try_block(&bad), Err(Error::Block("leader chain element")));
     let mut old = b.clone();
-    old.header.lottery = c.blocks[0].0.header.lottery;
-    assert_eq!(
-        c.ledger.apply_block(&old),
-        Err(Error::Block("lottery proof"))
-    );
+    old.header.reveal = c.blocks[0].0.header.reveal;
+    assert_eq!(c.try_block(&old), Err(Error::Block("leader chain element")));
     // Whoever leads, the state differs: the value really counts.
     let roots: std::collections::BTreeSet<_> = c
         .signers
@@ -43,8 +37,9 @@ fn every_leader_adds_its_one_value() {
                 .build_block(
                     c.ledger.time_ms() + HEARTBEAT_MS,
                     p,
-                    c.lottery(&p),
-                    c.blocks.last().map(|b| b.1.clone()),
+                    c.reveal(&p),
+                    None,
+                    c.parent(),
                     &[],
                 )
                 .unwrap()
@@ -92,14 +87,20 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
     assert_eq!(c.ledger.epoch(), 0);
     let hour = |c: &mut Chain| c.block(3600 * 1000, &[]);
     // The bonds are too fresh to draw by.
-    hour(&mut c);
-    assert_eq!(set_of(&c).members().len(), 1);
-    hour(&mut c);
+    while set_of(&c).members().len() == 1 {
+        hour(&mut c);
+    }
     let first = set_of(&c);
     assert_eq!(first.total(), seats::SEATS);
     assert_eq!(first.quorum(), 67);
-    assert_eq!(first.members().len(), 100, "equal bonds, one seat each");
-    assert!(first.members().iter().all(|m| m.weight == 1));
+    // The one starter weighs as much as all 105 others together while the
+    // start lasts; each of them has one seat.
+    let starter = c.signers[0].commit();
+    let half = first.get(&starter).unwrap().weight;
+    assert_eq!(half, 50);
+    assert_eq!(first.members().len(), 51, "equal bonds, one seat each");
+    let one = |m: &Member| m.weight == 1 || m.id == starter;
+    assert!(first.members().iter().all(one));
 
     // The same people for the rest of the day, another seed every hour.
     let ids = |s: &ValidatorSet| s.members().iter().map(|m| m.id).collect::<Vec<_>>();
@@ -124,7 +125,7 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
             c.block(MIN_BLOCK_MS, &[tx]);
             hour(&mut c);
             let now = set_of(&c);
-            assert_eq!(now.members().len(), 99);
+            assert_eq!(now.members().len(), 50);
             assert!(now.members().iter().all(|m| first.get(&m.id).is_some()));
             break;
         }
@@ -143,7 +144,7 @@ fn above_a_hundred_the_seats_are_drawn_once_a_day() {
     // And a replay from the beginning ends in the same place.
     let mut again = Ledger::genesis(&c.genesis).unwrap();
     for (b, _) in &c.blocks {
-        again.apply_block(b).unwrap();
+        again.apply_block(b, Parent::Proven).unwrap();
     }
     assert_eq!(again.state_root(), c.ledger.state_root());
 }

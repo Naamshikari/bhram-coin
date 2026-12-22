@@ -6,8 +6,7 @@ use crate::error::{Error, Result};
 use crate::params::MAX_VALIDATORS;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
-    Commit, CoreError, Decode, Encode, GenesisHash, Hash32, LotteryKey, OwnerCommit, PublicKeys,
-    Reader, Vote,
+    Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, PublicKeys, Reader, Vote,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,8 +14,6 @@ pub struct Member {
     /// Commitment to `keys`; the name votes use.
     pub id: OwnerCommit,
     pub keys: PublicKeys,
-    /// What its share of the randomness is checked with.
-    pub lottery: LotteryKey,
     pub weight: u64,
 }
 
@@ -122,20 +119,27 @@ impl ValidatorSet {
         Ok(v.verify(genesis, &m.keys)?)
     }
 
-    /// A commit is final when members holding a quorum of weight signed
-    /// a precommit for exactly this block, height and round. Weight is
-    /// counted first, so junk costs no signature work.
-    pub fn verify_commit(&self, genesis: &GenesisHash, c: &Commit) -> Result<()> {
+    /// Members with a quorum of weight; the caller knows they are
+    /// distinct.
+    pub fn check_signers<'a>(&self, who: impl Iterator<Item = &'a OwnerCommit>) -> Result<()> {
         let mut weight = 0u64;
-        for s in &c.sigs {
+        for id in who {
             let m = self
-                .get(&s.validator)
+                .get(id)
                 .ok_or(Error::Commit("signer is not a validator"))?;
             weight = weight.checked_add(m.weight).ok_or(Error::Overflow)?;
         }
         if weight < self.quorum() {
             return Err(Error::Commit("less than a quorum"));
         }
+        Ok(())
+    }
+
+    /// A commit is final when members holding a quorum of weight signed
+    /// a precommit for exactly this block, height and round. Weight is
+    /// counted first, so junk costs no signature work.
+    pub fn verify_commit(&self, genesis: &GenesisHash, c: &Commit) -> Result<()> {
+        self.check_signers(c.sigs.iter().map(|s| &s.validator))?;
         // Also refuses repeated or unsorted signers.
         c.verify_signatures(genesis, |id| self.get(id).map(|m| &m.keys))
             .map_err(|_| Error::Commit("bad signature"))?;
@@ -149,7 +153,6 @@ impl Encode for ValidatorSet {
         for m in &self.members {
             m.id.encode(o);
             m.keys.encode(o);
-            m.lottery.encode(o);
             m.weight.encode(o);
         }
         self.seed.encode(o);
@@ -158,7 +161,7 @@ impl Encode for ValidatorSet {
 /// Canonical: exactly the bytes `encode` writes, and only sets `new`
 /// accepts.
 impl Decode for ValidatorSet {
-    const MAX_BYTES: usize = 36 + MAX_VALIDATORS * (72 + PublicKeys::MAX_BYTES);
+    const MAX_BYTES: usize = 36 + MAX_VALIDATORS * (40 + PublicKeys::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         let n = r.length(MAX_VALIDATORS, "validators")?;
         let mut members: Vec<Member> = Vec::new();
@@ -166,7 +169,6 @@ impl Decode for ValidatorSet {
             let m = Member {
                 id: Decode::decode(r)?,
                 keys: Decode::decode(r)?,
-                lottery: Decode::decode(r)?,
                 weight: r.u64()?,
             };
             if members.last().is_some_and(|l| l.id >= m.id) {
