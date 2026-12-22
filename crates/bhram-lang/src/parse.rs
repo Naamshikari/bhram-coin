@@ -774,8 +774,8 @@ impl<'s> Parser<'s> {
             Kind::Address => {
                 self.next();
                 match t.text.trim_start_matches('@').parse::<Address>() {
-                    Ok(a) => ExprKind::Key(a.0 .0),
-                    Err(_) => return bad("this is not a valid BHRAM address"),
+                    Ok(a) if !a.0.is_zero() => ExprKind::Key(a.0 .0),
+                    _ => return bad("this is not a valid BHRAM address"),
                 }
             }
             Kind::Hash => {

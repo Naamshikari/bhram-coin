@@ -39,7 +39,7 @@ impl Type {
     pub fn linear(&self) -> bool {
         matches!(self, Self::Coin(_) | Self::Right(_) | Self::Owed(_))
     }
-    fn encode(&self, o: &mut Vec<u8>) {
+    pub fn encode(&self, o: &mut Vec<u8>) {
         match self {
             Self::Bool => o.push(0),
             Self::Int => o.push(1),
@@ -470,7 +470,16 @@ impl Package {
             Type::Int => Value::Int(r.u64()?),
             Type::Wide => Value::Wide(r.array().map(u128::from_le_bytes)?),
             Type::Time => Value::Time(r.u64()?),
-            Type::Key => Value::Key(r.array()?),
+            Type::Key => {
+                let k: [u8; 32] = r.array()?;
+                // Nobody can be paid there: the network refuses it. If a
+                // program could store it, a bidder named "nobody" could
+                // make every later payout fail and lock what is held.
+                if k == [0; 32] {
+                    return Err(CoreError::Invalid("key of nobody"));
+                }
+                Value::Key(k)
+            }
             Type::Hash => Value::Hash(r.array()?),
             Type::Bytes(n) => Value::Bytes(r.bytes(usize::from(*n), "bytes")?),
             Type::Amount(_) => Value::Amount(r.u64()?),

@@ -700,7 +700,9 @@ fn coin(v: Option<&Value>) -> Res<(u8, u64)> {
     }
 }
 fn tag(t: &Type, v: &Value) -> Vec<u8> {
-    [t.to_bytes(), v.to_bytes()].concat()
+    let mut kind = Vec::new();
+    t.encode(&mut kind);
+    [kind, v.to_bytes()].concat()
 }
 
 /// Give a program's fields names, for people.

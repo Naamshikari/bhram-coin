@@ -190,6 +190,37 @@ fn a_custom_asset_is_made_moved_and_counted() {
     w.refused(&[&ana, &ben], wrong, "not enough");
 }
 
+/// The network pays nobody at the zero key. A contract that stored it
+/// could never pay out again: here the host's stake would be locked for
+/// the price of a guess, and an auction by one bid.
+#[test]
+fn nobody_cannot_take_money_hostage() {
+    let mut w = World::new(DAY);
+    let (host, eve, _) = people();
+    w.c.fund(&host, 1);
+    w.c.fund(&eve, 1);
+    let p = w.publish(&host, &example("flip"));
+    let hidden = Value::Hash(bhram_core::hash::sha3_256(b"0123456789abcdef1"));
+    let id = w.start(
+        &[&host],
+        2 * M,
+        create(&p, vec![], &[], vec![k(&host), hidden, coin(M)]),
+    );
+    let guess = |who: Value| {
+        let args = vec![who, Value::Bool(true), coin(M)];
+        let mut p = plan(M, vec![call(&p, id, "guess", &[], args)]);
+        p.fee = Some(100_000);
+        p
+    };
+    w.refused(&[&eve], guess(Value::Key([0; 32])), "key of nobody");
+    w.run(&[&eve], guess(k(&eve)));
+    // Nor in the code itself.
+    let zero = bhram_core::Address(OwnerCommit([0; 32]));
+    let s = example("escrow").replace("pay(pot, seller);", &format!("pay(pot, @{zero});"));
+    let e = compile(&s).err().unwrap();
+    assert!(e.message.contains("not a valid BHRAM address"), "{e:?}");
+}
+
 /// Sells goods for 5 BHRAM: the buyer pays the seller inside the call.
 const SALE: &str = r#"language 1;
 contract Sale {

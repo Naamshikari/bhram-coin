@@ -65,7 +65,7 @@ A name is declared once and never reused in the same place; there is no shadowin
 | `Int` | whole numbers 0 to 2^64 - 1 |
 | `Wide` | whole numbers 0 to 2^128 - 1 |
 | `Time` | unix milliseconds, 0 to 2^64 - 1 |
-| `Key` | the commitment to an owner's public keys, as in an address |
+| `Key` | the commitment to an owner's public keys, as in an address. Never 32 zero bytes: nobody can be paid there, and a stored one could make every payout of a contract fail |
 | `Hash` | 32 bytes |
 | `Bytes<n>` | up to n bytes, n from 1 to 1024 |
 | `Amount<A>` | a number of the smallest units of asset A, 0 to 2^64 - 1. Not money, only a number |
