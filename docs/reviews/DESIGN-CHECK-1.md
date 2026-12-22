@@ -154,7 +154,7 @@ Verdict: sound as a replacement. The element for h is unique given the committed
 
 ## 4. Island note (`island` db42d47)
 
-**Skipped as instructed:** docs/ISLAND.md does not exist on the branch, committed or not (checked about 04:00). Only research note B (docs/research/nature.md) and an uncommitted crate `bhram-island` are there.
+**Skipped as instructed:** docs/ISLAND.md does not exist on the branch, committed or not (checked about 03:25). Only research note B (docs/research/nature.md) and an uncommitted crate `bhram-island` are there.
 
 Two pattern checks only, because of what section 2 found, on the crate as it stood:
 - **Claim theft (S1) does not recur.** `claim` pays `request.payee`, the request is bound into the challenge (`request.challenge() == c`), and a fee taken from the note needs the payee's signature. A copied claim pays the same payee.
