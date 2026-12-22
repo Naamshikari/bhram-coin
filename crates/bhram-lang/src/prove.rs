@@ -865,7 +865,11 @@ impl Prover<'_> {
                 let Type::Amount(a) = ty else {
                     return gap("paid");
                 };
-                let (k, tag) = (n(0)?, if op == Op::PaidFor { Some(n(1)?) } else { None });
+                let k = n(0)?;
+                let tag = match op {
+                    Op::PaidFor => Some(tagged(args.get(1), &n(1)?)?),
+                    _ => None,
+                };
                 let mut sum = String::from("0");
                 for (asset, to, t, amount) in &path.paid {
                     let same = match (t, &tag) {
@@ -899,7 +903,7 @@ impl Prover<'_> {
                 path.facts.push(fact);
                 Sym::Num(x)
             }
-            Op::Owe => Sym::Owed(n(0)?, n(1)?, n(2)?),
+            Op::Owe => Sym::Owed(n(0)?, n(1)?, tagged(args.get(2), &n(2)?)?),
             Op::MapHas => {
                 let k = n(0)?;
                 Sym::Bool(self.look(imm, &k, path)?.0)
@@ -1078,6 +1082,23 @@ fn scalar(s: &Sym) -> Res<String> {
         Sym::Bool(b) => Ok(format!("(ite {b} 1 0)")),
         _ => gap("simple value"),
     }
+}
+/// A tag with its type: tags of different types are never equal. Every
+/// simple value is below 2^256, so each type gets a range of its own.
+fn tagged(e: Option<&Expr>, value: &str) -> Res<String> {
+    const RANGE: &str =
+        "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+    let kind = match e.map(|e| &e.ty) {
+        Some(Type::Bool) => 0,
+        Some(Type::Int) => 1,
+        Some(Type::Wide) => 2,
+        Some(Type::Time) => 3,
+        Some(Type::Key) => 4,
+        Some(Type::Hash) => 5,
+        Some(Type::Enum(i)) => 6 + u32::from(*i),
+        _ => return gap("tag"),
+    };
+    Ok(format!("(+ (* {kind} {RANGE}) {value})"))
 }
 fn literal(v: &Value) -> Sym {
     let hex = |b: &[u8]| {

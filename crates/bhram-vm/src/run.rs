@@ -664,7 +664,7 @@ impl<'p> Machine<'p, '_> {
             }
             (Op::Paid, [d, k]) => self.paid(f, *d, *k, None)?,
             (Op::PaidFor, [d, k, t]) => {
-                let tag = tag(f.scalar(*t)?);
+                let tag = tag(f.ty(*t)?, f.scalar(*t)?);
                 self.paid(f, *d, *k, Some(tag))?;
             }
             (Op::ValueOf, [d, c]) => {
@@ -728,7 +728,7 @@ impl<'p> Machine<'p, '_> {
                     asset: f.asset(*d)?,
                     to: f.key(*k)?,
                     amount: f.amount(*n)?,
-                    tag: tag(f.scalar(*t)?),
+                    tag: tag(f.ty(*t)?, f.scalar(*t)?),
                 };
                 f.set(*d, v)?;
             }
@@ -924,18 +924,11 @@ fn bump(v: &mut [u64], asset: u8, n: u64) -> Res<()> {
     }
 }
 
-/// Type and value, so that `1` and `Hash(1)` are different tags.
-fn tag(v: &Value) -> Vec<u8> {
-    let kind = match v {
-        Value::Bool(_) => 0,
-        Value::Int(_) => 1,
-        Value::Wide(_) => 2,
-        Value::Time(_) => 3,
-        Value::Key(_) => 4,
-        Value::Hash(_) => 5,
-        _ => 8,
-    };
-    let mut o = vec![kind];
+/// Type and value, both encoded: `1`, a time of 1 and the second variant
+/// of any enum are all different tags.
+fn tag(t: &Type, v: &Value) -> Vec<u8> {
+    let mut o = Vec::new();
+    t.encode(&mut o);
     v.encode(&mut o);
     o
 }

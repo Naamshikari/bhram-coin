@@ -301,6 +301,19 @@ impl Gen<'_> {
             self.use_coin(&c, t);
         }
     }
+    /// Few values of many types, so that equal numbers of different
+    /// types meet.
+    fn tag(&mut self) -> String {
+        match self.r.below(8) {
+            0 => self.expr("E", 0),
+            1 => self.expr("Bool", 0),
+            2 => self.expr("Time", 0),
+            3 => format!("wide({})", self.r.below(3)),
+            4 => self.expr("Key", 0),
+            5 => self.expr("Hash", 0),
+            _ => self.r.below(6).to_string(),
+        }
+    }
     /// One statement that uses the coin up.
     fn use_coin(&mut self, c: &str, t: &'static str) {
         let place = self.places.iter().find(|p| p.1 == t).map(|p| p.0.clone());
@@ -309,7 +322,7 @@ impl Gen<'_> {
             (0, _) => format!("burn({c});"),
             (1, _) => {
                 let v = self.fresh();
-                let tag = self.r.below(6);
+                let tag = self.tag();
                 format!("let {v} = owe({key}, value({c}), {tag}); settle({v}, {c});")
             }
             (2 | 3, Some(p)) => format!("put({p}, {c});"),
@@ -658,7 +671,10 @@ impl Gen<'_> {
                     ),
                     5 if self.action => match a {
                         "G" => "supply(G)".into(),
-                        a => format!("paid<{a}>({})", self.expr("Key", 0)),
+                        a if self.r.chance(50) => {
+                            format!("paid<{a}>({})", self.expr("Key", 0))
+                        }
+                        a => format!("paid<{a}>({}, {})", self.expr("Key", 0), self.tag()),
                     },
                     _ => format!("amount<{a}>({})", self.r.below(60)),
                 }

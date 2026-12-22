@@ -137,6 +137,39 @@ fn sloppy_contracts_are_caught() {
     }
 }
 
+/// Same number, other type: another tag, for the solver too.
+#[test]
+fn the_solver_keeps_tags_of_different_types_apart() {
+    if !there() {
+        return;
+    }
+    let source = "language 1;
+contract Kinds {
+  enum Colour { Red, Blue }
+  terms { shop: Key }
+  holds { spare: Coin<BHRAM> }
+  create(shop: Key) { spare = zero<BHRAM>(); keep; }
+  action go(money: Coin<BHRAM>, i: Int, t: Time)
+    ensures paid(shop, i) == 1.0 BHRAM
+    ensures paid(shop, Colour.Red) == 0.0 BHRAM
+    ensures paid(shop, t) >= 2.0 BHRAM
+  {
+    settle(owe(shop, 1.0 BHRAM, i), take(money, 1.0 BHRAM));
+    settle(owe(shop, 1.0 BHRAM, t), take(money, 1.0 BHRAM));
+    put(spare, money);
+    keep;
+  }
+}";
+    let v = verdicts(&compile(source).unwrap(), 3, 20);
+    let proven = Verdict::Proven { bounded: false };
+    let of = |words: &str| &v.iter().find(|v| v.1.contains(words)).expect(words).2;
+    assert_eq!(of("paid(shop, i)"), &proven, "{v:#?}");
+    assert_eq!(of("Colour.Red"), &proven, "{v:#?}");
+    // With equal numbers taken for equal tags, the second settlement
+    // would look impossible for i = t and this would be "proven".
+    assert_eq!(of("paid(shop, t)"), &Verdict::Broken, "{v:#?}");
+}
+
 /// On random programs with random promises: what is proven never fails
 /// when the program runs, and what fails when it runs is not "proven".
 #[test]

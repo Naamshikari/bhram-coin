@@ -134,7 +134,7 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `take(c, n)` | a new coin of n out of c, which keeps the rest; stops if c has less |
 | `zero<A>()` | an empty coin |
 | `mint(r, n)` | new coins; stops above the cap |
-| `owe(k, n, tag)` | a debt to k. Its tag is a simple value. Two debts with the same tag cannot be settled in one call |
+| `owe(k, n, tag)` | a debt to k. Its tag is a simple value together with its type: 1, a time of 1 and the second variant of any enum are different tags. Two debts with the same tag cannot be settled in one call |
 | `paid<A>(k)`, `paid<A>(k, tag)` | what this call paid k so far: with `pay`, or by settling debts of this tag. `<A>` may be left out if the contract has one asset |
 | `supply(A)` | of an own asset, now |
 | `signed(k)`, `now()`, `after(t)`, `before(t)` | `after(t)` is `now() >= t`, `before(t)` is `now() < t` |

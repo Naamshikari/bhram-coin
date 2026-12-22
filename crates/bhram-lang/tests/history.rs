@@ -294,6 +294,49 @@ contract Orders {
     );
 }
 
+/// A tag is a value of its type. Two orders of different kinds that
+/// happen to have the same number are two debts.
+#[test]
+fn equal_numbers_of_different_types_are_different_tags() {
+    let source = |body: &str| {
+        format!(
+            "language 1;
+contract Kinds {{
+  enum Colour {{ Red, Blue }}
+  enum Phase {{ Open, Shut }}
+  terms {{ shop: Key }}
+  holds {{ spare: Coin<BHRAM> }}
+  create(shop: Key) {{ spare = zero<BHRAM>(); keep; }}
+  action go(money: Coin<BHRAM>, i: Int, t: Time)
+    ensures paid(shop, Colour.Red) == 5.0 BHRAM
+    ensures paid(shop, Phase.Open) == 5.0 BHRAM
+    ensures paid(shop, i) == paid(shop, t)
+  {{ {body} put(spare, money); keep; }}
+}}"
+        )
+    };
+    let coin = Value::Coin {
+        asset: 0,
+        amount: 40_000_000,
+    };
+    let one = "settle(owe(shop, 5.0 BHRAM, Colour.Red), take(money, 5.0 BHRAM));";
+    let two = "settle(owe(shop, 5.0 BHRAM, Phase.Open), take(money, 5.0 BHRAM));";
+    let int = "settle(owe(shop, 1.0 BHRAM, i), take(money, 1.0 BHRAM));";
+    let time = "settle(owe(shop, 1.0 BHRAM, t), take(money, 1.0 BHRAM));";
+    for (body, fine) in [
+        (one.to_string(), false),
+        (two.to_string(), false),
+        ([one, two].concat(), true),
+        ([one, two, int].concat(), false),
+        ([one, two, int, time].concat(), true),
+    ] {
+        let c = opened(&source(&body), vec![Value::Key([2; 32])], &[]);
+        // Red, Open, the number 0 and the time 0 are all written as 0.
+        let r = c.go("go", vec![coin.clone(), Value::Int(0), Value::Time(0)]);
+        assert_eq!(r.is_ok(), fine, "{body}: {r:?}");
+    }
+}
+
 /// Things that must not compile, with the words the author reads.
 #[test]
 fn mistakes_are_refused_with_help() {

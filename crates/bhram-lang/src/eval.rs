@@ -496,7 +496,7 @@ impl<'a> Eval<'a> {
                 let (Type::Amount(a), Some(Value::Key(k))) = (ty, first) else {
                     return Err(Trap::Internal("paid"));
                 };
-                let want = v.get(1).map(tag);
+                let want = args.get(1).zip(v.get(1)).map(|(e, v)| tag(&e.ty, v));
                 let mut sum = 0u128;
                 for x in &self.out.payments {
                     if x.asset == *a && x.to == *k && x.tag == want {
@@ -517,7 +517,7 @@ impl<'a> Eval<'a> {
                     asset: *a,
                     to: *to,
                     amount: *n,
-                    tag: tag(t),
+                    tag: tag(&args.get(2).ok_or(Trap::Internal("tag"))?.ty, t),
                 },
                 _ => return Err(Trap::Internal("owe")),
             },
@@ -699,18 +699,8 @@ fn coin(v: Option<&Value>) -> Res<(u8, u64)> {
         _ => Err(Trap::Internal("coin")),
     }
 }
-fn tag(v: &Value) -> Vec<u8> {
-    let mut o = vec![match v {
-        Value::Bool(_) => 0,
-        Value::Int(_) => 1,
-        Value::Wide(_) => 2,
-        Value::Time(_) => 3,
-        Value::Key(_) => 4,
-        Value::Hash(_) => 5,
-        _ => 8,
-    }];
-    o.extend(v.to_bytes());
-    o
+fn tag(t: &Type, v: &Value) -> Vec<u8> {
+    [t.to_bytes(), v.to_bytes()].concat()
 }
 
 /// Give a program's fields names, for people.

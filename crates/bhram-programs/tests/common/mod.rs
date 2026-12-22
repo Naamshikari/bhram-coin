@@ -87,10 +87,7 @@ pub fn call(p: &Compiled, at: Hash32, action: &str, lend: &[&KeyPair], args: Vec
 impl World {
     pub fn new(epoch_ms: u64) -> Self {
         let mut c = Chain::new(1, epoch_ms);
-        c.genesis.modules = vec![ModuleVersion {
-            id: ModuleId::Programs,
-            version: MODULE_VERSION,
-        }];
+        c.genesis.modules = vec![ModuleVersion::of(&Programs)];
         c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Programs)]).unwrap();
         Self { c }
     }
