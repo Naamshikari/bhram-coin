@@ -791,7 +791,7 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
             PaymentState::Refused, p.created_ms, None,
             Some("The network did not take it in time. It can no longer happen, so it is safe to send again.".to_string()),
         ),
-        // Offline notes have states of their own, shown under Offline cash.
+        // Offline notes have states of their own, shown under Offline.
         Status::Pending | Status::Draft | Status::Bonded | Status::Settling { .. } => (
             PaymentState::Pending, p.created_ms, None,
             p.node_said.as_ref().map(|s| format!("Not approved yet. The last answer was: {s}")),

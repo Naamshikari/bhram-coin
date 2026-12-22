@@ -106,7 +106,7 @@ export function validator(ctx: Ctx): Screen {
   const wait = h("p");
   return {
     el: h("section", { class: "narrow", "aria-label": "Run a validator" }, head("Run a validator",
-      "Validators take turns proposing blocks and approve every payment together."),
+      "Validators take turns proposing blocks and approve every payment together.", "validator"),
     h("dl", { class: "terms" },
       h("div", null, h("dt", null, "The bond"), h("dd", null, h("p", null, "You lock coins as a promise to follow the rules. You cannot spend them while you validate."), wait)),
       h("div", null, h("dt", null, "The risk"), h("dd", null, h("p", null, "If your validator approves two different versions of the same block, the network destroys the bond. This happens by accident when the same wallet runs on two computers. The rest of your balance is never touched."))),

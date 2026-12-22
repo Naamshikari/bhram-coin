@@ -28,7 +28,7 @@ function exchange(side: "receive" | "give", mine: string): void {
   let over = false;
   const picture = handover(side, mine);
   const at = (stage: Stage, x?: OfflineStep): void => picture.set(stage, x?.with, x?.amount);
-  dialog(side === "receive" ? "Accept offline cash" : "Give offline cash", (close) => {
+  dialog(side === "receive" ? "Accept an offline note" : "Give an offline note", (close) => {
     const bad = problem(), body = h("div", { class: "exchange", "aria-live": "polite" });
     const done = (line: string): void => { over = true; put(body, h("p", { class: "lead" }, line), h("div", { class: "actions" }, button("Done", "primary", close))); };
     const next = (lead: string, out: Handover[]): void => {
@@ -133,7 +133,7 @@ export function offline(ctx: Ctx): Screen {
         stage = now; last = "";
         if (now === "none") put(body, h("p", { class: "quiet" }, "Waiting for the network. Your notes appear when this computer is up to date."));
         else if (now === "flagged") put(body, h("div", { class: "notice" }, h("p", null, "This wallet handed out a copy of a note. It cannot make offline notes any more.")), list);
-        else if (now === "closed") put(body, h("p", { class: "quiet" }, "To give offline cash, first put down a deposit. It backs your notes, stays yours, and you can take it out. New wallets wait seven days after that. Accepting works without a deposit."),
+        else if (now === "closed") put(body, h("p", { class: "quiet" }, "To give a note, first put down a deposit. It backs your notes, stays yours, and you can take it out. New wallets wait seven days after that. Accepting works without a deposit."),
           h("div", { class: "actions" }, button("Put down a deposit", "primary", () => amountFor("Put down a deposit", "It backs the notes you make: five times a note's amount on a computer.", undefined, "Put down", (a) => ({ do: "deposit", amount: a }), "Your seven days start when this is final.")), take), h("h2", null, "Notes"), list);
         else if (now === "device") put(body, h("p", { class: "quiet" }, "Your deposit is in place. Allow this computer to make notes from it."),
           h("div", { class: "actions" }, ask("Allow this computer", () => ({ do: "register" }), "Allow", "Only this computer gets a key for offline notes. Your 24 words stay where they are.", bad), take), h("h2", null, "Notes"), list);

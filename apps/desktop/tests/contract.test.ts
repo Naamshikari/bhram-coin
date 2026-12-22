@@ -83,3 +83,11 @@ test("the window can load nothing from outside", () => {
   assert.doesNotMatch(c.app.security.csp, /https:|\*|unsafe-eval|script-src[^;]*unsafe/);
   assert.equal(c.plugins.updater.pubkey, "", "the owner's key comes from the release settings only");
 });
+
+test("every colour and size the style sheet names is defined", () => {
+  const css = readFileSync(new URL("../ui/app.css", import.meta.url), "utf8");
+  const src = readdirSync(new URL("../ui/src", import.meta.url), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"))
+    .map((f) => readFileSync(new URL(`../ui/src/${f.replaceAll("\\", "/")}`, import.meta.url), "utf8")).join("\n");
+  const missing = [...new Set([...(css + src).matchAll(/var\((--[\w-]+)\)/g)].map((m) => m[1] ?? ""))].filter((n) => !css.includes(`${n}:`) && !src.includes(`"${n}"`) && !src.includes(`${n}:`));
+  assert.deepEqual(missing, []);
+});

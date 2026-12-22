@@ -50,7 +50,7 @@ const pairs = (rows: [string, string][]): HTMLElement => h("dl", { class: "facts
 function readable(v: string): string {
   const at = /^(\d{12,14}) ms$/.exec(v);
   if (at) return fullDate(Number(at[1]));
-  return /^[@#][\w]{40,}$/.test(v) ? short(v.slice(1)) : v;
+  return /^[@#][\w]{40,}$/.test(v) ? short(v.slice(1)) : v.replace(/^(\d+)\.0+(?= |$)/, "$1");
 }
 const act = (a: ProgramAct): { do: "program"; act: ProgramAct } => ({ do: "program", act: a });
 
@@ -205,7 +205,7 @@ export function programs(ctx: Ctx): Screen {
         lastP = p;
         put(mine, h("h2", null, "Your contracts"), v.programs.length ? h("ul", { class: "locks" }, ...v.programs.map((x) => h("li", null,
           h("div", null, h("strong", null, x.name), h("p", null, x.next ? "New rules are announced" : `Contract ${short(x.id)}`)),
-          h("span", { class: "sum" }, x.holds.map(([, t]) => t).join(", ")), button("Open", "plain", () => open(x))))) : h("p", { class: "quiet" }, "None yet."),
+          h("span", { class: "sum" }, x.holds.map(([, t]) => readable(t)).join(", ")), button("Open", "plain", () => open(x))))) : h("p", { class: "quiet" }, "None yet."),
         ...(v.assets.length ? [h("h2", null, "Assets from contracts"), h("ul", { class: "locks" }, ...v.assets.map((a) => h("li", null,
           h("div", null, h("strong", null, a.symbol || "No name"), h("p", { title: a.id }, `Number ${short(a.id)}. Names can be copied, numbers cannot.`)),
           h("span", { class: "sum" }, a.amount), button("Send", "plain", () => sendDialog(a)))))] : []),

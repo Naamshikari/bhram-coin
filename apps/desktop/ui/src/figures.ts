@@ -12,7 +12,7 @@ export function pillars(total: number, lit: number, needed: number, label: strin
   return s("svg", { class: "pillars", viewBox: `0 0 ${width} 106`, width, height: 106, role: "img", "aria-label": label },
     ...Array.from({ length: n }, (_, i) => {
       const x = at(i), d = `M${x - 3} 12h${w + 6}v5h-3v72h3v5h${-w - 6}v-5h3v-72h-3Z`;
-      return s("g", { class: i < lit ? "pillar lit" : "pillar" }, s("path", { class: "bar", d }),
+      return s("g", { class: i < lit ? "pillar on" : "pillar" }, s("path", { class: "bar", d }),
         s("path", { class: "flute", d: `M${x + w * 0.25} 20v66M${x + w * 0.5} 20v66M${x + w * 0.75} 20v66` }));
     }),
     s("path", { class: "slab", d: `M0.500 3.500h${width - 1}v5.500h${1 - width}ZM0.500 97h${width - 1}v5.500h${1 - width}Z` }),
@@ -42,7 +42,7 @@ export function drums(staked: number[], leaving: number[]): SVGElement {
   const kids: SVGElement[] = [];
   let y = 262;
   const drum = (part: number, cls: string): void => {
-    const hgt = Math.max(7, part * 186), a = (262 - y) * 0.030, w = 41 - a, top = w - hgt * 0.030;
+    const hgt = Math.max(7, part * 186 - 3), a = (262 - y) * 0.030, w = 41 - a, top = w - hgt * 0.030;
     y -= hgt;
     const flutes = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75].map((q) => `M${n2(100 + q * w)} ${n2(y + hgt - 1.500)}L${n2(100 + q * top)} ${n2(y + 1.500)}`).join("");
     kids.push(s("g", { class: cls }, s("path", { class: "bar", d: `M${n2(100 - w)} ${n2(y + hgt)}L${n2(100 - top)} ${n2(y + 1)}H${n2(100 + top)}L${n2(100 + w)} ${n2(y + hgt)}Z` }), s("path", { class: "flute", d: flutes })));

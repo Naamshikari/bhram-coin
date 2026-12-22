@@ -25,11 +25,15 @@ const SHOTS: [string, string, (p: Page) => Promise<void>][] = [
     await tell(p, "request"); await p.getByRole("button", { name: "Same number, go on" }).click(); await tell(p, "answer");
     await p.getByRole("button", { name: "Hand it over" }).click(); await p.waitForTimeout(700);
   }],
-  ["vault", Q, (p) => nav(p, "Vault")], ["nodes", Q, async (p) => { await nav(p, "Nodes"); await p.waitForTimeout(4600); }],
+  ["vault", Q, (p) => nav(p, "Vault")], ["vault-leaving", `${Q}&out=1`, (p) => nav(p, "Vault")], ["vault-ready", `${Q}&out=ready`, (p) => nav(p, "Vault")], ["vault-rules", `${Q}&rules=0`, (p) => nav(p, "Vault")], ["nodes", Q, async (p) => { await nav(p, "Nodes"); await p.waitForTimeout(4600); }],
   ["receive", Q, (p) => nav(p, "Receive")], ["ledger", Q, (p) => nav(p, "Ledger")], ["shielded", Q, (p) => nav(p, "Shielded")], ["zones", Q, (p) => nav(p, "Zones")],
-  ["limits", Q, (p) => nav(p, "Limits")], ["contracts", Q, (p) => nav(p, "Contracts")], ["staking", Q, (p) => nav(p, "Staking")], ["island", Q, async (p) => { await nav(p, "Offline"); await p.getByRole("button", { name: "Island", exact: true }).click(); }],
+  ["limits", Q, (p) => nav(p, "Limits")], ["contracts", Q, (p) => nav(p, "Contracts")], ["contract", Q, async (p) => { await nav(p, "Contracts"); await p.locator("main").getByRole("button", { name: "Open", exact: true }).first().click(); await p.locator("dialog h2").waitFor(); }],
+  ["contract-use", Q, async (p) => { await nav(p, "Contracts"); await p.locator("main").getByRole("button", { name: "Open", exact: true }).first().click(); await p.locator("dialog h3", { hasText: "What you can do" }).locator("+ .actions button").first().click(); await p.waitForTimeout(300); }],
+  ["contract-new", Q, async (p) => { await nav(p, "Contracts"); await p.getByRole("button", { name: "New contract" }).click(); }],
+  ["contract-start", Q, async (p) => { await nav(p, "Contracts"); await p.getByRole("button", { name: "New contract" }).click(); await p.getByRole("button", { name: "Continue" }).click(); await p.waitForTimeout(500); }],
+  ["staking", Q, (p) => nav(p, "Staking")], ["island", Q, async (p) => { await nav(p, "Offline"); await p.getByRole("button", { name: "Island", exact: true }).click(); }],
   ["validator", Q, async (p) => { await nav(p, "Staking"); await p.getByRole("button", { name: "Learn more" }).click(); }],
-  ["recovery", `${Q}&taken=waiting`, async (p) => { await nav(p, "Settings"); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); }],
+  ["recovery", `${Q}&taken=waiting&takes=1`, async (p) => { await nav(p, "Settings"); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); }],
   ["welcome", "", async (p) => { await p.waitForTimeout(400); }],
   ["words", "", (p) => p.getByRole("button", { name: "Create a wallet" }).click()],
   ["settings", Q, (p) => nav(p, "Settings")],

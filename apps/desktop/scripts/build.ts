@@ -27,7 +27,7 @@ const at = process.argv.indexOf("--serve");
 if (at > 0) {
   const port = Number(process.argv[at + 1]);
   const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
-    ".woff2": "font/woff2", ".webp": "image/webp" };
+    ".woff2": "font/woff2", ".webp": "image/webp", ".svg": "image/svg+xml" };
   createServer((q, r) => {
     const path = normalize(new URL(q.url ?? "/", "http://x").pathname).replace(/^([/\\]|\.\.)+/, "") || "index.html";
     try {

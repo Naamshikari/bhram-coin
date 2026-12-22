@@ -19,6 +19,8 @@ async function open(query: string, run: (p: Page) => Promise<void>, size = { wid
     await page.waitForSelector("h1");
     await run(page);
     assert.deepEqual(errors, []);
+    const broken = await page.evaluate(() => [...document.images].filter((i) => i.complete && !i.naturalWidth).map((i) => i.src));
+    assert.deepEqual(broken, [], "every picture is there");
   } finally { await page.close(); }
 }
 const go = (p: Page, name: string): Promise<void> => p.locator("nav").getByRole("button", { name, exact: true }).click();
@@ -266,3 +268,10 @@ test("text is readable against its background", () => open("wallet=open&pays=1&a
     for (const [c, t] of colours) assert.ok((lum(c) + 0.05) / (lum("rgb(9,9,10)") + 0.05) >= 4.5, `${t}: ${c}`);
   }
 }));
+
+test("the vault's door says what is true: closed, counting, open", async () => {
+  for (const [q, says] of [["", "Closed"], ["&out=1", /^19:00:00$|^18:59:/], ["&out=ready", "Open"]] as const) await open(`wallet=open&all=1${q}`, async (p) => {
+    await go(p, "Vault");
+    await p.locator(".door-time", { hasText: says }).waitFor();
+  });
+});

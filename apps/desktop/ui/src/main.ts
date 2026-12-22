@@ -99,7 +99,7 @@ function render(typed?: string): void {
   const alarmText = h("p"), alarmBox = h("div", { class: "alarm", role: "alert" }, alarmText, button("Open recovery", "plain", () => go("recovery")), button("Open vault", "plain", () => go("safe")));
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
-      h("div", { class: "brand" }, h("img", { src: "coin-small.webp", alt: "" }), h("span", null, "BHRAM")),
+      h("div", { class: "brand" }, h("img", { src: "mark.svg", alt: "" }), h("span", null, "BHRAM")),
       h("ul", null, ...items),
       h("div", { class: "side-foot" }, foot, lockButton)),
     alarmBox, main));
