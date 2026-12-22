@@ -332,12 +332,15 @@ section:not(.wide)>*{max-width:860px}
 .figures dt{color:var(--soft);font-size:14px}
 .figures dd{font-size:21px;font-weight:700;font-stretch:112%;font-variant-numeric:lining-nums;letter-spacing:-.01em;user-select:text}
 .figures>div:last-child{text-align:right}
-.desk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,470px);gap:56px;align-items:start}
+.desk{display:grid;grid-template-columns:minmax(0,1.100fr) minmax(0,1fr);gap:56px;align-items:start}
+/* Room for two lines, so a problem never moves the button. */
+.desk .problem{min-height:42px}
+.desk .actions{margin-top:12px}
 .blank{padding-top:30px}
 .blank .bill{aspect-ratio:470/236;display:grid;grid-template-columns:minmax(0,1fr) 40%;align-items:center;padding:0 5.500% 0 8%}
 .blank .bill>.plate{opacity:.3;transition:opacity .5s var(--ease)}
 .blank .addressed>.plate{opacity:1}
-.blank .big{font-size:72px;margin:0;letter-spacing:-.045em;white-space:nowrap}
+.blank .big{font-size:clamp(40px,5vw,72px);margin:0;letter-spacing:-.045em;white-space:nowrap}
 .blank .big.long{font-size:34px}
 .blank .fresh .seal{animation:strike .5s var(--ease)}
 @keyframes strike{from{opacity:0;transform:scale(1.250) rotate(-14deg)}}
