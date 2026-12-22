@@ -37,7 +37,10 @@ const frame = async (): Promise<void> => {
     const inside = box !== document.body && getComputedStyle(box).transform !== "none" ? box.getBoundingClientRect() : { left: 0, top: 0 };
     c.style.transform = `translate(${(x as number) - inside.left}px,${(y as number) - inside.top}px)`;
   }, [dt, x, y]);
-  const jpg = await page.screenshot({ type: "jpeg", quality: 96, animations: "allow", caret: "initial" });
+  // A busy computer sometimes has no picture ready; the frame is the same if asked again.
+  let jpg: Buffer | null = null;
+  for (let i = 0; !jpg; i++) try { jpg = await page.screenshot({ type: "jpeg", quality: 96, animations: "allow", caret: "initial" }); }
+  catch (e) { if (i > 20) throw e; await new Promise((r) => setTimeout(r, 300)); }
   if (!ff.stdin.write(jpg)) await new Promise((r) => ff.stdin.once("drain", r));
 };
 const hold = async (sec: number): Promise<void> => { for (let i = 0; i < Math.round(sec * FPS); i++) await frame(); };
@@ -53,8 +56,11 @@ const nav = (name: string): Locator => page.locator("nav").getByRole("button", {
 const paste = async (to: Locator, what: string): Promise<void> => { await press(to, 0.45); await page.keyboard.insertText(what); await hold(0.35); };
 
 try {
-  await page.clock.install({ time: Date.now() });
-  await page.goto(`${s.url}?wallet=open&pays=1&all=1&lead=7600`);
+  const begin = Date.now();
+  await page.clock.install({ time: begin });
+  // From here on time passes only in frame().
+  await page.clock.pauseAt(begin + 1000);
+  await page.goto(`${s.url}?wallet=open&pays=1&all=1&lead=7800`);
   for (let i = 0; i < 20 && !(await page.locator("h1").count()); i++) await page.clock.runFor(50);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.clock.runFor(300);
