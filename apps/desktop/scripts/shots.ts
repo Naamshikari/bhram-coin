@@ -49,7 +49,7 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["87-island", A, async (p) => { await nav("Offline")(p); await btn(p, "Island"); }],
   ["88-zones", A, nav("Zones")], ["89-zones-move", A, async (p) => { await nav("Zones")(p); await btn(p, "Move coins"); }],
   ["90-budgets", A, nav("Limits")], ["91-new-budget", A, async (p) => { await nav("Limits")(p); await btn(p, "New limit"); }],
-  ["92-safe", A, nav("Vault")], ["92-safe-ready", `${A}&out=1`, nav("Vault")], ["92-safe-rules", `${A}&rules=0`, nav("Vault")], ["93-programs", A, nav("Contracts")],
+  ["92-safe", A, nav("Vault")], ["92-safe-leaving", `${A}&out=1`, nav("Vault")], ["92-safe-ready", `${A}&out=ready`, nav("Vault")], ["92-safe-rules", `${A}&rules=0`, nav("Vault")], ["93-programs", A, nav("Contracts")],
   ["93-program-open", A, async (p) => { await nav("Contracts")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).nth(1).click(); }],
   ["93-program-use", A, async (p) => { await nav("Contracts")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).nth(1).click(); await btn(p, "Give"); }],
   ["93-program-review", A, async (p) => { await nav("Contracts")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).first().click(); await btn(p, "Release"); await btn(p, "Review"); await p.getByText("You give at most").waitFor(); }],

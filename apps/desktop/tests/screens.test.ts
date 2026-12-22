@@ -194,6 +194,17 @@ test("a recovery shows whose wallet it is before anything is signed", () => open
   await press(p, "Start the seven days");
 }));
 
+test("coins leaving the vault are seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&out=1", async (p) => {
+  await p.getByText("250 BHRAM leave the vault in 19 hours. If this was not you, stop it.").waitFor();
+  assert.equal(await p.getByRole("button", { name: "Open recovery" }).isVisible(), false);
+  await press(p, "Open vault");
+  assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), false, "one request at a time");
+  await press(p, "Stop it");
+  await p.getByRole("dialog").getByText("Everything in the vault goes to the recovery address at once").waitFor();
+  await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
+  await p.locator("dialog").waitFor({ state: "detached" });
+}));
+
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");
   await p.getByRole("button", { name: "Learn more" }).click();

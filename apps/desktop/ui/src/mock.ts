@@ -54,7 +54,7 @@ const view: View = {
     { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
   island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
   safeRules: q.get("rules") !== "0",
-  safe: all && q.get("rules") !== "0" ? { id: "5a".repeat(32), amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") ? now - min : now + 19 * 60 * min }] } : null,
+  safe: all && q.get("rules") !== "0" ? { id: "5a".repeat(32), amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] } : null,
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
