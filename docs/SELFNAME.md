@@ -2,7 +2,7 @@
 
 Crate `crates/bhram-selfname`. Test network, no value, no outside review. Not wired into the ledger or the private pool: `state::Host` stands for both. Status words as in OFFLINE.md: `Bonded` offline, `Settling`, `Final`.
 
-**Only for devices with a hardware-bound key and counter** (chip phones, TPM 2.0). Everybody else uses the linkable bonded note of bhram-offline.
+**Only for devices with a hardware lock that no older disk brings back** (section 5). Everybody else uses the linkable bonded note of bhram-offline.
 
 ## 1. Idea in one line
 A note is armed online with a zero-knowledge proof. At the tap it is opened for one challenge chosen by the payee. One opening shows nothing about the payer. Two openings for different challenges give the payer's bond secret, which cuts the bond and flags the wallet. It prevents no copy; it makes a copy name its maker.
@@ -28,7 +28,7 @@ Arming (online, one transaction). `n = 77` pairs.
 
 Tap (offline).
 1. Payee sends `req = (its key, 32 random bytes, time)`.
-2. `c` = 77 bits of `H(note id, req)`. The payer writes `req` to its journal, moves the hardware counter, and only then sends the opening `(x[i, c_i], L[i, 1-c_i])` and the tap key's signature on `(note id, req)`.
+2. `c` = 77 bits of `H(note id, req)`. The payer fixes `req` in its journal and its hardware lock (section 5), and only then sends the opening `(x[i, c_i], L[i, 1-c_i])` and the tap key's signature on `(note id, req)`.
 3. The payee checks: the note is final on chain, its own sync is under 24 h old, age limit, `c` computed by itself, opening gives `R`, signature, no known flag fits, not accepted here before.
 4. One hop. The payee cannot open the note again.
 
@@ -46,16 +46,28 @@ Payout after a copy. The penalty (2/3 of the bond) goes to insurance and burn at
 Assumptions: BLAKE3 compression is collision resistant and random-looking on unknown input; the STARK is sound (section 8) and hides its witness (Plonky3's hiding FRI, not audited); the system's random generator is good.
 
 - **Game 1.** The proof forces one `s` with a bond on record into all 77 pairs. Different challenges differ in a bit, and that pair gives `s`. **Equal challenges name nobody**, so the search for a second request with the same `c` must be hopeless: see S8.
-- **Game 2.** Another opening needs an `x` nobody has seen. An honest payer never opens twice: journal and hardware counter (section 5).
+- **Game 2.** Another opening needs an `x` nobody has seen. An honest payer never opens twice: journal and hardware lock (section 5).
 - **Game 3.** Each revealed `x` is uniform, `T` is a random-looking function of `s`, `R` a hash of fresh values, the tap key is fresh. What is left is metadata (section 6).
 
 ## 5. Storage rules that make game 2 hold
-- Journal first, hardware counter second, opening last. A note is opened only for the journalled request, any number of times.
+- A note is opened only for the journalled request, any number of times. The request is on file, and fixed in the hardware, before any byte of an opening exists.
 - `x` and the tap key never enter a backup and do not follow from the words.
-- An older copy of the disk does not match the counter: all armed notes are given up (their value returns after the deadline) and nothing is opened.
 - Two devices of one owner share `s`, never a note.
-- **Which devices have such a counter is open.** A TPM 2.0 has one. Android has none for apps in general; a key the hardware destroys after one signature (`setMaxUsageCount(1)`, visible in the attestation as tag 405) would do the job per note and is not built. On iPhones the app has only the keychain, which a break of iOS can roll back. Until one of these is built and attested, no phone qualifies.
-- **Not covered:** a device whose hardware counter can itself be rolled back (a virtual machine's snapshot with an emulated TPM). Such a device must not get a bond; only attestation can tell, and it is not wired.
+- A journal that starts again answers only for notes made after that.
+
+Three locks (`wallet.rs`), each with the reason why it holds written beside it:
+
+| Lock | Hardware | An older copy of the disk | A crash in between |
+|---|---|---|---|
+| `Guard` | TPM 2.0 NV index holding the journal's running hash | all armed notes given up | goes on where it stopped |
+| `OneUse` | Android: a key per note with `setMaxUsageCount(1)`, only where hardware enforces it (attestation tag 405) | opens nothing for a second request | that note given up |
+| `Counted` | iPhone: the counter of an App Attest key | all armed notes given up | all armed notes given up |
+
+"Given up" costs nothing but time: the value returns after the claim deadline.
+
+- `s6_no_lock_opens_twice_on_random_histories` runs all three through copies, rollbacks, crashes between any two writes, parallel apps and fresh starts. It found two faults on 22 Dec, both repaired: a journal started anew answered for older notes, and a disk copied between two writes could open a note again.
+- **Not tested: real hardware.** The chips are models of what the makers' documents say. The code of the apps that calls TPM, Keystore and App Attest is not written.
+- **Not covered:** hardware that can itself be rolled back (a virtual machine's snapshot with an emulated TPM). Such a device must not get a bond; only attestation can tell, and `Host::hardware_bound` is not connected to it.
 
 ## 6. Metadata
 Expiry follows the time of arming, which is public. Fixed values and one bond size. The set a note hides in: bonds under the root it used. The first notes after a bond joins give it away, so a wallet waits a random time of up to a day. With few users the set is small and **the app must show its size.** Arming needs Tor or stem routing, and money from the pool in the same transaction, or its fee names the payer.
@@ -67,9 +79,9 @@ Expiry follows the time of arming, which is public. Fixed values and one bond si
 | S2 | refund commitment of unknown worth could empty the pool | the pool builds it from the public value | `s2_*` |
 | S3 | after a copy anybody could forge claims | per-note tap key; proving claim paid first | `s3_*` |
 | S4 | arming proof of about 2.5 GB | rate 1/16 | `s4_*`, `arm_probe` |
-| S5 | every unbond spoiled proofs being made | roots expire by time, bond waits | `s5_*`, `a_root_survives_*` |
-| S6 | restored storage framed an honest payer | hardware counter; no bond without hardware | `s6_*`, `sim.rs` |
-| S7 | unbounded work per block, tree filled for good | one queue, reused places | `s7_*` |
+| S5 | every unbond spoiled proofs being made | roots expire by time, at most one a block, none pushed out; bond waits | `s5_*`, `a_root_survives_*` |
+| S6 | restored storage framed an honest payer | three hardware locks (section 5); no bond without hardware | `s6_*`, `sim.rs` |
+| S7 | unbounded work per block, tree filled for good | one queue, reused places, also those of cut bonds | `s7_*` |
 | **S8** | **found here, critical:** S4 was first repaired with 35 pairs. A cheat who paid a shop then needs 2^35 hashes, seconds on a graphics card, to find a friend's request with the same `c`. One opening serves both, the friend claims first, the shop is refused and nobody is named | 77 pairs; fits the same memory at rate 1/16 | `s8_*` |
 
 S8 leaves a chance of under 1 in 1,000 for a hundred cards of 10^10 hashes a second working for the whole claim time, for one note of at most 100. A quantum search would need about 2^38 steps one after another in 30 hours.
@@ -90,7 +102,7 @@ On the shared build server (2 processors, busy), release build. **No phone was m
 
 Rejected shapes (measured): 64 pairs at rate 1/32: 1,200 MB; at rate 1/8: 303 MB but 247 KB. Linking against a real attacker is not measured, only these distinguishers.
 
-**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The transaction limit of the core must rise from 192 to 232 KiB first (agreed with the chain worker).
+**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The core allows it: 208 KiB for a module's proof, 232 KiB for a transaction.
 
 ## 9. Compared
 See docs/OFFLINE-COMPARED.md. The principle (a second spend reveals the spender) is Chaum, Fiat and Naor, 1988. The alternative that proves at the tap instead of before it (section 9 of version 1, "split") was not built or measured here.
