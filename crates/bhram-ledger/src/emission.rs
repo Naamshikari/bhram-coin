@@ -29,6 +29,19 @@ pub fn share(amount: u64, bps: u64) -> u64 {
     (amount as u128 * bps.min(10_000) as u128 / 10_000) as u64
 }
 
+/// The part of an epoch pool that may be paid with `bonded` validators:
+/// one seventh for each, all of it from seven on. The rest is never
+/// issued for that epoch.
+///
+/// The ledger counts bonds, not people. One person with seven keys and
+/// seven minimum bonds counts as seven; no rule on a chain can tell.
+pub fn open_part(pool: u64, bonded: usize) -> u64 {
+    let full = crate::params::FULL_PAYOUT_MIN_VALIDATORS as u128;
+    let n = (bonded as u128).min(full);
+    // At most `pool`, so the result fits.
+    (u128::from(pool) * n / full) as u64
+}
+
 /// Split `pool` in proportion to `weights`. Shares add up to exactly
 /// `pool` (or to 0 when nobody has weight). Leftover micro-units go one
 /// each to the largest remainders, ties to the earlier entry.

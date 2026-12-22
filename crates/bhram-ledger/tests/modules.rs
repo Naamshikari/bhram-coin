@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Ledger, ModuleProof, Result};
+use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Result};
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -130,10 +130,7 @@ impl Module for Vault {
 fn chain() -> (Chain, Arc<Vault>) {
     let vault = Arc::new(Vault::default());
     let mut c = Chain::new(4, 5 * HEARTBEAT_MS);
-    c.genesis.modules = vec![ModuleVersion {
-        id: ModuleId::Offline,
-        version: 1,
-    }];
+    c.genesis.modules = vec![ModuleVersion::of(vault.as_ref())];
     c.ledger = Ledger::genesis_with(&c.genesis, vec![vault.clone()]).unwrap();
     (c, vault)
 }
@@ -195,7 +192,7 @@ fn money_goes_in_and_out_and_everything_still_adds_up() {
     // No public input: the fee comes out of the bucket.
     let before = c.balance(&a);
     let tx = take(&c, &a, id, 5_000_000, 2_000);
-    c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
     assert_eq!(c.balance(&a), before + 5_000_000 - 2_000);
     assert_eq!(c.why(&tx), Error::UnknownRecord);
 }
@@ -331,4 +328,50 @@ fn another_set_of_modules_is_another_chain() {
     let c = Chain::new(1, 5 * HEARTBEAT_MS);
     let tx = c.signed(module(42, vec![]), vec![], vec![], 0, &[]);
     assert_eq!(c.why(&tx), Error::Core(CoreError::UnknownTxKind(42)));
+}
+
+/// Same module, other settings: another network, and a node with the
+/// wrong ones does not start.
+#[test]
+fn settings_are_part_of_the_genesis() {
+    struct Tuned(Vec<u8>);
+    impl Module for Tuned {
+        fn id(&self) -> ModuleId {
+            ModuleId::Offline
+        }
+        fn version(&self) -> u16 {
+            1
+        }
+        fn params(&self) -> Vec<u8> {
+            self.0.clone()
+        }
+        fn kinds(&self) -> &[u8] {
+            &[40]
+        }
+        fn quote(&self, _: &View<'_>, _: &Tx, _: u8, _: &[u8]) -> Result<Quote> {
+            Ok(Quote::default())
+        }
+        fn apply(&self, _: &mut Cx<'_>, _: &Tx, _: u8, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn held(&self, _: &Store) -> Result<u128> {
+            Ok(0)
+        }
+    }
+    let with = |p: Vec<u8>| {
+        let mut g = Chain::new(4, 5 * HEARTBEAT_MS).genesis;
+        g.modules = vec![ModuleVersion::of(&Tuned(p))];
+        g
+    };
+    let (on, off) = (with(vec![1]), with(vec![0]));
+    assert_ne!(on.hash(), off.hash());
+    assert_eq!(Genesis::from_bytes(&on.to_bytes()).unwrap(), on);
+    assert!(Ledger::genesis_with(&on, vec![Arc::new(Tuned(vec![1]))]).is_ok());
+    assert!(matches!(
+        Ledger::genesis_with(&on, vec![Arc::new(Tuned(vec![0]))]),
+        Err(Error::Genesis(_))
+    ));
+    let big = with(vec![0; MAX_PARAMS_BYTES + 1]);
+    assert!(big.validate().is_err());
+    assert!(Genesis::from_bytes(&big.to_bytes()).is_err());
 }

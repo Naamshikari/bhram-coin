@@ -3,7 +3,7 @@
 use crate::duty::{Challenge, EpochRecord};
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
-use crate::light::{ModuleProof, NoteProof};
+use crate::light::{BlockProof, ModuleProof, NoteProof};
 use crate::module::{Module, ModuleId, ModuleState};
 use crate::params::*;
 use crate::table::Table;
@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub(crate) const STATE_TREE: &str = "state";
 pub(crate) const NOTES_SECTION: usize = 0;
 pub(crate) const MODULES_SECTION: usize = 1;
+pub(crate) const EPOCHS_SECTION: usize = 12;
 pub(crate) const MODULES_TREE: &str = "state-modules";
 pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
     tagged_hash(
@@ -150,8 +151,12 @@ pub struct Ledger {
     pub(crate) last_set: Arc<ValidatorSet>,
     pub(crate) next_set: Arc<ValidatorSet>,
     pub(crate) epoch_bodies: Arc<Vec<Hash32>>,
+    /// Hashes of the epoch's blocks. The last block is missing: its hash
+    /// contains the state root.
+    pub(crate) epoch_hashes: Arc<Vec<Hash32>>,
     pub(crate) epochs: Map<u64, EpochRecord>,
-    pub(crate) epochs_sum: Hash32,
+    /// The same records, for proofs.
+    pub(crate) epoch_table: Table<Hash32, EpochRecord>,
     pub(crate) modules: BTreeMap<ModuleId, ModuleState>,
     pub(crate) running: Arc<Vec<Arc<dyn Module>>>,
     pub(crate) module_notes: u32,
@@ -315,8 +320,9 @@ impl Ledger {
             last_set: set.clone(),
             next_set: set,
             epoch_bodies: Arc::new(Vec::new()),
+            epoch_hashes: Arc::new(Vec::new()),
             epochs: Map::new_sync(),
-            epochs_sum: Hash32::default(),
+            epoch_table: Table::new(),
             modules: running
                 .iter()
                 .map(|m| (m.id(), ModuleState::new()))
@@ -347,6 +353,10 @@ impl Ledger {
     }
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+    /// The first block with this timestamp or later opens a new epoch.
+    pub fn epoch_ends_ms(&self) -> u64 {
+        self.epoch_ends_ms
     }
     pub fn state_root(&self) -> Hash32 {
         self.root
@@ -500,6 +510,9 @@ impl Ledger {
             _ => return Err(Error::Commit("missing or unexpected")),
         }
         self.seed.get_or_insert(self.tip);
+        if self.height > 0 {
+            Arc::make_mut(&mut self.epoch_hashes).push(Hash32(self.tip.0));
+        }
         self.height = add(self.height, 1)?;
         self.time_ms = time_ms;
         self.new_block_limits();
@@ -703,6 +716,7 @@ impl Ledger {
         self.encode_head(&mut head);
         let mut bodies = Vec::new();
         put_list(&mut bodies, &self.epoch_bodies);
+        put_list(&mut bodies, &self.epoch_hashes);
         vec![
             self.notes.root().0,
             merkle_root(MODULES_TREE, &self.module_leaves()).0,
@@ -716,7 +730,7 @@ impl Ledger {
             self.last_set.hash().0,
             self.next_set.hash().0,
             tagged_hash("state-bodies", &[&bodies]),
-            self.epochs_sum.0,
+            self.epoch_table.root().0,
         ]
     }
 
@@ -749,6 +763,41 @@ impl Ledger {
             sections: sections.len() as u64,
             path: merkle_path(&sections, MODULES_SECTION).ok()?,
         })
+    }
+
+    /// First height a double vote is still punished for. Full commits
+    /// below it are needed only where an epoch opened.
+    pub fn oldest_evidence_height(&self) -> u64 {
+        self.oldest_evidence()
+    }
+
+    /// The closed epoch a height lies in; `None` in the running one.
+    pub fn epoch_of(&self, height: u64) -> Option<EpochRecord> {
+        let (_, e) = self.epochs.range(..=height).next_back()?;
+        (height.checked_sub(e.first_height)? < e.blocks).then_some(*e)
+    }
+
+    /// Proof, against the state root in the header of the last block,
+    /// that the chain contains a block of a closed epoch. `hashes` are
+    /// those of all blocks of that epoch, in order, from storage.
+    pub fn prove_block(&self, height: u64, hashes: &[BlockHash]) -> Option<BlockProof> {
+        let record = self.epoch_of(height)?;
+        let at = usize::try_from(height.checked_sub(record.first_height)?).ok()?;
+        let leaves: Vec<[u8; 32]> = hashes.iter().map(|h| h.0).collect();
+        let mut copy = self.clone();
+        let entry = copy.epoch_table.prove(&record.key())?;
+        let sections = copy.sections();
+        let proof = BlockProof {
+            height,
+            hash: *hashes.get(at)?,
+            record,
+            inside: merkle_path(&leaves, at).ok()?,
+            entry,
+            sections: sections.len() as u64,
+            path: merkle_path(&sections, EPOCHS_SECTION).ok()?,
+        };
+        proof.verify(&self.root).ok()?;
+        Some(proof)
     }
 
     /// Proof, against the state root in the header of the last block,
@@ -795,9 +844,11 @@ pub(crate) fn check_modules(
         && modules
             .iter()
             .zip(&g.modules)
-            .all(|(m, v)| (m.id(), m.version()) == (v.id, v.version));
+            .all(|(m, v)| crate::module::ModuleVersion::of(m.as_ref()) == *v);
     if !same {
-        return Err(Error::Genesis("this program has other modules"));
+        return Err(Error::Genesis(
+            "this program has other modules, versions or settings",
+        ));
     }
     let mut kinds: Vec<u8> = modules.iter().flat_map(|m| m.kinds().to_vec()).collect();
     let count = kinds.len();
