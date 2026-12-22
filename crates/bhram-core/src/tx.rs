@@ -87,26 +87,46 @@ impl Decode for TxOut {
     }
 }
 
-/// Wire numbers of the transaction kinds. 32 to 63 are reserved for the
-/// private pool, offline notes and agent budgets and are refused.
+/// Wire numbers of the transaction kinds, see [`TxKind::number`]. The
+/// numbers in [`MODULE_KINDS`] belong to ledger modules and always
+/// decode; any other number without a definition here does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
 pub enum TxKind {
-    Transfer = 0,
+    Transfer,
     #[cfg(feature = "testnet")]
-    Faucet = 1,
-    Bond = 2,
-    Unbond = 3,
-    Withdraw = 4,
-    RotateKey = 5,
-    Evidence = 6,
-    DutyAnswer = 7,
-    Stake = 8,
-    Unstake = 9,
+    Faucet,
+    Bond,
+    Unbond,
+    Withdraw,
+    RotateKey,
+    Evidence,
+    DutyAnswer,
+    Stake,
+    Unstake,
+    /// A module's kind, by number.
+    Module(u8),
+}
+impl TxKind {
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Transfer => 0,
+            #[cfg(feature = "testnet")]
+            Self::Faucet => 1,
+            Self::Bond => 2,
+            Self::Unbond => 3,
+            Self::Withdraw => 4,
+            Self::RotateKey => 5,
+            Self::Evidence => 6,
+            Self::DutyAnswer => 7,
+            Self::Stake => 8,
+            Self::Unstake => 9,
+            Self::Module(kind) => kind,
+        }
+    }
 }
 
 /// What a transaction does, beyond moving notes. Every kind except
-/// faucet and evidence spends notes and pays a fee.
+/// faucet, evidence and module spends notes and pays a fee.
 ///
 /// Where a payload names a key by commitment and that key must consent,
 /// it signs the whole transaction like any other signer; its public
@@ -138,7 +158,9 @@ pub enum Payload {
     /// Turn one finished release (bond, stake or reward) into the
     /// outputs and the fee. Inputs are optional, so an owner with no
     /// notes left can still withdraw; the id can be used only once.
-    Withdraw { id: Hash32 },
+    Withdraw {
+        id: Hash32,
+    },
     /// Replace a validator key. The new key signs; the ledger requires
     /// the bond owner to sign. The old key may be lost.
     RotateKey {
@@ -159,9 +181,26 @@ pub enum Payload {
     },
     /// Move `amount` from the inputs into a new stake of `owner`, which
     /// signs.
-    Stake { owner: OwnerCommit, amount: Amount },
+    Stake {
+        owner: OwnerCommit,
+        amount: Amount,
+    },
     /// Start releasing a stake. The ledger requires its owner to sign.
-    Unstake { id: Hash32 },
+    Unstake {
+        id: Hash32,
+    },
+    /// Input for a ledger module (private pool, offline cash). `kind` is
+    /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
+    /// and the module defines what `body` means.
+    ///
+    /// Inputs, fee and signers may all be missing here, so the module
+    /// must require what it needs. With no signer nothing in this crate
+    /// protects the outputs, fee or height limit from being changed in
+    /// transit, or stops a replay: the module has to do both.
+    Module {
+        kind: u8,
+        body: Vec<u8>,
+    },
 }
 
 impl Payload {
@@ -185,6 +224,7 @@ impl Payload {
             Self::DutyAnswer { .. } => TxKind::DutyAnswer,
             Self::Stake { .. } => TxKind::Stake,
             Self::Unstake { .. } => TxKind::Unstake,
+            Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
     /// Value that leaves the notes for a bond or stake.
@@ -217,7 +257,7 @@ impl Payload {
 }
 impl Encode for Payload {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.kind() as u8);
+        out.push(self.kind().number());
         match self {
             Self::Transfer => {}
             #[cfg(feature = "testnet")]
@@ -264,12 +304,13 @@ impl Encode for Payload {
                 owner.encode(out);
                 amount.encode(out);
             }
+            Self::Module { body, .. } => put_bytes(out, body),
         }
     }
 }
 impl Decode for Payload {
-    // Evidence is the largest payload.
-    const MAX_BYTES: usize = 1 + 2 * Vote::MAX_BYTES;
+    // A module body may fill the transaction.
+    const MAX_BYTES: usize = MAX_TX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
             0 => Self::Transfer,
@@ -307,6 +348,10 @@ impl Decode for Payload {
             },
             9 => Self::Unstake {
                 id: Decode::decode(r)?,
+            },
+            kind if MODULE_KINDS.contains(&kind) => Self::Module {
+                kind,
+                body: r.bytes(MAX_TX_BYTES, "module body")?,
             },
             k => return Err(CoreError::UnknownTxKind(k)),
         })
@@ -449,7 +494,13 @@ impl Tx {
 
     /// The cheap part of [`Tx::check`], for refusing junk early.
     pub fn check_shape(&self, network: &GenesisHash) -> Result<()> {
-        let rule = |ok: bool, why| if ok { Ok(()) } else { Err(CoreError::Rule(why)) };
+        let rule = |ok: bool, why| {
+            if ok {
+                Ok(())
+            } else {
+                Err(CoreError::Rule(why))
+            }
+        };
         rule(self.network == *network, "transaction is for another chain")?;
         if self.inputs.len() > MAX_TX_INPUTS
             || self.outputs.len() > MAX_TX_OUTPUTS
@@ -491,6 +542,14 @@ impl Tx {
                     && self.signers.is_empty(),
                 "evidence carries only the two votes",
             )?;
+        } else if let Payload::Module { kind, .. } = &self.payload {
+            if !MODULE_KINDS.contains(kind) {
+                return Err(CoreError::UnknownTxKind(*kind));
+            }
+            // A longer one would not decode at anyone else's node.
+            if self.to_bytes().len() > MAX_TX_BYTES {
+                return Err(CoreError::TooLarge("transaction"));
+            }
         } else {
             rule(
                 self.fee.micro() >= MIN_FEE_MICRO,
@@ -525,7 +584,7 @@ impl Tx {
                 (1..=MAX_DUTY_ANSWER_BYTES).contains(&answer.len()),
                 "duty answer must be 1 to 4096 bytes",
             ),
-            Payload::Unstake { .. } => Ok(()),
+            Payload::Unstake { .. } | Payload::Module { .. } => Ok(()),
         }
     }
 
@@ -539,7 +598,8 @@ impl Tx {
             return Err(CoreError::Rule("signers must be distinct and sorted"));
         }
         let missing = CoreError::Rule("a required signature is missing");
-        if self.kind() == TxKind::Evidence && commits.is_empty() {
+        let optional = matches!(self.kind(), TxKind::Evidence | TxKind::Module(_));
+        if optional && commits.is_empty() {
             return Ok(());
         }
         if commits.is_empty() {

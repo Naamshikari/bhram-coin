@@ -37,14 +37,22 @@ pub const HEARTBEAT_MS: u64 = 60_000;
 /// Smallest fee for kinds that pay one: 0.001 BHRAM.
 pub const MIN_FEE_MICRO: u64 = 1_000;
 
+/// Most a payment out of an allowance with a payee list may give away in
+/// fees: 0.1 BHRAM. The spender chooses the fee, and must not be able to
+/// empty the budget that way.
+pub const MAX_BUDGET_FEE_MICRO: u64 = 100 * MIN_FEE_MICRO;
+
 pub const MAX_TX_INPUTS: usize = 64;
 pub const MAX_TX_OUTPUTS: usize = 64;
 pub const MAX_TX_SIGNERS: usize = 16;
 pub const MAX_MULTI_KEY_MEMBERS: usize = 16;
+pub const MAX_PAYEES: usize = 16;
 pub const MAX_PREIMAGE_BYTES: usize = 64;
 /// Size of the pieces a block body is committed in.
 pub const BODY_CHUNK_BYTES: usize = 1024;
 pub const MAX_DUTY_ANSWER_BYTES: usize = 4096;
 pub const MAX_TX_BYTES: usize = 128 * 1024;
+/// Transaction kinds that belong to ledger modules.
+pub const MODULE_KINDS: core::ops::RangeInclusive<u8> = 32..=63;
 pub const MAX_BLOCK_TXS: usize = 4_096;
 pub const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;

@@ -5,10 +5,10 @@
 //!
 //! All times are unix milliseconds compared with the block timestamp.
 
-use crate::encoding::{put_bytes, put_list, Decode, Encode, Reader};
+use crate::encoding::{put_bytes, put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, OwnerCommit};
-use crate::params::{MAX_MULTI_KEY_MEMBERS, MAX_PREIMAGE_BYTES};
+use crate::params::{MAX_MULTI_KEY_MEMBERS, MAX_PAYEES, MAX_PREIMAGE_BYTES};
 use crate::Amount;
 use alloc::vec::Vec;
 
@@ -34,20 +34,95 @@ pub enum Lock {
         /// Strictly ascending, so a member list has one form.
         members: Vec<OwnerCommit>,
     },
-    /// `spender` may take up to `limit` (fee included) per period; the
-    /// rest goes back into the same lock. If `revocable`, the note's
-    /// owner may take everything back at any time.
-    Allowance {
-        spender: OwnerCommit,
-        limit: Amount,
-        period_ms: u64,
-        /// Period 0 starts here; nothing can be taken earlier.
-        start_ms: u64,
-        /// Period of the latest withdrawal and the total taken in it.
-        period: u64,
-        spent: Amount,
-        revocable: bool,
-    },
+    /// A budget for somebody else: a child, a subscription, a software
+    /// agent.
+    Allowance(Allowance),
+}
+
+/// `spender` may take up to `limit` (fee included) per period; the rest
+/// goes back into the same lock. The note's value is the whole budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowance {
+    pub spender: OwnerCommit,
+    pub limit: Amount,
+    pub period_ms: u64,
+    /// Period 0 starts here; nothing can be taken earlier.
+    pub start_ms: u64,
+    /// From this moment the spender can take nothing and the note's
+    /// owner can take everything back.
+    pub expires_at_ms: Option<u64>,
+    /// If not empty, the spender can only pay these owners, in a
+    /// transaction that does nothing else. Strictly ascending.
+    pub payees: Vec<OwnerCommit>,
+    /// The note's owner may take everything back at any time.
+    pub revocable: bool,
+    /// Period of the latest withdrawal and the total taken in it. The
+    /// only fields that change from one note to the next.
+    pub period: u64,
+    pub spent: Amount,
+}
+
+impl Allowance {
+    fn check(&self) -> Result<()> {
+        let rule = |ok: bool, why| {
+            if ok {
+                Ok(())
+            } else {
+                Err(CoreError::Rule(why))
+            }
+        };
+        rule(
+            !self.limit.is_zero() && self.spent <= self.limit,
+            "allowance limit out of range",
+        )?;
+        rule(
+            (Lock::MIN_PERIOD_MS..=MAX_TIME_MS).contains(&self.period_ms),
+            "allowance period out of range",
+        )?;
+        rule(
+            (1..=MAX_TIME_MS).contains(&self.start_ms) && self.period <= MAX_TIME_MS,
+            "allowance start out of range",
+        )?;
+        rule(
+            self.expires_at_ms
+                .is_none_or(|t| t > self.start_ms && t <= MAX_TIME_MS),
+            "allowance expiry out of range",
+        )?;
+        rule(!self.spender.is_zero(), "allowance has no spender")?;
+        rule(
+            self.payees.len() <= MAX_PAYEES && strictly_ascending(&self.payees),
+            "allowance payees must be distinct, sorted and at most 16",
+        )
+    }
+}
+impl Encode for Allowance {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.spender.encode(out);
+        self.limit.encode(out);
+        self.period_ms.encode(out);
+        self.start_ms.encode(out);
+        put_option(out, &self.expires_at_ms);
+        put_list(out, &self.payees);
+        out.push(u8::from(self.revocable));
+        self.period.encode(out);
+        self.spent.encode(out);
+    }
+}
+impl Decode for Allowance {
+    const MAX_BYTES: usize = 32 + 8 * 5 + 9 + 4 + 32 * MAX_PAYEES + 1;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            spender: Decode::decode(r)?,
+            limit: Decode::decode(r)?,
+            period_ms: r.u64()?,
+            start_ms: r.u64()?,
+            expires_at_ms: r.option()?,
+            payees: r.list(MAX_PAYEES, "payees")?,
+            revocable: r.bool()?,
+            period: r.u64()?,
+            spent: Decode::decode(r)?,
+        })
+    }
 }
 
 impl Lock {
@@ -65,7 +140,13 @@ impl Lock {
     /// Is this lock well-formed on a note owned by `owner`?
     pub fn check(&self, owner: &OwnerCommit) -> Result<()> {
         let time_ok = |t: u64| (1..=MAX_TIME_MS).contains(&t);
-        let rule = |ok: bool, why| if ok { Ok(()) } else { Err(CoreError::Rule(why)) };
+        let rule = |ok: bool, why| {
+            if ok {
+                Ok(())
+            } else {
+                Err(CoreError::Rule(why))
+            }
+        };
         match self {
             Self::Timelock { unlock_at_ms } => {
                 rule(time_ok(*unlock_at_ms), "timelock time out of range")
@@ -93,29 +174,7 @@ impl Lock {
                     "multi_key owner does not match its members",
                 )
             }
-            Self::Allowance {
-                spender,
-                limit,
-                period_ms,
-                start_ms,
-                period,
-                spent,
-                ..
-            } => {
-                rule(
-                    !limit.is_zero() && spent <= limit,
-                    "allowance limit out of range",
-                )?;
-                rule(
-                    (Self::MIN_PERIOD_MS..=MAX_TIME_MS).contains(period_ms),
-                    "allowance period out of range",
-                )?;
-                rule(
-                    time_ok(*start_ms) && *period <= MAX_TIME_MS,
-                    "allowance start out of range",
-                )?;
-                rule(!spender.is_zero(), "allowance has no spender")
-            }
+            Self::Allowance(a) => a.check(),
         }
     }
 }
@@ -146,29 +205,16 @@ impl Encode for Lock {
                 out.push(*threshold);
                 put_list(out, members);
             }
-            Self::Allowance {
-                spender,
-                limit,
-                period_ms,
-                start_ms,
-                period,
-                spent,
-                revocable,
-            } => {
+            Self::Allowance(a) => {
                 out.push(3);
-                spender.encode(out);
-                limit.encode(out);
-                period_ms.encode(out);
-                start_ms.encode(out);
-                period.encode(out);
-                spent.encode(out);
-                out.push(u8::from(*revocable));
+                a.encode(out);
             }
         }
     }
 }
 impl Decode for Lock {
-    const MAX_BYTES: usize = 6 + 32 * MAX_MULTI_KEY_MEMBERS;
+    // The longest kind is an allowance with a full payee list.
+    const MAX_BYTES: usize = 1 + Allowance::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
             0 => Self::Timelock {
@@ -183,15 +229,7 @@ impl Decode for Lock {
                 threshold: r.u8()?,
                 members: r.list(MAX_MULTI_KEY_MEMBERS, "multi_key members")?,
             },
-            3 => Self::Allowance {
-                spender: Decode::decode(r)?,
-                limit: Decode::decode(r)?,
-                period_ms: r.u64()?,
-                start_ms: r.u64()?,
-                period: r.u64()?,
-                spent: Decode::decode(r)?,
-                revocable: r.bool()?,
-            },
+            3 => Self::Allowance(Decode::decode(r)?),
             _ => return Err(CoreError::Invalid("lock kind")),
         })
     }
@@ -201,7 +239,7 @@ impl Decode for Lock {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Unlock {
     /// Signature only: an unlocked note, a timelock, a multi_key, or
-    /// the owner revoking an allowance.
+    /// the owner taking back an allowance.
     Key,
     /// Hashlock: the recipient claims with the secret.
     Claim { preimage: Vec<u8> },
@@ -252,3 +290,5 @@ impl Decode for Unlock {
         })
     }
 }
+
+const _: () = assert!(6 + 32 * MAX_MULTI_KEY_MEMBERS <= Lock::MAX_BYTES);

@@ -23,15 +23,19 @@ impl Ledger {
             // Everything cheap first: this kind may be free to send.
             self.precheck_evidence(&pair.0)?;
         }
-        tx.check_signatures()?;
-
         let hash = tx.hash();
-        let id = Hash32(hash.0);
+        // Money the kind itself sets free, money it keeps.
+        let (mut freed, mut kept) = (0u64, 0u64);
         let mut created = Vec::new();
-        // Money the kind itself sets free (a finished release).
-        let mut freed = 0u64;
+        if let Payload::Module { .. } = &tx.payload {
+            (freed, kept, created) = self.module_tx(tx, &spent)?;
+        } else {
+            tx.check_signatures()?;
+        }
+
+        let id = Hash32(hash.0);
         match &tx.payload {
-            Payload::Transfer => {}
+            Payload::Transfer | Payload::Module { .. } => {}
             Payload::Bond {
                 validator,
                 owner,
@@ -75,7 +79,7 @@ impl Ledger {
         let value_in = spent
             .iter()
             .try_fold(freed, |sum, n| add(sum, n.value.micro()))?;
-        if value_in != tx.total_out()?.micro() {
+        if value_in != add(tx.total_out()?.micro(), kept)? {
             return Err(Error::Unbalanced);
         }
         for n in tx.output_notes() {
@@ -143,6 +147,7 @@ impl Ledger {
                     bond: 0,
                     unbonding: Vec::new(),
                     founding: false,
+                    silent_epochs: 0,
                     dormant: false,
                     banned: false,
                 }
@@ -155,6 +160,7 @@ impl Ledger {
             return Err(Error::TooSmall);
         }
         v.dormant = false;
+        v.silent_epochs = 0;
         self.validators.insert(name, v);
         self.totals.bonded = add(self.totals.bonded, amount)?;
         Ok(())
@@ -223,7 +229,7 @@ impl Ledger {
     /// No signature is looked at here.
     fn precheck_evidence(&self, vote: &Vote) -> Result<(OwnerCommit, Validator, PublicKeys)> {
         if self.evidence_block >= MAX_EVIDENCE_PER_BLOCK {
-            return Err(Error::TooMany("evidence in one block"));
+            return Err(Error::BlockFull("evidence"));
         }
         let name = self
             .key_owner
@@ -385,6 +391,9 @@ impl Ledger {
         use crate::params::faucet::*;
         let amount = amount.micro();
         let mut f = self.faucet.get(&to).copied().unwrap_or_default();
+        if nonce > f.count {
+            return Err(Error::EarlierClaimMissing);
+        }
         if nonce != f.count {
             return Err(Error::Faucet("wrong claim number"));
         }
@@ -398,7 +407,7 @@ impl Ledger {
             return Err(Error::Faucet("limit of this address"));
         }
         if self.faucet_block > PER_BLOCK {
-            return Err(Error::Faucet("limit of this block"));
+            return Err(Error::BlockFull("faucet claims"));
         }
         self.totals.issued = add(self.totals.issued, amount)?;
         if self.totals.issued > SUPPLY_CAP_MICRO {

@@ -3,7 +3,8 @@
 use crate::duty::{Challenge, EpochRecord};
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
-use crate::light::NoteProof;
+use crate::light::{ModuleProof, NoteProof};
+use crate::module::{Module, ModuleId, ModuleState};
 use crate::params::*;
 use crate::table::Table;
 use crate::validators::{Member, ValidatorSet};
@@ -20,6 +21,14 @@ use std::sync::Arc;
 
 pub(crate) const STATE_TREE: &str = "state";
 pub(crate) const NOTES_SECTION: usize = 0;
+pub(crate) const MODULES_SECTION: usize = 1;
+pub(crate) const MODULES_TREE: &str = "state-modules";
+pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
+    tagged_hash(
+        "state-module",
+        &[&[id as u8], &bucket.to_le_bytes(), &table.0],
+    )
+}
 
 // ---- records ----
 
@@ -48,7 +57,9 @@ pub(crate) struct Validator {
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
     pub founding: bool,
-    /// Silent for a whole epoch; out of the set until it bonds again.
+    /// Epochs in a row without one counted vote.
+    pub silent_epochs: u8,
+    /// Silent for too long; out of the set until it bonds again.
     pub dormant: bool,
     /// Caught signing two different votes. Permanent.
     pub banned: bool,
@@ -84,23 +95,16 @@ pub(crate) struct Totals {
     pub bonded: u64,
     /// In duty stakes, those on their way out included.
     pub staked: u64,
-    /// Inside the private pool: what went in minus what came out.
-    pub private_pool: u64,
-    /// Behind offline cash: escrowed value and its bonds.
-    pub offline: u64,
     pub carry: u128,
 }
 
 impl Totals {
-    /// Every bucket an issued unit can be in. A new kind of holding is
-    /// one more line here and in the encoding below.
+    /// Every bucket an issued unit can be in, except the modules'.
     fn held(&self) -> u128 {
         [
             self.notes,
             self.bonded,
             self.staked,
-            self.private_pool,
-            self.offline,
             self.fees,
             self.insurance,
             self.burned,
@@ -148,6 +152,11 @@ pub struct Ledger {
     pub(crate) epoch_bodies: Arc<Vec<Hash32>>,
     pub(crate) epochs: Map<u64, EpochRecord>,
     pub(crate) epochs_sum: Hash32,
+    pub(crate) modules: BTreeMap<ModuleId, ModuleState>,
+    pub(crate) running: Arc<Vec<Arc<dyn Module>>>,
+    pub(crate) module_notes: u32,
+    pub(crate) free_module_txs: u32,
+    pub(crate) verify_units: u32,
     pub(crate) root: Hash32,
 }
 
@@ -189,9 +198,11 @@ pub struct Receipt {
     pub state_root: Hash32,
     pub txs: Vec<TxReceipt>,
     pub epoch: Option<EpochSummary>,
+    /// Notes modules made on their own, outside any transaction.
+    pub module_notes: Vec<Note>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Supply {
     pub cap: u64,
     pub issued: u64,
@@ -201,8 +212,8 @@ pub struct Supply {
     pub in_notes: u64,
     pub bonded: u64,
     pub staked: u64,
-    pub private_pool: u64,
-    pub offline: u64,
+    /// What each module holds.
+    pub modules: Vec<(ModuleId, u64)>,
     pub insurance: u64,
     pub fees_this_epoch: u64,
 }
@@ -242,8 +253,15 @@ pub(crate) fn sub(a: u64, b: u64, what: &'static str) -> Result<u64> {
 }
 
 impl Ledger {
+    /// A network without modules.
     pub fn genesis(g: &Genesis) -> Result<Self> {
+        Self::genesis_with(g, Vec::new())
+    }
+
+    /// `modules` must be exactly those the genesis file lists.
+    pub fn genesis_with(g: &Genesis, modules: Vec<Arc<dyn Module>>) -> Result<Self> {
         g.validate()?;
+        let running = check_modules(g, modules)?;
         let mut validators = Table::new();
         let mut key_owner = Table::new();
         let mut members = Vec::new();
@@ -259,6 +277,7 @@ impl Ledger {
                     bond: 0,
                     unbonding: Vec::new(),
                     founding: true,
+                    silent_epochs: 0,
                     dormant: false,
                     banned: false,
                 },
@@ -298,6 +317,14 @@ impl Ledger {
             epoch_bodies: Arc::new(Vec::new()),
             epochs: Map::new_sync(),
             epochs_sum: Hash32::default(),
+            modules: running
+                .iter()
+                .map(|m| (m.id(), ModuleState::new()))
+                .collect(),
+            running,
+            module_notes: 0,
+            free_module_txs: 0,
+            verify_units: 0,
             root: Hash32::default(),
         };
         l.root = l.compute_root();
@@ -345,8 +372,7 @@ impl Ledger {
             in_notes: t.notes,
             bonded: t.bonded,
             staked: t.staked,
-            private_pool: t.private_pool,
-            offline: t.offline,
+            modules: self.modules.iter().map(|(id, m)| (*id, m.bucket)).collect(),
             insurance: t.insurance,
             fees_this_epoch: t.fees,
         }
@@ -425,9 +451,16 @@ impl Ledger {
         let mut l = self.clone();
         l.seed.get_or_insert(l.tip);
         l.height = add(l.height, 1)?;
-        l.faucet_block = 0;
-        l.evidence_block = 0;
+        l.new_block_limits();
         l.apply_tx(tx).map(|_| ())
+    }
+
+    fn new_block_limits(&mut self) {
+        self.faucet_block = 0;
+        self.evidence_block = 0;
+        self.module_notes = 0;
+        self.free_module_txs = 0;
+        self.verify_units = 0;
     }
 
     fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {
@@ -444,7 +477,7 @@ impl Ledger {
         time_ms: u64,
         proposer: &OwnerCommit,
         last_commit: &Option<Commit>,
-    ) -> Result<Option<EpochSummary>> {
+    ) -> Result<(Option<EpochSummary>, Vec<Note>)> {
         if self.next_set.get(proposer).is_none() {
             return Err(Error::Block("proposer is not a validator"));
         }
@@ -469,8 +502,7 @@ impl Ledger {
         self.seed.get_or_insert(self.tip);
         self.height = add(self.height, 1)?;
         self.time_ms = time_ms;
-        self.faucet_block = 0;
-        self.evidence_block = 0;
+        self.new_block_limits();
         self.last_set = self.next_set.clone();
         if time_ms >= self.epoch_ends_ms {
             let g = &self.genesis;
@@ -483,9 +515,12 @@ impl Ledger {
                 .and_then(|n| n.checked_mul(g.epoch_ms))
                 .and_then(|n| n.checked_add(g.time_ms))
                 .ok_or(Error::Overflow)?;
-            return self.close_epoch().map(Some);
+            let summary = self.close_epoch()?;
+            let mut notes = self.modules_on_epoch()?;
+            notes.extend(self.modules_on_block()?);
+            return Ok((Some(summary), notes));
         }
-        Ok(None)
+        Ok((None, self.modules_on_block()?))
     }
 
     /// Everything after its transactions, up to the state root.
@@ -518,7 +553,7 @@ impl Ledger {
         block.check_shape()?;
         self.check_time(h.time_ms, block.txs.is_empty())?;
         let mut l = self.clone();
-        let epoch = l.open_block(h.time_ms, &h.proposer, &block.last_commit)?;
+        let (epoch, module_notes) = l.open_block(h.time_ms, &h.proposer, &block.last_commit)?;
         let mut txs = Vec::with_capacity(block.txs.len());
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
@@ -537,12 +572,14 @@ impl Ledger {
             state_root: l.root,
             txs,
             epoch,
+            module_notes,
         };
         Ok((l, receipt))
     }
 
     /// Build the next block. Candidates that do not apply are left out
-    /// and named, so a mempool can drop them. `Ok(None)`: nothing to
+    /// and, unless they may still become valid, named, so a mempool can
+    /// drop them. `Ok(None)`: nothing to
     /// put in and too early for a heartbeat.
     #[allow(clippy::type_complexity)]
     pub fn build_block(
@@ -572,6 +609,8 @@ impl Ledger {
                     size += len;
                     txs.push(tx.clone());
                 }
+                // Stays in the pool; perhaps the next block has room.
+                Err(e) if e.is_temporary() => {}
                 Err(e) => refused.push((tx.hash(), e)),
             }
         }
@@ -622,7 +661,8 @@ impl Ledger {
     /// The supply equation. Cheap; runs after every block.
     pub(crate) fn check_supply(&self) -> Result<()> {
         let t = &self.totals;
-        if t.held() != t.issued as u128 {
+        let in_modules: u128 = self.modules.values().map(|m| u128::from(m.bucket)).sum();
+        if t.held() + in_modules != u128::from(t.issued) {
             return Err(Error::Supply("issued != held + burned"));
         }
         if t.issued > SUPPLY_CAP_MICRO {
@@ -647,6 +687,7 @@ impl Ledger {
         if sum(&mut self.stakes.iter().map(|(_, s)| s.amount)) != self.totals.staked as u128 {
             return Err(Error::Supply("recount of stakes"));
         }
+        self.audit_modules()?;
         self.check_supply()
     }
 
@@ -655,7 +696,8 @@ impl Ledger {
         merkle_root(STATE_TREE, &self.sections())
     }
 
-    /// The state in named parts. `NOTES_SECTION` is the first.
+    /// The state in named parts; notes and modules come first because
+    /// they are proved to wallets.
     fn sections(&mut self) -> Vec<[u8; 32]> {
         let mut head = Vec::new();
         self.encode_head(&mut head);
@@ -663,6 +705,7 @@ impl Ledger {
         put_list(&mut bodies, &self.epoch_bodies);
         vec![
             self.notes.root().0,
+            merkle_root(MODULES_TREE, &self.module_leaves()).0,
             tagged_hash("state-head", &[&self.genesis_hash.0, &head]),
             self.validators.root().0,
             self.key_owner.root().0,
@@ -675,6 +718,37 @@ impl Ledger {
             tagged_hash("state-bodies", &[&bodies]),
             self.epochs_sum.0,
         ]
+    }
+
+    fn module_leaves(&mut self) -> Vec<[u8; 32]> {
+        self.modules
+            .iter_mut()
+            .map(|(id, m)| module_leaf(*id, m.bucket, &m.store.0.root()))
+            .collect()
+    }
+
+    /// Proof, against the state root in the header of the last block,
+    /// that a module's table has this record.
+    pub fn prove_module(&self, id: ModuleId, key: &Hash32) -> Option<ModuleProof> {
+        let m = self.modules.get(&id)?;
+        let value = m.store.get(key)?.to_vec();
+        let entry = m.store.0.prove(key)?;
+        let mut copy = self.clone();
+        let leaves = copy.module_leaves();
+        let index = self.modules.keys().position(|k| *k == id)?;
+        let sections = copy.sections();
+        Some(ModuleProof {
+            module: id,
+            key: *key,
+            value,
+            bucket: m.bucket,
+            entry,
+            modules: leaves.len() as u64,
+            index: index as u64,
+            among_modules: merkle_path(&leaves, index).ok()?,
+            sections: sections.len() as u64,
+            path: merkle_path(&sections, MODULES_SECTION).ok()?,
+        })
     }
 
     /// Proof, against the state root in the header of the last block,
@@ -700,6 +774,9 @@ impl Ledger {
         put_option(o, &self.seed);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);
+        self.module_notes.encode(o);
+        self.free_module_txs.encode(o);
+        self.verify_units.encode(o);
         self.totals.encode(o);
         (self.signed.len() as u32).encode(o);
         for (id, n) in &self.signed {
@@ -707,6 +784,29 @@ impl Ledger {
             n.encode(o);
         }
     }
+}
+
+pub(crate) fn check_modules(
+    g: &Genesis,
+    mut modules: Vec<Arc<dyn Module>>,
+) -> Result<Arc<Vec<Arc<dyn Module>>>> {
+    modules.sort_by_key(|m| m.id());
+    let same = modules.len() == g.modules.len()
+        && modules
+            .iter()
+            .zip(&g.modules)
+            .all(|(m, v)| (m.id(), m.version()) == (v.id, v.version));
+    if !same {
+        return Err(Error::Genesis("this program has other modules"));
+    }
+    let mut kinds: Vec<u8> = modules.iter().flat_map(|m| m.kinds().to_vec()).collect();
+    let count = kinds.len();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if kinds.len() != count || kinds.iter().any(|k| !(32..64).contains(k)) {
+        return Err(Error::Genesis("module transaction kinds"));
+    }
+    Ok(Arc::new(modules))
 }
 
 fn to_note(id: &NoteId, n: &NoteRec) -> Note {
@@ -803,8 +903,6 @@ impl Encode for Totals {
             self.notes,
             self.bonded,
             self.staked,
-            self.private_pool,
-            self.offline,
         ] {
             n.encode(o);
         }
@@ -812,7 +910,7 @@ impl Encode for Totals {
     }
 }
 impl Decode for Totals {
-    const MAX_BYTES: usize = 88;
+    const MAX_BYTES: usize = 72;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             issued: r.u64()?,
@@ -822,8 +920,6 @@ impl Decode for Totals {
             notes: r.u64()?,
             bonded: r.u64()?,
             staked: r.u64()?,
-            private_pool: r.u64()?,
-            offline: r.u64()?,
             carry: u128::from_le_bytes(r.array()?),
         })
     }
@@ -855,6 +951,7 @@ impl Encode for Validator {
         put_list(o, &old);
         self.bond.encode(o);
         put_list(o, &self.unbonding);
+        self.silent_epochs.encode(o);
         o.push(self.founding as u8 | (self.dormant as u8) << 1 | (self.banned as u8) << 2);
     }
 }
@@ -872,6 +969,7 @@ impl Decode for Validator {
                 .collect(),
             bond: r.u64()?,
             unbonding: r.list(MAX_UNBONDS_PER_VALIDATOR, "unbondings")?,
+            silent_epochs: r.u8()?,
             founding: false,
             dormant: false,
             banned: false,

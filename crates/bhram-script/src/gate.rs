@@ -1,7 +1,9 @@
 //! The one gate every spend passes.
 
 use bhram_core::hash::sha3_256;
-use bhram_core::{Amount, Lock, Note, OwnerCommit, Tx, TxOut, Unlock};
+use bhram_core::params::MAX_BUDGET_FEE_MICRO;
+use bhram_core::{Allowance, Amount, Lock, Note, OwnerCommit, Payload, Tx, TxOut, Unlock};
+use core::cmp::Ordering;
 use core::fmt;
 
 /// What the ledger knows about the block being applied. The only clock
@@ -23,7 +25,7 @@ pub enum GateError {
     NotSigned,
     /// The lock opens later.
     TooEarly,
-    /// The recipient's time is over; only the refund is left.
+    /// The recipient's or spender's time is over.
     TooLate,
     WrongSecret,
     /// Fewer multi_key members signed than the threshold.
@@ -36,6 +38,9 @@ pub enum GateError {
     WrongRemainder,
     /// Two allowances drawn in one transaction.
     TwoDraws,
+    /// This budget only pays its listed payees, without locks, in a plain
+    /// transfer of its own and with a small fee.
+    WrongPayee,
 }
 impl fmt::Display for GateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,12 +49,13 @@ impl fmt::Display for GateError {
             Self::WrongUnlock => "this note is not spent this way",
             Self::NotSigned => "the key this note needs did not sign",
             Self::TooEarly => "this note is still locked",
-            Self::TooLate => "the time to claim is over",
+            Self::TooLate => "the time for this has passed",
             Self::WrongSecret => "the secret does not match",
             Self::TooFewSigners => "not enough members signed",
             Self::OverLimit => "not within the allowance for this period",
             Self::WrongRemainder => "the remaining allowance is not returned exactly",
             Self::TwoDraws => "only one allowance per transaction",
+            Self::WrongPayee => "this budget only pays its listed payees",
         })
     }
 }
@@ -121,20 +127,23 @@ pub fn check_spends(tx: &Tx, notes: &[Note], block: &BlockContext) -> Result<(),
                     return Err(GateError::TooFewSigners);
                 }
             }
-            (Some(Lock::Allowance { revocable, .. }), Unlock::Key) => {
-                if !revocable {
-                    return Err(GateError::WrongUnlock);
-                }
+            (Some(Lock::Allowance(a)), Unlock::Key) => {
                 need(&note.owner)?;
+                if !a.revocable && a.expires_at_ms.is_none_or(|t| now < t) {
+                    return Err(GateError::TooEarly);
+                }
             }
-            (Some(Lock::Allowance { spender, .. }), Unlock::Draw) => {
-                need(spender)?;
+            (Some(Lock::Allowance(a)), Unlock::Draw) => {
+                need(&a.spender)?;
                 // One returned output cannot stand for two allowances.
                 if drawn {
                     return Err(GateError::TwoDraws);
                 }
                 drawn = true;
-                check_draw(note, tx.outputs.first(), now)?;
+                let returned = check_draw(note, tx.outputs.first(), now)?;
+                if !a.payees.is_empty() {
+                    check_payees(tx, &a.payees, returned)?;
+                }
             }
             _ => return Err(GateError::WrongUnlock),
         }
@@ -142,13 +151,12 @@ pub fn check_spends(tx: &Tx, notes: &[Note], block: &BlockContext) -> Result<(),
     Ok(())
 }
 
-fn check_draw(note: &Note, first: Option<&TxOut>, now: u64) -> Result<(), GateError> {
+/// Returns whether the first output is the returned remainder.
+fn check_draw(note: &Note, first: Option<&TxOut>, now: u64) -> Result<bool, GateError> {
     // A first output that goes back to the owner under an allowance is
     // the remainder. Without one, the whole note is being taken.
     let returned = match first {
-        Some(out)
-            if out.owner == note.owner && matches!(out.lock, Some(Lock::Allowance { .. })) =>
-        {
+        Some(out) if out.owner == note.owner && matches!(out.lock, Some(Lock::Allowance(_))) => {
             out.value
         }
         _ => Amount::ZERO,
@@ -158,10 +166,27 @@ fn check_draw(note: &Note, first: Option<&TxOut>, now: u64) -> Result<(), GateEr
         .checked_sub(returned)
         .map_err(|_| GateError::WrongRemainder)?;
     match draw(note, taken, now)? {
-        None => Ok(()),
+        None => Ok(false),
         // Compared whole: value, owner and every field of the lock.
-        Some(expected) if first == Some(&expected) => Ok(()),
+        Some(expected) if first == Some(&expected) => Ok(true),
         Some(_) => Err(GateError::WrongRemainder),
+    }
+}
+
+/// A budget with a payee list pays only those payees. The transaction
+/// does nothing else: another input could be mixed in to blur whose
+/// money went where, a bond or stake would keep the money, and a lock on
+/// an output could send it back to the spender later.
+fn check_payees(tx: &Tx, payees: &[OwnerCommit], returned: bool) -> Result<(), GateError> {
+    let mut paid = tx.outputs.iter().skip(usize::from(returned));
+    if matches!(tx.payload, Payload::Transfer)
+        && tx.inputs.len() == 1
+        && tx.fee.micro() <= MAX_BUDGET_FEE_MICRO
+        && paid.all(|o| o.lock.is_none() && payees.contains(&o.owner))
+    {
+        Ok(())
+    } else {
+        Err(GateError::WrongPayee)
     }
 }
 
@@ -170,33 +195,12 @@ fn check_draw(note: &Note, first: Option<&TxOut>, now: u64) -> Result<(), GateEr
 /// when nothing remains. Wallets build with this and the gate checks
 /// with it, so they cannot disagree.
 pub fn draw(note: &Note, amount: Amount, time_ms: u64) -> Result<Option<TxOut>, GateError> {
-    let Some(Lock::Allowance {
-        spender,
-        limit,
-        period_ms,
-        start_ms,
-        period: last_period,
-        spent,
-        revocable,
-    }) = &note.lock
-    else {
+    let Some(Lock::Allowance(a)) = &note.lock else {
         return Err(GateError::WrongUnlock);
     };
-    let elapsed = time_ms.checked_sub(*start_ms).ok_or(GateError::TooEarly)?;
-    let period = elapsed
-        .checked_div(*period_ms)
-        .ok_or(GateError::WrongUnlock)?;
-    // A lock may be created with its first period in the future.
-    if period < *last_period {
-        return Err(GateError::TooEarly);
-    }
-    let used = if period == *last_period {
-        *spent
-    } else {
-        Amount::ZERO
-    };
+    let (period, used) = budget_at(a, time_ms)?;
     let spent = used.checked_add(amount).map_err(|_| GateError::OverLimit)?;
-    if amount.is_zero() || spent > *limit {
+    if amount.is_zero() || spent > a.limit {
         return Err(GateError::OverLimit);
     }
     let rest = note
@@ -209,38 +213,38 @@ pub fn draw(note: &Note, amount: Amount, time_ms: u64) -> Result<Option<TxOut>, 
     Ok(Some(TxOut {
         value: rest,
         owner: note.owner,
-        lock: Some(Lock::Allowance {
-            spender: *spender,
-            limit: *limit,
-            period_ms: *period_ms,
-            start_ms: *start_ms,
+        lock: Some(Lock::Allowance(Allowance {
             period,
             spent,
-            revocable: *revocable,
-        }),
+            ..a.clone()
+        })),
     }))
+}
+
+/// The period at `time_ms` and what was already taken in it.
+fn budget_at(a: &Allowance, time_ms: u64) -> Result<(u64, Amount), GateError> {
+    let elapsed = time_ms.checked_sub(a.start_ms).ok_or(GateError::TooEarly)?;
+    if a.expires_at_ms.is_some_and(|t| time_ms >= t) {
+        return Err(GateError::TooLate);
+    }
+    let period = elapsed
+        .checked_div(a.period_ms)
+        .ok_or(GateError::WrongUnlock)?;
+    match period.cmp(&a.period) {
+        // A lock may be created with its first period in the future.
+        Ordering::Less => Err(GateError::TooEarly),
+        Ordering::Equal => Ok((period, a.spent)),
+        Ordering::Greater => Ok((period, Amount::ZERO)),
+    }
 }
 
 /// Most that [`draw`] allows at `time_ms`; zero if nothing.
 pub fn drawable(note: &Note, time_ms: u64) -> Amount {
-    let Some(Lock::Allowance {
-        limit,
-        period_ms,
-        start_ms,
-        period,
-        spent,
-        ..
-    }) = &note.lock
-    else {
+    let Some(Lock::Allowance(a)) = &note.lock else {
         return Amount::ZERO;
     };
-    let now = time_ms
-        .checked_sub(*start_ms)
-        .and_then(|e| e.checked_div(*period_ms));
-    let left = match now {
-        Some(p) if p == *period => limit.checked_sub(*spent).unwrap_or(Amount::ZERO),
-        Some(p) if p > *period => *limit,
-        _ => Amount::ZERO,
-    };
-    left.min(note.value)
+    budget_at(a, time_ms)
+        .ok()
+        .and_then(|(_, used)| a.limit.checked_sub(used).ok())
+        .map_or(Amount::ZERO, |left| left.min(note.value))
 }
