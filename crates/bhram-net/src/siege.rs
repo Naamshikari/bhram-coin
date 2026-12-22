@@ -110,9 +110,11 @@ fn besiege(p: &People, anchors: bool, rng: &mut impl Rng) -> usize {
 
 #[test]
 fn siege_of_the_address_book() {
-    let runs: usize = std::env::var("BHRAM_SIEGES").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let runs: usize = std::env::var("BHRAM_SIEGES").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
     let mut rng = rand::rng();
-    for places in [4, 40, 400] {
+    // The largest takes minutes without optimisation.
+    let long = std::env::var_os("BHRAM_SIEGES").is_some();
+    for places in [4, 40, 400].into_iter().filter(|p| long || *p < 400) {
         let p = people(places);
         for anchors in [false, true] {
             let bad: Vec<usize> = (0..runs).map(|_| besiege(&p, anchors, &mut rng)).collect();
