@@ -82,3 +82,62 @@ fn one_validator_alone_works() {
     let r = play(&p).unwrap();
     assert!(between(&r, 12_000, 30_000) >= 8, "{:?}", r.finals);
 }
+
+// ---- disks set back to an old copy ----
+//
+// The simulator fails a run as soon as an honest validator signs two
+// different votes for one step, so these runs only have to go through.
+
+/// Its last votes reached one validator, and that one is cut off when it
+/// comes back without them.
+#[test]
+fn the_only_witness_of_a_forgotten_vote_is_out_of_reach() {
+    let mut p = Plan::calm(4, 90_000);
+    p.script = vec![
+        (20_000, Step::Backup(0)),
+        (20_050, Step::Split(0b0011)),
+        (27_000, Step::Split(0b0010)),
+        (27_000, Step::Restore(0)),
+        (70_000, Step::Join),
+    ];
+    for start in 0..8 {
+        // Hit a different moment of the round each time.
+        for e in &mut p.script {
+            e.0 += start * 170;
+        }
+        let r = play(&p).unwrap();
+        // Two of four are missing until then: nobody may hurry.
+        assert!(between(&r, 70_000, 90_000) >= 5, "{:?}", r.finals);
+    }
+}
+
+#[test]
+fn more_than_a_third_set_back_together() {
+    let mut p = Plan::calm(7, 90_000);
+    p.script = vec![(15_000, Step::Backup(0)), (18_000, Step::Backup(1))];
+    p.script.push((19_900, Step::Backup(2)));
+    p.script.extend((0..3).map(|i| (20_000, Step::Restore(i))));
+    let r = play(&p).unwrap();
+    assert_eq!(r.restores, 3);
+    assert!(between(&r, 50_000, 90_000) >= 8, "{:?}", r.finals);
+}
+
+/// Nobody else votes, but a node that follows has the blocks.
+#[test]
+fn a_lone_validator_set_back_does_not_fork() {
+    let mut p = Plan::calm(1, 60_000);
+    p.followers = 1;
+    p.script = vec![(12_000, Step::Backup(0)), (20_000, Step::Restore(0))];
+    let r = play(&p).unwrap();
+    assert!(between(&r, 30_000, 60_000) >= 8, "{:?}", r.finals);
+}
+
+#[test]
+fn power_fails_everywhere_and_comes_back() {
+    let mut p = Plan::calm(7, 80_000);
+    p.script = (0..7).map(|i| (20_000, Step::Off(i))).collect();
+    p.script
+        .extend((0..7).map(|i| (22_000 + 400 * i as u64, Step::On(i))));
+    let r = play(&p).unwrap();
+    assert!(between(&r, 40_000, 80_000) >= 10, "{:?}", r.finals);
+}
