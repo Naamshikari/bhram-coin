@@ -9,7 +9,7 @@ independent verifier: whoever writes that one must not read this file.
     pip install blake3
     python3 -I spec_check.py ../../../docs/private-vectors
 """
-import json, os, sys
+import json, os, re, sys
 from blake3 import blake3
 
 P = 0x78000001
@@ -580,6 +580,12 @@ def answer(st, raw):
         return "ACCEPT"
     except Refuse as e: return str(e)
 
+def h_in_text(d, name):
+    """The constant as printed in section 6, so that a change of the
+    parameters cannot leave an old one in the document."""
+    text = open(os.path.join(d, "..", "PRIVATE-SPEC.md")).read()
+    return "".join(re.search(name + r" \(\d+ bytes\)\n((?:\s+[0-9a-f]+\n)+)", text)[1].split())
+
 def main(d):
     idx = json.load(open(os.path.join(d, "vectors.json")))
     load = lambda f: open(os.path.join(d, f), "rb").read()
@@ -601,7 +607,11 @@ def main(d):
             bad += 1
             print(f"DISAGREE {name}: vector says {expect}, specification gives {got}")
     print(f"{len(cases)} vectors, {bad} disagreements")
-    for n, b in (("STARK", SEED_STARK), ("PCS", SEED_PCS), ("FRI", SEED_FRI)): print(n, len(b), b.hex())
+    for n, b in (("STARK", SEED_STARK), ("PCS", SEED_PCS), ("FRI", SEED_FRI)):
+        print(n, len(b), b.hex())
+        if h_in_text(d, n) != b.hex():
+            bad += 1
+            print(f"DISAGREE seed {n}: the text prints another constant")
     return bad
 
 if __name__ == "__main__": sys.exit(1 if main(sys.argv[1]) else 0)
