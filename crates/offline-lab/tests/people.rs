@@ -1,0 +1,168 @@
+//! Honest people: restored phones (K3), and the kill criteria on small
+//! runs, so that a change of the rules shows up in `cargo test`.
+use offline_lab::attack::*;
+use offline_lab::law::{clear, covered};
+use offline_lab::rng::Rng;
+use offline_lab::settle::*;
+use offline_lab::world::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An honest owner pays parts of his money in a circle where everybody
+/// hears only some of the others. Then his phone is restored from a
+/// backup made before the first payment. It asks first. No part may ever
+/// be paid twice so that both payees are covered.
+#[test]
+fn a_restored_phone_asks_first() {
+    let (mut again, mut waits, mut broken) = (0, 0, 0);
+    for seed in 0..3_000 {
+        let mut r = Rng(seed);
+        let n = 3 + r.below(12) as u32;
+        let s = allowance(n as usize);
+        let ear = r.between(0.3, 1.0);
+        let parts = 6u32;
+        // Books: shop -> part -> payment.
+        let mut book: Vec<BTreeMap<u32, u32>> = vec![BTreeMap::new(); n as usize];
+        let mut paid: BTreeSet<u32> = BTreeSet::new();
+        let mut open: BTreeSet<u32> = BTreeSet::new();
+        let call = |part: u32, id: u32, book: &mut Vec<BTreeMap<u32, u32>>, r: &mut Rng| {
+            let own = r.below(n as usize);
+            let mut others = 0;
+            if book[own].get(&part).is_some_and(|x| *x != id) {
+                return false;
+            }
+            book[own].insert(part, id);
+            for (k, b) in book.iter_mut().enumerate() {
+                if k != own && r.chance(ear) && *b.entry(part).or_insert(id) == id {
+                    others += 1;
+                }
+            }
+            covered(n, 1, true, others, s)
+        };
+        for part in 0..4 {
+            if call(part, part, &mut book, &mut r) {
+                paid.insert(part);
+            } else {
+                open.insert(part); // broke off, and nobody said "void"
+            }
+        }
+        // Restored: the phone knows nothing of all this.
+        for part in 0..parts {
+            let mut free = 0;
+            let mut taken = false;
+            for b in &book {
+                if r.chance(ear) {
+                    match b.get(&part) {
+                        None => free += 1,
+                        Some(_) => taken = true,
+                    }
+                }
+            }
+            if taken || free < clear(n, 1, s) {
+                waits += 1;
+                continue;
+            }
+            again += 1;
+            assert!(!paid.contains(&part), "{n} {part}: paid twice");
+            broken += u32::from(open.contains(&part));
+        }
+    }
+    assert!(again > 500, "the rule never lets anybody pay");
+    // Left over: he may pay again what broke off unseen. That can cost him
+    // a fine if the first payee shows his useless order.
+    println!("restored: {again} parts used, {waits} waited, {broken} had broken off unseen");
+}
+
+/// K1 and K2: no careful shop short, no thief ahead, as long as no more
+/// lie than the circle allows for.
+#[test]
+fn no_careful_shop_loses_and_no_thief_gains() {
+    for (kind, radio) in [
+        (Kind::Village, PHONES),
+        (Kind::Market, PHONES),
+        (Kind::City, PHONES),
+        (Kind::City, WIFI),
+    ] {
+        let set = Setup {
+            bond: 100.0,
+            ..Setup::new(kind, radio)
+        };
+        for people in [1, 10, 50] {
+            for d in [0, 1, 3] {
+                for liars in 0..=1 {
+                    let g = Gang {
+                        people,
+                        liars,
+                        mute_warnings: true,
+                        hours: set.hours,
+                    };
+                    let (_, worst) = raids(set, Rule::Echo(d), &g, 4);
+                    assert!(worst.lost < 1e-9, "{kind:?} {people} {d} {liars}");
+                    let best = if d == 0 { 0.0 } else { -1.0 };
+                    assert!(worst.net <= best + 1e-9);
+                }
+            }
+        }
+    }
+}
+
+/// K4 to K6 on one day each. The city needs more than phones.
+#[test]
+fn enough_payments_go_through() {
+    let run = |kind, radio, people| {
+        let set = Setup {
+            bond: 100.0,
+            deposits: false,
+            ..Setup::new(kind, radio)
+        };
+        let mut all = [Tally::default(); 3];
+        for seed in 0..3 {
+            for (a, b) in all.iter_mut().zip(day(set, people, &mut Rng(seed))) {
+                a.add(&b);
+            }
+        }
+        let mut sum = Tally::default();
+        all.iter().for_each(|x| sum.add(x));
+        let gap = all[2].share(all[2].ok()) - all[0].share(all[0].ok());
+        (sum.share(sum.ok()), sum.share(sum.ageless), gap)
+    };
+    for (kind, radio, people, least) in [
+        (Kind::Village, PHONES, 250, 70.0),
+        (Kind::Market, PHONES, 400, 90.0),
+        (Kind::City, WIFI, 400, 60.0),
+    ] {
+        let (ok, today, gap) = run(kind, radio, people);
+        println!("{kind:?}: {ok:.0}%, today without ageing {today:.0}%, rich ahead by {gap:.0}");
+        assert!(ok >= least && ok > today && gap <= 10.0);
+    }
+    let (ok, _, _) = run(Kind::City, PHONES, 400);
+    assert!(ok < 60.0, "phones alone are enough now; update the document");
+}
+
+/// Bonds never owe more than they are, even if a whole circle lies.
+#[test]
+fn a_circle_of_crooks_pays_for_itself() {
+    for seed in 0..10 {
+        let mut r = Rng(seed);
+        let set = Setup {
+            bond: 100.0,
+            ..Setup::new(Kind::City, WIFI)
+        };
+        let w = World::new(set, &mut r);
+        let (sold, due, lost) = crooked_circle(&w, 10.0, &mut r);
+        assert!(sold > 0.0 && due <= 1_200.0 && lost < 1e-9);
+    }
+}
+
+/// The lock of one note never pays out more than it holds.
+#[test]
+fn a_name_needs_no_echo_from_others() {
+    let lock = Lock {
+        n: 1,
+        value: 7,
+        terms: offline_lab::law::Terms::NOTE_ONLY,
+    };
+    let orders = BTreeSet::from([1, 2, 3]);
+    // Only the named one echoes, and only his own payment.
+    let out = settle(&lock, &orders, &BTreeSet::from([(0, 2)]));
+    assert_eq!(out.paid, BTreeMap::from([(2, 7)]));
+}

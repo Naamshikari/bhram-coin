@@ -69,6 +69,9 @@ pub struct Setup {
     /// Bond of one shop. A circle's bonds stand behind its notes in other
     /// circles, a fixed share for each; 0 switches this off.
     pub bond: f64,
+    /// Wallets may lock 3 or 5 times deposits where a circle is hard to
+    /// hear.
+    pub deposits: bool,
 }
 impl Setup {
     pub fn new(kind: Kind, radio: Radio) -> Self {
@@ -89,6 +92,7 @@ impl Setup {
                 Kind::City => 12.0,
             },
             bond: 0.0,
+            deposits: true,
         }
     }
 }
@@ -282,7 +286,18 @@ impl World {
     /// Which shops hear a call from shop `from` at hour `t`, and can
     /// answer. Every use of a link fails with 3%.
     pub fn hearers(&self, from: usize, t: f64, street: &Street, r: &mut Rng) -> Vec<bool> {
+        self.hearers_and_way(from, t, street, r).0
+    }
+    /// Also who passed the call to whom.
+    pub fn hearers_and_way(
+        &self,
+        from: usize,
+        t: f64,
+        street: &Street,
+        r: &mut Rng,
+    ) -> (Vec<bool>, Vec<usize>) {
         let n = self.shops.len();
+        let mut way = vec![usize::MAX; n + street.at.len()];
         let mut seen = vec![false; n + street.at.len()];
         let mid = (self.side / 2.0, self.side / 2.0);
         let deaf = |i: usize| {
@@ -291,20 +306,40 @@ impl World {
         };
         seen[from] = true;
         if !deaf(from) {
-            let mut todo = vec![from];
-            while let Some(a) = todo.pop() {
+            // Nearest first, so that the ways are short.
+            let mut todo = std::collections::VecDeque::from([from]);
+            while let Some(a) = todo.pop_front() {
                 let own: &[usize] = if a < n { &self.links[a] } else { &[] };
                 let extra: &[usize] = street.links.get(a).map_or(&[], |v| v);
                 for b in own.iter().chain(extra) {
                     if !seen[*b] && !deaf(*b) && r.unit() < 0.97 {
                         seen[*b] = true;
-                        todo.push(*b);
+                        way[*b] = a;
+                        todo.push_back(*b);
                     }
                 }
             }
         }
         seen.truncate(n);
-        seen
+        (seen, way)
+    }
+    /// Sendings for one payment: every device that must forward the call
+    /// to a heard member of these circles sends once, every echo is sent
+    /// once per step back.
+    pub fn sendings(&self, circles: &[usize], j: usize, heard: &[bool], way: &[usize]) -> u64 {
+        let mut forward = std::collections::BTreeSet::new();
+        let mut back = 0;
+        for c in circles {
+            for m in self.circles[*c].members.iter().filter(|m| heard[**m]) {
+                let mut at = *m;
+                while at != j && way[at] != usize::MAX {
+                    at = way[at];
+                    forward.insert(at);
+                    back += 1;
+                }
+            }
+        }
+        forward.len() as u64 + back
     }
     /// Echoes that shop `j` gets from others in circle `c`.
     pub fn others(&self, c: usize, j: usize, heard: &[bool]) -> u32 {
@@ -468,7 +503,8 @@ impl Person {
         let mut want: Vec<(Home, f64)> = Vec::new();
         for (j, liking) in self.taste.iter().enumerate() {
             let mut best = Home::Name(j);
-            'found: for (k, m) in MS.iter().enumerate() {
+            let many = if w.set.deposits { MS.len() } else { 1 };
+            'found: for (k, m) in MS.iter().enumerate().take(many) {
                 for (c, usual) in w.takes[j].iter().zip(&w.usual[j]) {
                     if w.circles[*c].members.len() > 1 && usual[k] >= 0.9 {
                         best = Home::Circle(*c, *m);
@@ -515,6 +551,9 @@ pub struct Tally {
     pub hear: [u32; 3],
     /// The same for seven fixed keepers and five votes.
     pub keepers: u32,
+    /// Devices that had to send so that one payment was made: the call
+    /// forwarded to the circle, and its echoes back.
+    pub sends: u64,
 }
 impl Tally {
     pub fn ok(&self) -> u32 {
@@ -537,6 +576,7 @@ impl Tally {
             *a += b;
         }
         self.keepers += o.keepers;
+        self.sends += o.sends;
     }
 }
 
@@ -658,9 +698,11 @@ pub fn day(set: Setup, people: usize, r: &mut Rng) -> [Tally; 3] {
             continue;
         };
         let price = p.plan / 3.0 * r.between(0.5, 1.5);
-        let heard = w.hearers(j, t, &street, r);
+        let (heard, way) = w.hearers_and_way(j, t, &street, r);
         let c = &mut out[p.class];
         c.tries += 1;
+        let ask: Vec<usize> = w.takes[j].first().copied().into_iter().collect();
+        c.sends += w.sendings(&ask, j, &heard, &way);
         // Today: 25 for 30 minutes without a chip; with one 100, after the
         // first hour half of it every 30 minutes, dead after six hours.
         if p.today >= price {
@@ -691,6 +733,57 @@ pub fn day(set: Setup, people: usize, r: &mut Rng) -> [Tally; 3] {
             Err(_) if left < price => c.empty += 1,
             Err(true) => c.quiet += 1,
             Err(false) => c.elsewhere += 1,
+        }
+    }
+    out
+}
+
+/// A dark week in a village. Every evening the shops pay most of what
+/// they took to people who work for them or bring goods, in the same
+/// money. Returns the part of purchases that went through, day by day.
+/// Without `pass_on` a note changes hands once, as today.
+pub fn week(set: Setup, people: usize, pass_on: bool, r: &mut Rng) -> Vec<f64> {
+    let w = World::new(set, r);
+    let mut folk: Vec<Person> = (0..people).map(|_| Person::new(&w, r)).collect();
+    let calm = Street::default();
+    let mut used = Shares::new();
+    // What a shop holds for its circle and can hand on.
+    let mut till = vec![0.0; w.shops.len()];
+    let mut out = Vec::new();
+    for _ in 0..7 {
+        let (mut ok, mut tries) = (0u32, 0u32);
+        for p in &mut folk {
+            let Some(j) = choose(&w, p, 0.0, r) else {
+                continue;
+            };
+            let price = p.plan / 3.0 * r.between(0.5, 1.5);
+            let heard = w.hearers(j, 0.0, &calm, r);
+            tries += 1;
+            if pay(&w, p, j, price, &heard, &mut used).is_ok() {
+                ok += 1;
+                till[j] += price;
+            }
+        }
+        out.push(100.0 * f64::from(ok) / f64::from(tries.max(1)));
+        if !pass_on {
+            continue;
+        }
+        for (j, held) in till.iter_mut().enumerate() {
+            let heard = w.hearers(j, 0.0, &calm, r);
+            let Some(c) = w.own[j].filter(|c| w.circles[*c].n() > 1 && w.law(*c, j, 1, &heard)) else {
+                continue;
+            };
+            // Ten people get the shop's money of the day but a tenth.
+            let each = *held * 0.9 / 10.0;
+            *held *= 0.1;
+            for _ in 0..10 {
+                let p = &mut folk[r.below(people)];
+                let home = Home::Circle(c, 1);
+                match p.parts.iter_mut().find(|x| x.home == home) {
+                    Some(x) => x.left += each,
+                    None => p.parts.push(Part { home, left: each }),
+                }
+            }
         }
     }
     out

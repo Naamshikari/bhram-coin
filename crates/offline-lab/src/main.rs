@@ -1,5 +1,5 @@
 //! Prints the tables of docs/INVENTION-OFFLINE.md, section 7.
-//! `cargo run --release -p offline-lab [runs]`
+//! `cargo run --release -p offline-lab [runs [honest sense week thieves liars]]`
 use offline_lab::attack::*;
 use offline_lab::rng::Rng;
 use offline_lab::world::*;
@@ -19,7 +19,7 @@ fn line(name: &str, t: &[Tally; 3]) {
     t.iter().for_each(|x| a.add(x));
     let p = |x: u32| a.share(x);
     println!(
-        "{name:<44} | {:>3.0} = {:>3.0} {:>3.0} {:>3.0} | {:>3.0} {:>3.0} {:>3.0} | {:>3.0} {:>3.0} | {:>3.0} {:>3.0} | {:>3.0} {:>3.0} {:>3.0} {:>3.0}",
+        "{name:<34} | {:>3.0} = {:>3.0} {:>3.0} {:>3.0} | {:>3.0} {:>3.0} {:>3.0} | {:>3.0} {:>3.0} | {:>3.0} {:>3.0} | {:>3.0} {:>3.0} {:>3.0} {:>3.0} | {:>4.0}",
         p(a.ok()),
         p(a.covered),
         p(a.named),
@@ -35,7 +35,119 @@ fn line(name: &str, t: &[Tally; 3]) {
         p(a.hear[1]),
         p(a.hear[2]),
         p(a.keepers),
+        a.sends as f64 / f64::from(a.tries.max(1)),
     );
+}
+const HEAD: &str = "percent of tries: ok = covered + named + chip | fails: money elsewhere, too quiet, too little | today, today without ageing | poor, rich | shop hears enough: no deposit, 3, 5; five of seven | sendings per payment";
+
+/// The design as it stands: no deposits, bonds of 100 behind a circle.
+fn best(kind: Kind, radio: Radio) -> Setup {
+    Setup {
+        bond: 100.0,
+        deposits: false,
+        ..Setup::new(kind, radio)
+    }
+}
+fn honest(runs: u64) {
+    println!("\nPAYMENTS THAT GO THROUGH, {runs} runs each. {HEAD}");
+    let steps: [(&str, f64, bool); 3] = [
+        ("first version: deposits, no partners", 0.0, true),
+        ("partners, deposits", 100.0, true),
+        ("partners, no deposits", 100.0, false),
+    ];
+    for (name, bond, deposits) in steps {
+        println!("{name}");
+        let with = |s: Setup| Setup {
+            bond,
+            deposits,
+            ..s
+        };
+        for radio in [PHONES, WIFI, LORA] {
+            let s = with(Setup::new(Kind::Village, radio));
+            line(&format!("  village, {}", radio.name), &sum(s, 250, runs * 4));
+        }
+        for radio in [PHONES, WIFI] {
+            let s = with(Setup::new(Kind::Market, radio));
+            line(&format!("  market, {}", radio.name), &sum(s, 1_000, runs));
+        }
+        for adoption in [0.1, 0.3, 0.6] {
+            for radio in [PHONES, WIFI, LORA_LOW] {
+                let s = Setup {
+                    adoption,
+                    ..with(Setup::new(Kind::City, radio))
+                };
+                let name = format!("  city {:.0}%, {}", adoption * 100.0, radio.name);
+                line(&name, &sum(s, 1_000, runs));
+            }
+        }
+    }
+}
+/// One number changed at a time.
+fn sense(runs: u64) {
+    println!("\nWHAT MATTERS, no deposits, partners; {runs} runs each. {HEAD}");
+    let half = |r: Radio, by: f64| Radio {
+        name: r.name,
+        sure: r.sure * by,
+        max: r.max * by,
+    };
+    for (place, s, people) in [
+        ("village, phones", best(Kind::Village, PHONES), 250),
+        ("market, phones", best(Kind::Market, PHONES), 1_000),
+        ("city 30%, Wi-Fi", best(Kind::City, WIFI), 1_000),
+    ] {
+        let k = if people == 250 { runs * 4 } else { runs };
+        println!("{place}");
+        let go = |name: &str, s: Setup, people: usize| {
+            line(&format!("  {name}"), &sum(s, people, k));
+        };
+        go("as above", s, people);
+        for by in [0.5, 0.75, 1.5] {
+            let radio = half(s.radio, by);
+            go(&format!("radio reach x {by}"), Setup { radio, ..s }, people);
+        }
+        for pocket in [1.0, 1.5, 3.0] {
+            go(&format!("pocket x {pocket}"), Setup { pocket, ..s }, people);
+        }
+        let chips = [0.0; 3];
+        go("no phone has a chip lock", Setup { chips, ..s }, people);
+        for surprise in [0.0, 0.9] {
+            go(
+                &format!("unexpected shops {:.0}%", surprise * 100.0),
+                Setup { surprise, ..s },
+                people,
+            );
+        }
+        for bond in [30.0, 300.0] {
+            go(&format!("bond {bond}"), Setup { bond, ..s }, people);
+        }
+        go("three times the people", s, people * 3);
+        let jam = if s.kind == Kind::Market { 25.0 } else { 150.0 };
+        go(&format!("jammer, {jam} m"), Setup { jam, ..s }, people);
+        let jam = 5_000.0;
+        go("jammer everywhere", Setup { jam, ..s }, people);
+    }
+}
+fn weeks(runs: u64) {
+    println!("\nA DARK WEEK IN THE VILLAGE, percent of purchases that go through, day 1 to 7, {runs} runs");
+    for radio in [PHONES, WIFI, LORA] {
+        for pass_on in [false, true] {
+            let mut days = [0.0; 7];
+            for seed in 0..runs {
+                let s = best(Kind::Village, radio);
+                let d = week(s, 250, pass_on, &mut Rng(seed * 77 + 9));
+                for (a, b) in days.iter_mut().zip(d) {
+                    *a += b / runs as f64;
+                }
+            }
+            let text: Vec<String> = days.iter().map(|d| format!("{d:>4.0}")).collect();
+            println!(
+                "  {:<12} {} | {}",
+                radio.name,
+                if pass_on { "money goes on " } else { "one hop       " },
+                text.join(" ")
+            );
+        }
+    }
 }
 
 const RULES: [(&str, Rule); 8] = [
@@ -117,7 +229,7 @@ fn liars(runs: u64) {
     for (place, set) in places() {
         let mut worst = (0.0f64, 0.0f64, 0.0f64);
         for seed in 0..runs {
-            let mut r = offline_lab::rng::Rng(seed * 31 + 3);
+            let mut r = Rng(seed * 31 + 3);
             let w = World::new(set, &mut r);
             let x = crooked_circle(&w, 10.0, &mut r);
             worst = (worst.0.max(x.0), worst.1.max(x.1), worst.2.max(x.2));
@@ -134,45 +246,21 @@ fn main() {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(5);
-    for a in std::env::args().skip(2) {
-        match a.as_str() {
-            "thieves" => thieves(runs),
-            "liars" => liars(runs),
-            _ => {}
-        }
+    let wanted: Vec<String> = std::env::args().skip(2).collect();
+    let on = |name: &str| wanted.is_empty() || wanted.iter().any(|w| w == name);
+    if on("honest") {
+        honest(runs);
     }
-    if std::env::args().len() > 2 {
-        return;
+    if on("sense") {
+        sense(runs);
     }
-    println!("PAYMENTS THAT GO THROUGH, percent of tries, {runs} runs each");
-    println!("ok = covered + named + chip | money elsewhere, too quiet, too little | today, today without ageing | poor, rich | shop hears enough: no deposit, 3, 5; five of seven keepers");
-    let v = Kind::Village;
-    for bond in [0.0, 100.0] {
-        println!("\nbehind notes in other circles: bonds of {bond} per shop");
-        for radio in [PHONES, WIFI, LORA] {
-            let s = Setup {
-                bond,
-                ..Setup::new(v, radio)
-            };
-            line(&format!("village, {}", radio.name), &sum(s, 250, runs * 4));
-        }
-        for radio in [PHONES, WIFI] {
-            let s = Setup {
-                bond,
-                ..Setup::new(Kind::Market, radio)
-            };
-            line(&format!("market, {}", radio.name), &sum(s, 1_000, runs));
-        }
-        for adoption in [0.1, 0.3, 0.6] {
-            for radio in [PHONES, WIFI, LORA_LOW] {
-                let s = Setup {
-                    adoption,
-                    bond,
-                    ..Setup::new(Kind::City, radio)
-                };
-                let name = format!("city {:.0}%, {}", adoption * 100.0, radio.name);
-                line(&name, &sum(s, 1_000, runs));
-            }
-        }
+    if on("week") {
+        weeks(runs * 4);
+    }
+    if on("thieves") {
+        thieves(runs * 4);
+    }
+    if on("liars") {
+        liars(runs * 4);
     }
 }
