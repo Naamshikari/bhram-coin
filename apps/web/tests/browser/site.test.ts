@@ -110,7 +110,7 @@ test("the fold: there without JavaScript, moves with the keyboard, and says it i
 
 test("every control has a name and can be reached with the keyboard", async () => {
   const s = await wallet();
-  for (const tab of ["Send", "Receive", "Stake", "More"]) {
+  for (const tab of ["Send", "Receive", "Staking", "More"]) {
     await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: tab }).click();
     const nameless = await s.page.evaluate(() => [...document.querySelectorAll("input,textarea,button,a[href]")].filter((e) => {
       const l = (e as HTMLInputElement).labels; return !(e.textContent?.trim() || e.getAttribute("aria-label") || (l && l.length));
@@ -226,17 +226,17 @@ test("a payment whose answer is lost is pending, is repeated unchanged, and happ
 test("budget and private screens: the review says what is public and what can be undone", async () => {
   const s = await wallet({ width: 360 }), more = async (n: RegExp): Promise<void> => { await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await s.page.getByRole("button", { name: n }).click(); };
   await button(s.page, "Get coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
-  await more(/^Budgets/);
+  await more(/^Limits/);
   await s.page.getByLabel("Who may spend").fill(mockAddress("agent")); await s.page.getByLabel("Coins to set aside").fill("20"); await s.page.getByLabel("At most").fill("x");
   await button(s.page, "Review budget").click(); await s.page.getByText("Not a valid amount").waitFor(); assert.equal(await s.page.getByLabel("At most").getAttribute("aria-invalid"), "true");
   await s.page.getByLabel("At most").fill("2"); await button(s.page, "Review budget").click();
   await s.page.getByText("may take up to 2 a day. The network enforces it. You can take the rest back at any time.").waitFor();
   await button(s.page, "Set this budget").click(); await s.page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 15_000 });
-  await more(/^Private coins/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
+  await more(/^Shielded/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
   await s.page.getByText("Everyone can see that you move this amount in").waitFor();
   assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await more(/^Recovery/); await s.page.getByText("No recovery is running.").waitFor(); await s.page.getByLabel("The 24 words of the other wallet").fill("a b c"); await button(s.page, "Review").click(); await s.page.getByText("the demo has no recovery").waitFor();
-  await more(/^Programs/); await s.page.getByLabel("Program", { exact: true }).waitFor();
+  await more(/^Contracts/); await s.page.getByLabel("Contract", { exact: true }).waitFor();
   assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(s.errors, []); await s.ctx.close();
 });
@@ -258,13 +258,13 @@ test("wrong password, wrong address and too large an amount are explained next t
 
 test("programs, with the real compiler: programs are checked, tested and faults are explained", { skip: (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
   const a = await wallet();
-  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await a.page.getByRole("button", { name: /^Programs/ }).click();
+  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await a.page.getByRole("button", { name: /^Contracts/ }).click();
   await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
   for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
     await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();
     await button(a.page, "Run tests").click(); await a.page.getByRole("heading", { name: /^All \d+ tests pass$/ }).waitFor({ timeout: 30_000 });
   }
-  await a.page.getByLabel("Program", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
+  await a.page.getByLabel("Contract", { exact: true }).fill("language 1;\ncontract A { ation }"); await button(a.page, "Check").click();
   await a.page.getByText("did you mean `action`?").waitFor();
   assert.deepEqual(a.errors, []); await a.ctx.close();
 });

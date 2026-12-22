@@ -10,7 +10,7 @@ struct MoreTab: View {
         Page {
             Title("More")
             VStack(spacing: 0) {
-                Row(title: "Budgets", under: "Let someone take a fixed amount, again and again") { nav.open(.budgets) }
+                Row(title: "Limits", under: "Let someone take a fixed amount, again and again") { nav.open(.budgets) }
                 Row(title: "Backup", under: safe ? "Your 24 words, a split backup, a file" : "Your 24 words are not checked yet", bad: !safe) { nav.open(.backup) }
                 Row(title: "Recovery", under: "Take a wallet over with its backup key", figure: s.view.map { $0.recoveries.isEmpty ? "" : "\($0.recoveries.count)" } ?? "") { nav.open(.recovery) }
                 Row(title: "Node", under: s.node.map { $0.components(separatedBy: "://").last ?? $0 } ?? "None chosen", figure: s.height.map { "\($0)" } ?? "") { nav.open(.node) }
@@ -28,28 +28,28 @@ struct BudgetsView: View {
     @State private var making = false; @State private var to = "", limit = "", total = "", days = "30", watch = ""; @State private var problem: String?
     var body: some View {
         if let v = model.shown.view { let me = v.info.address, given = v.budgets.filter { $0.from == me }, got = v.budgets.filter { $0.to == me }; Page {
-            Title("Budgets"); Soft("You set coins aside. The other side can take up to a limit in each period; the network enforces it. Good for a subscription, a child or a program that pays for you.")
+            Title("Limits"); Soft("You set coins aside. The other side can take up to a limit in each period; the network enforces it. Good for a subscription, a child or a program that pays for you.")
             if !given.isEmpty { Section_("You gave"); ForEach(given, id: \.note) { b in Row(title: "To \(short(b.to))", under: "Up to \(money(b.limit)) every \(span(b.periodMs))", figure: money(b.left), go: b.revocable ? {
-                nav.open(.confirm(Ask(title: "Take the budget back", action: .takeBack(note: b.note), note: "What is left returns to your balance.", verb: "Take back"))) } : nil) } }
+                nav.open(.confirm(Ask(title: "Take the limit back", action: .takeBack(note: b.note), note: "What is left returns to your balance.", verb: "Take back"))) } : nil) } }
             if !got.isEmpty { Section_("You may take"); ForEach(got, id: \.note) { b in Row(title: "From \(short(b.from))", under: b.availableNow > 0 ? "Available now" : "Next in \(until(b.nextPeriodMs))", figure: money(b.availableNow), go: b.availableNow > 0 ? {
-                nav.open(.confirm(Ask(title: "Take from a budget", action: .drawBudget(note: b.note, amount: b.availableNow, to: nil), facts: [["From", short(b.from)]], verb: "Take"))) } : nil) } }
+                nav.open(.confirm(Ask(title: "Take from a limit", action: .drawBudget(note: b.note, amount: b.availableNow, to: nil), facts: [["From", short(b.from)]], verb: "Take"))) } : nil) } }
             if making {
-                Section_("New budget"); Field("For", $to, lines: 2); Amount(value: $limit, label: "Limit in each period"); Field("Period in days", $days, keys: .numberPad); Amount(value: $total, label: "Set aside in total"); Problem(problem)
+                Section_("New limit"); Field("For", $to, lines: 2); Amount(value: $limit, label: "Limit in each period"); Field("Period in days", $days, keys: .numberPad); Amount(value: $total, label: "Set aside in total"); Problem(problem)
                 Buttons { Press("Review", .primary, go: review); Press("Close", .quiet) { making = false } }
-            } else { Buttons { Press("New budget", .primary) { making = true; problem = nil } } }
-            Section_("A budget for you"); Field("Address of the giver", $watch, hint: "Budgets they set for you then appear here.", lines: 2); if !making { Problem(problem) }
+            } else { Buttons { Press("New limit", .primary) { making = true; problem = nil } } }
+            Section_("A limit for you"); Field("Address of the giver", $watch, hint: "Limits they set for you then appear here.", lines: 2); if !making { Problem(problem) }
             Press("Look for it") { let a = watch.trimmingCharacters(in: .whitespaces); model.run({ try $0.watch(address: a) }) { r in switch r { case .success: watch = ""; problem = nil; model.refreshSoon(); case .failure(let e): problem = words(e) } } }
         } }
     }
     private func review() {
         let (t, l, s) = (to, limit, total)
-        model.run({ w -> (String, UInt64, UInt64) in let q = try w.readRequest(text: t); if q.private { throw Told("A budget needs a public address.") }; return (q.to, try parseAmount(text: l), try parseAmount(text: s)) }) { r in
+        model.run({ w -> (String, UInt64, UInt64) in let q = try w.readRequest(text: t); if q.private { throw Told("A limit needs a public address.") }; return (q.to, try parseAmount(text: l), try parseAmount(text: s)) }) { r in
             switch r {
             case .failure(let e): problem = words(e)
             case .success(let (a, l, s)):
                 guard let d = UInt64(days), (1...3650).contains(d) else { problem = "Choose 1 to 3650 days."; return }
                 guard l <= s else { problem = "The limit is larger than what you set aside."; return }
-                nav.open(.confirm(Ask(title: "New budget", action: .setBudget(budget: Budget(to: a, limit: l, periodMs: d * day, revocable: true, expiresAtMs: nil, payees: []), amount: s), facts: [["For", short(a)], ["Limit", "\(money(l)) every \(span(d * day))"]], note: "You can take back what is left at any time.", verb: "Set budget")))
+                nav.open(.confirm(Ask(title: "New limit", action: .setBudget(budget: Budget(to: a, limit: l, periodMs: d * day, revocable: true, expiresAtMs: nil, payees: []), amount: s), facts: [["For", short(a)], ["Limit", "\(money(l)) every \(span(d * day))"]], note: "You can take back what is left at any time.", verb: "Set limit")))
             }
         }
     }
@@ -142,7 +142,7 @@ struct RecoveryPage: View {
             nav.open(.confirm(Ask(title: "Bring the coins here", action: .collect(from: r.address), facts: [["From", short(r.address)]], verb: "Bring them here"))) } : nil) }
         Section_("Take a wallet over")
         if let d = p {
-            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, budgets and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
+            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, limits and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
             Buttons { Press(busy ? "One moment" : "Start the recovery", .primary) { busy = true; model.run({ try $0.confirm(draft: d.draft) }) { r in busy = false; switch r { case .success: model.refreshSoon(); nav.done("The seven days start when it is final."); case .failure(let e): problem = words(e); p = nil } } }.disabled(busy); Press("Not now", .quiet) { p = nil } }
         } else {
             Field("The 24 words of the other wallet", $phrase, hint: "They are never stored here. That wallet needs a little public money for the fee.", lines: 4); Problem(problem)

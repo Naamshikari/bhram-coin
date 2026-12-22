@@ -105,7 +105,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await button(d.page, "Open backup").click(); await total(d.page, "92.999");
 
   // A budget: B takes one period's share, the ledger refuses more, A takes the rest back.
-  const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Budgets/ }).click(); };
+  const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Limits/ }).click(); };
   await button(a.page, "Done").click(); await budgets(a.page);
   await a.page.getByLabel("Who may spend").fill(b.address); await a.page.getByLabel("Coins to set aside").fill("10"); await a.page.getByLabel("At most").fill("2");
   await button(a.page, "Review budget").click(); await button(a.page, "Set this budget").click(); await final(a.page);
@@ -121,15 +121,15 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await b.page.evaluate(() => { navigator.clipboard.writeText = async (t: string) => { (window as unknown as { copied: string }).copied = t; }; });
   await tab(b.page, "Receive"); await button(b.page, "Copy private address").click();
   const hidden = await b.page.evaluate(() => (window as unknown as { copied: string }).copied); assert.match(hidden, /^bhrp1[a-z0-9]{2000,}$/);
-  await open2(a.page, /^Private coins/); await a.page.getByLabel("Amount to move").fill("30"); await button(a.page, "Make private").click(); await button(a.page, "Make private").click(); await final(a.page);
-  await open2(a.page, /^Private coins/); await total(a.page, "30");
+  await open2(a.page, /^Shielded/); await a.page.getByLabel("Amount to move").fill("30"); await button(a.page, "Make private").click(); await button(a.page, "Make private").click(); await final(a.page);
+  await open2(a.page, /^Shielded/); await total(a.page, "30");
   await a.page.getByLabel("To").fill(b.address); await a.page.getByLabel("Amount to send").fill("12"); await button(a.page, "Review payment").click(); await a.page.getByText("This is a public address.").waitFor();
   await a.page.getByLabel("To").fill(hidden); await button(a.page, "Review payment").click(); await a.page.getByText("Nobody but the two of you").waitFor();
   const seen = ((await devnet("/test/posts")) as string[]).length;
   await button(a.page, "Send privately").click(); await a.page.getByRole("heading", { name: /Pending|Final/ }).waitFor({ timeout: 180_000 }); await final(a.page);
   const raw = ((await devnet("/test/posts")) as string[]).slice(seen).join(""), twelve = "001bb70000000000";
   assert.ok(raw.length > 1000 && !raw.includes(twelve), "12 coins are nowhere in what was sent");
-  await open2(b.page, /^Private coins/); await total(b.page, "12");
+  await open2(b.page, /^Shielded/); await total(b.page, "12");
   await tab(b.page, "Wallet"); await b.page.locator(".rows li", { hasText: "Received privately" }).filter({ hasText: "+12" }).waitFor();
 
   // Split backup: two of three parts in another browser.

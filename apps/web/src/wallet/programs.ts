@@ -48,7 +48,7 @@ export function playground(box: HTMLElement): void {
       h("dl", { class: "pairs" }, part(r.create), ...r.actions.map(part), h("div", null, h("dt", null, "Publishing"), h("dd", null, `${amount(r.publish_fee)} for ${count(r.bytes)} bytes`)), h("div", null, h("dt", null, "Its number"), h("dd", null, h("code", null, r.hash)))),
       h("h3", null, "The network refuses any call that breaks one of these"), r.claims.length ? h("ul", { class: "claims" }, ...r.claims.map((c) => h("li", null, h("code", null, c)))) : h("p", null, "It promises nothing. Add ensures and invariant lines."),
       h("p", { class: "hint" }, r.can_change ? "Its code can change, after a public waiting time." : "Its code can never change.")) : fault(r),
-    test: (r: Tested) => r.ok ? put(out, r.tests.length ? h("h2", null, r.tests.every((t) => !t.failed) ? `All ${r.tests.length} tests pass` : `${r.tests.filter((t) => t.failed).length} of ${r.tests.length} tests fail`) : h("p", null, "This program has no tests. Add a test block."),
+    test: (r: Tested) => r.ok ? put(out, r.tests.length ? h("h2", null, r.tests.every((t) => !t.failed) ? `All ${r.tests.length} tests pass` : `${r.tests.filter((t) => t.failed).length} of ${r.tests.length} tests fail`) : h("p", null, "This contract has no tests. Add a test block."),
       ...r.tests.map((t) => h("details", { open: t.failed !== null }, h("summary", null, h("span", { class: t.failed ? "note-bad" : null }, t.failed ? "Fails: " : "Passes: "), t.name), t.failed ? h("p", { class: "note-bad" }, `Line ${t.failed.line}: ${t.failed.why}`) : null, h("pre", null, t.trace.join("\n"))))) : fault(r),
     format: (r: Formatted) => { if (r.ok) { area.value = r.source; keep(); say("Formatted."); } else fault(r); },
   };
@@ -62,7 +62,7 @@ export function playground(box: HTMLElement): void {
   area.addEventListener("input", keep);
   // Tab leaves the field for keyboard users, as everywhere; two spaces come with the space bar.
   pick.addEventListener("change", () => { const t = templates[pick.selectedIndex - 1]; if (t) { area.value = t.source; keep(); void buttons[0]!.click(); } });
-  put(box, h("div", { class: "field" }, h("label", { for: `${id}-t` }, "Start from"), pick), h("div", { class: "field" }, h("label", { for: id }, "Program"), area), h("div", { class: "acts" }, ...buttons), out);
+  put(box, h("div", { class: "field" }, h("label", { for: `${id}-t` }, "Start from"), pick), h("div", { class: "field" }, h("label", { for: id }, "Contract"), area), h("div", { class: "acts" }, ...buttons), out);
   say("Loading the compiler…");
   void ask<{ name: string; source: string }[]>("templates").then((all) => {
     templates = all;

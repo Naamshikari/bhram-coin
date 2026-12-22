@@ -21,19 +21,19 @@ fun lineUnder(l: PaymentLine): String = when (l.state) {
     Page {
         Small("You have"); Sum(v.balance.available)
         if (v.balance.pending > 0uL) Small("${money(v.balance.pending)} more is in payments that are not final yet")
-        val rest = listOfNotNull(v.balance.`private`.takeIf { it > 0uL }?.let { "${money(it)} private" }, (v.balance.staked + v.balance.bonded + v.balance.unbonding).takeIf { it > 0uL }?.let { "${money(it)} staked" }, v.balance.locked.takeIf { it > 0uL }?.let { "${money(it)} in budgets and locks" })
+        val rest = listOfNotNull(v.balance.`private`.takeIf { it > 0uL }?.let { "${money(it)} private" }, (v.balance.staked + v.balance.bonded + v.balance.unbonding).takeIf { it > 0uL }?.let { "${money(it)} staked" }, v.balance.locked.takeIf { it > 0uL }?.let { "${money(it)} in limits and locks" })
         if (rest.isNotEmpty()) Small("Besides that: ${rest.joinToString(", ")}")
         Problem(s.trouble)
         if (!v.info.backedUp) Line("Your 24 words are not checked yet", "Without them a lost phone is lost money", onClick = { nav.open(Over.Backup) })
         Buttons { Primary("Send") { nav.open(Over.Send()) }; Plain("Receive") { nav.open(Over.Receive()) } }
-        Section("Payments")
+        Section("Ledger")
         if (v.lines.isEmpty()) Soft("Nothing yet. Receive coins, or take some from the network under More.")
         v.lines.take(8).forEach { l -> Line(l.title, lineUnder(l), grouped(l.amount), l.state == PaymentState.REFUSED) { nav.open(Over.Entry(l.id)) } }
         if (v.lines.size > 8) Quiet("All payments") { nav.open(Over.History) }
     }
 }
 @Composable fun History(activity: MainActivity, nav: Nav) { val v = activity.app.state.view ?: return
-    Page { Title("Payments"); v.lines.forEach { l -> Line(l.title, lineUnder(l), grouped(l.amount), l.state == PaymentState.REFUSED) { nav.open(Over.Entry(l.id)) } }; Buttons { Quiet("Back", onClick = nav.back) } }
+    Page { Title("Ledger"); v.lines.forEach { l -> Line(l.title, lineUnder(l), grouped(l.amount), l.state == PaymentState.REFUSED) { nav.open(Over.Entry(l.id)) } }; Buttons { Quiet("Back", onClick = nav.back) } }
 }
 @Composable fun Entry(activity: MainActivity, nav: Nav, id: String) {
     val l = activity.app.state.view?.lines?.find { it.id == id } ?: return
@@ -149,8 +149,8 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
     val app = activity.app; val v = app.state.view ?: return
     var asking by remember { mutableStateOf<Boolean?>(null) }; var amount by remember { mutableStateOf("") }; var problem by remember { mutableStateOf<String?>(null) }
     Page {
-        if (v.info.privateAddress == null) { Title("Private"); Soft("This network has no private pool."); return@Page }
-        Small("Private balance"); Sum(v.balance.`private`)
+        if (v.info.privateAddress == null) { Title("Shielded"); Soft("This network has no shielded pool."); return@Page }
+        Small("Shielded balance"); Sum(v.balance.`private`)
         Buttons { Primary("Send", v.balance.`private` > 0uL) { nav.open(Over.Send(`private` = true)) }; Plain("Receive") { nav.open(Over.Receive(true)) } }
         Section("Move")
         Buttons { Plain("Make coins private") { asking = true; problem = null }; Quiet("Make public") { asking = false; problem = null } }

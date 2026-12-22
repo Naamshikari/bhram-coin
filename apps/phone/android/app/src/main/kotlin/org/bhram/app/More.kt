@@ -10,10 +10,10 @@ private const val DAY = 86_400_000uL
     val app = activity.app; val s = app.state; val v = s.view ?: return
     Page {
         Title("More")
-        Line("Budgets", "Let someone take a fixed amount, again and again") { nav.open(Over.Budgets) }
+        Line("Limits", "Let someone take a fixed amount, again and again") { nav.open(Over.Budgets) }
         Line("Backup", if (v.info.backedUp) "Your 24 words, a split backup, a file" else "Your 24 words are not checked yet", bad = !v.info.backedUp) { nav.open(Over.Backup) }
         Line("Recovery", "Take a wallet over with its backup key", v.recoveries.size.takeIf { it > 0 }?.toString() ?: "") { nav.open(Over.Recovery) }
-        Line("Node", s.node?.substringAfter("://") ?: "None chosen", s.height?.let { "$it" } ?: "") { nav.open(Over.Node) }
+        Line("Nodes", s.node?.substringAfter("://") ?: "None chosen", s.height?.let { "$it" } ?: "") { nav.open(Over.Node) }
         Line("Change code", "The code that opens the wallet on this phone") { nav.open(Over.Code) }
         Line("Coins from the network", "A small amount for everyone, limited per wallet") { nav.open(Over.Confirm("Coins from the network", WalletAction.Faucet(100_000_000uL), emptyList(), null, "Take them")) }
         Line("About", "What protects your coins, and what does not") { nav.open(Over.About) }
@@ -26,22 +26,22 @@ private const val DAY = 86_400_000uL
     var making by remember { mutableStateOf(false) }; var to by remember { mutableStateOf("") }; var limit by remember { mutableStateOf("") }; var total by remember { mutableStateOf("") }; var days by remember { mutableStateOf("30") }
     var watch by remember { mutableStateOf("") }; var problem by remember { mutableStateOf<String?>(null) }
     Page {
-        Title("Budgets"); Soft("You set coins aside. The other side can take up to a limit in each period; the network enforces it. Good for a subscription, a child or a program that pays for you.")
+        Title("Limits"); Soft("You set coins aside. The other side can take up to a limit in each period; the network enforces it. Good for a subscription, a child or a program that pays for you.")
         val given = v.budgets.filter { it.from == me }; val got = v.budgets.filter { it.to == me }
         if (given.isNotEmpty()) { Section("You gave"); for (b in given) Line("To ${shortAddress(b.to)}", "Up to ${money(b.limit)} every ${span(b.periodMs)}", money(b.left), onClick = if (b.revocable) ({
-            nav.open(Over.Confirm("Take the budget back", WalletAction.TakeBack(b.note), emptyList(), "What is left returns to your balance.", "Take back")) }) else null) }
+            nav.open(Over.Confirm("Take the limit back", WalletAction.TakeBack(b.note), emptyList(), "What is left returns to your balance.", "Take back")) }) else null) }
         if (got.isNotEmpty()) { Section("You may take"); for (b in got) Line("From ${shortAddress(b.from)}", if (b.availableNow > 0uL) "Available now" else "Next in ${until(b.nextPeriodMs)}", money(b.availableNow), onClick = if (b.availableNow > 0uL) ({
-            nav.open(Over.Confirm("Take from a budget", WalletAction.DrawBudget(b.note, b.availableNow, null), listOf("From" to shortAddress(b.from)), null, "Take")) }) else null) }
+            nav.open(Over.Confirm("Take from a limit", WalletAction.DrawBudget(b.note, b.availableNow, null), listOf("From" to shortAddress(b.from)), null, "Take")) }) else null) }
         if (making) {
-            Section("New budget"); Field("For", to, { to = it }, lines = 2); Amount(limit, { limit = it }, "Limit in each period"); Field("Period in days", days, { days = it.filter(Char::isDigit) }, keyboard = androidx.compose.ui.text.input.KeyboardType.Number); Amount(total, { total = it }, "Set aside in total")
+            Section("New limit"); Field("For", to, { to = it }, lines = 2); Amount(limit, { limit = it }, "Limit in each period"); Field("Period in days", days, { days = it.filter(Char::isDigit) }, keyboard = androidx.compose.ui.text.input.KeyboardType.Number); Amount(total, { total = it }, "Set aside in total")
             Problem(problem)
-            Buttons { Primary("Review") { app.model.run({ w -> val q = w.readRequest(to); if (q.`private`) throw org.bhram.logic.Told("A budget needs a public address."); Triple(q.to, parseAmount(limit), parseAmount(total)) }, app.onMain { r -> r.fold({ (a, l, t) ->
+            Buttons { Primary("Review") { app.model.run({ w -> val q = w.readRequest(to); if (q.`private`) throw org.bhram.logic.Told("A limit needs a public address."); Triple(q.to, parseAmount(limit), parseAmount(total)) }, app.onMain { r -> r.fold({ (a, l, t) ->
                 val d = days.toULongOrNull()?.takeIf { it in 1uL..3_650uL }
                 if (d == null) problem = "Choose 1 to 3650 days." else if (l > t) problem = "The limit is larger than what you set aside."
-                else nav.open(Over.Confirm("New budget", WalletAction.SetBudget(Budget(a, l, d * DAY, true, null, emptyList()), t), listOf("For" to shortAddress(a), "Limit" to "${money(l)} every ${span(d * DAY)}"), "You can take back what is left at any time.", "Set budget"))
+                else nav.open(Over.Confirm("New limit", WalletAction.SetBudget(Budget(a, l, d * DAY, true, null, emptyList()), t), listOf("For" to shortAddress(a), "Limit" to "${money(l)} every ${span(d * DAY)}"), "You can take back what is left at any time.", "Set limit"))
             }, { problem = words(it) }) }) }; Quiet("Close") { making = false } }
-        } else Buttons { Primary("New budget") { making = true; problem = null } }
-        Section("A budget for you"); Field("Address of the giver", watch, { watch = it }, "Budgets they set for you then appear here.", lines = 2)
+        } else Buttons { Primary("New limit") { making = true; problem = null } }
+        Section("A limit for you"); Field("Address of the giver", watch, { watch = it }, "Limits they set for you then appear here.", lines = 2)
         if (!making) Problem(problem)
         Buttons { Plain("Look for it") { app.model.run({ it.watch(watch.trim()) }, app.onMain { r -> r.fold({ watch = ""; problem = null; app.model.refreshSoon() }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
     }
@@ -119,7 +119,7 @@ private enum class Step { Menu, Words, Check, Parts }
             Buttons { Primary(if (busy) "One moment" else "Review", !busy) { busy = true; problem = null; val t = phrase.trim().lowercase().split(Regex("\\s+")).joinToString(" ")
                 app.model.run({ it.prepareRecovery(t) }, app.onMain { r -> busy = false; r.fold({ phrase = ""; p = it }, { problem = words(it) }) }) } }
         } else {
-            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, budgets and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
+            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, limits and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
             Buttons { Primary(if (busy) "One moment" else "Start the recovery", !busy) { busy = true; app.model.run({ it.confirm(d.draft) }, app.onMain { r -> busy = false; r.fold({ app.model.refreshSoon(); nav.done("The seven days start when it is final.") }, { problem = words(it); p = null }) }) }; Quiet("Not now") { p = null } }
         }
         Section("Started somewhere else"); Field("Address of the other wallet", from, { from = it }, lines = 2)

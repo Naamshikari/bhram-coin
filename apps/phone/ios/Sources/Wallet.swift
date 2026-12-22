@@ -24,8 +24,8 @@ struct WalletView: View {
     var body: some View {
         NavigationStack(path: $nav.path) {
             TabView {
-                MoneyTab().tabItem { Label("Money", systemImage: "circle.circle") }
-                PrivateTab().tabItem { Label("Private", systemImage: "circle.fill") }
+                MoneyTab().tabItem { Label("Core", systemImage: "circle.circle") }
+                PrivateTab().tabItem { Label("Shielded", systemImage: "circle.fill") }
                 OfflineTab().tabItem { Label("Offline", systemImage: "circle.lefthalf.filled") }
                 MoreTab().tabItem { Label("More", systemImage: "ellipsis") }
             }
@@ -68,19 +68,19 @@ struct MoneyTab: View {
             Small("You have"); Sum(micro: b.available)
             if b.pending > 0 { Small("\(money(b.pending)) more is in payments that are not final yet") }
             let staked = b.staked + b.bonded + b.unbonding
-            let rest = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in budgets and locks" : nil].compactMap { $0 }
+            let rest = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in limits and locks" : nil].compactMap { $0 }
             if !rest.isEmpty { Small("Besides that: " + rest.joined(separator: ", ")) }
             Problem(model.shown.trouble)
             if !v.info.backedUp { Row(title: "Your 24 words are not checked yet", under: "Without them a lost phone is lost money") { nav.open(.backup) } }
             Buttons { Press("Send", .primary) { nav.open(.send(nil, hidden: false)) }; Press("Receive") { nav.open(.receive(hidden: false)) } }
-            Section_("Payments")
+            Section_("Ledger")
             if v.lines.isEmpty { Soft("Nothing yet. Receive coins, or take some from the network under More.") }
             Lines(lines: Array(v.lines.prefix(8)))
             if v.lines.count > 8 { Press("All payments", .quiet) { nav.open(.history) } }
         } }
     }
 }
-struct HistoryView: View { @EnvironmentObject var model: AppModel; var body: some View { Page { Title("Payments"); Lines(lines: model.shown.view?.lines ?? []) } } }
+struct HistoryView: View { @EnvironmentObject var model: AppModel; var body: some View { Page { Title("Ledger"); Lines(lines: model.shown.view?.lines ?? []) } } }
 struct EntryView: View {
     let id: String
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
@@ -195,8 +195,8 @@ struct PrivateTab: View {
     @State private var into: Bool?; @State private var amount = ""; @State private var problem: String?
     var body: some View {
         if let v = model.shown.view { Page {
-            if v.info.privateAddress == nil { Title("Private"); Soft("This network has no private pool.") } else {
-                Small("Private balance"); Sum(micro: v.balance.private)
+            if v.info.privateAddress == nil { Title("Shielded"); Soft("This network has no private pool.") } else {
+                Small("Shielded balance"); Sum(micro: v.balance.private)
                 Buttons { Press("Send", .primary) { nav.open(.send(nil, hidden: true)) }.disabled(v.balance.private == 0); Press("Receive") { nav.open(.receive(hidden: true)) } }
                 Section_("Move"); Buttons { Press("Make coins private") { into = true; problem = nil }; Press("Make public", .quiet) { into = false; problem = nil } }
                 if let into {

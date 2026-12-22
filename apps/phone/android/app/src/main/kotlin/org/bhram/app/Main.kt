@@ -21,7 +21,7 @@ import org.bhram.core.*
 import org.bhram.logic.Gate
 import org.bhram.logic.words
 
-enum class Tab(val label: String) { Money("Money"), Private("Private"), Offline("Offline"), More("More") }
+enum class Tab(val label: String) { Money("Core"), Private("Shielded"), Offline("Offline"), More("More") }
 /** A page above the tabs. */
 sealed interface Over {
     data class Send(val request: MoneyRequest? = null, val private: Boolean = false) : Over

@@ -92,6 +92,12 @@ impl Net {
             ["notes", a] => json!(l.notes_of(&a.parse::<Address>().ok()?.commit()).iter().map(|n| n.value.micro()).sum::<u64>().to_string()),
             ["genesis"] => json!({ "raw": hx(&self.genesis) }),
             ["block", h] => { let (b, c) = self.blocks.get(h.parse::<usize>().ok()?.checked_sub(1)?)?; json!({ "raw": hx(b), "commit": hx(c) }) }
+            ["block", h, "proof"] => {
+                let h: u64 = h.parse().ok()?;
+                let e = l.epoch_of(h)?;
+                let hashes: Vec<BlockHash> = self.blocks[e.first_height as usize - 1..].iter().take(e.blocks as usize).map(|(b, _)| b.hash()).collect();
+                json!({ "height": l.height(), "raw": hx(&l.prove_block(h, &hashes)?) })
+            }
             ["validators"] => json!({ "raw": hx(self.sets.get(q.get("height")?.parse::<usize>().ok()? - 1)?) }),
             ["address", a, "notes"] => {
                 let me = a.parse::<Address>().ok()?.commit();
