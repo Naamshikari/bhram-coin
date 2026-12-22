@@ -59,7 +59,9 @@ fn chain() -> Chain {
         let kept = blocks.last().map(|(_, c)| c.split().0);
         let time = genesis.time_ms + h * HEARTBEAT_MS;
         let reveal = secret.reveal(h).unwrap();
-        let (b, _) = l.build_block(time, key.commit(), reveal, None, kept, &[]).unwrap();
+        let (b, _) = l
+            .build_block(time, key.commit(), reveal, None, kept, &[])
+            .unwrap();
         let b = b.unwrap();
         l.apply_block(&b, Parent::Proven).unwrap();
         let v = Vote::sign(&key, &g, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap();
@@ -67,16 +69,32 @@ fn chain() -> Chain {
         blocks.push((Arc::new(b), c));
     }
     assert!((6..=14).contains(&change), "{change}");
-    Chain { genesis, blocks, change, key }
+    Chain {
+        genesis,
+        blocks,
+        change,
+        key,
+    }
 }
 impl Chain {
     fn follower(&self) -> Follower {
         let app = LedgerApp::open(&self.genesis, MemStore(vec![]), NoTxs).unwrap();
-        Engine::new(app, None, MemWal(vec![]), Config::default(), self.now(), [5; 32]).unwrap()
+        Engine::new(
+            app,
+            None,
+            MemWal(vec![]),
+            Config::default(),
+            self.now(),
+            [5; 32],
+        )
+        .unwrap()
     }
     fn now(&self) -> Now {
         let wall_ms = self.genesis.time_ms + 100 * HEARTBEAT_MS;
-        Now { mono_ms: 5_000, wall_ms }
+        Now {
+            mono_ms: 5_000,
+            wall_ms,
+        }
     }
     /// Blocks `from` to `to`, with the commits of these heights only.
     fn run(&self, from: u64, to: u64, with: &[u64]) -> Vec<(Arc<Block>, Option<Commit>)> {
@@ -104,7 +122,10 @@ fn a_run_is_all_or_nothing() {
     // One certificate, at the end of the first set, proves all before.
     let mut f = c.follower();
     assert_eq!(c.after(&mut f, c.run(1, last, &[last])), last);
-    assert_eq!(f.app.ledger.state_root(), c.blocks[last as usize - 1].0.header.state_root);
+    assert_eq!(
+        f.app.ledger.state_root(),
+        c.blocks[last as usize - 1].0.header.state_root
+    );
     // The follower has the same gaps and can still serve others.
     assert!(f.app.stored(1).unwrap().1.is_none() && f.app.stored(last).unwrap().1.is_some());
     // It overlaps with what is known already, and goes on.
@@ -159,9 +180,15 @@ fn a_run_across_a_change_of_validators_is_refused() {
     assert_eq!(c.after(&mut f, c.run(1, 16, &[16])), 0);
     // The rule itself, without the engine around it.
     let g = c.genesis.hash();
-    let set = Ledger::genesis(&c.genesis).unwrap().validators_at(1).unwrap();
+    let set = Ledger::genesis(&c.genesis)
+        .unwrap()
+        .validators_at(1)
+        .unwrap();
     let headers = |to: u64| -> Vec<_> {
-        c.blocks[..to as usize].iter().map(|b| b.0.header.clone()).collect()
+        c.blocks[..to as usize]
+            .iter()
+            .map(|b| b.0.header.clone())
+            .collect()
     };
     let commit = |h: u64| &c.blocks[h as usize - 1].1;
     verify_run(&g, &set, commit(c.change - 1), &headers(c.change - 1)).unwrap();
@@ -179,7 +206,16 @@ fn the_certificate_is_checked() {
     let mut f = c.follower();
     let hash = c.blocks[4].0.hash();
     for (key, height, round) in [(&other, 5, 0), (&*c.key, 5, 1)] {
-        let v = Vote::sign(key, &g, VoteKind::Precommit, height, round, Some(hash), None).unwrap();
+        let v = Vote::sign(
+            key,
+            &g,
+            VoteKind::Precommit,
+            height,
+            round,
+            Some(hash),
+            None,
+        )
+        .unwrap();
         let mut bad = Commit::from_votes(height, round, hash, [v]).unwrap();
         bad.round = 0;
         let mut run = c.run(1, 5, &[]);
@@ -189,6 +225,9 @@ fn the_certificate_is_checked() {
     // For another block: does not even decode.
     let mut run = c.run(1, 5, &[]);
     run[4].1 = Some(c.blocks[3].1.clone());
-    let m = Msg::Blocks { tip: 16, blocks: run };
+    let m = Msg::Blocks {
+        tip: 16,
+        blocks: run,
+    };
     assert!(Msg::from_bytes(&m.to_bytes()).is_err());
 }

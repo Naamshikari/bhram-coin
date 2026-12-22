@@ -59,6 +59,10 @@ its disk is old. A waiting node says where it stands (`Here`), which counts for
 moving to the next round but never for a block, so any number can start at
 once.
 
+Rounds a node runs after because others claim to stand there are limited to 32
+in ten seconds. With more than a third of the weight cheaters can claim round
+four billion; a node that followed at once would hang and fill its disk.
+
 What this does not cover:
 
 - An honest operator's double vote is ruled out by this argument only while

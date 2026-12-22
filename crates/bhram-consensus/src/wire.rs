@@ -6,7 +6,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::params::{MAX_BLOCK_BYTES, MAX_VALIDATORS};
 use bhram_core::{
     Block, BlockHash, Commit, CommitSigs, CoreError, Decode, Encode, GenesisHash, HybridSig,
-    OwnerCommit, Reader, Vote,
+    ModuleProof, OwnerCommit, Reader, Vote,
 };
 use std::sync::Arc;
 
@@ -91,6 +91,19 @@ impl Trace {
     }
 }
 
+/// A block without its raw module proofs keeps its hash but cannot be
+/// checked. Taken from a peer, a good block would look like a bad one, and
+/// a final one like the end of this node. So it is refused at the door.
+fn complete(b: &Block) -> Result<()> {
+    if b.txs
+        .iter()
+        .any(|t| matches!(t.proof, ModuleProof::Pruned(_)))
+    {
+        return Err(CoreError::Rule("a block without its module proofs"));
+    }
+    Ok(())
+}
+
 /// A proposed block with the signatures that finalised its parent. They
 /// are not part of the block and can be thrown away once it is final.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +137,7 @@ impl Decode for Sealed {
             block: Decode::decode(r)?,
             sigs: r.option()?,
         };
+        complete(&s.block)?;
         if s.fits() {
             Ok(s)
         } else {
@@ -181,6 +195,7 @@ impl Decode for Final {
     const MAX_BYTES: usize = MAX_BLOCK_BYTES + 1 + Commit::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let (b, c) = (Block::decode(r)?, r.option::<Commit>()?);
+        complete(&b)?;
         let fits = |c: &Commit| c.block == b.hash() && c.height == b.header.height;
         if !c.as_ref().is_none_or(fits) {
             return Err(CoreError::Rule("commit is for another block"));
