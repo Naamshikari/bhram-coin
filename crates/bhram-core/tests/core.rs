@@ -119,7 +119,7 @@ fn a_half_cannot_be_reused_with_another_partner_key() {
 #[test]
 fn a_signature_is_only_valid_for_its_purpose() {
     use SigPurpose::*;
-    let all = [Transaction, Proposal, Prevote, Precommit, Handshake];
+    let all = [Transaction, Proposal, Prevote, Precommit, Handshake, Offline];
     let k = key(1);
     for made in all {
         let sig = k.sign(made, &[1; 32]).unwrap();
@@ -296,13 +296,84 @@ fn a_mainnet_build_has_no_faucet() {
 }
 
 #[test]
-fn unknown_and_reserved_kinds_are_refused() {
-    for k in 10..=255u8 {
+fn undefined_kinds_do_not_decode() {
+    for k in (10..32).chain(64..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
         );
     }
+}
+
+fn module(kind: u8, body: Vec<u8>) -> Tx {
+    let payload = Payload::Module { kind, body };
+    Tx::new(NET, payload, vec![], vec![], Amount::ZERO, 0)
+}
+
+#[test]
+fn every_module_kind_decodes_and_needs_nothing_here() {
+    for kind in params::MODULE_KINDS {
+        let tx = module(kind, vec![kind; 5]);
+        tx.check(&NET).unwrap();
+        assert_eq!(tx.kind().number(), kind);
+        assert_eq!(tx.total_out().unwrap(), Amount::ZERO);
+        assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
+    }
+    // Built by hand with another kind's number, it goes nowhere.
+    for kind in [0, 5, 31, 64, 255] {
+        assert_eq!(
+            module(kind, vec![]).check(&NET),
+            Err(CoreError::UnknownTxKind(kind))
+        );
+    }
+}
+
+#[test]
+fn a_module_transaction_keeps_the_other_rules() {
+    let me = key(1);
+    let mut tx = module(32, b"proof".to_vec());
+    tx.sign(&me).unwrap();
+    tx.check(&NET).unwrap();
+    // Kind, body and chain are all in the id, so in every signature.
+    let changes: [fn(&mut Tx); 3] = [
+        |t| {
+            if let Payload::Module { kind, .. } = &mut t.payload {
+                *kind = 33;
+            }
+        },
+        |t| {
+            if let Payload::Module { body, .. } = &mut t.payload {
+                body[0] ^= 1;
+            }
+        },
+        |t| t.network = GenesisHash([9; 32]),
+    ];
+    for change in changes {
+        let mut bad = tx.clone();
+        change(&mut bad);
+        assert_ne!(bad.hash(), tx.hash());
+        assert!(bad.check(&bad.network).is_err());
+    }
+    // What it does carry is still checked.
+    let mut bad = module(32, vec![]);
+    bad.outputs = vec![TxOut {
+        value: Amount::ZERO,
+        owner: me.commit(),
+        lock: None,
+    }];
+    assert!(bad.check(&NET).is_err());
+}
+
+#[test]
+fn a_module_body_is_bounded_by_the_transaction() {
+    let empty = module(32, vec![]).to_bytes().len();
+    let full = module(32, vec![7; params::MAX_TX_BYTES - empty]);
+    full.check(&NET).unwrap();
+    assert_eq!(full.to_bytes().len(), params::MAX_TX_BYTES);
+    assert_eq!(Tx::from_bytes(&full.to_bytes()).unwrap(), full);
+    let over = module(32, vec![7; params::MAX_TX_BYTES - empty + 1]);
+    assert!(matches!(over.check(&NET), Err(CoreError::TooLarge(_))));
+    assert!(Tx::from_bytes(&over.to_bytes()).is_err());
 }
 
 #[test]
