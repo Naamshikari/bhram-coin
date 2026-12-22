@@ -84,9 +84,9 @@ Rules: `docs/OFFLINE.md`. The phone is where they matter most.
   clock is more than 2 minutes off.
 - **One hop.** A received note cannot be passed on without internet. The screen
   says "Go online to use it", not that something failed.
-- The limit is full for 1 hour, then halves every 30 minutes (proposed, not yet
-  decided), and is zero at 6 hours. The app asks `Params::age_limit` and never
-  calculates it.
+- **How long a note lives.** With a chip: full limit for 1 hour, then a
+  half-life curve to exactly zero at 6 hours. Without a chip: 30 minutes. The
+  app asks `Params::age_limit` and never calculates it.
 - That falling limit and the 7 days before a new wallet can issue
   come from the Rust crate `bhram-offline`, never from the app. So do the only
   three status words: `Bonded`, `Settling`, `Final`.
