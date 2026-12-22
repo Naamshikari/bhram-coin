@@ -28,6 +28,7 @@ fn main() {
                 t.silenced += r.silenced;
                 t.evidence += r.evidence;
                 t.banned += r.banned;
+                t.joined += r.joined;
                 t.sim_ms += r.sim_ms;
                 t.max_round = t.max_round.max(r.max_round);
                 slowest = slowest.max((r.recovery_ms, seed));
