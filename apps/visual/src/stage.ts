@@ -219,7 +219,7 @@ export class Stage {
         const { rings, spokes } = this.q, part = (n: number, s: Shape): void => { gl.uniform1f(p.u("uPart"), n); this.show(s); };
         gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); part(0, this.shape("face", () => face(rings, spokes))); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         S.RINGS.forEach(([a, b], i) => part(3 + i, this.shape(`ring ${i}`, () => band(a - .002, b + .002, Math.round(rings / 5), spokes))));
-        part(6, this.shape("bed", () => bed(.60, .96, 160))); part(1, this.shape("under", () => under(270))); part(2, this.shape("edge", () => edge(this.q.name === "low" ? 4 : 6)));
+        part(6, this.shape("bed", () => bed(.62, .96, 160))); part(1, this.shape("under", () => under(270))); part(2, this.shape("edge", () => edge(this.q.name === "low" ? 4 : 6)));
       } else if (it.kind === "leaf") {
         const p = begin("leaf", S.PLATE_VERT, S.LEAF_FRAG);
         gl.uniformMatrix4fv(p.u("uModel"), false, it.at); gl.uniform1f(p.u("uNo"), it.no); gl.uniform1f(p.u("uFine"), this.q.fine); gl.uniform1f(p.u("uWarm"), it.warm ?? 0);

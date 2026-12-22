@@ -5,10 +5,10 @@ precision highp float; precision highp int; precision highp sampler2D;
 `;
 
 /** Height of the relief in coin radii, from the 8-bit tile. */
-export const RELIEF = { low: -.036, span: .120 };
+export const RELIEF = { low: -.036, span: .132 };
 /** The three rings, inside and outside, and the unrolled picture that holds them. */
-export const RINGS = [[.848, .948], [.700, .840], [.622, .692]] as const;
-export const UNROLLED = [.616, .954] as const;
+export const RINGS = [[.866, .948], [.702, .858], [.636, .694]] as const;
+export const UNROLLED = [.630, .954] as const;
 export const HALF = .062;      // half the coin's thickness
 export const LIP = .983;       // where the struck face ends and the reeded edge begins
 
@@ -53,7 +53,6 @@ float grain(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
 vec2 grainSlope(vec2 p) { float a = grain(p); return vec2(grain(p + vec2(.6, 0)) - a, grain(p + vec2(0, .6)) - a); }
-const vec3 BRONZE = vec3(.80, .535, .315), DEEP = vec3(.048, .031, .021), OXBLOOD = vec3(.150, .0085, .011);
 
 struct Skin { vec3 f0; vec3 body; float rough; float open; float lit; float haze; vec3 glow; };
 /* open: how much of the sky a point sees; lit: how much of the key light. */
@@ -65,7 +64,7 @@ vec3 shine(vec3 P, vec3 N, vec3 V, Skin s, vec3 T, float comb) {
   vec3 R = reflect(-V, N), c = vec3(0);
   for (int i = 0; i < 3; i++) {
     if (uCardI[i].r + uCardI[i].g + uCardI[i].b <= 0.) continue;
-    /* worn bronze: a clear reflection inside a wide soft one */
+    /* struck metal: a clear reflection inside a wide soft one */
     float m = i == 0 ? mix(card(i, P, R, a), card(i, P, R, a * 2.6 + .10), s.haze) : card(i, P, R, a + .06);
     if (comb > 0.) {
       /* struck metal: fine lines run outward and spread the light sideways */
@@ -100,25 +99,25 @@ out vec3 vP; out vec3 vL; out vec3 vN; out vec2 vUv;
 const METAL = `
 uniform float uMetal;
 vec3 film(float nm, float c) {
-  float n = 2.05, ct = sqrt(1. - (1. - c * c) / (n * n)), r1 = (c - n * ct) / (c + n * ct), r2 = .52;
-  vec3 ph = 12.566371 * n * nm * ct / vec3(612., 548., 464.), k = cos(ph) * 2. * r1 * r2;
+  float n = 2.35, ct = sqrt(1. - (1. - c * c) / (n * n)), r1 = (c - n * ct) / (c + n * ct), r2 = .62;
+  vec3 k = cos(12.566371 * n * nm * ct / vec3(618., 540., 452.)) * 2. * r1 * r2;
   return (r1 * r1 + r2 * r2 + k) / (1. + r1 * r1 * r2 * r2 + k);
 }
-/* steps of a hopper crystal: squares inside squares, turned by quarter */
-float steps(vec2 p, float k) { vec2 c = floor(p * k), q = abs(fract(p * k) - .5); return floor(max(q.x, q.y) * 10. + hash(c) * 4.); }
-Skin metal(float polish, float steep, float high, vec2 at, float nv) {
-  Skin s; s.open = 1.; s.lit = 1.; s.glow = vec3(0); float p2 = polish * polish;
+/* steps of a hopper crystal: squares inside squares, each terrace with its own thickness */
+float steps(vec2 p) { float c = cos(.38), s = sin(.38); p = mat2(c, s, -s, c) * p / .17; vec2 i = floor(p), q = abs(p - i - .5); return floor(max(q.x, q.y) * 14.) + hash(i + 40.) * 7.; }
+/* line: how strongly a point shines where the metal gives light of its own */
+Skin metal(float polish, float line, float high, vec2 at, float nv) {
+  Skin s; s.open = 1.; s.lit = 1.; s.glow = vec3(0); float up = smoothstep(.12, .95, polish);
   if (uMetal < .5) {
-    s.f0 = mix(vec3(.014, .017, .024), mix(vec3(.30, .345, .42), vec3(.56, .63, .74), smoothstep(.55, 1., polish)), p2);
-    s.body = vec3(.004, .005, .008); s.rough = mix(.50, .25, polish); s.haze = .5;
+    float edge = pow(smoothstep(.62, 1., polish), 1.5);
+    s.f0 = mix(mix(vec3(.018, .021, .030), vec3(.30, .335, .40), up), vec3(.34, .54, .92), edge * .75);
+    s.body = vec3(.003, .004, .007); s.rough = mix(.50, .25, up); s.haze = .5;
   } else if (uMetal < 1.5) {
-    float nm = 118. + 1150. * high + 9. * steps(at, 7.) + 40. * (1. - polish);
-    vec3 f = film(nm, nv); f = mix(vec3(dot(f, vec3(.3, .5, .2))), f, .92);
-    s.f0 = f * mix(.10, 1.05, p2) ; s.body = f * .012; s.rough = mix(.46, .22, polish); s.haze = .42;
+    s.f0 = film(105. + 760. * (high + .036) + 6.5 * steps(at), nv) * mix(.12, .95, clamp(up * .8 + .2, 0., 1.));
+    s.body = s.f0 * .012; s.rough = mix(.44, .24, up); s.haze = .42;
   } else if (uMetal < 2.5) {
-    s.f0 = vec3(.010, .011, .013); s.body = vec3(.0009); s.rough = .42; s.haze = .5;
-    float e = steep * smoothstep(.30, .95, polish);
-    s.glow = mix(vec3(.62, .74, 1.), vec3(1., .97, .92), smoothstep(.15, .9, e)) * (pow(e, 1.7) * 2.6 + .004 * polish);
+    s.f0 = mix(vec3(.0018, .0019, .0022), vec3(.012, .013, .016), up); s.body = vec3(.0004); s.rough = .40; s.haze = .4;
+    s.glow = vec3(.95, 1.18, 1.75) * line * line;
   } else { s.f0 = vec3(.03); s.body = vec3(.30, .30, .305); s.rough = .62; s.haze = .6; }
   return s;
 }
@@ -186,11 +185,11 @@ void main() {
       vec2 q = vec2(vUv.x, (${UNROLLED[1]} - r) / ${(UNROLLED[1] - UNROLLED[0]).toFixed(4)}); k = texture(uRing, q); high = texture(uRingH, q).r;
       vec2 t = k.xy * 2. - 1.; sl = t.x * vec2(out2.y, -out2.x) + t.y * out2;
     } else {
-      vec2 hc = texture(uFaceH, uv).rg; float w = fwidth(hc.g); hollow = (1. - smoothstep(.70, .80, hc.g)) * step(.3, hc.g) * step(r, .62);
+      vec2 hc = texture(uFaceH, uv).rg; float w = fwidth(hc.g); hollow = (1. - smoothstep(.70, .80, hc.g)) * step(.3, hc.g) * step(r, .80);
       float c = max(hc.g, smoothstep(.40, .46, hc.g) * hollow); alpha = clamp((c - (hollow > .5 ? .35 : .5)) / max(w, .02) + .5, 0., 1.); if (alpha < .02) discard;
       k = texture(uFace, uv); high = hc.r; sl = k.xy * 2. - 1.;
     }
-    sl *= uStrike; float polish = mix(.55, k.z, uStrike), steep = k.w * uStrike, level = high * ${RELIEF.span} + ${RELIEF.low};
+    sl *= uStrike; float polish = mix(.45, k.z, uStrike), steep = k.w * uStrike, level = high * ${RELIEF.span} + ${RELIEF.low};
     float flatness = smoothstep(.22, .02, length(sl));
     vec2 g = (grainSlope(p * 260.) * .07 * g1 + grainSlope(p * 760. + 7.) * .09 * g2) * mix(1.3, .5, polish);
     float lathe = (hash(vec2(floor(r * 1700.), 3.)) - .5) * .07 * g2 * flatness;
@@ -213,17 +212,17 @@ void main() {
     sl = clamp(sl, -1.2, 1.2) + grainSlope(p * 300.) * .08 * g1 + out2 * lathe;
     n = normalize(vec3(sl, 1.)); n.z = -n.z; nv = clamp(dot(M * n, V), .02, 1.);
     float pol = clamp(.45 + h0 * 32., .10, 1.);
-    s = metal(pol, st, h0, p, nv);
+    s = metal(pol, st * .8, h0, p, nv);
     s.open = .9; s.lit = smoothstep(-.05, .2, dot(transpose(M) * normalize(uCardAt[0] - vP), vec3(0, 0, -1)));
     comb = .9 * smoothstep(.3, .02, length(sl));
   } else if (uPart < 2.5) {
     n = normalize(vN); n = normalize(n + vec3(grainSlope(vec2(atan(p.x, p.y) * 160., vL.z * 260.)), 0.).xzy * .08 * g1);
     nv = clamp(dot(M * n, V), .02, 1.); float pol = vUv.y * (.84 + .16 * grain(vec2(atan(p.x, p.y) * 9., vL.z * 40.)));
-    s = metal(pol, .55 * vUv.y * (1. - abs(vN.z)), vL.z * .4 + .02 * grain(vec2(atan(p.x, p.y) * 30., 1.)), vec2(atan(p.x, p.y), vL.z), nv); s.open = .25 + .75 * vUv.y; s.lit = .2 + .8 * vUv.y;
+    s = metal(pol, .42 * smoothstep(.75, 1., vUv.y) * (1. - abs(vN.z)), vL.z * .4 + .02 * grain(vec2(atan(p.x, p.y) * 30., 1.)), vec2(atan(p.x, p.y), vL.z), nv); s.open = .25 + .75 * vUv.y; s.lit = .2 + .8 * vUv.y;
   } else { n = vec3(0, 0, 1); s = metal(.05, 0., 0., p, 1.); s.open = .12; s.lit = .1; s.glow = vec3(0); }
   vec3 N = normalize(M * n);
   vec3 c = shine(vP, N, V, s, T, comb);
-  o = vec4(c + s.glow + uWarm * vec3(1., .42, .12) * (.2 + .8 * s.open), alpha);
+  o = vec4(c + s.glow + uWarm * vec3(.35, .62, 1.) * (.2 + .8 * s.open), alpha);
 }`;
 
 // --- a plate with engraved or raised writing --------------------------------
@@ -283,11 +282,11 @@ void main() {
     pol = clamp(.50 + h * 34., 0., 1.);
   }
   vec3 N = normalize(M * n); s = metal(pol, st, pol * .01, p, clamp(dot(N, V), .02, 1.));
-  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + s.glow + uWarm * vec3(1., .42, .12), 1.);
+  o = vec4(shine(vP, N, V, s, M * vec3(0, 1, 0), 0.) + s.glow + uWarm * vec3(.35, .62, 1.), 1.);
 }`;
 
 // --- phone, floor, sieve, lamp ------------------------------------------------
-export const THING_FRAG = `${HEAD}${LIGHT}
+export const THING_FRAG = `${HEAD}${LIGHT}${METAL}
 in vec3 vP; in vec3 vL; in vec3 vN; in vec2 vUv; out vec4 o;
 uniform mat4 uModel; uniform float uWhat, uFine, uFade; uniform sampler2D uText; uniform vec3 uGlow;
 void main() {
@@ -295,7 +294,7 @@ void main() {
   s.haze = .3; s.open = 1.; s.lit = 1.; s.body = vec3(0);
   if (uWhat < .5) {                                 /* phone: black glass in a dark metal frame */
     float glass = step(.9, vN.z) * (1. - vUv.x);
-    s.f0 = mix(vec3(.30, .27, .24), vec3(.05), glass); s.rough = mix(.34, .10, glass);
+    s.f0 = mix(vec3(.24, .26, .30), vec3(.05), glass); s.rough = mix(.34, .10, glass);
     N = normalize(M * n);
     vec3 c = shine(vP, N, V, s, M[0], 0.);
     o = vec4(c + uGlow * glass * exp(-dot(vL.xy, vL.xy) * 26.), 1.);
@@ -304,7 +303,7 @@ void main() {
     float d = length(vL.xy), px = max(length(dFdx(p)), length(dFdy(p))), g = 1. - smoothstep(.002, .02, px);
     vec2 sl = grainSlope(p * 46.) * .10 * g + grainSlope(p * 9.) * .05;
     N = normalize(M * normalize(vec3(sl, 1.)));
-    s.f0 = vec3(.10, .085, .07) * (.75 + .5 * grain(p * 5.)); s.body = vec3(.030, .026, .022); s.rough = .50; s.haze = .6;
+    s.f0 = vec3(.075, .080, .092) * (.75 + .5 * grain(p * 5.)); s.body = vec3(.021, .023, .027); s.rough = .50; s.haze = .6;
     o = vec4(shine(vP, N, V, s, M[0], 0.) * uFade * (1. - smoothstep(.35, 1., d * 2.)), 1.);
   } else {                                          /* sieve: a coin pierced by one share of a secret */
     vec2 p = vL.xy, u = p * .5 + .5; float n0 = float(textureSize(uText, 0).x);
@@ -315,8 +314,8 @@ void main() {
     float bevel = on * in0 * smoothstep(R * 1.35, R, d);
     n.xy += -normalize(f + 1e-5) * bevel * .7 + normalize(p + 1e-5) * (smoothstep(.885, .872, r) * smoothstep(.858, .87, r) - smoothstep(.96, .975, r)) * .8 + grainSlope(p * 180.) * .12 * uFine;
     N = normalize(M * normalize(n));
-    s.f0 = BRONZE * .8; s.rough = .36; s.haze = .5;
-    o = vec4(shine(vP, N, V, s, M * vec3(-p.y, p.x, 0.) / max(r, .01), .6 * (1. - bevel)), 1. - hole);
+    s = metal(.62 + .3 * bevel, .8 * bevel, r * .03, p, clamp(dot(N, V), .02, 1.));
+    o = vec4(shine(vP, N, V, s, M * vec3(-p.y, p.x, 0.) / max(r, .01), .6 * (1. - bevel)), 1. - hole); o.rgb += s.glow;
   }
 }`;
 export const LAMP_VERT = `${HEAD}uniform mat4 uView; uniform vec3 uAt, uRight, uUp; uniform float uSize; out vec2 vQ;

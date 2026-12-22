@@ -33,6 +33,7 @@ def spline(points, step=3.0):
     l = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(q[:, :2], axis=0), axis=1))]); n = max(3, int(l[-1] / step) + 1)
     return np.stack([np.interp(np.linspace(0, l[-1], n), l, q[:, i]) for i in range(q.shape[1])], 1)
 
+DEEP = 1.5                                    # folds are cut half as deep again as they are written down
 class Relief:
     def __init__(s, n):
         s.n = n; s.k = n / 1600; s.h = np.zeros((n, n), np.float32); s.mark = np.ones((n, n), np.float32)
@@ -53,7 +54,7 @@ class Relief:
         for q in strokes: s.stroke(F, q, power, soft)
         return F
     def stroke(s, F, q, power=1.35, soft=2.5):
-        p = spline(q, 2.5) * s.k; p[:, :2] -= .5; p[:, 2:4] = np.maximum(p[:, 2:4], .6); p = f32(p); lib.ridge(ptr(F), s.n, ptr(p), len(p), C.c_float(power), C.c_float(soft * s.k), ptr(s.a), ptr(s.b))
+        p = spline(q, 2.5); p[:, :4] *= s.k; p[:, 4] *= DEEP; p[:, :2] -= .5; p[:, 2:4] = np.maximum(p[:, 2:4], .6); p = f32(p); lib.ridge(ptr(F), s.n, ptr(p), len(p), C.c_float(power), C.c_float(soft * DEEP), ptr(s.a), ptr(s.b))
     def lay(s, z, m, round_=7, drop=7, mark=None, over=True):
         """Puts a piece on the work; its edge turns down over 'round_'."""
         d = cv2.distanceTransform(np.pad(m.astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1] / s.k; e = np.clip(1 - d / round_, 0, 1); z = z * s.k if z.max() < 1e8 else z

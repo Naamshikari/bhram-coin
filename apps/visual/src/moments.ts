@@ -15,7 +15,7 @@ export interface View {
 }
 export type Moment = (t: number, v: View) => Frame;
 
-const DAY: V3 = [.024, .0232, .0225], DIM: V3 = [.006, .0058, .0056];
+const DAY: V3 = [.0215, .0228, .0252], DIM: V3 = [.0055, .0058, .0063];
 const EDGE_ON = 1.485, TAU = Math.PI * 2;
 /** Outer ring with the clock, the signs against it, the scale with it: 3, -2, 1, as three wheels that share one motion. */
 export const turns = (d: number): [number, number, number] => [d * TAU, -d * TAU * 2 / 3, d * TAU / 3];
@@ -26,7 +26,7 @@ function open(size: number, d: number, v: View, wide = .56, high = .86): number 
   return 2 * Math.atan(Math.max(size / h, size / (w * v.aspect)) / d);
 }
 const place = (v: View, k = 1): [number, number] => v.words === "left" ? [.40 * k, 0] : v.words === "below" ? [0, .36 * k] : [0, 0];
-const card = (at: V3, w: number, h: number, light: number, aim: V3 = [0, 0, 0], tint: V3 = [1, .985, .96]): Card => ({ at, aim, size: [w, h], light: mul(tint, light) });
+const card = (at: V3, w: number, h: number, light: number, aim: V3 = [0, 0, 0], tint: V3 = [.955, .98, 1.03]): Card => ({ at, aim, size: [w, h], light: mul(tint, light) });
 const hand = (v: View, k = 1): M4 => chain(turnX((v.hand?.pitch ?? 0) * k), turnY((v.hand?.yaw ?? 0) * k));
 const studio = (key: number, x = 0): Card[] => [
   card([-1.9 + x, 2.5, 3.6], 3.2, 2.6, 7.6 * key), card([3.6, .2, 1.6], 1, 4, 1.8 * key), card([-3.4, -1.4, 1.8], 1, 3, 1.0 * key)];
@@ -124,7 +124,7 @@ export const judged: Moment = (t, v) => {
   const coin: Coin = { ...coinAt(chain(move(0, 0, -push * 1.6), turn(push > 1e-4 ? unit([-d[1], d[0], 0]) : [1, 0, 0], push), turnY(yaw), hand(v, rest)), { ...v, drive: (v.drive ?? 0) * rest }, strike), turns: turns(loose + (v.drive ?? 0) * rest) };
   const lamps: Item[] = Array.from({ length: SEATS }, (_, i) => {
     const n = ORDER.indexOf(i), hit = n >= 0 && n < done, fresh = n === done - 1 ? flash : 0, show = smooth(span(t, .02 + i * .015, .12 + i * .015));
-    return { kind: "lamp" as const, at: seat(i), size: .20 + .22 * Math.min(fresh, 2), light: mul([1, .95, .88], show * ((hit ? 3.2 : .34) + fresh * 9)) };
+    return { kind: "lamp" as const, at: seat(i), size: .20 + .22 * Math.min(fresh, 2), light: mul([.86, .94, 1.08], show * ((hit ? 3.2 : .34) + fresh * 9)) };
   });
   return {
     eye: [0, 0, 6], aim: [0, .10, 0], fov: open(1.48, 6, v, .54, .84), shift: place(v),
@@ -141,11 +141,11 @@ export const dark: Moment = (t, v) => {
   if (night < 1) return { eye: [0, 0, 6], aim: [0, .10, 0], fov: open(1.48, 6, v, .54, .84), shift: place(v), cards: studio((1 - night) ** 2), around: mul(DAY, (1 - night) ** 2), exposure: 1.12, glow: .055, items: [coinAt(turnY(0), v)] };
   const gap = 2.3, a = -gap / 2, b = gap / 2, first = t < .56, go = heavy(span(t, .62, .88)), wake = smooth(span(t, .13, .2)), arc = Math.sin(go * Math.PI);
   const ring = first ? ringAt(span(t, .16, .52), gap) : { radius: gap * outward(span(t, .56, .70)), k: smooth(span(t, .56, .60)) * (1 - .55 * smooth(span(t, .8, .98))) };
-  const lie = (x: number, yaw: number): M4 => chain(move(x, .06, 0), turnY(yaw), turnX(-Math.PI / 2)), glow = (on: number): V3 => mul([1, .9, .8], .20 * on);
+  const lie = (x: number, yaw: number): M4 => chain(move(x, .06, 0), turnY(yaw), turnX(-Math.PI / 2)), glow = (on: number): V3 => mul([.72, .88, 1.1], .20 * on);
   return {
     eye: [0, 3.5, 4.5], aim: [0, 0, .06], fov: open(1.78, 5.7, v, .60, .8), shift: place(v),
     cards: [card([-1.2, 3.4, -3.4], 5, 1, .55 * wake), card([2.8, 1.6, 1.6], 1, 2, .22 * wake)], around: mul(DIM, .7), exposure: 1.15, glow: .10,
-    ring: { at: [a, .03, 0], radius: ring.radius, light: mul([1, .93, .84], 2.6 * ring.k) },
+    ring: { at: [a, .03, 0], radius: ring.radius, light: mul([.72, .90, 1.22], 2.6 * ring.k) },
     items: [{ kind: "floor", at: chain(move(0, -.02, 0), turnX(-Math.PI / 2), scale(9)) }, { kind: "phone", at: lie(a, .14), glow: glow(1 - go) }, { kind: "phone", at: lie(b, -.14), glow: glow(go) },
       coinAt(chain(move(mix(a, b, go), .10 + .34 * arc, .12), turnZ(-go * TAU), turnX(-Math.PI / 2 + .5 * arc), scale(.19)), v)],
   };
@@ -157,7 +157,7 @@ export const copied: Moment = (t, v) => {
   const apart = .80 * part * (1 - join), size = mix(.74, mix(.70, 1.02, join), part), yaw = Math.PI * over, back = over > .5, lit = smooth(span(t, .36, .48)), items: Item[] = [];
   for (const s of [-1, 1]) {
     const x = s * apart, at = chain(move(x, 0, s * -.02 * join), turnY(yaw - (back ? Math.PI : 0)), scale(size));
-    if (back) items.unshift({ kind: "lamp", at: [x, 0, -.7], size: 1.75 * size, light: mul([1, .95, .88], lit * mix(1.9, 1.25, join)), wide: true });
+    if (back) items.unshift({ kind: "lamp", at: [x, 0, -.7], size: 1.75 * size, light: mul([.86, .94, 1.08], lit * mix(1.9, 1.25, join)), wide: true });
     items.push(back ? { kind: "sieve", at, share: s < 0 ? "share a" : "share b" } : coinAt(at, v));
     if (part <= 0) break;
   }

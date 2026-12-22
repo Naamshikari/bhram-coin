@@ -1,7 +1,7 @@
 import { HALF, LIP } from "./shaders.ts";
 export interface Mesh { data: Float32Array; index: Uint32Array }   // position 3, normal 3, two values
 
-export const REEDS = 270;
+export const REEDS = 240;
 /** Everything on the face that does not move; in the shader the relief lifts it. */
 export function face(rings: number, spokes: number): Mesh {
   const data: number[] = [], index: number[] = [];
