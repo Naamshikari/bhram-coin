@@ -133,14 +133,16 @@ enum LockCmd {
     Group { amount: String, needed: u8, members: Vec<String>, #[command(flatten)] go: Go },
     /// `to` may take up to `limit` per period.
     Allowance { to: String, amount: String, limit: String, #[arg(long)] period_seconds: u64,
-        #[arg(long)] final_: bool, #[command(flatten)] go: Go },
+        /** You cannot take it back before it ends. */ #[arg(long)] fixed: bool,
+        /** The budget ends after this many seconds. */ #[arg(long)] expires_seconds: Option<u64>,
+        /** It can only pay this address. May be given several times. */ #[arg(long)] payee: Vec<String>, #[command(flatten)] go: Go },
 }
 #[derive(Subcommand)]
 enum ReleaseCmd {
     Key { #[command(flatten)] go: Go },
     Claim { preimage: String, #[command(flatten)] go: Go },
     Refund { #[command(flatten)] go: Go },
-    Draw { amount: String, #[command(flatten)] go: Go },
+    Draw { amount: String, /** Pay this address instead of yourself. */ #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
 }
 #[derive(Subcommand)]
 enum SharedCmd {
@@ -467,19 +469,19 @@ impl App {
                     LockCmd::Hash { to, amount, hash, refund_seconds, go } => (Template::Hashlock { to, hash: hash.0, refund_to: None,
                         refund_at_ms: after(refund_seconds) }, amount, go),
                     LockCmd::Group { amount, needed, members, go } => (Template::MultiKey { needed, members }, amount, go),
-                    LockCmd::Allowance { to, amount, limit, period_seconds, final_, go } => (Template::Allowance { to, limit: coins(&limit)?,
-                        period_ms: period_seconds.saturating_mul(1000), revocable: !final_ }, amount, go),
+                    LockCmd::Allowance { to, amount, limit, period_seconds, fixed, expires_seconds, payee, go } => (Template::Allowance { to, limit: coins(&limit)?,
+                        period_ms: period_seconds.saturating_mul(1000), revocable: !fixed, expires_at_ms: expires_seconds.map(after), payees: payee }, amount, go),
                 };
                 self.pay(Action::LockUp { template, amount: coins(&value)?, note: None }, go)?;
             }
             Cmd::Release { note, how } => {
-                let (how, go) = match how {
-                    ReleaseCmd::Key { go } => (Unlock::Key, go),
-                    ReleaseCmd::Claim { preimage, go } => (Unlock::Claim { preimage }, go),
-                    ReleaseCmd::Refund { go } => (Unlock::Refund, go),
-                    ReleaseCmd::Draw { amount, go } => (Unlock::Draw { amount: coins(&amount)? }, go),
+                let (how, to, go) = match how {
+                    ReleaseCmd::Key { go } => (Unlock::Key, None, go),
+                    ReleaseCmd::Claim { preimage, go } => (Unlock::Claim { preimage }, None, go),
+                    ReleaseCmd::Refund { go } => (Unlock::Refund, None, go),
+                    ReleaseCmd::Draw { amount, to, go } => (Unlock::Draw { amount: coins(&amount)? }, to, go),
                 };
-                self.pay(Action::Release { note: note.0, how, to: None }, go)?;
+                self.pay(Action::Release { note: note.0, how, to }, go)?;
             }
             Cmd::Shared { what } => {
                 self.open()?;

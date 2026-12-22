@@ -31,7 +31,7 @@ struct Dev(Rc<RefCell<Net>>);
 impl Dev {
     fn new(validators: u8) -> Self {
         let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32]).unwrap()).collect();
-        let genesis = Genesis { time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
+        let genesis = Genesis { modules: vec![], time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
             .map(|k| GenesisValidator { keys: k.public().clone(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis(&genesis).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
@@ -262,7 +262,7 @@ fn the_four_locks_on_the_real_ledger() {
 
     // Allowance from A to C: twice in one period, rest stays, revoked.
     let before = c.balance().unwrap().available;
-    act(&mut a, &d, lock(Template::Allowance { to: cc.clone(), limit: 2 * B, period_ms: 3_600_000, revocable: true }, 10 * B));
+    act(&mut a, &d, lock(Template::Allowance { to: cc.clone(), limit: 2 * B, period_ms: 3_600_000, revocable: true, expires_at_ms: None, payees: vec![] }, 10 * B));
     block_on(c.watch(&aa)).unwrap();
     block_on(c.sync()).unwrap();
     let al = ours(&c, 10 * B);
@@ -274,6 +274,27 @@ fn the_four_locks_on_the_real_ledger() {
     assert_eq!(c.balance().unwrap().available, before + 2 * B - 2_000);
     block_on(a.sync()).unwrap();
     let left = ours(&a, 8 * B).id;
+    act(&mut a, &d, open(left, How::Key));
+
+    // An agent's budget: C may spend it, only at B, until it ends.
+    let now = d.0.borrow().now;
+    act(&mut a, &d, lock(Template::Allowance { to: cc.clone(), limit: 3 * B, period_ms: 3_600_000, revocable: false,
+        expires_at_ms: Some(now + 600_000), payees: vec![bb.clone()] }, 7 * B));
+    block_on(c.sync()).unwrap();
+    let budget = ours(&c, 7 * B).id;
+    let pay = |note, to: Option<&str>, amount| Action::Release { note, how: How::Draw { amount }, to: to.map(Into::into) };
+    for bad in [pay(budget, None, B), pay(budget, Some(&aa), B), pay(budget, Some(&bb), 4 * B)] {
+        assert!(matches!(block_on(c.prepare(bad)), Err(WalletError::NotAllowed(_))));
+    }
+    let had = truth(&d, &bb);
+    act(&mut c, &d, pay(budget, Some(&bb), 2 * B));
+    assert_eq!(truth(&d, &bb), had + 2 * B - 1_000);
+    block_on(a.sync()).unwrap();
+    let left = ours(&a, 5 * B).id;
+    assert!(block_on(a.prepare(open(left, How::Key))).is_err(), "not before it ends");
+    d.mine_after(600_000);
+    block_on(c.sync()).unwrap();
+    assert!(block_on(c.prepare(pay(left, Some(&bb), B))).is_err(), "not after it ends");
     act(&mut a, &d, open(left, How::Key));
 
     // 2 of 3: A starts, C approves and sends.

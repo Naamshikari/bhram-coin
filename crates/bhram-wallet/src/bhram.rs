@@ -4,7 +4,7 @@ use crate::error::{Result, WalletError};
 use crate::model::*;
 use crate::words::Secret;
 use bhram_core::hash::{sha3_256, tagged_hash};
-use bhram_core::{Address, Amount, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
+use bhram_core::{Address, Allowance, Amount, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
     Lock, Mnemonic, NoteId, OwnerCommit, Payload, Tx, TxIn, TxOut, params};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -36,7 +36,12 @@ pub enum LockView {
     Timelock { to: String, unlock_at_ms: u64 },
     Hashlock { to: String, hash: Id, refund_to: String, refund_at_ms: u64 },
     MultiKey { needed: u8, members: Vec<String> },
-    Allowance { from: String, to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool, #[serde(with = "crate::amount::micro")] available_now: u64, next_period_ms: u64 },
+    Allowance { from: String, to: String, #[serde(with = "crate::amount::micro")] limit: u64, period_ms: u64, revocable: bool,
+        /// After this the spender can take nothing and the giver everything.
+        expires_at_ms: Option<u64>,
+        /// If not empty, only these can be paid from it.
+        payees: Vec<String>,
+        #[serde(with = "crate::amount::micro")] available_now: u64, next_period_ms: u64 },
 }
 
 fn core(e: CoreError) -> WalletError { WalletError::NotAllowed(e.to_string()) }
@@ -100,11 +105,11 @@ impl Bhram {
                 refund_to: text(*refund_to), refund_at_ms: *refund_at_ms },
             Lock::MultiKey { threshold, members } => LockView::MultiKey { needed: *threshold,
                 members: members.iter().map(|m| text(*m)).collect() },
-            Lock::Allowance(bhram_core::Allowance { spender, limit, period_ms, start_ms, revocable, .. }) => {
+            Lock::Allowance(Allowance { spender, limit, period_ms, start_ms, revocable, expires_at_ms, payees, .. }) => {
                 let p = now_ms.checked_sub(*start_ms).and_then(|e| e.checked_div(*period_ms));
                 let next = p.map_or(0, |p| p.saturating_add(1)).saturating_mul(*period_ms).saturating_add(*start_ms);
                 let left = gate_note(note).map(|n| bhram_script::drawable(&n, now_ms).micro()).unwrap_or(0);
-                LockView::Allowance { from: holder, to: text(*spender), limit: limit.micro(), period_ms: *period_ms,
+                LockView::Allowance { expires_at_ms: *expires_at_ms, payees: payees.iter().map(|p| text(*p)).collect(), from: holder, to: text(*spender), limit: limit.micro(), period_ms: *period_ms,
                     revocable: *revocable, available_now: left, next_period_ms: next }
             }
         }))
@@ -127,9 +132,13 @@ impl Bhram {
                 let members: Vec<OwnerCommit> = list.into_iter().collect();
                 (Lock::multi_key_owner(*needed, &members), Lock::MultiKey { threshold: *needed, members })
             }
-            Template::Allowance { to, limit, period_ms, revocable } => (me, Lock::Allowance(bhram_core::Allowance { spender: owner(to)?,
-                limit: amount(*limit)?, period_ms: *period_ms, start_ms: now_ms, expires_at_ms: None, payees: vec![], period: 0, spent: Amount::ZERO,
-                revocable: *revocable })),
+            Template::Allowance { to, limit, period_ms, revocable, expires_at_ms, payees } => {
+                if expires_at_ms.is_some_and(|t| t <= now_ms) { return Err(WalletError::NotAllowed("the end is in the past".into())); }
+                let list: BTreeSet<OwnerCommit> = payees.iter().map(|m| owner(m)).collect::<Result<_>>()?;
+                (me, Lock::Allowance(Allowance { spender: owner(to)?, expires_at_ms: *expires_at_ms, payees: list.into_iter().collect(),
+                limit: amount(*limit)?, period_ms: *period_ms, start_ms: now_ms, period: 0, spent: Amount::ZERO,
+                revocable: *revocable }))
+            }
         };
         lock.check(&own).map_err(core)?;
         Ok(TxOut { value: amount(value)?, owner: own, lock: Some(lock) })
@@ -260,7 +269,7 @@ impl Protocol for Bhram {
     // One output less than the limit is never needed; the size limit is.
     fn max_inputs(&self) -> usize { params::MAX_TX_INPUTS }
 
-    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, now_ms: u64) -> Result<u64> {
+    fn release(&self, me: &str, note: &NoteFact, how: &Unlock, to: Option<&str>, now_ms: u64) -> Result<u64> {
         let me = owner(me)?;
         let holder = note.owner.as_deref().map(owner).transpose()?.unwrap_or(me);
         let no = |w: &str| Err(WalletError::NotAllowed(w.into()));
@@ -283,16 +292,18 @@ impl Protocol for Bhram {
                 if now_ms < *refund_at_ms { return no("the refund time has not come yet"); }
                 Ok(note.value)
             }
-            (Lock::Allowance(bhram_core::Allowance { spender, payees, .. }), Unlock::Draw { amount }) => {
-                if !payees.is_empty() { return no("this allowance can only pay certain people, which this version cannot do"); }
-                if *spender != me { return no("this allowance is for someone else"); }
+            (Lock::Allowance(a), Unlock::Draw { amount }) => {
+                if a.spender != me { return no("this allowance is for someone else"); }
+                if a.expires_at_ms.is_some_and(|t| now_ms >= t) { return no("this budget has ended"); }
+                let pays = to.map(owner).transpose()?.unwrap_or(me);
+                if !a.payees.is_empty() && !a.payees.contains(&pays) { return no("this budget only pays the addresses it was made for"); }
                 let left = bhram_script::drawable(&gate_note(note)?, now_ms).micro();
                 if *amount == 0 || *amount > left { return no("more than can be taken in this period"); }
                 Ok(*amount)
             }
-            (Lock::Allowance(bhram_core::Allowance { revocable, .. }), Unlock::Key) => {
+            (Lock::Allowance(a), Unlock::Key) => {
                 if holder != me { return no("only the giver can take it back"); }
-                if !revocable { return no("this allowance cannot be taken back"); }
+                if !a.revocable && a.expires_at_ms.is_none_or(|t| now_ms < t) { return no("this allowance cannot be taken back yet"); }
                 Ok(note.value)
             }
             (Lock::MultiKey { .. }, _) => no("shared notes need the other members; use a shared payment"),
@@ -391,7 +402,7 @@ mod tests {
             (Action::LockUp { amount: 9_000, note: None, template: Template::Timelock { to: other.clone(), unlock_at_ms: NOW + 1 } }, 9_000),
             (Action::LockUp { amount: 9_000, note: None, template: Template::Hashlock { to: other.clone(), hash: Id([3; 32]), refund_to: None, refund_at_ms: NOW + 1 } }, 9_000),
             (Action::LockUp { amount: 9_000, note: None, template: Template::MultiKey { needed: 2, members: vec![me.clone(), other.clone()] } }, 9_000),
-            (Action::LockUp { amount: 9_000, note: None, template: Template::Allowance { to: other.clone(), limit: 5_000, period_ms: 60_000, revocable: true } }, 9_000),
+            (Action::LockUp { amount: 9_000, note: None, template: Template::Allowance { to: other.clone(), limit: 5_000, period_ms: 60_000, revocable: true, expires_at_ms: None, payees: vec![] } }, 9_000),
         ] {
             let x = b.sign(&s, &plan(&a, &notes, 110_000 - 1_000 - out)).unwrap();
             let tx = Tx::from_bytes(&x.bytes).unwrap();
@@ -413,21 +424,21 @@ mod tests {
     fn locks_open_only_as_agreed() {
         let (b, s, me, other) = world();
         let t = locked(&b, &other, &Template::Timelock { to: me.clone(), unlock_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.release(&me, &t, &Unlock::Key, NOW + 9).is_err());
-        assert_eq!(b.release(&me, &t, &Unlock::Key, NOW + 10), Ok(50_000));
-        assert!(b.release(&me, &t, &Unlock::Refund, NOW + 10).is_err());
+        assert!(b.release(&me, &t, &Unlock::Key, None, NOW + 9).is_err());
+        assert_eq!(b.release(&me, &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
+        assert!(b.release(&me, &t, &Unlock::Refund, None, NOW + 10).is_err());
 
         let secret = b"open sesame";
         let h = Template::Hashlock { to: me.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 };
         let n = locked(&b, &other, &h, &me, 50_000);
         let claim = |p: &[u8]| Unlock::Claim { preimage: hex::encode(p) };
-        assert_eq!(b.release(&me, &n, &claim(secret), NOW), Ok(50_000));
-        assert!(b.release(&me, &n, &claim(b"wrong"), NOW).is_err());
-        assert!(b.release(&me, &n, &claim(secret), NOW + 10).is_err());
-        assert!(b.release(&me, &n, &Unlock::Refund, NOW + 10).is_err());
+        assert_eq!(b.release(&me, &n, &claim(secret), None, NOW), Ok(50_000));
+        assert!(b.release(&me, &n, &claim(b"wrong"), None, NOW).is_err());
+        assert!(b.release(&me, &n, &claim(secret), None, NOW + 10).is_err());
+        assert!(b.release(&me, &n, &Unlock::Refund, None, NOW + 10).is_err());
         let back = locked(&b, &me, &Template::Hashlock { to: other.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.concerns(&me, &back) && b.release(&me, &back, &claim(secret), NOW).is_err());
-        assert_eq!(b.release(&me, &back, &Unlock::Refund, NOW + 10), Ok(50_000));
+        assert!(b.concerns(&me, &back) && b.release(&me, &back, &claim(secret), None, NOW).is_err());
+        assert_eq!(b.release(&me, &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
 
         let a = Action::Release { note: n.id, how: claim(secret), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 50_000, ..plan(&a, &[], 0) }).unwrap();
@@ -437,22 +448,22 @@ mod tests {
     #[test]
     fn allowance_returns_the_rest_to_the_lock() {
         let (b, s, me, other) = world();
-        let t = Template::Allowance { to: me.clone(), limit: 10_000, period_ms: 60_000, revocable: false };
+        let t = Template::Allowance { to: me.clone(), limit: 10_000, period_ms: 60_000, revocable: false, expires_at_ms: None, payees: vec![] };
         let n = locked(&b, &other, &t, &me, 50_000);
         assert!(b.concerns(&me, &n));
         let draw = |v| Unlock::Draw { amount: v };
-        assert!(b.release(&me, &n, &draw(10_001), NOW).is_err() && b.release(&me, &n, &draw(10), NOW - 1).is_err());
-        assert_eq!(b.release(&me, &n, &draw(6_000), NOW), Ok(6_000));
+        assert!(b.release(&me, &n, &draw(10_001), None, NOW).is_err() && b.release(&me, &n, &draw(10), None, NOW - 1).is_err());
+        assert_eq!(b.release(&me, &n, &draw(6_000), None, NOW), Ok(6_000));
         let a = Action::Release { note: n.id, how: draw(6_000), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 6_000, ..plan(&a, &[], 0) }).unwrap();
         let tx = Tx::from_bytes(&x.bytes).unwrap();
         assert_eq!((tx.outputs[1].value.micro(), tx.outputs[0].value.micro()), (5_000, 44_000));
         assert_eq!(text(tx.outputs[0].owner), other);
         let rest = NoteFact { value: 44_000, lock: Some(hex::encode(tx.outputs[0].lock.as_ref().unwrap().to_bytes())), ..n.clone() };
-        assert!(b.release(&me, &rest, &draw(4_001), NOW).is_err());
-        assert_eq!(b.release(&me, &rest, &draw(4_000), NOW), Ok(4_000));
-        assert_eq!(b.release(&me, &rest, &draw(10_000), NOW + 60_000), Ok(10_000));
-        assert!(b.release(&other, &NoteFact { owner: None, ..rest }, &Unlock::Key, NOW).is_err(), "not revocable");
+        assert!(b.release(&me, &rest, &draw(4_001), None, NOW).is_err());
+        assert_eq!(b.release(&me, &rest, &draw(4_000), None, NOW), Ok(4_000));
+        assert_eq!(b.release(&me, &rest, &draw(10_000), None, NOW + 60_000), Ok(10_000));
+        assert!(b.release(&other, &NoteFact { owner: None, ..rest }, &Unlock::Key, None, NOW).is_err(), "not revocable");
     }
 
     #[test]
@@ -463,7 +474,7 @@ mod tests {
         let t = Template::MultiKey { needed: 2, members: vec![me.clone(), other.clone(), t3.clone()] };
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
-        assert!(b.concerns(&me, &n) && b.release(&me, &n, &Unlock::Key, NOW).is_err());
+        assert!(b.concerns(&me, &n) && b.release(&me, &n, &Unlock::Key, None, NOW).is_err());
         let one = b.shared_start(&s, &n, &t3).unwrap();
         let v = b.shared_view(&n, &shared_parse(&one).unwrap()).unwrap();
         assert_eq!((v.to.as_str(), v.receives, v.complete, v.signed_by.len()), (t3.as_str(), 49_000, false, 1));

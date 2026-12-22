@@ -5,7 +5,7 @@ use crate::host::{Node, Reply};
 use crate::light::{Blocks, Light};
 use crate::model::*;
 use crate::bhram::Bhram;
-use bhram_core::{Address, Decode, Encode, GenesisHash, OwnerCommit, Payload, Tx};
+use bhram_core::{Address, Decode, Encode, GenesisHash, OwnerCommit, Payload, Tx, TxKind};
 use bhram_ledger::NoteProof;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -85,7 +85,11 @@ impl<N: Node> HttpChain<N> {
             .filter(|c| *c != me).collect();
         with.sort();
         with.dedup();
-        TxFact { id: Id(hash.0), height, time_ms, kind: format!("{:?}", tx.kind()).to_lowercase(), spent, created,
+        TxFact { id: Id(hash.0), height, time_ms, kind: match tx.kind() {
+                // Pool, offline cash and zones name themselves by number.
+                TxKind::Module(n) => format!("module_{n}"),
+                k => format!("{k:?}").to_lowercase(),
+            }, spent, created,
             received: 0, sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
     }
 }

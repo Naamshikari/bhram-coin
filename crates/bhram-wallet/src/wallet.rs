@@ -584,7 +584,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             Action::LockUp { template, note, .. } => {
                 match template {
-                    Template::Timelock { to, .. } | Template::Allowance { to, .. } => check(to)?,
+                    Template::Timelock { to, .. } => check(to)?,
+                    Template::Allowance { to, payees, .. } => { check(to)?; for p in payees { check(p)?; } }
                     Template::Hashlock { to, refund_to, .. } => { check(to)?; if let Some(r) = refund_to { check(r)?; } }
                     Template::MultiKey { members, .. } => for m in members { check(m)?; },
                 }
@@ -616,10 +617,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 need(income, fee)?;
                 (Vec::new(), None, 0, fee)
             }
-            Action::Release { note, how, .. } => {
+            Action::Release { note, how, to } => {
                 let n = st.notes.get(note).filter(|n| n.lock.is_some() && !st.reserved().contains(&n.id))
                     .cloned().ok_or(WalletError::NoteUsed)?;
-                income = self.protocol.release(&me, &n, how, now)?;
+                income = self.protocol.release(&me, &n, how, to.as_deref(), now)?;
                 let fee = fees(0, false)?;
                 need(income, fee)?;
                 (Vec::new(), Some(n), 0, fee)
