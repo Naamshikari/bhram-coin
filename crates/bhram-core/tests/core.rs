@@ -119,7 +119,14 @@ fn a_half_cannot_be_reused_with_another_partner_key() {
 #[test]
 fn a_signature_is_only_valid_for_its_purpose() {
     use SigPurpose::*;
-    let all = [Transaction, Proposal, Prevote, Precommit, Handshake, Offline];
+    let all = [
+        Transaction,
+        Proposal,
+        Prevote,
+        Precommit,
+        Handshake,
+        Offline,
+    ];
     let k = key(1);
     for made in all {
         let sig = k.sign(made, &[1; 32]).unwrap();
@@ -233,6 +240,7 @@ fn payload_signers_are_required() {
             validator: val.commit(),
             owner: owner.commit(),
             amount: amt(10),
+            lottery_key: val.lottery_key(),
         },
         vec![input(1)],
         vec![],
@@ -529,6 +537,7 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         body: Block::body_hash(&None, &txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
+        lottery: key(1).lottery_prove(&[0; 32]).unwrap(),
     };
     let block = Block {
         header,

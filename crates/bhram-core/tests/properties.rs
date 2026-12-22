@@ -78,6 +78,7 @@ fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         Just(Payload::Transfer),
         (commit(), commit(), amount()).prop_map(|(validator, owner, amount)| Payload::Bond {
+            lottery_key: keys()[0].lottery_key(),
             validator,
             owner,
             amount
@@ -85,6 +86,7 @@ fn payload() -> impl Strategy<Value = Payload> {
         (commit(), amount()).prop_map(|(validator, amount)| Payload::Unbond { validator, amount }),
         hash32().prop_map(|id| Payload::Withdraw { id }),
         (commit(), commit()).prop_map(|(validator, new_validator)| Payload::RotateKey {
+            lottery_key: keys()[1].lottery_key(),
             validator,
             new_validator
         }),
@@ -200,5 +202,27 @@ proptest! {
         let d: [u8; 32] = all[..32].try_into().unwrap();
         let s = HybridSig::from_bytes(&all[32..]).unwrap();
         prop_assert!(k.public().verify(SigPurpose::Transaction, &d, &s).is_err());
+    }
+}
+
+proptest! {
+    /// Random bytes and damaged proofs: no crash, and never another value.
+    #[test]
+    fn lottery_values_cannot_be_forged(
+        msg in any::<[u8; 32]>(),
+        raw in any::<[u8; 32]>(),
+        at in 0..96usize,
+        flip in 1..=255u8,
+    ) {
+        canonical::<LotteryKey>(&raw);
+        let k = &keys()[0];
+        let good = k.lottery_prove(&msg).unwrap();
+        prop_assert!(k.lottery_key().verify(&msg, &good).is_ok());
+        let mut bytes = good.to_bytes();
+        bytes[at] ^= flip;
+        canonical::<LotteryProof>(&bytes);
+        if let Ok(bad) = LotteryProof::from_bytes(&bytes) {
+            prop_assert!(k.lottery_key().verify(&msg, &bad).is_err());
+        }
     }
 }

@@ -6,7 +6,8 @@ use crate::error::{Error, Result};
 use crate::params::MAX_VALIDATORS;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
-    Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, PublicKeys, Reader, Vote,
+    Commit, CoreError, Decode, Encode, GenesisHash, Hash32, LotteryKey, OwnerCommit, PublicKeys,
+    Reader, Vote,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub struct Member {
     /// Commitment to `keys`; the name votes use.
     pub id: OwnerCommit,
     pub keys: PublicKeys,
+    /// What its share of the randomness is checked with.
+    pub lottery: LotteryKey,
     pub weight: u64,
 }
 
@@ -22,10 +25,13 @@ pub struct Member {
 pub struct ValidatorSet {
     members: Vec<Member>,
     total: u64,
+    /// From the beacon, new with every epoch: nobody knew it when these
+    /// members chose their keys. Decides who leads.
+    seed: Hash32,
 }
 
 impl ValidatorSet {
-    pub fn new(mut members: Vec<Member>) -> Result<Self> {
+    pub fn new(mut members: Vec<Member>, seed: Hash32) -> Result<Self> {
         members.sort_by_key(|m| m.id);
         let distinct = members
             .windows(2)
@@ -42,10 +48,17 @@ impl ValidatorSet {
             .iter()
             .try_fold(0u64, |t, m| t.checked_add(m.weight))
             .ok_or(Error::Overflow)?;
-        Ok(Self { members, total })
+        Ok(Self {
+            members,
+            total,
+            seed,
+        })
     }
     pub fn members(&self) -> &[Member] {
         &self.members
+    }
+    pub fn seed(&self) -> &Hash32 {
+        &self.seed
     }
     pub fn total(&self) -> u64 {
         self.total
@@ -79,6 +92,7 @@ impl ValidatorSet {
                 "proposer",
                 &[
                     &genesis.0,
+                    &self.seed.0,
                     &height.to_le_bytes(),
                     &(cycle as u64).to_le_bytes(),
                     &(step as u64).to_le_bytes(),
@@ -135,14 +149,16 @@ impl Encode for ValidatorSet {
         for m in &self.members {
             m.id.encode(o);
             m.keys.encode(o);
+            m.lottery.encode(o);
             m.weight.encode(o);
         }
+        self.seed.encode(o);
     }
 }
 /// Canonical: exactly the bytes `encode` writes, and only sets `new`
 /// accepts.
 impl Decode for ValidatorSet {
-    const MAX_BYTES: usize = 4 + MAX_VALIDATORS * (40 + PublicKeys::MAX_BYTES);
+    const MAX_BYTES: usize = 36 + MAX_VALIDATORS * (72 + PublicKeys::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         let n = r.length(MAX_VALIDATORS, "validators")?;
         let mut members: Vec<Member> = Vec::new();
@@ -150,6 +166,7 @@ impl Decode for ValidatorSet {
             let m = Member {
                 id: Decode::decode(r)?,
                 keys: Decode::decode(r)?,
+                lottery: Decode::decode(r)?,
                 weight: r.u64()?,
             };
             if members.last().is_some_and(|l| l.id >= m.id) {
@@ -157,6 +174,6 @@ impl Decode for ValidatorSet {
             }
             members.push(m);
         }
-        Self::new(members).map_err(|_| CoreError::Invalid("validator set"))
+        Self::new(members, Decode::decode(r)?).map_err(|_| CoreError::Invalid("validator set"))
     }
 }

@@ -22,6 +22,12 @@ ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["all
 ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
 bech32 = { version = "=0.11.1", default-features = false, features = ["alloc"] }
+# The lottery's VRF. It brings its own curve25519-dalek 4.1.3, which
+# RUSTSEC-2026-0620 lists; that version is affected only when compiled
+# with a nightly compiler, so BHRAM is built with stable only.
+schnorrkel = { version = "=0.11.5", default-features = false, features = ["alloc"] }
+merlin = { version = "=3.0.0", default-features = false }
+rand_core = { version = "=0.6.4", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
