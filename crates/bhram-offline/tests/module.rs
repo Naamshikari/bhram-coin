@@ -1,0 +1,354 @@
+//! Bond, claim, settlement, copy, payout: the ledger side.
+use bhram_core::OwnerCommit;
+use bhram_offline::module::{self, Call};
+use bhram_offline::testbed::*;
+use bhram_offline::*;
+
+const DAY: u64 = 24 * HOUR;
+
+fn world() -> World {
+    World::new(Params::V1)
+}
+/// A wallet with a phone, seven days old.
+fn ready(w: &mut World, n: u64, chip: bool, deposit: u64) -> Phone {
+    let p = Phone::new(n, chip);
+    w.join(&p, bhr(deposit));
+    p
+}
+fn free(w: &World, p: &Phone) -> u64 {
+    module::account(&w.host, &p.owner).unwrap().unwrap().free.micro()
+}
+
+#[test]
+fn seven_days_limits_and_live_cap() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 400);
+    let b = ready(&mut w, 2, false, 400);
+    for p in [&a, &b] {
+        w.fund(&p.owner, bhr(1000));
+    }
+    assert!(w.issue(&a, LotKind::Note, bhr(10), 1).is_err(), "too young");
+    w.wait(7 * DAY - 1);
+    assert!(w.issue(&a, LotKind::Note, bhr(10), 1).is_err(), "too young");
+    w.wait(1);
+    // Chip: 100 at most, bond 3 times. No chip: 25 at most, 5 times.
+    assert!(w.issue(&a, LotKind::Note, bhr(101), 1).is_err());
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    assert_eq!((n.tier, n.bond), (Tier::Chip, bhr(300)));
+    assert_eq!(free(&w, &a), bhr(100).micro());
+    // The live total is capped by the free deposit.
+    assert!(w.issue(&a, LotKind::Note, bhr(34), 2).is_err());
+    w.issue(&a, LotKind::Note, bhr(33), 2).unwrap();
+    assert!(w.issue(&b, LotKind::Note, bhr(26), 3).is_err());
+    let n = w.issue(&b, LotKind::Note, bhr(25), 3).unwrap();
+    assert_eq!((n.tier, n.bond), (Tier::Plain, bhr(125)));
+    // Locked bond cannot be taken out.
+    let take = |amount| Call::Withdraw { owner: a.owner, amount };
+    assert!(w.run(&[a.owner], &a.owner, &take(bhr(2))).is_err());
+    assert!(w.run(&[], &a.owner, &take(bhr(1))).is_err(), "not signed");
+    w.run(&[a.owner], &a.owner, &take(bhr(1))).unwrap();
+    // Old chip evidence no longer counts.
+    w.wait(31 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(25), 4).unwrap();
+    assert_eq!(n.tier, Tier::Plain);
+}
+
+#[test]
+fn honest_payment_settles_and_the_bond_returns() {
+    let mut w = world();
+    let (a, b) = (ready(&mut w, 1, true, 300), Phone::new(2, false));
+    w.fund(&a.owner, bhr(100));
+    w.wait(7 * DAY);
+    let all = w.host.total();
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let hop = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let at = chain_of(&n, &[hop.clone()], &[]);
+    w.wait(HOUR);
+    w.redeem(&n.id, &[hop.clone()], Some(claim_sign(&b, &at, &n.id))).unwrap();
+    assert!(w.redeem(&n.id, &[hop.clone()], None).is_err(), "nothing new");
+    w.wait(6 * HOUR - 1);
+    assert_eq!(w.balance(&b.owner), 0, "still settling");
+    w.wait(120_000);
+    assert_eq!(w.balance(&b.owner), bhr(100).micro());
+    // Again after payment: refused, and nothing is paid twice.
+    assert!(w.redeem(&n.id, &[hop], Some(claim_sign(&b, &at, &n.id))).is_err());
+    assert_eq!(free(&w, &a), 0, "bond still locked");
+    w.wait(30 * HOUR);
+    assert_eq!(free(&w, &a), bhr(300).micro());
+    assert_eq!((w.host.burned, w.host.insurance), (0, 0));
+    assert_eq!(w.host.total(), all);
+    assert!(module::lot(&w.host, &n.id).unwrap().is_none(), "cleaned up");
+    assert!(!w.flagged(&a.owner) && !w.flagged(&b.owner));
+}
+
+#[test]
+fn unspent_note_goes_back_and_state_is_clean() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 125);
+    w.fund(&a.owner, bhr(25));
+    w.wait(7 * DAY);
+    let empty = w.host.records.len();
+    let n = w.issue(&a, LotKind::Note, bhr(25), 1).unwrap();
+    // The issuer takes it back himself after a while.
+    let start = chain_of(&n, &[], &[]);
+    w.redeem(&n.id, &[], Some(claim_sign(&a, &start, &n.id))).unwrap();
+    w.wait(7 * HOUR);
+    assert_eq!(w.balance(&a.owner), bhr(25).micro());
+    // Another one is simply forgotten.
+    w.wait(2 * DAY);
+    w.issue(&a, LotKind::Note, bhr(25), 2).unwrap();
+    w.wait(3 * DAY);
+    assert_eq!(free(&w, &a), bhr(150).micro());
+    assert!(w.host.records.len() <= empty + 1, "only the time cursor is new");
+}
+
+#[test]
+fn copy_is_caught_flagged_and_paid_by_the_bond() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 600);
+    w.fund(&a.owner, bhr(200));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let to_b = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let to_c = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+    let (at_b, at_c) = (chain_of(&n, &[to_b.clone()], &[]), chain_of(&n, &[to_c.clone()], &[]));
+    w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at_b, &n.id))).unwrap();
+    w.wait(3 * HOUR);
+    w.redeem(&n.id, &[to_c], Some(claim_sign(&c, &at_c, &n.id))).unwrap();
+    // At once: penalty gone, wallet flagged.
+    assert_eq!(w.host.insurance, bhr(200).micro());
+    assert!(w.flagged(&a.owner) && w.flagged(&a.id()));
+    assert!(!w.flagged(&b.owner) && !w.flagged(&c.owner));
+    assert!(w.issue(&a, LotKind::Note, bhr(10), 9).is_err(), "never again");
+    w.wait(100 * DAY);
+    assert!(w.issue(&a, LotKind::Note, bhr(10), 9).is_err(), "never again");
+    // Both harmed receivers are whole.
+    assert_eq!(w.balance(&b.owner), bhr(100).micro());
+    assert_eq!(w.balance(&c.owner), bhr(100).micro());
+    assert_eq!(free(&w, &a), bhr(300).micro(), "the second bond was not touched");
+}
+
+#[test]
+fn copy_found_after_settlement_still_costs_the_bond() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 125);
+    w.fund(&a.owner, bhr(25));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(25), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let to_b = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let to_c = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+    let at_b = chain_of(&n, &[to_b.clone()], &[]);
+    w.redeem(&n.id, &[to_b], Some(claim_sign(&b, &at_b, &n.id))).unwrap();
+    w.wait(20 * HOUR);
+    assert_eq!(w.balance(&b.owner), bhr(25).micro());
+    // C comes late, shown by somebody else and without a claim.
+    w.redeem(&n.id, &[to_c], None).unwrap();
+    w.wait(20 * HOUR);
+    assert_eq!(w.balance(&c.id()), bhr(25).micro());
+    assert_eq!(w.balance(&b.owner), bhr(25).micro(), "not paid twice");
+    assert_eq!(w.host.insurance, bhr(100).micro());
+    assert_eq!(w.host.bucket, 0);
+}
+
+/// A passes to B, B passes on to C and D: B's bond pays, A is clean.
+#[test]
+fn a_relay_answers_with_his_own_bond() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 300);
+    let b = ready(&mut w, 2, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let (c, d) = (Phone::new(3, false), Phone::new(4, false));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
+    let now = w.host.time_ms;
+    let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
+    let at_b = chain_of(&n, &[h0.clone()], &[]);
+    let to_c = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
+    let to_d = steal_sign(&b, &at_b, &n, &relay, 2, d.id(), 3, now);
+    // B also claims for himself: a third receiver, the chain.
+    w.redeem(&n.id, &[h0.clone()], Some(claim_sign(&b, &at_b, &n.id))).unwrap();
+    for (to, who) in [(to_c, &c), (to_d, &d)] {
+        let hops = [h0.clone(), to];
+        let at = chain_of(&n, &hops, &[&relay]);
+        w.redeem(&n.id, &hops, Some(claim_sign(who, &at, &n.id))).unwrap();
+    }
+    assert!(w.flagged(&b.owner) && !w.flagged(&a.owner));
+    w.wait(3 * DAY);
+    assert_eq!(w.balance(&c.owner), bhr(100).micro());
+    assert_eq!(w.balance(&d.owner), bhr(100).micro());
+    assert_eq!(w.balance(&b.owner), 0);
+    assert_eq!(free(&w, &a), bhr(300).micro());
+    assert_eq!(free(&w, &b), 0);
+}
+
+/// Someone shows an old state of the note; the real holder still wins.
+#[test]
+fn an_out_of_date_history_harms_nobody() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 300);
+    let b = ready(&mut w, 2, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let c = Phone::new(3, false);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let relay = w.issue(&b, LotKind::Relay, bhr(100), 2).unwrap();
+    let now = w.host.time_ms;
+    let h0 = steal_sign(&a, &chain_of(&n, &[], &[]), &n, &n, 1, b.id(), 1, now);
+    let at_b = chain_of(&n, &[h0.clone()], &[]);
+    let h1 = steal_sign(&b, &at_b, &n, &relay, 2, c.id(), 2, now);
+    w.redeem(&n.id, &[h0.clone()], None).unwrap();
+    w.wait(29 * HOUR);
+    w.redeem(&n.id, &[h0, h1], None).unwrap();
+    w.wait(3 * DAY);
+    assert_eq!(w.balance(&c.id()), bhr(100).micro());
+    assert_eq!(w.balance(&b.id()), 0);
+    assert!(!w.flagged(&a.owner) && !w.flagged(&b.owner));
+    assert_eq!((free(&w, &a), free(&w, &b)), (bhr(300).micro(), bhr(300).micro()));
+}
+
+#[test]
+fn a_free_proof_works_once_and_needs_the_real_history() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    let stranger = ready(&mut w, 5, false, 1);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let nobody = OwnerCommit([1; 32]);
+    // A stranger signs two hops about a note he never had.
+    for index in [0u8, 1] {
+        let fake = Chain { holder: stranger.id(), tip: n.id, next: index, last_ms: now };
+        let x = steal_sign(&stranger, &fake, &n, &n, 1, b.id(), 1, now);
+        let y = steal_sign(&stranger, &fake, &n, &n, 1, c.id(), 2, now);
+        let proof = Box::new(CopyProof::new(x.clone(), y).unwrap());
+        for history in [vec![], vec![x]] {
+            let r = w.run(&[], &nobody, &Call::CopyProof { proof: proof.clone(), history });
+            assert!(r.is_err());
+        }
+    }
+    let s = module::lot_state(&w.host, &n.id).unwrap().unwrap();
+    assert!(!s.contested && !w.flagged(&stranger.owner));
+    // The issuer really copies.
+    let start = chain_of(&n, &[], &[]);
+    let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+    let proof = Box::new(CopyProof::new(y, x).unwrap());
+    let call = Call::CopyProof { proof, history: vec![] };
+    w.run(&[], &nobody, &call).unwrap();
+    assert!(w.flagged(&a.owner));
+    let after = w.host.records.clone();
+    assert!(w.run(&[], &nobody, &call).is_err(), "known already");
+    assert_eq!(after, w.host.records);
+    // Nobody claims: everything ends in insurance and fire.
+    w.wait(3 * DAY);
+    assert_eq!(w.host.insurance + w.host.burned, bhr(400).micro());
+}
+
+/// More claims than one block can pay.
+#[test]
+fn many_copies_are_paid_in_bounded_steps() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 125);
+    w.fund(&a.owner, bhr(25));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(25), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let victims: Vec<Phone> = (100..180).map(|i| Phone::new(i, false)).collect();
+    for (i, v) in victims.iter().enumerate() {
+        let h = steal_sign(&a, &start, &n, &n, 1, v.id(), i as u64, now);
+        w.redeem(&n.id, &[h], None).unwrap();
+    }
+    w.host.time_ms += 6 * HOUR + 60_000;
+    let mut blocks = 0;
+    while victims.iter().any(|v| w.balance(&v.id()) == 0) {
+        let before = w.host.wallets.len();
+        w.block();
+        w.audit();
+        assert!(w.host.wallets.len() - before <= params::MAX_STEPS_PER_BLOCK as usize);
+        blocks += 1;
+        assert!(blocks < 50);
+    }
+    assert!(blocks > 2);
+    // Two notes shared by eighty.
+    let share = bhr(50).micro() / 80;
+    assert!(victims.iter().all(|v| w.balance(&v.id()) == share));
+    w.wait(3 * DAY);
+    assert_eq!(w.host.bucket, 0);
+}
+
+#[test]
+fn a_chip_phone_must_use_its_chip() {
+    let mut w = world();
+    let mut a = ready(&mut w, 1, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let b = Phone::new(2, false);
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    // The software key was stolen, the chip was not.
+    a.chip = None;
+    let h = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    assert!(w.redeem(&n.id, &[h.clone()], None).is_err());
+    a.chip = Some(SoftChip::new(77));
+    let wrong = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    assert!(w.redeem(&n.id, &[wrong.clone()], None).is_err());
+    let c = steal_sign(&a, &start, &n, &n, 1, Phone::new(3, false).id(), 1, now);
+    let proof = Box::new(CopyProof::new(wrong, c).unwrap());
+    let call = Call::CopyProof { proof, history: vec![] };
+    assert!(w.run(&[], &b.owner, &call).is_err(), "the thief cannot frame the owner");
+    assert!(!w.flagged(&a.owner));
+    // Nor can the chip be dropped or exchanged later.
+    let call = Call::Device { owner: a.owner, device: a.id(), evidence: None };
+    assert!(w.run(&[a.owner, a.id()], &a.owner, &call).is_err());
+}
+
+#[test]
+fn default_rules_give_nobody_the_chip_limit() {
+    let mut w = world();
+    w.rules = module::Offline::default();
+    let p = Phone::new(1, false);
+    w.join(&p, bhr(1000));
+    let chip = SoftChip::new(1);
+    let evidence = Some(attest::Evidence::Android { chain: vec![chip.key().0.to_vec()] });
+    let call = Call::Device { owner: p.owner, device: p.id(), evidence };
+    assert!(w.run(&[p.owner, p.id()], &p.owner, &call).is_err());
+    w.fund(&p.owner, bhr(100));
+    w.wait(7 * DAY);
+    assert!(w.issue(&p, LotKind::Note, bhr(26), 1).is_err());
+    assert_eq!(w.issue(&p, LotKind::Note, bhr(25), 1).unwrap().tier, Tier::Plain);
+}
+
+#[test]
+fn too_late_is_too_late() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+    w.wait(30 * HOUR);
+    assert!(w.redeem(&n.id, &[x.clone()], None).is_err());
+    w.wait(7 * HOUR);
+    // Bond and value are back with the issuer, but the flag still lands.
+    assert_eq!(free(&w, &a), bhr(400).micro());
+    let proof = Box::new(CopyProof::new(x, y).unwrap());
+    w.run(&[], &b.owner, &Call::CopyProof { proof, history: vec![] }).unwrap();
+    assert!(w.flagged(&a.owner));
+}
