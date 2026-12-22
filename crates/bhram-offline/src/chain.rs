@@ -69,11 +69,15 @@ pub fn verify_chain<'a>(
         };
         let t = slot_time(mine.issued_ms, *slot);
         let own_age = t.saturating_sub(mine.issued_ms);
-        ensure(own_age < p.zero_ms, "the bond lock is too old")?;
-        let limit = p.tier(note.tier).limit.min(p.tier(mine.tier).limit);
+        ensure(
+            own_age < p.tier(mine.tier).zero_ms,
+            "the bond lock is too old",
+        )?;
         let age = t.saturating_sub(note.issued_ms);
         ensure(
-            note.value.micro() <= p.age_limit(limit, age),
+            note.value.micro()
+                <= p.age_limit(note.tier, age)
+                    .min(p.age_limit(mine.tier, own_age)),
             "the note is too old for its value",
         )?;
         ensure(

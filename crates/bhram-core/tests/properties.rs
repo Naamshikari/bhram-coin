@@ -15,7 +15,7 @@ fn keys() -> &'static [KeyPair] {
     static K: OnceLock<Vec<KeyPair>> = OnceLock::new();
     K.get_or_init(|| {
         (1..=2)
-            .map(|n| KeyPair::from_seed(&[n; 32]).unwrap())
+            .map(|n| KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap())
             .collect()
     })
 }
@@ -78,7 +78,11 @@ fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         Just(Payload::Transfer),
         (commit(), commit(), amount()).prop_map(|(validator, owner, amount)| Payload::Bond {
-            lottery_key: keys()[0].lottery_key(),
+            chain: LeaderChain {
+                number: 1,
+                first_height: 2,
+                end: Hash32([3; 32])
+            },
             validator,
             owner,
             amount
@@ -86,7 +90,11 @@ fn payload() -> impl Strategy<Value = Payload> {
         (commit(), amount()).prop_map(|(validator, amount)| Payload::Unbond { validator, amount }),
         hash32().prop_map(|id| Payload::Withdraw { id }),
         (commit(), commit()).prop_map(|(validator, new_validator)| Payload::RotateKey {
-            lottery_key: keys()[1].lottery_key(),
+            chain: LeaderChain {
+                number: 1,
+                first_height: 2,
+                end: Hash32([3; 32])
+            },
             validator,
             new_validator
         }),
@@ -104,6 +112,45 @@ fn payload() -> impl Strategy<Value = Payload> {
         hash32().prop_map(|id| Payload::Unstake { id }),
         (32..=63u8, prop::collection::vec(any::<u8>(), 0..300))
             .prop_map(|(kind, body)| Payload::Module { kind, body }),
+        commit().prop_map(|owner| Payload::CancelRecovery { owner }),
+        (commit(), any::<u32>(), any::<u64>(), hash32()).prop_map(
+            |(validator, number, first_height, end)| {
+                Payload::RegisterChain {
+                    validator,
+                    chain: LeaderChain {
+                        number,
+                        first_height,
+                        end,
+                    },
+                }
+            }
+        ),
+        (commit(), any::<u64>())
+            .prop_map(|(validator, at_ms)| Payload::EmergencyVote { validator, at_ms }),
+        (0..4u8, any::<u32>(), commit()).prop_map(|(s, index, claimant)| {
+            let scheme = CanaryScheme::ALL[s as usize];
+            let len = [64, 2420, 3309, 4627][s as usize];
+            Payload::CanaryClaim(Box::new(CanaryClaim {
+                canary: Canary { scheme, index },
+                claimant,
+                sig: vec![s; len],
+            }))
+        }),
+        (hash32(), any::<u8>()).prop_map(|(normal, b)| {
+            Payload::BackupTransfer(Box::new(BackupAuth {
+                normal,
+                backup: BackupPublic([b; 64]),
+                sig: BackupSig::from_bytes(&[b; 29_792]).unwrap(),
+            }))
+        }),
+        (hash32(), commit(), any::<u8>()).prop_map(|(normal, new_owner, b)| {
+            Payload::Recover(Box::new(Recovery {
+                normal,
+                backup: BackupPublic([b; 64]),
+                new_owner,
+                sig: BackupSig::from_bytes(&[b; 29_792]).unwrap(),
+            }))
+        }),
     ]
 }
 fn tx() -> impl Strategy<Value = Tx> {
@@ -166,6 +213,14 @@ proptest! {
         canonical::<Payload>(&bytes);
         canonical::<Note>(&bytes);
         canonical::<BodyProof>(&bytes);
+        canonical::<TxProof>(&bytes);
+        canonical::<ParentCommit>(&bytes);
+        canonical::<CommitSigs>(&bytes);
+        canonical::<Recovery>(&bytes);
+        canonical::<LeaderChain>(&bytes);
+        canonical::<ChainPoint>(&bytes);
+        canonical::<CanaryClaim>(&bytes);
+        canonical::<BackupAuth>(&bytes);
         canonical::<PublicKeys>(&bytes);
         let text = String::from_utf8_lossy(&bytes);
         let _ = (text.parse::<Address>(), text.parse::<Amount>(), text.parse::<TxHash>());
@@ -190,39 +245,17 @@ proptest! {
     #[test]
     fn signatures_do_not_bend(
         digest in any::<[u8; 32]>(),
-        bit in 0..(32 + HybridSig::BYTES) * 8,
+        bit in 0..(32 + HybridSig::WALLET_BYTES - 1) * 8,
     ) {
         let k = &keys()[0];
         let sig = k.sign(SigPurpose::Transaction, &digest).unwrap();
         k.public().verify(SigPurpose::Transaction, &digest, &sig).unwrap();
         prop_assert!(keys()[1].public().verify(SigPurpose::Transaction, &digest, &sig).is_err());
         let mut all = digest.to_vec();
-        all.extend(sig.to_bytes());
+        all.extend(&sig.to_bytes()[1..]);
         all[bit / 8] ^= 1 << (bit % 8);
         let d: [u8; 32] = all[..32].try_into().unwrap();
-        let s = HybridSig::from_bytes(&all[32..]).unwrap();
+        let s = HybridSig::from_bytes(&[&[0], &all[32..]].concat()).unwrap();
         prop_assert!(k.public().verify(SigPurpose::Transaction, &d, &s).is_err());
-    }
-}
-
-proptest! {
-    /// Random bytes and damaged proofs: no crash, and never another value.
-    #[test]
-    fn lottery_values_cannot_be_forged(
-        msg in any::<[u8; 32]>(),
-        raw in any::<[u8; 32]>(),
-        at in 0..96usize,
-        flip in 1..=255u8,
-    ) {
-        canonical::<LotteryKey>(&raw);
-        let k = &keys()[0];
-        let good = k.lottery_prove(&msg).unwrap();
-        prop_assert!(k.lottery_key().verify(&msg, &good).is_ok());
-        let mut bytes = good.to_bytes();
-        bytes[at] ^= flip;
-        canonical::<LotteryProof>(&bytes);
-        if let Ok(bad) = LotteryProof::from_bytes(&bytes) {
-            prop_assert!(k.lottery_key().verify(&msg, &bad).is_err());
-        }
     }
 }

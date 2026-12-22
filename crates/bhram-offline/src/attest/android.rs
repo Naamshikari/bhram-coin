@@ -19,8 +19,8 @@ use der::{Decode, Reader, Tag, Tagged};
 use std::collections::BTreeSet;
 
 const KEY_DESCRIPTION: &str = "1.3.6.1.4.1.11129.2.1.17";
-const RSA_ROOT_PEM: &str = include_str!("roots/google-hardware-attestation-root.pem");
-const EC_ROOT_PEM: &str = include_str!("roots/google-key-attestation-ca1.pem");
+const RSA_ROOT_PEM: &str = include_str!("roots/google-hardware-attestation-root.crt");
+const EC_ROOT_PEM: &str = include_str!("roots/google-key-attestation-ca1.crt");
 /// A status list older than this is not trusted.
 const STATUS_MS: u64 = 7 * 24 * 3_600_000;
 

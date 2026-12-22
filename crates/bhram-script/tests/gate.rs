@@ -11,7 +11,7 @@ const T: u64 = 1_800_000_000_000;
 const FEE: u64 = MIN_FEE_MICRO;
 
 fn key(n: u8) -> KeyPair {
-    KeyPair::from_seed(&[n; 32]).unwrap()
+    KeyPair::from_seed(&[n; 32], KeyRole::Wallet).unwrap()
 }
 fn amt(m: u64) -> Amount {
     Amount::from_micro(m).unwrap()
@@ -61,7 +61,7 @@ fn spend(notes: &[(&Note, Unlock)], outputs: Vec<TxOut>, signers: &[&KeyPair]) -
 }
 fn gate(n: &Note, u: Unlock, to: &KeyPair, by: &[&KeyPair], time: u64) -> Result<(), GateError> {
     let tx = spend(&[(n, u)], vec![out(to.commit(), n.value.micro() - FEE)], by);
-    check_spends(&tx, std::slice::from_ref(n), &at(time))
+    check_spends(&tx, std::slice::from_ref(n), &at(time), |c| *c)
 }
 fn claim(s: &[u8]) -> Unlock {
     Unlock::Claim {
@@ -96,12 +96,18 @@ fn a_locked_note_cannot_ride_along_as_a_plain_one() {
         &[&a],
     );
     let notes = [plain.clone(), locked.clone()];
-    assert_eq!(check_spends(&tx, &notes, &at(T - 1)), Err(TooEarly));
-    assert_eq!(check_spends(&tx, &notes, &at(T)), Ok(()));
+    assert_eq!(check_spends(&tx, &notes, &at(T - 1), |c| *c), Err(TooEarly));
+    assert_eq!(check_spends(&tx, &notes, &at(T), |c| *c), Ok(()));
     // Records that are not exactly the inputs are refused.
-    assert_eq!(check_spends(&tx, &notes[..1], &at(T)), Err(NotesDoNotMatch));
+    assert_eq!(
+        check_spends(&tx, &notes[..1], &at(T), |c| *c),
+        Err(NotesDoNotMatch)
+    );
     let swapped = [locked, plain];
-    assert_eq!(check_spends(&tx, &swapped, &at(T)), Err(NotesDoNotMatch));
+    assert_eq!(
+        check_spends(&tx, &swapped, &at(T), |c| *c),
+        Err(NotesDoNotMatch)
+    );
 }
 
 #[test]
@@ -198,7 +204,7 @@ fn take(n: &Note, spender: &KeyPair, take: u64, time: u64) -> Result<Option<Note
     let mut outs: Vec<TxOut> = rest.iter().cloned().collect();
     outs.push(out(spender.commit(), take - FEE));
     let tx = spend(&[(n, Unlock::Draw)], outs, &[spender]);
-    check_spends(&tx, std::slice::from_ref(n), &at(time))?;
+    check_spends(&tx, std::slice::from_ref(n), &at(time), |c| *c)?;
     Ok(rest.map(|_| tx.output_notes().remove(0)))
 }
 
@@ -233,7 +239,7 @@ fn allowance_remainder_must_be_exact() {
     let good = draw(&n, amt(5_000), T).unwrap().unwrap();
     let run = |outs: Vec<TxOut>, time| {
         let tx = spend(&[(&n, Unlock::Draw)], outs, &[&child]);
-        check_spends(&tx, std::slice::from_ref(&n), &at(time))
+        check_spends(&tx, std::slice::from_ref(&n), &at(time), |c| *c)
     };
     let mine = out(child.commit(), 5_000 - FEE);
     assert_eq!(run(vec![good.clone(), mine.clone()], T), Ok(()));
@@ -302,7 +308,7 @@ fn one_returned_output_cannot_cover_two_allowances() {
         vec![rest, out(child.commit(), 30_000 - FEE)],
         &[&child],
     );
-    assert_eq!(check_spends(&tx, &[a, b], &at(T)), Err(TwoDraws));
+    assert_eq!(check_spends(&tx, &[a, b], &at(T), |c| *c), Err(TwoDraws));
 }
 
 /// The shape an AI agent's budget has: a limit per day, an end, and a
@@ -327,7 +333,7 @@ fn an_agent_can_only_pay_its_payees() {
         let mut all = vec![rest.clone()];
         all.extend(outs);
         let tx = spend(&[(&n, Unlock::Draw)], all, &[&agent]);
-        check_spends(&tx, std::slice::from_ref(&n), &at(T))
+        check_spends(&tx, std::slice::from_ref(&n), &at(T), |c| *c)
     };
     let (a, b) = (out(shop.commit(), 3_000), out(rail.commit(), 2_000 - FEE));
     assert_eq!(run(vec![a.clone(), b.clone()]), Ok(()));
@@ -352,7 +358,7 @@ fn an_agent_can_only_pay_its_payees() {
     let drain = |first: &KeyPair| {
         let outs = vec![out(first.commit(), 2_000), out(shop.commit(), 2_000 - FEE)];
         let tx = spend(&[(&last, Unlock::Draw)], outs, &[&agent]);
-        check_spends(&tx, std::slice::from_ref(&last), &at(T))
+        check_spends(&tx, std::slice::from_ref(&last), &at(T), |c| *c)
     };
     assert_eq!(drain(&rail), Ok(()));
     assert_eq!(drain(&agent), Err(WrongPayee));
@@ -365,7 +371,7 @@ fn an_agent_can_only_pay_its_payees() {
         &[&agent],
     );
     assert_eq!(
-        check_spends(&tx, &[n.clone(), own], &at(T)),
+        check_spends(&tx, &[n.clone(), own], &at(T), |c| *c),
         Err(WrongPayee)
     );
 
@@ -381,7 +387,7 @@ fn an_agent_can_only_pay_its_payees() {
     let mut tx = Tx::new(NET, payload, vec![input], vec![rest], amt(FEE), 0);
     tx.sign(&agent).unwrap();
     tx.check(&NET).unwrap();
-    assert_eq!(check_spends(&tx, &[n], &at(T)), Err(WrongPayee));
+    assert_eq!(check_spends(&tx, &[n], &at(T), |c| *c), Err(WrongPayee));
 }
 
 #[test]
@@ -403,7 +409,7 @@ fn a_budget_cannot_be_burned_through_the_fee() {
         let mut tx = Tx::new(NET, Payload::Transfer, vec![input], outs, amt(fee), 0);
         tx.sign(&agent).unwrap();
         tx.check(&NET).unwrap();
-        check_spends(&tx, std::slice::from_ref(&n), &at(T))
+        check_spends(&tx, std::slice::from_ref(&n), &at(T), |c| *c)
     };
     assert_eq!(run(MOST), Ok(()));
     assert_eq!(run(MOST + 1), Err(WrongPayee));
@@ -421,4 +427,119 @@ fn an_expired_budget_goes_back_to_its_owner() {
     assert_eq!(back(&owner, end - 1), Err(TooEarly));
     assert_eq!(back(&owner, end), Ok(()));
     assert_eq!(back(&agent, end), Err(NotSigned));
+}
+
+#[test]
+fn after_a_recovery_only_the_heir_can_spend() {
+    let (old, new, other) = (key(1), key(2), key(3));
+    let (from, to) = (old.commit(), new.commit());
+    let heir = |c: &OwnerCommit| if *c == from { to } else { *c };
+    let run = |n: &Note, u: Unlock, by: &[&KeyPair]| {
+        let tx = spend(
+            &[(n, u)],
+            vec![out(other.commit(), n.value.micro() - FEE)],
+            by,
+        );
+        check_spends(&tx, std::slice::from_ref(n), &at(T), heir)
+    };
+    let mut members = vec![from, other.commit()];
+    members.sort();
+    let shared = Lock::MultiKey {
+        threshold: 2,
+        members: members.clone(),
+    };
+    let cases = [
+        (note(1, from, 5_000, None), Unlock::Key),
+        (
+            note(
+                1,
+                other.commit(),
+                5_000,
+                Some(Lock::Hashlock {
+                    hash: [0; 32],
+                    refund_to: from,
+                    refund_at_ms: T,
+                }),
+            ),
+            Unlock::Refund,
+        ),
+        (
+            note(1, Lock::multi_key_owner(2, &members), 5_000, Some(shared)),
+            Unlock::Key,
+        ),
+    ];
+    for (n, u) in cases {
+        assert!(run(&n, u.clone(), &[&old, &other]).is_err());
+        assert_eq!(run(&n, u, &[&new, &other]), Ok(()));
+    }
+}
+
+#[test]
+fn a_recovery_spends_only_plain_notes_of_its_wallet() {
+    use bhram_core::BackupKeyPair;
+    let (old, new) = (key(1), key(2));
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
+    let plain = note(1, old.commit(), 5_000, None);
+    let input = TxIn {
+        note: plain.id,
+        unlock: Unlock::Key,
+    };
+    let normal = old.public().normal_hash();
+    let mut tx = Tx::recover(
+        NET,
+        normal,
+        &backup,
+        new.commit(),
+        vec![input],
+        amt(5_000 - FEE),
+        amt(FEE),
+        0,
+    )
+    .unwrap();
+    tx.sign(&new).unwrap();
+    tx.check(&NET).unwrap();
+    let run = |n: Note| check_spends(&tx, &[n], &at(T), |c| *c);
+    assert_eq!(run(plain.clone()), Ok(()));
+    let mut foreign = plain.clone();
+    foreign.owner = new.commit();
+    assert_eq!(run(foreign), Err(WrongUnlock));
+    let mut locked = plain.clone();
+    locked.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
+    assert_eq!(run(locked), Err(WrongUnlock));
+    // A wallet that was already recovered has no say any more.
+    let gone = check_spends(&tx, &[plain], &at(T), |_| new.commit());
+    assert_eq!(gone, Err(NotSigned));
+}
+
+#[test]
+fn a_backup_payment_spends_only_plain_notes_of_its_wallet() {
+    use bhram_core::BackupKeyPair;
+    let (old, new) = (key(1), key(2));
+    let backup = BackupKeyPair::from_seed(&[1; 32], KeyRole::Wallet).unwrap();
+    let plain = note(1, old.commit(), 5_000, None);
+    let input = TxIn {
+        note: plain.id,
+        unlock: Unlock::Key,
+    };
+    let tx = Tx::backup_transfer(
+        NET,
+        old.public().normal_hash(),
+        &backup,
+        vec![input],
+        vec![out(new.commit(), 5_000 - FEE)],
+        amt(FEE),
+        0,
+    )
+    .unwrap();
+    tx.check(&NET).unwrap();
+    let run = |n: Note| check_spends(&tx, &[n], &at(T), |c| *c);
+    assert_eq!(run(plain.clone()), Ok(()));
+    let mut foreign = plain.clone();
+    foreign.owner = new.commit();
+    assert_eq!(run(foreign), Err(WrongUnlock));
+    let mut locked = plain.clone();
+    locked.lock = Some(Lock::Timelock { unlock_at_ms: 1 });
+    assert_eq!(run(locked), Err(WrongUnlock));
+    let gone = check_spends(&tx, &[plain], &at(T), |_| new.commit());
+    assert_eq!(gone, Err(NotSigned));
 }

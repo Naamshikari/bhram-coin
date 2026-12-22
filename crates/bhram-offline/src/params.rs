@@ -7,6 +7,15 @@ use bhram_core::params::MICRO_PER_BHRAM;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 
+/// How the limit falls after the time of the full limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decay {
+    /// Halves every so many milliseconds, like a radioactive substance.
+    HalfLife(u64),
+    /// The older rule, kept for the simulator's comparison.
+    Linear,
+}
+
 /// Limits of one class of phone key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TierParams {
@@ -17,15 +26,11 @@ pub struct TierParams {
     /// Part of the bond that is never paid to anybody who claims to be
     /// harmed, as a multiple of the note.
     pub penalty_ratio: u64,
-}
-
-/// How the limit falls after the first full hour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decay {
-    /// Halves every so many milliseconds, like a radioactive substance.
-    HalfLife(u64),
-    /// The older rule, kept for the simulator's comparison.
-    Linear,
+    /// A note is good for its full limit this long ...
+    pub full_ms: u64,
+    /// ... and for nothing from here on. In between it falls by `decay`.
+    pub zero_ms: u64,
+    pub decay: Decay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,11 +38,6 @@ pub struct Params {
     // --- the owner's numbers ---
     pub chip: TierParams,
     pub plain: TierParams,
-    /// A note is good for its full tier limit this long ...
-    pub full_ms: u64,
-    /// ... and for nothing from here on. In between it falls by `decay`.
-    pub zero_ms: u64,
-    pub decay: Decay,
     /// How often a note changes hands before somebody must go online.
     /// With 1, relay lots cannot be made.
     pub max_hops: usize,
@@ -49,7 +49,7 @@ pub struct Params {
     pub wallet_age_ms: u64,
 
     // --- chosen here ---
-    /// After `zero_ms`, time left for the last receiver to get online.
+    /// After a note's life, time left for the last receiver to get online.
     /// Same length as the freshness rule: whoever was allowed to accept
     /// the note must be online again by then anyway.
     pub claim_grace_ms: u64,
@@ -67,17 +67,21 @@ impl Params {
             limit: 100 * MICRO_PER_BHRAM,
             bond_ratio: 3,
             penalty_ratio: 2,
+            full_ms: HOUR,
+            zero_ms: 6 * HOUR,
+            // Proposal: with 30 minutes a cheat who reaches more than 7
+            // people an hour gains nothing by smaller notes that live
+            // longer.
+            decay: Decay::HalfLife(30 * MINUTE),
         },
         plain: TierParams {
             limit: 25 * MICRO_PER_BHRAM,
             bond_ratio: 5,
             penalty_ratio: 4,
+            full_ms: 30 * MINUTE,
+            zero_ms: 30 * MINUTE,
+            decay: Decay::HalfLife(30 * MINUTE),
         },
-        full_ms: HOUR,
-        zero_ms: 6 * HOUR,
-        // Proposal: with 30 minutes a cheat who reaches more than 7
-        // people an hour gains nothing by smaller notes that live longer.
-        decay: Decay::HalfLife(30 * MINUTE),
         max_hops: 1,
         settle_ms: 6 * HOUR,
         fresh_ms: 24 * HOUR,
@@ -94,39 +98,43 @@ impl Params {
             crate::Tier::Plain => &self.plain,
         }
     }
-    /// Most a note may be worth at `age_ms`.
-    pub fn age_limit(&self, limit: u64, age_ms: u64) -> u64 {
-        if age_ms <= self.full_ms {
-            return limit;
-        }
-        if age_ms >= self.zero_ms {
+    /// Most a note of this tier may be worth at `age_ms`.
+    pub fn age_limit(&self, tier: crate::Tier, age_ms: u64) -> u64 {
+        let t = self.tier(tier);
+        if age_ms >= t.zero_ms {
             return 0;
         }
-        match self.decay {
-            Decay::HalfLife(half) => halve(limit, age_ms.saturating_sub(self.full_ms), half),
+        if age_ms <= t.full_ms {
+            return t.limit;
+        }
+        match t.decay {
+            Decay::HalfLife(half) => halve(t.limit, age_ms.saturating_sub(t.full_ms), half),
             Decay::Linear => {
-                let left = u128::from(self.zero_ms.saturating_sub(age_ms));
-                let span = u128::from(self.zero_ms.saturating_sub(self.full_ms).max(1));
-                u64::try_from(u128::from(limit) * left / span).unwrap_or(0)
+                let left = u128::from(t.zero_ms.saturating_sub(age_ms));
+                let span = u128::from(t.zero_ms.saturating_sub(t.full_ms).max(1));
+                u64::try_from(u128::from(t.limit) * left / span).unwrap_or(0)
             }
         }
     }
     /// Last moment a claim on an undisputed note is taken.
-    pub fn deadline(&self, issued_ms: u64) -> u64 {
+    pub fn deadline(&self, tier: crate::Tier, issued_ms: u64) -> u64 {
         issued_ms
-            .saturating_add(self.zero_ms)
+            .saturating_add(self.tier(tier).zero_ms)
             .saturating_add(self.claim_grace_ms)
     }
-    /// When the bond of a note is free again.
-    pub fn release(&self, issued_ms: u64, relay: bool) -> u64 {
+    /// When the bond of a lot is free again.
+    pub fn release(&self, tier: crate::Tier, issued_ms: u64, relay: bool) -> u64 {
         // A relay lot can be used at the end of its own life for a note
-        // issued just then, so it stays a life longer.
+        // issued just then, so it stays that note's life longer.
         let extra = if relay {
-            self.zero_ms.saturating_add(2 * CLOCK_TOLERANCE_MS)
+            self.chip
+                .zero_ms
+                .max(self.plain.zero_ms)
+                .saturating_add(2 * CLOCK_TOLERANCE_MS)
         } else {
             0
         };
-        self.deadline(issued_ms)
+        self.deadline(tier, issued_ms)
             .saturating_add(self.settle_ms)
             .saturating_add(extra)
     }

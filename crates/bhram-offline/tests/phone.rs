@@ -493,6 +493,14 @@ fn flags_travel_are_checked_and_stay_small() {
     f.lot = proven(&s.relay);
     assert!(three.learn(&GENESIS, &TrustAll, f).is_err());
     assert_eq!(three.full_len(), 0);
+    // A restart: everything is still there, and still goes on to others.
+    let kept = two.to_bytes();
+    let mut two = FlagStore::from_bytes(&kept).unwrap();
+    assert_eq!(two.to_bytes(), kept);
+    assert_eq!(two.offer(), one.offer());
+    assert!(two.is_flagged(&s.a.owner) && two.is_flagged(&s.a.id()));
+    assert_eq!(two.missing_from(&[]).len(), 1);
+    assert!(FlagStore::from_bytes(&kept[..kept.len() - 1]).is_err());
     // Once the chain knows, the full proof is dropped, the name stays.
     two.sync([s.a.owner]).unwrap();
     assert_eq!(two.full_len(), 0);
@@ -533,6 +541,8 @@ fn flag_store_is_bounded() {
         "the name outlives the proof"
     );
     assert!(store.missing_from(&[]).len() <= proof::MAX_PER_MEETING);
+    let again = FlagStore::from_bytes(&store.to_bytes()).unwrap();
+    assert_eq!(again.offer(), store.offer());
 }
 
 #[test]
@@ -714,18 +724,25 @@ fn chains_are_bounded_and_every_link_is_checked() {
 fn the_limit_halves_and_ends_at_zero() {
     let p = Params::V1;
     let full = bhr(100).micro();
-    let at = |m: u64| p.age_limit(full, m * 60_000);
+    let at = |m: u64| p.age_limit(Tier::Chip, m * 60_000);
     assert_eq!((at(0), at(60)), (full, full));
     for n in 1..10 {
         assert_eq!(at(60 + 30 * n), full >> n, "{n} half-lives");
     }
-    assert!(p.age_limit(full, 6 * HOUR - 1) > 0);
+    assert!(p.age_limit(Tier::Chip, 6 * HOUR - 1) > 0);
     assert_eq!(at(360), 0);
-    assert_eq!(p.age_limit(full, u64::MAX), 0);
+    assert_eq!(p.age_limit(Tier::Chip, u64::MAX), 0);
+    // Without a chip: 25 for half an hour, then nothing.
+    let plain = |ms: u64| p.age_limit(Tier::Plain, ms);
+    assert_eq!(
+        (plain(0), plain(1_799_999)),
+        (bhr(25).micro(), bhr(25).micro())
+    );
+    assert_eq!((plain(1_800_000), plain(HOUR)), (0, 0));
     // Never rises, and is the real curve to within one part in 10,000.
     let mut last = full;
     for ms in (HOUR..6 * HOUR).step_by(1_009) {
-        let got = p.age_limit(full, ms);
+        let got = p.age_limit(Tier::Chip, ms);
         assert!(got <= last);
         last = got;
         let real = full as f64 * 0.5f64.powf((ms - HOUR) as f64 / 1_800_000.0);
@@ -782,4 +799,46 @@ fn one_hop_is_all() {
         .unwrap();
     w.wait(7 * HOUR);
     assert_eq!(w.balance(&b.owner), bhr(100).micro());
+}
+
+/// Phones sign with the stronger wallet keys, never with validator keys.
+#[test]
+fn a_validator_key_cannot_pay() {
+    use bhram_core::keys::{KeyPair, KeyRole};
+    let s = scene();
+    let v = Phone {
+        owner: s.a.owner,
+        key: KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap(),
+        chip: None,
+    };
+    let lot = Lot {
+        device: v.id(),
+        chip: None,
+        tier: Tier::Plain,
+        value: bhr(25),
+        ..s.note.clone()
+    };
+    let hop = raw(
+        &v,
+        &chain_of(&lot, &[], &[]),
+        &lot,
+        &lot,
+        1,
+        &invitation(&s.b, 1, s.now),
+        s.now,
+    );
+    println!(
+        "one signed hop is {} bytes with a validator key",
+        hop.to_bytes().len()
+    );
+    assert!(verify_chain(&P, &GENESIS, &lot, &[hop], |_| None).is_err());
+    let good = steal_from(
+        &s,
+        &chain_of(&s.note, &[], &[]),
+        &invitation(&s.b, 1, s.now),
+    );
+    println!(
+        "one signed hop is {} bytes with a wallet key and a P-256 chip",
+        good.to_bytes().len()
+    );
 }

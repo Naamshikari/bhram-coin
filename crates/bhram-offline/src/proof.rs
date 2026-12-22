@@ -13,6 +13,7 @@
 
 use crate::error::{ensure, Error, Result};
 use crate::types::*;
+use bhram_core::encoding::put_length;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -66,14 +67,7 @@ impl CopyProof {
     }
     /// The bonds named in the two hops.
     pub fn lots(&self) -> Vec<Hash32> {
-        let mut lots: Vec<Hash32> = self
-            .hops()
-            .iter()
-            .filter_map(|s| match &s.hop.to {
-                Target::Pay { lot, .. } => Some(*lot),
-                Target::Redeem { .. } => None,
-            })
-            .collect();
+        let mut lots: Vec<Hash32> = self.hops().iter().filter_map(|s| s.hop.to.lot()).collect();
         lots.dedup();
         lots
     }
@@ -254,5 +248,58 @@ impl FlagStore {
     }
     pub fn full_len(&self) -> usize {
         self.full.len()
+    }
+}
+/// For the phone's own storage. What is read back is not checked again,
+/// so never decode a store somebody else sent; single flags from others
+/// go through [`FlagStore::learn`].
+impl Encode for FlagStore {
+    fn encode(&self, o: &mut Vec<u8>) {
+        put_length(o, self.chain.len());
+        for w in &self.chain {
+            w.encode(o);
+        }
+        put_length(o, self.order.len());
+        for (owner, device) in &self.order {
+            owner.encode(o);
+            device.encode(o);
+        }
+        put_length(o, self.full_order.len());
+        for id in &self.full_order {
+            if let Some((flag, _)) = self.full.get(id) {
+                flag.encode(o);
+            }
+        }
+    }
+}
+impl Decode for FlagStore {
+    const MAX_BYTES: usize = 12 + MAX_CHAIN_NAMES * 32 + MAX_GOSSIP_NAMES * 64 + MAX_FLAG_BYTES;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        let bad = CoreError::Invalid("flag store");
+        let mut s = Self::default();
+        for _ in 0..r.length(MAX_CHAIN_NAMES, "flagged names")? {
+            let name: OwnerCommit = Decode::decode(r)?;
+            if s.chain.last().is_some_and(|l| *l >= name) {
+                return Err(bad);
+            }
+            s.chain.insert(name);
+        }
+        for _ in 0..r.length(MAX_GOSSIP_NAMES, "flagged names")? {
+            let pair: (OwnerCommit, OwnerCommit) = (Decode::decode(r)?, Decode::decode(r)?);
+            s.names.extend([pair.0, pair.1]);
+            s.order.push_back(pair);
+        }
+        for _ in 0..r.length(MAX_FULL_FLAGS, "flags")? {
+            let before = r.remaining();
+            let flag = Flag::decode(r)?;
+            let size = before.saturating_sub(r.remaining());
+            s.bytes = s.bytes.saturating_add(size);
+            let id = flag.id();
+            if s.bytes > MAX_FLAG_BYTES || s.full.insert(id, (flag, size)).is_some() {
+                return Err(bad);
+            }
+            s.full_order.push_back(id);
+        }
+        Ok(s)
     }
 }

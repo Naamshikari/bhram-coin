@@ -4,7 +4,7 @@ use crate::error::{ensure, Error, Result};
 use crate::params::*;
 use bhram_core::encoding::{put_bytes, put_list, put_option};
 use bhram_core::hash::tagged_hash;
-use bhram_core::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose, ML_PUB, ML_SIG};
+use bhram_core::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose, ML65_PUB, ML65_SIG};
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
 use ml_dsa::MlDsa65;
 use p256::ecdsa::signature::Verifier;
@@ -52,7 +52,7 @@ two_way!(LotKind, Note, Relay, "lot kind");
 /// Public key of a security chip.
 ///
 /// The chip's signature is always an extra one: every hop carries the
-/// holder's Ed25519 and ML-DSA-65 signatures as well. If P-256 falls to a
+/// holder's Ed25519 and ML-DSA-87 signatures as well. If P-256 falls to a
 /// quantum computer, its chips no longer show that a payment came from
 /// that one phone, so the chip limits lose their reason; but nobody can
 /// make a payment, a claim or a copy proof in another person's name.
@@ -62,7 +62,7 @@ pub enum ChipKey {
     P256([u8; 33]),
     /// Post-quantum, preferred where the platform has it (Secure Enclave
     /// from iOS 26). Boxed for size.
-    MlDsa65(Box<[u8; ML_PUB]>),
+    MlDsa65(Box<[u8; ML65_PUB]>),
 }
 const BAD_SIG: Error = Error::Core(CoreError::BadSignature);
 impl ChipKey {
@@ -112,7 +112,7 @@ impl Encode for ChipKey {
     }
 }
 impl Decode for ChipKey {
-    const MAX_BYTES: usize = 1 + ML_PUB;
+    const MAX_BYTES: usize = 1 + ML65_PUB;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         match r.u8()? {
             0 => Self::from_sec1(&r.array::<33>()?).ok_or(CoreError::BadPublicKey),
@@ -126,7 +126,7 @@ impl Decode for ChipKey {
 pub enum ChipSig {
     /// `r || s`. Phones hand out DER; the app converts.
     P256([u8; 64]),
-    MlDsa65(Box<[u8; ML_SIG]>),
+    MlDsa65(Box<[u8; ML65_SIG]>),
 }
 impl Encode for ChipSig {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -143,7 +143,7 @@ impl Encode for ChipSig {
     }
 }
 impl Decode for ChipSig {
-    const MAX_BYTES: usize = 1 + ML_SIG;
+    const MAX_BYTES: usize = 1 + ML65_SIG;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         match r.u8()? {
             0 => r.array().map(Self::P256),
@@ -246,6 +246,13 @@ impl Target {
         match self {
             Self::Pay { receiver, .. } => *receiver,
             Self::Redeem { .. } => OwnerCommit(tagged_hash("offline/the-chain", &[])),
+        }
+    }
+    /// The bond that answers for this hop.
+    pub fn lot(&self) -> Option<Hash32> {
+        match self {
+            Self::Pay { lot, .. } => Some(*lot),
+            Self::Redeem { .. } => None,
         }
     }
 }
@@ -356,6 +363,7 @@ impl SignedHop {
     /// Both signatures, and the chip's if the signer has one.
     pub fn verify(&self, genesis: &GenesisHash, chip: Option<&ChipKey>) -> Result<Hash32> {
         let digest = self.hop.digest(genesis);
+        check_wallet_keys(&self.keys)?;
         self.keys
             .verify(SigPurpose::Offline, &digest.0, &self.sig)?;
         match (chip, &self.chip) {
@@ -377,7 +385,7 @@ impl Encode for SignedHop {
 }
 impl Decode for SignedHop {
     const MAX_BYTES: usize =
-        Hop::MAX_BYTES + PublicKeys::MAX_BYTES + HybridSig::BYTES + 1 + ChipSig::MAX_BYTES;
+        Hop::MAX_BYTES + PublicKeys::MAX_BYTES + HybridSig::MAX_BYTES + 1 + ChipSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         Ok(Self {
             hop: Decode::decode(r)?,
@@ -443,6 +451,12 @@ impl Decode for HeldNote {
             relays: r.list(MAX_HOPS, "relay lots")?,
         })
     }
+}
+
+/// Phones sign with wallet keys, which are the stronger kind. Money sent
+/// to a validator key could not be spent.
+pub(crate) fn check_wallet_keys(keys: &PublicKeys) -> Result<()> {
+    ensure(keys.role() == KeyRole::Wallet, "not a wallet key")
 }
 
 /// Answers whether a lot is final on chain, without internet.

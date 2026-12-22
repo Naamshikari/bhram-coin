@@ -77,7 +77,7 @@ fn history(seed: u64, blocks: usize) -> Chain {
                     let b = bonded[r.below(bonded.len() as u64) as usize];
                     let Some(o) = owner(b.owner) else { continue };
                     if r.below(3) == 0 {
-                        let new = key(8, r.below(200) as u8);
+                        let new = key(8, r.below(20) as u8);
                         if !c.signers.iter().any(|k| k.commit() == new.commit()) {
                             c.signers.push(new.clone());
                         }
@@ -86,7 +86,7 @@ fn history(seed: u64, blocks: usize) -> Chain {
                             Payload::RotateKey {
                                 validator: b.key,
                                 new_validator: new.commit(),
-                                lottery_key: new.lottery_key(),
+                                chain: c.chain_for(&new),
                             },
                             &[],
                             &[&new],
@@ -140,7 +140,7 @@ fn random_histories_conserve_money_and_replay_to_the_same_root() {
         for (b, _) in &c.blocks {
             // Through bytes, as another node would get it.
             let b = Block::from_bytes(&b.to_bytes()).unwrap();
-            let r = again.apply_block(&b).unwrap();
+            let r = again.apply_block(&b, Parent::Proven).unwrap();
             assert_eq!(r.state_root, b.header.state_root, "seed {seed}");
             b.txs
                 .iter()
@@ -172,7 +172,7 @@ fn snapshots_restore_exactly_and_forged_ones_do_not() {
     assert_eq!(l.state_root(), c.ledger.state_root());
     assert_eq!(l.tip(), c.ledger.tip());
     let (next, _) = c.build(HEARTBEAT_MS, &[]);
-    l.apply_block(&next.unwrap()).unwrap();
+    l.apply_block(&next.unwrap(), Parent::Proven).unwrap();
     let mut r = Rng(1);
     for _ in 0..400 {
         let mut bad = bytes.clone();
@@ -207,7 +207,7 @@ fn no_byte_of_a_transaction_can_change() {
     let id = Hash32(stake.hash().0);
     let mut txs = vec![
         c.faucet(&key(3, 9), bhram(3)),
-        c.pay(&a, &v, 77),
+        c.pay(&a, &key(3, 5), 77),
         c.bond(&a, &v, bhram(1000)),
         stake.clone(),
         c.double(&key(1, 0), 1),
@@ -256,7 +256,7 @@ fn no_byte_of_a_block_can_change() {
             assert!(x.hash() != id, "byte {i}: same id, other content");
             // Only the proposer's name and the time are free choices;
             // the seats check those, and the id covers them.
-            if let Ok((l, _)) = c.ledger.after_block(&x) {
+            if let Ok((l, _)) = c.ledger.after_block(&x, Parent::Signed(c.sigs().as_ref())) {
                 assert_ne!(l.tip(), id);
             }
         }

@@ -12,13 +12,15 @@ extern crate alloc;
 
 pub mod address;
 pub mod amount;
+pub mod backup;
 pub mod block;
+pub mod canary;
+pub mod chain;
 pub mod encoding;
 pub mod error;
 pub mod hash;
 pub mod keys;
 pub mod lock;
-pub mod lottery;
 pub mod merkle;
 pub mod mnemonic;
 pub mod params;
@@ -26,14 +28,18 @@ pub mod tx;
 
 pub use address::Address;
 pub use amount::Amount;
-pub use block::{Block, BlockHeader, Commit, CommitSig, Vote, VoteKind};
+pub use backup::{BackupKeyPair, BackupPublic, BackupSig};
+pub use block::{
+    Block, BlockHeader, Commit, CommitSig, CommitSigs, OutsideValue, ParentCommit, Vote, VoteKind,
+};
+pub use canary::{Canary, CanaryClaim, CanaryScheme};
+pub use chain::{ChainPoint, ChainSecret, LeaderChain};
 pub use encoding::{Decode, Encode, Reader};
 pub use error::{CoreError, Result};
 pub use hash::{BlockHash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
 pub use keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose};
 pub use lock::{Allowance, Lock, Unlock};
-pub use lottery::{LotteryKey, LotteryProof};
-pub use merkle::BodyProof;
+pub use merkle::{BodyProof, TxProof};
 pub use mnemonic::Mnemonic;
 pub use params::NETWORK_ID;
-pub use tx::{Note, Payload, Signer, Tx, TxIn, TxKind, TxOut};
+pub use tx::{BackupAuth, Note, Payload, Recovery, Signer, Tx, TxIn, TxKind, TxOut};

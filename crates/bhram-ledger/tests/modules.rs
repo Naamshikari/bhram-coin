@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Result};
+use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Parent, Result};
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -270,14 +270,14 @@ fn a_faulty_module_cannot_create_a_coin() {
         .unwrap()
         .members()[0]
         .id;
-    let last = c.blocks.last().map(|b| b.1.clone());
     assert!(c
         .ledger
         .build_block(
             c.ledger.time_ms() + MIN_BLOCK_MS,
             p,
-            c.lottery(&p),
-            last,
+            c.reveal(&p),
+            None,
+            c.parent(),
             &[good]
         )
         .is_err());
@@ -287,7 +287,10 @@ fn a_faulty_module_cannot_create_a_coin() {
     v.fault.store(FORGET, Ordering::Relaxed);
     let tx = deposit(&c, &a, 1_000_000);
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
-    let (after, _) = c.ledger.after_block(&b.unwrap()).unwrap();
+    let (after, _) = c
+        .ledger
+        .after_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
+        .unwrap();
     assert!(matches!(after.audit(), Err(Error::Supply(_))));
 }
 

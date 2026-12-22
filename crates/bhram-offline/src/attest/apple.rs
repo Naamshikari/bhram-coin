@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 /// "Apple App Attestation Root CA", from Apple's certificate authority
 /// page. SHA-256 of its public key.
-const ROOT_PEM: &str = include_str!("roots/apple-app-attestation-root.pem");
+const ROOT_PEM: &str = include_str!("roots/apple-app-attestation-root.crt");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleApp {

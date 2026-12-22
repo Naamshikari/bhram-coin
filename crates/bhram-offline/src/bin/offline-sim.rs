@@ -200,25 +200,64 @@ fn town(shops: usize, visits_per_hour: u64, meetings_per_hour: u64, seed: u64) -
     k
 }
 
-/// Best a thief can do who reaches `rate` people an hour, over all note
-/// sizes: a smaller note may be passed for longer. Returns the gain, the
-/// note and the number of victims.
-fn best(p: &Params, tier: Tier, rate: u64) -> (i128, u64, u64) {
+/// Best a thief can do who gets `rate` copies accepted an hour until
+/// everybody he meets has the flag, `delay` minutes after the start, over
+/// all note sizes: a smaller note may be passed for longer. Returns the
+/// gain, the note and the number of victims.
+fn best(p: &Params, tier: Tier, rate: u64, delay: u64, names: bool) -> (i128, u64, u64) {
     let limit = p.tier(tier).limit;
     let mut out = (i128::MIN, 0, 0);
     for value in (p.min_note..=limit).step_by(MICRO_PER_BHRAM as usize) {
-        // Last minute in which the note may still be given.
-        let minutes = (0..=p.zero_ms / 60_000)
-            .take_while(|m| p.age_limit(limit, m * 60_000) >= value)
-            .count()
-            .saturating_sub(1) as u64;
-        let k = rate * minutes / 60;
-        let g = formula(p, tier, value, k, None).gang;
+        // Minutes in which the note may still be given.
+        let minutes = (1..=p.tier(tier).zero_ms / 60_000)
+            .take_while(|m| p.age_limit(tier, m * 60_000 - 1) >= value)
+            .count() as u64;
+        let k = rate * minutes.min(delay) / 60;
+        let own = if names { None } else { Some(0) };
+        let g = if k == 0 {
+            // Nobody took it; he claims it back himself.
+            0
+        } else {
+            formula(p, tier, value, k, own).gang
+        };
         if g > out.0 {
             out = (g, value / MICRO_PER_BHRAM, k);
         }
     }
     out
+}
+
+fn where_it_pays(p: &Params) {
+    const RATES: [u64; 9] = [1, 2, 4, 6, 10, 15, 20, 60, 300];
+    println!("\nWHERE CHEATING PAYS: best gain of one note, the gang also asks for compensation");
+    println!(
+        "rate = accepted copies an hour, from one thief or a whole gang; flag = minutes until"
+    );
+    println!("the next victims refuse him. 0 = best is not to cheat.");
+    for tier in [Tier::Chip, Tier::Plain] {
+        let life = p.tier(tier).zero_ms / 60_000;
+        println!("\n  {tier:?}, note lives {life} minutes");
+        println!("  rate | flag 5 |     10 |     15 |     30 |     60 |    120 |  never");
+        for r in RATES {
+            let mut line = format!("  {r:>4}");
+            for d in [5u64, 10, 15, 30, 60, 120, 100_000] {
+                line += &format!(" | {:>6}", show(best(p, tier, r, d, true).0.max(0)));
+            }
+            println!("{line}");
+        }
+        let first = |names| {
+            (1..2_000)
+                .find(|r| best(p, tier, *r, 100_000, names).0 > 0)
+                .unwrap_or(0)
+        };
+        println!(
+            "  with no flag at all it pays from {} an hour (without own names from {})",
+            first(true),
+            first(false)
+        );
+        let k = p.tier(tier).penalty_ratio + 1;
+        println!("  flag must arrive before victim {k}: at 10 an hour within {} minutes, at 60 within {}", k * 6, k);
+    }
 }
 
 fn half_life(p: &Params) {
@@ -229,8 +268,8 @@ fn half_life(p: &Params) {
         let mut line = format!("{r:>4}");
         for d in [None, Some(60), Some(45), Some(30), Some(15)] {
             let mut q = *p;
-            q.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
-            let (g, v, k) = best(&q, Tier::Chip, r);
+            q.chip.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
+            let (g, v, k) = best(&q, Tier::Chip, r, 100_000, true);
             line += &format!(" | {:>8} ({v:>3}, {k:>4})", show(g));
         }
         println!("{line}");
@@ -244,12 +283,12 @@ fn half_life(p: &Params) {
         ("15 min", Some(15)),
     ] {
         let mut q = *p;
-        q.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
+        q.chip.decay = d.map_or(Decay::Linear, |m| Decay::HalfLife(m * 60_000));
         let t: Vec<String> = [100u64, 50, 25, 10]
             .iter()
             .map(|v| {
                 let m = (0..360)
-                    .take_while(|m| q.age_limit(q.chip.limit, m * 60_000) >= v * MICRO_PER_BHRAM)
+                    .take_while(|m| q.age_limit(Tier::Chip, m * 60_000) >= v * MICRO_PER_BHRAM)
                     .last()
                     .unwrap_or(0);
                 format!("{}:{:02}", m / 60, m % 60)
@@ -270,9 +309,10 @@ fn main() {
         let (alone, names) = (first_profit(&p, tier, false), first_profit(&p, tier, true));
         let o = formula(&p, tier, v, names, None);
         println!(
-            "  {tier:?}: {names} real victims in one hour, gain {} BHRAM, {} BHRAM put up for 36 h.\n        Without own names it takes {alone} victims.",
+            "  {tier:?}: {names} real victims, gain {} BHRAM, {} BHRAM put up for {} h.\n        Without own names it takes {alone} victims.",
             show(o.gang),
             (1 + p.tier(tier).bond_ratio) * v / MICRO_PER_BHRAM,
+            p.release(tier, 0, false) as f64 / HOUR as f64,
         );
     }
     println!("  The gain grows by one note per further victim, without end, and by the");
@@ -314,6 +354,7 @@ fn main() {
         show(formula(&p, Tier::Chip, p.chip.limit, 3, Some(0)).victims_lost)
     );
 
+    where_it_pays(&p);
     half_life(&p);
 
     println!("\nCLOSED AREA, 300 shops, thief visits 60 an hour, 1 hour, mean of 200 runs");
@@ -336,7 +377,9 @@ fn main() {
         );
     }
     println!("  25 does not move the break-even; it makes every victim's loss and the gain per");
-    println!("  victim four times smaller, and an honest user locks 125 instead of 500 for 36 h.");
+    println!(
+        "  victim four times smaller, and an honest user locks 125 instead of 500 for 30.5 h."
+    );
 
     println!("\nWHAT WOULD CLOSE IT (proposals, not applied)");
     let mut strict = p;
