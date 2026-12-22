@@ -861,6 +861,9 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             // Two per round are enough to prove cheating.
             || self.proposals_seen.iter().filter(|(r, _)| *r == round).count() >= 2
             || v.block != Some(id)
+            // Decoding refuses such a block too; a caller that skips it
+            // must not get a block into the log that cannot be read back.
+            || block.check_shape().is_err()
             || !self.genuine(&Msg::Proposal(v.clone(), block.clone()))
         {
             return Ok(());
@@ -1383,7 +1386,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             match self.read_record(rec) {
                 Some(Some(i)) => inputs.push(i),
                 Some(None) => {}
-                None => return Err(Fatal::Storage("unreadable log record".into())),
+                None => {
+                    return Err(Fatal::Storage(format!(
+                        "unreadable log record: kind {:?}, {} bytes",
+                        rec.first(),
+                        rec.len()
+                    )))
+                }
             }
         }
         if let Some(c) = &mut self.core {

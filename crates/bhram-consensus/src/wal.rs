@@ -275,7 +275,9 @@ mod tests {
         let mut records = Vec::new();
         let mut ends = vec![w.store.0.len()];
         for i in 0..n {
-            let p = vec![i as u8; 1 + i * 3];
+            // Not 0 or 255: the garbage below must not complete a cut
+            // record into the true one.
+            let p = vec![i as u8 + 1; 1 + i * 3];
             w.append(&p).unwrap();
             records.push(p);
             ends.push(w.store.0.len());

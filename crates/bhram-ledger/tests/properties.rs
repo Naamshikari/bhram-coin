@@ -141,7 +141,9 @@ fn random_histories_conserve_money_and_replay_to_the_same_root() {
             let b = Block::from_bytes(&b.to_bytes()).unwrap();
             let r = again.apply_block(&b).unwrap();
             assert_eq!(r.state_root, b.header.state_root, "seed {seed}");
-            b.txs.iter().for_each(|t| kinds[t.kind() as usize] += 1);
+            b.txs
+                .iter()
+                .for_each(|t| kinds[t.kind().number() as usize] += 1);
         }
         assert_eq!(again.state_root(), c.ledger.state_root());
         assert_eq!(again.snapshot(), c.ledger.snapshot());
