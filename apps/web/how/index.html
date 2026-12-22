@@ -1,65 +1,73 @@
 <!doctype html>
 <html lang="en">
 <head>
-<!--part:head title="How BHRAM works" about="Notes, blocks, votes, bonds and supply, explained without jargon."-->
+<!--part:head title="How BHRAM works" about="Notes, folded proofs, votes, private payments, cash without internet and the supply, explained without jargon."-->
 </head>
 <body>
 <!--part:header-->
 <main id="main" class="doc">
-  <header class="page"><h1>How it works</h1><p class="lede">One program, run by anyone who wants to. All copies talk to each other and all of them keep the same record.</p></header>
-
+  <header class="page"><h1>How it works</h1><p class="lede">One program, run by anyone who wants to. The copies talk to each other, check each other and agree on one thing: which notes have been spent.</p></header>
   <section class="band"><h2>Chronofold and BHRAM</h2><div class="prose">
     <p>Chronofold is the technology. BHRAM is the coin that runs on it. The letters stand for Bearer <span class="nb">Hash-proven</span> Recursive Autonomous Matter.</p>
-    <p>The idea is that money should follow the rules a solid thing follows. It does not come from nothing, it is not in two places, and what has happened to it stays happened. Each note is meant to carry the proof of its own past, folded small, so that checking a note does not mean reading everything that came before.</p>
-    <p>The three rules work today. The folding does not yet: every node still keeps and checks the whole history.</p>
+    <p>The idea is that money should follow the rules a solid thing follows. It does not come from nothing, it is not in two places, and what has happened to it stays happened.</p>
   </div></section>
-
   <section class="band"><h2>Your coins are notes</h2><div class="prose">
-    <p>A balance here is a set of notes, like the notes in a purse. Each note has a value and names the keys that may spend it. When you pay, your wallet hands in one or more notes and the network writes new ones: one for the other person, one with your change.</p>
-    <p>A note can be spent once. Every node remembers which notes are gone, so a copy is worthless.</p>
-    <p>Your keys come from 24 words. The words are made on your own device. Whoever has them has the coins, and nobody can give them back to you if they are lost.</p>
+    <p>A balance here is a set of notes, like the notes in a purse. Each has a value and names the keys that may spend it. When you pay, your wallet hands in one or more notes and the network writes new ones: one for the other person, one with your change.</p>
+    <p>Each note carries the proof of its own past, folded small. Whoever receives it checks that proof. Nobody has to read everything that came before.</p>
+    <p>Your keys come from 24 words, made on your own device. Whoever has them has the coins, and nobody can give them back to you if they are lost.</p>
   </div></section>
-
+  <section class="band"><h2>Two signatures and a spare</h2><div class="prose">
+    <p>Every payment is signed twice: with Ed25519, which has been in use for years, and with ML-DSA-87, which is built to withstand quantum computers. Both must be right.</p>
+    <p>A third key, SLH-DSA, rests on hashing alone and waits in reserve. With it you can move a wallet to new keys. That takes seven days, your wallet shows it in red, and during that time you can cancel.</p>
+  </div></section>
   <section class="band"><h2>Blocks and votes</h2><div class="prose">
-    <p>Payments are collected into blocks. A group of validators votes on each block, and a block counts once more than two thirds of the votes are in. With seven equal validators that is five. There is no waiting for confirmations: a block with enough votes is final.</p>
+    <p>Payments are collected into blocks. Validators vote on each block, and it counts once more than two thirds of the votes are in. With seven equal validators that is five. A block with enough votes is final. There is nothing to wait for afterwards.</p>
     <p>If too few validators can be reached, the network stops making blocks instead of guessing. It continues when they are back.</p>
-    <p>There can be 1 to 100 validators. Anyone can become one by locking a bond. The set changes only at fixed points, called epochs.</p>
+    <p>Anyone can become a validator by locking a bond. Up to 100, all of them vote. Above that, a draw weighted by stake picks 100 every day.</p>
   </div></section>
-
   <section class="band"><h2>Cheating costs the bond</h2><div class="prose">
-    <p>A validator that signs two different blocks for the same place leaves proof behind. Any node can submit that proof, and the validator loses its bond.</p>
+    <p>A validator that signs two different blocks for the same place leaves proof behind. Any node can hand in that proof, and the validator loses its bond.</p>
     <p>Ordinary balances are never touched. There is no way to take coins from someone who is not a validator.</p>
   </div></section>
-
-  <section class="band"><h2>Where new coins come from</h2><div class="prose">
-    <p>The limit is 369,000,000 coins. Each year 3.69% of the coins that do not exist yet may be created. As the rest shrinks, so does the amount.</p>
-    <p>Of each epoch's coins, 80% goes to validators for the votes they signed. 20% goes to people who stake and whose node answers a small test about the stored history once per epoch.</p>
-    <p>While there are fewer than seven validators, only part of that is paid out: one seventh for each validator, so three validators earn three sevenths. The rest is not created. This keeps a small early group from earning everything.</p>
+  <section class="band"><h2>Private payments</h2><div class="prose">
+    <p>You move coins into the shielded pool and pay from there. Each payment carries a STARK proof that it is right, without showing who paid whom or how much.</p>
+    <p>Moving in and out stays public, so everyone can check that the pool never holds more than was put in. Two proof checkers, written separately, must both agree. If they ever disagree, only the pool stops, and everything else runs on.</p>
   </div></section>
-
-  <section class="band"><h2>Notes with a condition</h2><div class="prose">
-    <p>A note can carry one of four simple rules. The network checks the rule, not a person.</p>
-    <dl class="states wide">
-      <div><dt>Not before a date</dt><dd>The note can be spent only after the time you set.</dd></div>
-      <div><dt>With a secret</dt><dd>The receiver needs a secret to take it. If the time runs out, it goes back to you.</dd></div>
-      <div><dt>Several keys</dt><dd>For example two of three people must sign.</dd></div>
-      <div><dt>An allowance</dt><dd>Up to a set amount per period. What is left stays locked under the same rule.</dd></div>
-    </dl>
-  </div></section>
-
-  <section class="band last"><h2>Being built now</h2><div>
-    <p class="big">These parts are decided and being built. Unless it says otherwise, they do not work yet and the network refuses them.</p>
+  <section class="band" id="offline"><h2>Without internet</h2><div>
+    <p class="big">Two phones pay each other directly. A copy cannot be made impossible without a network, so it is made to cost more than it brings.</p>
     <dl class="facts gap">
-      <div><dt>Folded proofs</dt><dd>Many proofs become one, and that one can be folded again with the next. A node could then check a note without the whole history behind it.</dd></div>
-      <div><dt>Private payments</dt><dd>You move coins into a shared pool. Payments inside it carry a STARK proof that they are right, without showing who paid whom or how much. Moving in and out stays public, so everyone can check that the pool never holds more than was put in.</dd></div>
-      <div><dt>Budgets for software agents</dt><dd>Give a program its own limit per hour or day. The network refuses anything above it, whatever the program does. This part works: it is the allowance above. Ready-made tools for agents are still missing.</dd></div>
-      <div><dt>Payments without internet</dt><dd>Two phones pay each other directly. Without a network a copy cannot be ruled out, so the payer locks a bond first and loses it if a copy turns up. A note can change hands once this way; then it has to go online. Small amounts, and final only after one side has been online.</dd></div>
-      <div><dt>Zones</dt><dd>Smaller networks tied to the main one and protected by its stake. A zone can never create more coins than it has locked on the main network.</dd></div>
-      <div><dt>More than 100 validators</dt><dd>Up to 100, all of them vote. Above that, a lottery weighted by stake draws 100 every day, and two thirds of the drawn votes must agree.</dd></div>
-      <div><dt>Hiding your internet address</dt><dd>The apps will pass payments through other nodes first, and can use Tor or Nym if you choose. A web page cannot do this.</dd></div>
+      <div><dt>First, a bond</dt><dd>While online, the payer locks three times the note, or five times on a device without a security chip.</dd></div>
+      <div><dt>Then, close together</dt><dd>The payment travels by touch, Bluetooth, Wi-Fi or a code on the screen. Phones with ultra-wideband radio also time the signal to measure how far apart they are.</dd></div>
+      <div><dt>One hop</dt><dd>The note changes hands once this way. After that it goes online before it moves again.</dd></div>
+      <div><dt>It ages</dt><dd>With a security chip a note carries up to 100 BHRAM for an hour, then its limit falls and reaches zero at six hours. Without a chip it is 25 BHRAM and 30 minutes.</dd></div>
+      <div><dt>A copy tells on itself</dt><dd>Two signatures over the same note are the proof. They take the bond and flag the wallet for good. The flag passes from phone to phone, even with no network. A payment that merely failed is never proof, so nobody can be framed.</dd></div>
+      <div><dt>Bonded, settling, final</dt><dd>The app always shows which of the three it is. An offline payment is final only after one side has been online and six hours have passed.</dd></div>
     </dl>
-    <p class="after"><a href="/limits/">The full list of limits</a></p>
   </div></section>
+  <section class="band"><h2>Where new coins come from</h2><div class="prose">
+    <p>The limit is 369,000,000 coins. Each year 3.69% of the coins that do not exist so far may be created. As the rest shrinks, so does the amount.</p>
+    <p>Of each epoch's coins, 80% goes to validators for the votes they signed. 20% goes to people who stake and whose node answers a small test once per epoch.</p>
+    <p>While there are fewer than seven validators, only part of that is paid out: one seventh for each, so three validators earn three sevenths. The rest is not created. This keeps a small early group from earning everything.</p>
+    <p>Of every fee, half is destroyed, 40% goes to validators and 10% to an insurance pool that helps people harmed by a copied offline note.</p>
+  </div></section>
+  <section class="band"><h2>Notes with a condition</h2><dl class="states wide">
+    <div><dt>Not before a date</dt><dd>The note can be spent only after the time you set.</dd></div>
+    <div><dt>With a secret</dt><dd>The receiver needs a secret to take it. If the time runs out, it goes back to you.</dd></div>
+    <div><dt>Several keys</dt><dd>For example two of three people must sign.</dd></div>
+    <div><dt>An allowance</dt><dd>Up to a set amount per hour or day, for a child or a software agent. What is left stays locked under the same rule.</dd></div>
+  </dl></section>
+  <section class="band"><h2>BHRAM Script</h2><div class="prose">
+    <p>For everything else there is a language. A program holds coins and says who may move them, when, and what must be true afterwards. The compiler refuses a program that could copy a coin or lose one.</p>
+    <p>The web wallet and the desktop app include the compiler, ready-made contracts and their tests.</p>
+  </div></section>
+  <section class="band"><h2>Zones</h2><div class="prose">
+    <p>A town, a festival or a game can run a smaller network of its own, protected by the stake of the main one. It opens with at least seven separate witnesses and a locked reserve, and it can never create more than that reserve. Coins that move out are destroyed on one side and made on the other, with a certificate.</p>
+  </div></section>
+  <section class="band last"><h2>Your address on the internet</h2><div class="prose">
+    <p>A payment first passes through other computers before it is announced, so the network does not see where it began. The apps can also use Tor or Nym if you choose. A web page cannot do this.</p>
+    <p><a href="/limits/">What all of this cannot do</a></p>
+  </div></section>
+
 </main>
 <!--part:footer-->
 <script type="module" src="/src/site/site.ts"></script>

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { amount } from "../src/lib/format.ts";
 import { fold, PAST } from "../src/lib/fold.ts";
 import { isAddress, NodeClient, NodeError, nodeUrl, readTx } from "../src/lib/rpc.ts";
+import { openRows } from "../scripts/gate.ts";
 import { downloadsHtml, parseRelease } from "../src/site/release.ts";
 import { CSP_HEADER } from "../scripts/csp.ts";
 import { mockAddress } from "../mock/node.ts";
@@ -69,21 +70,25 @@ test("the folded strip: one panel per payment, all the same length, the proof ne
     for (const p of f.shapes) for (const m of (p.at["d"] ?? "").matchAll(/(-?[\d.]+) (-?[\d.]+)/g)) { assert.ok(Number(m[1]) >= x0 && Number(m[1]) <= x0 + w, `${n} ${m[0]}`); assert.ok(Number(m[2]) >= y0 && Number(m[2]) <= y0 + height, `${n} ${m[0]}`); }
     assert.equal(proof(n, turned), proof(PAST.least, turned));
   }
-  assert.match(read("index.html"), /Folding is being built and does not work yet/, "until bhram-fold runs in the network");
+});
+
+test("the site describes the finished product, and is not published before it is", () => {
+  for (const f of ["index.html", "how/index.html", "run/index.html", "limits/index.html", "terms/index.html"]) assert.doesNotMatch(read(f), /not yet|being built|test net|test coin|\bdemo\b|coming soon|no value/i, f);
+  assert.deepEqual(openRows("| # | Item | Where | Status | Proof |\n|---|---|---|---|---|\n| 1 | A | x | built | |\n| 2 | B | x | checked | t |\n| 3 | C | x | open | |"), ["1 A (built)", "3 C (open)"]);
+  assert.throws(() => openRows("nothing"));
 });
 
 test("no claim to be first, best or unbeatable", () => {
   for (const f of ["index.html", "how/index.html", "run/index.html", "limits/index.html"]) assert.doesNotMatch(read(f), /world.s (first|best)|first in the world|no competitor|unbeatable|better than|revolution|next.gen/i, f);
 });
 
-test("release file: missing means not yet available, broken stops the build", () => {
+test("release file: a missing file is listed as to come, broken stops the build", () => {
   const base = { version: null, date: null, source: null, network: { id: "bhram-testnet-4", open: false, publicNodes: [] }, files: [] };
   const empty = parseRelease(base);
-  assert.equal(downloadsHtml(empty).split("Not yet available").length - 1, 3);
-  assert.match(networkLine(empty), /not open yet/);
+  assert.equal(downloadsHtml(empty).split("Listed here with its checksum on release").length - 1, 3);
   const file = { platform: "linux", name: "bhram_0.2.0_amd64.deb", url: "https://dl.example/bhram.deb", bytes: 12345678, sha256: "a".repeat(64), what: "Debian package" };
   const one = downloadsHtml(parseRelease({ ...base, version: "0.2.0", files: [file] }));
-  assert.equal(one.split("Not yet available").length - 1, 2);
+  assert.equal(one.split("Listed here with its checksum on release").length - 1, 2);
   assert.ok(one.includes("a".repeat(64)) && one.includes("not signed"));
   for (const bad of [{ sha256: "" }, { url: "http://dl.example/x" }, { url: "javascript:1" }, { name: '"><script>' }, { bytes: 0 }, { platform: "beos" }])
     assert.throws(() => parseRelease({ ...base, version: "0.2.0", files: [{ ...file, ...bad }] }), Error, JSON.stringify(bad));
@@ -108,6 +113,6 @@ test("the words on the site stay true", () => {
   for (const bad of [/unhackable|100% safe|guaranteed|risk.?free|bank.?grade|military/i, /fully private|anonymous cash|untraceable/i, /quantum.?proof|quantum.?safe cash/i, /trusted by|as seen in|\d[\d,.]*\+? (users|customers)/i, /to the moon|invest now|buy bhram/i, /coming soon/i])
     assert.ok(!bad.test(all), String(bad));
   assert.match(read("limits/index.html"), /Nobody independent has checked/);
-  assert.match(read("index.html"), /The coins are worth nothing/);
+  assert.match(read("index.html"), /makes no promise about price or profit/);
   assert.match(read("src/wallet/main.ts"), /You trust the site that sends you this page/);
 });

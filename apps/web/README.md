@@ -28,4 +28,4 @@ The one source for downloads and nodes. The build stops if it is wrong.
                   "sha256": "<64 hex>", "what": "Installer", "signed": false }] }
 
 `platform` is windows, macos or linux. No file for a platform shows
-"Not yet available".
+that its files are listed on release.

@@ -11,7 +11,7 @@ let client: NodeClient | null = null;
 let run = 0; // a newer view cancels an older one
 
 const KIND: Record<string, string> = {
-  transfer: "Payment", faucet: "Test coins", bond: "Bond posted", unbond: "Bond on its way back", withdraw: "Bond returned", rotate_key: "Validator key changed",
+  transfer: "Payment", faucet: "Faucet", bond: "Bond posted", unbond: "Bond on its way back", withdraw: "Bond returned", rotate_key: "Validator key changed",
   evidence: "Proof of cheating", duty_answer: "Node check", stake: "Staked", unstake: "Unstaked", other: "Entry",
 };
 const why = (e: unknown): string => (e instanceof NodeError ? e.message : "Something went wrong on this page.");

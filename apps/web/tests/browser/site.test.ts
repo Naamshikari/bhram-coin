@@ -9,7 +9,7 @@ import { mockAddress } from "../../mock/node.ts";
 
 const root = join(import.meta.dirname, "../..");
 let site: Site, browser: Browser;
-before(async () => { site = await serve(join(root, "dist-demo")); browser = await chromium.launch(); });
+before(async () => { site = await serve(join(root, "dist-demo")); browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] }); });
 after(async () => { await browser.close(); site.close(); });
 
 const PAGES = ["/", "/how/", "/run/", "/network/", "/limits/", "/terms/", "/wallet/"];
@@ -51,47 +51,67 @@ test("every page: no errors, no outside requests, no sideways scroll from 360 px
 test("reading pages work without JavaScript", async () => {
   const ctx = await browser.newContext({ javaScriptEnabled: false }), page = await ctx.newPage();
   await page.goto(site.url + "/run/");
-  assert.equal(await page.getByText("Not yet available.").count(), 3);
+  assert.equal(await page.getByText("Listed here with its checksum on release.").count(), 3);
   await page.goto(site.url + "/wallet/");
   assert.match(await page.locator("main").innerText(), /needs JavaScript/);
   await ctx.close();
 });
 
-test("start page: the whole coin at every width, no coins claimed before the network runs, the story starts early", async () => {
-  for (const [width, height] of [[360, 780], [768, 1024], [861, 900], [1024, 768], [1440, 900], [2200, 1240]] as const) {
-    const s = await open("/", { width, node: true });
-    await s.page.setViewportSize({ width, height }); await s.page.waitForTimeout(1900);
-    const at = await s.page.evaluate(() => { const b = (q: string): { l: number; r: number; t: number; b: number } => { const x = document.querySelector(q)!.getBoundingClientRect(); return { l: x.left, r: x.right, t: x.top, b: x.bottom }; }; const range = document.createRange(); range.selectNodeContents(document.querySelector("h1")!); const w = range.getBoundingClientRect(); return { ring: b("#ring svg"), img: b(".coin img"), story: b(".story"), text: { r: w.right, b: w.bottom }, inner: innerWidth }; });
-    for (const o of [at.ring, at.img]) assert.ok(o.l >= 0 && o.r <= at.inner && o.t >= 0, `the coin is cut at ${width}: ${JSON.stringify(o)}`);
-    assert.ok(at.text.r <= at.ring.l || at.text.b <= at.ring.t, `the headline runs into the coin at ${width}`);
-    assert.ok(at.story.t < height * 1.5, `the story starts at ${at.story.t} of ${height} at ${width}`);
-    assert.equal(await s.page.locator("#ring .lit").count(), 0, "the node here claims 12 million coins, but the network is not open");
-    assert.match(await s.page.locator("#ring-note").innerText(), /None exist yet\.$/);
-    assert.ok(!s.page.url().includes("undefined")); assert.deepEqual(s.errors, []);
-    await s.ctx.close();
+test("start page: the coin is drawn whole beside or below the headline, comes to rest, and then nothing is drawn", async () => {
+  for (const [width, height] of [[360, 780], [768, 1024], [861, 900], [1440, 900], [2200, 1240]] as const) {
+    const s = await open("/", { width }); await s.page.setViewportSize({ width, height });
+    await s.page.evaluate(() => scrollTo(0, 0)); await s.page.waitForTimeout(6500);
+    const at = await s.page.evaluate(() => { const c = document.querySelector("#coin")!.getBoundingClientRect(), range = document.createRange(); range.selectNodeContents(document.querySelector("h1")!); const w = range.getBoundingClientRect(); return { l: c.left, r: c.right, t: c.top, b: c.bottom, wr: w.right, wb: w.bottom, live: document.documentElement.classList.contains("live"), pictures: document.querySelectorAll("figure.coin img").length }; });
+    assert.ok(at.live && at.pictures === 0, `drawn at ${width}`);
+    assert.ok(at.l >= 0 && at.r <= width && at.t >= 0 && at.b <= height + 1, `the coin is cut at ${width}x${height}: ${JSON.stringify(at)}`);
+    assert.ok(at.wr <= at.l || at.wb <= at.t, `the headline runs into the coin at ${width}`);
+    const clip = { x: at.l, y: at.t, width: at.r - at.l, height: at.b - at.t }, one = await s.page.screenshot({ clip }), two = await s.page.screenshot({ clip });
+    assert.ok(one.length > 40_000, "there is a coin in the picture"); assert.ok(one.equals(two), "it rests");
+    assert.deepEqual(s.errors, []); await s.ctx.close();
   }
 });
 
-test("once the network runs, gold marks come only from a node of that network", async () => {
+test("the four laws come one after the other, and the rings turn", async () => {
+  const s = await open("/"), seen: string[] = [];
+  for (const part of [.1, .4, .65, .95]) {
+    await s.page.evaluate((p) => { const b = document.querySelector("#laws")!.getBoundingClientRect(); scrollTo({ top: b.top + scrollY + p * (b.height - innerHeight), behavior: "instant" }); }, part);
+    await s.page.waitForTimeout(3000);
+    assert.equal(await s.page.locator("#laws article:visible").count(), 1); seen.push(await s.page.locator("#laws article:visible h2").innerText());
+  }
+  assert.deepEqual(seen, ["Nothing comes from nothing", "One thing is not in two places", "Time goes one way", "369 000 000"]);
+  await s.ctx.close();
+});
+
+test("still pictures: without JavaScript, without WebGL and for readers who want no motion", async () => {
+  const off = await browser.newContext({ javaScriptEnabled: false }), plain = await off.newPage(); await plain.goto(site.url + "/");
+  assert.ok(await plain.locator("#coin img").isVisible()); assert.equal(await plain.locator("#laws article:visible").count(), 4); await off.close();
+  for (const how of ["reduced", "no-webgl"] as const) {
+    const ctx = await browser.newContext({ reducedMotion: how === "reduced" ? "reduce" : "no-preference", serviceWorkers: "block" }), page = await ctx.newPage();
+    if (how === "no-webgl") await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+    await page.goto(site.url + "/"); await page.locator("#coin img").waitFor();
+    assert.equal(await page.locator("#stage").isVisible(), false, how); assert.equal(await page.locator("#laws article:visible").count(), 4, how); await ctx.close();
+  }
+});
+
+test("how many coins exist is said only by a node of the open network", async () => {
   const genesis = ((await (await fetch(`${site.nodeUrl}/v1/status`)).json()) as { genesis: string }).genesis;
-  for (const [known, lit] of [[genesis, 12], ["0".repeat(64), 0]] as const) {
+  for (const [known, says] of [[genesis, true], ["0".repeat(64), false]] as const) {
     const dir = "dist-open", env = { ...process.env, BHRAM_DEMO: "", BHRAM_TEST_OPEN: "1", BHRAM_TEST_GENESIS: known };
     execFileSync("npx", ["vite", "build", "--outDir", dir, "--logLevel", "error"], { cwd: root, env }); execFileSync("node", ["scripts/finish.ts", dir], { cwd: root, env, stdio: "ignore" });
     const live = await serve(join(root, dir)), ctx = await browser.newContext({ serviceWorkers: "block" }), page = await ctx.newPage();
     await page.addInitScript((u) => localStorage.setItem("bhram-node", u), live.nodeUrl);
     const heard = page.waitForResponse((r) => r.url().endsWith("/v1/supply"));
     await page.goto(live.url); await heard; await page.waitForTimeout(400);
-    assert.equal(await page.locator("#ring .lit").count(), lit);
+    assert.equal(await page.locator("#now").getAttribute("hidden") === null, says);
     await ctx.close(); live.close();
   }
 });
 
-test("the fold: there without JavaScript, moves with the keyboard, and says it is a design", async () => {
+test("the fold: there without JavaScript, moves with the keyboard", async () => {
   const off = await browser.newContext({ javaScriptEnabled: false }), plain = await off.newPage();
   await plain.goto(site.url + "/");
   assert.equal(await plain.locator("#fold svg.wide .face, #fold svg.wide .back").count(), 16);
   assert.equal(await plain.locator("#past").isVisible(), false);
-  assert.ok(await plain.getByText("Folding is being built and does not work yet").isVisible());
   await off.close();
   for (const width of [360, 768, 1440, 2200]) {
     const s = await open("/", { width }), slider = s.page.getByLabel(/Payments in its past/), shown = s.page.locator(`#fold svg.${width < 620 ? "tall" : "wide"}`);

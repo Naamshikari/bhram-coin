@@ -80,8 +80,8 @@ button { cursor: pointer; }
 .laws p { margin-top: 22px; font-size: clamp(18px, 1.4vw, 20px); max-width: 26em; }
 .laws .now { color: var(--gold); font-variant-numeric: tabular-nums; }
 .phones { display: flex; align-items: center; justify-content: center; margin-bottom: 56px; }
-.phones i { flex: none; width: clamp(96px, 13vw, 190px); aspect-ratio: 9 / 18.5; border: 1px solid #d8b98180; border-radius: 12% / 6%; background: #050403 center / 74% no-repeat; }
-.phones b { flex: 1; max-width: 340px; height: 1px; background: repeating-linear-gradient(90deg, var(--red) 0 2px, transparent 2px 14px); }
+.phones i { flex: none; width: clamp(96px, 13vw, 190px); aspect-ratio: 9 / 18.5; border: 1px solid #d8b981b3; border-radius: 12% / 6%; background: center / 74% no-repeat; }
+.phones b { flex: 1; max-width: 340px; height: 2px; background: repeating-linear-gradient(90deg, #c0393b 0 3px, transparent 3px 15px); }
 html:not(.live) .phones .to { background-image: url("/coin-320.webp"); }
 html:not(.live) .hood .pin { background: url("/coin-1440.webp") right -10vw top -4vw / min(90vw, 1300px) no-repeat; min-height: 60vw; }
 html:not(.live) .hood .col { max-width: 24em; }
@@ -90,12 +90,12 @@ html:not(.live) .hood .col { max-width: 24em; }
 .live .dark { height: 300vh; }
 .live .hood { height: 210vh; }
 .live .pin { position: sticky; top: 0; height: 100vh; height: 100lvh; padding-block: 0; display: grid; align-content: center; }
-.live .laws article { grid-area: 1 / 1; max-width: min(38%, 34rem); opacity: 0; visibility: hidden; transform: translateY(18px); transition: opacity .35s, transform .5s var(--ease), visibility 0s .35s; }
+.live .laws article { grid-area: 1 / 1; max-width: min(35%, 32rem); opacity: 0; visibility: hidden; transform: translateY(18px); transition: opacity .35s, transform .5s var(--ease), visibility 0s .35s; }
 .live .laws .pin { grid-template-columns: 1fr; align-items: center; }
 .live .laws article.on { opacity: 1; visibility: visible; transform: none; transition: opacity .45s .12s, transform .7s .12s var(--ease), visibility 0s; }
 .live .dark .pin { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(28px, 6vw, 110px); align-items: center; }
 .live .dark .phones { order: 1; margin: 0; }
-.live .hood .col { max-width: min(36%, 31rem); }
+.live .hood .col { max-width: min(35%, 29rem); }
 
 /* the sections to read */
 .plate, .rest { max-width: var(--wide); margin: 0 auto; padding: clamp(84px, 11vw, 168px) var(--side) 0; }

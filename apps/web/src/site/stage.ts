@@ -46,8 +46,8 @@ void main() {
   vec2 o = back * p;
   vec4 ring = textureGrad(rings, at(o), back * dFdx(p) * vec2(.5, -.5), back * dFdy(p) * vec2(.5, -.5));
   float from = degrees(abs(atan(p.x, p.y))), near = 1. - smoothstep(law.y, law.y + 9., from), outer = step(.897, r);
-  ring.rgb *= mix(1., mix(.34, mix(.5, 1.55, near), outer), law.x);
-  top.rgb *= mix(1., .62, law.x);
+  ring.rgb *= mix(1., mix(.62, mix(.5, 1.55, near), outer), law.x);
+  top.rgb *= mix(1., .86, law.x);
   vec4 sum = top + ring * (1. - top.a);
   if (sum.a < .01) discard;
   // At rest this is the coin's own picture. Turning lets light run over the relief.
@@ -84,8 +84,8 @@ function plan(vw: number, vh: number): { keys: Key[]; laws: { top: number; step:
   const keys: Key[] = [{ at: 0, pose: { ...REST, x: hero.x + hero.w / 2, y: hero.y + hero.h / 2, r: hero.w / 2 } }];
 
   // The laws: the outer ring brings each one to the top, its neighbours run the other way.
-  const r = wide ? Math.min(vh * .57, vw * .35) : Math.min(vw * .66, vh * .42), step = (laws.h - vh) / LAWS.length;
-  const near: Pose = { ...REST, x: wide ? vw * .69 : vw / 2, y: wide ? vh * .1 + r : vh * .11 + r, r, yaw: wide ? -.16 : 0, pitch: wide ? .07 : 0, law: 1, spot: wide ? .55 : .94, spotY: wide ? .5 : .8, spotR: wide ? 1.9 : 1.5 };
+  const r = wide ? Math.min(vh * .55, vw * .33) : Math.min(vw * .66, vh * .42), step = (laws.h - vh) / LAWS.length;
+  const near: Pose = { ...REST, x: wide ? vw * .72 : vw / 2, y: wide ? vh * .1 + r : vh * .11 + r, r, yaw: wide ? -.16 : 0, pitch: wide ? .07 : 0, law: 1, spot: wide ? .4 : .94, spotY: wide ? .5 : .8, spotR: wide ? 1.9 : 1.5 };
   LAWS.forEach(([middle, half], i) => {
     const pose = { ...near, words: -middle, walls: middle * .8, sky: -middle * .62, span: half };
     keys.push({ at: laws.y + (i + .12) * step - (i === 0 ? .12 * step : 0), pose }, { at: laws.y + (i + .74) * step, pose });
@@ -99,14 +99,15 @@ function plan(vw: number, vh: number): { keys: Key[]; laws: { top: number; step:
     { at: dark.y + way * .74, arc: vh * (wide ? .16 : .05), pose: { ...small, x: b.x, y: b.y, yaw: TAU * 2, light: 1 } }, { at: dark.y + way, pose: { ...small, x: b.x, y: b.y, yaw: TAU * 2, light: 1 } });
 
   // The hood: so close that only its emptiness is left.
-  const big = wide ? Math.min(vh * 1.3, vw * .8) : vw * 1.25, close: Pose = { ...REST, x: wide ? vw * .7 : vw / 2, y: (wide ? vh * .5 : vh * .27) + big * .5, r: big, yaw: TAU * 2, words: -400, walls: 330, sky: -260, spot: 1, spotY: .46, spotR: wide ? .74 : .62 };
+  const big = wide ? Math.min(vh * 1.3, vw * .8) : vw * 1.25, close: Pose = { ...REST, x: wide ? vw * .73 : vw / 2, y: (wide ? vh * .5 : vh * .25) + big * .5, r: big, yaw: TAU * 2, words: -400, walls: 330, sky: -260, spot: 1, spotY: .46, spotR: wide ? .56 : .45 };
   const nearer = { ...close, r: big * 1.16, y: close.y + big * .16 * .5, words: -440, walls: 370, sky: -300 }, out = hood.y + hood.h - vh;
-  keys.push({ at: hood.y, pose: close }, { at: out, pose: nearer, linear: true }, { at: out + vh, pose: { ...nearer, y: nearer.y - vh }, linear: true });
+  keys.push({ at: hood.y, pose: close }, { at: out, pose: nearer, linear: true }, { at: out + vh * .7, pose: { ...nearer, y: nearer.y - vh * .7, light: 0, rim: 0 }, linear: true });
 
   // Away while the reader reads. It comes back for the last word.
-  const last: Pose = { ...REST, x: rest.x + rest.w / 2, y: rest.y + rest.h / 2 - end, r: rest.w / 2 }, start = Math.min(end - 1, rest.y - vh);
-  keys.push({ at: out + vh + 1, pose: { ...last, light: 0, rim: 0 } }, { at: start - 1, pose: { ...last, light: 0, rim: 0 } },
-    { at: start, pose: { ...last, y: last.y + end - start, yaw: -TAU, words: 150, walls: -190, sky: 120 } }, { at: end, pose: last });
+  const start = Math.min(end - 2, rest.y - vh), home = Math.max(start + 1, Math.min(end - 1, rest.y + rest.h / 2 - vh * .56));
+  const last: Pose = { ...REST, x: rest.x + rest.w / 2, y: rest.y + rest.h / 2 - home, r: rest.w / 2 };
+  keys.push({ at: out + vh * .7 + 1, pose: { ...last, light: 0, rim: 0 } }, { at: start - 1, pose: { ...last, light: 0, rim: 0 } },
+    { at: start, pose: { ...last, y: last.y + home - start, yaw: -TAU, words: 150, walls: -190, sky: 120 } }, { at: home, pose: last, linear: true }, { at: end, pose: { ...last, y: last.y - (end - home) }, linear: true });
   return { keys: keys.sort((m, n) => m.at - n.at), laws: { top: laws.y, step } };
 }
 

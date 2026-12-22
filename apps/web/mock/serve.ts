@@ -6,7 +6,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { HEADERS } from "../scripts/csp.ts";
 import { MockNode } from "./node.ts";
 
-const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2", ".wasm": "application/wasm", ".json": "application/json", ".webmanifest": "application/manifest+json", ".txt": "text/plain", ".map": "application/json" };
+const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webp": "image/webp", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".wasm": "application/wasm", ".json": "application/json", ".webmanifest": "application/manifest+json", ".txt": "text/plain", ".map": "application/json" };
 
 export interface Site { url: string; nodeUrl: string; node: MockNode; override: Map<string, string>; close(): void }
 export async function serve(dir: string, port = 0): Promise<Site> {

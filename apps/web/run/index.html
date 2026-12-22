@@ -6,7 +6,7 @@
 <body>
 <!--part:header-->
 <main id="main" class="doc">
-  <header class="page"><h1>Get the app</h1><p class="lede">One program holds the wallet and a full node. It checks the whole history on your own computer and does not ask any website whether a payment is real.</p><p class="release">{{releaseLine}}</p></header>
+  <header class="page"><h1>Get the app</h1><p class="lede">One program holds the wallet and a full node. It checks everything on your own computer and does not ask any website whether a payment is real.</p><p class="release">{{releaseLine}}</p></header>
   {{downloads}}
 
   <section class="band"><h2>Check what you downloaded</h2><div class="prose">
@@ -21,9 +21,9 @@
 
   <section class="band"><h2>Help run the network</h2><div class="prose">
     <ol class="steps">
-      <li><strong>Install the app and open it.</strong> It looks for other computers and copies the history from them. It checks every block itself.</li>
+      <li><strong>Install the app and open it.</strong> It looks for other computers and copies the current state from them. It checks every block itself.</li>
       <li><strong>Leave it on.</strong> While it runs, it passes payments and blocks to others. You need no permission and no fixed address.</li>
-      <li><strong>Stake, if you want to.</strong> Staked coins are locked. Once per epoch your node proves it still has the history and earns a share.</li>
+      <li><strong>Stake, if you want to.</strong> Staked coins are locked. Once per epoch your node answers a small test that shows it is there, and earns a share.</li>
       <li><strong>Become a validator, if you can stay online.</strong> You lock a bond and sign blocks. Signing two different blocks for the same place costs you the bond.</li>
     </ol>
   </div></section>
@@ -33,8 +33,10 @@
     <p>A node answers questions on <code>http://127.0.0.1:8645</code>, only for its own computer unless you open it up. If you allow this website in its settings, the <a href="/network/">network page</a> and the <a href="/wallet/">web wallet</a> can use it.</p>
   </div></section>
 
-  <section class="band last"><h2>On a phone</h2><div class="prose">
-    <p>There is no phone app yet. You can open the web wallet on a phone and add it to the home screen: on Android choose Install app in the browser menu, on iPhone choose Share, then Add to Home Screen. The limits of a web wallet still apply.</p>
+  <section class="band last" id="phone"><h2>On a phone</h2><div class="prose">
+    <p>The app for iPhone and Android holds your notes, pays online and is the one that pays without internet. It keeps its key in the phone's security chip where there is one, and says so where there is none.</p>
+    <p>It does not run a full node. It checks the validators' signatures and the proof each note carries.</p>
+    <p>The <a href="/wallet/">web wallet</a> also works on a phone and can be added to the home screen. It cannot pay without internet.</p>
   </div></section>
 </main>
 <!--part:footer-->

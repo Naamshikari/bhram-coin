@@ -15,7 +15,8 @@ for (const [size, viewport] of [["1440", { width: 1440, height: 900 }], ["phone"
   for (const [name, where, part] of scenes) {
     if (only && !name.includes(only) && name !== "1-arrives") continue;
     await page.evaluate(([q, p]) => { const b = document.querySelector(q as string)!.getBoundingClientRect(); scrollTo({ top: q === "body" ? 0 : b.top + scrollY + (p as number) * Math.max(0, b.height - innerHeight), behavior: "instant" }); }, [where, part] as const);
-    await page.waitForTimeout(name === "1-arrives" ? 900 : name === "2-rests" ? 5000 : 2600);
+    if (name === "1-arrives") { for (let i = 0; i < 9; i++) { await page.waitForTimeout(150); await page.screenshot({ path: `${out}/gold-${size}-${name}-${i}.png` }); } continue; }
+    await page.waitForTimeout(name === "2-rests" ? 5000 : 2600);
     await page.screenshot({ path: `${out}/gold-${size}-${name}.png` });
   }
   await page.close();
