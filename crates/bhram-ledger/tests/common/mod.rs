@@ -54,6 +54,7 @@ impl Chain {
             validators: (0..n)
                 .map(|i| GenesisValidator {
                     keys: signers[i as usize].public().clone(),
+                    lottery_key: signers[i as usize].lottery_key(),
                     owner: key(2, i).commit(),
                 })
                 .collect(),
@@ -102,9 +103,16 @@ impl Chain {
             .build_block(
                 self.ledger.time_ms() + gap_ms,
                 p,
+                self.lottery(&p),
                 self.blocks.last().map(|b| b.1.clone()),
                 txs,
             )
+            .unwrap()
+    }
+    pub fn lottery(&self, leader: &OwnerCommit) -> LotteryProof {
+        let k = self.signers.iter().find(|k| k.commit() == *leader);
+        k.expect("the leader's key")
+            .lottery_prove(&self.ledger.lottery_message())
             .unwrap()
     }
     /// Apply one block with exactly these transactions; panics if any is
@@ -231,6 +239,7 @@ impl Chain {
             validator: validator.commit(),
             owner: owner.commit(),
             amount,
+            lottery_key: validator.lottery_key(),
         };
         self.act(owner, p, &[], &[validator])
     }

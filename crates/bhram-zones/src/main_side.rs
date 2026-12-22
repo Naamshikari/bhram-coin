@@ -60,9 +60,12 @@ impl Zone {
         let member = |v: &GenesisValidator| Member {
             id: v.keys.commit(),
             keys: v.keys.clone(),
+            lottery: v.lottery_key,
             weight: MIN_BOND,
         };
-        ValidatorSet::new(self.genesis.validators.iter().map(member).collect())
+        // The seed only decides who leads, which does not matter here.
+        let members = self.genesis.validators.iter().map(member).collect();
+        ValidatorSet::new(members, Hash32::default())
     }
     fn limit(&self) -> Option<u64> {
         self.closing.and_then(|c| c.limit)
@@ -436,6 +439,7 @@ impl Module for MainSide {
                         .write(keys::seat(&b.name), &Record::Seat(id))?;
                     validators.push(GenesisValidator {
                         keys: b.keys,
+                        lottery_key: b.lottery_key,
                         owner: b.owner,
                     });
                 }

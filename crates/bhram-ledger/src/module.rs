@@ -29,7 +29,7 @@ use crate::table::Table;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
-use bhram_core::{OwnerCommit, PublicKeys, Reader, Tx};
+use bhram_core::{LotteryKey, OwnerCommit, PublicKeys, Reader, Tx};
 use std::fmt;
 
 /// Work units for expensive proofs one block may ask for. One unit is
@@ -228,6 +228,7 @@ impl View<'_> {
         Some(Bonded {
             name: *name,
             keys: v.keys.clone(),
+            lottery_key: v.lottery_key,
             owner: v.owner,
             bond: v.bond,
             banned: v.banned,
@@ -246,6 +247,7 @@ pub struct Bonded {
     pub name: OwnerCommit,
     /// The key it votes with now.
     pub keys: PublicKeys,
+    pub lottery_key: LotteryKey,
     /// Who owns the bond and is paid.
     pub owner: OwnerCommit,
     /// Without what is on its way out.

@@ -10,6 +10,7 @@ use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, GenesisHash, Hash32, NoteId, OwnerCommit, TxHash};
 use crate::keys::{HybridSig, KeyPair, PublicKeys, SigPurpose};
 use crate::lock::{strictly_ascending, Lock, Unlock};
+use crate::lottery::LotteryKey;
 use crate::params::*;
 use crate::Amount;
 use alloc::{boxed::Box, vec::Vec};
@@ -149,6 +150,7 @@ pub enum Payload {
         validator: OwnerCommit,
         owner: OwnerCommit,
         amount: Amount,
+        lottery_key: LotteryKey,
     },
     /// Start releasing bond money. The ledger requires its owner to sign.
     Unbond {
@@ -166,6 +168,7 @@ pub enum Payload {
     RotateKey {
         validator: OwnerCommit,
         new_validator: OwnerCommit,
+        lottery_key: LotteryKey,
     },
     /// Two votes by one validator that contradict each other, in the
     /// order [`Payload::evidence`] puts them. Carries nothing else: no
@@ -270,10 +273,12 @@ impl Encode for Payload {
                 validator,
                 owner,
                 amount,
+                lottery_key,
             } => {
                 validator.encode(out);
                 owner.encode(out);
                 amount.encode(out);
+                lottery_key.encode(out);
             }
             Self::Unbond { validator, amount } => {
                 validator.encode(out);
@@ -283,9 +288,11 @@ impl Encode for Payload {
             Self::RotateKey {
                 validator,
                 new_validator,
+                lottery_key,
             } => {
                 validator.encode(out);
                 new_validator.encode(out);
+                lottery_key.encode(out);
             }
             Self::Evidence(pair) => {
                 pair.0.encode(out);
@@ -324,6 +331,7 @@ impl Decode for Payload {
                 validator: Decode::decode(r)?,
                 owner: Decode::decode(r)?,
                 amount: Decode::decode(r)?,
+                lottery_key: Decode::decode(r)?,
             },
             3 => Self::Unbond {
                 validator: Decode::decode(r)?,
@@ -335,6 +343,7 @@ impl Decode for Payload {
             5 => Self::RotateKey {
                 validator: Decode::decode(r)?,
                 new_validator: Decode::decode(r)?,
+                lottery_key: Decode::decode(r)?,
             },
             6 => Self::Evidence(Box::new((Decode::decode(r)?, Decode::decode(r)?))),
             7 => Self::DutyAnswer {
@@ -575,6 +584,7 @@ impl Tx {
             Payload::RotateKey {
                 validator,
                 new_validator,
+                ..
             } => rule(
                 validator != new_validator,
                 "new validator key equals the old one",

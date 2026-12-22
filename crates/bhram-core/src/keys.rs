@@ -6,6 +6,7 @@
 use crate::encoding::{Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, OwnerCommit};
+use crate::lottery::{LotteryKey, LotteryProof, LotterySecret};
 use crate::mnemonic::Mnemonic;
 use crate::params::NETWORK_ID;
 use crate::Address;
@@ -176,10 +177,12 @@ impl Decode for HybridSig {
     }
 }
 
-/// Both private keys. Wiped on drop, never printed.
+/// Both private signing keys and the lottery key. Wiped on drop, never
+/// printed.
 pub struct KeyPair {
     ed: SigningKey,
     ml: Box<ml_dsa::SigningKey<MlDsa65>>,
+    lottery: LotterySecret,
     public: PublicKeys,
 }
 
@@ -201,8 +204,8 @@ impl KeyPair {
         Self::derive(seed, b"raw-seed", 0)
     }
 
-    /// Two independent secrets from one, so neither signature scheme
-    /// learns anything about the other's key.
+    /// Independent secrets from one, so no scheme learns anything about
+    /// another's key.
     fn derive(secret: &[u8], role: &[u8], index: u32) -> Result<Self> {
         let half =
             |alg: &str| Zeroizing::new(tagged_hash(alg, &[role, &index.to_le_bytes(), secret]));
@@ -217,7 +220,12 @@ impl KeyPair {
             .try_into()
             .map_err(|_| CoreError::BadPublicKey)?;
         let public = PublicKeys::new(ed.verifying_key().as_bytes(), &ml_pub)?;
-        Ok(Self { ed, ml, public })
+        Ok(Self {
+            ed,
+            ml,
+            lottery: LotterySecret::from_seed(&half("key/lottery"))?,
+            public,
+        })
     }
 
     pub fn public(&self) -> &PublicKeys {
@@ -228,6 +236,15 @@ impl KeyPair {
     }
     pub fn address(&self) -> Address {
         self.public.address()
+    }
+
+    /// Registered with a bond; see [`LotteryKey::verify`].
+    pub fn lottery_key(&self) -> LotteryKey {
+        self.lottery.key()
+    }
+    /// This key's lottery value for `msg`, with its proof. Deterministic.
+    pub fn lottery_prove(&self, msg: &[u8; 32]) -> Result<LotteryProof> {
+        self.lottery.prove(msg)
     }
 
     /// Sign a 32-byte digest. Deterministic: the same call gives the
