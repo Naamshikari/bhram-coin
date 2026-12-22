@@ -23,7 +23,8 @@ use crate::error::Result;
 use crate::params::DRAW_MS;
 use crate::state::add;
 use crate::validators::ValidatorSet;
-use bhram_core::{Hash32, OwnerCommit};
+use bhram_core::encoding::put_length;
+use bhram_core::{CoreError, Decode, Encode, Hash32, OwnerCommit, Reader};
 use std::collections::BTreeMap;
 
 /// Beacons this version knows. Numbers are never used again.
@@ -56,8 +57,6 @@ impl Source {
 /// Statements count from this time of the day before the draw.
 pub const OUTSIDE_FROM_MS: u64 = 12 * 3600 * 1000;
 
-// Used once the block header has a field for it.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
     /// The draw it is for, in days since 1970.
@@ -78,7 +77,29 @@ pub fn outside_day(time_ms: u64, epoch_ms: u64) -> Option<u64> {
         .flatten()
 }
 
-#[allow(dead_code)]
+impl Encode for Tally {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.day.encode(o);
+        o.push(u8::from(self.done));
+        put_length(o, self.said.len());
+        for (id, v) in &self.said {
+            id.encode(o);
+            v.encode(o);
+        }
+    }
+}
+impl Decode for Tally {
+    const MAX_BYTES: usize = 16 + 4096 * 64;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        let (day, done) = (r.u64()?, r.bool()?);
+        let mut said = BTreeMap::new();
+        // One set of up to a hundred per epoch, at most a day of epochs.
+        for _ in 0..r.length(1 << 20, "statements")? {
+            said.insert(Decode::decode(r)?, Decode::decode(r)?);
+        }
+        Ok(Self { day, said, done })
+    }
+}
 impl Tally {
     /// Count one leader's statement. Returns the value when it has just
     /// been agreed on; once per day.
@@ -120,18 +141,17 @@ impl Tally {
 mod tests {
     use super::*;
     use crate::Member;
-    use bhram_core::KeyPair;
+    use bhram_core::{KeyPair, KeyRole};
 
     const HOUR: u64 = 3600 * 1000;
 
     fn set(n: u8) -> ValidatorSet {
         let members = (0..n)
             .map(|i| {
-                let k = KeyPair::from_seed(&[i + 1; 32]).unwrap();
+                let k = KeyPair::from_seed(&[i + 1; 32], KeyRole::Validator).unwrap();
                 Member {
                     id: k.commit(),
                     keys: k.public().clone(),
-                    lottery: k.lottery_key(),
                     weight: 1,
                 }
             })

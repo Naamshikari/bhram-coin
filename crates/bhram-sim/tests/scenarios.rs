@@ -45,6 +45,18 @@ fn a_new_node_syncs_from_nothing() {
     assert!(r.height > 20);
 }
 
+/// The same when everybody has dropped nearly all old commits, across
+/// several epochs.
+#[test]
+fn a_new_node_syncs_from_peers_that_dropped_old_commits() {
+    let mut p = Plan::calm(4, 200_000);
+    p.followers = 1;
+    p.prunes = true;
+    p.script = vec![(1_600, Step::Off(4)), (170_000, Step::On(4))];
+    let r = play(&p).unwrap();
+    assert!(r.height > 100);
+}
+
 #[test]
 fn an_idle_network_makes_only_heartbeats() {
     let mut p = Plan::calm(4, 330_000);
@@ -69,7 +81,6 @@ fn an_idle_network_makes_only_heartbeats() {
 fn the_set_grows_by_bonding_until_the_founders_leave() {
     let mut p = Plan::calm(4, 400_000);
     p.joiners = 7;
-    p.tx_every_ms = 4_000;
     let r = play(&p).unwrap();
     assert_eq!(r.joined, 7);
     assert!(between(&r, 300_000, 400_000) > 5);

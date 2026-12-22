@@ -3,12 +3,13 @@
 //! write, and only then does anyone see the new state.
 use crate::shared::Shared;
 use bhram_consensus::wal::WalStore;
+use bhram_consensus::wire::Sealed;
 use bhram_consensus::{App, Tip};
 use bhram_core::encoding::put_list;
 use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Ledger, PayoutReason, Receipt, ValidatorSet};
+use bhram_ledger::{Ledger, Parent, PayoutReason, Receipt, ValidatorSet};
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -165,23 +166,31 @@ impl App for NodeApp {
     fn has_work(&self) -> bool {
         self.shared.pool().has_public()
     }
-    fn lottery_message(&self) -> [u8; 32] {
-        self.ledger.lottery_message()
+    fn leader_chain(&self, who: &OwnerCommit) -> Option<LeaderChain> {
+        self.ledger.leader_chain(who)
     }
     fn propose(
         &mut self,
         proposer: OwnerCommit,
-        lottery: LotteryProof,
+        reveal: Hash32,
         time_ms: u64,
-    ) -> Result<Option<Block>, String> {
+    ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => Some(self.stored(h).ok_or("the last commit is missing")?.1),
+            h => match self.stored(h).ok_or("the last block is missing")?.1 {
+                Some(c) => Some(c),
+                // Stopped in the middle of a run from a peer; the next
+                // block brings the commit.
+                None => return Ok(None),
+            },
         };
+        let (kept, sigs) = last.map(|c| c.split()).unzip();
         let candidates = self.shared.pool().candidates(MAX_BLOCK_BYTES);
+        // No outside beacon is fetched yet; a block without its value is
+        // valid and the draw then rests on the leaders' own values.
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, lottery, last, &candidates)
+            .build_block(time_ms, proposer, reveal, None, kept, &candidates)
             .map_err(|e| e.to_string())?;
         for (hash, why) in refused {
             // Some only did not fit this block (a per-block limit): they
@@ -191,14 +200,14 @@ impl App for NodeApp {
                 self.shared.refuse(&hash, why.to_string());
             }
         }
-        Ok(block)
+        Ok(block.map(|block| Sealed { block, sigs }))
     }
-    fn check(&mut self, block: &Block) -> bool {
+    fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
             return true;
         }
-        match self.ledger.after_block(block) {
+        match self.ledger.after_block(block, parent) {
             Ok(next) => {
                 while self.ready.len() >= 8 {
                     self.ready.pop_first();
@@ -212,15 +221,15 @@ impl App for NodeApp {
             }
         }
     }
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String> {
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
         let (next, receipt) = match self.ready.remove(&block.hash()) {
             Some(r) => r,
             None => self
                 .ledger
-                .after_block(block)
+                .after_block(block, Parent::Proven)
                 .map_err(|e| format!("a final block does not apply: {e}"))?,
         };
-        let mut f = record(block, Some(commit), &receipt, &self.ledger, &next);
+        let mut f = record(block, commit, &receipt, &self.ledger, &next);
         if next.height().is_multiple_of(CHECKPOINT_EVERY) {
             f.checkpoint = Some(next.snapshot());
         }
@@ -233,11 +242,14 @@ impl App for NodeApp {
         self.shared.became_final(block, &self.ledger);
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         let b = self.shared.store.block(height).ok()??;
         Some((
             Arc::new(Block::from_bytes(&b.block).ok()?),
-            Commit::from_bytes(&b.commit?).ok()?,
+            match b.commit {
+                Some(c) => Some(Commit::from_bytes(&c).ok()?),
+                None => None,
+            },
         ))
     }
     fn evidence(&mut self, a: Vote, b: Vote) {

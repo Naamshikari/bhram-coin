@@ -4,10 +4,10 @@
 
 use crate::error::{Error, Result};
 use crate::params::*;
-use crate::state::{add, sub, Ledger, Stake, TxReceipt, Unbonding, Validator};
+use crate::state::{add, sub, Leads, Ledger, Stake, TxReceipt, Unbonding, Validator};
 #[cfg(feature = "testnet")]
 use bhram_core::{Amount, NoteId};
-use bhram_core::{Hash32, LotteryKey, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
+use bhram_core::{Hash32, LeaderChain, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
 use bhram_script::{check_spends, BlockContext};
 
 impl Ledger {
@@ -18,7 +18,14 @@ impl Ledger {
             return Err(Error::Expired);
         }
         if self.genesis.zone.is_some()
-            && !matches!(tx.payload, Payload::Transfer | Payload::Module { .. })
+            && !matches!(
+                tx.payload,
+                Payload::Transfer
+                    | Payload::Module { .. }
+                    | Payload::Recover(_)
+                    | Payload::CancelRecovery { .. }
+                    | Payload::RegisterChain { .. }
+            )
         {
             return Err(Error::NotInAZone);
         }
@@ -27,6 +34,9 @@ impl Ledger {
         if let Payload::Evidence(pair) = &tx.payload {
             // Everything cheap first: this kind may be free to send.
             self.precheck_evidence(&pair.0)?;
+        }
+        if let Payload::RegisterChain { validator, chain } = &tx.payload {
+            self.precheck_chain(validator, chain)?;
         }
         let hash = tx.hash();
         // Money the kind itself sets free, money it keeps.
@@ -45,10 +55,10 @@ impl Ledger {
                 validator,
                 owner,
                 amount,
-                lottery_key,
+                chain,
             } => {
                 let keys = tx.signer_keys(validator).ok_or(Error::NotOwner)?;
-                self.bond(keys, lottery_key, *validator, *owner, amount.micro())?;
+                self.bond(keys, chain, *validator, *owner, amount.micro())?;
             }
             Payload::Unbond { validator, amount } => {
                 self.unbond(&signers, id, validator, amount.micro())?
@@ -56,10 +66,10 @@ impl Ledger {
             Payload::RotateKey {
                 validator,
                 new_validator,
-                lottery_key,
+                chain,
             } => {
                 let keys = tx.signer_keys(new_validator).ok_or(Error::NotOwner)?;
-                self.rotate(&signers, validator, keys, lottery_key)?;
+                self.rotate(&signers, validator, keys, chain)?;
             }
             Payload::Stake { owner, amount } => self.stake(*owner, id, amount.micro())?,
             Payload::Unstake { id } => self.unstake(&signers, id)?,
@@ -70,6 +80,16 @@ impl Ledger {
                 answer,
             } => self.duty_answer(&signers, stake, *epoch, answer)?,
             Payload::Evidence(pair) => self.evidence(&pair.0, &pair.1)?,
+            Payload::Recover(r) => self.recover(r.owner(), r.new_owner)?,
+            Payload::CancelRecovery { owner } => self.cancel_recovery(&signers, owner)?,
+            Payload::RegisterChain { validator, chain } => {
+                self.register_chain(validator, chain)?;
+            }
+            Payload::CanaryClaim(_)
+            | Payload::EmergencyVote { .. }
+            | Payload::BackupTransfer(_) => {
+                return Err(Error::Block("the emergency lock is not built yet"));
+            }
             #[cfg(feature = "testnet")]
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
@@ -114,7 +134,7 @@ impl Ledger {
             height: self.height,
             time_ms: self.time_ms,
         };
-        check_spends(tx, &spent, &now)?;
+        check_spends(tx, &spent, &now, |who| self.heir(who))?;
         for note in &spent {
             self.notes.remove(&note.id);
             self.totals.notes = sub(self.totals.notes, note.value.micro(), "notes")?;
@@ -127,7 +147,7 @@ impl Ledger {
     fn bond(
         &mut self,
         keys: &PublicKeys,
-        lottery_key: &LotteryKey,
+        chain: &LeaderChain,
         validator: OwnerCommit,
         owner: OwnerCommit,
         amount: u64,
@@ -140,20 +160,23 @@ impl Ledger {
                 if v.banned {
                     return Err(Error::ValidatorBanned);
                 }
-                if v.owner != owner {
+                if self.heir(&v.owner) != self.heir(&owner) {
                     return Err(Error::NotOwner);
                 }
-                if v.lottery_key != *lottery_key {
-                    return Err(Error::OtherLotteryKey);
+                // More money on the same validator: its chain goes on.
+                if v.chain.chain != *chain && v.next_chain.is_none_or(|c| c.chain != *chain) {
+                    return Err(Error::LeaderChain("a bond cannot change it"));
                 }
                 v.clone()
             }
             None => {
+                let chain = self.new_chain(chain)?;
                 self.key_owner.insert(validator, validator);
                 Validator {
                     owner,
                     keys: keys.clone(),
-                    lottery_key: *lottery_key,
+                    chain,
+                    next_chain: None,
                     next_keys: None,
                     old_keys: Vec::new(),
                     bond: 0,
@@ -169,7 +192,8 @@ impl Ledger {
         v.bond = add(v.bond, amount)?;
         // A founding validator that fell asleep may wake with any
         // amount; everyone else needs the minimum.
-        if v.bond < MIN_BOND && !v.founding {
+        // A starter may put in any amount while the start lasts.
+        if v.bond < self.min_bond() && !(v.founding && self.starting()) {
             return Err(Error::TooSmall);
         }
         v.dormant = false;
@@ -191,7 +215,7 @@ impl Ledger {
         if v.banned {
             return Err(Error::ValidatorBanned);
         }
-        signed_by(signers, &v.owner)?;
+        self.signed_by(signers, &v.owner)?;
         Ok((*name, v.clone()))
     }
 
@@ -204,16 +228,18 @@ impl Ledger {
     ) -> Result<()> {
         let (name, mut v) = self.own_validator(signers, key)?;
         v.bond = v.bond.checked_sub(amount).ok_or(Error::TooSmall)?;
-        if v.bond != 0 && v.bond < MIN_BOND && !v.founding {
+        if v.bond != 0 && v.bond < self.min_bond() {
             return Err(Error::TooSmall);
         }
         if v.unbonding.len() >= MAX_UNBONDS_PER_VALIDATOR {
             return Err(Error::TooMany("releases waiting"));
         }
+        let (ready_epoch, ready_ms) = self.release_at()?;
         v.unbonding.push(Unbonding {
             id,
             amount,
-            ready_epoch: add(self.epoch, UNBONDING_EPOCHS)?,
+            ready_epoch,
+            ready_ms,
         });
         self.validators.insert(name, v);
         self.unbond_of.insert(id, name);
@@ -225,7 +251,7 @@ impl Ledger {
         signers: &[OwnerCommit],
         key: &OwnerCommit,
         new: &PublicKeys,
-        lottery_key: &LotteryKey,
+        chain: &LeaderChain,
     ) -> Result<()> {
         let (name, mut v) = self.own_validator(signers, key)?;
         if v.next_keys.is_some() || v.old_keys.len() >= MAX_OLD_KEYS {
@@ -234,10 +260,91 @@ impl Ledger {
         if self.key_owner.contains(&new.commit()) {
             return Err(Error::KeyInUse);
         }
+        let chain = self.new_chain(chain)?;
         self.key_owner.insert(new.commit(), name);
-        v.next_keys = Some((new.clone(), *lottery_key));
+        v.next_keys = Some((new.clone(), chain));
         self.validators.insert(name, v);
         Ok(())
+    }
+
+    // ---- leader chains ----
+
+    /// The rules every chain obeys when it is registered.
+    fn new_chain(&self, chain: &LeaderChain) -> Result<Leads> {
+        if chain.first_height < add(self.height, CHAIN_LEAD_HEIGHTS)? {
+            return Err(Error::LeaderChain("it starts too soon"));
+        }
+        if (chain.number >= ZONE_CHAIN_NUMBERS) != self.genesis.zone.is_some() {
+            return Err(Error::LeaderChain("this number is for another network"));
+        }
+        Ok(Leads::new(*chain, add(self.epoch, CHAIN_LEAD_EPOCHS)?))
+    }
+
+    /// Free to send, so everything cheap comes before the signature.
+    fn precheck_chain(&self, key: &OwnerCommit, chain: &LeaderChain) -> Result<OwnerCommit> {
+        if self.chains_block >= MAX_CHAINS_PER_BLOCK {
+            return Err(Error::BlockFull("leader chains"));
+        }
+        let name = *self.key_owner.get(key).ok_or(Error::UnknownValidator)?;
+        let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
+        if v.banned {
+            return Err(Error::ValidatorBanned);
+        }
+        if v.keys.commit() != *key {
+            return Err(Error::NotOwner);
+        }
+        if v.bond == 0 && !v.founding {
+            return Err(Error::LeaderChain("only with a bond"));
+        }
+        if v.next_chain.is_some() {
+            return Err(Error::LeaderChain("one is waiting already"));
+        }
+        let old = &v.chain.chain;
+        if chain.number <= old.number {
+            return Err(Error::LeaderChain("numbers count up"));
+        }
+        // Without a gap, unless the old one is too short for that.
+        let follows = Some(chain.first_height) == old.last_height().checked_add(1);
+        if !follows && old.last_height() > add(self.height, CHAIN_LEAD_HEIGHTS)? {
+            return Err(Error::LeaderChain("it must follow the old one"));
+        }
+        self.new_chain(chain)?;
+        Ok(name)
+    }
+
+    fn register_chain(&mut self, key: &OwnerCommit, chain: &LeaderChain) -> Result<()> {
+        let name = self.precheck_chain(key, chain)?;
+        let next = self.new_chain(chain)?;
+        if let Some(mut v) = self.validators.get(&name).cloned() {
+            v.next_chain = Some(next);
+            self.validators.insert(name, v);
+        }
+        self.chains_block = self.chains_block.saturating_add(1);
+        Ok(())
+    }
+
+    /// Epoch and time at which money asked for now can leave.
+    fn release_at(&self) -> Result<(u64, u64)> {
+        let wait = unbonding_ms(self.genesis.epoch_ms);
+        Ok((add(self.epoch, UNBONDING_EPOCHS)?, add(self.time_ms, wait)?))
+    }
+    fn ready(&self, (epoch, at_ms): (u64, u64)) -> Result<()> {
+        if self.epoch < epoch {
+            return Err(Error::NotYet { epoch });
+        }
+        if self.time_ms < at_ms {
+            return Err(Error::NotYetTime { at_ms });
+        }
+        Ok(())
+    }
+
+    /// Whoever holds the rights of `owner` now must have signed.
+    fn signed_by(&self, signers: &[OwnerCommit], owner: &OwnerCommit) -> Result<()> {
+        if signers.contains(&self.heir(owner)) {
+            Ok(())
+        } else {
+            Err(Error::NotOwner)
+        }
     }
 
     /// No signature is looked at here.
@@ -315,13 +422,20 @@ impl Ledger {
 
     /// First height evidence is still accepted for.
     pub(crate) fn oldest_evidence(&self) -> u64 {
-        let oldest = self.epoch.saturating_sub(EVIDENCE_EPOCHS);
-        self.epochs
-            .iter()
-            .rev()
-            .take_while(|(_, e)| e.epoch >= oldest)
-            .last()
-            .map_or(self.epoch_first, |(_, e)| e.first_height)
+        let epoch = self.epoch.saturating_sub(EVIDENCE_EPOCHS);
+        let since = self.time_ms.saturating_sub(EVIDENCE_MS);
+        // An epoch counts whole if any of it is young enough: it lasted
+        // until the next one opened.
+        let mut next_opened = self.epoch_opened_ms;
+        let mut oldest = self.epoch_first;
+        for (_, e) in self.epochs.iter().rev() {
+            if e.epoch < epoch && next_opened < since {
+                break;
+            }
+            next_opened = e.opened_ms;
+            oldest = e.first_height;
+        }
+        oldest
     }
 
     // ---- stakes ----
@@ -336,7 +450,7 @@ impl Ledger {
                 owner,
                 amount,
                 from_epoch: add(self.epoch, 1)?,
-                ready_epoch: None,
+                ready: None,
             },
         );
         self.totals.staked = add(self.totals.staked, amount)?;
@@ -345,16 +459,16 @@ impl Ledger {
 
     fn own_stake(&self, signers: &[OwnerCommit], id: &Hash32) -> Result<Stake> {
         let s = self.stakes.get(id).ok_or(Error::UnknownRecord)?;
-        signed_by(signers, &s.owner)?;
+        self.signed_by(signers, &s.owner)?;
         Ok(s.clone())
     }
 
     fn unstake(&mut self, signers: &[OwnerCommit], id: &Hash32) -> Result<()> {
         let mut s = self.own_stake(signers, id)?;
-        if s.ready_epoch.is_some() {
+        if s.ready.is_some() {
             return Err(Error::AlreadyLeaving);
         }
-        s.ready_epoch = Some(add(self.epoch, UNBONDING_EPOCHS)?);
+        s.ready = Some(self.release_at()?);
         self.stakes.insert(*id, s);
         Ok(())
     }
@@ -394,14 +508,14 @@ impl Ledger {
                 .position(|u| u.id == *id)
                 .ok_or(Error::UnknownRecord)?;
             let u = v.unbonding.remove(at);
-            ready(self.epoch, u.ready_epoch)?;
+            self.ready((u.ready_epoch, u.ready_ms))?;
             self.validators.insert(name, v);
             self.unbond_of.remove(id);
             self.totals.bonded = sub(self.totals.bonded, u.amount, "bonded")?;
             Ok(u.amount)
         } else {
             let s = self.own_stake(signers, id)?;
-            ready(self.epoch, s.ready_epoch.unwrap_or(u64::MAX))?;
+            self.ready(s.ready.ok_or(Error::NotYet { epoch: u64::MAX })?)?;
             self.stakes.remove(id);
             self.totals.staked = sub(self.totals.staked, s.amount, "staked")?;
             Ok(s.amount)
@@ -440,18 +554,4 @@ impl Ledger {
         self.faucet.insert(to, f);
         Ok(())
     }
-}
-
-fn signed_by(signers: &[OwnerCommit], owner: &OwnerCommit) -> Result<()> {
-    if signers.contains(owner) {
-        Ok(())
-    } else {
-        Err(Error::NotOwner)
-    }
-}
-fn ready(epoch: u64, at: u64) -> Result<()> {
-    if epoch < at {
-        return Err(Error::NotYet { epoch: at });
-    }
-    Ok(())
 }

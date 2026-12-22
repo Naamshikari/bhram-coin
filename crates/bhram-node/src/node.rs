@@ -1,12 +1,13 @@
 //! Puts the parts together and runs them until told to stop.
 use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
-use crate::core::{voter_id, Core};
+use crate::core::Core;
 use crate::keys::Secrets;
 use crate::shared::{Shared, Taken};
 use bhram_core::params::HEARTBEAT_MS;
 use bhram_core::{Decode, Encode, KeyPair};
-use bhram_ledger::Genesis;
+use bhram_consensus::KeySigner;
+use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
@@ -76,7 +77,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .voting_key()
         .map_err(|e| e.to_string())?
         .map(Arc::new);
-    let voter = key.as_ref().map(voter_id);
+    let voter = key.as_ref().map(|k| k.commit());
     let (dir, config) = (s.dir.clone(), s.config.clone());
     // Opening may replay blocks for a while.
     let shared = tokio::task::spawn_blocking(move || {
@@ -108,11 +109,20 @@ pub async fn start(s: Start) -> Result<Running, String> {
     shared.connect(net.clone(), wake);
 
     let wal = votes(&s.dir, key.as_deref());
+    let signer = key.map(KeySigner::new);
+    if let Some(s) = signer.clone() {
+        // The secrets it leads with take a second or more to make, which
+        // must not happen when its turn comes.
+        let l = shared.ledger();
+        tokio::task::spawn_blocking(move || ready_to_lead(&s, &l))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let core = Core {
         shared: shared.clone(),
         net: net.clone(),
-        key,
         wal,
+        signer: signer.clone(),
         inbox: rx.consensus,
         wake: woken,
         stop: stopped.clone(),
@@ -126,6 +136,9 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .spawn(move || core.run(&rt))
         .map_err(|e| e.to_string())?;
     tokio::spawn(payments(shared.clone(), net.clone(), rx.txs));
+    if let Some(s) = signer {
+        tokio::spawn(leader_chains(shared.clone(), net.clone(), s, stopped.clone()));
+    }
     tokio::spawn(housekeeping(
         shared.clone(),
         net.clone(),
@@ -216,6 +229,51 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                 _ => {}
             }
         });
+    }
+}
+
+fn ready_to_lead(s: &KeySigner, l: &Ledger) {
+    if let Some(c) = l.leader_chain(&s.key.commit()) {
+        s.chain(c.number, c.first_height);
+    }
+}
+
+/// Keeps this validator able to lead: registers the next leader chain
+/// long before the present one ends, and shows an element of it if its
+/// turn did not come for long. Both are free and need no wallet.
+async fn leader_chains(
+    shared: Arc<Shared>,
+    net: Network,
+    signer: KeySigner,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+            _ = stop.changed() => return,
+        }
+        let (shared, net, signer) = (shared.clone(), net.clone(), signer.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let l = shared.ledger();
+            ready_to_lead(&signer, &l);
+            let due = [signer.renewal(&l), signer.catch_up(&l)];
+            for tx in due.into_iter().flatten() {
+                let raw = tx.to_bytes();
+                match shared.take(&raw, false).1 {
+                    Taken::Pending { new } => {
+                        if new {
+                            tracing::info!(kind = ?tx.kind(), "sent, to go on leading blocks");
+                        }
+                        let _ = net.repeat_tx(&raw);
+                    }
+                    Taken::Final { .. } => {}
+                    why => tracing::warn!(?why, "this validator will not be able to lead blocks"),
+                }
+            }
+        });
+        if done.await.is_err() {
+            tracing::error!("the leader chain check failed");
+        }
     }
 }
 

@@ -2,9 +2,9 @@
 //! writer of blocks. Everything reaches it through one queue.
 use crate::app::{NodeApp, WalFile};
 use crate::shared::{Shared, Trouble};
-use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Signer, Status};
+use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Status};
 use bhram_consensus::wire::Here;
-use bhram_core::{Decode, Encode, KeyPair, OwnerCommit, SigPurpose};
+use bhram_core::{Decode, Encode, OwnerCommit, SigPurpose};
 use bhram_net::{Message, Network, Offence, PeerId};
 use lru::LruCache;
 use std::collections::HashSet;
@@ -19,7 +19,7 @@ type Voter = Engine<NodeApp, KeySigner, WalFile>;
 pub struct Core {
     pub shared: Arc<Shared>,
     pub net: Network,
-    pub key: Option<Arc<KeyPair>>,
+    pub signer: Option<KeySigner>,
     pub wal: PathBuf,
     pub inbox: mpsc::Receiver<Message>,
     pub wake: mpsc::Receiver<()>,
@@ -160,7 +160,7 @@ impl Core {
         }
         let engine = Engine::new(
             NodeApp::new(self.shared.clone()),
-            self.key.clone().map(KeySigner),
+            self.signer.clone(),
             WalFile::new(self.wal.clone()),
             Config::default(),
             clock.now(),
@@ -330,11 +330,6 @@ impl Core {
             tracing::warn!(error = %e, "state not saved; the next start takes longer");
         }
     }
-}
-
-/// So that `KeySigner` and its trait stay in use on follower builds.
-pub fn voter_id(k: &Arc<KeyPair>) -> bhram_core::OwnerCommit {
-    KeySigner(k.clone()).id()
 }
 
 #[cfg(test)]

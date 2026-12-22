@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Files {
-    pub blocks: Vec<(Arc<Block>, Commit)>,
+    pub blocks: Vec<(Arc<Block>, Option<Commit>)>,
+    /// Drop old commits as a node does, only much sooner.
+    pub prunes: bool,
     /// State after the last block, so a restart need not replay all.
     pub ledger: Option<Ledger>,
     pub wal: Vec<u8>,
@@ -31,6 +33,7 @@ impl Default for Disk {
     fn default() -> Self {
         Self::from(Files {
             blocks: vec![],
+            prunes: false,
             ledger: None,
             wal: vec![],
             unsynced: vec![],
@@ -113,18 +116,27 @@ impl BlockStore for Disk {
     fn height(&self) -> u64 {
         self.0.borrow().blocks.len() as u64
     }
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         self.0
             .borrow()
             .blocks
             .get(height.checked_sub(1)? as usize)
             .cloned()
     }
-    fn save(&mut self, b: &Block, c: &Commit) -> Result<(), String> {
+    fn save(&mut self, b: &Block, c: Option<&Commit>) -> Result<(), String> {
         self.step().map_err(|e| e.to_string())?;
         let mut f = self.0.borrow_mut();
         assert_eq!(b.header.height, f.blocks.len() as u64 + 1);
-        f.blocks.push((Arc::new(b.clone()), c.clone()));
+        f.blocks.push((Arc::new(b.clone()), c.cloned()));
+        if f.prunes {
+            // One in eight stays, and the last of every set.
+            if let Some(at) = f.blocks.len().checked_sub(6).filter(|at| *at > 0) {
+                let set = |i: usize| f.blocks[i].0.header.next_validators;
+                if (at + 1) % 8 != 0 && set(at) == set(at - 1) {
+                    f.blocks[at].1 = None;
+                }
+            }
+        }
         Ok(())
     }
 }

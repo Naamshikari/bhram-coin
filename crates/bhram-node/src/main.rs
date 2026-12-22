@@ -278,8 +278,8 @@ struct Card {
     network: String,
     /// Both public keys, hex.
     keys: String,
-    /// For the lottery that chooses who leads, hex.
-    lottery_key: String,
+    /// Its first leader chain, for the daily draw, hex.
+    chain: String,
     owner: String,
 }
 
@@ -355,7 +355,7 @@ fn run(cli: Cli) -> Res {
                 let card = Card {
                     network: NETWORK_ID.into(),
                     keys: hex::encode(k.public().to_bytes()),
-                    lottery_key: hex::encode(k.lottery_key().to_bytes()),
+                    chain: hex::encode(k.leader_chain(0, 1).public().to_bytes()),
                     owner: owner.to_string(),
                 };
                 let json = serde_json::to_vec_pretty(&card).map_err(text)?;
@@ -751,9 +751,9 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
         let raw = hex::decode(&c.keys).map_err(|e| at(text(e)))?;
         validators.push(GenesisValidator {
             keys: bhram_core::PublicKeys::from_bytes(&raw).map_err(|e| at(text(e)))?,
-            lottery_key: hex::decode(&c.lottery_key)
+            chain: hex::decode(&c.chain)
                 .map_err(|e| at(text(e)))
-                .and_then(|b| bhram_core::LotteryKey::from_bytes(&b).map_err(|e| at(text(e))))?,
+                .and_then(|b| bhram_core::LeaderChain::from_bytes(&b).map_err(|e| at(text(e))))?,
             owner: Address::from_str(&c.owner).map_err(|e| at(text(e)))?.commit(),
         });
     }
@@ -763,6 +763,7 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
         validators,
         modules: modules::versions(),
         zone: None,
+        outside: 0,
     };
     g.validate().map_err(text)?;
     node::write_genesis(out, &g)?;

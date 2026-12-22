@@ -4,7 +4,8 @@ use crate::pool::{Added, Entry, Pool, Refusal};
 use crate::modules;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{verify_headers, Error as LedgerError, Genesis, Ledger, ValidatorSet};
+use bhram_ledger::{Error as LedgerError, Genesis, Ledger, Parent, ValidatorSet};
+use bhram_consensus::sync::verify_run;
 use bhram_net::Network;
 use bhram_store::{Store, StoreError};
 use lru::LruCache;
@@ -108,7 +109,7 @@ pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
             .ok_or_else(|| chain(format!("block {h} is missing")))?;
         let b = Block::from_bytes(&b.block).map_err(chain)?;
         ledger
-            .apply_block(&b)
+            .apply_block(&b, Parent::Proven)
             .map_err(|e| chain(format!("block {h}: {e}")))?;
     }
     Ok(ledger)
@@ -148,17 +149,11 @@ impl<'a> Import<'a> {
             .filter(|_| run.first().is_some_and(|b| b.header.height == next))
             .ok_or("the block does not follow the one before")?;
         let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
-        // One set must have decided the whole run, or the certificate
-        // proves nothing about its last blocks.
-        let earlier = headers.split_last().map_or(&[][..], |(_, e)| e);
-        if earlier.iter().any(|h| h.next_validators != set.hash()) {
-            return Err("the validators changed without a certificate".into());
-        }
-        verify_headers(&self.ledger.genesis_hash(), &set, &commit, &headers)
+        verify_run(&self.ledger.genesis_hash(), &set, &commit, &headers)
             .map_err(|e| e.to_string())?;
         for b in &run {
             let own = (b.header.height == commit.height).then_some(&commit);
-            let (next, receipt) = self.ledger.after_block(b).map_err(|e| e.to_string())?;
+            let (next, receipt) = self.ledger.after_block(b, Parent::Proven).map_err(|e| e.to_string())?;
             self.store
                 .append(&record(b, own, &receipt, &self.ledger, &next))
                 .map_err(|e| e.to_string())?;

@@ -81,7 +81,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
             .map_err(|e| e.to_string())?;
         validators.push(GenesisValidator {
             keys: k.public().clone(),
-            lottery_key: k.lottery_key(),
+            chain: *k.leader_chain(0, 1).public(),
             owner: owner.commit(),
         });
         secrets.push((s, words));
@@ -92,6 +92,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
         validators,
         modules: crate::modules::versions(),
         zone: None,
+        outside: 0,
     };
     g.validate().map_err(|e| e.to_string())?;
     let seeds: Vec<String> = secrets

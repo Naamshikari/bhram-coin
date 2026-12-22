@@ -7,7 +7,7 @@ use crate::config::{Config, FILE};
 use crate::devnet::{launch, local, prepare, Children, Made};
 use crate::keys::{self, PassphraseSource, Secrets};
 use crate::node::GENESIS;
-use bhram_core::{Amount, Encode, GenesisHash, Hash32, KeyPair, Payload, Tx};
+use bhram_core::{Amount, Encode, GenesisHash, Hash32, KeyPair, KeyRole, Payload, Tx};
 use bhram_rpc::{Block, Notes, Peers, Status, Submitted, Supply, TxState, Validators};
 use std::path::Path;
 use std::str::FromStr;
@@ -98,7 +98,7 @@ impl Check {
 fn person() -> Res<KeyPair> {
     let mut s = [0u8; 32];
     getrandom::fill(&mut s).map_err(text)?;
-    KeyPair::from_seed(&s).map_err(text)
+    KeyPair::from_seed(&s, KeyRole::Wallet).map_err(text)
 }
 
 pub fn run(root: &Path, epoch: u64, port: u16) -> Res {

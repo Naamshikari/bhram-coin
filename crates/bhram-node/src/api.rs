@@ -57,6 +57,14 @@ fn kind(k: TxKind) -> String {
         TxKind::DutyAnswer => "duty_answer",
         TxKind::Stake => "stake",
         TxKind::Unstake => "unstake",
+        TxKind::Recover => "recover",
+        TxKind::CancelRecovery => "cancel_recovery",
+        TxKind::RegisterChain => "register_chain",
+        TxKind::CanaryClaim => "canary_claim",
+        TxKind::EmergencyVote => "emergency_vote",
+        TxKind::BackupTransfer => "backup_transfer",
+        // Of a module: the pool, offline cash, zones, programs.
+        TxKind::Module(n) => return format!("module_{n}"),
         #[allow(unreachable_patterns)]
         _ => "faucet",
     }
@@ -550,9 +558,25 @@ impl Api for NodeApi {
     }
 
     fn recovery(&self, address_: &str) -> ApiResult<Recovery> {
-        address(address_)?;
-        // Replaced when the ledger with recoveries is merged.
-        Err(ApiError::Unavailable("this ledger has no recoveries".into()))
+        let a = address(address_)?;
+        let l = self.0.ledger();
+        let p = l
+            .prove_recovery(&a.0)
+            .ok_or_else(|| broken("no proof about a recovery"))?;
+        let heir = l.heir(&a.0);
+        Ok(Recovery {
+            address: a.to_string(),
+            height: l.height(),
+            waiting: l
+                .recovery_of(&a.0)
+                .filter(|r| r.at_ms > l.time_ms())
+                .map(|r| WaitingRecovery {
+                    new_owner: addr(&r.new_owner),
+                    at_ms: r.at_ms,
+                }),
+            heir: addr(&heir),
+            raw: hex::encode(p.to_bytes()),
+        })
     }
 
     fn supply(&self) -> ApiResult<Supply> {
@@ -705,7 +729,7 @@ impl NodeApi {
             .collect();
         let (b, _) = self.block_at(c.height).ok()?;
         c.answer(
-            &bhram_core::Block::body_bytes(&b.last_commit, &b.txs),
+            &bhram_core::Block::body_bytes(&b.parent_commit, &b.txs),
             &bodies?,
         )
     }

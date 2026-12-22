@@ -24,6 +24,10 @@ pub enum Error {
     BlockFull(&'static str),
     /// A module refused.
     Module(String),
+    /// The same, counted in time.
+    NotYetTime {
+        at_ms: u64,
+    },
     NotYet {
         epoch: u64,
     },
@@ -33,9 +37,9 @@ pub enum Error {
     Faucet(&'static str),
     /// A faucet claim whose predecessor is not in a block yet.
     EarlierClaimMissing,
-    /// The validator already has another lottery key; change it together
-    /// with the voting key.
-    OtherLotteryKey,
+    /// See `bhram_core::LeaderChain`.
+    LeaderChain(&'static str),
+    Recovery(&'static str),
     /// This kind belongs on the main network.
     NotInAZone,
     Block(&'static str),
@@ -54,6 +58,7 @@ impl Error {
             self,
             Error::BlockFull(_)
                 | Error::NotYet { .. }
+                | Error::NotYetTime { .. }
                 | Error::EarlierClaimMissing
                 | Error::Spend(GateError::TooEarly)
         )
@@ -87,11 +92,13 @@ impl fmt::Display for Error {
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
             Error::Module(w) => f.write_str(w),
             Error::TooMany(w) => write!(f, "too many {w}"),
+            Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),
             Error::AlreadyLeaving => f.write_str("already on its way out"),
             Error::Evidence(w) => write!(f, "evidence refused: {w}"),
             Error::Duty(w) => write!(f, "duty answer refused: {w}"),
-            Error::OtherLotteryKey => write!(f, "this validator has another lottery key"),
+            Error::LeaderChain(w) => write!(f, "leader chain refused: {w}"),
+            Error::Recovery(w) => write!(f, "recovery refused: {w}"),
             Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),

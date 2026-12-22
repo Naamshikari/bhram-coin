@@ -7,7 +7,7 @@
 //! entry can be proved with a few hundred bytes. Copies share memory.
 
 use crate::error::{Error, Result};
-use bhram_core::encoding::put_list;
+use bhram_core::encoding::{put_bytes, put_length, put_list};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path};
 use bhram_core::{CoreError, Decode, Encode, Hash32, NoteId, OwnerCommit, Reader};
@@ -133,6 +133,87 @@ impl<K: Key, V: Encode + Decode + Clone> Table<K, V> {
             bucket: merkle_path(&leaves, index).ok()?,
             group: merkle_path(&raw(members), at % GROUP).ok()?,
             top: merkle_path(&raw(&self.groups), at / GROUP).ok()?,
+        })
+    }
+}
+
+impl<K: Key, V: Encode + Decode + Clone> Table<K, V> {
+    /// Everything in the corner of the table where `k` is or would be.
+    pub fn prove_group(&self, k: &K) -> Option<GroupProof> {
+        if !self.dirty.is_empty() {
+            return None;
+        }
+        let b = bucket(k);
+        let at = usize::from(b);
+        let members = self.sums.chunks(GROUP).nth(at / GROUP)?;
+        Some(GroupProof {
+            table_size: self.map.size() as u64,
+            entries: self
+                .map
+                .range(first_key::<K>(b)..)
+                .take_while(|(x, _)| bucket(*x) == b)
+                .map(|(x, v)| (Hash32(*x.raw()), v.to_bytes()))
+                .collect(),
+            group: merkle_path(&raw(members), at % GROUP).ok()?,
+            top: merkle_path(&raw(&self.groups), at / GROUP).ok()?,
+        })
+    }
+}
+
+/// One corner of a table, complete. The number of its entries is part of
+/// its hash, so none can be left out: this proves absence as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupProof {
+    table_size: u64,
+    entries: Vec<(Hash32, Vec<u8>)>,
+    group: Vec<Hash32>,
+    top: Vec<Hash32>,
+}
+/// Far above what a corner can hold by chance (an even 1/4096 of all).
+const MAX_CORNER: usize = 4096;
+const MAX_CORNER_VALUE: usize = 256;
+impl GroupProof {
+    pub fn find(&self, key: &[u8; 32]) -> Option<&[u8]> {
+        let hit = self.entries.iter().find(|(k, _)| k.0 == *key)?;
+        Some(&hit.1)
+    }
+    /// The table root under which the corner of `key` is exactly this.
+    pub fn root(&self, key: &[u8; 32]) -> Result<Hash32> {
+        let at = u64::from(bucket(&Hash32(*key)));
+        let group = GROUP as u64;
+        let leaves: Vec<_> = self.entries.iter().map(|(k, v)| entry(&k.0, v)).collect();
+        let b = merkle_root("table-bucket", &leaves);
+        let g = merkle_root_from_path("table-group", group, at % group, &b.0, &self.group)?;
+        let groups = (BUCKETS / GROUP) as u64;
+        let t = merkle_root_from_path("table-top", groups, at / group, &g.0, &self.top)?;
+        Ok(seal(self.table_size, &t))
+    }
+}
+impl Encode for GroupProof {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.table_size.encode(o);
+        put_length(o, self.entries.len());
+        for (k, v) in &self.entries {
+            k.encode(o);
+            put_bytes(o, v);
+        }
+        put_list(o, &self.group);
+        put_list(o, &self.top);
+    }
+}
+impl Decode for GroupProof {
+    const MAX_BYTES: usize = 32 + MAX_CORNER * (36 + MAX_CORNER_VALUE) + 2 * (4 + 64 * 32);
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        let table_size = r.u64()?;
+        let mut entries = Vec::new();
+        for _ in 0..r.length(MAX_CORNER, "corner")? {
+            entries.push((Decode::decode(r)?, r.bytes(MAX_CORNER_VALUE, "record")?));
+        }
+        Ok(Self {
+            table_size,
+            entries,
+            group: r.list(64, "path")?,
+            top: r.list(64, "path")?,
         })
     }
 }
