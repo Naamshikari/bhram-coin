@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-verify2"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "serde_json",
+ "sha3 0.10.9",
+]
+
+[[package]]
 name = "bhram-zones"
 version = "0.2.0"
 dependencies = [

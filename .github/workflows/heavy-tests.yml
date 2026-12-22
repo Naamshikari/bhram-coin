@@ -1,0 +1,248 @@
+# The long tests. Linux only: these runners use the fewest included minutes.
+#
+# Start it by hand (Actions, Heavy tests, Run workflow) or push any commit to
+# a branch named ci/something. Every job has a hard limit. With the default
+# 30 minutes, three simulator jobs and each fuzz target use 30 minutes plus
+# their build; every crate's tests take a job of their own.
+#
+# A part that is not on the tested branch is named in the summary, so that a
+# green run never hides a test that did not run.
+name: Heavy tests
+
+on:
+  push:
+    branches: ["ci/**"]
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes for each simulator and fuzzing job (1 to 300)
+        default: "30"
+      first_seed:
+        description: First simulator seed. Empty takes seeds never used before.
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heavy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: "1.97.0"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      minutes: ${{ steps.plan.outputs.minutes }}
+      seed: ${{ steps.plan.outputs.seed }}
+      crates: ${{ steps.plan.outputs.crates }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      browser: ${{ steps.plan.outputs.browser }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - id: plan
+        env:
+          MINUTES: ${{ inputs.minutes || '30' }}
+          FIRST: ${{ inputs.first_seed }}
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+          minutes, first = os.environ["MINUTES"].strip(), os.environ["FIRST"].strip()
+          if not re.fullmatch(r"[0-9]{1,3}", minutes) or not 1 <= int(minutes) <= 300:
+              sys.exit("minutes must be a number from 1 to 300")
+          if first and not re.fullmatch(r"[0-9]{1,15}", first):
+              sys.exit("first_seed must be a number")
+          # Each run gets a range of its own; every job a part of it.
+          seed = int(first) if first else 1_000_000_000 * int(os.environ["RUN"])
+          want = ["bhram-core", "bhram-script", "bhram-ledger", "bhram-consensus", "bhram-sim",
+                  "bhram-zones", "bhram-offline", "bhram-private", "bhram-fold"]
+          # Without this the pool's tests against the real ledger are left out.
+          options = {"bhram-private": "--features ledger"}
+          here = lambda c: pathlib.Path("crates", c, "Cargo.toml").is_file()
+          fuzz = []
+          for folder in ["fuzz", *sorted(str(p.parent) for p in pathlib.Path("crates").glob("*/fuzz/Cargo.toml"))]:
+              for t in sorted(pathlib.Path(folder, "fuzz_targets").glob("*.rs")):
+                  # "pool" has never run to its end yet: its result is shown
+                  # but does not turn the run red.
+                  fuzz.append({"dir": folder, "target": t.stem, "trial": t.stem == "pool"})
+          crates = [{"name": c, "crate": c, "options": options.get(c, ""), "run": ""} for c in want if here(c)]
+          # Twenty years of blocks: nobody has seen it finish yet, so it has a
+          # job of its own and cannot hold up the other ledger tests.
+          crates.append({"name": "bhram-ledger-long", "crate": "bhram-ledger", "options": "--test rules", "run": "--ignored"})
+          missing = [c for c in want if not here(c)]
+          if not here("bhram-sim") or not fuzz:
+              sys.exit("the simulator or the fuzz targets are missing from this branch")
+          browser = str(here("bhram-private")).lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as o:
+              o.write(f"minutes={minutes}\nseed={seed}\nbrowser={browser}\ncrates={json.dumps(crates)}\nfuzz={json.dumps(fuzz)}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as o:
+              o.write(f"Seeds from {seed}. Crates: {', '.join(c['name'] for c in crates)}. Fuzzing: {', '.join(f['target'] for f in fuzz)}.\n\n")
+              o.write(f"**Not on this branch, so not tested: {', '.join(missing)}**\n" if missing else "Every part is on this branch.\n")
+          PY
+
+  # Whole networks with crashes, lost messages, cuts and cheaters.
+  simulator:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: heavy-sim-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: heavy-sim-${{ env.RUST }}-
+      - run: cargo build --locked --release -p bhram-sim
+      - name: Sweep
+        env:
+          MINUTES: ${{ needs.plan.outputs.minutes }}
+          SEED: ${{ needs.plan.outputs.seed }}
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p results
+          end=$(( $(date +%s) + MINUTES * 60 ))
+          sweep() {
+            first=$(( SEED + PART * 100000000 + $1 * 10000000 )); next=$first
+            while [ "$(date +%s)" -lt "$end" ]; do
+              timeout 1800 ./target/release/bhram-sim "$next" 25 || { echo "FAILED or stuck in seeds $next to $(( next + 24 ))"; return 1; }
+              next=$(( next + 25 ))
+            done
+            echo "TOTAL: seeds $first to $(( next - 1 )) passed"
+          }
+          pids=()
+          for cpu in $(seq 0 $(( $(nproc) - 1 ))); do
+            sweep "$cpu" > "results/simulator-$PART-$cpu.txt" 2>&1 & pids+=($!)
+          done
+          bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          grep -hE "^(TOTAL|FAILED)" results/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $bad
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: simulator-${{ matrix.part }}
+          path: results/*.txt
+          retention-days: 14
+
+  # All tests of a crate, optimised.
+  tests:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.crates) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      # For suites that do not set a number of their own.
+      PROPTEST_CASES: "4096"
+      CRATE: ${{ matrix.crate }}
+      OPTIONS: ${{ matrix.options }}
+      WHICH: ${{ matrix.run }}
+      NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: heavy-${{ matrix.name }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: heavy-${{ matrix.name }}-${{ env.RUST }}-
+      - name: Test
+        run: |
+          set -o pipefail
+          mkdir -p results
+          # Two at a time: each private proof needs more than half a gigabyte.
+          # shellcheck disable=SC2086
+          cargo test --locked --release -p "$CRATE" $OPTIONS -- $WHICH --test-threads 2 2>&1 | tee "results/$NAME.txt"
+      - name: Summary
+        if: always()
+        run: grep -hE "^test result|FAILED" "results/$NAME.txt" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: tests-${{ matrix.name }}
+          path: results/*.txt
+          retention-days: 14
+
+  # The private pool must also build for the web wallet.
+  browser:
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: cargo build --release --locked -p bhram-private --target wasm32-unknown-unknown
+
+  # Coverage-guided, on the stable compiler (see fuzz/Cargo.toml). What it
+  # learned is kept for the next run.
+  fuzz:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.fuzz) }}
+    runs-on: ubuntu-22.04
+    continue-on-error: ${{ matrix.trial }}
+    timeout-minutes: 340
+    env:
+      RUSTFLAGS: >-
+        --cfg fuzzing -Cpasses=sancov-module
+        -Cllvm-args=-sanitizer-coverage-level=4
+        -Cllvm-args=-sanitizer-coverage-inline-8bit-counters
+        -Cllvm-args=-sanitizer-coverage-pc-table
+        -Cllvm-args=-sanitizer-coverage-trace-compares
+        -Ccodegen-units=1 -Cdebug-assertions -Coverflow-checks
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            corpus
+          key: heavy-fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: heavy-fuzz-${{ matrix.target }}-
+      - name: Fuzz
+        env:
+          MINUTES: ${{ needs.plan.outputs.minutes }}
+          DIR: ${{ matrix.dir }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -o pipefail
+          mkdir -p corpus results
+          cargo build --release --target x86_64-unknown-linux-gnu --manifest-path "$DIR/Cargo.toml" --target-dir target --bin "$TARGET"
+          # The first input of "pool" makes a real proof, hence the patience.
+          "target/x86_64-unknown-linux-gnu/release/$TARGET" corpus -max_total_time=$(( MINUTES * 60 )) -timeout=120 \
+            -rss_limit_mb=4096 -print_final_stats=1 -artifact_prefix=results/ 2>&1 | tail -n 400 | tee "results/fuzz-$TARGET.txt"
+          { echo "$TARGET"; grep -E "^stat::|^Done" "results/fuzz-$TARGET.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          # On a crash the input that caused it is here too.
+          name: fuzz-${{ matrix.target }}
+          path: results/*
+          retention-days: 14

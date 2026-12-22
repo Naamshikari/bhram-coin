@@ -261,7 +261,7 @@ Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number foll
 
 Trees are always in the order mask, trace, quotient. For 14: `rows` is list(36 queries) of list(matrix) of list of F with row widths mask [10], trace [338], quotient [10 x 8]; `salts` is list(36) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(36) of list of 7 E; `salts` is list(36) of list(1) of list of 5 F; `hashes` as before.
 
-Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
+Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, and each inner list of 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
 
 ## 6. Transcript [P3]
 

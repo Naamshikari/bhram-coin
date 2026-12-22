@@ -22,3 +22,10 @@ The scene, one note's life, driven by the reader's scroll and touch
 Apps: the same coin and light, calm. The balance is an object with weight; sending is a hand-over; five strikes confirm; privacy darkens the coin. Everyday work is faster than the animation, always. Dense screens (network, history) are instruments with exact figures and no cards.
 
 Floor: 60 fps on a normal laptop and a recent phone, still pictures for reduced motion and no WebGL, readable without scripts, keyboard and screen reader complete, under 1.5 MB before the first picture.
+
+## Owner's decisions, 22 Dec, 03:22 (they override the text above)
+- First scene: B. The coin arrives like a coin toss, spinning, shows its face, comes to rest on its edge.
+- Not bronze. The metal must feel like nothing on this earth, antimatter-like, or like one of the rarest metals (osmium, rhodium, bismuth crystal as references). The palette follows the metal.
+- The coin is modelled anew, cleanly, not derived from the AI-made picture, whose muddled details caused the mess. Same figure, same pose, same order of parts; every symbol readable, deliberate, perfect up close.
+- Symbols of the mysteries of earth and universe: atom, pyramids of Giza, pyramid with the eye (the only eye; the hood stays empty), and others of that kind.
+- On scroll the rings turn: one clockwise, the next counter-clockwise; the figure stands still.
