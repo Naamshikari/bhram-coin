@@ -86,9 +86,9 @@ pub enum Scan {
 
 /// Reads whatever the camera sees, one text after another.
 #[derive(uniffi::Object)]
-pub struct Scanner { wallet: Arc<PhoneWallet>, long: Mutex<Option<(u64, Receiver)>> }
+pub struct CodeScanner { wallet: Arc<PhoneWallet>, long: Mutex<Option<(u64, Receiver)>> }
 #[uniffi::export]
-impl Scanner {
+impl CodeScanner {
     #[uniffi::constructor]
     pub fn new(wallet: Arc<PhoneWallet>) -> Self { Self { wallet, long: Mutex::new(None) } }
 
@@ -108,7 +108,7 @@ impl Scanner {
     }
 }
 fn damaged() -> Scan { Scan::Other { why: "This code could not be read. Hold still.".into() } }
-impl Scanner {
+impl CodeScanner {
     fn pay(&self, text: &str) -> Scan {
         match self.wallet.read_request(text) { Ok(request) => Scan::Pay { request }, Err(e) => Scan::Other { why: e.to_string() } }
     }

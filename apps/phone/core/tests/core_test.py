@@ -106,7 +106,7 @@ class Proof(unittest.TestCase):
         self.code("BAD_ADDRESS", w.read_request, a[:-1] + ("q" if a[-1] != "q" else "p"))
         self.assertEqual((b.parse_amount("12.5"), b.format_amount(12_500_000)), (12_500_000, "12.5"))
         q = b.make_qr(link); self.assertEqual(len(q.dark), q.size ** 2)
-        scan = b.Scanner(w)
+        scan = b.CodeScanner(w)
         self.assertEqual(scan.read(link).request, r)
         self.assertTrue(scan.read("https://example.com").is_other())
 

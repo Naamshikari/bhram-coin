@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 /// One line of the payment list.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct Line {
+pub struct PaymentLine {
     pub id: String,
     pub title: String,
     /// Empty if there is no amount to show. With a sign once it is final.
@@ -73,7 +73,7 @@ pub struct OfflineAccountView {
 pub struct Overview {
     pub info: WalletInfo,
     pub balance: WalletBalance,
-    pub lines: Vec<Line>,
+    pub lines: Vec<PaymentLine>,
     pub positions: Vec<StakePosition>,
     pub budgets: Vec<BudgetView>,
 }
@@ -119,9 +119,9 @@ fn title(kind: &str, gained: bool) -> &'static str {
 }
 
 /// Unfinished payments first, then what is in blocks, newest first.
-pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) -> Vec<Line> {
+pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) -> Vec<PaymentLine> {
     let own: BTreeMap<String, WalletPayment> = payments.iter().map(|p| (p.id.clone(), p.clone())).collect();
-    let mut open: Vec<Line> = payments.into_iter().filter(|p| p.state != PaymentState::Final).map(|p| Line {
+    let mut open: Vec<PaymentLine> = payments.into_iter().filter(|p| p.state != PaymentState::Final).map(|p| PaymentLine {
         title: title(&p.kind, false).into(), amount: if p.amount > 0 { amount::format(p.amount) } else { String::new() },
         state: p.state, time_ms: p.time_ms, with: p.to, private: p.kind.starts_with("private_"), fee: Some(p.fee), height: None, node_said: p.node_said, id: p.id,
     }).collect();
@@ -141,7 +141,7 @@ pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) ->
             _ => net,
         };
         let sign = if !plain { "" } else if gained > 0 { "+" } else { "−" };
-        Line { title: title(kind, gained > 0).into(), amount: if sum == 0 { String::new() } else { format!("{sign}{}", amount::format(sum)) },
+        PaymentLine { title: title(kind, gained > 0).into(), amount: if sum == 0 { String::new() } else { format!("{sign}{}", amount::format(sum)) },
             state: PaymentState::Final, time_ms: h.time_ms, with: p.and_then(|p| p.to.clone()).or_else(|| h.with.first().cloned()),
             private: hidden || moved, fee: p.map(|p| p.fee), height: Some(h.height), node_said: None, id: h.id }
     }));
