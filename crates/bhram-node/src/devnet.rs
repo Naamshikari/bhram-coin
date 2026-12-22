@@ -86,7 +86,7 @@ fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> {
         keys::write_private(&m.dir.join("owner-words"), words.phrase().as_bytes()).map_err(ke)?;
         let from = PassphraseSource {
             file: Some(m.pass.clone()),
-            ask: false,
+            ..PassphraseSource::default()
         };
         keys::create(&m.dir, s, &from).map_err(ke)?;
         let mut c = Config::default();

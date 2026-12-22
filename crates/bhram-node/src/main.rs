@@ -21,10 +21,12 @@ use client::Client;
 use config::Config;
 use keys::{PassphraseSource, Secrets, Unlock};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, String>;
 fn text(e: impl std::fmt::Display) -> String {
@@ -37,23 +39,77 @@ struct Cli {
     /// Folder with this node's data.
     #[arg(long, global = true, env = "BHRAM_DIR", value_name = "FOLDER")]
     dir: Option<PathBuf>,
+    /// Address and port of the node's API, instead of the one in
+    /// config.toml.
+    #[arg(long, global = true, env = "BHRAM_API", value_name = "ADDRESS:PORT")]
+    api: Option<SocketAddr>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+/// Settings for one run, instead of those in config.toml.
+#[derive(Args, Clone, Default)]
+struct Only {
+    /// Listen for other nodes here; may be given several times.
+    #[arg(long, env = "BHRAM_LISTEN", value_delimiter = ',', value_name = "ADDRESS:PORT")]
+    listen: Vec<SocketAddr>,
+    /// A peer to start from; may be given several times. In the
+    /// environment they are separated by commas.
+    #[arg(long, env = "BHRAM_SEEDS", value_delimiter = ',', value_name = "KEY@HOST:PORT")]
+    seed: Vec<String>,
+    /// Let nobody connect to this node; it connects to others only.
+    #[arg(long, env = "BHRAM_NO_INBOUND")]
+    no_inbound: bool,
+    /// Stop cleanly when standard input is closed, for a program that
+    /// starts the node and must not leave it behind.
+    #[arg(long)]
+    stop_with_stdin: bool,
+}
+impl Only {
+    fn apply(&self, c: &mut Config) {
+        if !self.listen.is_empty() {
+            c.network.listen = self.listen.clone();
+        }
+        if !self.seed.is_empty() {
+            c.network.seeds = self.seed.clone();
+        }
+        if self.no_inbound {
+            c.network.max_inbound = 0;
+        }
+    }
 }
 #[derive(Args, Clone, Default)]
 struct Pass {
     /// Read the passphrase of the key file from this file.
     #[arg(long, value_name = "FILE")]
     passphrase_file: Option<PathBuf>,
+    /// Read the passphrase from the first line of standard input.
+    #[arg(long, conflicts_with = "passphrase_file")]
+    passphrase_stdin: bool,
 }
 impl Pass {
-    fn source(&self) -> PassphraseSource {
+    /// Call it once: it may take a line from standard input.
+    fn source(&self) -> Res<PassphraseSource> {
         use std::io::IsTerminal;
-        PassphraseSource {
+        Ok(PassphraseSource {
+            given: self.passphrase_stdin.then(stdin_line).transpose()?,
             file: self.passphrase_file.clone(),
             ask: std::io::stdin().is_terminal(),
-        }
+        })
     }
+}
+/// The next line of standard input. What follows stays there.
+fn stdin_line() -> Res<Zeroizing<String>> {
+    use std::io::{BufRead, Read};
+    const MAX: u64 = 4096;
+    let mut line = Zeroizing::new(String::with_capacity(MAX as usize));
+    let n = std::io::stdin().lock().take(MAX).read_line(&mut line).map_err(text)?;
+    if n == 0 {
+        return Err("standard input ended before the line that was expected".into());
+    }
+    if n as u64 == MAX {
+        return Err("the line on standard input is too long".into());
+    }
+    Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_owned()))
 }
 #[derive(Subcommand)]
 enum Cmd {
@@ -73,6 +129,8 @@ enum Cmd {
     },
     /// Run the node until it is stopped (Ctrl-C).
     Run {
+        #[command(flatten)]
+        only: Only,
         #[command(flatten)]
         pass: Pass,
     },
@@ -128,6 +186,20 @@ enum ServiceKind {
 enum KeysCmd {
     /// Public names only; secrets are never shown.
     Show {
+        #[command(flatten)]
+        pass: Pass,
+    },
+    /// Take the voting key from your wallet, so that this node votes
+    /// with the key you bonded. Use one key on one computer only: a key
+    /// that votes twice loses its bond.
+    Import {
+        /// Read the seed (64 hex characters) from standard input, after
+        /// the passphrase if that comes from there too.
+        #[arg(long, required = true)]
+        stdin: bool,
+        /// Give up the voting key this node has now.
+        #[arg(long)]
+        replace: bool,
         #[command(flatten)]
         pass: Pass,
     },
@@ -227,24 +299,39 @@ fn run(cli: Cli) -> Res {
         Some(d) => d,
         None => default_dir()?,
     };
+    let api = cli.api;
     match cli.cmd {
         Cmd::Init {
             genesis,
             validator,
             seed,
             pass,
-        } => init(&dir, genesis.as_deref(), validator, seed, &pass),
-        Cmd::Run { pass } => run_node(&dir, &pass),
-        Cmd::Status { json } => status(&dir, json),
+        } => init(&dir, genesis.as_deref(), validator, seed, api, &pass),
+        Cmd::Run { only, pass } => run_node(&dir, api, &only, &pass),
+        Cmd::Status { json } => status(&client(&dir, api)?, json),
         Cmd::Keys { cmd } => match cmd {
             KeysCmd::Show { pass } => {
-                let s = keys::load(&dir, &pass.source()).map_err(text)?;
+                let s = keys::load(&dir, &pass.source()?).map_err(text)?;
                 let id = bhram_net::peer_id(&s.node);
                 println!("node       {id}");
                 match s.voting_key().map_err(text)? {
                     Some(k) => println!("validator  {}", k.commit()),
                     None => println!("validator  none (this node only follows)"),
                 }
+                Ok(())
+            }
+            KeysCmd::Import {
+                stdin: _,
+                replace,
+                pass,
+            } => {
+                let from = pass.source()?;
+                let seed = stdin_line()?;
+                keys::private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                // A running node keeps its old key until it starts again.
+                keys::import(&dir, &seed, replace, &from).map_err(text)?;
+                let k = keys::load(&dir, &from).map_err(text)?.voting_key().map_err(text)?;
+                println!("validator  {}", k.ok_or("the key was not saved")?.commit());
                 Ok(())
             }
             KeysCmd::Card { owner, out, pass } => {
@@ -261,8 +348,8 @@ fn run(cli: Cli) -> Res {
                 Ok(())
             }
         },
-        Cmd::Validator { cmd } => validator(&dir, cmd),
-        Cmd::Backup { file } => backup(&dir, &file),
+        Cmd::Validator { cmd } => validator(&dir, &client(&dir, api)?, cmd),
+        Cmd::Backup { file } => backup(&dir, api, &file),
         Cmd::Restore { file } => restore(&dir, &file),
         Cmd::Genesis {
             cmd:
@@ -283,14 +370,21 @@ fn run(cli: Cli) -> Res {
 }
 
 fn voting_key(dir: &Path, pass: &Pass) -> Res<bhram_core::KeyPair> {
-    keys::load(dir, &pass.source())
+    keys::load(dir, &pass.source()?)
         .map_err(text)?
         .voting_key()
         .map_err(text)?
         .ok_or_else(|| "this node has no voting key; make one with `bhram init --validator`".into())
 }
 
-fn init(dir: &Path, genesis: Option<&Path>, validator: bool, seeds: Vec<String>, pass: &Pass) -> Res {
+fn init(
+    dir: &Path,
+    genesis: Option<&Path>,
+    validator: bool,
+    seeds: Vec<String>,
+    api: Option<SocketAddr>,
+    pass: &Pass,
+) -> Res {
     let g = genesis
         .map(|p| {
             let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -303,9 +397,10 @@ fn init(dir: &Path, genesis: Option<&Path>, validator: bool, seeds: Vec<String>,
     if !seeds.is_empty() {
         cfg.network.seeds = seeds;
     }
+    cfg.api.listen = api.unwrap_or(cfg.api.listen);
     cfg.check()?;
     keys::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let unlock = keys::create(dir, &Secrets::new(validator).map_err(text)?, &pass.source())
+    let unlock = keys::create(dir, &Secrets::new(validator).map_err(text)?, &pass.source()?)
         .map_err(text)?;
     let conf = dir.join(config::FILE);
     std::fs::write(&conf, cfg.to_text()?).map_err(|e| format!("{}: {e}", conf.display()))?;
@@ -378,10 +473,27 @@ async fn asked_to_stop() {
     ctrl_c.await;
 }
 
-fn run_node(dir: &Path, pass: &Pass) -> Res {
-    let cfg = Config::load(dir)?;
+/// Resolves when standard input is closed. Anything still in it is
+/// dropped.
+async fn stdin_closed() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // Its own thread: a blocked read must not hold up the shutdown.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    if rx.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Res {
+    let mut cfg = Config::load(dir)?;
+    cfg.api.listen = api.unwrap_or(cfg.api.listen);
+    only.apply(&mut cfg);
+    cfg.check()?;
     start_log(&cfg)?;
-    let secrets = keys::load(dir, &pass.source()).map_err(text)?;
+    let secrets = keys::load(dir, &pass.source()?).map_err(text)?;
     // For tests that check what a wrong clock does.
     let clock_offset_ms = std::env::var("BHRAM_TEST_CLOCK_OFFSET_MS")
         .ok()
@@ -393,7 +505,13 @@ fn run_node(dir: &Path, pass: &Pass) -> Res {
         .build()
         .map_err(text)?;
     rt.block_on(async {
-        let stop = asked_to_stop();
+        let stop = async {
+            if only.stop_with_stdin {
+                tokio::select! { _ = asked_to_stop() => {}, _ = stdin_closed() => {} }
+            } else {
+                asked_to_stop().await;
+            }
+        };
         tokio::pin!(stop);
         loop {
             let node = node::start(node::Start {
@@ -427,12 +545,15 @@ fn run_node(dir: &Path, pass: &Pass) -> Res {
     })
 }
 
-fn client(dir: &Path) -> Res<Client> {
-    Ok(Client(Config::load(dir)?.api.listen))
+fn client(dir: &Path, api: Option<SocketAddr>) -> Res<Client> {
+    Ok(Client(match api {
+        Some(a) => a,
+        None => Config::load(dir)?.api.listen,
+    }))
 }
 
-fn status(dir: &Path, json: bool) -> Res {
-    let s: bhram_rpc::Status = client(dir)?.get("/v1/status").map_err(text)?;
+fn status(c: &Client, json: bool) -> Res {
+    let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&s).map_err(text)?);
         return Ok(());
@@ -450,9 +571,8 @@ fn status(dir: &Path, json: bool) -> Res {
     Ok(())
 }
 
-fn validator(dir: &Path, cmd: ValidatorCmd) -> Res {
+fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
     use bhram_core::Payload;
-    let c = client(dir)?;
     let report = |s: bhram_rpc::Submitted| -> Res {
         match s.state {
             bhram_rpc::TxState::Final => {
@@ -473,7 +593,7 @@ fn validator(dir: &Path, cmd: ValidatorCmd) -> Res {
             let key = voting_key(dir, &pass)?;
             let owner = bonding::owner_key(owner.words_file.as_deref())?;
             let w = bonding::Wallet {
-                client: &c,
+                client: c,
                 owner: &owner,
             };
             report(w.send(
@@ -491,7 +611,7 @@ fn validator(dir: &Path, cmd: ValidatorCmd) -> Res {
             let key = voting_key(dir, &pass)?;
             let owner = bonding::owner_key(owner.words_file.as_deref())?;
             let w = bonding::Wallet {
-                client: &c,
+                client: c,
                 owner: &owner,
             };
             report(w.send(
@@ -506,7 +626,7 @@ fn validator(dir: &Path, cmd: ValidatorCmd) -> Res {
         ValidatorCmd::Withdraw { owner } => {
             let owner = bonding::owner_key(owner.words_file.as_deref())?;
             let w = bonding::Wallet {
-                client: &c,
+                client: c,
                 owner: &owner,
             };
             let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
@@ -526,7 +646,7 @@ fn validator(dir: &Path, cmd: ValidatorCmd) -> Res {
     }
 }
 
-fn backup(dir: &Path, file: &Path) -> Res {
+fn backup(dir: &Path, api: Option<SocketAddr>, file: &Path) -> Res {
     if file.exists() {
         return Err(format!("{} exists already; it was not touched", file.display()));
     }
@@ -535,7 +655,7 @@ fn backup(dir: &Path, file: &Path) -> Res {
         Ok(store) => store.export(file).map_err(text)?,
         // The node is running: ask it for the blocks.
         Err(StoreError::InUse) => {
-            let c = client(dir)?;
+            let c = client(dir, api)?;
             let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
             if s.genesis != g.hash().to_string() {
                 return Err("another node is answering on the API port".into());

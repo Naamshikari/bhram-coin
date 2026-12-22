@@ -147,3 +147,76 @@ fn bonding_from_the_command_line() {
     assert!(p.positions.iter().any(|p| p.kind == PositionKind::Bond && p.amount.0 >= 1_000_000_000));
     assert_eq!(p.faucet_turns, 10);
 }
+
+fn with_stdin(args: &[&str], env: &[(&str, &str)], stdin: &str) -> (std::process::Child, std::process::ChildStdin) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(BIN).args(args).envs(env.iter().copied())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut i = c.stdin.take().unwrap();
+    i.write_all(stdin.as_bytes()).unwrap();
+    (c, i)
+}
+
+/// How the desktop program drives the node: no questions, no secret in
+/// the arguments, and no node left behind when the program is gone.
+#[test]
+fn driven_by_another_program() {
+    let mut net = Net::new(4, 60);
+    net.start_all();
+    until("up", 60, || {
+        net.nodes.iter().all(|n| n.status().is_some_and(|s| s.peers == 3)).then_some(())
+    });
+    let dir = net.root.path().join("app");
+    let (d, g) = (path(&dir), net.nodes[0].dir.join("genesis.bhram"));
+    let pass = "a passphrase of the app";
+    let wait = |args: &[&str], stdin: &str| {
+        let (c, i) = with_stdin(args, &[], stdin);
+        drop(i);
+        c.wait_with_output().unwrap()
+    };
+    let o = wait(&["init", "--dir", d, "--genesis", path(&g), "--passphrase-stdin"], &format!("{pass}\n"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let seed = [42u8; 32];
+    let lines = format!("{pass}\n{}\n", hex::encode(seed));
+    let o = wait(&["keys", "import", "--stdin", "--dir", d, "--passphrase-stdin"], &lines);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let commit = bhram_core::KeyPair::from_seed(&seed).unwrap().commit().to_string();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(said.contains(&commit) && !said.contains(&hex::encode(seed)), "{said}");
+    // No passphrase and no terminal: an error, not a question.
+    let o = wait(&["run", "--dir", d], "");
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no passphrase"));
+
+    // Everything else by the environment; nothing from config.toml.
+    let api = net.nodes[3].api + 2;
+    let me = net.nodes[0].get::<bhram_rpc::Peers>("/v1/peers").unwrap().me.unwrap();
+    let at = format!("127.0.0.1:{api}");
+    let env = [("BHRAM_DIR", d), ("BHRAM_API", at.as_str()), ("BHRAM_SEEDS", me.as_str()),
+        ("BHRAM_NO_INBOUND", "true"), ("BHRAM_LISTEN", "127.0.0.1:0")];
+    let (mut c, stdin) = with_stdin(&["run", "--passphrase-stdin", "--stop-with-stdin"], &env, &format!("{pass}\n"));
+    let h = net.nodes[0].status().unwrap().height;
+    let s = until("the app's node follows", 60, || {
+        assert!(c.try_wait().unwrap().is_none(), "it ended");
+        let o = bhram(&["status", "--json", "--api", &at, "--dir", d]);
+        if !o.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(o.stdout).unwrap();
+        let s: bhram_rpc::Status = serde_json::from_str(&text).unwrap();
+        (s.height >= h && s.peers >= 1).then_some(s)
+    });
+    assert_eq!(s.validator.unwrap().key, commit);
+    // The program goes away.
+    drop(stdin);
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    let code = loop {
+        if let Some(code) = c.try_wait().unwrap() {
+            break code;
+        }
+        assert!(std::time::Instant::now() < end, "it stayed behind");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(code.success());
+}
