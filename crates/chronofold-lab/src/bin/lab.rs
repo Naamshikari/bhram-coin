@@ -4,6 +4,14 @@
 use chronofold_lab::{cost, eras, latency, pay, rivals, rng::Rng};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("latency") {
+        let trials = std::env::args()
+            .nth(2)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(400);
+        println!("{}", latency::table(trials));
+        return;
+    }
     let seeds: u64 = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
