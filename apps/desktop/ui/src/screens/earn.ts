@@ -1,14 +1,16 @@
-import { type View, call } from "../api.ts";
-import { h, show, text } from "../dom.ts";
+import { type Act, type View, call } from "../api.ts";
+import { h, put, show, text } from "../dom.ts";
 import { amount, count, fullDate } from "../format.ts";
-import { type Ctx, type Screen, amountField, button, dialog, facts, head, onEnter, problem, say } from "../ui.ts";
+import { type Ctx, type Screen, amountField, button, dialog, facts, head, onEnter, problem } from "../ui.ts";
+import { ask, review } from "./payments.ts";
 
-function amountDialog(title: string, lead: string, verb: string, run: (amount: string) => Promise<unknown>): void {
+function amountDialog(title: string, lead: string, verb: string, act: (amount: string) => Act, note?: string): void {
   dialog(title, (close) => {
     const bad = problem(), sum = amountField("Amount");
-    const go = button(verb, "primary", async () => {
-      await run(sum.input.value); close(); say("Waiting for approval");
-    }, bad, "Signing");
+    const go = button("Review", "primary", async () => {
+      const d = await call("prepare", { act: act(sum.input.value) });
+      close(); review(title, d, verb, note);
+    }, bad);
     const form = h("div", null, h("p", null, lead), sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
     return [form];
@@ -18,30 +20,38 @@ function amountDialog(title: string, lead: string, verb: string, run: (amount: s
 export function earn(ctx: Ctx): Screen {
   const v = (): View => ctx.view();
   const staked = h("p", { class: "balance second" });
-  const leaving = h("p", { class: "under" });
+  const mine = h("div");
+  const bad = problem();
+  bad.el.classList.add("free");
+  let last = "";
   const running = h("p", { class: "note" });
   const f = facts([
     ["Earned so far", () => v().earn?.earned ? `${amount(v().earn?.earned ?? "")} BHRAM` : "—"],
     ["Next round ends", () => v().earn?.epochEndsMs ? fullDate(v().earn?.epochEndsMs ?? 0) : "—"],
   ]);
-  const out = button("Unstake", "plain", () => amountDialog("Unstake",
-    "Unstaked coins return to your balance after the network's waiting time.", "Unstake",
-    (a) => call("unstake", { amount: a })));
   return {
     el: h("section", { "aria-label": "Stake and earn" },
       head("Stake and earn", "Set coins aside and keep this computer online. A fifth of each round's new coins is shared among stakers whose computers can prove they hold the network's history."),
-      h("h2", { class: "small" }, "Staked"), staked, leaving,
+      h("h2", { class: "small" }, "Staked"), staked, running,
       h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake",
         "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake",
-        (a) => call("stake", { amount: a }))), out),
-      running, f.el,
+        (a) => ({ do: "stake", amount: a })))),
+      mine, bad.el, f.el,
       h("div", { class: "aside" }, h("div", null, h("h2", null, "Run a validator"),
         h("p", null, "Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk.")),
       button("Learn more", "plain", () => ctx.go("validator")))),
     update(x) {
       text(staked, x.earn ? `${amount(x.earn.staked)} BHRAM` : "—");
-      text(leaving, x.earn?.leaving ? `${amount(x.earn.leaving.amount)} returning${x.earn.leaving.readyMs ? `, ready ${fullDate(x.earn.leaving.readyMs)}` : ""}` : "");
-      show(out, x.earn !== null && x.earn.staked !== "0");
+      const key = JSON.stringify([x.earn?.stakes, x.earn?.leaving]);
+      if (key !== last && x.earn) {
+        last = key;
+        put(mine, h("ul", { class: "locks" },
+          ...x.earn.stakes.map((k) => h("li", null, h("div", null, h("strong", null, "Staked")), h("span", { class: "sum" }, amount(k.amount)),
+            ask("Unstake", () => ({ do: "unstake", position: k.id }), "Unstake", "The coins come back after the network's waiting time and earn nothing until then.", bad))),
+          ...x.earn.leaving.map((k) => h("li", null, h("div", null, h("strong", null, "Coming back"),
+            h("p", null, k.ready ? "Ready" : k.readyMs ? `Ready ${fullDate(k.readyMs)}` : "Waiting")), h("span", { class: "sum" }, amount(k.amount)),
+          k.ready ? ask("Return to balance", () => ({ do: "withdraw", position: k.id }), "Return", "The coins become spendable again.", bad) : null))));
+      }
       text(running, x.node.helping && x.node.phase === "synced"
         ? "This computer is online and counted."
         : x.node.helping ? "This computer is not up to date yet, so it is not counted."
@@ -60,16 +70,17 @@ export function validator(ctx: Ctx): Screen {
     dialog("Post a bond", (close) => {
       const p = problem(), sum = amountField("Bond", val ? `At least ${amount(val.minBond)} BHRAM.` : undefined);
       const sure = h("input", { type: "checkbox", id: "sure" });
-      const go = button("Post bond", "danger", async () => {
+      const go = button("Review", "primary", async () => {
         if (!sure.checked) throw new Error("Tick the box if you accept the risk.");
-        await call("bond", { amount: sum.input.value }); close(); say("Waiting for approval");
-      }, p, "Signing");
+        const d = await call("prepare", { act: { do: "bond", amount: sum.input.value } });
+        close(); review("Post a bond", d, "Post bond");
+      }, p);
       return [sum.el, h("div", { class: "tick" }, sure,
         h("label", { for: "sure" }, "I will not run this wallet as a validator on two computers. I know that doing so costs me the bond.")),
       p.el, h("div", { class: "actions" }, go)];
     });
   });
-  const leave = button("Stop validating", "plain", async () => { await call("unbond", {}); }, bad, "Signing");
+  const leave = ask("Stop validating", () => ({ do: "unbond" }), "Stop", "You stop with the next round. The bond comes back after the waiting time.", bad);
   const days = (): string => {
     const d = v().validator?.unbondDays;
     return d ? `The bond comes back ${count(d)} ${d === 1 ? "day" : "days"} after you stop.` : "The bond comes back only after a waiting time.";

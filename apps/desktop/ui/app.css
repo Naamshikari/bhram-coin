@@ -38,7 +38,8 @@ nav li button[aria-current]::before{content:"";position:absolute;left:-12px;top:
 nav li.gap{margin-top:18px}
 .side-foot{margin-top:auto;padding:20px 0 0;font-size:13px;line-height:1.4;color:var(--quiet);display:grid;gap:8px}
 .side-foot p{padding:0 10px}
-.side-foot .btn{justify-self:start;margin-left:-3px;height:36px}
+.side-lock{display:flex;align-items:center;gap:12px;height:38px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--soft);font-weight:500;font-size:15px;margin-top:6px}
+.side-lock:hover{color:var(--ink)}
 .side-status{display:flex;gap:9px;align-items:baseline;background:none;border:0;padding:0 10px;text-align:left;color:var(--soft)}
 .side-status:hover{color:var(--ink)}
 .dot{width:6px;height:6px;border-radius:50%;background:#55555c;flex:none;transform:translateY(-1.5px)}
@@ -76,6 +77,10 @@ section>h2{margin:44px 0 12px}
 .btn.quiet{border-color:transparent;color:var(--soft);padding:0 12px;max-width:none}
 .btn.quiet:hover{color:var(--ink)}
 .btn[aria-busy=true]{opacity:.55;cursor:progress}
+.link{border:0;background:none;padding:0;color:var(--soft);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:4px;font-size:14px}
+.link:hover{color:var(--ink)}
+.links{display:flex;gap:22px;margin-top:12px}
+.note.warn{color:var(--gold)}
 .icon-btn{width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:8px;background:none;color:var(--soft)}
 .icon-btn:hover{color:var(--ink)}
 .field{margin-top:20px}
@@ -234,7 +239,8 @@ dialog p+.field,dialog .field{margin-top:18px}
 @media (max-width:800px){
   .shell{grid-template-columns:64px minmax(0,1fr)}
   nav{padding:14px 8px;align-items:stretch}
-  .brand{padding:0 9px 14px}.brand span,nav li span,.side-foot{display:none}
+  .brand{padding:0 9px 14px}.brand span,nav li span,.side-foot p,.side-status,.side-lock span{display:none}
+  .side-lock{justify-content:center;padding:0}
   nav li button{justify-content:center;padding:0}
   nav li button[aria-current]::before{left:-8px}
   .shell>main>section{padding:28px 24px 44px}

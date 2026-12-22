@@ -24,7 +24,7 @@ export function send(ctx: Ctx): Screen {
   const review = button("Review", "primary", async () => {
     const typed = sum.input.value;
     try {
-      confirm(await call("payment_preview", { to: to.input.value, amount: typed }));
+      confirm(await call("prepare", { act: { do: "send", to: to.input.value, amount: typed } }));
     } finally { if (typed === "max") sum.input.value = ""; }
   }, bad);
 
@@ -40,12 +40,13 @@ export function send(ctx: Ctx): Screen {
     const oops = problem();
     const label = `Send ${amount(p.amount)} BHRAM`;
     const go = button(label, "primary", async () => {
-      result(await call("payment_send", { to: p.to, amount: p.amount }));
+      result(await call("confirm", { draft: p.draft }));
     }, oops, "Signing");
     put(el, head("Check and send"),
       h("p", { class: "big" }, amount(p.amount), h("span", null, " BHRAM")),
       h("h2", { class: "small" }, "To"), addressBlock(p.to),
       p.self ? h("p", { class: "note" }, "This is your own address. You would only pay the fee.") : null,
+      p.again ? h("p", { class: "note warn" }, "The same payment is already waiting for approval. Send this one only if you want to pay twice.") : null,
       h("dl", { class: "facts" },
         h("div", null, h("dt", null, "Fee"), h("dd", null, amount(p.fee))),
         h("div", null, h("dt", null, "Total"), h("dd", null, amount(p.total))),
@@ -69,7 +70,7 @@ export function send(ctx: Ctx): Screen {
       state = p.state;
       const [t, l] = STATE_TEXT[p.state];
       text(title, t);
-      text(lead, p.state === "refused" ? `${p.reason ?? "The network refused it."} Your coins are still yours.` : p.reason ?? l);
+      text(lead, p.state === "refused" ? `${p.reason ?? "The network refused it."} This payment took nothing from your balance.` : p.reason ?? l);
       ring.set(p.state === "final" ? 1 : p.state === "refused" ? 0 : null, p.state);
       put(foot, ...(p.state === "refused"
         ? [button("Try again", "primary", form), button("Back to home", "quiet", () => ctx.go("home"))]

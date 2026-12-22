@@ -52,9 +52,10 @@ export interface NetworkView {
 
 export interface EarnView {
   staked: Micro;
-  /** Units leaving stake, with the time they can be used. */
-  leaving: { amount: Micro; readyMs: number | null } | null;
-  /** null = this build of the network does not report it. */
+  stakes: { id: string; amount: Micro }[];
+  /** Coins on their way back from stake or bond. */
+  leaving: { id: string; amount: Micro; readyMs: number | null; ready: boolean }[];
+  /** null = the network does not report it. */
   earned: Micro | null;
   epochEndsMs: number | null;
 }
@@ -110,7 +111,21 @@ export interface Settings {
   platform: "windows" | "macos" | "linux";
 }
 
+/** What a person can ask for. Amounts are the typed text; "max" = everything. */
+export type Act =
+  | { do: "send"; to: string; amount: string }
+  | { do: "stake"; amount: string }
+  | { do: "unstake"; position: string }
+  | { do: "withdraw"; position: string }
+  | { do: "bond"; amount: string }
+  | { do: "unbond" }
+  | { do: "lock"; to: string; amount: string; untilMs: number }
+  | { do: "claim"; id: string }
+  | { do: "cancel"; payment: string };
+
+/** The exact cost. Nothing is signed until this draft is confirmed. */
 export interface Preview {
+  draft: string;
   to: string;
   amount: Micro;
   fee: Micro;
@@ -118,6 +133,8 @@ export interface Preview {
   left: Micro;
   /** The address is this wallet's own. */
   self: boolean;
+  /** The same payment is already waiting for approval. */
+  again: boolean;
 }
 
 export interface Commands {
@@ -139,18 +156,15 @@ export interface Commands {
   wallet_password: { args: { old: string; new: string }; result: null };
   wallet_split: { args: { password: string; need: number; total: number }; result: string[] };
   wallet_join: { args: { parts: string[]; password: string }; result: null };
-  wallet_backup: { args: Record<string, never>; result: string | null };
-  payment_preview: { args: { to: string; amount: string }; result: Preview };
-  payment_send: { args: { to: string; amount: string }; result: Payment };
+  /** Asks where to save. null = the person closed the file window. */
+  wallet_backup: { args: { password: string }; result: string | null };
+  /** Asks for the file. false = the person closed the file window. */
+  wallet_import: { args: { password: string }; result: boolean };
+  prepare: { args: { act: Act }; result: Preview };
+  confirm: { args: { draft: string }; result: Payment };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };
-  stake: { args: { amount: string }; result: Payment };
-  unstake: { args: { amount: string }; result: Payment };
-  bond: { args: { amount: string }; result: Payment };
-  unbond: { args: Record<string, never>; result: Payment };
-  lock_until: { args: { to: string; amount: string; untilMs: number }; result: Payment };
-  lock_claim: { args: { id: string }; result: Payment };
   node_help: { args: { on: boolean }; result: null };
   node_retry: { args: Record<string, never>; result: null };
   open_data_dir: { args: Record<string, never>; result: null };

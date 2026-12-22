@@ -1,7 +1,7 @@
 import { type Settings, type View, call, onView } from "./api.ts";
 import { h, icon, put, show, text } from "./dom.ts";
 import { nodeLine } from "./format.ts";
-import { type Ctx, type Route, type Screen, button } from "./ui.ts";
+import { type Ctx, type Route, type Screen } from "./ui.ts";
 import { advanced } from "./screens/advanced.ts";
 import { earn, validator } from "./screens/earn.ts";
 import { history } from "./screens/history.ts";
@@ -62,20 +62,22 @@ function render(): void {
   }
   const nav = new Map<Route, HTMLButtonElement>();
   const items = NAV.map(([r, label]) => {
-    const b = h("button", { type: "button", onclick: () => go(r) }, icon(r), h("span", null, label));
+    const b = h("button", { type: "button", "aria-label": label, title: label, onclick: () => go(r) }, icon(r), h("span", null, label));
     nav.set(r, b);
     return h("li", { class: r === "advanced" ? "gap" : "" }, b);
   });
   const line = h("span");
   const foot = h("button", { type: "button", class: "side-status", onclick: () => go("node") },
     h("span", { class: "dot", "aria-hidden": "true" }), line);
+  const lockButton = h("button", { type: "button", class: "side-lock", "aria-label": "Lock", title: "Lock", onclick: () => void lock() },
+    icon("lock"), h("span", null, "Lock"));
   const main = h("main", { tabindex: "-1" });
   put(app, h("div", { class: "shell" },
     h("nav", { "aria-label": "Main" },
       h("div", { class: "brand" }, h("img", { src: "coin.webp", alt: "" }), h("span", null, "BHRAM")),
       h("ul", null, ...items),
       h("div", { class: "side-foot" }, foot, h("p", null, "Test network, no value"),
-        button("Lock", "quiet", lock))),
+        lockButton)),
     main));
   shell = { main, line, nav, foot };
   go(route);

@@ -1,7 +1,8 @@
 import { type LockView, call } from "../api.ts";
 import { h, put } from "../dom.ts";
-import { amount } from "../format.ts";
-import { type Screen, amountField, button, field, head, problem, say } from "../ui.ts";
+import { amount, fullDate } from "../format.ts";
+import { type Screen, amountField, button, field, head, problem } from "../ui.ts";
+import { ask, review } from "./payments.ts";
 
 const NAMES: Record<LockView["template"], string> = {
   timelock: "Not before a date", hashlock: "Against a secret", multi_key: "Several approvals", allowance: "Allowance",
@@ -15,12 +16,12 @@ export function advanced(): Screen {
   const date = field("Can be spent from", { type: "datetime-local" });
   const locks = h("div");
   let last = "?";
-  const go = button("Lock payment", "primary", async () => {
+  const go = button("Review", "primary", async () => {
     const at = new Date(date.input.value).getTime();
     if (!Number.isFinite(at)) throw new Error("Choose a date and time.");
-    await call("lock_until", { to: to.input.value, amount: sum.input.value, untilMs: at });
-    to.input.value = ""; sum.input.value = ""; say("Waiting for approval");
-  }, bad, "Signing");
+    const d = await call("prepare", { act: { do: "lock", to: to.input.value, amount: sum.input.value, untilMs: at } });
+    review("Lock payment", d, "Lock", `Nobody can move these coins before ${fullDate(at)}.`);
+  }, bad);
   return {
     el: h("section", { "aria-label": "Advanced" }, head("Script payments",
       "Coins that obey a condition written in BHRAM Script. Every computer on the network enforces it; nobody can waive it, not even you."),
@@ -38,7 +39,7 @@ export function advanced(): Screen {
       put(locks, v.locks.length ? h("ul", { class: "locks" }, ...v.locks.map((l) => h("li", null,
         h("div", null, h("strong", null, NAMES[l.template]), h("p", null, l.summary)),
         h("span", { class: "sum" }, amount(l.amount)),
-        l.claimable ? button("Claim", "plain", async () => { await call("lock_claim", { id: l.id }); say("Waiting for approval"); }, oops, "Signing") : null)))
+        l.claimable ? ask("Claim", () => ({ do: "claim", id: l.id }), "Claim", "The coins move to your balance.", oops) : null)))
         : h("p", { class: "quiet" }, "None."));
     },
   };

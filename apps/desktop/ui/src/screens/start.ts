@@ -2,7 +2,7 @@
 // been written down and checked, so closing the window loses nothing.
 import { call } from "../api.ts";
 import { edge, h, put, show, text } from "../dom.ts";
-import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem } from "../ui.ts";
+import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem, say } from "../ui.ts";
 
 function frame(...kids: (Node | null)[]): HTMLElement {
   const ring = edge(320, 120, "");
@@ -14,7 +14,7 @@ function frame(...kids: (Node | null)[]): HTMLElement {
 }
 
 const NOTICE = "This is a test network. Coins have no value.";
-const RULE = "At least 10 characters. It protects the wallet on this computer only and cannot be reset.";
+const RULE = "At least 8 characters; longer is safer. It protects the wallet on this computer only and cannot be reset.";
 
 function passwordPair(): { els: HTMLElement[]; read(): string } {
   const a = field("Password", { type: "password", autocomplete: "new-password" }, RULE);
@@ -107,20 +107,23 @@ export function welcome(ctx: Ctx): Screen {
 function restoreForm(ctx: Ctx, back: () => void): Node[] {
   const p = problem(), pair = passwordPair();
   const area = h("textarea", { id: "restore-words", rows: "4", spellcheck: "false", autocapitalize: "none", autocomplete: "off" });
-  const label = h("label", { for: "restore-words" }, "Your 24 words");
-  const seen = h("p", { class: "hint" }, "0 of 24 words");
+  const label = h("label", { for: "restore-words" });
+  const seen = h("p", { class: "hint" });
   let parts = false;
   const tally = (): void => {
     const n = area.value.trim().split(/\s+/).filter(Boolean).length;
-    text(seen, parts ? "One part on each line" : `${n} of 24 words`);
+    text(seen, parts ? "One part on each line." : `${n} of 24 words`);
+  };
+  const setKind = (p2: boolean): void => {
+    parts = p2;
+    text(label, parts ? "Your parts" : "Your 24 words");
+    text(swap, parts ? "I have 24 words" : "I have split parts");
+    tally();
   };
   area.addEventListener("input", tally);
-  const swap = button("I have split parts instead", "quiet", () => {
-    parts = !parts;
-    text(label, parts ? "Your parts" : "Your 24 words");
-    queueMicrotask(() => text(swap, parts ? "I have 24 words instead" : "I have split parts instead"));
-    tally(); area.focus();
-  });
+  const swap = h("button", { type: "button", class: "link", onclick: () => { setKind(!parts); area.focus(); } });
+  const file = h("button", { type: "button", class: "link", onclick: () => importDialog(ctx) }, "I have a backup file");
+  setKind(false);
   const go = button("Restore wallet", "primary", async () => {
     const password = pair.read();
     if (parts) {
@@ -131,11 +134,36 @@ function restoreForm(ctx: Ctx, back: () => void): Node[] {
     area.value = "";
     await ctx.reload();
   }, p, "Restoring");
-  const form = h("div", null, h("div", { class: "field" }, label, area, seen, swap), ...pair.els);
+  const form = h("div", null, h("div", { class: "field" }, label, area, seen), h("p", { class: "links" }, swap, file), ...pair.els);
   onEnter(form, () => go);
   queueMicrotask(() => area.focus());
   return [head("Restore your wallet.", "The same words always open the same wallet, on any computer."),
     form, p.el, h("div", { class: "actions" }, go, button("Back", "quiet", back))];
+}
+
+function importDialog(ctx: Ctx): void {
+  dialog("Open a backup file", (close) => {
+    const p = problem();
+    const pw = field("Password of the backup", { type: "password", autocomplete: "current-password" }, "It becomes the password on this computer too.");
+    const go = button("Choose file", "primary", async () => {
+      if (await call("wallet_import", { password: pw.input.value })) { close(); await ctx.reload(); }
+    }, p, "Opening");
+    onEnter(pw.el, () => go);
+    return [h("p", null, "A file you saved from Settings with “Save copy”."), pw.el, p.el, h("div", { class: "actions" }, go)];
+  });
+}
+
+export function backupDialog(): void {
+  dialog("Encrypted copy", (close) => {
+    const p = problem();
+    const pw = field("Password", { type: "password", autocomplete: "current-password" });
+    const go = button("Save copy", "primary", async () => {
+      if (await call("wallet_backup", { password: pw.input.value })) { close(); say("Copy saved"); }
+    }, p, "Preparing");
+    onEnter(pw.el, () => go);
+    return [h("p", null, "The copy holds your wallet and its payment history. It opens only with the password you use today, even if you change it later."),
+      pw.el, p.el, h("div", { class: "actions" }, go)];
+  });
 }
 
 export function unlock(ctx: Ctx): Screen {

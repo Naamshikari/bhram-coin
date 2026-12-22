@@ -1,7 +1,7 @@
 import { type Settings, call } from "../api.ts";
 import { h, show, text } from "../dom.ts";
 import { type Ctx, type Screen, button, field, head, onEnter, problem, say, toggle } from "../ui.ts";
-import { passwordDialog, revealDialog, splitDialog } from "./start.ts";
+import { backupDialog, passwordDialog, revealDialog, splitDialog } from "./start.ts";
 
 const SYSTEM: Record<Settings["platform"], string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
@@ -50,10 +50,7 @@ export function settings(ctx: Ctx): Screen {
       line("Password", "Protects the wallet file on this computer.", button("Change", "plain", passwordDialog)),
       line("24 words", "The only way to bring this wallet back.", button("Show", "plain", revealDialog)),
       line("Split backup", "The words cut into parts, so no single place holds them all.", button("Make parts", "plain", splitDialog)),
-      line("Encrypted copy", "A copy of the wallet file. It opens with your password.", button("Save copy", "plain", async () => {
-        const where = await call("wallet_backup", {});
-        if (where) say("Copy saved");
-      })),
+      line("Encrypted copy", "A copy of the wallet file. It opens with your password.", button("Save copy", "plain", backupDialog)),
       pick("lock-after", "Lock automatically", "Locks the wallet when you have not used BHRAM for a while.", String(s.lockAfterMinutes),
         [["5", "After 5 minutes"], ["15", "After 15 minutes"], ["60", "After 1 hour"], ["0", "Never"]],
         (v) => save({ lockAfterMinutes: Number(v) })),

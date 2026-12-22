@@ -1,8 +1,8 @@
 // The list of payments, shared by Home and History, and its detail view.
-import type { Payment } from "../api.ts";
+import { type Act, type Payment, type Preview, call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, count, fullDate, groups, incoming, paymentTitle, short, when } from "../format.ts";
-import { button, copy, dialog } from "../ui.ts";
+import { type Problem, button, copy, dialog, problem, say } from "../ui.ts";
 
 const STATE: Record<Payment["state"], string> = {
   draft: "Not sent yet", pending: "Waiting for approval", final: "Final", refused: "Refused",
@@ -44,17 +44,47 @@ export function addressBlock(address: string): HTMLElement {
 }
 
 function details(p: Payment): void {
-  const line = (k: string, v: string): HTMLElement | null =>
-    v ? h("div", null, h("dt", null, k), h("dd", null, v)) : null;
-  dialog(paymentTitle(p), () => [
+  const bad = problem();
+  dialog(paymentTitle(p), (close) => [
     h("p", { class: "big" }, `${incoming(p) ? "+" : ""}${amount(p.amount)}`, h("span", null, " BHRAM")),
     ...(p.reason ? [h("p", { class: p.state === "refused" ? "problem" : "note" }, p.reason)] : []),
     ...(p.other ? [h("h3", null, incoming(p) ? "From" : "To"), addressBlock(p.other)] : []),
     h("dl", { class: "facts" },
       line("State", STATE[p.state]),
-      line("Time", p.timeMs === null ? "" : fullDate(p.timeMs)),
-      line("Fee", p.fee === "0" ? "" : `${amount(p.fee)} BHRAM`),
-      line("Block", p.height === null ? "" : count(p.height))),
-    h("div", { class: "actions" }, button("Copy payment number", "plain", () => copy(p.id, "Payment number copied"))),
+      p.timeMs === null ? null : line("Time", fullDate(p.timeMs)),
+      p.fee === "0" ? null : line("Fee", `${amount(p.fee)} BHRAM`),
+      p.height === null ? null : line("Block", count(p.height))),
+    p.state === "pending" && outgoing.has(p.kind)
+      ? h("p", { class: "note" }, "BHRAM keeps asking until there is an answer. If it takes too long you can take the coins back; only one of the two can happen.") : h("span"),
+    bad.el,
+    h("div", { class: "actions" }, button("Copy payment number", "plain", () => copy(p.id, "Payment number copied")),
+      p.state === "pending" && outgoing.has(p.kind)
+        ? button("Take coins back", "quiet", async () => {
+          const d = await call("prepare", { act: { do: "cancel", payment: p.id } });
+          close();
+          review("Take coins back", d, "Take back", "This sends the same coins to yourself. If the first payment is approved before this, it stands.");
+        }, bad) : null),
   ]);
 }
+const outgoing = new Set<Payment["kind"]>(["sent", "staked", "bonded", "locked"]);
+
+const line = (k: string, v: string): HTMLElement => h("div", null, h("dt", null, k), h("dd", null, v));
+
+/** Second step of every action that is not a plain payment: the exact cost. */
+export function review(title: string, d: Preview, verb: string, note?: string): void {
+  const bad = problem();
+  dialog(title, (close) => [
+    ...(d.amount === "0" ? [] : [h("p", { class: "big" }, amount(d.amount), h("span", null, " BHRAM"))]),
+    ...(note ? [h("p", null, note)] : []),
+    h("dl", { class: "facts" }, line("Fee", `${amount(d.fee)} BHRAM`), line("Left to spend after", `${amount(d.left)} BHRAM`)),
+    bad.el,
+    h("div", { class: "actions" }, button(verb, "primary", async () => {
+      await call("confirm", { draft: d.draft });
+      close(); say("Waiting for approval");
+    }, bad, "Signing"), button("Cancel", "quiet", close)),
+  ]);
+}
+
+/** Ask for the exact cost, then show it. Used by one-click actions. */
+export const ask = (label: string, act: () => Act, verb: string, note: string, bad: Problem): HTMLButtonElement =>
+  button(label, "plain", async () => review(label, await call("prepare", { act: act() }), verb, note), bad);

@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Commands, Payment, Preview, Settings, View } from "./api.ts";
+import type { Act, Commands, Payment, Preview, Settings, View } from "./api.ts";
 
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
@@ -33,7 +33,8 @@ const view: View = {
   },
   network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, approvalsNeeded: 5, epoch: 132,
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
-  earn: { staked: q.get("pays") ? "1000000000" : "0", leaving: null, earned: "18420000", epochEndsMs: now + 5 * 60 * min },
+  earn: { staked: q.get("pays") ? "1000000000" : "0", stakes: q.get("pays") ? [{ id: "s1", amount: "600000000" }, { id: "s2", amount: "400000000" }] : [],
+    leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
   validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", unbondDays: 7, readyMs: null },
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", summary: "Can be spent from 1 March 2027", claimable: false },
@@ -62,14 +63,25 @@ const track = (p: Payment): Payment => {
   push();
   return structuredClone(p);
 };
-const preview = (a: { to: string; amount: string }): Preview => {
-  const to = a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "";
-  if (!/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+const drafts = new Map<string, Payment>();
+const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
-  const n = a.amount === "max" ? have - fee : micro(a.amount);
-  if (n <= 0n) throw new Error("Type an amount above zero.");
-  if (n + fee > have) throw new Error("That is more than you have, including the fee of 0.001.");
-  return { to, amount: String(n), fee: String(fee), total: String(n + fee), left: String(have - n - fee), self: to === ADDRESS };
+  const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
+    unbond: "unbonded", lock: "locked", claim: "received", cancel: "other" } as const;
+  let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
+  if (a.do === "lock" && !to) to = ADDRESS;
+  if ("to" in a && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+  let n = 0n;
+  if ("amount" in a) {
+    n = a.amount === "max" ? have - fee : micro(a.amount);
+    if (n <= 0n) throw new Error("Type an amount above zero.");
+    if (n + fee > have) throw new Error("That is more than you have, including the fee of 0.001.");
+  } else if (a.do === "unstake") n = BigInt(view.earn?.stakes.find((x) => x.id === a.position)?.amount ?? "0");
+  else if (a.do === "claim") n = BigInt(view.locks.find((x) => x.id === a.id)?.amount ?? "0");
+  const draft = crypto.randomUUID();
+  drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null }));
+  const out = "amount" in a ? n + fee : fee;
+  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
@@ -83,14 +95,14 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     });
     return null;
   },
-  wallet_create: (a) => { if (a.password.length < 10) throw new Error("Use at least 10 characters."); view.wallet.state = "open"; return null; },
+  wallet_create: (a) => { if (a.password.length < 8) throw new Error("The password must have at least 8 characters."); view.wallet.state = "open"; return null; },
   wallet_cancel: () => null, wallet_restore: open, wallet_join: open,
   wallet_unlock: (a) => { if (a.password !== "correct horse") throw new Error("That password is not right."); return open(); },
   wallet_lock: () => { view.wallet.state = "locked"; return null; },
   wallet_reveal: () => WORDS, wallet_password: () => null,
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
-  wallet_backup: () => "/tmp/x", payment_preview: preview,
-  payment_send: (a) => track(pay({ amount: a.amount, other: a.to, state: "pending", height: null })),
+  wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
+  prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   receive_code: (a) => {
     if (a.amount.trim()) micro(a.amount);
     let dark = "", seed = 7;
@@ -105,12 +117,6 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   },
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
-  stake: (a) => track(pay({ kind: "staked", amount: String(micro(a.amount)), other: "", state: "pending" })),
-  unstake: (a) => track(pay({ kind: "unstaked", amount: String(micro(a.amount)), other: "", state: "pending" })),
-  bond: (a) => track(pay({ kind: "bonded", amount: String(micro(a.amount)), other: "", state: "pending" })),
-  unbond: () => track(pay({ kind: "unbonded", amount: "5000000000", other: "", state: "pending" })),
-  lock_until: (a) => track(pay({ kind: "locked", amount: String(micro(a.amount)), other: a.to, state: "pending" })),
-  lock_claim: () => track(pay({ kind: "received", amount: "80000000", other: "", state: "pending" })),
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
   node_retry: () => null, open_data_dir: () => null,
   update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
