@@ -289,7 +289,8 @@ fn only_two_conflicting_votes_of_one_step_are_evidence() {
     );
     assert_eq!(c.why(&foreign), Error::Core(CoreError::BadSignature));
     // Not a validator, and a height nobody reached.
-    assert_eq!(c.why(&c.double(&w, h)), Error::UnknownValidator);
+    let nobody = key(5, 99);
+    assert_eq!(c.why(&c.double(&nobody, h)), Error::UnknownValidator);
     assert!(matches!(c.why(&c.double(&v, h + 2)), Error::Evidence(_)));
 
     // The real thing, nil against a block included.
@@ -605,6 +606,10 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     c.until_epoch(1);
     let gap = c.genesis.time_ms + 2 * EPOCH - c.ledger.time_ms();
     let stale = c.duty(&a, id).unwrap();
+    // This block passes the boundary; the next one opens the epoch.
+    c.block(gap, &[]);
+    assert_eq!(c.ledger.epoch(), 1);
+    let gap = HEARTBEAT_MS;
     let (b, refused) = c.build(gap, &[stale]);
     assert!(b.is_some());
     assert_eq!(refused.len(), 1, "refused in the opening block");
@@ -624,6 +629,7 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
             .unwrap();
         l.apply_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
             .unwrap();
+        assert_eq!(l.epoch(), 2);
         other.push(format!("{:?}", l.challenge(&id).unwrap()));
     }
     other.sort();
