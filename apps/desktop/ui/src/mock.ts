@@ -133,7 +133,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
-  validator_key: () => { if (view.validator) view.validator.here = true; return null; },
+  validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
   handover: () => ({ text: "bhk1q8zr5x0v7m2nd9w4ktc3ysuf6hjgle7pa0qx5rvz8k2mw4n9dty3cs6fu", ...square() }),
   offline_accept: () => { throw new Error("This note is damaged. Ask for it again."); },
   receive_code: (a) => {
