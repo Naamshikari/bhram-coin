@@ -754,6 +754,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-selfname"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-offline",
+ "blake3",
+ "p3-air",
+ "p3-baby-bear",
+ "p3-blake3",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-matrix",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "postcard",
+ "proptest",
+ "rand_chacha 0.10.0",
+ "rand_core 0.10.1",
+ "zeroize",
+]
+
+[[package]]
 name = "bhram-sim"
 version = "0.2.0"
 dependencies = [
