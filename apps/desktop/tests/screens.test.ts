@@ -196,6 +196,12 @@ test("a recovery shows whose wallet it is before anything is signed", () => open
   await press(p, "Start the seven days");
 }));
 
+test("a stopped private pool says so and offers no private payment", () => open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
+  await go(p, "Shielded");
+  await p.getByText("The private pool is stopped.").waitFor();
+  for (const name of ["Send privately", "Make coins private", "Make public"]) assert.equal(await p.getByRole("button", { name }).isVisible(), false, name);
+}));
+
 test("coins leaving the vault are seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&out=1", async (p) => {
   await p.getByText("250 BHRAM leave the vault in 19 hours. If this was not you, stop it.").waitFor();
   assert.equal(await p.getByRole("button", { name: "Open recovery" }).isVisible(), false);

@@ -257,6 +257,8 @@ pub struct PrivateView {
     pub balance: Micro,
     pub address: String,
     pub problem: Option<String>,
+    /// The network has stopped the pool: its two checks disagreed.
+    pub stopped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

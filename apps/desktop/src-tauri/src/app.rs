@@ -375,6 +375,9 @@ impl Core {
         v.ready = READY.on(&self.parts);
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
+        if let Some(h) = &mut v.hidden {
+            h.stopped = self.seen.pool_stopped;
+        }
         if v.wallet.state == WalletState::Open {
             v.payments = self.payments();
             v.payments.truncate(PAGE);

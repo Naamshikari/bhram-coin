@@ -92,6 +92,8 @@ pub struct Seen {
     pub validator: Option<rpc::OwnValidator>,
     /// The node is on our network and up to date enough to be asked.
     pub usable: bool,
+    /// The private pool takes no payments any more.
+    pub pool_stopped: bool,
 }
 
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
@@ -129,6 +131,7 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
             burned: Micro(x.burned.0),
             cap: Micro(x.cap.0),
         }),
+        pool_stopped: s.private_pool_stopped.is_some(),
         epoch: http.read("/v1/epoch"),
         usable: !matches!(s.health, rpc::Health::Failed | rpc::Health::DiskFull),
         validator: s.validator,
@@ -203,7 +206,7 @@ mod tests {
         rpc::Status {
             network: network.into(), genesis: String::new(), version: "0.2.0".into(), health,
             message: "There is no disk space left.".into(), height: 90, block: String::new(), block_time_ms: 5,
-            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None,
+            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None, private_pool_stopped: None,
         }
     }
     fn json<T: serde::Serialize>(v: &T) -> String { serde_json::to_string(v).unwrap() }

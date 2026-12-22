@@ -114,6 +114,8 @@ export interface PrivateView {
   address: string;
   /** Why private coins could not be checked, if they could not. */
   problem: string | null;
+  /** The network has stopped the pool: its two checks disagreed. */
+  stopped: boolean;
 }
 
 export interface OfflineNote {

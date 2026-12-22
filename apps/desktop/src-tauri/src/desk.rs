@@ -685,6 +685,7 @@ impl<C: Chain> Desk<C> {
             balance: Micro(b.private),
             address,
             problem: self.private_problem.clone(),
+            stopped: false,
         });
         v.offline = self.offline.clone();
         v.recovery = checked.then(|| RecoveryView {

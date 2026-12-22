@@ -43,6 +43,7 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["17-pending-details", O, async (p) => { await p.locator(".pay.pending").click(); }],
   ["50-node", O, nav("Nodes")], ["51-node-syncing", `${O}&node=syncing`, nav("Nodes")], ["52-node-alone", "wallet=open&node=alone&net=none", nav("Nodes")],
   ["80-private", A, nav("Shielded")],
+  ["81-private-stopped", `${A}&stopped=1`, nav("Shielded")],
   ["82-offline", A, nav("Offline")], ["83-offline-stale", `${A}&fresh=0`, nav("Offline")], ["84-offline-deposit", `${A}&deposit=0`, nav("Offline")],
   ["85-offline-give", A, async (p) => { await nav("Offline")(p); await btn(p, "Give"); await p.getByLabel("Their message").fill("bhrn1request"); await btn(p, "Continue"); await p.getByText("481 906").waitFor(); }],
   ["86-offline-accept", A, async (p) => { await nav("Offline")(p); await btn(p, "Accept"); await p.getByLabel("Amount you are owed").fill("20"); await btn(p, "Make a request"); await p.getByText("Show them this first.").waitFor(); }],
