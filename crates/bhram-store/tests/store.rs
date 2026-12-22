@@ -392,3 +392,43 @@ fn changed_bytes_are_noticed() {
         Ok(_) => panic!("damage was not noticed"),
     }
 }
+
+/// A block that is nothing but largest transactions, with the
+/// signatures of a full validator set, is stored, found, backed up and
+/// restored whole.
+#[test]
+fn the_largest_transactions_in_the_largest_block() {
+    use bhram_core::{params::*, Commit, Decode, Encode, GenesisHash, Payload, Tx};
+    let module = |body: usize| {
+        let kind = *MODULE_KINDS.start();
+        let p = Payload::Module { kind, body: vec![0xab; body] };
+        Tx::new(GenesisHash::ZERO, p, vec![], vec![], bhram_core::Amount::ZERO, 0).to_bytes()
+    };
+    let around = module(0).len();
+    let largest = module(MAX_TX_BYTES - around);
+    assert_eq!(largest.len(), MAX_TX_BYTES);
+    Tx::from_bytes(&largest).unwrap();
+    assert!(Tx::from_bytes(&module(MAX_TX_BYTES - around + 1)).is_err());
+
+    let mut b = block(1);
+    b.block = largest.iter().copied().cycle().take(MAX_BLOCK_BYTES).collect();
+    b.commit = vec![3; <Commit as Decode>::MAX_BYTES];
+    b.items = vec![tx(id(2, 1)); 1];
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(&dir.path().join("a"));
+    s.append(&b).unwrap();
+    drop(s);
+    let s = open(&dir.path().join("a"));
+    let got = s.block(1).unwrap().unwrap();
+    assert!(got.block == b.block && got.commit == b.commit);
+    let file = dir.path().join("backup");
+    s.export(&file).unwrap();
+    let mut seen = 0;
+    read_archive(&file, NET, GEN, |x| {
+        seen += 1;
+        assert!(x.block == b.block && x.commit == b.commit);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+}
