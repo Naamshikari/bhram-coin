@@ -166,11 +166,19 @@ fn proofs_of_false_tables_are_refused() {
         assert!(!circuit(s, &s.key.fixed, &s.public, &proof).is_some_and(|f| holds(&f)), "{what}: circuit");
     };
     // One cell of each table: a constraint, a bus, or both.
+    let used = tables::used_rows(program);
+    println!("rows used by the child {used:?}");
     for table in 0..6 {
         let mut t = honest.clone();
         let width = t[table].width;
-        t[table].values[2 * width] += F::ONE;
-        refused(&t, airs[table].name());
+        // Row 2, or the first where the program fills fewer rows: what
+        // stands in the rows after them means nothing.
+        let row = if used[table] > 2 { 2 } else { 0 };
+        t[table].values[row * width] += F::ONE;
+        let name = airs[table].name();
+        let harmless = check::constraints(&airs, &t, &public).is_none() && check::buses(&airs, &t, &public);
+        assert!(!harmless, "{name}: a cell without meaning");
+        refused(&t, name);
     }
     // 0 = 0 * 0 where another product was read: every constraint holds,
     // and only the sum over all buses shows it.
