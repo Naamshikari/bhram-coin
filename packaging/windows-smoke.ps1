@@ -45,6 +45,18 @@ if ((Get-Process -Name bhram).MainWindowHandle -ne 0) { throw "the node shows a 
 Start-Process "$app\bhram-desktop.exe"; Start-Sleep 5
 if (@(Get-Process -Name "bhram-desktop").Count -ne 1) { throw "a second start opened a second app" }
 Write-Output "ok  no console, one app"
+# What a person sees, read the way a screen reader does.
+try {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $seen = ""
+  for ($i = 0; $i -lt 40 -and $seen -notmatch "Welcome back"; $i++) {
+    Start-Sleep 1
+    $w = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Children",
+      (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, "BHRAM")))
+    if ($w) { $seen = ($w.FindAll("Descendants", [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join " | " }
+  }
+  Write-Output "the window says: $seen"
+} catch { Write-Output "the window could not be read: $_" }
 try {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -65,5 +77,6 @@ Start-Process "$app\uninstall.exe" -ArgumentList "/S", "/DELETEAPPDATA"
 Until "BHRAM is removed" 90 { -not (Test-Path "$app\bhram-desktop.exe") -and -not (Test-Path "$app\bhram.exe") -and -not (Test-Path $node) }
 Until "nothing keeps running" 30 { -not (Ours) }
 foreach ($f in "wallet.bhram", "guard.json", "wallet-set-aside-1.bhram") { if (-not (Test-Path "$data\$f")) { throw "$f was deleted" } }
-if (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BHRAM" -ErrorAction SilentlyContinue) { throw "still in the list of apps" }
+$listed = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BHRAM"
+Until "BHRAM is gone from the list of apps" 60 { -not (Test-Path $listed) }
 Write-Output "ok  removed, and the wallet is still there"
