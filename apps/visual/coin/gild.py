@@ -10,17 +10,21 @@ from relief import *
 import metals
 B8 = C.POINTER(C.c_uint8); G = metals.G; mix = metals.mix; lin = lambda c: (np.array([int(c[i:i + 2], 16) for i in (1, 3, 5)], np.float32) / 255) ** 2.2
 #        direction (y is down)   wide  high  soft   light: a broad warm window high in front, a strip on either side, a floor
-BOXES = [(-.16, -.62, .77, .80, .42, .34, 1.62, 1.50, 1.32), (.90, -.10, .42, .22, .95, .22, .78, .72, .66), (-.93, .05, .36, .16, .95, .22, .70, .68, .66), (.05, .86, .50, .9, .16, .24, .50, .43, .34), (.0, -.10, 1.0, .34, .22, .30, .42, .39, .34)]
-KEY = (-.30, -.80, .62, .55, .105, .098, .090)          # where shadows come from, how soft, and the light of the room
+BOXES = [(-.22, -.58, .78, .62, .30, .20, 3.3, 3.12, 2.84), (.90, -.12, .42, .20, .95, .20, 1.05, 1.0, .95), (-.93, .02, .36, .16, .95, .20, 1.0, .98, .96), (.05, .86, .50, .9, .16, .24, .40, .35, .30), (.0, -.10, 1.0, .34, .22, .30, .40, .38, .35)]
+KEY = (-.34, -.78, .60, .50, .150, .142, .132)          # where shadows come from, how soft, and the light of the room
 def skin(h, mark, raised, K):
     q = metals.maps(h, np.where(mark == 11, 8, mark), raised, K); n = len(h); u = K / 1280; g = np.random.default_rng(3); noise = lambda s: (lambda a: a / a.std())(G(g.normal(size=(n, n)).astype(np.float32), s * u))
-    m = mark; fig = (m >= 1) & (m <= 7); cloth = np.isin(m, (1, 6, 7)).astype(np.float32); bright = np.isin(m, (3, 4)).astype(np.float32); ground = G((m == 11).astype(np.float32), .7 * u); patch = noise(26) * .06 + noise(7) * .05
-    trim = np.where(fig, np.isin(m, (2, 5)), q["trim"]).astype(np.float32); flat = (1 - q["fig"]) * (1 - np.clip(raised * 1.4, 0, 1))
-    worn = np.clip(.30 + .46 * q["ridge"] * (1 + .2 * cloth) + .62 * trim + .62 * bright + patch - .34 * cloth - .34 * flat - .75 * q["crease"] - .62 * q["hollow"], 0, 1)
-    gold = mix(lin("#5b4630"), lin("#c39b66"), np.clip(worn * 1.9, 0, 1)); gold = gold * (1 - np.clip(worn * 2 - 1, 0, 1)[..., None]) + np.clip(worn * 2 - 1, 0, 1)[..., None] * lin("#f0d29c") * 1.04
-    dirt = np.clip(1.02 - worn * 2.3, 0, .93); soil = mix(lin("#2b211b"), lin("#5a4736"), np.clip(worn * 2 + .3, 0, 1)) * (1 + .25 * noise(3)[..., None] * .4)
-    red = mix(lin("#74141a"), lin("#a3232a"), np.clip(.5 + noise(18) * .3, 0, 1)); e = np.clip(ground, 0, 1)[..., None]; gold = gold * (1 - e) + e * .045; soil = soil * (1 - e) + e * red; dirt = dirt * (1 - e[..., 0]) + e[..., 0] * .82
-    rough = np.clip(.60 - .20 * worn + .10 * cloth - .06 * bright + noise(1.4) * .02, .2, .9); rough = rough * (1 - e[..., 0]) + .30 * e[..., 0]
+    m = mark; fig = (m >= 1) & (m <= 7); cloth = np.isin(m, (1, 6, 7)).astype(np.float32); bright = np.isin(m, (3, 4)).astype(np.float32); ground = G((m == 11).astype(np.float32), .6 * u); patch = noise(26) * .05 + noise(7) * .04
+    trim = np.where(fig, m == 2, q["trim"]).astype(np.float32); flat = (1 - q["fig"]) * (1 - np.clip(raised * 1.4, 0, 1)); hh = np.where(m == 0, .02, h)
+    # hands and years take the patina off what stands out and what faces up: on the cloth that gives every fold a pale crest and a dark valley
+    lift = lambda s, k: np.clip((hh - G(hh, s * u)) * 1000 / k, -1, 1); b = G(hh, 5 * u); face = np.clip(-(np.gradient(b, axis=0) * .8 + np.gradient(b, axis=1) * .45) * K * 1.5, -1, 1) * -1
+    crest = np.clip(.34 * lift(7, 3.5) + .42 * lift(24, 9) + .34 * face, -1, 1)
+    worn = .40 + patch + cloth * (.62 * crest - .04) + (1 - cloth) * (.42 * q["ridge"] - .50 * q["crease"]) + .55 * trim + .50 * bright - .22 * flat - .30 * q["crease"] * cloth - .40 * q["hollow"]
+    r = np.hypot(*(np.mgrid[0:n, 0:n].astype(np.float32) - n / 2)) / K; worn += .30 * (r > .957) * (1 - q["fig"]); worn = np.clip(worn, 0, 1)
+    stops = [(0, "#1d1815"), (.28, "#4c3e33"), (.55, "#957a5c"), (.80, "#d3b185"), (1, "#f6dfb6")]; x = [s[0] for s in stops]; c = np.stack([lin(s[1]) for s in stops]); tone = lambda t: np.stack([np.interp(t, x, c[:, i]) for i in range(3)], -1).astype(np.float32)
+    gold = tone(worn); soil = tone(np.clip(worn * .72 + .04, 0, 1)) * (1 + .10 * np.clip(noise(3), -2, 2))[..., None]; dirt = np.clip(.98 - worn * 1.25, .06, .90)
+    e = np.clip(ground, 0, 1)[..., None]; red = mix(lin("#64101a"), lin("#96202a"), np.clip(.5 + noise(16) * .3, 0, 1)); gold = gold * (1 - e) + e * .05; soil = soil * (1 - e) + e * red; dirt = dirt * (1 - e[..., 0]) + e[..., 0] * .86
+    rough = np.clip(.50 - .20 * worn + .10 * cloth - .06 * bright + noise(1.4) * .02, .2, .9); rough = rough * (1 - e[..., 0]) + .28 * e[..., 0]
     S = np.zeros((n, n, 8), np.uint8); r8 = lambda c: np.clip(np.sqrt(np.clip(c, 0, 1)) * 255, 0, 255); S[..., :3] = r8(gold); S[..., 3] = rough * 255; S[..., 4:7] = r8(soil); S[..., 7] = dirt * 255; return S
 def scratch(h, mark, K):
     """Grain and the finest scratches of use, far below what a hand would feel."""
@@ -30,8 +34,8 @@ def scratch(h, mark, K):
 def paint(h, mark, raised, K):
     n = len(h); S = skin(h / K, mark, raised, K); b = f32(BOXES); b[:, :3] /= np.linalg.norm(b[:, :3], axis=1, keepdims=True); rgb = np.empty((n, n, 3), np.float32); x = f32(scratch(h, mark, K))
     lib.satin(ptr(x), ptr(f32(mark)), S.ctypes.data_as(B8), n, ptr(b), len(b), ptr(f32(KEY)), ptr(rgb)); rgb[mark == 0] = lin("#02030a") * .6; return rgb
-def finish(rgb, gain=1.0): x = np.maximum(rgb * gain, 0); x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return np.clip(x, 0, 1) ** (1 / 2.2) * 255
+def finish(rgb, gain=1.12): x = np.maximum(rgb * gain, 0); y = x.max(2, keepdims=True) + 1e-6; x = x * (y / .20) ** .22; x = np.where(x < .55, x, .55 + .45 * np.tanh((x - .55) / .45)); return np.clip(x, 0, 1) ** (1 / 2.2) * 255
 if __name__ == "__main__":
     h, mark, r, N, pad = metals.load(24); size = int(sys.argv[1]); rgb = paint(h, mark, r, N / 2); n = len(h); alpha = (mark < 9.5).astype(np.float32); f = size / N * n; s = int(round(f)); rgb = cv2.resize(rgb, (s, s), interpolation=cv2.INTER_AREA); alpha = cv2.resize(alpha, (s, s), interpolation=cv2.INTER_AREA)
-    c = (s - size) // 2; m = max(0, c - int(.004 * size)); rgb, alpha = rgb[m:s - m, m:s - m], alpha[m:s - m, m:s - m]; out = finish(metals.bloom(rgb, .03)); a = np.clip(alpha, 0, 1)[..., None]
+    c = (s - size) // 2; m = max(0, c - int(.004 * size)); rgb, alpha = rgb[m:s - m, m:s - m], alpha[m:s - m, m:s - m]; out = finish(metals.bloom(rgb, .012)); a = np.clip(alpha, 0, 1)[..., None]
     np.save(WORK / "gold.npy", np.concatenate([out, a * 255], 2).astype(np.uint8)); cv2.imwrite(str(WORK / "gold-black.png"), out[..., ::-1]); cv2.imwrite(str(WORK / "gold.png"), np.concatenate([out[..., ::-1] / np.maximum(a, .05) * (a > 0), a * 255], 2).clip(0, 255).astype(np.uint8)); print("painted", out.shape)

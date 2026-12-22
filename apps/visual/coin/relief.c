@@ -194,7 +194,7 @@ void metal(const f *h, const f *mark, const uint8_t *skin, int n, const f *cam, 
       if (half < 0) { o = add(eye, add(mul(rt, -u * half), mul(up, -t * half))); d = fw; } else { o = eye; d = unit(add(fw, add(mul(rt, u * half), mul(up, t * half)))); }
       for (int b = 0; b < 4; b++) {
         V p; if (!march(&F, o, d, 1e6f, &p)) { if (b) { V e = sky_of(boxes, nb, d); c = add(c, v(e.x * tr.x, e.y * tr.y, e.z * tr.z)); } break; }
-        int mx = MIN(n - 1, MAX(0, (int)(p.x + .5f))), my = MIN(n - 1, MAX(0, (int)(p.y + .5f))); size_t at = (size_t)my * n + mx; if (mark[at] < .5f || mark[at] > 9.5f) break;
+        int mx = MIN(n - 1, MAX(0, (int)(p.x + .5f))), my = MIN(n - 1, MAX(0, (int)(p.y + .5f))); size_t at = (size_t)my * n + mx; if (mark[at] < .5f || (mark[at] > 9.5f && mark[at] < 10.5f)) break;
         const uint8_t *S = skin + at * 6; f e = S[5] / 255.f; e = e * e * (b ? 2.2f : 1); c = add(c, v(glow[0] * e * tr.x, glow[1] * e * tr.y, glow[2] * e * tr.z));
         V N = normal(&F, p.x, p.y), Vv = mul(d, -1); if (dot(N, Vv) < .02f) N = unit(add(N, mul(Vv, .04f - dot(N, Vv)))); f nv = MAX(.02f, dot(N, Vv)), g1 = 1 - nv; g1 = g1 * g1 * g1 * g1 * g1;
         V f0 = v(S[0] / 255.f, S[1] / 255.f, S[2] / 255.f); f0 = v(f0.x * f0.x, f0.y * f0.y, f0.z * f0.z); if (S[4]) { V k = film_of(S[4] * 5.f, nv); f0 = v(f0.x * k.x, f0.y * k.y, f0.z * k.z); }
@@ -221,7 +221,7 @@ void satin(const f *h, const f *mark, const uint8_t *skin, int n, const f *boxes
   V kd = unit(v(key[0], key[1], key[2])); f kl = sqrtf(kd.x * kd.x + kd.y * kd.y), ke = kd.z / kl, soft = key[3];
 #pragma omp parallel for schedule(dynamic, 8)
   for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
-    size_t at = (size_t)j * n + i; f *c = rgb + at * 3; c[0] = c[1] = c[2] = 0; if (mark[at] < .5f || mark[at] > 9.5f) continue;
+    size_t at = (size_t)j * n + i; f *c = rgb + at * 3; c[0] = c[1] = c[2] = 0; if (mark[at] < .5f || (mark[at] > 9.5f && mark[at] < 10.5f)) continue;
     Field F = {n}; F.h = h; V N = normal(&F, i, j); const uint8_t *K = skin + at * 8; f z = h[at], hor[A], open = 0;
     for (int a = 0; a < A; a++) {
       f m = -.2f; for (int k = 0; k < S; k++) { int x = (int)(i + cs[a] * st[k] + .5f), y = (int)(j + sn[a] * st[k] + .5f); if (x < 0 || y < 0 || x >= n || y >= n) break; f t = (h[(size_t)y * n + x] - z - .3f * u) / st[k]; if (t > m) m = t; }

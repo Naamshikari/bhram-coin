@@ -41,6 +41,11 @@ def bevel(m, width, high, soft=.35):
     t = cv2.distanceTransform(m, cv2.DIST_L2, 5); t *= 1 / (U * width); np.minimum(t, 1, out=t)
     for y in range(0, len(t), 512): q = t[y:y + 512]; t[y:y + 512] = np.where(q < 1 - soft, q / (1 - soft / 2), 1 - (1 - q) ** 2 / (2 * soft) / (1 - soft / 2))
     return (cv2.resize(t, (N, N), interpolation=cv2.INTER_AREA) * high).astype(np.float32)
+def carved(body, cut, k=1.0):
+    """A sign as a sculptor leaves it: a steep crisp edge, a full rounded body, and its inner lines cut deep and clean."""
+    edge = bevel(body, .0030, .0125 * k, .45); d = cv2.distanceTransform(body, cv2.DIST_L2, 5) / U; full = np.sqrt(np.clip(d / .020, 0, 1)); full = cv2.GaussianBlur(full, (0, 0), .0022 * U) * (body > 0)
+    b = edge + cv2.resize(full, (N, N), interpolation=cv2.INTER_AREA).astype(np.float32) * .0125 * k; cut = cv2.dilate(cut, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=max(1, round(N / 2560))); cu = bevel(cut, .0016, .0095 * k, .3)
+    return b, np.minimum(cu, b * .62)
 X = ((np.arange(N, dtype=np.float32) + .5 - N / 2) / K)[None]; Y = -X.T; R = np.hypot(X, Y)
 step = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 band = lambda a, b, s: np.clip((R - a) / s, 0, 1) * np.clip((b - R) / s, 0, 1)
@@ -139,10 +144,10 @@ def build():
     floor = {R1: -.0190, R2: -.0340, R3: -.0225}; H[:] = -.040
     for (a, b), f in floor.items():
         q = band(a, b, .0028); wall = band(a + .0046, b - .0046, .0030); H[:] = np.where(q > 0, -.040 + q * .035 + wall * (f + .005), H); raised = np.maximum(raised, q * (1 - wall))
-    a, b = R2; ground = band(a + .0068, b - .0068, .0015); H += ground * rock(5, 90) * .00055                      # the deep ground, worked with the punch
-    wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); H += ground * wavy * .0006; H += band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
+    a, b = R2; ground = band(a + .0068, b - .0068, .0015); deep = ground * rock(5, 90) * .00055                      # the deep ground, worked with the punch
+    wavy = np.sin(np.arctan2(Y, X) * 369) * np.sin((R - a) * 900); deep += ground * wavy * .0006; H += band(R3[0] + .006, R3[1] - .006, .002) * rock(6, 120) * .00022
     m = canvas(); words(m); lay(m, .0026, .0120)
-    body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b = bevel(body, .0052, .0215, .8); cu = bevel(cut, .0016, .0060); H += b - np.minimum(cu, b * .6); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1) * .8); del body, cut
+    body, cut, n, gap = egypt.carve(N * SUB, U, .850, .0705); print("walls:", n, "places, gap", round(gap, 4)); b, cu = carved(body, cut); H += b - cu + deep * (1 - np.clip(b / .004, 0, 1)); raised = np.maximum(raised, np.clip(b / .016, 0, 1) - np.clip(cu / .006, 0, 1)); del body, cut
     for q in (R2[0] + .0076, R2[1] - .0076):                       # a row of pearls on either side
         m = canvas(); n = int(math.tau * q / .0085); put(m, [disc(q * math.cos(i / n * math.tau), q * math.sin(i / n * math.tau), .0026) for i in range(n)]); lay(m, .0024, .0070)
     m = canvas(); sky(m); lay(m, .0022, .0120)
@@ -165,6 +170,6 @@ def medals():
     for poly, z, sig, at in PLATES:
         t = canvas(); put(t, [area(poly)]); d = cv2.resize(cv2.distanceTransform(t, cv2.DIST_L2, cv2.DIST_MASK_PRECISE), (N, N), interpolation=cv2.INTER_AREA) / U; on = d > 0; e = .0075; lip = np.sqrt(np.clip(1 - ((d - e / 2) / (e / 2)) ** 2, 0, 1)); H = np.where(on, z + np.where(d < e, .0085 * lip - .004, -.0065), H); raised = np.where(on, np.where(d < e, lip, 0), raised)
         k = canvas(); put(k, place(sig(), *at)); k[t == 0] = 0; m |= k
-    b = bevel(m, .0032, .0110); on = H > -1; H += on * b; raised = np.maximum(raised, on * np.clip(b / .011, 0, 1)); b = bevel(body, .0060, .0170, .8); cu = bevel(cut, .0018, .0060); H += on * (b - np.minimum(cu, b * .6)); raised = np.maximum(raised, on * (np.clip(b / .013, 0, 1) - np.clip(cu / .006, 0, 1) * .8)); return H, np.clip(raised, 0, 1)
+    b = bevel(m, .0032, .0110); on = H > -1; H += on * b; raised = np.maximum(raised, on * np.clip(b / .011, 0, 1)); b, cu = carved(body, cut, .8); H += on * (b - cu); raised = np.maximum(raised, on * (np.clip(b / .013, 0, 1) - np.clip(cu / .006, 0, 1))); return H, np.clip(raised, 0, 1)
 if __name__ == "__main__":
     H, raised, ground = build(); mH, mr = medals(); np.savez_compressed(WORK + "/rings.npz", h=H.astype(np.float16), raised=(np.clip(raised, 0, 1) * 255).astype(np.uint8), ground=(ground * 255).astype(np.uint8), mh=mH.astype(np.float16), mr=(mr * 255).astype(np.uint8)); print("rings", H.min(), H.max())
