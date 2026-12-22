@@ -63,18 +63,18 @@ Rules: `docs/OFFLINE.md`. The phone is where they matter most.
   encrypted wallet file. Offline notes get a **separate key made in the chip**,
   bound to the wallet by its bond on chain. A lost phone means that key is
   gone; the bond returns through the wallet after its waiting time.
-- **First version: P-256 in the chip**, because `bhram-offline` checks that
-  (`ChipSigner`: P-256 with SHA-256, returned as r and s, not DER). Android: a
-  KeyMint key with its attestation. iPhone: a Secure Enclave key whose public
-  part goes into the App Attest `clientDataHash` (`attest::apple::client_data`).
-  P-256 does not withstand quantum computers.
-- **Wanted later: ML-DSA-65 in the chip.** iPhone has it from iOS 26
-  (`SecureEnclave.MLDSA65`), Android 17 in Keystore, in secure hardware.
-  The Rust crate has no such signature type yet, and Google does not say
-  whether Android 17 attests ML-DSA keys. Both must be settled first.
-- The ledger starts with the chip tier **off** (`NoChips`). Build and test
-  for the lower limit first: up to 25 per note, bond five times. The chip limit
-  (up to 100, bond three times) comes after attestation is switched on.
+- **iPhone:** a Secure Enclave key whose public part goes into the App Attest
+  `clientDataHash` (`attest::apple::client_data`). From iOS 26 it may be
+  ML-DSA-65 (pure ML-DSA, empty context), which is built to withstand quantum
+  computers; older iPhones use P-256.
+- **Android:** a KeyMint P-256 key with its attestation. Android 17 has
+  ML-DSA-65 in Keystore, but we have no confirmation of which phones attest it,
+  so it is not used yet. P-256 does not withstand quantum computers.
+- P-256 signatures go to Rust as r and s, not DER (`ChipSig`).
+- The chip tier (up to 100, bond three times) is switched on by the genesis
+  settings, one phone family at a time, and is off by default. Without accepted
+  evidence the phone is registered without evidence: up to 25 per note, bond
+  five times. Build and test for that limit first.
 - The phone key and the journal stay out of every backup. A restored old
   journal would forget which notes were already given away.
 - A chip key stops copying the key. It does not stop a changed app from
@@ -82,7 +82,12 @@ Rules: `docs/OFFLINE.md`. The phone is where they matter most.
   away" mark must also sit behind it. What cannot be put there is a known limit.
 - Offline payment is refused if the last sync is more than 24 hours old or the
   clock is more than 2 minutes off.
-- Falling note value (6 hours) and the 7 days before a new wallet can issue
+- **One hop.** A received note cannot be passed on without internet. The screen
+  says "Go online to use it", not that something failed.
+- The limit is full for 1 hour, then halves every 30 minutes (proposed, not yet
+  decided), and is zero at 6 hours. The app asks `Params::age_limit` and never
+  calculates it.
+- That falling limit and the 7 days before a new wallet can issue
   come from the Rust crate `bhram-offline`, never from the app. So do the only
   three status words: `Bonded`, `Settling`, `Final`.
 - Time and random bytes are passed in by the app. Random bytes come only from
@@ -95,8 +100,29 @@ Rules: `docs/OFFLINE.md`. The phone is where they matter most.
 - Both screens show the number from `Session::words()`, and both people compare
   it before paying.
 - An NFC tap or a Bluetooth link does not prove the other phone is near: both
-  can be relayed. Only UWB ranging with `Session::uwb_key()` measures distance.
-  Without UWB the app does not claim nearness.
+  can be relayed. Only UWB ranging measures distance (next part).
+
+### Distance
+The app fills `proximity::Ranging` from its **own** radio, never from what the
+other phone says, and shows only what `proximity::judge` answers:
+
+| Answer | Screen |
+|---|---|
+| `Near` | near |
+| `Far` | far away: a warning |
+| `NotChecked`, also when there is no UWB | "Distance not checked" |
+
+- At least 16 samples within 15 seconds. All of them are handed over, also the
+  ones that look wrong.
+- Android 14 and later: provisioned STS with `Session::uwb_key()` (16 bytes),
+  double-sided ranging.
+- iPhone: an app cannot set the key. The discovery token goes to the other phone
+  as `Message::RangingToken`, inside the encrypted session.
+- Open: whether iPhone ranging between two phones is double-sided is not
+  confirmed. Until Apple says so, report `double_sided = false`. The answer is
+  then always "Distance not checked" on iPhones.
+- `Near` means a device holding this session's key is close. It does not say
+  which person holds it, and nothing about copies.
 
 ## Transfer bundle
 One transfer, several carriers at once; the copy check is part of the transfer.
@@ -114,8 +140,8 @@ bytes, send, receive). One `frames::Sender` feeds them all.
 The bundle is spread over all carriers, and any large enough mix of packets
 rebuilds it, so a carrier that is missing or drops out does not stop the
 transfer. This is for speed and safety against loss, not secrecy: one carrier
-alone can be enough. QR alone must always work. ML-DSA signatures of the wallet
-keys are about 3.3 KB each, so QR needs moving frames. Which pairs of phones
+alone can be enough. QR alone must always work. ML-DSA signatures are
+about 3.3 KB each or more, so QR needs moving frames. Which pairs of phones
 really work together is unknown until tested.
 
 ## Private payments, budgets, routes
