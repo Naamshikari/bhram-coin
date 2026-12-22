@@ -18,10 +18,14 @@ fn check(seed: u64, fix: &Fixture) {
 /// was still asking its peers, forgot its logged votes with that, took
 /// itself for an old backup and went silent. Several at once stopped the
 /// network for good.
+///
+/// 1000019: an honest validator restored from an old backup voted twice.
+/// The peers that answered it had never seen its first vote. (Seeds mean
+/// other histories since then; the story itself is kept in scenarios.rs.)
 #[test]
 fn seeds_that_found_bugs() {
     let fix = Fixture::default();
-    for seed in [55, 66] {
+    for seed in [55, 66, 1_000_019] {
         check(seed, &fix);
     }
 }

@@ -464,7 +464,10 @@ impl<'c, 'l> Runner<'c, 'l> {
         Ok(r)
     }
 
+    /// Counted by person: an account whose rights moved to a new key by
+    /// a recovery is that new key.
     fn flow(&mut self, who: OwnerCommit, asset: Hash32, n: i128) {
+        let who = self.cx.heir(&who);
         *self.net.entry((who, asset)).or_default() += n;
     }
     fn place(&mut self, asset: Hash32, n: i128) {
@@ -517,7 +520,7 @@ impl<'c, 'l> Runner<'c, 'l> {
     /// A payment by a program or a refund: to the owner of the run it
     /// goes through the purse.
     fn give(&mut self, asset: Hash32, n: u64, to: OwnerCommit) -> Result<()> {
-        if to == self.owner {
+        if self.cx.heir(&to) == self.cx.heir(&self.owner) {
             self.fill(asset, n)
         } else {
             self.pay_out(asset, n, to)
@@ -893,7 +896,7 @@ impl<'c, 'l> Runner<'c, 'l> {
                     return no("the limits of a guarantee must be in order, each asset once");
                 }
             }
-            if said.insert(g.account, g).is_some() {
+            if said.insert(self.cx.heir(&g.account), g).is_some() {
                 return no("two guarantees for one account");
             }
         }
@@ -920,7 +923,8 @@ impl<'c, 'l> Runner<'c, 'l> {
         }
         for g in &run.guarantees {
             for l in &g.gets {
-                let got = self.net.get(&(g.account, l.asset)).copied().unwrap_or(0);
+                let who = self.cx.heir(&g.account);
+                let got = self.net.get(&(who, l.asset)).copied().unwrap_or(0);
                 if got < i128::from(l.units) {
                     return no(format!(
                         "{} would receive {got} instead of at least {}",
