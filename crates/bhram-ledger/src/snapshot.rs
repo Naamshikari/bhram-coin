@@ -32,6 +32,8 @@ impl Ledger {
         self.stakes.encode(&mut o);
         self.answered.encode(&mut o);
         self.faucet.encode(&mut o);
+        self.recoveries.encode(&mut o);
+        self.heir_depth.encode(&mut o);
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
         put_list(&mut o, &self.epoch_bodies);
@@ -74,6 +76,14 @@ impl Ledger {
         for _ in 0..r.length(MAX_VALIDATORS * 2, "voters")? {
             signed.insert(OwnerCommit::decode(r)?, r.u64()?);
         }
+        let mix = Hash32::decode(r)?;
+        let chains_block = r.u32()?;
+        let tally = crate::outside::Tally::decode(r)?;
+        let drawn_day = r.u64()?;
+        let mut drawn = BTreeMap::new();
+        for _ in 0..r.length(MAX_VALIDATORS, "seats")? {
+            drawn.insert(OwnerCommit::decode(r)?, r.u64()?);
+        }
         let mut l = Self {
             genesis: Arc::new(genesis.clone()),
             genesis_hash: genesis.hash(),
@@ -92,9 +102,16 @@ impl Ledger {
             stakes: Table::read(r)?,
             answered: Table::read(r)?,
             faucet: Table::read(r)?,
+            recoveries: Table::read(r)?,
+            heir_depth: Table::read(r)?,
             faucet_block,
             evidence_block,
             signed,
+            mix,
+            drawn,
+            drawn_day,
+            chains_block,
+            tally,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),

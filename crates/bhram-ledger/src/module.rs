@@ -216,6 +216,11 @@ impl View<'_> {
     pub fn genesis_hash(&self) -> GenesisHash {
         self.ledger.genesis_hash
     }
+    /// Who holds the rights of `who` now, followed to the end; `who`
+    /// itself until a recovery is in force.
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
+    }
     /// Where this chain belongs, if it is a zone.
     pub fn origin(&self) -> Option<crate::ZoneOrigin> {
         self.ledger.genesis.zone
@@ -228,7 +233,7 @@ impl View<'_> {
         Some(Bonded {
             name: *name,
             keys: v.keys.clone(),
-            owner: v.owner,
+            owner: l.heir(&v.owner),
             bond: v.bond,
             banned: v.banned,
         })
@@ -284,8 +289,13 @@ impl Cx<'_> {
     pub fn signers(&self) -> &[OwnerCommit] {
         &self.signers
     }
+    /// Did whoever holds the rights of `who` now sign?
     pub fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.signers.contains(who)
+        self.signers.contains(&self.heir(who))
+    }
+    /// See [`Ledger::heir`].
+    pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
+        self.ledger.heir(who)
     }
     pub fn bucket(&self) -> u64 {
         self.mine.bucket

@@ -143,7 +143,7 @@ impl Encode for Answer {
     }
 }
 impl Decode for Answer {
-    const MAX_BYTES: usize = 32 + HybridSig::BYTES;
+    const MAX_BYTES: usize = 32 + HybridSig::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             phone: r.array()?,

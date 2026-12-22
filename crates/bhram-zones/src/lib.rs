@@ -37,6 +37,8 @@ pub const MIN_CROSSING: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
 /// The reserve may be at most one part in this many of the bonds.
 pub const BOND_COVER: u64 = 3;
 
+// Transaction kinds. 32 to 37 belong to the private pool, 40 to 46 to
+// offline cash, 56 to 63 to programs.
 pub const OPEN: u8 = 48;
 pub const ENTER: u8 = 49;
 pub const CLAIM: u8 = 50;
@@ -45,6 +47,7 @@ pub const CANCEL: u8 = 52;
 pub const HEADER: u8 = 53;
 pub const CONFLICT: u8 = 54;
 pub const DOUBLE_VOTE: u8 = 55;
-pub const CLAIM_NOTE: u8 = 56;
-pub const IMPORT: u8 = 58;
-pub const LEAVE: u8 = 59;
+pub const CLAIM_NOTE: u8 = 47;
+// Inside a zone:
+pub const IMPORT: u8 = 38;
+pub const LEAVE: u8 = 39;

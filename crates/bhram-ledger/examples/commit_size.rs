@@ -4,7 +4,7 @@ use bhram_ledger::{Member, ValidatorSet};
 
 fn main() {
     let keys: Vec<_> = (0..100u8)
-        .map(|i| KeyPair::from_seed(&[i; 32]).expect("key"))
+        .map(|i| KeyPair::from_seed(&[i; 32], KeyRole::Validator).expect("key"))
         .collect();
     let net = GenesisHash([1; 32]);
     println!("header {} bytes at most", BlockHeader::MAX_BYTES);
@@ -19,6 +19,7 @@ fn main() {
                     weight: 1,
                 })
                 .collect(),
+            Hash32::default(),
         )
         .expect("set");
         let q = set.quorum() as usize;

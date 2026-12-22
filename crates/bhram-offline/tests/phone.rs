@@ -493,6 +493,14 @@ fn flags_travel_are_checked_and_stay_small() {
     f.lot = proven(&s.relay);
     assert!(three.learn(&GENESIS, &TrustAll, f).is_err());
     assert_eq!(three.full_len(), 0);
+    // A restart: everything is still there, and still goes on to others.
+    let kept = two.to_bytes();
+    let mut two = FlagStore::from_bytes(&kept).unwrap();
+    assert_eq!(two.to_bytes(), kept);
+    assert_eq!(two.offer(), one.offer());
+    assert!(two.is_flagged(&s.a.owner) && two.is_flagged(&s.a.id()));
+    assert_eq!(two.missing_from(&[]).len(), 1);
+    assert!(FlagStore::from_bytes(&kept[..kept.len() - 1]).is_err());
     // Once the chain knows, the full proof is dropped, the name stays.
     two.sync([s.a.owner]).unwrap();
     assert_eq!(two.full_len(), 0);
@@ -533,6 +541,8 @@ fn flag_store_is_bounded() {
         "the name outlives the proof"
     );
     assert!(store.missing_from(&[]).len() <= proof::MAX_PER_MEETING);
+    let again = FlagStore::from_bytes(&store.to_bytes()).unwrap();
+    assert_eq!(again.offer(), store.offer());
 }
 
 #[test]
@@ -789,4 +799,46 @@ fn one_hop_is_all() {
         .unwrap();
     w.wait(7 * HOUR);
     assert_eq!(w.balance(&b.owner), bhr(100).micro());
+}
+
+/// Phones sign with the stronger wallet keys, never with validator keys.
+#[test]
+fn a_validator_key_cannot_pay() {
+    use bhram_core::keys::{KeyPair, KeyRole};
+    let s = scene();
+    let v = Phone {
+        owner: s.a.owner,
+        key: KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap(),
+        chip: None,
+    };
+    let lot = Lot {
+        device: v.id(),
+        chip: None,
+        tier: Tier::Plain,
+        value: bhr(25),
+        ..s.note.clone()
+    };
+    let hop = raw(
+        &v,
+        &chain_of(&lot, &[], &[]),
+        &lot,
+        &lot,
+        1,
+        &invitation(&s.b, 1, s.now),
+        s.now,
+    );
+    println!(
+        "one signed hop is {} bytes with a validator key",
+        hop.to_bytes().len()
+    );
+    assert!(verify_chain(&P, &GENESIS, &lot, &[hop], |_| None).is_err());
+    let good = steal_from(
+        &s,
+        &chain_of(&s.note, &[], &[]),
+        &invitation(&s.b, 1, s.now),
+    );
+    println!(
+        "one signed hop is {} bytes with a wallet key and a P-256 chip",
+        good.to_bytes().len()
+    );
 }

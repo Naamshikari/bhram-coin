@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Ledger};
+use bhram_ledger::{Error, Ledger, Parent};
 use bhram_zones::*;
 use common::*;
 use std::sync::Arc;
@@ -55,7 +55,9 @@ impl World {
             main.block(MIN_BLOCK_MS, &[tx]);
         }
         main.signers.extend(witnesses.iter().cloned());
-        main.beat();
+        for w in &witnesses {
+            main.until_seated(w);
+        }
         main.beat();
         assert_eq!(
             main.ledger
@@ -86,11 +88,17 @@ impl World {
     fn open_tx(&self, who: &[Arc<KeyPair>], reserve: u64) -> Tx {
         let mut witnesses: Vec<_> = who.iter().map(|k| k.commit()).collect();
         witnesses.sort();
+        let by_id = |id| who.iter().find(|k| k.commit() == id).unwrap();
+        let chains = witnesses
+            .iter()
+            .map(|w| *secret(by_id(*w), ZONE_CHAIN_NUMBERS, 1).public())
+            .collect();
         let o = Open {
             epoch_ms: EPOCH,
             owner: self.rich.commit(),
             reserve: amt(reserve),
             witnesses,
+            chains,
         };
         let by: Vec<&KeyPair> = who.iter().map(|k| k.as_ref()).collect();
         self.paid(OPEN, o.to_bytes(), reserve, &by)
@@ -602,7 +610,7 @@ fn witnesses_who_cheat_together_get_nothing() {
     good.chain.ledger = Ledger::genesis_with(&z.chain.genesis, vec![Arc::new(ZoneSide)]).unwrap();
     good.chain.blocks.truncate(split as usize);
     for (b, _) in &good.chain.blocks {
-        good.chain.ledger.apply_block(b).unwrap();
+        good.chain.ledger.apply_block(b, Parent::Proven).unwrap();
     }
     let tx = w.note_claim(&good, &a);
     w.main.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));

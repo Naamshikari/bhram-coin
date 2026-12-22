@@ -13,6 +13,7 @@ use crate::number::{slot_at, Ladder};
 use crate::params::*;
 use crate::types::*;
 use bhram_core::hash::tagged_hash;
+use bhram_core::keys::KeyRole;
 use bhram_core::params::MICRO_PER_BHRAM;
 use bhram_core::{Amount, GenesisHash, Hash32, KeyPair, OwnerCommit};
 use std::collections::BTreeMap;
@@ -204,7 +205,11 @@ impl Phone {
     pub fn new(n: u64, chip: bool) -> Self {
         Self {
             owner: OwnerCommit(tagged_hash("test/wallet", &[&n.to_le_bytes()])),
-            key: KeyPair::from_seed(&tagged_hash("test/phone", &[&n.to_le_bytes()])).unwrap(),
+            key: KeyPair::from_seed(
+                &tagged_hash("test/phone", &[&n.to_le_bytes()]),
+                KeyRole::Wallet,
+            )
+            .unwrap(),
             chip: chip.then(|| SoftChip::new(n)),
         }
     }
