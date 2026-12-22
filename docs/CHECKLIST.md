@@ -11,7 +11,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | |
 | 6 | drand input to the lottery | ledger | open | |
 | 7 | Quantum beacon slot, on when a live source is proven | ledger | building | |
-| 8 | Slashing, bonds, evidence, no framing | ledger | built | |
+| 8 | Slashing, bonds, evidence, no framing | ledger | building | open fault: a validator restored from an old backup can sign two votes (seed 1000019) |
 | 9 | Zones with main-stake security and reserve | zones | built | |
 | 10 | Old commits pruned, size measured | ledger, node | building | |
 | 11 | Wallet keys Ed25519 + ML-DSA-87, SLH-DSA backup, 7-day cancellable recovery | core, wallet | building | |
