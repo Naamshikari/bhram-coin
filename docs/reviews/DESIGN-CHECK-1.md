@@ -97,3 +97,55 @@ It is the only design in the project where an offline payment does not reveal th
 ### Not judged here
 - Arming funding and fee from the pool are not wired. It must be one atomic transaction, or the arming fee names the payer.
 - Chip attestation and the monotonic counter that would close the rollback hole: a mobile-platform security specialist.
+
+---
+
+## 3. Consensus, daily draw, beacon, slashing, zones (`ledger` 6bf7bdc: docs/CONSENSUS.md, docs/LEDGER.md, crates/bhram-ledger, bhram-consensus, bhram-zones)
+
+### Verdict
+Within a third of cheating weight, nothing here lets two blocks become final or creates a coin; the money turnstile holds. Two design faults break promises the docs make: zones are not backed by main-network stake against their main threat, and slashing does not reach equivocations that are shown only to offline payees and light clients. The restored-backup double vote has a clear root cause and a small fix.
+
+### Findings
+
+**C1 (D, high). A zone's reserve is not secured by main-network stake against a two-thirds coalition, contrary to decision 10a and to `bhram-zones/src/lib.rs`.**
+On the main network a zone can be punished only for equivocation: `DOUBLE_VOTE` (two votes) and `CONFLICT` (two certified headers at one height). There is no proof of an invalid zone block.
+Run: 5 of 7 witnesses sign one linear zone block whose state gives them exits worth the whole reserve. Honest zone nodes reject it, but they cannot certify an alternative (no quorum), so there is no second header and no double vote to show. `CLAIM` checks only the certificate and the Merkle proof. After `EXIT_EPOCHS`, `COLLECT` pays out, and every witness keeps its bond.
+Separately, the cover (reserve at most a third of the witnesses' bonds) is checked only on `ENTER` (`MainSide::room`). The ledger's `unbond` never asks the zones module, so witnesses may take their bonds out while they serve, and claims are not refused afterwards.
+Smallest fix that makes the docs true: (1) lock a witness's bond while its zone holds a reserve, through a module hook in `unbond`, and close the zone when the cover breaks; (2) let anyone show that one certified zone block is invalid (re-execute it on main from the previous header's root, with the block body posted on main so it cannot be withheld) and slash every signer. Until (2) exists, say plainly that a zone is as safe as two thirds of its witnesses, with the bonds covering equivocation only, and keep reserves small. Who can judge (2): a rollup and bridge specialist. Changes: bhram-zones (marked built), `Ledger::unbond`, the `Module` trait.
+
+**C2 (D, high). Slashing does not reach a double vote that only an offline payee or light client sees.**
+Evidence is accepted for the current epoch and the two before it, and a bond leaves after 4 epochs. An epoch is a genesis setting from 1 minute to 24 hours (the simulator uses 60 s). Offline payees act on finality certificates while their sync is up to 24 h old (OFFLINE.md point 3), and claims come up to 24 h after expiry.
+Run (epochs of 1 h): a quorum of the set signs a block at height H+1 that contains a fake lock or note record. They show it to an offline payee who synced within the hour, then vote normally on the real H+1. The payee comes online 20 hours later. Its certificate together with the real votes is a double vote, but those votes are from 20 epochs ago, so the evidence is refused as too old, and the bonds may already have left after 4 hours. The same works against a phone light client, using keys of validators who left after the client's last sync.
+Smallest fix: count the evidence window and unbonding in time, not epochs, with a floor above the longest offline and light-client horizon. For example, evidence 7 days and unbonding 7 days plus one epoch, with light clients trusting a set for at most 24 h. Changes: `params.rs`, `oldest_evidence`, `Unbonding::ready_epoch`, both docs; item 8 of the checklist.
+
+**C3 (C, high; already reopened as checklist 8). Root cause of the restored-backup double vote (seed 1000019).**
+`Engine::end_probe` accepts `!p.old_disk && waited >= 4 * listen_ms` as enough. A node learns that its disk is old only when a peer reports one of its votes that the log lacks (`own_vote_seen`). If its lost vote reached only a peer that did not answer the probe in time (late, partitioned, or a cheater keeping it), the node takes the lax path and may vote again in the same height and round. That later peer then holds both votes, and an honest operator loses the bond. It does not need a cheater: delay is enough.
+Smallest fix: drop the lax path, so a starting node votes only after every member has answered or after the chain has passed its place by 2 heights. Keep a lax path only when this node is needed for a quorum and no height was decided while it waited; that is the one case where waiting stops the network, so state it. In operation, keep the signer's last signed (height, round, kind) in a store that a node backup never restores, as remote signers do.
+
+**C4 (D, high, already stated in LEDGER.md; needs the owner). One holder of 20-25% of the bonds can stop the chain for good.**
+LEDGER.md gives about once in 2 years at 20% and every 17 days at 25%. With no blocks, epochs never turn, so the next draw never comes. Two ways out, both changes to decision 10a: (a) more seats; by my estimate 300 seats push 25% to about once in 5 years; (b) an escape where, after a long stall, a certificate from more than two thirds of all bonded weight forces a new draw. (b) must be designed against the drawn committee finalising in parallel; who can judge: a BFT protocol specialist. Splitting a bond over many minimum validators also raises a cheater's spread, and pay per validator rewards exactly that.
+
+**C5 (D, low). The epoch boundary is chosen by a timestamp, not only by withholding.**
+`open_block` closes the epoch, and so seeds the draw and the next leaders, on the first block whose own `time_ms` reaches `epoch_ends_ms`. Validators accept timestamps from 10 s behind to 2 s ahead of their clocks, so the leader near the boundary chooses freely and invisibly whether its known value ends the mix or one more unknown value follows. It is the same one choice per cheating leader as withholding, but it costs nothing and nobody sees it; the odds in LEDGER.md should count it, and the doc should name it.
+
+**C6 (C, low).** `outside_day` has an empty window when `epoch_ms` is over 6 hours, so drand silently never counts. Refuse such a genesis while a source is set.
+
+### The hash-chain beacon (proposed in place of the VRF)
+Proposal: a chain fixed at registration; position = block height; the leader of height h reveals the element for h; 2^20 heights per registration; two days' lead.
+Verdict: sound as a replacement. The element for h is unique given the committed tip and unknown to others until revealed, which is all the VRF gave here (`lottery_message` is one value per height and epoch seed), and it rests on hashing alone, so it holds against quantum computers. The bias stays exactly as now: one choice per cheating leader at the end (C5 and withholding). Revealing h exposes only elements of earlier heights, and an element revealed in a failed round is dead, because position is height. Conditions to write down before building:
+1. **Lead in heights, across an epoch boundary.** Without a lead, a validator that knows it leads the closing block of an epoch can register a new chain just before it, grinding its seed until its element gives the draw it wants. Its own element is then the only unknown. "Two days" must become: first height at least L heights after registration, and not before the second epoch boundary after it. Heights run from 1 per second to 1 per minute, so time alone does not fix a height.
+2. **No element, no proposal.** A leader whose chain does not cover h cannot propose. If its value were optional, leaving it out would be a second free choice.
+3. **Renewal without gaps.** 2^20 heights last about 12 days at full speed and 2 years when idle. The next chain should start exactly where the old one ends, registered at least L heights before.
+4. **Bounded checking.** The ledger keeps each validator's last revealed (height, element) in the state root and checks `H^(h - last)(e_h) = last`, which costs up to 2^20 hashes (about 0.5-1 s) for a validator silent a long time. If that is too slow for 1-2 s blocks, commit instead to a Merkle root of PRF(seed, h) values: same uniqueness, about 20 hashes to check, more storage for the validator.
+
+### Checked and sound (do not repeat)
+- **Seat comb.** 100 seats; every share is rounded down or up; independent of input order; uses the bonds settled one epoch earlier; whoever left keeps its place on the line.
+- **Leaders.** Round 0 is drawn by weight; later rounds exclude those already tried; the VRF message is fixed per height and epoch seed, not per round.
+- **Commits and sets.** Each parent commit is checked against the set that voted on it, and the closing block is voted on by the old set.
+- **Evidence.** Both hybrid signatures are checked, the genesis is inside every signature, an old key counts only up to its last height, and a slash takes the bond and every pending release and bans for good.
+- **drand tally.** The round is fixed in advance, the first word counts, a quorum is needed, and the count closes two epochs before the draw, so whoever helps or blocks cannot tell which is better.
+- **Module money.** Releases are bounded by the bucket, and the bucket is compared with the module's own records every epoch (section 1).
+
+### Not judged here
+- Malachite 0.9's state machine and our use of it: a BFT specialist, ideally against the Tendermint TLA+ model.
+- Real networks and disks, and runs of days (the simulator's stated limits).
