@@ -144,15 +144,18 @@ Round 1 sketch; the exact protocol follows in round 2.
 **Theorem 2, nobody below one third can stop an honest payer.** If the payer signs one payment per note, honest members never have a reason to refuse it. With honest weight above 2/3 that is reachable, the count comes after one spread and one vote. The crooked can only be silent, lie to a counter, or be a dead packer or counter; each costs a second try, none needs an election. If an epoch closes in between, the seal holds only this payment, and C1 lets it finish. ∎
 
 **Theorem 3, why a note signed twice may stay held.** With one round and crooks up to one third, no rule can always release a note whose owner signed two payments.
-*Proof.* `n = 3f+1`. World 1: `x` was echoed by `f` crooks and `f+1` honest members and is final. The close hears `2f+1` members: one honest `x`-echoer, `f` honest `y`-echoers, `f` crooks who say `y`. World 2: only that one honest member echoed `x`. The close sees the same. Releasing is wrong in world 1, so it can never be done. ∎ This is the known price of one-round agreement; [published bounds][fastb] need about `5f` members for one round with recovery.
+*Proof.* `n = 3f+1`. World 1: `x` was echoed by `f` crooks and `f+1` honest members and is final. The close hears `2f+1` members: one honest `x`-echoer, `f` honest `y`-echoers, `f` crooks who say `y`. World 2: only that one honest member echoed `x`. The close sees the same. Releasing is wrong in world 1, so it can never be done. ∎ This is the known price of one-round agreement; [published bounds][fastb] need at least `5f - 1` members for one round with recovery.
 
 **What was tried by machine.** `handover.rs` plays one note with two rival payments through three epochs, crooks signing everything for everybody. It is a model of the rules, not of any code.
 
 | Case, first count final | Tried | Result |
 |---|---|---|
 | 4 members, 1 crooked, breadth first | 12,000,001 states, then stopped | no fault so far; **not exhausted** |
-@@ROWS@@
-| each rule switched off in turn (held, second quorum only for a new hold, payee looks, books kept, both lists) | random runs | a fault every time, in at most @@MAX@@ runs |
+| 4 members, 1 crooked, one replaced, breadth first | 12,000,002 states, then stopped | no fault so far; **not exhausted** |
+| 4 members, 1 crooked, one replaced per epoch | 608,437 random runs, 577,693 with a final payment | no fault |
+| 7 members, 2 crooked | 278,979 random runs | no fault |
+| 7 members, 2 crooked, one replaced per epoch | 323,254 random runs | no fault |
+| each rule switched off in turn (held, second quorum only for a new hold, payee looks, books kept, both lists) | random runs | a fault every time, in at most 67 runs |
 | 7 members, 3 crooked (above one third) | random runs, two-round form | fault at once, as it must |
 
 The model found five faults in earlier versions of these rules; the text above is the repaired version. "Epoch `e+1` opens only with seal `e-1`" was not shown to be needed by the model; it is kept because C3 is stated with it and because it bounds memory. Payments built on payments (E4) were tried only in the older two-round form.
@@ -196,7 +199,7 @@ A drawn place that is not opened counts as "no". Silence can only lower a count,
 | 25,000/s, slips folded into one proof first | 9.7 | 8.5 | 1.8 | 0.2 | **20.2** |
 
 **So the 25,000/s on 20 Mbit/s claimed in round 1 is wrong for one-second payments.** With quantum-safe slips a 20 Mbit/s line carries about 680/s, a 100 Mbit/s line about 6,000/s. 25,000/s on 20 Mbit/s needs the slips folded before the vote: that costs seconds, about 2,000 strong PCs, and a prover that does not exist. Processor: 600 votes and 100 pages a second are 9% of four cores (0.5 ms per hash signature assumed, not measured); slips at 2,500/s add 62%, at 25,000/s 625%, too much. Marks: 1.9 GB in memory for 20 minutes at 25,000/s, 138 GB a day on disk if kept.
-*Private payments with full proofs are far heavier:* 293 KB each (docs/TAP-PROOF.md on branch `private`) that every member must read. That is 8/s on 20 Mbit/s and about 40/s on 100 Mbit/s. More members do not help: an echo is only worth something from a member who checked. Only folding, or proofs finished before the tap (section 8), lifts this.
+*Private payments with full proofs are far heavier:* 293 KB each (docs/TAP-PROOF.md on branch `private`) that every member must read. With the same 1.35 for passing on, and after votes and pages, that is about 3/s on 20 Mbit/s and 28/s on 100 Mbit/s. More members do not help: an echo is only worth something from a member who checked. Only folding, or proofs finished before the tap (section 8), lifts this.
 
 ## 8. The second
 
@@ -241,10 +244,11 @@ The simulation leaves out overload, loss bursts, Tor and real phones. Verdict: a
 **Weak points, honestly.**
 1. Agreement is not gone, it is moved to the seal. If the seal stays away for a day, payments run, but books grow, and no bond can move.
 2. All-member votes cost 8.5 Mbit/s even when nobody pays. A slower rhythm at night cures the cost and not the delay.
-3. The payee's phone reads 0.4 to 0.8 MB per payment unless it trusts its own member.
-4. A held note is lost to a careless owner unless choice (ii) is taken.
-5. Weight means bonds. Who buys a third of all bonds can stop everything; no protocol changes that.
-6. No code, no outside review.
+3. A member who has not seen a count can only wait for it. If crooks echo to the payee alone, his node must pass the proof on (step 6 then writes it down).
+4. The payee's phone reads 0.4 to 0.8 MB per payment unless it trusts its own member.
+5. A held note is lost to a careless owner unless choice (ii) is taken.
+6. Weight means bonds. Who buys a third of all bonds can stop everything; no protocol changes that.
+7. No code, no outside review.
 
 ## 10. What is known and what may be new
 
