@@ -1148,6 +1148,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
     }
 
     /// Distinct members, genuine signatures, enough weight.
+    // The error type is Malachite's.
+    #[allow(clippy::result_large_err)]
     fn quorum_of(
         &self,
         votes: &[mc::SignedVote<Ctx>],

@@ -58,6 +58,7 @@ impl Chain {
                 })
                 .collect(),
             modules: vec![],
+            zone: None,
         };
         let ledger = Ledger::genesis(&genesis).unwrap();
         Self {
