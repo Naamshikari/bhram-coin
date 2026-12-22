@@ -215,7 +215,7 @@ impl Journal {
         )?;
         let age = clock.now_ms.saturating_sub(note.issued_ms);
         ensure(
-            note.value.micro() <= p.age_limit(p.tier(note.tier).limit, age),
+            note.value.micro() <= p.age_limit(note.tier, age),
             "the note is too old for its value",
         )
     }

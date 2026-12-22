@@ -5,9 +5,10 @@
 //! [`held`] adds these up again from the records.
 //!
 //! Life of a note issued at time 0 (owner's numbers, see `params`):
-//! until 6 h it can be paid to one phone; until 30 h it can be claimed; an
+//! with a chip, until 6 h it can be paid to one phone; until 30 h it can be claimed; an
 //! undisputed claim is paid 6 h after it was made; at 36 h the bond is
-//! free. A proven copy at any time until then cuts the bond at once:
+//! free. Without a chip the first number is 30 minutes and the others
+//! follow. A proven copy at any time until then cuts the bond at once:
 //! the penalty goes to insurance and fire immediately, the rest waits
 //! 6 h for harmed receivers, is split equally among them, at most one
 //! note each, and what is left goes to insurance and fire as well.
@@ -689,9 +690,9 @@ impl Offline {
         write(h, lot_key(&lot.id), &lot)?;
         write(h, state_key(&lot.id), &Tagged(state))?;
         if note {
-            schedule(h, self.params.deadline(now), &lot.id)?;
+            schedule(h, self.params.deadline(tier, now), &lot.id)?;
         }
-        schedule(h, self.params.release(now, !note), &lot.id)
+        schedule(h, self.params.release(tier, now, !note), &lot.id)
     }
 
     fn redeem(
@@ -708,7 +709,7 @@ impl Offline {
         ensure(state.paying.is_none(), "the note is being paid out")?;
         ensure(!state.closed, "this note is closed")?;
         ensure(
-            state.contested || now < self.params.deadline(note.issued_ms),
+            state.contested || now < self.params.deadline(note.tier, note.issued_ms),
             "the time to claim this note is over",
         )?;
         ensure(!hops.is_empty() || claim.is_some(), "nothing to show")?;
@@ -810,7 +811,7 @@ impl Offline {
             let at = if claim.is_some() {
                 now.saturating_add(self.params.settle_ms)
             } else {
-                self.params.deadline(note.issued_ms)
+                self.params.deadline(note.tier, note.issued_ms)
             };
             if state.settle_ms == 0 || at < state.settle_ms {
                 state.settle_ms = at;
@@ -1055,14 +1056,19 @@ impl Offline {
                 self.sink(h, left)?;
             }
         }
-        if s.settle_ms == 0 && !s.value.is_zero() && now >= self.params.deadline(l.issued_ms) {
+        if s.settle_ms == 0
+            && !s.value.is_zero()
+            && now >= self.params.deadline(l.tier, l.issued_ms)
+        {
             // Nobody ever showed it: back to the issuer.
             self.credit(h, &l.owner, s.value)?;
             s.value = Amount::ZERO;
         }
-        let release = self.params.release(l.issued_ms, l.kind == LotKind::Relay);
+        let release = self
+            .params
+            .release(l.tier, l.issued_ms, l.kind == LotKind::Relay);
         if now < release || s.settle_ms != 0 {
-            if s.settle_ms == 0 && now >= self.params.deadline(l.issued_ms) {
+            if s.settle_ms == 0 && now >= self.params.deadline(l.tier, l.issued_ms) {
                 // Paid late: the release event may have passed already.
                 schedule(h, release, id)?;
             }

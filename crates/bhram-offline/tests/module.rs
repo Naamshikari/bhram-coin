@@ -474,3 +474,32 @@ fn too_late_is_too_late() {
     .unwrap();
     assert!(w.flagged(&a.owner));
 }
+
+/// The shorter life of a note without a chip is a rule of the chain, not
+/// only of the receiver's phone.
+#[test]
+fn a_note_without_a_chip_dies_after_half_an_hour() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 250);
+    w.fund(&a.owner, bhr(50));
+    let b = Phone::new(2, false);
+    w.wait(7 * DAY);
+    for (minutes, good) in [(29, true), (30, false)] {
+        let n = w.issue(&a, LotKind::Note, bhr(25), minutes).unwrap();
+        w.wait(minutes * 60_000);
+        let start = chain_of(&n, &[], &[]);
+        let h = steal_sign(&a, &start, &n, &n, minutes, b.id(), 1, w.host.time_ms);
+        assert_eq!(
+            w.redeem(&n.id, &[h], None).is_ok(),
+            good,
+            "{minutes} minutes"
+        );
+    }
+    w.wait(2 * DAY);
+    assert_eq!(w.balance(&b.id()), bhr(25).micro());
+    assert_eq!(
+        free(&w, &a),
+        bhr(275).micro(),
+        "bonds and the unused note are back"
+    );
+}
