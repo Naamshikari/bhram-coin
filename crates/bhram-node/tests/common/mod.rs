@@ -97,7 +97,10 @@ impl Net {
         self.nodes.iter().map(|n| n.status().map(|s| s.height)).collect()
     }
     pub fn genesis(&self) -> GenesisHash {
-        GenesisHash::from_str(&self.nodes[0].status().unwrap().genesis).unwrap()
+        self.genesis_of(0)
+    }
+    pub fn genesis_of(&self, i: usize) -> GenesisHash {
+        GenesisHash::from_str(&self.nodes[i].status().unwrap().genesis).unwrap()
     }
 }
 

@@ -81,6 +81,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
             .map_err(|e| e.to_string())?;
         validators.push(GenesisValidator {
             keys: k.public().clone(),
+            lottery_key: k.lottery_key(),
             owner: owner.commit(),
         });
         secrets.push((s, words));
