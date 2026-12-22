@@ -569,7 +569,7 @@ impl Api for NodeApi {
         let p = bhram_programs::preview::preview(&self.0.ledger(), &tx, &signers, now_ms())
             .map_err(|e| ApiError::Bad(e.to_string()))?;
         Ok(Tried {
-            fee: Micro(p.price.fee.micro()),
+            fee: Micro(p.price.fee),
             changes: p
                 .changes
                 .iter()
