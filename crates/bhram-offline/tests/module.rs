@@ -1,5 +1,5 @@
 //! Bond, claim, settlement, copy, payout: the ledger side.
-use bhram_core::OwnerCommit;
+use bhram_core::{Hash32, OwnerCommit};
 use bhram_offline::module::{self, Call};
 use bhram_offline::testbed::*;
 use bhram_offline::*;
@@ -142,6 +142,18 @@ fn copy_is_caught_flagged_and_paid_by_the_bond() {
     w.wait(3 * HOUR);
     w.redeem(&n.id, &[to_c], Some(claim_sign(&c, &at_c, &n.id)))
         .unwrap();
+    // What a wallet reads out of proven records.
+    let raw = |k: Hash32| w.host.records.get(&k).unwrap().clone();
+    let bytes = raw(module::account_key(&a.owner));
+    assert_eq!(module::account_from(&bytes).unwrap().free, bhr(300));
+    let bytes = raw(module::state_key(&n.id));
+    assert!(module::state_from(&bytes).unwrap().contested);
+    assert!(
+        module::account_from(&bytes).is_err(),
+        "another kind of record"
+    );
+    let bytes = raw(module::device_key(&a.id()));
+    assert_eq!(module::device_from(&bytes).unwrap().owner, a.owner);
     // What a node needs for its index.
     assert_eq!(n.id, module::lot_id(&a.owner, 1));
     assert_eq!(

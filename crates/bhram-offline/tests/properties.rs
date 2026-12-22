@@ -271,6 +271,7 @@ fn no_crash(b: &[u8]) {
     same::<nearby::Ask>(b);
     same::<nearby::Answer>(b);
     let _ = Journal::from_bytes(b);
+    let _ = FlagStore::from_bytes(b);
     for k in module::KINDS {
         if let Ok(c) = Call::parse(k, b) {
             assert_eq!(c.body(), b);

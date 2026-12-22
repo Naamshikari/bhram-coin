@@ -493,6 +493,14 @@ fn flags_travel_are_checked_and_stay_small() {
     f.lot = proven(&s.relay);
     assert!(three.learn(&GENESIS, &TrustAll, f).is_err());
     assert_eq!(three.full_len(), 0);
+    // A restart: everything is still there, and still goes on to others.
+    let kept = two.to_bytes();
+    let mut two = FlagStore::from_bytes(&kept).unwrap();
+    assert_eq!(two.to_bytes(), kept);
+    assert_eq!(two.offer(), one.offer());
+    assert!(two.is_flagged(&s.a.owner) && two.is_flagged(&s.a.id()));
+    assert_eq!(two.missing_from(&[]).len(), 1);
+    assert!(FlagStore::from_bytes(&kept[..kept.len() - 1]).is_err());
     // Once the chain knows, the full proof is dropped, the name stays.
     two.sync([s.a.owner]).unwrap();
     assert_eq!(two.full_len(), 0);
@@ -533,6 +541,8 @@ fn flag_store_is_bounded() {
         "the name outlives the proof"
     );
     assert!(store.missing_from(&[]).len() <= proof::MAX_PER_MEETING);
+    let again = FlagStore::from_bytes(&store.to_bytes()).unwrap();
+    assert_eq!(again.offer(), store.offer());
 }
 
 #[test]
