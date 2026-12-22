@@ -17,6 +17,7 @@ use bhram_ledger::ValidatorSet;
 use bhram_offline::ledger::KnownValidators;
 use bhram_offline::module::Call;
 use bhram_offline::number::Ladder;
+use bhram_offline::proximity::{self, Distance, Ranging};
 use bhram_offline::session::{self, Hello, Invite, Message, Session, Waiting};
 use bhram_offline::{Accepted, ChipSigner, FlagStore, HeldNote, Journal, Lot, LotKind, Params, Persist, ProvenLot,
     ReceiverClock, Tier};
@@ -174,6 +175,9 @@ pub enum Step {
     Received(OfflineNote),
     /// Giver: the receiver confirmed.
     Delivered,
+    /// The other device's token for measuring the distance. Empty: it
+    /// cannot measure.
+    Token { token: Vec<u8> },
     /// Nothing to show.
     Noted,
 }
@@ -248,7 +252,10 @@ impl Phone {
         let held = self.held(note)?;
         let known = self.known()?;
         let chain = bhram_offline::verify_held(&PARAMS, &self.genesis, &held, &known).map_err(off)?;
-        let hop = self.journal.redeem(&self.genesis, &chain, &id, payout, &self.key, self.chip.as_deref(), &mut Later)
+        // Our own note: as it was made. A received one: as this device is
+        // registered, which the caller knows and sets with `set_chip`.
+        let chip = if self.made(note).is_ok() { chip_for(self.chip.as_deref(), &held.note.lot)? } else { self.chip.as_deref() };
+        let hop = self.journal.redeem(&self.genesis, &chain, &id, payout, &self.key, chip, &mut Later)
             .map_err(off)?;
         Ok(Call::Redeem { note: id, hops: held.hops, claim: Some(Box::new(hop)) })
     }
@@ -404,6 +411,7 @@ impl Phone {
                     Ok(Message::Accept) => { agreed = true; Ok((Step::Accepted, None, false)) }
                     Ok(Message::Refuse) => Ok((Step::Refused, None, false)),
                     Ok(Message::Receipt(_)) => Ok((Step::Delivered, None, false)),
+                    Ok(Message::RangingToken(token)) => Ok((Step::Token { token }, None, false)),
                     Ok(_) => Ok((Step::Noted, None, false)),
                     Err(e) => Err(e),
                 };
@@ -441,6 +449,7 @@ impl Phone {
                 let receipt = s.seal(&Message::Receipt(chain.tip)).map_err(off)?;
                 Ok((Step::Received(view(&l, Role::Received, Some(from), &Seen::default(), now_ms)), Some(receipt), true))
             }
+            Message::RangingToken(token) => Ok((Step::Token { token }, None, false)),
             _ => Ok((Step::Noted, None, false)),
         }
     }
@@ -463,19 +472,45 @@ impl Phone {
         let secret: Zeroizing<Vec<u8>> = Zeroizing::new(hex::decode(&m.ladder).map_err(|_| broken())?);
         let ladder = Ladder::new(secret.as_slice().try_into().map_err(|_| broken())?);
         let chain = bhram_offline::verify_chain(&PARAMS, &self.genesis, &lot, &[], |_| None).map_err(off)?;
+        let chip = chip_for(self.chip.as_deref(), &lot)?;
         let hop = self.journal.pay(&self.genesis, &chain, &lot.id, &lot, &ladder, s.invitation(), now_ms, &self.key,
-            self.chip.as_deref(), &mut Later).map_err(off)?;
+            chip, &mut Later).map_err(off)?;
         m.given_to = Some(text(&s.invitation().receiver));
         s.seal(&Message::Deliver(Box::new(hop))).map_err(off)
     }
 
     pub fn hang_up(&mut self) { self.talk = None; }
+    fn session(&self) -> Option<&Session> {
+        match &self.talk { Some(Talk::Giver { s, .. } | Talk::Receiver { s, .. }) => Some(s), _ => None }
+    }
     /// Key of the frames of the running payment, for the radio layer.
-    pub fn frame_key(&self) -> Option<[u8; 32]> {
-        match &self.talk { Some(Talk::Giver { s, .. } | Talk::Receiver { s, .. }) => Some(*s.frame_key()), _ => None }
+    pub fn frame_key(&self) -> Option<[u8; 32]> { self.session().map(|s| *s.frame_key()) }
+    /// Key for measuring the distance, where the platform lets us set one.
+    pub fn ranging_key(&self) -> Option<[u8; 16]> { self.session().map(|s| *s.uwb_key()) }
+    pub fn token(&mut self, token: Vec<u8>) -> Result<Vec<u8>> {
+        match &mut self.talk {
+            Some(Talk::Giver { s, .. } | Talk::Receiver { s, .. }) => s.seal(&Message::RangingToken(token)).map_err(off),
+            _ => Err(no("the other device has not answered yet")),
+        }
+    }
+    /// The only source of the word "near". `report`: from this device's own
+    /// radio; its `session` is filled in here.
+    pub fn how_far(&self, report: Option<Ranging>, now_ms: u64) -> Distance {
+        self.session().map_or(Distance::NotChecked, |s| {
+            let r = report.map(|r| Ranging { session: s.id(), ..r });
+            proximity::judge(s, r.as_ref(), now_ms)
+        })
     }
 }
 
+/// A hop signed with the wrong keys is worthless and cannot be signed again.
+fn chip_for<'a>(chip: Option<&'a dyn ChipSigner>, lot: &Lot) -> Result<Option<&'a dyn ChipSigner>> {
+    match (chip, &lot.chip) {
+        (_, None) => Ok(None),
+        (Some(c), Some(_)) => Ok(Some(c)),
+        (None, Some(_)) => Err(no("this note needs this device's security chip")),
+    }
+}
 fn device_key(seed: &[u8; 32]) -> Result<KeyPair> { KeyPair::from_seed(seed, KeyRole::Wallet).map_err(|_| WalletError::Internal("device key")) }
 fn micro(v: u64) -> Result<Amount> { Amount::from_micro(v).map_err(|_| WalletError::BadAmount("more than can ever exist")) }
 fn lot_of(m: &Made) -> Option<Lot> { read(m.lot.as_deref()?).ok() }

@@ -159,7 +159,7 @@ pub fn chip_message(digest: &[u8; 32]) -> Vec<u8> {
 }
 
 /// The phone's security chip.
-pub trait ChipSigner {
+pub trait ChipSigner: Send {
     fn sign(&self, message: &[u8]) -> Result<ChipSig>;
 }
 
