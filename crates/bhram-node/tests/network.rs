@@ -99,7 +99,8 @@ fn seven_validators_through_good_and_bad_days() {
         (s.epoch >= 1 && s.health == Health::Ok).then_some(s)
     });
     // A block of the finished epoch, proved under the newest state root.
-    let p: bhram_rpc::BlockProof = net.nodes[1].get("/v1/block/1/proof").unwrap();
+    let p: bhram_rpc::BlockProof =
+        until("the proof", 30, || net.nodes[1].get("/v1/block/1/proof"));
     let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
         &hex::decode(&p.raw).unwrap()).unwrap();
     let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
@@ -112,6 +113,15 @@ fn seven_validators_through_good_and_bad_days() {
             assert!(!v.banned, "an honest validator was punished");
         }
     }
+}
+
+/// The check people can run themselves.
+#[test]
+fn the_built_in_check_passes() {
+    let d = tempfile::tempdir().unwrap();
+    let port = common::free_base(9).to_string();
+    let said = ok(&["devnet", "--check", "--dir", path(d.path()), "--port", &port]);
+    assert!(said.contains("PASSED"), "{said}");
 }
 
 /// The owner's words, the command line, and a new validator joining.

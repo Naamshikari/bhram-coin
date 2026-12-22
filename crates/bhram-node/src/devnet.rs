@@ -13,16 +13,38 @@ use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, String>;
 
-struct Made {
-    dir: PathBuf,
-    pass: PathBuf,
-    api: SocketAddr,
+pub struct Made {
+    pub dir: PathBuf,
+    pub pass: PathBuf,
+    pub api: SocketAddr,
+}
+pub fn local(port: u16) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+/// Run one of them as its own program.
+pub fn launch(m: &Made) -> Res<Child> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(m.dir.join("node.log"))
+        .map_err(|e| e.to_string())?;
+    Command::new(&exe)
+        .arg("run")
+        .arg("--dir")
+        .arg(&m.dir)
+        .arg("--passphrase-file")
+        .arg(&m.pass)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| e.to_string())
 }
 
 /// Make the folders of a network, unless they are there already.
-fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> {
+pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> {
     let e = |e: std::io::Error| e.to_string();
-    let local = |p: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, p));
     let made: Vec<Made> = (0..nodes)
         .map(|i| {
             let dir = root.join(format!("node-{}", i.saturating_add(1)));
@@ -107,10 +129,10 @@ fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> {
 }
 
 /// Stops the other processes however this one ends.
-struct Children(Vec<Child>);
+pub struct Children(pub Vec<Option<Child>>);
 impl Drop for Children {
     fn drop(&mut self) {
-        for c in &mut self.0 {
+        for c in self.0.iter_mut().flatten() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -127,22 +149,10 @@ pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> 
         println!("ready in {}", root.display());
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut running = Children(vec![]);
     for m in &made {
-        let log = std::fs::File::create(m.dir.join("node.log")).map_err(|e| e.to_string())?;
-        let child = Command::new(&exe)
-            .arg("run")
-            .arg("--dir")
-            .arg(&m.dir)
-            .arg("--passphrase-file")
-            .arg(&m.pass)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        running.0.push(child);
+        let child = launch(m)?;
+        running.0.push(Some(child));
         println!("node {}  http://{}  {}", running.0.len(), m.api, m.dir.display());
     }
     println!("Test keys only. Ctrl-C stops everything; run again to continue.");
@@ -158,7 +168,7 @@ pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> 
                 _ = &mut stop => break,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
-            for (i, c) in running.0.iter_mut().enumerate() {
+            for (i, c) in running.0.iter_mut().flatten().enumerate() {
                 if let Ok(Some(code)) = c.try_wait() {
                     return Err(format!(
                         "node {} ended ({code}); see its node.log",
@@ -169,7 +179,7 @@ pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> 
         }
         // Ctrl-C reached the others too; give them time to save.
         for _ in 0..100 {
-            if running.0.iter_mut().all(|c| matches!(c.try_wait(), Ok(Some(_)))) {
+            if running.0.iter_mut().flatten().all(|c| matches!(c.try_wait(), Ok(Some(_)))) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

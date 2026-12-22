@@ -24,7 +24,7 @@ pub struct Net {
     pub nodes: Vec<Node>,
 }
 
-fn free_base(n: u16) -> u16 {
+pub fn free_base(n: u16) -> u16 {
     // A run of free ports for the API and, 1000 higher, for peers.
     for _ in 0..200 {
         let p = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
