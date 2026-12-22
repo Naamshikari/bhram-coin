@@ -25,7 +25,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
 #[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64 }
 #[derive(Deserialize)] struct RawJ { raw: String }
-#[derive(Deserialize)] struct BlockJ { raw: String, commit: String }
+#[derive(Deserialize)] struct BlockJ { raw: String, #[serde(default)] commit: Option<String> }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
 #[derive(Deserialize)] struct OfflineAccountJ { lots: Vec<Id> }
 #[derive(Deserialize)] struct FlagsJ { flags: Vec<FlagJ> }
@@ -129,9 +129,13 @@ impl<N: Node> HttpChain<N> {
 }
 
 impl<N: Node> Blocks for HttpChain<N> {
-    async fn block(&self, height: u64) -> Result<(Vec<u8>, Vec<u8>)> {
+    async fn block(&self, height: u64) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
         let b: BlockJ = self.get(&format!("/v1/block/{height}")).await?;
-        Ok((unhex(&b.raw)?, unhex(&b.commit)?))
+        Ok((unhex(&b.raw)?, b.commit.as_deref().map(unhex).transpose()?))
+    }
+    async fn block_proof(&self, height: u64) -> Result<(u64, Vec<u8>)> {
+        let p: ProofJ = self.get(&format!("/v1/block/{height}/proof")).await?;
+        Ok((p.height, unhex(&p.raw)?))
     }
     async fn validators(&self, height: u64) -> Result<Vec<u8>> {
         unhex(&self.get::<RawJ>(&format!("/v1/validators?height={height}")).await?.raw)

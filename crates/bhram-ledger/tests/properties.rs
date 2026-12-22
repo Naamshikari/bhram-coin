@@ -39,7 +39,7 @@ fn history(seed: u64, blocks: usize) -> Chain {
                 .ledger
                 .validator_info()
                 .iter()
-                .flat_map(|v| v.unbonding.iter().map(|u| (v.owner, u.0, u.1)))
+                .flat_map(|v| v.unbonding.iter().map(|u| (v.owner, u.id, u.amount)))
                 .chain(stakes.iter().map(|s| (s.owner, s.id, s.amount)))
                 .collect();
             let owner = |o: OwnerCommit| wallets.iter().find(|w| w.commit() == o);
@@ -119,7 +119,10 @@ fn history(seed: u64, blocks: usize) -> Chain {
             };
             txs.push(tx);
         }
-        let gap = if txs.is_empty() || r.below(2) == 0 {
+        // Now and then a week passes, or no release would ever be due.
+        let gap = if r.below(15) == 0 {
+            unbonding_ms(c.genesis.epoch_ms)
+        } else if txs.is_empty() || r.below(2) == 0 {
             HEARTBEAT_MS + r.below(5_000)
         } else {
             MIN_BLOCK_MS + r.below(3_000)

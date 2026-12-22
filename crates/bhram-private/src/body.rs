@@ -4,8 +4,8 @@ use crate::circuit::Statement;
 use crate::error::PoolError;
 use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
+use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
-use bhram_core::encoding::put_bytes;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs
@@ -30,7 +30,6 @@ pub struct Body {
     pub sealed: [Sealed; 2],
     /// Entering the pool. Zero except in [`SHIELD`].
     pub deposit: Amount,
-    pub proof: Proof,
 }
 
 impl Encode for Body {
@@ -44,11 +43,10 @@ impl Encode for Body {
             out.extend_from_slice(s.as_bytes());
         }
         self.deposit.encode(out);
-        put_bytes(out, &self.proof.0);
     }
 }
 impl Decode for Body {
-    const MAX_BYTES: usize = 5 * 32 + 4 + 2 * Sealed::BYTES + 8 + 4 + MAX_PROOF_BYTES;
+    const MAX_BYTES: usize = 5 * 32 + 4 + 2 * Sealed::BYTES + 8;
     fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             root: r.array()?,
@@ -57,7 +55,6 @@ impl Decode for Body {
             commitments: [r.array()?, r.array()?],
             sealed: [sealed(r)?, sealed(r)?],
             deposit: Decode::decode(r)?,
-            proof: Proof(r.bytes(MAX_PROOF_BYTES, "proof")?),
         })
     }
 }
@@ -211,22 +208,21 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
     Ok((body, moves))
 }
 
-/// The transaction id it would have with an empty proof: chain, kind,
-/// inputs, outputs, fee, height limit, notes, everything but the proof
-/// itself and the signatures. The proof is made for exactly this.
-pub fn context(tx: &Tx, body: &Body) -> Digest {
-    let kind = tx.kind().number();
-    let mut bare = tx.clone();
-    bare.signers.clear();
-    bare.payload = Payload::Module {
-        kind,
-        body: Body {
-            proof: Proof(Vec::new()),
-            ..body.clone()
-        }
-        .to_bytes(),
-    };
-    bhram_core::hash::tagged_hash("pool-context", &[&bare.hash().0])
+/// The proof beside the signers (`Tx::proof`), which a pool transaction
+/// must carry. It is outside the transaction id.
+pub fn proof(tx: &Tx) -> Result<Proof, PoolError> {
+    match &tx.proof {
+        ModuleProof::Raw(bytes) if bytes.len() <= MAX_PROOF_BYTES => Ok(Proof(bytes.clone())),
+        ModuleProof::Raw(_) => Err(PoolError::BadProof),
+        _ => Err(PoolError::Rule("a private payment carries its proof")),
+    }
+}
+
+/// The transaction id: chain, kind, inputs, outputs, fee, height limit,
+/// notes, everything but the signatures and the proof, which is made for
+/// exactly this.
+pub fn context(tx: &Tx) -> Digest {
+    bhram_core::hash::tagged_hash("pool-context", &[&tx.hash().0])
 }
 
 pub fn statement(tx: &Tx, body: &Body, moves: &Moves) -> Statement {
@@ -237,6 +233,6 @@ pub fn statement(tx: &Tx, body: &Body, moves: &Moves) -> Statement {
         commitments: body.commitments,
         value_in: moves.into_pool.micro(),
         value_out: moves.out_of_pool.micro(),
-        context: context(tx, body),
+        context: context(tx),
     }
 }

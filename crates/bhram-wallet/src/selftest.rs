@@ -11,7 +11,8 @@ use bhram_core::{Decode, GenesisHash, KeyRole, Tx};
 
 const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
     abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-const ADDRESS: &str = "bhr1qq3k4u5atl3l7rlhpch7s2ph9efca0udtum38gjlnrenwwrpxuyt5uqthnm";
+/// The same as keys/list[0] in crates/bhram-core/tests/vectors.json.
+const ADDRESS: &str = "bhr1qrm64rm6kf20dq6hpdm9x29m5876xf0e2uv7k5tqjsjrqxe5r8jjgu27926";
 const PASSWORD: &str = "correct horse battery staple";
 
 fn need(ok: bool, what: &'static str) -> Result<()> { if ok { Ok(()) } else { Err(WalletError::Internal(what)) } }
@@ -68,6 +69,8 @@ mod tests {
     #[test]
     fn address() {
         let s = super::Secret::from_words(super::WORDS).unwrap();
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../bhram-core/tests/vectors.json")).unwrap();
+        assert_eq!((&v["keys"]["mnemonic"], &v["keys"]["list"][0]["address"]), (&super::WORDS.into(), &super::ADDRESS.into()));
         assert_eq!(super::Protocol::address(&super::Bhram::new(super::GenesisHash([7; 32])), &s).unwrap(), super::ADDRESS);
     }
 }
