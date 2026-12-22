@@ -30,7 +30,6 @@ struct Own {
 /// A final block, before anybody was told.
 struct Done {
     height: u64,
-    ms: u64,
     txs: Vec<TxHash>,
     what: EventKind,
 }
@@ -238,7 +237,6 @@ impl Feed {
             .and_then(|t| u64::try_from(t.elapsed().as_millis()).ok());
         i.done.push(Done {
             height: block.header.height,
-            ms: crate::api::now_ms(),
             txs: mine.iter().map(|m| m.0).collect(),
             what: EventKind::Final {
                 height: block.header.height,
@@ -260,7 +258,7 @@ impl Feed {
             for t in &d.txs {
                 i.own.pop(t);
             }
-            i.add(d.ms, d.what);
+            i.push(d.what);
         }
         self.told(&i);
     }
@@ -292,12 +290,9 @@ impl Feed {
 
 impl Inner {
     fn push(&mut self, what: EventKind) {
-        self.add(crate::api::now_ms(), what);
-    }
-    fn add(&mut self, ms: u64, what: EventKind) {
         let e = Event {
             seq: self.next,
-            ms,
+            ms: crate::api::now_ms(),
             what,
         };
         self.next = self.next.saturating_add(1);

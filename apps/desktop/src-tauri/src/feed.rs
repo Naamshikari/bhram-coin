@@ -113,6 +113,8 @@ struct Inner {
     offers: Vec<Offer>,
     /// Votes for a block at this height: they can come before the block.
     votes: Vec<(u32, String, Step)>,
+    /// The same for two thirds of them.
+    passed: Vec<(u32, Step)>,
 }
 
 type Tell = Box<dyn Fn(&News) + Send + Sync>;
@@ -262,6 +264,7 @@ impl Inner {
             self.height = height;
             self.offers.clear();
             self.votes.clear();
+            self.passed.clear();
         }
     }
     fn weight(&self, who: &str) -> u64 {
@@ -284,7 +287,8 @@ impl Inner {
                     return;
                 }
                 let needed = Some(self.set.needed).filter(|_| !self.set.list.is_empty());
-                let early: Vec<Step> = self.votes.iter().filter(|v| v.0 == round && v.1 == block).map(|v| v.2.clone()).collect();
+                let early: Vec<Step> = self.votes.iter().filter(|v| v.0 == round && v.1 == block).map(|v| v.2.clone())
+                    .chain(self.passed.iter().filter(|p| p.0 == round).map(|p| p.1.clone())).collect();
                 for t in &txs {
                     let what = What::Included { height, round, proposer: proposer.clone(), validators: self.set.list.clone(), needed };
                     self.step(t, Step { ms, what }, news);
@@ -307,10 +311,13 @@ impl Inner {
                 self.votes.push((round, b, s));
             }
             // Two thirds accepting is only half the way.
-            E::Quorum { height, round, step, weight, needed, total } if height == self.height && step == "precommit" => {
+            E::Quorum { height, round, step, weight, needed, total } if height >= self.height && step == "precommit" => {
+                self.at(height);
+                let s = Step { ms, what: What::Passed { weight: weight.0, needed: needed.0, total: total.0 } };
                 for t in self.txs(round, None) {
-                    self.step(&t, Step { ms, what: What::Passed { weight: weight.0, needed: needed.0, total: total.0 } }, news);
+                    self.step(&t, s.clone(), news);
                 }
+                self.passed.push((round, s));
             }
             E::RoundFailed { height, round } if height == self.height => {
                 for t in self.txs(round, None) {
@@ -446,6 +453,19 @@ mod tests {
         assert_eq!(names(&l, "t").len(), 13, "final is final");
         l.forget();
         assert!(l.steps("t").is_empty() && l.pulses().len() == 1);
+    }
+
+    /// Votes travel faster than blocks: all of it may be there first.
+    #[test]
+    fn a_block_that_comes_last_still_shows_its_votes() {
+        let (l, _) = live();
+        l.follow(true, None);
+        l.take(events(5, vec![
+            (1, vote(0, "v1", "precommit", "A")),
+            (2, E::Quorum { height: 7, round: 0, step: "precommit".into(), weight: Micro(1), needed: Micro(1), total: Micro(1) }),
+            (3, E::Proposed { height: 7, round: 0, proposer: "v1".into(), block: "A".into(), txs: vec!["t".into()] }),
+        ]), |_| None);
+        assert_eq!(names(&l, "t"), ["included", "vote", "passed"]);
     }
 
     #[test]

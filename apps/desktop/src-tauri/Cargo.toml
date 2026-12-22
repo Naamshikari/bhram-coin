@@ -49,6 +49,9 @@ overflow-checks = true
 lto = "thin"
 codegen-units = 1
 strip = true
+# A fault in the thread that holds the money ends the app instead of
+# going on half done. This app makes proofs and checks none of others; the
+# node does that, and is built to survive a panic there.
 panic = "abort"
 
 # Keys and proofs take minutes without optimisation, and the tests must

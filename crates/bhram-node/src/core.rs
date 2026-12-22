@@ -4,7 +4,7 @@ use crate::app::{NodeApp, WalFile};
 use crate::shared::{Shared, Trouble};
 use bhram_consensus::{Config, Engine, Fatal, KeySigner, Msg, Now, Output, Status};
 use bhram_consensus::wire::Here;
-use bhram_core::{Decode, Encode, OwnerCommit, SigPurpose};
+use bhram_core::{Decode, Encode, OwnerCommit, SigPurpose, VoteKind};
 use bhram_net::{Message, Network, Offence, PeerId};
 use lru::LruCache;
 use std::collections::HashSet;
@@ -110,6 +110,20 @@ enum End {
     Failed(Fatal),
 }
 
+/// The order in which the engine's messages made sense: it hands out an
+/// inner step before the one that caused it.
+fn place(o: &Output) -> (u64, u32, u8) {
+    match o {
+        Output::Broadcast(m) => match m.as_ref() {
+            Msg::Proposal(v, _) => (v.height, v.round, 0),
+            Msg::Vote(v) => (v.height, v.round, if v.kind == VoteKind::Prevote { 1 } else { 2 }),
+            _ => (0, 0, 0),
+        },
+        Output::Final { height, .. } => (*height, u32::MAX, 3),
+        Output::Send(..) => (0, 0, 0),
+    }
+}
+
 impl Core {
     /// Runs until told to stop. A full disk is waited out; any other
     /// failure ends voting for good while the node keeps answering
@@ -211,7 +225,9 @@ impl Core {
             };
             match out {
                 Ok(out) => {
-                    for o in &out {
+                    let mut told: Vec<&Output> = out.iter().collect();
+                    told.sort_by_key(|o| place(o));
+                    for o in told {
                         match o {
                             Output::Broadcast(m) => self.show(&e, m),
                             Output::Final { height, .. } => self.shared.feed.settle(*height),
