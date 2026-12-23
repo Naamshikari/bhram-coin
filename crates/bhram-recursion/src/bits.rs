@@ -179,8 +179,23 @@ fn word_claim(sums: &[F], l: &[F], yhi: &[F], t: &mut Transcript) -> Claim {
     Claim { value, terms }
 }
 
-/// Proves that every block of `table` (2^b blocks) satisfies `tr`; the table's root is already in `t`.
-pub fn prove(tr: &Triple, table: &[K], t: &mut Transcript) -> (Proof, Claim) {
+/// The extension at y (bit order) of eq(r, .) times the indicator of the hash region (1 unless the top
+/// `store` bits are all 1): prod_low e_b (prod_top e_b + prod_top r_b y_b), with e_b = 1 + r_b + y_b.
+pub fn eq_region(r: &[F], y: &[F], store: u32) -> F {
+    let cut = y.len() - store as usize;
+    let e = |b: usize| F::ONE + r[b] + y[b];
+    let low = (0..cut).fold(F::ONE, |s, b| s * e(b));
+    if store == 0 {
+        return low;
+    }
+    let top = (cut..y.len()).fold(F::ONE, |s, b| s * e(b));
+    let ones = (cut..y.len()).fold(F::ONE, |s, b| s * r[b] * y[b]);
+    low * (top + ones)
+}
+
+/// Proves that every block of the hash region of `table` (2^b blocks; the region is all blocks but the
+/// last 2^-store part) satisfies `tr`; the table's root is already in `t`.
+pub fn prove(tr: &Triple, table: &[K], store: u32, t: &mut Transcript) -> (Proof, Claim) {
     assert!(tr.valid() && table.len() % 256 == 0 && (table.len() / 256).is_power_of_two());
     let blocks = table.len() / 256;
     let b = blocks.trailing_zeros();
@@ -195,7 +210,12 @@ pub fn prove(tr: &Triple, table: &[K], t: &mut Transcript) -> (Proof, Claim) {
             sides[256 * u + j] = tr.sides(blk, j);
         }
     }
-    let er = Term::eq(&r).vector();
+    let mut er = Term::eq(&r).vector();
+    if store > 0 {
+        // zero on the last 2^-store part, which holds the glue's words
+        let from = er.len() - (er.len() >> store);
+        er[from..].iter_mut().for_each(|x| *x = F::ZERO);
+    }
     // P at omega(64 + k), k < 63, divided by sigma_6 there, then interpolated in the monomial basis.
     let pts: Vec<F> = (0..63).map(|k| F::from_k(omega(64 + k))).collect();
     let mut qv = vec![];
@@ -347,9 +367,9 @@ pub enum Refused {
 }
 
 /// The verifier's side: returns the linear claim on the words, or why it refuses.
-pub fn verify(tr: &Triple, b: u32, t: &mut Transcript, p: &Proof) -> Result<Claim, Refused> {
+pub fn verify(tr: &Triple, b: u32, store: u32, t: &mut Transcript, p: &Proof) -> Result<Claim, Refused> {
     let nv = (b + 8) as usize;
-    if !tr.valid() || p.quotient.len() != 63 || p.zero.len() != nv || p.fold.len() != 8 || p.sums.len() != 64 {
+    if !tr.valid() || store > b || p.quotient.len() != 63 || p.zero.len() != nv || p.fold.len() != 8 || p.sums.len() != 64 {
         return Err(Refused::Shape);
     }
     let r: Vec<F> = (0..nv).map(|_| t.challenge_f()).collect();
@@ -368,7 +388,7 @@ pub fn verify(tr: &Triple, b: u32, t: &mut Transcript, p: &Proof) -> Result<Clai
     }
     ys.reverse();
     let [a, bb, c] = p.opened;
-    if claim != Term::eq(&r).at(&ys) * (a * bb + c) {
+    if claim != eq_region(&r, &ys, store) * (a * bb + c) {
         return Err(Refused::ZeroCheck);
     }
     absorb(t, b'o', &p.opened);
@@ -453,16 +473,16 @@ mod tests {
         let tr = toy();
         let tb = table(4, 3);
         assert!((0..4).all(|u| tr.holds(&tb[256 * u..256 * u + 256].iter().map(|k| k.0).collect::<Vec<_>>())));
-        let shape = Shape { log_len: 10, levels: vec![Level { kappa: 3, log_inv_rate: 2, queries: 20, grind: 2 }] };
+        let shape = Shape { log_len: 10, levels: vec![Level { kappa: 3, strata: 5, queries: 20, grind: 2 }] };
         let run = |tb: Vec<K>| -> bool {
             let mut t = Transcript::new("b", b"");
             let com = pcs::commit_table(&shape, tb.clone(), &[1; 32]);
             t.absorb(b'R', &com.root);
-            let (bp, cl) = prove(&tr, &tb, &mut t);
+            let (bp, cl) = prove(&tr, &tb, 0, &mut t);
             let (pp, _) = pcs::open(&shape, com, &cl.terms, None, cl.value, &mut t, &[1; 32]);
             let mut v = Transcript::new("b", b"");
             v.absorb(b'R', &pp.root);
-            match verify(&tr, 2, &mut v, &bp) {
+            match verify(&tr, 2, 0, &mut v, &bp) {
                 Ok(c) => pcs::check(&shape, &c.terms, &|_: &[F]| F::ZERO, c.value, &mut v, &pp).is_ok(),
                 Err(_) => false,
             }

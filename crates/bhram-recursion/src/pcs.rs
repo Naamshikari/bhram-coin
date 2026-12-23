@@ -19,8 +19,8 @@ const LOG_Q: f64 = 192.0;
 pub struct Level {
     /// Row folds at this level: the table has 2^kappa rows.
     pub kappa: u32,
-    /// The code has rate 2^-log_inv_rate.
-    pub log_inv_rate: u32,
+    /// The code lives on `queries` strata of 2^strata consecutive points, one query in each.
+    pub strata: u32,
     pub queries: usize,
     pub grind: u32,
 }
@@ -32,6 +32,17 @@ pub struct Shape {
     pub levels: Vec<Level>,
 }
 
+impl Level {
+    /// Number of points of the code.
+    pub fn points(&self) -> u64 {
+        (self.queries as u64) << self.strata
+    }
+    /// Depth of the Merkle tree: leaves at the points, padded to a power of two with zero digests.
+    pub fn depth(&self) -> u32 {
+        self.points().next_power_of_two().trailing_zeros()
+    }
+}
+
 impl Shape {
     /// Variables left after the folds of level l: rows of level l have 2^left(l) entries.
     pub fn left(&self, l: usize) -> u32 {
@@ -39,9 +50,13 @@ impl Shape {
     }
     pub fn valid(&self) -> bool {
         !self.levels.is_empty()
-            && self.levels.iter().all(|v| v.kappa >= 1 && v.log_inv_rate >= 1 && v.queries >= 1 && v.grind < 64)
+            && self.levels.iter().all(|v| v.kappa >= 1 && v.queries >= 1 && v.grind < 64 && v.strata < 40)
             && self.levels.iter().map(|v| v.kappa).sum::<u32>() <= self.log_len
-            && (0..self.levels.len()).all(|l| self.left(l) + self.levels[l].log_inv_rate <= 40)
+            // rate at most 1/2, and at most 2^40 points
+            && (0..self.levels.len()).all(|l| {
+                let v = &self.levels[l];
+                v.points() >= 2u64 << self.left(l) && v.depth() <= 40
+            })
             // a column with its salt fits one chunk of BLAKE3 (128 words), and never has 4 words
             && (0..self.levels.len()).all(|l| {
                 let w = (if l == 0 { 1 } else { 3 }) << self.levels[l].kappa;
@@ -52,8 +67,8 @@ impl Shape {
     pub fn rounds(&self) -> Vec<(String, f64)> {
         let mut out = vec![];
         for (l, v) in self.levels.iter().enumerate() {
-            let (m, r) = (self.left(l), v.log_inv_rate);
-            let n = 2f64.powi((m + r) as i32);
+            let m = self.left(l);
+            let n = v.points() as f64;
             let k = 2f64.powi(m as i32);
             let a = ((n + k) / 2.0).ceil();
             for i in 0..v.kappa {
@@ -162,15 +177,18 @@ fn absorb_f(t: &mut Transcript, label: u8, v: &[F]) {
     t.absorb_words(label, &w);
 }
 
-/// Encodes rows of length 2^m at rate 2^-r: row values at omega(0) .. omega(2^(m+r) - 1).
-fn encode(row: &[K], r: u32) -> Vec<K> {
-    let len = row.len();
-    let mut out = Vec::with_capacity(len << r);
-    for blk in 0..(1u64 << r) {
+/// Encodes a row of length 2^m: its values at omega(0) .. omega(n - 1), by FFTs on blocks of 2^m points.
+fn encode(row: &[K], n: u64) -> Vec<K> {
+    let len = row.len() as u64;
+    let mut out = Vec::with_capacity(n as usize);
+    let mut blk = 0;
+    while (out.len() as u64) < n {
         let mut b = row.to_vec();
-        fft(&mut b, blk * len as u64);
+        fft(&mut b, blk * len);
         out.extend(b);
+        blk += 1;
     }
+    out.truncate(n as usize);
     out
 }
 
@@ -191,13 +209,14 @@ fn salt(seed: &Digest, level: usize, x: usize) -> Digest {
     *h.finalize().as_bytes()
 }
 
-/// `rows` of K words each, all of length 2^m.
-fn commit(rows: &[Vec<K>], r: u32, seed: &Digest, level: usize) -> Committed {
-    let enc: Vec<Vec<K>> = rows.iter().map(|row| encode(row, r)).collect();
-    let n = enc[0].len();
-    let columns: Vec<Vec<u64>> = (0..n).map(|x| enc.iter().map(|e| e[x].0).collect()).collect();
-    let salts: Vec<Digest> = (0..n).map(|x| salt(seed, level, x)).collect();
-    let leaves = columns.iter().zip(&salts).map(|(c, s)| merkle::leaf(s, c)).collect();
+/// `rows` of K words each, all of length 2^m, encoded on the level's points.
+fn commit(rows: &[Vec<K>], v: &Level, seed: &Digest, level: usize) -> Committed {
+    let n = v.points();
+    let enc: Vec<Vec<K>> = rows.iter().map(|row| encode(row, n)).collect();
+    let columns: Vec<Vec<u64>> = (0..n as usize).map(|x| enc.iter().map(|e| e[x].0).collect()).collect();
+    let salts: Vec<Digest> = (0..n as usize).map(|x| salt(seed, level, x)).collect();
+    let mut leaves: Vec<Digest> = columns.iter().zip(&salts).map(|(c, s)| merkle::leaf(s, c)).collect();
+    leaves.resize(1 << v.depth(), [0; 32]);
     Committed { columns, salts, tree: Tree::new(leaves) }
 }
 
@@ -240,8 +259,9 @@ pub struct Proof {
     pub last_rounds: Vec<[F; 2]>,
 }
 
-fn queries(t: &mut Transcript, v: &Level, m: u32) -> Vec<u64> {
-    (0..v.queries).map(|_| t.index(m + v.log_inv_rate)).collect()
+/// One point in each stratum: stratum j, offset below 2^strata.
+fn queries(t: &mut Transcript, v: &Level) -> Vec<u64> {
+    (0..v.queries as u64).map(|j| (j << v.strata) + t.index(v.strata)).collect()
 }
 
 fn distinct(q: &[u64]) -> Vec<u64> {
@@ -265,7 +285,7 @@ pub fn commit_table(shape: &Shape, table: Vec<K>, seed: &Digest) -> Commitment {
     let v0 = &shape.levels[0];
     let len0 = 1usize << (shape.log_len - v0.kappa);
     let rows0: Vec<Vec<K>> = table.chunks(len0).map(<[K]>::to_vec).collect();
-    let com = commit(&rows0, v0.log_inv_rate, seed, 0);
+    let com = commit(&rows0, v0, seed, 0);
     let root = com.tree.root();
     Commitment { com, table, root }
 }
@@ -321,7 +341,7 @@ pub fn open(
         let m = shape.left(l);
         let next_com;
         let next = if l < jl {
-            let c = commit(&f_rows(&f, shape.levels[l + 1].kappa), shape.levels[l + 1].log_inv_rate, seed, l + 1);
+            let c = commit(&f_rows(&f, shape.levels[l + 1].kappa), &shape.levels[l + 1], seed, l + 1);
             let root = c.tree.root();
             t.absorb(b'R', &root);
             next_com = Some(c);
@@ -333,7 +353,7 @@ pub fn open(
         };
         let nonce = t.grind(v.grind);
         t.take_nonce(nonce);
-        let q = queries(t, v, m);
+        let q = queries(t, v);
         let d = distinct(&q);
         let at: Vec<usize> = d.iter().map(|&x| x as usize).collect();
         let opening = Opening {
@@ -341,7 +361,8 @@ pub fn open(
             salts: at.iter().map(|&x| com.salts[x]).collect(),
             siblings: com.tree.open(&at),
         };
-        if l < jl {
+        {
+            // every level, the last too, merges its spot checks into the claim
             let g = t.challenge_f();
             let mut gp = g;
             for &x in &q {
@@ -388,7 +409,6 @@ pub enum Refused {
     Shape,
     Grinding,
     Tree,
-    Spot,
     Final,
 }
 
@@ -444,7 +464,7 @@ pub fn check(
             return Err(Grinding);
         }
         t.take_nonce(lp.nonce);
-        let q = queries(t, v, m);
+        let q = queries(t, v);
         let d = distinct(&q);
         let o = &lp.opening;
         let width = if l == 0 { 1usize << v.kappa } else { 3usize << v.kappa };
@@ -453,7 +473,7 @@ pub fn check(
         }
         let leaves: Vec<(usize, Digest)> =
             d.iter().zip(o.columns.iter().zip(&o.salts)).map(|(&x, (c, s))| (x as usize, merkle::leaf(s, c))).collect();
-        if !merkle::verify(&root, (m + v.log_inv_rate) as usize, &leaves, &o.siblings) {
+        if !merkle::verify(&root, v.depth() as usize, &leaves, &o.siblings) {
             return Err(Tree);
         }
         let eq = eq_table(&th);
@@ -465,24 +485,17 @@ pub fn check(
                 eq.iter().zip(c.chunks(3)).fold(F::ZERO, |s, (e, u)| s + *e * F([K(u[0]), K(u[1]), K(u[2])]))
             }
         };
-        match &lp.next {
-            Next::Root(r) => {
-                let g = t.challenge_f();
-                let mut gp = g;
-                for &x in &q {
-                    claim += gp * folded(x);
-                    let mut b = Term::basis(x, m);
-                    b.coef = gp;
-                    terms.push(b);
-                    gp = gp * g;
-                }
-                root = *r;
-            }
-            Next::Row(f) => {
-                if q.iter().any(|&x| folded(x) != fhat(f, x)) {
-                    return Err(Spot);
-                }
-            }
+        let g = t.challenge_f();
+        let mut gp = g;
+        for &x in &q {
+            claim += gp * folded(x);
+            let mut b = Term::basis(x, m);
+            b.coef = gp;
+            terms.push(b);
+            gp = gp * g;
+        }
+        if let Next::Root(r) = &lp.next {
+            root = *r;
         }
     }
     let Next::Row(f) = &p.levels[jl].next else { return Err(Shape) };
@@ -523,8 +536,8 @@ mod tests {
         Shape {
             log_len: 10,
             levels: vec![
-                Level { kappa: 3, log_inv_rate: 2, queries: 20, grind: 2 },
-                Level { kappa: 2, log_inv_rate: 2, queries: 16, grind: 2 },
+                Level { kappa: 3, strata: 5, queries: 20, grind: 2 },
+                Level { kappa: 2, strata: 3, queries: 16, grind: 2 },
             ],
         }
     }
@@ -600,9 +613,9 @@ mod tests {
         let s = Shape {
             log_len: 22,
             levels: vec![
-                Level { kappa: 6, log_inv_rate: 2, queries: 160, grind: 20 },
-                Level { kappa: 5, log_inv_rate: 2, queries: 160, grind: 20 },
-                Level { kappa: 4, log_inv_rate: 2, queries: 160, grind: 20 },
+                Level { kappa: 6, strata: 11, queries: 160, grind: 20 },
+                Level { kappa: 5, strata: 6, queries: 160, grind: 20 },
+                Level { kappa: 4, strata: 2, queries: 160, grind: 20 },
             ],
         };
         assert!(s.valid());

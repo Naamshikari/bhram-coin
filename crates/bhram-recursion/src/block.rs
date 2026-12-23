@@ -11,10 +11,14 @@
 //! The sum is s + y + c, a linear form. After each round the 16 state values are committed again, so that
 //! no form grows across rounds.
 //!
-//! Layout: words 0..8 free (the circuit's constant and public words live there in block 0); 8..12 the
-//! chaining value; 12..20 the message; 20 = (counter low, counter high); 21 = (length, flags); 22..24 the
-//! constants IV0..IV3, which the circuit's glue fixes; round r (r < 7) uses words 24 + 32 r .. 56 + 32 r:
-//! 24 words of majorities and carries, then 8 of state; 248..256 the 64-byte output.
+//! Layout: words 0..8 the message before the swap (p); 8..12 the chaining value; 12..20 the message;
+//! 20 = (counter low, counter high); 21 = (length, flags, and bit 63 the swap bit s); 22..24 the constants
+//! IV0..IV3, which the circuit's glue fixes; round r (r < 7) uses words 24 + 32 r .. 56 + 32 r: 24 words of
+//! majorities and carries, then 8 of state; 248..256 the 64-byte output.
+//!
+//! Swap rows (for Merkle paths, where an index bit puts the current digest left or right): with
+//! d_k = p_k + p_{k+4}, message word k is p_k + s d_k and word k + 4 is p_{k+4} + s d_k, k < 4. A plain hash
+//! has s = 0 and p equal to the message. Bit 63 of word 21 is not part of the flags the compression reads.
 use crate::bits::{Op, Triple};
 use std::sync::OnceLock;
 
@@ -144,25 +148,36 @@ impl Builder {
     }
 }
 
-/// Builds the block for one compression: chaining value, message, counter, length, flags.
-fn build(cv: [u32; 8], m: [u32; 16], t: u64, len: u32, flags: u32) -> Builder {
+/// Builds the block for one compression: message before the swap, swap bit, chaining value, counter,
+/// length, flags.
+fn build(pre: [u64; 8], swap: bool, cv: [u32; 8], t: u64, len: u32, flags: u32) -> Builder {
+    assert!(flags < 1 << 31);
     let mut b = Builder { w: [0; 256], rows: vec![], next: CV };
+    b.w[..8].copy_from_slice(&pre);
     let pk = |x: u32, y: u32| x as u64 | (y as u64) << 32;
     for k in 0..4 {
         b.commit(pk(cv[2 * k], cv[2 * k + 1]));
     }
-    for k in 0..8 {
-        b.commit(pk(m[2 * k], m[2 * k + 1]));
+    let msg: [u64; 8] = if swap { std::array::from_fn(|k| pre[(k + 4) % 8]) } else { pre };
+    for w in msg {
+        b.commit(w);
     }
     b.commit(t);
-    b.commit(pk(len, flags));
+    b.commit(pk(len, flags) | (swap as u64) << 63);
+    // the swap rows
+    let s: Form = (0..64i8).map(|i| Op { word: LF as u8, shift: i - 63, mask: 1 << i }).collect();
+    for k in 0..4 {
+        let d = xor(&word(k), &word(k + 4));
+        b.rows.push([s.clone(), d.clone(), xor(&word(MSG + k), &word(k))]);
+        b.rows.push([s.clone(), d, xor(&word(MSG + k + 4), &word(k + 4))]);
+    }
     b.commit(pk(IV[0], IV[1]));
     b.commit(pk(IV[2], IV[3]));
     debug_assert_eq!(b.next, 24);
     let val = |w: usize, l: u32| lane(&word(w), l);
     let mut v: Vec<Form> = (0..8).map(|i| val(CV + i / 2, (i % 2) as u32)).collect();
     v.extend((0..4).map(|i| val(IVW + i / 2, (i % 2) as u32)));
-    v.extend([val(TB, 0), val(TB, 1), val(LF, 0), val(LF, 1)]);
+    v.extend([val(TB, 0), val(TB, 1), val(LF, 0), and(&val(LF, 1), 0x7fff_ffff)]);
     let mut msg: Vec<Form> = (0..16).map(|i| val(MSG + i / 2, (i % 2) as u32)).collect();
     const COLS: [[usize; 4]; 4] = [[0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]];
     const DIAG: [[usize; 4]; 4] = [[0, 5, 10, 15], [1, 6, 11, 12], [2, 7, 8, 13], [3, 4, 9, 14]];
@@ -205,11 +220,11 @@ fn build(cv: [u32; 8], m: [u32; 16], t: u64, len: u32, flags: u32) -> Builder {
     b
 }
 
-/// The triple that every compression block satisfies (232 rows used, the rest empty).
+/// The triple that every compression block satisfies (240 rows used, the rest empty).
 pub fn triple() -> &'static Triple {
     static T: OnceLock<Triple> = OnceLock::new();
     T.get_or_init(|| {
-        let b = build([0; 8], [0; 16], 0, 0, 0);
+        let b = build([0; 8], false, [0; 8], 0, 0, 0);
         let mut rows = b.rows;
         assert!(rows.len() <= 256);
         rows.resize(256, [vec![], vec![], vec![]]);
@@ -217,9 +232,15 @@ pub fn triple() -> &'static Triple {
     })
 }
 
-/// The 256 words of the block of one compression. Words 0..8 are 0.
+/// The 256 words of the block of one compression of the message m.
 pub fn fill(cv: [u32; 8], m: [u32; 16], t: u64, len: u32, flags: u32) -> [u64; 256] {
-    let b = build(cv, m, t, len, flags);
+    let pre: [u64; 8] = std::array::from_fn(|k| m[2 * k] as u64 | (m[2 * k + 1] as u64) << 32);
+    fill_swapped(pre, false, cv, t, len, flags)
+}
+
+/// The block of one compression whose message is `pre`, its two halves exchanged if `swap`.
+pub fn fill_swapped(pre: [u64; 8], swap: bool, cv: [u32; 8], t: u64, len: u32, flags: u32) -> [u64; 256] {
+    let b = build(pre, swap, cv, t, len, flags);
     debug_assert!(b.rows.iter().zip(&triple().rows).all(|(x, y)| x == y), "the triple does not depend on values");
     b.w
 }
@@ -280,9 +301,9 @@ mod tests {
         assert!(tr.holds(&w));
         assert!(tr.holds(&[0; 256]), "the zero block satisfies the triple");
         let used = tr.rows.iter().filter(|r| r.iter().any(|f| !f.is_empty())).count();
-        assert_eq!(used, 232);
-        // every committed word matters: flipping one bit of any word from 8 on breaks the triple
-        for i in 8..256 {
+        assert_eq!(used, 240);
+        // every word matters: flipping one bit of any word breaks the triple
+        for i in 0..256 {
             for bit in [0, 13, 31, 32, 63] {
                 let mut x = w;
                 x[i] ^= 1 << bit;
@@ -296,6 +317,15 @@ mod tests {
         assert_eq!(output(&w2), reference(cv, m2, 0x1234_5678_9abc, 64, 17));
         assert!(tr.holds(&w2));
         let width = tr.rows.iter().flatten().map(Vec::len).max().unwrap();
-        println!("rows 232, widest form {width} ops");
+        println!("rows 240, widest form {width} ops");
+        // a swapped node: the message is (right half, left half)
+        let pre: [u64; 8] = std::array::from_fn(|k| 0x0123_4567_89ab_cdefu64.rotate_left(7 * k as u32));
+        let w3 = fill_swapped(pre, true, IV, 0, 64, 11);
+        let sw: [u32; 16] = std::array::from_fn(|i| (pre[(i / 2 + 4) % 8] >> (32 * (i % 2))) as u32);
+        assert_eq!(output(&w3), reference(IV, sw, 0, 64, 11));
+        assert!(tr.holds(&w3));
+        let mut bad = w3;
+        bad[LF] ^= 1 << 63;
+        assert!(!tr.holds(&bad), "the swap bit is bound to the message");
     }
 }
