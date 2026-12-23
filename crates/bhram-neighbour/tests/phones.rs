@@ -8,12 +8,11 @@ use bhram_core::{
     Reader, SigPurpose,
 };
 use bhram_neighbour::envelope::{envelope, Call, Door, DoorKey, ReplyKey, What, SIZES};
-use bhram_neighbour::light::{
-    Answer, Blocks, Light, No, Page, ProvenPage, Shown, MAX_LIST_AGE_MS,
-};
+use bhram_neighbour::light::{Answer, Blocks, Light, No, Page, ProvenPage, Shown, MAX_LIST_AGE_MS};
 use bhram_neighbour::purchase::{
     last_epoch, Due, Entry, Instead, Purchase, Stage, HELPERS, WAIT_PUBLIC_MS,
 };
+use bhram_vote::count::Count;
 use bhram_vote::counter::Counter;
 use bhram_vote::list::{Member as Seat, MemberList};
 use bhram_vote::member::Member;
@@ -347,13 +346,15 @@ fn round(net: &mut Net, payee: &mut Payee, who: &[Neighbour], what: &What) -> bo
                 b
             }),
             Neighbour::Swaps => {
-                let (other, _) =
-                    envelope(&net.door, what.clone(), 0, &net.dice.bytes()).unwrap();
+                let (other, _) = envelope(&net.door, what.clone(), 0, &net.dice.bytes()).unwrap();
                 net.answer(&other)
             }
         };
         let opened = bytes.and_then(|b| key.open(&b).ok());
-        assert!(opened.is_none() || *h == Neighbour::Good, "{h:?} got through");
+        assert!(
+            opened.is_none() || *h == Neighbour::Good,
+            "{h:?} got through"
+        );
         if let Some(a) = opened {
             good |= payee.take(&a, net.now).unwrap_or(false);
         }
@@ -454,7 +455,10 @@ fn a_count_is_judged_by_the_payee_and_not_by_the_helper() {
     assert_eq!(light.accept(&other, &good, &its, now), Err(No::Votes));
     assert_eq!(light.accept(&slip, &good, &[], now), Err(No::Marks));
     let day = net.records.times().day_ms;
-    assert_eq!(light.accept(&slip, &good, &marks, now + day + 1), Err(No::Votes));
+    assert_eq!(
+        light.accept(&slip, &good, &marks, now + day + 1),
+        Err(No::Votes)
+    );
     // One vote less, one vote twice, one signature wrong.
     let mut few = good.clone();
     few.payments[0].openings.pop();
@@ -474,21 +478,19 @@ fn a_count_is_judged_by_the_payee_and_not_by_the_helper() {
     later.learn(&Votes, &net.page, &[], net.now).unwrap();
     net.vote(&rival, &[0, 1, 2, 3]);
     let marks = Shown::all(&net.records, &rival).unwrap();
-    let mut wrong = few_votes_for(&net, 2);
-    wrong.payments.clear();
-    assert_eq!(later.accept(&rival, &wrong, &marks, net.now), Err(No::Forbidden));
+    // The marks decide before anybody looks at votes.
+    let none = Count {
+        epoch: 2,
+        votes: vec![],
+        payments: vec![],
+    };
+    assert_eq!(
+        later.accept(&rival, &none, &marks, net.now),
+        Err(No::Forbidden)
+    );
     let marks = Shown::all(&net.records, &slip).unwrap();
     assert_eq!(later.booked(&slip, &marks, net.now), Ok(true));
     assert_eq!(later.booked(&rival, &marks, net.now), Ok(false));
-}
-/// Some count of epoch `e`; which votes are in it does not matter here.
-fn few_votes_for(net: &Net, epoch: u64) -> bhram_vote::count::Count {
-    assert_eq!(net.records.newest() + 1, epoch);
-    bhram_vote::count::Count {
-        epoch,
-        votes: vec![],
-        payments: vec![],
-    }
 }
 
 #[test]
@@ -500,7 +502,10 @@ fn the_answer_was_lost_and_nobody_pays_twice() {
     let pay = What::Pay(payee.buy.papers().to_vec());
     // It arrives, all members vote, the answer is gone.
     assert!(!round(&mut net, &mut payee, &[Neighbour::EatsAnswer], &pay));
-    assert_eq!(payee.buy.stage(WAIT_PUBLIC_MS, WAIT_PUBLIC_MS), Stage::Unknown);
+    assert_eq!(
+        payee.buy.stage(WAIT_PUBLIC_MS, WAIT_PUBLIC_MS),
+        Stage::Unknown
+    );
 
     // The payer cannot sign the note again, also not after a crash.
     let rival = slip_of(6, 2, 6);
@@ -588,7 +593,7 @@ fn random_streets() {
         }
         let mut what = What::Pay(payee.buy.papers().to_vec());
         let mut note = None;
-        for step in 0..14 {
+        for step in 0..20 {
             let who: Vec<Neighbour> = (0..net.dice.below(4))
                 .map(|_| ALL[net.dice.below(6) as usize])
                 .collect();
@@ -605,10 +610,16 @@ fn random_streets() {
             }
             net.close();
             let paid = net.records.is_spent_by(&slip.id());
-            assert!(paid || !matches!(payee.buy.stage(0, 1), Stage::Final), "seed {seed}");
+            assert!(
+                paid || !matches!(payee.buy.stage(0, 1), Stage::Final),
+                "seed {seed}"
+            );
         }
         let paid = net.records.is_spent_by(&slip.id());
-        assert!(!(paid && net.records.is_spent_by(&rival.id())), "seed {seed}");
+        assert!(
+            !(paid && net.records.is_spent_by(&rival.id())),
+            "seed {seed}"
+        );
         if let Some(n) = note {
             let want = if paid { Due::Void } else { Due::Pays };
             assert_eq!(n.due(&net.records), want, "seed {seed}");

@@ -213,7 +213,8 @@ fn turn(v: &mut [Wave], back: bool) {
     }
     let mut half = 1;
     while half < n {
-        let angle = if back { TAU } else { -TAU } / (2 * half) as f64;
+        let circle = if back { TAU } else { -TAU };
+        let angle = circle / (2 * half) as f64;
         let steps: Vec<Wave> = (0..half)
             .map(|k| (angle * k as f64).sin_cos())
             .map(|(s, c)| (c, s))
@@ -282,12 +283,15 @@ mod tests {
         let (start, late) = (3_000.0, 40_000.0 + (seed % 700) as f64);
         let way = samples(metres);
         let mut a = Room::new(seed + 1);
-        a.hear(&ask, start, 0.8).hear(&answer, start + late + way, loud);
+        a.hear(&ask, start, 0.8)
+            .hear(&answer, start + late + way, loud);
         // An echo that is louder than the straight way.
-        a.hear(&answer, start + late + way + 300.0, loud * 1.2).noise(noise);
+        a.hear(&answer, start + late + way + 300.0, loud * 1.2)
+            .noise(noise);
         // The other clock starts elsewhere.
         let mut b = Room::new(seed + 2);
-        b.hear(&ask, 9_000.0, loud).hear(&answer, 9_000.0 + late - way, 0.8);
+        b.hear(&ask, 9_000.0, loud)
+            .hear(&answer, 9_000.0 + late - way, 0.8);
         b.hear(&ask, 9_300.0, loud * 1.2).noise(noise);
         (
             listen(&a.tape, &KEY, Voice::Asks),

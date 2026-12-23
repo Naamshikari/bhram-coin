@@ -698,6 +698,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-neighbour"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-vote",
+ "chacha20poly1305 0.11.0",
+ "hkdf",
+ "ml-kem",
+ "sha2 0.11.3",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "bhram-node"
 version = "0.2.0"
 dependencies = [

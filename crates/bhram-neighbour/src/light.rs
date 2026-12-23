@@ -288,7 +288,11 @@ impl Light {
         now: u64,
     ) -> Result<(), No> {
         let last = self.newest().ok_or(No::TooOld)?;
-        if self.pages.get(&p.page.number).is_some_and(|k| k.page == p.page) {
+        if self
+            .pages
+            .get(&p.page.number)
+            .is_some_and(|k| k.page == p.page)
+        {
             return Ok(());
         }
         if !fresh(&last.page, now) {
@@ -325,7 +329,11 @@ impl Light {
         while self.pages.len() > KEPT {
             self.pages.pop_first();
         }
-        all.retain(|c, _| self.pages.values().any(|k| k.lists.iter().any(|l| l.has(c))));
+        all.retain(|c, _| {
+            self.pages
+                .values()
+                .any(|k| k.lists.iter().any(|l| l.has(c)))
+        });
         self.keys = all;
         Ok(())
     }
@@ -383,13 +391,7 @@ impl Light {
     }
     /// Do good votes, fresh by P3, make a quorum of each list? Weights and
     /// paths first, signatures last.
-    fn votes(
-        &self,
-        slip: &Slip,
-        count: &Count,
-        lists: &[&MemberList],
-        now: u64,
-    ) -> Result<(), No> {
+    fn votes(&self, slip: &Slip, count: &Count, lists: &[&MemberList], now: u64) -> Result<(), No> {
         let id = slip.id();
         let counted = count.payments.iter().find(|p| p.payment == id);
         let mut votes = BTreeMap::new();
@@ -409,7 +411,7 @@ impl Light {
             return Err(No::Votes);
         }
         let signed = votes.iter().filter(|(m, v)| {
-            let keys = self.keys.get(m);
+            let keys = self.keys.get(*m);
             keys.is_some_and(|k| v.check(&self.genesis, k).is_ok())
         });
         if enough(&signed.map(|(m, _)| *m).collect()) {

@@ -117,7 +117,10 @@ impl Helper {
         if phone.metered && !self.on_metered {
             return Err(Declined::Metered);
         }
-        if self.busy.is_some_and(|t| now.saturating_sub(t) < LONGEST_MS) {
+        if self
+            .busy
+            .is_some_and(|t| now.saturating_sub(t) < LONGEST_MS)
+        {
             return Err(Declined::Busy);
         }
         self.refill(now);
@@ -186,14 +189,26 @@ mod tests {
         let t = 1_000 * HOUR;
         assert_eq!(h.take(&call(1), GOOD, t), Err(Declined::Off));
         h.on = true;
-        let low = Phone { battery: 29, ..GOOD };
-        let mobile = Phone { metered: true, ..GOOD };
-        let alone = Phone { online: false, ..GOOD };
+        let low = Phone {
+            battery: 29,
+            ..GOOD
+        };
+        let mobile = Phone {
+            metered: true,
+            ..GOOD
+        };
+        let alone = Phone {
+            online: false,
+            ..GOOD
+        };
         assert_eq!(h.take(&call(1), low, t), Err(Declined::Battery));
         assert_eq!(h.take(&call(1), mobile, t), Err(Declined::Metered));
         assert_eq!(h.take(&call(1), alone, t), Err(Declined::Offline));
         assert_eq!(h.take(&call(9), GOOD, t), Err(Declined::Broken));
-        let plugged = Phone { charging: true, ..low };
+        let plugged = Phone {
+            charging: true,
+            ..low
+        };
         assert_eq!(h.take(&call(1), plugged, t), Ok(()));
         assert_eq!(h.take(&call(1), GOOD, t + 1), Err(Declined::Busy));
         // One that hangs does not block it for ever.
@@ -233,7 +248,10 @@ mod tests {
         while h.take(&call(1), GOOD, t).is_ok() {
             h.finish(None);
         }
-        assert_eq!(h.take(&call(1), GOOD, t - 5 * HOUR), Err(Declined::Allowance));
+        assert_eq!(
+            h.take(&call(1), GOOD, t - 5 * HOUR),
+            Err(Declined::Allowance)
+        );
         assert_eq!(h.take(&call(1), GOOD, t - 3 * HOUR), Ok(()));
     }
 }

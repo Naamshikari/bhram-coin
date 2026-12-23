@@ -107,7 +107,12 @@ impl DoorKey {
         let ek = Box::new(ek.as_slice().try_into().map_err(|_| BROKEN)?);
         Ok(Self { x, dk, ek })
     }
-    pub fn publish(&self, genesis: &GenesisHash, vote_key: &KeyPair, until_ms: u64) -> Result<Door> {
+    pub fn publish(
+        &self,
+        genesis: &GenesisHash,
+        vote_key: &KeyPair,
+        until_ms: u64,
+    ) -> Result<Door> {
         let mut d = Door {
             member: vote_key.commit(),
             until_ms,
