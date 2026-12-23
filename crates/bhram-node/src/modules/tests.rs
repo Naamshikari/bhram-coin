@@ -112,6 +112,6 @@ fn wallets_find_what_the_ledger_pays_into_the_pool() {
         .collect();
     assert_eq!(heights, [2, 3]);
     let pool = record_of(&c.ledger, ModuleId::PrivatePool, &meta_key()).unwrap();
-    assert!(w.agrees(&Meta::from_bytes(&pool).unwrap()));
+    assert!(w.settle(&Meta::from_bytes(&pool).unwrap()));
     assert_eq!(w.balance().unwrap(), amt(put));
 }

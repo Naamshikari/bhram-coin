@@ -224,3 +224,33 @@ fn one_validator_cannot_fill_the_log() {
     let both = size(f);
     assert!(both > 62 * one && both < 80 * one, "{both} of {one} each");
 }
+
+/// Everything a block's verdict rests on is asked again when the verdict
+/// of an earlier run is used. Liquid lost its reserve in 2026 because a
+/// kept verdict was looked up by less than it had been given for.
+#[test]
+fn a_kept_verdict_is_for_the_very_same_block() {
+    let t = two();
+    let mut app = LedgerApp::open(&t.genesis, MemStore(vec![]), NoTxs).unwrap();
+    let (first, c1) = &t.blocks[0];
+    app.commit(first, Some(c1)).unwrap();
+    let good = c1.split().1;
+    let bad = CommitSigs(vec![t.vote(VoteKind::Precommit, 1, None).sig]);
+    let block = (*t.blocks[1].0).clone();
+    // The same header, so the same hash, over other contents.
+    let mut forged = block.clone();
+    let payload = Payload::Module { kind: 40, body: vec![1] };
+    forged.txs = vec![Tx::new(t.genesis.hash(), payload, vec![], vec![], Amount::ZERO, 0)];
+    assert_eq!(forged.hash(), block.hash());
+
+    let signed = |s| Parent::Signed(Some(s));
+    assert!(!app.check(&forged, signed(&good)));
+    assert!(app.check(&block, signed(&good)));
+    assert!(app.check(&block, signed(&good)), "from memory");
+    assert!(!app.check(&forged, signed(&good)));
+    assert!(!app.check(&block, signed(&bad)));
+    assert!(!app.check(&block, Parent::Signed(None)));
+    assert!(app.commit(&forged, Some(&t.blocks[1].1)).is_err());
+    assert_eq!(app.tip().height, 1);
+    app.commit(&block, Some(&t.blocks[1].1)).unwrap();
+}

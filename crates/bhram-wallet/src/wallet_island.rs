@@ -340,7 +340,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok(self.seat().await?.map(|s| s.view(office)))
     }
     /// Say yes to a new keeper for an empty seat of this keeper's island.
-    /// The person decides. The text goes to the newcomer.
+    /// The person decides. The text goes to the newcomer and
+    /// counts for seven days.
     pub async fn island_admit(&mut self, seat: u8, key: &str, key_owner: &str) -> Result<String> {
         let (key, who) = (owner(key)?, owner(key_owner)?);
         let Some(island) = self.seat().await?.and_then(|s| s.place()).map(|p| p.0) else { return no("this device has no seat"); };
@@ -348,7 +349,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let r = self.need_island(&mut trust, island).await?;
         if r.seats.get(usize::from(seat)).is_none_or(|s| s.taken) { return no("this seat is not empty"); }
         let Some(roster) = self.island_rec::<Roster>(&mut trust, module::roster_key(&Hash32(island.0), r.roster)).await? else { return no("this island never had seven keepers"); };
-        self.seat().await?.ok_or(WalletError::Internal("keeper"))?.approve(&roster, seat, &key, &who)
+        // Counted from the chain's clock, not from this device's.
+        let until_ms = self.chain.tip(&mut trust).await?.1.saturating_add(bhram_island::params::APPROVAL_MS);
+        self.seat().await?.ok_or(WalletError::Internal("keeper"))?.approve(&roster, seat, &key, &who, until_ms)
     }
 
     // Without internet from here on.

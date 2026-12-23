@@ -750,8 +750,13 @@ impl<C: Check> Islands<C> {
                 approvals.len() == QUORUM && approvals.is_sorted_by(|a, b| a.seat < b.seat),
                 "five keepers must approve",
             )?;
-            let d = Approval::digest(&h.genesis(), &old, seat, &me, owner);
+            let now = h.time_ms();
             for a in approvals {
+                ensure(
+                    now <= a.until_ms && a.until_ms <= now.saturating_add(APPROVAL_MS),
+                    "an approval is over or lasts too long",
+                )?;
+                let d = Approval::digest(&h.genesis(), &old, seat, &me, owner, a.until_ms);
                 let k = old.key(a.seat)?;
                 let r: KeeperRec = need(h, &keeper_key(&k.commit()), "no such keeper")?;
                 ensure(!r.slashed, "a cheating keeper has no say")?;

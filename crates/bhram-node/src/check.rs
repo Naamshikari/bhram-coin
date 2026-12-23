@@ -103,7 +103,7 @@ impl Check {
 
 fn person() -> Res<KeyPair> {
     let mut s = [0u8; 32];
-    getrandom::fill(&mut s).map_err(text)?;
+    bhram_random::fill(&mut s).map_err(text)?;
     KeyPair::from_seed(&s, KeyRole::Wallet).map_err(text)
 }
 
@@ -144,14 +144,14 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     c.done("all seven are linked to each other");
 
     let (ann, bob) = (person()?, person()?);
-    let genesis = c.status(0).ok_or("node 1 does not answer")?.genesis;
-    let genesis = GenesisHash::from_str(&genesis).map_err(text)?;
+    let status = c.status(0).ok_or("node 1 does not answer")?;
+    let genesis = GenesisHash::from_str(&status.genesis).map_err(text)?;
     let gift = Payload::Faucet {
         to: ann.commit(),
         amount: Amount::from_micro(100 * COIN).map_err(text)?,
         nonce: 0,
     };
-    let mut tx = Tx::new(genesis, gift, vec![], vec![], Amount::ZERO, 0);
+    let mut tx = Tx::new(genesis, gift, vec![], vec![], Amount::ZERO, status.block_time_ms.saturating_add(60 * 60 * 1_000));
     tx.sign(&ann).map_err(text)?;
     let s = submit_and_wait(&c.api(0)?, &tx.to_bytes(), Duration::from_secs(120))?;
     if s.state != TxState::Final {

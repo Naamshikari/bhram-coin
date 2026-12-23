@@ -8,7 +8,7 @@ use crate::error::{PoolError, DISAGREEMENT};
 use crate::second::{Dispute, DISPUTE};
 use crate::state;
 use bhram_core::{Amount, CoreError, Decode, Hash32, Tx};
-use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
+use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View, MAX_VERIFY_UNITS};
 use bhram_ledger::{Error, Result};
 
 // `second::verify` turns a panic of either verifier into a refusal. That
@@ -22,6 +22,7 @@ pub const VERIFY_UNITS: u32 = 20;
 /// The same for the proof a [`FORWARD`] carries for the module it pays. A
 /// module that takes money from the pool may not need more.
 pub const FORWARD_UNITS: u32 = 20;
+const _: () = assert!(MAX_VERIFY_UNITS as u64 / VERIFY_UNITS as u64 == state::PAYMENTS_PER_BLOCK);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PrivatePool;
@@ -48,6 +49,8 @@ impl From<PoolError> for Error {
     fn from(e: PoolError) -> Self {
         match e {
             PoolError::Encoding(e) => Error::Core(e),
+            // It depends on nothing but the transaction.
+            PoolError::BadProof => Error::Proof(e.to_string()),
             other => Error::Module(other.to_string()),
         }
     }
@@ -123,7 +126,8 @@ impl Module for PrivatePool {
         Ok(())
     }
     fn on_block(&self, cx: &mut Cx<'_>) -> Result<()> {
-        state::on_block(cx.store_mut())?;
+        let (height, time_ms) = (cx.height(), cx.time_ms());
+        state::on_block(cx.store_mut(), height, time_ms)?;
         Ok(())
     }
     fn held(&self, store: &Store) -> Result<u128> {

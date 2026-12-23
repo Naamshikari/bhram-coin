@@ -6,7 +6,7 @@ use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
 use bhram_programs::{Programs, Run, Step};
-use bhram_private::state::{meta_key, public_deposits, stopped, Meta, Stop};
+use bhram_private::state::{meta_key, public_deposit, stopped, Meta, Stop};
 use bhram_selfname::SelfName;
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
@@ -74,31 +74,30 @@ fn record_of(l: &Ledger, id: ModuleId, key: &Hash32) -> Option<Vec<u8>> {
     l.prove_module(id, key).map(|p| p.value)
 }
 
+/// Keys and values for the store's index.
+pub type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What the modules' transactions in this block did, for the lists
 /// above. `after` is the state after it.
 pub fn index(
     store: &Store,
     block: &Block,
     after: &Ledger,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+) -> Result<Entries, StoreError> {
+    let mut out: Entries = Vec::new();
     let mut feed = Feed::open(store)?;
-    // What other modules paid into the pool: no transaction shows it, and
-    // each has its number among all payments.
-    let deposits = match after.module_store(ModuleId::PrivatePool) {
-        Some(pool) => public_deposits(pool)
-            .map_err(|_| StoreError::Corrupt("the pool's public deposits".into()))?,
-        None => Vec::new(),
+    let entry = |tx: [u8; 32], c: &Compact| FeedEntry {
+        height: block.header.height,
+        time_ms: block.header.time_ms,
+        tx,
+        raw: c.to_bytes(),
     };
-    let mut deposits = deposits.into_iter().peekable();
-    let mut catch_up = |feed: &mut Feed, out: &mut Vec<(Vec<u8>, Vec<u8>)>| {
-        while let Some((_, paid)) = deposits.next_if(|(n, _)| *n == feed.count.saturating_add(1)) {
-            out.push(feed.next(&FeedEntry {
-                height: block.header.height,
-                time_ms: block.header.time_ms,
-                tx: [0; 32],
-                raw: paid.to_bytes(),
-            }));
+    // What other modules paid in stands between the pool's own payments, in
+    // the order in which it happened; no transaction of the pool shows it.
+    let deposits = |feed: &mut Feed, out: &mut Vec<_>| {
+        let pool = after.module_store(ModuleId::PrivatePool);
+        while let Some(c) = pool.and_then(|p| public_deposit(p, feed.count)) {
+            out.push(feed.next(&entry([0; 32], &c)));
         }
     };
     for tx in &block.txs {
@@ -108,14 +107,8 @@ pub fn index(
         if bhram_private::KINDS.contains(kind) {
             // It is final, so it parses.
             if let Ok((body, _)) = bhram_private::body::parse(tx) {
-                catch_up(&mut feed, &mut out);
-                let e = FeedEntry {
-                    height: block.header.height,
-                    time_ms: block.header.time_ms,
-                    tx: tx.hash().0,
-                    raw: Compact::of(&body).to_bytes(),
-                };
-                out.push(feed.next(&e));
+                deposits(&mut feed, &mut out);
+                out.push(feed.next(&entry(tx.hash().0, &Compact::of(&body))));
             }
         }
         if offline::KINDS.contains(kind) {
@@ -135,7 +128,7 @@ pub fn index(
             }
         }
     }
-    catch_up(&mut feed, &mut out);
+    deposits(&mut feed, &mut out);
     if feed.grew {
         let counted = record_of(after, ModuleId::PrivatePool, &meta_key())
             .and_then(|b| Meta::from_bytes(&b).ok())
@@ -181,7 +174,7 @@ fn offline_facts(
     store: &Store,
     call: &Call,
     after: &Ledger,
-    out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    out: &mut Entries,
 ) -> Result<(), StoreError> {
     let get = |key: Hash32| record_of(after, ModuleId::Offline, &key);
     match call {

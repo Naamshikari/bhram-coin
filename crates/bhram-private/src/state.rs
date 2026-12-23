@@ -14,24 +14,35 @@
 //! made elsewhere: its value would be known to nobody but its maker, and
 //! could be more than was paid.
 
-use crate::body::{self, Body, Compact, Moves};
+use crate::body::{self, Body, Compact, Moves, FEE_STEPS};
 use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::Digest;
 use crate::second::{self, Accepted};
 use crate::tree::{empty, Frontier};
 use bhram_core::hash::tagged_hash;
-use bhram_core::params::SUPPLY_CAP_MICRO;
+use bhram_core::params::{MAX_TX_LIFE_MS, SUPPLY_CAP_MICRO};
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Reader, Tx, TxHash};
 
-/// How many past roots are accepted: one per block that changed the
-/// pool, so at least an hour and a half at full speed.
-pub const ROOT_WINDOW: u32 = 4096;
+/// The first block of each minute of block time makes the root before it
+/// usable: the *anchor*. Payments can be made from no other root, so all
+/// that are made within a minute show the same one, and none shows when its
+/// wallet last looked.
+pub const ANCHOR_MS: u64 = 60_000;
+/// How many past anchors are accepted. With at most one a minute this is
+/// more than the day a payment may wait.
+pub const ROOT_WINDOW: u32 = 1536;
+const _: () = assert!(ROOT_WINDOW as u64 * ANCHOR_MS > MAX_TX_LIFE_MS);
+/// Payments ends lie on full hours.
+pub const END_MS: u64 = 60 * 60 * 1_000;
+
+/// Proven payments one block has room for.
+pub const PAYMENTS_PER_BLOCK: u64 = 15;
 
 /// The pool's rules, both verifiers included. Raise it with every change
-/// of behaviour. A stop holds for the version that caused it: the corrected
-/// program has a higher one, and its pool runs again.
-pub const VERSION: u16 = 3;
+/// of behaviour. A stop holds for the version that caused it and all before:
+/// the corrected one runs again once the network's rules name it.
+pub const VERSION: u16 = 5;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
@@ -48,49 +59,83 @@ pub struct Meta {
     pub balance: u64,
     /// Roots recorded so far.
     pub roots: u64,
-    /// The last root recorded.
-    pub last_root: Digest,
+    /// The tree as payments are made from it now, see [`ANCHOR_MS`].
+    pub anchor_tree: u32,
+    pub anchor: Frontier,
     /// Payments so far, in all trees.
     pub payments: u64,
     /// Running hash of all of them, see [`body::Compact::chain`].
     pub feed: Digest,
+    /// Which of [`FEE_STEPS`] payments made now should pay.
+    pub fee_step: u8,
+    /// Minute, height and number of payments when the anchor was last set.
+    pub minute: u64,
+    pub since_height: u64,
+    pub since_payments: u64,
+}
+impl Meta {
+    /// What every wallet pays now. Four times as much after a minute in
+    /// which three quarters of the places were taken, a step less after one
+    /// with under a quarter, so whoever wants to keep others out by taking
+    /// all places pays 64 times the lowest fee for each of them.
+    pub fn fee(&self) -> Amount {
+        let step = FEE_STEPS.get(usize::from(self.fee_step));
+        Amount::from_micro(*step.unwrap_or(&FEE_STEPS[0])).unwrap_or(Amount::ZERO)
+    }
+}
+impl Encode for Frontier {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.count.encode(o);
+        for d in self.left.iter().chain([&self.root]) {
+            o.extend_from_slice(d);
+        }
+    }
+}
+impl Decode for Frontier {
+    const MAX_BYTES: usize = 4 + 32 * (DEPTH + 1);
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
+        let mut f = Self {
+            count: r.u32()?,
+            ..Self::default()
+        };
+        for d in f.left.iter_mut().chain([&mut f.root]) {
+            *d = r.array()?;
+        }
+        Ok(f)
+    }
 }
 impl Encode for Meta {
     fn encode(&self, o: &mut Vec<u8>) {
         self.tree.encode(o);
-        self.frontier.count.encode(o);
-        for d in &self.frontier.left {
-            o.extend_from_slice(d);
-        }
-        o.extend_from_slice(&self.frontier.root);
+        self.frontier.encode(o);
         self.balance.encode(o);
         self.roots.encode(o);
-        o.extend_from_slice(&self.last_root);
+        self.anchor_tree.encode(o);
+        self.anchor.encode(o);
         self.payments.encode(o);
         o.extend_from_slice(&self.feed);
+        o.push(self.fee_step);
+        self.minute.encode(o);
+        self.since_height.encode(o);
+        self.since_payments.encode(o);
     }
 }
 impl Decode for Meta {
-    const MAX_BYTES: usize = 4 + 4 + 32 * (DEPTH + 3) + 24;
+    const MAX_BYTES: usize = 2 * (4 + Frontier::MAX_BYTES) + 6 * 8 + 32 + 1;
     fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
-        let tree = r.u32()?;
-        let count = r.u32()?;
-        let mut left = [[0; 32]; DEPTH];
-        for d in &mut left {
-            *d = r.array()?;
-        }
         Ok(Self {
-            tree,
-            frontier: Frontier {
-                count,
-                left,
-                root: r.array()?,
-            },
+            tree: r.u32()?,
+            frontier: Decode::decode(r)?,
             balance: r.u64()?,
             roots: r.u64()?,
-            last_root: r.array()?,
+            anchor_tree: r.u32()?,
+            anchor: Decode::decode(r)?,
             payments: r.u64()?,
             feed: r.array()?,
+            fee_step: r.u8()?,
+            minute: r.u64()?,
+            since_height: r.u64()?,
+            since_payments: r.u64()?,
         })
     }
 }
@@ -138,7 +183,7 @@ pub fn stopped(store: &impl Store) -> Result<Option<Stop>, PoolError> {
         .get(&stop_key())
         .map(|b| Stop::from_bytes(b).map_err(|_| PoolError::State))
         .transpose()?;
-    Ok(stop.filter(|s| s.version == VERSION))
+    Ok(stop.filter(|s| s.version >= VERSION))
 }
 /// Refuses while the pool is stopped.
 pub(crate) fn running(store: &impl Store) -> Result<(), PoolError> {
@@ -172,32 +217,14 @@ pub(crate) fn stop(
 pub fn meta_key() -> Hash32 {
     Hash32(tagged_hash("pool-meta", &[]))
 }
-/// Where the ledger keeps the [`deposit_public`]s of the current block.
-fn public_key() -> Hash32 {
-    Hash32(tagged_hash("pool-public", &[]))
-}
-/// Bytes of one of them: its number, owner, value and blinding.
-const PUBLIC_BYTES: usize = 8 + 32 + 8 + 24;
-/// The deposits other modules made in the current block, each with its
-/// number among all payments. No transaction shows them, so nodes take
-/// them from here for the list they serve to wallets.
-pub fn public_deposits(store: &impl Store) -> Result<Vec<(u64, Compact)>, PoolError> {
-    let all = store.get(&public_key()).unwrap_or_default();
-    let read = |b: &[u8]| -> Result<_, CoreError> {
-        let r = &mut Reader::new(b);
-        let (number, owner) = (r.u64()?, r.array()?);
-        let (value, blinding) = (Decode::decode(r)?, r.array()?);
-        Ok((number, Compact::public(&owner, value, &blinding)))
-    };
-    all.chunks(PUBLIC_BYTES)
-        .map(|b| read(b).map_err(|_| PoolError::State))
-        .collect()
-}
 fn nullifier_key(n: &Digest) -> Hash32 {
     Hash32(tagged_hash("pool-nullifier", &[n]))
 }
 fn root_key(tree: u32, root: &Digest) -> Hash32 {
     Hash32(tagged_hash("pool-root", &[&tree.to_le_bytes(), root]))
+}
+fn deposit_key(number: u64) -> Hash32 {
+    Hash32(tagged_hash("pool-deposit", &[&number.to_le_bytes()]))
 }
 fn ring_key(slot: u32) -> Hash32 {
     Hash32(tagged_hash("pool-ring", &[&slot.to_le_bytes()]))
@@ -215,10 +242,7 @@ pub fn is_spent(store: &impl Store, nullifier: &Digest) -> bool {
 pub fn knows_root(store: &impl Store, tree: u32, root: &Digest) -> bool {
     // The empty tree holds no note, so it is always safe: a first deposit
     // has nothing else to point at.
-    // The newest root is not on record until the next block begins.
-    (tree == 0 && *root == empty()[DEPTH])
-        || store.get(&root_key(tree, root)).is_some()
-        || meta(store).is_ok_and(|m| m.tree == tree && m.frontier.root == *root)
+    (tree == 0 && *root == empty()[DEPTH]) || store.get(&root_key(tree, root)).is_some()
 }
 
 /// A transaction that passed [`check`]; its proof is still to be seen.
@@ -310,10 +334,10 @@ pub fn apply(store: &mut impl Store, proven: &Verified) -> Result<(), PoolError>
 /// the nullifier does not show which note was spent. The amount and the
 /// owner part are visible to everyone.
 ///
-/// The caller must move the same `value` into the pool's bucket, and may
-/// make a few hundred deposits a block. The result is what nodes serve to
-/// wallets for this step ([`public_deposits`]).
-pub fn deposit_public(
+/// The caller must move the same `value` into the pool's bucket. The
+/// result is what nodes serve to wallets for this step.
+#[cfg_attr(not(feature = "ledger"), allow(dead_code))]
+pub(crate) fn deposit_public(
     store: &mut impl Store,
     owner: &Digest,
     value: Amount,
@@ -327,14 +351,20 @@ pub fn deposit_public(
         into_pool: value,
         out_of_pool: Amount::ZERO,
     };
+    let number = meta(store)?.payments;
     add_leaves(store, &payment, &moves)?;
-    let mut today = store.get(&public_key()).unwrap_or_default().to_vec();
-    meta(store)?.payments.encode(&mut today);
-    today.extend_from_slice(owner);
-    value.encode(&mut today);
-    today.extend_from_slice(blinding);
-    store.put(public_key(), today)?;
+    let record = [owner.as_slice(), &value.micro().to_le_bytes(), blinding].concat();
+    store.put(deposit_key(number), record)?;
     Ok(payment)
+}
+/// Payment `number` of the pool, counted from 0, if it is a public deposit.
+/// No transaction of the pool shows it, so whoever lists the payments for
+/// wallets looks here; one left out would stop every wallet from following.
+pub fn public_deposit(store: &impl Store, number: u64) -> Option<Compact> {
+    let (owner, rest) = store.get(&deposit_key(number))?.split_first_chunk()?;
+    let (value, blinding) = rest.split_first_chunk()?;
+    let value = Amount::from_micro(u64::from_le_bytes(*value)).ok()?;
+    Some(Compact::public(owner, value, blinding.try_into().ok()?))
 }
 
 /// The only place that writes to the tree or the balance.
@@ -360,37 +390,47 @@ fn add_leaves(store: &mut impl Store, payment: &Compact, moves: &Moves) -> Resul
     store.put(meta_key(), m.to_bytes())
 }
 
-/// Once per block, before its transactions: make the root the last block
-/// left behind usable, and forget the one that leaves the window.
-pub fn on_block(store: &mut impl Store) -> Result<(), PoolError> {
-    if store.get(&public_key()).is_some() {
-        store.delete(&public_key());
-    }
+/// Once per block, before its transactions. The first block of a minute
+/// makes the present root the anchor, forgets the one that leaves the window
+/// and sets the fee by how full the blocks since the last one were.
+pub fn on_block(store: &mut impl Store, height: u64, time_ms: u64) -> Result<(), PoolError> {
     let mut m = meta(store)?;
-    if m.frontier.count == 0 || m.last_root == m.frontier.root {
+    let minute = time_ms / ANCHOR_MS;
+    if minute <= m.minute {
         return Ok(());
     }
-    let slot = ring_key((m.roots % u64::from(ROOT_WINDOW)) as u32);
-    let old = store
-        .get(&slot)
-        .map(|b| <[u8; 32]>::try_from(b).map(Hash32))
-        .transpose()
-        .map_err(|_| PoolError::State)?;
-    if let Some(old) = old {
-        store.delete(&old);
+    let room = height
+        .saturating_sub(m.since_height)
+        .saturating_mul(PAYMENTS_PER_BLOCK);
+    let taken = m.payments.saturating_sub(m.since_payments).saturating_mul(4);
+    if taken >= room.saturating_mul(3) {
+        m.fee_step = m.fee_step.saturating_add(1).min(FEE_STEPS.len() as u8 - 1);
+    } else if taken < room {
+        m.fee_step = m.fee_step.saturating_sub(1);
     }
-    if !m.frontier.is_full() {
-        let key = root_key(m.tree, &m.frontier.root);
-        store.put(key, Vec::new())?;
-        store.put(slot, key.0.to_vec())?;
-    } else {
-        // Recorded for ever already; do not put it in the ring.
-        store.delete(&slot);
+    (m.minute, m.since_height, m.since_payments) = (minute, height, m.payments);
+    if m.anchor_tree != m.tree || m.anchor != m.frontier {
+        let slot = ring_key((m.roots % u64::from(ROOT_WINDOW)) as u32);
+        let old = store
+            .get(&slot)
+            .map(|b| <[u8; 32]>::try_from(b).map(Hash32))
+            .transpose()
+            .map_err(|_| PoolError::State)?;
+        if let Some(old) = old {
+            store.delete(&old);
+        }
+        if m.frontier.is_full() {
+            // Recorded for ever already; do not put it in the ring.
+            store.delete(&slot);
+        } else {
+            let key = root_key(m.tree, &m.frontier.root);
+            store.put(key, Vec::new())?;
+            store.put(slot, key.0.to_vec())?;
+        }
+        (m.anchor_tree, m.anchor) = (m.tree, m.frontier.clone());
+        m.roots = m.roots.checked_add(1).ok_or(PoolError::State)?;
     }
-    m.last_root = m.frontier.root;
-    m.roots = m.roots.checked_add(1).ok_or(PoolError::State)?;
-    store.put(meta_key(), m.to_bytes())?;
-    Ok(())
+    store.put(meta_key(), m.to_bytes())
 }
 
 /// In memory, for wallets that follow the pool and for tests.

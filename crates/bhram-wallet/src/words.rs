@@ -20,16 +20,13 @@ impl core::fmt::Debug for Secret {
 }
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut b = [0u8; N];
-    getrandom::fill(&mut b)
-        .map_err(|_| WalletError::Internal("no system randomness"))?;
-    Ok(b)
+    bhram_random::bytes().map_err(|_| WalletError::Internal("this device's random numbers do not work"))
 }
 
 struct SystemRandom;
 impl RandomSource for SystemRandom {
     fn fill(&mut self, buf: &mut [u8]) -> core::result::Result<(), slip39_core::Error> {
-        getrandom::fill(buf).map_err(|_| slip39_core::Error::Random)
+        bhram_random::fill(buf).map_err(|_| slip39_core::Error::Random)
     }
 }
 

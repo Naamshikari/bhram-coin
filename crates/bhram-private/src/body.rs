@@ -5,6 +5,7 @@ use crate::error::PoolError;
 use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
 use crate::sealed::{NoteSecret, Sealed};
+use crate::state::END_MS;
 use bhram_core::encoding::put_bytes;
 use bhram_core::{Amount, CoreError, Decode, Encode, ModuleProof, Payload, Reader, Tx};
 
@@ -21,10 +22,15 @@ pub const UNSHIELD: u8 = 34;
 pub const FORWARD: u8 = 36;
 pub const KINDS: [u8; 4] = [SHIELD, TRANSFER, UNSHIELD, FORWARD];
 
-/// A pool transaction costs every node a proof check and 120 KB.
-pub const MIN_POOL_FEE_MICRO: u64 = 10_000;
-/// A [`FORWARD`] costs them two proofs.
-pub const MIN_FORWARD_FEE_MICRO: u64 = 2 * MIN_POOL_FEE_MICRO;
+/// The only fees a pool transaction may pay, each four times the one before.
+/// A fee is public, so one of anybody's own choice would tell wallets apart.
+/// The chain states the step to use, the same for all
+/// ([`crate::state::Meta::fee`]).
+pub const FEE_STEPS: [u64; 4] = [10_000, 40_000, 160_000, 640_000];
+/// The lowest: a pool transaction costs every node a proof check and 160 KB.
+pub const MIN_POOL_FEE_MICRO: u64 = FEE_STEPS[0];
+/// The lowest for a [`FORWARD`], which costs them two proofs.
+pub const MIN_FORWARD_FEE_MICRO: u64 = FEE_STEPS[1];
 /// Most a [`FORWARD`] may tell the module it pays, beside a proof.
 pub const MAX_FORWARD_DATA: usize = 1024;
 
@@ -216,8 +222,12 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
         }
     };
     rule(
-        tx.fee.micro() >= MIN_POOL_FEE_MICRO,
-        "a private payment costs at least 0.01 BHRAM",
+        FEE_STEPS.contains(&tx.fee.micro()),
+        "a private payment costs 0.01, 0.04, 0.16 or 0.64 BHRAM",
+    )?;
+    rule(
+        tx.valid_until_ms != 0 && tx.valid_until_ms % END_MS == 0,
+        "a private payment ends at a full hour",
     )?;
     let moves = match *kind {
         SHIELD => {
@@ -242,7 +252,7 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
                 rule(!forwarded.is_zero(), "nothing is paid to the module")?;
                 rule(
                     tx.fee.micro() >= MIN_FORWARD_FEE_MICRO,
-                    "a payment to a module costs at least 0.02 BHRAM",
+                    "a payment to a module costs at least 0.04 BHRAM",
                 )?;
             }
             Moves {

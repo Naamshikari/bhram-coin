@@ -177,11 +177,15 @@ fn two_people_on_a_real_network() {
     let p = a.pay(&["private", "in", "10"]);
     let pool_fee: u64 = p["fee"].as_str().unwrap().parse().unwrap();
     assert_eq!(a.has("private"), 10_000_000);
+    // What just came in can be spent in the minute after.
+    let minute = || std::thread::sleep(Duration::from_secs(130));
+    minute();
     a.pay(&["private", "send", &format!("@{}", private.display()), "4"]);
     assert_eq!(a.has("private"), 6_000_000 - pool_fee);
     let (c, r) = b.raw(PORT + 3, &["sync"]);
     assert_eq!((c, &r["private_error"]), (Some(0), &Value::Null));
     assert_eq!(b.has("private"), 4_000_000);
+    minute();
     b.pay(&["private", "out", "1"]);
     assert_eq!((b.has("private"), b.has("available")), (3_000_000 - pool_fee, 17_500_000 - fee));
 
@@ -372,7 +376,8 @@ fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
         assert_eq!((seen["call"].as_str(), seen["values"][0]["value"].as_str(), seen["complete"].as_bool(), &seen["refused_now"]),
             (Some("agree"), Some(format!("@{to}").as_str()), Some(false), &Value::Null), "{seen}");
         assert_ne!(two.raw(PORT, &["joint", "send", &t]).0, Some(0), "one signature is missing");
-        let full = text(&two.run(&["joint", "sign", &t]));
+        assert_ne!(two.raw(PORT, &["joint", "sign", &t]).0, Some(0), "nobody saw it");
+        let full = text(&two.run(&["joint", "sign", &t, "--yes"]));
         let id = text(&two.run(&["joint", "send", &full])["id"]);
         let end = Instant::now() + Duration::from_secs(120);
         for p in [one, two] {

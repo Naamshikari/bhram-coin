@@ -56,7 +56,7 @@ pub enum Action {
     Combine {},
     /// Move money into the private pool, to your own private address.
     PrivateIn { #[serde(with = "crate::amount::micro")] amount: u64 },
-    /// Pay a private address (bhrp1...) out of private money.
+    /// Pay a private address (bhrp2...) out of private money.
     PrivateSend { to: String, #[serde(with = "crate::amount::micro")] amount: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     /// Take private money out, to yourself or straight to `to`.
@@ -259,7 +259,9 @@ pub trait Protocol {
     /// Set if the network has offline cash.
     fn offline(&self) -> Option<bhram_core::GenesisHash> { None }
     /// The private side of this wallet, if the network has one.
-    fn pool(&self, _keys: &Self::Keys, _saved: &PoolState) -> Option<Pool> { None }
+    /// `restored`: the chain's time at the first refresh after a restore, 0 if
+    /// there was none yet.
+    fn pool(&self, _keys: &Self::Keys, _saved: &PoolState, _restored: Option<u64>) -> Option<Pool> { None }
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
     /// why it cannot be done. `me`: this wallet's address, then those of
@@ -302,8 +304,12 @@ pub struct Plan<'a> {
     pub leads: Option<(u32, u64)>,
     /// Addresses whose rights this wallet holds after a recovery.
     pub heir_of: &'a [String],
-    /// Last block that may contain it.
-    pub valid_until: u64,
+    /// Latest time of a block that may contain it.
+    pub valid_until_ms: u64,
+    /// Time of the newest block when it was made.
+    pub base_ms: u64,
+    /// Newest block when it was prepared.
+    pub base: u64,
     /// A module call, and this device's key if it has to sign too.
     pub call: Option<&'a ModuleCall>,
     pub device: Option<&'a bhram_core::KeyPair>,
@@ -351,12 +357,17 @@ pub trait Chain {
     /// Those of `ids` that provably belong to `address` and were unspent in
     /// a certified state. The rest is left out, not judged.
     async fn prove_notes(&self, trust: &mut String, address: &str, ids: &[Id]) -> Result<Vec<NoteFact>>;
+    /// Whether an address has this much in ordinary notes, says the node.
+    async fn has_coins(&self, address: &str, micro: u64) -> Result<bool> {
+        Ok(self.reported_notes(address).await?.iter().filter(|n| n.lock.is_none()).map(|n| n.value).fold(0, u64::saturating_add) >= micro)
+    }
     async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
-    /// Read every block after `from` up to `to`. True only if all of them
-    /// were checked and none contains the transaction.
-    async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
+    /// Read every block after `from` up to the first one later than
+    /// `until_ms`. True only if all of them were checked and none contains
+    /// the transaction. Block times only grow, so no later one can.
+    async fn absent(&self, trust: &mut String, id: Id, from: u64, until_ms: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
     /// Is this address passing to another one? Proven either way, also
     /// that it is not. An error means: nobody knows.
@@ -437,10 +448,10 @@ pub struct Payment {
     /// The one and only signed transaction, hex. Resent, never rebuilt.
     pub raw: String,
     pub created_ms: u64,
-    /// Newest block when it was made, and the last one that may contain it
-    /// (0: no limit).
+    /// Newest block when it was made, and the latest time of a block that
+    /// may contain it.
     pub base_height: u64,
-    pub valid_until: u64,
+    pub valid_until_ms: u64,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
     /// Set if another wallet signs it too.
@@ -502,6 +513,10 @@ pub struct State {
     /// Contracts of wallets taken over, oldest first, and how far their
     /// history was read.
     #[serde(default)] pub theirs: BTreeMap<String, (u64, Vec<Id>)>,
+    /// Set if this wallet came back from its words or a backup.
+    #[serde(default)] pub restored: Option<crate::wallet::Restored>,
+    /// Vaults whose recovery wallet has no coins for fees, says the node.
+    #[serde(default)] pub poor: BTreeSet<Id>,
     /// Contracts whose terms name this wallet, says the node.
     #[serde(default)] pub named: Vec<Id>,
     /// Vaults as last proven, and contracts known to be none.
@@ -537,6 +552,8 @@ impl State {
         self.backed_up |= other.backed_up;
         self.watched.extend(other.watched);
         for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
+        // Only the wait of this very device counts; the longer one.
+        if let (Some(a), Some(b)) = (&mut self.restored, other.restored) { if b.until_ms > a.until_ms || b.over { *a = b; } }
         for p in other.payments { self.merge_payment(p); }
         if other.synced_height > self.synced_height {
             self.notes = other.notes;
@@ -552,6 +569,7 @@ impl State {
             self.theirs = other.theirs;
             self.named = other.named;
             self.vaults = other.vaults;
+            self.poor = other.poor;
             self.no_vaults = other.no_vaults;
         }
         if other.pool.count > self.pool.count { self.pool = other.pool; }
