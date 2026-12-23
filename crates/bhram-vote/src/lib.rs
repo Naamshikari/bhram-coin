@@ -33,6 +33,8 @@ pub mod bits;
 mod codec;
 pub mod count;
 pub mod counter;
+pub mod eras;
+pub mod keeper;
 pub mod list;
 pub mod map;
 pub mod member;

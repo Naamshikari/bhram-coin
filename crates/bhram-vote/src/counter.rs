@@ -6,7 +6,7 @@ use crate::count::{Count, Counted, Evidence};
 use crate::records::{Records, Refusal, Rule};
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Cover, Head, Opening, Packet, TrueVote};
+use crate::vote::{Cover, Head, Opening, Packet, TrueVote, ROOM, SMALL_ROOM};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -105,7 +105,9 @@ impl Counter {
     }
 
     /// Adds a vote. `packets`: the new ones of the voter's own stream,
-    /// and those that an earlier try asked for.
+    /// and those that an earlier try asked for. `has_slip`: does the node
+    /// have a valid slip of this payment? Tell the ones that come later
+    /// with [`Counter::delivered`].
     /// Returns the payments that now have a quorum of `L_e` and did not
     /// have one before.
     pub fn add(
@@ -113,6 +115,7 @@ impl Counter {
         records: &Records,
         vote: Arc<TrueVote>,
         packets: &[Arc<Packet>],
+        has_slip: impl Fn(&PaymentId) -> bool,
     ) -> Result<Vec<PaymentId>, AddError> {
         let v = vote.vote();
         let (epoch, member) = (v.epoch, v.member);
@@ -142,8 +145,9 @@ impl Counter {
             return Err(AddError::NotMember);
         }
         for h in vote.heads() {
+            let room = if h.packer == member { ROOM } else { SMALL_ROOM };
             page.streams
-                .learn(&vote, h, packets)
+                .learn(&vote, h, packets, room, &has_slip)
                 .map_err(AddError::Stream)?;
         }
 
@@ -211,6 +215,12 @@ impl Counter {
         Ok(full)
     }
 
+    /// A valid slip has come (S7.5).
+    pub fn delivered(&mut self, id: &PaymentId) {
+        for p in self.pages.values_mut() {
+            p.streams.delivered(id);
+        }
+    }
     /// Weight of the echoes in `L_e` and in `L_{e-1}`.
     pub fn weights(&self, epoch: Epoch, id: &PaymentId) -> (u128, u128) {
         self.pages

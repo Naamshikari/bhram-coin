@@ -4,8 +4,9 @@
 
 use crate::codec::{self, Shared, Two};
 use crate::count::Opened;
+use crate::eras::{era_of, record_id, ClaimProof, MarkProof, Marks, Was};
 use crate::list::{counts_from, Change, ListError, MemberList};
-use crate::map::{Map, MapProof};
+use crate::map::Map;
 use crate::types::*;
 use crate::vote::TrueVote;
 use alloc::{
@@ -45,6 +46,9 @@ pub enum BookError {
     Refused(Refusal),
     /// The note was freed; this payment is of an older version.
     TooLate(NoteKey),
+    /// E4: nothing is known about the note, and the payment's claim does
+    /// not reach far enough.
+    TooOld(NoteKey),
     /// Two rivals with valid counts: more than a third of the bonds is
     /// crooked (A1 is broken). The first stays.
     BoundBroken {
@@ -100,7 +104,8 @@ pub enum Judged {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Report {
     pub(crate) vote: Arc<TrueVote>,
-    pub(crate) echoed: BTreeSet<PaymentId>,
+    /// With the lowest place where it stands, and whose stream that is.
+    pub(crate) echoed: BTreeMap<PaymentId, (u32, OwnerCommit)>,
 }
 impl Report {
     pub fn member(&self) -> OwnerCommit {
@@ -109,8 +114,8 @@ impl Report {
     pub fn vote(&self) -> &Arc<TrueVote> {
         &self.vote
     }
-    pub fn echoed(&self) -> &BTreeSet<PaymentId> {
-        &self.echoed
+    pub fn echoed(&self) -> impl Iterator<Item = &PaymentId> {
+        self.echoed.keys()
     }
 }
 
@@ -141,6 +146,39 @@ pub struct Record {
     pub freed: Vec<NoteKey>,
     /// Rivals that both had a quorum: proof that A1 is broken.
     pub broken: Vec<(PaymentId, PaymentId)>,
+    /// S7.4: payments without a proof, and the bond that pays for each.
+    pub late: Vec<(PaymentId, OwnerCommit)>,
+    /// The era that ended with the record before, and the root of its
+    /// marks. Its tree stays with [`Records::closed_era`] for two eras;
+    /// an archive takes it from there.
+    pub closed: Option<(Era, Hash32)>,
+}
+
+/// S7.1: a payment whose proof has not come.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Open {
+    /// Who answers for it.
+    bond: OwnerCommit,
+    since: Epoch,
+    /// The record has named it as late already.
+    late: bool,
+}
+impl Encode for Open {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.bond.encode(out);
+        self.since.encode(out);
+        out.push(u8::from(self.late));
+    }
+}
+impl Decode for Open {
+    const MAX_BYTES: usize = 41;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            bond: Decode::decode(r)?,
+            since: r.u64()?,
+            late: r.bool()?,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -176,7 +214,7 @@ impl Decode for Quarrel {
 }
 
 /// All records up to the newest, as far as they are still needed.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 pub struct Records {
     genesis: GenesisHash,
     times: Times,
@@ -186,16 +224,18 @@ pub struct Records {
     lists: BTreeMap<Epoch, Shared<MemberList>>,
     rules: BTreeMap<Epoch, Hash32>,
     bars: BTreeMap<Epoch, Shared<Bars>>,
-    /// As the newest record has them. What is not here is
-    /// [`Mark::NEW`]. All maps share what did not change, so a copy of
-    /// the records costs little.
-    marks: Map<NoteKey, Mark, true>,
+    /// As the newest record has them. All maps share what did not
+    /// change, so a copy of the records costs little.
+    marks: Marks,
+    /// Roots of the closed eras, for ever.
+    eras: Vec<Hash32>,
     /// From counts booked since the newest record, for the next one.
     fresh: Map<NoteKey, Mark, true>,
     /// For each record: what the marks it changed were before.
-    undo: BTreeMap<Epoch, Map<NoteKey, Mark, true>>,
-    /// The marks of the last records before the newest, for proofs.
-    earlier: BTreeMap<Epoch, Map<NoteKey, Mark, true>>,
+    undo: BTreeMap<Epoch, Map<NoteKey, Was, true>>,
+    /// The marks of the last records before the newest, for proofs. Not
+    /// in a snapshot.
+    earlier: BTreeMap<Epoch, Marks>,
     /// The other half of the ids of these records and the newest.
     rests: BTreeMap<Epoch, Hash32>,
     /// Notes that are held, and since which record.
@@ -207,6 +247,11 @@ pub struct Records {
     done: Map<PaymentId, Epoch, false>,
     done_at: BTreeMap<Epoch, Map<PaymentId, Epoch, true>>,
     done_fresh: Map<PaymentId, Epoch, true>,
+    /// S7: payments without a proof, how many each bond answers for, and
+    /// proofs that came before their payment.
+    open: Map<PaymentId, Open, true>,
+    owing: BTreeMap<OwnerCommit, u64>,
+    proven: Map<PaymentId, Epoch, true>,
     quarrels: BTreeMap<Hash32, Quarrel>,
     /// M4: every vote key that ever had a seat.
     used_keys: BTreeSet<OwnerCommit>,
@@ -223,9 +268,9 @@ struct Changes {
 /// a node needs that applies the block without the reports.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Closing {
-    /// Newest record it was planned on, and the counts booked since.
+    /// Newest record it was planned on, and what was booked since.
     previous: Hash32,
-    booked: u64,
+    booked: Hash32,
     number: Epoch,
     time: u64,
     changes: Changes,
@@ -236,11 +281,11 @@ pub struct Closing {
     bars: Shared<Bars>,
     freed: BTreeSet<NoteKey>,
     broken: Vec<Two<PaymentId, PaymentId>>,
-    /// Root of all marks with this record.
+    /// S7: new open payments and who answers, and those named as late.
+    opened: BTreeMap<PaymentId, OwnerCommit>,
+    late: BTreeSet<PaymentId>,
+    /// Over all marks with this record.
     marks_root: Hash32,
-}
-fn record_id(marks: &Hash32, rest: &Hash32) -> Hash32 {
-    Hash32(tagged_hash("vote-record", &[&marks.0, &rest.0]))
 }
 impl Closing {
     pub fn number(&self) -> Epoch {
@@ -270,6 +315,8 @@ impl Closing {
         self.bars.encode(out);
         codec::put_set(out, &self.freed);
         put_list(out, &self.broken);
+        codec::put_map(out, &self.opened);
+        codec::put_set(out, &self.late);
     }
 }
 impl Encode for Closing {
@@ -283,7 +330,7 @@ impl Decode for Closing {
     const MAX_BYTES: usize = usize::MAX;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let marks = codec::map(r)?;
-        let (previous, booked) = (Decode::decode(r)?, r.u64()?);
+        let (previous, booked) = (Decode::decode(r)?, Decode::decode(r)?);
         let (number, time) = (r.u64()?, r.u64()?);
         Ok(Self {
             previous,
@@ -302,42 +349,20 @@ impl Decode for Closing {
             bars: Decode::decode(r)?,
             freed: codec::set(r)?,
             broken: r.list(usize::MAX, "broken pairs")?,
+            opened: codec::map(r)?,
+            late: codec::set(r)?,
             marks_root: Decode::decode(r)?,
         })
     }
 }
 
-/// What a record says about one note, for somebody who has only the
-/// record's id.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct MarkProof {
-    marks: Hash32,
-    rest: Hash32,
-    path: MapProof,
-}
-impl MarkProof {
-    pub fn verify(&self, record: &Hash32, note: &NoteKey, mark: &Mark) -> bool {
-        let bytes = (*mark != Mark::NEW).then(|| mark.to_bytes());
-        record_id(&self.marks, &self.rest) == *record
-            && self.path.verify(&self.marks, note, bytes.as_deref())
-    }
-}
-impl Encode for MarkProof {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.marks.encode(out);
-        self.rest.encode(out);
-        self.path.encode(out);
-    }
-}
-impl Decode for MarkProof {
-    const MAX_BYTES: usize = 64 + MapProof::MAX_BYTES;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        Ok(Self {
-            marks: Decode::decode(r)?,
-            rest: Decode::decode(r)?,
-            path: Decode::decode(r)?,
-        })
-    }
+/// E4: a note nobody knows counts as its payment says, if the claim
+/// covers all eras before `reach`.
+fn claimed(s: &Spend, until: Era, reach: Era) -> Option<Mark> {
+    (until >= reach).then_some(Mark {
+        version: if until == 0 { 0 } else { s.version },
+        state: State::Nothing,
+    })
 }
 
 /// Changes of one block over the records: an error leaves the records
@@ -347,12 +372,19 @@ struct Draft<'a> {
     new: Changes,
 }
 impl Draft<'_> {
-    fn mark(&self, note: &NoteKey) -> Mark {
-        self.new
-            .marks
-            .get(note)
-            .cloned()
-            .unwrap_or_else(|| self.base.current(note))
+    fn mark(&self, note: &NoteKey) -> Option<Mark> {
+        let new = self.new.marks.get(note).cloned();
+        new.or_else(|| self.base.current(note))
+    }
+    /// The mark of a spent note as this record finds it. `None`: too old.
+    /// It asks less than E4 does of this record, namely what E4 asked of
+    /// the oldest record a count can stand on: with a count from before
+    /// the border of two eras a payment can be final, so it has to be
+    /// held.
+    fn view(&self, s: &Spend, until: Era) -> Option<Mark> {
+        let reach = self.base.era(self.base.newest.saturating_add(1));
+        self.mark(&s.note)
+            .or_else(|| claimed(s, until, reach.saturating_sub(2)))
     }
     fn slip(&self, id: &PaymentId) -> Option<&Arc<Slip>> {
         self.new
@@ -376,8 +408,8 @@ impl Draft<'_> {
             return Ok(());
         }
         let mut losers = BTreeSet::new();
-        for s in &p.spends {
-            let m = self.mark(&s.note);
+        for (s, until) in p.claims() {
+            let m = self.view(s, until).ok_or(BookError::TooOld(s.note))?;
             if m.version != s.version {
                 return Err(BookError::TooLate(s.note));
             }
@@ -415,7 +447,9 @@ impl Draft<'_> {
             return;
         };
         for s in &slip.payment().spends {
-            let mut m = self.mark(&s.note);
+            let Some(mut m) = self.mark(&s.note) else {
+                continue;
+            };
             if let State::Held(set) = &mut m.state {
                 if set.remove(id) {
                     if set.is_empty() {
@@ -429,16 +463,17 @@ impl Draft<'_> {
     /// S2: *held* for all its notes, unless it can never finish.
     fn hold(&mut self, slip: &Arc<Slip>) {
         let id = slip.id();
-        let spends = &slip.payment().spends;
-        let alive = spends.iter().all(|s| {
-            let m = self.mark(&s.note);
-            m.version == s.version && !matches!(m.state, State::Spent(_))
+        let alive = slip.payment().claims().all(|(s, until)| {
+            self.view(s, until)
+                .is_some_and(|m| m.version == s.version && !matches!(m.state, State::Spent(_)))
         });
         if !alive {
             return;
         }
-        for s in spends {
-            let mut m = self.mark(&s.note);
+        for (s, until) in slip.payment().claims() {
+            let Some(mut m) = self.view(s, until) else {
+                continue;
+            };
             match &mut m.state {
                 State::Held(set) => {
                     if !set.insert(id) {
@@ -462,7 +497,7 @@ impl Draft<'_> {
             .keys()
             .chain(self.new.marks.keys())
             .filter_map(|n| {
-                let m = self.mark(n);
+                let m = self.mark(n)?;
                 let State::Held(set) = &m.state else {
                     return None;
                 };
@@ -528,8 +563,8 @@ impl Records {
             "vote-record-0",
             &[&genesis.0, &times.to_bytes(), &first.root().0, &rules.0],
         ));
-        let marks: Map<NoteKey, Mark, true> = Map::default();
-        let id = record_id(&marks.root(), &rest);
+        let marks = Marks::default();
+        let id = record_id(&marks.id(), &rest);
         let first = Shared(Arc::new(first));
         Self {
             genesis,
@@ -541,6 +576,10 @@ impl Records {
             rules: BTreeMap::from([(1, rules), (2, rules)]),
             bars: BTreeMap::from([(0, Shared(Arc::new(Bars::default())))]),
             marks,
+            eras: Vec::new(),
+            open: Map::default(),
+            owing: BTreeMap::new(),
+            proven: Map::default(),
             fresh: Map::default(),
             undo: BTreeMap::new(),
             earlier: BTreeMap::new(),
@@ -576,8 +615,9 @@ impl Records {
     pub fn root(&self) -> Hash32 {
         let mut b = Vec::new();
         self.encode_small(&mut b);
-        for m in [&self.marks, &self.fresh] {
-            m.root().encode(&mut b);
+        self.marks.all_roots(&mut b);
+        for root in [self.fresh.root(), self.open.root(), self.proven.root()] {
+            root.encode(&mut b);
         }
         for (e, m) in &self.undo {
             e.encode(&mut b);
@@ -604,59 +644,130 @@ impl Records {
     pub fn rules(&self, epoch: Epoch) -> Option<&Hash32> {
         self.rules.get(&epoch)
     }
-    /// What record `record` says about a note. A record that does not
-    /// exist yet says nothing at all.
-    pub fn mark(&self, record: Epoch, note: &NoteKey) -> Option<Mark> {
-        (record <= self.newest).then(|| self.mark_before(record, note))
+    fn era(&self, record: Epoch) -> Era {
+        era_of(record, self.times.era_records.max(3))
     }
-    fn mark_before(&self, record: Epoch, note: &NoteKey) -> Mark {
-        let known = if record > self.newest {
-            self.fresh.get(note)
-        } else {
-            // The first later record that changed it knows what it was.
-            self.undo
-                .range(record.saturating_add(1)..)
-                .find_map(|(_, m)| m.get(note))
+    /// E2: what record `record` says about a note. `None`: it does not
+    /// know the note, or it cannot be asked any more.
+    pub fn mark(&self, record: Epoch, note: &NoteKey) -> Option<Mark> {
+        self.view(record, note)?
+    }
+    /// The outer `None`: the record is not made yet, or so old that this
+    /// note cannot be answered.
+    fn view(&self, record: Epoch, note: &NoteKey) -> Option<Option<Mark>> {
+        if record > self.newest {
+            return None;
+        }
+        let oldest = self.era(record).saturating_sub(1);
+        // The first later record that changed it knows what it was.
+        let mut later = self.undo.range(record.saturating_add(1)..);
+        let known = match later.find_map(|(_, m)| m.get(note)) {
+            Some(Was(was)) => was.clone(),
+            // The tree of the oldest era has to be in memory.
+            None if oldest.saturating_add(2) < self.marks.era => return None,
+            None => self.marks.get(note),
         };
-        known
-            .or_else(|| self.marks.get(note))
-            .cloned()
-            .unwrap_or(Mark::NEW)
+        Some(known.filter(|k| k.era >= oldest).map(|k| k.mark))
     }
     /// Shows somebody without the records what record `record`, one of
-    /// the last three, says about a note.
+    /// the last three, says about a note. After a snapshot the older two
+    /// are missing until two more records are made.
     pub fn prove(&self, record: Epoch, note: &NoteKey) -> Option<MarkProof> {
         let marks = if record == self.newest {
             &self.marks
         } else {
             self.earlier.get(&record)?
         };
-        Some(MarkProof {
-            marks: marks.root(),
-            rest: *self.rests.get(&record)?,
-            path: marks.prove(note),
-        })
+        Some(MarkProof::build(marks, *self.rests.get(&record)?, note))
     }
-    /// The marks with the next record, and what they were before it.
+    /// The tree of a closed era, while it is in memory: for archives, and
+    /// for wallets that keep the paths of their notes (E3).
+    pub fn closed_era(&self, era: Era) -> Option<&Map<NoteKey, Mark, true>> {
+        self.marks.tree(era).filter(|_| era < self.marks.era)
+    }
+    /// Roots of all closed eras, from era 0.
+    pub fn era_roots(&self) -> &[Hash32] {
+        &self.eras
+    }
+    /// E3: is this claim of a payment true? `born`: the era in which the
+    /// note was made, if the rules know it. A true claim stays true.
+    pub fn claim_holds(
+        &self,
+        spend: &Spend,
+        until: Era,
+        born: Option<Era>,
+        proof: &ClaimProof,
+    ) -> bool {
+        proof.holds(&self.eras, spend, until, born)
+    }
+    /// The marks with the next record, what they were before it, and the
+    /// root of the era that ended.
     fn next_marks(
         &self,
         new: &BTreeMap<NoteKey, Mark>,
-    ) -> (Map<NoteKey, Mark, true>, Map<NoteKey, Mark, true>) {
+    ) -> (Marks, Map<NoteKey, Was, true>, Option<Hash32>) {
         let (mut marks, mut undo) = (self.marks.clone(), Map::default());
+        let ends = self.era(self.newest.saturating_add(1)) > self.marks.era;
+        let closed = ends.then(|| marks.next_era(self.held.keys()));
         let booked = self.fresh.iter().filter(|(n, _)| !new.contains_key(n));
         for (note, mark) in booked.chain(new) {
-            let old = self.marks.get(note).unwrap_or(&Mark::NEW);
-            if old == mark {
+            let old = self.marks.get(note);
+            if old.as_ref().is_some_and(|k| k.mark == *mark) {
                 continue;
             }
-            undo.insert(*note, old.clone());
-            if *mark == Mark::NEW {
-                marks.remove(note);
-            } else {
-                marks.insert(*note, mark.clone());
+            undo.insert(*note, Was(old));
+            marks.set(*note, mark.clone());
+        }
+        (marks, undo, closed)
+    }
+
+    /// S7: which bond a packer votes for, and how many open payments it
+    /// may have.
+    pub fn room(&self, epoch: Epoch, packer: &OwnerCommit) -> Option<(OwnerCommit, u64)> {
+        let (list, m) = [Some(epoch), epoch.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|e| self.list(e))
+            .find_map(|l| Some((l, l.seat(packer)?)))?;
+        let room = u128::from(self.times.room)
+            .saturating_mul(m.weight.into())
+            .checked_div(list.total())?;
+        Some((m.bond, u64::try_from(room).unwrap_or(u64::MAX)))
+    }
+    /// S7.3: open payments this bond answers for.
+    pub fn owing(&self, bond: &OwnerCommit) -> u64 {
+        self.owing.get(bond).copied().unwrap_or(0)
+    }
+    /// S7.1: is it booked or held, and without its proof?
+    pub fn is_open(&self, id: &PaymentId) -> bool {
+        self.open.contains(id)
+    }
+    /// S7.4: may a report of `epoch` say that there is no proof?
+    pub fn is_due(&self, epoch: Epoch, id: &PaymentId) -> bool {
+        self.open
+            .get(id)
+            .is_some_and(|o| !o.late && o.since.saturating_add(self.times.grace) <= epoch)
+    }
+    /// S7: a block has booked the proof of this payment, whoever brought
+    /// it, before the payment or after.
+    pub fn book_proof(&mut self, id: &PaymentId) {
+        if self.open.contains(id) {
+            self.close_open(id);
+        } else {
+            self.proven.insert(*id, self.newest.saturating_add(1));
+        }
+    }
+    fn close_open(&mut self, id: &PaymentId) {
+        let Some(o) = self.open.get(id).cloned() else {
+            return;
+        };
+        self.open.remove(id);
+        if let Some(n) = self.owing.get_mut(&o.bond) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.owing.remove(&o.bond);
             }
         }
-        (marks, undo)
     }
     /// Oldest record that can still be asked about every note. Evidence
     /// (G2) needs it as long as a bond is held, C3 for two records.
@@ -667,10 +778,12 @@ impl Records {
     /// Can [`Records::permits`] speak for this record?
     pub(crate) fn knows(&self, record: Epoch) -> bool {
         (self.floor()..=self.newest).contains(&record)
+            && self.era(record).saturating_add(1) >= self.marks.era
     }
     /// The newest record and every count booked since.
-    pub fn current(&self, note: &NoteKey) -> Mark {
-        self.mark_before(Epoch::MAX, note)
+    pub fn current(&self, note: &NoteKey) -> Option<Mark> {
+        let old = || self.marks.get(note).map(|k| k.mark);
+        self.fresh.get(note).cloned().or_else(old)
     }
     /// Bars in force in a record. Kept as long as the lists.
     fn bars(&self, record: Epoch) -> Option<&Arc<Bars>> {
@@ -701,13 +814,13 @@ impl Records {
     /// [`Records::judge`] looks at.
     pub fn permits(&self, record: Epoch, slip: &Slip) -> bool {
         let id = slip.id();
-        record <= self.newest
-            && self.bars(record).is_some_and(|b| b.permits(slip))
-            && slip
-                .payment()
-                .spends
-                .iter()
-                .all(|s| self.mark_before(record, &s.note).permits(&id, s.version))
+        let reach = self.era(record).saturating_sub(1);
+        let free = |(s, until): (&Spend, Era)| {
+            self.view(record, &s.note)
+                .and_then(|known| known.or_else(|| claimed(s, until, reach)))
+                .is_some_and(|m| m.permits(&id, s.version))
+        };
+        self.bars(record).is_some_and(|b| b.permits(slip)) && slip.payment().claims().all(free)
     }
     /// 7b.3: rules of the epoch, or a payment that already waits.
     pub fn rules_fit(&self, epoch: Epoch, slip: &Slip) -> bool {
@@ -770,8 +883,9 @@ impl Records {
             return Ok(());
         }
         // After the freeing a count of the old version is dead (T3).
-        for s in &c.slip.payment().spends {
-            if d.mark(&s.note).version != s.version {
+        for (s, until) in c.slip.payment().claims() {
+            let m = d.view(s, until).ok_or(BookError::TooOld(s.note))?;
+            if m.version != s.version {
                 return Err(BookError::TooLate(s.note));
             }
         }
@@ -831,7 +945,7 @@ impl Records {
         // Everything named in any of the reports.
         let mut named: BTreeMap<PaymentId, Vec<OwnerCommit>> = BTreeMap::new();
         for r in reports {
-            for id in &r.echoed {
+            for id in r.echoed() {
                 named.entry(*id).or_default().push(r.member());
             }
         }
@@ -924,8 +1038,34 @@ impl Records {
             .rules
             .or_else(|| self.rules(after).copied())
             .unwrap_or_default();
-        let marks_root = self.next_marks(&d.new.marks).0.root();
+        // S7.1: who answers for what is new and has no proof.
+        let mut opened = BTreeMap::new();
+        for (id, slip) in &good {
+            let booked = d.is_done(id) || d.slip(id).is_some();
+            let has = self.open.contains(id) || self.proven.contains(id);
+            if !slip.payment().proof_later || !booked || has {
+                continue;
+            }
+            let first = reports.iter().filter_map(|r| r.echoed.get(id)).min();
+            if let Some((bond, _)) = first.and_then(|(_, packer)| self.room(e, packer)) {
+                opened.insert(*id, bond);
+            }
+        }
+        // S7.4.
+        let mut in_vain: BTreeMap<PaymentId, u128> = BTreeMap::new();
+        for r in reports {
+            for id in r.vote.missing().iter().filter(|id| self.is_due(e, id)) {
+                let sum = in_vain.entry(*id).or_default();
+                *sum = sum.saturating_add(list.weight(&r.member()).into());
+            }
+        }
+        in_vain.retain(|_, w| list.is_quorum(*w));
+        let late = in_vain.into_keys().collect();
+
+        let marks_root = self.next_marks(&d.new.marks).0.id();
         Ok(Closing {
+            opened,
+            late,
             marks_root,
             previous: self.id,
             booked: self.booked(),
@@ -941,9 +1081,18 @@ impl Records {
             broken,
         })
     }
-    /// Payments booked as spent since the newest record.
-    fn booked(&self) -> u64 {
-        self.done_fresh.len() as u64
+    /// What was booked since the newest record.
+    fn booked(&self) -> Hash32 {
+        let mut b = Vec::new();
+        for root in [
+            self.fresh.root(),
+            self.done_fresh.root(),
+            self.open.root(),
+            self.proven.root(),
+        ] {
+            root.encode(&mut b);
+        }
+        Hash32(tagged_hash("vote-booked", &[&b]))
     }
 
     /// Books a planned record once its block is final. The block has
@@ -953,12 +1102,28 @@ impl Records {
         if closing.previous != self.id || closing.booked != self.booked() || closing.number != e {
             return Err(CloseError::Stale);
         }
-        let (marks, undo) = self.next_marks(&closing.changes.marks);
-        if marks.root() != closing.marks_root {
+        let (marks, undo, closed) = self.next_marks(&closing.changes.marks);
+        if marks.id() != closing.marks_root {
             return Err(CloseError::Marks);
         }
         let (id, rest) = (closing.id(), closing.rest());
         self.commit(closing.changes);
+        for (id, bond) in closing.opened {
+            let n = self.owing.entry(bond).or_default();
+            *n = n.saturating_add(1);
+            let (since, late) = (e, false);
+            self.open.insert(id, Open { bond, since, late });
+        }
+        let mut late = Vec::new();
+        for id in closing.late {
+            if let Some(mut o) = self.open.get(&id).cloned() {
+                late.push((id, o.bond));
+                o.late = true;
+                self.open.insert(id, o);
+            }
+        }
+        let closed = closed.map(|root| (self.marks.era, root));
+        self.eras.extend(closed.map(|(_, root)| root));
         let done = core::mem::take(&mut self.done_fresh);
         for (id, _) in done.iter() {
             self.done.insert(*id, e);
@@ -975,7 +1140,9 @@ impl Records {
             self.bars.insert(e, closing.bars);
         }
         let changed = undo.iter().map(|(n, _)| *n);
-        let marks = changed.map(|n| (n, self.current(&n))).collect();
+        let marks = changed
+            .filter_map(|n| Some((n, self.current(&n)?)))
+            .collect();
         let record = Record {
             number: e,
             time: closing.time,
@@ -984,6 +1151,8 @@ impl Records {
             spent: done.iter().map(|(id, _)| *id).collect(),
             freed: closing.freed.into_iter().collect(),
             broken: closing.broken.iter().map(|Two(a, b)| (*a, *b)).collect(),
+            late,
+            closed,
         };
         self.undo.insert(e, undo);
         self.done_at.insert(e, done);
@@ -1077,10 +1246,10 @@ impl Records {
         let mut losing: BTreeSet<PaymentId> = BTreeSet::new();
         for (note, mark) in marks {
             let before = self.current(&note);
-            if before == mark {
+            if before.as_ref() == Some(&mark) {
                 continue;
             }
-            if let State::Held(set) = before.state {
+            if let Some(State::Held(set)) = before.map(|m| m.state) {
                 losing.extend(set);
             }
             if matches!(mark.state, State::Held(_)) {
@@ -1093,13 +1262,19 @@ impl Records {
         for id in losing {
             let still = self.waiting.get(&id).is_some_and(|slip| {
                 slip.0.payment().spends.iter().any(|s| {
-                    let m = self.current(&s.note);
-                    let holds = matches!(&m.state, State::Held(set) if set.contains(&id));
-                    m.version == s.version && holds
+                    let holds = |m: Mark| {
+                        m.version == s.version
+                            && matches!(&m.state, State::Held(set) if set.contains(&id))
+                    };
+                    self.current(&s.note).is_some_and(holds)
                 })
             });
             if !still {
                 self.waiting.remove(&id);
+                // Struck or freed: nobody owes a proof of it.
+                if !done.contains(&id) && !self.is_spent_by(&id) {
+                    self.close_open(&id);
+                }
             }
         }
         for id in done {
@@ -1122,6 +1297,16 @@ impl Records {
         let shown = self.newest.saturating_sub(2);
         self.earlier.retain(|e, _| *e >= shown);
         self.rests.retain(|e, _| *e >= shown);
+        let early = self.newest.saturating_sub(self.times.max_life_epochs);
+        let old: Vec<PaymentId> = self
+            .proven
+            .iter()
+            .filter(|(_, at)| **at < early)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            self.proven.remove(&id);
+        }
         let parents = self
             .newest
             .saturating_sub(self.times.max_life_epochs.saturating_mul(2));
@@ -1141,7 +1326,7 @@ fn one_payment_per_note(
     good: &BTreeMap<PaymentId, Arc<Slip>>,
 ) -> Result<(), CloseError> {
     let mut spent: BTreeMap<Spend, PaymentId> = BTreeMap::new();
-    for (id, slip) in r.echoed.iter().filter_map(|id| Some((id, good.get(id)?))) {
+    for (id, slip) in r.echoed().filter_map(|id| Some((id, good.get(id)?))) {
         for s in &slip.payment().spends {
             if let Some(first) = spent.insert(*s, *id) {
                 return Err(CloseError::Rivals {
@@ -1170,8 +1355,16 @@ impl Records {
         codec::put_map(out, &self.waiting);
         codec::put_map(out, &self.quarrels);
         codec::put_set(out, &self.used_keys);
+        put_list(out, &self.eras);
     }
 }
+/// The same content; [`Records::prove`] may reach less far back.
+impl PartialEq for Records {
+    fn eq(&self, other: &Self) -> bool {
+        self.root() == other.root()
+    }
+}
+impl Eq for Records {}
 /// A snapshot. It is read back as it was written; whoever takes one from
 /// somebody else compares [`Records::root`] with the block.
 impl Encode for Records {
@@ -1182,6 +1375,8 @@ impl Encode for Records {
         codec::put_map(out, &self.undo);
         codec::put_map(out, &self.done_at);
         self.done_fresh.encode(out);
+        self.open.encode(out);
+        self.proven.encode(out);
     }
 }
 impl Decode for Records {
@@ -1201,11 +1396,15 @@ impl Decode for Records {
             waiting: codec::map(r)?,
             quarrels: codec::map(r)?,
             used_keys: codec::set(r)?,
+            eras: r.list(usize::MAX, "eras")?,
             marks: Decode::decode(r)?,
             fresh: Decode::decode(r)?,
             undo: codec::map(r)?,
             done_at: codec::map(r)?,
             done_fresh: Decode::decode(r)?,
+            open: Decode::decode(r)?,
+            proven: Decode::decode(r)?,
+            owing: BTreeMap::new(),
             earlier: BTreeMap::new(),
             done: Map::default(),
         };
@@ -1214,17 +1413,9 @@ impl Decode for Records {
                 new.done.insert(*id, *e);
             }
         }
-        // The marks of the records before, one step back at a time.
-        let mut marks = new.marks.clone();
-        for (e, undo) in new.undo.iter().rev().take(2) {
-            for (note, old) in undo.iter() {
-                if *old == Mark::NEW {
-                    marks.remove(note);
-                } else {
-                    marks.insert(*note, old.clone());
-                }
-            }
-            new.earlier.insert(e.saturating_sub(1), marks.clone());
+        for (_, o) in new.open.iter() {
+            let n = new.owing.entry(o.bond).or_default();
+            *n = n.saturating_add(1);
         }
         Ok(new)
     }

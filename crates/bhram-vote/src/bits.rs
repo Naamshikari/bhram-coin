@@ -8,6 +8,8 @@ use bhram_core::{CoreError, Decode, Encode, Hash32, Reader};
 
 /// Places in one chunk, the piece that is shown to others.
 const CHUNK: u32 = 2_048;
+/// Packets in one chunk.
+pub(crate) const CHUNK_PACKETS: usize = 8;
 
 /// Place of a payment in its stream.
 pub fn place(number: usize, index: usize) -> Option<u32> {
@@ -33,8 +35,9 @@ impl MapKey for ChunkKey {
         k
     }
 }
+/// 2,048 bits.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct Chunk([u8; 256]);
+pub struct Chunk([u8; 256]);
 impl Chunk {
     const EMPTY: Self = Self([0; 256]);
     fn at(place: u32) -> (usize, u8) {
@@ -87,6 +90,71 @@ impl Decode for Run {
             ones: r.u32()?,
         })
     }
+}
+/// Bits as they travel.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Piece {
+    Run(Run),
+    /// A whole chunk, where many runs would be longer.
+    Raw {
+        chunk: u32,
+        bits: Chunk,
+    },
+}
+/// More runs than this in one chunk are longer than the chunk itself.
+const MANY: usize = 29;
+impl Encode for Piece {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Run(r) => {
+                out.push(0);
+                r.encode(out);
+            }
+            Self::Raw { chunk, bits } => {
+                out.push(1);
+                chunk.encode(out);
+                bits.encode(out);
+            }
+        }
+    }
+}
+impl Decode for Piece {
+    const MAX_BYTES: usize = 261;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        match r.u8()? {
+            0 => Decode::decode(r).map(Self::Run),
+            1 => Ok(Self::Raw {
+                chunk: r.u32()?,
+                bits: Decode::decode(r)?,
+            }),
+            _ => Err(CoreError::Invalid("bits")),
+        }
+    }
+}
+/// Ones at these places, in ascending order.
+fn pieces(places: &[u32]) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for one in places.chunk_by(|a, b| a / CHUNK == b / CHUNK) {
+        let mut short = runs(one.iter().copied());
+        if short.len() > MANY {
+            let mut bits = Chunk::EMPTY;
+            for p in one {
+                bits.set(*p, true);
+            }
+            let chunk = one.first().map_or(0, |p| p / CHUNK);
+            out.push(Piece::Raw { chunk, bits });
+            continue;
+        }
+        // A run may go on over the border of two chunks.
+        if let (Some(Piece::Run(last)), Some(first)) = (out.last_mut(), short.first().copied()) {
+            if last.from.checked_add(last.ones) == Some(first.from) {
+                last.ones = last.ones.saturating_add(first.ones);
+                short.remove(0);
+            }
+        }
+        out.extend(short.into_iter().map(Piece::Run));
+    }
+    out
 }
 fn runs(places: impl IntoIterator<Item = u32>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
@@ -158,28 +226,44 @@ impl Bits {
     pub fn runs(&self) -> Vec<Run> {
         runs(self.ones())
     }
-    pub fn runs_since(&self, old: &Self) -> Vec<Run> {
-        runs(self.changed(old))
+    pub fn pieces(&self) -> Vec<Piece> {
+        pieces(&self.ones())
     }
-    /// Turns over the places of these runs. They have to be in the one
-    /// form [`Bits::runs`] gives, below `end`, and at most `most` places.
-    pub(crate) fn turn(&self, runs: &[Run], end: u32, most: usize) -> bhram_core::Result<Self> {
-        const BAD: CoreError = CoreError::Invalid("runs");
+    pub fn pieces_since(&self, old: &Self) -> Vec<Piece> {
+        pieces(&self.changed(old))
+    }
+    /// Turns over the places of these pieces. They have to be in order,
+    /// below `end`, and at most `most` places.
+    pub(crate) fn turn(&self, pieces: &[Piece], end: u32, most: usize) -> bhram_core::Result<Self> {
+        const BAD: CoreError = CoreError::Invalid("bits");
         let mut next = 0u32;
-        let mut sum = 0usize;
-        for (i, r) in runs.iter().enumerate() {
-            let stop = r.from.checked_add(r.ones).ok_or(BAD)?;
-            let apart = i == 0 || r.from > next;
-            sum = sum.saturating_add(usize::try_from(r.ones).unwrap_or(usize::MAX));
-            if r.ones == 0 || !apart || stop > end || sum > most {
+        let mut places: Vec<u32> = Vec::new();
+        for p in pieces {
+            let (from, stop) = match p {
+                Piece::Run(r) => (r.from, r.from.checked_add(r.ones).ok_or(BAD)?),
+                Piece::Raw { chunk, .. } => {
+                    let from = chunk.checked_mul(CHUNK).ok_or(BAD)?;
+                    (from, from.checked_add(CHUNK).ok_or(BAD)?)
+                }
+            };
+            let long = usize::try_from(stop.saturating_sub(from)).unwrap_or(usize::MAX);
+            let fits = match p {
+                Piece::Run(_) => places.len().saturating_add(long) <= most && stop <= end,
+                Piece::Raw { .. } => true,
+            };
+            if from < next || long == 0 || !fits {
                 return Err(BAD);
             }
             next = stop;
+            match p {
+                Piece::Run(_) => places.extend(from..stop),
+                Piece::Raw { bits, .. } => places.extend((from..stop).filter(|p| bits.has(*p))),
+            }
+            if places.len() > most || places.last().is_some_and(|p| *p >= end) {
+                return Err(BAD);
+            }
         }
         let mut new = self.clone();
-        let places = runs
-            .iter()
-            .flat_map(|r| r.from..r.from.saturating_add(r.ones));
         new.set(places, |was| !was);
         Ok(new)
     }
@@ -242,8 +326,8 @@ mod tests {
             };
             let (x, y) = (make(&a), make(&b));
             prop_assert_eq!(x.ones(), a.iter().copied().collect::<Vec<_>>());
-            prop_assert_eq!(&Bits::default().turn(&x.runs(), 9_000, 9_000).unwrap(), &x);
-            prop_assert_eq!(&x.turn(&y.runs_since(&x), 9_000, 9_000).unwrap(), &y);
+            prop_assert_eq!(&Bits::default().turn(&x.pieces(), 9_000, 9_000).unwrap(), &x);
+            prop_assert_eq!(&x.turn(&y.pieces_since(&x), 9_000, 9_000).unwrap(), &y);
             for p in (0..9_000).step_by(97).chain(a.iter().copied()) {
                 prop_assert_eq!(x.show(p).is_zero(&x.root(), p), !a.contains(&p));
                 prop_assert_eq!(x.has(p), a.contains(&p));
@@ -251,22 +335,51 @@ mod tests {
         }
     }
     #[test]
-    fn runs_have_one_form() {
-        let bad: [&[Run]; 4] = [
-            &[Run { from: 0, ones: 0 }],
-            &[Run { from: 0, ones: 2 }, Run { from: 2, ones: 1 }],
-            &[Run { from: 9, ones: 1 }, Run { from: 2, ones: 1 }],
-            &[Run {
-                from: u32::MAX,
-                ones: 1,
-            }],
+    fn bad_pieces_are_refused() {
+        let run = |from, ones| Piece::Run(Run { from, ones });
+        let raw = |chunk| Piece::Raw {
+            chunk,
+            bits: Chunk([255; 256]),
+        };
+        let bad: [&[Piece]; 6] = [
+            &[run(0, 0)],
+            &[run(9, 1), run(2, 1)],
+            &[run(0, 3), run(2, 1)],
+            &[run(u32::MAX, 1)],
+            &[raw(0), run(7, 1)],
+            &[raw(u32::MAX)],
         ];
-        for r in bad {
-            assert!(Bits::default().turn(r, 100, 100).is_err());
+        for p in bad {
+            assert!(Bits::default().turn(p, 9_000, 9_000).is_err(), "{p:?}");
         }
-        let r = [Run { from: 0, ones: 50 }];
-        assert!(Bits::default().turn(&r, 100, 49).is_err());
-        assert!(Bits::default().turn(&r, 49, 100).is_err());
-        assert!(Bits::default().turn(&r, 50, 50).is_ok());
+        for (end, most, good) in [(100, 49, false), (49, 100, false), (50, 50, true)] {
+            assert_eq!(Bits::default().turn(&[run(0, 50)], end, most).is_ok(), good);
+        }
+        for (end, most, good) in [
+            (2_047, 9_000, false),
+            (2_048, 2_047, false),
+            (2_048, 2_048, true),
+        ] {
+            assert_eq!(Bits::default().turn(&[raw(0)], end, most).is_ok(), good);
+        }
+    }
+    /// The worst a stream can hold: every second bit, and packets with
+    /// one payment each.
+    #[test]
+    fn bits_of_a_stream_have_a_bound() {
+        let bytes = |b: &Bits| b.pieces().iter().map(|p| p.to_bytes().len()).sum::<usize>();
+        let mut full = Bits::default();
+        full.set((0..1 << 20).step_by(2), |_| true);
+        let mut thin = Bits::default();
+        thin.set((0..30_000).map(|n| n * 256), |_| true);
+        let mut worst = Bits::default();
+        let all = (0..3_750).flat_map(|c| (0..30).map(move |i| c * 2_048 + 2 * i));
+        worst.set(all, |_| true);
+        assert!(bytes(&full) <= 512 * 261 && bytes(&thin) <= 30_000 * 9);
+        assert!(bytes(&worst) == 3_750 * Piece::MAX_BYTES);
+        let end = 30_000 * 256;
+        for b in [full, thin, worst] {
+            assert_eq!(Bits::default().turn(&b.pieces(), end, 1 << 20).unwrap(), b);
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! Packets, votes, and the proof that one vote covers one payment.
 
-use crate::bits::{place, Bits, Run, Shown};
+use crate::bits::{place, Bits, Piece, Shown, CHUNK_PACKETS};
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId, MAX_MEMBERS};
 use alloc::vec::Vec;
@@ -16,13 +16,27 @@ use bhram_core::{
 pub const MAX_PACKET: usize = 256;
 /// Payments in one stream, that is, by one packer in one epoch.
 pub const MAX_STREAM: usize = 1 << 20;
-/// Streams of the members of two lists.
-pub const MAX_HEADS: usize = 2 * MAX_MEMBERS;
+/// Packets in one stream: one every 20 ms for ten minutes.
+pub const MAX_PACKETS: usize = 30_000;
+/// Chunks of bits in one stream.
+const MAX_CHUNKS: usize = MAX_PACKETS.div_ceil(CHUNK_PACKETS);
+/// Streams in a real vote: the members of two lists.
+const STREAMS: usize = 2 * MAX_MEMBERS;
+/// Streams in one vote. Far above two lists; it only bounds memory.
+pub const MAX_HEADS: usize = 20_000;
+/// S7.5: ids without a slip that a packer may have at a member.
+pub const ROOM: usize = 4_096;
+/// The same after an epoch in which he did not deliver, and for a stream
+/// that a voter brings.
+pub const SMALL_ROOM: usize = MAX_PACKET;
+/// S7.4: open payments one report can speak of.
+pub const MAX_MISSING: usize = 65_536;
 const MAX_PATH: usize = 32;
 
 const IDS: &str = "vote-packet-ids";
 const STREAM: &str = "vote-stream";
 const HEADS: &str = "vote-heads";
+const MISSING: &str = "vote-missing";
 
 fn leaves(ids: &[PaymentId]) -> Vec<[u8; 32]> {
     ids.iter().map(|i| i.0 .0).collect()
@@ -133,9 +147,26 @@ pub struct Vote {
     /// Streams he covers, and the root of their [`Head`]s.
     pub heads: u32,
     pub heads_root: Hash32,
+    /// S7.4, reports only: root of the payments whose proof he asked for
+    /// and did not find. Zero: he says nothing.
+    pub missing: Hash32,
+}
+fn missing_root(ids: &[PaymentId]) -> Hash32 {
+    if ids.is_empty() {
+        Hash32::ZERO
+    } else {
+        merkle_root(MISSING, &leaves(ids))
+    }
 }
 impl Vote {
-    pub fn new(epoch: Epoch, member: OwnerCommit, time: u64, report: bool, heads: &[Head]) -> Self {
+    pub fn new(
+        epoch: Epoch,
+        member: OwnerCommit,
+        time: u64,
+        report: bool,
+        heads: &[Head],
+        missing: &[PaymentId],
+    ) -> Self {
         // A list longer than u32 cannot exist; if it did, the count would
         // not match the root and nobody would take the vote.
         let count = u32::try_from(heads.len()).unwrap_or(u32::MAX);
@@ -146,10 +177,13 @@ impl Vote {
             report,
             heads: count,
             heads_root: merkle_root(HEADS, &head_leaves(heads)),
+            missing: missing_root(missing),
         }
     }
     pub fn check_shape(&self) -> bhram_core::Result<()> {
-        let ok = self.epoch > 0 && usize::try_from(self.heads).is_ok_and(|n| n <= MAX_HEADS);
+        let ok = self.epoch > 0
+            && (self.report || self.missing.is_zero())
+            && usize::try_from(self.heads).is_ok_and(|n| n <= MAX_HEADS);
         if ok {
             Ok(())
         } else {
@@ -168,10 +202,11 @@ impl Encode for Vote {
         out.push(u8::from(self.report));
         self.heads.encode(out);
         self.heads_root.encode(out);
+        self.missing.encode(out);
     }
 }
 impl Decode for Vote {
-    const MAX_BYTES: usize = 8 + 32 + 8 + 1 + 4 + 32;
+    const MAX_BYTES: usize = 8 + 32 + 8 + 1 + 4 + 64;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let v = Self {
             epoch: r.u64()?,
@@ -180,6 +215,7 @@ impl Decode for Vote {
             report: r.bool()?,
             heads: r.u32()?,
             heads_root: Decode::decode(r)?,
+            missing: Decode::decode(r)?,
         };
         v.check_shape()?;
         Ok(v)
@@ -248,7 +284,7 @@ impl Decode for SignedVote {
     }
 }
 
-/// A vote as it travels: with its heads, and the bits as runs of ones or
+/// A vote as it travels: with its heads, and the bits as [`Piece`]s or
 /// as what has changed since an earlier vote.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VoteMsg {
@@ -256,10 +292,12 @@ pub struct VoteMsg {
     /// Strictly ascending by packer.
     pub heads: Vec<Head>,
     /// Time of the same member's vote in the same epoch from which the
-    /// runs count; `None`: from all 0.
+    /// bits count; `None`: from all 0.
     pub since: Option<u64>,
     /// For each head.
-    pub runs: Vec<Vec<Run>>,
+    pub runs: Vec<Vec<Piece>>,
+    /// S7.4, strictly ascending.
+    pub missing: Vec<PaymentId>,
 }
 impl VoteMsg {
     /// `before` is the newest vote of this member that we have. If it is
@@ -298,6 +336,11 @@ impl VoteMsg {
         let same = size(self.heads.len())? == v.heads
             && self.runs.len() == self.heads.len()
             && merkle_root(HEADS, &head_leaves(&self.heads)) == v.heads_root;
+        let ascending = self
+            .missing
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a < b));
+        let same = same && ascending && missing_root(&self.missing) == v.missing;
         if !sorted || !same {
             return Err(LISTS);
         }
@@ -324,6 +367,7 @@ impl VoteMsg {
             signed: self.signed,
             heads: self.heads,
             bits,
+            missing: self.missing,
         })
     }
 }
@@ -336,12 +380,19 @@ impl Encode for VoteMsg {
         for r in &self.runs {
             put_list(out, r);
         }
+        put_list(out, &self.missing);
     }
 }
 impl Decode for VoteMsg {
-    /// Half a million runs for each of a few streams: far more than an
-    /// honest member ever has.
-    const MAX_BYTES: usize = SignedVote::MAX_BYTES + Head::MAX_BYTES * MAX_HEADS + 16 * MAX_STREAM;
+    /// The vote of an honest member is never longer. His streams have at
+    /// most [`MAX_PACKETS`] packets, so [`MAX_CHUNKS`] chunks, and no
+    /// chunk takes more than one raw [`Piece`] or as many runs as are not
+    /// longer than that.
+    const MAX_BYTES: usize = SignedVote::MAX_BYTES
+        + MAX_HEADS * (Head::MAX_BYTES + 4)
+        + STREAMS * MAX_CHUNKS * Piece::MAX_BYTES
+        + 32 * MAX_MISSING
+        + 21;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let signed = Decode::decode(r)?;
         let heads: Vec<Head> = r.list(MAX_HEADS, "stream heads")?;
@@ -356,6 +407,7 @@ impl Decode for VoteMsg {
             heads,
             since,
             runs,
+            missing: r.list(MAX_MISSING, "missing proofs")?,
         })
     }
 }
@@ -367,14 +419,25 @@ pub struct TrueVote {
     heads: Vec<Head>,
     /// For each head.
     bits: Vec<Bits>,
+    missing: Vec<PaymentId>,
 }
 impl TrueVote {
-    pub(crate) fn own(signed: SignedVote, heads: Vec<Head>, bits: Vec<Bits>) -> Self {
+    pub(crate) fn own(
+        signed: SignedVote,
+        heads: Vec<Head>,
+        bits: Vec<Bits>,
+        missing: Vec<PaymentId>,
+    ) -> Self {
         Self {
             signed,
             heads,
             bits,
+            missing,
         }
+    }
+    /// S7.4: payments he says there is no proof of.
+    pub fn missing(&self) -> &[PaymentId] {
+        &self.missing
     }
     pub fn vote(&self) -> &Vote {
         &self.signed.vote
@@ -388,7 +451,8 @@ impl TrueVote {
             signed: self.signed.clone(),
             heads: self.heads.clone(),
             since: None,
-            runs: self.bits.iter().map(Bits::runs).collect(),
+            runs: self.bits.iter().map(Bits::pieces).collect(),
+            missing: self.missing.clone(),
         }
     }
     /// Only what has changed since `before`, an earlier vote of the same
@@ -407,8 +471,9 @@ impl TrueVote {
                 .heads
                 .iter()
                 .zip(&self.bits)
-                .map(|(h, bits)| bits.runs_since(before.bits_of(&h.packer).unwrap_or(&none)))
+                .map(|(h, bits)| bits.pieces_since(before.bits_of(&h.packer).unwrap_or(&none)))
                 .collect(),
+            missing: self.missing.clone(),
         }
     }
     pub fn heads(&self) -> &[Head] {

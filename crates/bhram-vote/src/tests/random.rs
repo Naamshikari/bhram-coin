@@ -175,7 +175,8 @@ impl World {
         let (epoch, member) = (vote.vote().epoch, vote.vote().member);
         let mut packets = b.packets.clone();
         while let Err(AddError::Stream(StreamError::Missing { packer, have })) =
-            self.counter.add(&self.head, vote.clone(), &packets)
+            self.counter
+                .add(&self.head, vote.clone(), &packets, |_| true)
         {
             let i = packer.0[0] as usize - 1;
             let all = self.nodes[&i].m.streams(epoch).unwrap().packets(&packer);
@@ -226,11 +227,12 @@ impl World {
         }
         self.now += 1;
         let b = Ballot {
-            vote: Vote::new(epoch, key(who), self.now, report, &heads),
+            vote: Vote::new(epoch, key(who), self.now, report, &heads, &[]),
             heads,
             bits: all,
             packets: Vec::new(),
             parents: Vec::new(),
+            missing: Vec::new(),
         };
         self.send(&b);
     }
@@ -525,7 +527,7 @@ impl World {
             }
             for r in &self.history[(*e as usize).min(self.history.len())..] {
                 for s in &x.payment().spends {
-                    let m = r.current(&s.note);
+                    let m = r.current(&s.note).unwrap_or(NEW);
                     if m.version == s.version && !m.names(a) {
                         return Some(format!("record {} forgot {a:?}", r.newest()));
                     }
@@ -534,14 +536,14 @@ impl World {
         }
         for id in self.accepted.keys() {
             for s in &self.slips[id].payment().spends {
-                if self.head.current(&s.note).version > s.version {
+                if self.head.current(&s.note).unwrap_or(NEW).version > s.version {
                     return Some(format!("paid with {id:?}, and the note is free"));
                 }
             }
         }
         for slip in self.head.waiting() {
             for s in &slip.payment().spends {
-                let m = self.head.current(&s.note);
+                let m = self.head.current(&s.note).unwrap_or(NEW);
                 if m.version != s.version || !m.names(&slip.id()) {
                     return Some(format!("{:?} waits for ever", slip.id()));
                 }

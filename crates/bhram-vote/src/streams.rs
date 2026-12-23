@@ -6,11 +6,13 @@
 //! is kept as well, for the voter who named it: one per voter, so that
 //! crooks fill only their own share.
 
+use crate::bits::place;
 use crate::records::Report;
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId};
 use crate::vote::{
-    stream_path, stream_root, Fork, Head, Opening, Packet, TrueVote, MAX_PACKET, MAX_STREAM,
+    stream_path, stream_root, Fork, Head, Opening, Packet, TrueVote, MAX_PACKET, MAX_PACKETS,
+    MAX_STREAM,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -33,6 +35,10 @@ pub enum StreamError {
     Fork {
         packer: OwnerCommit,
     },
+    /// S7: he has no room for more. Not a fault of the vote.
+    NoRoom {
+        packer: OwnerCommit,
+    },
     /// Empty, too long, or a payment twice in one stream.
     Shape {
         packer: OwnerCommit,
@@ -45,11 +51,14 @@ struct Stream {
     tree: Tree,
     /// Packet and place of each payment.
     at: BTreeMap<PaymentId, (usize, usize)>,
+    /// Those of them for which no valid slip has come.
+    bare: BTreeSet<PaymentId>,
 }
 impl Stream {
     fn push(&mut self, packet: Arc<Packet>) -> bool {
         let number = self.packets.len();
         let fits = wide(packet.number) == number
+            && number < MAX_PACKETS
             && !packet.ids.is_empty()
             && packet.ids.len() <= MAX_PACKET
             && self.at.len().saturating_add(packet.ids.len()) <= MAX_STREAM;
@@ -73,6 +82,7 @@ impl Stream {
         for p in self.packets.drain(count.min(self.packets.len())..) {
             for id in &p.ids {
                 self.at.remove(id);
+                self.bare.remove(id);
             }
         }
         self.tree.truncate(count);
@@ -146,12 +156,15 @@ impl Streams {
     /// `packets` may bring what is missing. The vote names the root, so
     /// it stands in for a signature of the packets. All or nothing.
     /// Returns the packets that are new. The caller has looked whether
-    /// voter and packer have a seat.
+    /// voter and packer have a seat. `room`: how many ids without a slip
+    /// the stream may have; `has`: do we have the slip?
     pub fn learn(
         &mut self,
         vote: &TrueVote,
         head: &Head,
         packets: &[Arc<Packet>],
+        room: usize,
+        has: impl Fn(&PaymentId) -> bool,
     ) -> Result<Vec<Arc<Packet>>, StreamError> {
         let (packer, by) = (head.packer, vote.vote().member);
         if vote.vote().epoch != self.epoch {
@@ -189,7 +202,9 @@ impl Streams {
         let known = stream.packets.len();
         let mut new = Vec::new();
         let mut bad = false;
+        let mut bare: BTreeSet<PaymentId> = BTreeSet::new();
         for p in base {
+            bare.extend(p.ids.iter().filter(|id| !has(id)));
             bad |= !stream.push(p);
         }
         for p in given {
@@ -201,10 +216,13 @@ impl Streams {
                 break;
             }
             bad = p.epoch != epoch || !stream.push(p.clone());
+            bare.extend(p.ids.iter().filter(|id| !has(id)));
             new.push(p.clone());
         }
+        let full = stream.bare.len().saturating_add(bare.len()) > room;
         let have = stream.packets.len();
-        if !bad && have == count && stream.is(head) {
+        if !bad && !full && have == count && stream.is(head) {
+            stream.bare.append(&mut bare);
             return Ok(new);
         }
         stream.truncate(known);
@@ -221,12 +239,29 @@ impl Streams {
         } else if have < count {
             let have = narrow(have);
             StreamError::Missing { packer, have }
+        } else if full {
+            StreamError::NoRoom { packer }
         } else if known > 0 || first == 0 {
             StreamError::Fork { packer }
         } else {
             // Our copy of the beginning is not his.
             StreamError::Missing { packer, have: 0 }
         })
+    }
+    /// A valid slip of this payment has come.
+    pub(crate) fn delivered(&mut self, id: &PaymentId) {
+        for s in self.streams.values_mut().flat_map(BTreeMap::values_mut) {
+            s.bare.remove(id);
+        }
+    }
+    /// Ids of a packer's stream without a slip.
+    pub(crate) fn bare(&self, packer: &OwnerCommit) -> usize {
+        self.stream(packer, packer).map_or(0, |s| s.bare.len())
+    }
+    /// Is it in the packer's own stream?
+    pub(crate) fn is_in(&self, packer: &OwnerCommit, id: &PaymentId) -> bool {
+        self.stream(packer, packer)
+            .is_some_and(|s| s.at.contains_key(id))
     }
     pub(crate) fn head(&self, packer: &OwnerCommit, count: usize, open: Hash32) -> Option<Head> {
         Some(Head {
@@ -246,7 +281,7 @@ impl Streams {
         if vote.vote().epoch != self.epoch {
             return Err(StreamError::Epoch);
         }
-        let mut echoed = BTreeSet::new();
+        let mut echoed: BTreeMap<PaymentId, (u32, OwnerCommit)> = BTreeMap::new();
         for head in vote.heads() {
             let packets = self.packets_of(head).ok_or(StreamError::Missing {
                 packer: head.packer,
@@ -254,8 +289,12 @@ impl Streams {
             })?;
             for (n, p) in packets.iter().enumerate() {
                 let ids = p.ids.iter().enumerate();
-                let ids = ids.filter(|(i, _)| vote.echoes(&head.packer, n, *i));
-                echoed.extend(ids.map(|(_, id)| *id));
+                for (i, id) in ids.filter(|(i, _)| vote.echoes(&head.packer, n, *i)) {
+                    // S7.1: the lowest place, then the lowest key.
+                    let here = (place(n, i).unwrap_or(u32::MAX), head.packer);
+                    let first = echoed.entry(*id).or_insert(here);
+                    *first = here.min(*first);
+                }
             }
         }
         Ok(Report { vote, echoed })
