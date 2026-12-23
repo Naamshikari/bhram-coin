@@ -2,7 +2,7 @@
 //! proven against a certified block by the wallet; its words are its
 //! author's.
 use super::*;
-use bhram_wallet::programs::{format_units, parse_units, ActionView, AssetBalance, CallPreview, Code, CodeChange, ContractView, Named, PackageView};
+use bhram_wallet::programs::{format_units, parse_units, ActionView, AssetBalance, Code, CodeChange, ContractView, Named, PackageView};
 use bhram_wallet::savings;
 
 /// Contracts followed on the Contracts screen; the newest ones.
@@ -98,21 +98,6 @@ fn asset(a: &AssetBalance) -> AssetView {
         issuer: a.issuer.map(|i| i.to_string()),
     }
 }
-pub fn call_view(c: &CallPreview) -> CallView {
-    CallView {
-        name: c.name.clone(),
-        changes: c.changes.iter().map(|x| CallChange {
-            gives: x.gives,
-            amount: format_units(x.units, x.decimals),
-            symbol: x.symbol.clone(),
-            asset: x.asset.map(|i| i.to_string()),
-        }).collect(),
-        signs_inside: c.signs_inside,
-        promises: c.promises.clone(),
-        can_change: c.can_change,
-    }
-}
-
 impl<C: Chain> Desk<C> {
     /// Look at the contracts again. What cannot be read now keeps its last
     /// proven state.

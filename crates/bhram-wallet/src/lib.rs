@@ -12,6 +12,7 @@ pub mod island;
 pub mod joint;
 pub mod light;
 pub mod model;
+pub mod network;
 pub mod node;
 pub mod offline;
 pub mod password;

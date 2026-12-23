@@ -77,6 +77,21 @@ pub fn read_invite(bytes: &[u8]) -> Result<(Vec<u8>, Option<String>), String> {
     Ok((genesis, Some(me)))
 }
 
+/// What an invitation leads to. Anybody can start a network, so a person
+/// has to see which one it is before the yes.
+pub fn look(given: &[u8]) -> Result<crate::view::NetworkLook, String> {
+    let (b, peer) = read_invite(given)?;
+    let g = Genesis::from_bytes(&b).map_err(|_| BAD_INVITE)?;
+    let hash = g.hash();
+    Ok(crate::view::NetworkLook {
+        number: bhram_wallet::network::number(&hash),
+        official: bhram_wallet::network::official(&hash),
+        began_ms: g.time_ms,
+        founders: g.validators.iter().map(|v| v.owner).collect::<std::collections::BTreeSet<_>>().len(),
+        invitation: invite(&b, peer.as_deref()),
+    })
+}
+
 /// The network this installation belongs to: the file in the data folder,
 /// or, on the first start, the one that came with the app.
 pub fn genesis(node_dir: &Path, shipped: Option<&Path>) -> Result<Option<Network>, String> {

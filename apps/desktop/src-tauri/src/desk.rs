@@ -343,18 +343,23 @@ impl<C: Chain> Desk<C> {
         Ok(self.wallet.info().map_err(say)?.address)
     }
 
+    /// What payment links call this network.
+    fn link_network(&self) -> String {
+        bhram_wallet::network::link_name(self.wallet.protocol().genesis())
+    }
+
     /// Text typed or pasted as recipient: an address or a payment link.
     fn recipient(&self, text: &str) -> Answer<PaymentRequest> {
         let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a);
-        let network = bhram_wallet::model::Protocol::network(self.wallet.protocol());
+        let network = self.link_network();
         let text = text.trim();
         if text.starts_with("bhram:") {
-            return PaymentRequest::from_text(text, network, ok).map_err(say);
+            return PaymentRequest::from_text(text, &network, ok).map_err(say);
         }
         if !ok(text) {
             return Err(say(WalletError::BadAddress(String::new())));
         }
-        Ok(PaymentRequest { address: text.into(), network: network.into(), amount: None, note: None })
+        Ok(PaymentRequest { address: text.into(), network, amount: None, note: None })
     }
 
     fn money(text: &str) -> Answer<u64> {
@@ -373,6 +378,13 @@ impl<C: Chain> Desk<C> {
             Act::Send { to, amount } => {
                 let r = self.recipient(to)?;
                 let typed = amount.trim();
+                // Two sums for one payment: which one is meant is for the
+                // person to say.
+                if let (Some(asked), false) = (r.amount, typed.is_empty()) {
+                    if typed == "max" || Self::money(typed)? != asked {
+                        return Err(format!("The link asks for {} BHRAM. Empty the amount to pay that, or use the address alone.", amount::format(asked)));
+                    }
+                }
                 let value = match (typed, r.amount) {
                     ("max", _) => self.wallet.max_sendable().map_err(say)?,
                     ("", Some(asked)) => asked,
@@ -466,14 +478,6 @@ impl<C: Chain> Desk<C> {
         self.preview(p)
     }
     fn preview(&self, p: bhram_wallet::Preview) -> Answer<Preview> {
-        let me = self.address()?;
-        let to = match &p.action {
-            Action::Send { to, .. } => to.clone(),
-            Action::Recover { from } | Action::Collect { from } => from.clone(),
-            Action::AssetSend { to, .. } => to.clone(),
-            _ => String::new(),
-        };
-        let free = self.wallet.balance().map_err(say)?.available;
         // Moves that bring money pay the fee out of what they bring.
         let amount = match (&p.action, p.receives) {
             (Action::Unstake { position }, _) => self
@@ -482,17 +486,7 @@ impl<C: Chain> Desk<C> {
             (_, 0) => p.amount,
             (_, got) => got,
         };
-        Ok(Preview {
-            own: to == me,
-            draft: p.draft,
-            to,
-            amount: Micro(amount),
-            fee: Micro(p.fee),
-            total: Micro(p.total),
-            left: Micro(free.saturating_sub(p.total)),
-            again: p.same_as_pending.is_some(),
-            call: p.call.as_ref().map(programs_side::call_view),
-        })
+        Ok(Preview { draft: p.draft, amount: Micro(amount), total: Micro(p.total), left: Micro(p.left), says: p.says })
     }
 
     pub fn confirm(&mut self, draft: &str) -> Answer<Payment> {
@@ -551,7 +545,7 @@ impl<C: Chain> Desk<C> {
         let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
         let r = PaymentRequest {
             address: self.address()?,
-            network: bhram_wallet::model::Protocol::network(self.wallet.protocol()).into(),
+            network: self.link_network(),
             amount,
             note: None,
         };
@@ -683,6 +677,7 @@ impl<C: Chain> Desk<C> {
             }
             let incoming = t.received > t.sent;
             let kind = match t.kind.as_str() {
+                bhram_wallet::model::REWARD => Kind::Reward,
                 _ if t.is_payout() => Kind::Payout,
                 "faucet" => Kind::Faucet,
                 "stake" => Kind::Staked,
@@ -773,7 +768,8 @@ impl<C: Chain> Desk<C> {
                     ready: p.ready_ms.is_some_and(|t| t <= now),
                 })
                 .collect(),
-            earned: None,
+            earned: Some(Micro(self.wallet.history(0, usize::MAX).unwrap_or_default().iter()
+                .filter(|t| t.kind == bhram_wallet::model::REWARD).fold(0u64, |n, t| n.saturating_add(t.received)))),
             epoch_ends_ms: None,
         });
         v.validator = checked.then_some(ValidatorView {
