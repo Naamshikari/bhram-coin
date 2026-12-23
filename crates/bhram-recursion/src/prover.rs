@@ -628,12 +628,13 @@ pub fn prove(sys: &System, tr: &Triple, glue: &[Entry], id: u64, z: &[K], seed: 
     o.words
 }
 
-struct Clock(std::time::Instant);
+/// Prints the time of each part if BHRAM_PROVER_CLOCK is set.
+pub(crate) struct Clock(std::time::Instant);
 impl Clock {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Clock(std::time::Instant::now())
     }
-    fn at(&self, what: &str) {
+    pub fn at(&self, what: &str) {
         if std::env::var_os("BHRAM_PROVER_CLOCK").is_some() {
             println!("  {:7.3} s  {what}", self.0.elapsed().as_secs_f64());
         }

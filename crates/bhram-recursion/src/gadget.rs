@@ -289,11 +289,17 @@ pub struct Circuit<'a> {
     pub b: Builder,
     stream: &'a [u64],
     bits: HashSet<Var>,
+    /// Only the matrices are wanted: every word read is 0 and nothing is refused.
+    blank: bool,
 }
 
 impl<'a> Circuit<'a> {
     pub fn new(stream: &'a [u64]) -> Self {
-        Circuit { b: Builder::new(), stream, bits: HashSet::new() }
+        Circuit { b: Builder::new(), stream, bits: HashSet::new(), blank: false }
+    }
+    /// For the matrices alone, which do not depend on what is read.
+    pub fn blank() -> Self {
+        Circuit { blank: true, ..Circuit::new(&[]) }
     }
     pub fn done(&self) -> Result<(), Refused> {
         if self.stream.is_empty() { Ok(()) } else { Err(Refused::Length) }
@@ -309,6 +315,9 @@ impl Backend for Circuit<'_> {
         norm(terms.iter().flat_map(|(w, c)| w.iter().map(move |&(v, k)| (v, if *c == K::ONE { k } else { k * *c }))).collect())
     }
     fn read(&mut self) -> Result<Lc, Refused> {
+        if self.blank {
+            return Ok(lc(self.b.alloc(K::ZERO)));
+        }
         let (x, rest) = self.stream.split_first().ok_or(Refused::Length)?;
         self.stream = rest;
         Ok(lc(self.b.alloc(K(*x))))
@@ -317,7 +326,7 @@ impl Backend for Circuit<'_> {
         self.b.dot(pairs)
     }
     fn check(&mut self, pairs: &[(Lc, Lc)], c: &Lc, why: Refused) -> Result<(), Refused> {
-        if self.b.products(pairs) != self.b.eval(c) {
+        if !self.blank && self.b.products(pairs) != self.b.eval(c) {
             return Err(why);
         }
         self.b.sum_is(pairs, c);
@@ -325,7 +334,7 @@ impl Backend for Circuit<'_> {
     }
     fn bits(&mut self, w: &Lc, from: u32, why: Refused) -> Result<Vec<Lc>, Refused> {
         let v = self.b.eval(w).0;
-        if from > 0 && v.trailing_zeros() < from {
+        if !self.blank && from > 0 && v.trailing_zeros() < from {
             return Err(why);
         }
         let mut all = w.clone();
@@ -342,14 +351,16 @@ impl Backend for Circuit<'_> {
     fn quotients(&mut self, n: &[Lc; 3], d: &[[Lc; 3]], why: Refused) -> Result<Vec<[Lc; 3]>, Refused> {
         let value = |b: &Builder, x: &[Lc; 3]| F([b.eval(&x[0]), b.eval(&x[1]), b.eval(&x[2])]);
         let nv = value(&self.b, n);
+        let blank = self.blank;
+        let inverse = |x: F| x.inv().or(blank.then_some(F::ZERO)).ok_or(why);
         // n has an inverse, so it is not 0
-        let inv = nv.inv().ok_or(why)?;
+        let inv = inverse(nv)?;
         let inv = inv.0.map(|k| lc(self.b.alloc(k)));
         let one = self.f(F::ONE);
         self.fcheck(&[(n, &inv)], &one, why)?;
         let mut out = vec![];
         for d in d {
-            let q = nv * value(&self.b, d).inv().ok_or(why)?;
+            let q = nv * inverse(value(&self.b, d))?;
             let q = q.0.map(|k| lc(self.b.alloc(k)));
             self.fcheck(&[(d, &q)], n, why)?;
             out.push(q);

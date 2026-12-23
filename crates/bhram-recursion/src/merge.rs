@@ -10,7 +10,7 @@ use crate::gadget::{Builder, Circuit, Size};
 use crate::pcs::{Level, Shape};
 use crate::payment::{self, Statement, Witness};
 use crate::prover;
-use crate::table::{Entry, Table};
+use crate::table::Table;
 use crate::verify::{fold, id_factors, statement, verify, Acc, Backend, Claim, Dims, Factor, Native, Refused, System, ID_BITS, PUBLIC};
 
 pub const LEAF: u64 = 1;
@@ -117,8 +117,7 @@ fn child_words(r: &Record, merges: bool, out: &mut Vec<u64>) {
 }
 
 /// A merge's circuit with its witness, not yet laid out.
-fn merge_builder(p: &Params, stream: &[u64], merges: bool) -> Result<(Builder, K, [K; 4], Vec<u64>), Refused> {
-    let mut c = Circuit::new(stream);
+fn merge_builder(p: &Params, mut c: Circuit, merges: bool) -> Result<(Builder, K, [K; 4], Vec<u64>), Refused> {
     let ch = children(&mut c, p, merges)?;
     let (layer, d, acc) = close(&mut c, p, &ch)?;
     c.done()?;
@@ -141,8 +140,7 @@ fn leaf_builder(s: &Statement, w: &Witness) -> Builder {
     c.b
 }
 
-/// The matrices of all circuits. The circuits do not depend on the witness, but building one needs values:
-/// they are built from real proofs, made on the way with `seed`.
+/// The matrices of all circuits, and proofs with them.
 pub struct Prover {
     pub params: Params,
     pub table: Table,
@@ -150,9 +148,6 @@ pub struct Prover {
 }
 
 impl Prover {
-    fn table(params: &Params, circuits: Vec<Vec<Entry>>) -> Result<Table, Refused> {
-        Table::new(params.dims(), block::triple(), circuits)
-    }
     /// The words of a merge's witness: both children, then the fold's proof.
     fn stream(params: &Params, table: &Table, kids: [&Record; 2]) -> Result<Vec<u64>, Refused> {
         let merges = kids[0].id != LEAF;
@@ -168,55 +163,44 @@ impl Prover {
         s.extend(f);
         Ok(s)
     }
-    /// Lays out and proves; gives the entries too.
-    fn finish(params: &Params, id: u64, b: Builder, rest: (u32, [K; 4], Vec<u64>), seed: &[u64; 4]) -> Result<(Record, Vec<Entry>), Refused> {
-        let sys = params.system(id);
+    /// Lays out and proves.
+    fn finish(&self, id: u64, b: Builder, rest: (u32, [K; 4], Vec<u64>), seed: &[u64; 4]) -> Result<Record, Refused> {
+        let sys = self.params.system(id);
         let built = b.finish(sys).ok_or(Refused::Circuit)?;
-        let proof = prover::prove(sys, block::triple(), &built.entries, id, &built.z, seed);
+        let proof = prover::prove(sys, block::triple(), self.table.circuit(id as usize), id, &built.z, seed);
         let (layer, d, acc) = rest;
-        Ok((Record { id, layer, d, acc, proof }, built.entries))
+        Ok(Record { id, layer, d, acc, proof })
     }
-    pub fn new(params: Params, seed: &[u64; 4]) -> Result<Prover, Refused> {
+    /// Builds the circuits. They do not depend on any witness.
+    pub fn new(params: Params) -> Result<Prover, Refused> {
         if !params.valid() {
             return Err(Refused::Circuit);
         }
-        let mut sizes = vec![];
         let (s, w) = payment::example(1);
-        let b = leaf_builder(&s, &w);
-        sizes.push((LEAF, b.size()));
-        let (leaf, e1) = Self::finish(&params, LEAF, b, (0, s.digest(), vec![]), seed)?;
-        let mut circuits = vec![e1];
-        let mut kid = leaf;
+        let mut all = vec![(LEAF, leaf_builder(&s, &w))];
         for id in [MERGE_LEAVES, MERGE_MERGES] {
-            let table = Self::table(&params, circuits.clone())?;
-            let s = Self::stream(&params, &table, [&kid, &kid])?;
-            let (b, _, d, acc) = merge_builder(&params, &s, id == MERGE_MERGES)?;
-            sizes.push((id, b.size()));
-            let next = if id == MERGE_LEAVES {
-                let (r, e) = Self::finish(&params, id, b, (1, d, acc), seed)?;
-                circuits.push(e);
-                r
-            } else {
-                circuits.push(b.finish(&params.merge).ok_or(Refused::Circuit)?.entries);
-                break;
-            };
-            kid = next;
+            all.push((id, merge_builder(&params, Circuit::blank(), id == MERGE_MERGES)?.0));
         }
-        let table = Self::table(&params, circuits)?;
+        let sizes = all.iter().map(|(id, b)| (*id, b.size())).collect();
+        let entries = all.into_iter().map(|(id, b)| Some(b.finish(params.system(id))?.entries)).collect::<Option<Vec<_>>>();
+        let table = Table::new(params.dims(), block::triple(), entries.ok_or(Refused::Circuit)?)?;
         Ok(Prover { params, table, sizes })
     }
     /// Proves one payment. `seed` must be secret and used once.
     pub fn leaf(&self, s: &Statement, w: &Witness, seed: &[u64; 4]) -> Result<Record, Refused> {
-        Ok(Self::finish(&self.params, LEAF, leaf_builder(s, w), (0, s.digest(), vec![]), seed)?.0)
+        self.finish(LEAF, leaf_builder(s, w), (0, s.digest(), vec![]), seed)
     }
     /// Merges two proofs of the same layer; refuses children that do not pass.
     pub fn merge(&self, kids: [&Record; 2], seed: &[u64; 4]) -> Result<Record, Refused> {
         let merges = kids[0].id != LEAF;
+        let clock = prover::Clock::new();
         let s = Self::stream(&self.params, &self.table, kids)?;
-        let (b, layer, d, acc) = merge_builder(&self.params, &s, merges)?;
+        clock.at("children checked, claims folded");
+        let (b, layer, d, acc) = merge_builder(&self.params, Circuit::new(&s), merges)?;
         debug_assert_eq!(layer, layer_word(kids[0].layer + 1));
+        clock.at("witness");
         let id = if merges { MERGE_MERGES } else { MERGE_LEAVES };
-        Ok(Self::finish(&self.params, id, b, (kids[0].layer + 1, d, acc), seed)?.0)
+        self.finish(id, b, (kids[0].layer + 1, d, acc), seed)
     }
 }
 

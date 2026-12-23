@@ -10,11 +10,12 @@ fn main() {
     let p = Params::standard();
     println!("threads {}, hardware multiply {}; bits by unique decoding: leaf {:.2}, merge {:.2}", threads(), is_hardware(), p.leaf.shape.bits(), p.merge.shape.bits());
     let t = Instant::now();
-    let pr = match Prover::new(p, &[9; 4]) {
+    let pr = match Prover::new(p) {
         Ok(p) => p,
         Err(e) => return println!("no prover: {e:?}"),
     };
     println!("circuits built in {:.2} s: {:?}", t.elapsed().as_secs_f64(), pr.sizes);
+    println!("table digest {}", pr.table.digest().iter().map(|b| format!("{b:02x}")).collect::<String>());
     for i in 0..pr.table.circuits() {
         println!("  circuit {i}: {} entries", pr.table.circuit(i).len());
     }

@@ -37,6 +37,9 @@ const ALL: u64 = u64::MAX;
 /// All bits but 31 and 63.
 const MAIN: u64 = !((1 << 31) | (1 << 63));
 
+const COLS: [[usize; 4]; 4] = [[0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]];
+const DIAG: [[usize; 4]; 4] = [[0, 5, 10, 15], [1, 6, 11, 12], [2, 7, 8, 13], [3, 4, 9, 14]];
+
 type Form = Vec<Op>;
 
 fn norm(mut f: Form) -> Form {
@@ -179,8 +182,6 @@ fn build(pre: [u64; 8], swap: bool, cv: [u32; 8], t: u64, len: u32, flags: u32) 
     v.extend((0..4).map(|i| val(IVW + i / 2, (i % 2) as u32)));
     v.extend([val(TB, 0), val(TB, 1), val(LF, 0), and(&val(LF, 1), 0x7fff_ffff)]);
     let mut msg: Vec<Form> = (0..16).map(|i| val(MSG + i / 2, (i % 2) as u32)).collect();
-    const COLS: [[usize; 4]; 4] = [[0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]];
-    const DIAG: [[usize; 4]; 4] = [[0, 5, 10, 15], [1, 6, 11, 12], [2, 7, 8, 13], [3, 4, 9, 14]];
     for round in 0..7 {
         for (step, gs) in [COLS, DIAG].iter().enumerate() {
             for pair in 0..2 {
@@ -238,11 +239,70 @@ pub fn fill(cv: [u32; 8], m: [u32; 16], t: u64, len: u32, flags: u32) -> [u64; 2
     fill_swapped(pre, false, cv, t, len, flags)
 }
 
-/// The block of one compression whose message is `pre`, its two halves exchanged if `swap`.
+/// The block of one compression whose message is `pre`, its two halves exchanged if `swap`: the words that
+/// `build` commits, computed directly.
 pub fn fill_swapped(pre: [u64; 8], swap: bool, cv: [u32; 8], t: u64, len: u32, flags: u32) -> [u64; 256] {
-    let b = build(pre, swap, cv, t, len, flags);
-    debug_assert!(b.rows.iter().zip(&triple().rows).all(|(x, y)| x == y), "the triple does not depend on values");
-    b.w
+    assert!(flags < 1 << 31);
+    let pk = |x: [u32; 2]| x[0] as u64 | (x[1] as u64) << 32;
+    let msg: [u64; 8] = if swap { std::array::from_fn(|k| pre[(k + 4) % 8]) } else { pre };
+    let mut w = [0u64; 256];
+    w[..8].copy_from_slice(&pre);
+    for k in 0..4 {
+        w[CV + k] = pk([cv[2 * k], cv[2 * k + 1]]);
+    }
+    w[MSG..MSG + 8].copy_from_slice(&msg);
+    w[TB] = t;
+    w[LF] = pk([len, flags]) | (swap as u64) << 63;
+    w[IVW] = pk([IV[0], IV[1]]);
+    w[IVW + 1] = pk([IV[2], IV[3]]);
+    let mut at = 24;
+    let mut put = |x: [u32; 2]| {
+        w[at] = pk(x);
+        at += 1;
+    };
+    let mut v = [0u32; 16];
+    v[..8].copy_from_slice(&cv);
+    v[8..12].copy_from_slice(&IV[..4]);
+    v[12..].copy_from_slice(&[t as u32, (t >> 32) as u32, len, flags]);
+    let mut m: [u32; 16] = std::array::from_fn(|i| (msg[i / 2] >> (32 * (i % 2))) as u32);
+    let add2 = |x: u32, y: u32| (x.wrapping_add(y), x.wrapping_add(y) ^ x ^ y);
+    let add3 = |x: u32, y: u32, m: u32| {
+        let maj = (x & y) | (x & m) | (y & m);
+        let (s, c) = add2(x ^ y ^ m, maj << 1);
+        (s, maj, c)
+    };
+    for _ in 0..7 {
+        for (step, gs) in [COLS, DIAG].iter().enumerate() {
+            for pair in 0..2 {
+                let g = [gs[2 * pair], gs[2 * pair + 1]];
+                let k = 8 * step + 4 * pair;
+                for (half, rot) in [(0, [16, 12]), (1, [8, 7])] {
+                    let (mut maj, mut c0, mut c1) = ([0; 2], [0; 2], [0; 2]);
+                    for l in 0..2 {
+                        let [a, b, c, d] = g[l];
+                        (v[a], maj[l], c0[l]) = add3(v[a], v[b], m[k + 2 * l + half]);
+                        v[d] = (v[d] ^ v[a]).rotate_right(rot[0]);
+                        (v[c], c1[l]) = add2(v[c], v[d]);
+                        v[b] = (v[b] ^ v[c]).rotate_right(rot[1]);
+                    }
+                    put(maj);
+                    put(c0);
+                    put(c1);
+                }
+            }
+        }
+        for k in 0..8 {
+            put([v[2 * k], v[2 * k + 1]]);
+        }
+        m = PERM.map(|p| m[p]);
+    }
+    for k in 0..8 {
+        put(std::array::from_fn(|l| {
+            let i = 2 * k + l;
+            if i < 8 { v[i] ^ v[i + 8] } else { v[i] ^ cv[i - 8] }
+        }));
+    }
+    w
 }
 
 /// The 64-byte output of a filled block, as 16 values.
@@ -253,6 +313,18 @@ pub fn output(w: &[u64; 256]) -> [u32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_are_those_of_the_rows() {
+        for i in 0..50u64 {
+            let r = |n: u64| (i * 100 + n).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(31).wrapping_mul(0xd6e8_feb8_6659_fd93);
+            let (pre, cv) = (std::array::from_fn(|k| r(k as u64)), std::array::from_fn(|k| r(k as u64 + 8) as u32));
+            let (s, t, l, f) = (i % 2 == 1, r(16), r(17) as u32, r(18) as u32 >> 1);
+            let b = build(pre, s, cv, t, l, f);
+            assert_eq!(b.w, fill_swapped(pre, s, cv, t, l, f));
+            assert!(b.rows.iter().zip(&triple().rows).all(|(x, y)| x == y), "the triple does not depend on values");
+        }
+    }
 
     fn reference(cv: [u32; 8], m: [u32; 16], t: u64, len: u32, flags: u32) -> [u32; 16] {
         let mut v = [0u32; 16];

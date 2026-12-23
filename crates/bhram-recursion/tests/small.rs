@@ -159,6 +159,14 @@ fn the_verifier_as_a_circuit_agrees_and_does_not_depend_on_values() {
         entries.push(built.entries);
     }
     assert!(entries[0] == entries[1], "the circuit depends on the proof");
+    // built from nothing it is the same
+    let mut c = Circuit::blank();
+    let f = id_factors(&mut c, 1);
+    let h: [Lc; 4] = std::array::from_fn(|_| lc(c.b.alloc(K(0))));
+    verify(&mut c, &s, &constant(K(1)), f, &h).unwrap();
+    let mut b = c.b;
+    h.iter().for_each(|h| b.public(h));
+    assert!(b.finish(&big).expect("it fits").entries == entries[0]);
 }
 
 #[test]
