@@ -4,6 +4,7 @@
 use crate::error::{ensure, Error, Result};
 use crate::module::{held, lot_key, Call, Host, Offline, KINDS, REDEEM, VERSION, WITHDRAW};
 use crate::types::{Anchor, ProvenLot};
+use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
     Reader, Tx,
@@ -67,6 +68,9 @@ impl Host for CxHost<'_, '_> {
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         self.0.heir(who)
     }
+    fn locked(&self) -> bool {
+        self.0.view().locked_since().is_some()
+    }
 }
 
 impl Module for Offline {
@@ -86,6 +90,11 @@ impl Module for Offline {
     fn exits(&self) -> &[u8] {
         &[REDEEM, WITHDRAW]
     }
+    /// A note is shown under the lock on the strength of its ladder, a
+    /// secret under a hash; who breaks signatures does not have it.
+    fn survives_lock(&self, kind: u8) -> bool {
+        kind == WITHDRAW || kind == REDEEM
+    }
     fn quote(&self, v: &View<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;
         // Junk about unknown notes is refused before any work.
@@ -101,12 +110,26 @@ impl Module for Offline {
             verify_units,
             deposit,
             release,
-            evidence: matches!(call, Call::CopyProof { .. }),
+            // Under the lock nobody can pay a fee out of plain notes.
+            evidence: match call {
+                Call::CopyProof { .. } => true,
+                Call::Redeem { .. } => v.locked_since().is_some(),
+                _ => false,
+            },
             ..Quote::default()
         })
     }
-    fn apply(&self, cx: &mut Cx<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<()> {
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<()> {
         let call = Call::parse(kind, body).map_err(up)?;
+        if let (Call::Withdraw { owner, .. }, Some(_)) = (&call, cx.view().locked_since()) {
+            let home = matches!(tx.outputs.as_slice(),
+                [o] if o.owner == cx.heir(owner) && o.lock.is_none());
+            ensure(
+                home && tx.fee.micro() == MIN_FEE_MICRO,
+                "under the lock a deposit goes to its owner, less the smallest fee",
+            )
+            .map_err(up)?;
+        }
         Offline::apply(self, &mut CxHost(cx), &call).map_err(up)
     }
     fn on_block(&self, cx: &mut Cx<'_>) -> bhram_ledger::Result<()> {
@@ -210,16 +233,26 @@ impl KnownValidators {
         )
     }
 }
-impl Anchor for KnownValidators {
-    fn check(&self, p: &ProvenLot) -> Result<()> {
-        let c = Certificate::from_bytes(&p.proof)?;
+impl KnownValidators {
+    /// A record of a module, as a final block has it: the value under
+    /// `key`. `certificate` is a [`Certificate`].
+    pub fn record(&self, certificate: &[u8], module: ModuleId, key: &Hash32) -> Result<Vec<u8>> {
+        let c = Certificate::from_bytes(certificate)?;
         ensure(
-            c.record.module == ModuleId::Offline
-                && c.record.key == lot_key(&p.lot.id)
-                && c.record.value == p.lot.to_bytes(),
-            "the certificate is about another bond",
+            c.record.module == module && c.record.key == *key,
+            "the certificate is about something else",
         )?;
         c.record.verify(&c.header.state_root).map_err(down)?;
-        self.check_final(&c.header, &c.commit)
+        self.check_final(&c.header, &c.commit)?;
+        Ok(c.record.value)
+    }
+}
+impl Anchor for KnownValidators {
+    fn check(&self, p: &ProvenLot) -> Result<()> {
+        let value = self.record(&p.proof, ModuleId::Offline, &lot_key(&p.lot.id))?;
+        ensure(
+            value == p.lot.to_bytes(),
+            "the certificate is about another bond",
+        )
     }
 }

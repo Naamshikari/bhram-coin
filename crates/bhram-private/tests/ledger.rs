@@ -10,7 +10,7 @@ use bhram_ledger::params::*;
 use bhram_ledger::{Error, Ledger, Parent};
 use bhram_private::body::{self, MIN_POOL_FEE_MICRO};
 use bhram_private::module::PrivatePool;
-use bhram_private::{state, shield, PoolWallet, SpendingKey, Terms};
+use bhram_private::{shield, state, PoolWallet, SpendingKey, Terms};
 use common::*;
 use std::sync::Arc;
 
@@ -23,7 +23,9 @@ fn settle(c: &mut Chain, wallets: &mut [PoolWallet]) {
     c.block(HEARTBEAT_MS, &[]);
     let meta = state::meta(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap();
     assert!(wallets.iter_mut().all(|w| w.settle(&meta)));
-    assert!(wallets.iter().all(|w| w.ready().count() == w.notes().count()));
+    assert!(wallets
+        .iter()
+        .all(|w| w.ready().count() == w.notes().count()));
 }
 fn pool(c: &Chain) -> u64 {
     c.ledger.module(ModuleId::PrivatePool).unwrap().0
@@ -99,16 +101,23 @@ fn shield_pay_unshield_in_blocks() {
     never.valid_until_ms = 0;
     assert_eq!(
         c.why(&never),
-        Error::Core(bhram_core::CoreError::Rule("a signed transaction must name its end"))
+        Error::Core(bhram_core::CoreError::Rule(
+            "a signed transaction must name its end"
+        ))
     );
     never.valid_until_ms = c.ledger.time_ms() + 2 * bhram_core::params::MAX_TX_LIFE_MS;
     assert_eq!(
         c.why(&never),
-        Error::Core(bhram_core::CoreError::Rule("the end is more than 24 hours ahead"))
+        Error::Core(bhram_core::CoreError::Rule(
+            "the end is more than 24 hours ahead"
+        ))
     );
     let mut half = pay.clone();
     half.valid_until_ms -= 60_000;
-    assert_eq!(c.why(&half), Error::Module("a private payment ends at a full hour".into()));
+    assert_eq!(
+        c.why(&half),
+        Error::Module("a private payment ends at a full hour".into())
+    );
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&pay));
     follow(&pay, &mut wallets);
     assert_eq!(pool(&c), 60_000_000 - MIN_POOL_FEE_MICRO);
@@ -178,7 +187,10 @@ fn shield_pay_unshield_in_blocks() {
     assert_eq!(refused.len(), 1);
     let mut block = block.unwrap();
     block.txs.push(b);
-    assert!(c.ledger.apply_block(&block, Parent::Signed(c.sigs().as_ref())).is_err());
+    assert!(c
+        .ledger
+        .apply_block(&block, Parent::Signed(c.sigs().as_ref()))
+        .is_err());
     assert_eq!(c.ledger.state_root(), root);
     assert!(matches!(pay.payload, Payload::Module { .. }));
 }

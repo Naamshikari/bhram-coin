@@ -697,6 +697,9 @@ fn status(dir: &Path, c: &Client, json: bool) -> Res {
     if let Some(p) = s.private_pool_stopped {
         println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
     }
+    if let Some(p) = s.self_names_stopped {
+        println!("notes      no self-naming note is armed since block {}: its two checkers disagree ({})", p.height, p.dispute);
+    }
     if let Some(n) = &s.lock_notice {
         println!("lock       {}", warnings::lock_text(n));
     }

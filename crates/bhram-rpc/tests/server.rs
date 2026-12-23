@@ -36,6 +36,7 @@ impl Api for Fake {
                 need: None,
             }),
             private_pool_stopped: None,
+            self_names_stopped: None,
             lock_notice: None,
         })
     }

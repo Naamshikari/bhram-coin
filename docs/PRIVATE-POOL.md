@@ -13,6 +13,12 @@ Money goes into the pool in the open, moves inside it without anyone seeing send
 | who receives | hidden | hidden | public |
 | fee, time, that a pool transaction happened | public | public | public |
 
+**To a module (36)**: as an unshield, but the money goes to another module of the ledger, with up to 1,024 bytes that say what for and, behind the pool's proof, a proof of that module's own. Amount and purpose are public, the payer is hidden. If the module refuses, nothing has happened. Self-naming notes are armed this way (SELFNAME.md). It costs at least 0.04 BHRAM, the second step, for two proofs.
+
+**From a module**: `receive` makes a private note for a public owner and amount (`state::deposit_public`). No transaction shows it, so the pool keeps a list of those of the current block (`state::public_deposits`), and nodes add them to what they serve to wallets.
+
+Under the emergency lock kinds 33, 34 and 35 go on; 32 and 36 stop.
+
 Still visible: how much is in the pool, which past root a payment used (roughly when the wallet last synced), and the sending computer's network address unless the app routes it (Tor, stem, Nym). Taking out the amount that was just put in links the two for anyone who looks. Few users means a small crowd to hide in; no proof changes that.
 
 ## How it works
@@ -49,7 +55,7 @@ Keys made just now use `PoolWallet::for_new_keys` or `starting_at`, which have n
 
 ## What every wallet does alike
 
-A payment shows its fee, its end and the root it was made from. If wallets chose these themselves, they would tell wallets, programs and moments apart. So (version 4):
+A payment shows its fee, its end and the root it was made from. If wallets chose these themselves, they would tell wallets, programs and moments apart. So (from version 4 on):
 
 1. **Root.** The first block of each minute makes the tree before it the *anchor* (`state::ANCHOR_MS`), and no other root is accepted. All payments made in one minute show the same root. `PoolWallet::settle` compares the wallet with the chain's record and takes its anchor.
 2. **End.** `Terms::at` sets the next full hour of block time plus 22 hours; the pool refuses an end that is not on a full hour. A restored wallet uses the same rule.

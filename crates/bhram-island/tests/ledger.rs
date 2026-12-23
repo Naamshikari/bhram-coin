@@ -73,7 +73,8 @@ fn a_certificate_beats_an_earlier_bonded_claim() {
     assert_eq!(w.balance(&shop(30)), V);
     w.wait(2 * MIN);
     assert_eq!(w.balance(&shop(31)), V, "out of the bond");
-    // Bond 5: one part paid the shop, four are the penalty.
+    // Bond 5: one part paid the shop, one is the penalty, three nobody
+    // asked for.
     assert_eq!(w.host.insurance + w.host.burned, 4 * V);
     assert!(w.lock(&a, bhr(1), false, DAY).is_err(), "flagged for good");
 }
@@ -119,8 +120,8 @@ fn copies_share_the_bond_within_its_limit() {
     }
     w.wait(5 * DAY);
     for i in 0..6 {
-        // Value and one part of the bond among six.
-        assert_eq!(w.balance(&shop(30 + i)), 2 * V / 6);
+        // Five would be whole; with six each gets half.
+        assert_eq!(w.balance(&shop(30 + i)), V / 2);
     }
 }
 
@@ -148,13 +149,13 @@ fn a_cheating_keeper_is_slashed_and_nobody_else_can_be() {
     let p = Call::KeeperProof(Box::new(KeeperProof::new(k3, v2, v1).unwrap()));
     w.run(&[], &p).unwrap();
     assert!(w.run(&[], &p).is_err(), "once");
-    assert_eq!(w.host.insurance, 50 * BHR);
+    assert_eq!(w.host.insurance, 333 * BHR / 10);
     // No new notes with an empty seat, old ones live on.
     assert!(w.lock(&a, bhr(20), false, DAY).is_err());
     let c = Certificate::of(&w.votes(&l, &s1, &[0, 1, 2, 4, 5])).unwrap();
     let (_, r) = spend(&a, &l, shop(30), 1);
     w.claim(&s1, &r, Some(&c)).unwrap();
-    // Half of the bond waits for people he harmed; then it goes too.
+    // Two thirds of the bond wait for people he harmed; then they go too.
     w.wait(11 * DAY);
     assert_eq!(w.host.insurance, 100 * BHR);
 }
@@ -177,7 +178,10 @@ fn a_copy_proof_cuts_the_bond_and_cannot_be_made_up() {
     assert!(w.run(&[], &Call::CopyProof(Box::new(p))).is_err());
     let p = CopyProof::new(s2, s1).unwrap();
     w.run(&[], &Call::CopyProof(Box::new(p))).unwrap();
-    assert_eq!(w.host.insurance, 4 * V);
+    assert_eq!(
+        w.host.insurance, V,
+        "the penalty; the rest waits for the harmed"
+    );
 }
 
 /// Three bad keepers: two certificates. The ledger pays the note once,
@@ -188,10 +192,10 @@ fn three_bad_keepers_cost_shops_and_not_the_ledger() {
     let a = payer(&mut w, 20);
     let mut shops_lost = 0;
     let mut sold = 0;
-    for n in 0..10u8 {
+    for n in 0..8u8 {
         let l = w.lock(&a, bhr(25), false, DAY).unwrap();
         sold += l.value.micro();
-        if n == 9 {
+        if n == 7 {
             for (i, honest) in [[0, 1], [2, 3]].iter().enumerate() {
                 let (s, r) = spend(&a, &l, shop(100 + i as u64), i as u8);
                 let seats = [&honest[..], &[4, 5, 6]].concat();
@@ -201,8 +205,8 @@ fn three_bad_keepers_cost_shops_and_not_the_ledger() {
             shops_lost = 50 * BHR - w.balance(&shop(100)) - w.balance(&shop(101));
         }
     }
-    assert!(sold <= 300 * BHR);
-    assert_eq!(shops_lost, 0, "one copy is covered by three half bonds");
+    assert!(sold <= 200 * BHR);
+    assert_eq!(shops_lost, 0, "one copy is covered by three bonds");
     for i in [4, 5, 6] {
         let r: KeeperRec = read(&w.host, &keeper_key(&w.keepers[i].id()))
             .unwrap()
@@ -301,10 +305,10 @@ fn limits() {
     assert!(w.lock(&a, amt(999_999), false, DAY).is_err());
     assert!(w.lock(&a, bhr(1), false, 8 * DAY).is_err());
     assert!(w.lock(&a, bhr(1), true, DAY).is_err(), "seven days first");
-    for _ in 0..12 {
+    for _ in 0..8 {
         w.lock(&a, bhr(25), false, DAY).unwrap();
     }
-    assert!(w.lock(&a, bhr(1), false, DAY).is_err(), "cap is 300");
+    assert!(w.lock(&a, bhr(1), false, DAY).is_err(), "cap is 200");
     w.wait(4 * DAY);
     w.lock(&a, bhr(25), false, DAY).unwrap();
     let open = |bond, cap, fee_ppm| Call::Open {
@@ -315,9 +319,9 @@ fn limits() {
         fee_ppm,
     };
     assert!(w.run(&[], &open(99, 100, 0)).is_err());
-    assert!(w.run(&[], &open(100, 301, 0)).is_err());
-    assert!(w.run(&[], &open(100, 300, 5_001)).is_err());
-    w.run(&[], &open(100, 300, 5_000)).unwrap();
+    assert!(w.run(&[], &open(100, 201, 0)).is_err());
+    assert!(w.run(&[], &open(100, 200, 5_001)).is_err());
+    w.run(&[], &open(100, 200, 5_000)).unwrap();
 }
 
 /// More due notes than one block may close: the rest stays open and

@@ -1027,9 +1027,9 @@ fn island(d: &Dev) -> (Vec<W>, Id) {
     let mut k: Vec<W> = (0..7).map(|_| wallet(d).0).collect();
     let keepers: Vec<String> = k.iter_mut().map(|w| block_on(w.island_keeper_key(false)).unwrap()).collect();
     for w in &mut k { for _ in 0..2 { act(w, d, Action::Faucet { amount: 100 * B }); } }
-    let few = Action::IslandOpen { keepers: keepers[..6].to_vec(), bond: 100 * B, cap: 300 * B, fee_ppm: 1_000 };
+    let few = Action::IslandOpen { keepers: keepers[..6].to_vec(), bond: 100 * B, cap: 200 * B, fee_ppm: 1_000 };
     assert!(block_on(k[0].prepare(few)).is_err());
-    act(&mut k[0], d, Action::IslandOpen { keepers, bond: 100 * B, cap: 300 * B, fee_ppm: 1_000 });
+    act(&mut k[0], d, Action::IslandOpen { keepers, bond: 100 * B, cap: 200 * B, fee_ppm: 1_000 });
     let id = block_on(k[0].islands()).unwrap()[0];
     for n in 0..7u8 {
         assert!(!block_on(k[0].island(id)).unwrap().open);

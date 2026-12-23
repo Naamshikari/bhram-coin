@@ -29,6 +29,8 @@ bhram-offline = { path = "../bhram-offline" }
 bhram-private = { path = "../bhram-private", features = ["ledger"] }
 bhram-programs = { path = "../bhram-programs" }
 bhram-net = { path = "../bhram-net" }
+# Offline notes whose copy names its maker.
+bhram-selfname = { path = "../bhram-selfname" }
 bhram-rpc = { path = "../bhram-rpc" }
 bhram-store = { path = "../bhram-store" }
 chacha20poly1305 = "0.10"

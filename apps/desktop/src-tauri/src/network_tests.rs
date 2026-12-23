@@ -332,7 +332,7 @@ fn an_island() {
     }
     let keys: Vec<String> = keepers.iter_mut().map(|k| k.island_key(false).unwrap()).collect();
     assert_eq!(keepers[3].island_key(false).unwrap(), keys[3], "the same one again");
-    let id = act(&mut keepers[0], ISLAND(IslandAct::Open { keepers: keys.join("\n"), bond: "100".into(), cap: "300".into(), fee: "0.1".into() }));
+    let id = act(&mut keepers[0], ISLAND(IslandAct::Open { keepers: keys.join("\n"), bond: "100".into(), cap: "200".into(), fee: "0.1".into() }));
     settle(&mut a, &mut keepers[..1], "the island", &[id]);
     let island = view(&keepers[0]).island.unwrap().islands[0].id.clone();
     let ids: Vec<String> = keepers.iter_mut().enumerate()

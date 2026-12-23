@@ -25,6 +25,7 @@ fn setup() -> Setup {
             roster: 1,
             owner: payer.id(),
             spend_key: payer.id(),
+            seal: seal_of(&OPENING),
             value: bhr(10),
             bond: bhr(50),
             locked_ms: T0,
@@ -178,12 +179,18 @@ fn an_honest_wallet_signs_once_even_after_a_restore() {
     let mut p = Purse::create(G, &mut d).unwrap();
     let old = d.bytes.clone();
     let (c1, c2) = (Hash32([1; 32]), Hash32([2; 32]));
-    let first = p.pay(&s.payer, &s.lock, c1, &mut d).unwrap();
-    assert_eq!(p.pay(&s.payer, &s.lock, c1, &mut d).unwrap(), first);
-    assert!(p.pay(&s.payer, &s.lock, c2, &mut d).is_err());
+    let first = p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap();
+    assert_eq!(
+        p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(),
+        first
+    );
+    assert!(p.pay(&s.payer, &s.lock, c2, OPENING, &mut d).is_err());
     let (mut p, _) = Purse::open(G, &d.bytes, d.mark).unwrap();
-    assert!(p.pay(&s.payer, &s.lock, c2, &mut d).is_err());
-    assert_eq!(p.pay(&s.payer, &s.lock, c1, &mut d).unwrap(), first);
+    assert!(p.pay(&s.payer, &s.lock, c2, OPENING, &mut d).is_err());
+    assert_eq!(
+        p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(),
+        first
+    );
     assert!(Purse::open(G, &old, d.mark).is_err());
     assert!(Purse::open(G, &[], d.mark).is_err());
 }
@@ -199,7 +206,7 @@ fn a_till_says_final_only_with_five_and_bonded_only_in_time() {
     let spend_for = |t: &Till| {
         let mut d = Disk::default();
         let mut p = Purse::create(G, &mut d).unwrap();
-        p.pay(&s.payer, &s.lock, t.request().challenge(), &mut d)
+        p.pay(&s.payer, &s.lock, t.request().challenge(), OPENING, &mut d)
             .unwrap()
     };
     let (mut a, mut b) = (till(1), till(2));

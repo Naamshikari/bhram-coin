@@ -12,7 +12,7 @@ use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
 use std::result::Result;
 use bhram_ledger::{Ledger, Parent, PayoutReason, Receipt, ValidatorSet};
-use bhram_private::module::is_disagreement;
+use crate::modules::is_disagreement;
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
 use std::io::{self, Write};

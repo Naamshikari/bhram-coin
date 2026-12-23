@@ -19,6 +19,8 @@ use bhram_ledger::Ledger;
 use chain::*;
 use std::sync::Arc;
 
+const OPENING: Hash32 = Hash32([9; 32]);
+
 #[derive(Default)]
 struct Ram(Vec<u8>, u64);
 impl Persist for Ram {
@@ -87,7 +89,7 @@ fn ready(spend_ms: u64, lock_at: Option<u64>) -> Ready {
         salt: Hash32::ZERO,
         seats: std::array::from_fn(|i| keepers[i].commit()),
         bond: bhram(10),
-        cap: bhram(30),
+        cap: bhram(20),
         fee_ppm: 1_000,
     };
     let island = island_id(&g, &open.body());
@@ -129,6 +131,7 @@ fn ready(spend_ms: u64, lock_at: Option<u64>) -> Ready {
         island,
         roster: 1,
         spend_key: payer.commit(),
+        seal: seal_of(&OPENING),
         value,
         fallback: false,
         spend_ms,
@@ -206,7 +209,13 @@ fn from_lock_to_certificate_on_a_real_chain() {
     let mut purse = Purse::create(g, &mut disk).unwrap();
     let now = lock.locked_ms + 1_000;
     let s = purse
-        .pay(payer.as_ref(), &lock, till.request().challenge(), &mut disk)
+        .pay(
+            payer.as_ref(),
+            &lock,
+            till.request().challenge(),
+            OPENING,
+            &mut disk,
+        )
         .unwrap();
     till.receive(&Real, &lock, &roster, s.clone(), now).unwrap();
     for i in [6usize, 1, 2, 5, 3] {
@@ -263,10 +272,11 @@ fn from_lock_to_certificate_on_a_real_chain() {
     c.ledger.audit().unwrap();
 }
 
-/// Under the emergency lock no signature of a payer or a keeper counts, so
-/// nobody can claim; at t2 the note goes back to the wallet that locked it.
+/// Under the emergency lock no signature of a payer or a keeper counts. The
+/// payee shows the secret the payer gave him, without signature or fee, and
+/// has the note at t2. Before 22 Dec 2026 it went back to the payer.
 #[test]
-fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
+fn the_emergency_lock_does_not_give_a_paid_note_back() {
     const HOUR: u64 = 3_600_000;
     let at = T0 + 26 * HOUR;
     let Ready { mut c, payer, .. } = ready(HOUR, Some(at));
@@ -278,7 +288,9 @@ fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
     let mut disk = Ram::default();
     let mut purse = Purse::create(g, &mut disk).unwrap();
     let c1 = shop.request().challenge();
-    let paid = purse.pay(payer.as_ref(), &lock, c1, &mut disk).unwrap();
+    let paid = purse
+        .pay(payer.as_ref(), &lock, c1, OPENING, &mut disk)
+        .unwrap();
     let claim = Call::Claim {
         spend: Box::new(paid),
         request: *shop.request(),
@@ -297,11 +309,22 @@ fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
     assert!(c.ledger.locked());
     let tx = call(&c, &payer, &claim, 0, &[]);
     assert!(c.why(&tx).to_string().contains("only backup keys"));
+    let bare = |c: &Chain, x: &Call| {
+        let (kind, body) = (x.kind(), x.body());
+        c.signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
+    };
+    // Who does not know the secret cannot use a forged signature.
+    let mut guess = claim.clone();
+    if let Call::Claim { spend, .. } = &mut guess {
+        spend.opening = Hash32([8; 32]);
+    }
+    assert!(c.why(&bare(&c, &guess)).to_string().contains("secret"));
+    let show = bare(&c, &claim);
+    c.block(MIN_BLOCK_MS, std::slice::from_ref(&show));
+    assert!(c.why(&show).to_string().contains("known"));
     go(&mut c, lock.claim_until_ms + HALT_MS);
-    assert_eq!(c.balance(&key(3, 9)), 0);
-    assert_eq!(
-        c.balance(&payer),
-        before + bhram(VALUE).micro() * 1_001 / 1_000
-    );
+    assert_eq!(c.balance(&key(3, 9)), bhram(VALUE).micro());
+    // Only the keepers' fee, which nobody earned.
+    assert_eq!(c.balance(&payer), before + bhram(VALUE).micro() / 1_000);
     c.ledger.audit().unwrap();
 }

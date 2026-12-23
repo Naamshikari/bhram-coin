@@ -7,10 +7,23 @@ pub const NETWORK: &str = "bhram-testnet-4";
 
 /// K_x = BLAKE3 derive_key(context = "BHRAM2 bhram-testnet-4 private pool v1 x", empty input).
 pub fn key(x: &str) -> [u8; 32] {
-    let mut ctx = String::from("BHRAM2 ");
-    ctx.push_str(NETWORK);
-    ctx.push_str(" private pool v1 ");
-    ctx.push_str(x);
+    derived("v1", x)
+}
+
+/// The keys of section 12: the same with "v2" (x = tag, tap).
+pub fn key2(x: &str) -> [u8; 32] {
+    derived("v2", x)
+}
+
+/// The keys of the self-naming note (SELFNAME-SPEC 1): x = leaf, chain,
+/// bond, node, tag.
+pub fn selfname_key(x: &str) -> [u8; 32] {
+    let ctx = ["BHRAM2 ", NETWORK, " selfname v1 ", x].concat();
+    blake3::derive_key(&ctx, &[])
+}
+
+fn derived(version: &str, x: &str) -> [u8; 32] {
+    let ctx = ["BHRAM2 ", NETWORK, " private pool ", version, " ", x].concat();
     blake3::derive_key(&ctx, &[])
 }
 

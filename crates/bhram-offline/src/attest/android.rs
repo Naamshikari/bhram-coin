@@ -54,6 +54,8 @@ pub struct Authorizations {
     pub curve: Option<u64>,
     pub origin: Option<u64>,
     pub os_patch: Option<u64>,
+    /// How often the key can ever be used.
+    pub uses: Option<u64>,
     /// bootloader locked, boot state
     pub boot: Option<(bool, u32)>,
     pub application: Option<Vec<u8>>,
@@ -92,6 +94,7 @@ fn authorizations(a: AnyRef<'_>) -> Der<Authorizations> {
                 }
             }
             2 => out.algorithm = Some(small(inner()?)?),
+            405 => out.uses = Some(small(inner()?)?),
             10 => out.curve = Some(small(inner()?)?),
             702 => out.origin = Some(small(inner()?)?),
             706 => out.os_patch = Some(small(inner()?)?),
@@ -189,13 +192,41 @@ impl AndroidApp {
         now_ms: u64,
         roots: &[[u8; 32]],
     ) -> Result<ChipKey> {
+        let (leaf, _) = self.attested(chain, challenge, now_ms, roots)?;
+        ChipKey::from_sec1(leaf.key_bytes()?).ok_or(bad("the key is not P-256"))
+    }
+    /// The chip itself says that this phone can make keys which work once
+    /// (`setMaxUsageCount(1)`), and that no copy of the disk brings one
+    /// back: the limit is in the hardware's list. The software's list would
+    /// only repeat what the system wrote on the disk.
+    pub fn check_one_use(
+        &self,
+        chain: &[Vec<u8>],
+        challenge: &[u8; 32],
+        now_ms: u64,
+        roots: &[[u8; 32]],
+    ) -> Result<()> {
+        let (_, d) = self.attested(chain, challenge, now_ms, roots)?;
+        if d.hardware.uses == Some(1) {
+            Ok(())
+        } else {
+            Err(bad("the hardware does not limit how often a key is used"))
+        }
+    }
+    fn attested(
+        &self,
+        chain: &[Vec<u8>],
+        challenge: &[u8; 32],
+        now_ms: u64,
+        roots: &[[u8; 32]],
+    ) -> Result<(Cert, Description)> {
         if now_ms.saturating_sub(self.revoked_as_of_ms) > STATUS_MS {
             return Err(bad("the revocation list is too old"));
         }
         if chain.len() < 2 || chain.len() > super::MAX_CERTS {
             return Err(bad("certificate chain refused"));
         }
-        let certs = chain
+        let mut certs = chain
             .iter()
             .map(|c| Cert::parse(c))
             .collect::<Result<Vec<_>>>()?;
@@ -221,7 +252,7 @@ impl AndroidApp {
         if !leaf.is_p256() {
             return Err(bad("the key is not P-256"));
         }
-        ChipKey::from_sec1(leaf.key_bytes()?).ok_or(bad("the key is not P-256"))
+        Ok((certs.swap_remove(0), d))
     }
 
     fn judge(&self, d: &Description, challenge: &[u8; 32]) -> Result<()> {

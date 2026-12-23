@@ -202,7 +202,12 @@ fn only_the_roots_of_each_minute_are_accepted_for_the_window_and_then_forgotten(
         apply(&mut store, &free(&plain(2 * n))).unwrap();
         let between = meta(&store).unwrap();
         // More blocks in the same minute make no root usable.
-        on_block(&mut store, between.since_height + 1, between.minute * ANCHOR_MS + 59_999).unwrap();
+        on_block(
+            &mut store,
+            between.since_height + 1,
+            between.minute * ANCHOR_MS + 59_999,
+        )
+        .unwrap();
         assert!(!knows_root(&store, 0, &between.frontier.root));
         apply(&mut store, &free(&plain(2 * n + 1))).unwrap();
         next_minute(&mut store);
@@ -512,7 +517,9 @@ fn a_wallet_full_of_dust_still_chooses_and_loads() {
                 .filter(|v| *v >= need)
                 .min();
             let got = one.choose(amount(need), &skip);
-            let sum = got.as_ref().map(|n| n.iter().map(|n| n.secret.value).sum::<u64>());
+            let sum = got
+                .as_ref()
+                .map(|n| n.iter().map(|n| n.secret.value).sum::<u64>());
             assert_eq!(sum, single.or(pair), "{need}");
             skip.extend(got.iter().flatten().map(|n| n.nullifier));
         }
@@ -520,7 +527,10 @@ fn a_wallet_full_of_dust_still_chooses_and_loads() {
     let many = one.with_dust(200_000);
     let start = std::time::Instant::now();
     assert!(many.choose(amount(1_000), &Default::default()).is_none());
-    assert_eq!(many.choose(amount(119), &Default::default()).unwrap().len(), 2);
+    assert_eq!(
+        many.choose(amount(119), &Default::default()).unwrap().len(),
+        2
+    );
     let took = start.elapsed();
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }

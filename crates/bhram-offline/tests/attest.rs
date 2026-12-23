@@ -2,11 +2,14 @@
 //! somebody else's app, published with the npm package node-app-attest
 //! (MIT). The Android cases: one published chain under Google's software
 //! root (webauthn-rs test data), which must be refused, and made-up
-//! chains (see data/make-android-test-chains.py).
+//! chains (see data/make-android-test-chains.py). The TPM cases: three real
+//! Windows computers (test data of py_webauthn, BSD), the vector of the
+//! WebAuthn standard, and statements of an emulated TPM about NV indexes
+//! (data/make-tpm-test-data.py).
 use bhram_core::hash::from_hex;
 use bhram_core::{Decode, Encode};
 use bhram_offline::attest::{
-    android, android::AndroidApp, apple::AppleApp, x509, Attestor, ChipSettings, Evidence, Subject,
+    android, android::AndroidApp, apple::AppleApp, tpm, tpm::TpmEvidence, tpm::TpmMakers, x509, Attestor, ChipSettings, Evidence, Subject,
 };
 use bhram_offline::testbed::SoftChip;
 use sha2::{Digest, Sha256};
@@ -134,6 +137,18 @@ fn android_rules_on_made_up_chains() {
             "{bad} fails for its own reason"
         );
     }
+    // A key that works once, and the hardware says so.
+    let once = |name: &str, challenge: u8| {
+        let chain = [get(name), get("mid"), get("root")];
+        app().check_one_use(&chain, &[challenge; 32], NOW, &roots)
+    };
+    once("one-use", 0x11).unwrap();
+    assert!(once("one-use", 0x12).is_err());
+    for no in ["good", "two-uses", "one-use-in-software"] {
+        let e = once(no, 0x11).unwrap_err().to_string();
+        assert!(e.contains("does not limit"), "{no}: {e}");
+    }
+    assert!(once("unlocked", 0x11).is_err());
     // Chain tricks.
     for chain in [
         &["by-notca", "notca", "root"][..],
@@ -287,4 +302,171 @@ fn chip_settings_switch_each_family_and_bind_the_genesis() {
         .unwrap_err()
         .to_string()
         .contains("unknown root"));
+}
+
+fn table(text: &str, name: &str) -> Vec<u8> {
+    let row = text
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+    from_hex(row.unwrap(), 9999).unwrap()
+}
+fn pinned(cert: &[u8]) -> [u8; 32] {
+    x509::pin(&x509::Cert::parse(cert).unwrap().spki().unwrap())
+}
+const TPM: &str = include_str!("data/tpm-emulated.txt");
+fn makers() -> TpmMakers {
+    TpmMakers {
+        roots: BTreeSet::from([pinned(&table(TPM, "root"))]),
+        makers: BTreeSet::from([*b"INTC", *b"AMD\0"]),
+    }
+}
+fn statement(row: &str, ak: &str) -> TpmEvidence {
+    let part = |p: &str| table(TPM, &format!("{row}.{p}"));
+    TpmEvidence {
+        chain: vec![table(TPM, ak), table(TPM, "root")],
+        index: part("index"),
+        attest: part("attest"),
+        signature: part("signature"),
+    }
+}
+
+#[test]
+fn a_tpm_vouches_for_an_index_that_lasts_and_nothing_else() {
+    let (asked, m) = ([0x11; 32], makers());
+    let why = |e: &TpmEvidence| m.check(e, &asked, NOW).unwrap_err().to_string();
+    let good = statement("good", "ak-rsa");
+    m.check(&good, &asked, NOW).unwrap();
+    m.check(&statement("good-ecc", "ak-ecc"), &asked, NOW)
+        .unwrap();
+    // Indexes that forget, count, or are too short.
+    for row in ["orderly", "stclear", "short", "counter"] {
+        let e = why(&statement(row, "ak-rsa"));
+        assert!(e.contains("cannot guard"), "{row}: {e}");
+    }
+    let e = why(&statement("other-challenge", "ak-rsa"));
+    assert!(e.contains("something else"), "{e}");
+    // A forgetful index shown with the description of a good one.
+    let mut swapped = statement("orderly", "ak-rsa");
+    swapped.index = good.index.clone();
+    assert!(why(&swapped).contains("another index"));
+    // A virtual machine's TPM, a certificate for another purpose, a key of
+    // another chip, an unknown root.
+    assert!(why(&statement("good", "ak-virtual")).contains("no TPM of a maker"));
+    assert!(why(&statement("good", "ak-no-use")).contains("not the certificate"));
+    assert!(why(&statement("good", "ak-ecc")).contains("not signed by its key"));
+    assert!(why(&statement("good-ecc", "ak-rsa")).contains("unknown signature"));
+    let other = TpmMakers {
+        roots: BTreeSet::from([[1; 32]]),
+        ..makers()
+    };
+    assert!(other.check(&good, &asked, NOW).is_err());
+    let nobody = TpmMakers {
+        makers: BTreeSet::new(),
+        ..makers()
+    };
+    assert!(nobody.check(&good, &asked, NOW).is_err());
+    // Every byte counts, and none makes it panic.
+    for part in 0..3 {
+        let changed = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut e = good.clone();
+            f(match part {
+                0 => &mut e.index,
+                1 => &mut e.attest,
+                _ => &mut e.signature,
+            });
+            m.check(&e, &asked, NOW)
+        };
+        let len = [&good.index, &good.attest, &good.signature][part].len();
+        for n in 0..len {
+            assert!(changed(&|v| v[n] ^= 1).is_err(), "part {part} byte {n}");
+            assert!(changed(&|v| v.truncate(n)).is_err());
+        }
+        assert!(changed(&|v| v.push(0)).is_err());
+    }
+    let all = [&good, &statement("good-ecc", "ak-ecc")];
+    for e in all {
+        assert_eq!(&TpmEvidence::from_bytes(&e.to_bytes()).unwrap(), e);
+    }
+    assert_eq!(TpmMakers::from_bytes(&m.to_bytes()).unwrap(), m);
+}
+
+/// Real chips: their certificates and statements are understood. Windows
+/// Hello signs over SHA-1, and about a key, not an index, so none of them
+/// would do for a bond.
+#[test]
+fn real_windows_computers_are_understood() {
+    let then = 1_640_000_000_000; // December 2021
+    let rows: Vec<Vec<Vec<u8>>> = include_str!("data/tpm-windows.txt")
+        .lines()
+        .map(|l| l.split(' ').map(|h| from_hex(h, 9999).unwrap()).collect())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    for (row, maker) in rows.iter().zip([b"INTC", b"NTC\0", b"STM "]) {
+        let chain = row[..2].to_vec();
+        // The files end at Microsoft's intermediate; its root is not there.
+        let m = TpmMakers {
+            roots: BTreeSet::from([pinned(&chain[1])]),
+            makers: BTreeSet::from([*maker]),
+        };
+        let ak = m.attestation_key(&chain, then).unwrap();
+        let other = TpmMakers {
+            makers: BTreeSet::from([*b"MSFT"]),
+            ..m
+        };
+        assert!(other.attestation_key(&chain, then).is_err());
+        let a = tpm::Attest::parse(&row[2]).unwrap();
+        assert_eq!(a.kind, 0x8017, "about a key");
+        assert_eq!(a.extra.len(), 20, "a SHA-1 hash");
+        // 0x0014 RSASSA, 0x0004 SHA-1, length, signature.
+        let sig = [&[0, 0x14, 0, 4, 1, 0], row[3].as_slice()].concat();
+        let e = tpm::said_by(&ak, &row[2], &sig).unwrap_err().to_string();
+        assert!(e.contains("SHA-256"), "{e}");
+    }
+}
+
+#[test]
+fn the_vectors_of_the_webauthn_standard() {
+    let w3c = include_str!("data/w3c-vectors.txt");
+    let get = |n: &str| table(w3c, n);
+    let root = x509::Cert::parse(&get("root")).unwrap();
+    let pin = pinned(&get("root"));
+    // What both formats sign or name: the hash of what the browser saw.
+    let seen = |who: &str| -> [u8; 32] { Sha256::digest(get(&format!("{who}-client"))).into() };
+
+    // TPM: a statement about a key, signed by a P-256 key over SHA-256.
+    let ak = x509::Cert::parse(&get("tpm-cert")).unwrap();
+    let info = get("tpm-info");
+    let der = p256::ecdsa::Signature::from_der(&get("tpm-sig")).unwrap();
+    let (x, y) = der.split_bytes();
+    let sig = [&[0, 0x18, 0, 0x0b, 0, 32], &x[..], &[0, 32], &y[..]].concat();
+    let a = tpm::said_by(&ak, &info, &sig).unwrap();
+    let extra: [u8; 32] = Sha256::new()
+        .chain_update(get("tpm-auth"))
+        .chain_update(seen("tpm"))
+        .finalize()
+        .into();
+    assert_eq!((a.kind, a.extra), (0x8017, &extra[..]));
+    let m = TpmMakers {
+        roots: BTreeSet::from([pin]),
+        makers: BTreeSet::from([[0, 0, 0, 0]]),
+    };
+    let e = TpmEvidence {
+        chain: vec![get("tpm-cert"), get("root")],
+        index: vec![],
+        attest: info,
+        signature: sig,
+    };
+    let e = m.check(&e, &extra, NOW).unwrap_err().to_string();
+    println!("{e}");
+    assert!(e.contains("not about an NV index"), "{e}");
+
+    // Android: the description of a key.
+    let leaf = x509::Cert::parse(&get("android-cert")).unwrap();
+    x509::check_path(&[leaf, root], &[pin], NOW).unwrap();
+    let leaf = x509::Cert::parse(&get("android-cert")).unwrap();
+    let ext = leaf.extension("1.3.6.1.4.1.11129.2.1.17").unwrap();
+    let says = android::describe(ext.as_bytes()).unwrap();
+    println!("{says:?}");
+    assert_eq!(says.challenge, seen("android"));
+    assert_eq!(says.hardware.uses, None);
 }

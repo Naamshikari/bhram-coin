@@ -721,6 +721,7 @@ dependencies = [
  "bhram-programs",
  "bhram-random",
  "bhram-rpc",
+ "bhram-selfname",
  "bhram-store",
  "chacha20poly1305 0.10.1",
  "clap",
@@ -772,6 +773,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-slip",
  "bhram-verify2",
  "blake3",
  "chacha20poly1305 0.11.0",
@@ -862,12 +864,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-selfname"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+ "bhram-offline",
+ "bhram-private",
+ "bhram-verify2",
+ "blake3",
+ "p3-air",
+ "p3-baby-bear",
+ "p3-blake3",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-matrix",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "postcard",
+ "proptest",
+ "rand_chacha 0.10.0",
+ "rand_core 0.10.1",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "bhram-sim"
 version = "0.2.0"
 dependencies = [
  "bhram-consensus",
  "bhram-core",
  "bhram-ledger",
+]
+
+[[package]]
+name = "bhram-slip"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
+ "blake3",
+ "proptest",
+ "zeroize",
 ]
 
 [[package]]
@@ -4789,9 +4833,9 @@ dependencies = [
 
 [[package]]
 name = "rtoolbox"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+checksum = "7166875aabc88ac462caab8975ae8ff94c01b918f155865ff1f86a654333a7b3"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -6147,9 +6191,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "js-sys",
  "serde_core",
