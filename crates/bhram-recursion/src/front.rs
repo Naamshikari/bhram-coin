@@ -111,12 +111,9 @@ fn public_terms(m: u32, n: usize, mu: F) -> Vec<Term> {
     out
 }
 
-pub fn prove(c: &Circuit, shape: &Shape, z: Vec<K>, t: &mut Transcript, seed: &[u8; 32]) -> Proof {
-    assert!(c.satisfied(&z) && shape.log_len == c.log_len);
-    let publics: Vec<K> = z[..=c.public].to_vec();
-    let com = pcs::commit_table(shape, z.clone(), seed);
-    let root = com.root;
-    t.absorb(b'R', &root);
+/// The zero check of the product constraints, after the root: returns the rounds, the opened (a', b', c')
+/// and the point rho (bit order). Absorbs the opened values.
+pub(crate) fn zero_prove(c: &Circuit, z: &[K], t: &mut Transcript) -> (Vec<[F; 3]>, [F; 3], Vec<F>) {
     let tau = challenges(t, c.log_constraints);
     let [a, b, cc] = c.sides(&z);
     let up = |v: Vec<K>| -> Vec<F> { v.into_iter().map(F::from_k).collect() };
@@ -156,6 +153,49 @@ pub fn prove(c: &Circuit, shape: &Shape, z: Vec<K>, t: &mut Transcript, seed: &[
     let opened = [a[0], b[0], cc[0]];
     debug_assert_eq!(claim, e[0] * (a[0] * b[0] + cc[0]));
     absorb(t, b'o', &opened);
+    (zero, opened, rho)
+}
+
+/// The verifier's side of [`zero_prove`]: the point rho, or a refusal.
+pub(crate) fn zero_verify(c: &Circuit, t: &mut Transcript, zero: &[[F; 3]], opened: &[F; 3]) -> Result<Vec<F>, Refused> {
+    if zero.len() != c.log_constraints as usize {
+        return Err(Refused::Shape);
+    }
+    let tau = challenges(t, c.log_constraints);
+    let mut claim = F::ZERO;
+    let mut rho = vec![];
+    for &r in zero {
+        absorb(t, b'z', &r);
+        let th = t.challenge_f();
+        claim = cubic(claim, r, th);
+        rho.push(th);
+    }
+    rho.reverse();
+    let [a, b, cc] = *opened;
+    if claim != Term::eq(&tau).at(&rho) * (a * b + cc) {
+        return Err(Refused::ZeroCheck);
+    }
+    absorb(t, b'o', opened);
+    Ok(rho)
+}
+
+pub(crate) fn gamma_parts(c: &Circuit, rho: &[F], alpha: F) -> Vec<F> {
+    c.gamma(rho, alpha)
+}
+pub(crate) fn gamma_at(c: &Circuit, rho: &[F], alpha: F, pt: &[F]) -> F {
+    c.gamma_at(rho, alpha, pt)
+}
+pub(crate) fn public_terms_of(m: u32, n: usize, mu: F) -> Vec<Term> {
+    public_terms(m, n, mu)
+}
+
+pub fn prove(c: &Circuit, shape: &Shape, z: Vec<K>, t: &mut Transcript, seed: &[u8; 32]) -> Proof {
+    assert!(c.satisfied(&z) && shape.log_len == c.log_len);
+    let publics: Vec<K> = z[..=c.public].to_vec();
+    let com = pcs::commit_table(shape, z.clone(), seed);
+    let root = com.root;
+    t.absorb(b'R', &root);
+    let (zero, opened, rho) = zero_prove(c, &z, t);
     let alpha = t.challenge_f();
     let mu = t.challenge_f();
     let gamma = c.gamma(&rho, alpha);
@@ -179,25 +219,12 @@ pub enum Refused {
 
 /// `publics` are the words 1..=public (word 0 is 1).
 pub fn verify(c: &Circuit, shape: &Shape, publics: &[K], t: &mut Transcript, p: &Proof) -> Result<(), Refused> {
-    if shape.log_len != c.log_len || publics.len() != c.public || p.zero.len() != c.log_constraints as usize {
+    if shape.log_len != c.log_len || publics.len() != c.public {
         return Err(Refused::Shape);
     }
     t.absorb(b'R', &p.root);
-    let tau = challenges(t, c.log_constraints);
-    let mut claim = F::ZERO;
-    let mut rho = vec![];
-    for &r in &p.zero {
-        absorb(t, b'z', &r);
-        let th = t.challenge_f();
-        claim = cubic(claim, r, th);
-        rho.push(th);
-    }
-    rho.reverse();
+    let rho = zero_verify(c, t, &p.zero, &p.opened)?;
     let [a, b, cc] = p.opened;
-    if claim != Term::eq(&tau).at(&rho) * (a * b + cc) {
-        return Err(Refused::ZeroCheck);
-    }
-    absorb(t, b'o', &p.opened);
     let alpha = t.challenge_f();
     let mu = t.challenge_f();
     let terms = public_terms(c.log_len, c.public + 1, mu);

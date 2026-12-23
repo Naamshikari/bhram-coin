@@ -13,6 +13,7 @@
 pub mod basis;
 pub mod bits;
 pub mod block;
+pub mod circuit;
 pub mod fast;
 pub mod field;
 pub mod front;
