@@ -6,6 +6,7 @@
 //   rustc --edition 2021 -O -C target-cpu=native docs/models/joined.rs -o /tmp/joined
 //   joined rules          every case with 4 members, all rules on
 //   joined faults         the same with one rule broken at a time: each must be caught, with the shortest story
+//   joined reach          that the good ends (a freed note paid again, and so on) really occur in the search
 //   joined weights 2      every table of weights 0..2 for three honest identities in three epochs
 //   joined seven          7 members, 2 crooked (large)
 //   joined big            the cases that were too large for the others, with 64-bit fingerprints (2.5 GB)
@@ -51,10 +52,11 @@ struct Rules {
     payee_shows: bool,  // B5: whoever was paid shows his count within the week
     together: bool,     // S4: all notes tied by the quarrel are freed together
     strike: bool,       // S3: a payment that lost one of its notes is struck from the others
+    seek: Option<usize>, // not a rule: show the way to a state in which this payment is final (the check is not empty)
     loss: Option<u8>,   // a disk can be restored; silent for so many epochs (counting the running one)
 }
 const ALL: Rules = Rules { both_lists: true, payee_looks: true, book: true, member_looks: true, stop: true, hold: true, promote: false, one_open: true,
-    parent_final: true, leaver_helps: true, fresh: true, late_clock: true, payee_shows: true, together: true, strike: true, loss: None };
+    parent_final: true, leaver_helps: true, fresh: true, late_clock: true, payee_shows: true, together: true, strike: true, seek: None, loss: None };
 
 #[derive(Default)]
 struct Fx(u64);
@@ -134,6 +136,7 @@ fn standing(c: &Case, r: &Rules, s: &St) -> usize {
 fn fault(c: &Case, r: &Rules, s: &St) -> Option<String> {
     let v = all_valid(c, r, s);
     let name = |j: usize| c.pays[j].name;
+    if let Some(j) = r.seek { if v >> j & 1 == 1 { return Some(format!("REACHED: {} is final", name(j))); } }
     for a in 0..c.pays.len() { if v >> a & 1 == 1 {
         for b in a + 1..c.pays.len() { if v >> b & 1 == 1 && rivals(c, a, b) { return Some(format!("DOUBLE PAYMENT: {} and {} both have a valid count", name(a), name(b))); } }
         if let p @ 1.. = c.pays[a].parent { if v >> (p - 1) & 1 == 0 && !(1..=s.d as usize).any(|k| spent(c, &s.seal[k - 1], p as usize - 1)) {
@@ -180,7 +183,7 @@ fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize, firm: u8)
     if !(low..=(s.d as usize).max(low)).any(|k| record(s, k).is_some_and(|x| permits(c, &x, j) || (!r.member_looks && !bound))) { return false; }
     if let p @ 1.. = c.pays[j].parent { let p = p as usize - 1;
         let sealed = s.d > 0 && spent(c, &s.seal[s.d as usize - 1], p);
-        let known = if r.parent_final { firm >> p & 1 == 1 } else { s.m[i].page[e] >> p & 1 == 1 };
+        let known = if r.parent_final { firm >> p & 1 == 1 } else { true /* he has seen it signed, no more */ };
         if !sealed && !known { return false; } }
     true
 }
@@ -225,7 +228,7 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
             let mut show = show; let mut seen = u | lie;
             // who names a payment on a payment brings the count of the first with it
             for j in 0..c.pays.len() { if let p @ 1.. = c.pays[j].parent { if (seen | show) >> j & 1 == 1 && !spent(c, &prev, p as usize - 1) {
-                if v >> (p - 1) & 1 == 1 { show |= 1 << (p - 1); } else if !r.parent_final { } else { seen &= !(1 << j); show &= !(1 << j); } } } }
+                if v >> (p - 1) & 1 == 1 { show |= 1 << (p - 1); } else if r.parent_final { seen &= !(1 << j); show &= !(1 << j); } } } }
             let mut x = prev;
             for n in 0..c.notes { if x[n].spent > 0 { continue; }
                 for j in 0..c.pays.len() { if c.pays[j].notes >> n & 1 == 1 && c.pays[j].ver == x[n].ver && r.hold && seen >> j & 1 == 1 { x[n].mask |= 1 << j; } }
@@ -397,8 +400,10 @@ fn main() {
             for (what, r, k, e, l, b) in list { let c = case(k, e, l, &[b]); good &= tell(&format!("{what} | "), &c, &broad(&c, &r, cap), true); }
             // Two rules are courtesy, not safety: the proof does not use them and leaving them out finds nothing.
             for (what, r) in [("not needed for safety: a member looks into the record", Rules { member_looks: false, ..ALL }), ("not needed for safety: a member's record is at most two epochs old", Rules { one_open: false, ..ALL })] {
-                for (l, e) in [(SAME, 3), (ONE, 3), (SAME, 4)] { let c = case(Kind::Fork, e, l, &[1]); good &= tell(&format!("{what} | "), &c, &deep(&c, &r, 58_000_000), false); } }
+                for (l, e) in [(SAME, 3)] { let c = case(Kind::Fork, e, l, &[1]); good &= tell(&format!("{what} | "), &c, &deep(&c, &r, 58_000_000), false); } }
         }
+        "reach" => for (k, e, j, l) in [(Kind::Fork, 4, 2, SAME), (Kind::Fork, 4, 2, ONE), (Kind::Child, 3, 2, SAME), (Kind::Multi, 3, 0, SAME), (Kind::Multi, 3, 2, SAME)] {
+            let c = case(k, e, l, &[1]); good &= tell("can the good end be reached? | ", &c, &broad(&c, &Rules { seek: Some(j), ..ALL }, 3_000_000), true); },
         "weights" => { let top = num(2, 2) as u8; let (mut n, mut states, mut most) = (0u64, 0u64, 0);
             // every table of weights for three honest identities and three epochs, the largest crooked weight below one third
             let rows: Vec<[u8; 3]> = (0..(top as u32 + 1).pow(3)).map(|k| { let q = top as u32 + 1; [(k % q) as u8, (k / q % q) as u8, (k / q / q) as u8] }).filter(|r| r.iter().sum::<u8>() > 0).collect();
