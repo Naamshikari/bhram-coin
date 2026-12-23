@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SECRETS, withoutSecrets } from "./overlay.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flows = readdirSync(`${root}/.github/workflows`).map((f) => ({ f, text: readFileSync(`${root}/.github/workflows/${f}`, "utf8") }));
@@ -32,33 +31,6 @@ test("no workflow runs code of strangers with rights, or keeps the token", () =>
     const outs = text.match(/uses: actions\/checkout@/g)?.length ?? 0;
     assert.equal(text.match(/persist-credentials: false/g)?.length ?? 0, outs, f);
   }
-});
-
-test("secrets exist for version tags only and inside one step", () => {
-  const all = lines.filter(({ l }) => /\bsecrets[.[]/.test(l));
-  assert.ok(all.length >= 9);
-  const flow = flows.find(({ f }) => f === "desktop.yml")!.text;
-  for (const { at, l } of all) {
-    assert.ok(at.startsWith("desktop.yml"), at);
-    // Ten spaces: the environment of a step. A job's has six.
-    assert.match(l, /^ {10}[A-Z_]+: \$\{\{/, at);
-    const step = flow.split(/\n(?= {6}- )/).find((s) => s.includes(l))!;
-    assert.ok(l.includes("startsWith(github.ref, 'refs/tags/v') &&") || /^ {8}if: .*&& startsWith\(github\.ref, 'refs\/tags\/v'\)$/m.test(step), at);
-    // Whatever reaches the build has to be known to the filter below.
-    const name = /secrets\.(\w+)/.exec(l)![1]!;
-    assert.ok(SECRETS.includes(name) || ["APPLE_SIGNING_IDENTITY", "APPLE_TEAM_ID"].includes(name), name);
-  }
-});
-
-test("compilers, package scripts and fetched tools never see a key", () => {
-  const env = Object.fromEntries([...SECRETS, "PATH"].map((k) => [k, "x"]));
-  assert.deepEqual(withoutSecrets(env), { PATH: "x" });
-  const build = readFileSync(`${root}/packaging/build.ts`, "utf8");
-  // Two calls get the full environment: Apple's bundler and the signer.
-  const full = build.split("\n").filter((l) => /\brun\(.*process\.env\)/.test(l)).map((l) => l.trim());
-  assert.equal(full.length, 2);
-  assert.equal(full[0], 'if (mac) run("npx", make, app, process.env);');
-  assert.match(full[1]!, /run\("npx", \["tauri", "signer", "sign", "--app-version", version, p\], app, process\.env\);$/);
 });
 
 test("every package comes from the public registry with a checksum", () => {

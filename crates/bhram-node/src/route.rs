@@ -8,6 +8,7 @@
 //!   Tor or Nym still does not go out the normal way, unless the person
 //!   said so (`open_waiting`).
 use crate::client::Client;
+use bhram_rpc::door::Key;
 use crate::config::{Config, Way};
 use crate::shared::Shared;
 use bhram_core::TxHash;
@@ -68,7 +69,7 @@ fn given(dir: &Path) -> Result<HashSet<String>, String> {
 #[derive(Default)]
 struct Line {
     /// Where `bhram-route` answers, while it runs.
-    at: Mutex<Option<SocketAddr>>,
+    at: Mutex<Option<(SocketAddr, Key)>>,
     child: Mutex<Option<Child>>,
     stop: Mutex<bool>,
     bell: Condvar,
@@ -157,18 +158,26 @@ impl Line {
     fn run(&self, program: &Path, folder: &Path) -> std::io::Result<()> {
         let mut c = Command::new(program);
         // It ends when its input closes, also if this node is killed.
-        c.args(["run", "--dir"]).arg(folder).arg("--stop-with-stdin").stdin(Stdio::piped()).stdout(Stdio::piped());
+        c.args(["run", "--dir"]).arg(folder).args(["--stop-with-stdin", "--key-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000);
         }
+        let key;
         let out = {
             let stop = lock(&self.stop);
             if *stop {
                 return Ok(());
             }
             let mut child = c.spawn()?;
+            let mut b = [0u8; 32];
+            bhram_random::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+            key = Key::new(b);
+            if let Some(i) = child.stdin.as_mut() {
+                use std::io::Write;
+                writeln!(i, "{}", key.to_line()).and_then(|()| i.flush())?;
+            }
             let out = child.stdout.take();
             *lock(&self.child) = Some(child);
             out
@@ -180,7 +189,7 @@ impl Line {
         for l in BufReader::new(out.ok_or(std::io::ErrorKind::BrokenPipe)?).lines() {
             let Ok(l) = l else { break };
             if let Ok(s) = serde_json::from_str::<Said>(&l) {
-                *lock(&self.at) = Some(s.api);
+                *lock(&self.at) = Some((s.api, key.clone()));
             }
         }
         if let Some(mut c) = lock(&self.child).take() {
@@ -222,7 +231,7 @@ impl Sender {
     }
     /// Call it now and then. Those the network knows need nothing more.
     pub fn go_on(self: &Arc<Self>, shared: &Arc<Shared>) {
-        let Some(at) = *lock(&self.line.at) else { return };
+        let Some((at, key)) = lock(&self.line.at).clone() else { return };
         let quiet: HashSet<TxHash> = shared.pool().all().iter().filter(|e| e.quiet).map(|e| e.hash).collect();
         let mut busy = lock(&self.busy);
         let mut waiting = lock(&self.waiting);
@@ -235,10 +244,10 @@ impl Sender {
                 continue;
             }
             w.tried = Some(Instant::now());
-            let (me, shared, hash, raw) = (self.clone(), shared.clone(), *hash, w.raw.clone());
+            let (me, shared, hash, raw, key) = (self.clone(), shared.clone(), *hash, w.raw.clone(), key.clone());
             let made = std::thread::Builder::new().name("private payment".into()).spawn(move || {
                 let body = format!("{{\"raw\":\"{}\"}}", hex::encode(raw));
-                match (Client { at, patience: PATIENCE }).post::<bhram_rpc::Submitted>("/v1/tx", &body) {
+                match (Client { at, patience: PATIENCE, key: Some(key) }).post::<bhram_rpc::Submitted>("/v1/tx", &body) {
                     Ok(s) if s.state == bhram_rpc::TxState::Refused => {
                         tracing::warn!(why = s.reason.unwrap_or_default(), "the other node refused a private payment");
                     }

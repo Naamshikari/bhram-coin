@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-const PW: &str = "test password";
+const PW: &str = "tulip arcade 58 mill";
 const FEE: u64 = 10;
 
 fn h(parts: &[&[u8]]) -> Id {
@@ -454,10 +454,10 @@ fn passwords_backup_flag_and_words() {
     assert_eq!(block_on(b.open(PW)).err(), Some(WalletError::TryLater { wait_seconds: 5 }));
     w.now.set(w.now.get() + 5_000);
     assert!(block_on(b.open(PW)).unwrap().backed_up, "the flag is saved");
-    block_on(b.change_password(PW, "another password")).unwrap();
+    block_on(b.change_password(PW, "copper violin 31 lane")).unwrap();
     b.lock();
     assert_eq!(block_on(b.open(PW)).err(), Some(WalletError::WrongPassword));
-    block_on(b.open("another password")).unwrap();
+    block_on(b.open("copper violin 31 lane")).unwrap();
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn password_changed_in_another_window() {
     let (mut a, files, _) = fresh(&w, &[100]);
     let mut b = device(&w, &files);
     block_on(b.open(PW)).unwrap();
-    block_on(b.change_password(PW, "another password")).unwrap();
+    block_on(b.change_password(PW, "copper violin 31 lane")).unwrap();
     let p = block_on(a.prepare(send("abob", 30))).unwrap();
     assert_eq!(block_on(a.confirm(&p.draft)).err(), Some(WalletError::ChangedElsewhere));
     assert!(w.ledger.borrow().seen.is_empty(), "not saved, so not sent");
@@ -479,13 +479,13 @@ fn backup_restores_unfinished_payments() {
     w.net.set(Net::LoseRequest);
     let p = block_on(a.prepare(Action::Send { to: "abob".into(), amount: 30, note: Some("rent".into()) })).unwrap();
     let x = block_on(a.confirm(&p.draft)).unwrap();
-    let file = block_on(a.export_backup(PW, "backup password")).unwrap();
+    let file = block_on(a.export_backup(PW, "walnut ferry 77 loft")).unwrap();
     w.net.set(Net::Good);
 
     let files: Files = Default::default();
     let mut b = device(&w, &files);
-    assert_eq!(block_on(b.import_backup(&file, "guess guess", "new password")).err(), Some(WalletError::WrongPassword));
-    let r = block_on(b.import_backup(&file, "backup password", "new password")).unwrap();
+    assert_eq!(block_on(b.import_backup(&file, "guess guess", "meadow plinth 46 oar")).err(), Some(WalletError::WrongPassword));
+    let r = block_on(b.import_backup(&file, "walnut ferry 77 loft", "meadow plinth 46 oar")).unwrap();
     assert!(r.new_on_this_device && r.recovery_secret);
     assert_eq!((r.address.as_str(), r.payments_added, r.unfinished_payments, r.history_entries), (me.as_str(), 1, 1, 2));
     w.now.set(w.now.get() + 600_000);
@@ -497,13 +497,13 @@ fn backup_restores_unfinished_payments() {
     assert_eq!((w.ledger.borrow().has("abob"), w.ledger.borrow().seen.len()), (30, 1));
 
     // The old file again: nothing is undone.
-    let r = block_on(b.import_backup(&file, "backup password", "")).unwrap();
+    let r = block_on(b.import_backup(&file, "walnut ferry 77 loft", "")).unwrap();
     assert_eq!((r.new_on_this_device, r.payments_added, r.payments_already_here, r.unfinished_payments), (false, 0, 1, 0));
     let (mut c, _, _) = fresh(&w, &[]);
-    assert!(matches!(block_on(c.import_backup(&file, "backup password", "")), Err(WalletError::NotAllowed(_))));
+    assert!(matches!(block_on(c.import_backup(&file, "walnut ferry 77 loft", "")), Err(WalletError::NotAllowed(_))));
     // A backup is not opened by mistake as the wallet.
     files.borrow_mut().insert(Slot::Wallet, file);
-    assert!(matches!(block_on(device(&w, &files).open("backup password")), Err(WalletError::BadFile(_))));
+    assert!(matches!(block_on(device(&w, &files).open("walnut ferry 77 loft")), Err(WalletError::BadFile(_))));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! proven against a certified block by the wallet; its words are its
 //! author's.
 use super::*;
-use bhram_wallet::programs::{format_units, parse_units, ActionView, AssetBalance, CallPreview, Code, CodeChange, ContractView, Named, PackageView};
+use bhram_wallet::programs::{format_units, parse_units, ActionView, AssetBalance, Code, CodeChange, ContractView, Named, PackageView};
 use bhram_wallet::savings;
 
 /// Contracts followed on the Contracts screen; the newest ones.
@@ -11,9 +11,9 @@ const SHOWN: usize = 30;
 pub const MAX_CODE: usize = 1024 * 1024;
 
 /// A vault as the wallet has proven it, for the screen.
-fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
+fn safe(v: savings::VaultView) -> SafeView {
     use savings::{Move as M, Stage as S};
-    let left = v.leaving.as_ref().map_or(0, |l| l.ready_ms.saturating_sub(now_ms));
+    let left = v.leaving.as_ref().map_or(0, |l| l.left_ms);
     SafeView {
         id: v.vault.to_string(),
         amount: Micro(v.amount),
@@ -31,6 +31,7 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             S::Closed => SafeStage::Closed,
         },
         alarm: v.alarm,
+        recovery_empty: v.recovery_empty,
         can: v.can.into_iter().map(|m| match m {
             M::PutIn => SafeMove::PutIn,
             M::Ask => SafeMove::Ask,
@@ -41,6 +42,7 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             M::Fetch => SafeMove::Fetch,
             M::Agree => SafeMove::Agree,
             M::Finish => SafeMove::Finish,
+            M::Feed => SafeMove::Feed,
         }).collect(),
         wait_ms: match v.stage {
             S::Recovery if left > savings::RECOVERY_WAIT_MS => savings::DISPUTE_WAIT_MS,
@@ -51,7 +53,7 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             amount: Micro(l.amount),
             to: l.to,
             to_me: l.to_me,
-            ready_ms: l.ready_ms,
+            ready_ms: SystemClock.now_ms().saturating_add(l.left_ms),
             over: l.left_ms == 0,
             asked_here: l.asked_here,
         }),
@@ -98,21 +100,6 @@ fn asset(a: &AssetBalance) -> AssetView {
         issuer: a.issuer.map(|i| i.to_string()),
     }
 }
-pub fn call_view(c: &CallPreview) -> CallView {
-    CallView {
-        name: c.name.clone(),
-        changes: c.changes.iter().map(|x| CallChange {
-            gives: x.gives,
-            amount: format_units(x.units, x.decimals),
-            symbol: x.symbol.clone(),
-            asset: x.asset.map(|i| i.to_string()),
-        }).collect(),
-        signs_inside: c.signs_inside,
-        promises: c.promises.clone(),
-        can_change: c.can_change,
-    }
-}
-
 impl<C: Chain> Desk<C> {
     /// Look at the contracts again. What cannot be read now keeps its last
     /// proven state.
@@ -148,7 +135,7 @@ impl<C: Chain> Desk<C> {
     pub(super) fn programs_show(&self, v: &mut View) {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
-        v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(|x| safe(x, SystemClock.now_ms())).collect();
+        v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(safe).collect();
         v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }
@@ -176,6 +163,7 @@ impl<C: Chain> Desk<C> {
                     SafeStep::Fetch => savings::Act::Fetch { vault },
                     SafeStep::Agree => savings::Act::Agree { vault, to: self.recipient(to)?.address },
                     SafeStep::Finish => savings::Act::Finish { vault },
+                    SafeStep::Feed => savings::Act::Feed { vault },
                 }
             }
             _ => return Err("This is not about a vault.".into()),

@@ -11,15 +11,14 @@
 # Installers are made even if a test fails, and the run then ends red. A
 # release needs both.
 #
-# It works without any secret: the installers are then unsigned. Signing,
-# notarising and updates switch on for version tags when the owner adds the
-# secrets listed in packaging/README.md; every other build stays unsigned.
-# Only official actions are used, each named by the hash of its content.
+# It has no secret and signs nothing. It builds, tests, and prints the hash of
+# every file and where it came from. The owner signs on a computer of their
+# own (packaging/README.md, "Signing"). Only official actions are used.
 name: Desktop
 
 on:
   push:
-    branches: [installers, installers-all]
+    branches: [main, installers, installers-all]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -146,6 +145,12 @@ jobs:
           || '[{"name": "linux-x64", "os": "ubuntu-22.04", "args": "--bundles deb,rpm,appimage"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      # Public values: the key that checks updates, not the one that makes them.
+      BHRAM_UPDATE_PUBKEY: ${{ vars.BHRAM_UPDATE_PUBKEY }}
+      BHRAM_UPDATE_URL: ${{ vars.BHRAM_UPDATE_URL }}
+      # Hash of the official network's first block, once there is one.
+      BHRAM_OFFICIAL_NETWORK: ${{ vars.BHRAM_OFFICIAL_NETWORK }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
@@ -167,46 +172,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev rpm xvfb patchelf file
 
-      # Keys are used for a version tag only, and only in the step that needs
-      # them. An "installers" build is a test build and never gets one.
-      - name: Windows signing key
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          PFX: ${{ secrets.WINDOWS_CERTIFICATE }}
-          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if (-not $env:PFX) { Write-Output "::warning::Windows build is not signed (no certificate added yet)"; exit 0 }
-          $file = Join-Path $env:RUNNER_TEMP "sign.pfx"
-          [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:PFX))
-          $pw = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $pw
-          Remove-Item $file
-          "BHRAM_WINDOWS_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
-
       - name: Build
         id: build
-        env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          BHRAM_UPDATE_PUBKEY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.BHRAM_UPDATE_PUBKEY || '' }}
-          BHRAM_UPDATE_URL: ${{ startsWith(github.ref, 'refs/tags/v') && vars.BHRAM_UPDATE_URL || '' }}
-          APPLE_CERTIFICATE: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          # The bundler treats an empty value as a key: leave out what is not
-          # set up yet.
-          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL \
-            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do [ -n "${!v}" ] || unset "$v"; done
-          if [ -n "${APPLE_CERTIFICATE:-}" ]; then echo "APPLE_SIGNED=1" >> "$GITHUB_ENV"
-          elif [ "$RUNNER_OS" = macOS ]; then echo "::warning::macOS build is not signed or notarised"; fi
+          # Empty values mean "not set up yet".
+          for v in BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL BHRAM_OFFICIAL_NETWORK; do [ -n "${!v}" ] || unset "$v"; done
           # Only a version tag makes a release; everything else is a test build.
-          if [ "$TAG" = true ]; then kind=; else kind=--unfinished; fi
+          case "$GITHUB_REF" in refs/tags/v*) kind= ;; *) kind=--unfinished ;; esac
           node packaging/build.ts ${{ matrix.args }} $kind
 
       - name: Start the installed Linux app
@@ -215,10 +187,10 @@ jobs:
           sudo apt-get install -y ./packaging/out/*.deb
           bash packaging/linux-smoke.sh
       - name: Open the Mac app
-        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        if: runner.os == 'macOS'
         run: bash packaging/macos-smoke.sh
       - name: Install, replace and remove on Windows
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/windows-smoke.ps1
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
@@ -229,15 +201,6 @@ jobs:
             packaging/started.png
             packaging/out/started.png
           if-no-files-found: ignore
-      - name: Check the signatures
-        if: runner.os == 'macOS' && env.APPLE_SIGNED != ''
-        run: |
-          for f in packaging/out/*.dmg; do spctl --assess --type open --context context:primary-signature -v "$f"; xcrun stapler validate "$f"; done
-      - name: Check the Windows signature
-        if: runner.os == 'Windows' && env.BHRAM_WINDOWS_THUMBPRINT != ''
-        shell: pwsh
-        run: Get-ChildItem packaging/out/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_; if ($s.Status -ne 'Valid') { throw "$_ $($s.Status)" } }
-
       # Also when a check above failed: a person can still look at them.
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -256,22 +219,17 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
-      UPDATES: ${{ vars.BHRAM_UPDATE_PUBKEY }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with: { node-version: "${{ env.NODE }}" }
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with: { path: files, pattern: "BHRAM-*", merge-multiple: true }
-      - name: Sums and update file
+      - name: Sums
         run: |
           rm -f files/SHA256SUMS-*.txt
-          if [ -n "$UPDATES" ]; then
-            node packaging/latest.ts files "$TAG" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
-          fi
           cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Draft release, published by the owner by hand
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Compare your download with SHA256SUMS.txt."
+          echo "Hash of SHA256SUMS.txt, to be compared before signing:"
+          sha256sum SHA256SUMS.txt
+      - name: Draft release, signed and published by the owner by hand
+        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Check SHA256SUMS.txt with SHA256SUMS.txt.minisig, then your download with SHA256SUMS.txt. How: READ-ME-FIRST."

@@ -56,7 +56,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
     /// The chain's time, going on since the last refresh. This device's
     /// clock may be wrong; only what passed since counts.
-    pub(super) fn chain_now(&self) -> Result<u64> {
+    pub fn chain_now(&self) -> Result<u64> {
         let st = &self.open_session()?.state;
         Ok(st.chain_ms.saturating_add(self.clock.now_ms().saturating_sub(st.synced_ms)))
     }

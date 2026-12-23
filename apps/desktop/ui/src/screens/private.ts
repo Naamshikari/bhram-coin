@@ -26,7 +26,7 @@ export function hidden(ctx: Ctx): Screen {
       });
       const go = button("Review", "primary", async () => {
         const d = await call("prepare", { act: act(who.input.value, sum.input.value) });
-        close(); review(title, d, verb, "Your computer makes the proof when you confirm. That takes a few seconds.");
+        close(); review(d, verb);
       }, bad);
       const form = h("div", null, h("p", null, lead), to ? who.el : null, to ? same : null, sum.el, bad.el, h("div", { class: "actions" }, go));
       onEnter(form, () => go);

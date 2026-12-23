@@ -1,6 +1,9 @@
 //! The node program that ships with the app, run as a child process.
+use crate::node::Door;
 use crate::settings::Settings;
-use std::io::Write;
+use bhram_rpc::door::Key;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,9 +17,8 @@ const BACKOFF: [u64; 5] = [1, 3, 10, 30, 60];
 pub struct Runner {
     program: PathBuf,
     dir: PathBuf,
-    /// The port that was wanted, and the one in use.
-    want: u16,
-    port: u16,
+    /// To the program that runs now.
+    door: Option<Door>,
     child: Option<Child>,
     fails: usize,
     /// Not before this moment, after an unexpected exit.
@@ -48,8 +50,8 @@ fn route_program(node: &Path) -> Option<PathBuf> {
 }
 
 impl Runner {
-    pub fn new(program: PathBuf, dir: PathBuf, port: u16) -> Runner {
-        Runner { program, dir, want: port, port, child: None, fails: 0, not_before: None, last_words: None }
+    pub fn new(program: PathBuf, dir: PathBuf) -> Runner {
+        Runner { program, dir, door: None, child: None, fails: 0, not_before: None, last_words: None }
     }
 
     /// This copy can reach Tor and Nym.
@@ -57,8 +59,8 @@ impl Runner {
         route_program(&self.program).is_some()
     }
 
-    pub fn base(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+    pub fn door(&self) -> Option<Door> {
+        self.door.clone()
     }
 
     pub fn start(&mut self, s: &Settings) -> Result<(), String> {
@@ -66,26 +68,36 @@ impl Runner {
             return Ok(());
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
-        self.port = crate::link::api_port(self.want);
         // With Tor or Nym the node itself stays off: it would show this
         // computer's address to its peers.
         let (program, args) = if s.hidden() {
             let p = route_program(&self.program).ok_or("The program for Tor and Nym is missing from this installation. Install BHRAM again.")?;
-            (p, crate::link::prepare_route(&self.dir, s, self.port)?)
+            (p, crate::link::prepare_route(&self.dir, s)?)
         } else {
-            crate::link::prepare(&self.program, &self.dir, s, self.port)?;
+            crate::link::prepare(&self.program, &self.dir, s)?;
             (self.program.clone(), crate::link::run_args(&self.dir))
         };
         let log = self.dir.join("node.log");
         rotate(&log);
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
         let mut c = Command::new(program);
-        c.args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::from(out.try_clone().map_err(|e| e.to_string())?))
-            .stderr(Stdio::from(out));
+        c.args(args).arg("--key-stdin").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(out));
         no_console(&mut c);
-        self.child = Some(c.spawn().map_err(|e| format!("The node could not be started: {e}"))?);
+        // Known to the two of us only, and new each time.
+        let mut b = [0u8; 32];
+        bhram_random::fill(&mut b).map_err(|e| e.to_string())?;
+        let door = Door { key: Key::new(b), at: Arc::default() };
+        let mut child = c.spawn().map_err(|e| format!("The node could not be started: {e}"))?;
+        if let Some(i) = child.stdin.as_mut() {
+            // One that ended at once is told about by `keep`.
+            let _ = writeln!(i, "{}", door.key.to_line()).and_then(|()| i.flush());
+        }
+        if let Some(out) = child.stdout.take() {
+            let at = door.at.clone();
+            std::thread::Builder::new().name("bhram-door".into()).spawn(move || listen(out, &at)).map_err(|e| e.to_string())?;
+        }
+        self.child = Some(child);
+        self.door = Some(door);
         Ok(())
     }
 
@@ -94,7 +106,7 @@ impl Runner {
         self.stop();
         self.retry();
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
-        let given = crate::link::prepare(&self.program, &self.dir, s, self.port)
+        let given = crate::link::prepare(&self.program, &self.dir, s)
             .and_then(|()| crate::link::import_key(&self.program, &self.dir, seed, owner));
         // With or without the key, the wallet needs its node back.
         let started = self.start(s);
@@ -107,7 +119,7 @@ impl Runner {
         self.stop();
         self.retry();
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("The node's folder could not be made: {e}"))?;
-        crate::link::prepare(&self.program, &self.dir, s, self.port)?;
+        crate::link::prepare(&self.program, &self.dir, s)?;
         crate::link::import_key(&self.program, &self.dir, seed, owner)?;
         crate::link::found(&self.program, &self.dir, owner)
     }
@@ -187,6 +199,22 @@ impl Drop for Runner {
     }
 }
 
+/// Where the program says that it listens. When it ends, its output closes, and
+/// from that moment nobody is asked there any more.
+fn listen(out: std::process::ChildStdout, at: &Mutex<Option<std::net::SocketAddr>>) {
+    #[derive(serde::Deserialize)]
+    struct Said {
+        api: std::net::SocketAddr,
+    }
+    let set = |v| *at.lock().unwrap_or_else(PoisonError::into_inner) = v;
+    for l in BufReader::new(out).lines().map_while(Result::ok) {
+        if let Some(s) = serde_json::from_str::<Said>(&l).ok().filter(|s| s.api.ip().is_loopback()) {
+            set(Some(s.api));
+        }
+    }
+    set(None);
+}
+
 /// Keep one older log. A full disk is the user's, not ours to fill.
 fn rotate(log: &Path) {
     if std::fs::metadata(log).is_ok_and(|m| m.len() > 5_000_000) {
@@ -205,7 +233,7 @@ fn last_line(log: &Path) -> Option<String> {
     f.read_to_end(&mut b).ok()?;
     let text = String::from_utf8_lossy(&b);
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
-    Some(line.chars().filter(|c| !c.is_control()).take(200).collect())
+    Some(bhram_wallet::request::clean_line(line, 200))
 }
 
 /// Bytes used by a folder. Links are not followed.
@@ -233,7 +261,7 @@ mod tests {
         p
     }
     fn runner(dir: &Path, body: &str) -> Runner {
-        Runner::new(script(dir, body), dir.join("node"), 1)
+        Runner::new(script(dir, body), dir.join("node"))
     }
 
     #[test]
@@ -325,6 +353,26 @@ mod tests {
         assert!(e.contains("has another key"), "{e}");
         assert!(r.alive(), "the wallet still has its node");
         assert_eq!(crate::link::votes_for(&d.path().join("node")), None);
+    }
+
+    #[test]
+    fn the_program_says_where_it_is_and_gets_a_new_key_each_time() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = runner(d.path(), &format!("read k\necho $k >> {0}/keys\necho '{{\"api\":\"127.0.0.1:4711\"}}'\necho '{{\"api\":\"203.0.113.5:80\"}}'\ncat >/dev/null", d.path().display()));
+        let wait = |yes: &dyn Fn() -> bool| for _ in 0..600 { if yes() { return } std::thread::sleep(Duration::from_millis(50)) };
+        for _ in 0..2 {
+            r.start(&Settings::default()).unwrap();
+            let door = r.door().unwrap();
+            let at = || *door.at.lock().unwrap();
+            wait(&|| at().is_some());
+            assert_eq!(at().unwrap().to_string(), "127.0.0.1:4711", "never another computer");
+            r.stop();
+            wait(&|| at().is_none());
+            assert!(at().is_none(), "gone with the program");
+        }
+        let keys = std::fs::read_to_string(d.path().join("keys")).unwrap();
+        let k: Vec<&str> = keys.lines().collect();
+        assert!(k.len() == 2 && k[0] != k[1] && k.iter().all(|k| k.len() == 64), "{}", k.len());
     }
 
     #[test]

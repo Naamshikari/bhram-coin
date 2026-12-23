@@ -13,6 +13,7 @@ use bhram_net::{Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,6 +64,8 @@ pub struct Running {
     voting: Option<std::thread::JoinHandle<()>>,
     route: Option<route::Route>,
     serving: tokio::task::JoinHandle<()>,
+    /// Where the API answers.
+    pub api: SocketAddr,
 }
 
 pub struct Start {
@@ -70,6 +73,8 @@ pub struct Start {
     pub config: Config,
     pub secrets: Secrets,
     pub clock_offset_ms: i64,
+    /// Of the program that runs this node for itself.
+    pub key: Option<bhram_rpc::door::Key>,
 }
 
 pub async fn start(s: Start) -> Result<Running, String> {
@@ -169,6 +174,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
             Access::Local
         },
         origins: s.config.api.origins.clone(),
+        key: s.key,
         ..ApiOptions::default()
     };
     if let Some((l, _)) = visitors {
@@ -200,6 +206,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         voting: Some(voting),
         route,
         serving,
+        api,
     })
 }
 

@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Settings, View } from "./api.ts";
+import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Says, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
 
@@ -11,6 +11,7 @@ const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
 const SHOP = "bhr1m2ytd6kq0e7xw4gc9rz5hv8pn3sjulaf6wk2d0y4e8xq7mtzr5c3h9vnspg";
 const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
+const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
 const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
   amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, ...p });
@@ -19,11 +20,12 @@ const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
 const KEYS = Array.from({ length: 7 }, (_, i) => `${"0123456"[i]}f`.repeat(32));
 const ISLAND: Island = { id: "15".repeat(32), bond: "500000000", cap: "1500000000", locked: "212000000", feePpm: 1000, open: true, approved: true, seats: KEYS.map((keeper, seat) => ({ seat, keeper, taken: true })) };
-const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false };
+const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false, digits: "481 906" };
 /** A vault in one of its stages, as its owner or as the recovery wallet ("r-" in front). */
 function vault(name: string): SafeView {
   const rec = name.startsWith("r-"), at = name.replace("r-", ""), day = 1440 * min;
   const go = (amount: string, to: string, ms: number): SafeLeaving => ({ amount, to, toMe: to === ADDRESS, readyMs: now + ms, over: ms <= 0, askedHere: false });
+  const poor = q.get("poor") === "1" && !rec;
   const [stage, leaving, own, other]: [SafeView["stage"], SafeLeaving | null, SafeMove[], SafeMove[]] =
     at === "ask" ? ["owner", go("250000000", SHOP, 19 * 60 * min), ["putin", "takeback", "agree", "rescue"], ["putin", "refuse", "agree"]]
     : at === "over" ? ["owner", go("250000000", SHOP, -min), ["putin", "takeback", "agree", "finish", "rescue"], ["putin", "refuse", "agree", "finish"]]
@@ -31,10 +33,11 @@ function vault(name: string): SafeView {
     : at === "dispute" ? ["dispute", null, ["agree", "rescue"], ["fetch", "agree"]]
     : ["quiet", null, ["putin", "ask", "agree", "rescue"], ["putin", "fetch", "agree"]];
   return { id: "5a".repeat(32), amount: "18400000000", owner: rec ? SHOP : ADDRESS, recovery: rec ? ADDRESS : OTHER, isOwner: !rec, isRecovery: rec, inherited: null,
-    stage, leaving, alarm: leaving !== null && !(rec && at === "fetch"), can: rec ? other : own, waitMs: at === "fetch" ? 7 * day : day };
+    stage, leaving, alarm: leaving !== null && !(rec && at === "fetch"), recoveryEmpty: poor, can: rec ? other : poor ? [...own, "feed"] : own, waitMs: at === "fetch" ? 7 * day : day };
 }
 const view: View = {
-  wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
+  wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS, restored: q.get("restored") ? "This wallet came back from its words or a backup. You can pay others in 23 hours." : null,
+    others: q.get("others") ? [{ name: "aside-1", address: OTHER, atMs: now - 3 * 1440 * min }] : [] },
   balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
   payments: q.get("pays") ? [
     pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
@@ -61,7 +64,7 @@ const view: View = {
       nextMinimum: "10000000000", nextShort: q.get("bond") ? "5000000000" : "0", earliestMs: now + 70 * 1440 * min, aboutMs: now + 120 * 1440 * min, due: q.get("bond") as "now" | "soon" | null },
     lockVote: q.get("voted") ? now + 50 * 60 * min : null, lockAtMs: q.get("validator") === "active" && q.get("here") ? now + 50 * 60 * min : null },
   lockWarning: q.get("lock") ? { locksMs: q.get("lock") === "set" ? now + 26 * 60 * min : null, asks: q.get("lock") === "vote" ? [{ atMs: now + 50 * 60 * min, votes: 1, weight: "1000000000" }] : [], total: "7000000000",
-    opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000" } : null,
+    opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000", hearsay: q.get("hearsay") === "1" } : null,
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
@@ -98,8 +101,8 @@ const view: View = {
   zones: all ? [
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
-  update: { configured: q.get("update") === "1", available: null, installing: false },
-  faucet: true,
+  update: { configured: q.get("update") === "1", key: q.get("update") === "1" ? "RWRMOCKKEY" : null, available: null, installing: false },
+  networkNumber: q.get("net") === "none" ? null : NUMBER, official: null, faucet: true,
 };
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, visitors: [], peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
@@ -153,6 +156,13 @@ const track = (p: Payment): Payment => {
   return structuredClone(p);
 };
 const drafts = new Map<string, Payment>();
+/** In the shape of the wallet's own words, without their exactness. */
+const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
+  const sum = (x: bigint): string => `${Number(x) / 1e6} BHRAM`;
+  return { title, warnings: ["This cannot be taken back once it is approved."], lines: [
+    { label: "Amount", value: sum(n), kind: "amount" }, ...(to ? [{ label: "To", value: to, kind: "address" as const }] : []),
+    { label: "Fee", value: sum(fee), kind: "amount" }, { label: "Left to spend after", value: sum(left), kind: "amount" }] };
+};
 const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
@@ -171,12 +181,11 @@ const prepare = (a: Act): Preview => {
   const draft = crypto.randomUUID();
   drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: a.do === "safemove" && a.step === "agree" ? now + 1440 * min : null }));
   const out = "amount" in a ? n + fee : fee;
-  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
-    changes: [{ gives: true, amount: "240.000000", symbol: "BHRAM", asset: null }, { gives: false, amount: "12", symbol: "Point", asset: "9b".repeat(32) }] } };
+  return { draft, amount: String(n), total: String(out), left: String(have - out), says: words(a.do, to, n, fee, have - out) };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
-const joined = (): null => { view.node.phase = "synced"; view.node.message = null; push(); return null; };
+const joined = (): null => { view.networkNumber = NUMBER; view.node.phase = "synced"; view.node.message = null; push(); return null; };
 const square = (): { size: number; dark: string } => {
     let dark = "", seed = 7;
     for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
@@ -229,14 +238,13 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     if (a.words.trim().split(/\s+/).length !== 24) throw new Error("There must be 24 words.");
     const draft = crypto.randomUUID();
     drafts.set(draft, pay({ kind: "recovery", amount: "0", state: "pending", height: null }));
-    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, call: null };
+    return { draft, amount: "0", total: "0", left: view.balance?.spendable ?? "0", says: words("Recover a wallet", OTHER, 0n, 1000n, 0n) };
   },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   joint_text: () => ({ text: "BHRAM-JOINT:MZXW6YTBOI", parts: [{ size: 3, dark: "M0 0h1v1h-1z" }, { size: 3, dark: "M1 1h1v1h-1z" }], sent: null }),
   joint_look: (a) => {
     if (!a.text.startsWith("BHRAM-JOINT:")) throw new Error("The transaction is damaged; copy all of it again.");
-    return { name: "Savings", call: "agree", values: [["to", `@${SHOP}`]], rows: [], promises: [], canChange: false, vault: "18400000000", gets: [], payer: OTHER, fee: "2100",
-      signers: [{ address: OTHER, signed: true, mine: false }, { address: ADDRESS, signed: false, mine: true }], complete: false, untilMs: now + 20 * 60 * min, expired: false, refused: null };
+    return { says: words("Move a vault with both keys", SHOP, 18_400_000_000n, 2100n, 0n), complete: false, wanted: true, expired: false, refused: null };
   },
   joint_sign: (a) => ({ text: a.text, parts: [], sent: pay({ kind: "contract", state: "pending", other: "", height: null }) }),
   lock_vote: (a) => {
@@ -259,18 +267,18 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   live_steps: (a) => steps.get(a.payment) ?? [], live_pulse: () => network,
   island_look: () => ({ ...ISLAND, approved: false }), island_approve: () => null, island_key: () => KEYS[2] as string, island_admit: () => "approval",
-  island_sell: () => ({ text: "bhram-island-ask:AAAA", ...square() }), island_pay: () => ({ text: "bhram-island:BBBB", ...square() }), island_meet: () => ({ text: "bhram-island:CCCC", size: 0, dark: "" }),
+  island_sell: () => ({ digits: "481 906", request: { text: "bhram-island-ask:AAAA", ...square() } }), island_pay: () => ({ text: "bhram-island:BBBB", ...square() }), island_meet: () => ({ text: "bhram-island:CCCC", size: 0, dark: "" }),
   island_round: () => ({ seats: ISLAND.seats.slice(3), message: { text: "bhram-island:DDDD", ...square() } }), island_accept: () => null,
-  island_message: (a) => a.text.startsWith("bhram-island-ask:") ? { step: "asked", amount: "12500000", sale: null, reply: null } : a.text.startsWith("bhram-island:") ? { step: "sale", amount: SALE.amount, sale: { ...SALE, state: "final", votes: 5 }, reply: null } : (() => { throw new Error("This is not a message for this payment. Copy all of it and try again."); })(),
+  island_message: (a) => a.text.startsWith("bhram-island-ask:") ? { step: "asked", amount: "12500000", to: SHOP, digits: "481 906", sale: null, reply: null } : a.text.startsWith("bhram-island:") ? { step: "sale", amount: SALE.amount, to: null, digits: null, sale: { ...SALE, state: "final", votes: 5 }, reply: null } : (() => { throw new Error("This is not a message for this payment. Copy all of it and try again."); })(),
   program_look: (a) => { const p = view.programs.find((x) => x.id === a.number.trim()); if (!p) throw new Error("That is not a contract number. One has 64 letters and digits."); return p; },
   code_look: () => CODE, code_open: () => CODE,
   node_help: (a) => { view.node.helping = a.on; push(); return null; },
   watch: (a) => { if (!a.address.startsWith("bhr1")) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing or wrong letter."); return null; },
-  node_retry: () => null, network_choose: () => { joined(); return true; },
+  node_retry: () => null, network_look: (a) => { if (a.invitation !== null && !a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return { number: NUMBER, official: null, beganMs: now - 9 * 1440 * min, founders: 1, invitation: a.invitation ?? "bhram-join:FILE.X" }; }, words_shown: () => null, wallet_switch: () => null,
   network_start: () => joined(),
   network_join: (a) => { if (!a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return joined(); },
   network_invite: () => "bhram-join:AAAA.BBBB", network_invite_save: () => "/tmp/x", open_data_dir: () => null, touch: () => null,
-  update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
+  update_check: () => ({ configured: true, key: "RWRMOCKKEY", available: null, installing: false }), update_install: () => null,
 };
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => {

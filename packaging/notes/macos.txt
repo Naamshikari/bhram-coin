@@ -11,6 +11,10 @@ BHRAM FOR MAC (Intel and Apple processors, macOS 11 or later)
    Compare the result with the line in SHA256SUMS. Every letter and number
    must be the same. If one is different, delete the file.
 
+   Then check the sums themselves, once you have the program minisign:
+     minisign -Vm SHA256SUMS.txt -P <the key shown in BHRAM under Settings, Updates>
+   Sums from the same page as the file prove nothing without this signature.
+
    Then press "Done", open System Settings, "Privacy & Security", scroll down
    to BHRAM and press "Open Anyway". On macOS 14 and earlier you can also
    right-click BHRAM and choose "Open".

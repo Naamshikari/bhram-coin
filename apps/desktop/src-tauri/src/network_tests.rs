@@ -8,7 +8,7 @@ use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 
 /// The node: BHRAM_PROGRAM, else the one built into the same target folder,
 /// else into the workspace's.
@@ -73,6 +73,10 @@ fn first_day() {
 
     // The invitation survives a mail program's line breaks.
     let text = a.invite().unwrap();
+    // Whoever is invited sees which network it is, before anything is kept.
+    let look = link::look(text.as_bytes()).unwrap();
+    assert_eq!((Some(look.number), look.official, look.founders), (a.view().network_number, a.view().official, 1));
+    assert!(look.began_ms > 0 && link::look(b"bhram-join:x.y").is_err());
     let broken: String = text.chars().enumerate().flat_map(|(i, c)| if i % 70 == 69 { vec!['\r', '\n', c] } else { vec![c] }).collect();
     assert!(b.join(&broken.as_bytes()[..900], PW).is_err());
     assert!(b.join(broken.as_bytes(), "wrong wrong").is_err());
@@ -145,15 +149,16 @@ fn every_part_works() {
     until(&mut [&mut a], "first coins", |v| has(&v[0]).is_some_and(|n| n >= link::FAUCET));
     /// Prepare, confirm, wait until it is final.
     #[track_caller]
-    fn act(a: &mut Core, what: &str, act: Act) -> (Preview, View) {
+    fn act(a: &mut Core, what: &str, act: Act) -> (Payment, View) {
         let begun = Instant::now();
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(!d.says.lines.is_empty(), "{what}");
         let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
         let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
         let look = Instant::now();
         a.tick();
         eprintln!("{what}: {} s; one look at everything takes {} ms", begun.elapsed().as_secs(), look.elapsed().as_millis());
-        (d, v.into_iter().next().unwrap())
+        (p, v.into_iter().next().unwrap())
     }
     let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);
 
@@ -195,8 +200,7 @@ fn every_part_works() {
     let v = until(&mut [&mut a], "the vault", |v| !v[0].safes.is_empty());
     let s = v[0].safes[0].clone();
     assert_eq!((s.amount, s.recovery.as_str(), s.stage, s.is_owner, s.is_recovery), (Micro(4_000_000), cold.as_str(), SafeStage::Quiet, true, false));
-    let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
-    assert!(more.call.unwrap().changes.iter().any(|c| c.gives));
+    act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
     until(&mut [&mut a], "more in the vault", |v| v[0].safes.first().is_some_and(|s| s.amount.0 == 6_500_000));
     let out = |vault: &str, amount: &str| Act::SafeOut { vault: vault.into(), amount: amount.into(), to: String::new() };
     assert!(a.prepare(&out(&s.id, "7")).unwrap_err().contains("does not hold that much"));
@@ -236,8 +240,9 @@ fn every_part_works() {
     let given = a.desk.joint_text(&paid.id).unwrap();
     assert!(given.sent.is_none() && given.parts.len() > 1 && given.parts.iter().all(|p| p.size > 20));
     let j = other.joint_look(&given.text).unwrap();
-    assert_eq!((j.vault, j.payer.as_str(), j.complete, j.expired), (Some(Micro(6_500_000)), me.as_str(), false, false), "{j:?}");
-    assert!(j.values.iter().any(|x| x.1 == format!("@{me}")) && j.signers.iter().any(|x| x.mine && !x.signed));
+    assert_eq!((j.wanted, j.complete, j.expired), (true, false, false), "{j:?}");
+    // The second signer reads who gets the coins and how many.
+    assert!(j.says.lines.iter().any(|l| l.value == me) && j.says.lines.iter().any(|l| l.value.contains("6.5")), "{j:?}");
     assert!(other.joint_look("BHRAM-JOINT:AAAA").is_err());
     let sent = other.joint_sign(&given.text).unwrap().sent.expect("both have signed");
     assert_eq!(sent.id, paid.id);
@@ -347,7 +352,7 @@ fn an_island() {
 
     // The till. From here on nobody can reach a node.
     let line = Http::default();
-    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    line.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let mut till = person("till", &line);
     till.sync().unwrap();
     till.island_approve(&island, true).unwrap();
@@ -356,8 +361,8 @@ fn an_island() {
     line.disconnect();
     a.http.disconnect();
     let ask = till.island_sell("10").unwrap();
-    assert_eq!(a.desk.island_message(&ask.text).unwrap().amount, Some(Micro(10_000_000)));
-    let paid = a.desk.island_pay(&ask.text, None).unwrap();
+    assert_eq!(a.desk.island_message(&ask.1.text).unwrap().amount, Some(Micro(10_000_000)));
+    let paid = a.desk.island_pay(&ask.1.text, None).unwrap();
     let mut step = till.island_message(&paid.text).unwrap();
     let sale = step.sale.clone().unwrap();
     assert_eq!(sale.state, IslandSaleState::Waiting);
@@ -388,7 +393,7 @@ fn an_island() {
 
     // The only validator votes for the emergency lock. The app says so on
     // the next look, and the till claims as soon as it is connected.
-    a.http.point_at(&a.runner.as_ref().unwrap().base(), None);
+    a.http.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let v = until(&mut [&mut a], "the second epoch", |v| v[0].network.as_ref().is_some_and(|n| n.epoch > 0));
     assert!(v[0].lock_warning.is_none());
     let at = v[0].validator.as_ref().unwrap().lock_at_ms.unwrap();
@@ -400,7 +405,7 @@ fn an_island() {
     let v = until(&mut [&mut a], "the warning", |v| v[0].lock_warning.is_some());
     let w = v[0].lock_warning.clone().unwrap();
     assert_eq!((w.locks_ms, w.connected, w.unclaimed), (Some(at), true, Some(0)), "{w:?}");
-    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    line.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let end = Instant::now() + Duration::from_secs(120);
     while view(&till).island.unwrap().sales[0].state != IslandSaleState::Paid {
         a.tick();

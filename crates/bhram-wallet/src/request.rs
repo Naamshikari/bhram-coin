@@ -64,6 +64,11 @@ pub fn clean_note(note: &str) -> Result<String> {
     Ok(note.to_string())
 }
 
+/// Somebody else's text for a screen of ours: one line, no tricks.
+pub fn clean_line(text: &str, most: usize) -> String {
+    text.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')).take(most).collect()
+}
+
 impl PaymentRequest {
     pub fn to_text(&self) -> Result<String> {
         let mut body = format!("{SCHEME}{}?net={}", self.address, escape(&self.network));

@@ -15,12 +15,12 @@ import { hidden } from "./screens/private.ts";
 import { programs } from "./screens/programs.ts";
 import { receive } from "./screens/receive.ts";
 import { alarm, recovery } from "./screens/recovery.ts";
-import { leaving, safe } from "./screens/safe.ts";
+import { leaving, poorKey, safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
 import { zones } from "./screens/zones.ts";
-import { bondSign, lockSign } from "./warnings.ts";
+import { bondSign, lockSign, restoredSign } from "./warnings.ts";
 
 const NAV: [Route, string][] = [
   ["home", "Core"], ["send", "Send"], ["receive", "Receive"], ["history", "Ledger"],
@@ -42,6 +42,7 @@ const SCREENS: Record<Route, (c: Ctx) => Screen> = {
 const ALARMS: [(v: View) => string, string, Route][] = [
   [alarm, "Open recovery", "recovery"], [lockSign, "Open offline", "offline"],
   [leaving, "Open vault", "safe"], [bondSign, "Open validator", "validator"],
+  [poorKey, "Open vault", "safe"], [restoredSign, "Open history", "history"],
 ];
 
 const app = document.getElementById("app") as HTMLElement;
@@ -128,6 +129,10 @@ function status(): void {
 }
 
 async function lock(): Promise<void> {
+  // Gone from the screen first; the app may still be waiting for a node.
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  view = { ...view, wallet: { ...view.wallet, state: "locked", address: null }, balance: null, payments: [] };
+  render();
   await call("wallet_lock", {});
   await ctx.reload();
 }

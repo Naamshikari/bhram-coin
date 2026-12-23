@@ -51,7 +51,7 @@ fn with_send(v: JsValue, m: Vec<Vec<u8>>) -> Result<JsValue, JsValue> {
 }
 
 #[wasm_bindgen(js_name = Wallet)]
-pub struct JsWallet { w: Mutex<W>, page: Page, network: String }
+pub struct JsWallet { w: Mutex<W>, page: Page, network: String, number: String }
 
 macro_rules! run {
     ($s:ident, |$w:ident| $body:expr) => {{
@@ -86,9 +86,9 @@ impl JsWallet {
             .ok_or_else(|| fail(WalletError::BadRequest("not a genesis hash")))?;
         let page = Page { host: Rc::new(host), closing: Rc::new(Cell::new(false)) };
         let rules = Bhram::new(g);
-        let network = rules.network().to_string();
+        let network = bhram_wallet::network::link_name(&g);
         let w = W::new(page.clone(), HttpChain::new(page.clone(), g), rules, page.clone());
-        Ok(Self { w: Mutex::new(w), page, network })
+        Ok(Self { w: Mutex::new(w), page, network, number: bhram_wallet::network::number(&g) })
     }
 
     // ---- opening and closing ----
@@ -345,8 +345,9 @@ impl JsWallet {
         let (s, m) = run!(self, |w| w.island_sell(v).await)?;
         with_send(out(&s)?, vec![m])
     }
-    /// Payer: the amount a sale asks for, before saying yes.
-    pub async fn island_look(&self, sale: Vec<u8>) -> Result<String, JsValue> { Ok(run!(self, |w| w.island_look(&sale).await)?.to_string()) }
+    /// Payer: what a sale asks for and who is paid. SHOW ALL OF IT first.
+    #[wasm_bindgen(unchecked_return_type = "IslandAsk")]
+    pub async fn island_look(&self, sale: Vec<u8>) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.island_look(&sale).await)?) }
     /// Payer: SIGNING IS PAYING. `send` goes to the seller.
     #[wasm_bindgen(unchecked_return_type = "{ note: Id; amount: Micro; send: Uint8Array[] }")]
     pub async fn island_pay(&self, sale: Vec<u8>, note: Option<String>) -> Result<JsValue, JsValue> {
@@ -402,6 +403,9 @@ impl JsWallet {
         let b = Zeroizing::new(from_hex(preimage, 1024).map_err(|_| fail(WalletError::BadRequest("the secret is not hex")))?);
         Ok(secret_hash(&b).to_string())
     }
+    /// For people: the number made from the first block. Show it.
+    #[wasm_bindgen(getter)]
+    pub fn network_number(&self) -> String { self.number.clone() }
     #[wasm_bindgen(getter)]
     pub fn network(&self) -> String { self.network.clone() }
     #[wasm_bindgen(getter)]

@@ -73,7 +73,11 @@ export type Action =
   /** Only as an answer: made by `prepare_recovery`. */
   | { do: "recover"; from: string }
   | { do: "cancel"; payment: Id };
+/** Print all of it before asking for a yes, and nothing of your own. */
+export interface Says { title: string; lines: { label: string; value: string; kind: "text" | "amount" | "address" | "number" | "date" }[]; warnings: string[] }
+export interface IslandAsk { amount: Micro; to: string; /** The seller's screen shows the same. */ digits: string }
 export interface Preview {
+  says: Says; /** In the purse that pays, afterwards. */ left: Micro;
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
   notes_used: number; same_as_pending: Id | null;
   /** After a restore: earlier payments of the same amount. Ask "was it one of these?". private: whom it paid is not known. */
@@ -83,7 +87,7 @@ export interface Preview {
 }
 /** asset null: BHRAM, fee included. gives: at most this leaves; otherwise at least this comes. The network enforces it. */
 export interface AssetChange { asset: Id | null; symbol: string; decimals: number; gives: boolean; units: string }
-export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; promises: string[]; can_change: boolean;
+export interface CallPreview { contract: Id | null; package: Id; name: string; action: string; values: Named[]; assets: [string, Id | null][]; changes: AssetChange[]; signs_inside: boolean; promises: string[]; can_change: boolean;
   /** Who else has to sign, and until when. */ with?: string[]; until_ms?: number }
 export interface Named { name: string; type: string; value?: string }
 export interface ActionView { name: string; params: Named[]; uses: string[]; fee: Micro }
@@ -112,6 +116,7 @@ export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boole
 export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; /** No block later than this may contain it. */ until_ms: number; signed_by: string[]; complete: boolean }
 /** Worked out from the transaction, the proven code and the proven contract, never from the sender's word. */
 export interface JointView {
+  says: Says;
   id: Id; /** null: it starts a contract. */ contract: Id | null; package: Id; name: string; call: string; values: Named[];
   /** The contract before the call. */ terms: Named[]; state: Named[]; holds: Named[]; promises: string[]; can_change: boolean;
   /** Set for a vault. */ vault: { owner: string; recovery: string; amount: Micro; stage: VaultStage; sum: Micro; target: string; ready_ms: number } | null;
@@ -180,7 +185,7 @@ export type IslandNote = { state: "ready" | "given" | "closed" } & { id: Id; isl
  * waiting: fewer than five keepers. unknown_island: five, but nobody here approved them. copied: a cheat. */
 export type IslandSaleState = { state: "open" | "waiting" | "island_final" | "bonded" | "unknown_island" | "copied" | "paid" | "closed" }
   | { state: "settling"; until_ms: number };
-export type IslandSale = IslandSaleState & { id: Id; amount: Micro; votes: number; island: Id | null; lock: Id | null; at_ms: number;
+export type IslandSale = IslandSaleState & { id: Id; amount: Micro; digits: string; votes: number; island: Id | null; lock: Id | null; at_ms: number;
   /** Be online and claim before then. */
   claim_before_ms: number | null;
   /** `island_accept` works until then. */

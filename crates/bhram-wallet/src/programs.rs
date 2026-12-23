@@ -72,6 +72,12 @@ pub struct CallPreview {
     pub contract: Option<Id>,
     pub package: Id,
     pub name: String,
+    /// "create", the action called, or empty for publishing.
+    pub action: String,
+    /// Everything it is called with.
+    pub values: Vec<Named>,
+    /// The assets chosen for a new contract. None: BHRAM.
+    pub assets: Vec<(String, Option<Id>)>,
     /// The network refuses the call if it would be worse than this.
     pub changes: Vec<AssetChange>,
     /// The contract sees this wallet's signature and may act on it.
@@ -233,7 +239,7 @@ fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
 
 pub fn publish(code: &Code) -> Order {
     Order { kind: PUBLISH, body: code.bytes.clone(), deposit: 0, fee: fees::publish(code.bytes.len()), notes: Vec::new(), run: None,
-        call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), signs_inside: false,
+        call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), action: String::new(), values: Vec::new(), assets: Vec::new(), changes: Vec::new(), signs_inside: false,
             promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None }) }
 }
 
@@ -314,7 +320,11 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
         None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },
         Some((id, _)) => Step::Call { instance: h(id), package: h(code.id), action: index, seq: None, lend, args: raw },
     };
-    let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
+    let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), action: func.name.clone(),
+        values: func.params.iter().zip(&args).map(|(q, v)| Named { name: q.name.clone(), kind: bhram_lang::show_type(p, &q.ty), value: Some(bhram_lang::show_value(p, &q.ty, v)) }).collect(),
+        assets: if at.is_some() { Vec::new() } else { p.assets.iter().filter_map(|a| match a { Asset::Param { name } => Some(name.clone()), _ => None })
+            .zip(given.iter().map(|i| (i.0 != NATIVE.0).then_some(*i))).collect() },
+        changes: Vec::new(), signs_inside: signs,
         promises: p.claims.clone(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
         until_ms: (!f.with.is_empty()).then(|| f.now_ms.saturating_add(JOINT_LIFE_MS)) };
     order(f, deposit, fee, notes, step, Some(view))
@@ -365,17 +375,19 @@ pub fn agree_with(run: &mut Run, who: OwnerCommit, expected: &[(Id, i128)], slip
 /// state. Its note's id says in which block it was made, so it is put down
 /// as received by the call in that block; by the first of several. Only
 /// for display: a note spent before this wallet saw it stays out.
-pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &[(Id, u64)]) {
-    if paid.is_empty() { return; }
+pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &[(Id, u64)]) -> Vec<Id> {
+    let mut found = Vec::new();
+    if paid.is_empty() { return found; }
     let mut last = 0;
     for t in history.iter_mut().rev().filter(|t| t.kind == CALLED).take(MAX_CREDITED) {
         if t.height == last { continue; }
         last = t.height;
         for n in 1..=MAX_PAID_IN_BLOCK {
             let id = Id(bhram_core::hash::tagged_hash("module-note", &[&genesis.0, &[bhram_ledger::ModuleId::Programs as u8], &t.height.to_le_bytes(), &n.to_le_bytes()]));
-            if let Some((_, v)) = paid.iter().find(|p| p.0 == id) { t.received = t.received.saturating_add(*v); }
+            if let Some((_, v)) = paid.iter().find(|p| p.0 == id) { t.received = t.received.saturating_add(*v); found.push(id); }
         }
     }
+    found
 }
 /// Kind of a transaction that starts or calls a contract.
 pub const CALLED: &str = "program_called";

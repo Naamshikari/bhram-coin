@@ -1,5 +1,6 @@
 // What a person has to act on in time, on every screen: signs of the
-// emergency lock, and a validator's bond that is or will be too small.
+// emergency lock, a validator's bond that is or will be too small, and the
+// wait after a restore.
 import type { LockWarning, ValidatorView, View } from "./api.ts";
 import { amount, count, fullDate } from "./format.ts";
 
@@ -7,7 +8,7 @@ import { amount, count, fullDate } from "./format.ts";
  * lock. The app claims by itself; it needs an open wallet and a connection. */
 export function lockSign(v: View): string {
   const l = v.lockWarning;
-  return l ? `${sign(l)} ${advice(l)}` : "";
+  return !l ? "" : l.hearsay ? `The node you chose says: ${sign(l)} Nobody here could check that. Ask others before you do anything, and connect with your own node to be sure.` : `${sign(l)} ${advice(l)}`;
 }
 function sign(l: LockWarning): string {
   if (l.locksMs !== null) {
@@ -49,5 +50,8 @@ export function bondLine(x: ValidatorView): string {
   const about = n.aboutMs === null ? "" : ` about ${fullDate(n.aboutMs)}`, first = n.earliestMs === null ? "" : `, not before ${fullDate(n.earliestMs)}`;
   return `The smallest bond rises to ${amount(n.nextMinimum)} BHRAM${about}${first}. Yours will then lack ${amount(n.nextShort)} BHRAM.`;
 }
+/** After a restore this wallet may not pay others for a day. */
+export const restoredSign = (v: View): string => v.wallet.restored ?? "";
+
 /** For every screen: only when it is time. */
 export const bondSign = (v: View): string => (v.validator?.need?.due ? bondLine(v.validator) : "");

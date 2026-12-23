@@ -3,7 +3,7 @@
 //! and the window itself never waits.
 use crate::desk::{Act, Desk};
 use crate::feed::{listen, Live};
-use crate::node::{look, rewards, Http, Seen};
+use crate::node::{look, Http, Seen, Signals};
 use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Route, Settings, Store};
 use crate::view::*;
@@ -42,15 +42,12 @@ pub struct Core {
     node_dir: PathBuf,
     votes_for: Option<String>,
     seen: Seen,
-    height: u64,
     disk: Option<u64>,
-    earned: Option<(Vec<bhram_rpc::HistoryItem>, bool)>,
     trouble: Option<String>,
     /// Signs of the emergency lock. Kept while the network is out of
     /// reach: that is when they matter most.
     lock: Option<bhram_rpc::LockNotice>,
     pub updates: UpdateView,
-    touched_ms: u64,
     last_tick_ms: u64,
     ticks: u64,
     last: Option<View>,
@@ -117,25 +114,24 @@ impl Core {
             no_network,
             dir: dir.into(),
             http,
-            runner: program.map(|p| Runner::new(p, node_dir.clone(), link::PORT)),
+            runner: program.map(|p| Runner::new(p, node_dir.clone())),
             votes_for: link::votes_for(&node_dir),
             node_dir,
             seen: Seen::default(),
-            height: 0,
             disk: None,
-            earned: None,
             trouble: None,
             lock: None,
             updates,
-            touched_ms: now,
             last_tick_ms: now,
             ticks: 0,
             last: None,
             push,
             live,
         };
+        c.signals().touch();
+        c.tell();
         c.connect();
-        listen(&c.live, c.http.clone()).map_err(|e| e.to_string())?;
+        listen(&c.live, c.http.apart()).map_err(|e| e.to_string())?;
         Ok(c)
     }
 
@@ -173,12 +169,17 @@ impl Core {
 
     /// At the program that runs here: the node, or the one for Tor and Nym.
     fn point(&self) {
-        let Some(r) = &self.runner else { return };
-        if self.settings.hidden() {
-            self.http.point_at_route(&r.base());
-        } else {
-            self.http.point_at(&r.base(), None);
+        match self.runner.as_ref().and_then(Runner::door) {
+            Some(d) => self.http.point_at_own(d, self.settings.hidden()),
+            None => self.http.disconnect(),
         }
+    }
+    pub fn signals(&self) -> Arc<Signals> {
+        self.http.signals.clone()
+    }
+    /// What the clock beside this thread has to know.
+    fn tell(&self) {
+        self.http.signals.know(self.desk.is_open(), self.settings.lock_after_minutes);
     }
 
     pub fn retry(&mut self) {
@@ -274,7 +275,7 @@ impl Core {
         let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
         let r = self.runner.as_mut().ok_or(GONE)?;
         let done = r.vote(&seed, &owner, &self.settings);
-        self.http.point_at(&r.base(), None);
+        self.point();
         self.seen = Seen::default();
         self.votes_for = link::votes_for(&self.node_dir);
         done
@@ -343,12 +344,14 @@ impl Core {
         Ok(())
     }
 
-    fn can_hide(&self) -> bool {
-        self.runner.as_ref().is_some_and(Runner::has_route)
+    /// Something outside `Http` may show this computer's address: only on the
+    /// normal connection, and not while the choice cannot be read.
+    pub fn may_go_direct(&self) -> bool {
+        !self.held && !self.settings.away()
     }
 
-    pub fn touch(&mut self) {
-        self.touched_ms = SystemClock.now_ms();
+    fn can_hide(&self) -> bool {
+        self.runner.as_ref().is_some_and(Runner::has_route)
     }
 
     pub fn tick(&mut self) {
@@ -356,10 +359,6 @@ impl Core {
         let slept = now.saturating_sub(self.last_tick_ms) > SLEPT_MS;
         self.last_tick_ms = now;
         self.ticks = self.ticks.wrapping_add(1);
-        let limit = u64::from(self.settings.lock_after_minutes) * 60_000;
-        if limit > 0 && self.desk.is_open() && now.saturating_sub(self.touched_ms) >= limit {
-            self.desk.lock();
-        }
         if self.held || self.no_network.is_some() {
             return;
         }
@@ -369,9 +368,9 @@ impl Core {
                 if slept {
                     r.retry();
                 }
-                let was = r.base();
+                let ran = r.alive();
                 self.trouble = r.keep(&self.settings).err();
-                if r.base() != was {
+                if !ran {
                     self.point();
                 }
             }
@@ -388,15 +387,6 @@ impl Core {
             // Failing to ask changes nothing: the last checked numbers and
             // every pending payment stay as they are.
             let _ = self.desk.sync();
-            if self.seen.node.height != self.height || self.earned.is_none() {
-                self.height = self.seen.node.height;
-                if let Some(a) = self.desk_address() {
-                    self.earned = rewards(&self.http, &a);
-                }
-            }
-        }
-        if !self.desk.is_open() {
-            self.earned = None;
         }
     }
 
@@ -409,18 +399,6 @@ impl Core {
     /// Everything of this wallet, newest first, rewards included.
     fn payments(&self) -> Vec<Payment> {
         let mut out = self.desk.payments().unwrap_or_default();
-        out.extend(self.earned.iter().flat_map(|e| &e.0).map(|i| Payment {
-            id: i.id.clone(),
-            kind: Kind::Reward,
-            amount: Micro(i.received.0),
-            fee: Micro(0),
-            other: String::new(),
-            state: PaymentState::Final,
-            time_ms: Some(i.time_ms),
-            height: Some(i.height),
-            reason: None,
-            joint_until_ms: None,
-        }));
         // Undecided first, then by time.
         out.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));
         out
@@ -448,6 +426,10 @@ impl Core {
         v.update = self.updates.clone();
         v.ready = READY.on(&self.parts);
         v.ready.nym &= self.can_hide();
+        if self.no_network.is_none() {
+            v.network_number = Some(bhram_wallet::network::number(&self.genesis));
+            v.official = bhram_wallet::network::official(&self.genesis);
+        }
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
         if let Some(h) = &mut v.hidden {
@@ -460,9 +442,6 @@ impl Core {
         if let (Some(e), Some(earn)) = (&self.seen.epoch, &mut v.earn) {
             earn.epoch_ends_ms = Some(e.ends_ms);
         }
-        if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
-            earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
-        }
         v.lock_warning = self.lock.as_ref().map(|n| {
             let (unclaimed, deposit) = self.desk.at_risk().map_or((None, 0), |(n, d)| (Some(n), d));
             LockWarning {
@@ -470,6 +449,7 @@ impl Core {
                 asks: n.asks.iter().map(|a| LockAsk { at_ms: a.at_ms, votes: a.votes, weight: Micro(a.weight.0) }).collect(),
                 total: Micro(n.total.0),
                 opened: n.opened.len(),
+                hearsay: v.node.remote,
                 connected: v.node.phase == Phase::Synced,
                 unclaimed,
                 deposit: Micro(deposit),
@@ -498,6 +478,7 @@ impl Core {
 
     /// Tell the window, if anything changed.
     pub fn publish(&mut self) {
+        self.tell();
         let v = self.view();
         if !self.desk.is_open() {
             self.live.forget();
@@ -531,7 +512,9 @@ pub fn work(mut core: Core, jobs: Receiver<Job>) {
                 core.publish();
             }
             Err(RecvTimeoutError::Timeout) => {
+                core.signals().behind(true);
                 core.tick();
+                core.signals().behind(false);
                 core.publish();
                 next = std::time::Instant::now() + TICK;
             }
@@ -539,6 +522,20 @@ pub fn work(mut core: Core, jobs: Receiver<Job>) {
         }
     }
     core.close();
+}
+
+/// Locks now, whatever the worker is waiting for.
+pub fn lock_now(jobs: &Sender<Job>, signals: &Arc<Signals>) -> Result<(), String> {
+    signals.stop();
+    let done = signals.clone();
+    let r = ask(jobs, move |c| {
+        c.desk.lock();
+        done.go_on();
+    });
+    if r.is_err() {
+        signals.go_on();
+    }
+    r
 }
 
 /// Run `f` on the worker and wait for its answer.
@@ -555,7 +552,9 @@ pub fn ask<T: Send + 'static>(
     rx.recv().map_err(gone)
 }
 
-
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod network_tests;

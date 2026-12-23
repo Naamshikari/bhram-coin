@@ -71,7 +71,7 @@ export function settings(ctx: Ctx): Screen {
   const install = button("Update and restart", "primary", async () => { await call("update_install", {}); }, upBad, "Updating");
   show(install, false);
   const configured = ctx.view().update.configured;
-  text(upText, configured ? "Updates are installed only if they carry the publisher's signature."
+  text(upText, configured ? `Updates are installed only if they carry the signature of this key: ${ctx.view().update.key ?? "unknown"}`
     : "This copy has no publisher key, so it cannot check for updates. Get new versions from where you got this one and compare the checksum.");
   show(check, configured);
 
@@ -105,7 +105,7 @@ export function settings(ctx: Ctx): Screen {
       h("h2", null, "Updates"),
       h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version} for ${SYSTEM[s.platform]}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
       h("h2", null, "About"),
-      h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().network?.id ?? "not connected"}.`),
+      h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().networkNumber ?? "none chosen"}.`),
       line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); }))),
   };
 }

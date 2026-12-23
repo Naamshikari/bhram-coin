@@ -1,30 +1,51 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { latest } from "./latest.ts";
 import { overlay } from "./overlay.ts";
+import { checked, minisig } from "./sign-release.ts";
 
-test("without keys: no updates, no signing, and it still builds", () => {
+test("the build signs nothing and refuses a signing key", () => {
   const plain = { bundle: { externalBin: ["binaries/bhram", "binaries/bhram-route"], macOS: { signingIdentity: "-" } } };
   assert.deepEqual(overlay({}), plain);
   assert.deepEqual(overlay({ BHRAM_UPDATE_URL: " " }), plain);
+  assert.throws(() => overlay({ TAURI_SIGNING_PRIVATE_KEY: "s" }), /no business/);
+  assert.throws(() => overlay({ BHRAM_UPDATE_PUBKEY: "k" }), /belong together/);
+  assert.throws(() => overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "http://x" }), /https/);
+  const o = overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "https://x/latest.json" }) as { plugins: { updater: Record<string, unknown> } };
+  assert.equal(o.plugins.updater["requireSignedVersion"], true, "an old installer cannot come back as a new one");
 });
 
-test("half a set of keys stops the build", () => {
-  assert.throws(() => overlay({ BHRAM_UPDATE_PUBKEY: "k" }), /BHRAM_UPDATE_URL, TAURI_SIGNING_PRIVATE_KEY missing/);
-  assert.throws(() => overlay({ APPLE_ID: "a" }), /notarisation/);
-  assert.throws(() => overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "http://x", TAURI_SIGNING_PRIVATE_KEY: "s" }), /https/);
+test("no workflow has a secret or runs on somebody's own computer", () => {
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const all = readdirSync(dir);
+  assert.ok(all.length > 0);
+  for (const f of all) {
+    const y = readFileSync(new URL(f, dir), "utf8");
+    assert.doesNotMatch(y, /secrets\.|secrets:|self-hosted/, f);
+    for (const m of y.matchAll(/runs-on: (.*)/g)) assert.match(m[1] as string, /^(ubuntu|windows|macos)-[\w.-]+$|^\$\{\{ matrix\.os \}\}$/, f);
+    for (const m of y.matchAll(/uses: (\S+)/g)) assert.match(m[1] as string, /^actions\/[\w-]+@[0-9a-f]{40}$/, f);
+  }
 });
 
-test("with keys: signed updates", () => {
-  const o = overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "https://x/latest.json", TAURI_SIGNING_PRIVATE_KEY: "s", BHRAM_WINDOWS_THUMBPRINT: "AB" });
-  assert.equal((o["bundle"] as Record<string, unknown>)["createUpdaterArtifacts"], true);
-  assert.equal((o["plugins"] as { updater: Record<string, unknown> }).updater["requireSignedVersion"], true, "an old version under a new number");
-  assert.ok(!JSON.stringify(o).includes('"s"'), "the private key never reaches a file");
+test("only what was built is signed", () => {
+  const d = mkdtempSync(join(tmpdir(), "sign-")), put = (f: string, s: string): void => writeFileSync(join(d, f), s);
+  const sum = (s: string): string => createHash("sha256").update(s).digest("hex");
+  put("BHRAM_1.0.0_x64-setup.exe", "good"); put("READ-ME-FIRST-windows.txt", "hello");
+  put("SHA256SUMS.txt", `${sum("good")}  BHRAM_1.0.0_x64-setup.exe\n${sum("hello")}  READ-ME-FIRST-windows.txt\n`);
+  assert.deepEqual(checked(d), ["BHRAM_1.0.0_x64-setup.exe"]);
+  put("extra.exe", "x");
+  assert.throws(() => checked(d), /not in SHA256SUMS.txt: extra.exe/);
+  rmSync(join(d, "extra.exe")); put("BHRAM_1.0.0_x64-setup.exe", "bad");
+  assert.throws(() => checked(d), /not the file that was built/);
+  put("SHA256SUMS.txt", `${sum("x")}  ../elsewhere.exe\n`);
+  assert.throws(() => checked(d), /not a sum/);
+  assert.equal(minisig(Buffer.from("untrusted comment: x\nRUR\n").toString("base64")), "untrusted comment: x\nRUR\n");
 });
 
 test("the Windows installer asks for no administrator and never deletes a wallet", () => {
@@ -33,8 +54,12 @@ test("the Windows installer asks for no administrator and never deletes a wallet
   assert.equal(c.bundle.windows.nsis["installMode"], "currentUser");
   const hooks = read("windows/hooks.nsh").split("\n").filter((l) => !l.trim().startsWith(";"));
   const gone = hooks.filter((l) => /RmDir|Delete /i.test(l)).map((l) => l.trim());
-  assert.ok(gone.length > 4);
-  for (const l of gone) assert.doesNotMatch(l, /\*|wallet|\.bhram|guard|phone/, l);
+  assert.ok(gone.length > 3);
+  for (const l of gone) assert.doesNotMatch(l, /\*|wallet|\.bhram|guard|phone|island|keeper|names|settings/, l);
+  // The first computer of a network may hold the only copy of it, and a
+  // validator's list of votes keeps it from signing twice.
+  assert.ok(!gone.some((l) => /\\node"$/.test(l) || /votes|keys\.json|genesis|route/.test(l)));
+  assert.ok(hooks.findIndex((l) => l.includes("votes-for")) < hooks.findIndex((l) => l.includes("node\\blocks")), "a validator keeps everything");
   // The whole folder is only removed when it is empty.
   assert.ok(gone.includes('RmDir "$LOCALAPPDATA\\${BUNDLEID}"'));
   assert.ok(!gone.includes('RmDir /r "$LOCALAPPDATA\\${BUNDLEID}"'));

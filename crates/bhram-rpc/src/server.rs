@@ -54,6 +54,8 @@ pub struct Options {
     /// for example `https://wallet.example`. Exact; there is no wildcard.
     pub origins: Vec<String>,
     pub limits: Limits,
+    /// Answer only questions marked with this key, and mark the answers.
+    pub key: Option<door::Key>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -61,6 +63,7 @@ impl Default for Options {
             access: Access::Local,
             origins: vec![],
             limits: Limits::default(),
+            key: None,
         }
     }
 }
@@ -509,6 +512,24 @@ impl Ctx {
     }
 }
 
+/// For a node that another program runs for itself. See `door`.
+async fn only_with_key(State(key): State<door::Key>, req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or_default();
+    let ask = req.headers().get(door::ASK).and_then(|a| a.to_str().ok()).unwrap_or_default();
+    let Some(number) = key.asked(ask, req.method().as_str(), path) else {
+        return Failure(StatusCode::FORBIDDEN, "WRONG_KEY", "this node belongs to another program".into()).into_response();
+    };
+    let (mut head, body) = next.run(req).await.into_parts();
+    // Every answer here is JSON that is in memory already.
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return Failure(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", "the answer broke off".into()).into_response();
+    };
+    if let Ok(v) = HeaderValue::from_str(&key.told(&number, head.status.as_u16(), &body)) {
+        head.headers.insert(HeaderName::from_static(door::TOLD), v);
+    }
+    Response::from_parts(head, body.into())
+}
+
 macro_rules! simple { ($name:ident) => {
     get(|State(c): Shared| async move { call(&c, |a| a.$name()).await.map(Json) })
 } }
@@ -545,6 +566,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         )),
         opts,
     });
+    let key = ctx.opts.key.clone();
     let missing = || async { no_path() };
     let wrong = || async {
         Failure(
@@ -553,7 +575,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
             "that path does not take this method".into(),
         )
     };
-    Router::new()
+    let app = Router::new()
         .route("/health", get(health))
         .route("/v1/status", get(status))
         .route("/v1/genesis", simple!(genesis))
@@ -585,7 +607,11 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .layer(middleware::from_fn(too_large))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .layer(cors)
-        .with_state(ctx)
+        .with_state(ctx);
+    match key {
+        Some(k) => app.layer(middleware::from_fn_with_state(k, only_with_key)),
+        None => app,
+    }
 }
 
 /// By which circuit a visitor came. Set by `bhram-route`.

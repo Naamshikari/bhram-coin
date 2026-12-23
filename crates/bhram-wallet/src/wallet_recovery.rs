@@ -89,8 +89,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let same_as_pending = self.open_session()?.state.payments.iter().rev()
             .find(|p| p.status == Status::Pending && p.action == action).map(|p| p.id);
         let change = note.value.checked_sub(fee).ok_or(WalletError::Internal("change"))?;
-        let preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
-            notes_used: 1, call: None, paid_before: Vec::new(), same_as_pending, action: action.clone() };
+        let mut preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
+            notes_used: 1, left: self.balance()?.available, says: Default::default(), call: None, paid_before: Vec::new(), same_as_pending, action: action.clone() };
+        preview.says = self.words(&action, &preview, &me).await?;
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
             change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, base_ms, at: now, deposit: 0 });
         Ok(preview)

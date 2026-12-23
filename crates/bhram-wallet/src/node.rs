@@ -61,24 +61,30 @@ impl<'de> Deserialize<'de> for Micro {
 }
 
 fn bad(w: &str) -> WalletError { WalletError::BadNode(w.into()) }
-fn clean(s: &str) -> String { s.chars().filter(|c| !c.is_control()).take(300).collect() }
+fn clean(s: &str) -> String { crate::request::clean_line(s, 300) }
 fn unhex(s: &str) -> Result<Vec<u8>> { hex::decode(s).map_err(|_| bad("unreadable bytes")) }
 
 impl<N: Node> HttpChain<N> {
     pub fn new(node: N, genesis: GenesisHash) -> Self { Self { node, genesis, modules: std::sync::OnceLock::new(), newest: Default::default() } }
     pub fn node(&self) -> &N { &self.node }
 
-    fn read<T: DeserializeOwned>(r: core::result::Result<Reply, crate::host::Unreachable>) -> Result<T> {
+    /// (code, sentence) fit for a screen.
+    fn said(&self, code: &str, message: &str) -> (String, String) {
+        let code: String = code.chars().filter(|c| c.is_ascii_uppercase() || *c == '_').take(24).collect();
+        let message = if self.node.own() { clean(message) } else { "somebody else's node, so its reason is not shown".into() };
+        (code, message)
+    }
+    fn read<T: DeserializeOwned>(&self, r: core::result::Result<Reply, crate::host::Unreachable>) -> Result<T> {
         let r = r.map_err(|_| WalletError::Offline)?;
         if r.body.len() > MAX_BODY { return Err(bad("an answer that is far too long")); }
         if r.status == 200 { return serde_json::from_slice(&r.body).map_err(|_| bad("an answer this version cannot read")); }
         match serde_json::from_slice::<ErrBody>(&r.body) {
-            Ok(e) => Err(WalletError::Node { code: clean(&e.error.code), message: clean(&e.error.message) }),
+            Ok(e) => { let (code, message) = self.said(&e.error.code, &e.error.message); Err(WalletError::Node { code, message }) }
             // A proxy or a half-started server, not a decision.
             Err(_) => Err(WalletError::Offline),
         }
     }
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> { Self::read(self.node.get(path).await) }
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> { self.read(self.node.get(path).await) }
 
     /// A record of a ledger module, proven in a certified state.
     async fn module_proof(&self, trust: &mut String, module: ModuleId, key: Hash32) -> Result<Option<(u64, ModuleProof)>> {
@@ -337,9 +343,8 @@ impl<N: Node> Chain for HttpChain<N> {
 
     async fn submit(&self, bytes: &[u8]) -> Submitted {
         let body = format!("{{\"raw\":\"{}\"}}", hex::encode(bytes));
-        match Self::read::<SubmittedJ>(self.node.post("/v1/tx", &body).await) {
-            Ok(s) if s.state == "refused" => Submitted::Rejected { code: "REFUSED".into(),
-                message: clean(&s.reason.unwrap_or_default()) },
+        match self.read::<SubmittedJ>(self.node.post("/v1/tx", &body).await) {
+            Ok(s) if s.state == "refused" => { let (code, message) = self.said("REFUSED", &s.reason.unwrap_or_default()); Submitted::Rejected { code, message } }
             Ok(_) => Submitted::Taken,
             Err(WalletError::Node { code, message }) => Submitted::Rejected { code, message },
             Err(_) => Submitted::NoAnswer,
@@ -457,7 +462,7 @@ impl<N: Node> Chain for HttpChain<N> {
     }
     async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
         let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": signers }).to_string();
-        let t: TriedJ = Self::read(self.node.post("/v1/programs/preview", &body).await)?;
+        let t: TriedJ = self.read(self.node.post("/v1/programs/preview", &body).await)?;
         t.changes.into_iter().filter(|c| signers.contains(&c.account))
             .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
     }

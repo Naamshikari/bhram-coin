@@ -81,12 +81,12 @@ function exchange(side: "receive" | "give", mine: string): void {
   }, () => { if (!over) void call("offline_stop", {}).catch(() => undefined); });
 }
 
-function amountFor(title: string, lead: string, hint: string | undefined, verb: string, act: (a: string) => Act, note: string): void {
+function amountFor(title: string, lead: string, hint: string | undefined, verb: string, act: (a: string) => Act): void {
   dialog(title, (close) => {
     const bad = problem(), sum = amountField("Amount", hint);
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: act(sum.input.value) });
-      close(); review(title, d, verb, note);
+      close(); review(d, verb);
     }, bad);
     const form = h("div", null, h("p", null, lead), sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -114,15 +114,14 @@ export function offline(ctx: Ctx): Screen {
   const why = h("p", { class: "note", role: "status" });
   const give = button("Give", "primary", () => exchange("give", ctx.view().wallet.address ?? ""));
   const take = button("Accept", "plain", () => exchange("receive", ctx.view().wallet.address ?? ""));
-  const make = button("Prepare a note", "plain", () => { const o = v(); amountFor("Prepare a note", "Do this while you are online, just before you need it.", o ? `Up to ${amount(o.limit)} BHRAM. ${o.bondTimes} times as much of your deposit backs it until it is settled.` : undefined,
-    "Prepare", (a) => ({ do: "note", amount: a }), o ? `The note lives for ${span(o.lifeMs)} from now.` : ""); });
+  const make = button("Prepare a note", "plain", () => { const o = v(); amountFor("Prepare a note", "Do this while you are online, just before you need it.", o ? `Up to ${amount(o.limit)} BHRAM. ${o.bondTimes} times as much of your deposit backs it until it is settled.` : undefined, "Prepare", (a) => ({ do: "note", amount: a })); });
   const f = facts([
     ["Deposit not in use", () => `${amount(v()?.free ?? "")} BHRAM`],
     ["Can accept notes until", () => { const o = v(); return !o ? "—" : o.freshUntilMs > Date.now() ? fullDate(o.freshUntilMs) : "Go online first"; }],
   ]);
   const more = (): HTMLElement => h("div", { class: "actions" },
-    button("Add to deposit", "plain", () => amountFor("Add to deposit", "A larger deposit backs more notes at once.", undefined, "Add", (a) => ({ do: "deposit", amount: a }), "It stays yours and can be taken out when it backs nothing.")),
-    button("Take out", "quiet", () => amountFor("Take out deposit", "Only what backs no note can leave.", undefined, "Take out", (a) => ({ do: "undeposit", amount: a }), "")));
+    button("Add to deposit", "plain", () => amountFor("Add to deposit", "A larger deposit backs more notes at once.", undefined, "Add", (a) => ({ do: "deposit", amount: a }))),
+    button("Take out", "quiet", () => amountFor("Take out deposit", "Only what backs no note can leave.", undefined, "Take out", (a) => ({ do: "undeposit", amount: a }))));
   return {
     el, leave: stop,
     update(x) {
@@ -134,9 +133,9 @@ export function offline(ctx: Ctx): Screen {
         if (now === "none") put(body, h("p", { class: "quiet" }, "Waiting for the network. Your notes appear when this computer is up to date."));
         else if (now === "flagged") put(body, h("div", { class: "notice" }, h("p", null, "This wallet handed out a copy of a note. It cannot make offline notes any more.")), list);
         else if (now === "closed") put(body, h("p", { class: "quiet" }, "To give a note, first put down a deposit. It backs your notes, stays yours, and you can take it out. New wallets wait seven days after that. Accepting works without a deposit."),
-          h("div", { class: "actions" }, button("Put down a deposit", "primary", () => amountFor("Put down a deposit", "It backs the notes you make: five times a note's amount on a computer.", undefined, "Put down", (a) => ({ do: "deposit", amount: a }), "Your seven days start when this is final.")), take), h("h2", null, "Notes"), list);
+          h("div", { class: "actions" }, button("Put down a deposit", "primary", () => amountFor("Put down a deposit", "It backs the notes you make: five times a note's amount on a computer.", undefined, "Put down", (a) => ({ do: "deposit", amount: a }))), take), h("h2", null, "Notes"), list);
         else if (now === "device") put(body, h("p", { class: "quiet" }, "Your deposit is in place. Allow this computer to make notes from it."),
-          h("div", { class: "actions" }, ask("Allow this computer", () => ({ do: "register" }), "Allow", "Only this computer gets a key for offline notes. Your 24 words stay where they are.", bad), take), h("h2", null, "Notes"), list);
+          h("div", { class: "actions" }, ask("Allow this computer", () => ({ do: "register" }), "Allow", bad), take), h("h2", null, "Notes"), list);
         else put(body, h("div", { class: "actions first" }, give, take, make), why, h("h2", null, "Notes"), list, h("h2", null, "Deposit"), f.el, more());
       }
       if (!o) return;
@@ -195,7 +194,7 @@ function note(n: OfflineNote, lifeMs: number, mine: string, bad: Problem, burnin
       h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null)),
     h("div", { class: "bill-seal" }, seal(n.role === "ready" ? mine : n.with ?? mine)), ash, embers,
     h("div", { class: "bill-words" }, h("div", null, h("strong", null, `${ROLE[n.role]}, ${STATE[n.state]}`), words),
-      n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", "The coins return after the six hours every note waits.", bad) : null));
+      n.role === "ready" && n.state === "draft" ? ask("Take back", () => ({ do: "settle", id: n.id }), "Take back", bad) : null));
 }
 
 function line(n: OfflineNote): string {

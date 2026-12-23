@@ -26,6 +26,12 @@ async function open(query: string, run: (p: Page) => Promise<void>, size = { wid
 const go = (p: Page, name: string): Promise<void> => p.locator("nav").getByRole("button", { name, exact: true }).click();
 const press = (p: Page, name: string): Promise<void> => p.getByRole("button", { name, exact: true }).click();
 
+const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
+/** The window prints the lines the wallet wrote. What they say of each action
+ * is tested where they are written, in bhram-wallet. */
+const FOREVER = "This cannot be taken back once it is approved.";
+const said = async (p: Page, lines: string[]): Promise<void> => { for (const l of lines) await p.locator("dialog, main").getByText(l, { exact: true }).first().waitFor(); };
+
 test("first run: words first, then checked, then the password", () => open("", async (p) => {
   await press(p, "Create a wallet");
   await p.locator(".words li").first().waitFor();
@@ -64,7 +70,7 @@ test("a new wallet starts or joins a network before anything else, without typin
   await press(p, "I have an invitation");
   assert.equal(await p.locator("input").count(), 0);
   await p.getByLabel("Invitation").fill("hello");
-  await press(p, "Join network");
+  await press(p, "Look at it");
   await p.getByText("This is not an invitation").waitFor();
   await press(p, "Back");
   await press(p, "Start a new network");
@@ -74,12 +80,28 @@ test("a new wallet starts or joins a network before anything else, without typin
 
 test("an unlocked wallet without a network asks for its password before joining", () => open("wallet=open&node=nonet&balance=none&net=none", async (p) => {
   await press(p, "I have an invitation");
-  await p.getByLabel("Your password").fill("correct horse");
   await p.getByLabel("Invitation").fill("bhram-join:abc.def");
+  await press(p, "Look at it");
+  // Which network it is comes before the yes.
+  await p.getByText(NUMBER).waitFor();
+  await p.getByText("who may own all of its first coins").waitFor();
+  await p.getByText("There is no official network yet.").waitFor();
+  await p.getByLabel("Your password").fill("correct horse");
   await press(p, "Join network");
   await go(p, "Nodes");
   await press(p, "Copy invitation").catch(() => undefined);
   await p.getByRole("button", { name: "Save as file" }).waitFor();
+  await p.getByText(NUMBER).waitFor();
+}));
+
+test("a locked wallet that was set aside can be used again", () => open("wallet=locked&others=1", async (p) => {
+  await p.getByText("Set aside").waitFor();
+  await p.getByRole("button", { name: "Use this one" }).waitFor();
+}));
+
+test("what only a chosen node says is told as hearsay and gives no orders", () => open("wallet=open&pays=1&all=1&lock=vote&hearsay=1", async (p) => {
+  await p.getByText("Nobody here could check that. Ask others before you do anything").waitFor();
+  assert.equal(await p.getByText("Leave this computer on").count(), 0);
 }));
 
 test("a locked wallet offers to unlock it, never to create one", () => open("wallet=locked", async (p) => {
@@ -97,7 +119,7 @@ for (const end of ["final", "refused", "pending"] as const)
     await p.getByLabel("To", { exact: true }).fill(OTHER);
     await p.getByLabel("Amount").fill("40");
     await p.keyboard.press("Enter");
-    await p.getByText("40.001").waitFor();
+    await said(p, ["Amount", "40 BHRAM", "Fee", "0.001 BHRAM", FOREVER]);
     await press(p, "Send 40 BHRAM");
     if (end === "pending") {
       await p.getByRole("heading", { name: "Waiting for approval" }).waitFor();
@@ -175,6 +197,16 @@ test("a note that was copied can only be refused", () => open("wallet=open&pays=
   await p.getByText("Nothing was taken.").waitFor();
 }));
 
+test("an empty recovery wallet and the wait after a restore are said on every screen", async () => {
+  await open("wallet=open&pays=1&all=1&vault=quiet&poor=1", async (p) => {
+    await p.getByText("The recovery wallet of your vault has no BHRAM.").waitFor();
+    await press(p, "Open vault");
+    await press(p, "Send the recovery wallet a little");
+    await p.getByRole("dialog").waitFor();
+  });
+  await open("wallet=open&pays=1&all=1&restored=1", async (p) => { await p.getByText("You can pay others in 23 hours.").waitFor(); });
+});
+
 test("both sides compare the same number before money moves", () => open("wallet=open&pays=1&all=1", async (p) => {
   await go(p, "Offline");
   await p.getByRole("button", { name: "Give", exact: true }).click();
@@ -201,8 +233,7 @@ test("a contract is opened, tried and used only after its effects are shown", ()
     await p.getByLabel("To", { exact: true }).fill(OTHER);
     await p.getByLabel("N", { exact: true }).fill("12");
     await p.getByRole("button", { name: "Review", exact: true }).click();
-    await p.getByText("You give at most").waitFor();
-    await p.getByText("You get at least").waitFor();
+    await said(p, ["Amount", "Fee", FOREVER]);
     await p.getByRole("button", { name: "Confirm", exact: true }).click();
     await p.locator("dialog").waitFor({ state: "detached" });
 }));
@@ -238,7 +269,9 @@ test("on an island nothing is paid without a look at the amount, and strange kee
   await p.getByRole("textbox", { name: "Message" }).fill("bhram-island-ask:AAAA");
   await press(p, "Continue");
   await p.getByRole("dialog").getByText("12.5").waitFor();
-  await p.getByRole("button", { name: "Pay", exact: true }).click();
+  await p.getByRole("dialog").getByText("481 906").waitFor();
+  await p.getByRole("dialog").locator(".address").waitFor();
+  await p.getByRole("button", { name: "Same number, pay", exact: true }).click();
   await p.getByText("Show them this. It is the money.").waitFor();
   await press(p, "Done");
   await press(p, "Find an island");
@@ -287,7 +320,7 @@ test("coins leaving the vault are seen on every screen, before and after the wai
     await d.getByText("Tick the box if this is true.").waitFor();
     await d.getByLabel("I can open that wallet, and nobody else can.").check();
     await d.getByRole("button", { name: "Review" }).click();
-    await p.getByText("BHRAM go to the recovery wallet at once and the vault closes.").waitFor();
+    await said(p, [FOREVER]);
   });
   await open(`${VAULT}over`, async (p) => {
     await p.locator(".alarm").getByText("The wait is over: 250 BHRAM can leave the vault at any moment. You can still say no.").waitFor();
@@ -318,14 +351,14 @@ test("the recovery wallet sees the vault, can say no and can fetch", async () =>
     assert.equal(await p.locator(".alarm").isVisible(), false);
     await go(p, "Vault");
     await press(p, "I lost my main wallet");
-    await p.getByRole("dialog").getByText("in 7 days, unless the owner's key says no").waitFor();
+    await p.getByRole("dialog").getByText(FOREVER).waitFor();
   });
   await open(`wallet=open&all=1&safe=r-dispute`, async (p) => {
     await go(p, "Vault");
     await p.getByText("The two keys disagree.").waitFor();
     await p.getByText("could not pay the small fee for saying no").waitFor();
     await press(p, "I lost my main wallet");
-    await p.getByRole("dialog").getByText("in 30 days").waitFor();
+    await said(p, [FOREVER]);
   });
 });
 
@@ -336,7 +369,7 @@ test("both keys together: one device signs, the other looks and signs", async ()
     const d = p.getByRole("dialog");
     await d.getByLabel("To").fill(OTHER);
     await d.getByRole("button", { name: "Review" }).click();
-    await d.getByText("has to sign as well, on its own device, within 23 hours").waitFor();
+    await said(p, [FOREVER]);
     await d.getByRole("button", { name: "Sign", exact: true }).click();
     await d.getByText("Nothing was sent yet.").waitFor();
     await d.getByText("Picture 1 of 2").waitFor();
@@ -352,8 +385,7 @@ test("both keys together: one device signs, the other looks and signs", async ()
     await d.getByText("damaged").waitFor();
     await d.getByLabel("Text from the other device").fill("BHRAM-JOINT:AAAA");
     await d.getByRole("button", { name: "Look at it" }).click();
-    await d.getByText("This empties a vault: all 18,400 BHRAM leave it after 24 hours for").waitFor();
-    await d.getByText("Compare this address letter by letter").waitFor();
+    await said(p, ["Move a vault with both keys", "18400 BHRAM", FOREVER]);
     await d.getByRole("button", { name: "Sign it" }).click();
     await p.getByText("Both keys signed. It is on its way.").waitFor();
   });
