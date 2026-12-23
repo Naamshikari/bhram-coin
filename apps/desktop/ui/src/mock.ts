@@ -77,8 +77,7 @@ const view: View = {
     notes: [{ id: "6c".repeat(32), island: ISLAND.id, amount: "25000000", bond: "125000000", state: "ready", bondedUntilMs: now + 30 * min, usableUntilMs: now + 700 * min, backMs: now + 3 * 1440 * min },
       { id: "6d".repeat(32), island: ISLAND.id, amount: "10000000", bond: "0", state: "given", bondedUntilMs: 0, usableUntilMs: now + 100 * min, backMs: now + 2 * 1440 * min }],
     sales: [SALE, { ...SALE, id: "8b".repeat(32), amount: "4500000", state: "final", votes: 5, bondUntilMs: null }, { ...SALE, id: "8c".repeat(32), amount: "90000000", state: "unknown", votes: 5, bondUntilMs: null }] } : null,
-  safeRules: q.get("rules") !== "0",
-  safes: all && q.get("rules") !== "0" && q.get("safe") !== "none" ? [...(q.get("vaults") ? [{ ...vault("ask"), id: "5b".repeat(32), inherited: SHOP, amount: "3000000000" }] : []), vault(q.get("safe") ?? "quiet")] : [],
+  safes: all && q.get("safe") !== "none" ? [...(q.get("vaults") ? [{ ...vault("ask"), id: "5b".repeat(32), inherited: SHOP, amount: "3000000000" }] : []), vault(q.get("safe") ?? "quiet")] : [],
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
@@ -157,7 +156,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");

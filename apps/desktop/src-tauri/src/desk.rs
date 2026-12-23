@@ -52,8 +52,6 @@ pub enum Act {
     StopRecovery,
     Program { act: ProgramAct },
     Island { act: IslandAct },
-    /// Publish the vault's rules, once for the whole network.
-    SafeRules,
     /// `vault`: its number; empty for a new one.
     SafeIn { vault: String, amount: String, recovery: String },
     SafeOut { vault: String, amount: String, to: String },
@@ -125,7 +123,6 @@ pub struct Desk<C> {
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
-    vault_rules: bool,
     /// Code from a file, not published yet.
     opened: Option<bhram_wallet::programs::Code>,
 }
@@ -173,7 +170,7 @@ impl<C: Chain> Desk<C> {
         Self::with(dir, Files::new(dir), chain, rules)
     }
     fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault_rules: false,
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(),
             islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             opened: None }
     }
@@ -299,7 +296,6 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
-        self.vault_rules = false;
         self.islands = Vec::new();
         self.islands_at = None;
         self.island_notes = Vec::new();
@@ -449,7 +445,7 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
-            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
+            Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }

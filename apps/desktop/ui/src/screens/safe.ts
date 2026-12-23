@@ -56,8 +56,6 @@ export function safe(ctx: Ctx): Screen {
     h("p", { class: "note" }, "Put a little BHRAM into the recovery wallet too. Without it that wallet cannot pay the small fee for saying no.")],
     ["Recovery address", "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later."],
     "Put in", "The recovery address cannot be changed later. Be sure you can open that wallet.", (a, w) => ({ do: "safein", vault: "", amount: a, recovery: w })));
-  const rules = h("div", null, h("p", { class: "note" }, "The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."),
-    h("div", { class: "actions" }, ask("Publish the vault", () => ({ do: "saferules" }), "Publish", "Once this is final you can put coins in.", bad)));
   const sign = button("Sign with this key", "quiet", () => takeOver(ctx.view()));
 
   const step = (s: SafeView, m: SafeStep, label: string, note: string): HTMLButtonElement =>
@@ -118,7 +116,7 @@ export function safe(ctx: Ctx): Screen {
     el: h("section", { class: "wide", "aria-label": "Vault" },
       head("Vault", "For savings. They leave only after 24 hours, and until then you can say no, even if a thief has this computer.", "safe"),
       ...(ctx.view().ready.safe ? [h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "In the vault"), pick, h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), back, poor,
-        body, rules, bad.el, h("div", { class: "actions" }, fresh, sign)), wheel.el)] : [unconnected()]),
+        body, bad.el, h("div", { class: "actions" }, fresh, sign)), wheel.el)] : [unconnected()]),
       h("h2", null, "How it protects you"), terms(
         ["Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once."],
         ["The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving."],
@@ -139,8 +137,7 @@ export function safe(ctx: Ctx): Screen {
       text(back, !s ? "" : `${s.isOwner ? `Recovery wallet ${short(s.recovery)}` : `You hold the recovery key. The owner is ${short(s.owner)}`}${s.inherited ? `. Through the wallet ${short(s.inherited)} that you recovered` : ""}`);
       const broke = s !== null && s.stage !== "closed" && v.balance?.spendable === "0";
       text(poor, broke ? "This wallet has no BHRAM to spend, so it could not pay the small fee for saying no. Send it a little." : ""); show(poor, broke);
-      show(rules, !v.safeRules);
-      show(fresh, v.safeRules && !v.safes.some((x) => x.isOwner && x.stage !== "closed"));
+      show(fresh, !v.safes.some((x) => x.isOwner && x.stage !== "closed"));
       const key = JSON.stringify([s, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;
       last = key;

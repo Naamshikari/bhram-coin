@@ -56,7 +56,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // One of these that comes back after a wait, or as a chore.
             let st = &self.open_session()?.state;
             let asked = match &a {
-                Action::SafeToSafe { from, finish: true, .. } => st.request_of(*from).and_then(|p| p.asked.clone()),
+                // It counts as waited, so it has to be what was asked for:
+                // this receiver, this amount.
+                Action::SafeToSafe { from, to, amount, finish: true } => {
+                    let asked = st.request_of(*from).and_then(|p| p.asked.clone()).filter(|x| x.amount == *amount && safe_id(&x.to).is_ok_and(|i| i == *to));
+                    if asked.is_none() { return Err(WalletError::NotAllowed("nobody asked for this payment on this device".into())); }
+                    asked
+                }
                 _ => st.wait_of(&a, st.chain_ms.max(chain_ms)).and_then(|w| w.asked.clone()),
             };
             return Ok((a, asked));
@@ -84,6 +90,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         };
         self.after_restore(&call)?;
         Ok((call, asked(true, waits)))
+    }
+
+    /// The action as the notices have to see it: a request that goes on to
+    /// another safe names its owner, and the hints are about the receiver.
+    pub(super) fn meant(action: &Action, asked: Option<&Asked>) -> Action {
+        let mut a = action.clone();
+        if let (Action::ProgramCall { call, values, .. }, Some(x)) = (&mut a, asked.filter(|x| x.from_safe && x.waits)) {
+            if let (true, Ok(id), Some(to)) = (call == "ask", safe_id(&x.to), values.get_mut(1)) { *to = format!("@{id}"); }
+        }
+        a
     }
 
     /// Look at this safe too: this wallet is its heir. `address`: the
@@ -134,10 +150,18 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// address in it, and what the owner asked for on this device.
     pub async fn chores(&mut self) -> Result<Vec<Payment>> {
         let mut done = Vec::new();
+        let mut stuck = false;
         for _ in 0..MAX_CHORES {
-            let Some(a) = self.next_chore()? else { break };
-            // One that cannot be done now is tried again after the next refresh.
-            let Ok(p) = self.prepare(a).await else { break };
+            let Some(a) = self.next_chore(stuck)? else { break };
+            let to_safe = matches!(a, Action::SafeToSafe { .. });
+            // One that cannot be done now is tried again after the next
+            // refresh. A receiver's closed safe must not hold up the rest:
+            // without the sign of life the heir could ask.
+            let p = match self.prepare(a).await {
+                Ok(p) => p,
+                Err(_) if to_safe => { stuck = true; continue; }
+                Err(_) => break,
+            };
             match self.confirm(&p.draft).await {
                 Ok(x) => done.push(x),
                 Err(WalletError::Waits { .. } | WalletError::RestoredWait(_) | WalletError::NoteUsed | WalletError::Insufficient { .. }) => break,
@@ -146,7 +170,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         Ok(done)
     }
-    fn next_chore(&self) -> Result<Option<Action>> {
+    /// `stuck`: the payment into another safe cannot go now.
+    fn next_chore(&self, stuck: bool) -> Result<Option<Action>> {
         let s = self.open_session()?;
         let st = &s.state;
         if st.is_taken() { return Ok(None); }
@@ -160,7 +185,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 Action::SafeToSafe { from, finish, .. } => *from == vault && c == if *finish { "finish" } else { "spend" },
                 _ => false,
             });
-        if v.leaving.as_ref().is_some_and(|l| l.asked_here && l.left_ms == 0) && r.stage == Stage::Owner && !busy("finish") {
+        if !stuck && v.leaving.as_ref().is_some_and(|l| l.asked_here && l.left_ms == 0) && r.stage == Stage::Owner && !busy("finish") {
             // For another safe: straight on. If that one takes nothing any
             // more, the request stays here, seen by its owner.
             return match st.request_of(vault).and_then(|p| p.asked.as_ref()).filter(|a| names_safe(&a.to)) {

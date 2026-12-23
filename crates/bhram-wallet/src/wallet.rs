@@ -1001,7 +1001,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if matches!(action, Action::OfflineDeposit { .. } | Action::IslandLock { .. }) { self.look_offline().await?; }
         // What comes out of a lock can go straight to somebody else.
         let total = if matches!(action, Action::Release { .. }) { income } else { preview.total };
-        preview.notices = self.policy_says(&action, total, base_ms)?;
+        preview.notices = self.policy_says(&Self::meant(&action, asked.as_ref()), total, base_ms)?;
         self.keep_draft(&preview.draft, Draft { total, asked, action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)

@@ -1387,7 +1387,6 @@ fn two(d: &Dev) -> ((W, String), (W, String), Id) {
     let ((mut me, a), (mut cold, c)) = (wallet(d), wallet(d));
     for w in [&mut me, &mut cold] { act(w, d, Action::Faucet { amount: 100 * B }); }
     sync(&mut me);
-    assert!(block_on(me.vault_rules()).unwrap(), "every network has it");
     vault_act(&mut me, d, Act::Start { amount: 50 * B, recovery: c.clone() });
     let v = me.vaults().unwrap();
     assert_eq!((v.len(), v[0].amount, v[0].stage, v[0].is_owner, v[0].is_recovery), (1, 50 * B, Stage::Quiet, true, false));
@@ -1910,10 +1909,25 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     d.mine();
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 42 * B, outside));
     assert!(truth(&d, &o) < 3 * B && seen(&mut other, u).stage == Stage::Quiet);
-    // A safe that is closed takes nothing.
+    // A request that goes on to a safe goes to that one, with that amount.
+    let ask = act(&mut other, &d, noted(25 * B, "boat"));
+    assert!(other.payment(ask).unwrap().asked.unwrap().waits);
+    wait(&d, 24 * HOUR);
+    sync(&mut other);
+    let on = |to: Id, amount: u64| Action::SafeToSafe { from: u, to, amount, finish: true };
+    for wrong in [on(v, 24 * B), on(v, 26 * B), on(u, 25 * B)] { assert!(block_on(other.prepare(wrong)).is_err()); }
+    // A safe that is closed takes nothing. The request stays where it is,
+    // and its owner takes it back.
     vault_act(&mut me, &d, Act::Rescue { vault: v });
     sync(&mut shop);
     assert!(block_on(shop.prepare(send(&to, B))).is_err());
+    sync(&mut other);
+    assert!(block_on(other.chores()).unwrap().iter().all(|p| !matches!(p.action, Action::SafeToSafe { .. })));
+    d.mine();
+    let held = seen(&mut other, u);
+    assert_eq!((held.stage, held.leaving.as_ref().map(|l| l.amount)), (Stage::Owner, Some(25 * B)));
+    vault_act(&mut other, &d, Act::TakeBack { vault: u });
+    assert_eq!(seen(&mut other, u).stage, Stage::Quiet);
     d.0.borrow().ledger.audit().unwrap();
 }
 

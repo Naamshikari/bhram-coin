@@ -145,8 +145,6 @@ export interface VaultView {
   /** Buttons that work now. Never offer "rescue" without asking whether the recovery wallet is still in safe hands. */ can: VaultMove[];
 }
 export type VaultAct =
-  /** Publish the vault's code, once for the whole network. */
-  | { act: "rules" }
   | { act: "start"; amount: Micro; recovery: string }
   /** The safe every wallet starts with. heir: nobody if missing. */
   | { act: "start_pocket"; amount: Micro; recovery: string; limit: Micro; heir?: string }

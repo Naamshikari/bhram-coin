@@ -67,16 +67,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok(!self.chain.has_coins(recovery, savings::FEE_COINS_LOW).await?)
     }
 
-    /// Whether the vault's code is published on this network.
-    pub async fn vault_rules(&self) -> Result<bool> {
-        let mut trust = self.open_session()?.state.trust.clone();
-        Ok(self.chain.program_record(&mut trust, programs::package_key(savings::code()?.id)).await?.is_some())
-    }
-
     /// The contract call for something a person wants with a vault.
     pub fn vault_action(&self, act: &Act) -> Result<Action> {
         let no = |w: &str| Err(WalletError::NotAllowed(w.into()));
-        let code = savings::code()?;
         let coins = |n: u64| match n {
             0 => Err(WalletError::BadAmount("must be more than zero")),
             n if n > amount::CAP_MICRO => Err(WalletError::BadAmount("more than can ever exist")),
@@ -90,7 +83,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             return match act {
                 Act::Start { amount, recovery } => {
                     if mine.contains(recovery) { return no("the recovery address has to belong to another wallet, kept somewhere else"); }
-                    Ok(Action::ProgramStart { package: code.id, assets: Vec::new(), values: vec![who(&me)?, who(recovery)?, coins(*amount)?],
+                    Ok(Action::ProgramStart { package: savings::code()?.id, assets: Vec::new(), values: vec![who(&me)?, who(recovery)?, coins(*amount)?],
                         budget: None, with: Vec::new() })
                 }
                 Act::StartPocket { amount, recovery, limit, heir } => {
@@ -100,7 +93,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                         values: vec![who(&me)?, who(recovery)?, who(heir.as_deref().unwrap_or(&me))?, format!("{} BHRAM", programs::format_units(*limit, 6)), coins(*amount)?],
                         budget: None, with: Vec::new() })
                 }
-                _ => Ok(Action::ProgramPublish { package: hex::encode(&code.bytes) }),
+                _ => Err(WalletError::Internal("which vault")),
             };
         };
         let v = self.vaults()?.into_iter().find(|v| v.vault == vault)

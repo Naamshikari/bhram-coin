@@ -191,8 +191,6 @@ pub enum Move {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Act {
-    /// Publish the vault's code. Once for the whole network.
-    Rules {},
     /// A new vault of this wallet. `recovery`: another wallet's address.
     Start { #[serde(with = "crate::amount::micro")] amount: u64, recovery: String },
     /// The safe every wallet starts with. `limit`: what leaves in 24 hours at
@@ -223,7 +221,7 @@ pub enum Act {
 impl Act {
     pub fn vault(&self) -> Option<Id> {
         match self {
-            Self::Rules {} | Self::Start { .. } | Self::StartPocket { .. } => None,
+            Self::Start { .. } | Self::StartPocket { .. } => None,
             Self::Spend { vault, .. } | Self::SetLimit { vault, .. } | Self::SetHeir { vault, .. } | Self::Alive { vault } | Self::Inherit { vault }
             | Self::FinishInherit { vault } | Self::PutIn { vault, .. } | Self::Ask { vault, .. } | Self::TakeBack { vault } | Self::Rescue { vault } | Self::RefuseFetch { vault }
             | Self::Refuse { vault } | Self::Fetch { vault } | Self::Agree { vault, .. } | Self::Finish { vault } | Self::Feed { vault } => Some(*vault),

@@ -141,9 +141,6 @@ impl<C: Chain> Desk<C> {
             }
         }
         self.programs = now;
-        if !self.vault_rules {
-            self.vault_rules = block_on(self.wallet.vault_rules()).unwrap_or(false);
-        }
         self.codes = self.published();
         self.programs_at = whole.then_some(height);
     }
@@ -151,7 +148,6 @@ impl<C: Chain> Desk<C> {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
         v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(|x| safe(x, SystemClock.now_ms())).collect();
-        v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }
 
@@ -161,7 +157,6 @@ impl<C: Chain> Desk<C> {
     }
     pub(super) fn safe_action(&self, act: &Act) -> Answer<Action> {
         let act = match act {
-            Act::SafeRules => savings::Act::Rules {},
             Act::SafeIn { vault, amount, .. } if !vault.is_empty() => savings::Act::PutIn { vault: number_of(vault)?, amount: Self::money(amount)? },
             Act::SafeIn { amount, recovery, .. } => savings::Act::Start { amount: Self::money(amount)?, recovery: self.recipient(recovery)?.address },
             Act::SafeOut { vault, amount, to } => {

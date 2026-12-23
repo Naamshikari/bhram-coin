@@ -451,8 +451,6 @@ export interface View {
   offline: OfflineView | null;
   island: IslandSide | null;
   safes: SafeView[];
-  /** The vault's rules are on this network. */
-  safeRules: boolean;
   programs: ProgramView[];
   /** Code published by this wallet: number and name. */
   codes: [string, string][];
@@ -501,7 +499,7 @@ export type Act =
   | { do: "register" }
   | { do: "note"; amount: string }
   | { do: "settle"; id: string }
-  | { do: "saferules" } | { do: "safein"; vault: string; amount: string; recovery: string }
+  | { do: "safein"; vault: string; amount: string; recovery: string }
   | { do: "safeout"; vault: string; amount: string; to: string }
   | { do: "safemove"; vault: string; step: SafeStep; to: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }

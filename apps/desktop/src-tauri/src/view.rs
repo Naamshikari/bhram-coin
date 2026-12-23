@@ -720,8 +720,6 @@ pub struct View {
     // Filled by the crates that provide them; see `READY`.
     pub island: Option<IslandSide>,
     pub safes: Vec<SafeView>,
-    /// The vault's rules are on this network.
-    pub safe_rules: bool,
     pub programs: Vec<ProgramView>,
     /// Published by this wallet: number and name.
     pub codes: Vec<(String, String)>,

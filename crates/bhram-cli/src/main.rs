@@ -224,8 +224,6 @@ enum JointCmd {
 enum VaultCmd {
     /// Every vault this wallet has a key of, as owner or as recovery wallet.
     List,
-    /// Publish the vault's code. Once for the whole network.
-    Rules { #[command(flatten)] go: Go },
     /// A new vault. RECOVERY is the address of another wallet, kept elsewhere.
     Start { amount: String, recovery: String, #[command(flatten)] go: Go },
     In { vault: Id2, amount: String, #[command(flatten)] go: Go },
@@ -959,7 +957,6 @@ impl App {
                     VaultCmd::Alive { vault, go } => (Act::Alive { vault: vault.0 }, go),
                     VaultCmd::Inherit { vault, go } => (Act::Inherit { vault: vault.0 }, go),
                     VaultCmd::FinishInherit { vault, go } => (Act::FinishInherit { vault: vault.0 }, go),
-                    VaultCmd::Rules { go } => (Act::Rules {}, go),
                     VaultCmd::Start { amount, recovery, go } => {
                         if block_on(self.w.vault_recovery_poor(&recovery))? {
                             eprintln!("The recovery wallet has no coins. It pays a small fee for each no and each fetch, so without coins it cannot protect the vault. \

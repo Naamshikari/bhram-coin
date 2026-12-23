@@ -37,9 +37,9 @@ An app rule does not stop somebody who has the key: he uses another app. A rule 
 | Heir | `inherit`, `finish_inherit` | life sign, warning | yes |
 
 Consequences, said plainly:
-- **The safe has an address of its own** (`bhrv1...`, the contract's number). Money sent there never lies outside. Ordinary addresses keep working; what lands on them goes into the safe at the next refresh, all but 2 BHRAM for fees, and a thief with the key who is faster gets that payment. A payer whose own coins are all in a safe cannot reach the contract directly: his wallet then pays the owner's ordinary address instead.
+- **The safe has an address of its own** (`bhrv1...`, the contract's number). Money sent there never lies outside. Ordinary addresses keep working; what lands on them goes into the safe at the next refresh, all but 2 BHRAM for fees, and a thief with the key who is faster gets that payment. A payer whose own coins are in a safe pays straight from safe to safe, see section 3.
 - With the key, somebody can take at once what is left of today's limit, plus the ordinary coins (about 2 BHRAM). The app shows this number (`within_reach`).
-- Payments go out of the safe by themselves: within the limit at once (`spend`), above it as a request that leaves after 24 hours (`ask`). The preview says so (`by_pocket`). A note to oneself is lost on this way today.
+- Payments go out of the safe by themselves: within the limit at once (`spend`), above it as a request that leaves after 24 hours (`ask`). The preview says so (`asked`: receiver, amount and note as they were typed). The note stays on this device with the payment, on every way through a safe.
 - Coins the owner takes out for himself (staking, private money, offline money) stay outside for 24 hours before the wallet puts them back.
 - The app's clock is the time of the newest certified block. A thief can set a phone's clock forward, not that.
 - During the 30 minutes nothing is signed. Stopping deletes the plan; there is nothing that could still happen.
@@ -65,7 +65,10 @@ Terms: `owner`, `recovery`. The owner's key is the one in daily use; the recover
 
 It is `savings.bhs` (reviewed move by move on branch `lang`) with a pocket and an heir. With it in the app, `savings` and `safe` have no use there any more; whether they stay as examples is the coordinator's decision. An unfinished request does not close the pocket, but the pocket cannot take money that is already promised to it.
 
-Cost: about 0.0019 BHRAM a call at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code, published once for everybody.
+Cost: about 0.0019 BHRAM a call at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code. Every network has it from its first block, and that of the plain vault too: the compiled packages lie in `crates/bhram-programs/packages`, their hashes are part of the genesis, and a test compares them with the source. Nobody publishes them.
+
+**From safe to safe.** One transaction with two calls (`Action::SafeToSafe`): `spend` of the own safe to its owner, then `deposit` into the other with the coins that came out. If one fails, neither happens, and the limit of the own safe counts as for any payment. Above the limit it is `ask` to the owner himself, and after 24 hours `finish` and `deposit` in one transaction, made by the device that asked. The wallet makes that second step only for the receiver and the amount that were asked for.
+Left open there: `finish` may be called by anyone. If somebody else does it first, or the wallet is not opened again, the payment to the other safe is not made: the coins lie at the owner's ordinary address or in his safe. Nothing is lost, but the receiver has nothing yet; the contract cannot hold a contract as receiver of a request. If the other safe closes during the wait, the request stays until the owner takes it back.
 
 **The recovery key of somebody new.** The vault needs a second key, and a newcomer has none. The app offers, in this order: *paper* (the app makes a second set of 24 words, shows it once, keeps only the address), *my other device*, *a person I trust*. It must not be derived from the first 24 words, because those are stored on the device and a thief who breaks it would hold both keys. The recovery wallet needs a little BHRAM for fees, or it can say nothing in the hour it is needed: the app sends 1 BHRAM there when the vault starts. Until this step is done there is no vault, only the app's rules, and the start screen says so in one line.
 
@@ -138,11 +141,10 @@ Notice { code, level: info | confirm | wait | block, text, until_ms }
 
 **The safe** (`wallet_pocket.rs`, `savings.rs`; same names in the browser, `vault ...` in the command line):
 1. `second_words()` shows 24 new words, `second_words_written(answers)` asks for three and gives the recovery address. Never saved.
-2. `pocket_rules()`: is the code on this network? If not, `Act::PocketRules`, once for everybody.
-3. `prepare_vault(Act::StartPocket { amount: first_amount(), recovery, limit, heir })`, then `confirm`.
-4. After every refresh, once the owner has opened the wallet: `chores()`. It pays out due requests of this device, puts coins into the safe, gives the recovery wallet its fees, and a sign of life after 180 days.
-5. `pocket()` gives `contract` and `address` (show this one to be paid), the limit, what is left, `reach`. The limit is changed with `Act::SetLimit`; `set_pocket` keeps only the rules for strangers then.
-6. `vaults()`: `VaultView.pocket` and `is_heir`. An heir calls `follow_safe(address)` once; the network's list does not lead there, because the heir can change.
+2. `prepare_vault(Act::StartPocket { amount: first_amount(), recovery, limit, heir })`, then `confirm`.
+3. After every refresh, once the owner has opened the wallet: `chores()`. It pays out due requests of this device, puts coins into the safe, gives the recovery wallet its fees, and a sign of life after 180 days.
+4. `pocket()` gives `contract` and `address` (show this one to be paid), the limit, what is left, `reach`. The limit is changed with `Act::SetLimit`; `set_pocket` keeps only the rules for strangers then.
+5. `vaults()`: `VaultView.pocket` and `is_heir`. An heir calls `follow_safe(address)` once; the network's list does not lead there, because the heir can change.
 
 The plain vault with two keys (`Act::Start`) stays for those who want it.
 
@@ -150,6 +152,7 @@ The plain vault with two keys (`Act::Start`) stays for those who want it.
 
 Run and seen: the 12 tests of the contract; the random walk against a separate description, in Rust and through the playground module; seven deliberate faults in the contract, each noticed; the unit tests of the wallet (55); four tests of the wallet on a toy chain (`confirm` refuses during the wait, a stop in another window holds, two drafts or two windows do not get two pockets, looser only after a day).
 Three tests of the safe on the test ledger: the network refuses more than the limit also for a copy of the wallet without rules, and payments find their way; the heir after a year; the second words bring everything back.
+Written, not compiled and not run yet: the built-in contracts, notes through a safe, safe to safe, the live test `a_safe_on_a_real_network`.
 Written, compiled, not seen running yet: the older payment and network tests with the rules switched on, the command line and the browser in use, the contract's own ledger test.
-Not built: the screens of the desktop app, the notice to a phone that is asleep, a payment from safe to safe in one step, private money inside a safe. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
+Not built: the screens of the desktop app, the notice to a phone that is asleep, private money inside a safe. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
 The owner keeps 50 and 10 BHRAM as starting numbers; everybody can change them.

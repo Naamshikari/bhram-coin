@@ -283,8 +283,6 @@ impl JsWallet {
     /// As of the last `sync`, alarms first. As owner and as recovery wallet.
     #[wasm_bindgen(unchecked_return_type = "VaultView[]")]
     pub fn vaults(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.vaults())?) }
-    /// Whether the vault's code is on this network; if not, `{ act: "rules" }`.
-    pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
     /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
     pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
     /// What a new safe should start with: everything but the fees.
