@@ -13,7 +13,10 @@ use crate::code::COLUMNS;
 use crate::error::{Error, Result};
 use bhram_core::encoding::{put_bytes, put_list};
 use bhram_core::hash::tagged_hash;
-use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path, MerkleFrontier};
+use bhram_core::merkle::{
+    merkle_path, merkle_path_above, merkle_root, merkle_root_from_path, merkle_root_of_parts,
+    merkle_top, MerkleFrontier,
+};
 use bhram_core::{CoreError, Decode, Encode, Hash32, Reader};
 
 pub const CELL_BYTES: usize = 256;
@@ -36,51 +39,22 @@ fn raw(h: &[Hash32]) -> Vec<[u8; 32]> {
     h.iter().map(|h| h.0).collect()
 }
 
-/// The cell hashes of one column, read a part at a time: 32 bytes of
-/// memory for every 256 of the column.
-#[derive(Debug, Clone, Default)]
-pub struct Cells {
-    open: Vec<u8>,
-    hashes: Vec<[u8; 32]>,
-    len: u64,
+/// A column is stored, sent and hashed in parts of 4096 cells: whole
+/// subtrees of its tree, so one part and the tops of the others are enough
+/// to prove a cell.
+pub const PART_BYTES: usize = PART_CELLS * CELL_BYTES;
+const PART_CELLS: usize = 4096;
+
+fn cell_hashes(part: &[u8]) -> Vec<[u8; 32]> {
+    part.chunks(CELL_BYTES).map(cell_hash).collect()
 }
-impl Cells {
-    pub fn of(column: &[u8]) -> Self {
-        let mut c = Self::default();
-        c.push(column);
-        c
-    }
-    pub fn push(&mut self, mut part: &[u8]) {
-        self.len = self.len.saturating_add(part.len() as u64);
-        if !self.open.is_empty() {
-            let missing = CELL_BYTES.saturating_sub(self.open.len());
-            let (first, rest) = part.split_at(missing.min(part.len()));
-            self.open.extend_from_slice(first);
-            part = rest;
-            if self.open.len() < CELL_BYTES {
-                return;
-            }
-            self.hashes.push(cell_hash(&self.open));
-            self.open.clear();
-        }
-        let whole = part.chunks_exact(CELL_BYTES);
-        self.open.extend_from_slice(whole.remainder());
-        self.hashes.extend(whole.map(cell_hash));
-    }
-    fn all(&self) -> Vec<[u8; 32]> {
-        let mut all = self.hashes.clone();
-        if !self.open.is_empty() {
-            all.push(cell_hash(&self.open));
-        }
-        all
-    }
-    pub fn root(&self) -> Hash32 {
-        merkle_root(COLUMN_TREE, &self.all())
-    }
+/// The hash above one part of a column.
+pub fn part_top(part: &[u8]) -> Hash32 {
+    Hash32(merkle_top(&cell_hashes(part)))
 }
 
 pub fn column_root(column: &[u8]) -> Hash32 {
-    Cells::of(column).root()
+    merkle_root(COLUMN_TREE, &cell_hashes(column))
 }
 pub fn column_roots(columns: &[Vec<u8>]) -> Vec<Hash32> {
     columns.iter().map(|c| column_root(c)).collect()
@@ -139,14 +113,19 @@ impl Seal {
     /// Is this whole column what was sealed? Asked of everything that
     /// comes from somebody else, before it is kept or used.
     pub fn check_column(&self, at: u8, column: &[u8], beside: &[Hash32]) -> Result<()> {
-        self.check_cells(at, &Cells::of(column), beside)
-    }
-    /// The same for a column read in parts.
-    pub fn check_cells(&self, at: u8, column: &Cells, beside: &[Hash32]) -> Result<()> {
-        if column.len != self.len {
+        if column.len() as u64 != self.len {
             return Err(Error::BadProof);
         }
-        self.holds_root(at, &column.root(), beside)
+        self.holds_root(at, &column_root(column), beside)
+    }
+    /// The same from the tops of its parts, which the caller has hashed
+    /// itself with [`part_top`].
+    pub fn check_parts(&self, at: u8, tops: &[Hash32], beside: &[Hash32]) -> Result<()> {
+        if tops.len() as u64 != self.len.div_ceil(PART_BYTES as u64) {
+            return Err(Error::BadProof);
+        }
+        let root = merkle_root_of_parts(COLUMN_TREE, self.cells(), &raw(tops));
+        self.holds_root(at, &root, beside)
     }
 }
 impl Encode for Seal {
@@ -263,21 +242,29 @@ pub struct CellProof {
 impl CellProof {
     /// From a whole column and the hashes beside its root.
     pub fn build(column: &[u8], beside: &[Hash32], cell: u64) -> Result<Self> {
-        let at = usize::try_from(cell).map_err(|_| Error::NoSuchCell)?;
-        let bytes = column.chunks(CELL_BYTES).nth(at).ok_or(Error::NoSuchCell)?;
-        Self::from_cells(&Cells::of(column), bytes.to_vec(), beside, cell)
+        let at = usize::try_from(Self::part_of(cell)).map_err(|_| Error::NoSuchCell)?;
+        let part = column.chunks(PART_BYTES).nth(at).ok_or(Error::NoSuchCell)?;
+        let tops: Vec<Hash32> = column.chunks(PART_BYTES).map(part_top).collect();
+        Self::from_part(part, &tops, beside, cell)
     }
-    /// From a column read in parts; `bytes` are those of the cell.
-    pub fn from_cells(
-        column: &Cells,
-        bytes: Vec<u8>,
-        beside: &[Hash32],
-        cell: u64,
-    ) -> Result<Self> {
-        let at = usize::try_from(cell).map_err(|_| Error::NoSuchCell)?;
+    /// The number of the part cell `cell` lies in.
+    pub fn part_of(cell: u64) -> u64 {
+        cell / PART_CELLS as u64
+    }
+    /// From the part the cell lies in and the tops of all parts.
+    pub fn from_part(part: &[u8], tops: &[Hash32], beside: &[Hash32], cell: u64) -> Result<Self> {
+        let at = (cell % PART_CELLS as u64) as usize;
+        let above = usize::try_from(Self::part_of(cell)).map_err(|_| Error::NoSuchCell)?;
+        let mut inside =
+            merkle_path(&cell_hashes(part), at).map_err(|_| Error::NoSuchCell)?;
+        inside.extend(merkle_path_above(raw(tops), above).map_err(|_| Error::NoSuchCell)?);
         Ok(Self {
-            cell: bytes,
-            inside: merkle_path(&column.all(), at).map_err(|_| Error::NoSuchCell)?,
+            cell: part
+                .chunks(CELL_BYTES)
+                .nth(at)
+                .ok_or(Error::NoSuchCell)?
+                .to_vec(),
+            inside,
             beside: beside.to_vec(),
         })
     }

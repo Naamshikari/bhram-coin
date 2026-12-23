@@ -837,3 +837,24 @@ fn a_merkle_frontier_agrees_with_the_tree() {
         f = MerkleFrontier::from_bytes(&f.to_bytes()).unwrap();
     }
 }
+
+/// Parts of eight leaves, each hashed alone, give the same root and paths.
+#[test]
+fn a_tree_from_parts_is_the_same_tree() {
+    use bhram_core::merkle::{merkle_path_above, merkle_root_of_parts, merkle_top};
+    for count in 1..70usize {
+        let leaves: Vec<[u8; 32]> = (0..count).map(|i| [i as u8; 32]).collect();
+        let tops: Vec<[u8; 32]> = leaves.chunks(8).map(merkle_top).collect();
+        assert_eq!(
+            merkle_root_of_parts("t", count as u64, &tops),
+            merkle_root("t", &leaves)
+        );
+        for at in 0..count {
+            let part = leaves.chunks(8).nth(at / 8).unwrap();
+            let mut path = merkle_path_above(vec![[0; 32]], 0).unwrap();
+            path.extend(merkle_path(part, at % 8).unwrap());
+            path.extend(merkle_path_above(tops.clone(), at / 8).unwrap());
+            assert_eq!(path, merkle_path(&leaves, at).unwrap(), "{at} of {count}");
+        }
+    }
+}

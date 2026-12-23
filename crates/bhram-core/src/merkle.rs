@@ -44,12 +44,22 @@ fn level_up(level: &[[u8; 32]]) -> Vec<[u8; 32]> {
 }
 
 pub fn merkle_root(tag: &str, leaves: &[[u8; 32]]) -> Hash32 {
-    let mut level: Vec<[u8; 32]> = leaves.iter().map(leaf_hash).collect();
+    root_hash(tag, leaves.len() as u64, &merkle_top(leaves))
+}
+/// The hash above these leaves, before the count is sealed in.
+pub fn merkle_top(leaves: &[[u8; 32]]) -> [u8; 32] {
+    top_of(leaves.iter().map(leaf_hash).collect())
+}
+fn top_of(mut level: Vec<[u8; 32]>) -> [u8; 32] {
     while level.len() > 1 {
         level = level_up(&level);
     }
-    let top = level.first().copied().unwrap_or([0; 32]);
-    root_hash(tag, leaves.len() as u64, &top)
+    level.first().copied().unwrap_or([0; 32])
+}
+/// [`merkle_root`] of `count` leaves from the tops of their equal parts of
+/// 2^n leaves; only the last part may be smaller.
+pub fn merkle_root_of_parts(tag: &str, count: u64, tops: &[[u8; 32]]) -> Hash32 {
+    root_hash(tag, count, &top_of(tops.to_vec()))
 }
 
 /// Neighbours from leaf `index` up to the top. Levels where the node has
@@ -58,7 +68,16 @@ pub fn merkle_path(leaves: &[[u8; 32]], index: usize) -> Result<Vec<Hash32>> {
     if index >= leaves.len() {
         return Err(CoreError::Rule("no such leaf"));
     }
-    let mut level: Vec<[u8; 32]> = leaves.iter().map(leaf_hash).collect();
+    merkle_path_above(leaves.iter().map(leaf_hash).collect(), index)
+}
+
+/// The path from node `index` of one level to the top. With the tops of
+/// equal parts of 2^n leaves this is the rest of a path that began inside
+/// one part ([`merkle_top`]).
+pub fn merkle_path_above(mut level: Vec<[u8; 32]>, index: usize) -> Result<Vec<Hash32>> {
+    if index >= level.len() {
+        return Err(CoreError::Rule("no such leaf"));
+    }
     let mut at = index;
     let mut path = Vec::new();
     while level.len() > 1 {

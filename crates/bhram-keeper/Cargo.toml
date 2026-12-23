@@ -1,0 +1,21 @@
+[package]
+name = "bhram-keeper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM keeper: a node's share of history in pieces - store, serve, fetch, repair, confirm (test network, no value)"
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+bhram-ledger = { path = "../bhram-ledger", default-features = false }
+bhram-pieces = { path = "../bhram-pieces" }
+redb = "=5.0.1"
+
+[dev-dependencies]
+bhram-core = { path = "../bhram-core", features = ["testnet"] }
+bhram-ledger = { path = "../bhram-ledger", features = ["testnet"] }
+tempfile = "3"

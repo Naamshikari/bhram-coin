@@ -219,3 +219,26 @@ fn members_come_and_go() {
         assert_eq!(restore(&seal, &held(&columns, &names)).unwrap().items, items);
     }
 }
+
+/// A column longer than one part: the proof comes from the one part the
+/// cell lies in and the hashes above the others.
+#[test]
+fn long_columns_are_handled_in_parts() {
+    let mut r = Rng(7);
+    let mut columns = vec![vec![0u8; PART_BYTES * 2 + 700]; COLUMNS];
+    let len = columns[40].len();
+    columns[40] = r.bytes(len);
+    let roots = column_roots(&columns);
+    let seal = Seal::of(&columns).unwrap();
+    let beside = Seal::beside(&roots, 40).unwrap();
+    let tops: Vec<Hash32> = columns[40].chunks(PART_BYTES).map(part_top).collect();
+    seal.check_parts(40, &tops, &beside).unwrap();
+    assert!(seal.check_parts(40, &tops[..2], &beside).is_err());
+    assert!(seal.check_parts(41, &tops, &beside).is_err());
+    for cell in [0, 1, 4095, 4096, 8191, 8192, seal.cells() - 1] {
+        let p = CellProof::build(&columns[40], &beside, cell).unwrap();
+        p.verify(&seal, 40, cell).unwrap();
+        assert!(p.verify(&seal, 40, cell ^ 1).is_err());
+    }
+    assert!(CellProof::build(&columns[40], &beside, seal.cells()).is_err());
+}
