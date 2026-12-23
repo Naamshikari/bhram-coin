@@ -12,6 +12,10 @@ pub enum Error {
     /// Value in does not equal value out plus fee.
     Unbalanced,
     Expired,
+    /// It leaves more in the ledger than its fee pays for.
+    FeeTooSmall {
+        least: u64,
+    },
     /// The gate every spend passes said no.
     Spend(GateError),
     UnknownValidator,
@@ -98,6 +102,9 @@ impl fmt::Display for Error {
             Error::NotOwner => f.write_str("the owner did not sign"),
             Error::Unbalanced => f.write_str("the money in does not equal the money out"),
             Error::Expired => f.write_str("too late: the time to take it has passed"),
+            Error::FeeTooSmall { least } => {
+                write!(f, "the fee must be at least {least} micro-BHRAM")
+            }
             Error::Spend(e) => write!(f, "{e}"),
             Error::UnknownValidator => f.write_str("unknown validator"),
             Error::UnknownRecord => f.write_str("no such stake or release"),

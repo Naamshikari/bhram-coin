@@ -124,7 +124,10 @@ impl Module for Chest {
     }
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         if kind == 40 {
-            let owner = *cx.signers().first().ok_or(Error::NotOwner)?;
+            let owner = *tx.signer_commits().first().ok_or(Error::NotOwner)?;
+            if !cx.signed(&owner) {
+                return Err(Error::NotOwner);
+            }
             let r = Rec(owner, Amount::from_bytes(body)?.micro());
             return cx.store_mut().write(Hash32(tx.hash().0), &r);
         }

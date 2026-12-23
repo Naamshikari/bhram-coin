@@ -22,6 +22,7 @@ use bhram_core::{
     PublicKeys, Reader, Tx, TxHash,
 };
 use rpds::RedBlackTreeMapSync as Map;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -163,6 +164,35 @@ pub(crate) struct Stake {
 pub(crate) struct FaucetUse {
     pub drawn: u64,
     pub count: u64,
+}
+
+/// Who signed a transaction, and which of them somebody asked for.
+/// Signatures are outside the transaction id, so whoever passes a payment
+/// on could add his own; one that nothing needs refuses it.
+#[derive(Default)]
+pub(crate) struct Signers {
+    all: Vec<OwnerCommit>,
+    asked: RefCell<BTreeSet<OwnerCommit>>,
+}
+impl Signers {
+    pub fn new(all: Vec<OwnerCommit>) -> Self {
+        Self {
+            all,
+            asked: RefCell::default(),
+        }
+    }
+    /// Did exactly this key sign?
+    pub fn has(&self, who: &OwnerCommit) -> bool {
+        let signed = self.all.contains(who);
+        if signed {
+            self.asked.borrow_mut().insert(*who);
+        }
+        signed
+    }
+    pub fn all_asked(&self) -> bool {
+        let asked = self.asked.borrow();
+        self.all.iter().all(|s| asked.contains(s))
+    }
 }
 
 /// Money totals. `issued` equals the sum of every other bucket after
@@ -872,10 +902,15 @@ impl Ledger {
         // pay nothing, so without a limit they could stall a proposer.
         // This is about choosing, not about which blocks are valid.
         let mut wasted = 0u32;
+        // Who caused it, by key and note: the rest of theirs waits for
+        // another block before anybody else's does.
+        let mut stuck: BTreeSet<[u8; 32]> = BTreeSet::new();
         for tx in candidates {
-            if wasted > crate::module::MAX_VERIFY_UNITS
-                && matches!(tx.payload, bhram_core::Payload::Module { .. })
-            {
+            let module = matches!(tx.payload, bhram_core::Payload::Module { .. });
+            let mut from = tx.signer_commits().into_iter().map(|s| s.0);
+            let late = from.any(|s| stuck.contains(&s))
+                || tx.inputs.iter().any(|i| stuck.contains(&i.note.0));
+            if module && (late || wasted > crate::module::MAX_VERIFY_UNITS) {
                 continue;
             }
             let len = tx.to_bytes().len();
@@ -894,6 +929,10 @@ impl Ledger {
                     if !matches!(e, Error::BlockFull(_)) {
                         let units = trial.verify_units.saturating_sub(l.verify_units);
                         wasted = wasted.saturating_add(units);
+                        if units > 0 {
+                            stuck.extend(tx.signer_commits().iter().map(|s| s.0));
+                            stuck.extend(tx.inputs.iter().map(|i| i.note.0));
+                        }
                     }
                     // A temporary one stays in the pool; perhaps the
                     // next block has room.
@@ -997,13 +1036,13 @@ impl Ledger {
     }
 
     /// Commitment to every field except `tip`, which contains it.
-    pub(crate) fn compute_root(&mut self) -> Hash32 {
+    pub(crate) fn compute_root(&self) -> Hash32 {
         merkle_root(STATE_TREE, &self.sections())
     }
 
     /// The state in named parts; notes and modules come first because
     /// they are proved to wallets.
-    fn sections(&mut self) -> Vec<[u8; 32]> {
+    fn sections(&self) -> Vec<[u8; 32]> {
         let mut head = Vec::new();
         self.encode_head(&mut head);
         let mut bodies = Vec::new();
@@ -1032,19 +1071,19 @@ impl Ledger {
     }
 
     /// Votes on rules, and each module's day and waiting payments.
-    fn guards_leaf(&mut self) -> [u8; 32] {
+    fn guards_leaf(&self) -> [u8; 32] {
         let mut open = Vec::new();
         self.rules.encode_open(&mut open);
-        let guards: Vec<[u8; 32]> = self.modules.iter_mut().map(|(id, m)| m.guard(*id)).collect();
+        let guards: Vec<[u8; 32]> = self.modules.iter().map(|(id, m)| m.guard(*id)).collect();
         tagged_hash(
             "state-guards",
             &[&open, &merkle_root("module-guards", &guards).0],
         )
     }
 
-    fn module_leaves(&mut self) -> Vec<[u8; 32]> {
+    fn module_leaves(&self) -> Vec<[u8; 32]> {
         self.modules
-            .iter_mut()
+            .iter()
             .map(|(id, m)| module_leaf(*id, m.bucket, &m.store.0.root()))
             .collect()
     }
@@ -1052,7 +1091,7 @@ impl Ledger {
     /// Path from a section of the state to its root, and how many there
     /// are.
     pub(crate) fn section_path(&self, index: usize) -> Option<(Vec<Hash32>, u64)> {
-        let sections = self.clone().sections();
+        let sections = self.sections();
         let path = merkle_path(&sections, index).ok()?;
         Some((path, sections.len() as u64))
     }
@@ -1063,10 +1102,9 @@ impl Ledger {
         let m = self.modules.get(&id)?;
         let value = m.store.get(key)?.to_vec();
         let entry = m.store.0.prove(key)?;
-        let mut copy = self.clone();
-        let leaves = copy.module_leaves();
+        let leaves = self.module_leaves();
         let index = self.modules.keys().position(|k| *k == id)?;
-        let sections = copy.sections();
+        let sections = self.sections();
         Some(ModuleProof {
             module: id,
             key: *key,
@@ -1145,9 +1183,8 @@ impl Ledger {
         let record = self.epoch_of(height)?;
         let at = usize::try_from(height.checked_sub(record.first_height)?).ok()?;
         let leaves: Vec<[u8; 32]> = hashes.iter().map(|h| h.0).collect();
-        let mut copy = self.clone();
-        let entry = copy.epoch_table.prove(&record.key())?;
-        let sections = copy.sections();
+        let entry = self.epoch_table.prove(&record.key())?;
+        let sections = self.sections();
         let proof = BlockProof {
             height,
             hash: *hashes.get(at)?,
@@ -1166,7 +1203,7 @@ impl Ledger {
     pub fn prove_note(&self, id: &NoteId) -> Option<NoteProof> {
         let note = self.note(id)?;
         let entry = self.notes.prove(id)?;
-        let sections = self.clone().sections();
+        let sections = self.sections();
         Some(NoteProof {
             note,
             entry,

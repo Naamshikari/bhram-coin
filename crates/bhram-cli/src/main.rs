@@ -146,7 +146,7 @@ enum Cmd {
     Export { file: PathBuf },
     /// Read a backup file.
     Import { file: PathBuf },
-    /// Hash for a hashlock, from its secret in hex, read from the keyboard or
+    /// Hash for a hashlock, from its secret: 32 random bytes in hex, read from the keyboard or
     /// standard input.
     SecretHash,
     /// Compute known answers on this machine.
@@ -683,7 +683,7 @@ fn run(a: Args) -> Res<()> {
         return Ok(());
     }
     if let Cmd::SecretHash = a.cmd {
-        println!("{}", secret_hash(&from_hex(read_text("The secret, in hex (not shown):")?.trim(), 1024).map_err(|e| Fail::Other(e.to_string()))?));
+        println!("{}", secret_hash(&from_hex(read_text("The secret, in hex (not shown):")?.trim(), 1024).map_err(|e| Fail::Other(e.to_string()))?)?);
         return Ok(());
     }
     let passwords = a.password_file.as_ref().map(|f| {

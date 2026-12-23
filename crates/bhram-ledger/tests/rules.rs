@@ -756,9 +756,9 @@ fn faucet_limits() {
     let tx = c.faucet(&a, bhram(100));
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
     assert_eq!(c.why(&tx), Error::Faucet("wrong claim number"));
-    let many: Vec<Tx> = (1..13).map(|i| c.faucet_n(&a, bhram(50), i)).collect();
+    let many: Vec<Tx> = (1..11).map(|i| c.faucet_n(&a, bhram(50), i)).collect();
     c.block(MIN_BLOCK_MS, &many);
-    let many: Vec<Tx> = (13..30).map(|i| c.faucet_n(&a, bhram(50), i)).collect();
+    let many: Vec<Tx> = (11..30).map(|i| c.faucet_n(&a, bhram(50), i)).collect();
     let (b, _) = c.build(MIN_BLOCK_MS, &many);
     c.push(b.unwrap());
     assert_eq!(c.balance(&a), 1_000 * MICRO_PER_BHRAM, "limit per address");

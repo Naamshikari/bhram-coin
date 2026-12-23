@@ -79,6 +79,7 @@ pub(crate) mod lie {
         answer
     }
     /// On this thread, while `f` runs.
+    #[cfg(not(debug_assertions))]
     pub fn during<R>(f: impl FnOnce() -> R) -> R {
         LIE.set(true);
         let r = f();

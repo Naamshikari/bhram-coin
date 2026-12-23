@@ -182,7 +182,7 @@ impl Bhram {
             Action::Bond { amount: a } => {
                 // A new validator's chain starts the ledger's wait after the
                 // last block that may contain this transaction.
-                let (number, first) = p.leads.unwrap_or((0, p.base.saturating_add(BOND_BLOCKS)
+                let (number, first) = p.leads.unwrap_or((bhram_ledger::params::chain_number(p.now_ms), p.base.saturating_add(BOND_BLOCKS)
                     .saturating_add(bhram_ledger::params::CHAIN_LEAD_HEIGHTS).saturating_add(1)));
                 Payload::Bond { validator: validator.commit(), owner: me, amount: amount(*a)?,
                     chain: *validator.leader_chain(number, first).public() }
@@ -300,8 +300,12 @@ pub fn shared_parse(t: &str) -> Result<Tx> {
     hex::decode(h).ok().and_then(|b| Tx::from_bytes(&b).ok()).ok_or(WalletError::BadRequest("the shared payment is damaged"))
 }
 
-/// SHA3-256, the hash a hashlock uses.
-pub fn secret_hash(preimage: &[u8]) -> Id { Id(sha3_256(preimage)) }
+/// SHA3-256, the hash a hashlock uses. Only for a secret that can be
+/// claimed with: 32 bytes.
+pub fn secret_hash(preimage: &[u8]) -> Result<Id> {
+    if preimage.len() != params::PREIMAGE_BYTES { return Err(WalletError::BadRequest("a secret must be 32 bytes")); }
+    Ok(Id(sha3_256(preimage)))
+}
 
 impl Protocol for Bhram {
     fn network(&self) -> &str { params::NETWORK_ID }
@@ -339,7 +343,7 @@ impl Protocol for Bhram {
                 if other(&holder) { return no("only the recipient can claim it"); }
                 if now_ms >= *refund_at_ms { return no("the time to claim is over"); }
                 let p = hex::decode(preimage).unwrap_or_default();
-                if p.is_empty() || p.len() > params::MAX_PREIMAGE_BYTES || sha3_256(&p) != *hash { return no("this is not the right secret"); }
+                if p.len() != params::PREIMAGE_BYTES || sha3_256(&p) != *hash { return no("this is not the right secret"); }
                 Ok(note.value)
             }
             (Lock::Hashlock { refund_to, refund_at_ms, .. }, Unlock::Refund) => {
@@ -407,8 +411,15 @@ impl Protocol for Bhram {
         Ok(Signed { id: Id(tx.hash().0), bytes: tx.to_bytes() })
     }
 
-    fn fee(&self, action: &Action, _: usize, _: bool) -> Result<u64> {
+    fn fee(&self, action: &Action, notes: usize, change: bool) -> Result<u64> {
+        let plain = bhram_core::note_bytes(&None);
         Ok(match action {
+            // A lock may be larger than what the smallest fee pays for.
+            Action::LockUp { template, .. } => {
+                let locked = self.locked_output(OwnerCommit([1; 32]), template, 1, 1)?;
+                let left = bhram_core::note_bytes(&locked.lock).saturating_add(if change { plain } else { 0 });
+                bhram_core::state_fee(left, plain.saturating_mul(u64::try_from(notes).unwrap_or(0)))
+            }
             Action::Faucet { .. } => 0,
             Action::PrivateIn { .. } => crate::pool::FEE,
             _ => params::MIN_FEE_MICRO,
@@ -517,15 +528,15 @@ mod tests {
         assert_eq!(b.release(std::slice::from_ref(&me), &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
         assert!(b.release(std::slice::from_ref(&me), &t, &Unlock::Refund, None, NOW + 10).is_err());
 
-        let secret = b"open sesame";
-        let h = Template::Hashlock { to: me.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 };
+        let secret = b"open sesame, 32 bytes, no less..";
+        let h = Template::Hashlock { to: me.clone(), hash: secret_hash(secret).unwrap(), refund_to: None, refund_at_ms: NOW + 10 };
         let n = locked(&b, &other, &h, &me, 50_000);
         let claim = |p: &[u8]| Unlock::Claim { preimage: hex::encode(p) };
         assert_eq!(b.release(std::slice::from_ref(&me), &n, &claim(secret), None, NOW), Ok(50_000));
         assert!(b.release(std::slice::from_ref(&me), &n, &claim(b"wrong"), None, NOW).is_err());
         assert!(b.release(std::slice::from_ref(&me), &n, &claim(secret), None, NOW + 10).is_err());
         assert!(b.release(std::slice::from_ref(&me), &n, &Unlock::Refund, None, NOW + 10).is_err());
-        let back = locked(&b, &me, &Template::Hashlock { to: other.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 }, &me, 50_000);
+        let back = locked(&b, &me, &Template::Hashlock { to: other.clone(), hash: secret_hash(secret).unwrap(), refund_to: None, refund_at_ms: NOW + 10 }, &me, 50_000);
         assert!(b.concerns(std::slice::from_ref(&me), &back) && b.release(std::slice::from_ref(&me), &back, &claim(secret), None, NOW).is_err());
         assert_eq!(b.release(std::slice::from_ref(&me), &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
 

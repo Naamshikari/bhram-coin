@@ -8,6 +8,8 @@ use std::sync::Arc;
 /// How long a test's transaction stays valid.
 pub const LIFE: u64 = bhram_core::params::MAX_TX_LIFE_MS;
 pub const T0: u64 = 1_800_000_000_000;
+/// Number of the first leader chains of a network that starts then.
+pub const FIRST: u32 = 30_000_000;
 
 pub struct Rng(pub u64);
 impl Rng {
@@ -75,7 +77,7 @@ impl Chain {
             validators: (0..n)
                 .map(|i| GenesisValidator {
                     keys: signers[i as usize].public().clone(),
-                    chain: *secret(&signers[i as usize], 1, 1).public(),
+                    chain: *secret(&signers[i as usize], FIRST, 1).public(),
                     owner: key(2, i).commit(),
                 })
                 .collect(),
@@ -159,7 +161,7 @@ impl Chain {
         // Rounded, so tests can share the work.
         let first = (self.ledger.height() + CHAIN_LEAD_HEIGHTS + 2).next_multiple_of(64);
         let zone = self.genesis.zone.is_some();
-        *secret(k, 1 + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
+        *secret(k, FIRST + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
     }
     /// Six-hour steps until what was asked for by now may leave.
     pub fn until_released(&mut self) {
@@ -291,10 +293,13 @@ impl Chain {
             .collect();
         let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
         let out: u64 = pay.iter().map(|p| p.1).sum();
+        let plain = note_bytes(&None);
+        let left = plain * (pay.len() as u64 + 1);
+        let fee = state_fee(left, plain * notes.len() as u64);
         let change = total
             .saturating_sub(out)
             .saturating_sub(p.absorbs().micro())
-            .saturating_sub(MIN_FEE_MICRO);
+            .saturating_sub(fee);
         let mut outputs = pay.to_vec();
         if change > 0 {
             outputs.push((from.commit(), change));
@@ -305,7 +310,7 @@ impl Chain {
             p,
             notes.iter().map(|n| n.id).collect(),
             outputs,
-            MIN_FEE_MICRO,
+            fee,
             &by,
         )
     }

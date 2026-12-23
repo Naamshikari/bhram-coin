@@ -455,6 +455,9 @@ impl Module for MainSide {
                 let id = Hash32(tx.hash().0);
                 let mut validators = Vec::new();
                 for (w, chain) in o.witnesses.iter().zip(&o.chains) {
+                    if !cx.signed(w) {
+                        return refuse("every witness must sign");
+                    }
                     let b = cx.view().bonded(w).ok_or(Error::UnknownValidator)?;
                     cx.store_mut()
                         .write(keys::seat(&b.name), &Record::Seat(id, chain.number))?;
@@ -593,6 +596,9 @@ impl Module for MainSide {
             }
             CLAIM_NOTE => {
                 let c = ClaimNote::from_bytes(body)?;
+                if !cx.signed_by(&c.proof.note.owner) {
+                    return Err(Error::NotOwner);
+                }
                 let mut z = Self::zone(cx.store(), &c.zone)?;
                 z.reserve = less(z.reserve, c.proof.note.value.micro())?;
                 cx.store_mut()

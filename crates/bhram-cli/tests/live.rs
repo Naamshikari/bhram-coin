@@ -164,13 +164,14 @@ fn two_people_on_a_real_network() {
 
     // A lock with a secret, a stake, and an allowance.
     // The secret goes through standard input: a command line is seen by all.
+    let secret = "7465".repeat(16);
     let mut hash = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("secret-hash").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    hash.stdin.take().unwrap().write_all(b"746561\n").unwrap();
+    hash.stdin.take().unwrap().write_all(format!("{secret}\n").as_bytes()).unwrap();
     let hash = hash.wait_with_output().unwrap();
     a.pay(&["lock", "hash", &to, "3", String::from_utf8(hash.stdout).unwrap().trim(), "--refund-seconds", "3600"]);
     b.run(&["sync"]);
     let l = b.run(&["locks"]);
-    let (_, v) = b.say(&["release", l[0]["id"].as_str().unwrap(), "claim", "--yes", "--wait", "90"], "746561\n");
+    let (_, v) = b.say(&["release", l[0]["id"].as_str().unwrap(), "claim", "--yes", "--wait", "90"], &format!("{secret}\n"));
     assert_eq!(v["state"], "final", "{v}");
     assert_eq!(b.has("available"), 16_500_000 - fee);
     a.pay(&["stake", "20"]);

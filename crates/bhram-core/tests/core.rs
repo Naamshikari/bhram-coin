@@ -707,7 +707,7 @@ fn secrets_do_not_print() {
     assert!(!format!("{m:?}").contains(&word));
     assert!(format!("{:?}", key(1)).contains("hidden"));
     let claim = Unlock::Claim {
-        preimage: b"open".to_vec(),
+        preimage: vec![7; 32],
     };
     assert_eq!(format!("{claim:?}"), "Claim(preimage hidden)");
     assert_eq!(sha3_256(b""), sha3_256(&[]));

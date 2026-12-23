@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::light::section_root;
 use crate::module::{held_and_waiting, Module, ModuleId, ModuleState};
 use crate::params::*;
-use crate::state::{sub, Ledger, RULES_SECTION};
+use crate::state::{sub, Ledger, Signers, RULES_SECTION};
 use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit};
@@ -761,7 +761,7 @@ impl Ledger {
         let totals = self.totals;
         let bucket = self.modules.get(&m.id()).map(|s| s.bucket);
         let old = self.modules.get(&m.id()).map(|s| s.store.clone());
-        self.with_module(m.id(), Vec::new(), &[], |cx| m.take_over(cx, from))?;
+        self.with_module(m.id(), &Signers::default(), &[], |cx| m.take_over(cx, from))?;
         // A record may be rewritten, not deleted: a spent mark that is gone
         // lets a coin be spent again, and no sum would show it.
         let kept = match (&old, self.modules.get(&m.id())) {
@@ -896,8 +896,7 @@ impl Ledger {
         }
     }
     /// Ask the law kernel about a block that led from `before` to this
-    /// state. Before the state root is computed: the note table still knows
-    /// which of its parts were touched.
+    /// state.
     pub(crate) fn check_law(
         &self,
         before: &Ledger,

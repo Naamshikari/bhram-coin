@@ -98,6 +98,10 @@ impl Module for ZoneSide {
             let next = n.checked_add(1).ok_or(Error::Overflow)?;
             return cx.store_mut().write(counter("out"), &next);
         }
+        // The quote has counted their weight.
+        if !tx.signer_commits().iter().all(|s| cx.signed(s)) {
+            return Err(Error::NotOwner);
+        }
         let i = Import::from_bytes(body)?;
         let mut fee = tx.fee.micro();
         for e in &i.entries {

@@ -43,5 +43,6 @@ pub use merkle::{BodyProof, TxProof};
 pub use mnemonic::Mnemonic;
 pub use params::NETWORK_ID;
 pub use tx::{
-    BackupAuth, ModuleProof, Note, Payload, Recovery, Signer, TrapClaim, Tx, TxIn, TxKind, TxOut,
+    note_bytes, notes_fee, state_fee, BackupAuth, ModuleProof, Note, Payload, Recovery, Signer,
+    TrapClaim, Tx, TxIn, TxKind, TxOut,
 };

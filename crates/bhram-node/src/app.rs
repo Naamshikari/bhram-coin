@@ -402,7 +402,7 @@ mod tests {
         const BLOCKS: u64 = 2 * COMMIT_EVERY + 1;
         let key = |k: u8, role| KeyPair::from_seed(&[k; 32], role).unwrap();
         let keys: Vec<_> = (1..=n).map(|k| key(k, KeyRole::Validator)).collect();
-        let chain = keys[0].leader_chain(0, 1);
+        let chain = keys[0].leader_chain(30_000_000, 1);
         let g = Genesis {
             time_ms: 1_800_000_000_000,
             epoch_ms: 3_600_000,
@@ -428,13 +428,15 @@ mod tests {
         let store = Store::open(dir.path(), NETWORK_ID, id.0, opts).unwrap();
         let mut l = modules::new_ledger(&g).unwrap();
         let people: Vec<_> =
-            (0..payments.max(1) as u8).map(|k| key(200 + k, KeyRole::Wallet)).collect();
+            (0..payments.max(1) as u8).map(|k| key(100 + k, KeyRole::Wallet)).collect();
         let mut last: Option<Commit> = None;
         let amt = |m| Amount::from_micro(m).unwrap();
         for h in 1..=BLOCKS {
+            // A block takes ten gifts, so not all can pay from the start.
+            let with_money = payments.min(10 * h as usize);
             let txs: Vec<Tx> = people
                 .iter()
-                .take(payments)
+                .take(with_money)
                 .map(|p| {
                     let mut tx = match l.notes_of(&p.commit()).first() {
                         None => {
@@ -462,7 +464,7 @@ mod tests {
             let (b, refused) = l.build_block(time, keys[0].commit(), reveal, None, kept, &txs).unwrap();
             assert!(refused.is_empty(), "{refused:?}");
             let b = b.unwrap();
-            assert_eq!(b.txs.len(), payments);
+            assert_eq!(b.txs.len(), with_money);
             let quorum = usize::from(n) * 2 / 3 + 1;
             let votes = keys.iter().take(quorum).map(|k| {
                 Vote::sign(k, &id, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap()
@@ -482,7 +484,7 @@ mod tests {
     #[test]
     fn what_a_module_pays_by_itself_is_listed() {
         let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
-        let chain = k.leader_chain(0, 1);
+        let chain = k.leader_chain(30_000_000, 1);
         let g = Genesis {
             time_ms: 1_800_000_000_000,
             epoch_ms: 3_600_000,
@@ -558,7 +560,7 @@ mod tests {
             (7u8, 0usize, 1_440.0, "nobody pays, a block a minute"),
             (7, 1, 86_400.0, "one payment every second"),
             (7, 10, 86_400.0, "ten payments every second"),
-            (100, 1, 86_400.0, "one payment every second"),
+            (7, 50, 86_400.0, "fifty payments every second"),
         ] {
             let (all, kept) = weigh(n, payments);
             let blocks = (2 * COMMIT_EVERY + 1) as f64;
