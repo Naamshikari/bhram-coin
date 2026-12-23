@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Settings, View } from "./api.ts";
+import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Says, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
 
@@ -19,7 +19,7 @@ const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
 const KEYS = Array.from({ length: 7 }, (_, i) => `${"0123456"[i]}f`.repeat(32));
 const ISLAND: Island = { id: "15".repeat(32), bond: "500000000", cap: "1500000000", locked: "212000000", feePpm: 1000, open: true, approved: true, seats: KEYS.map((keeper, seat) => ({ seat, keeper, taken: true })) };
-const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false };
+const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false, digits: "481 906" };
 /** A vault in one of its stages, as its owner or as the recovery wallet ("r-" in front). */
 function vault(name: string): SafeView {
   const rec = name.startsWith("r-"), at = name.replace("r-", ""), day = 1440 * min;
@@ -34,7 +34,8 @@ function vault(name: string): SafeView {
     stage, leaving, alarm: leaving !== null && !(rec && at === "fetch"), can: rec ? other : own, waitMs: at === "fetch" ? 7 * day : day };
 }
 const view: View = {
-  wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
+  wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS,
+    others: q.get("others") ? [{ name: "aside-1", address: OTHER, atMs: now - 3 * 1440 * min }] : [] },
   balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
   payments: q.get("pays") ? [
     pay({ kind: "sent", amount: "40000000", state: "pending", timeMs: now, height: null }),
@@ -61,7 +62,7 @@ const view: View = {
       nextMinimum: "10000000000", nextShort: q.get("bond") ? "5000000000" : "0", earliestMs: now + 70 * 1440 * min, aboutMs: now + 120 * 1440 * min, due: q.get("bond") as "now" | "soon" | null },
     lockVote: q.get("voted") ? now + 50 * 60 * min : null, lockAtMs: q.get("validator") === "active" && q.get("here") ? now + 50 * 60 * min : null },
   lockWarning: q.get("lock") ? { locksMs: q.get("lock") === "set" ? now + 26 * 60 * min : null, asks: q.get("lock") === "vote" ? [{ atMs: now + 50 * 60 * min, votes: 1, weight: "1000000000" }] : [], total: "7000000000",
-    opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000" } : null,
+    opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000", hearsay: q.get("hearsay") === "1" } : null,
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
@@ -265,7 +266,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   live_steps: (a) => steps.get(a.payment) ?? [], live_pulse: () => network,
   island_look: () => ({ ...ISLAND, approved: false }), island_approve: () => null, island_key: () => KEYS[2] as string, island_admit: () => "approval",
-  island_sell: () => ({ text: "bhram-island-ask:AAAA", ...square() }), island_pay: () => ({ text: "bhram-island:BBBB", ...square() }), island_meet: () => ({ text: "bhram-island:CCCC", size: 0, dark: "" }),
+  island_sell: () => ({ digits: "481 906", request: { text: "bhram-island-ask:AAAA", ...square() } }), island_pay: () => ({ text: "bhram-island:BBBB", ...square() }), island_meet: () => ({ text: "bhram-island:CCCC", size: 0, dark: "" }),
   island_round: () => ({ seats: ISLAND.seats.slice(3), message: { text: "bhram-island:DDDD", ...square() } }), island_accept: () => null,
   island_message: (a) => a.text.startsWith("bhram-island-ask:") ? { step: "asked", amount: "12500000", to: SHOP, digits: "481 906", sale: null, reply: null } : a.text.startsWith("bhram-island:") ? { step: "sale", amount: SALE.amount, to: null, digits: null, sale: { ...SALE, state: "final", votes: 5 }, reply: null } : (() => { throw new Error("This is not a message for this payment. Copy all of it and try again."); })(),
   program_look: (a) => { const p = view.programs.find((x) => x.id === a.number.trim()); if (!p) throw new Error("That is not a contract number. One has 64 letters and digits."); return p; },
