@@ -39,7 +39,7 @@ struct Sum: View {
         let t = micro.map(money), p = (t ?? "—").split(separator: ".", maxSplits: 1).map(String.init)
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(p[0]).font(mona(size, 800, 125, .largeTitle)).tracking(-1)
-            if p.count > 1 { Text("." + p[1]).font(mona(size / 2, 700, 112, .title)).foregroundStyle(C.soft) }
+            if p.count > 1 { Text("." + p[1]).font(mona(size / 2, 700, 112, .title1)).foregroundStyle(C.soft) }
             Text("  BHRAM").font(mona(15, 500)).foregroundStyle(C.quiet)
         }
         // A long balance becomes smaller, never cut.
