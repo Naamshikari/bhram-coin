@@ -41,8 +41,8 @@ The web wallet in a browser cannot do this: a browser gives no access to Tor or 
 ## Rules, and the test that holds each
 | Rule | Test |
 |---|---|
-| A route that is not up sends nothing, and no other way is taken | `sealed.rs`: `a_failed_route_sends_nothing_and_recovers_by_itself`, `nothing_is_sent_before_the_route_is_ready`; `tornet.rs` and `nymnet.rs` with the network switched off; node: `tests/route.rs`; app: `with_tor_only_the_program_for_it_runs` |
-| A payment once given to Tor or Nym never goes out the normal way later, also after a restart, unless the person agrees to exactly that | `a_private_payment_is_written_down_before_it_is_sent`; node: `what_was_once_private_stays_off_the_normal_way`, `tests/route.rs`; app: "Tor asks for a node inside Tor, and going back into the open asks first" |
+| A route that is not up sends nothing, and no other way is taken | `sealed.rs`: `a_failed_route_sends_nothing_and_recovers_by_itself`, `nothing_is_sent_before_the_route_is_ready`; `tornet.rs` and `nymnet.rs` with the network switched off; node: `a_payment_leaves_by_tor_or_not_at_all`; app: `a_wallet_lives_behind_tor`, `with_tor_only_the_program_for_it_runs` |
+| A payment once given to Tor or Nym never goes out the normal way later, also after a restart, unless the person agrees to exactly that | `a_private_payment_is_written_down_before_it_is_sent`; node: `what_was_once_private_stays_off_the_normal_way`, `a_payment_leaves_by_tor_or_not_at_all`; app: `a_wallet_lives_behind_tor`, "Tor asks for a node inside Tor, and going back into the open asks first" |
 | Settings that cannot be read stop the start; they are not taken for "normal" | `an_unreadable_list_or_a_wrong_address_stops_the_start`; node: `mistakes_are_named`; app: `saves_and_loads_and_holds_back_when_damaged` |
 | New circuit (Tor) or identity (Nym) for every payment, every repetition and every question about one payment; one for each account | `payments_and_accounts_do_not_share_circuits`, `tornet.rs`, `nymnet.rs` |
 | No name lookup: only onion and Nym addresses are accepted | `names_and_numbers_are_refused`; in `tornet.rs` and `nymnet.rs` the kernel ends a process that makes a UDP socket |
@@ -58,7 +58,7 @@ From `crates/bhram-privnet`:
 cargo test --no-default-features --features host             # light, no network at all
 cargo test --features own-network,own-mixnet                 # all; Linux and the package "tor"
 ```
-`tests/tornet.rs`: two `bhram-route` programs, three authorities and five relays of the real `tor` program. `tests/nymnet.rs`: real nym-sdk clients, Sphinx packets through two gateways and three mix nodes; only the registration at a gateway is left out. Both run in a network with loopback only. `sh crates/bhram-node/tests/route.sh` does the same with five real nodes. On GitHub: workflow "Private routes".
+`tests/tornet.rs`: two `bhram-route` programs, three authorities and five relays of the real `tor` program. `tests/nymnet.rs`: real nym-sdk clients, Sphinx packets through two gateways and three mix nodes; only the registration at a gateway is left out. Both run in a network with loopback only. With Nym the parts inside the program were tested, not a finished `bhram-route` with a node beside it: a gateway of our own cannot be had. `sh crates/bhram-node/tests/route.sh` does the same with five real nodes, one of which pays by Tor, and `sh apps/desktop/src-tauri/tests/tor.sh` with four nodes and the app; the scripts say what to build first. On GitHub: workflow "Private routes".
 
 ## What only the real networks can show
 Neither can be reached from the build machine. One command does the first five; it uses no money and no wallet:

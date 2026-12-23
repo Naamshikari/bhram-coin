@@ -8,7 +8,7 @@ name: Private routes
 on:
   push:
     branches: ["ci/**"]
-    paths: ["crates/bhram-privnet/**", "crates/bhram-node/**", ".github/workflows/private-routes.yml"]
+    paths: ["crates/bhram-privnet/**", "crates/bhram-node/**", "apps/desktop/src-tauri/**", ".github/workflows/private-routes.yml"]
   workflow_dispatch:
     inputs:
       real:
@@ -32,7 +32,7 @@ env:
 jobs:
   tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
@@ -49,6 +49,13 @@ jobs:
           cargo build --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network --bin bhram-route --example own-tor
           cargo test --locked -p bhram-node --test route --no-run
           sh crates/bhram-node/tests/route.sh
+      - name: The app behind Tor
+        run: |
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --no-run
+          cargo build --locked -p bhram-node
+          export BHRAM_PROGRAM="$PWD/target/debug/bhram" BHRAM_OWN_TOR="$PWD/target/debug/examples/own-tor"
+          sh apps/desktop/src-tauri/tests/tor.sh
 
   build:
     strategy:
