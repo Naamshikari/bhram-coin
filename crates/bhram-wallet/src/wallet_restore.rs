@@ -57,8 +57,9 @@ impl State {
     fn could_pay_twice(&self, a: &Action, me: &str) -> bool {
         match a {
             Action::Send { to, .. } | Action::AssetSend { to, .. } => to != me,
-            Action::Release { how: Unlock::Draw { .. }, to, .. } | Action::PrivateOut { to, .. } => to.as_ref().is_some_and(|t| t != me),
-            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::ProgramStart { .. }
+            Action::Release { how: Unlock::Draw { .. }, to, .. } => to.as_ref().is_some_and(|t| t != me),
+            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. }
+            // (The pool itself moves no private money before the wait is over.)
             // What pays without internet has to be made first.
             | Action::OfflineMake { .. } | Action::IslandLock { .. } => true,
             // A vault takes one request at a time, and saying no to a thief
@@ -106,7 +107,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             else { format!("in {}", left(left_ms)) };
         Ok(Some(RestoreWait { until_ms: known.then_some(r.until_ms), left_ms: known.then_some(left_ms),
             why: format!("This wallet came back from its words or a backup. The old device may have sent a payment that is not through yet, \
-                and paying again now could pay it twice. You can pay others {when}. Receiving, moving your own money, and vaults work now.") }))
+                and paying again now could pay it twice. You can pay others {when}. Receiving, moving your own ordinary money, and vaults work now.") }))
     }
     pub(super) fn after_restore(&self, a: &Action) -> Result<()> {
         let s = self.open_session()?;
@@ -132,8 +133,8 @@ mod tests {
         let call = |n: u8| Action::ProgramCall { contract: Id([n; 32]), call: "refuse".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         let send = |to: &str| Action::Send { to: to.into(), amount: 1, note: None };
         let out = |to: Option<&str>| Action::PrivateOut { amount: 1, to: to.map(Into::into) };
-        for a in [send("shop"), call(2), out(Some("shop")), Action::OfflineMake { amount: 1 }] { assert!(st.could_pay_twice(&a, "me"), "{a:?}"); }
-        for a in [send("me"), call(1), out(None), out(Some("me")), Action::Combine {}, Action::CancelRecovery {}, Action::PrivateIn { amount: 1 }] {
+        for a in [send("shop"), call(2), out(Some("shop")), out(None), Action::OfflineMake { amount: 1 }] { assert!(st.could_pay_twice(&a, "me"), "{a:?}"); }
+        for a in [send("me"), call(1), Action::Combine {}, Action::CancelRecovery {}, Action::PrivateIn { amount: 1 }] {
             assert!(!st.could_pay_twice(&a, "me"), "{a:?}");
         }
     }
