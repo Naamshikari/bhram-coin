@@ -5,8 +5,8 @@
 //! [`held`] adds these up again from the records.
 //!
 //! Life of a note issued at time 0 (owner's numbers, see `params`):
-//! with a chip, until 6 h it can be paid to one phone; until 30 h it can be claimed; an
-//! undisputed claim is paid 6 h after it was made; at 36 h the bond is
+//! with a chip, until 6 h it can be paid to one phone; until 78 h it can be claimed; an
+//! undisputed claim is paid 6 h after it was made; at 84 h the bond is
 //! free. Without a chip the first number is 30 minutes and the others
 //! follow. A proven copy at any time until then cuts the bond at once:
 //! the penalty goes to insurance and fire immediately, the rest waits for

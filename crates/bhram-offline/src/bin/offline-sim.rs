@@ -297,9 +297,9 @@ fn main() {
     }
     let whole = i128::from(p.chip.limit) * i128::from(1 + p.chip.bond_ratio);
     for apr in [10i128, 100] {
-        let cost = whole * apr * 36 / (100 * 8_760);
+        let cost = whole * apr * 84 / (100 * 8_760);
         println!(
-            "  borrowed bond, chip, {apr}% a year for 36 h: costs {:.2} more; it changes nothing",
+            "  borrowed bond, chip, {apr}% a year for 84 h: costs {:.2} more; it changes nothing",
             cost as f64 / 1e6
         );
     }
@@ -360,7 +360,7 @@ fn main() {
     }
     println!("  25 does not move the break-even; it makes every victim's loss and the gain per");
     println!(
-        "  victim four times smaller, and an honest user locks 125 instead of 500 for 30.5 h."
+        "  victim four times smaller, and an honest user locks 125 instead of 500 for 78.5 h."
     );
 
     println!("\nWHAT WOULD CLOSE IT (proposals, not applied)");

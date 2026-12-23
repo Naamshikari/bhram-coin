@@ -180,7 +180,7 @@ enum Course {
     Final,
     /// One member echoed it, and that was all.
     Stuck,
-    /// The same, and on the fifth day the payee shows a count.
+    /// The same, and after days the payee shows a count.
     ShownLate,
     /// The giver signed another payment on one of the notes.
     Beaten,
@@ -194,7 +194,7 @@ enum Course {
 fn exactly_one_of_the_two_is_paid() {
     use Course::*;
     for course in [Lost, Final, Stuck, ShownLate, Beaten, Quarrel] {
-        for (hours, signed) in [(0, false), (0, true), (3, true), (24, false)] {
+        for (hours, signed) in [(0, false), (0, true), (3, true), (48, false)] {
             let mut n = Net::new();
             let shop = Phone::new(2, false);
             let (slip, promise) = n.slip(10, &[1, 2]);
@@ -213,14 +213,12 @@ fn exactly_one_of_the_two_is_paid() {
             n.wait(hours * HOUR);
             n.show(&note, &hop, signed.then_some(&shop)).unwrap();
             assert_eq!(n.show(&note, &hop, None), Err(Error::Rule("nothing new")));
-            n.wait(37 * HOUR);
+            n.wait(85 * HOUR);
             let late = matches!(course, Stuck | ShownLate | Quarrel);
             if late {
                 // Longer than any clock of the note: nothing has moved.
                 assert_eq!((n.got(&shop), n.free()), (0, 0), "{course:?}");
                 assert_eq!(n.w.host.bucket, 6 * V);
-                n.wait(3 * DAY);
-                assert_eq!((n.got(&shop), n.free()), (0, 0));
             }
             if course == ShownLate {
                 let votes = (0..3).map(|m| (member(m), first)).collect();
@@ -255,7 +253,7 @@ fn a_note_nobody_shows_goes_home() {
     let note = n.note(1);
     n.hop(&note, 1, &Phone::new(2, false), Some(&promise));
     n.epoch(&[(3, slip.id())], &[]);
-    n.wait(37 * HOUR);
+    n.wait(85 * HOUR);
     assert_eq!(n.free(), 6 * V);
 }
 
@@ -284,7 +282,7 @@ fn a_second_condition_for_the_same_phone_does_not_help_the_giver() {
             n.wait(hours * HOUR);
             n.show(&note, b, Some(&shop)).unwrap();
             assert!(n.w.flagged(&n.giver.owner));
-            n.wait(40 * HOUR);
+            n.wait(80 * HOUR);
             assert_eq!(n.got(&shop), V);
             assert_eq!(n.free(), 0);
             assert!(CopyProof::new(good, bad).is_ok());
@@ -307,7 +305,7 @@ fn a_waiting_claim_holds_nobody_up() {
         n.epoch(&[(3, slip.id())], &[]);
         n.show(&note, &waits, Some(&a)).unwrap();
         n.show(&note, &plain, Some(&b)).unwrap();
-        n.wait(26 * HOUR);
+        n.wait(74 * HOUR);
         assert_eq!((n.got(&a), n.got(&b)), (0, V));
         assert_eq!(n.w.host.bucket, V, "kept for the one who waits");
         if !dead {

@@ -84,7 +84,7 @@ fn where_it_still_pays() {
 fn a_friend_who_is_paid_first() {
     let p = Params::V1;
     let patient = Params {
-        settle_ms: 31 * HOUR,
+        settle_ms: 79 * HOUR,
         ..p
     };
     for tier in [Tier::Chip, Tier::Plain] {

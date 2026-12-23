@@ -18,8 +18,8 @@ Principle: a copy cannot be made impossible, so it must cost more than it gains.
 - Phone key in a security chip with valid attestation: up to 100 BHRAM per note, bond 3 times the note.
 - No chip (computer, older phone): up to 25 BHRAM per note, bond 5 times the note. (25 is a proposal.)
 - Note age: with a chip, full limit for 1 hour, then a half-life curve to exactly zero at 6 hours. Without a chip the note lives 30 minutes. Settlement after the first redeem: 6 hours.
-- Total live offline value per wallet is capped by its free bond. Payout order: harmed receivers, then the insurance pool within its cap, then burn. Total payout never exceeds note + bond - penalty. The penalty is one note (until 22 Dec 2026: 2 with a chip, 4 without); the rest of the bond is for the harmed.
-- Harmed receivers are paid when the time to claim the note is over (30 h after issue with a chip, 24.5 h without), and not sooner than 6 h after the proof. So everybody who claims in time is counted before anybody is paid.
+- Total live offline value per wallet is capped by its free bond. Payout order: harmed receivers, then the insurance pool within its cap, then burn. Total payout never exceeds note + bond - penalty. The penalty is one note (the owner, 23 Dec 2026; before 2 with a chip, 4 without); the rest of the bond is for the harmed.
+- Harmed receivers are paid when the time to claim the note is over (78 h after issue with a chip, 72.5 h without), and not sooner than 6 h after the proof. So everybody who claims in time is counted before anybody is paid.
 - With `b` the bond in notes and `n` claims: up to `b` claims are paid in full, beyond that each gets one part of `n - b + 1` (`Params::share`).
 
 ## Known limits, to be shown in the app
@@ -35,11 +35,26 @@ With k copies the cheat gains k notes and loses note + bond. He can also put nam
 
 **What no payout rule can stop:** from `b + 1` real victims on (4 with a chip, 6 without) the goods alone are worth all he put up. Only fewer copies or a larger bond help there: the chip, the flags, the 7 days, the small limit and the short life. The simulator prints the table for k = 1 to 1000.
 
-**A friend who claims first.** An undisputed claim is paid after 6 h. If a friend of the cheat claims at once and all victims stay offline longer than that, the limit is one victim lower: with own names it pays from 3 (chip) and 5 (no chip), at most one note. If every first claim waited for the end of the claim time, this would be closed. The price: honest receivers wait up to 30 h instead of 6 h. For the owner to decide.
+**A friend who claims first.** An undisputed claim is paid after 6 h. If a friend of the cheat claims at once and all victims stay offline longer than that, the limit is one victim lower: with own names it pays from 3 (chip) and 5 (no chip), at most one note. If every first claim waited for the end of the claim time, this would be closed. The price: honest receivers wait up to 78 h instead of 6 h. For the owner to decide.
 
-**Victims who stay offline too long.** Whoever does not claim within 24 h after the end of the note's life gets nothing, and value and bond go back to the issuer. A cheat who pays people just before they go somewhere without internet for longer has goods for nothing, for every note, without any proof in time. The app must say until when the receiver has to be online. A longer claim time would help and would lock honest bonds as much longer. For the owner to decide.
+**Victims who stay offline too long.** Whoever does not claim within **three days** after the end of the note's life gets nothing, and value and bond go back to the issuer. The owner chose three days on 23 Dec 2026 instead of 24 hours, because a cheat who pays people just before they go somewhere without internet had goods for nothing. The price: an honest bond is locked 84 h with a chip and 78.5 h without (before 36 and 30.5), and the harmed of a copied note are paid that much later. An undisputed claim is still paid after 6 h. Whoever stays away longer than three days still loses.
+
+## A note "instead" of an online payment
+A payment can go to the network through a neighbour's phone (NEIGHBOUR.md). If no answer comes back, it may be final or not. A note given then says: *only if that payment does not come true*. It names the payment's id, its last epoch and the notes it spends; that is part of what the giver signs. The receiver takes it only if it names the slip he holds himself.
+- **Shown and claimed like any note**, within the normal three days. Nothing has to be proved by the receiver: when the claim would be paid, the ledger asks the records of the vote (`Records::fate`).
+- **The payment is booked:** the claim is void for ever; value and bond go back to the giver.
+- **It can never become final** (a note went to a rival; or was freed after the week; or the record of the last epoch is made and names it nowhere): the claim is paid.
+- **Undecided:** value and bond stay and the ledger asks again every hour. *No clock of the note ends this wait.*
+- To give one phone two notes with different conditions, or one without, is a copy. Otherwise a giver could name a payment that came true long ago.
+- Of a copied note only the claim that waits is held back, with its share; the others are paid.
+
+**The times.** A slip through a neighbour lives six epochs, one hour; the vote knows about 70 minutes later at most, long before the 6 h of a claim. If a member has echoed the slip and nobody shows a count, it is *held*: from the record two epochs later at least seven days and 900 records. Then the claim is decided about 7 days and 8 hours after the note was made, if the records come in time. The normal end of a note (78 or 84 h) is far shorter, so its times do not fit; that is why the ledger waits for the decision and not for a time. An honest giver whose slip got stuck has his bond locked for that week.
+**Not closed, a fault of the vote rules:** a giver with one bad member can lengthen a quarrel for ever by a chain of new payments on fresh notes (`open_fault_a_chain_of_new_notes_stretches_a_quarrel` in bhram-vote). His own money and bond stay locked as long, so he gains nothing, but the receiver waits. This must be repaired in the vote.
+**State:** the ledger of this branch has no votes yet and refuses such notes. On the base of `votenode` one function has to be connected (`fate` in `ledger.rs`). At most 16 notes may be spent by the named payment.
+**Island and self-naming notes** do not have this rule, so an app must not give one for a payment whose slip is signed. They do not need it: the bonded note is enough as a way out, and to name a payment's notes in a self-naming note would link it.
 
 ## Under the emergency lock (docs/KEYS.md)
+Approved by the owner on 23 Dec 2026 for all three notes.
 Signatures may be forged then. A hop also shows a rung of the issuer's ladder: a secret under a hash that only the issuer and whoever he paid know. So a received note can still be shown until its normal claim time is over, by anybody, without a signature that counts and without a fee (`Redeem` without a claim). Its receiver is paid; if the phone is registered, to its wallet, where the backup key spends it.
 - Nobody shows it in time: value and bond go back to the offline account, as always. From there anybody can send the whole deposit home, unsigned: to the owner's own address and nowhere else, less the smallest fee.
 - Two receivers are shown: no sentence, because signatures prove nothing then. But the issuer gets nothing back. A claim from before the lock is paid; the rest of the value and the bond stay in the note (`doubt`) until the release that ends the lock decides.

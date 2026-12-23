@@ -86,7 +86,7 @@ fn s2_a_refund_is_worth_the_note_and_nothing_else() {
     let before = w.host.taken;
     let note = w.arm(&mut payer, COIN, 0);
     assert_eq!(w.host.taken - before, u128::from(COIN));
-    w.pass(31 * HOUR);
+    w.pass(79 * HOUR);
     assert_eq!(
         w.host.to_pool,
         vec![(note.refund_owner, COIN, note.refund_blinding())]
@@ -145,7 +145,7 @@ fn s3_forged_claims_do_not_dilute_the_victim() {
         let signer = req.payee;
         assert!(w.claim(signer, &note.id(), &req, &tap).is_err());
     }
-    w.pass(48 * HOUR);
+    w.pass(96 * HOUR);
     assert_eq!(w.paid(who(1)), 100 * COIN);
     assert_eq!(w.paid(who(2)), 100 * COIN);
     assert!((100..200u8).all(|i| w.paid(who(i)) == 0));
@@ -170,7 +170,7 @@ fn s3_the_claim_that_proved_the_copy_is_paid_first() {
     for i in 10..210 {
         pay(&mut w, &thief, i).unwrap();
     }
-    w.pass(60 * HOUR);
+    w.pass(108 * HOUR);
     assert_eq!(w.paid(who(2)), 100 * COIN);
     let his: u64 = (10..210).map(|i| w.paid(who(i))).sum();
     let p = rules::Params::V1;
@@ -712,7 +712,7 @@ fn s3_what_a_gang_still_wins() {
                 claim(&mut w, n, 1 + 4 * v + i as u8);
             }
         }
-        w.pass(60 * HOUR);
+        w.pass(108 * HOUR);
         let back: i128 = (100..160).map(|i| i128::from(w.paid(who(i)))).sum();
         let shops: i128 = (1..100).map(|i| i128::from(w.paid(who(i)))).sum();
         let goods = i128::from(100 * COIN) * 4 * i128::from(k);
@@ -772,12 +772,12 @@ fn a_returning_bond_waits_seven_days_again() {
     w.deposit(id, owner).unwrap();
     let first = w.now;
     w.unbond(&id).unwrap();
-    w.pass(40 * HOUR);
+    w.pass(88 * HOUR);
     w.withdraw(&id, w.now).unwrap();
     w.deposit(id, owner).unwrap();
     w.pass(first + 7 * 24 * HOUR + HOUR - w.now);
     assert!(w.place(&id).is_none());
-    w.pass(40 * HOUR);
+    w.pass(90 * HOUR);
     assert!(w.place(&id).is_some());
 }
 
@@ -865,7 +865,7 @@ fn fees_out_of_claims_never_reach_the_first_victim() {
         pay(&mut w, 66, most).unwrap();
     }
     assert!(pay(&mut w, 66, most).is_err(), "one note takes only so many");
-    w.pass(60 * HOUR);
+    w.pass(108 * HOUR);
     assert_eq!(w.paid(who(1)), 100 * COIN - most);
     assert_eq!(w.paid(who(2)), 100 * COIN - 1000);
     // Every record of the note is gone again, a few in each step.
@@ -962,7 +962,7 @@ fn under_the_lock_nothing_goes_back_to_who_paid_twice() {
             let r = w.claim(nobody, &note.id(), req, tap);
             assert_eq!(r.is_ok(), before + i < 2, "{before} {under} {i}: {r:?}");
         }
-        w.pass(80 * HOUR);
+        w.pass(128 * HOUR);
         let paid = [1, 2].map(|n| w.paid(who(n)) / COIN);
         assert_eq!(w.paid(OwnerCommit(note.refund_owner)), 0, "nothing back");
         let bond_back = w.withdraw(&id, w.now).is_ok();
@@ -1011,7 +1011,7 @@ fn a_forger_under_the_lock_wins_nothing() {
     w.claim(who(3), &b.id(), &req, &tap).unwrap();
     let (more, again) = pay(&mut w, &b, 67);
     assert!(w.claim(who(67), &b.id(), &more, &again).is_err());
-    w.pass(80 * HOUR);
+    w.pass(128 * HOUR);
     assert_eq!([3, 66, 67].map(|n| w.paid(who(n))), [0; 3]);
     // Before the lock both victims of the other note were heard.
     assert_eq!([1, 2].map(|n| w.paid(who(n))), [COIN; 2]);

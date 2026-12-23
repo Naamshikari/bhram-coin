@@ -738,6 +738,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-vote",
  "chacha20poly1305 0.11.0",
  "der",
  "hkdf",
@@ -925,6 +926,14 @@ dependencies = [
 
 [[package]]
 name = "bhram-vm"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "proptest",
+]
+
+[[package]]
+name = "bhram-vote"
 version = "0.2.0"
 dependencies = [
  "bhram-core",

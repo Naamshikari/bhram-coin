@@ -552,7 +552,7 @@ fn a_copy_names_its_maker_a_refund_returns_and_a_lock_frees_bonds() {
     let amount = rules::bond_amount(&Params::V1);
     let tx = w.call(&honest, &open, amount, 0);
     w.block(2_000, &[tx]);
-    w.pass(41);
+    w.pass(89);
     assert_eq!(w.people[1].balance(), 25 * COIN - MIN_FEE_MICRO);
     assert_eq!(w.people[2].balance(), 25 * COIN - MIN_FEE_MICRO);
     assert_eq!(w.people[3].balance(), 5 * COIN, "nobody claimed it");
@@ -656,7 +656,7 @@ fn a_tap_from_before_the_lock_is_paid_after_it() {
     assert!(w.c.ledger.check_tx(&late).is_err(), "once");
     w.pass(10);
     assert_eq!(w.people[1].balance(), 0, "not before the claim time is over");
-    w.pass(20);
+    w.pass(68);
     assert_eq!(w.people[1].balance(), 25 * COIN);
     assert_eq!(w.held(ModuleId::SelfName), bonded);
 }

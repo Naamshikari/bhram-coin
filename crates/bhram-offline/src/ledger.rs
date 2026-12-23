@@ -195,8 +195,10 @@ impl Decode for Handover {
     }
 }
 
-/// Most validator sets a phone keeps.
-pub const MAX_SETS: usize = 4;
+/// Most validator sets a phone keeps. A new one can come every day, and a
+/// note is claimed up to 78 hours after its proof was made; with four sets
+/// the one that signed it could be forgotten by then.
+pub const MAX_SETS: usize = 8;
 
 /// Checks certificates against the validator sets the phone learned at
 /// its last sync, and those handed over since.

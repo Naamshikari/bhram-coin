@@ -631,7 +631,7 @@ impl App {
                     if !ok { return other("refused"); }
                 }
                 Step::Received(n) => {
-                    eprintln!("Received {}. It is bonded, not final: be online within a day and run offline claim {}.", amount::format(n.value), n.id);
+                    eprintln!("Received {}. It is bonded, not final: be online within three days and run offline claim {}.", amount::format(n.value), n.id);
                     return Ok(());
                 }
                 _ => {}

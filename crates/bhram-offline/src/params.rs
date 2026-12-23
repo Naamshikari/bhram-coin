@@ -53,8 +53,9 @@ pub struct Params {
 
     // --- chosen here ---
     /// After a note's life, time left for the last receiver to get online.
-    /// Same length as the freshness rule: whoever was allowed to accept
-    /// the note must be online again by then anyway.
+    /// Three days (the owner, 23 Dec 2026): a cheat who pays people just
+    /// before they go where there is no internet would otherwise have his
+    /// value and bond back before they can speak.
     pub claim_grace_ms: u64,
     pub min_note: u64,
     /// The insurance pool takes what a slash leaves over up to this
@@ -89,7 +90,7 @@ impl Params {
         settle_ms: 6 * HOUR,
         fresh_ms: 24 * HOUR,
         wallet_age_ms: 7 * 24 * HOUR,
-        claim_grace_ms: 24 * HOUR,
+        claim_grace_ms: 72 * HOUR,
         min_note: MICRO_PER_BHRAM,
         insurance_cap: 100_000 * MICRO_PER_BHRAM,
         attest_ms: 30 * 24 * HOUR,

@@ -92,7 +92,7 @@ fn honest_payment_settles_and_the_bond_returns() {
         .redeem(&n.id, &[hop], Some(claim_sign(&b, &at, &n.id)))
         .is_err());
     assert_eq!(free(&w, &a), 0, "bond still locked");
-    w.wait(30 * HOUR);
+    w.wait(78 * HOUR);
     assert_eq!(free(&w, &a), bhr(300).micro());
     assert_eq!((w.host.burned, w.host.insurance), (0, 0));
     assert_eq!(w.host.total(), all);
@@ -115,9 +115,9 @@ fn unspent_note_goes_back_and_state_is_clean() {
     w.wait(7 * HOUR);
     assert_eq!(w.balance(&a.owner), bhr(25).micro());
     // Another one is simply forgotten.
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     w.issue(&a, LotKind::Note, bhr(25), 2).unwrap();
-    w.wait(3 * DAY);
+    w.wait(4 * DAY);
     assert_eq!(free(&w, &a), bhr(150).micro());
     assert!(
         w.host.records.len() <= empty + 1,
@@ -206,7 +206,7 @@ fn copy_found_after_settlement_still_costs_the_bond() {
     assert_eq!(w.balance(&b.owner), bhr(25).micro());
     // C comes late, shown by somebody else and without a claim.
     w.redeem(&n.id, &[to_c], None).unwrap();
-    w.wait(20 * HOUR);
+    w.wait(60 * HOUR);
     assert_eq!(w.balance(&c.id()), bhr(25).micro());
     assert_eq!(w.balance(&b.owner), bhr(25).micro(), "not paid twice");
     assert_eq!(w.host.insurance, bhr(100).micro());
@@ -243,7 +243,7 @@ fn a_relay_answers_with_his_own_bond() {
             .unwrap();
     }
     assert!(w.flagged(&b.owner) && !w.flagged(&a.owner));
-    w.wait(3 * DAY);
+    w.wait(5 * DAY);
     assert_eq!(w.balance(&c.owner), bhr(100).micro());
     assert_eq!(w.balance(&d.owner), bhr(100).micro());
     assert_eq!(w.balance(&b.owner), 0);
@@ -269,7 +269,7 @@ fn an_out_of_date_history_harms_nobody() {
     w.redeem(&n.id, std::slice::from_ref(&h0), None).unwrap();
     w.wait(29 * HOUR);
     w.redeem(&n.id, &[h0, h1], None).unwrap();
-    w.wait(3 * DAY);
+    w.wait(5 * DAY);
     assert_eq!(w.balance(&c.id()), bhr(100).micro());
     assert_eq!(w.balance(&b.id()), 0);
     assert!(!w.flagged(&a.owner) && !w.flagged(&b.owner));
@@ -331,7 +331,7 @@ fn a_free_proof_works_once_and_needs_the_real_history() {
     assert!(w.run(&[], &nobody, &call).is_err(), "known already");
     assert_eq!(after, w.host.records);
     // Nobody claims: everything ends in insurance and fire.
-    w.wait(3 * DAY);
+    w.wait(5 * DAY);
     assert_eq!(w.host.insurance + w.host.burned, bhr(400).micro());
 }
 
@@ -350,7 +350,7 @@ fn many_copies_are_paid_in_bounded_steps() {
         let h = steal_sign(&a, &start, &n, &n, 1, v.id(), i as u64, now);
         w.redeem(&n.id, &[h], None).unwrap();
     }
-    w.host.time_ms += 24 * HOUR + 31 * 60_000;
+    w.host.time_ms += 72 * HOUR + 31 * 60_000;
     let mut blocks = 0;
     while victims.iter().any(|v| w.balance(&v.id()) == 0) {
         let before = w.host.wallets.len();
@@ -477,7 +477,7 @@ fn too_late_is_too_late() {
     let start = chain_of(&n, &[], &[]);
     let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
     let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
-    w.wait(30 * HOUR);
+    w.wait(78 * HOUR);
     assert!(w.redeem(&n.id, std::slice::from_ref(&x), None).is_err());
     w.wait(7 * HOUR);
     // Bond and value are back with the issuer, but the flag still lands.
@@ -515,7 +515,7 @@ fn a_note_without_a_chip_dies_after_half_an_hour() {
             "{minutes} minutes"
         );
     }
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     assert_eq!(w.balance(&b.id()), bhr(25).micro());
     assert_eq!(
         free(&w, &a),
@@ -551,7 +551,7 @@ fn a_relay_who_claims_after_passing_on_loses_his_bond() {
             w.redeem(&n.id, &[h0], Some(claim)).unwrap();
         }
         assert!(w.flagged(&b.owner) && !w.flagged(&a.owner));
-        w.wait(4 * DAY);
+        w.wait(5 * DAY);
         assert_eq!(free(&w, &b), 0, "claim first: {claim_first}");
         assert_eq!(free(&w, &a), bhr(300).micro());
         assert_eq!(w.balance(&c.id()), bhr(100).micro());
@@ -595,7 +595,7 @@ fn a_copy_shown_while_payouts_queue_up_still_pays_the_harmed() {
     for (n, to_c) in notes {
         w.redeem(&n.id, &[to_c], None).unwrap();
     }
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     assert_eq!(w.balance(&b.owner), bhr(N).micro());
     assert_eq!(w.balance(&c.id()), bhr(N).micro());
     assert_eq!(free(&w, &a), 0);
@@ -636,7 +636,7 @@ fn a_recovered_wallet_keeps_its_word_and_its_deposit() {
     };
     let old_keys = [a.owner, another.id()];
     assert!(w.run(&old_keys, &a.owner, &name(another.id())).is_err());
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     assert_eq!(w.balance(&b.owner), bhr(100).micro(), "paid in full");
     // The new wallet has the deposit, both bonds and the unused note.
     assert_eq!(free(&w, &a), bhr(650).micro());
@@ -677,7 +677,7 @@ fn a_copy_by_a_lost_phone_flags_the_old_name_only() {
     }
     assert!(w.flagged(&a.owner) && w.flagged(&a.id()));
     assert!(!w.flagged(&new.owner));
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     assert_eq!(w.balance(&b.id()), bhr(100).micro());
     assert_eq!(w.balance(&c.id()), bhr(100).micro());
     // The bond of that note is gone, the rest of the deposit is not.
@@ -739,7 +739,7 @@ fn the_flagged_wallet_gets_no_compensation() {
         let claim = claim_sign(p, &at, &n.id);
         w.redeem(&n.id, &[hop], Some(claim)).unwrap();
     }
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     // The bond covers three claims, and only one of them is paid.
     let share = bhr(25).micro();
     assert_eq!(w.balance(&b.owner), share);
@@ -778,7 +778,7 @@ fn the_lock_takes_nothing_from_a_payee() {
             .is_err());
         w.redeem(id, std::slice::from_ref(hop), None).unwrap();
     }
-    w.wait(2 * DAY);
+    w.wait(4 * DAY);
     // To the wallet of the shop's phone, whose backup key counts.
     assert_eq!(w.balance(&shop.owner), bhr(75).micro());
     // The one that nobody showed in its time, and the bonds, are back.

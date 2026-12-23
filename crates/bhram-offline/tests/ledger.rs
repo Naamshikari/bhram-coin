@@ -200,7 +200,7 @@ fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
         .contains("moving number"));
     c.block(2_000, std::slice::from_ref(&show));
     assert!(c.why(&show).to_string().contains("nothing new"));
-    for _ in 0..48 {
+    for _ in 0..80 {
         c.block(HOUR, &[]);
     }
     let paid = bhram(25).micro();
@@ -458,7 +458,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     c.block(2_000, &[call(&c, &helper, &show, 0, 0, &[])]);
     // `push` audits the whole supply after every block.
     // Both are paid when nobody can claim the note any more.
-    for _ in 0..26 {
+    for _ in 0..76 {
         c.block(HOUR, &[]);
     }
     assert_eq!(sum_of(&c, &payout), bhram(25).micro());
@@ -606,7 +606,7 @@ fn a_recovered_wallet_on_the_real_ledger() {
     assert!(c.why(&stolen).to_string().contains("owner did not sign"));
     let good = by(&c, &new, &take, bhram(50).micro());
     c.block(2_000, &[good]);
-    for _ in 0..32 {
+    for _ in 0..82 {
         c.block(HOUR, &[]);
     }
     let got: u64 = c

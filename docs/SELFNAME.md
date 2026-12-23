@@ -101,7 +101,7 @@ Expiry follows the time of arming, which is public. Fixed values and one bond si
 
 S1 to S7: each repair was taken out again, one at a time (25 changes to the code on 22 Dec, before the rules moved to ledger records); every time at least one of these tests failed.
 
-S8 leaves a chance of under 1 in 1,000 for a hundred cards of 10^10 hashes a second working for the whole claim time, for one note of at most 100. A quantum search would need about 2^38 steps one after another in 30 hours.
+S8 leaves a chance of under 1 in 1,000 for a hundred cards of 10^10 hashes a second working for the whole claim time, for one note of at most 100. A quantum search would need about 2^38 steps one after another in 78 hours. (The claim time grew from 30 to 78 hours on 23 Dec 2026; the test `s8_*` counts with the new one.)
 
 ## 8. Measured
 On the shared build server (2 processors, busy), release build. **No phone was measured.**

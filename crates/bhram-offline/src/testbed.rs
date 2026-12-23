@@ -547,7 +547,7 @@ pub fn gang(p: &Params, tier: Tier, value: u64, plan: Plan) -> Outcome {
     for i in k - late..k {
         give(&mut w, i);
     }
-    w.wait(72 * HOUR);
+    w.wait(96 * HOUR);
     assert_eq!(w.host.total(), start, "money appeared or vanished");
     let got = |i| i128::from(w.balance(&name(i)));
     let free = crate::module::account(&w.host, &thief.owner)
