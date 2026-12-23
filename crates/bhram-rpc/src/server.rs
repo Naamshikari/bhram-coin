@@ -284,6 +284,12 @@ async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
 }
+async fn contracts_of(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<Contracts> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.contracts_of(&addr, after, limit)).await.map(Json)
+}
 async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<AssetNotes> {
     let q = query(q)?;
     let limit = page(q.limit)?;
@@ -559,6 +565,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))
         .route("/v1/programs/address/{addr}/notes", get(asset_notes))
+        .route("/v1/programs/address/{addr}/contracts", get(contracts_of))
         .route("/v1/programs/preview", post(preview))
         .route("/v1/private/feed", get(private_feed))
         .route("/v1/address/{addr}/recovery", get(recovery))

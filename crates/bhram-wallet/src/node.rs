@@ -17,12 +17,17 @@ const PAGE: usize = 200;
 const MAX_LAG: u64 = 5;
 /// A wallet with more notes or transactions than this needs its own node.
 const MAX_ITEMS: usize = 200_000;
+/// Contracts naming one address that a wallet looks at.
+const MAX_NAMED: usize = 2_000;
 const MAX_BODY: usize = 24 * 1024 * 1024;
 
-pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::OnceLock<Vec<ModuleId>> }
+pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::OnceLock<Vec<ModuleId>>,
+    /// Newest block proven here, so that old records are noticed.
+    newest: std::sync::atomic::AtomicU64 }
 
 #[derive(Deserialize)] struct AssetNotesJ { notes: Vec<AssetNoteJ>, next: Option<Id> }
 #[derive(Deserialize)] struct AssetNoteJ { id: Id }
+#[derive(Deserialize)] struct ContractsJ { contracts: Vec<Id>, next: Option<Id> }
 #[derive(Deserialize)] struct TriedJ { changes: Vec<ChangeJ> }
 #[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
@@ -60,7 +65,7 @@ fn clean(s: &str) -> String { s.chars().filter(|c| !c.is_control()).take(300).co
 fn unhex(s: &str) -> Result<Vec<u8>> { hex::decode(s).map_err(|_| bad("unreadable bytes")) }
 
 impl<N: Node> HttpChain<N> {
-    pub fn new(node: N, genesis: GenesisHash) -> Self { Self { node, genesis, modules: std::sync::OnceLock::new() } }
+    pub fn new(node: N, genesis: GenesisHash) -> Self { Self { node, genesis, modules: std::sync::OnceLock::new(), newest: Default::default() } }
     pub fn node(&self) -> &N { &self.node }
 
     fn read<T: DeserializeOwned>(r: core::result::Result<Reply, crate::host::Unreachable>) -> Result<T> {
@@ -82,6 +87,8 @@ impl<N: Node> HttpChain<N> {
             Err(WalletError::Node { code, .. }) if code == "NOT_FOUND" => return Ok(None),
             Err(e) => return Err(e),
         };
+        // An old record would hide what happened since.
+        if p.height < self.newest.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(MAX_LAG) { return Err(bad("an old proof")); }
         let proof = ModuleProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
         let mut l = Light::load(self.genesis, trust);
         let root = l.block(self, p.height).await?.header.state_root;
@@ -199,6 +206,7 @@ impl<N: Node> Chain for HttpChain<N> {
         let mut l = Light::load(self.genesis, trust);
         let b = l.block(self, s.height).await?;
         *trust = l.save();
+        self.newest.fetch_max(s.height, std::sync::atomic::Ordering::Relaxed);
         Ok((s.height, b.header.time_ms))
     }
 
@@ -415,11 +423,27 @@ impl<N: Node> Chain for HttpChain<N> {
             }
         }
     }
-    async fn try_call(&self, unsigned: &[u8], address: &str) -> Result<Vec<(Id, i128)>> {
-        let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": [address] }).to_string();
+    async fn contracts_of(&self, address: &str) -> Result<Option<Vec<Id>>> {
+        if !self.has(ModuleId::Programs).await? { return Ok(None); }
+        let (mut out, mut after) = (Vec::new(), None::<Id>);
+        loop {
+            let q = after.map(|a| format!("&after={a}")).unwrap_or_default();
+            let c: ContractsJ = self.get(&format!("/v1/programs/address/{address}/contracts?limit={PAGE}{q}")).await?;
+            out.extend(c.contracts);
+            // Anybody can name anybody in a contract, at a price.
+            if out.len() >= MAX_NAMED { return Ok(Some(out)); }
+            match c.next {
+                None => return Ok(Some(out)),
+                Some(x) if Some(x) <= after => return Err(bad("an unreadable list of contracts")),
+                next => after = next,
+            }
+        }
+    }
+    async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
+        let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": signers }).to_string();
         let t: TriedJ = Self::read(self.node.post("/v1/programs/preview", &body).await)?;
-        t.changes.into_iter().filter(|c| c.account == address)
-            .map(|c| Ok((c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
+        t.changes.into_iter().filter(|c| signers.contains(&c.account))
+            .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
     }
     async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {
         let (height, _) = self.tip(trust).await?;
