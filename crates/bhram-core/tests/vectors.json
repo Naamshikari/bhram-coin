@@ -87,7 +87,7 @@
       "owner": "bhr1qrm64rm6kf20dq6hpdm9x29m5876xf0e2uv7k5tqjsjrqxe5r8jjgu27926"
     },
     {
-      "bytes": "01d66f17156a14996d790ad436483eb69f0a30aea2eba5812f6f718f82f2f4cfa1f7aa8f7ab254f683570b765328bba1fda325f95719eb51609424301b3419e52400505c18a3010000",
+      "bytes": "01246bd2cc82f2223fb0e56c7efa76c74ad69d60808ab36c92e093f047f4985fc0f7aa8f7ab254f683570b765328bba1fda325f95719eb51609424301b3419e52400505c18a3010000",
       "name": "hashlock",
       "owner": "bhr1qpdp3su9j66337mqzq8yyw992yj6rzq9kfpvevldez0r3kyjap4ryq6pcjn"
     },
@@ -271,7 +271,7 @@
       "name": "key"
     },
     {
-      "bytes": "010b0000006f70656e20736573616d65",
+      "bytes": "01200000006f70656e20736573616d652c2033322062797465732c206e6f206c6573732e2e",
       "name": "claim"
     },
     {

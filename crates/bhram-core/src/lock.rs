@@ -8,7 +8,7 @@
 use crate::encoding::{put_bytes, put_list, put_option, Decode, Encode, Reader};
 use crate::error::{CoreError, Result};
 use crate::hash::{tagged_hash, OwnerCommit};
-use crate::params::{MAX_MULTI_KEY_MEMBERS, MAX_PAYEES, MAX_PREIMAGE_BYTES};
+use crate::params::{MAX_MULTI_KEY_MEMBERS, MAX_PAYEES, PREIMAGE_BYTES};
 use crate::Amount;
 use alloc::vec::Vec;
 
@@ -20,7 +20,7 @@ pub enum Lock {
     /// The note's owner may spend from `unlock_at_ms` on.
     Timelock { unlock_at_ms: u64 },
     /// Before `refund_at_ms` the note's owner (the named recipient) may
-    /// spend by revealing the preimage of the SHA3-256 `hash`. From
+    /// spend by revealing the 32 bytes whose SHA3-256 is `hash`. From
     /// `refund_at_ms` on only `refund_to` may spend.
     Hashlock {
         hash: [u8; 32],
@@ -273,13 +273,13 @@ impl Encode for Unlock {
     }
 }
 impl Decode for Unlock {
-    const MAX_BYTES: usize = 5 + MAX_PREIMAGE_BYTES;
+    const MAX_BYTES: usize = 5 + PREIMAGE_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
             0 => Self::Key,
             1 => {
-                let preimage = r.bytes(MAX_PREIMAGE_BYTES, "preimage")?;
-                if preimage.is_empty() {
+                let preimage = r.bytes(PREIMAGE_BYTES, "preimage")?;
+                if preimage.len() != PREIMAGE_BYTES {
                     return Err(CoreError::Invalid("preimage"));
                 }
                 Self::Claim { preimage }

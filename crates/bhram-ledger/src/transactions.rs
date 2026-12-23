@@ -4,11 +4,13 @@
 
 use crate::error::{Error, Result};
 use crate::params::*;
-use crate::state::{add, sub, Leads, Ledger, Stake, TxReceipt, Unbonding, Validator};
+use crate::state::{add, sub, Leads, Ledger, Signers, Stake, TxReceipt, Unbonding, Validator};
 use bhram_core::chain::CHAIN_MAX_GAP;
 #[cfg(feature = "testnet")]
 use bhram_core::{Amount, NoteId};
-use bhram_core::{Hash32, LeaderChain, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote};
+use bhram_core::{
+    notes_fee, CoreError, Hash32, LeaderChain, Note, OwnerCommit, Payload, PublicKeys, Tx, Vote,
+};
 use bhram_script::{check_spends, BlockContext};
 
 impl Ledger {
@@ -35,8 +37,17 @@ impl Ledger {
             return Err(Error::NotInAZone);
         }
         self.check_lock(tx)?;
-        let signers = tx.signer_commits();
-        let spent = self.consume(tx)?;
+        let signers = Signers::new(tx.signer_commits());
+        for who in tx.payload.required_signers() {
+            signers.has(&who);
+        }
+        let spent = self.consume(tx, &signers)?;
+        // The smallest fee itself is asked for elsewhere: proofs and
+        // validators' notices pay none, and leave no notes.
+        let least = notes_fee(&spent, &tx.outputs);
+        if least > MIN_FEE_MICRO && tx.fee.micro() < least {
+            return Err(Error::FeeTooSmall { least });
+        }
         if let Payload::Evidence(pair) = &tx.payload {
             // Everything cheap first: this kind may be free to send.
             self.precheck_evidence(&pair.0)?;
@@ -61,7 +72,7 @@ impl Ledger {
         let (mut freed, mut kept) = (0u64, 0u64);
         let mut created = Vec::new();
         if let Payload::Module { .. } = &tx.payload {
-            (freed, kept, created) = self.module_tx(tx, &spent)?;
+            (freed, kept, created) = self.module_tx(tx, &signers, &spent)?;
         } else {
             tx.check_signatures()?;
         }
@@ -118,12 +129,12 @@ impl Ledger {
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
                 created.push(self.create_note(NoteId::from_tx(&hash, 0), *amount, *to, None)?);
-                return Ok(TxReceipt {
-                    hash,
-                    spent,
-                    created,
-                });
             }
+        }
+        if !signers.all_asked() {
+            return Err(Error::Core(CoreError::Rule(
+                "a signature that nothing in it needs",
+            )));
         }
 
         // The one balance rule, for every kind.
@@ -148,7 +159,7 @@ impl Ledger {
     /// function that removes a note, whatever the transaction kind, and
     /// the script gate decides for all of them, locked or not. (The
     /// caller verifies the signatures before anything is kept.)
-    fn consume(&mut self, tx: &Tx) -> Result<Vec<Note>> {
+    fn consume(&mut self, tx: &Tx, signers: &Signers) -> Result<Vec<Note>> {
         let spent: Vec<Note> = tx
             .inputs
             .iter()
@@ -158,7 +169,12 @@ impl Ledger {
             height: self.height,
             time_ms: self.time_ms,
         };
-        check_spends(tx, &spent, &now, |who| self.heir(who))?;
+        check_spends(tx, &spent, &now, |who| {
+            // Whoever the gate asks about is needed, or allowed, to sign.
+            let heir = self.heir(who);
+            signers.has(&heir);
+            heir
+        })?;
         for note in &spent {
             self.notes.remove(&note.id);
             self.totals.notes = sub(self.totals.notes, note.value.micro(), "notes")?;
@@ -231,7 +247,7 @@ impl Ledger {
     /// signed.
     fn own_validator(
         &self,
-        signers: &[OwnerCommit],
+        signers: &Signers,
         key: &OwnerCommit,
     ) -> Result<(OwnerCommit, Validator)> {
         let name = self.key_owner.get(key).ok_or(Error::UnknownValidator)?;
@@ -245,7 +261,7 @@ impl Ledger {
 
     fn unbond(
         &mut self,
-        signers: &[OwnerCommit],
+        signers: &Signers,
         id: Hash32,
         key: &OwnerCommit,
         amount: u64,
@@ -272,7 +288,7 @@ impl Ledger {
 
     fn rotate(
         &mut self,
-        signers: &[OwnerCommit],
+        signers: &Signers,
         key: &OwnerCommit,
         new: &PublicKeys,
         chain: &LeaderChain,
@@ -297,6 +313,9 @@ impl Ledger {
     fn new_chain(&self, chain: &LeaderChain) -> Result<Leads> {
         if chain.first_height < add(self.height, CHAIN_LEAD_HEIGHTS)? {
             return Err(Error::LeaderChain("it starts too soon"));
+        }
+        if chain.number < chain_number(self.genesis.time_ms) {
+            return Err(Error::LeaderChain("its number is older than this network"));
         }
         if (chain.number >= ZONE_CHAIN_NUMBERS) != self.genesis.zone.is_some() {
             return Err(Error::LeaderChain("this number is for another network"));
@@ -386,7 +405,10 @@ impl Ledger {
             c.known = c
                 .chain
                 .verify(key, &c.known, height, value)
-                .map_err(|_| Error::LeaderChain("not an element of it"))?;
+                // Only its signer can have made a wrong one. Being behind
+                // or ahead gives another error above, so a node may take
+                // this for a forgery and punish who sent it.
+                .map_err(|_| Error::Core(CoreError::BadSignature))?;
             self.validators.insert(name, v);
         }
         self.chains_block = self.chains_block.saturating_add(1);
@@ -409,8 +431,8 @@ impl Ledger {
     }
 
     /// Whoever holds the rights of `owner` now must have signed.
-    fn signed_by(&self, signers: &[OwnerCommit], owner: &OwnerCommit) -> Result<()> {
-        if signers.contains(&self.heir(owner)) {
+    fn signed_by(&self, signers: &Signers, owner: &OwnerCommit) -> Result<()> {
+        if signers.has(&self.heir(owner)) {
             Ok(())
         } else {
             Err(Error::NotOwner)
@@ -527,13 +549,13 @@ impl Ledger {
         Ok(())
     }
 
-    fn own_stake(&self, signers: &[OwnerCommit], id: &Hash32) -> Result<Stake> {
+    fn own_stake(&self, signers: &Signers, id: &Hash32) -> Result<Stake> {
         let s = self.stakes.get(id).ok_or(Error::UnknownRecord)?;
         self.signed_by(signers, &s.owner)?;
         Ok(s.clone())
     }
 
-    fn unstake(&mut self, signers: &[OwnerCommit], id: &Hash32) -> Result<()> {
+    fn unstake(&mut self, signers: &Signers, id: &Hash32) -> Result<()> {
         let mut s = self.own_stake(signers, id)?;
         if s.ready.is_some() {
             return Err(Error::AlreadyLeaving);
@@ -545,7 +567,7 @@ impl Ledger {
 
     fn duty_answer(
         &mut self,
-        signers: &[OwnerCommit],
+        signers: &Signers,
         id: &Hash32,
         epoch: u64,
         answer: &[u8],
@@ -569,7 +591,7 @@ impl Ledger {
     }
 
     /// End a finished release; its money goes to the outputs.
-    fn withdraw(&mut self, signers: &[OwnerCommit], id: &Hash32) -> Result<u64> {
+    fn withdraw(&mut self, signers: &Signers, id: &Hash32) -> Result<u64> {
         if let Some(val) = self.unbond_of.get(id).copied() {
             let (name, mut v) = self.own_validator(signers, &val)?;
             let at = v
@@ -607,7 +629,9 @@ impl Ledger {
         }
         f.count = add(f.count, 1)?;
         f.drawn = add(f.drawn, amount)?;
-        self.faucet_block = add(self.faucet_block, amount)?;
+        // Each claim counts whole: small ones are free too, and would fill
+        // the block.
+        self.faucet_block = add(self.faucet_block, PER_DRAW)?;
         if amount > PER_DRAW {
             return Err(Error::Faucet("more than one claim may take"));
         }
@@ -618,8 +642,11 @@ impl Ledger {
             return Err(Error::BlockFull("faucet claims"));
         }
         self.totals.issued = add(self.totals.issued, amount)?;
-        if self.totals.issued > SUPPLY_CAP_MICRO {
-            return Err(Error::Faucet("supply cap"));
+        // What was not minted came from here.
+        if self.totals.issued.saturating_sub(self.totals.minted) > TOTAL
+            || self.totals.issued > SUPPLY_CAP_MICRO
+        {
+            return Err(Error::Faucet("it is empty"));
         }
         self.faucet.insert(to, f);
         Ok(())
@@ -637,7 +664,7 @@ mod tests {
     fn a_validator_that_never_led_catches_up() {
         let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
         let other = KeyPair::from_seed(&[2; 32], KeyRole::Validator).unwrap();
-        let secret = k.leader_chain(1, 1);
+        let secret = k.leader_chain(30_000_000, 1);
         let me = k.commit();
         let mut l = Ledger::genesis(&Genesis {
             time_ms: 1_800_000_000_000,
@@ -683,7 +710,7 @@ mod tests {
         let open = refused(&l, tx(&l, &k, l.height, at(l.height)));
         assert_eq!(open, Error::LeaderChain("this height has not passed"));
         let wrong = refused(&l, tx(&l, &k, gap, at(gap - 1)));
-        assert_eq!(wrong, Error::LeaderChain("not an element of it"));
+        assert_eq!(wrong, Error::Core(CoreError::BadSignature));
         refused(&l, tx(&l, &other, gap, at(gap)));
 
         let good = tx(&l, &k, h, at(h));
@@ -694,5 +721,39 @@ mod tests {
         // A later element is still worth nothing before its height.
         l.height = 2 * gap;
         assert!(l.leader_chain(&me).is_none());
+    }
+
+    /// Attack L4: test coins may not use up what the emission has to give.
+    #[cfg(feature = "testnet")]
+    #[test]
+    fn the_faucet_is_empty_one_day() {
+        let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+        let end = Hash32([9; 32]);
+        let mut l = Ledger::genesis(&Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: 3_600_000,
+            validators: vec![GenesisValidator {
+                keys: k.public().clone(),
+                chain: LeaderChain { number: 30_000_000, first_height: 1, end },
+                owner: k.commit(),
+            }],
+            modules: vec![],
+            zone: None,
+            outside: 0,
+        })
+        .unwrap();
+        let minted = 5_000_000;
+        l.totals.minted = minted;
+        l.totals.issued = minted + faucet::TOTAL - 1;
+        let w = KeyPair::device(&[2; 32], KeyRole::Wallet).unwrap();
+        let claim = |micro| {
+            let amount = Amount::from_micro(micro).unwrap();
+            let p = Payload::Faucet { to: w.commit(), amount, nonce: 0 };
+            let mut t = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, 0);
+            t.sign(&w).unwrap();
+            t
+        };
+        assert_eq!(l.check_tx(&claim(2)), Err(Error::Faucet("it is empty")));
+        l.check_tx(&claim(1)).unwrap();
     }
 }

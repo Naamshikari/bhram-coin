@@ -88,6 +88,7 @@ mod island_side;
 #[path = "wallet_programs.rs"]
 mod program_side;
 pub use program_side::read_package;
+use program_side::Limited;
 #[path = "wallet_joint.rs"]
 mod joint_side;
 pub use joint_side::{JointSigner, JointView};
@@ -830,7 +831,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let pool = || self.open_session()?.pool.as_ref().filter(|_| st.pool.height > 0)
             .ok_or(WalletError::NotAllowed("this network has no private pool, or it was not read yet; refresh first".into()));
         let sum = |n: &[NoteFact]| n.iter().try_fold(0u64, |a, n| a.checked_add(n.value)).ok_or(WalletError::Internal("sum"));
-        let (notes, extra, change, fee) = match &action {
+        let (mut notes, extra, mut change, mut fee) = match &action {
             Action::Faucet { amount } => { income = *amount; (Vec::new(), None, 0, 0) }
             Action::Withdraw { position } => {
                 income = st.positions.iter().find(|p| p.id == *position).map(|p| p.amount).unwrap_or(0);
@@ -935,7 +936,19 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             claims.extend(&o.notes);
             o.fee = fee;
             let slip = if let Action::ProgramCall { slip_bps, .. } = action { slip_bps } else { 0 };
-            net = Some(self.limit(o, &notes, change, base.saturating_add(LIFE_BLOCKS), slip).await?);
+            let until = base.saturating_add(LIFE_BLOCKS);
+            net = Some(match self.limit(o, &notes, change, until, slip).await? {
+                Limited::Net(n) => n,
+                Limited::NeedsFee(more) => {
+                    let c = coins::choose(free.iter().map(coin).collect(), o.deposit, max, &|_: usize, _: bool| Ok(more))?;
+                    notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
+                    (change, fee, o.fee) = (c.change, c.fee, c.fee);
+                    match self.limit(o, &notes, change, until, slip).await? {
+                        Limited::Net(n) => n,
+                        Limited::NeedsFee(_) => return Err(WalletError::NotAllowed("the contract is changing right now; try again".into())),
+                    }
+                }
+            });
         }
         let used = st.reserved();
         if claims.iter().any(|c| used.contains(c)) { return Err(WalletError::NoteUsed); }
