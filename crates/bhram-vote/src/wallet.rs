@@ -122,7 +122,9 @@ impl Purse {
                 bytes: bytes.clone(),
             }));
         }
-        if let Some((spend, by)) = self.uses(&slip.payment().spends) {
+        let other = |s: &&Spend| self.signed.get(s).is_some_and(|id| *id != slip.id());
+        let rival = slip.payment().spends.iter().find(other);
+        if let Some((spend, by)) = rival.and_then(|s| self.uses(&[*s])) {
             return Err(PurseError::SignedAlready { spend, by });
         }
         let e = PurseEntry::Signed { slip, bytes };

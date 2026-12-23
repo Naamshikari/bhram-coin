@@ -8,12 +8,16 @@
 use crate::records::Records;
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Head, Packet, SignedVote, TrueVote, Vote, VoteMsg, MAX_EXCEPTIONS, MAX_PACKET};
+use crate::vote::{
+    Head, Packet, SignedVote, TrueVote, Vote, VoteMsg, MAX_EXCEPTIONS, MAX_HEADS, MAX_PACKET,
+    MAX_STREAM,
+};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     vec::Vec,
 };
+use bhram_core::encoding::{put_length, put_list};
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, KeyPair, OwnerCommit, Reader};
 
 /// Slips he keeps although he may not echo them yet.
@@ -28,6 +32,9 @@ pub enum LogEntry {
     Echo { epoch: Epoch, slip: Arc<Slip> },
     /// Next packet of a stream that his votes may cover.
     Packet(Arc<Packet>),
+    /// S1. If he stops before it is sent, it is sent when he is back:
+    /// without his report the record may have to wait for ever.
+    Report(Arc<Ballot>),
     /// M4: this vote key is given up.
     Retired,
 }
@@ -49,11 +56,15 @@ impl Encode for LogEntry {
                 p.encode(out);
             }
             Self::Retired => out.push(3),
+            Self::Report(b) => {
+                out.push(4);
+                b.encode(out);
+            }
         }
     }
 }
 impl Decode for LogEntry {
-    const MAX_BYTES: usize = 16 + Slip::MAX_BYTES + Packet::MAX_BYTES;
+    const MAX_BYTES: usize = usize::MAX;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(match r.u8()? {
             0 => Self::Open {
@@ -66,6 +77,7 @@ impl Decode for LogEntry {
             },
             2 => Self::Packet(Arc::new(Decode::decode(r)?)),
             3 => Self::Retired,
+            4 => Self::Report(Arc::new(Decode::decode(r)?)),
             _ => return Err(CoreError::Invalid("log entry")),
         })
     }
@@ -82,6 +94,34 @@ pub struct Ballot {
     /// With a report: parents without a record. Their counts go into the
     /// block with it, see [`crate::records::CloseError::ParentOpen`].
     pub parents: Vec<PaymentId>,
+}
+impl Encode for Ballot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.vote.encode(out);
+        put_list(out, &self.heads);
+        put_list(out, &self.exceptions);
+        put_length(out, self.packets.len());
+        for p in &self.packets {
+            p.encode(out);
+        }
+        put_list(out, &self.parents);
+    }
+}
+impl Decode for Ballot {
+    const MAX_BYTES: usize = usize::MAX;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let vote = Decode::decode(r)?;
+        let heads = r.list(MAX_HEADS, "stream heads")?;
+        let exceptions = r.list(MAX_EXCEPTIONS, "exceptions")?;
+        let packets: Vec<Packet> = r.list(MAX_STREAM, "packets")?;
+        Ok(Self {
+            vote,
+            heads,
+            exceptions,
+            packets: packets.into_iter().map(Arc::new).collect(),
+            parents: r.list(usize::MAX, "parents")?,
+        })
+    }
 }
 impl Ballot {
     pub fn sign(&self, network: &GenesisHash, key: &KeyPair) -> bhram_core::Result<VoteMsg> {
@@ -180,6 +220,10 @@ pub struct Member {
     echoed: BTreeMap<PaymentId, Arc<Slip>>,
     waiting: BTreeMap<PaymentId, Waiting>,
     streams: Streams,
+    /// The epoch before: others may still need its packets for his report.
+    streams_before: Streams,
+    /// His newest report.
+    report: Option<Arc<Ballot>>,
     /// How many packets of each stream his votes cover.
     heads: BTreeMap<OwnerCommit, usize>,
     /// Exceptions: covered and not echoed, with the streams they are in.
@@ -204,6 +248,8 @@ impl Member {
             echoed: BTreeMap::new(),
             waiting: BTreeMap::new(),
             streams: Streams::new(0),
+            streams_before: Streams::new(0),
+            report: None,
             heads: BTreeMap::new(),
             open: BTreeMap::new(),
             open_in: BTreeMap::new(),
@@ -237,14 +283,37 @@ impl Member {
                     }
                     m.streams.push(p);
                 }
+                LogEntry::Report(b) => m.report = Some(b),
                 LogEntry::Retired => m.seat = Seat::Retired,
             }
         }
         if disk == Disk::Restored {
             m.retire();
         }
+        // Echoed, and stopped before it was packed. Any member may pack
+        // what he knows, so it does no harm if others have it too.
+        let packed: BTreeSet<PaymentId> = m
+            .streams
+            .packers()
+            .flat_map(|p| m.streams.packets(p))
+            .flat_map(|p| p.ids.iter().copied())
+            .collect();
+        for id in m.echoed.keys().filter(|id| !packed.contains(id)) {
+            m.mine.insert(*id);
+            m.to_pack.push(*id);
+        }
         m.cover_more(records);
+        if let Some(b) = m.report(records).cloned() {
+            m.step.ballots.push(Ballot::clone(&b));
+        }
         m
+    }
+    /// His last report, until the record of its epoch is there. Send it
+    /// again from time to time.
+    pub fn report(&self, records: &Records) -> Option<&Arc<Ballot>> {
+        self.report
+            .as_ref()
+            .filter(|b| b.vote.epoch > records.newest() && !self.is_retired())
     }
     pub fn key(&self) -> &OwnerCommit {
         &self.key
@@ -258,9 +327,12 @@ impl Member {
     pub fn is_retired(&self) -> bool {
         self.seat == Seat::Retired
     }
-    /// Packets, for whoever is missing some.
-    pub fn streams(&self) -> &Streams {
-        &self.streams
+    /// Packets of this epoch or the one before, for whoever is missing
+    /// some.
+    pub fn streams(&self, epoch: Epoch) -> Option<&Streams> {
+        [&self.streams, &self.streams_before]
+            .into_iter()
+            .find(|s| s.epoch() == epoch)
     }
     /// Everything to write and then to send since the last call.
     pub fn take(&mut self) -> Step {
@@ -384,7 +456,8 @@ impl Member {
         let before = e.saturating_sub(1);
         let permitted = records.permits(records.newest(), &w.slip);
         if let Some(q) = rival(before) {
-            if records.newest() < before || !permitted {
+            // Record e-1 itself, not only a newer one: G2 asks for it.
+            if !records.permits(before, &w.slip) || !permitted {
                 return Err(Refused::RivalBefore(q));
             }
         }
@@ -427,7 +500,15 @@ impl Member {
         if !here {
             return Err(StreamError::Epoch);
         }
-        let new = self.streams.extend(by, packets)?;
+        let Some(head) = by.head(&packer) else {
+            return Ok(Vec::new());
+        };
+        // Whoever has stopped his own stream may not make it longer.
+        let known = self.streams.packets(&packer).len();
+        if known > self.heads.get(&packer).copied().unwrap_or(0) {
+            return Err(StreamError::Shape { packer });
+        }
+        let new = self.streams.learn(by, head, packets)?;
         let mut missing = Vec::new();
         for p in new {
             missing.extend(
@@ -523,14 +604,19 @@ impl Member {
             BTreeSet::new()
         };
         let vote = Vote::new(epoch, self.key, now, report, &heads, &exceptions);
-        let packets = core::mem::take(&mut self.unsent);
-        self.step.ballots.push(Ballot {
+        let ballot = Ballot {
             vote,
             heads,
             exceptions,
-            packets,
+            packets: core::mem::take(&mut self.unsent),
             parents: parents.into_iter().collect(),
-        });
+        };
+        if report {
+            let ballot = Arc::new(ballot.clone());
+            self.log(LogEntry::Report(ballot.clone()));
+            self.report = Some(ballot);
+        }
+        self.step.ballots.push(ballot);
         true
     }
     /// A vote over everything echoed so far. The node says when.
@@ -605,7 +691,7 @@ impl Member {
         self.seat = Seat::Open { epoch, since };
         // S5: of the older books only the last one binds (M2).
         self.pages.retain(|e, _| e.saturating_add(1) >= epoch);
-        self.streams = Streams::new(epoch);
+        self.streams_before = core::mem::replace(&mut self.streams, Streams::new(epoch));
         self.echoed.clear();
         self.heads.clear();
         self.open.clear();

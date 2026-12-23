@@ -193,10 +193,10 @@ fn votes_of_any_age() {
 }
 
 #[test]
-fn the_week_starts_one_record_later() {
+fn the_week_starts_two_records_later() {
     let (mut c, ..) = quarrel();
-    // Record 2 starts it: 7 days after record 2, not after record 1.
-    let start = c.now + 10 * MIN;
+    // h = 1, so the week is counted from record 3.
+    let start = c.now + 20 * MIN;
     let week = c.r.times().week_ms;
     loop {
         let r = c.idle();
@@ -214,7 +214,7 @@ fn the_week_starts_one_record_later() {
 #[test]
 fn notes_of_a_quarrel_are_freed_together() {
     // P(1, 2) and Q(1): note 2 hangs on P.
-    let (p, q) = (slip(10, &[1, 2], 0, 9_000, &[]), slip(11, &[1], 0, 9_000, &[]));
+    let (p, q) = (slip(10, &[1, 2], 0, 1_000, &[]), slip(11, &[1], 0, 1_000, &[]));
     let mut c = Chain::new(4, &[p.clone(), q]);
     c.close(&[(0, &[10]), (1, &[11]), (3, &[])], &[]);
     assert_eq!(c.state(2), held(&[10]));

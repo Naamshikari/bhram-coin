@@ -5,7 +5,7 @@ use crate::count::{Count, Evidence};
 use crate::records::{Records, Refusal, Rule};
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Packet, TrueVote};
+use crate::vote::{Head, Packet, TrueVote};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -20,10 +20,11 @@ pub enum AddError {
     NotMember,
     /// Older than the vote we have, or after his report.
     Stale,
-    /// Get the missing packets and add the vote again.
+    /// [`StreamError::Missing`]: get the packets, from the packer or from
+    /// this voter, and add the vote again together with them.
     Stream(StreamError),
     /// It takes back an echo that `before` made. No honest member does
-    /// that. [`Counter::evidence`] tells whether it costs him his bond.
+    /// that; see [`Counter::evidence`].
     Backwards { before: Arc<TrueVote> },
 }
 
@@ -97,7 +98,8 @@ impl Counter {
             .filter(|v| v.vote().report)
     }
 
-    /// Adds a vote, and the new packets of the voter's own stream.
+    /// Adds a vote. `packets`: the new ones of the voter's own stream,
+    /// and those that an earlier try asked for.
     /// Returns the payments that now have a quorum of `L_e` and did not
     /// have one before.
     pub fn add(
@@ -122,55 +124,34 @@ impl Counter {
             voters: BTreeMap::new(),
             echoes: BTreeMap::new(),
         });
-        match page.streams.extend(&vote, packets) {
-            Ok(_) | Err(StreamError::Fork { .. }) => {}
-            Err(e) => return Err(AddError::Stream(e)),
-        }
         let before = page.voters.get(&member).cloned();
         if let Some(b) = &before {
             if b.vote.vote().report || v.time < b.vote.vote().time {
                 return Err(AddError::Stale);
             }
         }
-
-        // How far he goes in the streams we know. A head of a fork is
-        // worth nothing here, the rest of his vote counts.
-        let mut new: Vec<PaymentId> = Vec::new();
-        let mut behind = false;
-        let old_count = |packer: &OwnerCommit| -> usize {
-            before
-                .as_ref()
-                .and_then(|b| b.vote.head(packer))
-                .and_then(|h| page.streams.matches(h).ok())
-                .unwrap_or(0)
-        };
-        for h in vote.heads() {
-            if !records.may_vote(epoch, &h.packer) {
-                continue;
-            }
-            let count = match page.streams.matches(h) {
-                Ok(n) => n,
-                Err(StreamError::Fork { .. }) => 0,
-                Err(e) => return Err(AddError::Stream(e)),
-            };
-            let old = old_count(&h.packer);
-            behind |= count < old;
-            let packets = page.streams.packets(&h.packer);
-            for p in packets.iter().take(count).skip(old) {
-                new.extend(p.ids.iter().filter(|id| !vote.excepts(id)));
-            }
+        // A packer without a seat: nobody honest covers his stream.
+        let strangers = |h: &Head| !records.may_vote(epoch, &h.packer);
+        if vote.heads().iter().any(strangers) {
+            return Err(AddError::NotMember);
         }
+        for h in vote.heads() {
+            page.streams
+                .learn(&vote, h, packets)
+                .map_err(AddError::Stream)?;
+        }
+
+        let mut new: Vec<PaymentId> = Vec::new();
         if let Some(b) = &before {
-            behind |= b
-                .vote
-                .heads()
-                .iter()
-                .any(|h| vote.head(&h.packer).is_none());
-            behind |= vote
+            let goes_on = b.vote.heads().iter().all(|old| {
+                vote.head(&old.packer)
+                    .is_some_and(|h| page.streams.goes_on(old, h))
+            });
+            let takes_back = vote
                 .exceptions()
                 .iter()
                 .any(|id| page.echoes.get(id).is_some_and(|e| e.has(b.index)));
-            if behind {
+            if !goes_on || takes_back {
                 return Err(AddError::Backwards {
                     before: b.vote.clone(),
                 });
@@ -182,6 +163,15 @@ impl Counter {
                     .iter()
                     .filter(|id| page.streams.covers(&vote, id)),
             );
+        }
+        for h in vote.heads() {
+            let old = before
+                .as_ref()
+                .and_then(|b| b.vote.head(&h.packer))
+                .map_or(0, |h| usize::try_from(h.count).unwrap_or(usize::MAX));
+            for p in page.streams.packets_of(h).unwrap_or(&[]).iter().skip(old) {
+                new.extend(p.ids.iter().filter(|id| !vote.excepts(id)));
+            }
         }
 
         let last = epoch.checked_sub(1).and_then(|e| records.list(e));
@@ -285,17 +275,31 @@ impl Counter {
         }
         0
     }
-    /// S6: do two votes of one member (or one vote twice) echo rivals?
+    /// S6 for two votes of one member (or one vote twice): G1, G2 or G3.
     /// `slips` are the payments the node knows.
     pub fn evidence<'s>(
         &self,
+        records: &Records,
         a: &TrueVote,
         b: &TrueVote,
         slips: impl IntoIterator<Item = &'s Arc<Slip>>,
     ) -> Option<Evidence> {
-        let page = self.pages.get(&a.vote().epoch)?;
-        if a.vote().member != b.vote().member {
+        let order = |v: &TrueVote| (v.vote().epoch, v.vote().report);
+        let (a, b) = if order(a) <= order(b) { (a, b) } else { (b, a) };
+        let (e, f) = (a.vote().epoch, b.vote().epoch);
+        if a.vote().member != b.vote().member || f.saturating_sub(e) > 1 {
             return None;
+        }
+        let (old, new) = (self.streams(e)?, self.streams(f)?);
+        if e == f && b.vote().report {
+            if let Some((payment, echo, fork)) = old.left_out(a, b) {
+                return Some(Evidence::LeftOut {
+                    payment,
+                    echo,
+                    report: b.msg().clone(),
+                    fork,
+                });
+            }
         }
         let mut notes: BTreeMap<Spend, Vec<&Arc<Slip>>> = BTreeMap::new();
         for s in slips {
@@ -305,12 +309,15 @@ impl Counter {
         }
         for group in notes.values().filter(|g| g.len() > 1) {
             for x in group {
-                let Some(first) = page.streams.cover(a, &x.id()) else {
+                let Some(first) = old.cover(a, &x.id()) else {
                     continue;
                 };
                 for y in group.iter().filter(|y| y.id() != x.id()) {
-                    if let Some(second) = page.streams.cover(b, &y.id()) {
-                        return Some(Evidence {
+                    if e != f && (!records.knows(e) || records.permits(e, y)) {
+                        continue;
+                    }
+                    if let Some(second) = new.cover(b, &y.id()) {
+                        return Some(Evidence::Rivals {
                             first: (x.id(), first),
                             second: (y.id(), second),
                         });

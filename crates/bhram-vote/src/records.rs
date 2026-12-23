@@ -17,10 +17,6 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::merkle_root;
 use bhram_core::{Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
 
-/// Older views than this many records are dropped for notes that are
-/// not held. C3 needs two.
-const VIEWS: u64 = 3;
-
 /// The rule that made a count valid.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rule {
@@ -542,6 +538,16 @@ impl Records {
             .and_then(|h| h.0.iter().rev().find(|Two(r, _)| *r <= record))
             .map_or(Mark::NEW, |Two(_, m)| m.clone())
     }
+    /// Oldest record that can still be asked about every note. Evidence
+    /// (G2) needs it as long as a bond is held, C3 for two records.
+    fn floor(&self) -> Epoch {
+        let window = self.times.max_life_epochs.max(3);
+        self.newest.saturating_sub(window)
+    }
+    /// Can [`Records::permits`] speak for this record?
+    pub(crate) fn knows(&self, record: Epoch) -> bool {
+        (self.floor()..=self.newest).contains(&record)
+    }
     /// The newest record and every count booked since.
     pub fn current(&self, note: &NoteKey) -> Mark {
         self.mark_before(Epoch::MAX, note)
@@ -868,8 +874,8 @@ impl Records {
         Err(CloseError::NoQuorum)
     }
 
-    /// Section 6. The week starts with the record after the first one
-    /// that shows the quarrel as it is.
+    /// Section 6. `h` is the first record that shows the quarrel as it
+    /// is; the week is counted from the time in record `h+2`.
     fn run_weeks(
         &self,
         d: &mut Draft<'_>,
@@ -884,7 +890,7 @@ impl Records {
                 first: e,
                 start: None,
             });
-            if q.start.is_none() && e > q.first {
+            if q.start.is_none() && e.saturating_sub(q.first) >= 2 {
                 q.start = Some((e, time));
             }
             let over = q.start.is_some_and(|(record, at)| {
@@ -954,7 +960,7 @@ impl Records {
 
     /// S5 for the records themselves: views nobody can still ask for.
     fn forget(&mut self) {
-        let floor = self.newest.saturating_sub(VIEWS);
+        let floor = self.floor();
         let old: Vec<Epoch> = self.touched_at.range(..=floor).map(|(e, _)| *e).collect();
         for e in old {
             for note in self.touched_at.remove(&e).unwrap_or_default() {
@@ -989,7 +995,7 @@ impl Records {
             .filter_map(|n| self.marks.get(n)?.0.first().map(|Two(r, _)| *r))
             .min()
             .unwrap_or(self.newest)
-            .min(self.newest)
+            .min(self.floor())
             .saturating_sub(2);
         self.lists.retain(|e, _| *e >= oldest);
         self.rules.retain(|e, _| *e >= oldest);
