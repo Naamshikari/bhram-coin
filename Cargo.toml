@@ -3,7 +3,9 @@ resolver = "2"
 members = ["crates/*"]
 # The desktop shell needs a system webview, so it has its own workspace and
 # lock file and never blocks `cargo test --workspace`.
-exclude = ["apps/desktop/src-tauri"]
+# The program for Tor and Nym too: Nym needs a blake3 older than the one
+# the private pool needs, and one lock file cannot hold both.
+exclude = ["apps/desktop/src-tauri", "crates/bhram-privnet"]
 
 [workspace.package]
 version = "0.2.0"

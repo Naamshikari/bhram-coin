@@ -3,15 +3,24 @@
 //! ways. Runs on every system.
 //!   BHRAM_PROGRAM=<path of bhram> cargo test first_day -- --ignored
 use super::*;
-use crate::desk::ProgramAct;
+use crate::desk::{ProgramAct, SafeStep};
 use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
 use std::time::Instant;
 
 const PW: &str = "correct horse";
 
-fn program() -> PathBuf {
-    PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"))
+/// The node: BHRAM_PROGRAM, else the one built into the same target folder,
+/// else into the workspace's.
+pub fn program() -> PathBuf {
+    if let Some(p) = std::env::var_os("BHRAM_PROGRAM") {
+        return p.into();
+    }
+    let name = format!("bhram{}", std::env::consts::EXE_SUFFIX);
+    let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let beside = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(&name);
+    let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target").join(kind).join(&name);
+    [beside, there].into_iter().find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
 }
 fn start(dir: &Path) -> Core {
     start_with(dir, program())
@@ -127,6 +136,8 @@ fn every_part_works() {
     let d = tempfile::tempdir().unwrap();
     let mut a = start(d.path());
     let me = wallet(&mut a);
+    // Nobody touches this window for longer than the lock allows.
+    a.settings.lock_after_minutes = 0;
     a.found(PW).unwrap();
     until(&mut [&mut a], "the first blocks", |v| v[0].node.height > 0 && has(&v[0]).is_some());
     a.desk.faucet(link::FAUCET).unwrap();
@@ -138,7 +149,9 @@ fn every_part_works() {
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
         let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
         let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
-        eprintln!("{what}: {} s", begun.elapsed().as_secs());
+        let look = Instant::now();
+        a.tick();
+        eprintln!("{what}: {} s; one look at everything takes {} ms", begun.elapsed().as_secs(), look.elapsed().as_millis());
         (d, v.into_iter().next().unwrap())
     }
     let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);
@@ -153,45 +166,81 @@ fn every_part_works() {
     let (out, _) = act(&mut a, "making public", Act::Reveal { amount: "5".into() });
     until(&mut [&mut a], "public money", |v| hidden(&v[0]) == 15_000_000 - sent.fee.0 - out.fee.0);
 
-    // The vault: its rules once, coins in twice, a request, a change of
-    // mind, a request again, and the stop.
-    let cold = {
-        let s = Secret::generate().unwrap();
-        bhram_wallet::model::Protocol::address(&Bhram::new(a.genesis), &s).unwrap()
+    // The vault, with its recovery key in another wallet: filled twice, a
+    // request, a change of mind; a request the recovery key refuses; and
+    // everything moved with both keys, signed on two devices.
+    let mut other = Desk::new(&d.path().join("other"), HttpChain::new(a.http.clone(), a.genesis), Bhram::new(a.genesis));
+    other.restore(PW, Secret::generate().unwrap()).unwrap();
+    other.sync().unwrap();
+    let look = |k: &mut Money| { let _ = k.sync(); let mut v = View::default(); k.show(&mut v); v };
+    let cold = look(&mut other).wallet.address.unwrap();
+    let there = |a: &mut Core, k: &mut Money, what: &str, ok: &dyn Fn(&View) -> bool| {
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            a.tick();
+            let v = look(k);
+            if ok(&v) { return v; }
+            assert!(Instant::now() < end, "{what} did not happen: {v:#?}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
     };
+    let step = |vault: &str, step: SafeStep| Act::SafeMove { vault: vault.into(), step, to: String::new() };
+    let fill = |amount: &str, to: &str| Act::SafeIn { vault: String::new(), amount: amount.into(), recovery: to.into() };
     assert!(!a.view().safe_rules);
     act(&mut a, "the vault's rules", Act::SafeRules);
     until(&mut [&mut a], "the vault's rules on the network", |v| v[0].safe_rules);
-    assert!(a.prepare(&Act::SafeIn { vault: String::new(), amount: "4".into(), recovery: me.clone() }).unwrap_err().contains("another wallet"));
-    act(&mut a, "filling the vault", Act::SafeIn { vault: String::new(), amount: "4".into(), recovery: cold.clone() });
+    assert!(a.prepare(&fill("4", &me)).unwrap_err().contains("another wallet"));
+    act(&mut a, "filling the vault", fill("4", &cold));
     let v = until(&mut [&mut a], "the vault", |v| !v[0].safes.is_empty());
     let s = v[0].safes[0].clone();
-    assert_eq!((s.amount, s.recovery.as_str(), s.leaving.len()), (Micro(4_000_000), cold.as_str(), 0));
+    assert_eq!((s.amount, s.recovery.as_str(), s.stage, s.is_owner, s.is_recovery), (Micro(4_000_000), cold.as_str(), SafeStage::Quiet, true, false));
     let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
     assert!(more.call.unwrap().changes.iter().any(|c| c.gives));
     until(&mut [&mut a], "more in the vault", |v| v[0].safes.first().is_some_and(|s| s.amount.0 == 6_500_000));
-    assert!(a.prepare(&Act::SafeOut { vault: s.id.clone(), amount: "7".into(), to: String::new() }).unwrap_err().contains("6.5"));
-    let asks = |v: &View| v.safes.first().map_or(0, |s| s.leaving.len());
+    let out = |vault: &str, amount: &str| Act::SafeOut { vault: vault.into(), amount: amount.into(), to: String::new() };
+    assert!(a.prepare(&out(&s.id, "7")).unwrap_err().contains("does not hold that much"));
     // A second one: both are watched, each by its own number.
-    act(&mut a, "a second vault", Act::SafeIn { vault: String::new(), amount: "1".into(), recovery: cold.clone() });
+    act(&mut a, "a second vault", fill("1", &cold));
     let v = until(&mut [&mut a], "two vaults", |v| v[0].safes.len() == 2);
     let two = v[0].safes.iter().find(|x| x.id != s.id).unwrap().id.clone();
     let books: bhram_rpc::Supply = a.http.read("/v1/supply").unwrap();
     assert!(books.balanced && books.in_programs.0 >= 7_500_000, "{books:?}");
-    act(&mut a, "a request in the second", Act::SafeOut { vault: two.clone(), amount: "1".into(), to: String::new() });
-    until(&mut [&mut a], "the second one's alarm", |v| v[0].safes.iter().any(|x| x.id == two && x.leaving.len() == 1));
-    act(&mut a, "the second's stop", Act::SafeStop { vault: two });
-    until(&mut [&mut a], "one vault again", |v| v[0].safes.len() == 1);
-    act(&mut a, "a request", Act::SafeOut { vault: s.id.clone(), amount: "1".into(), to: String::new() });
-    let v = until(&mut [&mut a], "coins on their way out", |v| asks(&v[0]) == 1);
-    assert_eq!(v[0].safes[0].leaving[0].to, me);
-    assert!(a.prepare(&Act::SafeFinish { vault: s.id.clone() }).is_err(), "not before the day is over");
-    act(&mut a, "a change of mind", Act::SafeKeep { vault: s.id.clone() });
-    until(&mut [&mut a], "nothing leaving", |v| asks(&v[0]) == 0);
-    act(&mut a, "a request again", Act::SafeOut { vault: s.id.clone(), amount: "6.5".into(), to: String::new() });
-    until(&mut [&mut a], "all coins on their way out", |v| asks(&v[0]) == 1);
-    act(&mut a, "the stop", Act::SafeStop { vault: s.id.clone() });
-    until(&mut [&mut a], "the vault to close", |v| v[0].safes.is_empty());
+    let stage = |v: &View, id: &str| v.safes.iter().find(|x| x.id == id).map(|x| (x.stage, x.alarm));
+    act(&mut a, "a request in the second", out(&two, "1"));
+    until(&mut [&mut a], "the second one's alarm", |v| stage(&v[0], &two) == Some((SafeStage::Owner, true)) && stage(&v[0], &s.id) == Some((SafeStage::Quiet, false)));
+    act(&mut a, "everything to the recovery wallet", step(&two, SafeStep::Rescue));
+    // What the vault held is the recovery wallet's first money.
+    let v = there(&mut a, &mut other, "the rescued coins", &|v| has(v) == Some(1_000_000));
+    assert_eq!(stage(&v, &s.id), Some((SafeStage::Quiet, false)), "the recovery wallet finds the vault by itself");
+    assert_ne!(stage(&a.view(), &two), Some((SafeStage::Owner, true)));
+
+    act(&mut a, "a request", out(&s.id, "1"));
+    let v = until(&mut [&mut a], "coins on their way out", |v| stage(&v[0], &s.id) == Some((SafeStage::Owner, true)));
+    let l = v[0].safes.iter().find(|x| x.id == s.id).unwrap().leaving.clone().unwrap();
+    assert!(l.to == me && l.to_me && l.asked_here && !l.over);
+    assert!(a.prepare(&step(&s.id, SafeStep::Finish)).is_err(), "not before the day is over");
+    act(&mut a, "a change of mind", step(&s.id, SafeStep::TakeBack));
+    until(&mut [&mut a], "nothing leaving", |v| stage(&v[0], &s.id) == Some((SafeStage::Quiet, false)));
+    act(&mut a, "a request again", out(&s.id, "6.5"));
+    let v = there(&mut a, &mut other, "the alarm at the recovery wallet", &|v| stage(v, &s.id) == Some((SafeStage::Owner, true)));
+    assert!(!v.safes.iter().find(|x| x.id == s.id).unwrap().leaving.as_ref().unwrap().asked_here);
+    let no = other.prepare(&step(&s.id, SafeStep::Refuse)).unwrap();
+    other.confirm(&no.draft).unwrap();
+    until(&mut [&mut a], "the dispute", |v| stage(&v[0], &s.id) == Some((SafeStage::Dispute, false)));
+    assert!(a.prepare(&out(&s.id, "1")).is_err(), "one key alone moves nothing now");
+
+    let both = a.prepare(&Act::SafeMove { vault: s.id.clone(), step: SafeStep::Agree, to: me.clone() }).unwrap();
+    let paid = a.confirm(&both.draft).unwrap();
+    assert!(paid.joint_until_ms.is_some() && paid.state == PaymentState::Pending);
+    let given = a.desk.joint_text(&paid.id).unwrap();
+    assert!(given.sent.is_none() && given.parts.len() > 1 && given.parts.iter().all(|p| p.size > 20));
+    let j = other.joint_look(&given.text).unwrap();
+    assert_eq!((j.vault, j.payer.as_str(), j.complete, j.expired), (Some(Micro(6_500_000)), me.as_str(), false, false), "{j:?}");
+    assert!(j.values.iter().any(|x| x.1 == format!("@{me}")) && j.signers.iter().any(|x| x.mine && !x.signed));
+    assert!(other.joint_look("BHRAM-JOINT:AAAA").is_err());
+    let sent = other.joint_sign(&given.text).unwrap().sent.expect("both have signed");
+    assert_eq!(sent.id, paid.id);
+    until(&mut [&mut a], "both keys' transaction", |v| state(&v[0], &paid.id) == Some(PaymentState::Final) && stage(&v[0], &s.id) == Some((SafeStage::Both, true)));
 
     // A ready contract: published, started, used; its asset sent on.
     let code = a.desk.template("loyalty").unwrap();

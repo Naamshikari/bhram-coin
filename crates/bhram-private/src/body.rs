@@ -6,6 +6,7 @@ use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
 use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
+use crate::state::END_MS;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs
@@ -17,8 +18,13 @@ pub const TRANSFER: u8 = 33;
 pub const UNSHIELD: u8 = 34;
 pub const KINDS: [u8; 3] = [SHIELD, TRANSFER, UNSHIELD];
 
-/// A pool transaction costs every node a proof check and 120 KB.
-pub const MIN_POOL_FEE_MICRO: u64 = 10_000;
+/// The only fees a pool transaction may pay, each four times the one before.
+/// A fee is public, so one of anybody's own choice would tell wallets apart.
+/// The chain states the step to use, the same for all
+/// ([`crate::state::Meta::fee`]).
+pub const FEE_STEPS: [u64; 4] = [10_000, 40_000, 160_000, 640_000];
+/// The lowest: a pool transaction costs every node a proof check and 160 KB.
+pub const MIN_POOL_FEE_MICRO: u64 = FEE_STEPS[0];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
@@ -172,8 +178,12 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
         }
     };
     rule(
-        tx.fee.micro() >= MIN_POOL_FEE_MICRO,
-        "a private payment costs at least 0.01 BHRAM",
+        FEE_STEPS.contains(&tx.fee.micro()),
+        "a private payment costs 0.01, 0.04, 0.16 or 0.64 BHRAM",
+    )?;
+    rule(
+        tx.valid_until_ms != 0 && tx.valid_until_ms % END_MS == 0,
+        "a private payment ends at a full hour",
     )?;
     let moves = match *kind {
         SHIELD => {

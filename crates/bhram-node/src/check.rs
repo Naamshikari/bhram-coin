@@ -26,7 +26,7 @@ struct Check {
 }
 impl Check {
     fn api(&self, i: usize) -> Res<Client> {
-        self.made.get(i).map(|m| Client(m.api)).ok_or_else(|| "no such node".into())
+        self.made.get(i).map(|m| Client::new(m.api)).ok_or_else(|| "no such node".into())
     }
     fn status(&self, i: usize) -> Option<Status> {
         self.api(i).ok()?.get("/v1/status").ok()

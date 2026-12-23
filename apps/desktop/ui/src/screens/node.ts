@@ -57,13 +57,26 @@ export function node(ctx: Ctx): Screen {
   const mineText = h("strong"), share = h("div", { class: "row" }, h("div", null, mineText,
     h("p", { class: "hint" }, "Give this to a friend so their BHRAM can connect to yours. It says nothing about your wallet.")),
   button("Copy", "plain", () => copy(n().address ?? "", "Address copied")));
+  const doorBad = problem(), ways = h("select", { id: "visitors", "aria-describedby": "visitors-d" },
+    ...([["", "Off"], ["tor", "By Tor"], ["nym", "By Nym"], ["tor,nym", "By both"]] as const).map(([v, t]) => h("option", { value: v }, t)));
+  ways.value = ctx.settings().visitors.join();
+  ways.addEventListener("change", () => {
+    const visitors = ways.value.split(",").filter((x) => x === "tor" || x === "nym");
+    doorBad.set("");
+    call("settings_save", { change: { visitors } }).then((x) => { ctx.setSettings(x); }, (e: unknown) => {
+      ways.value = ctx.settings().visitors.join(); doorBad.set(e instanceof Error ? e.message : String(e));
+    });
+  });
+  const doors = h("div"), hidden = h("div", null, h("div", { class: "row" }, h("div", null, h("label", { for: "visitors" }, "Let others reach my node by Tor or Nym"),
+    h("p", { class: "hint", id: "visitors-d" }, "Friends can then use your node without seeing where it is, and your node does not see where they are. They can read the chain and send payments, nothing of yours. Nym sends filler all the time, up to 8 MB a minute."), doorBad.el), ways), doors);
+  let drawn = "?";
   return {
     leave: map.stop,
     el: h("section", { class: "wide", "aria-label": "Nodes" }, head("Nodes",
       "BHRAM has no central server. This computer checks every block itself and talks to others directly, or through an encrypted relay where a router is in the way.", "node"),
     map.el, line, mine.el,
     help.el,
-    h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el,
+    h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el, hidden,
     h("h2", null, "The whole network"), all.el),
     update(v) {
       map.set(v.node);
@@ -73,6 +86,18 @@ export function node(ctx: Ctx): Screen {
       text(mineText, "This computer's address");
       help.set(v.node.helping);
       mine.update(); all.update();
+      show(hidden, v.ready.nym && !v.node.remote);
+      const key = JSON.stringify([v.node.visitors, v.node.hiddenAddresses]);
+      if (key !== drawn) {
+        drawn = key;
+        const name = (w: string): string => (w === "tor" ? "Tor" : "Nym");
+        put(doors, ...v.node.visitors.map((w) => {
+          const at = v.node.hiddenAddresses.find((x) => x[0] === w)?.[1];
+          return h("div", { class: "row" }, h("div", null, h("strong", null, `Your node's ${name(w)} address`),
+            h("p", { class: "hint", title: at ?? "" }, at ? `${at.slice(0, 22)}…${at.slice(-12)}` : `${name(w)} is getting ready. This can take some minutes.`)),
+          at ? button("Copy", "plain", () => copy(at, "Address copied")) : null);
+        }));
+      }
     },
   };
 }

@@ -14,7 +14,7 @@ pub use types::*;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
-pub use server::{router, serve, Access, Limits, Options};
+pub use server::{router, serve, serve_visitors, Access, Limits, Options};
 
 /// Largest transaction accepted, in bytes (hex doubles it).
 pub use bhram_core::params::MAX_TX_BYTES;
