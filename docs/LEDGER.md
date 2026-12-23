@@ -33,6 +33,16 @@ breaks this is refused whole.
   with a bond of more than twice the other six together would then decide
   alone.** `Ledger::bond_outlook` tells every validator the coming minimum,
   what it lacks and about when, long before.
+- **Price of what stays**: the smallest fee is 0.001 BHRAM. A transaction
+  that leaves more bytes of notes than it removes, beyond 146 (two plain
+  notes), pays 0.00001 BHRAM for each further byte (`bhram_core::notes_fee`).
+  Paying one or two people costs the smallest fee; 50 people at once 0.035; a
+  budget with 16 payees about 0.006. Filling every node with 100 GB costs at
+  least 685,000 BHRAM, more than half of them burned or put into the insurance,
+  and about 5,000 TB of blocks. Joining notes is never charged extra. Programs
+  pay the same price for the notes they make beyond four.
+- **The test faucet** gives 10 claims a block and 1 % of the supply cap in
+  the life of a network.
 - **Fees**: 50 % burned, 10 % insurance, 40 % to the validators that signed.
 - **Pay is per validator, not per coin bonded**, as decided. Splitting one
   bond over many validators therefore earns more.
@@ -100,6 +110,18 @@ stake. **It proves access to the history during that epoch, not a separate
 stored copy**: the piece can be fetched from someone else, and one disk can
 serve many stakes.
 
+## Signatures and starts
+
+- Signatures are outside the transaction id. A transaction with one that
+  nothing in it needs is refused, so nobody can make another's payment longer.
+  A module asks with `Cx::signed_by` or `Cx::signed` for each one it relies on.
+- A leader chain's number is at least the minute the network started, counted
+  since 1970, and that of a starter's first chain is exactly it. Cards
+  (`bhram-node keys card --start <minute>`) are made for one start, because a
+  chain made for an earlier one has shown its values already.
+- Validators' notices and proofs of a fault are free and go before payments in
+  every honest pool, one of a sort and validator at a time.
+
 ## Modules
 
 `module.rs`. A module owns one bucket and one table. The ledger moves the
@@ -154,9 +176,15 @@ of its witnesses says so; they are burned there and paid here on proof.
 
 ## For light clients and nodes
 
+- Every table of the state is a binary hash tree over the bits of its keys
+  (`table.rs`), in which copies share what they have in common. One change
+  re-hashes one way from the top down, about 25 hashes among ten million
+  records, so the cost of a block does not grow with the state. (The recount at
+  the end of an epoch still walks every record.)
 - A final header and its commit prove the state root. `NoteProof`,
   `ModuleProof` and `BlockProof` prove a note, a module record or any block
   of a closed epoch under it.
 - `RecoveryProof` proves what is known about a recovery of one address, or
-  that there is none. A node cannot leave out a waiting one.
+  that there is none: the address's own bits lead to the only place where it
+  could stand. A node cannot leave out a waiting one, whatever else is there.
 - `verify_headers` checks a run of headers against one commit.
