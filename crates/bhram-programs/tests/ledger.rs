@@ -843,7 +843,7 @@ fn a_fresh_network_has_the_contracts_of_every_wallet() {
     assert_eq!(contract(w.store(), &id).unwrap().holds, vec![9 * M]);
     // And nobody can publish it again.
     let again = w.publish_tx(&me, POCKET);
-    w.refuse(again, "already published");
+    w.refused_tx(&again, "already published");
 }
 
 /// Two calls in one transaction, as wallets pay from safe to safe: out of
@@ -855,7 +855,7 @@ fn from_safe_to_safe_in_one_step() {
     let (me, cold, shop) = people();
     for p in [&me, &shop] { w.c.fund(p, 2); }
     let p = w.publish(&me, &example("pocket"));
-    let mut safe = |w: &mut World, by: &KeyPair| {
+    let safe = |w: &mut World, by: &KeyPair| {
         let args = vec![k(by), k(&cold), k(by), Value::Amount(3 * M), coin(9 * M)];
         instance_id(&w.run(&[by], plan(10 * M, vec![create(&p, vec![], &[by], args)])), 0)
     };
@@ -873,6 +873,6 @@ fn from_safe_to_safe_in_one_step() {
     w.refused(&[&shop], pay(M, M), "NotOwner");
     // If the second half fails, the first never happened.
     w.run(&[&shop], plan(0, vec![call(&p, theirs, "rescue", &[&shop], vec![])]));
-    assert!(w.try_run(&[&me], pay(M, M)).is_err());
+    w.refused(&[&me], pay(M, M), "");
     assert_eq!(holds(&w, mine), 7 * M);
 }
