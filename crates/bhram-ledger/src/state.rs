@@ -823,6 +823,7 @@ impl Ledger {
         }
         let count = count_of(&beside.counts, &tx.hash());
         if proposed && count.is_none() {
+            self.check_payment(tx, &|_| None, false)?;
             return Err(Error::Votes("a payment without its count"));
         }
         self.apply_voted(tx, count.filter(|_| proposed))

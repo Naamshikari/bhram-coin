@@ -664,7 +664,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            outside: 0,
         })
         .unwrap();
         let tx = |l: &Ledger, by: &KeyPair, height: u64, value: Hash32| {

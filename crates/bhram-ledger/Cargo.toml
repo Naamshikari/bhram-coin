@@ -28,4 +28,5 @@ bhram-vote = { path = "../bhram-vote", default-features = false }
 rpds = "=1.2.1"
 
 [dev-dependencies]
+bhram-ledger = { path = ".", features = ["testkit"] }
 bhram-script = { path = "../bhram-script" }

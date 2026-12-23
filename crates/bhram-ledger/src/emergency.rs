@@ -362,7 +362,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            outside: 0,
         })
         .unwrap();
         assert_eq!((l.height, l.epoch(), l.totals.insurance), (0, 0, 0));
@@ -398,7 +397,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            outside: 0,
         })
         .unwrap();
         let pool = 1_000_000;

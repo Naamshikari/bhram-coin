@@ -140,10 +140,10 @@ fn random_histories_conserve_money_and_replay_to_the_same_root() {
     for seed in 0..40 {
         let c = history(seed, 90);
         let mut again = Ledger::genesis(&c.genesis).unwrap();
-        for (b, _) in &c.blocks {
+        for ((b, _), beside) in c.blocks.iter().zip(&c.beside) {
             // Through bytes, as another node would get it.
             let b = Block::from_bytes(&b.to_bytes()).unwrap();
-            let r = again.apply_block(&b, Parent::Proven).unwrap();
+            let r = again.apply_block(&b, Parent::Proven, beside).unwrap();
             assert_eq!(r.state_root, b.header.state_root, "seed {seed}");
             b.txs
                 .iter()
@@ -175,7 +175,14 @@ fn snapshots_restore_exactly_and_forged_ones_do_not() {
     assert_eq!(l.state_root(), c.ledger.state_root());
     assert_eq!(l.tip(), c.ledger.tip());
     let (next, _) = c.build(HEARTBEAT_MS, &[]);
-    l.apply_block(&next.unwrap(), Parent::Proven).unwrap();
+    let next = next.unwrap();
+    let beside = c.built.borrow().clone();
+    let mut proven = Beside::default();
+    if next.record.is_some() {
+        let (_, body) = l.plan_record(&beside).unwrap();
+        proven.body = Some(std::sync::Arc::new(body));
+    }
+    l.apply_block(&next, Parent::Proven, &proven).unwrap();
     let mut r = Rng(1);
     for _ in 0..400 {
         let mut bad = bytes.clone();
@@ -259,7 +266,7 @@ fn no_byte_of_a_block_can_change() {
             assert!(x.hash() != id, "byte {i}: same id, other content");
             // Only the proposer's name and the time are free choices;
             // the seats check those, and the id covers them.
-            if let Ok((l, _)) = c.ledger.after_block(&x, Parent::Signed(c.sigs().as_ref())) {
+            if let Ok((l, _)) = c.ledger.after_block(&x, Parent::Signed(c.sigs().as_ref()), &c.built.borrow()) {
                 assert_ne!(l.tip(), id);
             }
         }

@@ -90,7 +90,7 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
 
 /// Newcomers with real money during the start.
 #[test]
-fn starters_and_newcomers_need_each_other() {
+fn silent_newcomers_cannot_stop_the_start() {
     let mut c = Chain::new(3, 3600 * 1000);
     let news: Vec<(Arc<KeyPair>, Arc<KeyPair>, u64)> = [1_000, 1_000, 900, 100, 100]
         .iter()
@@ -117,12 +117,15 @@ fn starters_and_newcomers_need_each_other() {
     let old: u64 = (0..3).map(|i| w(&key(1, i))).sum();
     let new: u64 = news.iter().map(|x| w(&x.1)).sum();
     assert_eq!(new, 3_100 * MICRO_PER_BHRAM);
-    assert!(old >= new && old < new + 3, "together the same");
-    assert!(old < s.quorum() && new < s.quorum());
+    // L2 of docs/reviews/ATTACK-LEDGER.md: the starters go on alone.
+    assert!(old >= s.quorum() && new < s.quorum());
     assert_eq!(w(&key(1, 0)), w(&key(1, 1)));
     // A bond counts for what it is: the largest newcomers may well weigh
     // less than a starter, but never less than they paid for.
     assert_eq!(w(&news[0].1), 1_000 * MICRO_PER_BHRAM);
+    c.silent = news.iter().map(|x| x.1.commit()).collect();
+    let before = c.ledger.epoch();
+    c.until_epoch(before + 2);
     // Test coins do not shorten the start: 100 and five times 1000 came
     // from the faucet, and none of them counts as minted.
     let s = c.ledger.supply();

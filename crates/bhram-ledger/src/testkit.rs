@@ -137,6 +137,13 @@ pub fn counts(l: &Ledger, keys: &[Arc<KeyPair>], txs: &[Tx]) -> Vec<Opened> {
         .filter_map(|t| round.count(l, &t.hash().into()))
         .collect()
 }
+/// Before signing: a transaction that will be voted on gets its last epoch.
+pub fn date(l: &Ledger, tx: &mut Tx) {
+    let keep = std::mem::replace(&mut tx.last_epoch, l.vote_epoch() + 100);
+    if tx.inputs.is_empty() || matches!(l.voted(tx, |n| l.note(n)), Ok(None)) {
+        tx.last_epoch = keep;
+    }
+}
 /// A record in which `payments` were voted on in this epoch.
 pub fn close(l: &Ledger, keys: &[Arc<KeyPair>], payments: &[Tx]) -> Beside {
     Round::vote(l, keys, payments).close(l, payments)

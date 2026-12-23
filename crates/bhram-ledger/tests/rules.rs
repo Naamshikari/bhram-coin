@@ -622,12 +622,12 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
                 l.time_ms() + gap + extra,
                 p,
                 c.reveal(&p),
-                None,
                 c.parent(),
                 &[],
+                &c.built.borrow(),
             )
             .unwrap();
-        l.apply_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
+        l.apply_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()), &c.built.borrow())
             .unwrap();
         assert_eq!(l.epoch(), 2);
         other.push(format!("{:?}", l.challenge(&id).unwrap()));
@@ -752,13 +752,13 @@ fn block_time_and_heartbeat_bounds() {
             p,
             c.reveal(&p),
             None,
-            None,
-            std::slice::from_ref(&tx)
+            std::slice::from_ref(&tx),
+            &Beside::default()
         )
         .is_err());
     let (none, _) = c
         .ledger
-        .build_block(T0 + HEARTBEAT_MS - 1, p, c.reveal(&p), None, None, &[])
+        .build_block(T0 + HEARTBEAT_MS - 1, p, c.reveal(&p), None, &[], &Beside::default())
         .unwrap();
     assert!(none.is_none(), "no empty block before the heartbeat");
     c.block(MIN_BLOCK_MS, &[tx]);
@@ -799,7 +799,7 @@ fn commits_need_more_than_two_thirds_of_the_weight() {
     // A block applies with its parent's signatures beside it, or without
     // them once a later commit covers it; never with others.
     let sigs = c.sigs().unwrap();
-    let ok = |p: Parent<'_>| c.ledger.after_block(&good, p).map(|x| x.1);
+    let ok = |p: Parent<'_>| c.ledger.after_block(&good, p, &Beside::default()).map(|x| x.1);
     assert!(ok(Parent::Signed(Some(&sigs))).is_ok());
     assert_eq!(ok(Parent::Proven), ok(Parent::Signed(Some(&sigs))));
     assert!(ok(Parent::Signed(None)).is_err());
@@ -815,7 +815,7 @@ fn commits_need_more_than_two_thirds_of_the_weight() {
     thin.header.body = Block::body_hash(&thin.parent_commit, &thin.record, &thin.txs);
     for p in [Parent::Proven, Parent::Signed(Some(&sigs))] {
         assert_eq!(
-            c.ledger.after_block(&thin, p).map(|_| ()),
+            c.ledger.after_block(&thin, p, &Beside::default()).map(|_| ()),
             Err(Error::Commit("less than a quorum"))
         );
     }

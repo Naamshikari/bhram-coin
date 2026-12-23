@@ -56,6 +56,10 @@ pub struct Chain {
     pub genesis: Genesis,
     pub ledger: Ledger,
     pub blocks: Vec<(Block, Commit)>,
+    /// What a follower needs beside each block.
+    pub beside: Vec<Beside>,
+    /// What the block built last rests on.
+    pub built: std::cell::RefCell<Beside>,
     /// Every validator key that can sign, present or future.
     pub signers: Vec<Arc<KeyPair>>,
     /// Members that stay silent.
@@ -78,13 +82,14 @@ impl Chain {
                 })
                 .collect(),
             modules: vec![],
-            outside: 0,
         };
         let ledger = Ledger::genesis(&genesis).unwrap();
         Self {
             genesis,
             ledger,
             blocks: vec![],
+            beside: vec![],
+            built: Default::default(),
             signers,
             silent: vec![],
             last_receipt: None,
@@ -114,7 +119,35 @@ impl Chain {
             .collect();
         Commit::from_votes(b.header.height, 0, b.hash(), votes).unwrap()
     }
+    /// Vote keys that answer.
+    pub fn awake(&self) -> Vec<Arc<KeyPair>> {
+        let on = |k: &&Arc<KeyPair>| !self.silent.contains(&k.commit());
+        self.signers.iter().filter(on).cloned().collect()
+    }
+    /// What the next block rests on: counts for its payments, and the
+    /// record once the epoch is over.
+    pub fn rests_on(&self, txs: &[Tx]) -> Beside {
+        let l = &self.ledger;
+        let over = l.time_ms() >= l.epoch_ends_ms();
+        let mut b = if over {
+            testkit::close(l, &self.awake(), &[])
+        } else {
+            Beside::default()
+        };
+        b.counts = testkit::counts(l, &self.awake(), txs);
+        b
+    }
     pub fn build(&self, gap_ms: u64, txs: &[Tx]) -> (Option<Block>, Vec<(TxHash, Error)>) {
+        let b = self.rests_on(txs);
+        self.built.replace(b.clone());
+        self.build_on(gap_ms, txs, &b)
+    }
+    pub fn build_on(
+        &self,
+        gap_ms: u64,
+        txs: &[Tx],
+        beside: &Beside,
+    ) -> (Option<Block>, Vec<(TxHash, Error)>) {
         let h = self.ledger.height() + 1;
         let set = self.ledger.validators_at(h).unwrap();
         let p = set.proposer(&self.net(), h, 0).id;
@@ -123,9 +156,9 @@ impl Chain {
                 self.ledger.time_ms() + gap_ms,
                 p,
                 self.reveal(&p),
-                None,
                 self.parent(),
                 txs,
+                beside,
             )
             .unwrap()
     }
@@ -145,7 +178,17 @@ impl Chain {
     }
     pub fn try_block(&mut self, b: &Block) -> bhram_ledger::Result<Receipt> {
         let sigs = self.sigs();
-        self.ledger.apply_block(b, Parent::Signed(sigs.as_ref()))
+        let mut beside = self.built.borrow().clone();
+        beside.counts = testkit::counts(&self.ledger, &self.awake(), &b.txs);
+        let r = self.ledger.after_block(b, Parent::Signed(sigs.as_ref()), &beside);
+        let (next, receipt) = r?;
+        if b.record.is_some() {
+            let (_, body) = self.ledger.plan_record(&beside).unwrap();
+            beside = Beside { body: Some(Arc::new(body)), ..Beside::default() };
+        }
+        self.ledger = next;
+        self.beside.push(beside);
+        Ok(receipt)
     }
     /// A chain this key can register now.
     pub fn chain_for(&self, k: &KeyPair) -> LeaderChain {
@@ -260,6 +303,7 @@ impl Chain {
             amt(fee),
             0,
         );
+        testkit::date(&self.ledger, &mut tx);
         for k in by {
             tx.sign(k).unwrap();
         }

@@ -319,9 +319,9 @@ fn a_faulty_module_cannot_create_a_coin() {
             c.ledger.time_ms() + MIN_BLOCK_MS,
             p,
             c.reveal(&p),
-            None,
             c.parent(),
-            &[good]
+            std::slice::from_ref(&good),
+            &c.rests_on(std::slice::from_ref(&good))
         )
         .is_err());
     assert_eq!(c.ledger.snapshot(), before, "nothing half done");
@@ -332,7 +332,7 @@ fn a_faulty_module_cannot_create_a_coin() {
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
     let (after, _) = c
         .ledger
-        .after_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()))
+        .after_block(&b.unwrap(), Parent::Signed(c.sigs().as_ref()), &c.built.borrow())
         .unwrap();
     assert!(matches!(after.audit(), Err(Error::Supply(_))));
 }
@@ -561,7 +561,7 @@ fn money_moves_between_modules_whole_or_not_at_all() {
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
     let mut l = c.ledger.clone();
     let sigs = c.sigs();
-    l.apply_block(&b.unwrap(), Parent::Signed(sigs.as_ref()))
+    l.apply_block(&b.unwrap(), Parent::Signed(sigs.as_ref()), &c.built.borrow())
         .unwrap();
     assert!(matches!(l.audit(), Err(Error::Supply(_))));
 }
