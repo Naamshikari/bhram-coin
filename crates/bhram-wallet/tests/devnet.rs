@@ -919,7 +919,7 @@ fn a_note_goes_from_hand_to_hand_and_is_paid() {
     let h = b.history(0, 1).unwrap();
     assert_eq!((h[0].kind.as_str(), h[0].received), ("offline_paid", 20 * B));
     // The bond comes back and can be taken out.
-    d.mine_after(40 * HOUR);
+    wait(&d, 88 * HOUR);
     d.mine_after(60_000);
     act(&mut a, &d, Action::OfflineWithdraw { amount: 200 * B });
     assert_eq!(block_on(a.offline_account()).unwrap().free, 0);
@@ -997,7 +997,7 @@ fn stale_flagged_and_late_notes_are_refused() {
     let i = block_on(b.offline_invite(10 * B)).unwrap();
     assert!(block_on(a.offline_join(&i)).is_err(), "the note is older than 30 minutes");
     // Not given and out of time: taken back.
-    d.mine_after(6 * HOUR);
+    wait(&d, 54 * HOUR);
     sync(&mut a);
     assert_eq!(offline(&mut a).notes[0].status, Status::Refused { by: None });
     d.mine_after(8 * HOUR);

@@ -45,14 +45,15 @@ pub fn report(
     echoed: &[PaymentId],
 ) -> bhram_core::Result<Report> {
     let vote = unsigned(&Ballot {
-        vote: Vote::new(epoch, member, time, true, &[]),
+        vote: Vote::new(epoch, member, time, true, &[], &[]),
         heads: Vec::new(),
         bits: Vec::new(),
         packets: Vec::new(),
         parents: Vec::new(),
+        missing: Vec::new(),
     })?;
     Ok(Report {
         vote: Arc::new(vote),
-        echoed: echoed.iter().copied().collect(),
+        echoed: echoed.iter().map(|id| (*id, (0, member))).collect(),
     })
 }
