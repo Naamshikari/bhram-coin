@@ -2,7 +2,9 @@
 //! internet that a lock and its keepers are final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lock_key, roster_key, Call, Host, Islands, Read, KINDS, VERSION};
+use crate::module::{
+    held, lock_key, roster_key, Call, Host, Islands, Read, CLAIM, COLLECT, KINDS, LEAVE, VERSION,
+};
 use crate::types::{Lock, Roster, MAX_PROOF_BYTES};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
