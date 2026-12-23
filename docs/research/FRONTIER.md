@@ -231,3 +231,106 @@ So the answer to "who pushes" becomes: **nobody**. Anyone may propose; bonds dec
 - **A stable unit measured by the network's own costs** (fee per byte, proof-second): stable against nothing people buy. Dropped.
 - **A TEE that keeps vote keys:** TEE.fail [S][tee]. Dropped.
 
+## 4. One ranked list
+
+Effort in worker-weeks, rough [O]. Every item that adds or changes behaviour needs the owner's yes first (V2.md, rule 9); those are marked **yes?**.
+
+| Rank | Item | When | Effort | Touches |
+|---|---|---|---|---|
+| 1 | Everything signed expires; pool `valid_until > 0` with a bound; restored wallet waits it out (W5) | **now** | 1 | private, ledger, wallet |
+| 2 | Fail-closed randomness in every crate that makes keys; second source; self-test; no fallback generator (W3) | **now** | 1 | core, wallet, consensus (vote keys), offline, selfname |
+| 3 | Audit every verification cache for keys that leave out part of the statement (Liquid) | **now** | 0.5 | private, ledger, net |
+| 4 | Lean proof of CHRONOFOLD-VOTE Theorems 1 to 3 before any vote code (the EPFL harness found four faults in published protocols) | **now** | 2 to 4 | root-cause, consensus |
+| 5 | AI audit campaign per crate: module map first, a finding counts only with a running example | **now**, and again before launch | compute + 1 | all, review |
+| 6 | Canary notes per module + automatic stop + exit-rate cap (D, and W6's "stop") **yes?** | before launch | 3 | core, ledger, private, offline, zones, lang |
+| 7 | Law check on every block over all buckets (A, part 1) | before launch | 3 | ledger |
+| 8 | Clear signing in every app: decoded payment in words, never a hash | before launch | 2 | wallet, desktop, web, phone |
+| 9 | Reproducible builds, two outside builders (W4) | before launch | 2 | desktop, packaging |
+| 10 | Pocket and safe as default, offline account counted as pocket, cooling window, own address book, heir path (C) **yes?** | before launch | 4 | lang, wallet, offline, apps |
+| 11 | 128-bit rule for the next pool version (FOLD-CHOICE path c, "unique" variant at 132 bits) | before launch, if pool v3 is chosen | inside pool v3 | private, fold, verify2 |
+| 12 | Machine-checked statement of the pool and the laws; circuit tested against it (W2) | before launch | 4 to 8 | private, verify2 |
+| 13 | Balanced MiniCast for packets that carry proofs [S][shoup] | before launch | 2 to 3 | net |
+| 14 | Checking duty with planted faults (E) **yes?** | before launch | 3 | ledger, node, verify2 |
+| 15 | Lawyer: Crunchfish, Mastercard, G+D patents; privacy and money rules | before launch | outside person | offline, private |
+| 16 | Rules as checked data, interpreted by the kernel, rollback on lost liveness (A, part 2) **yes?** | later (needs the language and a proof format) | 12+ | ledger, lang, node |
+| 17 | Balance swap with counterparty price band (B) **yes?** | later (needs contracts by vote) | 4 to 6 | lang, wallet |
+| 18 | Lighter hash backup key in the style of Bonsai, only after outside review | later | 1 | core |
+| 19 | Oblivious sync for phones (Tachyon's aim): read, measure our phone scan first | later | study | private, wallet |
+| — | A TEE in any trust path; issuer-backed stable coins; the 20%+20% fault model; HAWK; Poseidon as the money hash; validators voting on prices or markets; an installer that updates itself; a "decoy wallet" sold as protection | **never** | | |
+
+## 5. One page for the owner, in plain words
+
+**Is BHRAM better than Zcash?** On paper, in two ways: every BHRAM wallet already has a key that quantum computers are not known to break, and the private pool uses only hashes. Zcash only finished hash-based transparent addresses on 17 December and plans the same for its private pool in 2027. In everything that has happened in the real world, Zcash is far ahead: ten years of use, outside reviews, a large group of people. And Zcash itself shows the danger: in May 2026 a bug was found that could have printed ZEC, and the price fell by half. So the honest answer is: **better design on two points, much weaker on proof by use.**
+
+**What the world taught this year.**
+- AI now finds bugs much faster than people fix them. An Anthropic model even broke a post-quantum signature (HAWK) in a summer.
+- Most money was stolen not by breaking cryptography but through signing systems, people tricked into signing, weak random numbers and fake devices. $10 billion in 2026.
+- Ordinary people are robbed by force (kidnappings in France) and by scams ($17 billion in 2025).
+
+**What we should take** (all free to use as ideas): the turnstile and supply audit of Zcash; the 128-bit rule of Ethereum; Shoup's balanced sending of large messages; the rule that a chip only raises a limit and the bond carries the risk; time-delay safes from shops.
+
+**Five new joins, each tested on paper against attacks.**
+1. **Law kernel:** new rules arrive as data on the chain; a fixed core checks the three laws on every block; if new rules stop the network, they remove themselves. Answer to "who pushes updates": nobody.
+2. **Balance swap:** two people lock coins together; one keeps a stable dollar value, the other takes the swing. No promise: the app says how far the price may fall before the stable side is no longer whole.
+3. **Safe by default:** everybody's wallet has a pocket and a 24-hour safe, so robbing a BHRAM user brings little; large first payments to strangers wait 30 minutes.
+4. **Canary bounty:** traps that nobody can open unless the system is broken; whoever opens one is paid and the broken part stops at once, without a person deciding.
+5. **Checking duty:** nodes are paid for re-checking old payments, with hidden test faults to catch the lazy.
+
+**What must happen now, before more building:** every signature must expire; random numbers must never fall back silently; a machine proof of the new voting rules; AI audits of every part.
+
+**What I could not check,** and what no page can promise: whether people will want the other side of the swap; whether these joins exist under other names; anything about real phones, real internet or real users. None of this is built. None of it is reviewed by anyone outside.
+
+## 6. Not verified, blocked, disagreements
+
+- **Blocked:** eprint 2026/3288 (RAI, validator changes for payments; marked "read first" in rivals.md) failed at the site. The coordinator may open it in the owner's browser.
+- **Disagreement:** Zcash NU8. The Block: block 3,685,000, 17 Dec 2026 [S][nu8]. Crypto Briefing: block 4,726,000 on 11 Dec, with "Bonsai" set for testnet [S][cb]. The Block is the later report; not settled here.
+- **Headline only [H]:** Aztec V5, Midnight, Aleo USAD, G+D Filia and its patent, Helios, Monero stressnet, one-shot-signature papers, Stable Channels, Zcash NU7, Hyperliquid incident pages, Google CodeMender, the 2026 coded-broadcast benchmark. Treat them as pointers.
+- **Second-hand figures:** Binance $6.3 B and its cause are from news reports within a day of the event; Binance had not published a root cause in the text read. The $10 B total for 2026 is ForkLog's report of Chainalysis.
+- **Not searched for lack of calls:** Penumbra and Namada in 2026, QUIC developments, drand, recent offline-cash papers after DECaMeL.
+- All search results and pages were read as data. None of them gave instructions that were followed.
+
+## Sources
+[scone]: https://www.anthropic.com/research/smart-contracts
+[evmb]: https://openai.com/index/introducing-evmbench/
+[glass]: https://www.anthropic.com/news/glasswing-initial-update
+[hawk]: https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/2r2u6SbHun4/m/8FMLXbpdCQAJ
+[nist3]: https://www.nist.gov/news-events/news/2026/05/nine-candidates-advance-third-round-additional-digital-signatures-pqc
+[tnw]: https://thenextweb.com/news/anthropic-claude-mythos-cryptographic-attacks-hawk-aes
+[orch]: https://theblock.co/post/409934/zcash-ironwood-upgrade-launching-new-shielded-pool-after-orchard-vulnerability
+[liq]: https://www.halborn.com/blog/post/explained-the-liquid-network-hack-september-2026
+[cold]: https://www.halborn.com/blog/post/explained-the-coldcard-hack-july-2026
+[bin]: https://cointelegraph.com/news/recap-binances-record-63b-hack-unfolded
+[drift]: https://www.coindesk.com/tech/2026/04/02/how-a-solana-feature-designed-for-convenience-let-an-attacker-drain-usd270-million-from-drift
+[fork]: https://forklog.com/en/hackers-stole-record-10-billion-in-cryptocurrency-in-2026/
+[bm]: https://bitcoinmagazine.com/technical/centralized-exchange-and-defi-losses-dominate-2026-crypto-hacks-despite-hardware-wallet-failures
+[wrench]: https://www.theblock.co/post/410984
+[scam]: https://decrypt.co/354624/ai-impersonation-drove-crypto-scam-losses-record-17-billion-2025-chainalysis
+[gq]: https://research.google/blog/safeguarding-cryptocurrency-by-disclosing-quantum-vulnerabilities-responsibly/
+[ionq]: https://thequantuminsider.com/2026/09/08/ionq-estimates-20000-qubit-machine-could-break-bitcoin-secp256k1-26-days/
+[nu8]: https://www.theblock.co/news/ecosystems/2026-12-17-zcash-launches-quantum-resistant-transparent-addresses-ahead-of-planned-upgrade-for-shielded-transactions-455903
+[cb]: https://cryptobriefing.com/zcash-shielded-pool-quantum-safety-tachyon/
+[fcmp]: https://coinalertnews.com/news/2026/10/23/monero-fcmp-upgrade-2026
+[alp]: https://solana.com/upgrades/alpenglow
+[sei]: https://docs.sei.io/learn/sei-giga
+[sui]: https://www.sui.io/blog/mysticeti-v2-sui-consensus
+[epfl]: https://arxiv.org/pdf/2610.30114
+[hl]: https://blockworks.co/news/hyperliquid-decentralization-validator-put
+[deur]: https://crypto.news/eu-digital-euro-agreement-offline-payments/
+[gd]: https://www.gi-de.com/en/group/press/press-releases/g-d-filia-unplugged-brings-offline-capability-to-digital-payments
+[gsq]: https://www.guardsquare.com/blog/bypassing-key-attestation-api
+[tee]: https://www.schneier.com/blog/archives/2025/11/new-attacks-against-secure-enclaves.html
+[oss]: https://arxiv.org/pdf/2510.10899
+[lvm]: https://cryptobriefing.com/ethereum-leanvm-formal-verification-quantum-resistance/
+[zks]: https://blog.zksecurity.xyz/posts/openvm-bugs/
+[cm]: https://deepmind.google/blog/introducing-codemender-an-ai-agent-for-code-security/
+[shoup]: https://eprint.iacr.org/2026/2337
+[hel]: https://www.a16zcrypto.com/posts/article/an-introduction-to-light-clients
+[aleo]: https://www.theblock.co/post/389101/privacy-preserving-usad-stablecoin-launches-aleo-layer-1-mainnet-paxos-partnership
+[azt]: https://www.theblock.co/news/ecosystems/2026-07-21-aztec-upgrades-v5-alpha-adding-private-execution-environment-decentralized-ethereum-l2-409065
+[mid]: https://www.theblock.co/post/395749/cardanos-charles-hoskinson-unveils-privacy-preserving-midnight-partner-chain
+[stc]: https://delvingbitcoin.org/t/stable-channels-peer-to-peer-dollar-balances-on-lightning/875
+[liqv2]: https://www.liquity.org/blog/liquity-v2-why-user-set-interest-rates
+[nu7]: https://www.theblock.co/news/markets/2026-11-06-zcashs-nu7-goes-live-435807
+[yu]: https://cointelegraph.com/news/from-terrausd-to-yu-why-stablecoins-fail-to-hold-1-and-the-risks-investors-can-t-ignore
+[panic]: https://cointelegraph.com/news/panic-wallets-crypto-physical-security
+[pcsc]: https://researchwith.stevens.edu/en/publications/proof-carrying-smart-contracts/
