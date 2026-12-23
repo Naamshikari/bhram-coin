@@ -666,10 +666,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-law"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+]
+
+[[package]]
 name = "bhram-ledger"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-law",
  "bhram-script",
  "rpds",
 ]

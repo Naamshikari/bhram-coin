@@ -42,6 +42,10 @@ impl Module for ZoneSide {
         &[IMPORT, LEAVE]
     }
 
+    fn exits(&self) -> &[u8] {
+        &[LEAVE]
+    }
+
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         if v.origin().is_none() {
             return refuse("this chain is not a zone");

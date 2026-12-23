@@ -43,15 +43,18 @@ impl Ledger {
         self.epoch_opened_ms = self.time_ms;
         let min = min_bond(self.totals.minted);
         if min > self.min_bond {
-            self.old_min_bond = std::mem::replace(&mut self.min_bond, min);
-            self.raised_ms = self.time_ms;
+            // The old minimum stays until enough have reached the new one.
+            self.min_bond = min;
+            self.reached_ms = None;
         }
+        self.end_old_minimum();
         self.seed = None;
 
         self.choose_validators(record.blocks)?;
         self.signed.clear();
         self.emergency.votes.clear();
         self.answered = Table::new();
+        self.stop_miscounts()?;
         self.audit()?;
         Ok(summary)
     }
@@ -59,14 +62,12 @@ impl Ledger {
     fn pay_epoch(&mut self, closed: u64) -> Result<EpochSummary> {
         // Voters of the closed epoch, cheaters left out.
         let mut voters: Vec<(OwnerCommit, u64)> = Vec::new();
-        // A starter without the present minimum saves up for it first.
+        // Whoever is below the present minimum saves up for it first.
         let mut saving: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, votes) in &self.signed {
             if let Some(v) = self.validators.get(id).filter(|v| !v.banned) {
                 voters.push((self.heir(&v.owner), *votes));
-                let short = self.min_bond.saturating_sub(v.bond);
-                let saves = v.founding && self.starting();
-                saving.push((*id, if saves { short } else { 0 }));
+                saving.push((*id, self.min_bond.saturating_sub(v.bond)));
             }
         }
         let votes: Vec<u64> = voters.iter().map(|v| v.1).collect();
@@ -80,6 +81,8 @@ impl Ledger {
         self.totals.fees = 0;
         self.totals.insurance = add(self.totals.insurance, insurance)?;
         self.totals.burned = add(self.totals.burned, burned)?;
+        self.flows.fees_insured = insurance;
+        self.flows.fees_burned = burned;
 
         // New units. Only the epoch being closed is paid, however long
         // the network may have stood still after it.
@@ -288,14 +291,35 @@ impl Ledger {
         if v.founding && self.starting() {
             return true;
         }
-        let grace =
-            self.raised_ms > 0 && self.time_ms < self.raised_ms.saturating_add(RAISE_GRACE_MS);
-        let least = if grace {
-            self.old_min_bond
-        } else {
-            self.min_bond
-        };
-        v.bond >= least.max(START_BOND)
+        v.bond >= self.old_min_bond.max(START_BOND)
+    }
+
+    /// The minimum before a rise ends for those who still have only that,
+    /// a week after at least seven validators with more than two thirds of
+    /// all bonds have reached the new one. If too few of them stay, the week
+    /// begins again. Until then a rise leaves nobody without a seat, and
+    /// nobody can outweigh a handful of small bonds.
+    fn end_old_minimum(&mut self) {
+        if self.old_min_bond == self.min_bond {
+            return;
+        }
+        let (mut all, mut there, mut count) = (0u128, 0u128, 0usize);
+        for (_, v) in self.validators.iter().filter(|(_, v)| !v.banned) {
+            all += u128::from(v.bond);
+            if v.bond >= self.min_bond.max(START_BOND) {
+                there += u128::from(v.bond);
+                count += 1;
+            }
+        }
+        if count < FULL_PAYOUT_MIN_VALIDATORS || there * 3 <= all * 2 {
+            self.reached_ms = None;
+            return;
+        }
+        let since = *self.reached_ms.get_or_insert(self.time_ms);
+        if self.time_ms >= since.saturating_add(RAISE_GRACE_MS) {
+            self.old_min_bond = self.min_bond;
+            self.reached_ms = None;
+        }
     }
 
     /// Everybody who may vote, by name, with the weight they are due.

@@ -2,7 +2,9 @@
 //! internet that a lock and its keepers are final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lock_key, roster_key, Call, Host, Islands, Read, KINDS, VERSION};
+use crate::module::{
+    held, lock_key, roster_key, Call, Host, Islands, Read, CLAIM, COLLECT, KINDS, LEAVE, VERSION,
+};
 use crate::types::{Lock, Roster, MAX_PROOF_BYTES};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -92,6 +94,9 @@ impl Module for Islands {
     }
     fn kinds(&self) -> &[u8] {
         &KINDS
+    }
+    fn exits(&self) -> &[u8] {
+        &[LEAVE, COLLECT, CLAIM]
     }
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;

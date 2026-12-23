@@ -1,0 +1,19 @@
+[package]
+name = "bhram-law"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM law kernel: the money laws, checked on every block, and what new rules may change (test network, no value)"
+
+[lints]
+workspace = true
+
+[features]
+# Coins from nothing exist only on a test network.
+testnet = ["bhram-core/testnet"]
+
+[dependencies]
+# Types, hashes and signatures only. Nothing of the ledger or the script
+# gate: this crate checks them.
+bhram-core = { path = "../bhram-core", default-features = false }

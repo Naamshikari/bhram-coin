@@ -207,6 +207,8 @@ impl Ledger {
         }
         let ok = match &tx.payload {
             Payload::Recover(_) | Payload::CanaryClaim(_) | Payload::BackupTransfer(_) => true,
+            // Proof of a broken module needs nobody's signature.
+            Payload::TrapClaim(_) => true,
             // Validators keep their keys: there is nothing else to vote
             // with, and without leader chains the network would stop.
             Payload::RegisterChain { .. } | Payload::ChainCatchUp { .. } => true,
@@ -227,7 +229,7 @@ impl Ledger {
         }
     }
 
-    fn room_for_emergency(&self) -> Result<()> {
+    pub(crate) fn room_for_emergency(&self) -> Result<()> {
         if self.emergency_block >= MAX_EMERGENCY_PER_BLOCK {
             return Err(Error::BlockFull("emergency notices"));
         }
@@ -270,6 +272,7 @@ impl Ledger {
             return Ok(None);
         }
         self.totals.insurance = sub(self.totals.insurance, reward, "insurance")?;
+        self.flows.rewards = add(self.flows.rewards, reward)?;
         let id = NoteId::from_tx(tx, 0);
         self.create_note(id, Amount::from_micro(reward)?, claimant, None)
             .map(Some)

@@ -30,8 +30,9 @@ pub struct BondOutlook {
     pub minimum: u64,
     /// Missing now.
     pub short: u64,
-    /// The minimum has risen and the bond met only the old one: from this
-    /// time on it no longer counts for a seat or for the size of the pool.
+    /// The minimum has risen, enough others have reached it and this bond
+    /// has only the old one: from this time on it no longer counts for a
+    /// seat or for the size of the pool.
     pub counts_until_ms: Option<u64>,
     pub next: Option<NextMinimum>,
     /// Missing at the next rise, with today's bond.
@@ -71,12 +72,11 @@ impl Ledger {
             .collect()
     }
 
-    /// End of the grace after a rise, while it runs and if this bond met
-    /// the minimum before it.
+    /// End of the week after enough have reached a new minimum, while it
+    /// runs and if this bond met the one before.
     fn grace_of(&self, v: &Validator) -> Option<u64> {
-        let end = self.raised_ms.saturating_add(RAISE_GRACE_MS);
-        (self.raised_ms > 0 && self.time_ms < end && v.bond >= self.old_min_bond.max(START_BOND))
-            .then_some(end)
+        let end = self.reached_ms?.saturating_add(RAISE_GRACE_MS);
+        (v.bond >= self.old_min_bond.max(START_BOND)).then_some(end)
     }
 
     /// The first level that is higher than the present minimum and begins

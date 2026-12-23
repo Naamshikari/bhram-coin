@@ -70,7 +70,7 @@ impl Pool {
         // Proof of cheating or of a fault is free and goes first. Of a
         // module's transactions the ledger lets nothing else be free.
         let proves = match tx.kind() {
-            TxKind::Evidence => true,
+            TxKind::Evidence | TxKind::TrapClaim => true,
             TxKind::Module(_) => tx.fee.is_zero(),
             _ => false,
         };

@@ -247,6 +247,18 @@ impl Module for MainSide {
         ]
     }
 
+    fn exits(&self) -> &[u8] {
+        &[
+            CLAIM,
+            COLLECT,
+            CANCEL,
+            HEADER,
+            CONFLICT,
+            DOUBLE_VOTE,
+            CLAIM_NOTE,
+        ]
+    }
+
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         if v.origin().is_some() {
             return refuse("zones hang on the main network only");
@@ -577,12 +589,7 @@ impl Module for MainSide {
                 let z = Self::zone(cx.store(), &d.zone)?;
                 let set = z.set()?;
                 let m = set.get(&d.a.validator).ok_or(Error::UnknownValidator)?;
-                Vote::verify_conflict(&d.a, &d.b, &z.genesis.hash(), &m.keys)?;
-                let b = cx
-                    .view()
-                    .bonded(&d.a.validator)
-                    .ok_or(Error::UnknownValidator)?;
-                cx.slash(&b.name)
+                cx.slash(z.genesis.hash(), &m.keys, &d.a, &d.b)
             }
             CLAIM_NOTE => {
                 let c = ClaimNote::from_bytes(body)?;

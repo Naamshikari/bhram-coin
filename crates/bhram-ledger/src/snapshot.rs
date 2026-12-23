@@ -6,15 +6,16 @@
 use crate::duty::EpochRecord;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
-use crate::module::{Module, ModuleState, Store};
+use crate::module::{Due, Module, ModuleId, ModuleState, Store};
 use crate::params::MAX_VALIDATORS;
-use crate::state::{check_modules, Ledger, Totals};
+use crate::rules::Rules;
+use crate::state::{check_kinds, Ledger, Totals};
 use crate::table::Table;
 use crate::validators::ValidatorSet;
 use bhram_core::encoding::{put_length, put_list};
 use bhram_core::{BlockHeader, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
 use rpds::RedBlackTreeMapSync as Map;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const MAGIC: u32 = 0x4248_5231;
@@ -45,10 +46,19 @@ impl Ledger {
             o.push(*id as u8);
             m.bucket.encode(&mut o);
             m.store.0.encode(&mut o);
+            m.meter.encode(&mut o);
+            m.due.sum.encode(&mut o);
+            m.due.first.encode(&mut o);
+            m.due.next.encode(&mut o);
+            m.due.list.encode(&mut o);
         }
+        self.rules.write(&mut o);
         o
     }
 
+    /// `modules` must have those that run at that height, whatever the
+    /// genesis file began with; more are welcome.
+    ///
     /// `header` must be the final header of the snapshot's height; the
     /// caller has checked its commit.
     pub fn restore(genesis: &Genesis, bytes: &[u8], header: &BlockHeader) -> Result<Self> {
@@ -61,7 +71,6 @@ impl Ledger {
         bytes: &[u8],
         header: &BlockHeader,
     ) -> Result<Self> {
-        let running = check_modules(genesis, modules)?;
         let r = &mut Reader::new(bytes);
         if r.u32()? != MAGIC || GenesisHash::decode(r)? != genesis.hash() {
             return Err(Error::Snapshot("other format or network"));
@@ -69,7 +78,8 @@ impl Ledger {
         let (height, time_ms, epoch) = (r.u64()?, r.u64()?, r.u64()?);
         let (epoch_ends_ms, epoch_first) = (r.u64()?, r.u64()?);
         let (epoch_opened_ms, min_bond) = (r.u64()?, r.u64()?);
-        let (old_min_bond, raised_ms) = (r.u64()?, r.u64()?);
+        let old_min_bond = r.u64()?;
+        let reached_ms = r.option()?;
         let seed = r.option()?;
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
@@ -100,7 +110,7 @@ impl Ledger {
             epoch_opened_ms,
             min_bond,
             old_min_bond,
-            raised_ms,
+            reached_ms,
             seed,
             totals,
             notes: Table::read(r)?,
@@ -129,7 +139,12 @@ impl Ledger {
             epochs: Map::new_sync(),
             epoch_table: Table::new(),
             modules: BTreeMap::new(),
-            running,
+            running: Arc::new(Vec::new()),
+            library: Arc::new(modules),
+            rules: Rules::default(),
+            made: Vec::new(),
+            later: BTreeSet::new(),
+            flows: Default::default(),
             module_notes,
             free_module_txs,
             verify_units,
@@ -139,18 +154,36 @@ impl Ledger {
             l.epoch_table.insert(e.key(), e);
             l.epochs.insert_mut(e.first_height, e);
         }
-        let ids: Vec<_> = l.running.iter().map(|m| m.id()).collect();
-        if r.length(8, "modules")? != ids.len() {
-            return Err(Error::Snapshot("other modules"));
-        }
-        for id in ids {
-            if r.u8()? != id as u8 {
-                return Err(Error::Snapshot("other modules"));
-            }
+        for _ in 0..r.length(64, "modules")? {
+            let id = ModuleId::from_u8(r.u8()?).ok_or(Error::Snapshot("other modules"))?;
             let bucket = r.u64()?;
             let store = Store(Table::read(r)?);
-            l.modules.insert(id, ModuleState { bucket, store });
+            let meter = Decode::decode(r)?;
+            let due = Due {
+                sum: r.u64()?,
+                first: r.u64()?,
+                next: r.u64()?,
+                list: Table::read(r)?,
+            };
+            let state = ModuleState {
+                bucket,
+                store,
+                meter,
+                due,
+            };
+            l.modules.insert(id, state);
         }
+        l.rules = Rules::read(r)?;
+        let mut running = Vec::new();
+        for rule in l.rules.record.now.values() {
+            let m = l.find(rule).ok_or(Error::OtherRules(rule.hash()))?;
+            if !l.modules.contains_key(&m.id()) {
+                return Err(Error::Snapshot("a module's state is missing"));
+            }
+            running.push(m);
+        }
+        check_kinds(&running)?;
+        l.running = Arc::new(running);
         if r.remaining() != 0 {
             return Err(Error::Snapshot("trailing bytes"));
         }

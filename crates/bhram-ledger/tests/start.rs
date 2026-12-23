@@ -2,7 +2,6 @@
 //! bonds: the starters' privilege, the rising minimum, the hand-over.
 mod common;
 use bhram_core::*;
-use bhram_ledger::emission::share;
 use bhram_ledger::params::*;
 use bhram_ledger::*;
 use common::*;
@@ -66,18 +65,14 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
         assert_eq!(e.issued, part - part / 5, "{e:?}");
     }
     assert!(saved);
-    // Now 1000 are needed and they have 100. They keep their seats for a
-    // week, and after it because nobody has more: never an empty set.
+    // Now 1000 are needed and they have 100. They keep their seats and are
+    // paid, and the pay fills their bonds first.
     for _ in 0..12 {
-        day(&mut c);
-        let s = set(&c);
-        assert_eq!(s.members().len(), 3);
-        assert!(s
-            .members()
-            .iter()
-            .all(|m| m.weight == 100 * MICRO_PER_BHRAM));
+        assert!(day(&mut c).epoch.unwrap().issued > 0);
+        assert_eq!(set(&c).members().len(), 3);
     }
-    // One puts up the full bond: weight by bond, no more equality.
+    assert!(starters.iter().all(|v| bond_of(&c, v) == bhram(1_000).micro()));
+    // One puts up more: weight by bond, no more equality.
     let owner = key(2, 0);
     let tx = c.bond(&owner, &starters[0], bhram(900));
     c.block(MIN_BLOCK_MS, &[tx]);
@@ -85,7 +80,7 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
     day(&mut c);
     let s = set(&c);
     let full = s.get(&starters[0].commit()).unwrap().weight;
-    assert_eq!(full, 1_000 * MICRO_PER_BHRAM);
+    assert_eq!(full, 1_900 * MICRO_PER_BHRAM);
 }
 
 /// Newcomers with real money during the start.
@@ -129,7 +124,9 @@ fn starters_and_newcomers_need_each_other() {
     assert_eq!(s.issued - s.minted, 5_100 * MICRO_PER_BHRAM);
 }
 
-/// The minimum rises from 100 to 1000. Eight have it, two do not.
+/// The minimum rises from 100 to 1000. Eight have it, two do not. One of
+/// these votes, so his pay fills his bond; the other is away and earns
+/// nothing.
 #[test]
 fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
     let mut c = Chain::new(1, DAY_MS);
@@ -150,6 +147,7 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
         day(&mut c);
     }
     assert!(c.seated(&news[9].1) && minted(&c) < START_ENDS);
+    c.silent.push(news[9].1.commit());
     while minted(&c) < START_ENDS {
         day(&mut c);
     }
@@ -165,31 +163,30 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
             bhram(1000).micro()
         );
         assert!(s.members().len() >= 8);
-        if c.seated(&news[8].1) {
+        assert!(c.seated(&news[8].1) && c.seated(&starter));
+        if c.seated(&news[9].1) {
             last_seen = c.ledger.time_ms() - raised;
-            assert!(c.seated(&news[9].1));
-        } else {
-            assert!(!c.seated(&news[9].1) && !c.seated(&starter));
         }
         day(&mut c);
     }
     assert!(
-        (5 * DAY_MS..=7 * DAY_MS).contains(&last_seen),
+        (5 * DAY_MS..=8 * DAY_MS).contains(&last_seen),
         "{last_seen}"
     );
-    assert_eq!(bond_of(&c, &news[8].1), bhram(100).micro(), "nothing lost");
+    assert_eq!(bond_of(&c, &news[8].1), bhram(1_000).micro(), "from pay");
+    assert_eq!(bond_of(&c, &news[9].1), bhram(100).micro(), "nothing lost");
     // Coming back takes the full minimum; so does joining.
-    let tx = c.bond(&news[8].0, &news[8].1, bhram(1));
+    let tx = c.bond(&news[9].0, &news[9].1, bhram(1));
     assert_eq!(c.why(&tx), Error::TooSmall);
-    let tx = c.bond(&news[8].0, &news[8].1, bhram(900 - 1));
+    let tx = c.bond(&news[9].0, &news[9].1, bhram(900 - 1));
     assert_eq!(c.why(&tx), Error::TooSmall);
 }
 
 /// Ten validators with 1000 each are warned a year ahead that 10,000 will
-/// be asked for, and do nothing. The chain goes on: blocks, votes, fees
-/// and everybody's payments. New coins stop until bonds are topped up.
+/// be asked for, and do nothing. Nobody loses a seat, new coins go on, and
+/// their pay fills the bonds before they get any of it.
 #[test]
-fn nobody_tops_up_and_the_chain_goes_on() {
+fn nobody_tops_up_and_nothing_stops() {
     let ten_million = 10_000_000 * MICRO_PER_BHRAM;
     let mut c = Chain::new(1, DAY_MS);
     let rich = key(6, 0);
@@ -242,44 +239,38 @@ fn nobody_tops_up_and_the_chain_goes_on() {
     assert!(next.earliest_ms < raised);
     let o = of(&c, &all[0].1);
     assert_eq!(o.short, bhram(9_000).micro());
-    assert_eq!(o.counts_until_ms, Some(raised + RAISE_GRACE_MS));
+    // Nobody has the new minimum, so the old one stays for as long as that.
+    assert_eq!(o.counts_until_ms, None);
     assert_eq!(o.next, None, "there is no higher level");
 
-    // A week in which everything is as before.
-    for _ in 0..6 {
-        assert!(day(&mut c).epoch.unwrap().issued > 0);
-        assert!(set(&c).members().len() >= 10);
-    }
-    for _ in 0..3 {
-        day(&mut c);
-    }
-    // Then the seven largest bonds decide, nothing new is minted, and
-    // everybody still pays whom they like.
-    assert_eq!(of(&c, &all[0].1).counts_until_ms, None);
-    let before = minted(&c);
+    let mut full = 0;
     for _ in 0..30 {
         let tx = c.pay(&rich, &key(7, 0), MICRO_PER_BHRAM);
+        let short: Vec<bool> = all
+            .iter()
+            .map(|(_, v)| bond_of(&c, v) < bhram(10_000).micro())
+            .collect();
         let r = c.block(DAY_MS, &[tx]);
-        assert_eq!(r.epoch.unwrap().issued, 0);
-        assert_eq!(set(&c).members().len(), FULL_PAYOUT_MIN_VALIDATORS);
+        let e = r.epoch.unwrap();
+        assert!(e.issued > 0);
+        assert!(set(&c).members().len() >= 10);
+        for ((w, v), short) in all.iter().zip(short) {
+            // Fees may come out before; new coins do not.
+            let paid = e.payouts.iter().filter(|p| p.note.owner == w.commit());
+            let paid: u64 = paid.map(|p| p.note.value.micro()).sum();
+            if short && bond_of(&c, v) < bhram(10_000).micro() {
+                assert!(paid <= MIN_FEE_MICRO, "{paid}");
+            }
+        }
+        full = all
+            .iter()
+            .filter(|(_, v)| bond_of(&c, v) == bhram(10_000).micro())
+            .count();
     }
-    assert_eq!(minted(&c), before);
+    assert_eq!(full, 10);
     assert_eq!(c.balance(&key(7, 0)), 30 * MICRO_PER_BHRAM);
-
-    // Two of those without a seat top up from what they earned: they are
-    // back, and two sevenths of the pool are paid again.
-    let out: Vec<_> = all.iter().filter(|(_, v)| !c.seated(v)).take(2).collect();
-    assert_eq!(out.len(), 2);
-    let more: Vec<_> = out
-        .iter()
-        .map(|(w, v)| c.bond(w, v, bhram(9_000)))
-        .collect();
-    c.block(DAY_MS, &more);
-    for _ in 0..3 {
-        day(&mut c);
-    }
-    assert!(out.iter().all(|(_, v)| c.seated(v)));
-    let e = day(&mut c).epoch.unwrap();
-    let part = emission::open_part(e.pool, 2);
-    assert_eq!(e.issued, part - share(part, POOL_DUTY_BPS));
+    // A newcomer needs the new minimum from the first day of the rise.
+    let late = key(4, 20);
+    c.fund(&late, 10);
+    assert_eq!(c.why(&c.bond(&late, &key(5, 20), bhram(999))), Error::TooSmall);
 }

@@ -56,12 +56,20 @@ impl Ledger {
         if let Payload::EmergencyVote { validator, at_ms } = &tx.payload {
             self.precheck_emergency_vote(validator, *at_ms)?;
         }
+        if let Payload::RulesVote {
+            validator, rules, ..
+        } = &tx.payload
+        {
+            self.precheck_rules_vote(validator, rules)?;
+        }
         let hash = tx.hash();
         // Money the kind itself sets free, money it keeps.
         let (mut freed, mut kept) = (0u64, 0u64);
         let mut created = Vec::new();
+        let mut later = false;
         if let Payload::Module { .. } = &tx.payload {
-            (freed, kept, created) = self.module_tx(tx, &spent)?;
+            let m = self.module_tx(tx, &spent)?;
+            (freed, kept, created, later) = (m.released, m.kept, m.created, m.later);
         } else {
             tx.check_signatures()?;
         }
@@ -114,6 +122,13 @@ impl Ledger {
             Payload::EmergencyVote { validator, at_ms } => {
                 self.emergency_vote(validator, *at_ms)?;
             }
+            Payload::PublishRules(bytes) => self.publish_rules(bytes)?,
+            Payload::RulesVote {
+                validator,
+                rules,
+                ready,
+            } => self.rules_vote(validator, *rules, *ready)?,
+            Payload::TrapClaim(c) => created.extend(self.trap_opened(c, &hash)?),
             #[cfg(feature = "testnet")]
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
@@ -130,11 +145,20 @@ impl Ledger {
         let value_in = spent
             .iter()
             .try_fold(freed, |sum, n| add(sum, n.value.micro()))?;
-        if value_in != add(tx.total_out()?.micro(), kept)? {
+        let paid = if later {
+            // The outputs wait in the module's bucket (`module_tx`).
+            self.later.insert(hash);
+            tx.fee.micro()
+        } else {
+            tx.total_out()?.micro()
+        };
+        if value_in != add(paid, kept)? {
             return Err(Error::Unbalanced);
         }
-        for n in tx.output_notes() {
-            created.push(self.create_note(n.id, n.value, n.owner, n.lock)?);
+        if !later {
+            for n in tx.output_notes() {
+                created.push(self.put_note(n.id, n.value, n.owner, n.lock)?);
+            }
         }
         self.totals.fees = add(self.totals.fees, tx.fee.micro())?;
         Ok(TxReceipt {
@@ -217,7 +241,9 @@ impl Ledger {
         // A founding validator that fell asleep may wake with any
         // amount; everyone else needs the minimum.
         // A starter may put in any amount while the start lasts.
-        if v.bond < self.min_bond() && !(v.founding && self.starting()) {
+        // Whoever has the minimum before a rise may add in small steps.
+        let old = v.bond.saturating_sub(amount) >= self.old_min_bond.max(START_BOND);
+        if v.bond < self.min_bond() && !old && !(v.founding && self.starting()) {
             return Err(Error::TooSmall);
         }
         v.dormant = false;
@@ -464,12 +490,21 @@ impl Ledger {
     fn evidence(&mut self, a: &Vote, b: &Vote) -> Result<()> {
         let (name, _, keys) = self.precheck_evidence(a)?;
         Vote::verify_conflict(a, b, &self.genesis_hash, &keys)?;
-        self.slash(&name)?;
+        self.slash(&name, self.genesis_hash, keys, a, b)?;
         self.evidence_block = self.evidence_block.saturating_add(1);
         Ok(())
     }
 
-    pub(crate) fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
+    /// `a` and `b` were checked to be votes of this validator, with `keys` on
+    /// `network`, against each other. The law kernel checks it again.
+    pub(crate) fn slash(
+        &mut self,
+        name: &OwnerCommit,
+        network: bhram_core::GenesisHash,
+        keys: PublicKeys,
+        a: &Vote,
+        b: &Vote,
+    ) -> Result<()> {
         let mut v = self
             .validators
             .get(name)
@@ -487,6 +522,16 @@ impl Ledger {
         self.validators.insert(*name, v);
         self.totals.bonded = sub(self.totals.bonded, lost, "bonded")?;
         self.totals.burned = add(self.totals.burned, lost)?;
+        // A second proof against the same one finds nothing left.
+        if lost > 0 {
+            self.flows.punished.push(bhram_law::Punished {
+                name: *name,
+                lost,
+                network,
+                keys,
+                votes: Box::new((a.clone(), b.clone())),
+            });
+        }
         Ok(())
     }
 

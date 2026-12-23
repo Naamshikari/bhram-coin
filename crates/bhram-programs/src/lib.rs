@@ -126,6 +126,11 @@ impl Module for Programs {
         &[PUBLISH, RUN, UPGRADE]
     }
 
+    /// Only the ones that pay nothing in; the ledger sees to that.
+    fn exits(&self) -> &[u8] {
+        &[RUN]
+    }
+
     fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         // A spent note is what makes a transaction unrepeatable.
         if tx.inputs.is_empty() {

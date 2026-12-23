@@ -68,5 +68,9 @@ pub const MAX_MODULE_PROOF_BYTES: usize = 208 * 1024;
 /// 38, 39 and 47 to 55 zones, 40 to 46 offline cash, 56 to 63 programs,
 /// 64 to 71 islands. The rest is free.
 pub const MODULE_KINDS: core::ops::RangeInclusive<u8> = 32..=95;
+/// Largest published change of the rules, see `bhram-law`.
+pub const MAX_RULES_BYTES: usize = 64 * 1024;
+/// Publishing one costs at least this: 1 BHRAM.
+pub const RULES_FEE_MICRO: u64 = MICRO_PER_BHRAM;
 pub const MAX_BLOCK_TXS: usize = 4_096;
 pub const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
