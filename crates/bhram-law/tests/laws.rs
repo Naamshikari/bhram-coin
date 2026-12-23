@@ -30,7 +30,7 @@ struct Old {
     notes: BTreeMap<NoteId, Note>,
     recoveries: BTreeMap<OwnerCommit, (OwnerCommit, u64)>,
     releases: BTreeMap<Hash32, Release>,
-    stakes: BTreeMap<OwnerCommit, u64>,
+    validators: BTreeMap<OwnerCommit, OwnerCommit>,
 }
 impl Records for Old {
     fn note(&self, id: &NoteId) -> Option<Note> {
@@ -42,8 +42,8 @@ impl Records for Old {
     fn release(&self, id: &Hash32) -> Option<Release> {
         self.releases.get(id).copied()
     }
-    fn at_stake(&self, who: &OwnerCommit) -> u64 {
-        self.stakes.get(who).copied().unwrap_or(0)
+    fn validator(&self, key: &OwnerCommit) -> Option<OwnerCommit> {
+        self.validators.get(key).copied()
     }
 }
 
@@ -58,6 +58,8 @@ struct Tale {
     made: Vec<Note>,
     later: BTreeSet<TxHash>,
     flows: Flows,
+    held_before: Vec<Holding>,
+    held_after: Vec<Holding>,
     parent: BlockHash,
     locks_at_ms: Option<u64>,
 }
@@ -106,6 +108,8 @@ impl Tale {
             made: vec![],
             later: BTreeSet::new(),
             flows: Flows::default(),
+            held_before: vec![],
+            held_after: vec![],
             parent: TIP,
             locks_at_ms: None,
         }
@@ -123,6 +127,8 @@ impl Tale {
             made: &self.made,
             later: &self.later,
             flows: &self.flows,
+            held_before: &self.held_before,
+            held_after: &self.held_after,
             locks_at_ms: self.locks_at_ms,
             epoch_ms: DAY_MS,
             zone: false,
@@ -155,6 +161,14 @@ fn spend(notes: &[(&Note, Unlock)], to: &[(OwnerCommit, u64)], fee: u64, by: &[&
 fn pay(n: &Note, to: &KeyPair, by: &KeyPair) -> Tx {
     let left = n.value.micro() - 1_000;
     spend(&[(n, Unlock::Key)], &[(to.commit(), left)], 1_000, &[by])
+}
+
+fn held(n: u8, owner: OwnerCommit, amount: u64) -> Holding {
+    Holding {
+        id: Hash32([n; 32]),
+        owner,
+        amount,
+    }
 }
 
 #[test]
@@ -336,47 +350,79 @@ fn no_coin_leaves_its_owner_without_his_rule() {
         t.before.issued = 8 * B;
         t.after.issued = 8 * B;
         t.after.bonded = 8 * B - amount;
+        t.held_before = vec![held(5, owner, 8 * B)];
+        t.held_after = vec![held(5, owner, 8 * B - amount)];
         assert_eq!(t.check().is_ok(), ok);
     }
-    // Bonds that melt into the insurance pool, by nobody's transaction.
+}
+
+#[test]
+fn a_bond_is_its_owners_until_he_is_proved_a_cheat() {
+    let own = |t: &Tale| matches!(t.check(), Err(Breach::WithoutItsOwner(_)));
+    let (a, b) = (key(1).commit(), key(2).commit());
+    let cheat = KeyPair::from_seed(&[4; 32], KeyRole::Validator).unwrap();
+    let name = Hash32(cheat.commit().0);
+    let of = |id, owner, amount| Holding { id, owner, amount };
     let mut t = Tale::new(vec![], vec![]);
-    t.before.bonded = 9 * B;
-    t.before.issued = 9 * B;
-    t.after.issued = 9 * B;
-    t.after.bonded = 8 * B;
-    t.after.insurance = B;
+    for x in [&mut t.before, &mut t.after] {
+        x.bonded = 9 * B;
+        x.issued = 9 * B;
+    }
+    // Found by the Lean proof's author: the sum stays, the owner changes.
+    t.held_before = vec![of(name, a, 5 * B), held(6, b, 4 * B)];
+    t.held_after = vec![of(name, a, B), held(6, b, 8 * B)];
+    assert!(own(&t));
+    t.held_after = vec![of(name, b, 5 * B), held(6, b, 4 * B)];
+    assert!(own(&t));
+    // Not told to the kernel at all: the books and the list differ.
+    t.held_after = vec![of(name, a, 5 * B)];
     assert!(t.check().is_err());
-    // Burned for cheating: with a proof, once, and no more than he had.
-    t.after.insurance = 0;
-    t.after.burned = B;
+
+    // Burned for cheating.
+    t.held_after = vec![of(name, a, 0), held(6, b, 4 * B)];
+    t.after.bonded = 4 * B;
+    t.after.burned = 5 * B;
     assert!(t.check().is_err(), "no cause");
-    let cheat = OwnerCommit([4; 32]);
-    t.flows.punished = vec![(cheat, B)];
-    t.old.stakes.insert(cheat, B);
-    assert!(own(&t), "no proof");
-    let vote = |b: u8| Vote {
-        kind: VoteKind::Prevote,
-        height: 5,
-        round: 0,
-        block: Some(BlockHash([b; 32])),
-        pol_round: None,
-        validator: cheat,
-        sig: a.sign(SigPurpose::Transaction, &[b; 32]).unwrap(),
+    let net = GenesisHash([3; 32]);
+    let vote = |k: &KeyPair, n: u8| {
+        let block = Some(BlockHash([n; 32]));
+        Vote::sign(k, &net, VoteKind::Prevote, 5, 0, block, None).unwrap()
     };
-    let proof = Payload::Evidence(Box::new((vote(1), vote(2))));
-    t.txs.push(Tx::new(
-        GenesisHash([1; 32]),
-        proof,
-        vec![],
-        vec![],
-        amt(0),
-        0,
-    ));
+    let charge = Punished {
+        name: cheat.commit(),
+        lost: 5 * B,
+        network: net,
+        keys: cheat.public().clone(),
+        votes: Box::new((vote(&cheat, 1), vote(&cheat, 2))),
+    };
+    t.flows.punished = vec![charge.clone()];
+    assert!(own(&t), "nobody knows this key");
+    t.old.validators.insert(cheat.commit(), cheat.commit());
     assert_eq!(t.check(), Ok(()));
-    t.old.stakes.insert(cheat, B - 1);
-    assert!(own(&t), "more than he had");
-    t.old.stakes.insert(cheat, B);
-    t.flows.punished = vec![(cheat, B / 2), (cheat, B / 2)];
+    // Two votes that agree; on another network; by somebody else.
+    let other = KeyPair::from_seed(&[5; 32], KeyRole::Validator).unwrap();
+    for change in [
+        &(|p: &mut Punished| p.votes = Box::new((vote(&cheat, 1), vote(&cheat, 1))))
+            as &dyn Fn(&mut Punished),
+        &|p| p.network = GenesisHash([4; 32]),
+        &|p| p.votes = Box::new((vote(&other, 1), vote(&other, 2))),
+        &|p| p.name = OwnerCommit([6; 32]),
+    ] {
+        let mut p = charge.clone();
+        change(&mut p);
+        t.flows.punished = vec![p];
+        assert!(own(&t));
+    }
+    // The proof is against one; the other's bond goes with it.
+    t.flows.punished = vec![Punished {
+        lost: 9 * B,
+        ..charge.clone()
+    }];
+    t.held_after = vec![of(name, a, 0), held(6, b, 0)];
+    t.after.bonded = 0;
+    t.after.burned = 9 * B;
+    assert!(own(&t));
+    t.flows.punished = vec![charge.clone(), charge];
     assert!(own(&t), "twice");
 }
 
@@ -601,6 +647,8 @@ fn a_burned_coin_has_one_cause() {
     assert_eq!(t.check(), Ok(()));
     // The bond shrinks by five, a note of five appears, burned stays.
     let taken = note(6, &key(1), 5 * B, None);
+    t.held_before = vec![held(5, key(3).commit(), 10 * B)];
+    t.held_after = vec![held(5, key(3).commit(), 5 * B)];
     t.after.bonded -= 5 * B;
     t.after.notes = 5 * B;
     t.come.push(taken.clone());
@@ -639,6 +687,10 @@ fn what_sank_was_burned_or_insured() {
     t.flows.modules_insured = start;
     t.flows.rewards = start;
     assert!(t.check().is_err());
+    // Or that the insurance pool gave it to a module, where nothing came.
+    t.flows.rewards = 0;
+    t.flows.to_modules = start;
+    assert!(matches!(t.check(), Err(Breach::Exit(_))));
     // Really burned: allowed.
     let mut t = Tale {
         come: vec![],
@@ -653,4 +705,45 @@ fn what_sank_was_burned_or_insured() {
     // And an exit stays open.
     t.after.modules[0].exits = vec![2, 3];
     assert_eq!(t.check(), Err(Breach::Exit("an exit was closed")));
+}
+
+/// Found by the Lean proof: a deposit that never reaches the bucket.
+#[test]
+fn a_deposit_arrives() {
+    let (a, thief) = (key(1), key(2));
+    let day = T / DAY_MS;
+    let n = note(1, &a, 50 * B, None);
+    let net = GenesisHash([1; 32]);
+    let input = TxIn {
+        note: n.id,
+        unlock: Unlock::Key,
+    };
+    let p = Payload::Module {
+        kind: 40,
+        body: vec![],
+    };
+    let mut tx = Tx::new(net, p, vec![input], vec![], amt(0), 0);
+    tx.sign(&a).unwrap();
+    let book = |bucket| BucketBook {
+        id: 1,
+        bucket,
+        waiting: 0,
+        meter: Meter {
+            day,
+            had: bucket,
+            left: 0,
+            sunk: 0,
+        },
+        exits: vec![],
+    };
+    let mut t = Tale::new(vec![n], vec![tx]);
+    t.before.modules = vec![book(0)];
+    t.after.modules = vec![book(50 * B)];
+    assert_eq!(t.check(), Ok(()));
+    let loot = note(6, &thief, 50 * B, None);
+    t.after.modules = vec![book(0)];
+    t.after.notes = 50 * B;
+    t.come.push(loot.clone());
+    t.made.push(loot);
+    assert!(matches!(t.check(), Err(Breach::Exit(_))));
 }

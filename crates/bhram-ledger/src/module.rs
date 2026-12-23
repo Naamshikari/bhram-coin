@@ -613,9 +613,21 @@ impl Cx<'_> {
         }
     }
     /// Burn everything a validator has at stake and ban it for good, as
-    /// for a double vote on this chain. The module must have proof.
-    pub fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
-        self.ledger.slash(name)
+    /// for a double vote on this chain: it signed `a` and `b` on `network`.
+    pub fn slash(
+        &mut self,
+        network: GenesisHash,
+        keys: &PublicKeys,
+        a: &bhram_core::Vote,
+        b: &bhram_core::Vote,
+    ) -> Result<()> {
+        bhram_core::Vote::verify_conflict(a, b, &network, keys)?;
+        let name = *self
+            .ledger
+            .key_owner
+            .get(&keys.commit())
+            .ok_or(Error::UnknownValidator)?;
+        self.ledger.slash(&name, network, keys.clone(), a, b)
     }
     pub fn insurance(&self) -> u64 {
         self.ledger.totals.insurance

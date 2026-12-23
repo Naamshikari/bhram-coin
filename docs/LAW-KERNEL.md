@@ -20,18 +20,23 @@ kept) and the transactions. A breach refuses the block, whatever was voted.
 2. **No coin leaves its owner without his rule.** Every note that went was
    spent by a transaction that its lock, its owner or his heir allows. The four
    locks are judged by code written a second time, without the script gate.
-   Bonds and stakes shrink only for their owner, or for a validator caught
-   cheating, with a proof in the block and by no more than he had.
+   Bonds and stakes are compared owner by owner. They shrink only for their owner,
+   or for a validator whose two votes against each other the kernel has checked
+   itself, signatures included.
 3. **Final stays final.** The block stands on the last final one, height and time
    go forward, no other note changed.
 4. **Never above 369,000,000.**
-5. **A module pays only what it holds, at its rate.** No module disappears, and
+5. **A module pays only what it holds, at its rate.** What goes in arrives in a
+   bucket; what goes out is on the day's meter. No module disappears, and
    the list of kinds by which money can be asked back never gets shorter. (In a
    change's first 30 days the list of the rules before counts.)
 
-Two gaps in the first version of these laws were found by the Lean proof
-(branch lean): a bucket could be emptied as "burned or insured" when it was not,
-and fees burned could excuse a missing bond. Both blocks are tests now.
+Six gaps in the first versions of these laws were found by the Lean proof and its
+author (branch lean): money called burned or insured that was not, the same by way
+of the insurance pool, a deposit that never arrived, burned fees that excused a
+missing bond, a bond moved to another owner, and a bond burned without a proof
+against its holder. Each is a test now. The proof covers a model of these laws,
+not this code.
 
 ## What new rules are
 

@@ -12,7 +12,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit};
 use bhram_core::{Reader, TrapClaim, TxHash};
 use bhram_law::rules::{enough, COOLING_MS, LAPSE_MS, KERNEL_BLOCKS, KERNEL_GAP_MS, RETRY_MS, TRIAL_MS};
-use bhram_law::{Books, BucketBook, Change, ModuleRule, Records, Release, RuleChange};
+use bhram_law::{Books, BucketBook, Change, Holding, ModuleRule, Records, Release, RuleChange};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -908,7 +908,11 @@ impl Ledger {
         let notes = |list: Vec<(NoteId, crate::state::NoteRec)>| -> Vec<Note> {
             list.iter().map(|(id, n)| crate::state::to_note(id, n)).collect()
         };
+        let (v_old, v_new) = self.validators.changes(&before.validators);
+        let (s_old, s_new) = self.stakes.changes(&before.stakes);
         bhram_law::check_block(&Change {
+            held_before: &holdings(&v_old, &s_old),
+            held_after: &holdings(&v_new, &s_new),
             before: &before.books(),
             after: &self.books(),
             records: before,
@@ -928,6 +932,26 @@ impl Ledger {
     }
 }
 
+fn holdings(
+    validators: &[(OwnerCommit, crate::state::Validator)],
+    stakes: &[(Hash32, crate::state::Stake)],
+) -> Vec<Holding> {
+    let bonds = validators.iter().map(|(name, v)| Holding {
+        id: Hash32(name.0),
+        owner: v.owner,
+        amount: v
+            .unbonding
+            .iter()
+            .fold(v.bond, |sum, u| sum.saturating_add(u.amount)),
+    });
+    let stakes = stakes.iter().map(|(id, s)| Holding {
+        id: *id,
+        owner: s.owner,
+        amount: s.amount,
+    });
+    bonds.chain(stakes).collect()
+}
+
 impl Records for Ledger {
     fn note(&self, id: &NoteId) -> Option<Note> {
         Ledger::note(self, id)
@@ -935,11 +959,8 @@ impl Records for Ledger {
     fn recovery(&self, owner: &OwnerCommit) -> Option<(OwnerCommit, u64)> {
         self.recoveries.get(owner).map(|r| (r.new_owner, r.at_ms))
     }
-    fn at_stake(&self, validator: &OwnerCommit) -> u64 {
-        self.validators.get(validator).map_or(0, |v| {
-            let leaving = v.unbonding.iter().map(|u| u.amount);
-            leaving.fold(v.bond, u64::saturating_add)
-        })
+    fn validator(&self, key: &OwnerCommit) -> Option<OwnerCommit> {
+        self.key_owner.get(key).copied()
     }
     fn release(&self, id: &Hash32) -> Option<Release> {
         if let Some(s) = self.stakes.get(id) {

@@ -4,7 +4,8 @@ use crate::exit::{allowance, DAY_MS};
 use crate::spend::{allowed, Who};
 use crate::{Breach, CAP};
 use bhram_core::params::RECOVERY_WAIT_MS;
-use bhram_core::{BlockHash, Hash32, Note, NoteId, OwnerCommit, Payload, Tx, TxHash};
+use bhram_core::{BlockHash, GenesisHash, Hash32, Note, NoteId, OwnerCommit, Payload};
+use bhram_core::{PublicKeys, Tx, TxHash, Vote};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Checked = Result<(), Breach>;
@@ -57,7 +58,26 @@ pub struct Flows {
     /// From the insurance pool into buckets.
     pub to_modules: u64,
     /// Validators caught cheating and all they had at stake.
-    pub punished: Vec<(OwnerCommit, u64)>,
+    pub punished: Vec<Punished>,
+}
+/// A validator that signed two votes against each other, and what that cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Punished {
+    /// Permanent name.
+    pub name: OwnerCommit,
+    pub lost: u64,
+    /// The chain it voted on: this one or a zone.
+    pub network: GenesisHash,
+    pub keys: PublicKeys,
+    pub votes: Box<(Vote, Vote)>,
+}
+/// All one validator has at stake, or one stake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holding {
+    /// The validator's name or the stake's id.
+    pub id: Hash32,
+    pub owner: OwnerCommit,
+    pub amount: u64,
 }
 impl Books {
     fn sum(&self) -> u128 {
@@ -87,8 +107,8 @@ pub trait Records {
     /// New owner, and from when.
     fn recovery(&self, owner: &OwnerCommit) -> Option<(OwnerCommit, u64)>;
     fn release(&self, id: &Hash32) -> Option<Release>;
-    /// Bond and what of it is on its way back, by the validator's name.
-    fn at_stake(&self, validator: &OwnerCommit) -> u64;
+    /// The validator that ever used this key.
+    fn validator(&self, key: &OwnerCommit) -> Option<OwnerCommit>;
 }
 
 /// What a block did.
@@ -107,6 +127,10 @@ pub struct Change<'a> {
     /// Notes made outside transactions' outputs: pay, module payments,
     /// rewards. The ledger names them; the sums decide.
     pub made: &'a [Note],
+    /// Bonds and stakes that changed, as they were and as they are, found the
+    /// same way.
+    pub held_before: &'a [Holding],
+    pub held_after: &'a [Holding],
     pub flows: &'a Flows,
     /// Module transactions whose outputs are paid on a later day, because
     /// the module's rate was used up. Their money is still in its bucket.
@@ -125,7 +149,9 @@ pub fn check_block(c: &Change<'_>) -> Checked {
     let minted = sums(c)?;
     let (lost, fees_paid) = flows(c)?;
     let withdrawn = notes(c)?;
-    locked_up(c, lost, u128::from(minted) + fees_paid, withdrawn)?;
+    let earned = u128::from(minted) + fees_paid;
+    let into_bonds = locked_up(c, lost, earned, &withdrawn)?;
+    crossed(c, earned, into_bonds)?;
     modules(c)
 }
 
@@ -211,26 +237,18 @@ fn flows(c: &Change<'_>) -> Result<(u128, u128), Breach> {
     )?;
 
     let mut names = BTreeSet::new();
-    let proved = c
-        .txs
-        .iter()
-        .any(|t| matches!(t.payload, Payload::Evidence(_) | Payload::Module { .. }));
-    // Somebody may add to a bond, or earn into it, in the same block.
-    let added: u128 = c.txs.iter().map(|t| n(t.payload.absorbs().micro())).sum();
-    let earned = n(a.minted.saturating_sub(b.minted)) + n(fees) - gone;
-    let (mut lost, mut had) = (0u128, added + earned);
-    for (who, amount) in &f.punished {
+    let mut lost = 0u128;
+    for p in &f.punished {
+        let (x, y) = &*p.votes;
+        let proved = p.keys.commit() == x.validator
+            && c.records.validator(&x.validator) == Some(p.name)
+            && Vote::verify_conflict(x, y, &p.network, &p.keys).is_ok();
         or(
-            proved && names.insert(*who),
-            Breach::WithoutItsOwner("a bond burned without a proof"),
+            proved && names.insert(p.name),
+            Breach::WithoutItsOwner("a bond burned without a proof against it"),
         )?;
-        lost += n(*amount);
-        had += n(c.records.at_stake(who));
+        lost += n(p.lost);
     }
-    or(
-        lost <= had,
-        Breach::WithoutItsOwner("more burned than the cheater had"),
-    )?;
 
     nothing(
         n(a.burned) == n(b.burned) + n(f.fees_burned) + n(f.modules_burned) + lost,
@@ -278,8 +296,8 @@ fn faucet(_: &Tx) -> u128 {
 
 /// Every note that is gone was spent by a transaction its owner's rule
 /// allows; every other note is as it was. Returns what bonds and stakes
-/// gave back.
-fn notes(c: &Change<'_>) -> Result<u64, Breach> {
+/// gave back, by owner.
+fn notes(c: &Change<'_>) -> Result<BTreeMap<OwnerCommit, u128>, Breach> {
     let now = c.after.time_ms;
     let locked = c.locks_at_ms.is_some_and(|t| t <= now);
     // Recoveries as they stand at each transaction.
@@ -292,7 +310,7 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
         )?;
     }
     let mut spent: BTreeSet<NoteId> = BTreeSet::new();
-    let mut withdrawn = 0u64;
+    let mut withdrawn = BTreeMap::new();
     for tx in c.txs {
         let heir = |who: OwnerCommit| {
             let mut at = who;
@@ -348,7 +366,7 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
                     money_in + u128::from(r.amount) == out,
                     Breach::FromNothing("a withdrawal"),
                 )?;
-                withdrawn = withdrawn.checked_add(r.amount).ok_or(Breach::AboveTheCap)?;
+                *withdrawn.entry(heir_before(c, r.owner)).or_insert(0) += u128::from(r.amount);
             }
             _ => or(
                 money_in == out,
@@ -398,21 +416,125 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
     Ok(withdrawn)
 }
 
-/// Bonds and stakes shrink only by what their owners withdrew and what
-/// cheaters lost, and grow only by what was put in or earned.
-fn locked_up(c: &Change<'_>, lost: u128, earned: u128, withdrawn: u64) -> Checked {
-    let put: u128 = c
-        .txs
-        .iter()
-        .map(|t| u128::from(t.payload.absorbs().micro()))
-        .sum();
-    let before = u128::from(c.before.bonded) + u128::from(c.before.staked) + put;
-    let after =
-        u128::from(c.after.bonded) + u128::from(c.after.staked) + u128::from(withdrawn) + lost;
-    or(after >= before, Breach::WithoutItsOwner("bonds or stakes"))?;
+/// Who held the rights of `who` when this block began, at its time.
+fn heir_before(c: &Change<'_>, who: OwnerCommit) -> OwnerCommit {
+    let now = c.after.time_ms;
+    let locked = c.locks_at_ms.is_some_and(|t| t <= now);
+    let mut at = who;
+    for _ in 0..MOST_HEIRS {
+        match c.records.recovery(&at) {
+            Some((new, from)) if locked || from <= now => at = new,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// Every owner's bonds and stakes shrink only by what he withdrew and what he
+/// lost for cheating. Together they grow only by what was put in or earned.
+/// Returns what was earned into them.
+fn locked_up(
+    c: &Change<'_>,
+    lost: u128,
+    earned: u128,
+    withdrawn: &BTreeMap<OwnerCommit, u128>,
+) -> Result<u128, Breach> {
+    let mine = Breach::WithoutItsOwner("bonds or stakes");
+    // What each owner should have, and what he has, of those that changed.
+    let mut due: BTreeMap<OwnerCommit, (u128, u128)> = BTreeMap::new();
+    let mut listed = (0u128, 0u128);
+    for h in c.held_before {
+        due.entry(heir_before(c, h.owner)).or_default().0 += u128::from(h.amount);
+        listed.0 += u128::from(h.amount);
+    }
+    for h in c.held_after {
+        due.entry(heir_before(c, h.owner)).or_default().1 += u128::from(h.amount);
+        listed.1 += u128::from(h.amount);
+    }
+    let all = |b: &Books| u128::from(b.bonded) + u128::from(b.staked);
     or(
-        after <= before + earned,
-        Breach::FromNothing("bonds or stakes"),
+        all(c.before) + listed.1 == all(c.after) + listed.0,
+        Breach::FromNothing("the bonds are not what the books say"),
+    )?;
+    let mut put = 0u128;
+    for tx in c.txs {
+        if let Payload::Bond { owner, amount, .. } | Payload::Stake { owner, amount } = &tx.payload
+        {
+            due.entry(heir_before(c, *owner)).or_default().0 += u128::from(amount.micro());
+            put += u128::from(amount.micro());
+        }
+    }
+    for (who, amount) in withdrawn {
+        due.entry(*who).or_default().1 += amount;
+    }
+    for p in &c.flows.punished {
+        let id = Hash32(p.name.0);
+        let h = c.held_before.iter().find(|h| h.id == id).ok_or(mine)?;
+        due.entry(heir_before(c, h.owner)).or_default().1 += u128::from(p.lost);
+    }
+    or(due.values().all(|(should, has)| has >= should), mine)?;
+    let back: u128 = withdrawn.values().sum();
+    let grown = (all(c.after) + back + lost).checked_sub(all(c.before) + put);
+    let grown = grown.ok_or(mine)?;
+    or(grown <= earned, Breach::FromNothing("bonds or stakes"))?;
+    Ok(grown)
+}
+
+/// What the meters call come and left is what crossed the modules' border:
+/// transactions, payments the modules made, the insurance pool and, in a zone,
+/// coins from and to the main network. What is over went from one module to
+/// another and stands on both sides.
+fn crossed(c: &Change<'_>, earned: u128, into_bonds: u128) -> Checked {
+    let n = |x: u64| u128::from(x);
+    let (mut came, mut left) = (0u128, 0u128);
+    for m in &c.after.modules {
+        let old = c.before.modules.iter().find(|x| x.id == m.id);
+        let start = old.map_or_else(Default::default, |o| o.meter.at(c.after.time_ms, o.bucket));
+        came += n(m.meter.had.saturating_sub(start.had));
+        left += n(m.meter.left.saturating_sub(start.left));
+    }
+    let mut values: BTreeMap<NoteId, u128> = BTreeMap::new();
+    for x in c.made {
+        values.insert(x.id, n(x.value.micro()));
+    }
+    let (mut into, mut out) = (n(c.flows.to_modules), 0u128);
+    for tx in c.txs {
+        for x in tx.output_notes() {
+            values.insert(x.id, n(x.value.micro()));
+        }
+        if !matches!(tx.payload, Payload::Module { .. }) {
+            continue;
+        }
+        let value = |id: &NoteId| {
+            let old = || c.records.note(id).map(|x| n(x.value.micro()));
+            values.get(id).copied().or_else(old).unwrap_or(0)
+        };
+        let gave: u128 = tx.inputs.iter().map(|i| value(&i.note)).sum();
+        let mut took = n(tx.fee.micro());
+        if !c.later.contains(&tx.hash()) {
+            took += tx.outputs.iter().map(|o| n(o.value.micro())).sum::<u128>();
+        }
+        into += gave.saturating_sub(took);
+        out += took.saturating_sub(gave);
+    }
+    // Notes made by the rules that are neither pay, reward nor faucet are
+    // payments of modules.
+    let given: u128 = c.txs.iter().map(faucet).sum();
+    let made: u128 = c.made.iter().map(|x| n(x.value.micro())).sum();
+    let other = (earned + n(c.flows.rewards) + given)
+        .checked_sub(into_bonds)
+        .and_then(|other| made.checked_sub(other))
+        .ok_or(Breach::WithoutItsOwner("somebody was not paid"))?;
+    out += other;
+    if c.zone {
+        let (was, is) = (n(c.before.issued) + given, n(c.after.issued));
+        into += is.saturating_sub(was);
+        out += was.saturating_sub(is);
+    }
+    let over = came.checked_sub(into);
+    or(
+        over.is_some() && over == left.checked_sub(out),
+        Breach::Exit("what came or left is not what the meters say"),
     )
 }
 

@@ -490,12 +490,21 @@ impl Ledger {
     fn evidence(&mut self, a: &Vote, b: &Vote) -> Result<()> {
         let (name, _, keys) = self.precheck_evidence(a)?;
         Vote::verify_conflict(a, b, &self.genesis_hash, &keys)?;
-        self.slash(&name)?;
+        self.slash(&name, self.genesis_hash, keys, a, b)?;
         self.evidence_block = self.evidence_block.saturating_add(1);
         Ok(())
     }
 
-    pub(crate) fn slash(&mut self, name: &OwnerCommit) -> Result<()> {
+    /// `a` and `b` were checked to be votes of this validator, with `keys` on
+    /// `network`, against each other. The law kernel checks it again.
+    pub(crate) fn slash(
+        &mut self,
+        name: &OwnerCommit,
+        network: bhram_core::GenesisHash,
+        keys: PublicKeys,
+        a: &Vote,
+        b: &Vote,
+    ) -> Result<()> {
         let mut v = self
             .validators
             .get(name)
@@ -515,7 +524,13 @@ impl Ledger {
         self.totals.burned = add(self.totals.burned, lost)?;
         // A second proof against the same one finds nothing left.
         if lost > 0 {
-            self.flows.punished.push((*name, lost));
+            self.flows.punished.push(bhram_law::Punished {
+                name: *name,
+                lost,
+                network,
+                keys,
+                votes: Box::new((a.clone(), b.clone())),
+            });
         }
         Ok(())
     }

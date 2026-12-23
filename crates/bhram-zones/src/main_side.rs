@@ -589,12 +589,7 @@ impl Module for MainSide {
                 let z = Self::zone(cx.store(), &d.zone)?;
                 let set = z.set()?;
                 let m = set.get(&d.a.validator).ok_or(Error::UnknownValidator)?;
-                Vote::verify_conflict(&d.a, &d.b, &z.genesis.hash(), &m.keys)?;
-                let b = cx
-                    .view()
-                    .bonded(&d.a.validator)
-                    .ok_or(Error::UnknownValidator)?;
-                cx.slash(&b.name)
+                cx.slash(z.genesis.hash(), &m.keys, &d.a, &d.b)
             }
             CLAIM_NOTE => {
                 let c = ClaimNote::from_bytes(body)?;
