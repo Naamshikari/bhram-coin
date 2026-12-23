@@ -141,6 +141,37 @@ fn s2_a_quorum_of_reports_is_a_count() {
     assert_eq!(c.state(2), State::Spent(pid(9)));
 }
 
+/// C1 for somebody without the records: the id of the record and a short
+/// proof of what it says about the note, also that it says nothing.
+#[test]
+fn a_record_can_be_asked_about_one_note() {
+    let x = slip(10, &[1], 0, 100, &[]);
+    let mut c = Chain::new(4, &[x]);
+    c.close(&[(0, &[10]), (1, &[]), (2, &[])], &[]);
+    let one = c.r.id();
+    c.close(&[(0, &[10]), (1, &[10]), (2, &[10])], &[]);
+    let two = c.r.id();
+    for r in [c.r.clone(), Records::from_bytes(&c.r.to_bytes()).unwrap()] {
+        for (record, id) in [(1, one), (2, two)] {
+            for n in [note(1), note(2)] {
+                let p = r.prove(record, &n).unwrap();
+                let p = crate::records::MarkProof::from_bytes(&p.to_bytes()).unwrap();
+                let mark = r.mark(record, &n).unwrap();
+                assert!(p.verify(&id, &n, &mark));
+                assert_eq!(p.verify(&id, &n, &Mark::NEW), mark == Mark::NEW);
+                assert!(!p.verify(&if id == one { two } else { one }, &n, &mark));
+            }
+        }
+    }
+    assert_eq!(c.r.mark(1, &note(1)).unwrap().state, held(&[10]));
+    // A follower does not take a record with a wrong root.
+    let mut bytes = c.plan(ALL, &[], &Orders::default()).unwrap().to_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let bad = Closing::from_bytes(&bytes).unwrap();
+    assert_eq!(c.r.apply(bad), Err(CloseError::Marks));
+}
+
 /// Who follows the chain books what a final block names, and stands
 /// where the others stand.
 #[test]
