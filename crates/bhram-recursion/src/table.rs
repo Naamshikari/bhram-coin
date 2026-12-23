@@ -55,6 +55,17 @@ pub(crate) fn split(s: &Side<Native>) -> Split {
         }
     }
 }
+/// A side's weights over n variables as low[i & mask] high[i >> cut], with cut >= 6 a given number.
+pub(crate) fn halves(s: &Side<Native>, n: usize, cut: usize) -> (Vec<F>, Vec<F>) {
+    let from = if s.low.is_some() { 6 } else { 0 };
+    let eq: Vec<F> = s.eq.iter().map(|x| F(*x)).chain(std::iter::repeat(F::ZERO)).take(n - from).collect();
+    let (a, b) = eq.split_at(cut - from);
+    let mut low = eq_vector(a);
+    if let Some(l) = &s.low {
+        low = low.iter().flat_map(|h| l.iter().map(move |x| *h * F(*x))).collect();
+    }
+    (low, eq_vector(b))
+}
 /// The weights of a claim over m, then id.
 pub(crate) fn factors(f: &[Factor<Native>]) -> Vec<F> {
     let mut v = vec![F::ONE];
@@ -97,6 +108,9 @@ impl Table {
     }
     pub fn circuit(&self, id: usize) -> &[Entry] {
         self.circuits.get(id).map_or(&[], |c| c)
+    }
+    pub(crate) fn columns(&self, id: usize) -> &(Vec<u32>, Vec<u32>) {
+        &self.columns[id]
     }
     pub fn circuits(&self) -> usize {
         self.circuits.len()

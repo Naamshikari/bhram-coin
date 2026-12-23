@@ -305,6 +305,87 @@ pub fn fill_swapped(pre: [u64; 8], swap: bool, cv: [u32; 8], t: u64, len: u32, f
     w
 }
 
+/// The three sides of every constraint word on any block, as [`Triple::sides`] gives them, by replaying the
+/// compression on the block's own words: many times faster than the forms.
+pub fn sides(w: &[u64; 256]) -> [[u64; 3]; 256] {
+    let mut out = [[0u64; 3]; 256];
+    let mut row = 0;
+    let mut put = |s: [u64; 3]| {
+        out[row] = s;
+        row += 1;
+    };
+    let s = 0u64.wrapping_sub(w[LF] >> 63);
+    for k in 0..4 {
+        let d = w[k] ^ w[k + 4];
+        put([s, d, w[MSG + k] ^ w[k]]);
+        put([s, d, w[MSG + k + 4] ^ w[k + 4]]);
+    }
+    let carries = |s: u64, y: u64, c: u64| {
+        let ends = (c >> 1 & 1 << 31) ^ (c << 63);
+        [((s ^ c) & MAIN) ^ ends, ((y ^ c) & MAIN) ^ ends, (c ^ (c >> 1)) & MAIN]
+    };
+    let rotr = |x: u64, r: u32| {
+        let keep = (LO >> r) | ((LO >> r) << 32);
+        (x >> r & keep) | (x << (32 - r) & !keep)
+    };
+    let half = |x: u64, l: usize| x >> (32 * l) & LO;
+    let mut v: [u64; 16] = [0; 16];
+    for i in 0..8 {
+        v[i] = half(w[CV + i / 2], i % 2);
+    }
+    for i in 0..4 {
+        v[8 + i] = half(w[IVW + i / 2], i % 2);
+    }
+    v[12] = half(w[TB], 0);
+    v[13] = half(w[TB], 1);
+    v[14] = half(w[LF], 0);
+    v[15] = half(w[LF], 1) & 0x7fff_ffff;
+    let mut m: [u64; 16] = std::array::from_fn(|i| half(w[MSG + i / 2], i % 2));
+    let mut at = 24;
+    for _ in 0..7 {
+        for (step, gs) in [COLS, DIAG].iter().enumerate() {
+            for pair in 0..2 {
+                let (g0, g1) = (gs[2 * pair], gs[2 * pair + 1]);
+                let k = 8 * step + 4 * pair;
+                let mut s: [u64; 4] = std::array::from_fn(|i| v[g0[i]] | v[g1[i]] << 32);
+                for (h, r) in [(0, [16, 12]), (1, [8, 7])] {
+                    let mx = m[k + h] | m[k + 2 + h] << 32;
+                    let (x, y, maj, c) = (s[0], s[1], w[at], w[at + 1]);
+                    put([x ^ mx, y ^ mx, maj ^ mx]);
+                    let (t, yy) = (x ^ y ^ mx, maj << 1 & !((1 << 32) | 1));
+                    put(carries(t, yy, c));
+                    s[0] = t ^ yy ^ c;
+                    s[3] = rotr(s[3] ^ s[0], r[0]);
+                    let c = w[at + 2];
+                    put(carries(s[2], s[3], c));
+                    s[2] ^= s[3] ^ c;
+                    s[1] = rotr(s[1] ^ s[2], r[1]);
+                    at += 3;
+                }
+                for i in 0..4 {
+                    v[g0[i]] = s[i] & LO;
+                    v[g1[i]] = s[i] >> 32;
+                }
+            }
+        }
+        for k in 0..8 {
+            let d = v[2 * k] ^ v[2 * k + 1] << 32 ^ w[at];
+            put([d, d, 0]);
+            v[2 * k] = w[at] & LO;
+            v[2 * k + 1] = w[at] >> 32;
+            at += 1;
+        }
+        m = PERM.map(|p| m[p]);
+    }
+    for k in 0..8 {
+        let h = |i: usize| if i < 8 { v[i] ^ v[i + 8] } else { v[i] ^ half(w[CV + (i - 8) / 2], i % 2) };
+        let d = h(2 * k) ^ h(2 * k + 1) << 32 ^ w[at];
+        put([d, d, 0]);
+        at += 1;
+    }
+    out
+}
+
 /// The 64-byte output of a filled block, as 16 values.
 pub fn output(w: &[u64; 256]) -> [u32; 16] {
     std::array::from_fn(|i| (w[OUT + i / 2] >> (32 * (i % 2))) as u32)
@@ -313,6 +394,15 @@ pub fn output(w: &[u64; 256]) -> [u32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sides_are_those_of_the_forms_on_any_words() {
+        for i in 0..40u64 {
+            let w: [u64; 256] = std::array::from_fn(|n| (i * 1000 + n as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29).wrapping_mul(0xd6e8_feb8_6659_fd93));
+            let s = sides(&w);
+            assert!((0..256).all(|j| s[j] == triple().sides(&w, j)));
+        }
+    }
 
     #[test]
     fn the_words_are_those_of_the_rows() {

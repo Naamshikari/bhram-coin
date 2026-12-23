@@ -38,7 +38,7 @@ impl Params {
         let v = |kappa, strata| Level { kappa, strata, queries: 6, grind: 3 };
         Params {
             leaf: System { shape: Shape { log_len: 15, levels: vec![v(6, 8)] }, log_c: 13, pairs: 8, store: 2 },
-            merge: System { shape: Shape { log_len: 19, levels: vec![v(6, 12), v(4, 8)] }, log_c: 17, pairs: 8, store: 2 },
+            merge: System { shape: Shape { log_len: 20, levels: vec![v(6, 13), v(4, 9), v(3, 6)] }, log_c: 18, pairs: 8, store: 2 },
         }
     }
     pub fn dims(&self) -> Dims {

@@ -338,7 +338,10 @@ impl Builder {
             Var::Free(i) => places[i as usize],
         };
         let mut entries = vec![];
-        for (g, (pairs, c)) in self.rows.iter().enumerate() {
+        // constraints with more products first: the prover's vectors for the later products are short
+        let mut rows: Vec<&Row> = self.rows.iter().collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0.len()));
+        for (g, (pairs, c)) in rows.into_iter().enumerate() {
             let mut put = |m: usize, a: &Lc| entries.extend(a.iter().map(|&(v, k)| Entry { m: m as u8, row: g as u32, col: at(v), k }));
             put(0, c);
             for (i, (a, b)) in pairs.iter().enumerate() {

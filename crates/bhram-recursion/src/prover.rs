@@ -5,7 +5,7 @@ use crate::bits::Triple;
 use crate::fast::{par, pieces, threads, with, Arith, Kernel, Wide};
 use crate::field::{F, K};
 use crate::pcs::{f_rows, Committed};
-use crate::table::{factors, split, Entry, Table};
+use crate::table::{factors, halves, Entry, Table};
 use crate::transcript::{hash_words, Transcript};
 use crate::verify::{Claim, Native, System, DOM_FOLD, DOM_PROOF, ID_BITS, M_BITS, PUBLIC};
 use std::ops::Range;
@@ -81,10 +81,18 @@ impl Kernel for Fold<'_> {
 }
 /// Fixes the top variable to th.
 fn fold(v: &mut Vec<F>, th: F) {
+    let n = v.len();
+    fold_prefix(v, n, th);
+}
+/// The same for a vector that is 0 from entry n on.
+fn fold_prefix(v: &mut Vec<F>, n: usize, th: F) {
     let h = v.len() / 2;
-    let step = cut(h)[0].len();
-    let (lo, hi) = v.split_at_mut(h);
-    par(lo.chunks_mut(step).zip(hi.chunks(step)).collect(), |(l, h)| with(Fold(l, h, th)));
+    let n = n.min(h);
+    if n > 0 {
+        let step = cut(n)[0].len();
+        let (lo, hi) = v.split_at_mut(h);
+        par(lo[..n].chunks_mut(step).zip(hi.chunks(step)).collect(), |(l, h)| with(Fold(l, h, th)));
+    }
     v.truncate(h);
 }
 
@@ -150,50 +158,62 @@ fn quad_rounds(o: &mut Out, n: usize, label: u8, w: &mut Vec<F>, f: &mut Vec<F>)
 }
 
 /// (e0, e2, e3) of sum_x e(x) (sum_i a_i(x) b_i(x) + c(x)) over the top variable.
-struct Cubic<'a>(&'a [F], &'a [Vec<F>], &'a [F], Range<usize>);
+struct Cubic<'a>(&'a [F], &'a [(Vec<F>, usize)], &'a [F], Range<usize>);
 impl Kernel for Cubic<'_> {
     type Out = [F; 3];
     #[inline(always)]
-    fn run<A: Arith>(self, a: A) -> [F; 3] {
+    fn run<A: Arith>(self, k: A) -> [F; 3] {
         let Cubic(e, ab, c, range) = self;
         let h = e.len() / 2;
+        // vectors that are 0 in this range take no part
+        let live = ab.chunks_exact(2).filter(|p| p[0].1.max(p[1].1) > range.start).count();
+        let ab = &ab[..2 * live];
         let mut out = [Wide::default(); 3];
         for x in range {
             let (mut p0, mut p2, mut ps) = (Wide::default(), Wide::default(), Wide::default());
             for ab in ab.chunks_exact(2) {
-                let (a0, b0) = (ab[0][x], ab[1][x]);
-                let (a1, b1) = (a0 + ab[0][x + h], b0 + ab[1][x + h]);
-                p0.add(a.wide(a0, b0));
-                p2.add(a.wide(a1, b1));
-                ps.add(a.wide(a0 + a1, b0 + b1));
+                let (a, b) = (&ab[0].0, &ab[1].0);
+                let (a0, b0) = (a[x], b[x]);
+                let (a1, b1) = (a0 + a[x + h], b0 + b[x + h]);
+                p0.add(k.wide(a0, b0));
+                p2.add(k.wide(a1, b1));
+                ps.add(k.wide(a0 + a1, b0 + b1));
             }
             let (p0, p2) = (p0.get(), p2.get());
             let p1 = ps.get() + p0 + p2 + c[x] + c[x + h];
             let p0 = p0 + c[x];
             let (q0, q1) = (e[x], e[x] + e[x + h]);
-            out[0].add(a.wide(q0, p0));
-            out[1].add(a.wide(q0, p2));
-            out[1].add(a.wide(q1, p1));
-            out[2].add(a.wide(q1, p2));
+            out[0].add(k.wide(q0, p0));
+            out[1].add(k.wide(q0, p2));
+            out[1].add(k.wide(q1, p1));
+            out[2].add(k.wide(q1, p2));
         }
         out.map(Wide::get)
     }
 }
 /// Cubic rounds to the end: the point in bit order and the values a_0, b_0, ..., c there.
-fn cubic_rounds(o: &mut Out, mut e: Vec<F>, mut ab: Vec<Vec<F>>, mut c: Vec<F>) -> (Vec<F>, Vec<F>) {
+fn cubic_rounds(o: &mut Out, mut e: Vec<F>, ab: Vec<Vec<F>>, mut c: Vec<F>) -> (Vec<F>, Vec<F>) {
+    // each vector with the end of its last entry that is not 0; later pairs are not longer than earlier ones
+    let mut ab: Vec<(Vec<F>, usize)> = ab.into_iter().map(|v| { let n = v.iter().rposition(|x| *x != F::ZERO).map_or(0, |i| i + 1); (v, n) }).collect();
+    for i in (2..ab.len()).rev() {
+        ab[i - 2].1 = ab[i - 2].1.max(ab[i].1);
+    }
     let mut pt = vec![];
     while e.len() > 1 {
         let v = par(cut(e.len() / 2), |r| with(Cubic(&e, &ab, &c, r)));
         let v = v.into_iter().fold([F::ZERO; 3], |s, x| [s[0] + x[0], s[1] + x[1], s[2] + x[2]]);
         o.send(b'z', &v);
         let th = o.t.challenge_f();
-        ab.iter_mut().for_each(|v| fold(v, th));
+        for (v, n) in &mut ab {
+            fold_prefix(v, *n, th);
+            *n = (*n).min(v.len());
+        }
         fold(&mut e, th);
         fold(&mut c, th);
         pt.push(th);
     }
     pt.reverse();
-    (pt, ab.iter().map(|v| v[0]).chain([c[0]]).collect())
+    (pt, ab.iter().map(|v| v.0[0]).chain([c[0]]).collect())
 }
 
 /// F_2-linear maps from words by bytes.
@@ -381,12 +401,7 @@ fn bits(o: &mut Out, clock: &Clock, tr: &Triple, z: &[K], base: usize) -> Bits {
     let sides: Vec<Vec<[u64; 3]>> = par(blocks.chunks(64).collect(), |bs: &[&[K]]| {
         let mut out = Vec::with_capacity(bs.len() * 256);
         for b in bs {
-            let w: Vec<u64> = b.iter().map(|k| k.0).collect();
-            if w.iter().all(|x| *x == 0) {
-                out.resize(out.len() + 256, [0; 3]);
-            } else {
-                out.extend((0..256).map(|j| tr.sides(&w, j)));
-            }
+            out.extend(crate::block::sides(&std::array::from_fn(|j| b[j].0)));
         }
         out
     });
@@ -668,26 +683,63 @@ fn column_sums(e: &[Entry], n: usize, coef: impl Fn(&Entry) -> (F, F)) -> Vec<F>
     v
 }
 
-/// sums[place] += (sum over a matrix's row of k * column weight) * weight, with (place, weight) from the third.
-struct Rows<'a, G: Fn(&Entry) -> (usize, F)>(&'a [Entry], &'a [F], G, &'a mut [F]);
-impl<G: Fn(&Entry) -> (usize, F)> Kernel for Rows<'_, G> {
+/// For each row of each matrix of a circuit, the sum of k times the column's weight.
+struct RowSums<'a>(&'a [Entry], &'a [u32], &'a [F], usize);
+impl Kernel for RowSums<'_> {
+    type Out = Vec<F>;
+    #[inline(always)]
+    fn run<A: Arith>(self, a: A) -> Vec<F> {
+        let RowSums(entries, at, weights, rows) = self;
+        let mut out = Vec::with_capacity(rows);
+        let mut i = 0;
+        while i < entries.len() {
+            let r = &entries[i];
+            let mut s = Wide::default();
+            let mut ones = F::ZERO;
+            while i < entries.len() && (entries[i].m, entries[i].row) == (r.m, r.row) {
+                let w = weights[at[i] as usize];
+                if entries[i].k == K::ONE { ones += w } else { s.add(a.wide_k(w, entries[i].k)) }
+                i += 1;
+            }
+            out.push(ones + s.get());
+        }
+        out
+    }
+}
+/// For places p with values v: out[a(p)] += v b(p).
+struct Scatter<'a, I: Iterator<Item = (usize, F, F)>>(I, &'a mut [F]);
+impl<I: Iterator<Item = (usize, F, F)>> Kernel for Scatter<'_, I> {
     type Out = ();
     #[inline(always)]
     fn run<A: Arith>(self, a: A) {
-        for r in self.0.chunk_by(|a, b| (a.m, a.row) == (b.m, b.row)) {
-            let mut s = Wide::default();
-            let mut ones = F::ZERO;
-            for e in r {
-                let w = self.1[e.col as usize];
-                if e.k == K::ONE { ones += w } else { s.add(a.wide_k(w, e.k)) }
-            }
-            let (at, w) = (self.2)(&r[0]);
-            self.3[at] += a.f(ones + s.get(), w);
+        for (at, x, y) in self.0 {
+            self.1[at] += a.f(x, y);
         }
+    }
+}
+/// The sums of k x[row] over a circuit's entries, for each of its columns.
+struct ColumnSums<'a>(&'a [Entry], &'a [u32], &'a [F], &'a [(u8, u32)], usize);
+impl Kernel for ColumnSums<'_> {
+    type Out = Vec<F>;
+    #[inline(always)]
+    fn run<A: Arith>(self, a: A) -> Vec<F> {
+        let ColumnSums(entries, at, x, rows, columns) = self;
+        let mut out = vec![F::ZERO; columns];
+        let mut g = 0;
+        for (e, c) in entries.iter().zip(at) {
+            if rows[g] != (e.m, e.row) {
+                g += 1;
+            }
+            out[*c as usize] += if e.k == K::ONE { x[g] } else { a.fk(x[g], e.k) };
+        }
+        out
     }
 }
 
 /// Proves the fold of the claims (section 9): what [`crate::verify::fold`] reads.
+///
+/// The table is sparse and every weight is a product, so the rounds run on short vectors: first over the
+/// circuit and matrix numbers, then over the high and the low half of the rows, then of the columns.
 pub fn prove_fold(table: &Table, states: &[&[K; 4]], claims: &[Claim<Native>]) -> Vec<u64> {
     let d = table.dims;
     let mut o = Out { t: Transcript::from_state([DOM_FOLD, 0, 0, 0]), words: vec![] };
@@ -695,96 +747,130 @@ pub fn prove_fold(table: &Table, states: &[&[K; 4]], claims: &[Claim<Native>]) -
     w.extend(claims.iter().flat_map(|c| c.value));
     o.t.absorb_words(b'M', &w);
     let beta = o.t.challenge_f();
-    let mut coef = F::ONE;
     let small = 1usize << (M_BITS + ID_BITS);
+    let (rcut, ccut) = (d.rows.div_ceil(2).max(6), d.cols.div_ceil(2).max(6));
+    let ids = 0..table.circuits();
+    // for each circuit its matrices' rows that have entries
+    let groups: Vec<Vec<(u8, u32)>> = par(ids.clone().collect(), |id| {
+        let mut g: Vec<(u8, u32)> = table.circuit(id).iter().map(|e| (e.m, e.row)).collect();
+        g.dedup();
+        g
+    });
     struct Part {
-        col: Vec<F>,
-        row: Vec<F>,
+        row: (Vec<F>, Vec<F>),
+        col: (Vec<F>, Vec<F>),
+        /// Row sums for each circuit.
+        inner: Vec<Vec<F>>,
         mid: Vec<F>,
+        sums: Vec<F>,
     }
-    let full = |s: &crate::verify::Side<Native>, n: usize| -> Vec<F> {
-        let s = split(s);
-        let mut v: Vec<F> = vec![F::ZERO; 1 << n];
-        par(v.chunks_mut(s.low.len()).zip(&s.high).collect(), |(o, h)| with(Scale(&s.low, *h, o)));
-        v
-    };
-    let mut parts = vec![];
-    for c in claims {
+    let mut coefs = vec![F::ONE];
+    while coefs.len() < claims.len() {
+        coefs.push(coefs[coefs.len() - 1] * beta);
+    }
+    let mut parts: Vec<Part> = par(coefs.iter().enumerate().collect(), |(i, coef): (usize, &F)| {
+        let c = &claims[i];
+        let (row, col) = (halves(&c.row, d.rows, rcut), halves(&c.col, d.cols, ccut));
         let (m, id) = (factors(&c.m), factors(&c.id));
-        let mid = id.iter().flat_map(|i| m.iter().map(move |m| *i * *m)).map(|x| x * coef).collect();
-        parts.push(Part { col: full(&c.col, d.cols), row: full(&c.row, d.rows), mid });
-        coef = coef * beta;
-    }
-    // first the variables of m and id: each claim's sums over rows and columns
-    let mut sums: Vec<Vec<F>> = par(parts.iter().collect(), |p: &Part| {
-        let mut s = vec![F::ZERO; small];
-        for id in 0..table.circuits() {
-            with(Rows(table.circuit(id), &p.col, |e: &Entry| (id << M_BITS | e.m as usize, p.row[e.row as usize]), &mut s));
+        let mid = id.iter().flat_map(|i| m.iter().map(move |m| *i * *m)).map(|x| x * *coef).collect();
+        let mut sums = vec![F::ZERO; small];
+        let inner = ids
+            .clone()
+            .map(|id| {
+                let (cols, at) = table.columns(id);
+                let mut weights = vec![F::ZERO; cols.len()];
+                let it = cols.iter().enumerate().map(|(i, c)| (i, col.0[*c as usize & ((1 << ccut) - 1)], col.1[*c as usize >> ccut]));
+                with(Scatter(it, &mut weights));
+                let x = with(RowSums(table.circuit(id), at, &weights, groups[id].len()));
+                let mut high = vec![F::ZERO; row.1.len() << M_BITS];
+                let it = groups[id].iter().zip(&x).map(|((m, r), x)| ((*m as usize) << (d.rows - rcut) | *r as usize >> rcut, *x, row.0[*r as usize & ((1 << rcut) - 1)]));
+                with(Scatter(it, &mut high));
+                for (m, h) in high.chunks(row.1.len()).enumerate() {
+                    sums[id << M_BITS | m] = with(Dot(h, &row.1));
+                }
+                x
+            })
+            .collect();
+        Part { row, col, inner, mid, sums }
+    });
+    /// Rounds on the sum over the parts of <w, f>, to the end; the point in bit order.
+    fn rounds(o: &mut Out, mut pairs: Vec<(&mut Vec<F>, Vec<F>)>) -> Vec<F> {
+        let mut pt = vec![];
+        while pairs[0].1.len() > 1 {
+            let mut e = [F::ZERO; 2];
+            for (w, f) in &pairs {
+                let x = quad(w, f);
+                e = [e[0] + x[0], e[1] + x[1]];
+            }
+            o.send(b'r', &e);
+            let th = o.t.challenge_f();
+            for (w, f) in &mut pairs {
+                fold(w, th);
+                fold(f, th);
+            }
+            pt.push(th);
         }
+        pt.reverse();
+        pt
+    }
+    let mid_point = rounds(&mut o, parts.iter_mut().map(|p| (&mut p.mid, std::mem::take(&mut p.sums))).collect());
+    let mid_eq = eq_vector(&mid_point);
+    // the rows: for each claim the sums over all circuits and matrices
+    let by_row: Vec<Vec<F>> = par(parts.iter_mut().collect(), |p: &mut Part| {
+        let mut s = vec![F::ZERO; 1 << d.rows];
+        for (id, x) in std::mem::take(&mut p.inner).into_iter().enumerate() {
+            with(Scatter(groups[id].iter().zip(&x).map(|((m, r), x)| (*r as usize, *x, mid_eq[id << M_BITS | *m as usize])), &mut s));
+        }
+        let c = p.mid[0];
+        p.row.1.iter_mut().for_each(|x| *x = *x * c);
         s
     });
-    let mut pt = vec![];
-    fn round(o: &mut Out, pairs: &mut [(&mut Vec<F>, &mut Vec<F>)]) -> F {
-        let mut e = [F::ZERO; 2];
-        for (w, f) in pairs.iter() {
-            let x = quad(w, f);
-            e = [e[0] + x[0], e[1] + x[1]];
+    let high: Vec<Vec<F>> = parts.iter().zip(&by_row).map(|(p, s)| par(s.chunks(1 << rcut).collect(), |s| with(Dot(s, &p.row.0)))).collect();
+    let high_point = rounds(&mut o, parts.iter_mut().zip(high).map(|(p, f)| (&mut p.row.1, f)).collect());
+    let e = eq_vector(&high_point);
+    let low: Vec<Vec<F>> = par(by_row, |s| {
+        let mut f = vec![F::ZERO; 1 << rcut];
+        for (s, e) in s.chunks(1 << rcut).zip(&e) {
+            with(AddTimes(&mut f, s, *e));
         }
-        o.send(b'r', &e);
-        let th = o.t.challenge_f();
-        for (w, f) in pairs.iter_mut() {
-            fold(w, th);
-            fold(f, th);
-        }
-        th
-    }
-    for _ in 0..M_BITS + ID_BITS {
-        let mut pairs: Vec<_> = parts.iter_mut().zip(sums.iter_mut()).map(|(p, s)| (&mut p.mid, s)).collect();
-        pt.push(round(&mut o, &mut pairs));
-    }
-    let mid_eq = {
-        let mut p = pt.clone();
-        p.reverse();
-        eq_vector(&p)
-    };
-    // then the rows
-    let mut sums: Vec<Vec<F>> = par(parts.iter().collect(), |p: &Part| {
-        let mut s = vec![F::ZERO; 1 << d.rows];
-        for id in 0..table.circuits() {
-            with(Rows(table.circuit(id), &p.col, |e: &Entry| (e.row as usize, mid_eq[id << M_BITS | e.m as usize]), &mut s));
-        }
-        s
+        f
     });
     for p in &mut parts {
-        let c = p.mid[0];
-        let row = std::mem::take(&mut p.row);
-        p.row = vec![F::ZERO; row.len()];
-        with(Scale(&row, c, &mut p.row));
+        let c = p.row.1[0];
+        p.row.0.iter_mut().for_each(|x| *x = *x * c);
     }
-    let mut rows = vec![];
-    for _ in 0..d.rows {
-        let mut pairs: Vec<_> = parts.iter_mut().zip(sums.iter_mut()).map(|(p, s)| (&mut p.row, s)).collect();
-        rows.push(round(&mut o, &mut pairs));
-    }
-    pt.extend(&rows);
-    rows.reverse();
-    let er = eq_vector(&rows);
-    // then the columns, all claims in one
-    let mut f = vec![F::ZERO; 1 << d.cols];
-    for id in 0..table.circuits() {
-        with(Columns(table.circuit(id), &mut f, |e: &Entry| (mid_eq[id << M_BITS | e.m as usize], er[e.row as usize])));
-    }
-    let mut w = vec![F::ZERO; 1 << d.cols];
+    let low_point = rounds(&mut o, parts.iter_mut().zip(low).map(|(p, f)| (&mut p.row.0, f)).collect());
+    let row_point = [low_point, high_point].concat();
+    let er = eq_vector(&row_point);
+    // the columns
+    let by_column: Vec<Vec<F>> = par(ids.clone().collect(), |id| {
+        let mut x = vec![F::ZERO; groups[id].len()];
+        with(Scatter(groups[id].iter().enumerate().map(|(i, (m, r))| (i, mid_eq[id << M_BITS | *m as usize], er[*r as usize])), &mut x));
+        let (cols, at) = table.columns(id);
+        if cols.is_empty() { vec![] } else { with(ColumnSums(table.circuit(id), at, &x, &groups[id], cols.len())) }
+    });
+    let columns = || ids.clone().flat_map(|id| table.columns(id).0.iter().zip(&by_column[id])).map(|(c, x)| (*c as usize, *x));
+    let high: Vec<Vec<F>> = par(parts.iter_mut().collect(), |p: &mut Part| {
+        let c = p.row.0[0];
+        p.col.1.iter_mut().for_each(|x| *x = *x * c);
+        let mut f = vec![F::ZERO; p.col.1.len()];
+        with(Scatter(columns().map(|(c, x)| (c >> ccut, x, p.col.0[c & ((1 << ccut) - 1)])), &mut f));
+        f
+    });
+    let high_point = rounds(&mut o, parts.iter_mut().zip(high).map(|(p, f)| (&mut p.col.1, f)).collect());
+    let e = eq_vector(&high_point);
+    let mut f = vec![F::ZERO; 1 << ccut];
+    with(Scatter(columns().map(|(c, x)| (c & ((1 << ccut) - 1), x, e[c >> ccut])), &mut f));
+    let mut w = vec![F::ZERO; 1 << ccut];
     for p in &parts {
-        let step = cut(w.len())[0].len();
-        par(w.chunks_mut(step).zip(p.col.chunks(step)).collect(), |(w, c)| with(AddTimes(w, c, p.row[0])));
+        with(AddTimes(&mut w, &p.col.0, p.col.1[0]));
     }
-    drop(parts);
-    pt.extend(quad_rounds(&mut o, d.cols, b'r', &mut w, &mut f));
+    quad_rounds(&mut o, ccut, b'r', &mut w, &mut f);
     o.put(&f);
     o.words
 }
 
+/// w += x y.
 struct AddTimes<'a>(&'a mut [F], &'a [F], F);
 impl Kernel for AddTimes<'_> {
     type Out = ();
