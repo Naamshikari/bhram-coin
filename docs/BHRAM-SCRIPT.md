@@ -120,6 +120,7 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `for x in list` | once per element of the list as it was |
 | `for i in a..b max n` | i = a, a+1, ... b-1; not at all when a >= b; stops the call if b - a > n. `max` may be left out when both ends are literals. n is at most 1024 |
 | `pay(c, k);` | the coin becomes a note of the owner k. An empty coin makes no payment |
+| `pay(c, k, h);` | the same, but the coin goes into the contract number h (a Hash) if it can, and to k if not. See below |
 | `put(c, d);` | d is added to c |
 | `burn(c);` | the money is gone and the supply is smaller |
 | `discard(c);` | ends an empty coin; stops if it is not empty |
@@ -127,6 +128,8 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `settle(o, c);` | pays the debt o; c must be exactly the amount |
 | `push(l, x);` `remove(l, i);` | list; stops when full or absent |
 | `remove(m, k);` | map; stops when absent |
+
+**Paying into a contract.** `pay(c, k, h)` hands the coin to the action `deposit` of the contract h, in the same step and whoever made the call. That action has to have one parameter, a coin of this asset; it must need no signature and may only keep the coin: no payments, no map entries, no minting. It may cost at most 100,000 with loading, and the paying program is charged for that much. If there is no such contract, if it has ended, or if its `deposit` refuses, the coin becomes a note of k. So a receiver can never hold up the payer, and the coin always has an owner. For `paid(k)` and for the prover both ways are a payment to k; the promises say who gets the money, not where it lies.
 
 ## 5. Functions of the language
 
@@ -205,6 +208,7 @@ One unit is meant to be about 10 ns. An action's cost is fixed when it is compil
 | `mint` `burn` `retire` | 10 |
 | `paid` | 150 |
 | `pay` | 3,000 |
+| `pay` into a contract | 103,000 |
 | `owe`, `settle` | 30 and 3,200 |
 | `has(m, k)` | 1,000 |
 | `m[k]` | 1,000 + 8 c(value) |

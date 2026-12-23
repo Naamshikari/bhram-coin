@@ -73,6 +73,8 @@ pub struct Record {
     /// Only counts in the stage `Owner`.
     #[serde(with = "crate::amount::micro")] pub sum: u64,
     pub target: String,
+    /// The safe of `target` that is to take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub into: Option<Id>,
     pub ready_ms: u64,
     /// Only the contract with a pocket has it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub pocket: Option<PocketRecord>,
@@ -113,6 +115,11 @@ impl Record {
     pub fn takes_coins(&self) -> bool { matches!(self.stage, Stage::Quiet | Stage::Owner) }
 }
 
+/// The last value of a payment out of the pocket: the receiver's own safe.
+pub fn door(into: Option<Id>) -> String { format!("#{}", into.unwrap_or(Id([0; 32]))) }
+/// The same read back.
+pub fn door_of(v: &str) -> Option<Id> { v.strip_prefix('#').and_then(|h| h.parse().ok()).filter(|i| *i != Id([0; 32])) }
+
 /// Read a contract that runs the vault's code.
 pub fn read(c: &Contract) -> Result<Record> {
     let with_pocket = c.package.0 == pocket_code()?.id.0;
@@ -145,6 +152,7 @@ pub fn read(c: &Contract) -> Result<Record> {
             Value::Enum(3) => Stage::Both, Value::Enum(4) => Stage::Dispute, _ => return Err(odd()) },
         sum: sum(s("sum")?)?,
         target: key(get(&p.state, &state, "target")?)?,
+        into: if with_pocket { match s("into")? { Value::Hash([0; 32]) => None, Value::Hash(h) => Some(Id(h)), _ => return Err(odd()) } } else { None },
         ready_ms: at(s("ready")?)?,
     })
 }
@@ -237,6 +245,8 @@ pub struct Leaving {
     pub to: String,
     /// `to` is this wallet, or one it has taken over.
     pub to_me: bool,
+    /// The safe of `to` they go into, if that one takes them.
+    #[serde(skip_serializing_if = "Option::is_none")] pub into: Option<String>,
     pub ready_ms: u64,
     /// 0: they can go in the next block. A no still counts until they do.
     pub left_ms: u64,
@@ -313,7 +323,7 @@ impl Record {
         let is_heir = heir.is_some_and(has);
         if !is_owner && !is_recovery && !is_heir { return None; }
         let amount = match self.stage { Stage::Owner => Some(self.sum), Stage::Recovery | Stage::Both => Some(self.amount), _ => None };
-        let leaving = amount.map(|amount| Leaving { amount, to: self.target.clone(), to_me: has(&self.target), ready_ms: self.ready_ms,
+        let leaving = amount.map(|amount| Leaving { amount, to: self.target.clone(), into: self.into.filter(|_| self.stage == Stage::Owner).and_then(|i| bhram_core::contract_text(&i.0).ok()), to_me: has(&self.target), ready_ms: self.ready_ms,
             left_ms: self.ready_ms.saturating_sub(now_ms), asked_here });
         let mut can = self.can(is_owner, is_recovery, leaving.as_ref().is_some_and(|l| l.left_ms == 0));
         if let Some(p) = self.pocket.as_ref().filter(|_| self.stage != Stage::Closed) {
@@ -369,7 +379,7 @@ mod tests {
     #[test]
     fn what_is_left_of_a_pocket() {
         let p = PocketRecord { limit: 50, raise: Some((80, 1_000)), outs: vec![(30, 10), (5, 500)], heir: "o".into(), seen_ms: 0, heir_ready_ms: None };
-        let mut r = Record { owner: "o".into(), recovery: "r".into(), amount: 900, stage: Stage::Quiet, sum: 0, target: "t".into(), ready_ms: 0, pocket: Some(p) };
+        let mut r = Record { owner: "o".into(), recovery: "r".into(), amount: 900, stage: Stage::Quiet, sum: 0, target: "t".into(), into: None, ready_ms: 0, pocket: Some(p) };
         assert_eq!((r.left(600), r.left(1_000), r.left(OWNER_WAIT_MS + 10), r.left(OWNER_WAIT_MS + 500)), (15, 45, 75, 80));
         (r.stage, r.sum) = (Stage::Owner, 890);
         assert_eq!(r.left(1_000), 10);
@@ -382,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_vault_of_others_is_not_shown() {
-        let r = Record { owner: "o".into(), recovery: "r".into(), amount: 9, stage: Stage::Owner, sum: 4, target: "t".into(), ready_ms: 100, pocket: None };
+        let r = Record { owner: "o".into(), recovery: "r".into(), amount: 9, stage: Stage::Owner, sum: 4, target: "t".into(), into: None, ready_ms: 100, pocket: None };
         let see = |mine: &[&str], now| r.view(Id([1; 32]), &mine.iter().map(|m| m.to_string()).collect::<Vec<_>>(), now, false, false);
         assert_eq!(see(&["x"], 0), None);
         let v = see(&["n", "o"], 40).unwrap();

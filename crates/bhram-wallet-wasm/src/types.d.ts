@@ -72,8 +72,6 @@ export type Action =
   | { do: "collect"; from: string }
   /** Only as an answer: made by `prepare_recovery`. */
   | { do: "recover"; from: string }
-  /** From the own safe into another; `prepare` makes it out of "send". */
-  | { do: "safe_to_safe"; from: Id; to: Id; amount: Micro; finish?: boolean }
   | { do: "cancel"; payment: Id };
 export interface Preview {
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;

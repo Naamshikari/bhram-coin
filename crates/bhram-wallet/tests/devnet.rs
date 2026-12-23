@@ -9,7 +9,7 @@ use bhram_wallet::model::{Action, Id, PositionKind, Status, Template, Unlock as 
 use bhram_wallet::island::{NoteState, SaleState, Step as Heard};
 use bhram_wallet::joint;
 use bhram_wallet::node::HttpChain;
-use bhram_wallet::savings::{Act, Move, Stage, VaultView};
+use bhram_wallet::savings::{door, Act, Move, Stage, VaultView};
 use bhram_wallet::{Secret, Wallet, WalletError};
 use pollster::block_on;
 use serde_json::{json, Value};
@@ -1698,11 +1698,11 @@ fn a_joint_transaction_is_bound_and_ends() {
     let full = block_on(cold.joint_sign(&t)).unwrap();
     assert!(block_on(cold.joint_view(&full)).unwrap().refused_now.is_some());
 
-    // After a day it is over, for the wallets and for the network.
+    // After 23 hours it is over, for the wallets and for the network.
     let x = waiting(&mut me);
     let t = me.joint_text(x.id).unwrap();
     let full = block_on(cold.joint_sign(&t)).unwrap();
-    wait(&d, 24 * HOUR - 60_000);
+    wait(&d, bhram_wallet::programs::JOINT_LIFE_MS - 60_000);
     sync(&mut me);
     assert_eq!(me.payment(x.id).unwrap().status, Status::Pending);
     d.mine_after(120_000);
@@ -1850,13 +1850,13 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let mut thief = stolen(&d, &me);
     wait(&d, 25 * HOUR);
     sync(&mut thief);
-    let spend = |n: &str| call(v, "spend", vec![format!("{n} BHRAM"), at(&s)]);
+    let spend = |n: &str| call(v, "spend", vec![format!("{n} BHRAM"), at(&s), door(None)]);
     assert!(block_on(thief.prepare(spend("20.000001"))).is_err());
     act(&mut thief, &d, spend("20.0"));
     assert!(block_on(thief.prepare(spend("0.000001"))).is_err());
     act(&mut thief, &d, call(v, "set_limit", vec!["90.0 BHRAM".into()]));
     assert!(block_on(thief.prepare(spend("1.0"))).is_err(), "a higher limit waits");
-    act(&mut thief, &d, call(v, "ask", vec!["40.0 BHRAM".into(), at(&s)]));
+    act(&mut thief, &d, call(v, "ask", vec!["40.0 BHRAM".into(), at(&s), door(None)]));
     let x = seen(&mut me, v);
     assert!(x.alarm && !x.leaving.as_ref().unwrap().asked_here && x.pocket.unwrap().raise.is_some());
     vault_act(&mut me, &d, Act::TakeBack { vault: v });
@@ -1895,42 +1895,44 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let noted = |n: u64, t: &str| Action::Send { to: to.clone(), amount: n, note: Some(t.into()) };
     let id = act(&mut other, &d, noted(7 * B, "rent"));
     let x = other.payment(id).unwrap();
-    assert!(matches!(x.action, Action::SafeToSafe { finish: false, .. }));
+    assert!(matches!(&x.action, Action::ProgramCall { call, values, .. } if call == "spend" && values[1..] == [at(&a), door(Some(v))]));
     let x = x.asked.unwrap();
     assert_eq!((x.to.as_str(), x.note.as_deref(), x.waits), (to.as_str(), Some("rent"), false));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 12 * B, outside));
     assert_eq!(other.pocket().unwrap().left, 13 * B, "it counts as any payment");
-    // More than the pocket: a day later, by itself, and still in one step.
+    // More than the pocket: a day later, straight into the safe.
     let id = act(&mut other, &d, noted(30 * B, "car"));
     let x = other.payment(id).unwrap().asked.unwrap();
     assert_eq!((x.waits, x.note.as_deref()), (true, Some("car")));
+    let l = seen(&mut other, u).leaving.unwrap();
+    assert_eq!((l.to.as_str(), l.into.as_deref(), l.to_me), (a.as_str(), Some(to.as_str()), false));
     wait(&d, 24 * HOUR);
     sync(&mut other);
     let done = block_on(other.chores()).unwrap();
-    assert!(matches!(done[0].action, Action::SafeToSafe { finish: true, .. }));
+    assert!(matches!(&done[0].action, Action::ProgramCall { call, .. } if call == "finish"));
     assert_eq!(done[0].asked.as_ref().unwrap().note.as_deref(), Some("car"));
     d.mine();
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 42 * B, outside));
     assert!(truth(&d, &o) < 3 * B && seen(&mut other, u).stage == Stage::Quiet);
-    // A request that goes on to a safe goes to that one, with that amount.
-    let ask = act(&mut other, &d, noted(25 * B, "boat"));
-    assert!(other.payment(ask).unwrap().asked.unwrap().waits);
+    // Somebody else finishes it: it goes the same way.
+    act(&mut other, &d, noted(21 * B, "sofa"));
     wait(&d, 24 * HOUR);
+    sync(&mut shop);
+    act(&mut shop, &d, call(u, "finish", vec![]));
+    assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 63 * B, outside));
+    // The person beside a safe has to be its owner.
     sync(&mut other);
-    let on = |to: Id, amount: u64| Action::SafeToSafe { from: u, to, amount, finish: true };
-    for wrong in [on(v, 24 * B), on(v, 26 * B), on(u, 25 * B)] { assert!(block_on(other.prepare(wrong)).is_err()); }
-    // A safe that is closed takes nothing. The request stays where it is,
-    // and its owner takes it back.
+    assert!(block_on(other.prepare(call(u, "spend", vec!["1.0 BHRAM".into(), at(&s), door(Some(v))]))).is_err());
+    // A safe that is closed takes nothing. What was asked for goes to its
+    // owner's address then.
+    act(&mut other, &d, noted(22 * B, "boat"));
     vault_act(&mut me, &d, Act::Rescue { vault: v });
+    let had = truth(&d, &a);
     sync(&mut shop);
     assert!(block_on(shop.prepare(send(&to, B))).is_err());
-    sync(&mut other);
-    assert!(block_on(other.chores()).unwrap().iter().all(|p| !matches!(p.action, Action::SafeToSafe { .. })));
-    d.mine();
-    let held = seen(&mut other, u);
-    assert_eq!((held.stage, held.leaving.as_ref().map(|l| l.amount)), (Stage::Owner, Some(25 * B)));
-    vault_act(&mut other, &d, Act::TakeBack { vault: u });
-    assert_eq!(seen(&mut other, u).stage, Stage::Quiet);
+    wait(&d, 24 * HOUR);
+    assert!(chores(&mut other, &d).contains(&"finish".to_string()));
+    assert_eq!((truth(&d, &a), seen(&mut other, u).stage), (had + 22 * B, Stage::Quiet));
     d.0.borrow().ledger.audit().unwrap();
 }
 

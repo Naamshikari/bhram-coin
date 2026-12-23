@@ -173,9 +173,13 @@ fn steps(
                         trace.push(format!("{}: accepted, cost {}", f.name, o.cost));
                         for x in &o.payments {
                             trace.push(format!(
-                                "  pays {} to {}",
+                                "  pays {} to {}{}",
                                 crate::show_amount(pkg, x.asset, x.amount),
                                 bhram_core::Address(bhram_core::OwnerCommit(x.to)),
+                                x.into.map_or(String::new(), |h| format!(
+                                    ", into the contract {} if it takes them",
+                                    bhram_core::Hash32(h)
+                                )),
                             ));
                         }
                         match &o.instance {

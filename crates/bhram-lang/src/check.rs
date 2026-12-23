@@ -1353,7 +1353,13 @@ impl<'w> Checker<'w> {
                 let c = self.coin(c)?;
                 done(Op::Pay, vec![c, self.typed(k, &Type::Key)?])
             }
-            ("pay", _) => Err(wrong(2).help("pay(coin, key)")),
+            ("pay", [c, k, h]) => {
+                self.effects |= effect::PAY;
+                let c = self.coin(c)?;
+                let k = self.typed(k, &Type::Key)?;
+                done(Op::PayInto, vec![c, k, self.typed(h, &Type::Hash)?])
+            }
+            ("pay", _) => Err(wrong(2).help("pay(coin, key), or pay(coin, key, contract)")),
             ("burn", [c]) => {
                 self.effects |= effect::PAY;
                 done(Op::Burn, vec![self.coin(c)?])

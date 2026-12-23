@@ -51,8 +51,8 @@ Terms: `owner`, `recovery`. The owner's key is the one in daily use; the recover
 
 | Call | Who | Effect |
 |---|---|---|
-| `spend(n, to)` | owner | pays now, within the limit |
-| `ask(n, to)`, then `finish` | owner, then anyone | pays after 24 h |
+| `spend(n, to, door)` | owner | pays now, within the limit |
+| `ask(n, to, door)`, then `finish` | owner, then anyone | pays after 24 h, to nobody but the one named |
 | `take_request_back` | owner | ends his own request |
 | `set_limit(n)` | owner | lower now, higher after 24 h |
 | `refuse` | recovery | stops a request and closes the pocket. From then on the owner's key alone gets nothing |
@@ -65,10 +65,11 @@ Terms: `owner`, `recovery`. The owner's key is the one in daily use; the recover
 
 It is `savings.bhs` (reviewed move by move on branch `lang`) with a pocket and an heir. With it in the app, `savings` and `safe` have no use there any more; whether they stay as examples is the coordinator's decision. An unfinished request does not close the pocket, but the pocket cannot take money that is already promised to it.
 
-Cost: about 0.0019 BHRAM a call at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code. Every network has it from its first block, and that of the plain vault too: the compiled packages lie in `crates/bhram-programs/packages`, their hashes are part of the genesis, and a test compares them with the source. Nobody publishes them.
+Cost: about 0.0019 BHRAM a call (0.0010 more for the two that pay, which may have to open another safe) at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code. Every network has it from its first block, and that of the plain vault too: the compiled packages lie in `crates/bhram-programs/packages`, their hashes are part of the genesis, and a test compares them with the source. Nobody publishes them.
 
-**From safe to safe.** One transaction with two calls (`Action::SafeToSafe`): `spend` of the own safe to its owner, then `deposit` into the other with the coins that came out. If one fails, neither happens, and the limit of the own safe counts as for any payment. Above the limit it is `ask` to the owner himself, and after 24 hours `finish` and `deposit` in one transaction, made by the device that asked. The wallet makes that second step only for the receiver and the amount that were asked for.
-Left open there: `finish` may be called by anyone. If somebody else does it first, or the wallet is not opened again, the payment to the other safe is not made: the coins lie at the owner's ordinary address or in his safe. Nothing is lost, but the receiver has nothing yet; the contract cannot hold a contract as receiver of a request. If the other safe closes during the wait, the request stays until the owner takes it back.
+**From safe to safe.** `spend` and `ask` name the receiver twice: the person (`to`) and the number of his own safe (`door`, or nothing). The coins go straight into that safe, at once or when `finish` is called after 24 hours, whoever calls it: he chooses nothing and gets nothing. Nobody but the payer himself (`take_request_back`, `rescue`) and his recovery key can still stop the request. If the safe is closed or takes no coins at that moment, the same payment goes to the person's ordinary address: the payer's safe is never held up, and the coins always have an owner. The wallet reads the owner out of the safe that was typed in, so both names are one person.
+The language has one general means for it, `pay(coin, key, contract)` (docs/BHRAM-SCRIPT.md, section 4), and nothing in the network knows the safe by name. What the prover shows: a request holds exactly the sum, the person and the safe that were asked for; `finish` changes none of them and pays the whole sum to that person. That the coins land in the safe and not beside it is the ledger's part, held by its tests.
+What it means for a thief: somebody with the *receiver's* key can close that safe with `rescue`, which sends its money to the recovery address; what arrives afterwards lies at the ordinary address, where the thief can take it. Give a new address to those who pay you after a `rescue`.
 
 **The recovery key of somebody new.** The vault needs a second key, and a newcomer has none. The app offers, in this order: *paper* (the app makes a second set of 24 words, shows it once, keeps only the address), *my other device*, *a person I trust*. It must not be derived from the first 24 words, because those are stored on the device and a thief who breaks it would hold both keys. The recovery wallet needs a little BHRAM for fees, or it can say nothing in the hour it is needed: the app sends 1 BHRAM there when the vault starts. Until this step is done there is no vault, only the app's rules, and the start screen says so in one line.
 
@@ -152,8 +153,8 @@ The plain vault with two keys (`Act::Start`) stays for those who want it.
 
 Run and seen: the 12 tests of the contract; the random walk against a separate description, in Rust and through the playground module; seven deliberate faults in the contract, each noticed; the unit tests of the wallet (55); four tests of the wallet on a toy chain (`confirm` refuses during the wait, a stop in another window holds, two drafts or two windows do not get two pockets, looser only after a day).
 Three tests of the safe on the test ledger: the network refuses more than the limit also for a copy of the wallet without rules, and payments find their way; the heir after a year; the second words bring everything back.
-Also run and seen (debug build, test ledger): the contract's own ledger tests, the built-in contracts on a fresh network, notes through a safe, safe to safe within and above the limit, a wrong or closed receiver.
-Written, compiled, not run yet: the live test `a_safe_on_a_real_network` with four nodes and the command line.
-Written, compiled, not seen running yet: the older payment and network tests with the rules switched on, the command line and the browser in use.
+Also run and seen on 23 Dec: the live test `a_safe_on_a_real_network` with four nodes and the command line, before the payment into another contract was built.
+RESULTS
+Written, compiled, not seen running yet: the browser in use.
 Not built: the screens of the desktop app, the notice to a phone that is asleep, private money inside a safe. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
 The owner keeps 50 and 10 BHRAM as starting numbers; everybody can change them.

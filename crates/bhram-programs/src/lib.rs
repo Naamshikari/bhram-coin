@@ -25,6 +25,7 @@ use std::collections::{btree_map, BTreeMap, BTreeSet};
 /// 2: a contract can end with map entries, loading is priced by cells,
 /// and what a package may contain is stricter.
 /// 3: the same, and a refused run pays its fee.
+/// Both: a program can pay into another contract (`Op::PayInto`).
 pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
 
 /// THE OWNER'S DECISION, open since 23 Dec 2026. `false`: a call that the
@@ -55,6 +56,8 @@ pub const ACTIVATION_WINDOW_MS: u64 = 30 * bhram_vm::DAY_MS;
 
 /// Removing one entry and paying its money back.
 const CLEAR_COST: u64 = 8_000;
+/// The action through which a contract takes payments of other contracts.
+pub const DOOR: &str = "deposit";
 
 pub struct Programs;
 
@@ -903,12 +906,16 @@ impl<'c, 'l> Runner<'c, 'l> {
         {
             self.change_supply(a, *asset, *minted, *burned)?;
         }
+        let mut into = Vec::new();
         for x in &out.payments {
             let asset = *c
                 .assets
                 .get(usize::from(x.asset))
                 .ok_or(Error::UnknownRecord)?;
-            self.give(asset, x.amount, OwnerCommit(x.to))?;
+            match x.into {
+                None => self.give(asset, x.amount, OwnerCommit(x.to))?,
+                Some(h) => into.push((asset, x.amount, OwnerCommit(x.to), Hash32(h))),
+            }
         }
         let sizes = p.sizes();
         for ((map, key), value) in out.writes {
@@ -957,7 +964,7 @@ impl<'c, 'l> Runner<'c, 'l> {
                 for (asset, n) in held_by(&p.holds, &c)? {
                     self.place(asset, i128::from(n));
                 }
-                self.cx.store_mut().write(id, &c)
+                self.cx.store_mut().write(id, &c)?;
             }
             None => {
                 if c.entries != 0 {
@@ -967,11 +974,81 @@ impl<'c, 'l> Runner<'c, 'l> {
                     c.holds.iter_mut().for_each(|n| *n = 0);
                     c.pending.clear();
                     c.seq = add(c.seq, 1)?;
-                    return self.cx.store_mut().write(id, &c);
+                    self.cx.store_mut().write(id, &c)?;
+                } else {
+                    self.forget(&id, &c)?;
                 }
-                self.forget(&id, &c)
             }
         }
+        // Only now, when the payer's own record is written: the receiver
+        // may be the payer.
+        for (asset, n, to, into) in into {
+            self.give_into(asset, n, to, into)?;
+        }
+        Ok(())
+    }
+    /// A payment into a contract. If it cannot go there, for whatever
+    /// reason, it is an ordinary payment to `to`, so no receiver can hold
+    /// up the payer, and the coins are never without an owner.
+    fn give_into(&mut self, asset: Hash32, n: u64, to: OwnerCommit, into: Hash32) -> Result<()> {
+        let Some((at, out)) = self.through_door(asset, n, &into) else {
+            return self.give(asset, n, to);
+        };
+        self.settle(at, out)
+    }
+    /// What the contract's `deposit` would do with these coins. It has to
+    /// take one coin and nothing else, need nobody's signature, cost no more
+    /// than the payer's program paid for, and only keep the coins: no
+    /// payments, no map entries, no minting. So settling it cannot fail,
+    /// and payments never lead on from contract to contract.
+    fn through_door(&self, asset: Hash32, n: u64, into: &Hash32) -> Option<(Loaded, Outcome)> {
+        let store = self.cx.store();
+        if store.get(into).and_then(|b| b.first()) != Some(&tag::INSTANCE) {
+            return None;
+        }
+        let c: Contract = store.read(into).ok()??;
+        if (c.version, c.mode) != (CONTRACT_VERSION, MODE_PUBLIC)
+            || commitment(&c.terms, &c.state) != c.commitment
+        {
+            return None;
+        }
+        let info: Info = store.read(&info_key(&c.package)).ok()??;
+        let p = load(store, &c.package).ok()?;
+        let i = p.actions.iter().position(|f| f.name == DOOR)?;
+        let f = p.actions.get(i)?;
+        let [Field { ty: Type::Coin(a), .. }] = f.params.as_slice() else {
+            return None;
+        };
+        if c.assets.get(usize::from(*a)) != Some(&asset) {
+            return None;
+        }
+        let coin = Value::Coin { asset: *a, amount: n };
+        let work = fees::step_cost(info.bytes.into(), info.load, coin.to_bytes().len());
+        if work.saturating_add(*info.action_costs.get(i)?) > fees::DOOR_COST {
+            return None;
+        }
+        let before = Instance {
+            terms: p.decode_values(&p.terms, &c.terms).ok()?,
+            state: p.decode_values(&p.state, &c.state).ok()?,
+            holds: c.holds.clone(),
+        };
+        let env = Env {
+            now_ms: self.cx.time_ms(),
+            id: into.0,
+            signers: &[],
+            supply: &self.supplies(&p, &c.assets).ok()?,
+            storage: &Entries { store, instance: *into },
+        };
+        let action = u8::try_from(i).ok()?;
+        let out = bhram_vm::run(&p, Entry::Action(action, &before), vec![coin], &env).ok()?;
+        let keeps = out.instance.is_some()
+            && out.payments.is_empty()
+            && out.writes.is_empty()
+            && out.minted.iter().chain(&out.burned).all(|n| *n == 0);
+        keeps.then_some((
+            Loaded { id: *into, package: p, contract: c },
+            out,
+        ))
     }
     /// The record goes, its storage money goes back.
     fn forget(&mut self, id: &Hash32, c: &Contract) -> Result<()> {

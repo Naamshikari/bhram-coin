@@ -551,11 +551,11 @@ impl<'p> Fun<'p> {
             Op::Signed => effect::SIGNERS,
             Op::Supply => effect::SUPPLY,
             Op::MapHas | Op::MapGet | Op::MapPut | Op::MapDel => effect::MAPS,
-            Op::Paid | Op::PaidFor | Op::Pay | Op::Settle | Op::Burn => effect::PAY,
+            Op::Paid | Op::PaidFor | Op::Pay | Op::PayInto | Op::Settle | Op::Burn => effect::PAY,
             _ => 0,
         };
         match op {
-            Op::Pay | Op::Settle => self.many.0 = self.many.0.saturating_add(1),
+            Op::Pay | Op::PayInto | Op::Settle => self.many.0 = self.many.0.saturating_add(1),
             Op::MapPut | Op::MapDel => self.many.1 = self.many.1.saturating_add(1),
             _ => {}
         }
@@ -746,6 +746,13 @@ impl<'p> Fun<'p> {
             (Op::Retire, [r]) => need(matches!(self.give_linear(*r)?, T::Right(_)))?,
             (Op::Pay, [c, k]) => {
                 need(matches!(self.give_linear(*c)?, T::Coin(_)) && self.data(*k)? == &T::Key)?;
+            }
+            (Op::PayInto, [c, k, h]) => {
+                need(
+                    matches!(self.give_linear(*c)?, T::Coin(_))
+                        && self.data(*k)? == &T::Key
+                        && self.data(*h)? == &T::Hash,
+                )?;
             }
             (Op::Owe, [r, k, n, tag]) => {
                 need(

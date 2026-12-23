@@ -17,8 +17,10 @@ use std::collections::BTreeMap;
 
 /// A run is refused in blocks later than this after it was prepared.
 const RUN_LIFE_MS: u64 = 60 * 60_000;
-/// The same if another wallet has to sign too: it may be somewhere else.
-pub const JOINT_LIFE_MS: u64 = 24 * 60 * 60_000;
+/// The same if other people have to sign too: collecting signatures takes
+/// their time. An hour less than the network allows, for wallets that are
+/// not up to date.
+pub const JOINT_LIFE_MS: u64 = bhram_core::params::MAX_TX_LIFE_MS - RUN_LIFE_MS;
 /// Most a wallet lets a moving price slip: a tenth.
 const MAX_SLIP_BPS: u16 = 1_000;
 
@@ -260,11 +262,11 @@ pub fn upgrade(contract: Id, change: CodeChange) -> Order {
         notes: Vec::new(), run: None, call: None }
 }
 
-fn order(f: &Facts<'_>, deposit: u64, fee: u64, notes: Vec<Hash32>, steps: Vec<Step>, call: Option<CallPreview>) -> Result<Order> {
+fn order(f: &Facts<'_>, deposit: u64, fee: u64, notes: Vec<Hash32>, step: Step, call: Option<CallPreview>) -> Result<Order> {
     let life = if f.with.is_empty() { RUN_LIFE_MS } else { JOINT_LIFE_MS };
     let run = Run { version: bhram_programs::RUN_VERSION, owner: f.me,
         deposit: Amount::from_micro(deposit).map_err(|_| WalletError::BadAmount("more than can ever exist"))?,
-        notes: notes.clone(), steps, guarantees: Vec::new(), before_ms: f.now_ms.saturating_add(life) };
+        notes: notes.clone(), steps: vec![step], guarantees: Vec::new(), before_ms: f.now_ms.saturating_add(life) };
     Ok(Order { kind: RUN, body: run.to_bytes(), deposit, fee, notes: notes.iter().map(|n| Id(n.0)).collect(), run: Some(run), call })
 }
 
@@ -272,7 +274,7 @@ fn order(f: &Facts<'_>, deposit: u64, fee: u64, notes: Vec<Hash32>, steps: Vec<S
 pub fn send(f: &Facts<'_>, asset: Id, units: u64, to: OwnerCommit) -> Result<Order> {
     let notes = pick(f, &BTreeMap::from([(h(asset), units)]))?;
     let fee = fees::run(fees::run_cost(notes.len()).saturating_add(SEND_COST), 0);
-    order(f, 0, fee, notes, vec![Step::Send { asset: h(asset), units, to }], None)
+    order(f, 0, fee, notes, Step::Send { asset: h(asset), units, to }, None)
 }
 const SEND_COST: u64 = fees::COST_PER_NOTE;
 
@@ -330,21 +332,7 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
     let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
         promises: code.promises(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
         until_ms: (!f.with.is_empty()).then(|| f.now_ms.saturating_add(JOINT_LIFE_MS)) };
-    order(f, deposit, fee, notes, vec![step], Some(view))
-}
-
-/// Coins out of the own safe into another one, in one transaction: what the
-/// first call pays this wallet goes into the purse, and the second takes it
-/// from there. Neither happens without the other.
-pub fn safe_to_safe(f: &Facts<'_>, from: (&Code, Id, &Contract), to: (&Code, Id, &Contract), amount: u64, finish: bool) -> Result<Order> {
-    let coins = format!("{} BHRAM", format_units(amount, 6));
-    let (name, values) = if finish { ("finish", Vec::new()) } else { ("spend", vec![coins.clone(), format!("@{}", Address(f.me))]) };
-    let out = call(f, from.0, Some((from.1, from.2)), &[], name, &values, Some(0))?;
-    // It takes nothing from this wallet's own notes; the network would
-    // refuse it otherwise.
-    let into = call(&Facts { me: f.me, names: Vec::new(), with: Vec::new(), now_ms: f.now_ms, held: f.held, free: f.free }, to.0, Some((to.1, to.2)), &[], "deposit", &[coins], None)?;
-    let steps = [out.run, into.run].into_iter().flatten().flat_map(|r| r.steps).collect();
-    order(f, 0, out.fee.saturating_add(into.fee), Vec::new(), steps, into.call)
+    order(f, deposit, fee, notes, step, Some(view))
 }
 
 /// Turn what the node expects into what this wallet agrees to.

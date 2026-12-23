@@ -107,11 +107,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             Act::PutIn { amount, .. } => (Move::PutIn, "deposit", vec![coins(*amount)?]),
             Act::Ask { amount, to, .. } => {
                 if *amount > v.amount { return no("the vault does not hold that much"); }
-                (Move::Ask, "ask", vec![coins(*amount)?, who(to.as_deref().unwrap_or(&me))?])
+                let mut values = vec![coins(*amount)?, who(to.as_deref().unwrap_or(&me))?];
+                if v.pocket.is_some() { values.push(savings::door(None)); }
+                (Move::Ask, "ask", values)
             }
             Act::Spend { amount, to, .. } => {
                 if v.pocket.as_ref().is_none_or(|p| *amount > p.left) { return no("that is more than the pocket pays at once now; ask for it, then it leaves after 24 hours"); }
-                (Move::Spend, "spend", vec![coins(*amount)?, who(to)?])
+                (Move::Spend, "spend", vec![coins(*amount)?, who(to)?, savings::door(None)])
             }
             Act::SetLimit { limit, .. } => {
                 if *limit > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }

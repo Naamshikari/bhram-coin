@@ -1074,7 +1074,7 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
             let promised = if t.stage == 1 { t.sum } else { 0 };
             let (args, may): (Vec<Value>, bool) = match name {
                 "spend" => (
-                    vec![amt(n), key(to)],
+                    vec![amt(n), key(to), Value::Hash([0; 32])],
                     owner
                         && open
                         && n > 0
@@ -1084,7 +1084,7 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
                 ),
                 "set_limit" => (vec![amt(n)], owner && open),
                 "ask" => (
-                    vec![amt(n * 3), key(to)],
+                    vec![amt(n * 3), key(to), Value::Hash([0; 32])],
                     owner && t.stage == 0 && n > 0 && n * 3 <= held,
                 ),
                 "take_request_back" => (vec![], owner && t.stage == 1),

@@ -114,6 +114,9 @@ pub struct Payment {
     pub to: [u8; 32],
     /// Type and encoding of the tag of a settled debt.
     pub tag: Option<Vec<u8>>,
+    /// The contract it should go into. If that one does not take it, it is
+    /// an ordinary payment to `to`.
+    pub into: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,7 +729,16 @@ impl<'p> Machine<'p, '_> {
             (Op::Pay, [c, k]) => {
                 let to = f.key(*k)?;
                 let (asset, amount) = f.take_coin(*c)?;
-                self.pay(asset, amount, to, None)?;
+                self.pay(asset, amount, to, None, None)?;
+            }
+            (Op::PayInto, [c, k, h]) => {
+                let to = f.key(*k)?;
+                let Value::Hash(into) = f.scalar(*h)? else {
+                    return bug("not a contract's number");
+                };
+                let into = *into;
+                let (asset, amount) = f.take_coin(*c)?;
+                self.pay(asset, amount, to, None, Some(into))?;
             }
             (Op::Owe, [d, k, n, t]) => {
                 let v = Value::Owed {
@@ -758,7 +770,7 @@ impl<'p> Machine<'p, '_> {
                 if self.out.payments.iter().any(same) {
                     return Err(Trap::TagUsed);
                 }
-                self.pay(asset, n, to, Some(tag))?;
+                self.pay(asset, n, to, Some(tag), None)?;
             }
             (Op::MapHas, [d, k]) => {
                 let v = self.entry(imm, f.scalar(*k)?)?.is_some();
@@ -886,7 +898,14 @@ impl<'p> Machine<'p, '_> {
         f.set(d, Value::Amount(sum.ok_or(Trap::Overflow)?))
     }
     /// An empty coin makes no payment.
-    fn pay(&mut self, asset: u8, amount: u64, to: [u8; 32], tag: Option<Vec<u8>>) -> Res<()> {
+    fn pay(
+        &mut self,
+        asset: u8,
+        amount: u64,
+        to: [u8; 32],
+        tag: Option<Vec<u8>>,
+        into: Option<[u8; 32]>,
+    ) -> Res<()> {
         if amount == 0 && tag.is_none() {
             return Ok(());
         }
@@ -898,6 +917,7 @@ impl<'p> Machine<'p, '_> {
             amount,
             to,
             tag,
+            into,
         });
         Ok(())
     }

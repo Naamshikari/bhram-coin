@@ -262,6 +262,7 @@ fn written<'a>(p: &Package, x: &'a Instr) -> &'a [Reg] {
             | Op::MapPut
             | Op::MapDel
             | Op::Pay
+            | Op::PayInto
             | Op::Settle
             | Op::Burn
             | Op::Discard
@@ -328,6 +329,7 @@ fn looks(p: &Package, x: &Instr) -> bool {
             | Op::Burn
             | Op::Retire
             | Op::Pay
+            | Op::PayInto
             | Op::Owe
             | Op::Settle
             | Op::MapPut

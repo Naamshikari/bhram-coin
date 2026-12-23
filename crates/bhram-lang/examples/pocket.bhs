@@ -33,6 +33,8 @@ contract Pocket {
   const DISPUTE_WAIT: Int = 30 days;
   const SILENCE: Int = 365 days;
   const HEIR_WAIT: Int = 30 days;
+  // For `into`: the coins go to the person, not into a contract.
+  const NONE: Hash = #0000000000000000000000000000000000000000000000000000000000000000;
 
   // Who has asked for money, or nobody, or the keys disagree.
   enum Stage { Quiet, Owner, Recovery, Both, Dispute }
@@ -42,7 +44,8 @@ contract Pocket {
   state {
     stage: Stage,
     // `sum` counts for the owner's request; the other two are for all.
-    sum: Amount<BHRAM>, target: Key, ready: Time,
+    // `into` is the safe of `target`, for the owner's request only.
+    sum: Amount<BHRAM>, target: Key, into: Hash, ready: Time,
     limit: Amount<BHRAM>,
     raising: Bool, higher: Amount<BHRAM>, higher_from: Time,
     // What the pocket paid lately.
@@ -65,6 +68,7 @@ contract Pocket {
     stage = Stage.Quiet;
     sum = 0.0 BHRAM;
     target = recovery;
+    into = NONE;
     ready = now();
     raising = false;
     higher = limit;
@@ -84,8 +88,10 @@ contract Pocket {
   }
 
   // The pocket. A day is any 24 hours, not a date, so nobody gets two
-  // pockets around midnight.
-  action spend(n: Amount<BHRAM>, to: Key)
+  // pockets around midnight. `door` is the number of the receiver's own
+  // safe, or NONE. The coins are `to`'s either way: if that safe takes
+  // nothing, they go to the address.
+  action spend(n: Amount<BHRAM>, to: Key, door: Hash)
     needs signed(owner)
     needs stage == Stage.Quiet or stage == Stage.Owner
     needs n > 0.0 BHRAM and n <= value(money)
@@ -112,7 +118,7 @@ contract Pocket {
     check stage != Stage.Owner or sum + n <= value(money), "this money is already on its way out";
     seen = now();
     heir_asked = false;
-    pay(take(money, n), to);
+    pay(take(money, n), to, door);
     keep;
   }
 
@@ -135,16 +141,20 @@ contract Pocket {
     keep;
   }
 
-  // One request at a time. It says openly how much goes where.
-  action ask(n: Amount<BHRAM>, to: Key)
+  // One request at a time. It says openly how much goes where, and nobody
+  // can turn it to another place afterwards: only the owner can take it
+  // back, only the recovery key can stop it.
+  action ask(n: Amount<BHRAM>, to: Key, door: Hash)
     needs signed(owner)
     needs stage == Stage.Quiet
     needs n > 0.0 BHRAM and n <= value(money)
     ensures value(money) == old(value(money))
+    ensures sum == n and target == to and into == door
   {
     stage = Stage.Owner;
     sum = n;
     target = to;
+    into = door;
     ready = now() + DAY;
     seen = now();
     heir_asked = false;
@@ -222,14 +232,16 @@ contract Pocket {
     keep;
   }
 
-  // Anyone may finish a request whose wait is over.
+  // Anyone may finish a request whose wait is over. Whoever does gets
+  // nothing and chooses nothing: all of it goes where the request says.
   action finish()
     needs stage == Stage.Owner and after(ready)
+    ensures sum == old(sum) and target == old(target) and into == old(into)
     ensures paid(target) == sum
     ensures value(money) == old(value(money)) - sum
   {
     stage = Stage.Quiet;
-    pay(take(money, sum), target);
+    pay(take(money, sum), target, into);
     keep;
   }
   action finish_all()
@@ -297,43 +309,43 @@ contract Pocket {
 test "the pocket pays at once, up to the limit in any 24 hours" {
   let me = key("me");
   create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
-  fails call spend(50.000001 BHRAM, key("shop")) by me: "pocket";
-  fails call spend(1.0 BHRAM, key("thief")) by key("thief");
-  fails call spend(1.0 BHRAM, key("cold")) by key("cold");
-  call spend(30.0 BHRAM, key("shop")) by me;
+  fails call spend(50.000001 BHRAM, key("shop"), NONE) by me: "pocket";
+  fails call spend(1.0 BHRAM, key("thief"), NONE) by key("thief");
+  fails call spend(1.0 BHRAM, key("cold"), NONE) by key("cold");
+  call spend(30.0 BHRAM, key("shop"), NONE) by me;
   expect paid(key("shop")) == 30.0 BHRAM;
   wait 23 hours;
-  call spend(20.0 BHRAM, key("shop")) by me;
-  fails call spend(0.000001 BHRAM, key("shop")) by me: "pocket";
+  call spend(20.0 BHRAM, key("shop"), NONE) by me;
+  fails call spend(0.000001 BHRAM, key("shop"), NONE) by me: "pocket";
   wait 1 hours;
-  fails call spend(30.000001 BHRAM, key("shop")) by me: "pocket";
-  call spend(30.0 BHRAM, key("shop")) by me;
+  fails call spend(30.000001 BHRAM, key("shop"), NONE) by me: "pocket";
+  call spend(30.0 BHRAM, key("shop"), NONE) by me;
   expect value(money) == 920.0 BHRAM;
 }
 
 test "sixteen payments a day" {
   let me = key("me");
   create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
-  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
   wait 1 hours;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  call spend(1.0 BHRAM, me) by me;
-  fails call spend(1.0 BHRAM, me) by me: "16 times";
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
+  fails call spend(1.0 BHRAM, me, NONE) by me: "16 times";
   wait 23 hours;
-  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
 }
 
 test "a lower limit counts at once, a higher one after a day" {
@@ -341,15 +353,15 @@ test "a lower limit counts at once, a higher one after a day" {
   create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
   call set_limit(900.0 BHRAM) by me;
   wait 23 hours;
-  fails call spend(51.0 BHRAM, me) by me: "pocket";
+  fails call spend(51.0 BHRAM, me, NONE) by me: "pocket";
   call set_limit(10.0 BHRAM) by me;
   wait 2 hours;
-  fails call spend(11.0 BHRAM, me) by me: "pocket";
-  call spend(10.0 BHRAM, me) by me;
+  fails call spend(11.0 BHRAM, me, NONE) by me: "pocket";
+  call spend(10.0 BHRAM, me, NONE) by me;
   fails call set_limit(60.0 BHRAM) by key("cold");
   call set_limit(60.0 BHRAM) by me;
   wait 24 hours;
-  call spend(60.0 BHRAM, me) by me;
+  call spend(60.0 BHRAM, me, NONE) by me;
   expect limit == 60.0 BHRAM;
 }
 
@@ -359,16 +371,16 @@ test "a raise that is due counts before the next change" {
   call set_limit(100.0 BHRAM) by me;
   wait 24 hours;
   call set_limit(80.0 BHRAM) by me;
-  call spend(80.0 BHRAM, me) by me;
+  call spend(80.0 BHRAM, me, NONE) by me;
   expect value(money) == 920.0 BHRAM;
 }
 
 test "more than the pocket leaves after a day, and the pocket goes on" {
   let me = key("me");
   create(me, key("cold"), me, 50.0 BHRAM, 100.0 BHRAM) by me;
-  call ask(70.0 BHRAM, key("shop")) by me;
-  fails call spend(31.0 BHRAM, me) by me: "on its way";
-  call spend(30.0 BHRAM, me) by me;
+  call ask(70.0 BHRAM, key("shop"), NONE) by me;
+  fails call spend(31.0 BHRAM, me, NONE) by me: "on its way";
+  call spend(30.0 BHRAM, me, NONE) by me;
   wait 23 hours;
   fails call finish();
   wait 1 hours;
@@ -380,8 +392,8 @@ test "more than the pocket leaves after a day, and the pocket goes on" {
 test "a robber leaves with one pocket; the owner stops the rest" {
   let me = key("me");
   create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
-  call spend(50.0 BHRAM, key("robber")) by me;
-  call ask(950.0 BHRAM, key("robber")) by me;
+  call spend(50.0 BHRAM, key("robber"), NONE) by me;
+  call ask(950.0 BHRAM, key("robber"), NONE) by me;
   call set_limit(950.0 BHRAM) by me;
   wait 20 hours;
   call rescue() by me;
@@ -397,10 +409,10 @@ test "the phone is gone: the recovery key closes the pocket" {
   fails call refuse() by key("thief");
   call refuse() by cold;
   wait 24 hours;
-  fails call spend(1.0 BHRAM, key("thief")) by me;
+  fails call spend(1.0 BHRAM, key("thief"), NONE) by me;
   fails call set_limit(1.0 BHRAM) by me;
   fails call set_heir(key("thief")) by me;
-  fails call ask(1.0 BHRAM, key("thief")) by me;
+  fails call ask(1.0 BHRAM, key("thief"), NONE) by me;
   call fetch() by cold;
   wait 29 days;
   fails call finish_all();
@@ -415,7 +427,7 @@ test "a stolen recovery key gets nothing, and both keys move the money away" {
   create(me, cold, me, 50.0 BHRAM, 100.0 BHRAM) by me;
   fails call rescue() by cold;
   call fetch() by cold;
-  fails call spend(1.0 BHRAM, me) by me;
+  fails call spend(1.0 BHRAM, me, NONE) by me;
   wait 6 days;
   fails call finish_all();
   call refuse_fetch() by me;
@@ -452,7 +464,7 @@ test "an heir who comes too early is sent away by any signature" {
   wait 365 days;
   call inherit() by child;
   wait 29 days;
-  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me, NONE) by me;
   wait 1 days;
   fails call finish_inherit();
   fails call inherit() by child;
@@ -482,4 +494,20 @@ test "without an heir nobody inherits" {
 test "nobody can start a pocket in someone else's name" {
   fails create(key("me"), key("thief"), key("me"), 1.0 BHRAM, 1.0 BHRAM) by key("thief");
   fails create(key("me"), key("me"), key("me"), 1.0 BHRAM, 1.0 BHRAM) by key("me");
+}
+
+test "a request names the safe of the receiver, and whoever finishes it changes nothing" {
+  let me = key("me");
+  let safe = #5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a;
+  create(me, key("cold"), me, 50.0 BHRAM, 100.0 BHRAM) by me;
+  call spend(10.0 BHRAM, key("shop"), safe) by me;
+  expect paid(key("shop")) == 10.0 BHRAM;
+  call ask(70.0 BHRAM, key("shop"), safe) by me;
+  expect into == safe;
+  fails call ask(1.0 BHRAM, key("robber"), NONE) by me;
+  wait 24 hours;
+  call finish() by key("robber");
+  expect paid(key("shop")) == 70.0 BHRAM;
+  expect paid(key("robber")) == 0.0 BHRAM;
+  expect value(money) == 20.0 BHRAM;
 }

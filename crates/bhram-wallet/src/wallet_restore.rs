@@ -58,7 +58,7 @@ impl State {
         match a {
             Action::Send { to, .. } | Action::AssetSend { to, .. } => to != me,
             Action::Release { how: Unlock::Draw { .. }, to, .. } => to.as_ref().is_some_and(|t| t != me),
-            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. } | Action::SafeToSafe { .. }
+            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. }
             // (The pool itself moves no private money before the wait is over.)
             // What pays without internet has to be made first.
             | Action::OfflineMake { .. } | Action::IslandLock { .. } => true,
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn only_what_could_pay_twice_waits() {
         let st = State { vaults: BTreeMap::from([(Id([1; 32]), crate::savings::Record { owner: "me".into(), recovery: "r".into(), amount: 1,
-            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), ready_ms: 1, pocket: None })]), ..State::default() };
+            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), into: None, ready_ms: 1, pocket: None })]), ..State::default() };
         let call = |n: u8| Action::ProgramCall { contract: Id([n; 32]), call: "refuse".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         let send = |to: &str| Action::Send { to: to.into(), amount: 1, note: None };
         let out = |to: Option<&str>| Action::PrivateOut { amount: 1, to: to.map(Into::into) };

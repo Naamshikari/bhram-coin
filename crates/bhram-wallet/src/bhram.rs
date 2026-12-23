@@ -175,7 +175,7 @@ impl Bhram {
             | Action::OfflineMake { .. } | Action::OfflineClaim { .. } | Action::IslandOpen { .. } | Action::IslandJoin { .. }
             | Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandLock { .. } | Action::IslandClaim { .. }
             | Action::IslandReport { .. } => return Err(WalletError::Internal("no module call")),
-            Action::ProgramPublish { .. } | Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::SafeToSafe { .. } | Action::ProgramUpgrade { .. }
+            Action::ProgramPublish { .. } | Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. }
             | Action::AssetSend { .. } => return Err(WalletError::Internal("no contract call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },

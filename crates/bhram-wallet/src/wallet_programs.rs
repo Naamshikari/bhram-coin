@@ -125,11 +125,6 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 let f = Facts { names: self.names(&said)?, with: self.others(with)?, ..f()? };
                 programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?
             }
-            Action::SafeToSafe { from, to, amount, finish } => {
-                let (a, b) = (self.contract_at(&mut trust, *from).await?, self.contract_at(&mut trust, *to).await?);
-                if !crate::savings::known(a.0.id) || !crate::savings::known(b.0.id) { return Err(WalletError::NotAllowed("both ends have to be safes".into())); }
-                programs::safe_to_safe(&f()?, (&a.0, *from, &a.1), (&b.0, *to, &b.1), *amount, *finish)?
-            }
             Action::ProgramUpgrade { contract, change } => {
                 self.contract_at(&mut trust, *contract).await?;
                 programs::upgrade(*contract, *change)

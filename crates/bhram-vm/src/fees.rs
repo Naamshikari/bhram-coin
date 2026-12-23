@@ -17,6 +17,9 @@ pub const COST_PER_CODE_BYTE: u64 = 4;
 /// cells can come from few bytes.
 pub const COST_PER_CELL: u64 = 12;
 pub const COST_PER_NOTE: u64 = 3_000;
+/// Most work the `deposit` of a contract may be for a payment into it. The
+/// payer's program pays for this much, whoever the receiver is.
+pub const DOOR_COST: u64 = COST_PER_UNIT;
 pub const VERIFY_COST_PER_BYTE: u64 = 100;
 /// Price of a byte in the table. For contracts and map entries it is a
 /// deposit that comes back; for packages and assets, which stay for
