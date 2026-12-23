@@ -1,0 +1,15 @@
+[package]
+name = "bhram-votesim"
+description = "Network simulator for BHRAM's vote: many real vote engines on one simulated world, one seed per run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core" }
+bhram-vote = { path = "../bhram-vote", features = ["sim"] }
