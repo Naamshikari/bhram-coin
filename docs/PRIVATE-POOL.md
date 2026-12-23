@@ -13,6 +13,12 @@ Money goes into the pool in the open, moves inside it without anyone seeing send
 | who receives | hidden | hidden | public |
 | fee, time, that a pool transaction happened | public | public | public |
 
+**To a module (36)**: as an unshield, but the money goes to another module of the ledger, with up to 1,024 bytes that say what for and, behind the pool's proof, a proof of that module's own. Amount and purpose are public, the payer is hidden. If the module refuses, nothing has happened. Self-naming notes are armed this way (SELFNAME.md). It costs at least 0.02 BHRAM, for two proofs.
+
+**From a module**: `receive` makes a private note for a public owner and amount (`state::deposit_public`). No transaction shows it, so the pool keeps a list of those of the current block (`state::public_deposits`), and nodes add them to what they serve to wallets.
+
+Under the emergency lock kinds 33, 34 and 35 go on; 32 and 36 stop.
+
 Still visible: how much is in the pool, which past root a payment used (roughly when the wallet last synced), and the sending computer's network address unless the app routes it (Tor, stem, Nym). Taking out the amount that was just put in links the two for anyone who looks. Few users means a small crowd to hide in; no proof changes that.
 
 ## How it works

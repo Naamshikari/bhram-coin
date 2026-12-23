@@ -916,16 +916,15 @@ fn a_bond_leaves_under_the_lock_without_a_signature() {
 #[test]
 fn no_id_looks_like_money() {
     let mut w = World::new(22);
-    for first in 0..8u8 {
-        let mut id = [first; 32];
-        id[1] = 0;
-        w.deposit(id, who(first)).unwrap();
+    let id = |first: u8| {
+        let mut id = [0; 32];
+        (id[0], id[31]) = (first, 1);
+        id
+    };
+    for first in 0..8 {
+        w.deposit(id(first), who(first)).unwrap();
         w.audit();
     }
     w.pass(8 * 24 * HOUR);
-    assert!((1..8u8).all(|n| {
-        let mut id = [n; 32];
-        id[1] = 0;
-        w.place(&id).is_some()
-    }));
+    assert!((0..8).all(|n| w.place(&id(n)).is_some()));
 }

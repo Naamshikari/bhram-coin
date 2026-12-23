@@ -380,10 +380,11 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 
 **Context of a transaction.** Integers LE; a list is a u32 count then items; an option is one byte, 0 (nothing) or 1 and then the value.
 
-    unsigned(tx) = version (u16, now 2) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield)
+    unsigned(tx) = version (u16, now 2) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield, 36 to a module)
                    | body length (u32) | body | inputs | outputs | fee (u64) | valid_until (u64)
     body         = root | tree (u32) | nullifier 0 | nullifier 1 | commitment 0 | commitment 1
                    | sealed note 0 | sealed note 1 (1,169 bytes each) | deposit (u64)
+                   and for kind 36 also | module number (u8) | amount (u64) | data length (u32, at most 1,024) | data
     id           = tagged("tx", unsigned(tx))
     context      = tagged("pool-context", id)
 
@@ -398,13 +399,13 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 
     whole tx     = unsigned(tx) | list of signers | module proof
     signer       = keys | signature                          (layout: KEYS.md; not needed to check the pool's proof)
-    module proof = 0 (none) | 1 | proof length (u32, 1 to 212,992; the pool refuses more than 174,080, see 7.1) | proof bytes | 2 | tagged hash (32)      (first number: u8)
+    module proof = 0 (none) | 1 | proof length (u32, 1 to 385,024; the pool refuses more than 174,080, see 7.1) | proof bytes | 2 | tagged hash (32)      (first number: u8)
 
 Nothing follows the module proof. Where another number or byte than the ones above stands, or bytes are left over, the transaction does not decode.
 
-The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee. `shield.tx` is a complete example.
+The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee, and for kind 36 the amount as well. In kind 36 the raw proof is this proof's length (u32), this proof, and then whatever proof the paid module wants, which the pool does not read. `shield.tx` is a complete example.
 
-**Rules of the ledger**, in this order: a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
+**Rules of the ledger**, in this order: a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs; a payment to a module has an amount and a fee of at least 20,000); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
 **Rule of the tree.** A commitment enters the tree in two ways only:
 

@@ -1,6 +1,6 @@
 # Self-naming bonded note (research invention A)
 
-Crate `crates/bhram-selfname`. Test network, no value, no outside review. Not wired into the ledger or the private pool: `state::Host` stands for both. Status words as in OFFLINE.md: `Bonded` offline, `Settling`, `Final`.
+Crate `crates/bhram-selfname`. Test network, no value, no outside review. Ledger module 6, kinds 72 to 75, in every node's module list. **No device family is switched on, so today nobody can put up a bond**; section 10 says what is missing. Status words as in OFFLINE.md: `Bonded` offline, `Settling`, `Final`.
 
 **Only for devices with a hardware lock that no older disk brings back** (section 5). Everybody else uses the linkable bonded note of bhram-offline.
 
@@ -16,9 +16,9 @@ Values. `s` and every `x` are 256-bit strings read as 16 limbs of 16 bits. `x + 
 - `s` = bond secret, derived from the 24 words in its own domain. Knowing it spends nothing.
 - `B = H_bond(s || 0)` stands publicly on the bond account.
 
-Bond. One fixed size (1,200 BHRAM: 3 times the most that can be alive, 4 notes of 100). After 7 days the ledger puts `B` into the bond tree (depth 20). A place freed by a leaving bond is used again. Every root stays good until one hour after the next one; a leaving bond stays locked for that hour plus the whole life of a note.
+Bond (kind 72, signed by its owner, with the hardware's statement of section 5). One fixed size (1,200 BHRAM: 3 times the most that can be alive, 4 notes of 100). After 7 days the ledger puts `B` into the bond tree (depth 20). A place freed by a leaving bond is used again. Every root stays good until one hour after the next one; a leaving bond stays locked for that hour plus the whole life of a note.
 
-Arming (online, one transaction). `n = 77` pairs.
+Arming (online, one transaction, kind 36 of the private pool: "to a module"). It spends private notes and carries two proofs, the pool's and the note's. The pool's is made for the whole transaction with the record in it, the note's for the record, so neither can be used with another. `n = 77` pairs.
 1. Fresh random `x[i,0]` from the operating system, never from the words. `x[i,1] = x[i,0] + s`.
 2. `L[i,b] = H_leaf(x[i,b] || i || b)`, `h_{i+1} = H_{key=h_i}(L[i,0] || L[i,1])`, `R = h_n`.
 3. Slot tag `T = H_tag(s || epoch || j)`, `j < 2`, epoch = 6 h.
@@ -32,9 +32,13 @@ Tap (offline).
 3. The payee checks: the note is final on chain, its own sync is under 24 h old, age limit, `c` computed by itself, opening gives `R`, signature, no known flag fits, not accepted here before.
 4. One hop. The payee cannot open the note again.
 
-Claim (online). **Signed by the payee named in `req`, and paid only to it.** The first is paid after 6 h. A second valid one with another `c` gives `s`.
+Claim (online). Kind 75. **Signed by the payee named in `req`, who names the pool address that is paid.** The payee needs no other money: the fee, at most 0.1 BHRAM, comes out of the note. The first is paid after 6 h, by the ledger itself, straight into the pool; no second transaction. The payee's key is public with the claim, so a wallet makes a new key and a new pool address for every note. A second valid one with another `c` gives `s`.
 
 Payout after a copy. The penalty (2/3 of the bond) goes to insurance and burn at once. The rest waits until no more claims can come. The claim that proved the copy is paid first and in full; later ones share the rest, at most one note each. Nobody without the tap key can make a claim, also when `s` is public.
+
+Money. The module holds bonds and values in its own bucket and counts them again from its records at every epoch. It has no other way in than a bond's inputs and the pool, and no other way out than the pool, insurance, burn, the owner of a bond, and a claim's fee.
+
+Under the emergency lock (KEYS.md) nothing is armed or claimed. Notes run out and are refunded into the pool. Once the last can no longer be claimed, anybody may send a bond home, unsigned, to its owner's address, where the backup key spends it.
 
 ## 3. The four games
 1. **Double spend without naming.** Two payees each hold a payment of one note that checks, and no bond on record follows from their claims.
@@ -66,8 +70,18 @@ Three locks (`wallet.rs`), each with the reason why it holds written beside it:
 "Given up" costs nothing but time: the value returns after the claim deadline.
 
 - `s6_no_lock_opens_twice_on_random_histories` runs all three through copies, rollbacks, crashes between any two writes, parallel apps and fresh starts. It found two faults on 22 Dec, both repaired: a journal started anew answered for older notes, and a disk copied between two writes could open a note again.
-- **Not tested: real hardware.** The chips are models of what the makers' documents say. The code of the apps that calls TPM, Keystore and App Attest is not written.
-- **Not covered:** hardware that can itself be rolled back (a virtual machine's snapshot with an emulated TPM). Such a device must not get a bond; only attestation can tell, and `Host::hardware_bound` is not connected to it.
+- **Not tested: real hardware.** The chips are models of what the makers' documents say. The code of the apps that calls TPM, Keystore and App Attest is not written (section 10).
+- **Not covered:** hardware that can itself be rolled back (a virtual machine's snapshot with an emulated TPM). Such a device must not get a bond, and only the statement below can tell.
+
+The ledger takes a bond only with a statement of the device's own hardware about this chain, this owner, this bond and this epoch or the last (`hardware.rs`; parsers in `bhram-offline/src/attest`). It is about that moment. An owner who wants to cheat can still copy his notes: then the copy names him. The statement protects honest owners from their own old disks.
+
+| Lock | What must be shown | Checked against |
+|---|---|---|
+| `Guard` | `TPM2_NV_Certify` over a plain, lasting NV index of 32 bytes, signed by an attestation key whose certificate names an accepted maker. Virtual TPMs (`MSFT`, emulators) are not on the list | certificates of three real Windows computers; the WebAuthn standard's vector for the envelope; whole statements of swtpm under a root made for the test |
+| `OneUse` | key attestation with use limit 1 (tag 405) in the hardware's list, and all rules of the chip tier | the standard's vector and one published chain for the parser; made-up chains for the rules |
+| `Counted` | App Attest object of a new key | a real production object of another app |
+
+No public example of an NV statement from a real chip, or of a real Android key with tag 405, was found.
 
 ## 6. Metadata
 Expiry follows the time of arming, which is public. Fixed values and one bond size. The set a note hides in: bonds under the root it used. The first notes after a bond joins give it away, so a wallet waits a random time of up to a day. With few users the set is small and **the app must show its size.** Arming needs Tor or stem routing, and money from the pool in the same transaction, or its fee names the payer.
@@ -104,7 +118,31 @@ On the shared build server (2 processors, busy), release build. **No phone was m
 
 Rejected shapes (measured): 64 pairs at rate 1/32: 1,200 MB; at rate 1/8: 303 MB but 247 KB. Linking against a real attacker is not measured, only these distinguishers.
 
-**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The core allows it: 208 KiB for a module's proof, 232 KiB for a transaction.
+**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The arming transaction is about 360 KB; for it the core's limits went up to 376 KiB for a module's proof and 400 KiB for a transaction.
 
 ## 9. Compared
 See docs/OFFLINE-COMPARED.md. The principle (a second spend reveals the spender) is Chaum, Fiat and Naor, 1988. The alternative that proves at the tap instead of before it (section 9 of version 1, "split") was not built or measured here.
+
+## 10. For the engineers of the apps
+Nothing below exists yet. Each needs a review and a run on real devices before its family goes into a genesis file.
+
+**The device.** Implement one of three traits of `wallet.rs`; each says in its comment what the hardware must promise.
+
+| System | Trait | Calls | Evidence for the bond |
+|---|---|---|---|
+| Windows, Linux with a TPM | `Guard { head, advance }` | NV index of 32 bytes, name algorithm SHA-256, plain type, not ORDERLY, not CLEAR_STCLEAR; `NV_Read`, `NV_Write`. A plain index has no compare-and-write, so `advance` reads, compares and writes under a lock that all copies of the app on the machine share | `Evidence::Tpm`: AK certificate chain with its root, `TPMS_NV_PUBLIC`, `TPMS_ATTEST` and `TPMT_SIGNATURE` of `NV_Certify` (SHA-256) |
+| Android | `OneUseKeys { make, use_up }` | `setMaxUsageCount(1)`, only with `FEATURE_KEYSTORE_SINGLE_USE_KEY` | `Evidence::Android`: chain of one such key made for this |
+| iPhone | `CountingKey { count }` | App Attest assertion; the counter from its authenticator data | `Evidence::Apple`: the attestation object |
+
+The 32 bytes to be signed are `hardware::Subject::challenge()`. `Durable` is the app's file or database; a successful `put` must survive a power cut.
+
+**The wallet.**
+1. Bond: `Call::Bond`, amount `rules::bond_amount`. Wait 7 days, then a random time of up to a day.
+2. Arm: read the bond's place and path (`Rules::place`, or the records under `tree::node_key`), `Payer::arm`, then `Arming::from_pool` and `PoolWallet::forward`. The two proofs are made one after the other, so memory stays at that of one. `Fresh` holds what must be new each time; for `refund_owner` take the next account of `SpendingKey::from_mnemonic`.
+3. Tap: the payer sends the record and a `bhram_offline::ledger::Certificate` about `records::note_key`. The payee checks with `Payee`, and `KnownValidators` as its `Anchor`.
+4. Claim: `Call::Claim` without inputs, signed by the payee's one-time key. The money appears in the pool's list of payments as a public deposit; every pool wallet of that address finds it.
+5. Flags: `state::cuts_from`, or the records under `records::cut_key`. The secrets go into `Payee::flags`.
+
+**Where a node learns too much.** Asking a stranger's node for one bond's path just before arming tells it who arms. Use an own node, or load the whole tree. The path is not served by an API call of its own yet.
+
+**One verifier.** The pool's proof in an arming is checked by both of the pool's verifiers. The note's own proof has one (Plonky3). If that one is wrong, somebody could arm a note under no bond and copy it without being named; the harm is to those who take such notes offline, up to 100 BHRAM each. No coin can be made that way: the value of every note comes from the pool's bucket. A second verifier needs a specification of the arming circuit first, and somebody who has not seen this code.
