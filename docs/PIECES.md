@@ -311,8 +311,9 @@ derives its own from its own secret and sends the answers by itself, free of cha
 2. Time to cut and seal a full block on a small computer:
    `cargo run --release -p bhram-pieces --example measure` (section 2 has the PC's).
 3. Paid checking sleeps until the private pool names its statements and calls
-   the trace of `bhram-verify2`. Before that: a test that no single bit of a proof
-   is free (`no_bit_of_a_proof_is_free`), or a planted fault raises a false alarm.
+   the trace of `bhram-verify2`, which is built. Tested on 23 Dec for one proof: every
+   single bit of it changed, one at a time, and each was refused, so a planted fault
+   there raises no false alarm.
 4. An alarm stops nothing yet; that belongs to the module's stop rule (law kernel).
 5. `BodyProof` in bhram-core has no user left once this is merged; its removal
    changes the published test vectors.
