@@ -330,6 +330,11 @@ impl Shared {
         if self.ballots().is_paid(&hash).is_some() {
             return done(Taken::Final { height: None });
         }
+        // From a wallet. What comes from others still has to be passed on, for
+        // the vote to see both.
+        if quiet && self.ballots().rival(&tx) {
+            return done(Taken::Refused("another payment already spends these coins".into()));
+        }
         match self.check(&ledger, &tx) {
             Ok(()) => {}
             Err(LedgerError::UnknownNote(id)) => {

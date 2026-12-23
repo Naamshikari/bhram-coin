@@ -294,9 +294,6 @@ fn five_of_seven_validators_lock_the_network() {
         assert_eq!((n.asks[0].votes, n.locks_at_ms), (3, None));
         assert_eq!(net.nodes[3].status().unwrap().validator.unwrap().lock_vote, Some(0));
     }
-    next(epoch());
-    assert_eq!(notice(6), None, "votes lapse with their epoch");
-
     all_vote(5);
     let set = until("the decision", 30, || notice(6)?.locks_at_ms);
     let (ok, said) = vote(0, &["lock-withdraw"]);

@@ -145,6 +145,18 @@ impl Feed {
         }
     }
 
+    /// Final by votes, in no block yet.
+    pub fn paid(&self, tx: TxHash) {
+        let Some(mut i) = self.lock() else { return };
+        if let Some(own) = i.own.pop(&tx) {
+            i.push(EventKind::TxPaid {
+                tx: tx.to_string(),
+                took_ms: u64::try_from(own.since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
+            self.told(&i);
+        }
+    }
+
     /// A proposal whose signature is good.
     pub fn proposed(&self, v: &Vote, block: &Block) {
         let Some(mut i) = self.lock() else { return };

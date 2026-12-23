@@ -281,6 +281,11 @@ impl Inner {
                     self.step(&tx, Step { ms, what: What::Open }, news);
                 }
             }
+            // Final by votes: it is in no block yet, so the height is 0.
+            E::TxPaid { tx, took_ms } => {
+                let since = self.list(&tx).iter().find(|s| s.what == What::Signed).map(|s| ms.saturating_sub(s.ms));
+                self.step(&tx, Step { ms, what: What::Final { height: 0, took_ms: since.unwrap_or(took_ms), signers: Vec::new() } }, news);
+            }
             E::Proposed { height, round, proposer, block, txs } => {
                 self.at(height);
                 if height != self.height {

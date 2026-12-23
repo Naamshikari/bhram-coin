@@ -562,6 +562,9 @@ api! {
         TxHanded { tx: String, peers: u32, quiet: bool },
         /// Another peer brought it: it is out in the open.
         TxSeenBack { tx: String },
+        /// Enough members have voted for a payment handed in here: it is
+        /// final. A block or a record has it later.
+        TxPaid { tx: String, took_ms: u64 },
         /// A genuine proposal. `txs` lists own payments in it.
         Proposed { height: u64, round: u32, proposer: String, block: String, txs: Vec<String> },
         /// A genuine vote, once each. Votes that never came here are

@@ -171,6 +171,7 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
     let handed = handed.ok_or("the event feed does not show the payment leaving")?;
     let ended = seen.iter().any(|e| {
         matches!(e, EventKind::Final { txs, took_ms: Some(_), .. } if txs.contains(&handed))
+            || matches!(e, EventKind::TxPaid { tx, .. } if *tx == handed)
     });
     let votes = seen.iter().filter(|e| matches!(e, EventKind::Vote { .. })).count();
     let quorum = seen.iter().any(|e| matches!(e, EventKind::Quorum { .. }));

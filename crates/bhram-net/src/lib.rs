@@ -415,7 +415,7 @@ impl Network {
     }
     /// Send to every peer that does not have it yet.
     pub fn broadcast_tx(&self, tx: &[u8]) -> Result<usize, NetError> {
-        self.0.spread(Kind::Tx, tx, None)
+        self.0.spread(Kind::Tx, tx, None, false)
     }
     /// Send a payment that starts at this node: quietly first, if that
     /// is on, so that nobody can tell it came from here. True if it set
@@ -429,7 +429,7 @@ impl Network {
         Ok(self.0.walk(tx, None))
     }
     pub fn broadcast_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
-        self.0.spread(Kind::Consensus, msg, None)
+        self.0.spread(Kind::Consensus, msg, None, false)
     }
     /// To one peer only.
     pub fn send_consensus(&self, to: PeerId, msg: &[u8]) -> Result<(), NetError> {
@@ -445,11 +445,11 @@ impl Network {
     /// before. The caller decides how often.
     pub fn repeat_consensus(&self, msg: &[u8]) -> Result<usize, NetError> {
         self.0.forget(hash_of(Kind::Consensus, msg));
-        self.0.spread(Kind::Consensus, msg, None)
+        self.0.spread(Kind::Consensus, msg, None, false)
     }
     pub fn repeat_tx(&self, tx: &[u8]) -> Result<usize, NetError> {
         self.0.forget(hash_of(Kind::Tx, tx));
-        self.0.spread(Kind::Tx, tx, None)
+        self.0.spread(Kind::Tx, tx, None, false)
     }
     /// Pass on a message the node has checked.
     pub fn relay_tx(&self, m: &Message) {
@@ -458,13 +458,20 @@ impl Network {
             return;
         }
         self.0.brought(m);
-        let _ = self.0.spread(Kind::Tx, &m.bytes, Some((m.from, m.hash)));
+        let _ = self.0.spread(Kind::Tx, &m.bytes, Some((m.from, m.hash)), false);
     }
     pub fn relay_consensus(&self, m: &Message) {
         self.0.brought(m);
         let _ = self
             .0
-            .spread(Kind::Consensus, &m.bytes, Some((m.from, m.hash)));
+            .spread(Kind::Consensus, &m.bytes, Some((m.from, m.hash)), false);
+    }
+    /// The same to those that had it before too: a question that is asked
+    /// again, because an answer was lost.
+    pub fn relay_again(&self, m: &Message) {
+        let _ = self
+            .0
+            .spread(Kind::Consensus, &m.bytes, Some((m.from, m.hash)), true);
     }
 
     /// Ask one peer something. The answer is untrusted.
@@ -586,7 +593,7 @@ impl Shared {
     fn shout(&self, tx: Bytes) {
         let hash = hash_of(Kind::Tx, &tx);
         self.lock().stem.told(&hash);
-        let told = self.spread(Kind::Tx, &tx, None).unwrap_or(0);
+        let told = self.spread(Kind::Tx, &tx, None, false).unwrap_or(0);
         let cost = u32::try_from(tx.len().max(MIN_COST)).unwrap_or(u32::MAX);
         if let Ok(budget) = self.own_budget.clone().try_acquire_many_owned(cost) {
             let _ = self.txs.try_send(Message {
@@ -618,6 +625,7 @@ impl Shared {
         kind: Kind,
         bytes: &[u8],
         origin: Option<(PeerId, [u8; 32])>,
+        again: bool,
     ) -> Result<usize, NetError> {
         let hash = origin.map_or_else(|| hash_of(kind, bytes), |(_, h)| h);
         let frame = wire::frame(kind, bytes).ok_or(NetError::TooLarge)?;
@@ -625,7 +633,8 @@ impl Shared {
         s.seen.put(hash, ());
         let mut sent = 0usize;
         for p in s.peers.values_mut() {
-            if p.known.contains(&hash) {
+            let brought = origin.is_some_and(|(from, _)| from == p.link.peer());
+            if brought || (p.known.contains(&hash) && !again) {
                 continue;
             }
             let queue = match kind {
