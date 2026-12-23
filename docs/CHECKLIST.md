@@ -95,3 +95,5 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 - drand and the beacon slot are removed together with the lottery (owner: "remove the lottery at the root").
 - Open question to the owner: does a contract call that the network refuses still pay its small fee? (L9; proposal: yes)
 - The rewritten `lending` contract needs a second reader. The self-naming note needs a second verifier by another author.
+
+- [ ] Contracts `lending`, `clearing` and `vault` have too many paths for the z3 test (tests/prove skips them): prove their money rules in parts (each action by itself) or in Lean, before the installers.
