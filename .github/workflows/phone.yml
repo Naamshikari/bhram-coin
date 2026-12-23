@@ -72,8 +72,18 @@ jobs:
         working-directory: apps/phone/android
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          ./build-core.sh
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+          # Tor needs C libraries that this machine may fail to build. The rest
+          # of the app is worth a result then; it says that it has no Tor.
+          ./build-core.sh || { echo '::error::No Tor in this build'; BHRAM_PHONE_FEATURES= ./build-core.sh; }
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Lint
+        working-directory: apps/phone/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ok=0; ./gradlew --no-daemon :app:lintDebug || ok=$?
+          # The whole report, with the warnings, belongs into this log.
+          echo '== lint report'; cat app/build/reports/lint-results-debug.txt || true
+          exit $ok
       - name: On an emulator
         if: github.ref_name == 'build-phones' || inputs.emulator
         working-directory: apps/phone/android
@@ -88,7 +98,10 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
           adb="$ANDROID_HOME/platform-tools/adb"
           timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
-          ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          "$adb" logcat -c || true
+          ok=0; ./gradlew --no-daemon :app:connectedDebugAndroidTest || ok=$?
+          [ $ok = 0 ] || { echo '== phone log'; "$adb" logcat -d '*:E' | tail -n 200; }
+          exit $ok
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()
         with:
@@ -122,7 +135,7 @@ jobs:
           restore-keys: phone-ios-${{ env.RUST }}-
       - name: Core and project
         run: |
-          apps/phone/ios/make.sh
+          apps/phone/ios/make.sh || { echo '::error::No Tor in this build'; BHRAM_PHONE_FEATURES= apps/phone/ios/make.sh; }
           CARGO_TARGET_DIR="$PWD/apps/phone/core/target" cargo build --locked --manifest-path apps/web/devnet/Cargo.toml
       - name: Tests in the simulator
         working-directory: apps/phone/ios
@@ -130,14 +143,20 @@ jobs:
           source ../devnet.sh ../core/target/debug/bhram-web-devnet
           id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")][-1])')"
           TEST_RUNNER_BHRAM_DEVNET_URL="$BHRAM_DEVNET_URL" TEST_RUNNER_BHRAM_GENESIS="$BHRAM_GENESIS" \
-            xcodebuild test -project BHRAM.xcodeproj -scheme BHRAM -destination "id=$id" -derivedDataPath DerivedData -resultBundlePath Tests.xcresult
+            xcodebuild test -project BHRAM.xcodeproj -scheme BHRAM -destination "id=$id" -derivedDataPath DerivedData -resultBundlePath Tests.xcresult > xcode.log 2>&1 && ok=0 || ok=$?
+          # Every fault once and together, not lost between the build's lines.
+          echo '== errors'; grep -E "error:|Fatal error|failed:|FAILED|\*\* " xcode.log | sort -u | head -n 300 || true
+          echo '== warnings'; grep -E "warning:" xcode.log | sort -u | head -n 100 || true
+          [ $ok = 0 ] || { echo '== end of the log'; tail -n 80 xcode.log; xcrun xcresulttool get test-results summary --path Tests.xcresult || true; }
+          exit $ok
       - name: For a real iPhone, unsigned
         if: ${{ !cancelled() }}
         working-directory: apps/phone/ios
         run: |
+          set -o pipefail
           # Without a network of its own the app is a test build.
           c=Release; python3 -c 'import json,sys; sys.exit(not json.load(open("../network.json"))["genesis"])' || c=Debug
-          xcodebuild build -project BHRAM.xcodeproj -scheme BHRAM -configuration $c -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
+          xcodebuild build -project BHRAM.xcodeproj -scheme BHRAM -configuration $c -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO > device.log 2>&1 || { grep -E "error:" device.log | sort -u | head -n 300; tail -n 60 device.log; exit 1; }
           # Unsigned: a tool that signs with the owner's Apple ID puts it on
           # his iPhone. See apps/phone/BUILD.md.
           rm -rf Payload && mkdir Payload && cp -R "DerivedData/Build/Products/$c-iphoneos/BHRAM.app" Payload/

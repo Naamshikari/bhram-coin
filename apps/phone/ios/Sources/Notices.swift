@@ -26,8 +26,8 @@ final class Notices: @unchecked Sendable {
     var on: Bool { store.bool(forKey: "notices") }
     private var direct: Bool { store.string(forKey: "onion") == nil }
 
-    /// Once, before the app has finished starting.
-    func register() { BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.task, using: .global()) { [self] t in plan(); let w = DispatchWorkItem { self.look(); t.setTaskCompleted(success: true) }; t.expirationHandler = { t.setTaskCompleted(success: false) }; DispatchQueue.global().async(execute: w) } }
+    /// iOS woke the app for this.
+    func wake() async { plan(); await Task.detached { self.look() }.value }
     /// Through Tor there is no look from the background: connecting takes
     /// longer than iOS gives, and the open way must not be used.
     func plan() {

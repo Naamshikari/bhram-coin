@@ -16,7 +16,7 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   export "CARGO_TARGET_${v}_LINKER=$bin/$t$api-clang" "CC_$w=$bin/$t$api-clang" "AR_$w=$bin/llvm-ar"
   # 16 KB pages: required on newer phones.
   export "CARGO_TARGET_${v}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
-  cargo build --locked --release --lib --target "$t"
+  cargo build --locked --release --lib --features "${BHRAM_PHONE_FEATURES-tor}" --target "$t"
   mkdir -p "../android/app/src/main/jniLibs/$abi"
   cp "$target/$t/release/libbhram_phone.so" "../android/app/src/main/jniLibs/$abi/"
 done

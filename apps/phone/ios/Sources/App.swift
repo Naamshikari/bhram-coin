@@ -25,6 +25,7 @@ struct Network: Decodable {
                 .onReceive(home.model.$shown.map { $0.gate == .open }.removeDuplicates()) { open in if open { home.ear.start() } else { home.ear.stop() } }
                 .onOpenURL { home.link = $0.absoluteString }
         }
+        .backgroundTask(.appRefresh(Notices.task)) { await home.notices.wake() }
     }
 }
 
@@ -47,7 +48,7 @@ final class Home: ObservableObject {
         model.after = { [notices] in notices.keep($0) }
         model.chip = ChipKey.existing(); model.idle = Double(lockAfter) * 60
         model.start(UserDefaults.standard.string(forKey: "node") ?? Network.own.nodes.first, onion.map { (Home.torDir, $0) })
-        notices.register(); notices.plan()
+        notices.plan()
     }
     /// Minutes without a touch before the wallet locks itself.
     var lockAfter: Int { get { let m = UserDefaults.standard.integer(forKey: "lock"); return m > 0 ? m : 5 } set { UserDefaults.standard.set(newValue, forKey: "lock"); model.idle = Double(newValue) * 60 } }

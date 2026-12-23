@@ -42,7 +42,7 @@ android {
         }
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-    lint { abortOnError = true; warningsAsErrors = false; checkDependencies = false }
+    lint { abortOnError = true; warningsAsErrors = false; checkDependencies = false; textReport = true }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 

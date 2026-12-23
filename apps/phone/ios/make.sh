@@ -16,7 +16,7 @@ out="$PWD/../ios/Generated"
 rm -rf "$out"; mkdir -p "$out/headers"
 targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 rustup target add $targets
-for t in $targets; do cargo build --locked --release --lib --target "$t"; done
+for t in $targets; do cargo build --locked --release --lib --features "${BHRAM_PHONE_FEATURES-tor}" --target "$t"; done
 
 # The bindings are written from a library of this computer.
 cargo build --locked --features bindgen
