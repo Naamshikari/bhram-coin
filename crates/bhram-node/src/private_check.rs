@@ -3,7 +3,6 @@
 //! it without proof.
 use crate::bonding::{submit_and_wait, Wallet};
 use crate::client::Client;
-use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, Block, Commit, Decode, Encode, GenesisHash, KeyPair, Mnemonic, Tx,
     TxOut,
@@ -63,7 +62,7 @@ impl Secret {
                     break;
                 }
             }
-            if w.agrees(&record(c)?) {
+            if w.settle(&record(c)?) {
                 self.wallet = w;
                 return Ok(());
             }
@@ -144,12 +143,8 @@ pub fn enter(c: &Client, from: &KeyPair, by: &Secret, to: &Secret, micro: u64) -
 
 fn terms(c: &Client) -> Res<Terms> {
     let s: Status = c.get("/v1/status").map_err(text)?;
-    Ok(Terms {
-        network: GenesisHash::from_str(&s.genesis).map_err(text)?,
-        fee: amount(FEE.max(MIN_FEE_MICRO))?,
-        // Making the proof takes seconds, on a slow computer a minute.
-        valid_until: s.block_time_ms.saturating_add(60 * 60 * 1_000),
-    })
+    let network = GenesisHash::from_str(&s.genesis).map_err(text)?;
+    Ok(Terms::at(network, amount(FEE)?, s.block_time_ms))
 }
 fn send(c: &Client, tx: &Tx) -> Res {
     let s = submit_and_wait(c, &tx.to_bytes(), Duration::from_secs(180))?;

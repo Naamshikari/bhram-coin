@@ -6,6 +6,7 @@ use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
 use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
+use crate::state::END_MS;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs
@@ -179,6 +180,10 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
     rule(
         FEE_STEPS.contains(&tx.fee.micro()),
         "a private payment costs 0.01, 0.04, 0.16 or 0.64 BHRAM",
+    )?;
+    rule(
+        tx.valid_until_ms != 0 && tx.valid_until_ms % END_MS == 0,
+        "a private payment ends at a full hour",
     )?;
     let moves = match *kind {
         SHIELD => {
