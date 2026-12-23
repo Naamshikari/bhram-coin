@@ -1,0 +1,23 @@
+with the factor of rows (Lemma 2, first half)
+  Pool: weakest round 132.10 bits (Pool test 1 (n 62464, k 3240, a 32852, t 122, g 19)), all rounds together 130.75
+  Seal: weakest round 132.19 bits (Seal test 0 (n 483328, k 25664, a 254496, t 118, g 23)), all rounds together 130.78
+  Big: weakest round 132.43 bits (Big test 0 (n 489472, k 217088, a 353280, t 239, g 20)), all rounds together 131.10
+  Mid: weakest round 132.44 bits (Mid test 1 (n 17280, k 1536, a 9408, t 135, g 14)), all rounds together 131.18
+without it (Jo; DKT Lemma 7.6)
+  Pool: weakest round 132.10 bits (Pool test 1 (n 62464, k 3240, a 32852, t 122, g 19)), all rounds together 130.75
+  Seal: weakest round 132.19 bits (Seal test 0 (n 483328, k 25664, a 254496, t 118, g 23)), all rounds together 130.78
+  Big: weakest round 132.43 bits (Big test 0 (n 489472, k 217088, a 353280, t 239, g 20)), all rounds together 131.10
+  Mid: weakest round 132.44 bits (Mid test 1 (n 17280, k 1536, a 9408, t 135, g 14)), all rounds together 131.18
+tests:
+  Pool test 0 (n 296960, k 51840, a 174400, t 145, g 21): 132.34
+  Pool test 1 (n 62464, k 3240, a 32852, t 122, g 19): 132.10
+  Pool test 2 (n 4192, k 405, a 2299, t 131, g 19): 132.61
+  Seal test 0 (n 483328, k 25664, a 254496, t 118, g 23): 132.19
+  Seal test 1 (n 60928, k 3208, a 32068, t 119, g 22): 132.20
+  Seal test 2 (n 4160, k 401, a 2281, t 130, g 20): 132.78
+  Big test 0 (n 489472, k 217088, a 353280, t 239, g 20): 132.43
+  Big test 1 (n 67072, k 6784, a 36928, t 131, g 20): 132.80
+  Big test 2 (n 4224, k 424, a 2324, t 132, g 19): 132.87
+  Mid test 0 (n 151552, k 24576, a 88064, t 148, g 17): 132.91
+  Mid test 1 (n 17280, k 1536, a 9408, t 135, g 14): 132.44
+  Mid test 2 (n 2416, k 384, a 1400, t 151, g 14): 133.02
