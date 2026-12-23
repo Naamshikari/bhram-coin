@@ -551,7 +551,7 @@ async fn silent_callers_do_not_keep_others_out_for_long() {
 }
 
 #[tokio::test]
-async fn a_slow_reader_does_not_hold_a_connection_for_ever() {
+async fn a_connection_ends_even_if_it_is_always_busy() {
     let at = start(hurried(8)).await;
     // Asks on and on, each time before the head runs out of time.
     let mut s = TcpStream::connect(at).await.unwrap();

@@ -804,6 +804,8 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "bhram-core",
+ "hyper",
+ "hyper-util",
  "lru 0.16.4",
  "serde",
  "serde_json",
@@ -5850,6 +5852,7 @@ dependencies = [
  "http-body-util",
  "percent-encoding",
  "pin-project-lite",
+ "tokio",
  "tower-layer",
  "tower-service",
 ]

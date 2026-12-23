@@ -576,3 +576,55 @@ noting the `main` `check` fast path (merge `harden`'s `same_as_run`).
   from models, as NETWORK.md and CONSENSUS.md already say.
 - No claim of "unhackable/first/fastest" is made. This is one read, in one
   round, by one hostile reviewer.
+
+---
+
+## State of the fixes (branch `netfix`)
+
+| # | What was done | Test |
+|---|---|---|
+| N-1 | Only the furthest `Here` of each validator stays in the vote log (`Wal::compact`, done in batches). The log stops before the last quarter of the disk reserve; the node then waits for space instead of giving up. | `a_long_stop_does_not_fill_the_disk`, `a_compacted_log_reads_back_and_goes_on`, `a_full_disk_stops_the_vote_log_before_the_last_byte` |
+| N-2 | A validator whose answer counts already is not checked again. | none of its own: the engine does not count checks |
+| N-3 | `rpc/gate.rs`: 256 connections in all, 32 from one address (not for this computer itself: visitors through Tor all come from there), 10 s for the head of a request and for idling, 20 s without progress in a body, 5 minutes for a whole connection. | `who_does_not_finish_a_request_is_cut_off`, `silent_callers_do_not_keep_others_out_for_long`, `a_connection_ends_even_if_it_is_always_busy`, `places_of_one_address_are_counted_and_given_back` |
+| N-4 | **Open, not removed.** The owner approved drand (docs/LEDGER.md), and docs/CHECKLIST.md row 6 lists it as work still to do. The code is unfinished, not left over. Removing it is his decision. | |
+| N-5 | The limit of the allowance is written beside the code (`Ctx::over_limit`). | |
+| N-6 | A `Handler` answers `Reply`, `Nothing` (costs the asker nothing) or `Nonsense`. | `questions_that_make_no_sense_cost_score_and_big_ones_are_refused` |
+| N-7 | Comes with `harden`. | |
+
+## What the new engine must keep (branch `votenode`, for its author and the node)
+
+Each is a requirement to test in the new engine, not a promise that the old
+one meets it.
+
+1. Everything that led to a signature is on disk before the signature leaves.
+   A log that is missing or damaged on a chain with blocks counts as an old
+   backup.
+2. What is logged for one height is bounded by the number of members, not by
+   time or rounds: keep the furthest statement of each, drop the ones before.
+3. A log that cannot be written for lack of space stops voting, not the node;
+   voting goes on by itself when there is space. Any other write error stops.
+4. After a start, sign nothing new until it is certain that nothing signed
+   before can contradict it, also when many start together, and also for a
+   member that joins a running network. Questions carry a secret nobody could
+   know before.
+5. Never one key for two different votes of a step: a last guard right before
+   the key, independent of the voting rules.
+6. Work before trust: cheap checks, then what is known already, then weight,
+   then signatures. Checking stops as soon as enough is proved.
+7. Every list kept for a peer or member has a limit, and one sender cannot
+   use up the room of another.
+8. Rounds that others claim to stand in are followed at a bounded speed.
+9. Nothing is passed on or acted on because a part of it is genuine: a bundle
+   counts as a whole, and what it is for is checked with it.
+10. A kept verdict about a block is used only for the very same bytes
+    (`same_as_run` on `harden`).
+11. No single message, whoever sent it, may end the program or stop voting for
+    good. Only proof of two final blocks, or a final block that does not apply
+    here, may; both need a test that nothing weaker gets there.
+12. Final blocks from peers are taken as a run: contiguous, one member set, a
+    certificate for the last, all or none.
+13. A stop by disk, clock or missing members is shown to the owner with its
+    reason (`Health`).
+
+Keep the simulator's scenarios (old backups, power cuts, twins, partitions)
+and run them against the new engine before the old one goes.
