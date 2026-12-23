@@ -9,7 +9,7 @@ let redraw: (() => void) | null = null, leave: (() => void)[] = [];
 /** Refreshes the visible numbers, never a form. */
 export function onRefresh(draw: () => void): void { redraw = draw; draw(); }
 export const refreshed = (): void => redraw?.();
-/** Runs when the screen is left: a clock, a picture that listens. */
+/** Runs when the screen is left: a clock, a picture that listens. Call it after `page` or `screen`. */
 export function onLeave(stop: () => void): void { leave.push(stop); }
 
 /** Show a screen and move the reader to its heading. */

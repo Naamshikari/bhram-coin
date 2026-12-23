@@ -36,10 +36,14 @@ export type Template =
   | { template: "multi_key"; needed: number; members: string[] }
   | { template: "allowance"; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms?: number; payees?: string[] };
 export type Unlock = { by: "key" } | { by: "claim"; preimage: string } | { by: "refund" } | { by: "draw"; amount: Micro };
+/** All of them: a backup file from the desktop app brings its bonds, offline and island payments
+ * into this list. This page prepares only what a browser can do. */
 export type Action =
   | { do: "send"; to: string; amount: Micro; note?: string }
   | { do: "stake"; amount: Micro }
   | { do: "unstake"; position: Id }
+  | { do: "bond"; amount: Micro }
+  | { do: "unbond"; amount: Micro; position?: Id }
   | { do: "withdraw"; position: Id }
   | { do: "faucet"; amount: Micro }
   | { do: "lock_up"; template: Template; amount: Micro; note?: string }
@@ -49,6 +53,20 @@ export type Action =
   | { do: "private_send"; to: string; amount: Micro; note?: string }
   | { do: "private_out"; amount: Micro; to?: string }
   | { do: "private_combine" }
+  | { do: "offline_deposit"; amount: Micro }
+  | { do: "offline_withdraw"; amount: Micro }
+  | { do: "offline_register"; evidence?: string }
+  | { do: "offline_make"; amount: Micro }
+  | { do: "offline_claim"; note: Id }
+  /** Seven keeper keys. `cap`: at most three bonds. */
+  | { do: "island_open"; keepers: string[]; bond: Micro; cap: Micro; fee_ppm?: number }
+  | { do: "island_join"; island: Id; seat: number; approvals?: string[] }
+  | { do: "island_leave"; keeper: string }
+  | { do: "island_collect"; keeper: string }
+  /** `fallback`: five times the value as bond until the note is settled. */
+  | { do: "island_lock"; island: Id; amount: Micro; fallback?: boolean; minutes: number }
+  | { do: "island_claim"; sale: Id }
+  | { do: "island_report"; sale: Id }
   /** package: hex. It can never be removed. */
   | { do: "program_publish"; package: string }
   /** values: one text for each parameter, such as "10.0 BHRAM", "@bhr1...", "5". budget: BHRAM it may touch, the rest comes back. */

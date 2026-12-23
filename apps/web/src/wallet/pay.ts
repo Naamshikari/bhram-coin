@@ -5,6 +5,7 @@ import { amount, count, short, when, type Micro } from "../lib/format.ts";
 import { call } from "./client.ts";
 import type { Action, AssetChange, CallPreview, Id, Payment, Preview, TxFact } from "./engine.ts";
 import { seal } from "./engrave.ts";
+import { handOver } from "./joint.ts";
 import { live } from "./live.ts";
 import { passage } from "./passage.ts";
 import { app, now, words } from "./state.ts";
@@ -19,7 +20,7 @@ const KIND: Record<string, [string, string]> = {
   program_published: ["Contract published", "Contract published"], program_called: ["Contract used", "Contract used"], program_changed: ["Contract changed", "Contract changed"], asset_sent: ["Asset sent", "Asset received"], island_locked: ["Locked for an island", "Locked for an island"], island_claimed: ["From an island", "From an island"],
 };
 const DONE: Partial<Record<Action["do"], string>> = { lock_up: "Set aside", release: "From a lock", combine: "Notes combined", cancel: "Cancelled a payment", private_in: "Made private", private_send: "Sent privately", private_out: "Made public", private_combine: "Private notes combined", cancel_recovery: "Recovery stopped", collect: "Brought here", recover: "Recovery started", program_publish: "Contract published", program_start: "Contract started", program_call: "Contract used", program_upgrade: "Contract changed", asset_send: "Asset sent" };
-const DOING: Record<Action["do"], string> = { send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Coins from the network", lock_up: "Setting coins aside", release: "Taking from a lock", private_in: "Making private", private_send: "Sending privately", private_out: "Making public", private_combine: "Combining private notes", combine: "Combining notes", cancel_recovery: "Stopping the recovery", collect: "Bringing coins here", recover: "Starting a recovery", cancel: "Cancelling", program_publish: "Publishing a contract", program_start: "Starting a contract", program_call: "Using a contract", program_upgrade: "Changing a contract", asset_send: "Sending an asset" };
+const DOING: Record<Action["do"], string> = { bond: "Posting a bond", unbond: "Ending a bond", offline_deposit: "Setting coins aside for offline", offline_withdraw: "Taking an offline deposit back", offline_register: "Registering an offline device", offline_make: "Making an offline note", offline_claim: "Claiming an offline note", island_open: "Opening an island", island_join: "Joining an island", island_leave: "Leaving an island", island_collect: "Collecting from an island", island_lock: "Locking for an island", island_claim: "Claiming an island payment", island_report: "Reporting a copied note", send: "Sending", stake: "Staking", unstake: "Unstaking", withdraw: "Taking back", faucet: "Coins from the network", lock_up: "Setting coins aside", release: "Taking from a lock", private_in: "Making private", private_send: "Sending privately", private_out: "Making public", private_combine: "Combining private notes", combine: "Combining notes", cancel_recovery: "Stopping the recovery", collect: "Bringing coins here", recover: "Starting a recovery", cancel: "Cancelling", program_publish: "Publishing a contract", program_start: "Starting a contract", program_call: "Using a contract", program_upgrade: "Changing a contract", asset_send: "Sending an asset" };
 const sends = (a: Action | undefined): a is Extract<Action, { do: "send" | "private_send" | "asset_send" }> => a?.do === "send" || a?.do === "private_send" || a?.do === "asset_send";
 
 /** What an entry did to this wallet. `sent` in the core counts change that came straight back, so only the difference says something. */
@@ -59,9 +60,9 @@ export function detail(id: string): void {
   const e = fact ? effect(fact) : null, sum = a && "amount" in a ? a.amount : e?.sum ?? null, inward = e !== null && !e.out && !a;
   const old = fact !== undefined && !live.known(id) ? fact.height : null, me = now.info?.address ?? "";
   const way = far && sum && sum !== "0" && !own?.joint?.waits ? passage(id, sum, inward ? far : me, inward ? me : far, old) : null;
-  if (way) onLeave(way.stop);
   now.route = "history";
   page("history", "", "", back(() => app.go("history")), h("h1", null, title), box, way ? h("section", { class: "way-box", "aria-label": "Where the payment is" }, way.el) : null, h("div", { class: "facts-box" }), acts.el);
+  if (way) onLeave(way.stop);
   document.querySelector(".part > .head")?.remove();
   const facts = document.querySelector<HTMLElement>(".facts-box")!;
   onRefresh(() => {
@@ -72,13 +73,13 @@ export function detail(id: string): void {
     way?.set(state);
     put(facts, pairs(["Amount", value === null ? null : amount(value)], ["Fee", amount(f?.fee ?? p?.fee ?? null)], [r && !r.out ? "From" : "To", to ? short(to) : null], ["Block", f ? count(f.height) : null], ["Time", f ? new Date(f.time_ms).toLocaleString() : p ? new Date(p.created_ms).toLocaleString() : null], ["Payment number", h("code", null, id)]),
       h("div", { class: "acts after" },
-        p?.joint?.waits ? press("Show it for the other wallet", "btn", async () => (await import("./joint.ts")).handOver(id), acts) : null,
+        p?.joint?.waits ? press("Show it for the other wallet", "btn", () => handOver(id), acts) : null,
         state === "pending" && p?.action.do !== "cancel" ? press("Cancel this payment", "btn line", () => review({ do: "cancel", payment: id }), acts) : null,
         state === "pending" && !p?.joint?.waits ? press("Send it again now", "quiet", async () => { await call("resend", true); await app.refresh(); }, acts) : null));
   });
 }
 
-const TITLE: Record<Action["do"], [string, string]> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], faucet: ["Coins from the network", "Get them"], lock_up: ["Check the lock", "Set them aside"], release: ["Take the coins", "Take them"], private_in: ["Make coins private", "Make private"], private_send: ["Check and send privately", "Send privately"], private_out: ["Make coins public", "Make public"], private_combine: ["Combine private notes", "Combine now"], cancel_recovery: ["Stop the recovery", "Stop it now"], collect: ["Bring the coins here", "Bring them here"], recover: ["Take the wallet over", "Start the recovery"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"], program_publish: ["Publish a contract", "Publish it"], program_start: ["Start a contract", "Start it"], program_call: ["Use a contract", "Confirm"], program_upgrade: ["Change a contract", "Confirm"], asset_send: ["Send an asset", "Send now"] };
+const TITLE: Partial<Record<Action["do"], [string, string]>> = { send: ["Check and send", "Send now"], stake: ["Check and stake", "Stake now"], unstake: ["Check and unstake", "Unstake now"], withdraw: ["Take back", "Take back"], faucet: ["Coins from the network", "Get them"], lock_up: ["Check the lock", "Set them aside"], release: ["Take the coins", "Take them"], private_in: ["Make coins private", "Make private"], private_send: ["Check and send privately", "Send privately"], private_out: ["Make coins public", "Make public"], private_combine: ["Combine private notes", "Combine now"], cancel_recovery: ["Stop the recovery", "Stop it now"], collect: ["Bring the coins here", "Bring them here"], recover: ["Take the wallet over", "Start the recovery"], combine: ["Combine notes", "Combine now"], cancel: ["Cancel a payment", "Cancel it"], program_publish: ["Publish a contract", "Publish it"], program_start: ["Start a contract", "Start it"], program_call: ["Use a contract", "Confirm"], program_upgrade: ["Change a contract", "Confirm"], asset_send: ["Send an asset", "Send now"] };
 const PERIOD: [number, string][] = [[3_600_000, "an hour"], [86_400_000, "a day"], [604_800_000, "a week"], [2_592_000_000, "every 30 days"]];
 export const every = (ms: number): string => PERIOD.find(([n]) => n === ms)?.[1] ?? `every ${count(Math.round(ms / 60_000))} minutes`;
 
@@ -123,7 +124,7 @@ export async function review(action: Action, o: Review = {}): Promise<void> {
   let p: Preview;
   try { p = o.ready ?? await call("prepare", action); } catch (e) { if (action.do === "cancel" || action.do === "cancel_recovery") { narrow(back(() => app.go("home")), h("h1", null, "Not possible"), lede(words(e))); return; } throw e; }
   const whom = sends(action) ? action.to : action.do === "lock_up" && "to" in action.template ? action.template.to : null;
-  const [title, verb] = TITLE[action.do], self = action.do === "send" && action.to === now.info?.address, about = o.note ?? meaning(action), private_ = action.do.startsWith("private_") && action.do !== "private_in";
+  const [title, verb] = TITLE[action.do] ?? ["Check", "Confirm"], self = action.do === "send" && action.to === now.info?.address, about = o.note ?? meaning(action), private_ = action.do.startsWith("private_") && action.do !== "private_in";
   page(o.part ?? (action.do.startsWith("private_") ? "private" : now.route === "more" ? "home" : now.route), o.title ?? title, "", h("div", { class: "narrow after stack" },
     about ? lede(about) : null,
     whom !== null ? h("div", { class: "payee" }, h("div", null, h("p", { class: "label" }, "To"), addr(whom), h("p", { class: "hint" }, "Compare the first and last letters with what you were given. The seal belongs to this address alone; one wrong letter draws another.")), h("div", { class: "payee-seal" }, seal(whom))) : null,

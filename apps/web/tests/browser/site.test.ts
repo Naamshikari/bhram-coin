@@ -130,8 +130,8 @@ test("the fold: there without JavaScript, moves with the keyboard", async () => 
 
 test("every control has a name and can be reached with the keyboard", async () => {
   const s = await wallet();
-  for (const tab of ["Send", "Receive", "Staking", "More"]) {
-    await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: tab }).click();
+  for (const tab of ["Send", "Receive", "Ledger", "Shielded", "Offline", "Zones", "Limits", "Vault", "Contracts", "Staking", "Nodes", "Settings"]) {
+    await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: tab, exact: true }).click();
     const nameless = await s.page.evaluate(() => [...document.querySelectorAll("input,textarea,button,a[href]")].filter((e) => {
       const l = (e as HTMLInputElement).labels; return !(e.textContent?.trim() || e.getAttribute("aria-label") || (l && l.length));
     }).map((e) => e.outerHTML.slice(0, 120)));
@@ -222,7 +222,7 @@ test("after a first visit the wallet comes from the checked copy, and an older c
 
 test("a payment whose answer is lost is pending, is repeated unchanged, and happens once", async () => {
   const s = await wallet({ width: 390 });
-  await button(s.page, "Get coins").click();
+  await button(s.page, "Get first coins").click();
   await s.page.locator(".total", { hasText: "100" }).waitFor();
   const before = site.node.posts.length, to = mockAddress("person-3");
   await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Send" }).click();
@@ -245,7 +245,7 @@ test("a payment whose answer is lost is pending, is repeated unchanged, and happ
 
 test("limit and shielded screens: the review says what is public and what can be undone", async () => {
   const s = await wallet({ width: 360 }), more = async (n: RegExp): Promise<void> => { await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await s.page.getByRole("button", { name: n }).click(); };
-  await button(s.page, "Get coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
+  await button(s.page, "Get first coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
   await more(/^Limits/);
   await s.page.getByLabel("Who may spend").fill(mockAddress("agent")); await s.page.getByLabel("Coins to set aside").fill("20"); await s.page.getByLabel("At most").fill("x");
   await button(s.page, "Review limit").click(); await s.page.getByText("Not a valid amount").waitFor(); assert.equal(await s.page.getByLabel("At most").getAttribute("aria-invalid"), "true");
@@ -255,10 +255,65 @@ test("limit and shielded screens: the review says what is public and what can be
   await more(/^Shielded/); await s.page.getByLabel("Amount to move").fill("30"); await button(s.page, "Make private").click();
   await s.page.getByText("Everyone can see that you move this amount in").waitFor();
   assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await more(/^Recovery/); await s.page.getByText("No recovery is running.").waitFor(); await s.page.getByLabel("The 24 words of the other wallet").fill("a b c"); await button(s.page, "Review").click(); await s.page.getByText("the demo has no recovery").waitFor();
-  await more(/^Contracts/); await s.page.getByLabel("Contract", { exact: true }).waitFor();
+  await more(/^Settings/); await s.page.getByRole("button", { name: /^Recovery/ }).click(); await s.page.getByText("No recovery is running.").waitFor(); await s.page.getByLabel("The 24 words of the other wallet").fill("a b c"); await button(s.page, "Review").click(); await s.page.getByText("the demo has no recovery").waitFor();
+  await more(/^Contracts/); await button(s.page, "Write a contract").click(); await s.page.getByLabel("Contract", { exact: true }).waitFor();
   assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(s.errors, []); await s.ctx.close();
+});
+
+/** Pays 7 to somebody and stays on the page of that payment. */
+async function pay(s: Seen, to: string): Promise<void> {
+  await button(s.page, "Get first coins").click(); await s.page.locator(".total", { hasText: "100" }).waitFor();
+  await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Send" }).click();
+  await s.page.getByLabel("To").fill(to); await s.page.getByLabel("Amount").fill("7"); await button(s.page, "Review payment").click(); await button(s.page, "Send now").click();
+}
+
+test("the way of a payment is drawn from what the node really tells, and says what a public node leaves out", async () => {
+  for (const local of [true, false]) {
+    site.node.local = local; site.node.events = [];
+    try {
+      const s = await wallet({ width: local ? 1280 : 360 });
+      await pay(s, mockAddress("person-3"));
+      const took = s.page.locator(".took", { hasText: local ? /^Final [\d.]+ seconds after you signed$/ : /does not tell the steps between/ });
+      await took.waitFor({ timeout: 20_000 });
+      assert.match(await s.page.locator(".passage-words p").nth(1).innerText(), /^6 of 6 signed, more than two thirds of the vote$/);
+      assert.equal(await s.page.locator(".half.on").count(), 12, "every validator that signed is lit, both halves");
+      assert.equal(await s.page.locator(".peer").count(), local ? 5 : 0, "other computers are drawn only when the node names their number");
+      assert.equal(await s.page.locator(".axis .vote").count(), local ? 12 : 0, "a vote has a time only when the node saw it");
+      assert.ok(await s.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(s.errors, []); assert.deepEqual(s.outside, []); await s.ctx.close();
+    } finally { site.node.local = false; }
+  }
+});
+
+test("the wallet page itself has no way to any node or other site; only its worker asks the chosen one", async () => {
+  const s = await open("/wallet/", { node: true }), blocked = await s.page.evaluate(async (urls) => { const out: string[] = []; for (const u of urls) try { await fetch(u); } catch { out.push(u); } return out; }, [`${site.nodeUrl}/v1/status`, "https://evil.example/"]);
+  assert.equal(blocked.length, 2);
+  // Inside the worker every other way out is gone once the wallet program stands.
+  await button(s.page, "Create a wallet").waitFor();
+  const w = s.page.workers()[0]!, left = await w.evaluate(async () => ({ fetch: await Promise.resolve().then(() => fetch("/version.json")).then(() => true, () => false), others: ["XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "Worker"].filter((n) => (self as unknown as Record<string, unknown>)[n] !== undefined) }));
+  assert.deepEqual(left, { fetch: false, others: [] });
+  await s.ctx.close();
+});
+
+test("a node that lets this site read but not pay is named as such before anything is signed", async () => {
+  site.node.closed = true;
+  try {
+    const s = await wallet();
+    await s.page.getByText("Your node lets this website read, but not pay.").waitFor();
+    await s.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Nodes" }).click(); await s.page.locator(".pairs div", { hasText: "Takes payments from this site" }).filter({ hasText: "No" }).waitFor();
+    await s.ctx.close();
+  } finally { site.node.closed = false; }
+});
+
+test("what a browser cannot do is said in plain words, before a wallet is made and inside it", async () => {
+  const s = await open("/wallet/");
+  await button(s.page, "What a browser cannot protect").click();
+  for (const t of ["A changed page", "Extensions", "Lost data", "No node", "No payments without internet", "No island keeper"]) await s.page.getByText(t, { exact: true }).waitFor();
+  await s.ctx.close();
+  const w = await wallet(), nav = (n: string) => w.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: n }).click();
+  await nav("Offline"); await w.page.getByText("A browser cannot do this").waitFor(); await nav("Staking"); await w.page.getByText("This page is not a node, so it does not earn.").waitFor(); await nav("Vault"); await w.page.getByText("This page warns you only while it is open.").waitFor();
+  await w.ctx.close();
 });
 
 test("wrong password, wrong address and too large an amount are explained next to the field", async () => {
@@ -278,7 +333,7 @@ test("wrong password, wrong address and too large an amount are explained next t
 
 test("programs, with the real compiler: programs are checked, tested and faults are explained", { skip: (existsSync(join(root, "core/bhram_script_wasm_bg.wasm")) ? false : "bhram-script-wasm was not built") }, async () => {
   const a = await wallet();
-  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await a.page.getByRole("button", { name: /^Contracts/ }).click();
+  await a.page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Contracts" }).click(); await button(a.page, "Write a contract").click();
   await a.page.getByRole("heading", { name: /is sound$/ }).waitFor({ timeout: 30_000 });
   for (const t of await a.page.getByLabel("Start from").locator("option").allInnerTexts()) if (t !== "My own") {
     await a.page.getByLabel("Start from").selectOption(t); await a.page.getByRole("heading", { name: /is sound$/ }).waitFor();

@@ -2,7 +2,7 @@
 // chooses. Shows only what that node answered, and says so.
 import "./site.ts";
 import { LOCAL_NODE, localHelp, saveNode, savedNode, startNode } from "../lib/chosen-node.ts";
-import { blockSeal } from "../lib/block-seal.ts";
+import { blockSeal, signedBy } from "../lib/block-seal.ts";
 import { byId, h, put, uid, type Child } from "../lib/dom.ts";
 import { amount, change, count, many, short, when } from "../lib/format.ts";
 import { isAddress, NodeClient, NodeError, nodeUrl, PLACES, type BlockView, type Coin, type Epoch, type HistoryItem, type Place, type Status, type Supply, type TxSummary, type TxView, type Validator, type Voting } from "../lib/rpc.ts";
@@ -104,7 +104,7 @@ async function overview(c: NodeClient, mine: number): Promise<void> {
       num("Coins created", supply?.issued ? amount(supply.issued) : "not reported", supply?.cap ? `of ${amount(supply.cap)} at most` : ""),
       num("Destroyed in fees", supply?.burned ? amount(supply.burned) : "not reported", "")),
     h("section", { class: "strip" }, h("h2", null, "Latest blocks"),
-      blocks.length ? h("ol", { class: "seals" }, ...blocks.map((b) => h("li", null, h("a", { href: `#/block/${b.height}` }, blockSeal(b, set), h("strong", null, count(b.height)), h("span", null, b.signers === null ? "" : `${count(b.signers.length)}${set.length ? ` of ${count(set.length)}` : ""} signed`), h("span", null, many(b.txs.length, "entry", "entries")), h("span", null, when(b.timeMs)))))) : h("p", { class: "empty" }, "This node did not return any blocks."),
+      blocks.length ? h("ol", { class: "seals" }, ...blocks.map((b) => h("li", null, h("a", { href: `#/block/${b.height}` }, blockSeal(b, set), h("strong", null, count(b.height)), h("span", null, signedBy(b, set)), h("span", null, many(b.txs.length, "entry", "entries")), h("span", null, when(b.timeMs)))))) : h("p", { class: "empty" }, "This node did not return any blocks."),
       h("p", { class: "hint" }, "Each mark on a seal is one validator, lit where its signature is in the block. The wallet checks these signatures itself; this page shows what the node says.")),
     h("div", { class: "split" },
       h("section", null, h("h2", null, "Latest payments"), txList(latest, "No payments in the last few blocks."),

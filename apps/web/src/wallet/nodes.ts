@@ -11,7 +11,7 @@ import { medal } from "./emblem.ts";
 import { calm, live, people, ticker } from "./live.ts";
 import { app, now, words } from "./state.ts";
 import { field, form, onLeave, onRefresh, page, pairs, press, section } from "./ui.ts";
-import { blockSeal } from "../lib/block-seal.ts";
+import { blockSeal, signedBy } from "../lib/block-seal.ts";
 
 const TAU = Math.PI * 2;
 /** Asks a node who it is and whether it takes payments from this site; then uses it. */
@@ -66,7 +66,7 @@ export function nodes(): void {
         const fresh = top >= 0; top = st.height;
         for (let k = 0; k < 4 && top - k >= 0; k++) if (!seen.has(top - k)) { const b = await c.block(top - k).catch(() => null); if (left) return; if (b) seen.set(b.height, b); }
         const list = [...seen.values()].sort((a, b) => b.height - a.height).slice(0, 4), voters = set?.list.filter((x) => x.weight !== null && x.weight !== "0") ?? [];
-        put(chain, ...list.map((b) => h("li", null, blockSeal(b, voters), h("div", null, h("strong", null, `Block ${count(b.height)}`), h("p", null, b.signers === null ? many(b.txs.length, "entry", "entries") : `${count(b.signers.length)}${voters.length ? ` of ${count(voters.length)}` : ""} signed`), b.timeMs === null ? null : h("p", { "data-ms": String(b.timeMs) })))));
+        put(chain, ...list.map((b) => h("li", null, blockSeal(b, voters), h("div", null, h("strong", null, `Block ${count(b.height)}`), h("p", null, b.signers === null ? many(b.txs.length, "entry", "entries") : signedBy(b, voters)), b.timeMs === null ? null : h("p", { "data-ms": String(b.timeMs) })))));
         age(); if (fresh) { chain.firstElementChild?.classList.add("new"); map.beat(); }
       }
       put(facts, pairs(["Address", now.node], ["Connected to", n ? people(n) : "Nobody"], ["State", st.message ?? st.health], ["Block", st.height === null ? null : count(st.height)], ["Waiting payments", st.waiting === null ? null : count(st.waiting)], ["Version", st.version], ["Validators", set ? `${count(set.list.filter((x) => x.weight !== "0").length)}${set.needed && set.total ? `; ${amount(set.needed)} of ${amount(set.total)} must agree` : ""}` : null], ["Takes payments from this site", now.pays ? "Yes" : "No"]));

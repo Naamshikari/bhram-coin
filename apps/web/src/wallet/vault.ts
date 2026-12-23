@@ -47,7 +47,6 @@ async function who(f: Field, empty: boolean): Promise<string | undefined> {
 let chosen: string | null = null;
 export function safe(): void {
   const out = says(), body = h("div"), wheel = door(), rules = h("div"), start = h("div", { class: "acts after" });
-  onLeave(wheel.stop);
   let published: boolean | null = null;
   const pick = h("select", { "aria-label": "Vault", onchange: () => { chosen = pick.value; draw(); } });
 
@@ -106,6 +105,7 @@ export function safe(): void {
     h("p", { class: "warn after" }, h("strong", null, "This page warns you only while it is open. "), "A closed browser tab watches nothing. Look here once a day while coins are in a vault, or keep the desktop app running."),
     section("How it protects you", terms(["Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once."], ["The wait", "It helps only if you look: once a day here, once a week for the recovery key."], ["Main wallet lost", "The recovery wallet fetches everything. That takes 7 days, so that you can say no if it was not you."],
       ["One key stolen", "Say no. After that only both keys together move the coins, so the thief gets nothing. If you have both, move them to a new vault."], ["What it cannot do", "If both keys are stolen, or both are lost, nothing helps. Nor if one is lost and the other stolen."])));
+  onLeave(wheel.stop);
   onRefresh(draw);
   void call("vault_rules").then((x) => { published = x; drawRules(); }).catch((e: unknown) => { rules.replaceChildren(h("p", { class: "hint after" }, `The node could not say whether the vault is on this network: ${words(e)}`)); });
 }

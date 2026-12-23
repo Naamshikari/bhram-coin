@@ -32,11 +32,11 @@ export function nodeLine(): HTMLElement {
 }
 function home(): void {
   const sum = h("p", { class: "total" }), under = h("p"), recent = h("div"), say = h("div"), unsaved = h("div"), face = dial(), out = says();
-  onLeave(face.stop);
   const part = (v: Micro, t: string): string => (v !== "0" ? `${amount(v)} ${t}` : "");
   page("home", "Core", "", h("div", { class: "hall" }, h("div", null, sum, under, h("div", { class: "two" }, press("Send", "btn", () => app.go("send")), press("Receive", "btn line", () => app.go("receive"))), say, unsaved), face.el),
     h("section", null, h("h2", null, "Recent payments"), recent),
     now.faucet ? h("section", null, h("h2", null, "First coins"), h("p", { class: "hint" }, "The network gives everyone a small amount to start with."), h("p", { class: "after" }, press("Get first coins", "btn line", async () => { out.say("Asking for coins…"); await call("faucet"); out.say("On their way. They appear when a block contains them."); await app.refresh(); }, out)), out.el) : null);
+  onLeave(face.stop);
   onRefresh(() => {
     const b = now.balance, ok = b !== null && now.synced;
     sum.textContent = ok ? amount(b.available) : "…";

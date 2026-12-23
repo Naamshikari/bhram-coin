@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { amount } from "../src/lib/format.ts";
 import { fold, PAST } from "../src/lib/fold.ts";
-import { isAddress, NodeClient, NodeError, nodeUrl, readTx } from "../src/lib/rpc.ts";
+import { isAddress, NodeClient, NodeError, nodeUrl, readEvents, readTx } from "../src/lib/rpc.ts";
 import { openRows } from "../scripts/gate.ts";
 import { downloadsHtml, parseRelease } from "../src/site/release.ts";
-import { CSP_HEADER } from "../scripts/csp.ts";
+import { NATIVE, writeValue } from "../src/wallet/values.ts";
+import { CSP_HEADER, CSP_META_WALLET } from "../scripts/csp.ts";
 import { mockAddress } from "../mock/node.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -35,7 +37,7 @@ test("a node's answer is checked field by field", async (t) => {
   const answer = (status: number, body: string): void => { t.mock.method(globalThis, "fetch", async () => new Response(body, { status })); };
   const c = new NodeClient("https://node.example");
   answer(200, JSON.stringify({ network: "bhram-testnet-4", height: -4, peers: "9", epoch: 1.5, block_time_ms: 5 }));
-  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", genesis: null, version: null, height: null, blockTimeMs: 5, peers: null, epoch: null, health: null, message: null });
+  assert.deepEqual({ ...(await c.status()) }, { network: "bhram-testnet-4", genesis: null, version: null, height: null, blockTimeMs: 5, peers: null, epoch: null, health: null, message: null, waiting: null, firstBlock: null, poolStopped: false, lock: null });
   answer(200, "<html>"); await assert.rejects(c.status(), (e: NodeError) => e.code === "UNREADABLE" && !e.answered);
   answer(503, '{"error":{"code":"BUSY","message":"x"}}'); await assert.rejects(c.supply(), (e: NodeError) => !e.answered, "a 503 decides nothing");
   answer(404, '{"error":{"code":"NOT_FOUND","message":"x"}}'); await assert.rejects(c.block(9), (e: NodeError) => e.answered);
@@ -52,12 +54,12 @@ test("text from a node loses control and direction characters", () => {
   assert.equal(readTx({ hash: "a".repeat(64), kind: "__proto__" })?.kind, "other");
 });
 
-test("the fields read here exist in the node's generated types", (t) => {
-  const file = process.env["BHRAM_RPC_TYPES"] ?? join(root, "../../crates/bhram-rpc/ts/index.ts");
+test("the fields read here exist in the node's own types", (t) => {
+  const file = process.env["BHRAM_RPC_TYPES"] ?? join(root, "../../crates/bhram-rpc/src/types.rs");
   if (!existsSync(file)) { t.skip("crates/bhram-rpc is not merged into this branch yet"); return; }
   const types = readFileSync(file, "utf8"), used = [...read("src/lib/rpc.ts").matchAll(/\bo\["(\w+)"\]|\bi\["(\w+)"\]/g)].map((m) => m[1] ?? m[2]!);
   assert.ok(used.length > 25);
-  for (const f of new Set(used)) assert.match(types, new RegExp(`\\b${f}: `), f);
+  for (const f of new Set(used)) assert.match(types, new RegExp(`\\bpub ${f}: |\\b${f}: [^:]`), f);
 });
 
 test("the folded strip: one panel per payment, all the same length, the proof never grows", () => {
@@ -97,6 +99,7 @@ test("release file: a missing file is listed as to come, broken stops the build"
 
 test("content policy allows no inline code and no third party", () => {
   assert.ok(!/unsafe-inline|(?<!wasm-)unsafe-eval|\*(?!["';\s]|$)/.test(CSP_HEADER.replace(/127\.0\.0\.1:\*|localhost:\*/g, "")));
+  assert.match(CSP_META_WALLET, /connect-src 'self';/, "the wallet page asks nobody but this site");
   assert.match(CSP_HEADER, /default-src 'none'/);
   assert.match(CSP_HEADER, /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(CSP_HEADER, /require-trusted-types-for 'script'/);
@@ -114,5 +117,33 @@ test("the words on the site stay true", () => {
     assert.ok(!bad.test(all), String(bad));
   assert.match(read("limits/index.html"), /Nobody independent has checked/);
   assert.match(read("index.html"), /makes no promise about price or profit/);
-  assert.match(read("src/wallet/main.ts"), /You trust the site that sends you this page/);
+  assert.match(read("src/wallet/entry.ts"), /You trust the site that sends you this page/);
+});
+
+test("what a person types becomes BHRAM Script, as in the desktop app", () => {
+  const to = `bhr1${"q".repeat(20)}`, places = (n: string): number | null | undefined => (n === "A" ? 6 : n === "B" ? null : undefined);
+  for (const [kind, typed, want] of [["Coin<BHRAM>", " 10.5 ", "10.5 BHRAM"], ["Amount<BHRAM>", "10,5", "10.5 BHRAM"], ["Coin<BHRAM>", "1,250", "1,250"], ["Coin<A>", "2.5", "amount<A>(2500000)"], ["Coin<B>", "2", "2"], ["Coin<BHRAM>", "3.0 BHRAM", "3.0 BHRAM"], ["Key", to, `@${to}`], ["Int", "24 hours", "24 hours"], ["Side", "Side.Heads", "Side.Heads"]] as const)
+    assert.equal(writeValue(kind, typed, places), want, `${kind} ${typed}`);
+  assert.equal(NATIVE.length, 64);
+});
+
+test("what a node says it saw is read field by field", () => {
+  const h = "a".repeat(64), e = readEvents({ next: 9, gap: false, events: [{ ms: 1, kind: "tx_handed", tx: h, peers: 3, quiet: true }, { ms: 2, kind: "vote", height: 5, round: 0, step: "precommit", validator: "v", weight: "7", block: h }, { ms: 3, kind: "vote", height: 5, round: 0, step: "prevote", validator: "v", weight: "7", block: null }, { ms: 4, kind: "<img>" }, { kind: "final", height: 5 }, null] });
+  assert.deepEqual(e?.events, [{ ms: 1, kind: "tx_handed", tx: h, peers: 3, quiet: true }, { ms: 2, kind: "vote", height: 5, round: 0, last: true, validator: "v", weight: 7, block: h }]);
+  assert.equal(readEvents("<html>"), null);
+});
+
+test("drawings shared with the desktop app are the same", (t) => {
+  const desk = process.env["BHRAM_DESKTOP_UI"] ?? join(root, "../desktop/ui/src");
+  if (!existsSync(join(desk, "engrave.ts"))) { t.skip("apps/desktop is not in this checkout"); return; }
+  const plain = (s: string): string => s.replace(/^import .*$/gm, "").replace(/style: "position:absolute"|class: "metals"/, "").replace(/\s+/g, "").replace("0,,", "0,").replace("{,", "{");
+  for (const f of ["engrave.ts", "emblem.ts"]) assert.equal(plain(read(`src/wallet/${f}`)), plain(readFileSync(join(desk, f), "utf8")).replace("height:0,,", "height:0,"), f);
+});
+
+test("the wallet interface used here is the core's", (t) => {
+  if (!existsSync(join(root, "core/bhram_wallet.d.ts"))) { t.skip("scripts/core.sh was not run"); return; }
+  const f = join(root, "core/fits.ts");
+  writeFileSync(f, 'import type { Wallet } from "./bhram_wallet.js";\nimport type { Engine } from "../src/wallet/engine.ts";\ndeclare const w: Wallet;\nexport const fits: Engine = w;\n');
+  try { execFileSync("npx", ["tsc", "--noEmit", "--strict", "--skipLibCheck", "--module", "nodenext", "--target", "es2024", "--lib", "es2024,dom,dom.iterable,esnext.disposable", "--allowImportingTsExtensions", "--ignoreConfig", f], { cwd: root, encoding: "utf8", stdio: "pipe" }); }
+  catch (e) { assert.fail((e as { stdout: string }).stdout); } finally { rmSync(f); }
 });
