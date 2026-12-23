@@ -1,5 +1,10 @@
 ; What the installer does besides copying files.
 ;
+; 0. The folder, the shortcuts and the entries in the registry are called
+;    "BHRAM Chronofold": Windows does not tell BHRAM from Bhram, and another
+;    program may have that name. A folder with something in it that is not
+;    ours is refused. The uninstaller deletes its own files by name and the
+;    folder only when it is empty (Tauri's part does so too).
 ; 1. The node (bhram.exe), or bhram-route.exe for Tor and Nym, runs beside the window and ends when the window's
 ;    program does. Its file can only be replaced once it is gone, so wait.
 ; 2. Removing BHRAM never removes the wallet, nor the first block, the keys
@@ -31,8 +36,44 @@
   ClearErrors
 !macroend
 
+; Ours: the app is there, or this installer was here before (an update may
+; have taken the app away just now) and no program of that name came since.
+!macro BHRAM_OUR_FOLDER
+  ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} ${FileExists} "$INSTDIR\bhram-desktop.exe"
+    StrCpy $R7 "ours"
+  ${ElseIf} $R7 == $INSTDIR
+  ${AndIfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\bhram.exe"
+    StrCpy $R7 "ours"
+  ${Else}
+    StrCpy $R7 "empty"
+    FindFirst $R8 $R9 "$INSTDIR\*.*"
+    ${DoWhile} $R9 != ""
+      ${If} $R9 != "."
+      ${AndIf} $R9 != ".."
+        StrCpy $R7 "strange"
+      ${EndIf}
+      FindNext $R8 $R9
+    ${Loop}
+    FindClose $R8
+  ${EndIf}
+  ClearErrors
+  ${If} $R7 == "strange"
+    MessageBox MB_OK|MB_ICONSTOP "The folder $INSTDIR already holds files of another program. Nothing was installed or changed. Start again and choose another folder." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro BHRAM_OUR_FOLDER
   !insertmacro BHRAM_STOP
+!macroend
+
+; What the list of apps shows.
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "BHRAM (wallet and node)"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -44,11 +85,18 @@
       RmDir /r "$LOCALAPPDATA\${BUNDLEID}\node\blocks"
     ${EndIf}
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"
-    RmDir /r "$APPDATA\${BUNDLEID}"
     Delete "$LOCALAPPDATA\${BUNDLEID}\lock"
     ; Only if nothing is left, so never with a wallet in it.
     RmDir "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
   ; Keeps the installer's own step from deleting the whole folder.
   StrCpy $DeleteAppDataCheckboxState 0
+!macroend
+
+; Somebody else's files kept the folder alive. Remember that it was ours, or
+; the next installation (an update may remove first) would refuse it.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} ${FileExists} "$INSTDIR\*.*"
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  ${EndIf}
 !macroend

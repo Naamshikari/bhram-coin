@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "BHRAM",
+  "productName": "BHRAM Chronofold",
   "mainBinaryName": "bhram-desktop",
   "version": "0.2.0",
   "identifier": "org.bhram.desktop",
@@ -61,8 +61,17 @@
         "installerHooks": "../../../packaging/windows/hooks.nsh"
       }
     },
+    "linux": {
+      "deb": {
+        "desktopTemplate": "../../../packaging/linux/bhram.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "../../../packaging/linux/bhram.desktop"
+      }
+    },
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "bundleName": "BHRAM"
     }
   },
   "plugins": {

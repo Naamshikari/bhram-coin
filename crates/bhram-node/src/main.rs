@@ -336,18 +336,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// The name of the node's own folder. Windows and macOS do not tell BHRAM
+/// from Bhram, so a short name could be another program's.
+const FOLDER: &str = "org.bhram.node";
+
 /// Where each system keeps a program's data.
 fn default_dir() -> Res<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = || var("HOME");
     let base = if cfg!(windows) {
-        var("LOCALAPPDATA").map(|d| d.join("bhram"))
+        var("LOCALAPPDATA").map(|d| d.join(FOLDER))
     } else if cfg!(target_os = "macos") {
-        home().map(|d| d.join("Library/Application Support/bhram"))
+        home().map(|d| d.join("Library/Application Support").join(FOLDER))
     } else {
         var("XDG_DATA_HOME")
             .or_else(|| home().map(|d| d.join(".local/share")))
-            .map(|d| d.join("bhram"))
+            .map(|d| d.join(FOLDER))
     };
     base.ok_or_else(|| "cannot find your data folder; give one with --dir".into())
 }
@@ -960,6 +964,10 @@ fn service(dir: &Path, kind: ServiceKind) -> Res {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_default_folder_is_nobody_elses() {
+        assert!(super::default_dir().unwrap().ends_with("org.bhram.node"));
+    }
     #[test]
     fn a_peer_with_several_places_stays_one_peer() {
         let cut = |t: &str| super::whole_peers(&t.split(',').map(String::from).collect::<Vec<_>>());

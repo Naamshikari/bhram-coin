@@ -33,7 +33,12 @@ TWO COMPUTERS, ONE NETWORK
   Second computer: I have an invitation. Paste it.
   Keep the first computer switched on: it approves the payments.
 
+WHERE IT IS
+  The program is in %LOCALAPPDATA%\BHRAM Chronofold, and the Start menu shows
+  it by that name, so that it is never mixed up with another program called
+  Bhram. It installs only into an empty folder or its own.
+
 REMOVING BHRAM
-  Settings, Apps, BHRAM, Uninstall. Your wallet file stays on the computer in
+  Settings, Apps, "BHRAM (wallet and node)", Uninstall. Only its own files go. Your wallet file stays on the computer in
   %LOCALAPPDATA%\org.bhram.desktop and opens again after a new installation.
   The computer that began a network keeps that too.
