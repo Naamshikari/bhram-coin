@@ -11,9 +11,9 @@ const SHOWN: usize = 30;
 pub const MAX_CODE: usize = 1024 * 1024;
 
 /// A vault as the wallet has proven it, for the screen.
-fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
+fn safe(v: savings::VaultView) -> SafeView {
     use savings::{Move as M, Stage as S};
-    let left = v.leaving.as_ref().map_or(0, |l| l.ready_ms.saturating_sub(now_ms));
+    let left = v.leaving.as_ref().map_or(0, |l| l.left_ms);
     SafeView {
         id: v.vault.to_string(),
         amount: Micro(v.amount),
@@ -51,7 +51,7 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             amount: Micro(l.amount),
             to: l.to,
             to_me: l.to_me,
-            ready_ms: l.ready_ms,
+            ready_ms: SystemClock.now_ms().saturating_add(l.left_ms),
             over: l.left_ms == 0,
             asked_here: l.asked_here,
         }),
@@ -133,7 +133,7 @@ impl<C: Chain> Desk<C> {
     pub(super) fn programs_show(&self, v: &mut View) {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
-        v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(|x| safe(x, SystemClock.now_ms())).collect();
+        v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(safe).collect();
         v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }

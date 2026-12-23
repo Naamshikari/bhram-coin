@@ -6,13 +6,13 @@ import { amount, count, fullDate, short } from "../format.ts";
 import { pillars } from "../figures.ts";
 import { type Ctx, type Problem, type Screen, amountField, button, copy, dialog, facts, field, head, onEnter, problem, say, tabs, terms, unconnected } from "../ui.ts";
 import { message } from "./offline.ts";
-import { ask, review } from "./payments.ts";
+import { addressBlock, ask, review } from "./payments.ts";
 
 const KEEPERS = 7, NEEDED = 5;
 const act = (a: IslandAct): { do: "island"; act: IslandAct } => ({ do: "island", act: a });
-const review2 = async (title: string, a: IslandAct, verb: string, note: string, close: () => void): Promise<void> => {
+const review2 = async (a: IslandAct, verb: string, close: () => void): Promise<void> => {
   const d = await call("prepare", { act: act(a) });
-  close(); review(title, d, verb, note);
+  close(); review(d, verb);
 };
 
 const NOTE: Record<IslandNoteView["state"], string> = { ready: "Ready to pay with", given: "Paid with", closed: "Over" };
@@ -48,8 +48,10 @@ function receive(first = "Paste a message from another device here."): void {
       oops.set("");
       switch (x.step) {
         case "asked":
-          put(body, h("p", { class: "big" }, amount(x.amount ?? ""), h("span", null, " BHRAM")), h("p", null, "They ask for this amount. Signing is paying: it cannot be undone, and paying two people with one note costs you your bond."),
-            h("div", { class: "actions" }, button("Pay", "primary", async () => {
+          put(body, h("p", { class: "big" }, amount(x.amount ?? ""), h("span", null, " BHRAM")), h("h3", null, "To"), addressBlock(x.to ?? ""),
+            h("p", null, "Their screen must show the same number. If it does not, somebody put another request in between:"), h("p", { class: "digits" }, x.digits ?? ""),
+            h("p", null, "Signing is paying: it cannot be undone, and paying two people with one note costs you your bond."),
+            h("div", { class: "actions" }, button("Same number, pay", "primary", async () => {
               const m = await call("island_pay", { text: given, note: null });
               put(body, h("p", { class: "lead" }, "Show them this. It is the money."), message(m), h("div", { class: "actions" }, button("Done", "primary", close)));
             }, oops, "Signing"), button("Do not pay", "quiet", close)));
@@ -71,7 +73,7 @@ function sell(): void {
     const oops = problem(), body = h("div", { class: "exchange" }), sum = amountField("Amount");
     const go = button("Make a request", "primary", async () => {
       const m = await call("island_sell", { amount: sum.input.value });
-      put(body, h("p", { class: "lead" }, "Show this to the payer."), message(m),
+      put(body, h("p", { class: "lead" }, "Show this to the payer."), message(m.request), h("p", null, "Their screen must show this number before they pay:"), h("p", { class: "digits" }, m.digits),
         h("div", { class: "actions" }, button("Take their answer", "primary", () => { close(); receive("Take the payer's answer."); }), button("Later", "quiet", close)));
     }, oops);
     put(body, sum.el, h("div", { class: "actions" }, go));
@@ -115,8 +117,7 @@ function prepare(i: Island): void {
     const oops = problem(), sum = amountField("Amount");
     const life = h("select", { id: "island-life" }, ...[["60", "1 hour"], ["360", "6 hours"], ["720", "12 hours"], ["1440", "1 day"], ["4320", "3 days"]].map(([v, t]) => h("option", { value: v }, t)));
     const back = field("Also with fewer keepers", { type: "checkbox", class: "tick" }, "Puts up five times the amount as a bond, so the note can also be paid when fewer than five keepers are there.");
-    const go = button("Review", "primary", () => review2("Prepare an island note", { do: "lock", island: i.id, amount: sum.input.value, fallback: back.input.checked, minutes: Number(life.value) }, "Prepare",
-      "Do this while you are online. What nobody claims comes back to you when its time is over.", close), oops);
+    const go = button("Review", "primary", () => review2({ do: "lock", island: i.id, amount: sum.input.value, fallback: back.input.checked, minutes: Number(life.value) }, "Prepare", close), oops);
     const form = h("div", null, sum.el, h("div", { class: "field" }, h("label", { for: "island-life" }, "Can be paid for"), life), back.el, oops.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
     return [form];
@@ -135,8 +136,7 @@ function found(): void {
   dialog("Open an island", (close) => {
     const oops = problem(), keys = h("textarea", { id: "keepers", rows: "5", spellcheck: "false" });
     const bond = amountField("Bond of each keeper"), cap = amountField("All notes together", "At most three times one bond."), fee = field("For the keepers, in percent", { inputmode: "decimal", placeholder: "0" });
-    const go = button("Review", "primary", () => review2("Open an island", { do: "open", keepers: keys.value, bond: bond.input.value, cap: cap.input.value, fee: fee.input.value }, "Open",
-      "Each keeper then takes a seat from their own device. The island works once all seven are there.", close), oops);
+    const go = button("Review", "primary", () => review2({ do: "open", keepers: keys.value, bond: bond.input.value, cap: cap.input.value, fee: fee.input.value }, "Open", close), oops);
     const form = h("div", null, h("div", { class: "field" }, h("label", { for: "keepers" }, "Seven keeper keys"), keys, h("p", { class: "hint" }, "Each keeper finds theirs under Keeper, on their own device.")),
       h("div", { class: "pair" }, bond.el, cap.el), fee.el, oops.el, h("div", { class: "actions" }, go));
     return [form];
@@ -149,7 +149,7 @@ function join(): void {
     const go = button("Review", "primary", () => {
       const n = Number(seat.input.value);
       if (!Number.isInteger(n) || n < 1 || n > KEEPERS) throw new Error("Seats are numbered 1 to 7.");
-      return review2("Take a seat", { do: "join", island: i.input.value, seat: n - 1, approvals: yes.value }, "Take the seat", "This puts up your bond. You lose it if this computer ever signs two payments of one note, so keep only one copy of it.", close);
+      return review2({ do: "join", island: i.input.value, seat: n - 1, approvals: yes.value }, "Take the seat", close);
     }, oops);
     const form = h("div", null, i.el, seat.el, h("div", { class: "field" }, h("label", { for: "approvals" }, "Approvals of sitting keepers"), yes, h("p", { class: "hint" }, "Only when you replace someone: five of them, with spaces between.")), oops.el, h("div", { class: "actions" }, go));
     return [form];
@@ -189,7 +189,7 @@ export function island(ctx: Ctx): Screen {
     "You asked for", `${saleLine(s)}${s.claimBeforeMs && (s.state === "final" || s.state === "bonded") ? `. Be online before ${fullDate(s.claimBeforeMs)}` : ""}`, amount(s.amount), bad(s),
     s.state === "waiting" ? button("Ask keepers", "plain", () => collect(s)) : null,
     s.state === "waiting" && s.bondUntilMs !== null && s.bondUntilMs > Date.now() ? button("Take the bond instead", "quiet", async () => { await call("island_accept", { sale: s.id }); say("Taken on the payer's bond"); }, bads) : null,
-    s.copyProof ? ask("Report the copy", () => act({ do: "report", sale: s.id }), "Report", "The network takes the cheater's bond and pays those who were cheated from it.", bads) : null)));
+    s.copyProof ? ask("Report the copy", () => act({ do: "report", sale: s.id }), "Report", bads) : null)));
   return {
     el,
     update(x) {
@@ -217,8 +217,8 @@ export function island(ctx: Ctx): Screen {
           h("p", { class: "quiet" }, `${count(k.notes)} payments signed, ${(k.usedPermille / 10).toFixed(1)}% of its record used.${k.earned && k.earned !== "0" ? ` ${amount(k.earned)} BHRAM earned.` : ""}${k.freeMs ? ` The bond is free on ${fullDate(k.freeMs)}.` : ""}`),
           h("div", { class: "actions" }, button("Copy keeper key", "plain", () => copy(k.key, "Keeper key copied")),
             k.seat === null ? button("Take a seat", "primary", join) : button("Admit someone", "plain", admit),
-            k.seat !== null && !k.freeMs ? ask("Leave the seat", () => act({ do: "leave" }), "Leave", "The bond comes back after its waiting time.", oops) : null,
-            k.freeMs || (k.earned && k.earned !== "0") ? ask("Take out", () => act({ do: "collect" }), "Take out", "What was earned, and the bond once it is free.", oops) : null)]
+            k.seat !== null && !k.freeMs ? ask("Leave the seat", () => act({ do: "leave" }), "Leave", oops) : null,
+            k.freeMs || (k.earned && k.earned !== "0") ? ask("Take out", () => act({ do: "collect" }), "Take out", oops) : null)]
           : ctx.settings().platform === "macos" ? [h("p", { class: "quiet" }, "A Mac cannot be a keeper. A keeper has to count its signatures where no backup can turn the count back, and a Mac has no such place. Paying and being paid on an island work here like everywhere else.")]
           : [h("p", { class: "quiet" }, "Is this computer going to stand at the place itself? Then it can be one of the seven. It needs a security chip (TPM 2.0), and cannot be a virtual machine."),
             h("div", { class: "actions" }, button("Make a keeper key", "plain", async () => { await copy(await call("island_key", { fresh: false }), "Keeper key copied"); }, oops))]).filter((n) => n !== null));

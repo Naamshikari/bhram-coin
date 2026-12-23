@@ -134,6 +134,15 @@ pub enum WalletState {
 pub struct WalletView {
     pub state: WalletState,
     pub address: Option<String>,
+    /// While locked: wallets that were set aside on this computer.
+    pub others: Vec<OtherWallet>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherWallet {
+    pub name: String,
+    pub address: String,
+    pub at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -614,6 +623,8 @@ pub struct SafeLeaving {
     pub amount: Micro,
     pub to: String,
     pub to_me: bool,
+    /// By this computer's clock, however wrong that is: now, and what is left
+    /// by the network's.
     pub ready_ms: u64,
     /// The wait is over by the network's clock. A no still counts.
     pub over: bool,

@@ -60,6 +60,10 @@ pub fn show(app: &AppHandle) {
         // The window shows this app and nothing else, ever.
         .on_navigation(|u| matches!(u.scheme(), "tauri") || u.host_str() == Some("tauri.localhost"))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        // Nothing typed is kept to be offered again, and no key prints or
+        // saves the page: it can show the 24 words.
+        .general_autofill_enabled(false)
+        .browser_accelerator_keys(false)
         .build();
     match made {
         Ok(w) => {
@@ -199,7 +203,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The keys and the 24 words are in this program's memory. If it ends badly,
+/// the system must not write that memory to a disk.
+fn keep_memory_here() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{setrlimit, Resource, Rlimit};
+        let _ = setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) });
+    }
+    // Also not when another program of this person asks for it.
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
 fn main() {
+    keep_memory_here();
     let app = tauri::Builder::default()
         // First, so a second start ends before it touches any file.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
@@ -221,6 +239,7 @@ fn main() {
             commands::view,
             commands::settings,
             commands::settings_save,
+            commands::words_shown,
             commands::wallet_words,
             commands::wallet_check,
             commands::wallet_create,
@@ -230,6 +249,7 @@ fn main() {
             commands::wallet_import,
             commands::wallet_unlock,
             commands::wallet_lock,
+            commands::wallet_switch,
             commands::wallet_reveal,
             commands::wallet_password,
             commands::wallet_split,

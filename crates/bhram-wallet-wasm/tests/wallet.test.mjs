@@ -144,7 +144,8 @@ test("island: a till without internet, and who may be a keeper", async () => {
   const s = await w.island_sell("10000000");
   assert.equal(s.state, "open");
   assert.equal(s.send.length, 1);
-  assert.equal(await w.island_look(s.send[0]), "10000000");
+  const asked = await w.island_look(s.send[0]);
+  assert.deepEqual([asked.amount, asked.digits], ["10000000", s.digits]);
   await assert.rejects(w.island_pay(s.send[0]), code("NOT_ALLOWED"));
   await assert.rejects(w.island_receive(new Uint8Array(9)), code("NOT_ALLOWED"));
   await assert.rejects(w.island_round(s.id), code("NOT_ALLOWED"));

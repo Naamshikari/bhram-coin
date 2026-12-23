@@ -164,10 +164,10 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.island_admit(seat, key.trim(), owner.trim())).map_err(say)
     }
 
-    pub fn island_sell(&mut self, amount: &str) -> Answer<Handover> {
-        let (_, m) = block_on(self.wallet.island_sell(Self::money(amount)?)).map_err(say)?;
+    pub fn island_sell(&mut self, amount: &str) -> Answer<(String, Handover)> {
+        let (s, m) = block_on(self.wallet.island_sell(Self::money(amount)?)).map_err(say)?;
         self.island_refresh();
-        Ok(pack(ASK, &[m]))
+        Ok((s.digits, pack(ASK, &[m])))
     }
     /// Pay a request that was looked at before. This cannot be undone.
     pub fn island_pay(&mut self, text: &str, note: Option<&str>) -> Answer<Handover> {

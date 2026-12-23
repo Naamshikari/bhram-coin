@@ -5,6 +5,9 @@ BHRAM FOR LINUX
   Any other:              chmod +x BHRAM*.AppImage && ./BHRAM*.AppImage
 
 Compare the file with SHA256SUMS first:  sha256sum -c SHA256SUMS*.txt
+Then check the sums themselves, once you have the program minisign:
+  minisign -Vm SHA256SUMS.txt -P <the key shown in BHRAM under Settings, Updates>
+Sums from the same page as the file prove nothing without this signature.
 
 Write down the 24 words BHRAM shows you. They are the wallet.
 Removing the package leaves your wallet file in

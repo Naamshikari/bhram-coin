@@ -30,7 +30,7 @@ export function zones(ctx: Ctx): Screen {
     const go = button("Review", "primary", async () => {
       if (from.value === to.value) throw new Error("Choose two different places.");
       const d = await call("prepare", { act: { do: "zone", from: from.value, to: to.value, amount: sum.input.value } });
-      close(); review("Move coins", d, "Move", "It arrives after both sides have confirmed, usually within a minute.");
+      close(); review(d, "Move");
     }, bad);
     const form = h("div", null, h("div", { class: "pair" }, fromEl, toEl), sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);

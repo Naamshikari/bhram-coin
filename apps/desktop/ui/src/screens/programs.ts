@@ -17,7 +17,7 @@ function lockDialog(): void {
       const at = new Date(date.input.value).getTime();
       if (!Number.isFinite(at)) throw new Error("Choose a date and time.");
       const d = await call("prepare", { act: { do: "lock", to: to.input.value, amount: sum.input.value, untilMs: at } });
-      close(); review("Lock until a date", d, "Lock", `Nobody can move these coins before ${fullDate(at)}, not even you.`);
+      close(); review(d, "Lock");
     }, bad);
     const form = h("div", null, to.el, sum.el, date.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -80,7 +80,7 @@ function use(p: ProgramView, a: ProgramAction): void {
     const slip = h("select", { id: "slip" }, ...[["0", "Not at all"], ["50", "0.5%"], ["100", "1%"], ["300", "3%"]].map(([n, t]) => h("option", { value: n }, t)));
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: act({ do: "call", program: p.id, name: a.name, values: v.read(), budget: budget.input.value, slipBps: Number(slip.value) }) });
-      close(); review(plain(a.name), d, "Confirm");
+      close(); review(d, "Confirm");
     }, bad, "Trying it out");
     const form = h("div", null, h("p", null, `${p.name}, contract ${short(p.id)}. The next step shows what this would change for you; nothing happens before you confirm.`),
       ...v.els, more(budget.el, h("div", { class: "field" }, h("label", { for: "slip" }, "It may turn out worse than shown by"), slip)), bad.el, h("div", { class: "actions" }, go));
@@ -95,8 +95,8 @@ const changing = (can: boolean): string => (can ? "Its rules can be replaced aft
 function open(p: ProgramView): void {
   const bad = problem();
   dialog(p.name, (close) => {
-    const upgrade = (title: string, a: ProgramAct, note: string): HTMLButtonElement =>
-      button(title, "plain", async () => { const d = await call("prepare", { act: act(a) }); close(); review(title, d, title, note); }, bad);
+    const upgrade = (title: string, a: ProgramAct): HTMLButtonElement =>
+      button(title, "plain", async () => { const d = await call("prepare", { act: act(a) }); close(); review(d, title); }, bad);
     const code = field("Number of the new code");
     const next = p.next;
     return [
@@ -110,11 +110,11 @@ function open(p: ProgramView): void {
       bad.el,
       more(h("div", { class: "actions" }, button("Copy contract number", "quiet", () => copy(p.id, "Contract number copied")), button("Copy code number", "quiet", () => copy(p.code, "Code number copied"))),
         ...(!p.canChange ? [] : next ? [h("div", { class: "actions" },
-          next.fromMs <= Date.now() ? upgrade("Use the new rules", { do: "activate", program: p.id }, "Everyone who uses this contract gets the new rules.") : null,
-          upgrade("Take the announcement back", { do: "unannounce", program: p.id }, "Only whoever may change the contract can do this."))]
+          next.fromMs <= Date.now() ? upgrade("Use the new rules", { do: "activate", program: p.id }) : null,
+          upgrade("Take the announcement back", { do: "unannounce", program: p.id }))]
           : [code.el, h("div", { class: "actions" }, button("Announce new rules", "plain", async () => {
             const d = await call("prepare", { act: act({ do: "announce", program: p.id, code: code.input.value }) });
-            close(); review("Announce new rules", d, "Announce", "Only whoever may change the contract can do this. The waiting time begins once it is final.");
+            close(); review(d, "Announce");
           }, bad))])),
     ];
   });
@@ -127,7 +127,7 @@ function start(c: CodeView): void {
     const assets = c.openAssets.map((n) => field(`Asset ${n}`, { placeholder: "BHRAM" }, "Empty for BHRAM, or the number of an asset."));
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: act({ do: "start", code: c.id, assets: assets.map((a) => a.input.value), values: v.read(), budget: budget.input.value }) });
-      close(); review(`Start ${c.name}`, d, "Start", changing(c.canChange));
+      close(); review(d, "Start");
     }, bad, "Trying it out");
     const form = h("div", null, ...assets.map((a) => a.el), ...v.els, more(...promised(c.promises), budget.el), bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -145,7 +145,7 @@ async function begin(c: CodeView): Promise<void> {
     ...promised(c.promises), h("p", { class: "hint" }, changing(c.canChange)), bad.el,
     h("div", { class: "actions" }, button("Review", "primary", async () => {
       const d = await call("prepare", { act: act({ do: "publish", code: c.id }) });
-      close(); review(`Publish ${c.name}`, d, "Publish", "Once it is final, it appears under your published code, ready to start.");
+      close(); review(d, "Publish");
     }, bad), button("Copy code number", "quiet", () => copy(c.id, "Code number copied")))]);
 }
 
@@ -176,7 +176,7 @@ function sendDialog(a: AssetView): void {
     const bad = problem(), to = field("To", { placeholder: "bhr1…", class: "address-in" }), sum = field("Amount", { inputmode: "decimal", placeholder: "0" }, `You have ${a.amount}.`);
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: act({ do: "sendasset", asset: a.id, amount: sum.input.value, to: to.input.value }) });
-      close(); review(`Send ${name}`, d, "Send", `${sum.input.value} ${name} to ${short(d.to)}. This cannot be taken back.`);
+      close(); review(d, "Send");
     }, bad);
     const form = h("div", null, to.el, sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -219,7 +219,7 @@ export function programs(ctx: Ctx): Screen {
       put(locks, v.locks.length ? h("ul", { class: "locks" }, ...v.locks.map((l) => h("li", null,
         h("div", null, h("strong", null, NAMES[l.template]), h("p", null, lockLine(l))),
         h("span", { class: "sum" }, amount(l.amount)),
-        l.claimable ? ask("Claim", () => ({ do: "claim", id: l.id }), "Claim", "The coins move to your balance.", bad) : null)))
+        l.claimable ? ask("Claim", () => ({ do: "claim", id: l.id }), "Claim", bad) : null)))
         : h("p", { class: "quiet" }, "None."));
     },
   };

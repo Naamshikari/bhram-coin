@@ -129,10 +129,22 @@ fn restoring_sets_the_old_wallet_aside_and_a_failure_puts_it_back() {
     let aside = std::fs::read_dir(dir.path()).unwrap().flatten()
         .find(|f| f.file_name().to_string_lossy().starts_with("wallet-set-aside-")).unwrap();
     let old = tempfile::tempdir().unwrap();
-    std::fs::copy(aside.path(), Files::new(old.path()).wallet_path()).unwrap();
+    std::fs::copy(aside.path().join("wallet.bhram"), Files::new(old.path()).wallet_path()).unwrap();
     let (mut o, _) = desk(old.path());
     o.unlock(PW).unwrap();
     assert_eq!(state(&o).wallet.address, first);
+    // And back again, with all that belongs to it.
+    std::fs::write(aside.path().join("phone.bhram"), b"cash of the first").unwrap();
+    d.lock();
+    let others = state(&d).wallet.others;
+    assert_eq!((others.len(), Some(others[0].address.clone())), (1, first.clone()));
+    assert!(d.switch("../elsewhere").is_err());
+    d.switch(&others[0].name).unwrap();
+    assert!(dir.path().join("phone.bhram").exists());
+    d.unlock(PW).unwrap();
+    assert_eq!(state(&d).wallet.address, first);
+    d.lock();
+    assert_eq!(state(&d).wallet.others[0].address, someone(), "the other one waits now");
 }
 
 #[test]

@@ -196,7 +196,7 @@ pub fn prepare(program: &Path, dir: &Path, s: &Settings) -> Result<(), String> {
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     let word: String = b.iter().map(|x| format!("{x:02x}")).collect();
     let file = dir.join(UNLOCK);
-    write_private(&file, word.as_bytes()).map_err(|e| format!("The node's keys could not be made: {e}"))?;
+    write_atomic(&file, word.as_bytes()).map_err(|e| format!("The node's keys could not be made: {e}"))?;
     let out = init(&["--passphrase-file".into(), file.display().to_string()])?;
     if out.status.success() {
         return Ok(());
@@ -264,20 +264,6 @@ pub fn found(program: &Path, dir: &Path, owner: &str) -> Result<Vec<u8>, String>
 
 fn short(b: &[u8]) -> String {
     bhram_wallet::request::clean_line(String::from_utf8_lossy(b).trim(), 200)
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
 }
 
 #[cfg(test)]
