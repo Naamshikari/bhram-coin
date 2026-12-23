@@ -935,6 +935,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-script",
 ]
 
 [[package]]
