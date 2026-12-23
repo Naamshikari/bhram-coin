@@ -27,6 +27,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod codec;
 pub mod count;
 pub mod counter;
 pub mod list;

@@ -119,13 +119,13 @@ pub fn payee_accepts(records: &Records, count: &Opened, now: u64) -> Result<Rule
         .filter(|(_, t)| t.abs_diff(now) <= records.times().day_ms)
         .map(|(m, _)| *m)
         .collect();
-    let (id, p) = (count.slip.id(), count.slip.payment());
+    let slip = &count.slip;
     let before = count.epoch.saturating_sub(1);
-    if records.newest() >= before && !records.permits(before, &id, p) {
+    if records.newest() >= before && !records.permits(before, slip) {
         return Err(NotPaid::Forbidden);
     }
     records
-        .judge(&id, p, count.epoch, &fresh)
+        .judge(slip, count.epoch, &fresh)
         .map_err(NotPaid::Count)
 }
 

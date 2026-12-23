@@ -20,6 +20,8 @@ float_arithmetic = "deny"
 [features]
 default = ["testnet"]
 testnet = ["bhram-core/testnet"]
+# Votes without signatures, for the simulator. Never in a node.
+sim = []
 
 # Kernel code: hashes and signatures of bhram-core, nothing else.
 [dependencies]
