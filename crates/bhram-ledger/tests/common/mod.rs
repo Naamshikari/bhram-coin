@@ -243,6 +243,11 @@ impl Chain {
         fee: u64,
         by: &[&KeyPair],
     ) -> Tx {
+        // Nobody signs evidence, so it has no end.
+        let end = match p {
+            Payload::Evidence(_) => 0,
+            _ => self.ledger.time_ms() + LIFE,
+        };
         let mut tx = Tx::new(
             self.net(),
             p,
@@ -262,7 +267,7 @@ impl Chain {
                 })
                 .collect(),
             amt(fee),
-            self.ledger.time_ms() + LIFE,
+            end,
         );
         for k in by {
             tx.sign(k).unwrap();
