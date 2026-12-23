@@ -891,7 +891,13 @@ impl App {
                 let (act, go) = match what {
                     VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
                     VaultCmd::Rules { go } => (Act::Rules {}, go),
-                    VaultCmd::Start { amount, recovery, go } => (Act::Start { amount: coins(&amount)?, recovery }, go),
+                    VaultCmd::Start { amount, recovery, go } => {
+                        if block_on(self.w.vault_recovery_poor(&recovery))? {
+                            eprintln!("The recovery wallet has no coins. It pays a small fee for each no and each fetch, so without coins it cannot protect the vault. \
+                                Once the vault is there, `vault feed` sends it {} BHRAM.", amount::format(bhram_wallet::savings::FEE_COINS));
+                        }
+                        (Act::Start { amount: coins(&amount)?, recovery }, go)
+                    }
                     VaultCmd::In { vault, amount, go } => (Act::PutIn { vault: vault.0, amount: coins(&amount)? }, go),
                     VaultCmd::Ask { vault, amount, to, go } => (Act::Ask { vault: vault.0, amount: coins(&amount)?, to }, go),
                     VaultCmd::TakeBack { vault, go } => (Act::TakeBack { vault: vault.0 }, go),
@@ -1064,8 +1070,9 @@ fn preview(p: &Preview) -> String {
             if *fallback { ", with five times its value as bond until it is settled" } else { "" }),
         _ => p.call.as_ref().map(call_preview).unwrap_or_default() };
     let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
-    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
-    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
+    let before = if p.paid_before.is_empty() { "" } else { "\nBEFORE THIS WALLET WAS RESTORED it already made a payment of this amount. See `history`: was it this one?" };
+    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}{before}", amount::format(p.receives), amount::format(p.fee)); }
+    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}{before}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
 }
 fn sale(s: &Sale) -> String {
     let what = match &s.state {

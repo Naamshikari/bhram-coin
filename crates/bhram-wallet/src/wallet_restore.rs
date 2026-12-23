@@ -63,8 +63,9 @@ impl State {
             // What pays without internet has to be made first.
             | Action::OfflineMake { .. } | Action::IslandLock { .. } => true,
             // A vault takes one request at a time, and saying no to a thief
-            // must never wait.
-            Action::ProgramCall { contract, .. } => !self.vaults.contains_key(contract),
+            // must never wait. Coins put into somebody else's are a payment.
+            Action::ProgramCall { contract, call, .. } => self.vaults.get(contract)
+                .is_none_or(|v| call == "deposit" && !self.signs_for(me).contains(&v.owner)),
             _ => false,
         }
     }
@@ -134,6 +135,10 @@ mod tests {
         let send = |to: &str| Action::Send { to: to.into(), amount: 1, note: None };
         let out = |to: Option<&str>| Action::PrivateOut { amount: 1, to: to.map(Into::into) };
         for a in [send("shop"), call(2), out(Some("shop")), out(None), Action::OfflineMake { amount: 1 }] { assert!(st.could_pay_twice(&a, "me"), "{a:?}"); }
+        let mut other = st.clone();
+        if let Some(v) = other.vaults.get_mut(&Id([1; 32])) { (v.owner, v.recovery) = ("someone".into(), "me".into()); }
+        let put = Action::ProgramCall { contract: Id([1; 32]), call: "deposit".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
+        assert!(other.could_pay_twice(&put, "me") && !st.could_pay_twice(&put, "me") && !other.could_pay_twice(&call(1), "me"));
         for a in [send("me"), call(1), Action::Combine {}, Action::CancelRecovery {}, Action::PrivateIn { amount: 1 }] {
             assert!(!st.could_pay_twice(&a, "me"), "{a:?}");
         }
