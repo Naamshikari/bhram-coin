@@ -158,8 +158,8 @@ fn split_backup_and_file_backup_bring_the_same_wallet_back() {
     let file = d.backup(PW).unwrap();
     let a = tempfile::tempdir().unwrap();
     let (mut x, _) = desk(a.path());
-    assert!(x.restore_parts(&parts[..1], PW).is_err());
-    x.restore_parts(&[parts[2].clone(), parts[0].clone()], PW).unwrap();
+    assert!(x.restore_parts(&[&parts[0]], PW).is_err());
+    x.restore_parts(&[&parts[2], &parts[0]], PW).unwrap();
     assert_eq!(state(&x).wallet.address, me);
     let b = tempfile::tempdir().unwrap();
     let (mut y, _) = desk(b.path());

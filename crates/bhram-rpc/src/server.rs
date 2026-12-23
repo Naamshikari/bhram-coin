@@ -1,5 +1,5 @@
 use crate::*;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -80,6 +81,8 @@ impl Options {
 /// As many as one transaction can carry.
 const MAX_SIGNERS: usize = 16;
 const MAX_WAITING: usize = 16;
+/// Room for the largest transaction as hex, and a little around it.
+const MAX_BODY: usize = MAX_TX_BYTES * 2 + 1024;
 const MAX_WAIT_SECS: u64 = 20;
 
 struct Ctx {
@@ -600,7 +603,8 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/fee", post(fee))
         .fallback(missing)
         .method_not_allowed_fallback(wrong)
-        .layer(RequestBodyLimitLayer::new(MAX_TX_BYTES * 2 + 1024))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY))
+        .layer(middleware::from_fn(too_large))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .layer(cors)
         .with_state(ctx);
@@ -634,6 +638,29 @@ pub async fn serve_visitors(
     let opts = Options { access: Access::Public, ..Options::default() };
     let app = router(api, opts).layer(middleware::from_fn(circuit));
     axum::serve(listener, app.into_make_service()).with_graceful_shutdown(stop).await
+}
+
+/// A body announced as too large is read and thrown away, up to a point,
+/// before the answer: closing with unread data makes the system reset the
+/// connection, on Windows always, and the caller never learns why.
+async fn too_large(req: Request<Body>, next: Next) -> Response {
+    let said = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    if said.is_none_or(|n| n <= MAX_BODY) {
+        return next.run(req).await;
+    }
+    let mut body = req.into_body();
+    // Piece by piece: nothing of it is kept.
+    let read = async {
+        let mut left = MAX_BODY * 2;
+        while let Some(Ok(f)) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+            left = left.saturating_sub(f.data_ref().map_or(0, |d| d.len()));
+            if left == 0 {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    Failure(StatusCode::PAYLOAD_TOO_LARGE, "TOO_LARGE", "the request is too large".into()).into_response()
 }
 
 /// Serve until `stop` resolves, then finish the requests in progress.

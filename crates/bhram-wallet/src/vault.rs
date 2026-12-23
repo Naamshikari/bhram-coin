@@ -300,10 +300,10 @@ mod tests {
     #[test]
     fn saves_never_repeat_and_unicode_forms_match() {
         let s = Secret::generate().unwrap();
-        let v = Vault::create("caf\u{e9} cafe", "n", "a", 0).unwrap();
+        let v = Vault::create("caf\u{e9} tulip 58", "n", "a", 0).unwrap();
         let (a, b) = (v.seal(&s, b"x").unwrap(), v.seal(&s, b"x").unwrap());
         assert_ne!(a, b);
-        assert!(Vault::open(&a, "cafe\u{301} cafe").is_ok());
+        assert!(Vault::open(&a, "cafe\u{301} tulip 58").is_ok());
         assert_eq!(Vault::create("short", "n", "a", 0).err(),
             Some(WalletError::PasswordTooShort { min: password::MIN_CHARS }));
     }

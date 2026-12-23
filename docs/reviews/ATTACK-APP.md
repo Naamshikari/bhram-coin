@@ -12,6 +12,24 @@ stranger on the internet empty a locked wallet by himself.
 Severity: **High** = money or identity is lost if one ordinary mistake or condition is added. **Medium** = a real
 step of a theft, or loss with rarer conditions. **Low** = worth closing.
 
+## State of the fixes (branch `appfix`, 23 Dec 2026)
+
+"Fixed" means the cause is gone from the code. Which tests have run is in the report of the branch, not here.
+
+| # | State | How |
+|---|---|---|
+| 1, 2, 12, 13 | Fixed | `bhram-wallet/src/says.rs` writes every line of every confirm screen; an action it does not know cannot be signed. The window and the command line only print |
+| 3, 10 | Fixed | A random key for each start, through standard input (`bhram-rpc/src/door.rs`). Open: the wallet's coin proofs still share the general circuit with its other questions |
+| 4 | Fixed | A number made from the genesis, shown before joining, in the app and on the command line. The official one is built in once it exists |
+| 5 | Fixed | No signing secret on GitHub; `packaging/sign-release.ts` signs on the owner's computer |
+| 6 | Fixed in the files | Runner, its workflow and script are gone; heavy tests run by `packaging/heavy-tests.sh`. The runner registered at GitHub and on the PC is removed by the owner |
+| 7, 8, 11 | Fixed | No direct update check on another connection; no sentences from a foreign node; Lock does not wait for the node |
+| 9 | Partly | Rewards are proven notes. Stakes and the emergency vote are still unproven on a foreign node and are called hearsay, without orders or an opened window. They need state proofs |
+| 14, 15 | Fixed | |
+| 16 | Partly | The sums are signed offline and the key is shown in Settings. The bundler's own downloads are still not pinned; the job that runs them holds no secret |
+| 17 | Partly | No core files, no capture of the words, two minutes, no form filling. The words still pass through the web view; no native window draws them |
+| 18 to 24 | Fixed | |
+
 | # | Severity | Finding |
 |---|---|---|
 | 1 | High | "Sign with this key" says "after 24 hours" for a call that empties the vault at once |

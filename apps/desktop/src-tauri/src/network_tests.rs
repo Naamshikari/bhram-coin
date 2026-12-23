@@ -18,9 +18,10 @@ pub fn program() -> PathBuf {
     }
     let name = format!("bhram{}", std::env::consts::EXE_SUFFIX);
     let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
-    let beside = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(&name);
+    // Cargo versions put a test at different depths below that folder.
+    let here = std::env::current_exe().unwrap();
     let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target").join(kind).join(&name);
-    [beside, there].into_iter().find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
+    here.ancestors().map(|d| d.join(&name)).chain([there]).find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
 }
 fn start(dir: &Path) -> Core {
     start_with(dir, program())
@@ -148,7 +149,7 @@ fn every_part_works() {
     until(&mut [&mut a], "first coins", |v| has(&v[0]).is_some_and(|n| n >= link::FAUCET));
     /// Prepare, confirm, wait until it is final.
     #[track_caller]
-    fn act(a: &mut Core, what: &str, act: Act) -> (Preview, View) {
+    fn act(a: &mut Core, what: &str, act: Act) -> (Payment, View) {
         let begun = Instant::now();
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(!d.says.lines.is_empty(), "{what}");
@@ -239,8 +240,9 @@ fn every_part_works() {
     let given = a.desk.joint_text(&paid.id).unwrap();
     assert!(given.sent.is_none() && given.parts.len() > 1 && given.parts.iter().all(|p| p.size > 20));
     let j = other.joint_look(&given.text).unwrap();
-    assert_eq!((j.vault, j.payer.as_str(), j.complete, j.expired), (Some(Micro(6_500_000)), me.as_str(), false, false), "{j:?}");
-    assert!(j.values.iter().any(|x| x.1 == format!("@{me}")) && j.signers.iter().any(|x| x.mine && !x.signed));
+    assert_eq!((j.wanted, j.complete, j.expired), (true, false, false), "{j:?}");
+    // The second signer reads who gets the coins and how many.
+    assert!(j.says.lines.iter().any(|l| l.value == me) && j.says.lines.iter().any(|l| l.value.contains("6.5")), "{j:?}");
     assert!(other.joint_look("BHRAM-JOINT:AAAA").is_err());
     let sent = other.joint_sign(&given.text).unwrap().sent.expect("both have signed");
     assert_eq!(sent.id, paid.id);

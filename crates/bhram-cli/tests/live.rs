@@ -29,7 +29,8 @@ impl Drop for Net {
 fn network(dir: &Path, clock: Option<&Clock>) -> (Net, String) {
     // BHRAM_BIN, else the node built into the same target folder.
     let bin = std::env::var_os("BHRAM_BIN").map_or_else(|| {
-        std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(format!("bhram{}", std::env::consts::EXE_SUFFIX))
+        std::env::current_exe().unwrap().ancestors().map(|d| d.join(format!("bhram{}", std::env::consts::EXE_SUFFIX)))
+            .find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
     }, PathBuf::from);
     let mut c = Command::new(bin);
     c.arg("--dir").arg(dir).args(["devnet", "--nodes", "4", "--epoch", "60", "--stop-with-stdin", "--port", &PORT.to_string()]).stdin(Stdio::piped()).stdout(Stdio::null());
