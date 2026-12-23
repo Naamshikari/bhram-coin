@@ -137,7 +137,7 @@ fn a_cell_proof_holds_for_its_place_only() {
                 p.cell.pop();
             },
             |p| p.inside[0].0[5] ^= 1,
-            |p| p.beside[6].0[5] ^= 1,
+            |p| p.beside[5].0[5] ^= 1,
             |p| {
                 p.beside.pop();
             },

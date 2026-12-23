@@ -6,8 +6,8 @@
 //! - seal: `tagged_hash("piece-seal", [column length as u64, root of the
 //!   tree "piece-columns" over the 96 column roots])`
 //!
-//! Who keeps a column needs nothing else to answer for it but the seven
-//! hashes beside its root.
+//! Who keeps a column needs nothing else to answer for it but the
+//! six or seven hashes beside its root.
 
 use crate::code::COLUMNS;
 use crate::error::{Error, Result};

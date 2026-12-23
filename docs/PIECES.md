@@ -56,7 +56,7 @@ some hashes, under 100 KB a lane.
 
 An answer is one cell with at most 39 hashes per lane, under 4 KB together,
 typically about 1 KB per lane [C]. Whoever keeps a column needs only it and the
-seven hashes beside it.
+hashes beside it (six or seven).
 
 ## 4. Who keeps what
 
