@@ -152,7 +152,7 @@ pub fn read(c: &Contract) -> Result<Record> {
             Value::Enum(3) => Stage::Both, Value::Enum(4) => Stage::Dispute, _ => return Err(odd()) },
         sum: sum(s("sum")?)?,
         target: key(get(&p.state, &state, "target")?)?,
-        into: if with_pocket { match s("into")? { Value::Hash([0; 32]) => None, Value::Hash(h) => Some(Id(h)), _ => return Err(odd()) } } else { None },
+        into: if with_pocket { match s("into")? { Value::Hash(h) => Some(Id(h)).filter(|i| i.0 != [0; 32]), _ => return Err(odd()) } } else { None },
         ready_ms: at(s("ready")?)?,
     })
 }

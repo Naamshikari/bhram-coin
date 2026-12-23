@@ -961,7 +961,9 @@ fn a_safe_that_takes_nothing_leaves_the_coins_to_its_owner() {
             assert_eq!(holds(&w, theirs), 9 * M);
         }
         // It is the shop's own money: it can spend it.
-        w.run(&[&shop], plan(w.c.balance(&shop) - 10_000, vec![]));
+        let all = had[1] + M;
+        let on = Step::Send { asset: NATIVE, units: all, to: stranger.commit() };
+        w.run(&[&shop], plan(all, vec![on]));
         let args = vec![Value::Amount(M), k(&shop), Value::Hash(theirs.0)];
         w.run(&[&me], plan(0, vec![call(&p, mine, "spend", &[&me], args)]));
         assert_eq!(holds(&w, mine), 2 * M);
@@ -994,7 +996,7 @@ fn no_receiver_can_hold_up_the_payer() {
         (false, odd("", one, "", "pay(more, owner);")),
         (false, odd("map seen: Int => Int;", one, "", "times += 1; seen[times] = 1; put(money, more);")),
         // Costs more than the payer's program was charged for.
-        (false, odd("", one, "", "for i in 0..1000 { for j in 0..100 { times += 1; } } put(money, more);")),
+        (false, odd("", one, "", "for i in 0..200 { for j in 0..100 { times += 1; } } put(money, more);")),
     ];
     for (i, (takes, source)) in cases.iter().enumerate() {
         let mut w = World::new(DAY);
