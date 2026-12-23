@@ -24,11 +24,11 @@ function pictures(o: JointOut): { el: HTMLElement; stop(): void } {
 }
 
 /** Give a waiting transaction to the other device. */
-export async function handOver(payment: string): Promise<void> {
+export async function handOver(payment: string, place = "Vault"): Promise<void> {
   const o = await call("joint_text", { payment }), p = pictures(o);
   dialog("The other key has to sign", (close) => [
     h("p", { class: "lead" }, "Nothing was sent yet. Take this to the device with the other wallet and sign it there."),
-    h("p", null, "Copy the text and paste it there under Vault, Sign with this key; or show the pictures to a phone. It is not secret: nobody can change it or use it for anything else. After 24 hours it is void."),
+    h("p", null, `Copy the text and paste it there under ${place}, Sign with this key; or show the pictures to a phone. It is not secret: nobody can change it or use it for anything else. After 24 hours it is void.`),
     p.el,
     h("div", { class: "actions" }, button("Copy text", "primary", () => copy(o.text, "Text copied")), button("Done", "quiet", close))], p.stop);
 }

@@ -1,6 +1,6 @@
 // Bundle the window. `--mock` adds the stand-in app used by the
 // screenshots and by anyone previewing the screens in a browser.
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,16 +9,20 @@ import { build } from "esbuild";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ui = join(root, "ui");
 const mock = process.argv.includes("--mock");
-const out = join(root, mock ? "dist-mock" : "dist");
+// The one switch of the balance swap (docs/SWAP.md, section 9). Off unless
+// packaging/build.ts --swap, which sets the app's feature too, asks for it.
+const swap = process.env["BHRAM_SWAP"] === "1";
+const out = join(root, `${mock ? "dist-mock" : "dist"}${mock && swap ? "-swap" : ""}`);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 await build({
   entryPoints: { app: join(ui, "src/main.ts"), ...(mock ? { mock: join(ui, "src/mock.ts") } : {}) },
-  bundle: true, format: "esm", target: "es2022", minify: !mock, outdir: out, logLevel: "warning",
+  bundle: true, format: "esm", target: "es2022", minify: !mock, define: { SWAP: String(swap) }, outdir: out, logLevel: "warning",
 });
 cpSync(join(ui, "public"), out, { recursive: true });
 cpSync(join(ui, "app.css"), join(out, "app.css"));
+if (swap) appendFileSync(join(out, "app.css"), readFileSync(join(ui, "swap.css")));
 const html = readFileSync(join(ui, "index.html"), "utf8");
 writeFileSync(join(out, "index.html"), mock
   ? html.replace('<script type="module" src="app.js">', '<script type="module" src="mock.js"></script>\n<script type="module" src="app.js">') : html);

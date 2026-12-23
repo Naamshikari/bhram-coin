@@ -1,5 +1,6 @@
 dist/
 dist-mock/
+dist-mock-swap/
 node_modules/
 shots/
 src-tauri/gen/

@@ -1,5 +1,7 @@
 // Build the installers for the system this runs on.
 //   node packaging/build.ts [--bundles deb,rpm] [--target universal-apple-darwin] [--debug]
+//   --swap puts the balance swap in, which is off otherwise: only when all
+//   of docs/SWAP.md, section 9, is true
 // 1. builds the node program and the one for Tor and Nym, and puts them
 //    where the bundler expects them
 // 2. writes the release settings that depend on the owner's keys
@@ -17,9 +19,10 @@ const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
+const swap = process.argv.includes("--swap");
 const run = (cmd: string, args: string[], cwd = root): void => {
   console.log(`> ${cmd} ${args.join(" ")}`);
-  execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
+  execFileSync(cmd, args, { cwd, env: { ...process.env, BHRAM_SWAP: swap ? "1" : "0" }, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
 };
 const host = /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
 if (!host) throw new Error("rustc did not say which system this is");
@@ -69,7 +72,7 @@ const shellOut = process.env["CARGO_TARGET_DIR"] ?? join(shell, "target");
 const folder = join(shellOut, ...(target === host ? [] : [target]), profile, "bundle");
 rmSync(folder, { recursive: true, force: true });
 run("npx", ["tauri", "build", "--ci", "--config", settings, ...(profile === "debug" ? ["--debug"] : []),
-  ...(target === host ? [] : ["--target", target]), ...(bundles ? ["--bundles", bundles] : []), "--", "--locked"], app);
+  ...(target === host ? [] : ["--target", target]), ...(bundles ? ["--bundles", bundles] : []), ...(swap ? ["--features", "swap"] : []), "--", "--locked"], app);
 
 // ---- 4. results and sums ----
 const dist = join(root, "packaging/out");

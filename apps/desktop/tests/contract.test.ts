@@ -32,7 +32,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "CallView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "CallView", "SafeView", "SafeLeaving", "SwapBook", "SwapView", "SwapOutcome", "SwapSource", "SwapPlan", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
@@ -44,10 +44,11 @@ test("fixed words are the same on both sides", () => {
   assert.deepEqual(list("Phase"), words("NodePhase"));
   assert.deepEqual(list("Kind"), words("PaymentKind"));
   const kinds = (name: string, field: string): string[] => sorted([...(new RegExp(`export interface ${name} \\{[\\s\\S]*?\\n  ${field}: ([^;]*);`).exec(api)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1] as string));
-  for (const [rust, name, field] of [["IslandNoteState", "IslandNoteView", "state"], ["IslandSaleState", "IslandSale", "state"], ["IslandStepKind", "IslandStep", "step"], ["SafeStage", "SafeView", "stage"]] as const) {
+  for (const [rust, name, field] of [["IslandNoteState", "IslandNoteView", "state"], ["IslandSaleState", "IslandSale", "state"], ["IslandStepKind", "IslandStep", "step"], ["SafeStage", "SafeView", "stage"], ["SwapStage", "SwapView", "stage"]] as const) {
     assert.ok(list(rust).length > 2);
     assert.deepEqual(list(rust), kinds(name, field), name);
   }
+  assert.deepEqual(list("SwapMove"), words("SwapMove"));
   assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
 });
 

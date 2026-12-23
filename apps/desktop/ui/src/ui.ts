@@ -5,7 +5,7 @@ import { medal } from "./emblem.ts";
 
 export type Route =
   | "home" | "send" | "receive" | "history" | "earn" | "validator"
-  | "private" | "offline" | "island" | "zones" | "budgets" | "safe" | "programs"
+  | "private" | "offline" | "island" | "zones" | "budgets" | "safe" | "programs" | "swap"
   | "node" | "recovery" | "settings";
 
 export interface Ctx {

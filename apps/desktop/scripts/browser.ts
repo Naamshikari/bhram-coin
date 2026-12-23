@@ -21,9 +21,10 @@ function find(): { executablePath?: string; channel?: string } {
   return { channel: "chrome" };
 }
 
-export async function preview(port: number): Promise<{ browser: Browser; url: string; close(): Promise<void> }> {
-  execFileSync(process.execPath, ["scripts/build.ts", "--mock"], { cwd: root, stdio: "inherit" });
-  const server = spawn(process.execPath, ["scripts/build.ts", "--mock", "--serve", String(port)], { cwd: root, stdio: "ignore" });
+export async function preview(port: number, swap = false): Promise<{ browser: Browser; url: string; close(): Promise<void> }> {
+  const env = { ...process.env, BHRAM_SWAP: swap ? "1" : "0" };
+  execFileSync(process.execPath, ["scripts/build.ts", "--mock"], { cwd: root, env, stdio: "inherit" });
+  const server = spawn(process.execPath, ["scripts/build.ts", "--mock", "--serve", String(port)], { cwd: root, env, stdio: "ignore" });
   const url = `http://127.0.0.1:${port}/`;
   for (let i = 0; ; i++) {
     try { if ((await fetch(url)).ok) break; } catch { /* not up yet */ }

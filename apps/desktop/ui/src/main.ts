@@ -19,22 +19,29 @@ import { leaving, safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
 import { unlock, welcome } from "./screens/start.ts";
+import { swapScreen } from "./screens/swap.ts";
 import { zones } from "./screens/zones.ts";
 import { bondSign, lockSign } from "./warnings.ts";
+
+/** Set by scripts/build.ts from BHRAM_SWAP. While it is false the balance swap
+ * is not in the window at all. */
+declare const SWAP: boolean;
 
 const NAV: [Route, string][] = [
   ["home", "Core"], ["send", "Send"], ["receive", "Receive"], ["history", "Ledger"],
   ["private", "Shielded"], ["offline", "Offline"], ["zones", "Zones"],
   ["budgets", "Limits"], ["safe", "Vault"], ["programs", "Contracts"],
+  ...(SWAP ? [["swap", "Balance swap"] as [Route, string]] : []),
   ["earn", "Staking"], ["node", "Nodes"], ["settings", "Settings"],
 ];
 /** The first of each group. */
 const GROUPS = new Set<Route>(["private", "budgets", "earn"]);
 /** Pages that belong to another entry of the list. */
 const UNDER: Partial<Record<Route, Route>> = { validator: "earn", island: "offline", recovery: "settings" };
-const SCREENS: Record<Route, (c: Ctx) => Screen> = {
+const SCREENS: Record<Exclude<Route, "swap">, (c: Ctx) => Screen> & { swap?: (c: Ctx) => Screen } = {
   home, send, receive, history, private: hidden, offline, island, zones, budgets, safe, programs,
   earn, validator, node, recovery, settings: settingsScreen,
+  ...(SWAP ? { swap: swapScreen } : {}),
 };
 
 /** The first of these that has something to say is seen on every screen. A
@@ -67,10 +74,11 @@ function swap(next: Screen, into: HTMLElement): void {
 }
 
 function go(to: Route): void {
-  if (!shell) return;
+  const make = SCREENS[to];
+  if (!shell || !make) return;
   route = to;
   document.querySelectorAll("dialog").forEach((d) => d.close());
-  swap(SCREENS[to](ctx), shell.main);
+  swap(make(ctx), shell.main);
   shell.main.scrollTop = 0;
   const current = UNDER[to] ?? to;
   shell.nav.forEach((b, r) => (r === current ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));

@@ -1,0 +1,8 @@
+.outcomes{width:100%;border-collapse:collapse;font-variant-numeric:lining-nums tabular-nums;margin:14px 0 6px}
+.outcomes :is(th,td){text-align:right;padding:9px 0 9px 16px;border-bottom:1px solid var(--line);font-weight:400;vertical-align:top}
+.outcomes :is(th,td):first-child{text-align:left;padding-left:0}
+.outcomes thead th{color:var(--soft);font-size:13.5px}
+.outcomes small{display:block;color:var(--soft);font-size:12.5px}
+.outcomes .short td:nth-child(3){color:var(--bad)}
+.swap{border-top:1px solid var(--line);padding:26px 0 10px}
+.swap h2{margin-top:0}

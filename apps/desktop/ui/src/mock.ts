@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Settings, View } from "./api.ts";
+import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Settings, SwapOutcome, SwapView, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
 
@@ -14,6 +14,19 @@ const WORDS = ("abandon ability able about above absent absorb abstract absurd a
 const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
   amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, ...p });
+
+// The sums of docs/SWAP.md: 100 BHRAM at 2.00, margin 100.
+const OUT = ([[-80, "400000", 200, 80, 0, 0, false], [-50, "1000000", 200, 200, 0, 0, true], [-20, "1600000", 125, 200, 75, 120, true], [100, "4000000", 50, 200, 150, 600, true]] as const)
+  .map(([percent, price, a, b, c, d, whole]): SwapOutcome => ({ percent, price, steady: `${a}000000`, steadyWorth: `${b}000000`, swing: c ? `${c}000000` : "0", swingWorth: d ? `${d}000000` : "0", whole }));
+/** A swap in one of its stages, seen by one of its people. */
+function swapOf(stage: SwapView["stage"], who: string): SwapView {
+  const isSteady = who === "steady", isSwing = who === "swing", side = isSteady || isSwing;
+  return { id: "3c".repeat(32), stage, steady: isSteady ? ADDRESS : OTHER, swing: isSwing ? ADDRESS : SHOP, isSteady, isSwing, wrote: isSteady, currency: "USD", price: "2000000", owed: "200000000", pot: "200000000",
+    stake: "100000000", margin: "100000000", safePrice: "1000000", safeFallBps: 5000, outcomes: stage === "priced" ? [] : OUT, charge: "1000000", chargeToSteady: true, tip: "100000",
+    sources: [OTHER, SHOP, ADDRESS].map((address, i) => ({ address, said: stage === "ended" && i < 2 ? "1600000" : "0", mine: !side && i === 2 })), startMs: now - 1440 * min, endMs: now + (stage === "ended" ? -60 : 8640) * min, joinByMs: now + 40 * min,
+    due: "101300000", bid: stage === "running" ? "1620000" : "0", bidUntilMs: now + 50 * min,
+    can: stage === "waiting" ? [isSteady ? "cancel" : "join"] : stage === "running" ? isSteady ? ["spend", "agree", "leave"] : isSwing ? ["add", "offer", "agree"] : [] : stage === "ended" ? side ? ["agree"] : ["say"] : ["finish"] };
+}
 
 const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
@@ -157,7 +170,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", swap: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -169,7 +182,7 @@ const prepare = (a: Act): Preview => {
   } else if (a.do === "unstake") n = BigInt(view.earn?.stakes.find((x) => x.id === a.position)?.amount ?? "0");
   else if (a.do === "claim") n = BigInt(view.locks.find((x) => x.id === a.id)?.amount ?? "0");
   const draft = crypto.randomUUID();
-  drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: a.do === "safemove" && a.step === "agree" ? now + 1440 * min : null }));
+  drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: (a.do === "safemove" && a.step === "agree") || (a.do === "swap" && a.act.do === "agree") ? now + 1440 * min : null }));
   const out = "amount" in a ? n + fee : fee;
   return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
     changes: [{ gives: true, amount: "240.000000", symbol: "BHRAM", asset: null }, { gives: false, amount: "12", symbol: "Point", asset: "9b".repeat(32) }] } };
@@ -239,6 +252,11 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
       signers: [{ address: OTHER, signed: true, mine: false }, { address: ADDRESS, signed: false, mine: true }], complete: false, untilMs: now + 20 * 60 * min, expired: false, refused: null };
   },
   joint_sign: (a) => ({ text: a.text, parts: [], sent: pay({ kind: "contract", state: "pending", other: "", height: null }) }),
+  swap_list: () => ({ rules: q.get("rules") !== "0", swaps: q.get("swap") ? [swapOf((q.get("swap") ?? "") as SwapView["stage"], q.get("as") ?? "steady")] : [] }),
+  swap_plan: (a) => {
+    if (micro(a.terms.margin) < micro(a.terms.stake)) throw new Error("The margin must be at least as large as the coins it covers.");
+    return { currency: a.terms.currency, owed: "200000000", pot: "200000000", due: "100000000", otherDue: "101300000", safePrice: "1000000", safeFallBps: 5000, outcomes: OUT };
+  },
   lock_vote: (a) => {
     if (a.atMs !== 0 && a.word !== "LOCK") throw new Error("Type LOCK in capital letters if you mean it.");
     if (view.validator) view.validator.lockVote = a.atMs;

@@ -113,6 +113,15 @@ pub fn call_view(c: &CallPreview) -> CallView {
     }
 }
 
+/// Code whose contracts have a screen of their own.
+fn own_screens() -> Vec<Id> {
+    [
+        savings::code().map(|c| c.id).ok(),
+        #[cfg(feature = "swap")]
+        bhram_wallet::swap::code().map(|c| c.id).ok(),
+    ].into_iter().flatten().collect()
+}
+
 impl<C: Chain> Desk<C> {
     /// Look at the contracts again. What cannot be read now keeps its last
     /// proven state.
@@ -122,13 +131,13 @@ impl<C: Chain> Desk<C> {
         }
         // Vaults have a screen of their own.
         let vaults: BTreeSet<Id> = self.wallet.vaults().unwrap_or_default().into_iter().map(|v| v.vault).collect();
-        let rules = savings::code().map(|c| c.id).ok();
+        let own = own_screens();
         let ids = self.wallet.contracts().unwrap_or_default().into_iter().filter(|i| !vaults.contains(i));
         let mut whole = true;
         let mut now = Vec::new();
         for id in ids.take(SHOWN) {
             match block_on(self.wallet.contract(id)) {
-                Ok(c) if Some(c.package) == rules => {}
+                Ok(c) if own.contains(&c.package) => {}
                 Ok(c) => now.push(view(&c)),
                 // It ended: the network has no record of it any more.
                 Err(WalletError::NotAllowed(_)) => {}

@@ -5,6 +5,7 @@
 import { s } from "./dom.ts";
 import { ringBand } from "./engrave.ts";
 
+declare const SWAP: boolean;
 interface Device { line: string; body: string; fine: string; turn?: number }
 
 const TAU = Math.PI * 2, f = (n: number): string => n.toFixed(2);
@@ -65,6 +66,9 @@ const DEVICES: Record<string, Device> = {
   // One closed block of rules.
   programs: { line: "M12 1.800 20.800 6.900V17.100L12 22.200 3.200 17.100V6.900ZM12 12V22.200M12 12 3.200 6.900M12 12 20.800 6.900", body: "M12 12 20.800 6.900V17.100L12 22.200Z",
     fine: "M12 1.800 12 12M7.600 4.350 16.400 9.450M16.400 4.350 7.600 9.450M4.600 9.600l6 3.500M4.600 11.600l6 3.500M4.600 13.600l6 3.500M4.600 15.600l6 3.500M14 13.100v6.200M16 12v6.200M18.500 10.500v6.200" },
+  // A balance: one pan rests, the other moves.
+  ...(SWAP ? { swap: { line: "M12 2.500V20M7.500 21.500h9M4 7.500 20 4.500M4 7.500 1.500 14h5ZM20 4.500 17.500 11h5ZM1.500 14a2.500 2.500 0 0 0 5 0M17.500 11a2.500 2.500 0 0 0 5 0", body: "M1.500 14h5a2.500 2.500 0 0 1-5 0ZM17.500 11h5a2.500 2.500 0 0 1-5 0ZM7.500 20h9v1.500h-9Z",
+    fine: `${ring(12, 6, 1.300)}M11.300 8v11.500M12.700 8v11.500M2.300 15h3.400M18.300 12h3.400` } } : {}),
   // A column: coins that stand still and hold something up.
   earn: { line: "M4.500 2.200h15v2.700h-15ZM4 19.100h16v2.700H4ZM7.500 4.900v14.200M16.500 4.900v14.200M12 7v10", body: "M4.500 2.200h15v2.700h-15ZM4 19.100h16v2.700H4ZM7.500 4.900h9v14.200h-9Z",
     fine: "M9 6.500v11M10.500 6.500v11M13.500 6.500v11M15 6.500v11M6.500 6h11M6.500 18h11M5.500 3.550h13M5 20.450h14" },
