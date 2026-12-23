@@ -352,6 +352,13 @@ api! {
         /// Give this as `after` for the rest.
         pub next: Option<String>,
     }
+    /// Open contracts whose terms name an address, whoever started them.
+    pub struct Contracts {
+        pub contracts: Vec<String>,
+        /// Give this as `after` for the rest. A page can be empty and still
+        /// have one.
+        pub next: Option<String>,
+    }
     /// `raw` is a transaction with a contract call, signed or not;
     /// `signers` are the addresses that will sign it.
     pub struct TryRun { pub raw: String, pub signers: Vec<String> }
@@ -593,7 +600,7 @@ pub fn typescript() -> String {
         TxState, Health, Status, OwnValidator, PoolStop, Checker, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
-        OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, TryRun, AssetChange, Tried,
+        OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, Contracts, TryRun, AssetChange, Tried,
         PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,

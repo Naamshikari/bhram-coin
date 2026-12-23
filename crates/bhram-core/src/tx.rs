@@ -90,7 +90,8 @@ impl Decode for TxOut {
     }
 }
 
-/// Wire numbers of the transaction kinds, see [`TxKind::number`]. The
+/// Wire numbers of the transaction kinds, see [`TxKind::number`]. 20 and 21
+/// are kept for evidence about votes (echo and late report). The
 /// numbers in [`MODULE_KINDS`] belong to ledger modules and always
 /// decode; any other number without a definition here does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

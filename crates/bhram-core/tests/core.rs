@@ -321,12 +321,41 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(96..=255u8) {
+    for k in (20..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
         );
     }
+}
+
+/// One form each, and nothing beside the notice itself.
+#[test]
+fn rules_votes_and_traps_have_one_form() {
+    let (v, who) = (key(3).commit(), key(2).commit());
+    let vote = |rules, ready| Payload::RulesVote {
+        validator: v,
+        rules,
+        ready,
+    };
+    let trap = Payload::TrapClaim(Box::new(TrapClaim {
+        module: 1,
+        claimant: who,
+        proof: vec![7; 40],
+    }));
+    let new = Payload::PublishRules(vec![5; 90]);
+    for (p, n) in [(new.clone(), 17), (vote(Hash32([1; 32]), true), 18), (trap.clone(), 19)] {
+        let bytes = p.to_bytes();
+        assert_eq!((bytes[0], p.kind().number()), (n, n));
+        assert_eq!(Payload::from_bytes(&bytes).unwrap(), p);
+        assert!(Payload::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    }
+    let tx = |p, fee| Tx::new(NET, p, vec![], vec![], amt(fee), 0);
+    tx(trap.clone(), 0).check(&NET).unwrap();
+    assert!(tx(trap, MIN_FEE_MICRO).check_shape(&NET).is_err());
+    assert!(tx(new, MIN_FEE_MICRO).check_shape(&NET).is_err());
+    let none = tx(vote(Hash32::default(), true), 0);
+    assert!(none.check_shape(&NET).is_err(), "nobody signed");
 }
 
 fn module(kind: u8, body: Vec<u8>) -> Tx {

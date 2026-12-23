@@ -1,19 +1,18 @@
 ; What the installer does besides copying files.
 ;
-; 1. The node (bhram.exe) runs beside the window and ends when the window's
+; 1. The node (bhram.exe), or bhram-route.exe for Tor and Nym, runs beside the window and ends when the window's
 ;    program does. Its file can only be replaced once it is gone, so wait.
 ; 2. Removing BHRAM never removes the wallet. Only what can be made again
 ;    is deleted, by name, and only if the person ticked the box.
 
-!macro BHRAM_STOP
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\bhram-desktop.exe" "${PRODUCTNAME}"
+!macro BHRAM_WAIT FILE
   StrCpy $R8 0
   ${Do}
-    ${IfNot} ${FileExists} "$INSTDIR\bhram.exe"
+    ${IfNot} ${FileExists} "$INSTDIR\${FILE}"
       ${ExitDo}
     ${EndIf}
     ClearErrors
-    FileOpen $R9 "$INSTDIR\bhram.exe" a
+    FileOpen $R9 "$INSTDIR\${FILE}" a
     ${IfNot} ${Errors}
       FileClose $R9
       ${ExitDo}
@@ -21,6 +20,12 @@
     IntOp $R8 $R8 + 1
     Sleep 250
   ${LoopUntil} $R8 > 80
+!macroend
+
+!macro BHRAM_STOP
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\bhram-desktop.exe" "${PRODUCTNAME}"
+  !insertmacro BHRAM_WAIT "bhram.exe"
+  !insertmacro BHRAM_WAIT "bhram-route.exe"
   ClearErrors
 !macroend
 
