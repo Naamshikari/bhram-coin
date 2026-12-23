@@ -1,5 +1,4 @@
-//! Measures leaves and merges: `cargo run --release -p bhram-recursion --example merge [layers]`.
-//! BHRAM_PROVER_CLOCK=1 prints the parts, BHRAM_PROVER_THREADS=n sets the threads.
+//! Measures leaves and merges: `cargo run --release -p bhram-recursion --example merge [layers] [threads]`.
 use bhram_recursion::fast::{is_hardware, threads};
 use bhram_recursion::merge::{check, Params, Prover, Record};
 use bhram_recursion::payment::example;
@@ -7,6 +6,10 @@ use std::time::Instant;
 
 fn main() {
     let layers: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(2);
+    if let Some(n) = std::env::args().nth(2) {
+        std::env::set_var("BHRAM_PROVER_THREADS", n);
+    }
+    std::env::set_var("BHRAM_PROVER_CLOCK", "1");
     let p = Params::standard();
     println!("threads {}, hardware multiply {}; bits by unique decoding: leaf {:.2}, merge {:.2}", threads(), is_hardware(), p.leaf.shape.bits(), p.merge.shape.bits());
     let t = Instant::now();
