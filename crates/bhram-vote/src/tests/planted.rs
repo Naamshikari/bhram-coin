@@ -236,7 +236,7 @@ fn the_week_starts_two_records_later() {
             break;
         }
     }
-    let m = c.r.current(&note(1));
+    let m = c.now_mark(1);
     assert_eq!((m.version, m.state), (1, State::Nothing));
 }
 
@@ -273,7 +273,7 @@ fn beaten_payment_is_struck() {
     c.close(&[(0, &[10]), (1, &[11]), (3, &[])], &[]);
     c.r.book(&count(&q, 1, &[1, 2, 3], T0)).unwrap();
     // Note 2 waits for nobody and pays again, in the same version.
-    assert_eq!(c.r.current(&note(2)), Mark::NEW);
+    assert_eq!(c.now_mark(2), NEW);
     assert!(!c.r.is_waiting(&pid(10)));
     c.idle();
     assert!(c.r.permits(2, &slip(12, &[2], 0, 100, &[])));

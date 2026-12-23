@@ -2,10 +2,14 @@
 //! (docs/models/joined.rs) played against the real code, and random
 //! runs of whole networks with crooked members.
 
+mod eras;
+mod fate;
 mod planted;
+mod proofs;
 mod random;
 mod rules;
 mod signed;
+mod size;
 mod vectors;
 
 use crate::count::Opened;
@@ -20,6 +24,10 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 pub const RULES: Hash32 = Hash32([7; 32]);
+pub const NEW: Mark = Mark {
+    version: 0,
+    state: State::Nothing,
+};
 pub const MIN: u64 = 60_000;
 pub const T0: u64 = 1_800_000_000_000;
 
@@ -51,6 +59,8 @@ pub fn payment(notes: &[usize], version: Version, last: Epoch, on: &[usize]) -> 
                 version,
             })
             .collect(),
+        until: vec![0; notes.len()],
+        proof_later: false,
         parents: on.iter().map(|p| pid(*p)).collect(),
     }
 }
@@ -90,16 +100,17 @@ pub fn count(slip: &Arc<Slip>, epoch: Epoch, who: &[usize], time: u64) -> Opened
 }
 pub fn report(who: usize, epoch: Epoch, time: u64, ids: &[usize]) -> Report {
     let ballot = crate::member::Ballot {
-        vote: Vote::new(epoch, key(who), time, true, &[]),
+        vote: Vote::new(epoch, key(who), time, true, &[], &[]),
         heads: Vec::new(),
         bits: Vec::new(),
         packets: Vec::new(),
         parents: Vec::new(),
+        missing: Vec::new(),
     };
     let vote: TrueVote = sim::unsigned(&ballot).unwrap();
     Report {
         vote: Arc::new(vote),
-        echoed: ids.iter().map(|i| pid(*i)).collect(),
+        echoed: ids.iter().map(|i| (pid(*i), (0, key(who)))).collect(),
     }
 }
 
@@ -171,8 +182,12 @@ impl Chain {
             .collect();
         self.close(&who, &[])
     }
+    /// A note nobody knows is new in these tests.
+    pub fn now_mark(&self, n: usize) -> Mark {
+        self.r.current(&note(n)).unwrap_or(NEW)
+    }
     pub fn state(&self, n: usize) -> State {
-        self.r.current(&note(n)).state
+        self.now_mark(n).state
     }
 }
 pub fn held(ids: &[usize]) -> State {
