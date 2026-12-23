@@ -550,12 +550,16 @@ impl Cx<'_> {
         self.mine.sink(amount.micro())?;
         let t = &mut self.ledger.totals;
         t.burned = add(t.burned, amount.micro())?;
+        let f = &mut self.ledger.flows;
+        f.modules_burned = add(f.modules_burned, amount.micro())?;
         Ok(())
     }
     pub fn to_insurance(&mut self, amount: Amount) -> Result<()> {
         self.mine.sink(amount.micro())?;
         let t = &mut self.ledger.totals;
         t.insurance = add(t.insurance, amount.micro())?;
+        let f = &mut self.ledger.flows;
+        f.modules_insured = add(f.modules_insured, amount.micro())?;
         Ok(())
     }
     /// From the insurance pool into the bucket. How much a module may
@@ -566,6 +570,8 @@ impl Cx<'_> {
             .insurance
             .checked_sub(amount.micro())
             .ok_or_else(|| Error::Module("not enough insurance".into()))?;
+        let f = &mut self.ledger.flows;
+        f.to_modules = add(f.to_modules, amount.micro())?;
         self.mine.came(amount.micro())
     }
     /// From this bucket into another module's, which records it or

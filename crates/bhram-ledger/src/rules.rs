@@ -567,6 +567,7 @@ impl Ledger {
             return Ok(None);
         }
         self.totals.insurance = sub(self.totals.insurance, reward, "insurance")?;
+        self.flows.rewards = crate::state::add(self.flows.rewards, reward)?;
         let amount = Amount::from_micro(reward)?;
         self.create_note(NoteId::from_tx(tx, 0), amount, c.claimant, None)
             .map(Some)
@@ -857,6 +858,16 @@ impl Ledger {
 
     // ---- the law ----
 
+    /// While a change may still be undone, only the exits the rules before
+    /// had too: going back must not close one.
+    fn promised_exits(&self, id: ModuleId) -> Vec<u8> {
+        let trial = self.rules.record.trial.as_ref();
+        let old = trial
+            .and_then(|t| t.back.get(&(id as u8))?.as_ref())
+            .and_then(|r| self.find(r));
+        let now = self.running.iter().find(|m| m.id() == id).cloned();
+        old.or(now).map_or(Vec::new(), |m| m.exits().to_vec())
+    }
     fn books(&self) -> Books {
         let t = &self.totals;
         Books {
@@ -879,6 +890,7 @@ impl Ledger {
                     bucket: m.bucket,
                     waiting: m.due.sum,
                     meter: m.meter,
+                    exits: self.promised_exits(*id),
                 })
                 .collect(),
         }
@@ -907,6 +919,7 @@ impl Ledger {
             txs,
             made: &self.made,
             later: &self.later,
+            flows: &self.flows,
             locks_at_ms: before.emergency.lock.locks_at_ms,
             epoch_ms: self.genesis.epoch_ms,
             zone: self.genesis.zone.is_some(),
@@ -921,6 +934,12 @@ impl Records for Ledger {
     }
     fn recovery(&self, owner: &OwnerCommit) -> Option<(OwnerCommit, u64)> {
         self.recoveries.get(owner).map(|r| (r.new_owner, r.at_ms))
+    }
+    fn at_stake(&self, validator: &OwnerCommit) -> u64 {
+        self.validators.get(validator).map_or(0, |v| {
+            let leaving = v.unbonding.iter().map(|u| u.amount);
+            leaving.fold(v.bond, u64::saturating_add)
+        })
     }
     fn release(&self, id: &Hash32) -> Option<Release> {
         if let Some(s) = self.stakes.get(id) {

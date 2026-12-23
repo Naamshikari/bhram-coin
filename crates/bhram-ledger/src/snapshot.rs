@@ -144,6 +144,7 @@ impl Ledger {
             rules: Rules::default(),
             made: Vec::new(),
             later: BTreeSet::new(),
+            flows: Default::default(),
             module_notes,
             free_module_txs,
             verify_units,

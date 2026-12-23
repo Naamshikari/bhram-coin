@@ -81,6 +81,8 @@ impl Ledger {
         self.totals.fees = 0;
         self.totals.insurance = add(self.totals.insurance, insurance)?;
         self.totals.burned = add(self.totals.burned, burned)?;
+        self.flows.fees_insured = insurance;
+        self.flows.fees_burned = burned;
 
         // New units. Only the epoch being closed is paid, however long
         // the network may have stood still after it.

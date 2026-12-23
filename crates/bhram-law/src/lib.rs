@@ -23,7 +23,7 @@ mod money;
 pub mod rules;
 mod spend;
 
-pub use money::{check_block, Books, BucketBook, Change, Records, Release};
+pub use money::{check_block, Books, BucketBook, Change, Flows, Records, Release};
 pub use rules::{ModuleRule, RuleChange};
 
 use std::fmt;

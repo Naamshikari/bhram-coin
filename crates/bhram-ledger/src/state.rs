@@ -268,6 +268,7 @@ pub struct Ledger {
     /// themselves, and transactions whose outputs are paid later.
     pub(crate) made: Vec<Note>,
     pub(crate) later: BTreeSet<TxHash>,
+    pub(crate) flows: bhram_law::Flows,
     pub(crate) module_notes: u32,
     pub(crate) free_module_txs: u32,
     pub(crate) verify_units: u32,
@@ -473,6 +474,7 @@ impl Ledger {
             library,
             made: Vec::new(),
             later: BTreeSet::new(),
+            flows: Default::default(),
             module_notes: 0,
             free_module_txs: 0,
             verify_units: 0,
@@ -627,6 +629,7 @@ impl Ledger {
         self.emergency_block = 0;
         self.made.clear();
         self.later.clear();
+        self.flows = Default::default();
     }
 
     fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {

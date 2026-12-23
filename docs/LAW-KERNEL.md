@@ -15,14 +15,23 @@ kept) and the transactions. A breach refuses the block, whatever was voted.
 1. **Nothing from nothing.** Notes, bonds, stakes, fees, insurance, burned and
    buckets add up to what was issued. Only the emission issues, at most 3.69 % a
    year of the rest, at an epoch's end. (Test networks: also the faucet.)
+   Every burned coin has exactly one cause: fees, cheating, or a module. Fees and
+   the insurance pool are accounted for the same way.
 2. **No coin leaves its owner without his rule.** Every note that went was
    spent by a transaction that its lock, its owner or his heir allows. The four
    locks are judged by code written a second time, without the script gate.
-   Bonds and stakes shrink only for their owner or by burning.
+   Bonds and stakes shrink only for their owner, or for a validator caught
+   cheating, with a proof in the block and by no more than he had.
 3. **Final stays final.** The block stands on the last final one, height and time
    go forward, no other note changed.
 4. **Never above 369,000,000.**
-5. **A module pays only what it holds, at its rate.** No module disappears.
+5. **A module pays only what it holds, at its rate.** No module disappears, and
+   the list of kinds by which money can be asked back never gets shorter. (In a
+   change's first 30 days the list of the rules before counts.)
+
+Two gaps in the first version of these laws were found by the Lean proof
+(branch lean): a bucket could be emptied as "burned or insured" when it was not,
+and fees burned could excuse a missing bond. Both blocks are tests now.
 
 ## What new rules are
 
@@ -122,6 +131,9 @@ module can still judge its own exits.
 
 - **Bind a program that leaves it out.** If two thirds of the bonds and everybody
   else run a program without this kernel, it does not protect them.
+- **See that an exit was refused.** The kernel sees the exits a module has and
+  what blocks do. A request that a module or a leader turned down leaves no trace
+  in a block, so no check of blocks can prove that asking always works.
 - **See inside the pool.** There the law is only: never more out than in.
 - **Repair itself.** A fault in this kernel, in `bhram-core`'s signatures and
   hashes or in the ledger's core needs a new program, installed by people.

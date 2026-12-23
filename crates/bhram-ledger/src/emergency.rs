@@ -272,6 +272,7 @@ impl Ledger {
             return Ok(None);
         }
         self.totals.insurance = sub(self.totals.insurance, reward, "insurance")?;
+        self.flows.rewards = add(self.flows.rewards, reward)?;
         let id = NoteId::from_tx(tx, 0);
         self.create_note(id, Amount::from_micro(reward)?, claimant, None)
             .map(Some)

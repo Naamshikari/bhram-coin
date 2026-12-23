@@ -30,6 +30,7 @@ struct Old {
     notes: BTreeMap<NoteId, Note>,
     recoveries: BTreeMap<OwnerCommit, (OwnerCommit, u64)>,
     releases: BTreeMap<Hash32, Release>,
+    stakes: BTreeMap<OwnerCommit, u64>,
 }
 impl Records for Old {
     fn note(&self, id: &NoteId) -> Option<Note> {
@@ -40,6 +41,9 @@ impl Records for Old {
     }
     fn release(&self, id: &Hash32) -> Option<Release> {
         self.releases.get(id).copied()
+    }
+    fn at_stake(&self, who: &OwnerCommit) -> u64 {
+        self.stakes.get(who).copied().unwrap_or(0)
     }
 }
 
@@ -53,6 +57,7 @@ struct Tale {
     come: Vec<Note>,
     made: Vec<Note>,
     later: BTreeSet<TxHash>,
+    flows: Flows,
     parent: BlockHash,
     locks_at_ms: Option<u64>,
 }
@@ -100,6 +105,7 @@ impl Tale {
             txs,
             made: vec![],
             later: BTreeSet::new(),
+            flows: Flows::default(),
             parent: TIP,
             locks_at_ms: None,
         }
@@ -116,6 +122,7 @@ impl Tale {
             txs: &self.txs,
             made: &self.made,
             later: &self.later,
+            flows: &self.flows,
             locks_at_ms: self.locks_at_ms,
             epoch_ms: DAY_MS,
             zone: false,
@@ -199,7 +206,10 @@ fn nothing_from_nothing() {
     for (more, ok) in [(0, true), (1, false)] {
         let mut t = honest();
         t.after.epoch += 1;
-        for x in [&mut t.after.issued, &mut t.after.minted, &mut t.after.fees] {
+        let pay = note(8, &b, most + more, None);
+        t.made.push(pay.clone());
+        t.come.push(pay);
+        for x in [&mut t.after.issued, &mut t.after.minted, &mut t.after.notes] {
             *x += most + more;
         }
         assert_eq!(t.check().is_ok(), ok, "{more}");
@@ -259,7 +269,7 @@ fn no_coin_leaves_its_owner_without_his_rule() {
     t.gone.push(n.clone());
     t.after.notes = 0;
     t.after.insurance = 5 * B;
-    assert!(own(&t));
+    assert!(t.check().is_err());
     let mut t = Tale::new(vec![n.clone()], vec![]);
     t.gone.push(n.clone());
     t.come.push(Note {
@@ -318,11 +328,32 @@ fn no_coin_leaves_its_owner_without_his_rule() {
     t.after.issued = 9 * B;
     t.after.bonded = 8 * B;
     t.after.insurance = B;
-    assert!(own(&t));
-    // Burned for cheating: allowed.
+    assert!(t.check().is_err());
+    // Burned for cheating: with a proof, once, and no more than he had.
     t.after.insurance = 0;
     t.after.burned = B;
+    assert!(t.check().is_err(), "no cause");
+    let cheat = OwnerCommit([4; 32]);
+    t.flows.punished = vec![(cheat, B)];
+    t.old.stakes.insert(cheat, B);
+    assert!(own(&t), "no proof");
+    let vote = |b: u8| Vote {
+        kind: VoteKind::Prevote,
+        height: 5,
+        round: 0,
+        block: Some(BlockHash([b; 32])),
+        pol_round: None,
+        voter: cheat,
+        sig: a.sign(SigPurpose::Vote, &[b; 32]).unwrap(),
+    };
+    let proof = Payload::Evidence(Box::new((vote(1), vote(2))));
+    t.txs.push(Tx::new(GenesisHash([1; 32]), proof, vec![], vec![], amt(0), 0));
     assert_eq!(t.check(), Ok(()));
+    t.old.stakes.insert(cheat, B - 1);
+    assert!(own(&t), "more than he had");
+    t.old.stakes.insert(cheat, B);
+    t.flows.punished = vec![(cheat, B / 2), (cheat, B / 2)];
+    assert!(own(&t), "twice");
 }
 
 #[test]
@@ -448,6 +479,7 @@ fn a_module_pays_what_it_has_at_its_rate() {
             bucket,
             waiting: 0,
             meter: meter(left),
+            exits: vec![1, 2],
         };
         t.before.issued = start;
         t.after.issued = start;
@@ -514,4 +546,70 @@ fn backup_keys_have_their_time() {
     assert!(matches!(t.check(), Err(Breach::WithoutItsOwner(_))));
     t.locks_at_ms = Some(T);
     assert_eq!(t.check(), Ok(()));
+}
+
+/// Found by the Lean proof of these laws: the fees' burned part also excused
+/// the loss of a bond.
+#[test]
+fn a_burned_coin_has_one_cause() {
+    let mut t = Tale::new(vec![], vec![]);
+    t.after.epoch += 1;
+    let fees = 10 * B;
+    for b in [&mut t.before, &mut t.after] {
+        b.issued = 20 * B;
+        b.minted = 20 * B;
+    }
+    t.before.fees = fees;
+    t.before.bonded = 10 * B;
+    // Honest: a tenth insured, the rest burned, since nobody voted.
+    t.after.bonded = 10 * B;
+    t.after.insurance = B;
+    t.after.burned = 9 * B;
+    t.flows.fees_insured = B;
+    t.flows.fees_burned = 9 * B;
+    assert_eq!(t.check(), Ok(()));
+    // The bond shrinks by five, a note of five appears, burned stays.
+    let taken = note(6, &key(1), 5 * B, None);
+    t.after.bonded -= 5 * B;
+    t.after.notes = 5 * B;
+    t.come.push(taken.clone());
+    t.made.push(taken);
+    assert!(matches!(t.check(), Err(Breach::WithoutItsOwner(_))));
+}
+
+/// Found by the Lean proof too: a bucket emptied in one block, called sunk.
+#[test]
+fn what_sank_was_burned_or_insured() {
+    let day = T / DAY_MS;
+    let start = 100_000 * B;
+    let mut t = Tale::new(vec![], vec![]);
+    let book = |bucket, sunk| BucketBook {
+        id: 1,
+        bucket,
+        waiting: 0,
+        meter: Meter { day, had: start, left: 0, sunk },
+        exits: vec![1, 2],
+    };
+    t.before.issued = start;
+    t.after.issued = start;
+    t.before.modules = vec![book(start, 0)];
+    t.after.modules = vec![book(0, start)];
+    let loot = note(6, &key(2), start, None);
+    t.after.notes = start;
+    t.come.push(loot.clone());
+    t.made.push(loot);
+    assert!(matches!(t.check(), Err(Breach::Exit(_))));
+    // Saying it was insured, and paid out again as a reward, helps nobody.
+    t.flows.modules_insured = start;
+    t.flows.rewards = start;
+    assert!(t.check().is_err());
+    // Really burned: allowed.
+    let mut t = Tale { come: vec![], made: vec![], flows: Flows::default(), ..t };
+    t.after.notes = 0;
+    t.after.burned = start;
+    t.flows.modules_burned = start;
+    assert_eq!(t.check(), Ok(()));
+    // And an exit stays open.
+    t.after.modules[0].exits = vec![2, 3];
+    assert_eq!(t.check(), Err(Breach::Exit("an exit was closed")));
 }

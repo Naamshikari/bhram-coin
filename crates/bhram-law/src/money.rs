@@ -30,13 +30,34 @@ pub struct Books {
     pub insurance: u64,
     pub modules: Vec<BucketBook>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BucketBook {
     pub id: u8,
     pub bucket: u64,
     /// Paid out by the module, waiting for a later day. Part of `bucket`.
     pub waiting: u64,
     pub meter: crate::exit::Meter,
+    /// Transaction kinds by which money inside can be asked back.
+    pub exits: Vec<u8>,
+}
+
+/// Why coins were burned, and what went in and out of the insurance pool. The
+/// rules say it; every part is held against the books, and none may be left
+/// unexplained or used twice.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Flows {
+    /// Of the fees of the epoch that ended.
+    pub fees_burned: u64,
+    pub fees_insured: u64,
+    /// Out of buckets, for nobody.
+    pub modules_burned: u64,
+    pub modules_insured: u64,
+    /// From the insurance pool, to whoever opened a canary or a trap.
+    pub rewards: u64,
+    /// From the insurance pool into buckets.
+    pub to_modules: u64,
+    /// Validators caught cheating and all they had at stake.
+    pub punished: Vec<(OwnerCommit, u64)>,
 }
 impl Books {
     fn sum(&self) -> u128 {
@@ -66,6 +87,8 @@ pub trait Records {
     /// New owner, and from when.
     fn recovery(&self, owner: &OwnerCommit) -> Option<(OwnerCommit, u64)>;
     fn release(&self, id: &Hash32) -> Option<Release>;
+    /// Bond and what of it is on its way back, by the validator's name.
+    fn at_stake(&self, validator: &OwnerCommit) -> u64;
 }
 
 /// What a block did.
@@ -84,6 +107,7 @@ pub struct Change<'a> {
     /// Notes made outside transactions' outputs: pay, module payments,
     /// rewards. The ledger names them; the sums decide.
     pub made: &'a [Note],
+    pub flows: &'a Flows,
     /// Module transactions whose outputs are paid on a later day, because
     /// the module's rate was used up. Their money is still in its bucket.
     pub later: &'a BTreeSet<TxHash>,
@@ -98,9 +122,10 @@ pub struct Change<'a> {
 /// Does this block keep every law?
 pub fn check_block(c: &Change<'_>) -> Checked {
     follows(c)?;
-    let (burned, minted) = sums(c)?;
+    let minted = sums(c)?;
+    let (lost, fees_paid) = flows(c)?;
     let withdrawn = notes(c)?;
-    locked_up(c, burned, minted, withdrawn)?;
+    locked_up(c, lost, u128::from(minted) + fees_paid, withdrawn)?;
     modules(c)
 }
 
@@ -127,18 +152,14 @@ fn follows(c: &Change<'_>) -> Checked {
 }
 
 /// The supply equation, the cap, and that only the emission issues.
-/// Returns what was burned and minted.
-fn sums(c: &Change<'_>) -> Result<(u64, u64), Breach> {
+/// Returns what was minted.
+fn sums(c: &Change<'_>) -> Result<u64, Breach> {
     let (b, a) = (c.before, c.after);
     or(a.issued <= CAP, Breach::AboveTheCap)?;
     or(
         b.sum() == u128::from(b.issued) && a.sum() == u128::from(a.issued),
         Breach::FromNothing("the parts are not the whole"),
     )?;
-    let burned = a
-        .burned
-        .checked_sub(b.burned)
-        .ok_or(Breach::FromNothing("burned coins came back"))?;
     let minted = a
         .minted
         .checked_sub(b.minted)
@@ -162,7 +183,85 @@ fn sums(c: &Change<'_>) -> Result<(u64, u64), Breach> {
             Breach::FromNothing("issued by no rule"),
         )?;
     }
-    Ok((burned, minted))
+    Ok(minted)
+}
+
+/// Every burned coin has one cause, and the insurance pool and the fees are
+/// what went in less what came out. Returns what cheaters lost and what was
+/// paid out of the fees.
+fn flows(c: &Change<'_>) -> Result<(u128, u128), Breach> {
+    let (b, a, f) = (c.before, c.after, c.flows);
+    let n = |x: u64| u128::from(x);
+    let nothing = |ok, what| or(ok, Breach::FromNothing(what));
+    // At an epoch's end a tenth of the fees is insured, at most two fifths
+    // are paid out and the rest is burned.
+    let ended = a.epoch != b.epoch;
+    let fees = if ended { b.fees } else { 0 };
+    let tenth = n(fees) / 10;
+    let most_paid = n(fees) * 4 / 10;
+    let gone = n(f.fees_insured) + n(f.fees_burned);
+    nothing(
+        n(f.fees_insured) == tenth && gone <= n(fees) && n(fees) - gone <= most_paid,
+        "the fees were not shared as they must be",
+    )?;
+    let paid: u128 = c.txs.iter().map(|t| n(t.fee.micro())).sum();
+    nothing(
+        n(a.fees) == n(b.fees) - n(fees) + paid,
+        "the fees are not what was paid",
+    )?;
+
+    let mut names = BTreeSet::new();
+    let proved = c
+        .txs
+        .iter()
+        .any(|t| matches!(t.payload, Payload::Evidence(_) | Payload::Module { .. }));
+    // Somebody may add to a bond, or earn into it, in the same block.
+    let added: u128 = c.txs.iter().map(|t| n(t.payload.absorbs().micro())).sum();
+    let earned = n(a.minted.saturating_sub(b.minted)) + n(fees) - gone;
+    let (mut lost, mut had) = (0u128, added + earned);
+    for (who, amount) in &f.punished {
+        or(
+            proved && names.insert(*who),
+            Breach::WithoutItsOwner("a bond burned without a proof"),
+        )?;
+        lost += n(*amount);
+        had += n(c.records.at_stake(who));
+    }
+    or(
+        lost <= had,
+        Breach::WithoutItsOwner("more burned than the cheater had"),
+    )?;
+
+    nothing(
+        n(a.burned) == n(b.burned) + n(f.fees_burned) + n(f.modules_burned) + lost,
+        "burned coins without a cause, or back again",
+    )?;
+    let into = n(b.insurance) + n(f.fees_insured) + n(f.modules_insured);
+    nothing(
+        n(a.insurance) + n(f.rewards) + n(f.to_modules) == into,
+        "the insurance pool",
+    )?;
+    let claims = c
+        .txs
+        .iter()
+        .filter(|t| matches!(t.payload, Payload::CanaryClaim(_) | Payload::TrapClaim(_)))
+        .count();
+    nothing(
+        n(f.rewards) * 4 <= into * claims as u128,
+        "a reward that nobody claimed",
+    )?;
+    // What a bucket lost for nobody is exactly what was burned or insured.
+    let mut sunk = 0u128;
+    for m in &a.modules {
+        let old = b.modules.iter().find(|x| x.id == m.id);
+        let start = old.map_or(0, |o| o.meter.at(a.time_ms, o.bucket).sunk);
+        sunk += n(m.meter.sunk.saturating_sub(start));
+    }
+    or(
+        sunk == n(f.modules_burned) + n(f.modules_insured),
+        Breach::Exit("money called burned or insured that was not"),
+    )?;
+    Ok((lost, n(fees) - gone))
 }
 
 #[cfg(feature = "testnet")]
@@ -307,28 +406,20 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
     Ok(withdrawn)
 }
 
-/// Bonds and stakes shrink only by what their owners withdrew and what was
-/// burned for cheating, and grow only by what was put in or earned: new coins
-/// and, at an epoch's end, its fees.
-fn locked_up(c: &Change<'_>, burned: u64, minted: u64, withdrawn: u64) -> Checked {
+/// Bonds and stakes shrink only by what their owners withdrew and what
+/// cheaters lost, and grow only by what was put in or earned.
+fn locked_up(c: &Change<'_>, lost: u128, earned: u128, withdrawn: u64) -> Checked {
     let put: u128 = c
         .txs
         .iter()
         .map(|t| u128::from(t.payload.absorbs().micro()))
         .sum();
-    let fees = if c.after.epoch == c.before.epoch {
-        0
-    } else {
-        u128::from(c.before.fees)
-    };
     let before = u128::from(c.before.bonded) + u128::from(c.before.staked) + put;
-    let after = u128::from(c.after.bonded) + u128::from(c.after.staked) + u128::from(withdrawn);
+    let after =
+        u128::from(c.after.bonded) + u128::from(c.after.staked) + u128::from(withdrawn) + lost;
+    or(after >= before, Breach::WithoutItsOwner("bonds or stakes"))?;
     or(
-        after + u128::from(burned) >= before,
-        Breach::WithoutItsOwner("bonds or stakes"),
-    )?;
-    or(
-        after <= before + u128::from(minted) + fees,
+        after <= before + earned,
         Breach::FromNothing("bonds or stakes"),
     )
 }
@@ -339,7 +430,11 @@ fn modules(c: &Change<'_>) -> Checked {
     let today = c.after.time_ms / DAY_MS;
     for a in &c.after.modules {
         let old = c.before.modules.iter().find(|m| m.id == a.id);
-        let b = old.copied().unwrap_or_default();
+        let b = old.cloned().unwrap_or_default();
+        or(
+            b.exits.iter().all(|k| a.exits.contains(k)),
+            Breach::Exit("an exit was closed"),
+        )?;
         or(
             a.waiting <= a.bucket,
             Breach::Exit("more is waiting than is there"),

@@ -513,6 +513,10 @@ impl Ledger {
         self.validators.insert(*name, v);
         self.totals.bonded = sub(self.totals.bonded, lost, "bonded")?;
         self.totals.burned = add(self.totals.burned, lost)?;
+        // A second proof against the same one finds nothing left.
+        if lost > 0 {
+            self.flows.punished.push((*name, lost));
+        }
         Ok(())
     }
 
