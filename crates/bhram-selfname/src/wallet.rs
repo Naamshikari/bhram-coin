@@ -539,7 +539,7 @@ impl<D: Durable> Payee<D> {
         &mut self,
         record: &NoteRecord,
         now_ms: u64,
-        nonce: [u8; 32],
+        into: &Digest,
     ) -> Result<Request> {
         let id = record.id();
         if self.store.get(&key(b'a', &id)).is_some() {
@@ -550,7 +550,7 @@ impl<D: Durable> Payee<D> {
         }
         let req = Request {
             payee: self.key,
-            nonce,
+            nonce: Request::nonce_for(into),
             time_ms: now_ms,
         };
         self.store.put(&key(b'n', &id), &req.to_bytes())?;

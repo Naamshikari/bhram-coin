@@ -235,8 +235,8 @@ fn tap(
         if attempt > 0 {
             c.retries += 1;
         }
-        let nonce = w.rng.digest();
-        let Ok(mut req) = payee.request(record, w.now, nonce) else {
+        let into = w.rng.digest();
+        let Ok(mut req) = payee.request(record, w.now, &into) else {
             c.crashes += 1;
             continue;
         };

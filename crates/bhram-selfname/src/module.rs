@@ -334,7 +334,7 @@ impl<P: ProofCheck> Module for SelfName<P> {
         &KINDS
     }
     fn survives_lock(&self, kind: u8) -> bool {
-        kind == WITHDRAW
+        kind == WITHDRAW || kind == CLAIM
     }
     fn quote(
         &self,

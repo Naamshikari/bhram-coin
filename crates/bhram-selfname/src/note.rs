@@ -241,6 +241,15 @@ pub struct Request {
     pub nonce: [u8; 32],
     pub time_ms: u64,
 }
+impl Request {
+    /// The nonce of a request that is to be paid to the owner part `into`
+    /// of a pool address, a new one for every note. The payer signs and
+    /// opens for this request only, so nobody can turn the payment to
+    /// another address, also when signatures do not count any more.
+    pub fn nonce_for(into: &Digest) -> [u8; 32] {
+        tagged_hash("selfname into", &[into])
+    }
+}
 impl Encode for Request {
     fn encode(&self, o: &mut Vec<u8>) {
         self.payee.encode(o);

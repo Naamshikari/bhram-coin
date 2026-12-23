@@ -6,8 +6,8 @@ use bhram_selfname::error::Result;
 use bhram_selfname::hash::Digest;
 use bhram_selfname::note::{NoteRecord, PAIRS};
 use bhram_selfname::proof::Proof;
-use bhram_selfname::rules;
 use bhram_selfname::records::{bond_key, decode, held, Bond, Cut, Records, RecordsMut};
+use bhram_selfname::rules;
 use bhram_selfname::state::{self, Host, ProofCheck, Rules};
 use bhram_selfname::wallet::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -357,9 +357,7 @@ impl World {
     ) -> Result<()> {
         self.host.signer = Some(signer);
         let h = &mut self.host;
-        let r = self
-            .state
-            .claim(h, id, req, tap, &signer.0, fee, self.now);
+        let r = self.state.claim(h, id, req, tap, &signer.0, fee, self.now);
         if r.is_ok() {
             self.host.returned += u128::from(fee);
         }

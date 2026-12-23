@@ -219,8 +219,8 @@ impl World {
             params: Params::V1,
         };
         let (cert, phone) = self.certificate(note);
-        let nonce = self.dice.roll();
-        let req = payee.request(note, self.now(), nonce).unwrap();
+        let into = self.people[to].key.address().owner();
+        let req = payee.request(note, self.now(), &into).unwrap();
         let tap = w.pay(&note.id(), &req).unwrap();
         payee
             .accept(note, &cert, &tap, &phone, self.now())
@@ -567,4 +567,38 @@ fn a_copy_names_its_maker_a_refund_returns_and_a_lock_frees_bonds() {
         .pool
         .transfer(&shop.key, &terms, &to, bhram(1), &notes, &[8; 32]);
     w.block(2_000, &[on.unwrap()]);
+}
+
+/// Tapped before the lock, claimed after it: without any signature, the
+/// fee out of the note. Before 22 Dec 2026 the payer had the note back.
+#[test]
+fn a_payee_is_paid_under_the_lock() {
+    let (mut w, mut payer, _) = start(2);
+    let at_ms = w.now() + 25 * HOUR;
+    let votes: Vec<Tx> = (0..3)
+        .map(|i| {
+            let v = key(1, i);
+            let p = Payload::EmergencyVote {
+                validator: v.commit(),
+                at_ms,
+            };
+            w.c.signed(p, vec![], vec![], 0, &[&v])
+        })
+        .collect();
+    w.block(2_000, &votes);
+    w.pass(24);
+    let a = w.arming(&mut payer, 25 * COIN, 0, &Person::new(1, 1));
+    let note = a.record.clone();
+    let arm = w.fund(a);
+    w.block(2_000, &[arm]);
+    let (_, signed, call) = w.tap(&mut payer, &note, 1);
+    w.pass(2);
+    assert!(w.c.ledger.locked());
+    assert!(w.c.ledger.check_tx(&signed).is_err());
+    let bare = |fee| w.c.signed(call.payload(), vec![], vec![], fee, &[]);
+    assert!(w.c.ledger.check_tx(&bare(2 * MIN_FEE_MICRO)).is_err());
+    let claim = bare(MIN_FEE_MICRO);
+    w.block(2_000, &[claim]);
+    w.pass(40);
+    assert_eq!(w.people[1].balance(), 25 * COIN - MIN_FEE_MICRO);
 }

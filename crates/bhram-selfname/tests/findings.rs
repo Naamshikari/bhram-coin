@@ -5,7 +5,7 @@ use bhram_core::encoding::Encode;
 use bhram_core::OwnerCommit;
 use bhram_selfname::circuit::Shape;
 use bhram_selfname::hash;
-use bhram_selfname::note::{challenge, Opening, Tap, PAIRS};
+use bhram_selfname::note::{challenge, NoteRecord, Opening, Request, Tap, PAIRS};
 use bhram_selfname::rules;
 use bhram_selfname::state;
 use bhram_selfname::wallet::*;
@@ -742,11 +742,7 @@ fn s7_bounded_work_and_reused_places() {
         ids.push((id, owner));
     }
     w.now += 7 * 24 * HOUR;
-    let placed = |w: &World| {
-        ids.iter()
-            .filter(|(i, _)| w.place(i).is_some())
-            .count()
-    };
+    let placed = |w: &World| ids.iter().filter(|(i, _)| w.place(i).is_some()).count();
     for blocks in 1..=2 {
         w.now += 1000;
         w.tick();
@@ -864,7 +860,10 @@ fn fees_out_of_claims_never_reach_the_first_victim() {
     for _ in 2..rules::MAX_CLAIMS {
         pay(&mut w, 66, most).unwrap();
     }
-    assert!(pay(&mut w, 66, most).is_err(), "one note takes only so many");
+    assert!(
+        pay(&mut w, 66, most).is_err(),
+        "one note takes only so many"
+    );
     w.pass(60 * HOUR);
     assert_eq!(w.paid(who(1)), 100 * COIN - most);
     assert_eq!(w.paid(who(2)), 100 * COIN - 1000);
@@ -927,4 +926,70 @@ fn no_id_looks_like_money() {
     }
     w.pass(8 * 24 * HOUR);
     assert!((0..8).all(|n| w.place(&id(n)).is_some()));
+}
+
+/// The emergency lock comes before the payees are online. A single payee is
+/// paid, unsigned; of a copied note nothing goes back to the payer, and
+/// nobody can turn a payment to an address of his own.
+#[test]
+fn under_the_lock_no_payer_gets_his_money_back() {
+    let mut w = World::new(31);
+    let mut payer = w.bonded();
+    let mut thief = w.bonded();
+    let good = w.arm(&mut payer, 100 * COIN, 0);
+    let unpaid = w.arm(&mut payer, 25 * COIN, 1);
+    let copied = w.arm(&mut thief, 100 * COIN, 0);
+    let half = w.arm(&mut thief, 100 * COIN, 1);
+    let tap = |w: &mut World, from: &Wallet, note: &NoteRecord, to: u8| {
+        let mut req = w.request(who(to));
+        req.nonce = Request::nonce_for(&who(to).0);
+        let tap = copy_of(from).pay(&note.id(), &req).unwrap();
+        (note.id(), req, tap)
+    };
+    let early = tap(&mut w, &thief, &half, 4);
+    w.claim(who(4), &early.0, &early.1, &early.2).unwrap();
+    let late = [
+        tap(&mut w, &payer, &good, 1),
+        tap(&mut w, &thief, &copied, 2),
+        tap(&mut w, &thief, &copied, 3),
+        tap(&mut w, &thief, &half, 5),
+    ];
+    w.host.locked_since = Some(w.now);
+    let nobody = who(0);
+    let now = w.now;
+    // A forged signature of the payee does not turn the money.
+    let (id, req, t) = &late[0];
+    w.host.signer = Some(req.payee);
+    let turned = w.state.claim(&mut w.host, id, req, t, &who(66).0, 0, now);
+    assert!(turned.is_err());
+    let burnt = w
+        .state
+        .claim(&mut w.host, id, req, t, &who(1).0, COIN / 10, now);
+    assert!(burnt.is_err(), "nor burn it");
+    w.host.signer = Some(nobody);
+    for (id, req, t) in &late {
+        let into = req.payee.0;
+        w.state
+            .claim(&mut w.host, id, req, t, &into, 0, now)
+            .unwrap();
+        w.audit();
+    }
+    w.pass(7 * HOUR);
+    assert_eq!(w.paid(who(1)), 0, "until nobody can bring a second one");
+    assert_eq!(w.paid(who(4)), 100 * COIN, "claimed before the lock");
+    w.pass(60 * HOUR);
+    assert_eq!(w.paid(who(1)), 100 * COIN);
+    assert!([2, 3, 5, 66].iter().all(|n| w.paid(who(*n)) == 0));
+    assert_eq!(w.paid(OwnerCommit(unpaid.refund_owner)), 25 * COIN);
+    assert_eq!(w.paid(OwnerCommit(copied.refund_owner)), 0);
+    // The thief is named by hashes alone; his bond less the penalty and the
+    // copied note wait.
+    let id = hash::bond_id(&thief.s);
+    let p = rules::Params::V1;
+    let flag = w.bond(&id).flag.unwrap();
+    assert!(flag.closed && flag.late == 3);
+    let rest = rules::bond_amount(&p) - rules::penalty(&p);
+    assert_eq!(flag.pool, rest + 100 * COIN);
+    assert!(w.withdraw(&id, w.now).is_err());
+    assert!(w.withdraw(&hash::bond_id(&payer.s), w.now).is_ok());
 }

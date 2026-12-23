@@ -96,6 +96,10 @@ pub(crate) fn claim_mark(note: &Digest, c: u128) -> Hash32 {
 pub(crate) fn harmed_key(bond: &Digest, n: u32) -> Hash32 {
     key("harmed", &[bond, &n.to_le_bytes()])
 }
+/// Claimant `n` of [`Flag::late`].
+pub(crate) fn late_key(bond: &Digest, n: u32) -> Hash32 {
+    key("late", &[bond, &n.to_le_bytes()])
+}
 /// The minute whose list is worked on.
 pub(crate) fn minute_key() -> Hash32 {
     key("minute", &[])
@@ -256,6 +260,9 @@ pub struct Flag {
     /// While paying: [`crate::rules::later_share`], and who is next.
     pub(crate) paying: Option<(u64, u32)>,
     pub closed: bool,
+    /// Claimants the emergency lock left in doubt. If there are any,
+    /// `pool` stays for the release that ends the lock.
+    pub late: u32,
 }
 /// The note itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +292,8 @@ pub(crate) struct FirstClaim {
     pub payout: Payout,
     /// The revealed values alone; that is all extraction needs.
     pub revealed: Vec<Digest>,
+    /// Made under the emergency lock.
+    pub late: bool,
 }
 
 impl Mark for Bond {
@@ -329,10 +338,11 @@ impl Encode for Flag {
         put_option(o, &self.paying.map(|p| p.0));
         self.paying.map_or(0, |p| p.1).encode(o);
         o.push(u8::from(self.closed));
+        self.late.encode(o);
     }
 }
 impl Decode for Flag {
-    const MAX_BYTES: usize = 8 + 4 + 8 + 9 + 4 + 1;
+    const MAX_BYTES: usize = 8 + 4 + 8 + 9 + 4 + 1 + 4;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
         let (pool, harmed, asked, share) = (r.u64()?, r.u32()?, r.u64()?, r.option::<u64>()?);
         let next = r.u32()?;
@@ -342,6 +352,7 @@ impl Decode for Flag {
             asked,
             paying: share.map(|s| (s, next)),
             closed: r.bool()?,
+            late: r.u32()?,
         })
     }
 }
@@ -400,10 +411,11 @@ impl Encode for FirstClaim {
         self.payout.encode(o);
         put_length(o, self.revealed.len());
         self.revealed.iter().for_each(|x| o.extend_from_slice(x));
+        o.push(u8::from(self.late));
     }
 }
 impl Decode for FirstClaim {
-    const MAX_BYTES: usize = 16 + Payout::MAX_BYTES + 4 + 32 * PAIRS;
+    const MAX_BYTES: usize = 17 + Payout::MAX_BYTES + 4 + 32 * PAIRS;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
         let (c, payout) = (u128::from_le_bytes(r.array()?), Decode::decode(r)?);
         let mut revealed = Vec::with_capacity(PAIRS);
@@ -414,6 +426,7 @@ impl Decode for FirstClaim {
             c,
             payout,
             revealed,
+            late: r.bool()?,
         })
     }
 }
