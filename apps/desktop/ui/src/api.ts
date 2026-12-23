@@ -162,6 +162,8 @@ export interface Ready {
   pieces: boolean;
   /** Final by one round of votes, without a block. */
   slips: boolean;
+  /** Money locked for one shop. */
+  armed: boolean;
 }
 
 /** A part of the network that holds money of its own. */

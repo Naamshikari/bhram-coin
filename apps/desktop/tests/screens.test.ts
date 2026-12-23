@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
 import { preview } from "../scripts/browser.ts";
-import { HEIR, STRANGER } from "./fixtures.ts";
+import { ARMED_SAYS, HEIR, STRANGER } from "./fixtures.ts";
 
 let s: Awaited<ReturnType<typeof preview>>;
 before(async () => { s = await preview(20_000 + process.pid % 20_000); });
@@ -630,6 +630,52 @@ test("a payment of the new vote shows each vote as it came, and no block", () =>
   assert.equal(await p.locator(".half.up.on").count(), 6, "the silent one stays dark");
   assert.equal(await p.getByText(/^Block \d/).count(), 0);
 }));
+
+test("money is locked for a shop only after the wallet said what everyone sees, and one price is signed", async () => {
+  await open(NEW, async (p) => {
+    await go(p, "Send");
+    await press(p, "Lock money for a shop");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("The shop's address").fill(OTHER);
+    await d.getByLabel("At most").fill("50");
+    assert.equal(await d.getByLabel("Comes back after").inputValue(), "7200000");
+    await d.getByRole("button", { name: "Review" }).click();
+    for (const t of ARMED_SAYS) await d.getByText(t).waitFor();
+    await d.getByLabel(OTHER).waitFor();
+    await d.getByRole("button", { name: "Lock it" }).click();
+    await d.waitFor({ state: "detached" });
+    await press(p, "Pay at the till");
+    await d.getByLabel("The price").fill("12.34");
+    await d.getByRole("button", { name: "Review" }).click();
+    await d.getByText("12.34 BHRAM").waitFor();
+    await d.getByRole("button", { name: "Pay", exact: true }).click();
+    await d.getByText("This is the payment. Only this shop can use it.").waitFor();
+    await d.getByRole("button", { name: "Done" }).click();
+    await p.getByText("You showed the shop 12.34 BHRAM.").waitFor();
+    await sees(p, ["Show it again"], ["Pay at the till"]);
+  });
+});
+
+test("a shop checks without a network, not too late, and a restored wallet signs nothing", async () => {
+  await open(`${NEW}&armed=shop&node=alone`, async (p) => {
+    await go(p, "Send");
+    await press(p, "Take a payment");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("The price").fill("5");
+    await d.getByLabel("The customer's message").fill("hello");
+    await d.getByRole("button", { name: "Check it" }).click();
+    await d.getByText("This is not a payment for this shop.").waitFor();
+    await d.getByLabel("The customer's message").fill("bhram-armed:AAAA");
+    await d.getByRole("button", { name: "Check it" }).click();
+    await d.getByText("Good. The money is yours.").waitFor();
+    await d.getByRole("button", { name: "Done" }).click();
+    await p.getByText("5 BHRAM are yours. BHRAM collects them when it is connected").waitFor();
+  });
+  await open(`${NEW}&armed=late`, async (p) => { await go(p, "Send"); await p.getByText("Take no payment on it.").waitFor(); await sees(p, ["Let it go"], ["Take a payment"]); });
+  await open(`${NEW}&armed=forgotten`, async (p) => { await go(p, "Send"); await p.getByText("so it signs nothing here").waitFor(); await sees(p, [], ["Pay at the till", "Take it back"]); });
+  await open(`${NEW}&armed=over`, async (p) => { await go(p, "Send"); await press(p, "Take it back"); await p.getByRole("dialog").getByRole("button", { name: "Take it back" }).click(); });
+  await open("wallet=open&pays=1&all=1", async (p) => { await go(p, "Send"); assert.equal(await p.getByText("Ready for a shop").isVisible(), false); });
+});
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");

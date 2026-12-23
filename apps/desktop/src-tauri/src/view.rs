@@ -301,6 +301,8 @@ pub struct Ready {
     pub pieces: bool,
     /// Final by one round of votes, without a block.
     pub slips: bool,
+    /// Money locked for one shop.
+    pub armed: bool,
 }
 impl Ready {
     /// What works on a network that was made with these parts.
@@ -332,6 +334,7 @@ pub const READY: Ready = Ready {
     rules: false,
     pieces: false,
     slips: false,
+    armed: false,
 };
 
 /// A part of the network that holds money of its own.

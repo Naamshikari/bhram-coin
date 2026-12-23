@@ -484,6 +484,8 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px));margin-top:4vh}
 
 /* ---- what waits, what stands still, what is kept ---- */
 .pocket .edge{width:min(100%,250px)}
+.armed .aside{margin-top:36px}
+.armed .locks:empty{display:none}
 section>div+.actions.first{margin-top:34px}
 .notices .note,.notices .problem{margin-top:14px}
 .home-list .notice{margin-top:0;margin-bottom:26px}

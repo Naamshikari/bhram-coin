@@ -35,7 +35,7 @@ export function gate(d: Preview, label: string, busy: string, run: () => Promise
 }
 
 const WHY: Record<WaitView["why"], string> = {
-  stranger: "A large first payment to somebody new", pocket: "More than your pocket of these 24 hours",
+  stranger: "A large first payment to somebody new", over_pocket: "More than your pocket of these 24 hours",
 };
 /** Payments that are not signed yet, each with its stop. */
 export function waits(): { el: HTMLElement; set(v: View): void; stop(): void } {

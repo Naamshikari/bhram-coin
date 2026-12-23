@@ -2,7 +2,7 @@
 // the app yet. ui/src/mock.ts takes them with ?new=1; the app itself never
 // contains this file (tests/contract.test.ts builds it and looks).
 import type { DutyView, SafeView, StopView, View } from "../ui/src/api.ts";
-import type { Coming, HeirView, Notice, RuleChange } from "../ui/src/coming.ts";
+import type { ArmedView, Coming, HeirView, Notice, RuleChange } from "../ui/src/coming.ts";
 import type { Step } from "../ui/src/live.ts";
 
 export const MARK = "made-up-fixture";
@@ -50,6 +50,20 @@ export const trapped = (height: number): StopView => ({ part: "private", why: "t
 export const duty = (kind: string, now: number): DutyView => ({ asked: 1, answered: 1, able: 0,
   pieces: { columns: 8, needed: 1144, held: 1144, bytes: 93_000_000, earned: "3250000", check: kind === "wrong" ? "wrong" : "done", unpaidUntilMs: kind === "wrong" ? now + 2 * DAY : null } });
 
+/** docs/SLIPS.md 7.5. In the app they come from the wallet. */
+export const ARMED_SAYS = ["Everyone can see this: who pays, which shop, how much you lock, what you spend, and when. For a private payment, pay the normal way.",
+  "Until the shop finishes or the time runs out, you cannot use this money for anything else."];
+export function armed(kind: string, now: number): ArmedView[] {
+  const a: ArmedView = { id: "3c".repeat(32), role: "payer", other: STRANGER, amount: "50000000", grain: "10000", endMs: now + 120 * MIN, takeUntilMs: now + 60 * MIN, state: "ready", price: null, forgotten: false, can: ["pay"] };
+  switch (kind) {
+    case "shop": return [{ ...a, role: "shop", can: ["take", "release"] }];
+    case "late": return [{ ...a, role: "shop", endMs: now + 40 * MIN, takeUntilMs: now - 20 * MIN, can: ["release"] }];
+    case "forgotten": return [{ ...a, forgotten: true, can: [] }];
+    case "over": return [{ ...a, endMs: now - MIN, takeUntilMs: now - 61 * MIN, state: "over", can: ["back"] }];
+    default: return [a];
+  }
+}
+
 /** One payment by the new vote: seven members, five are enough, one is silent
  * and one comes after the end. */
 const WHO = ["3fcd9362", "7f7fa7d6", "2487b338", "60eff892", "28ecaced", "33653fdd", "5d01e63c"];
@@ -64,7 +78,8 @@ export const NOTES = "Contracts may hold more kinds of coins.\nFixes the text si
 /** Everything of the new parts at once, by the address of the picture. */
 export function add(v: View, q: URLSearchParams, now: number): void {
   document.documentElement.dataset["values"] = MARK;
-  Object.assign(v.ready, { pocket: true, rules: true, pieces: true, slips: true });
+  Object.assign(v.ready, { pocket: true, rules: true, pieces: true, slips: true, armed: true });
+  v.armed = armed(q.get("armed") ?? "", now);
   v.pocket = pocket(q.get("pocket") ?? "", now);
   v.rules = rules(q.get("rule") ?? "", now);
   v.duty = duty(q.get("duty") ?? "", now);

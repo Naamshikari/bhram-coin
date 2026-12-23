@@ -5,6 +5,7 @@ import { amount, split } from "../format.ts";
 import { type Passage, passage } from "../passage.ts";
 import { type Ctx, type Screen, amountField, button, field, head, onEnter, problem } from "../ui.ts";
 import { said } from "./payments.ts";
+import { armedPart } from "./armed.ts";
 import { gate } from "./pocket.ts";
 
 const STATE_TEXT: Record<Payment["state"], [string, string]> = {
@@ -15,7 +16,7 @@ const STATE_TEXT: Record<Payment["state"], [string, string]> = {
 };
 
 export function send(ctx: Ctx): Screen {
-  const el = h("section", { "aria-label": "Send" });
+  const el = h("section", { "aria-label": "Send" }), armed = armedPart(ctx);
   let watching: string | null = null;
   let show: ((p: Payment) => void) | null = null, way: Passage | null = null;
 
@@ -35,7 +36,7 @@ export function send(ctx: Ctx): Screen {
     watching = null; way?.stop(); way = null;
     el.className = "wide form";
     put(el, head("Send", undefined, "send"), h("div", { class: "desk" },
-      h("div", null, to.el, sum.el, h("div", { class: "between" }, free, all), bad.el, h("div", { class: "actions" }, review)), blank));
+      h("div", null, to.el, sum.el, h("div", { class: "between" }, free, all), bad.el, h("div", { class: "actions" }, review)), blank), armed.el);
     sketch();
     queueMicrotask(() => (to.input.value ? sum.input : to.input).focus());
   };
@@ -107,6 +108,7 @@ export function send(ctx: Ctx): Screen {
     el,
     leave: () => way?.stop(),
     update(v: View) {
+      armed.set(v);
       text(free, v.balance ? `${amount(v.balance.spendable)} BHRAM to spend` : "Your balance is still being checked");
       const p = watching ? v.payments.find((x) => x.id === watching) : undefined;
       if (p) show?.(p);

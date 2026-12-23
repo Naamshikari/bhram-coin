@@ -72,6 +72,7 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["a4-rules-unknown", `${W}&rule=unknown`, async (p) => { await nav("Nodes")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
   ["a4-update", `${W}&update=1&newer=1&rule=unknown`, async (p) => { await nav("Settings")(p); await btn(p, "Check now"); await btn(p, "Install"); }],
   ["a5-pieces", W, async (p) => { await nav("Staking")(p); await p.getByText("Keeping the records").evaluate((e) => e.scrollIntoView()); }],
+  ["a7-armed", W, nav("Send")], ["a7-armed-lock", W, async (p) => { await nav("Send")(p); await btn(p, "Lock money for a shop"); await p.getByLabel("The shop's address").fill(OTHER); await p.getByLabel("At most").fill("50"); await p.getByRole("dialog").getByRole("button", { name: "Review" }).click(); await p.getByText("Everyone can see this").waitFor(); }],
   ["a6-slip", `${W}&end=pending&upto=450`, sent], ["a6-slip-final", W, async (p) => { await sent(p); await p.getByText("Final 0.66").waitFor(); }],
   ["94-recovery", A, (p) => toRecovery(p)],
   ["94-recovery-running", `${A}&takes=1`, async (p) => { await toRecovery(p); }],

@@ -4,10 +4,10 @@
 // that is false until then: its screens stay away and no release can be built.
 // When a part is joined, its shape moves to api.ts and its Rust twin to
 // view.rs; tests/contract.test.ts fails if only half of that happens.
-import type { Micro, Part, Preview } from "./api.ts";
+import type { Handover, Micro, Part, Preview, Says } from "./api.ts";
 
 export interface Coming {
-  View: { pocket: PocketView | null; rules: RulesView | null };
+  View: { pocket: PocketView | null; rules: RulesView | null; armed: ArmedView[] };
   SafeView: { heir: HeirView | null };
   StopView: { /** What may still leave this part today. */ room: Micro };
   DutyView: { pieces: PiecesView | null };
@@ -21,9 +21,24 @@ export interface Coming {
     /** `change` empty: take the vote back. `ready`: this program has these
      * rules and its owner said yes to them. */
     rules_vote: { args: { password: string; change: string; ready: boolean }; result: null };
+    /** Sign the amount of an "armedpay" draft: written down first, then the
+     * message for the shop. No network is needed. */
+    armed_promise: { args: { draft: string }; result: Handover };
+    /** The same message once more. */
+    armed_show: { args: { id: string }; result: Handover };
+    /** The shop's whole check, without a network. A good one is kept and
+     * collected when there is one. `says` tells what it is worth. */
+    armed_check: { args: { id: string; price: string; text: string }; result: { says: Says } };
   };
 }
 export type ComingAct =
+  /** Its `says` must hold the two sentences of docs/SLIPS.md 7.5. */
+  | { do: "arm"; to: string; amount: string; lastsMs: number }
+  | { do: "armedpay"; id: string; amount: string }
+  /** The shop gives all of it back. */
+  | { do: "armedrelease"; id: string }
+  /** After the end. */
+  | { do: "armedback"; id: string }
   /** Lower or slower counts at once, higher or faster after 24 hours. */
   | { do: "pocket"; limit: string; large: string; waitMs: number }
   | { do: "heir"; vault: string; heir: string }
@@ -58,11 +73,32 @@ export interface WaitView {
   id: string;
   to: string;
   amount: Micro;
-  why: "stranger" | "pocket";
+  why: "stranger" | "over_pocket";
   sinceMs: number;
   untilMs: number;
   /** By the network's clock. */
   over: boolean;
+}
+
+/** Money locked for one shop (bhram-slip/src/armed.rs), at either side. */
+export interface ArmedView {
+  id: string;
+  role: "payer" | "shop";
+  /** The address of the other side. */
+  other: string;
+  /** In the pot. */
+  amount: Micro;
+  /** Smallest step of a price. */
+  grain: Micro;
+  endMs: number;
+  /** An hour before the end: the shop still has to reach a block. */
+  takeUntilMs: number;
+  state: "arming" | "ready" | "promised" | "over";
+  /** What was shown. Fixed with the first message. */
+  price: Micro | null;
+  /** Found on the chain after a restore: never sign on it. */
+  forgotten: boolean;
+  can: ("pay" | "show" | "take" | "release" | "back")[];
 }
 
 export type HeirMove = "alive" | "inherit" | "finishinherit";
