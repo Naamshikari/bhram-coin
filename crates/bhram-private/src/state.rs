@@ -336,6 +336,7 @@ pub fn apply(store: &mut impl Store, proven: &Verified) -> Result<(), PoolError>
 ///
 /// The caller must move the same `value` into the pool's bucket. The
 /// result is what nodes serve to wallets for this step.
+#[cfg_attr(not(feature = "ledger"), allow(dead_code))]
 pub(crate) fn deposit_public(
     store: &mut impl Store,
     owner: &Digest,
