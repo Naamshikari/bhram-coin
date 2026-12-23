@@ -340,7 +340,7 @@ impl World {
             }
         }
         for (id, e) in &self.finals {
-            if self.dice.one_in(8) {
+            if !self.s.keep_quiet && self.dice.one_in(8) {
                 counts.push(self.full_count(id, *e));
             }
         }

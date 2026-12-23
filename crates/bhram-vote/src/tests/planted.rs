@@ -176,6 +176,17 @@ fn paid_and_shown_within_the_week() {
     assert_eq!(c.state(1), State::Spent(pid(10)));
 }
 
+/// The price the paper names: whoever is paid from a quarrelled note and
+/// tells nobody for the week loses the payment.
+#[test]
+fn paid_and_silent_for_the_week() {
+    let (mut c, x, _) = quarrel();
+    let mine = count(&x, 1, &[0, 2, 3], T0);
+    assert!(payee_accepts(&genesis(4), &mine, T0).is_ok());
+    while c.idle().freed.is_empty() {}
+    assert_eq!(c.r.book(&mine), Err(BookError::TooLate(note(1))));
+}
+
 #[test]
 fn votes_of_any_age() {
     let (x, _) = pair();
