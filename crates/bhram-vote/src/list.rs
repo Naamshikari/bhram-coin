@@ -62,8 +62,13 @@ pub enum ListError {
 pub enum Change {
     Join(Member),
     /// The bond goes, also when it was taken for an offence (S6).
-    Leave { bond: OwnerCommit },
-    Weight { bond: OwnerCommit, weight: u64 },
+    Leave {
+        bond: OwnerCommit,
+    },
+    Weight {
+        bond: OwnerCommit,
+        weight: u64,
+    },
     /// M4. Made by [`NewKey::verify`] only.
     Key(NewKeyOk),
 }

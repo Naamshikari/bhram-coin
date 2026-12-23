@@ -5,12 +5,12 @@
 //! an assumption is broken, or these tests would prove nothing.
 
 use super::*;
+use crate::bits::{place, Bits};
 use crate::count::payee_accepts;
 use crate::counter::{AddError, Counter};
-use crate::streams::StreamError;
 use crate::list::Change;
 use crate::member::{Ballot, Disk, LogEntry, Member};
-use crate::vote::Head;
+use crate::streams::StreamError;
 use std::format;
 use std::string::String;
 
@@ -103,7 +103,14 @@ impl World {
         let nodes = (0..s.honest)
             .map(|i| {
                 let m = Member::new(key(i));
-                (i, Node { m, view: 0, log: Vec::new() })
+                (
+                    i,
+                    Node {
+                        m,
+                        view: 0,
+                        log: Vec::new(),
+                    },
+                )
             })
             .collect();
         let mut w = Self {
@@ -205,18 +212,23 @@ impl World {
         let Some(streams) = self.counter.streams(epoch) else {
             return;
         };
-        let heads: Vec<Head> = streams
-            .packers()
-            .filter_map(|p| streams.head(p, streams.packets(p).len()))
-            .filter(|h| h.count > 0)
-            .collect();
-        let mut exceptions = without.to_vec();
-        exceptions.sort();
+        let mut heads = Vec::new();
+        let mut all = Vec::new();
+        for p in streams.packers() {
+            let packets = streams.packets(p);
+            let mut bits = Bits::default();
+            for (n, q) in packets.iter().enumerate() {
+                let open = (0..q.ids.len()).filter(|i| without.contains(&q.ids[*i]));
+                bits.set(open.filter_map(|i| place(n, i)), |_| true);
+            }
+            heads.extend(streams.head(p, packets.len(), bits.root()));
+            all.push(bits);
+        }
         self.now += 1;
         let b = Ballot {
-            vote: Vote::new(epoch, key(who), self.now, report, &heads, &exceptions),
+            vote: Vote::new(epoch, key(who), self.now, report, &heads),
             heads,
-            exceptions,
+            bits: all,
             packets: Vec::new(),
             parents: Vec::new(),
         };
@@ -273,15 +285,17 @@ impl World {
         let Some((epoch, _)) = self.counter.is_final(&self.head, &slip) else {
             return;
         };
-        let count = self.counter.count(&self.head, &slip, epoch).unwrap();
+        let one = std::slice::from_ref(&slip);
+        let count = self.counter.count(&self.head, one, epoch).unwrap();
         let bytes = bhram_core::Encode::to_bytes(&count);
         assert_eq!(count, bhram_core::Decode::from_bytes(&bytes).unwrap());
-        let opened = sim::open_unsigned(&count, &slip).unwrap();
+        let find = |_: &PaymentId| Some(slip.clone());
+        let opened = sim::open_unsigned(&count, find, &self.head)
+            .unwrap()
+            .remove(0);
         let view = self.dice.roll(self.history.len());
         if payee_accepts(&self.history[view], &opened, self.now).is_ok() {
-            self.accepted
-                .entry(slip.id())
-                .or_insert((self.now, opened));
+            self.accepted.entry(slip.id()).or_insert((self.now, opened));
         }
     }
     fn close(&mut self) {
@@ -298,15 +312,25 @@ impl World {
                     kept.push(s);
                 }
             }
-            if self.reports.get(&e).is_none_or(|r| !r.contains_key(&key(who))) {
+            if self
+                .reports
+                .get(&e)
+                .is_none_or(|r| !r.contains_key(&key(who)))
+            {
                 self.forge(who, e, true, &without);
             }
         }
         let list = self.head.list(e).unwrap().clone();
         let mut votes: Vec<Arc<TrueVote>> = Vec::new();
         for (m, v) in self.reports.get(&e).into_iter().flatten() {
-            if list.has(m) {
-                votes.push(v.clone());
+            if !list.has(m) {
+                continue;
+            }
+            // A member with an old disk makes a second stream. Every
+            // other report can be read.
+            match self.counter.streams(e).unwrap().resolve(v.clone()) {
+                Ok(_) => votes.push(v.clone()),
+                Err(why) => assert!(self.s.deny_loss, "{why:?}"),
             }
         }
         let weigh = |v: &[Arc<TrueVote>]| list.weigh(v.iter().map(|v| &v.vote().member));
@@ -334,12 +358,12 @@ impl World {
             }
         }
         for (id, e) in &self.finals {
-            if self.dice.one_in(8) {
+            if !self.s.keep_quiet && self.dice.one_in(8) {
                 counts.push(self.full_count(id, *e));
             }
         }
         // A day or so between two records, so that weeks pass.
-        self.now += [10 * MIN, 10 * MIN, 24 * 60 * MIN][self.dice.roll(3)];
+        self.now += [10 * MIN, 24 * 60 * MIN, 24 * 60 * MIN][self.dice.roll(3)];
         let mut orders = Orders::default();
         if self.s.change && self.dice.one_in(2) {
             let next = self.head.list(e + 1).unwrap().clone();
@@ -373,8 +397,14 @@ impl World {
             self.join(new);
         }
         let closing = loop {
-            let judged =
-                |id: &PaymentId| Some(self.slips.get(id).cloned().map_or(Judged::Bad, Judged::Good));
+            let judged = |id: &PaymentId| {
+                Some(
+                    self.slips
+                        .get(id)
+                        .cloned()
+                        .map_or(Judged::Bad, Judged::Good),
+                )
+            };
             match self.head.plan(&reports, &counts, judged, &orders) {
                 Ok(c) => break c,
                 Err(CloseError::ParentOpen { parent, .. })
@@ -391,7 +421,9 @@ impl World {
         let copy: Closing = bhram_core::Decode::from_bytes(&bytes).unwrap();
         assert_eq!((copy.id(), &copy), (closing.id(), &closing));
         let r = self.head.apply(copy).unwrap();
-        assert!(self.s.crooks * 3 >= list.members().len() || r.broken.is_empty() || self.s.deny_loss);
+        assert!(
+            self.s.crooks * 3 >= list.members().len() || r.broken.is_empty() || self.s.deny_loss
+        );
         self.freed += r.freed.len();
         // A snapshot is the same thing again.
         let bytes = bhram_core::Encode::to_bytes(&self.head);
@@ -446,10 +478,19 @@ impl World {
         }
         let keep = self.dice.roll(node.log.len() + 1);
         node.log.truncate(keep);
-        let disk = if self.s.deny_loss { Disk::Newest } else { Disk::Restored };
+        let disk = if self.s.deny_loss {
+            Disk::Newest
+        } else {
+            Disk::Restored
+        };
         node.m = Member::restore(key(i), node.log.clone(), disk, records);
         self.flush(i);
-        if !self.s.deny_loss && self.head.list(self.newest() + 2).is_some_and(|l| l.has(&key(i))) {
+        if !self.s.deny_loss
+            && self
+                .head
+                .list(self.newest() + 2)
+                .is_some_and(|l| l.has(&key(i)))
+        {
             // The new key, two epochs later.
             // The signature of a new key is tested in `signed`; here the
             // member leaves and comes back, which gives the same list.
@@ -538,6 +579,13 @@ impl World {
             let node = self.nodes.get_mut(&i).unwrap();
             let _ = node.m.slip(&self.history[newest], x.clone(), true, true);
             self.flush(i);
+            // More than once: the power may go.
+            for _ in 0..5 {
+                let now = self.now;
+                let node = self.nodes.get_mut(&i).unwrap();
+                node.m.vote(&self.history[newest], now);
+                self.flush(i);
+            }
         }
         let honest = self.echoes.get(&(top, x.id())).cloned().unwrap_or_default();
         if let Err(why) = self.history[newest].judge(&x, top, &honest) {
@@ -572,43 +620,89 @@ fn run(s: Setup, seeds: u64, steps: usize) -> (Option<String>, [usize; 3]) {
     (None, ends)
 }
 fn clean(s: Setup, seeds: u64) {
-    let (fault, ends) = run(s, seeds, 400);
+    let (fault, ends) = run(s, seeds, 1_500);
     assert_eq!(fault, None);
-    assert!(ends.iter().all(|n| *n > 0), "good ends never came: {ends:?}");
+    assert!(
+        ends.iter().all(|n| *n > 0),
+        "good ends never came: {ends:?}"
+    );
 }
 
 #[test]
 fn four_members_one_crook() {
-    clean(NORMAL, 150);
+    clean(NORMAL, 60);
 }
 #[test]
 fn seven_members_two_crooks() {
-    clean(Setup { honest: 5, crooks: 2, ..NORMAL }, 60);
+    clean(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            ..NORMAL
+        },
+        30,
+    );
 }
 #[test]
 fn members_come_and_go() {
-    clean(Setup { honest: 5, crooks: 2, change: true, ..NORMAL }, 60);
+    clean(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            change: true,
+            ..NORMAL
+        },
+        30,
+    );
 }
 #[test]
 fn disks_are_lost() {
-    let (fault, ends) = run(Setup { honest: 5, crooks: 2, lose: true, ..NORMAL }, 60, 400);
+    let (fault, ends) = run(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            lose: true,
+            ..NORMAL
+        },
+        60,
+        400,
+    );
     assert_eq!(fault, None);
     assert!(ends[0] > 0);
 }
 
 #[test]
 fn teeth_crooks_above_a_third() {
-    let (fault, _) = run(Setup { honest: 2, crooks: 2, ..NORMAL }, 100, 400);
+    let (fault, _) = run(
+        Setup {
+            honest: 2,
+            crooks: 2,
+            ..NORMAL
+        },
+        100,
+        400,
+    );
     assert!(fault.unwrap().contains("double payment"));
 }
 #[test]
 fn teeth_an_old_disk_that_votes_on() {
-    let s = Setup { lose: true, deny_loss: true, ..NORMAL };
+    let s = Setup {
+        lose: true,
+        deny_loss: true,
+        ..NORMAL
+    };
     let (fault, _) = run(s, 300, 400);
     assert!(fault.is_some());
 }
 #[test]
 fn teeth_paid_and_silent_for_the_week() {
-    let (fault, _) = run(Setup { keep_quiet: true, ..NORMAL }, 300, 400);
+    let (fault, _) = run(
+        Setup {
+            keep_quiet: true,
+            ..NORMAL
+        },
+        100,
+        1_500,
+    );
     assert!(fault.unwrap().contains("free"));
 }

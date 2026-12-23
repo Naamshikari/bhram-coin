@@ -10,7 +10,7 @@ use crate::records::Report;
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId};
 use crate::vote::{
-    stream_path, stream_root, Cover, Fork, Head, Packet, TrueVote, MAX_PACKET, MAX_STREAM,
+    stream_path, stream_root, Fork, Head, Opening, Packet, TrueVote, MAX_PACKET, MAX_STREAM,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -24,12 +24,19 @@ pub enum StreamError {
     Epoch,
     /// Get the packets of this stream from number `have` on, from the
     /// packer or from the voter, and try again with them.
-    Missing { packer: OwnerCommit, have: u32 },
+    Missing {
+        packer: OwnerCommit,
+        have: u32,
+    },
     /// This voter named another stream of this packer before. No honest
     /// member does that.
-    Fork { packer: OwnerCommit },
+    Fork {
+        packer: OwnerCommit,
+    },
     /// Empty, too long, or a payment twice in one stream.
-    Shape { packer: OwnerCommit },
+    Shape {
+        packer: OwnerCommit,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -221,8 +228,9 @@ impl Streams {
             StreamError::Missing { packer, have: 0 }
         })
     }
-    pub(crate) fn head(&self, packer: &OwnerCommit, count: usize) -> Option<Head> {
+    pub(crate) fn head(&self, packer: &OwnerCommit, count: usize, open: Hash32) -> Option<Head> {
         Some(Head {
+            open,
             packer: *packer,
             count: u32::try_from(count).ok()?,
             root: stream_root(&self.stream(packer, packer)?.tree, count)?,
@@ -244,14 +252,16 @@ impl Streams {
                 packer: head.packer,
                 have: 0,
             })?;
-            for p in packets {
-                echoed.extend(p.ids.iter().filter(|id| !vote.excepts(id)));
+            for (n, p) in packets.iter().enumerate() {
+                let ids = p.ids.iter().enumerate();
+                let ids = ids.filter(|(i, _)| vote.echoes(&head.packer, n, *i));
+                echoed.extend(ids.map(|(_, id)| *id));
             }
         }
         Ok(Report { vote, echoed })
     }
     fn place(&self, vote: &TrueVote, id: &PaymentId) -> Option<(&Stream, &Arc<Packet>, usize)> {
-        if vote.excepts(id) || vote.vote().epoch != self.epoch {
+        if vote.vote().epoch != self.epoch {
             return None;
         }
         vote.heads().iter().find_map(|h| {
@@ -261,7 +271,7 @@ impl Streams {
             }
             let s = self.find(h)?;
             let (number, index) = *s.at.get(id)?;
-            if number >= wide(h.count) {
+            if number >= wide(h.count) || !vote.echoes(&h.packer, number, index) {
                 return None;
             }
             Some((s, s.packets.get(number)?, index))
@@ -272,9 +282,9 @@ impl Streams {
         self.place(vote, id).is_some()
     }
     /// The proof of that for somebody else.
-    pub fn cover(&self, vote: &TrueVote, id: &PaymentId) -> Option<Cover> {
+    pub fn open(&self, vote: &TrueVote, id: &PaymentId) -> Option<Opening> {
         let (stream, packet, index) = self.place(vote, id)?;
-        Cover::build(vote, &stream.tree, packet, index)
+        Opening::build(vote, &stream.tree, packet, index)
     }
     /// G3: a payment that `vote` echoes and `report` does not, at the
     /// place where the vote has it.
@@ -282,7 +292,7 @@ impl Streams {
         &self,
         vote: &TrueVote,
         report: &TrueVote,
-    ) -> Option<(PaymentId, Cover, Option<Fork>)> {
+    ) -> Option<(PaymentId, Opening, Option<Fork>)> {
         for head in vote.heads() {
             let (Some(stream), Some(packets)) = (self.find(head), self.packets_of(head)) else {
                 continue;
@@ -298,12 +308,13 @@ impl Streams {
                         path: stream_path(&s.tree, wide(h.count), n)?,
                     })
                 });
-                let missing = |id: &PaymentId| {
-                    !vote.excepts(id) && (short || fork.is_some() || report.excepts(id))
+                let missing = |i: &usize| {
+                    vote.echoes(&head.packer, n, *i)
+                        && (short || fork.is_some() || !report.echoes(&head.packer, n, *i))
                 };
-                if let Some(index) = p.ids.iter().position(missing) {
-                    let cover = Cover::build(vote, &stream.tree, p, index)?;
-                    return Some((*p.ids.get(index)?, cover, fork));
+                if let Some(index) = (0..p.ids.len()).find(missing) {
+                    let echo = Opening::build(vote, &stream.tree, p, index)?;
+                    return Some((*p.ids.get(index)?, echo, fork));
                 }
             }
         }

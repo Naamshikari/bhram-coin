@@ -54,7 +54,10 @@ fn payee_does_not_look_into_the_record() {
     c.close(ALL, &[]);
     let z = count(&y.slip, 3, &[0, 1, 2, 3], c.now);
     assert_eq!(payee_accepts(&c.r, &z, c.now), Err(NotPaid::Forbidden));
-    assert_eq!(c.r.judge(&z.slip, 3, &voters(&[0, 1, 2, 3])), Err(Refusal::NotPermitted));
+    assert_eq!(
+        c.r.judge(&z.slip, 3, &voters(&[0, 1, 2, 3])),
+        Err(Refusal::NotPermitted)
+    );
 }
 
 #[test]
@@ -67,10 +70,16 @@ fn own_book_of_the_last_epoch_ignored() {
     assert!(m.turn(&c.r, T0 + 10 * MIN, 0));
     assert_eq!(m.epoch(), Some(2));
     // Record 1 is not here: his own echo binds him.
-    assert_eq!(m.slip(&c.r, y.clone(), true, false), Err(Refused::RivalBefore(pid(10))));
+    assert_eq!(
+        m.slip(&c.r, y.clone(), true, false),
+        Err(Refused::RivalBefore(pid(10)))
+    );
     // Record 1 names x: still no.
     c.close(&[(0, &[10]), (1, &[]), (3, &[])], &[]);
-    assert_eq!(m.slip(&c.r, y, true, false), Err(Refused::RivalBefore(pid(10))));
+    assert_eq!(
+        m.slip(&c.r, y, true, false),
+        Err(Refused::RivalBefore(pid(10)))
+    );
 }
 
 #[test]
@@ -85,7 +94,10 @@ fn echo_after_the_report() {
     m.slip(&c.r, x, true, true).unwrap();
     m.vote(&c.r, T0 + 10 * MIN);
     let step = m.take();
-    assert!(step.write().iter().all(|e| !matches!(e, LogEntry::Echo { epoch: 1, .. })));
+    assert!(step
+        .write()
+        .iter()
+        .all(|e| !matches!(e, LogEntry::Echo { epoch: 1, .. })));
     assert!(step.written().iter().all(|b| b.vote.epoch == 2));
 }
 
@@ -122,12 +134,18 @@ fn disk_restored_and_votes_on() {
     // The copy of the disk does not know x. He is silent, in this epoch
     // and in every later one, and makes no report.
     let mut back = Member::restore(key(0), old.clone(), Disk::Restored, &c.r);
-    assert_eq!(back.slip(&c.r, y.clone(), true, false), Err(Refused::Silent));
+    assert_eq!(
+        back.slip(&c.r, y.clone(), true, false),
+        Err(Refused::Silent)
+    );
     assert_eq!(back.take().write(), &[LogEntry::Retired]);
     for i in 1..5 {
         c.idle();
         assert!(!back.turn(&c.r, T0 + i * 10 * MIN, 0));
-        assert_eq!(back.slip(&c.r, y.clone(), true, false), Err(Refused::Silent));
+        assert_eq!(
+            back.slip(&c.r, y.clone(), true, false),
+            Err(Refused::Silent)
+        );
         assert!(!back.vote(&c.r, c.now));
     }
     assert!(back.take().is_empty());
@@ -176,6 +194,17 @@ fn paid_and_shown_within_the_week() {
     assert_eq!(c.state(1), State::Spent(pid(10)));
 }
 
+/// The price the paper names: whoever is paid from a quarrelled note and
+/// tells nobody for the week loses the payment.
+#[test]
+fn paid_and_silent_for_the_week() {
+    let (mut c, x, _) = quarrel();
+    let mine = count(&x, 1, &[0, 2, 3], T0);
+    assert!(payee_accepts(&genesis(4), &mine, T0).is_ok());
+    while c.idle().freed.is_empty() {}
+    assert_eq!(c.r.book(&mine), Err(BookError::TooLate(note(1))));
+}
+
 #[test]
 fn votes_of_any_age() {
     let (x, _) = pair();
@@ -214,7 +243,10 @@ fn the_week_starts_two_records_later() {
 #[test]
 fn notes_of_a_quarrel_are_freed_together() {
     // P(1, 2) and Q(1): note 2 hangs on P.
-    let (p, q) = (slip(10, &[1, 2], 0, 1_000, &[]), slip(11, &[1], 0, 1_000, &[]));
+    let (p, q) = (
+        slip(10, &[1, 2], 0, 1_000, &[]),
+        slip(11, &[1], 0, 1_000, &[]),
+    );
     let mut c = Chain::new(4, &[p.clone(), q]);
     c.close(&[(0, &[10]), (1, &[11]), (3, &[])], &[]);
     assert_eq!(c.state(2), held(&[10]));
@@ -254,7 +286,10 @@ fn payment_built_on_a_payment_without_its_count() {
     let mut c = Chain::new(4, &[x.clone(), d.clone()]);
     let mut m = Member::new(key(0));
     m.turn(&c.r, T0, 0);
-    assert_eq!(m.slip(&c.r, d.clone(), false, false), Err(Refused::Parent(pid(10))));
+    assert_eq!(
+        m.slip(&c.r, d.clone(), false, false),
+        Err(Refused::Parent(pid(10)))
+    );
     // A report that names d without the count of x is no report.
     c.now += 10 * MIN;
     let bad = c.plan(&[(0, &[20]), (1, &[]), (3, &[])], &[], &Orders::default());
@@ -297,10 +332,11 @@ fn leaving_member_goes_on_for_one_epoch() {
     assert_eq!(m.epoch(), Some(2));
     m.turn(&c.r, c.now + 10 * MIN, 0);
     assert_eq!(m.take().written().len(), 1); // his report for 2
-    // Epoch 3 has no seat for him, and he still echoes.
+                                             // Epoch 3 has no seat for him, and he still echoes.
     assert_eq!(m.epoch(), Some(3));
     assert!(!c.r.list(3).unwrap().has(&key(0)));
-    m.slip(&c.r, slip(10, &[1], 0, 100, &[]), true, true).unwrap();
+    m.slip(&c.r, slip(10, &[1], 0, 100, &[]), true, true)
+        .unwrap();
     assert!(m.vote(&c.r, c.now));
     assert_eq!(m.take().written().len(), 1);
     // No report for 3, and nothing at all in 4.

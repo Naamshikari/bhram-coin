@@ -19,7 +19,8 @@
         clippy::expect_used,
         clippy::panic,
         clippy::indexing_slicing,
-        clippy::arithmetic_side_effects
+        clippy::arithmetic_side_effects,
+        clippy::cloned_ref_to_slice_refs
     )
 )]
 
@@ -28,10 +29,12 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
+pub mod bits;
 mod codec;
 pub mod count;
 pub mod counter;
 pub mod list;
+pub mod map;
 pub mod member;
 pub mod records;
 pub mod streams;

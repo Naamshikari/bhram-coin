@@ -10,7 +10,7 @@ mod vectors;
 
 use crate::count::Opened;
 use crate::list::{Member as Seat, MemberList};
-use crate::records::{Closing, CloseError, Judged, Orders, Record, Records, Report};
+use crate::records::{CloseError, Closing, Judged, Orders, Record, Records, Report};
 use crate::sim;
 use crate::types::*;
 use crate::vote::{TrueVote, Vote};
@@ -90,9 +90,9 @@ pub fn count(slip: &Arc<Slip>, epoch: Epoch, who: &[usize], time: u64) -> Opened
 }
 pub fn report(who: usize, epoch: Epoch, time: u64, ids: &[usize]) -> Report {
     let ballot = crate::member::Ballot {
-        vote: Vote::new(epoch, key(who), time, true, &[], &[]),
+        vote: Vote::new(epoch, key(who), time, true, &[]),
         heads: Vec::new(),
-        exceptions: Vec::new(),
+        bits: Vec::new(),
         packets: Vec::new(),
         parents: Vec::new(),
     };
@@ -131,7 +131,14 @@ impl Chain {
         self.r.plan(
             &reports,
             counts,
-            |id| Some(self.slips.get(id).cloned().map_or(Judged::Bad, Judged::Good)),
+            |id| {
+                Some(
+                    self.slips
+                        .get(id)
+                        .cloned()
+                        .map_or(Judged::Bad, Judged::Good),
+                )
+            },
             orders,
         )
     }

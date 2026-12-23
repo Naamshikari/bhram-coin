@@ -3,7 +3,7 @@
 //! and every count has to come out the same.
 
 use super::*;
-use crate::member::{Disk, Member};
+use crate::member::Member;
 use crate::records::{Refusal, Rule};
 
 fn numbers(word: &str) -> Vec<usize> {
@@ -30,11 +30,19 @@ struct Play {
     now: u64,
 }
 impl Play {
-    /// Everything before the first event is the setting.
+    /// Everything before the first event is the setting. Then all stand
+    /// in epoch 1.
     fn begin(&mut self) -> &Records {
         let (times, seats) = (self.times.unwrap(), &self.seats);
+        let honest = &mut self.honest;
         self.records.get_or_insert_with(|| {
-            Records::genesis(GenesisHash([9; 32]), times, list(seats), RULES, 0)
+            let r = Records::genesis(GenesisHash([9; 32]), times, list(seats), RULES, 0);
+            for (m, _) in seats {
+                let mut new = Member::new(key(*m));
+                new.turn(&r, 0, 0);
+                honest.insert(*m, new);
+            }
+            r
         })
     }
     fn vote(&mut self, m: usize, e: Epoch, ids: &[usize]) {
@@ -43,12 +51,7 @@ impl Play {
         }
     }
     fn member(&mut self, m: usize) -> &mut Member {
-        let records = self.begin().clone();
-        self.honest.entry(m).or_insert_with(|| {
-            let mut new = Member::restore(key(m), [], Disk::Newest, &records);
-            new.turn(&records, 0, 0);
-            new
-        })
+        self.honest.get_mut(&m).unwrap()
     }
     fn count(&self, p: usize, e: Epoch) -> Opened {
         let votes = self.votes.get(&(e, p)).into_iter().flatten();
@@ -148,7 +151,8 @@ impl Play {
                 self.begin();
                 let (m, e, ids) = (number(m), number(e) as u64, numbers(ids));
                 self.vote(m, e, &ids);
-                self.reports.insert((e, m), report(m, e, number(t) as u64, &ids));
+                self.reports
+                    .insert((e, m), report(m, e, number(t) as u64, &ids));
             }
             ["close", from, shown, rest @ ..] => {
                 let e = self.begin().newest() + 1;
@@ -214,12 +218,7 @@ fn play(text: &str) -> usize {
     let mut name = "";
     let mut p = Play::default();
     for (n, line) in text.lines().enumerate() {
-        let words: Vec<&str> = line
-            .split('#')
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .collect();
+        let words: Vec<&str> = line.split('#').next().unwrap().split_whitespace().collect();
         match words.as_slice() {
             [] => {}
             ["run", ..] => {
@@ -243,4 +242,13 @@ fn the_reader_reads() {
     assert_eq!(play(good), 1);
     let bad = good.replace("held:10,11", "held:10");
     assert!(std::panic::catch_unwind(|| play(&bad)).is_err());
+}
+
+#[test]
+fn the_runs_proved_in_lean() {
+    let text = include_str!("../../vectors/lean.txt");
+    assert_eq!(
+        play(text),
+        text.lines().filter(|l| l.starts_with("run ")).count()
+    );
 }
