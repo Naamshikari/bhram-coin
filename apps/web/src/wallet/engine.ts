@@ -73,7 +73,9 @@ export interface CallPreview { contract: Id | null; package: Id; name: string; c
   /** Who else has to sign, and until when. */ with?: string[]; until_ms?: number }
 export interface Named { name: string; type: string; value?: string }
 export interface ActionView { name: string; params: Named[]; uses: string[]; fee: Micro }
-export interface PackageView { package: Id; name: string; bytes: number; promises: string[]; can_change: boolean; create: ActionView; actions: ActionView[]; publish_fee: Micro }
+export interface PackageView { package: Id; name: string; bytes: number; promises: string[]; can_change: boolean;
+  /** Assets its starter has to name, in this order. The core sends it; its own types.d.ts leaves it out. */ open_assets?: string[];
+  create: ActionView; actions: ActionView[]; publish_fee: Micro }
 export interface ContractView { contract: Id; package: Id; name: string; promises: string[]; terms: Named[]; state: Named[]; holds: Named[];
   assets: [string, Id | null][]; actions: ActionView[]; changes_so_far: number; can_change: boolean; pending: { package: Id; from_ms: number } | null }
 /** Anybody can give an asset any name, also "BHRAM". Always show part of the id beside the symbol. */

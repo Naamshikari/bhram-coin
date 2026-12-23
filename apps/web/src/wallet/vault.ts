@@ -84,7 +84,11 @@ export function safe(): void {
     put(rules, published === false ? h("div", { class: "after" }, h("p", { class: "warn" }, "The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."), h("div", { class: "acts after" }, press("Publish the vault", "btn line", () => prepared({ act: "rules" }, { title: "Publish the vault", verb: "Publish", note: "Once this is final you can put coins in." }), out))) : null);
     put(start, published && !now.vaults.some((x) => x.is_owner && x.stage !== "closed") ? press("Fill a new vault", "btn", fresh) : null, press("Sign with this key", "quiet", takeOver));
   };
+  let last = "";
   const draw = (): void => {
+    const key = JSON.stringify([now.vaults, now.synced, chosen, now.balance?.available, Math.floor(Date.now() / 60_000)]);
+    if (key === last) return;
+    last = key;
     const all = now.vaults, s = all.find((x) => x.vault === chosen) ?? all[0] ?? null, l = s?.leaving ?? null;
     pick.hidden = all.length < 2;
     put(pick, ...all.map((x) => h("option", { value: x.vault }, `${amount(x.amount)} BHRAM${x.is_owner ? "" : ", as recovery"} (${short(x.vault, 6, 4)})`)));

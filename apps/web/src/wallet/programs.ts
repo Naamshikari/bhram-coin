@@ -7,7 +7,7 @@ import workerUrl from "./programs-worker.ts?worker&url";
 
 interface Part { name: string; params: { name: string; type: string }[]; cost: string; fee: Micro }
 type Fault = { ok: false; error: { line?: number; col?: number; message: string; help?: string | null; text?: string } };
-type Checked = Fault | { ok: true; name: string; hash: string; bytes: number; publish_fee: Micro; claims: string[]; can_change: boolean; create: Part; actions: Part[] };
+type Checked = Fault | { ok: true; name: string; hash: string; bytes: number; /** Hex: what the network stores. */ package?: string; publish_fee: Micro; claims: string[]; can_change: boolean; create: Part; actions: Part[] };
 type Tested = Fault | { ok: true; tests: { name: string; failed: null | { line: number; why: string }; trace: string[] }[] };
 type Formatted = Fault | { ok: true; source: string };
 
@@ -28,9 +28,10 @@ function ask<T>(job: ProgramAsk["job"], source = ""): Promise<T> {
     w.postMessage({ id, job, source } satisfies ProgramAsk);
   });
 }
-const names: Record<string, string> = { escrow: "Escrow", safe: "Safe with a waiting time", subscription: "Subscription", loyalty: "Loyalty points", auction: "Auction", vault: "Shared vault", pool: "Exchange pool", lending: "Lending", clearing: "Clearing debts in a circle", flip: "Coin flip" };
+const names: Record<string, string> = { escrow: "Escrow", savings: "Vault: savings with a day to say no", safe: "Guarded vault: the same with a third key", subscription: "Subscription", loyalty: "Loyalty points", auction: "Auction", vault: "Shared vault", pool: "Exchange pool", lending: "Lending", clearing: "Clearing debts in a circle", flip: "Coin flip" };
 
-export function playground(box: HTMLElement): void {
+/** `publish` gets a sound contract as hex, for the wallet to put on the network. */
+export function playground(box: HTMLElement, publish: (hex: string) => Promise<void>): void {
   const id = uid(), area = h("textarea", { id, class: "code", rows: "24", spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off" }), pick = h("select", { id: `${id}-t` });
   const out = h("div", { class: "answer", role: "status" }), say = (t: string, bad = false): void => put(out, h("p", { class: bad ? "msg note-bad" : "msg" }, t));
   let templates: { name: string; source: string }[] = [];
@@ -47,7 +48,8 @@ export function playground(box: HTMLElement): void {
     check: (r: Checked) => r.ok ? put(out, h("h2", null, `${r.name} is sound`),
       h("dl", { class: "pairs" }, part(r.create), ...r.actions.map(part), h("div", null, h("dt", null, "Publishing"), h("dd", null, `${amount(r.publish_fee)} for ${count(r.bytes)} bytes`)), h("div", null, h("dt", null, "Its number"), h("dd", null, h("code", null, r.hash)))),
       h("h3", null, "The network refuses any call that breaks one of these"), r.claims.length ? h("ul", { class: "claims" }, ...r.claims.map((c) => h("li", null, h("code", null, c)))) : h("p", null, "It promises nothing. Add ensures and invariant lines."),
-      h("p", { class: "hint" }, r.can_change ? "Its code can change, after a public waiting time." : "Its code can never change.")) : fault(r),
+      h("p", { class: "hint" }, r.can_change ? "Its code can change, after a public waiting time." : "Its code can never change."),
+      r.package ? h("div", { class: "acts after" }, h("button", { type: "button", class: "btn line", onclick: (e: Event) => { const b = e.currentTarget as HTMLButtonElement, hex = r.package!; b.disabled = true; publish(hex).catch((x: unknown) => say(x instanceof Error ? x.message : String(x), true)).finally(() => { b.disabled = false; }); } }, "Publish or start it")) : null) : fault(r),
     test: (r: Tested) => r.ok ? put(out, r.tests.length ? h("h2", null, r.tests.every((t) => !t.failed) ? `All ${r.tests.length} tests pass` : `${r.tests.filter((t) => t.failed).length} of ${r.tests.length} tests fail`) : h("p", null, "This contract has no tests. Add a test block."),
       ...r.tests.map((t) => h("details", { open: t.failed !== null }, h("summary", null, h("span", { class: t.failed ? "note-bad" : null }, t.failed ? "Fails: " : "Passes: "), t.name), t.failed ? h("p", { class: "note-bad" }, `Line ${t.failed.line}: ${t.failed.why}`) : null, h("pre", null, t.trace.join("\n"))))) : fault(r),
     format: (r: Formatted) => { if (r.ok) { area.value = r.source; keep(); say("Formatted."); } else fault(r); },
