@@ -51,7 +51,7 @@ struct Dev(Rc<RefCell<Net>>);
 impl Dev {
     fn new(validators: u8) -> Self {
         let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32], KeyRole::Validator).unwrap()).collect();
-        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, outside: 0, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
+        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), outside: 0, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
             .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 1, 1).public(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];

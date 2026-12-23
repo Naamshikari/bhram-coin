@@ -91,7 +91,6 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
         epoch_ms: epoch.saturating_mul(1000),
         validators,
         modules: crate::modules::versions(),
-        zone: None,
         outside: 0,
     };
     g.validate().map_err(|e| e.to_string())?;

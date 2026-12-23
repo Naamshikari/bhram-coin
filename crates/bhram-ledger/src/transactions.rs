@@ -18,22 +18,6 @@ impl Ledger {
         if tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
         }
-        if self.genesis.zone.is_some()
-            && !matches!(
-                tx.payload,
-                Payload::Transfer
-                    | Payload::Module { .. }
-                    | Payload::Recover(_)
-                    | Payload::CancelRecovery { .. }
-                    | Payload::RegisterChain { .. }
-                    | Payload::ChainCatchUp { .. }
-                    | Payload::CanaryClaim(_)
-                    | Payload::EmergencyVote { .. }
-                    | Payload::BackupTransfer(_)
-            )
-        {
-            return Err(Error::NotInAZone);
-        }
         self.check_lock(tx)?;
         let signers = tx.signer_commits();
         let spent = self.consume(tx)?;
@@ -297,9 +281,6 @@ impl Ledger {
     fn new_chain(&self, chain: &LeaderChain) -> Result<Leads> {
         if chain.first_height < add(self.height, CHAIN_LEAD_HEIGHTS)? {
             return Err(Error::LeaderChain("it starts too soon"));
-        }
-        if (chain.number >= ZONE_CHAIN_NUMBERS) != self.genesis.zone.is_some() {
-            return Err(Error::LeaderChain("this number is for another network"));
         }
         Ok(Leads::new(*chain, add(self.epoch, CHAIN_LEAD_EPOCHS)?))
     }
@@ -648,7 +629,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            zone: None,
             outside: 0,
         })
         .unwrap();

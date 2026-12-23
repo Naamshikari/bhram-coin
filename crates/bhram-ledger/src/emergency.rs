@@ -362,7 +362,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            zone: None,
             outside: 0,
         })
         .unwrap();
@@ -399,7 +398,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            zone: None,
             outside: 0,
         })
         .unwrap();

@@ -83,12 +83,8 @@ impl Ledger {
 
         // New units. Only the epoch being closed is paid, however long
         // the network may have stood still after it.
-        // A zone pays its witnesses from fees alone.
-        let (pool, carry) = if self.genesis.zone.is_some() {
-            (0, 0)
-        } else {
-            epoch_pool(self.totals.issued, self.genesis.epoch_ms, self.totals.carry)?
-        };
+        let (pool, carry) =
+            epoch_pool(self.totals.issued, self.genesis.epoch_ms, self.totals.carry)?;
         self.totals.carry = carry;
         let budget = open_part(pool, self.bonded_members());
         let duty_budget = share(budget, POOL_DUTY_BPS);
@@ -185,13 +181,6 @@ impl Ledger {
     }
 
     fn choose_validators(&mut self, blocks: u64) -> Result<()> {
-        if self.genesis.zone.is_some() {
-            // The main network knows a zone's witnesses from its opening
-            // and checks certificates against exactly those.
-            let same = self.next_set.members().to_vec();
-            self.next_set = Arc::new(ValidatorSet::new(same, self.mix)?);
-            return Ok(());
-        }
         let oldest = self.oldest_evidence();
         // The first height the new set decides.
         let next = add(self.height, 1)?;
@@ -276,7 +265,7 @@ impl Ledger {
     /// Does the start still last? By what was minted when the epoch
     /// began, so nothing changes in the middle of one.
     pub(crate) fn starting(&self) -> bool {
-        self.genesis.zone.is_none() && self.min_bond < min_bond(START_ENDS)
+        self.min_bond < min_bond(START_ENDS)
     }
 
     /// Enough of its own at stake to count, for a seat and for how much

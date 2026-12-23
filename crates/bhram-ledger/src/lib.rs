@@ -31,7 +31,7 @@ pub mod validators;
 
 pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
-pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
+pub use genesis::{Genesis, GenesisValidator};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
 pub use outlook::{BondOutlook, NextMinimum};

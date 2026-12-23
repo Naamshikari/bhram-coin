@@ -299,7 +299,6 @@ impl<'a> World<'a> {
                 })
                 .collect(),
             modules: vec![],
-            zone: None,
             outside: 0,
         };
         let mut nodes = Vec::new();

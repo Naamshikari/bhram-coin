@@ -80,10 +80,6 @@ pub const CHAIN_LEAD_EPOCHS: u64 = 2;
 pub const CATCH_UP_MIN: u32 = 1 << 14;
 /// Registering a chain is free, so few per block.
 pub const MAX_CHAINS_PER_BLOCK: u32 = 4;
-/// Leader chains inside zones have numbers from here on, so the same key
-/// never shows one element on two networks.
-pub const ZONE_CHAIN_NUMBERS: u32 = 1 << 31;
-
 /// With more than 100 bonded validators the seats are drawn this often.
 /// Rarely on purpose: a cheater below a third needs luck to win a third
 /// of the seats, and every draw is another try.
