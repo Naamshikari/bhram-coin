@@ -31,7 +31,7 @@ struct St { m: [Mem; MH], seal: [[Rec; MN]; ME], d: u8, ever: u8, acc: u8, old: 
 
 struct Pay { name: &'static str, notes: u8, ver: u8, parent: u8 } // parent: payment number + 1
 struct Case { label: String, e: usize, h: usize, w: [[u8; MH]; ME], bad: [u8; ME], notes: usize, pays: Vec<Pay>,
-    swap: Option<(usize, usize)>, week: bool, live: Vec<usize>, same: [bool; MH] }
+    swap: Option<(usize, usize)>, week: bool, live: Vec<usize>, total: [u32; ME] }
 
 #[derive(Clone, Copy)]
 struct Rules {
@@ -84,8 +84,7 @@ fn key(c: &Case, r: &Rules, s: &St) -> u128 {
 }
 
 fn rivals(c: &Case, a: usize, b: usize) -> bool { a != b && c.pays[a].notes & c.pays[b].notes != 0 && c.pays[a].ver == c.pays[b].ver }
-fn total(c: &Case, e: usize) -> u32 { c.w[e][..c.h].iter().map(|&x| x as u32).sum::<u32>() + c.bad[e] as u32 }
-fn quorum(c: &Case, e: usize, w: u32) -> bool { 3 * w > 2 * total(c, e) }
+fn quorum(c: &Case, e: usize, w: u32) -> bool { 3 * w > 2 * c.total[e] }
 fn weight(c: &Case, l: usize, bad: bool, f: impl Fn(usize) -> bool) -> u32 { (0..c.h).filter(|&i| f(i)).map(|i| c.w[l][i] as u32).sum::<u32>() + if bad { c.bad[l] as u32 } else { 0 } }
 // Record `s`, where 0 is the empty record before the first epoch.
 fn record(st: &St, s: usize) -> Option<[Rec; MN]> { if s == 0 { Some([Rec::default(); MN]) } else if s <= st.d as usize { Some(st.seal[s - 1]) } else { None } }
@@ -157,16 +156,16 @@ fn fault(c: &Case, r: &Rules, s: &St) -> Option<String> {
     for &j in &c.live { if v >> j & 1 == 0 {
         if s.m[..c.h].iter().any(|m| m.cur as usize >= c.e) { continue; }
         let mut t = *s;
-        let top = (0..c.h).filter(|&i| c.w[t.m[i].cur as usize][i] > 0 && s.d + 1 >= t.m[i].cur) // a newcomer opens his first epoch with record e-2, like everybody
+        let top = (0..c.h).filter(|&i| { let k = t.m[i].cur as usize; c.w[k][i] > 0 || (k > 0 && c.w[k - 1][i] > 0) }).filter(|&i| s.d + 1 >= t.m[i].cur) // a newcomer opens his first epoch with record e-2, like everybody
             .map(|i| t.m[i].cur).max().unwrap_or(0) as usize;
         for i in 0..c.h { if c.w[top][i] > 0 || (top > 0 && c.w[top - 1][i] > 0) { t.m[i].cur = t.m[i].cur.max(top as u8); } }
-        for _ in 0..2 { for i in 0..c.h { if can_echo(c, r, &t, i, j, top) { t.m[i].page[top] |= 1 << j; } } }
+        for _ in 0..2 { for i in 0..c.h { if can_echo(c, r, &t, i, j, top, 0) { t.m[i].page[top] |= 1 << j; } } }
         if !valid(c, r, &t, j, top, false) { return Some(format!("STUCK: {} was signed once by an honest owner, but the honest members cannot finish it in epoch {top}", name(j))); }
     } }
     None
 }
 
-fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize) -> bool {
+fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize, firm: u8) -> bool {
     let me = &s.m[i];
     if me.cur as usize != e && !(!r.stop && me.cur as usize == e + 1) { return false; }
     if e >= c.e || !(c.w[e][i] > 0 || (r.leaver_helps && e > 0 && c.w[e - 1][i] > 0)) { return false; }
@@ -180,7 +179,7 @@ fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize) -> bool {
     if !(low..=(s.d as usize).max(low)).any(|k| record(s, k).is_some_and(|x| permits(c, &x, j) || (!r.member_looks && !bound))) { return false; }
     if let p @ 1.. = c.pays[j].parent { let p = p as usize - 1;
         let sealed = s.d > 0 && spent(c, &s.seal[s.d as usize - 1], p);
-        let known = if r.parent_final { trusted(c, r, s, p) } else { s.m[i].page[e] >> p & 1 == 1 };
+        let known = if r.parent_final { firm >> p & 1 == 1 } else { s.m[i].page[e] >> p & 1 == 1 };
         if !sealed && !known { return false; } }
     true
 }
@@ -188,9 +187,10 @@ fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize) -> bool {
 fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
     out.clear();
     let v = all_valid(c, r, s);
+    let firm = (0..c.pays.len()).fold(0u8, |a, j| a | (trusted(c, r, s, j) as u8) << j);
     for i in 0..c.h {
         let cur = s.m[i].cur as usize;
-        for e in cur.saturating_sub(!r.stop as usize)..=cur { for j in 0..c.pays.len() { if can_echo(c, r, s, i, j, e) {
+        for e in cur.saturating_sub(!r.stop as usize)..=cur { for j in 0..c.pays.len() { if can_echo(c, r, s, i, j, e, firm) {
             let mut t = *s; t.m[i].page[e] |= 1 << j;
             if let p @ 1.. = c.pays[j].parent { if v >> (p - 1) & 1 == 1 { t.acc |= 1 << (p - 1); } }
             out.push((t, [1, i as u8, j as u8, e as u8]));
@@ -202,7 +202,7 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
         }
     }
     if c.week {
-        for j in 0..c.pays.len() { if s.acc >> j & 1 == 0 && trusted(c, r, s, j) { let mut t = *s; t.acc |= 1 << j; out.push((t, [4, j as u8, 0, 0])); } }
+        for j in 0..c.pays.len() { if s.acc >> j & 1 == 0 && firm >> j & 1 == 1 { let mut t = *s; t.acc |= 1 << j; out.push((t, [4, j as u8, 0, 0])); } }
         let q = standing(c, r, s);
         if s.old == 0 && q >= 1 + r.late_clock as usize { let mut t = *s; t.old = (s.d as usize - q + 1 + r.late_clock as usize) as u8; out.push((t, [5, 0, 0, 0])); }
     }
@@ -210,7 +210,7 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
     if k < c.e {
         let ready: Vec<usize> = (0..c.h).filter(|&i| c.w[k][i] > 0 && s.m[i].cur as usize > k
             && !(s.m[i].lost > 0 && r.loss.is_some_and(|q| k + 1 < s.m[i].lost as usize + q as usize && k + 1 >= s.m[i].lost as usize && q > 0))).collect();
-        let (mut unions, mut made) = (vec![], vec![]);
+        let (mut unions, mut made): (Vec<u8>, Vec<[Rec; MN]>) = (Vec::with_capacity(8), Vec::with_capacity(16));
         for pick in 0u32..1 << ready.len() {
             let on = |i: usize| ready.iter().position(|&x| x == i).is_some_and(|b| pick >> b & 1 == 1);
             if !quorum(c, k, weight(c, k, true, on)) { continue; }
@@ -259,7 +259,7 @@ fn tidy(c: &Case, r: &Rules, s: &mut St) {
             }
         }
     }
-    let sort = |t: &mut St| for a in 0..c.h { if !c.same[a] { continue; } for b in a + 1..c.h { if !c.same[b] || !(0..c.e).all(|e| c.w[e][a] == c.w[e][b]) { continue; } if t.m[b] < t.m[a] { t.m.swap(a, b); } } };
+    let sort = |t: &mut St| for a in 0..c.h { for b in a + 1..c.h { if !(0..c.e).all(|e| c.w[e][a] == c.w[e][b]) { continue; } if t.m[b] < t.m[a] { t.m.swap(a, b); } } };
     sort(s);
     if let Some((a, b)) = c.swap {
         let f = |m: u8| m & !(1 << a | 1 << b) | (m >> a & 1) << b | (m >> b & 1) << a;
@@ -332,7 +332,7 @@ fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
     let label = format!("{} | weights {} | crooked {}", match kind { Kind::Fork => "one note signed twice, freed after the week", Kind::Multi => "one owner, two notes, three payments", Kind::Child => "payment on a payment, first one signed twice",
         Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment" },
         (0..e).map(|k| w[k][..h].iter().map(|x| x.to_string()).collect::<String>()).collect::<Vec<_>>().join(","), b[..e].iter().map(|x| x.to_string()).collect::<String>());
-    Case { label, e, h, w, bad: b, notes, pays, swap, week, live, same: [true; MH] }
+    Case { label, e, h, w, bad: b, notes, pays, swap, week, live, total: std::array::from_fn(|k| w[k].iter().map(|&x| x as u32).sum::<u32>() + b[k] as u32) }
 }
 fn tell(what: &str, c: &Case, s: &Seen, want: bool) -> bool {
     match &s.story { None => { println!("{} {what}{} | {} states{}", if want { "NOT CAUGHT" } else if s.whole { "ok " } else { "ok?" }, c.label, s.states, if s.whole { ", all orders" } else { ", STOPPED at the limit" }); !want && s.whole }
@@ -348,7 +348,7 @@ fn main() {
     let num = |k: usize, d: usize| a.get(k).and_then(|x| x.parse().ok()).unwrap_or(d);
     let mut good = true;
     match a.get(1).map(String::as_str).unwrap_or("rules") {
-        "rules" => { let cap = num(2, 60_000_000);
+        "rules" => { let cap = num(2, 58_000_000);
             for (kind, e) in [(Kind::Honest, 4), (Kind::Fork, 3), (Kind::Child, 3), (Kind::Multi, 3), (Kind::Chain, 3), (Kind::Fork, 4), (Kind::Honest, 5), (Kind::Multi, 4), (Kind::Child, 4)] {
                 for (l, b) in [(SAME, 1), (ONE, 1), (WAVE, 1), (TURN, 1)] { if e >= 4 && l == TURN && kind != Kind::Honest && num(3, 0) == 0 { continue; } let c = case(kind, e, l, &[b]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
             let r = Rules { loss: Some(2), ..ALL };
@@ -377,7 +377,7 @@ fn main() {
             for (what, r, k, e, l, b) in list { let c = case(k, e, l, &[b]); good &= tell(&format!("{what} | "), &c, &broad(&c, &r, cap), true); }
             // Two rules are courtesy, not safety: the proof does not use them and leaving them out finds nothing.
             for (what, r) in [("not needed for safety: a member looks into the record", Rules { member_looks: false, ..ALL }), ("not needed for safety: a member's record is at most two epochs old", Rules { one_open: false, ..ALL })] {
-                for (l, e) in [(SAME, 3), (ONE, 3), (SAME, 4)] { let c = case(Kind::Fork, e, l, &[1]); good &= tell(&format!("{what} | "), &c, &deep(&c, &r, 60_000_000), false); } }
+                for (l, e) in [(SAME, 3), (ONE, 3), (SAME, 4)] { let c = case(Kind::Fork, e, l, &[1]); good &= tell(&format!("{what} | "), &c, &deep(&c, &r, 58_000_000), false); } }
         }
         "weights" => { let top = num(2, 2) as u8; let (mut n, mut states, mut most) = (0u64, 0u64, 0);
             // every table of weights for three honest identities and three epochs, the largest crooked weight below one third
@@ -390,7 +390,7 @@ fn main() {
                     if s.story.is_some() || !s.whole { good = false; tell("", &c, &broad(&c, &ALL, 5_000_000), false); break 'all; } } } } }
             println!("{} {n} cases, {states} states in all, largest {most}, all orders", if good { "ok " } else { "FAULT" });
         }
-        "seven" => { let cap = num(2, 60_000_000);
+        "seven" => { let cap = num(2, 58_000_000);
             const S7: &[&[u8]] = &[&[1, 1, 1, 1, 1]]; const T7: &[&[u8]] = &[&[1, 1, 1, 1, 1, 0], &[0, 1, 1, 1, 1, 1]];
             for (k, e, l) in [(Kind::Honest, 4, S7), (Kind::Honest, 4, T7), (Kind::Fork, 2, S7), (Kind::Fork, 2, T7), (Kind::Fork, 3, S7), (Kind::Fork, 3, T7)] { let c = case(k, e, l, &[2]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
         "zones" => good = zones(),

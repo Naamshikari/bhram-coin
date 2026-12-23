@@ -1,0 +1,126 @@
+# Chronofold vote: the one joined design for online payments
+
+22 Dec 2026. Joins branch `beyond` (roles, privacy, zones, eras) with ROOT-CAUSE.md (payment, change of members) and the owner's two decisions: a note signed twice is freed after one week of public notice; private payments use the proof in two halves.
+Status: rules on paper, checked by a small model checker (section 9). **No program uses them. The daily lottery stays until the owner says yes.** Nobody outside has reviewed this. Where this text differs from ROOT-CAUSE.md or COMPARISON.md, this text counts (section 10 lists the differences).
+[D] derived here, [M] run by machine, [O] opinion.
+
+## 1. In five sentences
+Every member keeps a book of spent notes and signs the first payment he sees for a note, once. When members with more than two thirds of all bonds have signed one payment, it is final; one round, no leader, no block. Every ten minutes the members close the page with a common record, in the background. A note its owner signed twice waits in that record for a week and is then free again. Everything with a shared state (bonds, zones, programs, time limits) goes through blocks, on which all members vote.
+
+## 2. Assumptions
+- **A1** In every member list the crooked hold less than one third of the bonds.
+- **A2** Hashes do not collide, signatures cannot be forged, the proof system is sound.
+- **A3** An honest member writes to disk before he signs. After a lost or restored disk he follows rule M4.
+- **A4** Only for the freed note (section 6): clocks of honest members and of the payee are wrong by less than a day, and whoever was paid can get his count into a block within four days.
+- **A5** Only for progress: messages between honest members arrive at some time; blocks need a network that settles.
+
+Without A4 no payment of a note signed once is in danger; only quarrelled notes are.
+
+## 3. Objects
+| Object | Content |
+|---|---|
+| **Note number** | 32 bytes. Public note: its id. Private note: its nullifier |
+| **Payment** | note numbers with their version, outputs, fee, network id. Payment id = hash of all this. All notes have **one owner** |
+| **Slip** | the payment with the owner's signature (private: the proof in two halves, which binds the payment id) |
+| **Version** | 0 at birth; +1 each time the note is freed. A slip names the version it spends |
+| **Rivals** | two payments with a note in common, in the same version |
+| **Member list** `L_e` | members and bonds of epoch `e`, fixed by record `e-2` |
+| **Quorum of `L_e`** | more than 2/3 of its bonds, crooked and silent ones counted in the whole |
+| **Packet** | payments collected by one member (packer), one numbered stream each, at most one packet per 20 ms |
+| **Vote** | epoch, member, his time, for each stream the head he covers, root of his sorted list of exceptions, signature. It says: "I have echoed every payment up to these heads, except the listed ones" |
+| **Record** `e` | for each note one of: *nothing* (with version), *spent by P*, *held for a set of payments*. Written into a block |
+
+The record before the first epoch says *nothing, version 0* everywhere.
+A record **permits** payment P if for every note of P it says *nothing* or *held for P alone*, in P's version.
+
+## 4. Paying
+
+**Wallet**
+- W1. Write the slip to disk, then send it. After a crash send the same bytes again. Never sign a second payment for the same note and version.
+- W2. Send it to two packers, or to all members directly.
+- W3. Money of two owners never moves in one payment. Each owner first pays into a shared contract; a block settles or gives back.
+
+**Member, epoch `e`**
+- M1. Check the slip (signature or proof, input exists). Then **echo**: note -> payment in the book of epoch `e`, on disk, then into the next vote. One payment per note, version and epoch, never changed.
+- M2. If his book of epoch `e-1` has a rival, he echoes only when he has record `e-1` and it permits the payment.
+- M3. After his report for epoch `e` he signs nothing more for `e`.
+- M4. **Lost or restored disk:** the vote key is given up. He makes a new one and enters it with his bond key in a block; it counts like a new member, from the list two epochs later. Until then he is silent, and makes no report. The vote key is never in a backup. A chip counter (TPM), where present, shows that the disk is the newest one and saves him the wait.
+- M5. A payment that spends an output of P is echoed only with P's valid count in hand, or when a record says *spent by P*.
+- M6. Whoever leaves goes on echoing for one more epoch.
+- M7. *Courtesy, not needed for safety:* he refuses what his newest record does not permit, and works at most two records behind. This saves wasted votes and memory.
+
+**Payee**
+- P1. He needs votes of a quorum of `L_e` that cover the payment, all of one epoch `e`, and one of:
+  - **C1**: record `e-1` permits it.
+  - **C3**: record `e-2` permits it, and the same votes are also a quorum of `L_{e-1}`. (He may simply not have record `e-1` yet.)
+  If he has record `e-1` and it does not permit the payment, he refuses. For the first epoch the empty record serves.
+- P2. A count that meets P1 is **valid**. A valid count is final.
+- P3. He accepts no vote whose time is more than one day from his own clock. Votes are signed afresh all the time, so this costs nothing.
+- P4. His wallet sends the count on to several members at once and keeps it until a record says *spent*.
+
+**How he counts.** Up to about 1,000 members: the votes themselves, as they arrive. Above: a counter fixes a root over the votes he holds, sorted by weight; then the payee throws secret dice and opens votes. `k = 60 / log2(1.5 w)` openings for a counted weight `w` give 60 bits for himself; for passing on, public dice made from the root and 128 bits. For C3 he draws in both lists. Each opened vote shows: signature, list entry, stream head, path to the payment, and that the payment is not among the exceptions. Any member can be a counter, by region, every 50 ms.
+
+## 5. Closing an epoch
+- S1. A member reports for `e` when his ten minutes are over and he has record `e-1`: his last stream heads, his exceptions, his time. With that he opens `e+1`. Nobody waits for record `e`. If record `e-1` is late, epoch `e` gets longer and payments go on.
+- S2. A block takes reports of a quorum of `L_e`. Every payment echoed in any of these reports is *held* for its notes, together with what was held before. A shown valid count of any epoch up to `e` turns it into *spent*, with all its notes, and brings its parent's *spent* with it. *Spent* never changes.
+- S3. **Strike.** A payment that lost one of its notes to another payment can never finish. It is struck from all its other notes at once.
+- S4. The record also carries the time (weighted middle of the report times), bond changes for list `e+2`, new vote keys, and the root of all marks.
+- S5. Books older than one epoch are deleted, except held notes.
+- S6. A member who signed two votes for the same epoch that echo rivals loses his bond. The two votes are the evidence, valid for ever.
+
+## 6. The note signed twice: free after a week
+- A **quarrel** is a note held for two or more payments, together with all notes that hang on any of these payments. They all have one owner (W3), so no stranger is caught in it.
+- Nothing in a quarrel gets a valid count any more, except from votes already under way in the next epoch (C3).
+- **The week starts with the record after the first one that shows the quarrel unchanged.** If the quarrel changes, it starts again.
+- During the week anybody can show a valid count in a block; then that payment is *spent*, and the others are struck.
+- The first record at least seven days later frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
+
+Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it at once.
+
+## 7. What stands around it
+- **Blocks:** all bonds vote (Tendermint/Malachite; slower with many members, about a minute at 10,000 [D]). For: records, bonds, emission, unshielding, programs with shared state, time limits, zone roots. A block accepts an owned note only with a valid count, and then writes *spent* itself.
+- **Private payments:** pool of today with unique notes and anchors from `beyond`; proof in two halves (docs/TAP-PROOF.md, branch `private`). First half made while idle, second at the tap. The circuit forces one owner per payment. The version must be part of the payment id.
+- **Zones:** Z1 a member re-computes each step from the posted data and signs the new root only then. Z2 he may sign several true successors; there is no one-signature rule here. Z3 a block books one signed successor of the last booked root. Z4 exits pay from booked roots only; deposits count only when *spent*. The witnesses can delay, not steal.
+- **Eras** (from `beyond` 5.10): marks are kept for two eras of about seven days; older notes come back with a proof that they are in no older era. A held note stays until it is settled.
+- **Below two thirds of the bonds:** no new final online payment. Offline and island notes serve.
+
+## 8. Proofs
+"Final" means that a valid count exists. Everything here needs A1 to A3 only, unless said.
+
+**Lemma 1.** Two rivals have no quorum in the same list and epoch. Two quorums share more than a third, so an honest member; M1 forbids it. ∎
+
+**Theorem 1.** (a) Two rivals are never both final. (b) If `x` is final in `e`, every record `j >= e` says *spent by x* or *held* with `x`, until the note is freed.
+*Proof*, by induction over epochs. (a) Let `y` be valid in `e` and `x` in `k <= e`. `k = e`: Lemma 1. `k < e` with C1: record `e-1` names `x` by (b), so it does not permit `y`. `k <= e-2` with C3: the same with record `e-2`. `k = e-1` with C3: a quorum of `L_{e-1}` echoed `x` in `e-1` and a quorum of `L_{e-1}` echoed `y` in `e`; an honest member did both. By M2 he had record `e-1` and it permitted `y`; by (b) it names `x`. Contradiction. (b) Quorum of echoes and quorum of reports of `L_e` share an honest member. By M3 he echoed first, so the record holds `x`. Later records keep it; *spent by y* needs a valid count of `y`; a strike needs a final rival. Both excluded by (a). ∎
+M4 keeps this true: a member who forgot is one who takes no more steps; his new key belongs to no list in which the old one still binds.
+
+**Theorem 2. Nobody below a third can stop an honest owner.** His payment has no rival, so M2 never binds. In the newest epoch `e` that anyone has opened, record `e-2` exists and permits it (at most *held for x alone*). Honest members of `L_e` and of `L_{e-1}` (M6) echo it; each group alone is a quorum: C3. No record, block, leader or clock was needed. ∎
+
+**Lemma 2 (fresh votes).** If a payee accepts under P3 a count of epoch `e`, record `e` is not yet made or is younger than a day plus the clock errors.
+*Proof.* Let `W` be all bonds, `b < W/3` crooked. Honest echoers and honest reporters in record `e` each weigh more than `2W/3 - b`; together more than `4W/3 - 2b`, and all honest are `W - b`. They overlap in more than `W/3 - b > 0`. A member in the overlap signed a fresh vote before his report (M3), and the record came after the report. ∎
+
+**Theorem 3 (freeing is safe, with A4).** Whoever accepted a payment of a quarrelled note is never robbed by the freeing. Let the quarrel stand since record `h`. A valid count from epoch `h+2` on is impossible (C1 and C3 both look at a record that shows the quarrel). So the count is from epoch `h+1` or before, and by Lemma 2 it was accepted at most one day plus two clock errors (three days) after record `h+1`. The week starts at record `h+1`; at least four days remain to show it. ∎
+
+**Why not faster or without the week:** with one round and crooks up to a third, no rule can always free such a note (ROOT-CAUSE.md, Theorem 3).
+
+## 9. What the machine checked
+`docs/models/joined.rs`. It tries **every order** of echoes, reports, records, crooked lies and hidden counts, inside small bounds. Results in the table below; method and limits after it.
+
+RESULTS_TABLE
+
+**Bounds.** 4 members (7 in the last rows), of which the crooked hold the largest whole share below a third; 3 to 5 epochs; at most 2 notes and 3 payments; one lost disk per run. Members of equal weight count as the same, and `x` and `y` may change places.
+**What it does not check:** the program (there is none), the agreement on blocks (taken as given), signatures, sampled counting, packets and streams, eras, real time (the day and the week are events in the right order), larger numbers. A new freed note in turn signed twice is covered only by the proof, not by the machine.
+
+## 10. What changed against the earlier papers, and why
+1. **C2 is gone.** It let a quarrelled note finish in the next epoch. With the week chosen, it only served people who sign twice, and it was the hardest rule to argue.
+2. **The payee's day (P3).** Without it a crook can hide a count for a week and then use it after the freeing. Found by thinking, confirmed by the checker.
+3. **The week starts one record later.** Otherwise votes of the next epoch can still make a count that is accepted after the freeing.
+4. **Notes are freed together, and dead payments are struck (S3).** The earlier rules left the second note of a two-note payment waiting for ever. The checker showed both.
+5. **A lost disk means a new key.** "Silent for two epochs" (old B3) is also safe in the checker, but needs the member to know the true epoch; a new key does not.
+6. **Members need not read records** for safety (M7).
+7. **Versions**, so that old slips cannot be thrown at a freed note.
+
+## 11. Constants
+Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h by record time and at least 3 records. Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
+
+## 12. Before code
+The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next, and only after the owner's yes to replacing the lottery: stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.
