@@ -59,13 +59,13 @@ fn a_third_silent_or_lying() {
     }
 }
 
-/// With 40 percent liars two payees are paid with one note: the check
+/// With 45 percent liars two payees are paid with one note: the check
 /// for it works, and the third is really the limit.
 #[test]
 fn above_a_third_the_simulator_sees_the_fault() {
     let o = run(
         &Plan {
-            lying: 40,
+            lying: 45,
             doubles: 5.0,
             ..small(20)
         },

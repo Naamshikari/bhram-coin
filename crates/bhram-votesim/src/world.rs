@@ -451,6 +451,7 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 o.honest += 1;
                 let Some(at) = p.paid_at else {
                     o.honest_open += 1;
+                    eprintln!("DBG {i} start {} {}", p.start, p.dbg());
                     return;
                 };
                 phone_bytes += usage.down;
@@ -463,6 +464,7 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
             Machine::Payee(p) if i < last_double => {
                 let pair = (i - first_double) / 4;
                 answers.resize(pair + 1, Vec::new());
+                eprintln!("DBL {pair} {:?} {}", p.paid_at, p.dbg());
                 answers[pair].push(p.paid_at.is_some());
             }
             Machine::Member(m) => {

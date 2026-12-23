@@ -622,20 +622,12 @@ impl Node {
     /// Which questions does this vote (or do all votes) answer?
     fn recheck(&mut self, vote: Option<&Arc<TrueVote>>) {
         let Some(count) = &self.count else { return };
-        let Some(epoch) = vote
-            .map(|v| v.vote().epoch)
-            .or(self.minds[0].member.epoch())
-        else {
-            return;
-        };
-        let Some(streams) = count.counter.streams(epoch) else {
-            return;
-        };
         let all: Vec<&Arc<TrueVote>> = match vote {
             Some(v) => vec![v],
-            None => (self.records.list(epoch).into_iter())
-                .flat_map(|l| l.members())
-                .filter_map(|m| count.counter.vote_of(epoch, &m.vote_key))
+            None => (self.records.newest()..=self.records.newest() + 2)
+                .filter_map(|e| Some((e, self.records.list(e)?)))
+                .flat_map(|(e, l)| l.members().iter().map(move |m| (e, m.vote_key)))
+                .filter_map(|(e, m)| count.counter.vote_of(e, &m))
                 .collect(),
         };
         for q in &mut self.questions {
@@ -643,10 +635,13 @@ impl Node {
                 continue;
             }
             for v in &all {
+                let epoch = v.vote().epoch;
                 let key = (epoch, v.vote().member);
-                if !q.told.contains(&key) && streams.covers(v, &q.id) {
+                let new = !q.told.contains(&key)
+                    && (count.counter.streams(epoch)).is_some_and(|s| s.covers(v, &q.id));
+                if new {
                     q.told.insert(key);
-                    q.dirty = Some(epoch);
+                    q.dirty = q.dirty.max(Some(epoch));
                 }
             }
         }

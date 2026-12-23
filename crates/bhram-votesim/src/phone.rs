@@ -5,7 +5,7 @@ use crate::sched::Cx;
 use crate::world::{Msg, Paid, Setup, T0};
 use bhram_core::OwnerCommit;
 use bhram_vote::count::{payee_accepts, Count, Counted};
-use bhram_vote::records::{Records, Rule};
+use bhram_vote::records::Records;
 use bhram_vote::sim::open_unsigned;
 use bhram_vote::types::{Mark, State};
 use bhram_vote::vote::{Opening, SignedVote};
@@ -71,13 +71,11 @@ pub struct Payee {
     payer: u32,
     pub start: Us,
     pub paid_at: Option<Us>,
-    /// The rule that made it final.
-    pub rule: Option<Rule>,
     covers: BTreeMap<u64, BTreeMap<OwnerCommit, (SignedVote, Opening)>>,
     /// How often he asked: the waiting time doubles.
     asks: u32,
     /// Above 1,000 members: what each group's counter has fixed.
-    held: BTreeMap<u64, BTreeMap<u32, u128>>,
+    held: BTreeMap<u64, BTreeMap<u32, (u32, u128)>>,
     dice: Option<Dice>,
 }
 struct Dice {
@@ -95,12 +93,17 @@ impl Payee {
             payer: 0,
             start,
             paid_at: None,
-            rule: None,
             covers: BTreeMap::new(),
             asks: 0,
             held: BTreeMap::new(),
             dice: None,
         }
+    }
+    pub fn dbg(&self) -> String {
+        let id = self.paid.as_ref().map(|p| p.slip.id());
+        format!("asks {} covers {:?} held {:?} dice {:?} rec {} {:?}", self.asks,
+            self.covers.iter().map(|(e, c)| (*e, c.len())).collect::<Vec<_>>(), self.held,
+            self.dice.as_ref().map(|d| (d.epoch, d.want)), self.records.newest(), id)
     }
     fn whom(&self, side: Option<bool>, turn: u32) -> Vec<u32> {
         if self.setup.plan.sampled {
@@ -139,6 +142,7 @@ impl Payee {
         if self.paid.is_some() && self.paid_at.is_none() {
             // Dice that brought too little are thrown again.
             self.dice = None;
+            self.held.clear();
             self.ask(cx);
             self.count_groups(cx);
         }
@@ -167,14 +171,17 @@ impl Payee {
             Msg::Held { epoch, weight, .. } => {
                 let g = self.setup.groups.iter().position(|g| g.contains(&from));
                 if let Some(g) = g {
-                    self.held.entry(epoch).or_default().insert(g as u32, weight);
+                    self.held.entry(epoch).or_default().insert(g as u32, (from, weight));
                     self.count_groups(cx);
                 }
             }
             Msg::Records(r) => {
                 if r.newest() > self.records.newest() {
                     self.records = r;
-                    self.check_proof();
+                    if self.check_proof() {
+                        self.accept(cx);
+                        return;
+                    }
                     let epochs: Vec<u64> = self.covers.keys().copied().collect();
                     for e in epochs {
                         self.judge(cx, e);
@@ -187,8 +194,10 @@ impl Payee {
 
     /// A phone has no records, only the proof about its own note. That it
     /// says what the records say, and nothing else, is looked at here.
-    fn check_proof(&self) {
-        let Some(paid) = &self.paid else { return };
+    /// *Spent by this payment* is final without any vote.
+    fn check_proof(&self) -> bool {
+        let Some(paid) = &self.paid else { return false };
+        let id = paid.slip.id();
         let r = &self.records;
         for s in &paid.slip.payment().spends {
             let mark = r.current(&s.note);
@@ -203,6 +212,13 @@ impl Payee {
                 "a false mark proved"
             );
         }
+        (paid.slip.payment().spends.iter()).all(|s| r.current(&s.note).state == State::Spent(id))
+    }
+    fn accept(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.paid_at = Some(cx.now);
+        self.covers.clear();
+        self.held.clear();
+        cx.send(self.payer, 40, Msg::Thanks);
     }
 
     /// P1 to P3 by the engine.
@@ -258,11 +274,7 @@ impl Payee {
                 .and_then(|o| payee_accepts(&self.records, o.first()?, now).ok())
         };
         if rule.is_some() {
-            self.rule = rule;
-            self.paid_at = Some(cx.now);
-            self.covers.clear();
-            self.held.clear();
-            cx.send(self.payer, 40, Msg::Thanks);
+            self.accept(cx);
         }
     }
 
@@ -276,7 +288,7 @@ impl Payee {
         let Some(list) = self.records.list(epoch) else {
             return;
         };
-        let sum: u128 = held.values().sum();
+        let sum: u128 = held.values().map(|(_, w)| w).sum();
         let share = sum as f64 / list.total() as f64;
         if self.dice.as_ref().is_some_and(|d| d.epoch == epoch) || !list.is_quorum(sum) {
             return;
@@ -287,13 +299,12 @@ impl Payee {
             return;
         }
         let id = paid.slip.id();
-        let whom = self.whom(paid.side, self.asks - 1 + (cx.me / 2 & 1));
         let mut points: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
         if !all {
             let k = (60.0 / (1.5 * share).log2()).ceil() as u64;
             for _ in 0..k {
                 let mut at = u128::from(cx.rng.below(sum as u64));
-                for (g, w) in held {
+                for (g, (_, w)) in held {
                     if at < *w {
                         points.entry(*g).or_default().push(at as u64);
                         break;
@@ -309,11 +320,11 @@ impl Payee {
                 want.insert((*g, at / crate::world::BOND));
             }
         }
-        for g in held.keys() {
+        for (g, (whom, _)) in held {
             let points = if all { None } else { points.remove(g) };
             if all || points.is_some() {
                 let bytes = 48 + 8 * points.as_ref().map_or(0, Vec::len);
-                cx.send(whom[*g as usize], bytes, Msg::Open { id, epoch, points });
+                cx.send(*whom, bytes, Msg::Open { id, epoch, points });
             }
         }
         self.covers.remove(&epoch);
