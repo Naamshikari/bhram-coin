@@ -33,16 +33,16 @@ for ballot in step.written() {
 This is the only way out for a vote, so "write this before you send that" cannot be forgotten.
 
 - `slip(records, slip, parents_final, pack)`: a payment came. `parents_final` is true when he holds a valid count of every open parent (`Counter::is_final`). `pack` is true when it came from a wallet. A refused slip that may become good is kept and tried again by itself.
-- `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams().packets(..)`.
+- `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams(epoch).packets(..)`.
 - `vote(records, now)`: makes a ballot. How often is up to the node; there is no pause inside.
-- `turn(records, now, counter.front(records))`: with every new record and about once a second. Makes the report and goes to the next epoch.
+- `turn(records, now, counter.front(records))`: with every new record and about once a second. Makes the report and goes to the next epoch. Send `report(records)` again now and then until its record is there: a lost report can hold up the record. After a crash `restore` hands it out again by itself.
 - `retry(records)` after `Records::book`, and when a parent becomes final send its child to `slip` again.
 - `hears_himself(vote)`: give him his own votes that come back from others. If they say more than his book, the disk was an old copy and he gives up the key.
 - Start: `Member::new` for a key that never signed, else `Member::restore(key, log, disk, records)`. `Disk::Newest` only if the node knows that it is so (it stopped here, or a chip counter agrees); otherwise `Disk::Restored`, which gives up the key (M4). A new key goes in with `NewKey::sign` / `NewKey::verify` -> `Change::Key`.
 - Log entries of epochs before `step.forget_before()` may be deleted.
 - A vote key must exist in one place. It is never in a backup.
 
-**Counter.** `add(records, vote, packets)` returns the payments that just got a quorum. `is_final`, `count`, `weights`, `cover` through `streams(epoch)`. `AddError::Backwards` means that the vote takes back an earlier echo: get both votes' payments and try `evidence`. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
+**Counter.** `add(records, vote, packets)` returns the payments that just got a quorum. `is_final`, `count`, `weights`, `cover` through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
 
 **Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(&slip, genesis, keys)` -> `payee_accepts(records, &opened, now)` -> `purse.paid(..)`, write, send. Send `purse.again()` until `purse.settle(records)` drops it. **Whoever keeps a count of a quarrelled note to himself for the week loses the payment.**
 
@@ -62,7 +62,7 @@ This is the only way out for a vote, so "write this before you send that" cannot
 | What | Bound |
 |---|---|
 | Notes and parents per payment | 64 each |
-| Payments per packet / packets per stream | 256 / 1,048,576 |
+| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576. A counter also keeps one second stream per voter and packer. **A crook with a seat can fill these with ids that mean nothing, about 100 MB each; the network layer has to slow him down** |
 | Exceptions per vote | 65,536, an equal share for each stream: whoever packs payments nobody may echo stops his own stream only |
 | Slips that wait at a member | 65,536 |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
@@ -73,10 +73,11 @@ The number of payments that pass the rules is bounded by their fees, not here.
 
 ## Tests
 
-`cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), byte fuzzing of every decoder.
+`cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), byte fuzzing of every decoder, `vectors` (runs of the model proved in Lean, replayed on this code; file crates/bhram-vote/vectors/lean.txt).
 
 ## What is not here
 
+- **Clocks:** the week is safe for clocks less than 12 hours wrong (A4). Nothing here checks a clock.
 - **Counting by sample** for more than about 1,000 members (section 4). Counts carry the votes one by one.
 - Fetching data, choosing packers, sending to counters: the node.
 - Eras (old marks leave memory after two eras): the marks of spent notes stay for ever for now.
