@@ -1,0 +1,400 @@
+language 1;
+use std.math;
+
+// The balance swap: one side keeps a value in a currency, the other
+// takes the swing. docs/SWAP.md explains it and says why it does not
+// ship.
+//
+// NOT A PROMISE OF PRICE. The steady side is whole only while the price
+// stays above owed * 1_000_000 / pot. Below that it gets the whole pot,
+// and that is worth less than what it is owed.
+//
+// Prices and `owed` are in millionths of the currency, a price for one
+// whole BHRAM. The contract cannot know whether a price is true.
+contract Swap {
+  enum Phase { Open, Fixed }
+
+  const SCALE: Int = 1_000_000;
+  // The steady side may end early, but only at a price nobody knows yet.
+  const NOTICE: Int = 1 hours;
+  // The sources have this long before a mere majority of them counts.
+  const WINDOW: Int = 1 days;
+  // With no majority by then, the price of the start counts.
+  const PATIENCE: Int = 14 days;
+  const LONGEST: Int = 90 days;
+
+  terms {
+    steady: Key,
+    swing: Key,
+    fee_to: Key,
+    sources: List<Key, 5>,
+    tip: Amount<BHRAM>,
+    start: Time,
+    planned: Time,
+  }
+  state {
+    phase: Phase,
+    owed: Int,
+    price: Int,
+    end: Time,
+    bid: Int,
+    bid_until: Time,
+    said: List<Int, 5>,
+  }
+  holds { pot: Coin<BHRAM>, fee: Coin<BHRAM>, tips: Coin<BHRAM> }
+
+  invariant steady != swing;
+  invariant fee_to == steady or fee_to == swing;
+  invariant price > 0 and bid > 0;
+  invariant end <= planned;
+
+  // What the steady side gets of the pot: its value at this price, or
+  // everything. Never stops: a stop here would lock the money for ever.
+  fn claim(owed1: Int, price1: Int, all: Amount<BHRAM>) -> Amount<BHRAM> {
+    if wide(owed1) * wide(SCALE) >= wide(price1) * wide(units(all)) { return all; }
+    return amount<BHRAM>(mul_div_down(owed1, SCALE, price1));
+  }
+  // How many sources have spoken. 0 stands for silence.
+  fn count(l: List<Int, 5>) -> Int {
+    var n = 0;
+    for p in l {
+      if p > 0 { n += 1; }
+    }
+    return n;
+  }
+  // The word at place k, from 0, when the spoken ones stand in order.
+  fn ranked(l: List<Int, 5>, k: Int) -> Int {
+    var found = 0;
+    for p in l {
+      if p > 0 {
+        var below = 0;
+        var same = 0;
+        for q in l {
+          if q > 0 and q < p { below += 1; }
+          if q == p { same += 1; }
+        }
+        if below <= k and k < below + same { found = p; }
+      }
+    }
+    return found;
+  }
+  // Of an even number of words, the middle of the two middle ones.
+  fn median(l: List<Int, 5>, n: Int) -> Int {
+    let low = ranked(l, div_down(n - 1, 2));
+    let high = ranked(l, div_down(n, 2));
+    return low + div_down(high - low, 2);
+  }
+
+  // `pot` is the steady side's money, `margin` the other side's. Both
+  // sign the start price; no source is asked for it.
+  create(steady: Key, swing: Key, fee_to: Key, sources: List<Key, 5>, price: Int, planned: Time, tip: Amount<BHRAM>, pot: Coin<BHRAM>, margin: Coin<BHRAM>, fee: Coin<BHRAM>, tips: Coin<BHRAM>)
+    needs signed(steady) and signed(swing)
+    needs steady != swing
+    needs fee_to == steady or fee_to == swing
+    needs price > 0
+    needs value(pot) > 0.0 BHRAM and value(margin) > 0.0 BHRAM
+    needs len(sources) == 3 or len(sources) == 5
+    needs value(tips) == tip * len(sources)
+    needs planned > now() + NOTICE and planned <= now() + LONGEST
+    ensures value(pot) == old(value(pot)) + old(value(margin))
+  {
+    for i in 0..len(sources) max 5 {
+      check sources[i] != steady and sources[i] != swing, "a side cannot be a source";
+      for j in 0..i max 5 {
+        check sources[i] != sources[j], "a source is listed twice";
+      }
+    }
+    owed = mul_div_down(units(value(pot)), price, SCALE);
+    check owed > 0, "too small to have a value";
+    put(pot, margin);
+    phase = Phase.Open;
+    start = now();
+    end = planned;
+    bid = price;
+    bid_until = now();
+    said = [];
+    for i in 0..len(sources) max 5 { push(said, 0); }
+    keep;
+  }
+
+  // More margin, from anyone. It widens the fall the pot can take.
+  action add(more: Coin<BHRAM>)
+    needs phase == Phase.Open
+    ensures value(pot) == old(value(pot)) + old(value(more))
+    ensures owed == old(owed)
+  {
+    put(pot, more);
+    keep;
+  }
+
+  // The swing side's wallet says at which price it lets the steady side
+  // pay, for at most a day. Whoever is paid gains from a low price and
+  // the payer does not care, so expect every payment at exactly this
+  // price. A time in the past takes the offer back.
+  action offer(price1: Int, until1: Time)
+    needs signed(swing)
+    needs phase == Phase.Open
+    needs price1 > 0 and until1 <= now() + 1 days
+    ensures value(pot) == old(value(pot)) and owed == old(owed)
+  {
+    bid = price1;
+    bid_until = until1;
+    keep;
+  }
+
+  // The steady side pays `worth` of its value at the offered price, to
+  // a shop or to itself.
+  action spend(worth: Int, least: Amount<BHRAM>, to: Key)
+    needs signed(steady)
+    needs phase == Phase.Open and before(end) and before(bid_until)
+    needs worth > 0 and worth <= owed
+    ensures paid(to) >= least
+    ensures paid(to) == old(value(pot)) - value(pot)
+    ensures owed == old(owed) - worth
+    // At the offered price the swing side has no less than before.
+    ensures wide(units(paid(to))) * wide(bid) <= wide(worth) * wide(SCALE)
+  {
+    let n = amount<BHRAM>(mul_div_down(worth, SCALE, bid));
+    check n > 0.0 BHRAM, "too small to pay";
+    owed -= worth;
+    pay(take(pot, n), to);
+    keep;
+  }
+
+  // Both sides agree: any division, at any time, and no price is asked.
+  action agree(to_steady: Amount<BHRAM>)
+    needs signed(steady) and signed(swing)
+    ensures paid(steady) == to_steady
+    ensures paid(steady) + paid(swing) == old(value(pot) + value(fee) + value(tips))
+  {
+    put(pot, fee);
+    put(pot, tips);
+    pay(take(pot, to_steady), steady);
+    pay(pot, swing);
+    close;
+  }
+
+  action leave_early()
+    needs signed(steady)
+    needs phase == Phase.Open and now() + NOTICE < end
+    ensures end < old(end)
+  {
+    end = now() + NOTICE;
+    keep;
+  }
+
+  // Source number i says the price as it was at `end`, once, and is paid
+  // for speaking, not for being right.
+  action say(i: Int, seen: Int)
+    needs signed(sources[i])
+    needs phase == Phase.Open and after(end)
+    needs seen > 0 and said[i] == 0
+    ensures paid(sources[i]) == tip
+    ensures value(pot) == old(value(pot))
+  {
+    said[i] = seen;
+    pay(take(tips, tip), sources[i]);
+    keep;
+  }
+
+  // Anyone may take the median once all have spoken, or a majority has
+  // and the window is over.
+  action fix()
+    needs phase == Phase.Open and after(end)
+  {
+    let n = count(said);
+    check n * 2 > len(sources), "fewer than half of the sources spoke";
+    check n == len(sources) or after(end + WINDOW), "the other sources still have time";
+    price = median(said, n);
+    phase = Phase.Fixed;
+    keep;
+  }
+
+  // The sources failed: the start price stands. One side always gains
+  // from this, so it takes a majority of silent sources and 14 days.
+  action no_price()
+    needs phase == Phase.Open and after(end + PATIENCE)
+    ensures price == old(price)
+  {
+    check count(said) * 2 <= len(sources), "a majority spoke, use `fix`";
+    phase = Phase.Fixed;
+    keep;
+  }
+
+  // Anyone may finish. The fee counts up to the end; what is left of it
+  // goes back to the side that paid it.
+  action finish()
+    needs phase == Phase.Fixed or owed == 0
+    ensures paid(steady) + paid(swing) == old(value(pot) + value(fee) + value(tips))
+    ensures paid(steady) >= old(claim(owed, price, value(pot)))
+    ensures paid(steady) <= old(claim(owed, price, value(pot)) + value(fee))
+    // Whole to one unit, or the entire pot.
+    ensures paid(steady) >= old(value(pot)) or wide(units(paid(steady)) + 1) * wide(price) > wide(owed) * wide(SCALE)
+  {
+    var at = end;
+    if before(end) { at = now(); }
+    let earned = amount<BHRAM>(vested(units(value(fee)), start, planned, at));
+    let mine = claim(owed, price, value(pot));
+    pay(take(pot, mine), steady);
+    if fee_to == steady {
+      pay(take(fee, earned), steady);
+      pay(fee, swing);
+    } else {
+      pay(take(fee, earned), swing);
+      pay(fee, steady);
+    }
+    pay(pot, swing);
+    pay(tips, swing);
+    close;
+  }
+}
+
+// 100 BHRAM at 2.00, margin 50: safe down to 1.333333, a fall of 33.3 %.
+test "a fall of 20 %: the steady side is whole" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.1 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.3 BHRAM) by ana, bob;
+  expect owed == 200_000_000 and value(pot) == 150.0 BHRAM;
+  fails call say(0, 1_600_000) by a: "after(end)";
+  fails call finish();
+  wait 7 days;
+  fails call say(0, 1_600_000) by b: "signed(sources[i])";
+  call say(0, 1_600_000) by a;
+  expect paid(a) == 0.1 BHRAM;
+  fails call say(0, 1_500_000) by a;
+  // The liar moves nothing.
+  call say(1, 1) by b;
+  fails call fix(): "still have time";
+  call say(2, 1_610_000) by c;
+  call fix();
+  expect price == 1_600_000;
+  call finish();
+  expect paid(ana) == 125.0 BHRAM;
+  expect paid(bob) == 26.0 BHRAM;
+  expect close;
+}
+
+test "a fall of 50 %: the steady side gets everything and is not whole" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  create(ana, bob, bob, [a, b, key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  wait 7 days;
+  call say(0, 1_000_000) by a;
+  call say(1, 1_000_000) by b;
+  wait 1 days;
+  call fix();
+  call finish();
+  // 150 BHRAM are worth 150, and 200 were owed.
+  expect paid(ana) == 150.0 BHRAM;
+  expect paid(bob) == 1.0 BHRAM;
+}
+
+test "a rise of 100 %: the swing side takes it" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  create(ana, bob, ana, [a, b, key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  wait 8 days;
+  call say(0, 4_000_000) by a;
+  call say(1, 4_000_002) by b;
+  call fix();
+  // An even number of words: the middle between the two.
+  expect price == 4_000_001;
+  call finish();
+  expect paid(ana) == 50.999987 BHRAM;
+  expect paid(bob) == 100.000013 BHRAM;
+}
+
+test "a payment at the offered price" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let shop = key("shop");
+  create(ana, bob, bob, [key("a"), key("b"), key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  fails call spend(20_000_000, 0.0 BHRAM, shop) by ana: "before(bid_until)";
+  fails call offer(1_600_000, now() + 1 hours) by ana;
+  fails call offer(1_600_000, now() + 2 days) by bob;
+  call offer(1_600_000, now() + 1 hours) by bob;
+  fails call spend(20_000_000, 0.0 BHRAM, shop) by shop;
+  fails call spend(20_000_000, 12.6 BHRAM, shop) by ana: "least";
+  call spend(20_000_000, 12.5 BHRAM, shop) by ana;
+  expect paid(shop) == 12.5 BHRAM;
+  expect owed == 180_000_000 and value(pot) == 137.5 BHRAM;
+  fails call finish();
+  fails call spend(180_000_001, 0.0 BHRAM, ana) by ana;
+  // All of it out: the swing side need not wait for the end.
+  call spend(180_000_000, 112.5 BHRAM, ana) by ana;
+  call finish();
+  expect paid(bob) == 25.0 BHRAM;
+}
+
+test "ending early pays part of the fee, at a price not known yet" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  create(ana, bob, bob, [a, b, key("c")], 2_000_000, now() + 100 hours, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  wait 24 hours;
+  fails call leave_early() by bob;
+  call leave_early() by ana;
+  fails call say(0, 2_000_000) by a;
+  fails call leave_early() by ana;
+  wait 1 hours;
+  call say(0, 2_000_000) by a;
+  call say(1, 2_000_000) by b;
+  wait 1 days;
+  call fix();
+  call finish();
+  expect paid(ana) == 100.75 BHRAM;
+  expect paid(bob) == 50.25 BHRAM;
+}
+
+test "no majority of sources: 14 days, then the start price" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  create(ana, bob, bob, [a, key("b"), key("c")], 2_000_000, now() + 7 days, 0.1 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 0.0 BHRAM, 0.3 BHRAM) by ana, bob;
+  wait 7 days;
+  call say(0, 5_000_000) by a;
+  wait 13 days;
+  fails call fix(): "fewer than half";
+  fails call no_price();
+  wait 1 days;
+  call no_price();
+  call finish();
+  expect paid(ana) == 100.0 BHRAM;
+  expect paid(bob) == 50.2 BHRAM;
+}
+
+test "both agree and no price is asked; more margin" {
+  let ana = key("ana");
+  let bob = key("bob");
+  create(ana, bob, bob, [key("a"), key("b"), key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  call add(50.0 BHRAM);
+  expect value(pot) == 200.0 BHRAM;
+  fails call agree(80.0 BHRAM) by ana;
+  fails call agree(80.0 BHRAM) by bob;
+  call agree(80.0 BHRAM) by ana, bob;
+  expect paid(ana) == 80.0 BHRAM and paid(bob) == 121.0 BHRAM;
+  expect close;
+}
+
+test "bad beginnings are refused" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana;
+  fails create(ana, bob, a, [a, b, c], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  fails create(ana, bob, bob, [a, b, a], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob: "twice";
+  fails create(ana, bob, bob, [a, b, bob], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob: "source";
+  fails create(ana, bob, bob, [a, b], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 91 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.1 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.2 BHRAM) by ana, bob;
+}
