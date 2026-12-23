@@ -8,8 +8,6 @@ use bhram_core::{CoreError, Decode, Encode, Hash32, NoteId, OwnerCommit, Reader,
 /// About ten minutes with one member list. The first epoch is 1; record
 /// 0 is the empty record before it.
 pub type Epoch = u64;
-/// A week of records, see [`Times::era_records`].
-pub type Era = u64;
 /// 0 at birth of a note, one more each time the week freed it.
 pub type Version = u32;
 
@@ -29,12 +27,6 @@ pub struct Times {
     /// Longest life a payment may ask for. It bounds how long lists and
     /// histories are kept.
     pub max_life_epochs: u64,
-    /// Records in one era, at least 3.
-    pub era_records: u64,
-    /// S7: records after which a proof is due.
-    pub grace: u64,
-    /// S7: payments all bonds together may have without their proof.
-    pub room: u64,
 }
 impl Encode for Times {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -45,16 +37,13 @@ impl Encode for Times {
             self.week_records,
             self.life_epochs,
             self.max_life_epochs,
-            self.era_records,
-            self.grace,
-            self.room,
         ] {
             v.encode(out);
         }
     }
 }
 impl Decode for Times {
-    const MAX_BYTES: usize = 72;
+    const MAX_BYTES: usize = 48;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             epoch_ms: r.u64()?,
@@ -63,9 +52,6 @@ impl Decode for Times {
             week_records: r.u64()?,
             life_epochs: r.u64()?,
             max_life_epochs: r.u64()?,
-            era_records: r.u64()?,
-            grace: r.u64()?,
-            room: r.u64()?,
         })
     }
 }
@@ -78,18 +64,14 @@ impl Default for Times {
             week_records: 900,
             life_epochs: 24 * 6,
             max_life_epochs: 7 * 24 * 6,
-            era_records: 7 * 24 * 6,
-            // To be set again with the measured speed of checking.
-            grace: 6,
-            room: 100_000,
         }
     }
 }
 
 pub const MAX_NOTES: usize = 64;
-/// Members in one list. A longer one needs counting by sample, which is
-/// not built.
-pub const MAX_MEMBERS: usize = 100;
+/// Members in one list. Votes are counted one by one; the counting by
+/// dice for large lists is not part of this crate yet.
+pub const MAX_MEMBERS: usize = 10_000;
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -161,13 +143,6 @@ pub struct Payment {
     pub last: Epoch,
     /// Strictly ascending by note number.
     pub spends: Vec<Spend>,
-    /// E3, for each spent note: in the eras before this one the newest
-    /// mark of the note is (nothing, this version), or there is none and
-    /// the version is 0. 0 claims nothing. The id has to cover it.
-    pub until: Vec<Era>,
-    /// S7: the proof may come after the vote. Set by the rules for the
-    /// whole kind of payment.
-    pub proof_later: bool,
     /// Payments whose outputs are spent here and that no record names as
     /// spent yet (M5). Strictly ascending. The number of a note already
     /// binds the payment that made it, so this is a help for the reader
@@ -191,7 +166,6 @@ impl Payment {
     pub fn check_shape(&self) -> bhram_core::Result<()> {
         let ok = !self.spends.is_empty()
             && self.spends.len() <= MAX_NOTES
-            && self.until.len() == self.spends.len()
             && self.parents.len() <= MAX_NOTES
             && ascending(self.spends.iter().map(|s| s.note))
             && ascending(self.parents.iter());
@@ -204,10 +178,6 @@ impl Payment {
     pub fn version_of(&self, note: &NoteKey) -> Option<Version> {
         let at = self.spends.binary_search_by(|s| s.note.cmp(note)).ok()?;
         self.spends.get(at).map(|s| s.version)
-    }
-    /// Each spent note with its claim.
-    pub fn claims(&self) -> impl Iterator<Item = (&Spend, Era)> {
-        self.spends.iter().zip(self.until.iter().copied())
     }
     /// A note in common, in the same version. Only for two payments with
     /// different ids.
@@ -222,20 +192,16 @@ impl Encode for Payment {
         self.rules.encode(out);
         self.last.encode(out);
         put_list(out, &self.spends);
-        put_list(out, &self.until);
-        out.push(u8::from(self.proof_later));
         put_list(out, &self.parents);
     }
 }
 impl Decode for Payment {
-    const MAX_BYTES: usize = 53 + MAX_NOTES * (Spend::MAX_BYTES + 8 + 32);
+    const MAX_BYTES: usize = 40 + 8 + MAX_NOTES * (Spend::MAX_BYTES + 32);
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let p = Self {
             rules: Decode::decode(r)?,
             last: Decode::decode(r)?,
             spends: r.list(MAX_NOTES, "spent notes")?,
-            until: r.list(MAX_NOTES, "claims")?,
-            proof_later: r.bool()?,
             parents: r.list(MAX_NOTES, "parents")?,
         };
         p.check_shape()?;
@@ -267,8 +233,7 @@ impl Slip {
     /// The caller vouches for: `id` is the hash of the whole payment on
     /// this network; the owner's signature or the proof over it holds;
     /// every input exists or is an output of a named parent; inputs =
-    /// outputs + fee; every claim is true, see
-    /// [`crate::records::Records::claim_holds`]. `owners` holds the owner of each spent note in
+    /// outputs + fee. `owners` holds the owner of each spent note in
     /// order. A private payment gives the same value for each: its
     /// circuit has forced one owner. `by_backup` says that the backup
     /// key signed instead of the everyday key, see [`Bars`].
@@ -375,6 +340,10 @@ pub struct Mark {
     pub state: State,
 }
 impl Mark {
+    pub const NEW: Self = Self {
+        version: 0,
+        state: State::Nothing,
+    };
     /// One note's part of "the record permits P".
     pub fn permits(&self, id: &PaymentId, version: Version) -> bool {
         self.version == version

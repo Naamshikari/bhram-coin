@@ -8,7 +8,7 @@ use crate::list::{Change, ListError};
 use crate::member::{Ballot, Disk, Echo, LogEntry, Member, Refused};
 use crate::records::{BookError, Refusal, Rule};
 use crate::streams::StreamError;
-use crate::vote::{Head, Packet, VoteMsg};
+use crate::vote::{Head, Packet, VoteMsg, MAX_STREAM};
 use crate::wallet::{Purse, PurseEntry, PurseError};
 use bhram_core::{Decode, Encode};
 use proptest::prelude::*;
@@ -139,6 +139,61 @@ fn s2_a_quorum_of_reports_is_a_count() {
     assert_eq!(r.spent, vec![pid(9), pid(10)]);
     assert_eq!(c.state(1), State::Spent(pid(10)));
     assert_eq!(c.state(2), State::Spent(pid(9)));
+}
+
+/// Found by the Lean worker: with half of the members late, epoch 1 got
+/// too few reports, and no record ever came.
+#[test]
+fn late_starters_do_not_stop_the_network() {
+    let c = Chain::new(4, &[]);
+    let mut counter = Counter::new();
+    let mut early = open(&c, 0);
+    early.turn(&c.r, T0 + 10 * MIN, 0);
+    let mut reports = early.take().written();
+    // The early one and the crook vote in epoch 2 already.
+    let b = ballot(&mut early, &c, T0 + 10 * MIN);
+    counter.add(&c.r, vote(&b), &[]).unwrap();
+    let b = ballot_for(3, 2, T0, false, &[], &[]);
+    counter.add(&c.r, vote(&b), &[]).unwrap();
+    let front = counter.front(&c.r);
+    assert_eq!(front, 2);
+    for i in 1..3 {
+        let mut m = Member::new(key(i));
+        assert!(m.turn(&c.r, T0 + 11 * MIN, front));
+        assert_eq!(m.epoch(), Some(1));
+        assert!(m.turn(&c.r, T0 + 11 * MIN, front));
+        assert_eq!(m.epoch(), Some(2));
+        reports.extend(m.take().written());
+    }
+    assert!(reports.iter().all(|r| r.vote.report && r.vote.epoch == 1));
+    assert_eq!(reports.len(), 3);
+}
+
+/// Found by the Lean worker: crooks who pack one payment in each packet
+/// made the whole vote of every honest member too long to be read.
+#[test]
+fn a_whole_vote_can_always_be_read() {
+    let packets = MAX_STREAM;
+    let mut thin = Bits::default();
+    thin.set((0..packets as u32).map(|n| n * 256), |_| true);
+    let heads: Vec<Head> = (0..3)
+        .map(|i| Head {
+            packer: key(i),
+            count: packets as u32,
+            root: Hash32::ZERO,
+            open: thin.root(),
+        })
+        .collect();
+    let b = Ballot {
+        vote: Vote::new(1, key(0), T0, true, &heads),
+        bits: vec![thin; heads.len()],
+        heads,
+        packets: Vec::new(),
+        parents: Vec::new(),
+    };
+    let v = vote(&b);
+    let msg = VoteMsg::from_bytes(&v.msg().to_bytes()).unwrap();
+    assert_eq!(&sim::verify_unsigned(msg, None).unwrap(), &*v);
 }
 
 /// C1 for somebody without the records: the id of the record and a short
