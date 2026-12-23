@@ -174,3 +174,69 @@ for these two tables).
 
 Memory: the size is checked before the parse, and no length in the bytes reserves
 memory. The worst input found adds about 15 MB (test `halves_memory`).
+
+# The self-naming note (SELFNAME-SPEC.md, 23 Dec 2026)
+
+`bhram-verify2::selfname::verify_selfname` is written from `docs/SELFNAME-SPEC.md` and
+`docs/selfname-vectors` only; the files the text names as not to be read
+(`crates/bhram-selfname/src/{circuit,trace,proof}.rs`, `tools/spec_check.py`) and
+`crates/bhram-private` were not opened. All 65 vectors give the stated answer, every
+truncation of both valid proofs is ENCODING, a bit flipped in each byte of every
+statement field (and the epoch, and r swapped with tag) is refused, and
+`selfname-vectors/verify2-damage.json` holds this crate's answers on 1,834 single
+changed bytes (`[at, xor, answer]`, none ACCEPT) for the first program to be held
+against. Memory for hostile bytes is bounded (test `halves_memory`, all three kinds).
+
+## Unclear places
+
+S1. Ranges are written three ways: "i in 0..77" in section 1 (77 values, end
+excluded), "i runs over 0..76" in 4.3 and "for i in 0..255" in 4.4 A.1 (end
+included), "i < 77" in 4.2. Read as 77 pairs and 256 range constraints, which the
+counts of 4.4 and the vectors confirm. One notation throughout would help a third
+reader.
+
+S2. Section 1 speaks of "bit i of the bond's position", but no position exists in
+the statement or the table. Reading: the bit of level l is `dir` at row 0 of slot
+232 + l, used as dir' in 28 at row 31 of the slot before; 1 puts the digest in the
+right half (words 8..15). The text could say so in 4.1 ("path bit of the level whose
+NODE slot starts here").
+
+S3. 4.4 F: "for x in 0..15 (17 each)" is read with x outermost and the 17 in the
+order written (25, 26, 28, 29 giving two each, left one first). The text does not
+say x is outermost as plainly as 4.4 D does for l and h; the accepted vectors fix it.
+
+S4. 7.5 for the round of 4 (r = 3): the leaf is 4 values and the salt, 100 bytes,
+and the final point is `g(18)^rev(i, 18)` with i below 2^7. Both follow from the
+table and the leaf sizes in 7.4; nothing else in the text says it.
+
+No constraint missing or wrong was found reading section 4 against the three claims
+of section 1 by hand: `s` is one value in all rows (17) and 16-bit (26); x[i][1] is
+x[i][0] + s limb by limb over the integers (22, xc a bit); both leaves are the
+message of CHAIN(i) (25) and the chain starts at K_chain (18) and ends at r (21);
+leaf, bond and tag messages are fixed outside their free words (26, 30 to 34, j a
+bit by 33); the tree has 20 levels from slot 231 to 251 (28, 29). Not checked: the
+secrecy of section 8, no cell-by-cell map of 4.5 was made for this table.
+
+## Strength, counted from the texts' parameters (not measured)
+
+|F_p^5| = 2^154.5. Unique decoding (delta < (1 - rho)/2): query term
+`-q log2((1 + rho)/2) + work`; batching `(L - 1) n / |E|` and folding
+`(arity - 1) n / |E|`, plus their work. The 2020 bound with the formula of
+DESIGN-CHECK-1 (BCIKS20 Th. 8.3, `(m + 1/2)^7 / (3 rho^1.5) n^2 / |E|`), which gives
+the 106.4 / 107.2 / 102.0 of PRIVATE-POOL.md for kind 1 at m = 3, best m shown.
+
+| proof | rate, queries, work q/b/f, points | unique decoding: queries / batch / fold | 2020 bound, best m |
+|---|---|---|---|
+| self-naming | 1/16, 41, 20/12/4, 2^18 | **57.4** / 138.8 / 137.7 | **96.4** (m = 6; 92.9 at m = 3) |
+| A (spend) | 1/32, 36, 20/14/8, 2^17 | **54.4** / 142.0 / 142.7 | 103.8 (m = 4; 101.8 at m = 3) |
+| B (tap) | 1/32, 40, 12/14/8, 2^13 | **50.2** / 146.0 / 146.7 | 107.4 (m = 6) |
+
+- By unique decoding all three are far under 100 bits; the query term decides.
+  The texts say so for kind 1 (54, PRIVATE-POOL.md) and the self-naming note (57,
+  SELFNAME.md); for B no unique-decoding figure is given.
+- B is the weakest of the three by unique decoding, 4.2 bits under A, because 12 bits
+  of work replace 20 and 4 more queries win back only 3.8. TAP-PROOF.md's statement
+  that B is the stronger half (106.1 against 101.8) holds only in the Johnson regime.
+- The self-naming proof is **under 100 bits by the 2020 bound** too: 96.4 at the best
+  slack, all three terms below 98. SELFNAME.md's 101 rests on the 2025-2026 papers
+  only, which PRIVATE-POOL.md set aside for the pool's claim of 100.

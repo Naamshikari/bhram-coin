@@ -343,4 +343,12 @@ mod tests {
         let z = [F::ZERO; WIDTH];
         assert_eq!(constraints(&z, &z, &[F::ZERO; PUBLICS], &short, &sel).len(), CONSTRAINTS);
     }
+
+    #[test]
+    fn seeds_have_the_stated_lengths() {
+        let len = |s: &str| crate::transcript::unhex(s).map(|b| b.len());
+        assert_eq!(len(SEED_STARK), Some(197));
+        assert_eq!(len(SEED_PCS), Some(269));
+        assert_eq!(len(SEED_FRI), Some(173));
+    }
 }
