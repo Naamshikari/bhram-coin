@@ -24,6 +24,10 @@ claimed_height: number,
  */
 first_block: number, pending_txs: number, validator: OwnValidator | null, 
 /**
+ * Pieces of history at this node, as of its last look.
+ */
+pieces: Pieces | null, 
+/**
  * Set while the private pool is stopped, at every node alike.
  */
 private_pool_stopped: PoolStop | null, 
@@ -188,9 +192,31 @@ chain: BondChain | null, };
 export type BondChain = { number: number, first_height: number, };
 export type Duty = { epoch: number, 
 /**
+ * There is something to answer in this epoch: not in the one the
+ * stake was made in, nor before a first epoch has closed.
+ */
+asked: boolean, 
+/**
  * Already answered in this epoch.
  */
-done: boolean, answer: string | null, };
+done: boolean, 
+/**
+ * The key that answers for it. Without one it earns nothing.
+ */
+key: string | null, 
+/**
+ * The key of the node asked here: name it, and this node answers.
+ */
+node_key: string | null, 
+/**
+ * Its share of each epoch's 96 columns, which must be kept for it.
+ */
+columns: number, };
+export type Pieces = { 
+/**
+ * Columns it should keep, and those that are here.
+ */
+needed: number, held: number, bytes: number, };
 export type Positions = { address: string, height: number, positions: Array<Position>, 
 /**
  * Faucet draws so far: the nonce of the next one.

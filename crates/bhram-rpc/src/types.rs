@@ -325,7 +325,7 @@ api! {
         pub key: Option<String>,
         /// The key of the node asked here: name it, and this node answers.
         pub node_key: Option<String>,
-        /// How many of each epoch's 96 columns must be kept for it.
+        /// Its share of each epoch's 96 columns, which must be kept for it.
         pub columns: u32,
     }
     pub struct Positions {
