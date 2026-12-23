@@ -504,3 +504,64 @@ async fn events_are_waited_for_and_never_public() {
     let public = start(Options { access: Access::Public, ..Options::default() }).await;
     assert_eq!(code(&get(public, "/v1/events", "").await), 404);
 }
+
+/// Callers that connect and never finish a request.
+fn hurried(total: usize) -> Options {
+    let connections = ConnLimits {
+        total,
+        head: Duration::from_millis(500),
+        life: Duration::from_secs(3),
+        ..ConnLimits::default()
+    };
+    let limits = Limits { connections, body: Duration::from_millis(500), per_sec: 1000.0, burst: 1000.0, ..Limits::default() };
+    Options { access: Access::Public, limits, ..Options::default() }
+}
+/// How long until the node hangs up on someone who says this and waits.
+async fn hangs_up(at: SocketAddr, says: &[u8]) -> Duration {
+    let begin = std::time::Instant::now();
+    let mut s = TcpStream::connect(at).await.unwrap();
+    s.write_all(says).await.unwrap();
+    let mut out = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(8), s.read_to_end(&mut out)).await;
+    assert!(end.is_ok(), "still open after {} bytes said", says.len());
+    begin.elapsed()
+}
+
+#[tokio::test]
+async fn who_does_not_finish_a_request_is_cut_off() {
+    let at = start(hurried(64)).await;
+    let soon = Duration::from_millis(2500);
+    assert!(hangs_up(at, b"").await < soon, "silent");
+    assert!(hangs_up(at, b"GET /v1/sta").await < soon, "half a head");
+    assert!(hangs_up(at, b"GET /v1/status HTTP/1.1\r\nhost: a\r\n\r\n").await < soon, "idle after an answer");
+    let post = b"POST /v1/tx HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\ncontent-length: 50\r\n\r\n{";
+    assert!(hangs_up(at, post).await < soon, "half a body");
+}
+
+#[tokio::test]
+async fn silent_callers_do_not_keep_others_out_for_long() {
+    let at = start(hurried(8)).await;
+    let mut held = Vec::new();
+    for _ in 0..40 {
+        held.push(TcpStream::connect(at).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(code(&get(at, "/v1/status", "").await), 200);
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_connection_ends_even_if_it_is_always_busy() {
+    let at = start(hurried(8)).await;
+    // Asks on and on, each time before the head runs out of time.
+    let mut s = TcpStream::connect(at).await.unwrap();
+    let begin = std::time::Instant::now();
+    while begin.elapsed() < Duration::from_secs(6) {
+        if s.write_all(b"GET /health HTTP/1.1\r\nhost: a\r\n\r\n").await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let t = begin.elapsed();
+    assert!(t > Duration::from_secs(2) && t < Duration::from_secs(5), "{t:?}");
+}

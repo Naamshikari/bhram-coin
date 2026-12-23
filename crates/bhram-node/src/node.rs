@@ -9,7 +9,7 @@ use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
 use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
-use bhram_net::{Handler, Message, Network, Offence, PeerId};
+use bhram_net::{Answer, Handler, Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
 use std::collections::{HashMap, HashSet};
@@ -51,8 +51,8 @@ pub fn open_store(dir: &Path, g: &Genesis, cfg: &Config) -> Result<Store, bhram_
 /// questions between nodes yet.
 struct NoQuestions;
 impl Handler for NoQuestions {
-    fn answer(&self, _: PeerId, _: &[u8]) -> Option<Vec<u8>> {
-        None
+    fn answer(&self, _: PeerId, _: &[u8]) -> Answer {
+        Answer::Nothing
     }
 }
 
