@@ -7,3 +7,4 @@ crates/bhram-script-wasm/playground/pkg/
 dist/
 node_modules/
 target/
+__pycache__/

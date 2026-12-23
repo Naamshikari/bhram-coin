@@ -578,7 +578,18 @@ mod proofs {
             "spend" => explain_spend(&s.spend_half(), &p),
             _ => explain_tap(s, &p),
         };
-        r.map_or_else(|r| format!("{r:?}"), |()| "Accept".into())
+        let Err(why) = r else {
+            return "ACCEPT".into();
+        };
+        // `InputTree` is INPUT_TREE in the text.
+        let mut out = String::new();
+        for c in format!("{why:?}").chars() {
+            if c.is_uppercase() && !out.is_empty() {
+                out.push('_');
+            }
+            out.push(c.to_ascii_uppercase());
+        }
+        out
     }
 
     #[test]
@@ -591,7 +602,7 @@ mod proofs {
             let file = std::fs::read(dir().join(v["file"].as_str().unwrap())).unwrap();
             let (half, s) = (v["half"].as_str().unwrap(), read(&v["statement"]));
             assert_eq!(answer(half, &s, &file), v["expect"], "{}", v["file"]);
-            if v["expect"] != "Accept" {
+            if v["expect"] != "ACCEPT" {
                 continue;
             }
             for d in index["damage"][half].as_array().unwrap() {
@@ -615,14 +626,14 @@ mod proofs {
             assert_eq!(answer(half, s, &p.0), expect, "{file}");
             std::fs::write(dir().join(file), &p.0).unwrap();
             proofs.push(json!({ "file": file, "half": half, "statement": show(s), "expect": expect, "about": about }));
-            if expect != "Accept" {
+            if expect != "ACCEPT" {
                 return;
             }
             for at in (0..p.0.len()).step_by(p.0.len() / 40) {
                 let mut bad = p.0.clone();
                 bad[at] ^= 1 << (at % 8);
                 let expect = answer(half, s, &bad);
-                assert_ne!(expect, "Accept");
+                assert_ne!(expect, "ACCEPT");
                 damage[half].as_array_mut().unwrap().push(
                     json!({ "file": file, "at": at, "xor": 1 << (at % 8), "expect": expect }),
                 );
@@ -638,21 +649,21 @@ mod proofs {
             prove_circuit::<TapHalf>(&public, t, [seed; 32]).unwrap()
         };
         let c = case(90, [SUPPLY_CAP_MICRO, 12_345, SUPPLY_CAP_MICRO - 1_000, 12_345], 0, 1_000);
-        save("spend-1.proof", "spend", &c.s, spend(&c, 1), "Accept", "two notes in the tree");
-        save("tap-1.proof", "tap", &c.s, tap(&c, 2), "Accept", "the payment for spend-1, fee 1000");
+        save("spend-1.proof", "spend", &c.s, spend(&c, 1), "ACCEPT", "two notes in the tree");
+        save("tap-1.proof", "tap", &c.s, tap(&c, 2), "ACCEPT", "the payment for spend-1, fee 1000");
         let mut d = case(91, [0, 0, 5, 0], 5, 0);
         for n in &mut d.spend.notes {
             n.dummy = true;
             n.path[3] = [1; 32];
         }
         d.s.root = [0xab; 32];
-        save("spend-2.proof", "spend", &d.s, spend(&d, 3), "Accept", "two dummies; the root plays no part");
-        save("tap-2.proof", "tap", &d.s, tap(&d, 4), "Accept", "5 comes in from outside");
+        save("spend-2.proof", "spend", &d.s, spend(&d, 3), "ACCEPT", "two dummies; the root plays no part");
+        save("tap-2.proof", "tap", &d.s, tap(&d, 4), "ACCEPT", "5 comes in from outside");
         let e = case(92, [500, 0, 501, 0], 0, 0);
-        save("tap-balance.proof", "tap", &e.s, tap(&e, 5), "Constraints", "one unit more made than spent");
+        save("tap-balance.proof", "tap", &e.s, tap(&e, 5), "CONSTRAINTS", "one unit more made than spent");
         let mut e = case(93, [500, 0, 500, 0], 0, 0);
         e.spend.notes[0].path[27] = [1; 32];
-        save("spend-membership.proof", "spend", &e.s, spend(&e, 6), "Constraints", "a note worth 500 that is not in the tree");
+        save("spend-membership.proof", "spend", &e.s, spend(&e, 6), "CONSTRAINTS", "a note worth 500 that is not in the tree");
         let e = case(94, [500, 300, 700, 100], 0, 0);
         let mut other = e.clone();
         other.spend.blind = [8; 32];
@@ -662,11 +673,11 @@ mod proofs {
         let mut s = e.s.clone();
         s.taps[1] = other.spend.tap(1);
         let p = prove_circuit::<SpendHalf>(&public_values(&s).unwrap().0, t, [7; 32]).unwrap();
-        save("spend-owners.proof", "spend", &s, p, "Constraints", "the second note has another owner");
+        save("spend-owners.proof", "spend", &s, p, "CONSTRAINTS", "the second note has another owner");
         let mut s = c.s.clone();
         s.context[31] ^= 1;
         let moved = tap(&c, 2);
-        assert_ne!(answer("tap", &s, &moved.0), "Accept");
+        assert_ne!(answer("tap", &s, &moved.0), "ACCEPT");
         let expect = answer("tap", &s, &moved.0);
         save("tap-moved.proof", "tap", &s, moved, &expect, "tap-1 beside another payment");
         let (tag, tap) = note::circuit_keys();
