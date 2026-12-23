@@ -116,6 +116,8 @@ pub struct Trial {
     /// The rules before it, of the modules it changed; `None` for one that
     /// was new.
     pub back: BTreeMap<u8, Option<ModuleRule>>,
+    /// Stops that a repair ended. Going back brings them back.
+    pub stops: BTreeMap<u8, Stop>,
 }
 impl Encode for Trial {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -126,15 +128,21 @@ impl Encode for Trial {
             o.push(*id);
             put_option(o, rule);
         }
+        put_length(o, self.stops.len());
+        for (id, stop) in &self.stops {
+            o.push(*id);
+            stop.encode(o);
+        }
     }
 }
 impl Decode for Trial {
-    const MAX_BYTES: usize = 44 + 8 * (2 + ModuleRule::MAX_BYTES);
+    const MAX_BYTES: usize = 48 + 8 * (3 + ModuleRule::MAX_BYTES + Stop::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             change: Decode::decode(r)?,
             ends_ms: r.u64()?,
             back: map(r, 8, |r| r.option())?,
+            stops: map(r, 8, Stop::decode)?,
         })
     }
 }
@@ -712,6 +720,7 @@ impl Ledger {
     fn carry_over(&mut self, change: &RuleChange, hash: Hash32) -> Result<()> {
         self.fits(change).map_err(Error::Rules)?;
         let mut back = BTreeMap::new();
+        let mut stops = BTreeMap::new();
         for step in &change.steps {
             let new = self.find(&step.to).ok_or(Error::OtherRules(hash))?;
             let id = new.id();
@@ -724,7 +733,9 @@ impl Ledger {
             }
             self.put_module(new.clone(), &step.to)?;
             if change.repair {
-                self.rules.record.stopped.remove(&step.to.id);
+                if let Some(stop) = self.rules.record.stopped.remove(&step.to.id) {
+                    stops.insert(step.to.id, stop);
+                }
             }
             if let Some(from) = from {
                 self.take_over(new.as_ref(), from)?;
@@ -735,6 +746,7 @@ impl Ledger {
             change: hash,
             ends_ms: self.time_ms.saturating_add(TRIAL_MS),
             back,
+            stops,
         });
         Ok(())
     }
@@ -742,7 +754,17 @@ impl Ledger {
     fn take_over(&mut self, m: &dyn Module, from: u16) -> Result<()> {
         let totals = self.totals;
         let bucket = self.modules.get(&m.id()).map(|s| s.bucket);
+        let old = self.modules.get(&m.id()).map(|s| s.store.clone());
         self.with_module(m.id(), Vec::new(), &[], |cx| m.take_over(cx, from))?;
+        // A record may be rewritten, not deleted: a spent mark that is gone
+        // lets a coin be spent again, and no sum would show it.
+        let kept = match (&old, self.modules.get(&m.id())) {
+            (Some(old), Some(new)) => old.iter().all(|(k, _)| new.store.contains(k)),
+            _ => false,
+        };
+        if !kept {
+            return Err(Error::Rules("they forget records"));
+        }
         let same = self.totals == totals
             && self.modules.get(&m.id()).map(|s| s.bucket) == bucket
             && self.counts(m);
@@ -798,6 +820,8 @@ impl Ledger {
                 self.stop_module(module, Why::Failed);
             }
         }
+        // What stopped a module before its repair is still wrong with it.
+        self.rules.record.stopped.extend(t.stops);
         self.throw_out(t.change);
         Ok(())
     }

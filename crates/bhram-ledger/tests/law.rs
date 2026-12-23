@@ -24,6 +24,7 @@ const FINE: u32 = 0;
 const FAILS: u32 = 1;
 const EATS: u32 = 2;
 const FORGETS: u32 = 3;
+const DROPS: u32 = 4;
 fn chest(version: u16, fault: u32) -> Arc<Chest> {
     Arc::new(Chest {
         version,
@@ -81,6 +82,14 @@ impl Module for Chest {
     fn take_over(&self, cx: &mut Cx<'_>, from: u16) -> Result<()> {
         if self.is(EATS) {
             cx.burn(amt(1))?;
+        }
+        if self.is(DROPS) {
+            // Money kept right, the record gone: the sums see nothing.
+            let first = cx.store().iter().next().map(|(k, v)| (*k, v.to_vec()));
+            if let Some((k, v)) = first {
+                cx.store_mut().delete(&k);
+                cx.store_mut().put(Hash32([9; 32]), v)?;
+            }
         }
         if from.abs_diff(self.version) > 1 {
             return Err(Error::Module("too far".into()));
@@ -392,6 +401,9 @@ fn an_opened_trap_pays_the_finder_and_stops_the_module_at_once() {
     assert_eq!(c.ledger.stop_of(ME), None);
     let tx = put(&c, &copycat, bhram(50));
     c.block(MIN_BLOCK_MS, &[tx]);
+    // A network that stands still after it goes back, and to the stop too.
+    c.block(STALL_MS, &[]);
+    assert_eq!(c.ledger.stop_of(ME).unwrap().why, Why::Trap);
 }
 
 #[test]
@@ -525,7 +537,7 @@ fn rules_that_close_an_exit_or_take_money_never_begin() {
         exits: &[41],
         fault: AtomicU32::new(FINE),
     });
-    for bad in [closed, chest(2, EATS), chest(3, FINE)] {
+    for bad in [closed, chest(2, EATS), chest(2, DROPS), chest(3, FINE)] {
         let version = bad.version;
         let mut c = chain(chest(1, FINE), vec![bad]);
         filled(&mut c, 1);

@@ -48,7 +48,8 @@ A program without the new rules stops with `OtherRules` and changes nothing.
 
 ## New rules throw themselves out
 
-- **Before they begin**, if they drop an exit, move money or cannot read the old
+- **Before they begin**, if they drop an exit, move money, delete a record (a
+  spent mark that is gone would let a coin be spent twice) or cannot read the old
   records.
 - **In the first 30 days**, if a changed module fails at its own work or its
   records stop matching its bucket.
@@ -57,7 +58,7 @@ A program without the new rules stops with `OtherRules` and changes nothing.
 
 Nothing that was final is undone; only what comes next follows the old rules.
 A module whose old version cannot read the newer records stands still with its
-money until it is repaired. The same change is not accepted twice (the last 16
+money until it is repaired, and a stop that a repair had ended is back. The same change is not accepted twice (the last 16
 are remembered), and support for another normal change counts only from 30 days
 later. A repair may come sooner.
 
@@ -90,7 +91,11 @@ copy is worth nothing to anybody else.
 
 The pool's trap does not open for a fault that needs a real note (two nullifiers
 for one note), nor if only one verifier is wrong: that is a dispute, which stops
-the pool without a prize. The pool then also refuses its own exits, as before.
+the pool without a prize. **After a dispute the pool lets nothing out either:** a
+proof may then lie, and an exit is how false money leaves. The kernel allows
+exits but does not force a module to honour them. So "exit no rule can close"
+holds for public notes, bonds and stakes, and in a module only as far as the
+module can still judge its own exits.
 
 ## Attacks
 
