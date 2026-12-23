@@ -8,6 +8,7 @@ Static files. No server code, no third-party requests.
     npm test               # quick checks
     npm run test:browser   # Chromium: pages, policy, demo wallet
 
+`tests/browser/core.test.ts` runs the real wallet core in Chromium without a node.
 `tests/browser/real.test.ts` pays with the real wallet on the real ledger; its
 first lines say how to run it. Without the wallet core, or without a genesis
 hash, the wallet page says the wallet is not there. It has no substitute.
@@ -15,7 +16,9 @@ hash, the wallet page says the wallet is not there. It has no substitute.
 ## Hosting
 Any static host at the root of a domain, over https. Use the headers in
 `dist/_headers` (some hosts read that file, others need them copied).
-The content policy is also inside each page. Do not let the host compress
+The content policy is also inside each page. `/wallet/` has a narrower one: the
+page may ask only this site. Its worker talks to the node the person chose, so
+do not send the worker's file with the page's policy. Do not let the host compress
 images again, minify or add scripts: changed files fail their integrity check.
 
 ## release.json

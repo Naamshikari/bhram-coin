@@ -32,7 +32,7 @@ export function browser(from: () => void): void {
       ["A changed page", "The page is sent again whenever you open it. Whoever controls the site, its host or your connection's certificates could send one that takes your words. After the first visit this browser keeps a checked copy and says when the site has another version, but nothing covers the first visit."],
       ["Extensions", "A browser extension that may read this site sees what you type and what is shown, your password and your 24 words too. Use a browser profile without extensions."],
       ["This computer", "Somebody who controls it can read the screen, the keyboard and the memory of an open wallet. A web page has no security chip to hide keys in."],
-      ["A copied file", "Whoever copies the locked wallet file can guess at your password for as long as they like. Every guess is made slow on purpose, but a short password still falls."],
+      ["A copied file", "Whoever copies the locked wallet file can guess at your password for as long as they like. Every guess is made slow on purpose, but a short password still falls. Your address, the network and the date are not locked in it: whoever sees the file knows which wallet it is."],
       ["Lost data", "The browser may delete what it saved: when space is short, when history is cleared, and Safari after about a week without a visit. Your 24 words are the wallet; this page is not."],
       ["Being seen", "The node you choose sees your internet address and which address you ask about. A web page cannot go through Tor or Nym by itself."])),
     section("What it does not do", terms(

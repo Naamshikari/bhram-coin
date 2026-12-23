@@ -40,7 +40,9 @@ test("real core: a wallet is made, nothing readable is stored, every part opens,
   await nav(a.page, "Receive"); await a.page.locator(".qr svg").waitFor();
   const address = (await a.page.locator(".give .addr").getAttribute("aria-label"))!; assert.match(address, /^bhr1[a-z0-9]{59}$/);
   const stored = await a.page.evaluate(() => new Promise<string>((ok) => { const r = indexedDB.open("bhram-wallet"); r.onsuccess = () => { const q = r.result.transaction("files").objectStore("files").getAll(); q.onsuccess = () => ok(q.result.map((x: Uint8Array) => new TextDecoder().decode(x)).join("\n") + JSON.stringify({ ...localStorage })); }; }));
-  for (const secret of [words, words.split(" ").slice(0, 2).join(" "), PASSWORD, address]) assert.ok(!stored.includes(secret));
+  for (const [what, secret] of [["words", words], ["two words", words.split(" ").slice(0, 2).join(" ")], ["password", PASSWORD]] as const) assert.ok(!stored.includes(secret), `${what} readable in: ${stored.slice(Math.max(0, stored.indexOf(secret) - 120), stored.indexOf(secret))}`);
+  // The label of the file is readable by design (bhram-wallet/src/vault.rs), and the page says so.
+  assert.equal(stored.split(address).length - 1, 1, "the own address stands only in the label");
   assert.match(stored, /argon2id/i);
   for (const part of ["Core", "Send", "Ledger", "Shielded", "Offline", "Zones", "Limits", "Vault", "Contracts", "Staking", "Nodes", "Settings"]) { await nav(a.page, part); await a.page.getByRole("heading", { level: 1, name: part }).waitFor(); }
   await nav(a.page, "Send"); await a.page.getByLabel("To").fill(address); await a.page.getByLabel("Amount").fill("5"); await button(a.page, "Review payment").click(); await a.page.locator(".note-bad", { hasText: /\w/ }).first().waitFor();
