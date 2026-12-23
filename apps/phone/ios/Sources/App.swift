@@ -32,6 +32,11 @@ struct Network: Decodable {
 final class Home: ObservableObject {
     let vault = Vault()
     let model: AppModel
+    let notices = Notices()
+    /// Tor's own folder: its list of relays, and what was sent through it.
+    static let torDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("bhram/tor", isDirectory: true).path
+    /// The node's onion address while Tor is chosen.
+    var onion: String? { get { UserDefaults.standard.string(forKey: "onion") } set { UserDefaults.standard.set(newValue, forKey: "onion"); notices.plan() } }
     /// A payment link another app opened.
     @Published var link: String?
     /// Answers the question of a shop near here, while the wallet is open.
@@ -39,8 +44,10 @@ final class Home: ObservableObject {
     init() {
         let v = vault
         do { model = try AppModel(store: v, node: HttpNode(), genesis: Network.own.genesis, hasWallet: { v.hasWallet }, onLock: { v.close() }) } catch { fatalError("the wallet core did not start: \(error)") }
+        model.after = { [notices] in notices.keep($0) }
         model.chip = ChipKey.existing(); model.idle = Double(lockAfter) * 60
-        model.start(UserDefaults.standard.string(forKey: "node") ?? Network.own.nodes.first)
+        model.start(UserDefaults.standard.string(forKey: "node") ?? Network.own.nodes.first, onion.map { (Home.torDir, $0) })
+        notices.register(); notices.plan()
     }
     /// Minutes without a touch before the wallet locks itself.
     var lockAfter: Int { get { let m = UserDefaults.standard.integer(forKey: "lock"); return m > 0 ? m : 5 } set { UserDefaults.standard.set(newValue, forKey: "lock"); model.idle = Double(newValue) * 60 } }

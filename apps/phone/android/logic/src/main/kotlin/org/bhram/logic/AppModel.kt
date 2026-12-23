@@ -11,6 +11,10 @@ data class AppState(
     val view: Overview? = null,
     val offline: OfflineView? = null,
     val account: OfflineAccountView? = null,
+    val island: IslandSide? = null,
+    /** Approved islands, as the chain last had them. */
+    val islands: List<IslandItem> = emptyList(),
+    val route: RouteState = RouteState.Direct,
     val node: String? = null,
     /** Null until a node has answered since the wallet was opened. */
     val height: ULong? = null,
@@ -51,12 +55,17 @@ class AppModel(
     @Volatile var chip: SecurityChip? = null
     private var accountAt = 0L
     private var networkAt = 0L
+    private var islandsAt = 0L
+    /** Called on the wallet's thread after every look at the network. */
+    @Volatile var after: ((PhoneWallet) -> Unit)? = null
 
     private fun set(s: AppState) { state = s; show(s) }
 
-    fun start(savedNode: String?) {
+    /** `tor`: its folder and the node's onion address. */
+    fun start(savedNode: String?, tor: Pair<String, String>? = null) {
         node.address = savedNode
-        line.execute { set(state.copy(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = savedNode)) }
+        line.execute { if (tor != null) try { wallet.useTor(tor.first, tor.second) } catch (e: PhoneException) { set(state.copy(trouble = words(e))) }
+            set(state.copy(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = savedNode)) }
         line.scheduleWithFixedDelay({ if (state.gate == Gate.Open && !quiet) { if (System.nanoTime() - touched > idleMs * 1_000_000) lockNow() else refresh() } }, 4, 4, TimeUnit.SECONDS)
     }
     fun touch() { touched = System.nanoTime() }
@@ -73,14 +82,17 @@ class AppModel(
         touch()
         // Without this a phone that never paid offline could not accept.
         wallet.offline(); wallet.useChip(chip)
-        accountAt = 0; networkAt = 0
+        accountAt = 0; networkAt = 0; islandsAt = 0
         set(state.copy(gate = Gate.Open, height = null, trouble = null)); read(); line.execute(::refresh)
     }
 
     fun lock() { line.execute(::lockNow) }
     private fun lockNow() { wallet.lock(); set(AppState(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = state.node)) }
 
-    fun useNode(text: String, done: (Result<String>) -> Unit) = run({ val a = nodeAddress(text); node.address = a; networkAt = 0; set(state.copy(node = a, height = null, network = null)); refresh(); a }, done)
+    /** The open way. What was given to Tor is not sent there unless `openly`. */
+    fun useNode(torDir: String, text: String, openly: Boolean, done: (Result<String>) -> Unit) = run({ val a = nodeAddress(text); wallet.useDirect(torDir, openly); node.address = a; networkAt = 0; set(state.copy(node = a, height = null, network = null)); refresh(); a }, done)
+    fun useTor(dir: String, onion: String, done: (Result<Unit>) -> Unit) = run({ wallet.useTor(dir, onion); networkAt = 0; set(state.copy(height = null, network = null)); refresh() }, done)
+    fun islandsChanged() { line.execute { islandsAt = 0 }; refreshSoon() }
     fun refreshSoon() { line.execute { if (state.gate == Gate.Open && !quiet) refresh() } }
 
     /** Prepares, signs and sends in one step, for things that were just shown. */
@@ -105,17 +117,21 @@ class AppModel(
     fun settleNow(done: (Result<Unit>) -> Unit) = run({ it.settleOffline(true); set(state.copy(waiting = 0)); read() }, done)
 
     private fun refresh() {
-        val trouble = if (node.address == null) "Choose a node to see your coins." else try {
+        val way = wallet.routeState(); if (way != state.route) set(state.copy(route = way))
+        val trouble = if (way is RouteState.Connecting) "Connecting to Tor: ${way.percent}%" else if (way is RouteState.Failed) way.why else if (way is RouteState.Direct && node.address == null) "Choose a node to see your coins." else try {
             val r = wallet.sync(); wallet.resend(false)
             set(state.copy(height = r.height))
+            wallet.settleIslands()
+            if (System.nanoTime() - islandsAt > NETWORK_NS || islandsAt == 0L) { set(state.copy(islands = wallet.islandList())); islandsAt = System.nanoTime() }
             if (r.offlineError == null) set(state.copy(waiting = wallet.settleOffline(false).waiting.toInt()))
             if (System.nanoTime() - accountAt > ACCOUNT_NS || accountAt == 0L) { set(state.copy(account = wallet.offlineAccount())); accountAt = System.nanoTime() }
             if (System.nanoTime() - networkAt > NETWORK_NS || networkAt == 0L) { set(state.copy(network = wallet.lookAtNetwork())); networkAt = System.nanoTime() }
             r.recoveryError?.let { "Nobody could say whether a recovery of this wallet is running: $it" } ?: r.privateError ?: r.offlineError ?: r.contractError
         } catch (e: Exception) { words(e) }
+        if (trouble == null) after?.invoke(wallet)
         try { read(); set(state.copy(trouble = trouble)) } catch (e: Exception) { set(state.copy(trouble = words(e))) }
     }
-    private fun read() { set(state.copy(view = wallet.overview(), offline = wallet.offline())) }
+    private fun read() { set(state.copy(view = wallet.overview(), offline = wallet.offline(), island = wallet.islandSide())) }
     fun close() { line.shutdownNow() }
     private companion object { const val ACCOUNT_NS = 15_000_000_000L; const val NETWORK_NS = 20_000_000_000L }
 }

@@ -8,7 +8,8 @@
 //! Everything reported is proven against certified blocks, like in the
 //! wallet itself. Private payments cannot be noticed: only the key sees them.
 use super::*;
-use crate::savings;
+use crate::{programs, savings};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Watch {

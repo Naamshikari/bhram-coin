@@ -42,6 +42,9 @@ sealed interface Over {
     data class NewContract(val code: ContractCode) : Over
     data class Call(val contract: ContractInfo, val action: ContractAction) : Over
     data class SendAsset(val asset: AssetItem) : Over
+    data class IslandPlace(val island: IslandItem) : Over
+    data class IslandTalk(val lead: String? = null, val show: String? = null) : Over
+    data object Island : Over
     data class Hand(val amount: ULong?) : Over
     data object Limits : Over; data object Zones : Over; data object Vault : Over; data object Contracts : Over; data object Staking : Over; data object Nodes : Over; data object Settings : Over; data object Backup : Over; data object Code : Over; data object Ledger : Over; data object Recovery : Over; data object About : Over
 }
@@ -97,6 +100,9 @@ private fun Wallet(activity: MainActivity) {
                     is Over.NewContract -> NewContract(activity, nav, top.code)
                     is Over.Call -> CallPage(activity, nav, top.contract, top.action)
                     is Over.SendAsset -> SendAsset(activity, nav, top.asset)
+                    is Over.IslandPlace -> IslandPlace(activity, nav, top.island)
+                    is Over.IslandTalk -> IslandTalk(activity, nav, top.lead, top.show)
+                    Over.Island -> IslandPage(activity, nav)
                     Over.Limits -> Limits(activity, nav); Over.Zones -> Zones(nav); Over.Vault -> VaultPage(activity, nav); Over.Contracts -> Contracts(activity, nav)
                     Over.Staking -> Staking(activity, nav); Over.Nodes -> Nodes(activity, nav); Over.Settings -> Settings(activity, nav); Over.Backup -> Backup(activity, nav)
                     Over.Code -> ChangeCode(activity, nav); Over.Ledger -> Ledger(activity, nav); Over.Recovery -> RecoveryPage(activity, nav); Over.About -> About(nav)
@@ -123,8 +129,14 @@ class Nav(val open: (Over) -> Unit, val back: () -> Unit, val done: (String?) ->
 
 @Composable fun rememberOpenFile(got: (ByteArray) -> Unit): () -> Unit {
     val c = LocalContext.current
-    val l = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u: Uri? -> u?.let { c.contentResolver.openInputStream(it)?.use { i -> i.readNBytes(20_000_000) } }?.let(got) }
+    val l = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u: Uri? -> u?.let { c.contentResolver.openInputStream(it)?.use { i -> bounded(i, 20_000_000) } }?.let(got) }
     return { l.launch(arrayOf("*/*")) }
+}
+/** At most this many bytes; `readNBytes` came only with Android 13. */
+private fun bounded(i: java.io.InputStream, most: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream(); val b = ByteArray(16_384)
+    while (out.size() < most) { val n = i.read(b, 0, minOf(b.size, most - out.size())); if (n < 0) break; out.write(b, 0, n) }
+    return out.toByteArray()
 }
 @Composable fun rememberSaveFile(done: (Boolean) -> Unit): (ByteArray) -> Unit {
     val c = LocalContext.current; var bytes by remember { mutableStateOf<ByteArray?>(null) }

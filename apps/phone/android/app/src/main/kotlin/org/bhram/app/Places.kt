@@ -214,15 +214,31 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
 
 @Composable fun Nodes(activity: MainActivity, nav: Nav) {
     val app = activity.app; val s = app.state; val n = s.network
+    var tor by remember { mutableStateOf(app.onion != null) }; var onion by remember { mutableStateOf(app.onion ?: "") }; var openly by remember { mutableStateOf(false) }
+    val number = remember { app.model.wallet.networkNumber() }; val official = remember { app.model.wallet.networkIsOfficial() }
     var to by remember { mutableStateOf(s.node ?: "") }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     Page {
         Head("Nodes", "node", "BHRAM has no central server. This phone asks one computer about the network and checks every block and every coin itself: a node can stay silent, it cannot lie to you about your money.")
         if (n != null) Text(n.message ?: "Your node does not answer.")
         Fact("Newest checked block", s.height?.let { "$it" } ?: "none yet"); if (n != null && n.peers > 0u) Fact("Computers it is connected to", "${n.peers}")
-        Section("Your node"); Field("Address", to, { to = it }, "https://, or http:// for a computer in your home", keyboard = androidx.compose.ui.text.input.KeyboardType.Uri); Problem(problem ?: s.trouble)
-        Buttons { Primary(if (busy) "One moment" else "Use this node", !busy) { busy = true; app.model.useNode(to, app.onMain { r -> busy = false; r.fold({ to = it; app.keepNode(it); problem = null }, { problem = words(it) }) }) } }
-        Small("It does learn your address and your internet address, and when you pay. Best is a node of your own; this app does not go through Tor or Nym yet.")
-        Section("The whole network"); Fact("Name", s.view?.info?.network ?: "")
+        Section("Connection")
+        Choice("How this phone reaches the node", listOf(false to "Normal", true to "Tor"), tor) { tor = it; problem = null }
+        if (tor) {
+            Field("Onion address of the node", onion, { onion = it }, "56 letters and digits and .onion. A node shows its own under Nodes, once it lets others in by Tor.", lines = 2)
+            when (val r = s.route) { is RouteState.Connecting -> Text("Connecting to Tor: ${r.percent}%"); is RouteState.Failed -> Problem(r.why); is RouteState.Ready -> Text("Connected through Tor."); is RouteState.Direct -> {} }
+            Problem(problem ?: s.trouble.takeIf { s.route is RouteState.Ready })
+            Buttons { Primary(if (busy) "One moment" else "Use Tor", !busy && canUseTor()) { busy = true; app.model.useTor(app.torDir, onion, app.onMain { r -> busy = false; r.fold({ app.keepOnion(onion.trim()); problem = null }, { problem = words(it) }) }) } }
+            Small(if (canUseTor()) "Tor is part of BHRAM. The node does not see your internet address, and your internet provider sees Tor but not BHRAM. Someone who watches both ends can match them by time. Each payment takes a way of its own. If Tor fails, nothing is sent any other way." else "This build cannot reach Tor.")
+        } else {
+            Field("Address", to, { to = it }, "https://, or http:// for a computer in your home", keyboard = androidx.compose.ui.text.input.KeyboardType.Uri)
+            if (app.onion != null) { Problem("Without Tor the node and your internet provider see your internet address again."); Tick("Also send openly what was given to Tor and is not final yet", openly) { openly = it } }
+            Problem(problem ?: s.trouble)
+            Buttons { Primary(if (busy) "One moment" else "Use this node", !busy) { busy = true; app.model.useNode(app.torDir, to, openly, app.onMain { r -> busy = false; r.fold({ to = it; app.keepNode(it); app.keepOnion(null); problem = null }, { problem = words(it) }) }) } }
+            Small("The node learns your address and your internet address, and when you pay. Best is a node of your own.")
+        }
+        Section("The whole network")
+        Text(when (official) { true -> "This is the official BHRAM network."; false -> "This is NOT the official BHRAM network."; null -> "There is no official network yet. Compare the number with a source you trust." })
+        Small("Number of this network"); Text(number); Small("It is made from the network's first block. A name says nothing: anybody can start a network and call it BHRAM.")
         if (n != null) { Fact("Validators", if (n.validators == 0u) "unknown" else "${n.validators}, more than two thirds approve each block"); Fact("Coins in existence", n.issued?.let { i -> money(i) + (n.cap?.let { " of ${money(it)}" } ?: "") } ?: "unknown"); Fact("Destroyed with fees", n.burned?.let(::money) ?: "unknown") }
         Small("The figures about the whole network are the node's word. Your own coins are proven.")
         Buttons { Quiet("Back", onClick = nav.back) }

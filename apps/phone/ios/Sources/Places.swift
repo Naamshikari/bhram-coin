@@ -235,7 +235,8 @@ struct StakingView: View {
 // ---- nodes ----
 
 struct NodesView: View {
-    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel
+    @State private var tor = false; @State private var onion = ""; @State private var openly = false
     @State private var to = ""; @State private var problem: String?; @State private var busy = false
     var body: some View {
         let s = model.shown, n = s.network
@@ -243,15 +244,31 @@ struct NodesView: View {
             Head("Nodes", "node", "BHRAM has no central server. This phone asks one computer about the network and checks every block and every coin itself: a node can stay silent, it cannot lie to you about your money.")
             if let n { Plain(n.message ?? "Your node does not answer.") }
             Fact("Newest checked block", s.height.map { "\($0)" } ?? "none yet"); if let n, n.peers > 0 { Fact("Computers it is connected to", "\(n.peers)") }
-            Section_("Your node"); Field("Address", $to, hint: "https://, or http:// for a computer in your home", keys: .URL); Problem(problem ?? s.trouble)
-            Buttons { Press(busy ? "One moment" : "Use this node", .primary) { busy = true; model.useNode(to) { r in busy = false; switch r { case .success(let a): to = a; problem = nil; UserDefaults.standard.set(a, forKey: "node"); case .failure(let e): problem = words(e) } } }.disabled(busy) }
-            Small("It does learn your address and your internet address, and when you pay. Best is a node of your own; this app does not go through Tor or Nym yet.")
+            Section_("Connection"); Choice("How this phone reaches the node", [(false, "Normal"), (true, "Tor")], $tor)
+            if tor { byTor(s) } else { normal(s) }
             VStack(alignment: .leading, spacing: 8) {
-                Section_("The whole network"); Fact("Name", s.view?.info.network ?? "")
+                Section_("The whole network")
+                Plain(official == true ? "This is the official BHRAM network." : official == false ? "This is NOT the official BHRAM network." : "There is no official network yet. Compare the number with a source you trust.")
+                Small("Number of this network"); Plain(model.wallet.networkNumber()); Small("It is made from the network's first block. A name says nothing: anybody can start a network and call it BHRAM.")
                 if let n { Fact("Validators", n.validators == 0 ? "unknown" : "\(n.validators), more than two thirds approve each block"); Fact("Coins in existence", n.issued.map { i in money(i) + (n.cap.map { " of " + money($0) } ?? "") } ?? "unknown"); Fact("Destroyed with fees", n.burned.map(money) ?? "unknown") }
                 Small("The figures about the whole network are the node's word. Your own coins are proven.")
             }
-        }.onAppear { if to.isEmpty { to = s.node ?? "" } }
+        }.onAppear { if to.isEmpty { to = s.node ?? "" }; if onion.isEmpty, let o = home.onion { onion = o; tor = true } }
+    }
+    private var official: Bool? { model.wallet.networkIsOfficial() }
+    @ViewBuilder private func byTor(_ s: AppState) -> some View {
+        Field("Onion address of the node", $onion, hint: "56 letters and digits and .onion. A node shows its own under Nodes, once it lets others in by Tor.", lines: 2)
+        switch s.route { case .connecting(let p, _): Plain("Connecting to Tor: \(p)%"); case .failed(let why): Problem(why); case .ready: Plain("Connected through Tor."); case .direct: EmptyView() }
+        Problem(problem ?? (s.route == .ready ? s.trouble : nil))
+        Press(busy ? "One moment" : "Use Tor", .primary) { busy = true; let o = onion.trimmingCharacters(in: .whitespacesAndNewlines); model.useTor(Home.torDir, o) { r in busy = false; switch r { case .success: home.onion = o; problem = nil; case .failure(let e): problem = words(e) } } }.disabled(busy || !canUseTor())
+        Small(canUseTor() ? "Tor is part of BHRAM. The node does not see your internet address, and your internet provider sees Tor but not BHRAM. Someone who watches both ends can match them by time. Each payment takes a way of its own. If Tor fails, nothing is sent any other way." : "This build cannot reach Tor.")
+    }
+    @ViewBuilder private func normal(_ s: AppState) -> some View {
+        Field("Address", $to, hint: "https://, or http:// for a computer in your home", keys: .URL)
+        if home.onion != nil { Problem("Without Tor the node and your internet provider see your internet address again."); Tick("Also send openly what was given to Tor and is not final yet", $openly) }
+        Problem(problem ?? s.trouble)
+        Press(busy ? "One moment" : "Use this node", .primary) { busy = true; model.useNode(Home.torDir, to, openly: openly) { r in busy = false; switch r { case .success(let a): to = a; problem = nil; UserDefaults.standard.set(a, forKey: "node"); home.onion = nil; case .failure(let e): problem = words(e) } } }.disabled(busy)
+        Small("The node learns your address and your internet address, and when you pay. Best is a node of your own.")
     }
 }
 /// The emergency lock: from its time on only backup keys count.

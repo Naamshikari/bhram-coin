@@ -30,7 +30,7 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
         Buttons { Primary(verb) { try { nav.open(make(parseAmount(amount))) } catch (e: PhoneException) { problem = words(e) } }; Quiet("Close") { ask = null } } }
     Page {
         Head("Offline", "offline", "Pay when neither of you has internet. With internet, send normally: it is final at once.")
-        Buttons { Primary("Give", ready) { nav.open(Over.Hand(null)) }; Plain("Accept", fresh) { ask = "accept"; problem = null } }
+        Buttons { Primary("Give", ready) { nav.open(Over.Hand(null)) }; Plain("Accept", fresh) { ask = "accept"; problem = null }; Plain("Island") { nav.open(Over.Island) } }
         if (!fresh) Small("Go online first. This phone has not been up to date for a day, so it could not recognise a known cheat.")
         if (ask == "accept") sum("Ask for it", "They need a prepared note of exactly this amount.") { Over.Hand(it) }
 

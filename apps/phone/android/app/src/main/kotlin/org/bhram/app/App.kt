@@ -39,12 +39,21 @@ class App : Application() {
             main.post { state = s }
         }
         model.chip = ChipKey.existing(); model.idleMs = lockAfter * 60_000L
-        model.start(notes.getString("node", null) ?: BuildConfig.NODE.ifEmpty { null })
+        model.after = notices::keep
+        model.start(nodeAddress, onion?.let { torDir to it })
+        notices.plan()
     }
     /** Minutes without a touch before the wallet locks itself. */
     val lockAfter: Int get() = notes.getInt("lock", 5)
     fun keepLockAfter(minutes: Int) { notes.edit().putInt("lock", minutes).apply(); model.idleMs = minutes * 60_000L }
     fun keepNode(address: String) { notes.edit().putString("node", address).apply() }
+    val nodeAddress: String? get() = notes.getString("node", null) ?: BuildConfig.NODE.ifEmpty { null }
+    /** The node's onion address while Tor is chosen. */
+    val onion: String? get() = notes.getString("onion", null)
+    fun keepOnion(address: String?) { notes.edit().putString("onion", address).apply(); notices.plan() }
+    /** Tor's own folder: its list of relays, and what was sent through it. */
+    val torDir get() = java.io.File(noBackupFilesDir, "tor").path
+    val notices by lazy { Notices(this) }
     fun <T> onMain(f: (T) -> Unit): (T) -> Unit = { x -> main.post { f(x) } }
 }
 

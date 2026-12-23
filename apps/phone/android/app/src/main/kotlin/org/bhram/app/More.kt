@@ -5,7 +5,7 @@ import org.bhram.core.*
 import org.bhram.logic.words
 
 @Composable fun Settings(activity: MainActivity, nav: Nav) {
-    val app = activity.app; val v = app.state.view ?: return; var after by remember { mutableStateOf(app.lockAfter) }
+    val app = activity.app; val v = app.state.view ?: return; var after by remember { mutableStateOf(app.lockAfter) }; var telling by remember { mutableStateOf(app.notices.on && app.notices.allowed) }
     Page {
         Head("Settings", "settings")
         Section("Wallet")
@@ -15,6 +15,12 @@ import org.bhram.logic.words
         Choice("Lock automatically", listOf(1 to "After 1 minute", 5 to "After 5 minutes", 15 to "After 15 minutes"), after) { after = it; app.keepLockAfter(it) }
         Section("This phone")
         Fact("Wallet file", if (app.vault.asksForOwner) "opens only for you" else "not bound to a screen lock"); Fact("Security chip", if (app.model.chip != null) "signs offline cash" else "not used yet")
+        Tick("Tell me while the app is closed", telling) { want ->
+            if (want) activity.need(if (android.os.Build.VERSION.SDK_INT >= 33) listOf(android.Manifest.permission.POST_NOTIFICATIONS) else emptyList()) { yes -> telling = yes; app.notices.turn(yes); if (yes) app.model.refreshSoon() }
+            else { telling = false; app.notices.turn(false) }
+        }
+        Small("Payments to you, coins leaving a vault, somebody taking the wallet over, and the last moment to settle offline cash. There is no server behind it: Android lets the app ask your node about every half hour, less often when the phone sleeps, and never after a forced stop. Private payments cannot be noticed while the wallet is locked. Your address is kept readable on this phone for it, no key.")
+        if (app.onion != null) Small("Through Tor only the dates work: connecting takes longer than Android gives an app in the background.")
         Section("Network")
         Line("Coins from the network", "A small amount for everyone, limited per wallet") { nav.open(Over.Confirm(WalletAction.Faucet(100_000_000uL), "Take them")) }
         Section("About"); Line("BHRAM ${BuildConfig.VERSION_NAME}", "What protects your coins, and what does not") { nav.open(Over.About) }

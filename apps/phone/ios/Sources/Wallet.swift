@@ -6,6 +6,7 @@ enum Over: Hashable {
     /// A payment on its way.
     case way(String, to: String, amount: UInt64)
     case handOver(String, JointHandover?), signJoint(String?), contract(String), newContract(ContractCode), call(ContractInfo, ContractAction), sendAsset(AssetItem)
+    case islandPlace(IslandItem), islandTalk(String?, String?), island
     case ledger, zones, limits, vault, contracts, staking, nodes, settings, backup, code, recovery, about
 }
 /// Something to be signed. What it does, the wallet itself says there.
@@ -53,6 +54,7 @@ struct WalletView: View {
                     case .newContract(let c): NewContractView(c: c)
                     case .call(let c, let a): CallPage(c: c, a: a)
                     case .sendAsset(let a): SendAssetView(a: a)
+                    case .island: IslandPage(); case .islandPlace(let i): IslandPlace(i: i); case .islandTalk(let l, let t): IslandTalk(lead: l, first: t)
                     case .ledger: LedgerView(); case .zones: ZonesView(); case .limits: LimitsView(); case .vault: VaultView(); case .contracts: ContractsView(); case .staking: StakingView(); case .nodes: NodesView()
                     case .settings: SettingsView(); case .backup: BackupView(); case .code: CodeView(); case .recovery: RecoveryPage(); case .about: AboutView()
                     }
@@ -163,6 +165,7 @@ struct SendView: View {
         case .part(let p): part = Int(p)
         case .offline: nav.back(); nav.open(.hand(nil))
         case .joint(let t): nav.back(); nav.open(.signJoint(t))
+        case .island: nav.back(); nav.open(.islandTalk(nil, nil))
         case .other(let why): problem = why
         }
     }

@@ -46,6 +46,8 @@ targets:
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIAppFonts: [mona.ttf]
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [org.bhram.app.look]
         ITSAppUsesNonExemptEncryption: true
         CFBundleURLTypes: [{ CFBundleURLName: org.bhram.pay, CFBundleURLSchemes: [bhram] }]
         NSCameraUsageDescription: BHRAM reads payment codes from paper and other screens.

@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var after = 5
+    @State private var after = 5; @State private var telling = false
     var body: some View {
         let v = model.shown.view, safe = v?.info.backedUp ?? true, taken = v?.recoveries.count ?? 0
         Page {
@@ -15,6 +15,9 @@ struct SettingsView: View {
                 Row(title: "Recovery", under: "Take a wallet over with its backup key if its main key is lost or stolen", figure: taken > 0 ? "\(taken)" : "") { nav.open(.recovery) }
             }
             Choice("Lock automatically", [(1, "After 1 minute"), (5, "After 5 minutes"), (15, "After 15 minutes")], $after)
+            Tick("Tell me while the app is closed", Binding(get: { telling }, set: { home.notices.turn($0) { telling = $0; if $0 { model.refreshSoon() } } }))
+            Small("Payments to you, coins leaving a vault, somebody taking the wallet over, and the last moment to settle offline cash. There is no server behind it: iOS itself decides when the app may ask your node, often a few times a day, and never after you swiped the app away. Only the dates come on time in any case. Private payments cannot be noticed while the wallet is locked. Your address is kept readable on this phone for it, no key.")
+            if home.onion != nil { Small("Through Tor only the dates work: connecting takes longer than iOS gives an app in the background.") }
             VStack(alignment: .leading, spacing: 0) {
                 Section_("This phone"); Fact("Passcode of the phone", Vault.phoneIsLocked ? "set" : "not set"); Fact("Security chip", model.chip != nil ? "signs offline cash" : "not used yet")
                 Section_("Network")
@@ -22,7 +25,7 @@ struct SettingsView: View {
                 Section_("About"); Row(title: "BHRAM \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", under: "What protects your coins, and what does not") { nav.open(.about) }
             }
             Buttons { Press("Lock now") { model.lock() } }
-        }.onAppear { after = home.lockAfter }.onChange(of: after) { _, m in home.lockAfter = m }
+        }.onAppear { after = home.lockAfter; telling = home.notices.on }.onChange(of: after) { _, m in home.lockAfter = m }
     }
 }
 

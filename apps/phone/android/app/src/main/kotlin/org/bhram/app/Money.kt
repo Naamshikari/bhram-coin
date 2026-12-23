@@ -79,6 +79,7 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
                     is Scan.Part -> part = x.percent.toInt()
                     is Scan.Offline -> { nav.back(); nav.open(Over.Hand(null)) }
                     is Scan.Joint -> { nav.back(); nav.open(Over.SignJoint(x.text)) }
+                    is Scan.Island -> { nav.back(); nav.open(Over.IslandTalk()); problem = null }
                     is Scan.Other -> problem = x.why
                 }
             }

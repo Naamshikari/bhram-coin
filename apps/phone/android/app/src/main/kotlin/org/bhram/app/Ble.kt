@@ -119,7 +119,7 @@ class BleRadio(private val activity: MainActivity) : Radio, Room {
             }
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) { g.getService(BleIds.service)?.getCharacteristic(BleIds.channel)?.let(g::readCharacteristic) ?: g.disconnect() }
             // Before Android 13 the system calls this one.
-            @Deprecated("Android 12") @Suppress("DEPRECATION")
+            @Deprecated("Before Android 13") @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
             override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { if (android.os.Build.VERSION.SDK_INT < 33) channel(d, c.value, links) }
             override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, v: ByteArray, status: Int) = channel(d, v, links)
         }, BluetoothDevice.TRANSPORT_LE) ?: return

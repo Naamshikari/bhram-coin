@@ -37,7 +37,7 @@ struct OfflineTab: View {
         if let o = model.shown.offline { Page {
             let fresh = o.freshUntilMs > nowMs(), ready = o.notes.contains { $0.role == .ready && $0.state == .draft && $0.usableUntilMs > nowMs() }
             Head("Offline", "offline", "Pay when neither of you has internet. With internet, send normally: it is final at once.")
-            Buttons { Press("Give", .primary) { nav.open(.hand(nil)) }.disabled(!ready); Press("Accept") { open(.accept) }.disabled(!fresh) }
+            Buttons { Press("Give", .primary) { nav.open(.hand(nil)) }.disabled(!ready); Press("Accept") { open(.accept) }.disabled(!fresh); Press("Island") { nav.open(.island) } }
             if !fresh { Small("Go online first. This phone has not been up to date for a day, so it could not recognise a known cheat.") }
             if form == .accept { sum("Ask for it", "They need a prepared note of exactly this amount.") { .hand($0) } }
             Section_("Notes")

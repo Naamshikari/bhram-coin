@@ -63,7 +63,7 @@ class Ear(private val context: Context, private val reply: (ByteArray) -> ByteAr
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { if (status == BluetoothGatt.GATT_SUCCESS) size = (mtu - 3).coerceIn(20, 512); g.discoverServices() }
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = read()
         private fun read() { val g = g ?: return; val c = g.getService(BleIds.service)?.getCharacteristic(BleIds.question); if (c == null || !g.readCharacteristic(c)) end() }
-        @Deprecated("Android 12") @Suppress("DEPRECATION")
+        @Deprecated("Before Android 13") @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { if (Build.VERSION.SDK_INT < 33) got(c.value ?: ByteArray(0)) }
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, v: ByteArray, status: Int) = got(v)
         private fun got(q: ByteArray) {
