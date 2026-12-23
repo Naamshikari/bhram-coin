@@ -1,8 +1,10 @@
-// Write latest.json, the file installed copies read to find an update.
-//   node packaging/latest.ts <folder with installers and .sig> <version> <download base address>
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+// latest.json, the file installed copies read to find an update. Written by
+// sign-release.ts.
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+/** What an installed copy or a person downloads. */
+export const INSTALLERS = /\.(exe|dmg|AppImage|deb|rpm|app\.tar\.gz)$/;
 const PLATFORMS: [RegExp, string[]][] = [
   [/-setup\.exe$/, ["windows-x86_64"]],
   [/\.app\.tar\.gz$/, ["darwin-aarch64", "darwin-x86_64"]],
@@ -25,10 +27,4 @@ export function latest(dir: string, version: string, base: string, date: Date): 
   }
   if (!Object.keys(platforms).length) throw new Error("no installer found");
   return { version, pub_date: date.toISOString(), platforms };
-}
-
-if (import.meta.filename === process.argv[1]) {
-  const [dir, version, base] = process.argv.slice(2);
-  if (!dir || !version || !base) throw new Error("usage: latest.ts <folder> <version> <address>");
-  writeFileSync(join(dir, "latest.json"), `${JSON.stringify(latest(dir, version.replace(/^v/, ""), base, new Date()), null, 2)}\n`);
 }

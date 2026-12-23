@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::result::Result;
 
-const PW: &str = "test password";
+const PW: &str = "tulip arcade 58 mill";
 const B: u64 = 1_000_000;
 const EPOCH_MS: u64 = 60_000;
 
@@ -26,7 +26,7 @@ type Tamper = Box<dyn Fn(&str, Value) -> Value>;
 struct Net {
     ledger: Ledger, genesis: Genesis, keys: Vec<KeyPair>, now: u64,
     blocks: Vec<(Block, Commit)>, sets: Vec<ValidatorSet>, pool: Vec<Tx>,
-    receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool,
+    receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool, strange: bool,
     /// Drops the signatures of old blocks where nobody needs them.
     prune: bool,
     /// Takes no transactions.
@@ -61,7 +61,7 @@ impl Dev {
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
-            pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![], zones: bhram_zones::Desk::new(), lazy: false })))
+            pool: vec![], receipts: vec![], tamper: None, down: false, strange: false, prune: false, refuse: false, watch_flags: vec![], zones: bhram_zones::Desk::new(), lazy: false })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
     fn mine(&self) { self.mine_after(2_000); }
@@ -312,6 +312,7 @@ impl Net {
 }
 
 impl Node for Dev {
+    fn own(&self) -> bool { !self.0.borrow().strange }
     async fn get(&self, path: &str) -> Result<Reply, Unreachable> {
         let n = self.0.borrow();
         if n.down { return Err(Unreachable); }
@@ -543,7 +544,10 @@ fn bonding_a_validator_and_following_the_new_set() {
     block_on(a.sync()).unwrap();
     let b = a.balance().unwrap();
     assert_eq!((b.available, b.reported), (truth(&d, &aa), 0), "epoch rewards are proven from the state");
-    assert!(b.available > 400 * B - 10_000 && a.notes().unwrap().iter().any(|n| !a.history(0, 99).unwrap().iter().any(|t| t.height == n.height)));
+    let h = a.history(0, 1000).unwrap();
+    assert!(h.iter().filter(|t| t.kind == bhram_wallet::model::REWARD).map(|t| t.received).sum::<u64>() > 0, "and shown as such, once each");
+    assert_eq!(h.iter().map(|t| t.id).collect::<std::collections::BTreeSet<_>>().len(), h.len());
+    assert!(b.available > 400 * B - 10_000);
     act(&mut a, &d, Action::Unbond { amount: 1_500 * B, position: None });
     assert_eq!(a.balance().unwrap().unbonding, 1_500 * B);
     // Rewards can be spent like anything else: this takes every note.
@@ -1035,10 +1039,10 @@ fn a_device_never_signs_a_note_away_twice() {
 
     // Neither the key nor the notes are in a backup; a restored wallet is
     // a new device.
-    let file = block_on(a.export_backup(PW, "backup password")).unwrap();
+    let file = block_on(a.export_backup(PW, "walnut ferry 77 loft")).unwrap();
     let g = d.genesis_hash();
     let mut other = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
-    block_on(other.import_backup(&file, "backup password", PW)).unwrap();
+    block_on(other.import_backup(&file, "walnut ferry 77 loft", PW)).unwrap();
     let (x, y) = (offline(&mut other), offline(&mut a));
     assert!(x.notes.is_empty() && x.device != y.device);
     assert!(y.notes.iter().any(|n| n.id == note));
@@ -1131,7 +1135,8 @@ fn five_neighbours_finish_a_payment_without_internet() {
     d.0.borrow_mut().down = true;
     let meet = block_on(a.island_meet(n[0].id)).unwrap();
     assert_eq!(block_on(k[0].island_receive(&meet)).unwrap(), (Heard::Noted, None));
-    assert_eq!(block_on(a.island_look(&invite)).unwrap(), 10 * B);
+    let (asked, own) = (block_on(a.island_look(&invite)).unwrap(), b.info().unwrap().address);
+    assert_eq!((asked.amount, asked.to.as_str(), asked.digits.as_str()), (10 * B, own.as_str(), early.digits.as_str()));
     let (v, m) = block_on(a.island_pay(&invite, None)).unwrap();
     assert_eq!(v.note, n[0].id);
     assert_eq!(block_on(a.island_pay(&invite, None)).unwrap().1, m, "the same sale, the same bytes");
@@ -1374,6 +1379,16 @@ fn a_node_cannot_make_a_call_worse_than_shown() {
     assert_eq!(p.total, 1_000);
     let x = block_on(a.confirm(&p.draft)).unwrap();
     assert!(x.node_said.unwrap().contains("more than the"));
+    d.honest();
+    act(&mut a, &d, Action::Cancel { payment: x.id });
+    // A node of somebody else refuses too, but its sentences stay out.
+    bend("-1000");
+    d.0.borrow_mut().strange = true;
+    let p = block_on(a.prepare(more.clone())).unwrap();
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    let said = x.node_said.unwrap();
+    assert!(!said.contains("more than the") && said.contains("somebody else's node"), "{said}");
+    d.0.borrow_mut().strange = false;
     d.honest();
     act(&mut a, &d, Action::Cancel { payment: x.id });
     // It says more comes than really does: the same.
@@ -1800,9 +1815,9 @@ fn zones_from_the_wallet() {
     let few = Action::ZoneOpen { witnesses: names[..6].to_vec(), amount: 10 * B };
     assert!(block_on(a.prepare(few)).is_err());
     let open = Action::ZoneOpen { witnesses: names, amount: 10 * B };
-    assert!(!open.tells().is_empty());
     let p = block_on(a.prepare(open)).unwrap();
     assert_eq!((p.amount, p.fee), (10 * B, fee));
+    assert_eq!(p.says.lines.iter().filter(|l| l.label == "Validator").count(), 7);
     let id = block_on(a.confirm(&p.draft)).unwrap().id;
     d.mine();
     assert!(d.0.borrow().zone_rows().is_empty(), "nothing before all have signed");
@@ -1864,7 +1879,9 @@ fn zones_from_the_wallet() {
     act(&mut b, &d, Action::ZoneAsk { payment: last });
     assert_eq!((row(&b).waiting, row(&b).late), (1, false));
     assert!(block_on(b.zone_finish(id)).is_err(), "not yet");
-    d.epochs(2);
+    // Two epochs after the one it came in.
+    let due = { let n = d.0.borrow(); n.ledger.epoch() + bhram_zones::DUE_EPOCHS };
+    while d.0.borrow().ledger.epoch() < due { d.epochs(1); }
     assert!(row(&b).late);
     // A node that wants another signature than for this step gets none.
     d.tamper(|path, mut v| {

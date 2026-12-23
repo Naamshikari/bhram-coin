@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { openWallet, word_list } from "../js/index.js";
 
-const G = "07".repeat(32), PW = "test password";
+const G = "07".repeat(32), PW = "tulip arcade 58 mill";
 const wasm = await readFile(new URL("../pkg/bhram_wallet_wasm_bg.wasm", import.meta.url));
 const same = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 
@@ -46,7 +46,7 @@ test("create, lock, open, words, backup, restore", async () => {
   for (const f of p.files.values()) assert.ok(!Buffer.from(f).includes(l.slice(0, 3).join(" ")));
   const shares = await w.reveal_shares(PW, 2, 3);
   assert.equal(shares.length, 3);
-  const file = await w.export_backup(PW, "backup password");
+  const file = await w.export_backup(PW, "walnut ferry 77 loft");
   w.lock();
   assert.throws(() => w.balance(), code("LOCKED"));
   assert.equal(await w.presence(), "locked");
@@ -60,7 +60,7 @@ test("create, lock, open, words, backup, restore", async () => {
   assert.equal((await s.restore_shares(PW, [shares[2], shares[0]])).address, i.address);
   const b = await open(new Page());
   await assert.rejects(b.import_backup(file, "not this one", PW), code("WRONG_PASSWORD"));
-  const r = await b.import_backup(file, "backup password", PW);
+  const r = await b.import_backup(file, "walnut ferry 77 loft", PW);
   assert.equal(r.address, i.address);
   assert.equal(r.new_on_this_device, true);
 });
@@ -144,7 +144,8 @@ test("island: a till without internet, and who may be a keeper", async () => {
   const s = await w.island_sell("10000000");
   assert.equal(s.state, "open");
   assert.equal(s.send.length, 1);
-  assert.equal(await w.island_look(s.send[0]), "10000000");
+  const asked = await w.island_look(s.send[0]);
+  assert.deepEqual([asked.amount, asked.digits], ["10000000", s.digits]);
   await assert.rejects(w.island_pay(s.send[0]), code("NOT_ALLOWED"));
   await assert.rejects(w.island_receive(new Uint8Array(9)), code("NOT_ALLOWED"));
   await assert.rejects(w.island_round(s.id), code("NOT_ALLOWED"));

@@ -45,6 +45,8 @@ pub struct ZoneOpening {
     /// Validator address, signed, this wallet's.
     pub witnesses: Vec<(String, bool, bool)>,
     pub complete: bool,
+    /// What to read before signing it.
+    pub says: crate::says::Says,
     /// The last block that can hold it.
     pub valid_until: u64,
 }
@@ -64,32 +66,6 @@ impl Action {
     /// of the main network by itself.
     pub fn inside_zone(&self) -> Option<Id> {
         match self { Self::ZonePay { zone, .. } | Self::ZoneOut { zone, .. } => Some(*zone), _ => None }
-    }
-    /// What a person must have read before confirming it, in these words.
-    pub fn tells(&self) -> &'static [&'static str] {
-        match self {
-            Self::ZoneIn { .. } => &[
-                "Your coins are as safe as on the main network. The zone's validators cannot take them.",
-                "They can keep you waiting, for up to two epochs. After that you can finish it yourself.",
-                "Payments in a zone are public.",
-                "0.001 BHRAM of it pays for the zone's next step.",
-            ],
-            Self::ZonePay { .. } => &["Final when the main network has the zone's next step. Payments in a zone are public."],
-            Self::ZoneOut { into: None, .. } => &["Final when the main network has the zone's next step. The coins are yours there in the same block."],
-            Self::ZoneOut { into: Some(_), .. } => &[
-                "The coins leave with this zone's next step and arrive with the next step of the other.",
-                "0.001 BHRAM of it pays for that step.",
-            ],
-            Self::ZoneAsk { .. } => &[
-                "This puts your payment into the zone's queue on the main network, where the validators must take it in turn.",
-                "If they do not within two epochs, you can finish it yourself.",
-            ],
-            Self::ZoneOpen { .. } => &[
-                "Nothing is sent before every validator has signed.",
-                "The coins belong to you inside the zone. The validators cannot take them.",
-            ],
-            _ => &[],
-        }
     }
 }
 
@@ -254,8 +230,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let change = input_total.checked_sub(total).ok_or(WalletError::Internal("change"))?;
         let same_as_pending = st.payments.iter().rev().find(|p| p.status == Status::Pending && p.action == action).map(|p| p.id);
         let name = hex::encode(random::<16>()?);
-        let preview = Preview { draft: name.clone(), amount, fee, total, receives: 0, change, notes_used: tx.inputs.len(), same_as_pending,
-            action: action.clone(), call: None };
+        let mine_there = st.zone_free(zone).values().fold(0u64, |a, v| a.saturating_add(*v));
+        let mut preview = Preview { draft: name.clone(), amount, fee, total, receives: 0, change, notes_used: tx.inputs.len(), same_as_pending,
+            left: mine_there.saturating_sub(total), says: Default::default(), action: action.clone(), call: None };
+        preview.says = self.words(&action, &preview, &me).await?;
         self.zone_drafts.retain(|_, d| now.saturating_sub(d.at) < DRAFT_LIFE_MS);
         if self.zone_drafts.len() >= MAX_DRAFTS { self.zone_drafts.clear(); }
         self.zone_drafts.insert(name, ZoneDraft { action, tx, input_total, change, base, at: now });
@@ -335,7 +313,8 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             return no("the signatures do not belong to it");
         }
         let witnesses: Vec<_> = o.witnesses.iter().map(|w| (Address(*w).to_string(), signed.contains(w), *w == mine)).collect();
-        Ok(ZoneOpening { id: Id(tx.hash().0), reserve: o.reserve.micro(), complete: witnesses.iter().all(|w| w.1), witnesses, valid_until: tx.valid_until })
+        let says = crate::says::zone_opening(&Address(o.owner).to_string(), o.reserve.micro(), &witnesses);
+        Ok(ZoneOpening { id: Id(tx.hash().0), says, reserve: o.reserve.micro(), complete: witnesses.iter().all(|w| w.1), witnesses, valid_until: tx.valid_until })
     }
     /// The text for the next witness.
     pub fn zone_open_text(&self, payment: Id) -> Result<String> { Ok(joint::to_text(&stored(&self.payment(payment)?.raw)?)) }

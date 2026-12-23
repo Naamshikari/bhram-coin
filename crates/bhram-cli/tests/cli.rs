@@ -8,6 +8,11 @@ const G: &str = "070707070707070707070707070707070707070707070707070707070707070
 fn run(dir: &Path, passwords: &str, args: &[&str], stdin: &str) -> Output {
     let pw = dir.join("pw");
     std::fs::write(&pw, passwords).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    start(dir, &pw, args, stdin)
+}
+fn start(dir: &Path, pw: &Path, args: &[&str], stdin: &str) -> Output {
     // Nothing listens on port 9.
     let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet"))
         .args(["--dir", dir.join("w").to_str().unwrap(), "--node", "http://127.0.0.1:9", "--genesis", G, "--json",
@@ -28,7 +33,7 @@ fn code(o: &Output) -> String {
 #[test]
 fn a_life_without_a_node() {
     let (d, e) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let pw = "test password\n";
+    let pw = "tulip arcade 58 mill\n";
     let made = json(&run(d.path(), pw, &["create"], ""));
     let (address, words) = (made["address"].as_str().unwrap(), made["words"].as_str().unwrap());
     assert_eq!(code(&run(d.path(), pw, &["create"], "")), "WALLET_EXISTS");
@@ -53,8 +58,8 @@ fn a_life_without_a_node() {
     assert_eq!(json(&run(e.path(), pw, &["restore"], words))["address"], address);
     let f = tempfile::tempdir().unwrap();
     let file = d.path().join("backup");
-    json(&run(d.path(), "test password\nbackup password\n", &["export", file.to_str().unwrap()], ""));
-    let r = json(&run(f.path(), "backup password\nnew password\n", &["import", file.to_str().unwrap()], ""));
+    json(&run(d.path(), "tulip arcade 58 mill\nnine lamps 41 river\n", &["export", file.to_str().unwrap()], ""));
+    let r = json(&run(f.path(), "nine lamps 41 river\ngreen anchor 7 boat\n", &["import", file.to_str().unwrap()], ""));
     assert_eq!((r["address"].as_str(), r["new_on_this_device"].as_bool()), (Some(address), Some(true)));
 
     let s = json(&run(d.path(), pw, &["words", "--needed", "2", "--total", "3"], ""));
@@ -66,9 +71,38 @@ fn a_life_without_a_node() {
 #[test]
 fn another_network_and_the_self_test() {
     let d = tempfile::tempdir().unwrap();
-    json(&run(d.path(), "test password\n", &["create"], ""));
+    json(&run(d.path(), "tulip arcade 58 mill\n", &["create"], ""));
     let o = Command::new(env!("CARGO_BIN_EXE_bhram-wallet"))
         .args(["--dir", d.path().join("w").to_str().unwrap(), "--genesis", &"01".repeat(32), "info"]).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("another network"));
     assert_eq!(json(&run(d.path(), "", &["self-test"], "")).as_array().unwrap().len(), 6);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_password_file_that_others_can_read_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let pw = d.path().join("open");
+    std::fs::write(&pw, "tulip arcade 58 mill\n").unwrap();
+    std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    let o = start(d.path(), &pw, &["create"], "");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
+    assert!(!d.path().join("w").join("wallet.bhram").exists());
+}
+
+/// A crash must not write the words to the disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_memory_is_kept_off_the_disk() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("secret-hash").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let all = std::fs::read_to_string(format!("/proc/{}/limits", c.id())).unwrap();
+        let core: Vec<&str> = all.lines().find(|l| l.starts_with("Max core file size")).unwrap().split_whitespace().skip(4).take(2).collect();
+        if core == ["0", "0"] { break; }
+        assert!(std::time::Instant::now() < end, "{core:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(c.stdin.take());
+    let _ = c.wait();
 }

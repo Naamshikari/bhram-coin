@@ -74,6 +74,11 @@ struct Only {
     /// starts the node and must not leave it behind.
     #[arg(long)]
     stop_with_stdin: bool,
+    /// For the same program: the next line of standard input is a key of 64
+    /// hexadecimal digits, and the API answers only questions marked with it.
+    /// The first line of standard output then says where the API is.
+    #[arg(long)]
+    key_stdin: bool,
 }
 impl Only {
     fn apply(&self, c: &mut Config) {
@@ -81,7 +86,7 @@ impl Only {
             c.network.listen = self.listen.clone();
         }
         if !self.seed.is_empty() {
-            c.network.seeds = self.seed.clone();
+            c.network.seeds = whole_peers(&self.seed);
         }
         if !self.origin.is_empty() {
             c.api.origins = self.origin.clone();
@@ -310,7 +315,19 @@ struct Card {
     owner: String,
 }
 
+/// The node's keys are in this memory: no copy of it on the disk after a crash, and
+/// on Linux none that another program of the same person asks for.
+#[cfg(unix)]
+fn keep_memory_here() {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let _ = setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) });
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    keep_memory_here();
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -418,6 +435,23 @@ fn run(cli: Cli) -> Res {
         } => devnet::run(&dir, nodes, epoch, port, prepare, stop_with_stdin),
         Cmd::Service { kind } => service(&dir, kind),
     }
+}
+
+/// One peer may have several places: KEY@HOST:PORT,HOST:PORT. The commas
+/// between peers were cut the same way, so a piece without a key belongs
+/// to the peer before it.
+fn whole_peers(pieces: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in pieces {
+        match out.last_mut().filter(|_| !p.contains('@') && p.contains(':')) {
+            Some(last) => {
+                last.push(',');
+                last.push_str(p);
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
 }
 
 fn voting_key(dir: &Path, pass: &Pass) -> Res<bhram_core::KeyPair> {
@@ -556,6 +590,11 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
     cfg.check()?;
     start_log(&cfg)?;
     let secrets = keys::load(dir, &pass.source()?).map_err(text)?;
+    let key = if only.key_stdin {
+        Some(bhram_rpc::door::Key::from_line(&stdin_line()?).ok_or("the key on standard input is not 64 hexadecimal digits")?)
+    } else {
+        None
+    };
     // For tests that check what a wrong clock does.
     let clock_offset_ms = std::env::var("BHRAM_TEST_CLOCK_OFFSET_MS")
         .ok()
@@ -575,8 +614,14 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
                 config: cfg.clone(),
                 secrets: secrets.copy(),
                 clock_offset_ms,
+                key: key.clone(),
             })
             .await?;
+            if key.is_some() {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", serde_json::json!({ "api": node.api })).and_then(|()| out.flush()).map_err(text)?;
+            }
             let again = loop {
                 tokio::select! {
                     _ = &mut stop => break false,
@@ -911,4 +956,15 @@ fn service(dir: &Path, kind: ServiceKind) -> Res {
     };
     print!("{}", file.replace("@BHRAM@", &exe).replace("@DIR@", &dir));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_peer_with_several_places_stays_one_peer() {
+        let cut = |t: &str| super::whole_peers(&t.split(',').map(String::from).collect::<Vec<_>>());
+        assert_eq!(cut("k@10.0.0.1:1,192.168.1.70:1,[::1]:1,m@h:2"), ["k@10.0.0.1:1,192.168.1.70:1,[::1]:1", "m@h:2"]);
+        assert_eq!(cut("k@h:1"), ["k@h:1"]);
+        assert_eq!(cut("h:1"), ["h:1"], "refused later, by its own text");
+    }
 }

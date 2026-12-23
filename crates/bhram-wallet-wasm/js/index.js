@@ -39,9 +39,9 @@ export async function openWallet(host, genesis, wasm) {
       }).finally(() => waiting.delete(no));
     });
   };
-  const out = { network: w.network };
+  const out = { network: w.network, network_number: w.network_number };
   for (const k of Object.getOwnPropertyNames(Wallet.prototype)) {
-    if (["constructor", "free", "__destroy_into_raw", "network", "now_ms"].includes(k)) continue;
+    if (["constructor", "free", "__destroy_into_raw", "network", "network_number", "now_ms"].includes(k)) continue;
     if (typeof w[k] === "function") out[k] = guard(w[k]);
   }
   return Object.freeze(out);

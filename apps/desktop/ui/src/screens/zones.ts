@@ -4,7 +4,7 @@ import { h, put } from "../dom.ts";
 import { amount, count } from "../format.ts";
 import { zoneRing } from "../figures.ts";
 import { type Ctx, type Screen, amountField, button, copy, dialog, field, head, onEnter, problem, say, terms, unconnected } from "../ui.ts";
-import { ask, review } from "./payments.ts";
+import { ask, review, said } from "./payments.ts";
 
 export function zones(ctx: Ctx): Screen {
   const el = h("section", { "aria-label": "Zones" },
@@ -18,7 +18,7 @@ export function zones(ctx: Ctx): Screen {
     return { el };
   }
   const bad = problem(), list = h("div"), open = h("div");
-  const send = async (title: string, act: Act, verb: string): Promise<void> => review(title, await call("prepare", { act }), verb);
+  const send = async (act: Act, verb: string): Promise<void> => review(await call("prepare", { act }), verb);
 
   const move = button("Move coins", "primary", () => dialog("Move coins", (close) => {
     const oops = problem(), sum = amountField("Amount"), who = field("For somebody else (leave empty for yourself)");
@@ -33,7 +33,7 @@ export function zones(ctx: Ctx): Screen {
       if (from.value === to.value) throw new Error("Choose two different places.");
       const act: Act = { do: "zone", from: from.value, to: to.value, amount: sum.input.value, who: who.input.value };
       const d = await call("prepare", { act });
-      close(); review("Move coins", d, "Move");
+      close(); review(d, "Move");
     }, oops);
     const form = h("div", null, h("div", { class: "pair" }, fromEl, toEl), sum.el, who.el, oops.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -44,7 +44,7 @@ export function zones(ctx: Ctx): Screen {
     const oops = problem(), to = field("To"), sum = amountField("Amount");
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: { do: "zonepay", zone: z.id, to: to.input.value, amount: sum.input.value } });
-      close(); review(`Pay in ${z.name}`, d, "Pay");
+      close(); review(d, "Pay");
     }, oops);
     const form = h("div", null, to.el, sum.el, oops.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -62,7 +62,7 @@ export function zones(ctx: Ctx): Screen {
     const oops = problem(), who = field("7 to 15 validators, with spaces between"), sum = amountField("First coins, yours in the zone");
     const go = button("Review", "primary", async () => {
       const act: Act = { do: "zoneopen", validators: who.input.value, amount: sum.input.value };
-      close(); await send("Open a zone", act, "Sign");
+      close(); await send(act, "Sign");
     }, oops);
     return [who.el, sum.el, oops.el, h("div", { class: "actions" }, go)];
   }));
@@ -71,8 +71,7 @@ export function zones(ctx: Ctx): Screen {
     const mine = button("Copy this validator's name", "quiet", async () => copy(await call("zone_validator", {}), "Name copied"), oops);
     const go = button("Look at it", "primary", async () => {
       const o = await call("zone_open_look", { text: text.input.value });
-      put(facts, h("p", null, `A zone with ${amount(o.reserve)} BHRAM and ${count(o.validators.length)} validators; ${count(o.validators.filter((w) => w.signed).length)} have signed.`),
-        h("p", null, "You can lose nothing by signing. This computer then makes the zone's steps in its turn."),
+      put(facts, ...said(o.says), !o.wanted ? h("p", { class: "note" }, "This wallet's validator is not asked, or has signed already.") :
         h("div", { class: "actions" }, button("Sign", "primary", async () => {
           const s = await call("zone_open_sign", { text: text.input.value });
           close(); await copy(s.text, "Signed. The text for the next validator is copied");
@@ -93,7 +92,7 @@ export function zones(ctx: Ctx): Screen {
       put(open, waiting.length ? h("ul", { class: "locks" }, ...waiting.map((p) => h("li", null,
         h("div", null, h("strong", null, `${amount(p.amount)} BHRAM`), h("p", null, p.zone === "open" ? "A new zone waits for its validators" : "On its way: a validator of the zone has it")),
         p.zone === "open" ? button("Show the text", "plain", () => show(p.id), bad)
-          : ask("Go past the validators", () => ({ do: "zoneask", payment: p.id }), "Bring it", "Only if it takes too long.", bad)))) : null);
+          : ask("Go past the validators", () => ({ do: "zoneask", payment: p.id }), "Bring it", bad)))) : null);
       put(list, v.zones.length ? h("ul", { class: "locks zones" }, ...v.zones.map((z) => h("li", null,
         zoneRing(z.validators, 7, Number(z.reserve) ? Number(z.balance) / Number(z.reserve) : 0),
         h("div", null, h("strong", null, z.name), h("p", null, `${count(z.validators)} validators, ${amount(z.reserve)} BHRAM in it`),

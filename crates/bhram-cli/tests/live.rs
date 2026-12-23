@@ -29,7 +29,8 @@ impl Drop for Net {
 fn network(dir: &Path, clock: Option<&Clock>) -> (Net, String) {
     // BHRAM_BIN, else the node built into the same target folder.
     let bin = std::env::var_os("BHRAM_BIN").map_or_else(|| {
-        std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(format!("bhram{}", std::env::consts::EXE_SUFFIX))
+        std::env::current_exe().unwrap().ancestors().map(|d| d.join(format!("bhram{}", std::env::consts::EXE_SUFFIX)))
+            .find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
     }, PathBuf::from);
     let mut c = Command::new(bin);
     c.arg("--dir").arg(dir).args(["devnet", "--nodes", "4", "--epoch", "60", "--stop-with-stdin", "--port", &PORT.to_string()]).stdin(Stdio::piped()).stdout(Stdio::null());
@@ -74,6 +75,15 @@ impl Clock {
     }
 }
 
+/// Only its owner may read it; the wallet refuses any other password file.
+fn private_file(path: &Path, text: &str) {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
 struct Person<'a> { dir: &'a Path, name: &'static str, genesis: String, clock: Option<&'a Clock> }
 impl Person<'_> {
     fn raw(&self, node: u16, args: &[&str]) -> (Option<i32>, Value) { self.call(node, args, "") }
@@ -81,7 +91,7 @@ impl Person<'_> {
     fn command(&self, node: u16, args: &[&str]) -> Command {
         let pw = self.dir.join("pw");
         // Once: another command may be reading it.
-        if !pw.exists() { std::fs::write(&pw, "test password\n").unwrap(); }
+        if !pw.exists() { private_file(&pw, "tulip arcade 58 mill\n"); }
         let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet"));
         c.arg("--dir").arg(self.dir.join(self.name))
             .args(["--node", &format!("http://127.0.0.1:{node}"), "--genesis", &self.genesis, "--json", "--password-file"]).arg(&pw)
@@ -153,11 +163,15 @@ fn two_people_on_a_real_network() {
     assert_eq!(b.has("available"), 13_500_000, "paid once");
 
     // A lock with a secret, a stake, and an allowance.
-    let hash = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).args(["secret-hash", "746561"]).output().unwrap();
+    // The secret goes through standard input: a command line is seen by all.
+    let mut hash = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("secret-hash").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    hash.stdin.take().unwrap().write_all(b"746561\n").unwrap();
+    let hash = hash.wait_with_output().unwrap();
     a.pay(&["lock", "hash", &to, "3", String::from_utf8(hash.stdout).unwrap().trim(), "--refund-seconds", "3600"]);
     b.run(&["sync"]);
     let l = b.run(&["locks"]);
-    b.pay(&["release", l[0]["id"].as_str().unwrap(), "claim", "746561"]);
+    let (_, v) = b.say(&["release", l[0]["id"].as_str().unwrap(), "claim", "--yes", "--wait", "90"], "746561\n");
+    assert_eq!(v["state"], "final", "{v}");
     assert_eq!(b.has("available"), 16_500_000 - fee);
     a.pay(&["stake", "20"]);
     assert_eq!(a.has("staked"), 20_000_000);

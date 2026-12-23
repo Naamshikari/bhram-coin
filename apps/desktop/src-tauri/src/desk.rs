@@ -142,6 +142,9 @@ pub struct Desk<C> {
 }
 
 const NAMES: &str = "names.json";
+const WALLET: &str = "wallet.bhram";
+/// The files of one wallet on this computer; the wallet itself last.
+const PARTS: [&str; 7] = ["guard.json", "phone.bhram", "island.bhram", "keeper-counter.json", "keeper.bhram", "wallet-network", WALLET];
 
 fn say(e: WalletError) -> String {
     match e {
@@ -254,7 +257,7 @@ impl<C: Chain> Desk<C> {
     /// Bring a wallet back. If a locked one is here, it is set aside under
     /// a dated name first and put back if this fails.
     pub fn restore(&mut self, password: &str, secret: Secret) -> Answer<()> {
-        bhram_wallet::vault::check_new_password(password).map_err(say)?;
+        bhram_wallet::password::check(password).map_err(say)?;
         self.replacing(|w| block_on(w.restore(password, secret)).map(|_| ()))?;
         let words = self.wallet_words(password)?;
         let list: Vec<&str> = words.split(' ').collect();
@@ -267,12 +270,13 @@ impl<C: Chain> Desk<C> {
         self.restore(password, Secret::from_words(words).map_err(say)?)
     }
 
-    pub fn restore_parts(&mut self, parts: &[String], password: &str) -> Answer<()> {
+    pub fn restore_parts(&mut self, parts: &[&str], password: &str) -> Answer<()> {
         self.restore(password, Secret::from_shares(parts).map_err(say)?)
     }
 
-    pub fn import(&mut self, file: &[u8], password: &str) -> Answer<()> {
-        self.replacing(|w| block_on(w.import_backup(file, password, password)).map(|_| ()))
+    pub fn import(&mut self, file: &[u8], password: &str, next: &str) -> Answer<()> {
+        bhram_wallet::password::check(next).map_err(say)?;
+        self.replacing(|w| block_on(w.import_backup(file, password, next)).map(|_| ()))
     }
 
     fn replacing(
@@ -283,17 +287,68 @@ impl<C: Chain> Desk<C> {
         if presence == Presence::Open {
             return Err(say(WalletError::WalletExists));
         }
-        let path = Files::new(&self.dir).wallet_path();
-        let aside = self.dir.join(format!("wallet-set-aside-{}.bhram", SystemClock.now_ms()));
-        let moved = presence == Presence::Locked;
-        if moved {
-            std::fs::rename(&path, &aside).map_err(|e| format!("The old wallet file could not be set aside: {e}"))?;
-        }
+        let was = (presence == Presence::Locked).then(|| self.set_aside()).transpose()?;
         make(&mut self.wallet).map_err(|e| {
-            if moved && !path.exists() {
-                let _ = std::fs::rename(&aside, &path);
+            if let Some(name) = was.filter(|_| !Files::new(&self.dir).wallet_path().exists()) {
+                let _ = self.put_back(&name);
             }
             say(e)
+        })
+    }
+
+    /// Everything of the wallet that is here, under a dated name. What it was
+    /// paid without internet is in files of its own, and belongs with it.
+    fn set_aside(&self) -> Answer<String> {
+        let name = format!("wallet-set-aside-{}", SystemClock.now_ms());
+        let to = self.dir.join(&name);
+        let bad = |e: std::io::Error| format!("The old wallet could not be set aside: {e}");
+        std::fs::create_dir(&to).map_err(bad)?;
+        // The wallet last: until then it is still the one that opens.
+        for f in PARTS {
+            match std::fs::rename(self.dir.join(f), to.join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    let _ = self.put_back(&name);
+                    return Err(bad(e));
+                }
+                _ => {}
+            }
+        }
+        Ok(name)
+    }
+    fn put_back(&self, name: &str) -> std::io::Result<()> {
+        let from = self.dir.join(name);
+        for f in PARTS {
+            match std::fs::rename(from.join(f), self.dir.join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        std::fs::remove_dir(from)
+    }
+    /// Wallets that were set aside here: folder, address, and when.
+    pub fn others(&self) -> Vec<(String, String, u64)> {
+        let Ok(list) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut out: Vec<_> = list.flatten().filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let ms = name.strip_prefix("wallet-set-aside-")?.parse().ok()?;
+            let b = std::fs::read(e.path().join(WALLET)).ok()?;
+            Some((name, bhram_wallet::vault::label(&b).ok()?.address, ms))
+        }).collect();
+        out.sort_by_key(|x| std::cmp::Reverse(x.2));
+        out
+    }
+    /// Change places with one that was set aside. Both stay locked.
+    pub fn switch(&mut self, name: &str) -> Answer<()> {
+        if !self.others().iter().any(|o| o.0 == name) {
+            return Err("That wallet is not here any more.".into());
+        }
+        self.lock();
+        let here = Files::new(&self.dir).wallet_path().exists().then(|| self.set_aside()).transpose()?;
+        self.put_back(name).map_err(|e| {
+            if let Some(h) = here {
+                let _ = self.put_back(&h);
+            }
+            format!("The other wallet could not be put in place: {e}")
         })
     }
 
@@ -355,18 +410,23 @@ impl<C: Chain> Desk<C> {
         Ok(self.wallet.info().map_err(say)?.address)
     }
 
+    /// What payment links call this network.
+    fn link_network(&self) -> String {
+        bhram_wallet::network::link_name(self.wallet.protocol().genesis())
+    }
+
     /// Text typed or pasted as recipient: an address or a payment link.
     fn recipient(&self, text: &str) -> Answer<PaymentRequest> {
         let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a);
-        let network = bhram_wallet::model::Protocol::network(self.wallet.protocol());
+        let network = self.link_network();
         let text = text.trim();
         if text.starts_with("bhram:") {
-            return PaymentRequest::from_text(text, network, ok).map_err(say);
+            return PaymentRequest::from_text(text, &network, ok).map_err(say);
         }
         if !ok(text) {
             return Err(say(WalletError::BadAddress(String::new())));
         }
-        Ok(PaymentRequest { address: text.into(), network: network.into(), amount: None, note: None })
+        Ok(PaymentRequest { address: text.into(), network, amount: None, note: None })
     }
 
     fn money(text: &str) -> Answer<u64> {
@@ -385,6 +445,13 @@ impl<C: Chain> Desk<C> {
             Act::Send { to, amount } => {
                 let r = self.recipient(to)?;
                 let typed = amount.trim();
+                // Two sums for one payment: which one is meant is for the
+                // person to say.
+                if let (Some(asked), false) = (r.amount, typed.is_empty()) {
+                    if typed == "max" || Self::money(typed)? != asked {
+                        return Err(format!("The link asks for {} BHRAM. Empty the amount to pay that, or use the address alone.", amount::format(asked)));
+                    }
+                }
                 let value = match (typed, r.amount) {
                     ("max", _) => self.wallet.max_sendable().map_err(say)?,
                     ("", Some(asked)) => asked,
@@ -479,14 +546,6 @@ impl<C: Chain> Desk<C> {
         self.preview(p)
     }
     fn preview(&self, p: bhram_wallet::Preview) -> Answer<Preview> {
-        let me = self.address()?;
-        let to = match &p.action {
-            Action::Send { to, .. } => to.clone(),
-            Action::Recover { from } | Action::Collect { from } => from.clone(),
-            Action::AssetSend { to, .. } | Action::ZonePay { to, .. } => to.clone(),
-            _ => String::new(),
-        };
-        let free = self.wallet.balance().map_err(say)?.available;
         // Moves that bring money pay the fee out of what they bring.
         let amount = match (&p.action, p.receives) {
             (Action::Unstake { position }, _) => self
@@ -495,19 +554,7 @@ impl<C: Chain> Desk<C> {
             (_, 0) => p.amount,
             (_, got) => got,
         };
-        Ok(Preview {
-            own: to == me,
-            draft: p.draft,
-            to,
-            amount: Micro(amount),
-            fee: Micro(p.fee),
-            total: Micro(p.total),
-            // Coins of a zone are not among these.
-            left: Micro(if p.action.inside_zone().is_some() { free } else { free.saturating_sub(p.total) }),
-            tells: p.action.tells().iter().map(|t| t.to_string()).collect(),
-            again: p.same_as_pending.is_some(),
-            call: p.call.as_ref().map(programs_side::call_view),
-        })
+        Ok(Preview { draft: p.draft, amount: Micro(amount), total: Micro(p.total), left: Micro(p.left), says: p.says })
     }
 
     pub fn confirm(&mut self, draft: &str) -> Answer<Payment> {
@@ -567,7 +614,7 @@ impl<C: Chain> Desk<C> {
         let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
         let r = PaymentRequest {
             address: self.address()?,
-            network: bhram_wallet::model::Protocol::network(self.wallet.protocol()).into(),
+            network: self.link_network(),
             amount,
             note: None,
         };
@@ -699,6 +746,7 @@ impl<C: Chain> Desk<C> {
             }
             let incoming = t.received > t.sent;
             let kind = match t.kind.as_str() {
+                bhram_wallet::model::REWARD => Kind::Reward,
                 _ if t.is_payout() => Kind::Payout,
                 "faucet" => Kind::Faucet,
                 "stake" => Kind::Staked,
@@ -752,10 +800,11 @@ impl<C: Chain> Desk<C> {
                     _ => WalletState::Locked,
                 },
                 address: None,
+                others: self.others().into_iter().map(|(name, address, at_ms)| OtherWallet { name, address, at_ms }).collect(),
             };
             return;
         };
-        v.wallet = WalletView { state: WalletState::Open, address: Some(info.address.clone()) };
+        v.wallet = WalletView { state: WalletState::Open, address: Some(info.address.clone()), others: Vec::new() };
         let checked = info.synced_ms > 0;
         let b = self.wallet.balance().unwrap_or_default();
         v.balance = checked.then_some(BalanceView { spendable: Micro(b.available), held: Micro(b.pending) });
@@ -766,10 +815,14 @@ impl<C: Chain> Desk<C> {
             stopped: false,
         });
         v.offline = self.offline.clone();
+        // By this computer's clock, however wrong: now, and what is left by
+        // the network's.
+        let (now, chain) = (SystemClock.now_ms(), self.wallet.chain_now().unwrap_or(0));
+        let here = |r| { let mut t = takeover(r); t.ends_ms = t.ends_ms.map(|e| now.saturating_add(e.saturating_sub(chain))); t };
         v.recovery = checked.then(|| RecoveryView {
             wait_ms: bhram_core::params::RECOVERY_WAIT_MS,
-            against: info.taken_over.map(takeover),
-            takes: self.wallet.recoveries().unwrap_or_default().into_iter().map(takeover).collect(),
+            against: info.taken_over.map(here),
+            takes: self.wallet.recoveries().unwrap_or_default().into_iter().map(here).collect(),
             unsure: self.recovery_problem.clone(),
         });
         v.locks = self.locks(&info.address);
@@ -791,7 +844,8 @@ impl<C: Chain> Desk<C> {
                     ready: p.ready_ms.is_some_and(|t| t <= now),
                 })
                 .collect(),
-            earned: None,
+            earned: Some(Micro(self.wallet.history(0, usize::MAX).unwrap_or_default().iter()
+                .filter(|t| t.kind == bhram_wallet::model::REWARD).fold(0u64, |n, t| n.saturating_add(t.received)))),
             epoch_ends_ms: None,
         });
         v.validator = checked.then_some(ValidatorView {

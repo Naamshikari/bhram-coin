@@ -16,7 +16,7 @@ use crate::model::*;
 use crate::island::{Desk, Seat};
 use crate::offline::Phone;
 use crate::pool::{self, Dest, Pool, PoolState, Record};
-use crate::vault::{self, check_new_password, Guard, Opened, Purpose, Vault};
+use crate::vault::{self, Guard, Opened, Purpose, Vault};
 use crate::words::{random, Secret};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -32,6 +32,8 @@ const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
 const LIFE_BLOCKS: u64 = 240;
+/// Notes a first block hands out, at most; they are nobody's reward.
+const MAX_FIRST_NOTES: u32 = 256;
 /// Without a fresh answer from a node we still sign if our view of the
 /// chain is at most this old.
 const STALE_MS: u64 = 10 * 60_000;
@@ -166,6 +168,11 @@ pub struct Preview {
     /// Set if an unfinished payment to the same place with the same amount
     /// exists, so the app can ask "again?".
     pub same_as_pending: Option<Id>,
+    /// In the purse that pays, public or private, afterwards.
+    #[serde(with = "crate::amount::micro")]
+    pub left: u64,
+    /// PRINT ALL OF IT before asking for a yes, and nothing of your own.
+    pub says: crate::says::Says,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -261,7 +268,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.start_at(password, secret, state, None).await
     }
     async fn start_at(&mut self, password: &str, secret: Secret, mut state: State, begin: Option<Record>) -> Result<Info> {
-        check_new_password(password)?;
+        crate::password::check(password)?;
         if self.storage.load(Slot::Wallet).await.map_err(storage)?.is_some() {
             return Err(WalletError::WalletExists);
         }
@@ -363,7 +370,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     pub async fn change_password(&mut self, old: &str, new: &str) -> Result<()> {
-        check_new_password(new)?;
+        crate::password::check(new)?;
         // Take in anything another window saved before the key changes.
         self.save().await?;
         let s = self.open_session()?;
@@ -607,7 +614,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 s.state.notes.insert(n.id, n);
             }
         }
-        if let Some(g) = self.protocol.offline() { crate::programs::credit(&g, &mut s.state.history, &paid); }
+        let credited = self.protocol.offline().map(|g| crate::programs::credit(&g, &mut s.state.history, &paid)).unwrap_or_default();
+        // Coins that are proven and that nobody sent are rewards. A node that
+        // only talks of rewards adds nothing here.
+        let first: Vec<Id> = (0..MAX_FIRST_NOTES).map(|i| Id(bhram_core::NoteId::genesis(i).0)).collect();
+        for (id, value) in paid {
+            if credited.contains(&id) || first.contains(&id) || s.state.notes.get(&id).is_none_or(|n| n.lock.is_some()) || s.state.history.iter().any(|t| t.id == id) { continue; }
+            s.state.history.push(TxFact { id, height, time_ms: chain_ms, kind: REWARD.into(), spent: vec![], created: vec![], received: value, sent: 0, fee: 0,
+                private_received: 0, private_sent: 0, contracts: vec![], with: vec![] });
+        }
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);
@@ -726,8 +741,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // Kept as a remark. Only the chain decides.
             p.node_said = match said {
                 Submitted::Rejected { code, message } => {
-                    let t: String = format!("{code}: {message}").chars().filter(|c| !c.is_control()).take(300).collect();
-                    Some(t)
+                    Some(crate::request::clean_line(&format!("{code}: {message}"), 300))
                 }
                 Submitted::Taken => None,
                 Submitted::NoAnswer => p.node_said.take(),
@@ -959,16 +973,37 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, left: 0, says: Default::default(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
             (preview.total, preview.receives) = if n < 0 { (units, 0) } else { (0, units) };
             preview.amount = preview.total.saturating_sub(fee);
         }
+        let b = self.balance()?;
+        let purse = if crate::says::private_purse(&action) { b.private } else { b.available };
+        // Private money pays its fee itself, also when it comes out.
+        preview.left = purse.saturating_sub(preview.total);
+        preview.says = self.words(&action, &preview, &me).await?;
         self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, at: now, deposit });
         Ok(preview)
+    }
+    /// What the person reads. Without it there is no draft.
+    async fn words(&self, action: &Action, p: &Preview, me: &str) -> Result<crate::says::Says> {
+        let st = &self.open_session()?.state;
+        let vault = match (action, &p.call) {
+            (Action::ProgramCall { contract, .. }, Some(c)) if c.package == crate::savings::code()?.id => {
+                let mut trust = st.trust.clone();
+                Some(crate::savings::read(&self.contract_at(&mut trust, *contract).await?.1)?)
+            }
+            _ => None,
+        };
+        let position = match action { Action::Unstake { position } | Action::Withdraw { position } => st.positions.iter().find(|p| p.id == *position), _ => None };
+        let payment = match action { Action::Cancel { payment } => st.payments.iter().find(|p| p.id == *payment), _ => None };
+        let asset = match action { Action::AssetSend { asset, .. } => Some(st.asset_names.get(asset).map_or(("of an asset without a name", 0), |n| (n.symbol.as_str(), n.decimals))), _ => None };
+        crate::says::says(action, &crate::says::Facts { me, fee: p.fee, amount: p.amount, receives: p.receives, left: p.left, again: p.same_as_pending.is_some(),
+            call: p.call.as_ref(), vault: vault.as_ref(), position, payment, asset })
     }
     fn keep_draft(&mut self, name: &str, new: Draft) {
         self.drafts.retain(|_, d| new.at.saturating_sub(d.at) < DRAFT_LIFE_MS);

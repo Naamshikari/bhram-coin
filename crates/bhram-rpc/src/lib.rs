@@ -8,6 +8,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+pub mod door;
 mod types;
 pub use types::*;
 

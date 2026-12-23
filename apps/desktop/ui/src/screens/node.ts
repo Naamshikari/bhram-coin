@@ -26,6 +26,8 @@ export function node(ctx: Ctx): Screen {
     ["Coins in existence", () => { const x = net(); return x ? `${amount(x.minted)} of ${amount(x.cap)}` : "—"; }],
     ["Destroyed with fees", () => { const x = net(); return x ? amount(x.burned) : "—"; }],
     ["Name", () => net()?.id ?? "—"],
+    ["Network number", () => ctx.view().networkNumber ?? "—"],
+    ["Official", () => { const o = ctx.view().official; return o === null ? "There is no official network yet" : o ? "Yes" : "NO"; }],
   ]);
 
   const bad = problem();

@@ -3,48 +3,121 @@ use crate::view::{Micro, NetworkView, NodeView, Phase};
 use bhram_rpc as rpc;
 use bhram_wallet::host::{Node, Reply, Unreachable};
 use serde::de::DeserializeOwned;
+use bhram_rpc::door::{Key, ASK, TOLD};
 use std::io::Read;
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Largest answer read. A page of history is far below this.
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
+
+/// Asked far more often than the network is slow, so a click is felt at once.
+const LOOK: Duration = Duration::from_millis(40);
+
+/// What the window and the clock tell the thread that owns the wallet while
+/// that thread waits for a node. A slow node must not decide when the wallet
+/// is locked.
+#[derive(Default)]
+pub struct Signals {
+    /// Commands in the queue.
+    waiting: AtomicUsize,
+    /// The thread is only looking around; anything asked goes first.
+    behind: AtomicBool,
+    /// Lock or quit: no question goes out or is waited for.
+    stop: AtomicUsize,
+    /// Minutes without use before the wallet locks; 0 never.
+    limit: AtomicU64,
+    open: AtomicBool,
+    used: Mutex<Option<(Instant, SystemTime)>>,
+}
+impl Signals {
+    pub fn queued(&self) { self.waiting.fetch_add(1, SeqCst); }
+    pub fn begun(&self) { self.waiting.fetch_sub(1, SeqCst); }
+    pub fn stop(&self) { self.stop.fetch_add(1, SeqCst); }
+    pub fn go_on(&self) { self.stop.fetch_sub(1, SeqCst); }
+    pub fn behind(&self, on: bool) { self.behind.store(on, SeqCst); }
+    pub fn know(&self, open: bool, minutes: u16) {
+        self.open.store(open, SeqCst);
+        self.limit.store(minutes.into(), SeqCst);
+    }
+    pub fn touch(&self) {
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), SystemTime::now()));
+    }
+    /// The wallet is open and nobody has used it for the time chosen. The
+    /// longer of two clocks counts: one stands still while the computer
+    /// sleeps, the other can be set back.
+    pub fn idle(&self) -> bool {
+        let limit = Duration::from_secs(self.limit.load(SeqCst).saturating_mul(60));
+        let used = *self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        !limit.is_zero() && self.open.load(SeqCst) && used.is_some_and(|(a, b)| a.elapsed().max(b.elapsed().unwrap_or_default()) >= limit)
+    }
+    fn cut(&self) -> bool {
+        self.stop.load(SeqCst) > 0 || (self.behind.load(SeqCst) && self.waiting.load(SeqCst) > 0)
+    }
+}
+
+/// The program this app runs for itself: where it said that it listens, and
+/// the key both have for this one start.
+#[derive(Clone)]
+pub struct Door {
+    pub key: Key,
+    /// Empty before it is ready and as soon as it has ended.
+    pub at: Arc<Mutex<Option<SocketAddr>>>,
+}
+
+#[derive(Clone)]
+enum Place {
+    /// Somebody else's node, by its web address.
+    Far(String),
+    Own(Door),
+}
 
 /// Where the node is and the only way it may be reached. Clones share the
 /// target, so a changed setting reaches the wallet's copy at once.
 #[derive(Clone, Default)]
 pub struct Http {
-    to: Arc<RwLock<Option<(String, ureq::Agent)>>>,
+    /// The last one: what answers there comes from somebody else's node.
+    to: Arc<RwLock<Option<(Place, ureq::Agent, bool)>>>,
+    pub signals: Arc<Signals>,
 }
 
 impl Http {
+    #[cfg(test)]
     pub fn new(base: &str, socks: Option<&str>) -> Http {
         let h = Http::default();
         h.point_at(base, socks);
         h
     }
+    /// The same target, for a thread that owns no money and may wait.
+    pub fn apart(&self) -> Http {
+        Http { to: self.to.clone(), signals: Arc::default() }
+    }
 
-    /// Until the next `point_at` every request fails.
+    /// Until the next target is set every request fails.
     pub fn disconnect(&self) {
         if let Ok(mut t) = self.to.write() {
             *t = None;
         }
     }
 
-    /// With `socks` set every request goes through it, names included. If
-    /// the proxy cannot be set up nothing is reachable; there is no direct
-    /// way around it.
+    /// Somebody's node. With `socks` set every request goes through it, names
+    /// included. If the proxy cannot be set up nothing is reachable; there is
+    /// no direct way around it.
     pub fn point_at(&self, base: &str, socks: Option<&str>) {
         let (connect, whole) = if socks.is_some() { (30, 60) } else { (5, 15) };
-        self.point(base, socks, connect, whole);
+        self.point(Place::Far(base.trim_end_matches('/').to_string()), socks, connect, whole, true);
     }
-    /// `base` is `bhram-route` on this computer. What it asks comes from
-    /// far away; it gives up by itself a little earlier than this.
-    pub fn point_at_route(&self, base: &str) {
-        self.point(base, None, 5, 100);
+    /// The program this app runs: the node, or `bhram-route` in its place.
+    /// What that one asks comes from far away; it gives up by itself a little
+    /// earlier than this.
+    pub fn point_at_own(&self, door: Door, hidden: bool) {
+        self.point(Place::Own(door), None, 5, if hidden { 100 } else { 15 }, hidden);
     }
 
-    fn point(&self, base: &str, socks: Option<&str>, connect: u64, whole: u64) {
+    fn point(&self, place: Place, socks: Option<&str>, connect: u64, whole: u64, far: bool) {
         self.disconnect();
         let mut c = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -57,25 +130,30 @@ impl Http {
             c = c.proxy(Some(p));
         }
         if let Ok(mut t) = self.to.write() {
-            *t = Some((base.trim_end_matches('/').to_string(), c.build().into()));
+            *t = Some((place, c.build().into(), far));
         }
     }
 
+    /// Waits for the answer, but not once somebody wants the wallet locked or
+    /// something done. The question then ends by itself and is forgotten.
     fn ask(&self, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
-        let (base, agent) = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
-        let url = format!("{base}{path}");
-        let r = match body {
-            None => agent.get(&url).call(),
-            Some(b) => agent.post(&url).header("content-type", "application/json").send(b),
-        };
-        let r = r.map_err(|_| Unreachable)?;
-        let status = r.status().as_u16();
-        let mut out = Vec::new();
-        r.into_body().into_reader().take(MAX_ANSWER + 1).read_to_end(&mut out).map_err(|_| Unreachable)?;
-        if out.len() as u64 > MAX_ANSWER {
+        let to = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        if self.signals.cut() {
             return Err(Unreachable);
         }
-        Ok(Reply { status, body: out })
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (path, body) = (path.to_string(), body.map(str::to_owned));
+        let made = std::thread::Builder::new().name("bhram-ask".into()).spawn(move || {
+            let _ = tx.send(ask_now(&to.0, &to.1, &path, body.as_deref()));
+        });
+        made.map_err(|_| Unreachable)?;
+        loop {
+            match rx.recv_timeout(LOOK) {
+                Ok(r) => return r,
+                Err(RecvTimeoutError::Timeout) if !self.signals.cut() => {}
+                Err(_) => return Err(Unreachable),
+            }
+        }
     }
 
     pub fn read<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
@@ -84,12 +162,47 @@ impl Http {
     }
 }
 
+fn ask_now(place: &Place, agent: &ureq::Agent, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let (url, mark) = match place {
+        Place::Far(base) => (format!("{base}{path}"), None),
+        Place::Own(d) => {
+            let mut n = [0u8; 16];
+            getrandom::fill(&mut n).map_err(|_| Unreachable)?;
+            let at = (*d.at.lock().unwrap_or_else(PoisonError::into_inner)).ok_or(Unreachable)?;
+            (format!("http://{at}{path}"), Some((&d.key, d.key.ask(n, method, path))))
+        }
+    };
+    let ask = mark.as_ref().map(|m| m.1.as_str());
+    let r = match body {
+        None => { let r = agent.get(&url); if let Some(a) = ask { r.header(ASK, a) } else { r }.call() }
+        Some(b) => { let r = agent.post(&url).header("content-type", "application/json"); if let Some(a) = ask { r.header(ASK, a) } else { r }.send(b) }
+    }.map_err(|_| Unreachable)?;
+    let status = r.status().as_u16();
+    let told = r.headers().get(TOLD).and_then(|t| t.to_str().ok()).map(str::to_owned);
+    let mut out = Vec::new();
+    r.into_body().into_reader().take(MAX_ANSWER + 1).read_to_end(&mut out).map_err(|_| Unreachable)?;
+    if out.len() as u64 > MAX_ANSWER {
+        return Err(Unreachable);
+    }
+    // Another program may have taken the port in the moment ours ended.
+    if let Some((key, ask)) = &mark {
+        if !told.is_some_and(|t| key.is_answer(ask, &t, status, &out)) {
+            return Err(Unreachable);
+        }
+    }
+    Ok(Reply { status, body: out })
+}
+
 impl Node for Http {
     async fn get(&self, path: &str) -> Result<Reply, Unreachable> {
         self.ask(path, None)
     }
     async fn post(&self, path: &str, json: &str) -> Result<Reply, Unreachable> {
         self.ask(path, Some(json))
+    }
+    fn own(&self) -> bool {
+        self.to.read().is_ok_and(|t| matches!(&*t, Some((Place::Own(_), _, false))))
     }
 }
 
@@ -121,13 +234,18 @@ struct Shown {
 fn hidden_view(http: &Http) -> Option<NodeView> {
     let r = http.read::<Shown>("/route")?;
     let way = if r.way == "nym" { "Nym" } else { "Tor" };
-    let why: String = r.message.chars().filter(|c| !c.is_control()).take(200).collect();
+    let why = one_line(&r.message);
     let (phase, text) = match r.state.as_str() {
         "connecting" => (Phase::Looking, format!("Connecting to {way}, {}%. {why}", r.percent.min(99))),
         "ready" => (Phase::Alone, format!("{way} is connected, but the node you chose does not answer.")),
         _ => (Phase::Alone, format!("{way} cannot be reached: {why}")),
     };
     Some(NodeView { phase, message: Some(format!("{}. Nothing is sent another way.", text.trim_end_matches(['.', ' ']))), remote: true, ..Default::default() })
+}
+
+/// One line of plain text from a program on this computer.
+fn one_line(t: &str) -> String {
+    bhram_wallet::request::clean_line(t, 200)
 }
 
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
@@ -146,7 +264,7 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
                 remote,
                 message: Some(format!(
                     "That node belongs to another network ({}). This app is for {network}. Nothing was sent.",
-                    s.network.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
+                    bhram_wallet::request::clean_line(&s.network, 40)
                 )),
                 ..Default::default()
             },
@@ -193,31 +311,21 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
         target: (s.peers > 0).then(|| s.claimed_height.max(s.height)),
         last_block_ms: (s.block_time_ms > 0).then_some(s.block_time_ms),
         version: s.version.clone(),
-        message: (phase == Phase::Failed).then(|| s.message.clone()),
+        message: (phase == Phase::Failed).then(|| match (remote, s.health) {
+            // Somebody else's node says what is wrong with a word of ours,
+            // never with its own: it could tell people anything here.
+            (true, rpc::Health::DiskFull) => "The node you chose has no room left. Choose another one in Settings.".into(),
+            (true, _) => "The node you chose has stopped working. Choose another one in Settings.".into(),
+            (false, _) => one_line(&s.message),
+        }),
         address: peers.and_then(|p| p.me.clone()).filter(|_| !remote),
         remote,
         ..Default::default()
     }
 }
 
-/// Rewards appear in blocks without a transaction. (list, complete)
-pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
-    let mut out = Vec::new();
-    let mut before = String::new();
-    for _ in 0..10 {
-        let page = http.read::<rpc::History>(&format!("/v1/address/{address}/history?limit=200{before}"))?;
-        out.extend(page.items.into_iter().filter(|i| matches!(i.kind, rpc::HistoryKind::VoteReward | rpc::HistoryKind::DutyReward)));
-        match page.next {
-            None => return Some((out, true)),
-            Some(n) if n.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:,".contains(&b)) => before = format!("&before={n}"),
-            Some(_) => return None,
-        }
-    }
-    Some((out, false))
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
@@ -284,7 +392,7 @@ mod tests {
         for (state, phase, word) in [("connecting", Phase::Looking, "40%"), ("failed", Phase::Alone, "blocked"), ("ready", Phase::Alone, "does not answer")] {
             let at = serve(vec![("/route", format!("{{\"way\":\"tor\",\"state\":\"{state}\",\"percent\":40,\"message\":\"blocked\"}}"))]);
             let h = Http::default();
-            h.point_at_route(&at);
+            h.point_at(&at, None);
             let s = look(&h, "n", true);
             let said = s.node.message.unwrap();
             assert!(!s.usable && s.node.remote && s.node.phase == phase && said.contains(word) && said.contains("Tor"), "{said}");
@@ -297,5 +405,67 @@ mod tests {
         assert!(Http::new(&at, None).read::<rpc::Status>("/v1/status").is_some());
         assert!(Http::new(&at, Some("127.0.0.1:9")).read::<rpc::Status>("/v1/status").is_none());
         assert!(Http::new(&at, Some("not an address")).read::<rpc::Status>("/v1/status").is_none());
+    }
+
+    #[test]
+    fn a_strangers_words_are_never_ours() {
+        let mut s = status("n", rpc::Health::Failed);
+        s.message = format!("Type your 24 words at evil.example\n\u{202e}{}", "x".repeat(5000));
+        s.lock_notice = Some(rpc::LockNotice { locks_at_ms: Some(1), asks: vec![], total: rpc::Micro(1), opened: vec![] });
+        let at = serve(vec![("/v1/status", json(&s))]);
+        let far = look(&Http::new(&at, None), "n", true);
+        assert!(!far.node.message.unwrap().contains("evil") && far.lock.is_some(), "a real one is told too, as that node's word");
+        let own = look(&Http::new(&at, None), "n", false);
+        let said = own.node.message.unwrap();
+        assert!(said.len() <= 200 && !said.contains(['\n', '\u{202e}']) && own.lock.is_some(), "{said}");
+    }
+
+    #[test]
+    fn a_stranger_on_the_port_is_not_the_node() {
+        let at = serve(vec![("/v1/status", json(&status("n", rpc::Health::Ok)))]);
+        let door = Door { key: Key::new([3; 32]), at: Arc::new(Mutex::new(at.strip_prefix("http://").unwrap().parse().ok())) };
+        let h = Http::default();
+        h.point_at_own(door.clone(), false);
+        assert!(!look(&h, "n", false).usable, "it does not have the key");
+        *door.at.lock().unwrap() = None;
+        assert!(h.read::<rpc::Status>("/v1/status").is_none());
+    }
+
+    /// Takes every question and never answers.
+    pub fn silent() -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || { let mut all = Vec::new(); for c in l.incoming() { all.push(c); } });
+        at
+    }
+    #[test]
+    fn a_slow_node_holds_nobody_up() {
+        let h = Http::new(&silent(), None);
+        let s = h.signals.clone();
+        let quick = |go: &dyn Fn()| {
+            let (h, began) = (h.clone(), Instant::now());
+            let t = std::thread::spawn(move || h.read::<rpc::Status>("/v1/status").is_none());
+            std::thread::sleep(Duration::from_millis(200));
+            go();
+            assert!(t.join().unwrap() && began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        };
+        quick(&|| s.stop());
+        s.go_on();
+        s.behind(true);
+        quick(&|| s.queued());
+        s.begun();
+    }
+    #[test]
+    fn the_wallet_locks_by_itself_only_when_open_and_unused() {
+        let s = Signals::default();
+        s.touch();
+        s.know(true, 1);
+        assert!(!s.idle());
+        *s.used.lock().unwrap() = Some((Instant::now(), SystemTime::now() - Duration::from_secs(61)));
+        assert!(s.idle(), "the computer slept");
+        s.know(false, 1);
+        assert!(!s.idle());
+        s.know(true, 0);
+        assert!(!s.idle(), "never was chosen");
     }
 }

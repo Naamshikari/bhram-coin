@@ -14,6 +14,10 @@ BHRAM FOR WINDOWS
      - Compare the result with the line in SHA256SUMS. Every letter and
        number must be the same. If one is different, delete the file.
 
+   Then check the sums themselves, once you have the program minisign:
+     minisign -Vm SHA256SUMS.txt -P <the key shown in BHRAM under Settings, Updates>
+   Sums from the same page as the file prove nothing without this signature.
+
    Then press "More info" and "Run anyway".
    If your browser holds the download back, choose "Keep".
 
@@ -32,3 +36,4 @@ TWO COMPUTERS, ONE NETWORK
 REMOVING BHRAM
   Settings, Apps, BHRAM, Uninstall. Your wallet file stays on the computer in
   %LOCALAPPDATA%\org.bhram.desktop and opens again after a new installation.
+  The computer that began a network keeps that too.

@@ -12,10 +12,10 @@ use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
 use bhram_wallet::island::{Sale, SaleState, Step as IslandStep};
 use bhram_wallet::offline::Step;
-use bhram_wallet::programs::{format_units, parse_units, ActionView, CallPreview, CodeChange};
+use bhram_wallet::programs::{format_units, parse_units, ActionView, CodeChange};
 use bhram_wallet::savings::{Act, VaultView};
 use bhram_wallet::request::{qr, PaymentRequest};
-use bhram_wallet::{amount, Action, Id, JointView, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
+use bhram_wallet::{amount, Action, Id, JointView, network, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
 use http::Http;
 use pollster::block_on;
@@ -146,8 +146,9 @@ enum Cmd {
     Export { file: PathBuf },
     /// Read a backup file.
     Import { file: PathBuf },
-    /// Hash for a hashlock, from its secret in hex.
-    SecretHash { preimage: String },
+    /// Hash for a hashlock, from its secret in hex, read from the keyboard or
+    /// standard input.
+    SecretHash,
     /// Compute known answers on this machine.
     SelfTest,
 }
@@ -179,7 +180,9 @@ enum LockCmd {
 #[derive(Subcommand)]
 enum ReleaseCmd {
     Key { #[command(flatten)] go: Go },
-    Claim { preimage: String, #[command(flatten)] go: Go },
+    /// Reads the secret in hex from the keyboard or standard input: on the
+    /// command line every user of this computer could read it.
+    Claim { #[command(flatten)] go: Go },
     Refund { #[command(flatten)] go: Go },
     Draw { amount: String, /** Pay this address instead of yourself. */ #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
 }
@@ -354,7 +357,19 @@ type W = Wallet<Files, HttpChain<Http>, Bhram, SystemClock>;
 
 struct App { json: bool, passwords: Option<std::vec::IntoIter<Zeroizing<String>>>, w: W, network: String }
 
+/// The wallet's words and keys are in this memory: no copy of it on the disk after a crash, and
+/// on Linux none that another program of the same person asks for.
+#[cfg(unix)]
+fn keep_memory_here() {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let _ = setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) });
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    keep_memory_here();
     let a = Args::parse();
     let json = a.json;
     match run(a) {
@@ -395,9 +410,9 @@ fn genesis(a: &Args) -> Res<GenesisHash> {
             let g = v.get("genesis").and_then(|g| g.as_str()).and_then(hash)
                 .ok_or_else(|| Fail::Other("the node does not say which network it is on".into()))?;
             if !std::io::stdin().is_terminal() || a.json {
-                return other(format!("which network? The node says {g}. If that is right, add --genesis {g}"));
+                return other(format!("which network? The node says {}. If that is right, add --genesis {g}", network::line(&g)));
             }
-            if !ask(&format!("The node is on the network {g}. Compare this with a source you trust. Use it?"))? {
+            if !ask(&format!("The node is on the network {}. Compare all of the number with a source you trust. Use it?", network::line(&g)))? {
                 return other("stopped");
             }
             remember(&a.dir, &file, &g)?;
@@ -512,7 +527,7 @@ impl App {
     fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
         if !go.yes {
             if !std::io::stdin().is_terminal() { return other("add --yes to pay without being asked"); }
-            eprintln!("{}", preview(&p));
+            eprintln!("{}", p.says.plain());
             if !ask("Pay?")? { return other("nothing was paid"); }
         }
         let x = block_on(self.w.confirm(&p.draft))?;
@@ -570,9 +585,9 @@ impl App {
             IslandCmd::Pay { sale, note, yes } => {
                 let m = message(&sale)?;
                 let v = block_on(self.w.island_look(&m))?;
-                if !yes && !ask_terminal(&format!("Pay {}? Signing is paying and cannot be undone.", amount::format(v)))? { return other("nothing was paid"); }
+                if !yes && !ask_terminal(&format!("Pay {} to {}? The seller's screen has to show {}. Signing is paying and cannot be undone.", amount::format(v.amount), v.to, v.digits))? { return other("nothing was paid"); }
                 let (p, send) = block_on(self.w.island_pay(&m, note.map(|n| n.0)))?;
-                self.show(&serde_json::json!({ "note": p.note, "amount": v.to_string(), "send": hex(&send) }), |_| hex(&send))
+                self.show(&serde_json::json!({ "note": p.note, "amount": v.amount.to_string(), "to": v.to, "send": hex(&send) }), |_| hex(&send))
             }
             IslandCmd::Meet { note } => { let m = block_on(self.w.island_meet(note.0))?; self.show(&hex(&m), String::clone) }
             IslandCmd::Round { sale } => {
@@ -663,17 +678,23 @@ fn run(a: Args) -> Res<()> {
         println!("{}", if a.json { serde_json::to_string(&done)? } else { format!("all correct: {}", done.join(", ")) });
         return Ok(());
     }
-    if let Cmd::SecretHash { preimage } = &a.cmd {
-        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?));
+    if let Cmd::SecretHash = a.cmd {
+        println!("{}", secret_hash(&from_hex(read_text("The secret, in hex (not shown):")?.trim(), 1024).map_err(|e| Fail::Other(e.to_string()))?));
         return Ok(());
     }
     let passwords = a.password_file.as_ref().map(|f| {
+        // Readable by others is as good as told to them.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::metadata(f)?.permissions().mode() & 0o077 != 0 { return other(format!("other users can read {}; first run: chmod 600 {}", f.display(), f.display())); }
+        }
         let t = Zeroizing::new(std::fs::read_to_string(f)?);
         Ok::<_, Fail>(t.lines().map(|l| Zeroizing::new(l.to_string())).collect::<Vec<_>>().into_iter())
     }).transpose()?;
     let g = genesis(&a)?;
     let rules = Bhram::new(g);
-    let network = rules.network().to_string();
+    let network = network::link_name(rules.genesis());
     let files = match &a.counter_file {
         Some(f) => Files::new(&a.dir).with_mark(Box::new(MarkFile(f.clone()))),
         None => Files::new(&a.dir),
@@ -720,7 +741,8 @@ impl App {
             Cmd::Info => {
                 self.open()?;
                 let i = self.w.info()?;
-                self.show(&i, |i| format!("Address: {}\nNetwork: {}\nWords backed up: {}\nSeen up to block {}", i.address,
+                let net = network::line(self.w.protocol().genesis());
+                self.show(&i, |i| format!("Address: {}\nNetwork: {} {net}\nWords backed up: {}\nSeen up to block {}", i.address,
                     i.network, if i.backed_up { "yes" } else { "NO. If this device breaks, the money is gone." }, i.synced_height))?;
             }
             Cmd::Words { needed, total } => {
@@ -854,7 +876,7 @@ impl App {
             Cmd::Release { note, how } => {
                 let (how, to, go) = match how {
                     ReleaseCmd::Key { go } => (Unlock::Key, None, go),
-                    ReleaseCmd::Claim { preimage, go } => (Unlock::Claim { preimage }, None, go),
+                    ReleaseCmd::Claim { go } => (Unlock::Claim { preimage: read_text("The secret, in hex (not shown):")?.trim().to_string() }, None, go),
                     ReleaseCmd::Refund { go } => (Unlock::Refund, None, go),
                     ReleaseCmd::Draw { amount, to, go } => (Unlock::Draw { amount: coins(&amount)? }, to, go),
                 };
@@ -1022,7 +1044,7 @@ impl App {
                 self.show(&r, |r| format!("Restored {}\nPayments added: {}\nPayments already here: {}\nUnfinished: {}\nHistory entries: {}",
                     r.address, r.payments_added, r.payments_already_here, r.unfinished_payments, r.history_entries))?;
             }
-            Cmd::SelfTest | Cmd::SecretHash { .. } => {}
+            Cmd::SelfTest | Cmd::SecretHash => {}
         }
         Ok(())
     }
@@ -1043,26 +1065,6 @@ fn action(a: &ActionView) -> String {
 fn actions(promises: &[String], a: &[ActionView]) -> String {
     format!("Promises, checked at every call:\n{}\nActions:\n{}", lines(promises.iter().map(|p| format!("  {p}"))), lines(a.iter().map(|a| format!("  {}", action(a)))))
 }
-fn call_preview(c: &CallPreview) -> String {
-    let mut s = format!("Contract code: {} {}\n", c.name, c.package);
-    for x in &c.changes {
-        s.push_str(&format!("{} {} {}{}\n", if x.gives { "You give at most" } else { "You receive at least" }, format_units(x.units, x.decimals), x.symbol,
-            x.asset.map(|a| format!(" (asset {a})")).unwrap_or_default()));
-    }
-    if c.signs_inside { s.push_str("The contract gets your signature for this one call.\n"); }
-    s
-}
-fn preview(p: &Preview) -> String {
-    let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"),
-        Action::Recover { from } => format!("Take over {from}\nIt can be stopped from there for seven days. That wallet pays the fee.\n"),
-        Action::AssetSend { asset, units, to } => format!("{units} smallest units of the asset {asset}\nTo: {to}\n"),
-        Action::IslandLock { amount: a, fallback, .. } => format!("Island note of {}{}\nThe amount below also has the keepers' fee.\n", amount::format(*a),
-            if *fallback { ", with five times its value as bond until it is settled" } else { "" }),
-        _ => p.call.as_ref().map(call_preview).unwrap_or_default() };
-    let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
-    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
-    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
-}
 fn sale(s: &Sale) -> String {
     let what = match &s.state {
         SaleState::Open => "nobody has paid yet".into(),
@@ -1076,7 +1078,7 @@ fn sale(s: &Sale) -> String {
         SaleState::Closed => "closed by the chain; look at the balance".into(),
     };
     let until = s.claim_before_ms.map(|t| format!(", claim before {t}")).unwrap_or_default();
-    format!("{} {}: {what}{until}", s.id, amount::format(s.amount))
+    format!("{} {} (digits {}): {what}{until}", s.id, amount::format(s.amount), s.digits)
 }
 fn recovery(r: &RecoveryView) -> String {
     let what = match r.state { RecoveryState::None => "nothing on chain (not yet, or it was cancelled)".into(),
@@ -1104,11 +1106,9 @@ fn vault(v: &VaultView) -> String {
     format!("{} {} ({role}, {:?}){leaving}", v.vault, amount::format(v.amount), v.stage)
 }
 fn joint(v: &JointView) -> String {
-    let named = |l: &[bhram_wallet::programs::Named]| lines(l.iter().map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?"))));
     let who = lines(v.signers.iter().map(|s| format!("  {} {}{}", if s.signed { "signed " } else { "missing" }, s.address, if s.mine { " (this wallet)" } else { "" })));
-    format!("{} of {}\n{}\nin the contract now:\n{}\nsigners:\n{who}\npaid by {}{}{}", v.call, v.name, named(&v.values),
-        [named(&v.terms), named(&v.state), named(&v.holds)].join("\n"), v.payer, if v.expired { "\nits time is over" } else { "" },
-        v.refused_now.as_ref().map(|r| format!("\nthe network would refuse it now: {r}")).unwrap_or_default())
+    format!("{}\nSigners:\n{who}{}{}", v.says.plain(), if v.expired { "\nIts time is over." } else { "" },
+        v.refused_now.as_ref().map(|r| format!("\nThe network would refuse it now: {r}")).unwrap_or_default())
 }
 fn history(t: &TxFact) -> String {
     let (sign, v) = if t.received >= t.sent { ("+", t.received.saturating_sub(t.sent)) } else { ("-", t.sent.saturating_sub(t.received)) };

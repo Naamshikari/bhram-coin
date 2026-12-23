@@ -17,7 +17,7 @@ use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::ledger::LockProof;
 use bhram_island::payee::{Status as Till_, Till};
 use bhram_island::payer::Purse;
-use bhram_island::{Lock, Message, Params, Real, Roster, ShortSpend, Spend};
+use bhram_island::{Lock, Message, Params, Real, Request, Roster, ShortSpend, Spend};
 use bhram_ledger::ValidatorSet;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,7 +31,7 @@ const MAX_KNOWN: usize = 1_000;
 const KEEP_MS: u64 = 60 * 24 * 3_600_000;
 /// Room left in a keeper's file before it must stop.
 const FULL: usize = crate::vault::MAX_FILE_BYTES - 64 * 1024;
-const INVITE: &[u8; 8] = b"BHRMISL1";
+const INVITE: &[u8; 8] = b"BHRMISL2";
 
 fn isl(e: bhram_island::Error) -> WalletError { WalletError::NotAllowed(e.to_string()) }
 fn broken() -> WalletError { WalletError::BadFile("the island data of this device is damaged") }
@@ -132,6 +132,8 @@ pub struct Sale {
     pub island: Option<Id>,
     pub lock: Option<Id>,
     pub at_ms: u64,
+    /// The payer's screen has to show the same six digits.
+    pub digits: String,
     /// Be online and claim before then, or the money goes back.
     pub claim_before_ms: Option<u64>,
     /// `island_accept` is possible until then.
@@ -145,6 +147,16 @@ pub struct Sale {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Round { pub seats: Vec<SeatView>, #[serde(skip)] pub short: Vec<u8> }
 
+/// What a request says, before signing. A payment without internet cannot
+/// be taken back, so the payer sees whom it pays; the keepers never do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskView {
+    #[serde(with = "crate::amount::micro")] pub amount: u64,
+    pub to: String,
+    /// The seller's screen shows the same six digits. Another number means
+    /// that somebody put a request of his own in between.
+    pub digits: String,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PayView { pub note: Id, #[serde(with = "crate::amount::micro")] pub amount: u64 }
 
@@ -391,7 +403,7 @@ impl Desk {
             _ => SaleState::Waiting,
         };
         let bond = lock.filter(|l| !l.bond.is_zero() && s.bonded.is_none() && !certified);
-        Ok(Sale { id, amount: s.amount, state, votes: bhram_island::params::KEEPERS.saturating_sub(seats), island: lock.map(|l| Id(l.island.0)),
+        Ok(Sale { id, amount: s.amount, digits: self.digits(&Hash32(id.0), s.amount), state, votes: bhram_island::params::KEEPERS.saturating_sub(seats), island: lock.map(|l| Id(l.island.0)),
             lock: lock.map(|l| Id(l.id.0)), at_ms: s.at_ms, claim_before_ms: lock.map(|l| l.claim_until_ms),
             bond_until_ms: bond.map(|l| l.bonded_until_ms), copy_proof })
     }
@@ -404,13 +416,14 @@ impl Desk {
         if !(PARAMS.min_note..=PARAMS.max_note).contains(&amount) { return Err(WalletError::BadAmount("an island note can be 1 to 25 BHRAM")); }
         let number = random::<32>()?;
         let t = Till::new(self.genesis, payee, number);
-        let c = t.request().challenge();
+        let asked = *t.request();
+        let c = asked.challenge();
         self.data.sales.push(SaleRow { payee: text(&payee), number: put(&Hash32(number)), amount, at_ms: now_ms, paid: None,
             heard: vec![], bonded: None, seen: Seen::default() });
         self.tills.insert(Id(c.0), t);
         let mut m = INVITE.to_vec();
         self.genesis.encode(&mut m);
-        c.encode(&mut m);
+        asked.encode(&mut m);
         amount.encode(&mut m);
         Ok((Id(c.0), m))
     }
@@ -444,7 +457,8 @@ impl Desk {
     /// Sign a note away. This cannot be undone; the same invitation again
     /// gives the same bytes. Save before using the answer.
     pub fn pay(&mut self, invite: &[u8], note: Option<Id>, now_ms: u64) -> Result<(PayView, Vec<u8>)> {
-        let (challenge, amount) = self.read_invite(invite)?;
+        let (request, amount) = self.read_invite(invite)?;
+        let challenge = request.challenge();
         let mut fits: Vec<(Lock, String)> = self.data.notes.iter().filter(|m| !m.closed)
             .filter_map(|m| Some((lock_of(m)?, m.proof.clone())))
             .filter(|(l, _)| l.value.micro() == amount && note.is_none_or(|n| n.0 == l.id.0)
@@ -458,10 +472,17 @@ impl Desk {
         let proof = hex::decode(proof).map_err(|_| broken())?;
         Ok((PayView { note: Id(lock.id.0), amount }, Message::Ask { spend: Box::new(spend), proof }.to_bytes()))
     }
-    pub fn read_invite(&self, b: &[u8]) -> Result<(Hash32, u64)> {
+    pub fn look(&self, invite: &[u8]) -> Result<AskView> {
+        let (r, amount) = self.read_invite(invite)?;
+        Ok(AskView { amount, to: text(&r.payee), digits: self.digits(&r.challenge(), amount) })
+    }
+    fn digits(&self, challenge: &Hash32, amount: u64) -> String {
+        crate::says::digits(&bhram_core::hash::tagged_hash("wallet-island-digits", &[&self.genesis.0, &challenge.0, &amount.to_le_bytes()]))
+    }
+    fn read_invite(&self, b: &[u8]) -> Result<(Request, u64)> {
         let bad = || WalletError::BadRequest("not an island sale");
         let mut r = Reader::new(b.strip_prefix(INVITE).ok_or_else(bad)?);
-        let (g, c, a) = (GenesisHash::decode(&mut r).map_err(|_| bad())?, Hash32::decode(&mut r).map_err(|_| bad())?, r.u64().map_err(|_| bad())?);
+        let (g, c, a) = (GenesisHash::decode(&mut r).map_err(|_| bad())?, Request::decode(&mut r).map_err(|_| bad())?, r.u64().map_err(|_| bad())?);
         if r.remaining() != 0 { return Err(bad()); }
         if g != self.genesis { return Err(WalletError::WrongNetwork(g.to_string())); }
         Ok((c, a))

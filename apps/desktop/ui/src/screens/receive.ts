@@ -30,7 +30,8 @@ export function receive(ctx: Ctx): Screen {
       h("div", { class: "receive" }, code,
         h("div", null, h("div", { class: "own" }, h("div", null, h("h2", { class: "small" }, "Your address"), addressBlock(address)), h("div", { class: "own-seal" }, seal(address))),
           h("div", { class: "actions" }, button("Copy address", "primary", () => copy(address, "Address copied"))),
-          want.el, bad.el,
+          ctx.view().official === false ? h("p", { class: "problem" }, "This copy is NOT on the official BHRAM network. Coins you receive here are worth nothing there.") : null,
+          h("p", { class: "hint" }, `On the network ${ctx.view().networkNumber ?? ""}`), want.el, bad.el,
           h("div", { class: "actions" }, button("Copy payment link", "plain", () => copy(uri, "Payment link copied")))))),
     leave: () => window.clearTimeout(wait),
   };

@@ -4,7 +4,7 @@ import type { NodeView } from "../ui/src/api.ts";
 import { amount, bytes, groups, nodeLine, progress, short, span, split } from "../ui/src/format.ts";
 
 const node = (p: Partial<NodeView>): NodeView => ({ phase: "synced", helping: true, peers: 3, height: 10, target: 10, diskBytes: 1,
-  lastBlockMs: 1, version: "", message: null, address: null, remote: false, ...p });
+  lastBlockMs: 1, version: "", message: null, address: null, remote: false, visitors: [], hiddenAddresses: [], ...p });
 
 test("amounts are exact at every size", () => {
   for (const [micro, shown] of [["0", "0"], ["1", "0.000001"], ["1000000", "1"], ["12500000", "12.5"], ["1234567890123", "1,234,567.890123"],

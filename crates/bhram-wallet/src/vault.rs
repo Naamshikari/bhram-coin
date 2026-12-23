@@ -8,6 +8,7 @@
 //! Password -> Argon2id (64 MiB, 3 rounds) -> XChaCha20-Poly1305 key. Every
 //! save uses a new random 24-byte nonce.
 use crate::error::{Result, WalletError};
+use crate::password;
 use crate::words::{random, Secret};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -18,8 +19,6 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub const FORMAT: u32 = 1;
-pub const MIN_PASSWORD_CHARS: usize = 8;
-const MAX_PASSWORD_BYTES: usize = 4096;
 const M_KIB: u32 = 64 * 1024;
 const T: u32 = 3;
 const P: u32 = 1;
@@ -70,20 +69,10 @@ fn password_bytes(password: &str) -> Zeroizing<Vec<u8>> {
     out
 }
 
-pub fn check_new_password(password: &str) -> Result<()> {
-    if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(WalletError::PasswordTooShort { min: MIN_PASSWORD_CHARS });
-    }
-    if password.len() > MAX_PASSWORD_BYTES {
-        return Err(WalletError::NotAllowed("the password is too long".into()));
-    }
-    Ok(())
-}
-
 fn stretch(password: &str, k: &Kdf) -> Result<Zeroizing<[u8; 32]>> {
     let bad = WalletError::BadFile("unknown key settings");
     if k.name != "argon2id" || k.p != P || !(M_KIB..=MAX_M_KIB).contains(&k.m_kib)
-        || !(T..=MAX_T).contains(&k.t) || password.len() > MAX_PASSWORD_BYTES {
+        || !(T..=MAX_T).contains(&k.t) || password.len() > password::MAX_BYTES {
         return Err(bad);
     }
     let salt = hex::decode(&k.salt).map_err(|_| bad.clone())?;
@@ -141,7 +130,7 @@ impl Vault {
 
     pub fn create_for(purpose: Purpose, password: &str, network: &str, address: &str,
         created_ms: u64) -> Result<Self> {
-        check_new_password(password)?;
+        password::check(password)?;
         let kdf = Kdf { name: "argon2id".into(), m_kib: M_KIB, t: T, p: P,
             salt: hex::encode(random::<16>()?) };
         let key = stretch(password, &kdf)?;
@@ -257,7 +246,7 @@ pub fn open_local(key: &[u8; 32], about: &[u8], bytes: &[u8]) -> Option<Zeroizin
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PW: &str = "correct horse";
+    const PW: &str = "tulip arcade 58 mill";
 
     fn sample() -> (Secret, Vec<u8>) {
         let s = Secret::generate().unwrap();
@@ -271,7 +260,7 @@ mod tests {
         let (s, f) = sample();
         let o = Vault::open(&f, PW).unwrap();
         assert_eq!((o.secret.bytes(), o.state.as_slice()), (s.bytes(), &b"{\"a\":1}"[..]));
-        assert_eq!(Vault::open(&f, "correct hors").err(), Some(WalletError::WrongPassword));
+        assert_eq!(Vault::open(&f, "tulip arcade 58 mil").err(), Some(WalletError::WrongPassword));
         assert!(o.vault.check_password(PW).is_ok());
         assert_eq!(o.vault.check_password("no").err(), Some(WalletError::WrongPassword));
         assert_eq!(label(&f).unwrap().address, "addr");
@@ -311,12 +300,12 @@ mod tests {
     #[test]
     fn saves_never_repeat_and_unicode_forms_match() {
         let s = Secret::generate().unwrap();
-        let v = Vault::create("caf\u{e9} cafe", "n", "a", 0).unwrap();
+        let v = Vault::create("caf\u{e9} tulip 58", "n", "a", 0).unwrap();
         let (a, b) = (v.seal(&s, b"x").unwrap(), v.seal(&s, b"x").unwrap());
         assert_ne!(a, b);
-        assert!(Vault::open(&a, "cafe\u{301} cafe").is_ok());
+        assert!(Vault::open(&a, "cafe\u{301} tulip 58").is_ok());
         assert_eq!(Vault::create("short", "n", "a", 0).err(),
-            Some(WalletError::PasswordTooShort { min: 8 }));
+            Some(WalletError::PasswordTooShort { min: password::MIN_CHARS }));
     }
 
     #[test]

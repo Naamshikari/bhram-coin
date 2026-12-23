@@ -1,7 +1,8 @@
 // Between the wallet and the network: join one, or begin one. Shown until
 // this copy belongs to a network; a wallet folder belongs to one only.
-import { call } from "../api.ts";
+import { type NetworkLook, call } from "../api.ts";
 import { h, put } from "../dom.ts";
+import { fullDate } from "../format.ts";
 import { type Ctx, type Problem, type Screen, button, field, head, onEnter, problem } from "../ui.ts";
 import { frame } from "./start.ts";
 
@@ -32,19 +33,38 @@ export function join(ctx: Ctx, known?: string): Screen {
   const enter = (): void => {
     const bad = problem(), pw = ask();
     const area = h("textarea", { id: "invitation", rows: "4", spellcheck: "false", autocapitalize: "none", autocomplete: "off" });
-    const go = button("Join network", "primary", async () => {
+    const seen = async (invitation: string | null): Promise<void> => {
+      const n = await call("network_look", { invitation });
+      if (n) confirm(n, pw);
+    };
+    const go = button("Look at it", "primary", async () => {
       if (!area.value.trim()) throw new Error("Paste the invitation first.");
-      await call("network_join", { invitation: area.value, password: pw.read() });
-      await ctx.reload();
-    }, bad, "Joining");
-    const file = button("Open invitation file", "plain", async () => {
-      if (await call("network_choose", { password: pw.read() })) await ctx.reload();
-    }, bad, "Opening");
-    const form = h("div", null, h("div", { class: "field" }, h("label", { for: "invitation" }, "Invitation"), area), pw.el);
+      await seen(area.value);
+    }, bad, "Reading");
+    const form = h("div", null, h("div", { class: "field" }, h("label", { for: "invitation" }, "Invitation"), area));
     onEnter(form, () => go);
     show("Join a network.", "Ask someone who is already in for an invitation. They find it in BHRAM under Nodes.", bad,
       form,
-      h("div", { class: "actions" }, go, file, button("Back", "quiet", first)));
+      h("div", { class: "actions" }, go, button("Open invitation file", "plain", () => seen(null), bad, "Opening"), button("Back", "quiet", first)));
+  };
+
+  /** Anybody can start a network and hand out its coins to themselves, so
+   * which one it is comes before the yes. */
+  const confirm = (n: NetworkLook, pw: ReturnType<typeof ask>): void => {
+    const bad = problem();
+    const go = button("Join network", n.official === false ? "danger" : "primary", async () => {
+      await call("network_join", { invitation: n.invitation, password: pw.read() });
+      await ctx.reload();
+    }, bad, "Joining");
+    const form = h("div", null, pw.el);
+    onEnter(form, () => go);
+    show(n.official ? "This is the official BHRAM network." : "Is this the network you mean?", "Coins of one network are worth nothing on another, and this copy of BHRAM can join only one.", bad,
+      h("dl", { class: "says" }, h("div", { class: "number" }, h("dt", null, "Network number"), h("dd", null, n.number)),
+        h("div", null, h("dt", null, "Began"), h("dd", null, fullDate(n.beganMs))),
+        h("div", null, h("dt", null, "Founded by"), h("dd", null, n.founders === 1 ? "one validator, who may own all of its first coins" : `${n.founders} validators`))),
+      n.official ? null : h("p", { class: n.official === false ? "problem" : "note warn" }, n.official === false ? "This is NOT the official BHRAM network. Join only if you know who runs it and why."
+        : "There is no official network yet. Compare all of the number with the person who invited you, by voice or in person."),
+      form, h("div", { class: "actions" }, go, button("Back", "quiet", enter)));
   };
 
   const begin = (): void => {

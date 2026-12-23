@@ -501,8 +501,10 @@ pub const TAKES: &str = "recovery_started";
 /// `offline_paid` or `island_paid` where it knows the module; `id` is then
 /// that of the note.
 pub const PAYOUT: &str = "module_payout";
+/// New coins for voting or for keeping the history. No transaction made them.
+pub const REWARD: &str = "reward";
 impl TxFact {
-    pub fn is_payout(&self) -> bool { [PAYOUT, "offline_paid", "island_paid"].contains(&self.kind.as_str()) }
+    pub fn is_payout(&self) -> bool { [PAYOUT, REWARD, "offline_paid", "island_paid"].contains(&self.kind.as_str()) }
 }
 
 pub const HISTORY_KEEP: usize = 5_000;
