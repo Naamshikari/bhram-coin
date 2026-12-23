@@ -102,8 +102,11 @@ pub struct Facts {
     /// here never waits. The address book is left out on purpose, or a
     /// swindler would have his address added first.
     pub home: Vec<String>,
-    /// The vault among them.
-    pub vault: Option<Id>,
+    /// Every vault this wallet has a key of, its owner's or the recovery
+    /// key, also through a wallet it took over. Only contracts that run the
+    /// vault's own code. Those it owns are in `home` too; the others are
+    /// not, for anybody can name a stranger's address as recovery key.
+    pub vaults: Vec<Id>,
     pub paid: Vec<Paid>,
     /// Already usable without internet, with everything that backs it.
     pub offline: u64,
@@ -117,7 +120,7 @@ fn known_as_home(home: &[String], a: &str) -> bool { home.iter().any(|h| same(h,
 
 /// Who gets how much, as far as the money leaves the owner's hands.
 /// `total`: what the preview says leaves the wallet.
-fn outlay(action: &Action, total: u64, vault: Option<Id>) -> (Vec<String>, u64) {
+fn outlay(action: &Action, total: u64, vaults: &[Id]) -> (Vec<String>, u64) {
     match action {
         Action::Send { to, amount, .. } | Action::PrivateSend { to, amount, .. }
         | Action::PrivateOut { to: Some(to), amount } => (vec![to.clone()], *amount),
@@ -128,7 +131,7 @@ fn outlay(action: &Action, total: u64, vault: Option<Id>) -> (Vec<String>, u64) 
         Action::Release { to: Some(to), how, .. } => (vec![to.clone()],
             if let crate::model::Unlock::Draw { amount } = how { *amount } else { total }),
         // The vault's own rules hold for the rest of its calls.
-        Action::ProgramCall { contract, call, values, .. } if Some(*contract) == vault => match (call.as_str(), values.as_slice()) {
+        Action::ProgramCall { contract, call, values, .. } if vaults.contains(contract) && call != "deposit" => match (call.as_str(), values.as_slice()) {
             ("spend", [n, to]) => (vec![to.trim_start_matches('@').into()],
                 n.trim().strip_suffix("BHRAM").and_then(|n| amount::parse(n.trim()).ok()).unwrap_or(u64::MAX)),
             _ => (Vec::new(), 0),
@@ -143,7 +146,7 @@ fn outlay(action: &Action, total: u64, vault: Option<Id>) -> (Vec<String>, u64) 
 
 /// Everything this wallet paid, from its own list and, after a restore,
 /// from the chain's history.
-pub fn paid(st: &State, vault: Option<Id>) -> Vec<Paid> {
+pub fn paid(st: &State, vaults: &[Id]) -> Vec<Paid> {
     let mut out = Vec::new();
     for p in &st.payments {
         let (at_ms, done) = match p.status {
@@ -152,7 +155,7 @@ pub fn paid(st: &State, vault: Option<Id>) -> Vec<Paid> {
             Status::Pending => (st.chain_ms, false),
             _ => continue,
         };
-        let (to, amount) = outlay(&p.action, p.input_total.saturating_sub(p.change).saturating_sub(p.fee), vault);
+        let (to, amount) = outlay(&p.action, p.input_total.saturating_sub(p.change).saturating_sub(p.fee), vaults);
         out.extend(to.into_iter().map(|to| Paid { to, amount, at_ms, done }));
     }
     for t in &st.history {
@@ -190,10 +193,10 @@ fn alike(a: &str, b: &str) -> bool {
 }
 
 /// Calls that race a thief. Nothing here ever delays or comments them.
-fn protects(action: &Action, vault: Option<Id>) -> bool {
+fn protects(action: &Action, vaults: &[Id]) -> bool {
     match action {
         Action::Cancel { .. } | Action::CancelRecovery {} | Action::Recover { .. } => true,
-        Action::ProgramCall { contract, call, .. } => Some(*contract) == vault
+        Action::ProgramCall { contract, call, .. } => vaults.contains(contract)
             && ["refuse", "refuse_fetch", "rescue", "take_request_back", "alive", "fetch", "agree"].contains(&call.as_str()),
         _ => false,
     }
@@ -202,7 +205,7 @@ fn protects(action: &Action, vault: Option<Id>) -> bool {
 /// What to show before this action, the most serious first. `Wait` and
 /// `Block` must be refused by `confirm`, or the rule is only a text.
 pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notice> {
-    if protects(action, f.vault) { return Vec::new(); }
+    if protects(action, &f.vaults) { return Vec::new(); }
     let (v, bh) = (rules.at(f.now_ms), amount::format);
     let mut out = Vec::new();
     if matches!(action, Action::OfflineDeposit { .. } | Action::IslandLock { .. }) && f.offline.saturating_add(total) > v.limit {
@@ -210,7 +213,7 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
             "Money for paying without internet belongs to your pocket. With this it would be {} BHRAM, and your pocket is {}.",
             bh(f.offline.saturating_add(total)), bh(v.limit))));
     }
-    let (to, amount) = outlay(action, total, f.vault);
+    let (to, amount) = outlay(action, total, &f.vaults);
     let to: Vec<String> = to.into_iter().filter(|a| !known_as_home(&f.home, a)).collect();
     let since = f.waiting_since_ms.unwrap_or(f.now_ms);
     if !to.is_empty() && amount > 0 {
@@ -223,7 +226,7 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
             }
         }
     }
-    let ask = matches!(action, Action::ProgramCall { contract, call, .. } if Some(*contract) == f.vault && call == "ask");
+    let ask = matches!(action, Action::ProgramCall { contract, call, .. } if f.vaults.contains(contract) && call == "ask");
     let to = if ask { asked_for(action).filter(|a| !known_as_home(&f.home, a)).into_iter().collect() } else { to };
     let strangers: Vec<&String> = to.iter().filter(|a| !is_known(f, a)).collect();
     if !strangers.is_empty() {
@@ -309,7 +312,7 @@ mod tests {
     fn addr(start: &str, end: &str) -> String { format!("bhr1qz{start}{}{end}", "m".repeat(40)) }
     fn send(to: &str, n: u64) -> Action { Action::Send { to: to.into(), amount: n * B, note: None } }
     fn old(to: &str, n: u64, days: u64) -> Paid { Paid { to: to.into(), amount: n * B, at_ms: NOW - days * DAY_MS, done: true } }
-    fn facts(paid: Vec<Paid>) -> Facts { Facts { now_ms: NOW, home: vec!["bhr1me".into(), Id([7; 32]).to_string()], vault: Some(Id([7; 32])), paid, ..Facts::default() } }
+    fn facts(paid: Vec<Paid>) -> Facts { Facts { now_ms: NOW, home: vec!["bhr1me".into(), Id([7; 32]).to_string()], vaults: vec![Id([7; 32]), Id([6; 32])], paid, ..Facts::default() } }
     fn codes(a: &Action, f: &Facts) -> Vec<&'static str> { check(a, a.amount(), f, &Rules::default()).iter().map(|n| n.code).collect() }
     fn vault(call: &str, values: &[&str]) -> Action {
         Action::ProgramCall { contract: Id([7; 32]), call: call.into(), values: values.iter().map(|v| v.to_string()).collect(), budget: None, slip_bps: 0 }
@@ -367,6 +370,12 @@ mod tests {
         for c in ["refuse", "refuse_fetch", "rescue", "take_request_back", "alive", "fetch"] { assert!(codes(&vault(c, &[]), &f).is_empty(), "{c}"); }
         assert!(codes(&vault("agree", &["@bhr1y"]), &f).is_empty());
         assert!(codes(&Action::CancelRecovery {}, &f).is_empty() && codes(&Action::Cancel { payment: Id([1; 32]) }, &f).is_empty());
+        // A vault of which this wallet only holds the recovery key: saying no
+        // is free, putting money in is a payment to a stranger.
+        let theirs = |call: &str| Action::ProgramCall { contract: Id([6; 32]), call: call.into(), values: vec!["20.0 BHRAM".into()], budget: None, slip_bps: 0 };
+        assert!(codes(&theirs("refuse"), &f).is_empty() && codes(&theirs("fetch"), &f).is_empty());
+        let n = check(&theirs("deposit"), 20 * B, &facts(vec![]), &Rules::default());
+        assert_eq!((n[0].code, n[0].level), ("stranger", Level::Wait));
         // Another contract with the same words is not the vault.
         let other = Action::ProgramCall { contract: Id([8; 32]), call: "rescue".into(), values: vec![], budget: None, slip_bps: 0 };
         assert!(!check(&other, 20 * B, &f, &Rules::default()).is_empty());

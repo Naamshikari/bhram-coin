@@ -122,7 +122,7 @@ In `prepare`, after the preview (one call, branch `money`):
 policy::check(&action, preview.total, &facts, &state.rules) -> Vec<Notice>
 Notice { code, level: info | confirm | wait | block, text, until_ms }
 ```
-`Facts`: `now_ms` = `State.chain_ms`; `home` = own addresses (public and private, wallets taken over), the vault's contract number and the number of its code; `vault`; `paid` = `policy::paid(&state, vault)`; `offline` = free deposit + what backs own notes + notes held; `clip` from the screen; `waiting_since_ms` = the chain's time when this very action was put aside.
+`Facts`: `now_ms` = `State.chain_ms`; `home` = own addresses (public and private, wallets taken over), the numbers of the vaults it **owns** and of their code; `vaults` = every vault it has a key of, so that a no is never delayed (those with only the recovery key are not in `home`: anybody can name you there and ask for a deposit); `paid` = `policy::paid(&state, &vaults)`; `offline` = free deposit + what backs own notes + notes held; `clip` from the screen; `waiting_since_ms` = the chain's time when this very action was put aside.
 
 `confirm` refuses a draft with `wait` or `block`. For `wait` the wallet keeps `{ action, since_ms }` unsigned in `State` and prepares it again after `until_ms`; the check then finds it has waited. Fees and coins are worked out new. Merging two copies of the state must not bring a stopped one back.
 
