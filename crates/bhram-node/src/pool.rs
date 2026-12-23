@@ -67,8 +67,14 @@ impl Pool {
         }
         let raw = Arc::new(tx.to_bytes());
         let size = u64::try_from(raw.len()).unwrap_or(u64::MAX).max(1);
-        // Proof of cheating is free and goes first.
-        let rate = if tx.kind() == TxKind::Evidence {
+        // Proof of cheating or of a fault is free and goes first. Of a
+        // module's transactions the ledger lets nothing else be free.
+        let proves = match tx.kind() {
+            TxKind::Evidence => true,
+            TxKind::Module(_) => tx.fee.is_zero(),
+            _ => false,
+        };
+        let rate = if proves {
             u64::MAX
         } else {
             tx.fee.micro().saturating_mul(1000).checked_div(size).unwrap_or(0)
@@ -172,6 +178,16 @@ mod tests {
         p.remove(&tx(2, 30).hash());
         assert_eq!(fees(&p), [20, 10]);
         assert_eq!(p.add(tx(2, 5), false), Ok(Added::New), "its note is free again");
+    }
+
+    #[test]
+    fn a_dispute_goes_before_every_payment() {
+        let mut p = Pool::default();
+        p.add(tx(1, 1_000_000), false).unwrap();
+        let about = Payload::Module { kind: bhram_private::DISPUTE, body: vec![0; 212] };
+        let t = Tx::new(GenesisHash::ZERO, about, vec![], vec![], Amount::ZERO, 0);
+        assert_eq!(p.add(t.clone(), false), Ok(Added::New));
+        assert_eq!(p.candidates(1 << 20)[0].hash(), t.hash());
     }
 
     #[test]

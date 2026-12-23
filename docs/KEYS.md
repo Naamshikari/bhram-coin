@@ -77,23 +77,24 @@ Claims: `CanaryClaim` (kind 13) carries the canary, a claimant and the canary's 
 - Ed25519 canary **and** an ML-DSA-87 canary opened: lock from the next block.
 
 ### Trigger B: validators
-`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; at least 2/3 of the bonded weight, and `at_ms` at least 24 hours after the block that reaches the quorum. Votes count within one epoch; then they lapse. The lock cannot be undone on chain; only a new release ends it.
+`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; more than 2/3 of the bonded weight (of all bonds, not of the day's drawn seats), and `at_ms` at least 24 hours and at most 30 days after the vote. Votes count within one epoch; then they lapse. `at_ms` 0 takes the own vote of this epoch back, once, and only while the lock is not decided. A validator votes with `bhram validator lock-vote` (and `lock-withdraw`) or on the validator page of the app. **In a network's first epoch nobody can vote:** weights are settled at the first epoch boundary, so until then every weight is 0. Trigger A needs no weight and works from block 1. The same vote can bring a set lock forward, never put it off. The lock cannot be undone on chain; only a new release ends it.
 
 The ledger names a time rather than a height, because heights do not measure time (60-second heartbeats).
 
 **Trigger B is worthless if validator signatures are already forgeable**: then votes, commits and the lock itself can be forged. It is for the window in which a break is announced but not yet in hand.
 
 ### What the lock does
-- Accepted: `Recover` (waiting ones take effect at once, new ones without a wait, `CancelRecovery` refused), `BackupTransfer` (kind 15: plain notes of one wallet spent with its backup key, only under the lock), `CanaryClaim`, and module transactions that do not rest on normal signatures.
+- Accepted: `Recover` (waiting ones take effect at once, new ones without a wait, `CancelRecovery` refused), `BackupTransfer` (kind 15: plain notes of one wallet, and of wallets recovered to it, spent with its backup key, only under the lock), `CanaryClaim`, and module transactions that do not rest on normal signatures.
 - Refused: every spend, bond, stake or vote that rests on normal wallet signatures; `Evidence` (it could be forged to frame validators); offline settlements.
 - It never freezes, moves, creates or assigns coins, and it cannot name a wallet: it only changes which signatures count.
 
 ### Open points, answered
 - **Validators' own keys**: consensus keeps its keys, because there is nothing else to vote with. If those are broken too, the chain cannot protect itself. The way out is a release that names a height and switches votes to the validators' backup keys, whose hashes are already in every validator id. Expected cost: 29,792 bytes per vote, so far fewer blocks.
 - **Private notes**: they are authorised by STARK proofs over hashes, not by Ed25519 or ML-DSA, so spends inside the pool go on. Shielding from public notes needs normal signatures and stops. Unshielding to public addresses goes on; those notes are then spendable by their owners' backup keys. Confirmed by the private worker: pool transfer (33) and unshield (34) have no inputs and no signers, and rest only on knowledge of the spend key inside the STARK (BLAKE3); shield (32) stops. "Rests only on the proof" also means that a mistake in the circuit or the proof library is not covered by the lock. The circuit has had no outside review; the turnstile bounds such damage to the pool's balance.
-- **Offline notes**: hops are signed with wallet keys, which can be forged after the break, so settlement of a hop is refused from the lock on. The bond stays with its issuer's wallet and leaves it only by the issuer's backup key. Receivers of unsettled offline cash lose it unless they settle before the lock; trigger B gives them at least 24 hours, trigger A no notice. The offline worker writes this into its rules.
+- **Offline notes**: hops are signed with wallet keys, which can be forged after the break, so settlement of a hop is refused from the lock on. The value and the bond stay in the issuer's offline account until the release that ends the lock; the backup key does not take them out (docs/OFFLINE.md). Receivers of unsettled offline cash lose it unless they settle before the lock; trigger B gives them at least 24 hours, trigger A no notice. The node tells of the first vote or opened canary (`lock_notice` in `/v1/status`, the log and `bhram status`), and the app then opens its window, claims everything it holds and asks its owner to go online.
 - **Wallets that return years later**: their notes stay where they are. `Recover` or `BackupTransfer` with the backup key works at any time; there is no deadline.
 
 ### Not covered
+- **Locked notes** (timelock, hashlock, multi_key, allowance), bonds and stakes have no backup path: they stay where they are until a new release gives them one. Nothing is lost, but it cannot be moved under the lock.
 - The lock rests on the backup keys. If SLH-DSA (SHA-2) breaks as well, nothing on chain is left that is safe.
 - The emergency switch of a new release is outside this document.

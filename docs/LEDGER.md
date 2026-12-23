@@ -26,6 +26,13 @@ breaks this is refused whole.
   together weigh at least as much as all newcomers together, who bond at
   least 100 from the first day. After a rise, small bonds keep their seat
   for a week.
+- **If nobody tops up after a rise**: blocks, votes, fees and everybody's
+  payments go on. After the week only the seven largest of the small bonds
+  sit, and nothing new is minted until bonds are topped up: n topped-up
+  bonds open n/7 again. **Seven small bonds also protect less: one stranger
+  with a bond of more than twice the other six together would then decide
+  alone.** `Ledger::bond_outlook` tells every validator the coming minimum,
+  what it lacks and about when, long before.
 - **Fees**: 50 % burned, 10 % insurance, 40 % to the validators that signed.
 - **Pay is per validator, not per coin bonded**, as decided. Splitting one
   bond over many validators therefore earns more.
@@ -102,6 +109,29 @@ pay from the bucket; proof work and free evidence are limited per block. A
 proof may stand beside the signers, outside the transaction id, only for kinds
 whose module asks for one (`takes_proof`).
 Modules, versions and settings are part of the genesis hash.
+
+`Cx::send_to` pays from one module's bucket into another's, which records the
+money (`receive`) or refuses; refused, nothing has changed. A module takes
+nothing unless it says so, and a module still at work cannot be paid. Module
+work that ends in a refusal pays no fee, so a proposer stops trying such
+transactions once it has wasted one block's worth of proof work on them.
+
+## Emergency lock
+
+`emergency.rs`; why and what for: docs/KEYS.md. It comes when somebody opens
+an Ed25519 and an ML-DSA-87 canary (next block), or when more than two thirds
+of all bonded weight name the same time, one to 30 days ahead, within one
+epoch. From then on only `Recover`, `BackupTransfer`, `CanaryClaim`, the
+leader chain messages and module transactions that name themselves safe
+(`survives_lock`, default no; needs no inputs and no signers) are accepted.
+Waiting recoveries hold at once. No transaction ends the lock.
+
+- The first to open each of the 16 canaries gets a quarter of the insurance pool.
+- `LockProof` shows a wallet with only a header when it locks, or that it does not.
+- **Blocks are still signed with the validators' normal keys.** Who can forge
+  those can still forge blocks. The lock protects notes against spending with
+  forged wallet keys in a chain whose validators are honest, not the chain itself.
+- Locked notes, bonds, stakes, zones and offline cash do not move under the lock.
 
 ## Zones
 

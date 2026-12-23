@@ -6,7 +6,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode}
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use lru::LruCache;
 use serde::Deserialize;
 use std::future::Future;
@@ -73,8 +73,15 @@ impl Options {
     }
 }
 
+/// Callers waiting for the next event at the same time, and how long.
+/// As many as one transaction can carry.
+const MAX_SIGNERS: usize = 16;
+const MAX_WAITING: usize = 16;
+const MAX_WAIT_SECS: u64 = 20;
+
 struct Ctx {
     api: Arc<dyn Api>,
+    waiting: Arc<Semaphore>,
     opts: Options,
     slots: Arc<Semaphore>,
     buckets: Mutex<LruCache<IpAddr, (f64, Instant)>>,
@@ -108,6 +115,9 @@ impl From<ApiError> for Failure {
             ),
         }
     }
+}
+fn no_path() -> Failure {
+    Failure(StatusCode::NOT_FOUND, "NOT_FOUND", "no such path".into())
 }
 fn bad(m: impl Into<String>) -> Failure {
     Failure(StatusCode::BAD_REQUEST, "BAD_REQUEST", m.into())
@@ -274,6 +284,52 @@ async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
 }
+async fn contracts_of(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<Contracts> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.contracts_of(&addr, after, limit)).await.map(Json)
+}
+async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<AssetNotes> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.asset_notes(&addr, after, limit)).await.map(Json)
+}
+async fn preview(
+    State(c): Shared,
+    Extension(who): Extension<Caller>,
+    b: Result<Json<TryRun>, JsonRejection>,
+) -> Result<Json<Tried>, Response> {
+    let refuse = |f: Failure| f.into_response();
+    let b = body(b).map_err(refuse)?;
+    let raw = unhex(&b.raw, MAX_TX_BYTES)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| refuse(bad("raw must be one transaction as hex")))?;
+    if b.signers.len() > MAX_SIGNERS {
+        return Err(refuse(bad("too many signers")));
+    }
+    // One call can ask for as much work as many: that is what counts. The
+    // request itself was counted already.
+    let copy = raw.clone();
+    let work = call(&c, move |a| a.preview_work(&copy)).await.map_err(refuse)?;
+    if let Some(wait) = who.0.and_then(|ip| c.over_limit(ip, f64::from(work.saturating_sub(1)))) {
+        return Err(slow_down(wait));
+    }
+    call(&c, move |a| a.preview(raw, b.signers)).await.map(Json).map_err(refuse)
+}
+async fn private_feed(State(c): Shared, q: PageQuery) -> Reply<PrivateFeed> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = match q.after {
+        None => 0,
+        Some(n) => n.parse().map_err(|_| bad("after must be a whole number"))?,
+    };
+    call(&c, move |a| a.private_feed(after, limit)).await.map(Json)
+}
+async fn recovery(State(c): Shared, Path(addr): Path<String>) -> Reply<Recovery> {
+    call(&c, move |a| a.recovery(&addr)).await.map(Json)
+}
 async fn submit(
     State(c): Shared,
     b: Result<Json<SubmitTx>, JsonRejection>,
@@ -286,6 +342,38 @@ async fn submit(
 async fn fee(State(c): Shared, b: Result<Json<FeeRequest>, JsonRejection>) -> Reply<Fee> {
     let b = body(b)?;
     call(&c, move |a| a.fee(b.bytes)).await.map(Json)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listen {
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    wait: u64,
+}
+/// Which payments started here is nobody else's business, so a public
+/// node has no such path at all.
+async fn events(State(c): Shared, q: Result<Query<Listen>, QueryRejection>) -> Reply<Events> {
+    if c.opts.access == Access::Public {
+        return Err(no_path());
+    }
+    let q = q.map_err(|_| bad("after and wait must be whole numbers"))?.0;
+    if q.wait > MAX_WAIT_SECS {
+        return Err(bad(format!("wait must be 0 to {MAX_WAIT_SECS} seconds")));
+    }
+    let now = call(&c, move |a| a.events(q.after)).await?;
+    if q.wait == 0 || now.gap || !now.events.is_empty() {
+        return Ok(Json(now));
+    }
+    let Ok(_place) = c.waiting.try_acquire() else {
+        return Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "too many programs wait for events already".into(),
+        ));
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(q.wait), c.api.event_after(q.after)).await;
+    call(&c, move |a| a.events(q.after)).await.map(Json)
 }
 async fn peers(State(c): Shared) -> Reply<Peers> {
     let mut p = call(&c, |a| a.peers()).await?;
@@ -342,7 +430,23 @@ fn local_origin(origin: &str) -> bool {
         .is_some_and(|h| local_host(&HeaderMap::from_iter([(header::HOST, h)])))
 }
 
-async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
+/// Whose allowance a request uses; nobody's on a local node.
+#[derive(Clone, Copy)]
+struct Caller(Option<IpAddr>);
+
+fn slow_down(wait: u64) -> Response {
+    let mut r = Failure(
+        StatusCode::TOO_MANY_REQUESTS,
+        "SLOW_DOWN",
+        format!("too many requests; try again in {wait} s"),
+    )
+    .into_response();
+    r.headers_mut().insert(header::RETRY_AFTER, wait.into());
+    r
+}
+
+async fn guard(State(c): Shared, mut req: Request<Body>, next: Next) -> Response {
+    req.extensions_mut().insert(Caller(None));
     if c.opts.access == Access::Local {
         if !local_host(req.headers()) {
             return Failure(
@@ -352,17 +456,11 @@ async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
             )
             .into_response();
         }
-    } else if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        if let Some(wait) = c.over_limit(from.ip()) {
-            let mut r = Failure(
-                StatusCode::TOO_MANY_REQUESTS,
-                "SLOW_DOWN",
-                format!("too many requests; try again in {wait} s"),
-            )
-            .into_response();
-            r.headers_mut().insert(header::RETRY_AFTER, wait.into());
-            return r;
+    } else if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>().copied() {
+        if let Some(wait) = c.over_limit(from.ip(), 1.0) {
+            return slow_down(wait);
         }
+        req.extensions_mut().insert(Caller(Some(from.ip())));
     }
     // Browsers name the site that sends; programs name none.
     let stranger = req.headers().get(header::ORIGIN).is_some_and(|o| !c.opts.named(o));
@@ -384,8 +482,10 @@ async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
     r
 }
 impl Ctx {
-    /// Seconds to wait, if this address asked too often.
-    fn over_limit(&self, ip: IpAddr) -> Option<u64> {
+    /// Take `n` requests off this address's allowance. Seconds to wait, if
+    /// it asked too often. More than fits at once needs a full allowance
+    /// and leaves a debt.
+    fn over_limit(&self, ip: IpAddr, n: f64) -> Option<u64> {
         // One home or server usually holds a whole IPv6 /64.
         let key = match ip {
             IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
@@ -397,10 +497,11 @@ impl Ctx {
         let (level, at) = b.get_or_insert_mut(key, || (l.burst, now));
         *level = (*level + now.duration_since(*at).as_secs_f64() * l.per_sec).min(l.burst);
         *at = now;
-        if *level < 1.0 {
-            return Some(((1.0 - *level) / l.per_sec).ceil().max(1.0) as u64);
+        let needed = n.min((l.burst - 1.0).max(1.0));
+        if *level < needed {
+            return Some(((needed - *level) / l.per_sec).ceil().max(1.0) as u64);
         }
-        *level -= 1.0;
+        *level -= n;
         None
     }
 }
@@ -434,13 +535,14 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         }));
     let ctx = Arc::new(Ctx {
         api,
+        waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         slots: Arc::new(Semaphore::new(opts.limits.concurrent.max(1))),
         buckets: Mutex::new(LruCache::new(
             NonZeroUsize::new(10_000).unwrap_or(NonZeroUsize::MIN),
         )),
         opts,
     });
-    let missing = || async { Failure(StatusCode::NOT_FOUND, "NOT_FOUND", "no such path".into()) };
+    let missing = || async { no_path() };
     let wrong = || async {
         Failure(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -462,10 +564,16 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/module/{id}/record/{key}/proof", get(module_proof))
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))
+        .route("/v1/programs/address/{addr}/notes", get(asset_notes))
+        .route("/v1/programs/address/{addr}/contracts", get(contracts_of))
+        .route("/v1/programs/preview", post(preview))
+        .route("/v1/private/feed", get(private_feed))
+        .route("/v1/address/{addr}/recovery", get(recovery))
         .route("/v1/validators", get(validators))
         .route("/v1/supply", simple!(supply))
         .route("/v1/epoch", simple!(epoch))
         .route("/v1/peers", get(peers))
+        .route("/v1/events", get(events))
         .route("/v1/tx", post(submit))
         .route("/v1/fee", post(fee))
         .fallback(missing)

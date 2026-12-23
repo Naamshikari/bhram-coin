@@ -35,7 +35,8 @@ test("create, lock, open, words, backup, restore", async () => {
   assert.match(i.address, /^bhr1/);
   assert.equal(i.backed_up, false);
   await assert.rejects(w.create(PW), code("WALLET_EXISTS"));
-  assert.deepEqual(w.balance(), { available: "0", pending: "0", staked: "0", bonded: "0", unbonding: "0", locked: "0", reported: "0" });
+  assert.deepEqual(w.balance(), { available: "0", private: "0", pending: "0", staked: "0", bonded: "0", unbonding: "0", locked: "0",
+    recovered: "0", passed_on: "0", reported: "0" });
   await assert.rejects(w.reveal("wrong one"), code("WRONG_PASSWORD"));
   const words = await w.reveal(PW), l = words.split(" ");
   assert.equal(l.length, 24);
@@ -74,6 +75,22 @@ test("texts", async () => {
   const q = w.qr(t);
   assert.equal(q.dark.length, q.size ** 2);
   assert.match(q.dark, /^1111111/);
+});
+
+test("vaults and texts for a second device", async () => {
+  const w = await open(new Page()), me = (await w.create(PW)).address;
+  assert.deepEqual(w.vaults(), []);
+  const vault = "11".repeat(32);
+  await assert.rejects(w.prepare_vault({ act: "refuse", vault }), code("NOT_ALLOWED"));
+  await assert.rejects(w.prepare_vault({ act: "start", amount: "5000000", recovery: me }), code("NOT_ALLOWED"));
+  await assert.rejects(w.prepare_vault({ act: "ask", vault, amount: "1", more: 1 }), code("BAD_REQUEST"));
+  assert.throws(() => w.joint_text(vault), code("UNKNOWN_PAYMENT"));
+  for (const t of ["", "BHRAM-JOINT:", "BHRAM-JOINT:ABC", "x".repeat(600_000)]) await assert.rejects(w.joint_view(t), code("BAD_REQUEST"));
+  const text = "BHRAM-JOINT:" + "ABCDEFG2".repeat(300), parts = w.to_parts(text);
+  assert.ok(parts.length > 1 && parts.every((p) => w.qr(p).size > 20));
+  assert.deepEqual(w.from_parts(parts.slice(1)), { have: parts.length - 1, of: parts.length, text: null });
+  assert.equal(w.from_parts(parts.reverse()).text, text);
+  assert.throws(() => w.from_parts(["hello"]), code("BAD_REQUEST"));
 });
 
 test("nothing the page or a node can send breaks it", async () => {
@@ -117,4 +134,41 @@ test("a page that cannot save is told so, and calls in a row all finish", async 
   go();
   await assert.rejects(s, code("OFFLINE"));
   assert.throws(() => w.balance(), code("LOCKED"));
+});
+
+test("island: a till without internet, and who may be a keeper", async () => {
+  const p = new Page(), w = await open(p);
+  await w.create(PW);
+  assert.deepEqual(await w.island_sales(), []);
+  await assert.rejects(w.island_sell("5"), code("BAD_AMOUNT"));
+  const s = await w.island_sell("10000000");
+  assert.equal(s.state, "open");
+  assert.equal(s.send.length, 1);
+  assert.equal(await w.island_look(s.send[0]), "10000000");
+  await assert.rejects(w.island_pay(s.send[0]), code("NOT_ALLOWED"));
+  await assert.rejects(w.island_receive(new Uint8Array(9)), code("NOT_ALLOWED"));
+  await assert.rejects(w.island_round(s.id), code("NOT_ALLOWED"));
+  w.lock();
+  await w.open(PW);
+  assert.deepEqual((await w.island_sales()).map((x) => x.id), [s.id]);
+  // A page alone has no counter that a restore does not touch.
+  await assert.rejects(w.island_keeper_key(false), code("NOT_ALLOWED"));
+  assert.equal(await w.island_keeper(), null);
+
+  let count = 0;
+  const q = new Page();
+  q.mark = async () => count;
+  q.set_mark = async (n) => { count = n; return "done"; };
+  const k = await open(q);
+  await k.create(PW);
+  const key = await k.island_keeper_key(false);
+  assert.match(key, /^bhr1/);
+  assert.equal(await k.island_keeper_key(false), key);
+  const v = await k.island_keeper();
+  assert.deepEqual([v.key, v.island, v.office], [key, null, null]);
+  // The counter went on without this file: it is an older copy.
+  count = 1;
+  k.lock();
+  await k.open(PW);
+  await assert.rejects(k.island_keeper(), code("NOT_ALLOWED"));
 });

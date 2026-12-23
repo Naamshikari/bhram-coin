@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BHRAM Script playground</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'">
+<link rel="stylesheet" href="playground.css">
+</head>
+<body>
+<header>
+  <h1>BHRAM Script</h1>
+  <p>Write a contract, check it and run its tests. Everything stays in this page. BHRAM 2 is a test network; its coins have no value.</p>
+</header>
+<nav>
+  <label>Start from <select id="template"></select></label>
+  <button id="check">Check</button>
+  <button id="test">Run tests</button>
+  <button id="format">Format</button>
+</nav>
+<main>
+  <textarea id="source" aria-label="Contract source" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <pre id="result" role="status" aria-live="polite"></pre>
+</main>
+<script type="module" src="playground.js"></script>
+</body>
+</html>

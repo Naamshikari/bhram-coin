@@ -1,0 +1,96 @@
+language 1;
+
+// A coin flip for two. The first player hides a number, the second
+// guesses whether it is odd. The hidden number is random only if its
+// owner made it so; a guess against a careless player can be good, but
+// nobody can change their mind or run away with the money.
+contract Flip {
+  enum Phase { Waiting, Guessed }
+
+  terms { host: Key, hidden: Hash, stake: Amount<BHRAM>, join_by: Time }
+  state { phase: Phase, guest: Key, odd: Bool, show_by: Time }
+  holds { pot: Coin<BHRAM> }
+
+  invariant (phase == Phase.Waiting and value(pot) == stake) or (phase == Phase.Guessed and value(pot) == stake * 2);
+  // Found by `bhram-script prove`: a host guessing at their own game
+  // would make the promise of `show` false, and the money stay here.
+  invariant phase == Phase.Waiting or guest != host;
+
+  // `hidden` is sha3 of at least 17 bytes; the last one is odd or even.
+  create(host: Key, hidden: Hash, pot: Coin<BHRAM>)
+    needs value(pot) > 0.0 BHRAM
+  {
+    stake = value(pot);
+    join_by = now() + 1 days;
+    phase = Phase.Waiting;
+    guest = host;
+    odd = false;
+    show_by = now();
+    keep;
+  }
+
+  action guess(guest1: Key, odd1: Bool, money: Coin<BHRAM>)
+    needs phase == Phase.Waiting and before(join_by)
+    needs value(money) == stake
+    needs guest1 != host
+  {
+    put(pot, money);
+    phase = Phase.Guessed;
+    guest = guest1;
+    odd = odd1;
+    show_by = now() + 1 days;
+    keep;
+  }
+
+  action show(secret: Bytes<64>)
+    needs phase == Phase.Guessed and before(show_by)
+    needs len(secret) >= 17 and sha3(secret) == hidden
+    ensures paid(host) + paid(guest) == stake * 2
+  {
+    let was_odd = rem(secret[len(secret) - 1], 2) == 1;
+    if was_odd == odd { pay(pot, guest); } else { pay(pot, host); }
+    close;
+  }
+
+  // The host did not show in time: the guest wins.
+  action timeout()
+    needs phase == Phase.Guessed and after(show_by)
+    ensures paid(guest) == stake * 2
+  {
+    pay(pot, guest);
+    close;
+  }
+
+  action cancel()
+    needs phase == Phase.Waiting and signed(host)
+    ensures paid(host) == stake
+  {
+    pay(pot, host);
+    close;
+  }
+}
+
+test "the guest guesses right" {
+  let host1 = key("host");
+  let ana = key("ana");
+  create(host1, sha3("0123456789abcdef1"), 1.0 BHRAM);
+  fails call guess(ana, true, 0.5 BHRAM);
+  fails call guess(host1, true, 1.0 BHRAM): "guest1 != host";
+  call guess(ana, true, 1.0 BHRAM);
+  fails call guess(ana, true, 1.0 BHRAM);
+  fails call cancel() by host1;
+  fails call show("0123456789abcdef2");
+  call show("0123456789abcdef1");
+  expect paid(ana) == 2.0 BHRAM;
+  expect close;
+}
+
+test "a host who hides loses" {
+  create(key("host"), sha3("0123456789abcdef1"), 1.0 BHRAM);
+  call guess(key("ana"), false, 1.0 BHRAM);
+  fails call timeout();
+  wait 1 days;
+  fails call show("0123456789abcdef1");
+  call timeout();
+  expect paid(key("ana")) == 2.0 BHRAM;
+}

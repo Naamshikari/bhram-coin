@@ -1,0 +1,22 @@
+BHRAM FOR MAC (Intel and Apple processors, macOS 11 or later)
+
+1. Open the file ending in .dmg and drag BHRAM into Applications.
+
+2. The first time, macOS may say that Apple could not check BHRAM.
+   It appears because this copy is not registered with Apple. It says nothing
+   about what is inside. Check the file yourself first, in Terminal:
+
+     shasum -a 256 ~/Downloads/BHRAM*.dmg
+
+   Compare the result with the line in SHA256SUMS. Every letter and number
+   must be the same. If one is different, delete the file.
+
+   Then press "Done", open System Settings, "Privacy & Security", scroll down
+   to BHRAM and press "Open Anyway". On macOS 14 and earlier you can also
+   right-click BHRAM and choose "Open".
+
+3. Write down the 24 words BHRAM shows you. They are the wallet.
+
+REMOVING BHRAM
+  Move BHRAM to the Trash. Your wallet file stays in
+  ~/Library/Application Support/org.bhram.desktop

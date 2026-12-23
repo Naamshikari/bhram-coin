@@ -59,14 +59,11 @@ impl World {
             main.until_seated(w);
         }
         main.beat();
-        assert_eq!(
-            main.ledger
-                .validators_at(main.ledger.height() + 1)
-                .unwrap()
-                .members()
-                .len(),
-            n as usize
-        );
+        // Every witness has a seat, and the four starters keep theirs until
+        // a million is minted.
+        let set = main.ledger.validators_at(main.ledger.height() + 1).unwrap();
+        assert!(witnesses.iter().all(|w| set.get(&w.commit()).is_some()));
+        assert_eq!(set.members().len(), n as usize + 4);
         Self {
             main,
             rich,
@@ -86,12 +83,16 @@ impl World {
             .signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
     }
     fn open_tx(&self, who: &[Arc<KeyPair>], reserve: u64) -> Tx {
+        self.open_with(who, reserve, ZONE_CHAIN_NUMBERS)
+    }
+    /// With leader chains of this number.
+    fn open_with(&self, who: &[Arc<KeyPair>], reserve: u64, number: u32) -> Tx {
         let mut witnesses: Vec<_> = who.iter().map(|k| k.commit()).collect();
         witnesses.sort();
         let by_id = |id| who.iter().find(|k| k.commit() == id).unwrap();
         let chains = witnesses
             .iter()
-            .map(|w| *secret(by_id(*w), ZONE_CHAIN_NUMBERS, 1).public())
+            .map(|w| *secret(by_id(*w), number, 1).public())
             .collect();
         let o = Open {
             epoch_ms: EPOCH,
@@ -407,7 +408,9 @@ fn who_may_open_and_how_much_fits() {
     says(w.main.why(&unsigned), "every witness must sign");
     // Seven bonds of 1000 cover 2333.
     let z = w.open(0..7, 900_000_000);
-    says(w.main.why(&w.open_tx(&ws[1..8], 1_000_000)), "another zone");
+    says(w.main.why(&w.open_tx(&ws[1..8], 1_000_000)), "used before");
+    let second = w.open_with(&ws[1..8], 1_000_000, ZONE_CHAIN_NUMBERS + 1_000);
+    says(w.main.why(&second), "another zone");
     // One leaves: six are left, nothing more goes in.
     let p = Payload::Unbond {
         validator: ws[0].commit(),

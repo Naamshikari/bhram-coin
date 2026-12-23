@@ -42,6 +42,8 @@ pub struct Plan {
     /// Validators that bond while the network runs and join the set at
     /// the next epoch.
     pub joiners: usize,
+    /// Everybody drops old commits.
+    pub prunes: bool,
     /// Fixed events for scenario tests: turn an instance off or on, stop
     /// or start the flow of transactions.
     pub script: Vec<(u64, Step)>,
@@ -89,6 +91,7 @@ impl Plan {
             blocks_after: 3,
             bytes: r.chance(10),
             joiners,
+            prunes: true,
             script: vec![],
         }
     }
@@ -111,6 +114,7 @@ impl Plan {
             blocks_after: 1,
             bytes: true,
             joiners: 0,
+            prunes: false,
             script: vec![],
         }
     }
@@ -315,6 +319,7 @@ impl<'a> World<'a> {
             };
             for _ in 0..copies {
                 let disk = Disk::default();
+                disk.0.borrow_mut().prunes = plan.prunes && !cheat;
                 nodes.push(Instance {
                     signer: key.is_some().then(|| fix.signers[i].clone()),
                     key: key.clone(),
@@ -838,6 +843,7 @@ impl<'a> World<'a> {
                 self.nodes[i].engine = None;
                 return Ok(());
             }
+            Err(Fatal::TwoFinalBlocks { height }) => return Err(Failure::TwoBlocks { height }),
             Err(e) => {
                 return Err(Failure::Stopped {
                     node: i,
@@ -1073,8 +1079,8 @@ impl<'a> World<'a> {
         // A block that breaks the rules, or a time far off.
         let known = self.nodes[i].disk.0.borrow().blocks.last().cloned();
         let before = self.nodes[i].disk.0.borrow().blocks.len().checked_sub(2);
-        let parent = before.map(|k| self.nodes[i].disk.0.borrow().blocks[k].1.clone());
-        if let Some((b, c)) = known {
+        let parent = before.and_then(|k| self.nodes[i].disk.0.borrow().blocks[k].1.clone());
+        if let Some((b, Some(c))) = known {
             let mut bad = (*b).clone();
             match self.r.below(3) {
                 0 => bad.header.state_root = Hash32([1; 32]),
@@ -1103,7 +1109,7 @@ impl<'a> World<'a> {
             cert.height = bad.header.height;
             lies.push(Msg::Blocks {
                 tip: u64::MAX,
-                blocks: vec![(Arc::new(bad), cert)],
+                blocks: vec![(Arc::new(bad), Some(cert))],
             });
         }
         // What cannot be written as bytes cannot be sent.

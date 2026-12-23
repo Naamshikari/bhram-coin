@@ -43,8 +43,11 @@ fn unhex(v: &Value) -> Vec<u8> {
 fn digest(v: &Value) -> [u8; 32] {
     unhex(v).try_into().unwrap()
 }
+fn index_of(name: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(dir().join(name)).unwrap()).unwrap()
+}
 fn index() -> Value {
-    serde_json::from_slice(&std::fs::read(dir().join("vectors.json")).unwrap()).unwrap()
+    index_of("vectors.json")
 }
 
 fn show(s: &Statement) -> Value {
@@ -68,7 +71,23 @@ fn read(v: &Value) -> Statement {
         context: digest(&v["context"]),
     }
 }
+/// The answer of both verifiers, reason included.
 fn answer(s: &Statement, p: &[u8]) -> &'static str {
+    let first = first_answer(s, p);
+    let same = bhram_verify2::Statement {
+        root: s.root,
+        tree: s.tree,
+        nullifiers: s.nullifiers,
+        commitments: s.commitments,
+        value_in: s.value_in,
+        value_out: s.value_out,
+        context: s.context,
+    };
+    let second = bhram_verify2::verify(&same, p).map_or_else(|r| r.name(), |()| "ACCEPT");
+    assert_eq!(first, second, "the two verifiers disagree");
+    first
+}
+fn first_answer(s: &Statement, p: &[u8]) -> &'static str {
     match proof::explain(s, &Proof(p.to_vec())) {
         Ok(()) => "ACCEPT",
         Err(Reason::Size) => "SIZE",
@@ -105,9 +124,9 @@ fn apply(old: &[u8], c: &Value) -> Vec<u8> {
     out
 }
 
-#[test]
-fn every_vector_gets_its_reason() {
-    let index = index();
+/// Checks every `step`th change in the file; the reasons seen.
+fn check_file(name: &str, step: usize) -> std::collections::BTreeSet<String> {
+    let index = index_of(name);
     let file = |v: &Value| std::fs::read(dir().join(v.as_str().unwrap())).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     let mut check = |what: &Value, s: &Statement, p: &[u8], expect: &Value| {
@@ -124,13 +143,53 @@ fn every_vector_gets_its_reason() {
     }
     let first = &index["proofs"][0];
     let (s, base) = (read(&first["statement"]), file(&first["file"]));
-    for v in index["changes"].as_array().unwrap() {
+    for v in index["changes"].as_array().unwrap().iter().step_by(step) {
         let s = v.get("statement").map_or(s.clone(), read);
         let p = v.get("change").map_or(base.clone(), |c| apply(&base, c));
         check(&v["name"], &s, &p, &v["expect"]);
     }
+    seen
+}
+
+#[test]
+fn every_vector_gets_its_reason() {
+    let seen = check_file("vectors.json", 1);
     // All but the two that nobody knows how to cause.
     assert_eq!(seen.len(), 11, "{seen:?}");
+}
+
+/// The files made by the author of the second verifier: proofs with one
+/// place damaged at random, and proofs with two faults, where the answer
+/// shows which rule comes first.
+#[test]
+fn both_verifiers_on_the_second_ones_vectors() {
+    check_file("verify2-questions.json", 1);
+    check_file("verify2-damage.json", 1);
+}
+
+#[test]
+#[ignore = "prints what one check costs"]
+fn time_of_each_verifier() {
+    let index = index();
+    let first = &index["proofs"][0];
+    let s = read(&first["statement"]);
+    let p = std::fs::read(dir().join(first["file"].as_str().unwrap())).unwrap();
+    let least = |f: &dyn Fn()| {
+        let mut times: Vec<_> = (0..200)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed()
+            })
+            .collect();
+        times.sort();
+        (times[0], times[100])
+    };
+    let one = least(&|| assert_eq!(first_answer(&s, &p), "ACCEPT"));
+    let both = least(&|| {
+        bhram_private::second::verify(&s, &Proof(p.clone())).unwrap();
+    });
+    println!("(least, median) first {one:?}, both {both:?}");
 }
 
 /// The transaction vector: bytes on the wire to statement.

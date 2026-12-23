@@ -54,7 +54,7 @@ impl Wallet<'_> {
     }
 
     /// Unlocked coins worth at least `need`, largest first.
-    fn coins(&self, need: u64) -> Res<(Vec<TxIn>, u64)> {
+    pub fn coins(&self, need: u64) -> Res<(Vec<TxIn>, u64)> {
         let mut all = Vec::new();
         let mut after = String::new();
         loop {
@@ -94,6 +94,20 @@ impl Wallet<'_> {
 
     /// Build, sign, send, and wait until the chain has decided.
     pub fn send(&self, payload: Payload, freed: u64, also: Option<&KeyPair>) -> Res<Submitted> {
+        let tx = self.build(payload, freed, also, None)?;
+        submit_and_wait(self.client, &tx.to_bytes(), Duration::from_secs(120))
+    }
+    /// A signed ordinary payment, not sent yet.
+    pub fn payment(&self, to: OwnerCommit, amount: Amount) -> Res<Tx> {
+        self.build(Payload::Transfer, 0, None, Some((to, amount)))
+    }
+    fn build(
+        &self,
+        payload: Payload,
+        freed: u64,
+        also: Option<&KeyPair>,
+        pay: Option<(OwnerCommit, Amount)>,
+    ) -> Res<Tx> {
         let status: bhram_rpc::Status =
             self.client.get("/v1/status").map_err(|e| e.to_string())?;
         let genesis = GenesisHash::from_str(&status.genesis).map_err(|e| e.to_string())?;
@@ -101,6 +115,7 @@ impl Wallet<'_> {
             .absorbs()
             .micro()
             .checked_add(MIN_FEE_MICRO)
+            .and_then(|n| n.checked_add(pay.map_or(0, |(_, a)| a.micro())))
             .ok_or("amount too large")?;
         let (inputs, total) = if freed >= need {
             (vec![], 0)
@@ -109,15 +124,21 @@ impl Wallet<'_> {
         };
         let change = total.saturating_add(freed).saturating_sub(need);
         let amount = |m| Amount::from_micro(m).map_err(|e| e.to_string());
-        let outputs = if change > 0 {
-            vec![TxOut {
+        let mut outputs: Vec<TxOut> = pay
+            .map(|(owner, value)| TxOut {
+                value,
+                owner,
+                lock: None,
+            })
+            .into_iter()
+            .collect();
+        if change > 0 {
+            outputs.push(TxOut {
                 value: amount(change)?,
                 owner: self.owner.commit(),
                 lock: None,
-            }]
-        } else {
-            vec![]
-        };
+            });
+        }
         let mut tx = Tx::new(
             genesis,
             payload,
@@ -129,8 +150,21 @@ impl Wallet<'_> {
         for k in [Some(self.owner), also].into_iter().flatten() {
             tx.sign(k).map_err(|e| e.to_string())?;
         }
-        submit_and_wait(self.client, &tx.to_bytes(), Duration::from_secs(120))
+        Ok(tx)
     }
+}
+
+/// A vote for the emergency lock, or taking it back. It moves no coins
+/// and costs nothing.
+pub fn lock_vote(client: &Client, key: &KeyPair, at_ms: u64) -> Res<Submitted> {
+    let status: bhram_rpc::Status = client.get("/v1/status").map_err(|e| e.to_string())?;
+    let genesis = GenesisHash::from_str(&status.genesis).map_err(|e| e.to_string())?;
+    let vote = Payload::EmergencyVote { validator: key.commit(), at_ms };
+    // Longer than the epoch it counts in helps nobody.
+    let until = status.height.saturating_add(VALID_BLOCKS);
+    let mut tx = Tx::new(genesis, vote, vec![], vec![], Amount::ZERO, until);
+    tx.sign(key).map_err(|e| e.to_string())?;
+    submit_and_wait(client, &tx.to_bytes(), Duration::from_secs(60))
 }
 
 pub fn submit_and_wait(client: &Client, raw: &[u8], max: Duration) -> Res<Submitted> {

@@ -18,15 +18,20 @@ use crate::body::{self, Body, Compact, Moves};
 use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::Digest;
-use crate::proof;
+use crate::second::{self, Accepted};
 use crate::tree::{empty, Frontier};
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::SUPPLY_CAP_MICRO;
-use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Reader, Tx};
+use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Reader, Tx, TxHash};
 
 /// How many past roots are accepted: one per block that changed the
 /// pool, so at least an hour and a half at full speed.
 pub const ROOT_WINDOW: u32 = 4096;
+
+/// The pool's rules, both verifiers included. Raise it with every change
+/// of behaviour. A stop holds for the version that caused it: the corrected
+/// program has a higher one, and its pool runs again.
+pub const VERSION: u16 = 2;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
@@ -88,6 +93,77 @@ impl Decode for Meta {
             feed: r.array()?,
         })
     }
+}
+
+/// Written once, when the two verifiers disagreed about a proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stop {
+    /// [`VERSION`] then.
+    pub version: u16,
+    pub height: u64,
+    /// The transaction with the disputed proof.
+    pub dispute: TxHash,
+    pub accepted: Accepted,
+}
+impl Encode for Stop {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.version.encode(o);
+        self.height.encode(o);
+        o.extend_from_slice(&self.dispute.0);
+        o.push(self.accepted as u8);
+    }
+}
+impl Decode for Stop {
+    const MAX_BYTES: usize = 2 + 8 + 32 + 1;
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            version: r.u16()?,
+            height: r.u64()?,
+            dispute: TxHash(r.array()?),
+            accepted: match r.u8()? {
+                1 => Accepted::First,
+                2 => Accepted::Second,
+                _ => return Err(CoreError::Invalid("verifier")),
+            },
+        })
+    }
+}
+/// Where the ledger keeps the [`Stop`]; no record while the pool runs.
+pub fn stop_key() -> Hash32 {
+    Hash32(tagged_hash("pool-stopped", &[]))
+}
+/// The stop in force, if any.
+pub fn stopped(store: &impl Store) -> Result<Option<Stop>, PoolError> {
+    let stop = store
+        .get(&stop_key())
+        .map(|b| Stop::from_bytes(b).map_err(|_| PoolError::State))
+        .transpose()?;
+    Ok(stop.filter(|s| s.version == VERSION))
+}
+/// Refuses while the pool is stopped.
+pub(crate) fn running(store: &impl Store) -> Result<(), PoolError> {
+    match stopped(store)? {
+        None => Ok(()),
+        Some(_) => Err(PoolError::Stopped),
+    }
+}
+/// Nothing goes in or out by proof any more. The rest of the ledger, the
+/// tree and the balance stay as they are, and so do [`deposit_public`]
+/// and [`on_block`], which rest on no proof.
+#[cfg_attr(not(feature = "ledger"), allow(dead_code))]
+pub(crate) fn stop(
+    store: &mut impl Store,
+    height: u64,
+    dispute: TxHash,
+    accepted: Accepted,
+) -> Result<(), PoolError> {
+    let stop = Stop {
+        version: VERSION,
+        height,
+        dispute,
+        accepted,
+    };
+    store.put(stop_key(), stop.to_bytes())
 }
 
 /// Where the ledger keeps the pool's [`Meta`] record. A wallet asks for
@@ -156,6 +232,7 @@ pub struct Verified {
 /// Everything about a transaction that can be refused without looking at
 /// the proof.
 pub fn check<'a>(store: &impl Store, tx: &'a Tx) -> Result<Checked<'a>, PoolError> {
+    running(store)?;
     let (body, moves) = body::parse(tx)?;
     if !knows_root(store, body.tree, &body.root) {
         return Err(PoolError::UnknownRoot);
@@ -171,10 +248,10 @@ impl Checked<'_> {
     pub fn moves(&self) -> Moves {
         self.moves
     }
-    /// The expensive part.
+    /// The expensive part: both verifiers.
     pub fn verify(self) -> Result<Verified, PoolError> {
         let statement = body::statement(self.tx, &self.body, &self.moves);
-        proof::verify(&statement, &body::proof(self.tx)?)?;
+        second::verify(&statement, &body::proof(self.tx)?)?;
         Ok(Verified {
             payment: Compact::of(&self.body),
             moves: self.moves,

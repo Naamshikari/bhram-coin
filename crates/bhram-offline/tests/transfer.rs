@@ -367,7 +367,7 @@ fn the_copy_check_is_tied_to_the_session_on_every_carrier() {
                 &s.ask(&note.id),
                 &s.giver,
                 &s.givers_phone,
-                &[pocket.clone()],
+                std::slice::from_ref(&pocket),
             )
         };
         assert_eq!(see(&sb), nearby::Nearby::SecondPhone);

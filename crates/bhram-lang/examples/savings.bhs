@@ -1,0 +1,281 @@
+language 1;
+
+// The app's vault: savings for one person with two keys, the owner's in
+// daily use and a recovery key kept somewhere else. No single key can
+// empty it at once, whoever holds it.
+//
+// Money leaves in three ways only:
+// * The owner sends everything to the fixed recovery address, at once.
+// * One key asks, a wait passes, and the other key said nothing. The
+//   owner waits 24 hours, the recovery key 7 days, or 30 in a dispute.
+//   The recovery key can only ask for the recovery address.
+// * Both keys together ask. That waits 24 hours too, and the recovery
+//   key alone cannot stop it.
+//
+// Saying no moves nothing. It puts the vault in dispute: from then on the
+// owner alone cannot ask any more, so nobody has to stay awake against a
+// machine that asks again and again. Both keys together end a dispute.
+//
+// What it cannot do: help against somebody who has both keys, or tell a
+// thief with one key from an owner who has only the other one left. There
+// neither gets the money as long as each says no in time. A wait protects
+// only those who look within it; once it is over, `finish` and a no both
+// work, and whichever is in a block first counts.
+//
+// The owner signs at creation. Otherwise anybody could start a vault in
+// the owner's name with a recovery address of their own, and wait for a
+// deposit. The recovery address does not sign: its checksum catches a
+// mistyped one, but nothing shows that somebody still holds its key.
+contract Savings {
+  const OWNER_WAIT: Int = 24 hours;
+  const RECOVERY_WAIT: Int = 7 days;
+  const DISPUTE_WAIT: Int = 30 days;
+
+  // Who has asked for money, or nobody, or the keys disagree.
+  enum Stage { Quiet, Owner, Recovery, Both, Dispute }
+
+  terms { owner: Key, recovery: Key }
+  // `sum` counts for the owner's request; the other two are for all.
+  state { stage: Stage, sum: Amount<BHRAM>, target: Key, ready: Time }
+  holds { money: Coin<BHRAM> }
+
+  invariant stage != Stage.Owner or sum <= value(money);
+  invariant stage != Stage.Recovery or target == recovery;
+
+  create(owner: Key, recovery: Key, money: Coin<BHRAM>)
+    needs owner != recovery
+    needs signed(owner)
+  {
+    stage = Stage.Quiet;
+    sum = 0.0 BHRAM;
+    target = recovery;
+    ready = now();
+    keep;
+  }
+
+  action deposit(more: Coin<BHRAM>)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+  {
+    put(money, more);
+    keep;
+  }
+
+  // One request at a time. It says openly how much goes where.
+  action ask(n: Amount<BHRAM>, to: Key)
+    needs signed(owner)
+    needs stage == Stage.Quiet
+    needs n > 0.0 BHRAM and n <= value(money)
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Owner;
+    sum = n;
+    target = to;
+    ready = now() + OWNER_WAIT;
+    keep;
+  }
+
+  action take_request_back()
+    needs signed(owner)
+    needs stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Quiet;
+    keep;
+  }
+
+  // The recovery key's no. The money stays.
+  action refuse()
+    needs signed(recovery)
+    needs stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Dispute;
+    keep;
+  }
+
+  // For a lost owner key: everything to the recovery address.
+  action fetch()
+    needs signed(recovery)
+    needs stage == Stage.Quiet or stage == Stage.Dispute
+    ensures value(money) == old(value(money))
+  {
+    if stage == Stage.Dispute {
+      ready = now() + DISPUTE_WAIT;
+    } else {
+      ready = now() + RECOVERY_WAIT;
+    }
+    stage = Stage.Recovery;
+    target = recovery;
+    keep;
+  }
+
+  // The owner's no. The money stays.
+  action refuse_fetch()
+    needs signed(owner)
+    needs stage == Stage.Recovery
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Dispute;
+    keep;
+  }
+
+  // With both keys everything can go to a new address, at any stage. It
+  // is the way out when one of the keys is stolen but both are at hand.
+  action agree(to: Key)
+    needs signed(owner) and signed(recovery)
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Both;
+    target = to;
+    ready = now() + OWNER_WAIT;
+    keep;
+  }
+
+  // Anyone may finish a request whose wait is over.
+  action finish()
+    needs stage == Stage.Owner and after(ready)
+    ensures paid(target) == sum
+    ensures value(money) == old(value(money)) - sum
+  {
+    stage = Stage.Quiet;
+    pay(take(money, sum), target);
+    keep;
+  }
+  action finish_all()
+    needs stage == Stage.Recovery or stage == Stage.Both
+    needs after(ready)
+    ensures paid(target) == old(value(money))
+  {
+    pay(money, target);
+    close;
+  }
+
+  // The owner's stop at any time: everything at once to the recovery
+  // address. Never while a stranger may have the recovery key.
+  action rescue()
+    needs signed(owner)
+    ensures paid(recovery) == old(value(money))
+  {
+    pay(money, recovery);
+    close;
+  }
+}
+
+test "savings leave after a day" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  fails call finish();
+  call ask(10.0 BHRAM, key("shop")) by me;
+  fails call finish();
+  wait 23 hours;
+  fails call finish();
+  wait 1 hours;
+  call finish();
+  expect paid(key("shop")) == 10.0 BHRAM;
+  expect value(money) == 90.0 BHRAM;
+  fails call finish();
+}
+
+test "a stolen owner key gets nothing while someone looks once a day" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  call ask(100.0 BHRAM, key("thief")) by me;
+  fails call ask(100.0 BHRAM, key("thief")) by me;
+  wait 20 hours;
+  call rescue() by me;
+  expect paid(key("cold")) == 100.0 BHRAM;
+  expect close;
+}
+
+test "owner key stolen and only the recovery key left: a no holds for good" {
+  let me = key("me");
+  let cold = key("cold");
+  create(me, cold, 100.0 BHRAM) by me;
+  call ask(100.0 BHRAM, key("thief")) by me;
+  fails call refuse() by key("thief");
+  call refuse() by cold;
+  fails call ask(1.0 BHRAM, key("thief")) by me;
+  wait 99 days;
+  fails call finish();
+  fails call finish_all();
+  expect value(money) == 100.0 BHRAM;
+}
+
+test "a stolen recovery key gets nothing, and both keys move the money away" {
+  let me = key("me");
+  let cold = key("cold");
+  create(me, cold, 100.0 BHRAM) by me;
+  fails call rescue() by cold;
+  call fetch() by cold;
+  wait 6 days;
+  fails call finish_all();
+  call refuse_fetch() by me;
+  call fetch() by cold;
+  wait 29 days;
+  fails call finish_all();
+  fails call agree(key("new")) by me;
+  fails call agree(key("thief")) by cold;
+  call agree(key("new")) by me, cold;
+  fails call refuse() by cold;
+  fails call fetch() by cold;
+  fails call finish_all();
+  wait 24 hours;
+  call finish_all();
+  expect paid(key("new")) == 100.0 BHRAM;
+}
+
+test "with the owner key lost the recovery key fetches the money" {
+  let cold = key("cold");
+  create(key("lost"), cold, 100.0 BHRAM) by key("lost");
+  fails call fetch() by key("thief");
+  fails call ask(1.0 BHRAM, cold) by cold;
+  call fetch() by cold;
+  fails call deposit(1.0 BHRAM);
+  wait 7 days;
+  call finish_all();
+  expect paid(cold) == 100.0 BHRAM;
+}
+
+test "an owner key lost in a dispute costs a month, not the money" {
+  let cold = key("cold");
+  create(key("lost"), cold, 100.0 BHRAM) by key("lost");
+  call ask(5.0 BHRAM, key("shop")) by key("lost");
+  call refuse() by cold;
+  call fetch() by cold;
+  wait 7 days;
+  fails call finish_all();
+  wait 23 days;
+  call finish_all();
+  expect paid(cold) == 100.0 BHRAM;
+}
+
+test "a request can be taken back and more put in" {
+  let me = key("me");
+  create(me, key("cold"), 1.0 BHRAM) by me;
+  call ask(1.0 BHRAM, key("shop")) by me;
+  fails call take_request_back() by key("thief");
+  call take_request_back() by me;
+  wait 24 hours;
+  fails call finish();
+  call deposit(2.0 BHRAM);
+  expect value(money) == 3.0 BHRAM;
+}
+
+test "nobody can start a vault in someone else's name" {
+  fails create(key("me"), key("thief"), 1.0 BHRAM);
+  fails create(key("me"), key("thief"), 1.0 BHRAM) by key("thief");
+}
+
+test "after the wait the first one in a block counts" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  call ask(60.0 BHRAM, key("thief")) by me;
+  wait 25 hours;
+  call finish();
+  call rescue() by me;
+  expect paid(key("cold")) == 40.0 BHRAM;
+}
+
+test "the recovery address must be another one" {
+  fails create(key("me"), key("me"), 1.0 BHRAM) by key("me");
+}

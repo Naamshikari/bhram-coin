@@ -15,6 +15,10 @@ bhram-script = { path = "../bhram-script" }
 bhram-ledger = { path = "../bhram-ledger" }
 bhram-offline = { path = "../bhram-offline" }
 bhram-private = { path = "../bhram-private" }
+bhram-island = { path = "../bhram-island" }
+bhram-programs = { path = "../bhram-programs" }
+bhram-vm = { path = "../bhram-vm" }
+bhram-lang = { path = "../bhram-lang" }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "=3.0.0", default-features = false, features = ["std", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -29,6 +33,9 @@ subtle = "2.6"
 thiserror = "2"
 unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bhram-counter = { path = "../bhram-counter" }
 
 [dev-dependencies]
 bhram-private = { path = "../bhram-private", features = ["ledger"] }

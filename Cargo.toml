@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# The desktop shell needs a system webview, so it has its own workspace and
+# lock file and never blocks `cargo test --workspace`.
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.2.0"

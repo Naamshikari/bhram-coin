@@ -1,6 +1,6 @@
 //! Real links on localhost, honest and hostile.
 use bhram_net::{
-    Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Status,
+    Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Seed, Status,
     MAX_CONSENSUS, MAX_TX,
 };
 use iroh::endpoint::{presets, Connection};
@@ -131,7 +131,11 @@ async fn a_checked_message_travels_on_but_not_back() {
     c.seeds = vec![b.seed()];
     c.max_outbound = 1;
     let (z, mut rz) = start(c).await;
-    until("chain", || b.peers().len() == 2).await;
+    // Each side counts the link when it is ready itself.
+    until("chain", || {
+        b.peers().len() == 2 && a.peers().iter().any(|p| p.id == b.id()) && !z.peers().is_empty()
+    })
+    .await;
     a.broadcast_tx(b"p1").unwrap();
     let m = recv(&mut rb.txs).await;
     assert!(rz.txs.try_recv().is_err(), "not passed on before the node says so");
@@ -346,6 +350,36 @@ async fn local_network_needs_no_configuration() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eprintln!("found each other on the local network");
+}
+
+/// A node that takes no calls keeps its own link although the other side
+/// calls it all the time (as a seed does that hears it on the local
+/// network), and both keep it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_without_incoming_links_reaches_a_seed_that_calls_it() {
+    let port = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (at_a, at_b) = (port(), port());
+    let seed = |key: u8, at: std::net::SocketAddr| Seed {
+        id: bhram_net::peer_id(&[key; 32]),
+        hosts: vec![at.to_string()],
+    };
+    let mut a = cfg(41);
+    a.listen = vec![at_a];
+    a.seeds = vec![seed(42, at_b)];
+    let (a, _ra) = start(a).await;
+    // Let it call a few times before anyone is there.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut b = cfg(42);
+    b.listen = vec![at_b];
+    b.max_inbound = 0;
+    b.seeds = vec![seed(41, at_a)];
+    let (b, _rb) = start(b).await;
+    until("linked", || a.peers().len() == 1 && b.peers().len() == 1).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let (pa, pb) = (a.peers(), b.peers());
+    assert!(pa.len() == 1 && pb.len() == 1);
+    assert!(pb[0].connected_secs >= 7, "one link that lasts, not many short ones");
+    assert!(pa[0].inbound && !pb[0].inbound);
 }
 
 /// Payments walk quietly first and still reach everyone. Often enough

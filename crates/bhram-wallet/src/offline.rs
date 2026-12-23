@@ -132,6 +132,8 @@ pub struct OfflineAccount {
     pub free: u64,
     /// The seven days of a new wallet end here.
     pub can_make_from_ms: u64,
+    /// Time of the newest block, which decides about those days.
+    pub chain_ms: u64,
     pub device_registered: bool,
     /// Checked security chip: larger notes, longer life.
     pub chip: bool,
