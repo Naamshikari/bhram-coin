@@ -5,7 +5,7 @@
 //! an assumption is broken, or these tests would prove nothing.
 
 use super::*;
-use crate::bits::{place, Bits};
+use crate::bits::Bits;
 use crate::count::payee_accepts;
 use crate::counter::{AddError, Counter};
 use crate::list::Change;
@@ -270,9 +270,9 @@ impl World {
         for p in streams.packers() {
             let packets = streams.packets(p);
             let mut bits = Bits::default();
-            for (n, q) in packets.iter().enumerate() {
+            for q in packets {
                 let open = (0..q.ids.len()).filter(|i| without.contains(&q.ids[*i]));
-                bits.set(open.filter_map(|i| place(n, i)), |_| true);
+                bits.set(open.filter_map(|i| q.place(i)), |_| true);
             }
             heads.extend(streams.head(p, packets.len(), bits.root()));
             all.push(bits);

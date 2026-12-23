@@ -1,6 +1,6 @@
 //! Packets, votes, and the proof that one vote covers one payment.
 
-use crate::bits::{place, Bits, Piece, Shown, CHUNK_PACKETS};
+use crate::bits::{Bits, Piece, Run, Shown};
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId, MAX_MEMBERS};
 use alloc::vec::Vec;
@@ -16,22 +16,41 @@ use bhram_core::{
 pub const MAX_PACKET: usize = 256;
 /// Payments in one stream, that is, by one packer in one epoch.
 pub const MAX_STREAM: usize = 1 << 20;
-/// Packets in one stream: one every 20 ms for ten minutes.
-pub const MAX_PACKETS: usize = 30_000;
-/// Chunks of bits in one stream.
-const MAX_CHUNKS: usize = MAX_PACKETS.div_ceil(CHUNK_PACKETS);
+/// Packets in one stream, see [`packets_until`].
+pub const MAX_PACKETS: usize = 4_096;
 /// Streams in a real vote: the members of two lists.
 const STREAMS: usize = 2 * MAX_MEMBERS;
 /// Streams in one vote. Far above two lists; it only bounds memory.
 pub const MAX_HEADS: usize = 20_000;
-/// S7.5: ids without a slip that a packer may have at a member.
+/// S7.5: payments of one stream that an honest member may have without an
+/// echo. He takes no packets beyond that, so no vote that says more is
+/// taken from anybody.
 pub const ROOM: usize = 4_096;
-/// The same after an epoch in which he did not deliver, and for a stream
-/// that a voter brings.
+/// S7.5: ids without a valid slip after an epoch in which the packer did
+/// not deliver, and in a stream that a voter brings.
 pub const SMALL_ROOM: usize = MAX_PACKET;
 /// S7.4: open payments one report can speak of.
 pub const MAX_MISSING: usize = 65_536;
 const MAX_PATH: usize = 32;
+
+/// How many packets a stream may have after `passed` ms of an epoch that
+/// should last `epoch` ms. Three quarters for the planned time; after it
+/// they get rarer and never run out, however long the epoch lasts. A
+/// report may use all.
+pub(crate) fn packets_until(passed: u64, epoch: u64) -> usize {
+    const AT_ONCE: u128 = 64;
+    const PLANNED: u128 = 3_072;
+    const AFTER: u128 = 1_024;
+    let (t, epoch) = (u128::from(passed), u128::from(epoch.max(1)));
+    let part = |all: u128, of: u128| all.saturating_mul(t).checked_div(of).unwrap_or(0);
+    let n = if t <= epoch {
+        AT_ONCE.saturating_add(part(PLANNED.saturating_sub(AT_ONCE), epoch))
+    } else {
+        let late = AFTER.saturating_mul(t.saturating_sub(epoch));
+        PLANNED.saturating_add(late.checked_div(t).unwrap_or(0))
+    };
+    usize::try_from(n).unwrap_or(0)
+}
 
 const IDS: &str = "vote-packet-ids";
 const STREAM: &str = "vote-stream";
@@ -59,24 +78,37 @@ pub struct Packet {
     pub epoch: Epoch,
     pub packer: OwnerCommit,
     pub number: u32,
+    /// Place of its first payment: how many the packets before it have.
+    pub first: u32,
     /// In the packer's order, no id twice.
     pub ids: Vec<PaymentId>,
 }
 impl Packet {
-    fn leaf_of(epoch: Epoch, packer: &OwnerCommit, number: u32, ids: &Hash32) -> [u8; 32] {
+    fn leaf_of(
+        epoch: Epoch,
+        packer: &OwnerCommit,
+        number: u32,
+        first: u32,
+        ids: &Hash32,
+    ) -> [u8; 32] {
         tagged_hash(
             "vote-packet",
             &[
                 &epoch.to_le_bytes(),
                 &packer.0,
                 &number.to_le_bytes(),
+                &first.to_le_bytes(),
                 &ids.0,
             ],
         )
     }
     pub fn leaf(&self) -> [u8; 32] {
         let ids = merkle_root(IDS, &leaves(&self.ids));
-        Self::leaf_of(self.epoch, &self.packer, self.number, &ids)
+        Self::leaf_of(self.epoch, &self.packer, self.number, self.first, &ids)
+    }
+    /// Place in the stream of the payment at `index`.
+    pub fn place(&self, index: usize) -> Option<u32> {
+        self.first.checked_add(u32::try_from(index).ok()?)
     }
 }
 impl Encode for Packet {
@@ -84,16 +116,18 @@ impl Encode for Packet {
         self.epoch.encode(out);
         self.packer.encode(out);
         self.number.encode(out);
+        self.first.encode(out);
         put_list(out, &self.ids);
     }
 }
 impl Decode for Packet {
-    const MAX_BYTES: usize = 8 + 32 + 4 + 4 + 32 * MAX_PACKET;
+    const MAX_BYTES: usize = 8 + 32 + 4 + 4 + 4 + 32 * MAX_PACKET;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             epoch: r.u64()?,
             packer: Decode::decode(r)?,
             number: r.u32()?,
+            first: r.u32()?,
             ids: r.list(MAX_PACKET, "packet")?,
         })
     }
@@ -349,15 +383,16 @@ impl VoteMsg {
         let mut bits = Vec::new();
         for (h, runs) in self.heads.iter().zip(&self.runs) {
             let count = usize::try_from(h.count).unwrap_or(usize::MAX);
-            if count == 0 || count > MAX_STREAM {
+            if count == 0 || count > MAX_PACKETS {
                 return Err(LISTS);
             }
-            let end = place(count, 0).ok_or(LISTS)?;
+            let end = count.saturating_mul(MAX_PACKET);
+            let end = u32::try_from(end).map_err(|_| LISTS)?;
             let old = before.and_then(|b| b.bits_of(&h.packer));
-            let b = old
-                .cloned()
-                .unwrap_or_default()
-                .turn(runs, end, MAX_STREAM)?;
+            let b = old.cloned().unwrap_or_default().turn(runs, end, 2 * ROOM)?;
+            if b.count() > ROOM {
+                return Err(CoreError::Rule("more left out than an honest member takes"));
+            }
             if b.root() != h.open {
                 return Err(LISTS);
             }
@@ -384,13 +419,12 @@ impl Encode for VoteMsg {
     }
 }
 impl Decode for VoteMsg {
-    /// The vote of an honest member is never longer. His streams have at
-    /// most [`MAX_PACKETS`] packets, so [`MAX_CHUNKS`] chunks, and no
-    /// chunk takes more than one raw [`Piece`] or as many runs as are not
-    /// longer than that.
+    /// The vote of an honest member is never longer. A stream has at most
+    /// [`ROOM`] ones, twice that can change between two votes, and no bit
+    /// costs more than one run.
     const MAX_BYTES: usize = SignedVote::MAX_BYTES
         + MAX_HEADS * (Head::MAX_BYTES + 4)
-        + STREAMS * MAX_CHUNKS * Piece::MAX_BYTES
+        + STREAMS * 2 * ROOM * (1 + Run::MAX_BYTES)
         + 32 * MAX_MISSING
         + 21;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
@@ -490,8 +524,11 @@ impl TrueVote {
         self.bits.get(self.head_at(packer)?)
     }
     /// Does he echo what stands at this place, below his head?
-    pub(crate) fn echoes(&self, packer: &OwnerCommit, number: usize, index: usize) -> bool {
-        match (self.bits_of(packer), place(number, index)) {
+    pub(crate) fn echoes(&self, packet: &Packet, index: usize) -> bool {
+        self.echoes_at(&packet.packer, packet.place(index))
+    }
+    pub(crate) fn echoes_at(&self, packer: &OwnerCommit, place: Option<u32>) -> bool {
+        match (self.bits_of(packer), place) {
             (Some(b), Some(p)) => !b.has(p),
             _ => false,
         }
@@ -506,6 +543,7 @@ pub struct Opening {
     head_at: u32,
     head_path: Vec<Hash32>,
     number: u32,
+    first: u32,
     index: u32,
     count: u32,
     in_packet: Vec<Hash32>,
@@ -530,16 +568,16 @@ impl Opening {
             head_at: u32::try_from(head_at).ok()?,
             head_path: merkle_path(&head_leaves(&vote.heads), head_at).ok()?,
             number: packet.number,
+            first: packet.first,
             index: u32::try_from(index).ok()?,
             count: u32::try_from(packet.ids.len()).ok()?,
             in_packet: merkle_path(&leaves(&packet.ids), index).ok()?,
             in_stream: packets.path(count, number)?,
-            bit: vote.bits.get(head_at)?.show(place(number, index)?),
+            bit: vote.bits.get(head_at)?.show(packet.place(index)?),
         })
     }
     fn place(&self) -> Option<u32> {
-        let index = usize::try_from(self.index).ok()?;
-        place(usize::try_from(self.number).ok()?, index).filter(|_| index < MAX_PACKET)
+        self.first.checked_add(self.index)
     }
     /// Leaf of the packet with the payment.
     fn leaf(&self, epoch: Epoch, id: &PaymentId) -> bhram_core::Result<[u8; 32]> {
@@ -550,7 +588,13 @@ impl Opening {
             &id.0 .0,
             &self.in_packet,
         )?;
-        Ok(Packet::leaf_of(epoch, &self.head.packer, self.number, &ids))
+        Ok(Packet::leaf_of(
+            epoch,
+            &self.head.packer,
+            self.number,
+            self.first,
+            &ids,
+        ))
     }
     /// `vote` echoes payment `id`. The signature of the vote is another
     /// matter, see [`SignedVote::check`].
@@ -584,6 +628,7 @@ impl Encode for Opening {
         self.head_at.encode(out);
         put_list(out, &self.head_path);
         self.number.encode(out);
+        self.first.encode(out);
         self.index.encode(out);
         self.count.encode(out);
         put_list(out, &self.in_packet);
@@ -592,13 +637,14 @@ impl Encode for Opening {
     }
 }
 impl Decode for Opening {
-    const MAX_BYTES: usize = Head::MAX_BYTES + 16 + 3 * (4 + 32 * MAX_PATH) + Shown::MAX_BYTES;
+    const MAX_BYTES: usize = Head::MAX_BYTES + 20 + 3 * (4 + 32 * MAX_PATH) + Shown::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             head: Decode::decode(r)?,
             head_at: r.u32()?,
             head_path: r.list(MAX_PATH, "merkle path")?,
             number: r.u32()?,
+            first: r.u32()?,
             index: r.u32()?,
             count: r.u32()?,
             in_packet: r.list(MAX_PATH, "merkle path")?,

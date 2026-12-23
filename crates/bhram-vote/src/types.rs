@@ -299,6 +299,9 @@ impl Slip {
     pub fn owner(&self) -> OwnerCommit {
         self.owner
     }
+    pub fn by_backup(&self) -> bool {
+        self.by_backup
+    }
     pub fn payment(&self) -> &Payment {
         &self.payment
     }

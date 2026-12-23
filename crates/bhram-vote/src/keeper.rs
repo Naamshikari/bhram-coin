@@ -54,19 +54,18 @@ impl KeepStep {
     pub fn write(&self) -> &KeeperEntry {
         &self.0
     }
-    /// The payments to answer "kept" for, once it is on the disk.
-    pub fn written(self) -> Vec<PaymentId> {
-        self.0.slips.iter().map(Slip::id).collect()
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeepError {
     /// Not a valid count, so nobody can lose anything by it.
     Count(Refusal),
-    /// Every payment in it is booked, or over, or kept here already. The
-    /// payee may take the last two as "kept".
+    /// Every payment in it is booked, or over, or on the disk here
+    /// already. The payee may take the last as "kept".
     NothingNew,
+    /// It came a moment ago and is not on the disk yet: answer when
+    /// [`Keeper::written`] was called for it.
+    OnItsWay,
     /// This sender, or all together, have used up their room. The payee
     /// asks another member.
     Full,
@@ -83,6 +82,8 @@ struct Kept {
 pub struct Keeper {
     kept: Vec<Kept>,
     ids: BTreeSet<PaymentId>,
+    /// Those of them that are not on the disk yet.
+    unwritten: BTreeSet<PaymentId>,
     used: BTreeMap<Hash32, usize>,
 }
 impl Keeper {
@@ -127,7 +128,9 @@ impl Keeper {
         opened: &[Opened],
     ) -> Result<KeepStep, KeepError> {
         let mut slips = Vec::new();
+        let mut soon = false;
         for o in opened {
+            soon |= self.unwritten.contains(&o.slip().id());
             if self.ids.contains(&o.slip().id()) || is_over(records, o.slip()) {
                 continue;
             }
@@ -137,7 +140,11 @@ impl Keeper {
             slips.push(Slip::clone(o.slip()));
         }
         if slips.is_empty() {
-            return Err(KeepError::NothingNew);
+            return Err(if soon {
+                KeepError::OnItsWay
+            } else {
+                KeepError::NothingNew
+            });
         }
         let bytes = count.to_bytes();
         let used = self.used.get(&sender).copied().unwrap_or(0);
@@ -152,7 +159,17 @@ impl Keeper {
             count: bytes,
         };
         self.enter(&e);
+        self.unwritten.extend(e.slips.iter().map(Slip::id));
         Ok(KeepStep(e))
+    }
+    /// Call it when [`KeepStep::write`] is on the disk. Returns the
+    /// payments to answer "kept" for.
+    pub fn written(&mut self, step: KeepStep) -> Vec<PaymentId> {
+        let ids: Vec<PaymentId> = step.0.slips.iter().map(Slip::id).collect();
+        for id in &ids {
+            self.unwritten.remove(id);
+        }
+        ids
     }
     /// With every record: forgets payments that are booked as spent, freed
     /// or struck, and returns their ids for the log.
@@ -176,6 +193,7 @@ impl Keeper {
         self.used.retain(|_, n| *n > 0);
         for id in &gone {
             self.ids.remove(id);
+            self.unwritten.remove(id);
         }
         gone
     }

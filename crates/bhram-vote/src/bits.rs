@@ -1,28 +1,13 @@
 //! What a member has not echoed in a stream: one bit for each place.
-//! Place = packet number * 256 + position in the packet.
+//! Place = number of the payment in its stream, from 0, whatever packet
+//! it came in. So a place is never empty.
 
 use crate::map::{Map, MapKey, MapProof};
-use crate::vote::MAX_PACKET;
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use bhram_core::{CoreError, Decode, Encode, Hash32, Reader};
 
 /// Places in one chunk, the piece that is shown to others.
 const CHUNK: u32 = 2_048;
-/// Packets in one chunk.
-pub(crate) const CHUNK_PACKETS: usize = 8;
-
-/// Place of a payment in its stream.
-pub fn place(number: usize, index: usize) -> Option<u32> {
-    let n = number.checked_mul(MAX_PACKET)?.checked_add(index)?;
-    u32::try_from(n).ok()
-}
-
-/// The other way round: packet number and position.
-pub(crate) fn split(place: u32) -> (usize, usize) {
-    let p = usize::try_from(place).unwrap_or(usize::MAX);
-    (p / MAX_PACKET, p % MAX_PACKET)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct ChunkKey(u32);
 impl MapKey for ChunkKey {
@@ -224,6 +209,11 @@ impl Bits {
         }
         out
     }
+    /// How many ones.
+    pub fn count(&self) -> usize {
+        let ones = |c: &Chunk| c.0.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+        self.0.iter().map(|(_, c)| ones(c)).sum()
+    }
     pub fn runs(&self) -> Vec<Run> {
         runs(self.ones())
     }
@@ -364,23 +354,17 @@ mod tests {
             assert_eq!(Bits::default().turn(&[raw(0)], end, most).is_ok(), good);
         }
     }
-    /// The worst a stream can hold: every second bit, and packets with
-    /// one payment each.
+    /// No bit costs more than one run.
     #[test]
-    fn bits_of_a_stream_have_a_bound() {
-        let bytes = |b: &Bits| b.pieces().iter().map(|p| p.to_bytes().len()).sum::<usize>();
-        let mut full = Bits::default();
-        full.set((0..1 << 20).step_by(2), |_| true);
-        let mut thin = Bits::default();
-        thin.set((0..30_000).map(|n| n * 256), |_| true);
-        let mut worst = Bits::default();
-        let all = (0..3_750).flat_map(|c| (0..30).map(move |i| c * 2_048 + 2 * i));
-        worst.set(all, |_| true);
-        assert!(bytes(&full) <= 512 * 261 && bytes(&thin) <= 30_000 * 9);
-        assert!(bytes(&worst) == 3_750 * Piece::MAX_BYTES);
-        let end = 30_000 * 256;
-        for b in [full, thin, worst] {
-            assert_eq!(Bits::default().turn(&b.pieces(), end, 1 << 20).unwrap(), b);
+    fn every_one_costs_nine_bytes_at_most() {
+        for step in [1, 2, 3, 60, 70, 71, 256] {
+            let mut b = Bits::default();
+            b.set((0..4_096).map(|n| n * step), |_| true);
+            let bytes: usize = b.pieces().iter().map(|p| p.to_bytes().len()).sum();
+            assert_eq!(b.count(), 4_096);
+            assert!(bytes <= 9 * 4_096, "{step}: {bytes}");
+            let back = Bits::default().turn(&b.pieces(), 1 << 20, 4_096);
+            assert_eq!(back.unwrap(), b);
         }
     }
 }

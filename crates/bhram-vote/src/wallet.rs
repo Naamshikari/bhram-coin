@@ -17,7 +17,7 @@ pub const MAX_KEPT: usize = 64 * 1024 * 1024;
 const PATIENCE: u64 = 3;
 /// P4: members who store a payee's count, at least. He picks them
 /// himself, never on the word of the payer.
-pub const KEEPERS: usize = 3;
+pub const KEEPERS: u32 = 3;
 
 /// P4: does this count have to go into a block now?
 pub(crate) fn must_show(records: &Records, slip: &Slip, epoch: Epoch) -> bool {
@@ -49,6 +49,8 @@ pub enum PurseEntry {
     Paid {
         slip: Arc<Slip>,
         epoch: Epoch,
+        /// How many members are to keep it, see [`KEEPERS`].
+        keepers: u32,
         count: Vec<u8>,
     },
 }
@@ -68,10 +70,16 @@ impl Encode for PurseEntry {
                 slip.encode(out);
                 put_bytes(out, bytes);
             }
-            Self::Paid { slip, epoch, count } => {
+            Self::Paid {
+                slip,
+                epoch,
+                keepers,
+                count,
+            } => {
                 out.push(1);
                 slip.encode(out);
                 epoch.encode(out);
+                keepers.encode(out);
                 put_bytes(out, count);
             }
         }
@@ -90,6 +98,7 @@ impl Decode for PurseEntry {
             1 => Ok(Self::Paid {
                 slip,
                 epoch: r.u64()?,
+                keepers: r.u32()?,
                 count: r.bytes(MAX_KEPT, "kept bytes")?,
             }),
             _ => Err(CoreError::Invalid("purse entry")),
@@ -129,7 +138,7 @@ pub enum PurseError {
 pub struct Purse {
     signed: BTreeMap<Spend, PaymentId>,
     out: BTreeMap<PaymentId, (Arc<Slip>, Vec<u8>)>,
-    paid: BTreeMap<PaymentId, (Arc<Slip>, Epoch, Vec<u8>)>,
+    paid: BTreeMap<PaymentId, (Arc<Slip>, Epoch, u32, Vec<u8>)>,
     /// Not in the log: after a restart he asks again.
     keepers: BTreeMap<PaymentId, BTreeSet<OwnerCommit>>,
 }
@@ -152,8 +161,13 @@ impl Purse {
                 }
                 self.out.insert(slip.id(), (slip.clone(), bytes.clone()));
             }
-            PurseEntry::Paid { slip, epoch, count } => {
-                let kept = (slip.clone(), *epoch, count.clone());
+            PurseEntry::Paid {
+                slip,
+                epoch,
+                keepers,
+                count,
+            } => {
+                let kept = (slip.clone(), *epoch, *keepers, count.clone());
                 self.paid.insert(slip.id(), kept);
             }
         }
@@ -191,16 +205,24 @@ impl Purse {
         self.signed.entry(spend).or_insert(by);
     }
     /// P4: he accepted this count ([`crate::count::payee_accepts`]).
+    /// `keepers`: how many members are to store it, by the amount and by
+    /// how long the payee may be away; never fewer than [`KEEPERS`].
     pub fn paid(
         &mut self,
         slip: Arc<Slip>,
         epoch: Epoch,
         count: Vec<u8>,
+        keepers: u32,
     ) -> Result<PurseStep, PurseError> {
         if count.len() > MAX_KEPT {
             return Err(PurseError::TooLarge);
         }
-        let e = PurseEntry::Paid { slip, epoch, count };
+        let e = PurseEntry::Paid {
+            slip,
+            epoch,
+            keepers: keepers.max(KEEPERS),
+            count,
+        };
         self.enter(&e);
         Ok(PurseStep(e))
     }
@@ -216,8 +238,8 @@ impl Purse {
     pub fn to_show<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = &'a [u8]> {
         self.paid
             .values()
-            .filter(|(slip, epoch, _)| must_show(records, slip, *epoch))
-            .map(|(_, _, b)| b.as_slice())
+            .filter(|(slip, epoch, ..)| must_show(records, slip, *epoch))
+            .map(|(.., b)| b.as_slice())
     }
     /// A member says that he has stored the count (P4).
     pub fn kept(&mut self, id: PaymentId, keeper: OwnerCommit) {
@@ -225,13 +247,15 @@ impl Purse {
             self.keepers.entry(id).or_default().insert(keeper);
         }
     }
-    /// P4: counts that fewer than [`KEEPERS`] members have stored, with
+    /// P4: counts that too few members have stored, with
     /// the members who have. Hand them to others directly after accepting;
     /// before that the payee may not be offline for the week.
     pub fn to_keep(&self) -> impl Iterator<Item = (PaymentId, &[u8], BTreeSet<OwnerCommit>)> {
-        self.paid.iter().filter_map(|(id, (_, _, bytes))| {
+        self.paid.iter().filter_map(|(id, (_, _, want, bytes))| {
             let have = self.keepers.get(id).cloned().unwrap_or_default();
-            (have.len() < KEEPERS).then_some((*id, bytes.as_slice(), have))
+            u32::try_from(have.len())
+                .is_ok_and(|n| n < *want)
+                .then_some((*id, bytes.as_slice(), have))
         })
     }
     /// With every record: forgets what is settled. Returns it, for the

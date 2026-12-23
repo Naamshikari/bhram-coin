@@ -1,10 +1,9 @@
 //! Adds up votes: for the payee, for whoever makes the record, and for
 //! a member who builds on a payment (M5). No member needs it to vote.
 
-use crate::bits::split;
 use crate::count::{Count, Counted, Evidence};
 use crate::records::{Records, Refusal, Rule};
-use crate::streams::{StreamError, Streams};
+use crate::streams::{payment_at, StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
 use crate::vote::{Cover, Head, Opening, Packet, TrueVote, ROOM, SMALL_ROOM};
 use alloc::{
@@ -146,8 +145,12 @@ impl Counter {
         }
         for h in vote.heads() {
             let room = if h.packer == member { ROOM } else { SMALL_ROOM };
+            // What the voter has not echoed is his affair: all have to be
+            // able to read his vote. How much of it there can be was
+            // checked with the vote ([`ROOM`]).
+            let has = |p: &Packet, i: usize, id: &PaymentId| !vote.echoes(p, i) || has_slip(id);
             page.streams
-                .learn(&vote, h, packets, room, &has_slip)
+                .learn(&vote, h, packets, room, has)
                 .map_err(AddError::Stream)?;
         }
 
@@ -166,13 +169,12 @@ impl Counter {
                 };
                 let packets = page.streams.packets_of(old).unwrap_or(&[]);
                 for p in is.changed(was) {
-                    let (n, i) = split(p);
-                    let Some(packet) = packets.get(n) else {
+                    let Some(id) = payment_at(packets, p) else {
                         break;
                     };
                     takes_back |= is.has(p);
                     // What he had not echoed and has now.
-                    new.extend(packet.ids.get(i));
+                    new.push(*id);
                 }
             }
             if !goes_on || takes_back {
@@ -187,9 +189,9 @@ impl Counter {
                 .and_then(|b| b.vote.head(&h.packer))
                 .map_or(0, |h| usize::try_from(h.count).unwrap_or(usize::MAX));
             let packets = page.streams.packets_of(h).unwrap_or(&[]);
-            for (n, p) in packets.iter().enumerate().skip(old) {
+            for p in packets.iter().skip(old) {
                 let ids = p.ids.iter().enumerate();
-                let ids = ids.filter(|(i, _)| vote.echoes(&h.packer, n, *i));
+                let ids = ids.filter(|(i, _)| vote.echoes(p, *i));
                 new.extend(ids.map(|(_, id)| *id));
             }
         }

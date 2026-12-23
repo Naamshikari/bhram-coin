@@ -506,10 +506,12 @@ impl Draft<'_> {
             })
             .collect();
         // Ran out, or its owner is being recovered. The emergency lock
-        // passes; it starts no week.
+        // passes; it starts no week. The backup key is not barred, so its
+        // payment is over only when it ran out.
         let over = |id: &PaymentId| {
             self.slip(id).is_none_or(|slip| {
-                slip.payment().last <= number || bars.owners.contains(&slip.owner())
+                let barred = !slip.by_backup() && bars.owners.contains(&slip.owner());
+                slip.payment().last <= number || barred
             })
         };
         let mut seen: BTreeSet<NoteKey> = BTreeSet::new();
@@ -790,7 +792,7 @@ impl Records {
         self.bars.range(..=record).next_back().map(|(_, b)| &b.0)
     }
     /// "Spent by P". Known by P's id for twice the longest life of a
-    /// payment; nobody has to name an older parent.
+    /// payment, and longer while something is held that may name it; nobody has to name an older parent.
     pub fn is_spent_by(&self, id: &PaymentId) -> bool {
         self.done.contains(id) || self.done_fresh.contains(id)
     }
@@ -1307,9 +1309,16 @@ impl Records {
         for id in old {
             self.proven.remove(&id);
         }
+        // A child names a parent that was not booked when it was signed,
+        // at most one life before it is first held; and it can still be
+        // booked as long as it is held.
+        let life = self.times.max_life_epochs;
         let parents = self
             .newest
-            .saturating_sub(self.times.max_life_epochs.saturating_mul(2));
+            .saturating_sub(life)
+            .min(held)
+            .saturating_sub(life)
+            .saturating_sub(4);
         let old: Vec<Epoch> = self.done_at.range(..parents).map(|(e, _)| *e).collect();
         for e in old {
             for (id, _) in self.done_at.remove(&e).unwrap_or_default().iter() {

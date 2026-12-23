@@ -96,6 +96,22 @@ The number of payments that pass the rules is bounded by their fees, not here.
 
 `cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes, also over many eras of five records; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), `eras`, `proofs` (S7), byte fuzzing of every decoder, `vectors` (runs of the model proved in Lean, replayed on this code; file crates/bhram-vote/vectors/lean.txt).
 
+## The week, note by note (in place of section 6's "together")
+
+Section 6 counts one week for all notes that hang together and starts it again when the quarrel changes. A payer with one crooked member can add a fresh note with every epoch, so that week never starts, and the honest payees in it wait for ever (test `a_chain_of_new_notes_moves_no_week`). The rule is now:
+
+- **Q1.** A held note is **stuck** in record `r` when no payment held for it can be echoed on the word of `r`: it is held for two or more, or for one that ran out or whose owner is barred (payments by the backup key are not barred).
+- **Q2.** Each note has its own clock. `h` is the first record of the unbroken row of records in which the note is stuck. Its week is counted from the time in record `h+2` and lasts seven days and 900 records. Nothing else moves it: not another note, not another payment, not a change in who holds it.
+- **Q3.** When its week is over, this note alone is freed (*nothing, version + 1*). Each payment that was held for it has lost a note and is struck from its other notes (S3); they keep their version. A note that was stuck only because of such a payment is not stuck any more, and its last payment can go on.
+
+**Why no payment is final after its note is freed.** Let `p` spend note `n`, stuck in all records from `h` on, until it is freed. A count of epoch `e` stands on record `e-1` (C1) or `e-2` (C3), and that record has to permit `p` for each of its notes. No record from `h` on permits anything for `n`: with two holders each is a rival of the other, a payment that ran out has no epoch left, a barred one is refused, and a payment that is not held is refused because others are. So `e <= h+1`. That is all the proof of Theorem 3 asks of the quarrel: the count was accepted by about record `h+1`, record `h+2` is not older than that but for a clock error, a week later the freeing comes. It never asks that the *other* notes are quiet. Who was paid sees the quarrel, for `n` is a note of his payment.
+
+**Why striking is safe.** After the freeing `p` needs a version of `n` that is gone, so it can neither be booked nor taken by a payee (P3: its votes are a week old). What was wrong for `p` before is not needed on its other notes.
+
+**Why nobody waits for ever.** From record `h+1` on nothing new can be held for `n`: only strikes change it. Either it stays stuck, and is free a week after `h+2`; or one payment is left, which is permitted there and becomes final or runs out, and then the note is stuck once more and for the last time. So each payment is settled at the latest one week and two records after the later of `h` and its own last epoch, whatever others sign.
+
+This text is argued here and tested, not yet checked in Lean.
+
 ## Eras: how marks of spent notes leave memory
 
 Era `j` is the records `j*N .. (j+1)*N - 1`, with `N` = 1,008 (seven days). Each era has its own tree of marks.

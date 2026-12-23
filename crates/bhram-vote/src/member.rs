@@ -5,13 +5,13 @@
 //! ballots of a [`Step`] come out only against the word that its log
 //! entries are on disk (A3).
 
-use crate::bits::{place, split, Bits, Piece};
+use crate::bits::{Bits, Piece};
 use crate::records::Records;
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
 use crate::vote::{
-    Head, Packet, SignedVote, TrueVote, Vote, MAX_HEADS, MAX_MISSING, MAX_PACKET, MAX_STREAM, ROOM,
-    SMALL_ROOM,
+    packets_until, Head, Packet, SignedVote, TrueVote, Vote, MAX_HEADS, MAX_MISSING, MAX_PACKET,
+    MAX_PACKETS, MAX_STREAM, ROOM, SMALL_ROOM,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -426,9 +426,12 @@ impl Member {
     /// Does this vote of his echo what his book does not have?
     fn said_more(&self, vote: &TrueVote) -> bool {
         self.open.values().flatten().any(|(packer, p)| {
-            let (n, i) = split(*p);
             let count = vote.head(packer).map_or(0, |h| h.count);
-            usize::try_from(count).is_ok_and(|c| n < c) && vote.echoes(packer, n, i)
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            // Number of the packet with this place.
+            let packets = self.streams.packets(packer);
+            let n = packets.partition_point(|q| q.first <= *p);
+            n > 0 && n <= count && vote.echoes_at(packer, Some(*p))
         })
     }
 
@@ -443,7 +446,6 @@ impl Member {
         pack: bool,
     ) -> Result<Echo, Refused> {
         let id = slip.id();
-        self.streams.delivered(&id);
         let mut w = Waiting {
             slip,
             parents_final,
@@ -453,7 +455,12 @@ impl Member {
             w.parents_final |= old.parents_final;
             w.pack |= old.pack;
         }
-        self.try_echo(records, w)
+        let result = self.try_echo(records, w);
+        // S7.5: a slip that is good for nothing is no delivery.
+        if self.waiting.contains_key(&id) {
+            self.streams.delivered(&id);
+        }
+        result
     }
     fn try_echo(&mut self, records: &Records, w: Waiting) -> Result<Echo, Refused> {
         let id = w.slip.id();
@@ -604,7 +611,22 @@ impl Member {
         } else {
             ROOM
         };
-        let has = |id: &PaymentId| self.echoed.contains_key(id) || self.waiting.contains_key(id);
+        // S7.5: he never has more in one stream without an echo.
+        let known = self.streams.packets(&packer).len();
+        let more = packets
+            .iter()
+            .filter(|p| p.packer == packer && p.number < head.count)
+            .filter(|p| usize::try_from(p.number).is_ok_and(|n| n >= known))
+            .flat_map(|p| &p.ids)
+            .filter(|id| !self.echoed.contains_key(id))
+            .count();
+        let open = self.seen.get(&packer).map_or(0, |(_, b)| b.count());
+        if open.saturating_add(more) > ROOM {
+            return Err(StreamError::NoRoom { packer });
+        }
+        let has = |_: &Packet, _: usize, id: &PaymentId| {
+            self.echoed.contains_key(id) || self.waiting.contains_key(id)
+        };
         let new = self.streams.learn(by, head, packets, room, has)?;
         let mut missing = Vec::new();
         for p in new {
@@ -654,12 +676,12 @@ impl Member {
         for packer in self.streams.packers() {
             let (head, bits) = self.seen.entry(*packer).or_default();
             let mut open = Vec::new();
-            for (n, p) in self.streams.packets(packer).iter().enumerate().skip(*head) {
+            for p in self.streams.packets(packer).iter().skip(*head) {
                 for (i, id) in p.ids.iter().enumerate() {
                     if self.echoed.contains_key(id) {
                         continue;
                     }
-                    if let Some(at) = place(n, i) {
+                    if let Some(at) = p.place(i) {
                         open.push(at);
                         self.open.entry(*id).or_default().push((*packer, at));
                     }
@@ -677,30 +699,46 @@ impl Member {
         }
     }
 
-    fn pack(&mut self, epoch: Epoch) {
-        let ids = core::mem::take(&mut self.to_pack);
-        for ids in ids.chunks(MAX_PACKET) {
-            let number = self.streams.packets(&self.key).len();
+    /// Until the stream has `most` packets. The rest waits for a later
+    /// vote, or for the next epoch.
+    fn pack(&mut self, epoch: Epoch, most: usize) {
+        while !self.to_pack.is_empty() {
+            let mine = self.streams.packets(&self.key);
+            let number = mine.len();
+            let first = mine.last().map_or(Some(0), |p| p.place(p.ids.len()));
+            let (Some(first), Ok(n)) = (first, u32::try_from(number)) else {
+                break;
+            };
+            let ids: Vec<PaymentId> = self.to_pack.iter().take(MAX_PACKET).copied().collect();
+            let packed = ids.len();
             let packet = Arc::new(Packet {
                 epoch,
                 packer: self.key,
-                number: u32::try_from(number).unwrap_or(u32::MAX),
-                ids: ids.to_vec(),
+                number: n,
+                first,
+                ids,
             });
-            if self.streams.push(packet.clone()) {
-                self.log(LogEntry::Packet(packet.clone()));
-                self.unsent.push(packet);
+            if number >= most || !self.streams.push(packet.clone()) {
+                break;
             }
+            self.to_pack.drain(..packed);
+            self.log(LogEntry::Packet(packet.clone()));
+            self.unsent.push(packet);
         }
     }
     fn ballot(&mut self, records: &Records, now: u64, report: bool) -> bool {
-        let Some(epoch) = self.epoch() else {
+        let Seat::Open { epoch, since } = self.seat else {
             return false;
         };
         if !records.may_vote(epoch, &self.key) {
             return false;
         }
-        self.pack(epoch);
+        let most = if report {
+            MAX_PACKETS
+        } else {
+            packets_until(now.saturating_sub(since), records.times().epoch_ms)
+        };
+        self.pack(epoch, most);
         self.look();
         // The last guard: this vote may not take back an earlier one. It
         // can only happen with a damaged log, and then the key is not

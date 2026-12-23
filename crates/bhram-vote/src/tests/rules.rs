@@ -1,7 +1,7 @@
 //! The rules one by one, where `planted` does not have them already.
 
 use super::*;
-use crate::bits::{place, Bits, Run};
+use crate::bits::{Bits, Run};
 use crate::count::Evidence;
 use crate::counter::{AddError, Counter};
 use crate::keeper::{KeepError, Keeper, KeeperEntry};
@@ -9,7 +9,7 @@ use crate::list::{Change, ListError};
 use crate::member::{Ballot, Disk, Echo, LogEntry, Member, Refused};
 use crate::records::{BookError, Refusal, Rule};
 use crate::streams::StreamError;
-use crate::vote::{Head, Packet, VoteMsg, MAX_PACKETS};
+use crate::vote::{Head, Packet, VoteMsg, MAX_PACKETS, ROOM};
 use crate::wallet::{Purse, PurseEntry, PurseError};
 use bhram_core::{Decode, Encode};
 use proptest::prelude::*;
@@ -58,7 +58,7 @@ fn p4_a_count_is_kept_until_a_record_books_it() {
     let x = slip(10, &[1], 0, 100, &[]);
     let mut c = Chain::new(4, &[x.clone(), slip(11, &[1], 0, 100, &[])]);
     let mut p = Purse::new();
-    let step = p.paid(x.clone(), 1, vec![5]).unwrap();
+    let step = p.paid(x.clone(), 1, vec![5], 0).unwrap();
     let mut p = Purse::restore([PurseEntry::from_bytes(&step.write().to_bytes()).unwrap()]);
     // Nothing to show until a record shows a quarrel, or three have come
     // and none has booked it.
@@ -87,6 +87,7 @@ fn packets_of(who: usize, ids: &[PaymentId], size: usize) -> Vec<Arc<Packet>> {
             epoch: 1,
             packer: key(who),
             number: n as u32,
+            first: (n * size) as u32,
             ids: ids.to_vec(),
         })
     };
@@ -161,10 +162,58 @@ fn a_payment_by_the_backup_key_is_not_over_in_a_recovery() {
             c.now += 24 * 60 * MIN;
             c.idle();
         }
-        assert_eq!(c.r.in_quarrel(&x), false);
-        assert_eq!(c.state(1), if by_backup { held(&[10]) } else { State::Nothing });
+        assert!(!c.r.in_quarrel(&x));
+        assert_eq!(
+            c.state(1),
+            if by_backup {
+                held(&[10])
+            } else {
+                State::Nothing
+            }
+        );
         assert_eq!(c.r.permits(c.r.newest(), &x), by_backup);
     }
+}
+
+/// The packer gets along with his packets however long the epoch lasts,
+/// and loses no payment.
+#[test]
+fn a_packer_never_runs_out_of_packets() {
+    let until = |passed| crate::vote::packets_until(passed, 10 * MIN);
+    let mut last = 0;
+    for t in (0..500)
+        .map(|n| n * MIN)
+        .chain([1 << 40, 1 << 62, u64::MAX])
+    {
+        assert!(until(t) >= last && until(t) < MAX_PACKETS, "{t}");
+        last = until(t);
+    }
+    assert!((until(10 * MIN), until(20 * MIN)) == (3_072, 3_584));
+    let c = Chain::new(4, &[]);
+    let mut m = open(&c, 0);
+    let packed = |m: &Member| -> usize {
+        let s = m.streams(1).unwrap().packets(&key(0));
+        s.iter().map(|p| p.ids.len()).sum()
+    };
+    for n in 0..100u32 {
+        let mut p = payment(&[1], 0, 100, &[]);
+        p.spends[0].note = NoteKey(long_id(n).0);
+        let slip = Slip::checked(long_id(n), p, &[key(0)], false).unwrap();
+        m.slip(&c.r, Arc::new(slip), true, true).unwrap();
+        assert!(m.vote(&c.r, T0));
+    }
+    assert_eq!(packed(&m), 64);
+    assert_eq!(m.streams(1).unwrap().packets(&key(0)).len(), 64);
+    // After a stop the same, and later all of them.
+    let log: Vec<LogEntry> = m.take().write().to_vec();
+    let mut open = vec![LogEntry::Open {
+        epoch: 1,
+        since: T0,
+    }];
+    open.extend(log);
+    let mut m = Member::restore(key(0), open, Disk::Newest, &c.r);
+    assert!(m.vote(&c.r, T0 + MIN));
+    assert_eq!(packed(&m), 100);
 }
 
 /// P4: three members store the count, the payee sleeps, a rival comes up,
@@ -183,14 +232,20 @@ fn p4_a_keeper_shows_the_count_of_a_sleeping_payee() {
     let find = |_: &PaymentId| Some(x.clone());
     let opened = sim::open_unsigned(&n, find, &c0.r).unwrap();
     let mut p = Purse::new();
-    let bytes = p.paid(x.clone(), 1, n.to_bytes()).unwrap().written();
+    let bytes = p.paid(x.clone(), 1, n.to_bytes(), 4).unwrap().written();
     let sender = Hash32([5; 32]);
     let mut keeper = Keeper::new();
     let step = keeper.keep(&c0.r, sender, &n, &opened).unwrap();
+    // Nobody says "kept" before it is on the disk.
+    let again = keeper.keep(&c0.r, sender, &n, &opened);
+    assert_eq!(again.unwrap_err(), KeepError::OnItsWay);
+    assert_eq!(keeper.written(step.clone()), vec![pid(10)]);
+    let again = keeper.keep(&c0.r, sender, &n, &opened);
+    assert_eq!(again.unwrap_err(), KeepError::NothingNew);
     let mut keeper = Keeper::restore([KeeperEntry::from_bytes(&step.write().to_bytes()).unwrap()]);
     let again = keeper.keep(&c0.r, sender, &n, &opened);
     assert_eq!(again.unwrap_err(), KeepError::NothingNew);
-    for i in 0..3 {
+    for i in 0..4 {
         assert_eq!(p.to_keep().count(), 1, "{i}");
         p.kept(pid(10), key(i));
     }
@@ -283,6 +338,7 @@ fn a_stream_has_no_more_packets_than_the_limit() {
             epoch: 1,
             packer: key(0),
             number: n as u32,
+            first: n as u32,
             ids: vec![PaymentId(Hash32(id))],
         })
     };
@@ -389,12 +445,13 @@ fn late_starters_do_not_stop_the_network() {
 /// made the whole vote of every honest member too long to be read.
 #[test]
 fn a_whole_vote_can_always_be_read() {
-    let mut thin = Bits::default();
-    thin.set((0..MAX_PACKETS as u32).map(|n| n * 256), |_| true);
-    // The longest: one payment more than runs can say, in every chunk.
-    let mut worst = Bits::default();
-    let all = (0..MAX_PACKETS as u32 / 8).flat_map(|c| (0..30).map(move |i| c * 2_048 + 2 * i));
-    worst.set(all, |_| true);
+    // The longest: every one stands alone, and just not raw.
+    let ones = |n: u32| {
+        let mut b = Bits::default();
+        b.set((0..n).map(|i| i * 71), |_| true);
+        b
+    };
+    let (worst, too_much) = (ones(ROOM as u32), ones(ROOM as u32 + 1));
     let whole = |bits: &Bits, streams: usize| {
         let heads: Vec<Head> = (0..streams)
             .map(|i| Head {
@@ -413,15 +470,17 @@ fn a_whole_vote_can_always_be_read() {
             missing: Vec::new(),
         })
     };
-    for bits in [&thin, &worst] {
-        let v = whole(bits, 3);
-        let bytes = v.msg().to_bytes();
-        // With as many streams as two lists of 100 can have.
-        let one = bytes.len() - whole(bits, 2).msg().to_bytes().len();
-        assert!(bytes.len() + 197 * one <= VoteMsg::MAX_BYTES, "{one}");
-        let msg = VoteMsg::from_bytes(&bytes).unwrap();
-        assert_eq!(&sim::verify_unsigned(msg, None).unwrap(), &*v);
-    }
+    let (two, v) = (whole(&worst, 2).msg().to_bytes(), whole(&worst, 3));
+    let bytes = v.msg().to_bytes();
+    // With as many streams as two lists of 100 can have, and once more
+    // for changes since a vote with other ones.
+    let one = bytes.len() - two.len();
+    assert!(bytes.len() + 397 * one <= VoteMsg::MAX_BYTES, "{one}");
+    std::println!("longest whole vote: {} bytes", bytes.len() + 197 * one);
+    let msg = VoteMsg::from_bytes(&bytes).unwrap();
+    assert_eq!(&sim::verify_unsigned(msg, None).unwrap(), &*v);
+    // More is nobody's honest vote.
+    assert!(sim::verify_unsigned(whole(&too_much, 1).msg(), None).is_err());
 }
 
 /// Who has no seat yet begins with the epoch in which he has one.
@@ -855,13 +914,17 @@ fn votes_travel_as_changes() {
 }
 
 fn stream(who: usize, epoch: Epoch, packets: &[&[usize]]) -> Vec<Arc<Packet>> {
+    let mut next = 0;
     (0u32..)
         .zip(packets)
         .map(|(number, ids)| {
+            let first = next;
+            next += ids.len() as u32;
             Arc::new(Packet {
                 epoch,
                 packer: key(who),
                 number,
+                first,
                 ids: ids.iter().map(|i| pid(*i)).collect(),
             })
         })
@@ -890,9 +953,9 @@ fn ballot_for(
         .map(|s| {
             let leaves: Vec<[u8; 32]> = s.iter().map(|p| p.leaf()).collect();
             let mut bits = Bits::default();
-            for (n, p) in s.iter().enumerate() {
+            for p in s {
                 let open = (0..p.ids.len()).filter(|i| except.contains(&p.ids[*i]));
-                bits.set(open.filter_map(|i| place(n, i)), |_| true);
+                bits.set(open.filter_map(|i| p.place(i)), |_| true);
             }
             let head = Head {
                 packer: s[0].packer,
@@ -1159,26 +1222,8 @@ fn floods_are_bounded() {
     // A stream of payments that nobody can echo is a run of ones, and
     // stops nothing.
     let mut m = open(&c, 0);
-    let mut n = 0u32;
-    let mut junk: Vec<Arc<Packet>> = (0..=16)
-        .map(|number| {
-            let ids = (0..256)
-                .map(|_| {
-                    n += 1;
-                    let mut id = [0xEE; 32];
-                    id[..4].copy_from_slice(&n.to_be_bytes());
-                    PaymentId(Hash32(id))
-                })
-                .collect();
-            let (epoch, packer) = (1, key(3));
-            Arc::new(Packet {
-                epoch,
-                packer,
-                number,
-                ids,
-            })
-        })
-        .collect();
+    let ids: Vec<PaymentId> = (0..17 * 256).map(long_id).collect();
+    let mut junk = packets_of(3, &ids, 256);
     // S7.5: 4,096 ids without a slip, and not one more.
     let no = StreamError::NoRoom { packer: key(3) };
     let v = vote_for(3, T0, std::slice::from_ref(&junk), &[]);
