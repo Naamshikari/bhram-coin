@@ -2,16 +2,16 @@
 //! it (P4), a block books it (S2), a member builds on it (M5).
 
 use crate::records::{Records, Refusal, Rule};
-use crate::types::{Epoch, Payment, PaymentId, DAY_MS, MAX_MEMBERS};
+use crate::types::{Epoch, PaymentId, Slip, MAX_MEMBERS};
 use crate::vote::Cover;
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use bhram_core::encoding::put_list;
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
 
 /// As it travels. Nothing in it is checked yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Count {
-    pub payment: Payment,
+    pub payment: PaymentId,
     pub epoch: Epoch,
     pub covers: Vec<Cover>,
 }
@@ -23,7 +23,7 @@ impl Encode for Count {
     }
 }
 impl Decode for Count {
-    const MAX_BYTES: usize = Payment::MAX_BYTES + 12 + 2 * MAX_MEMBERS * Cover::MAX_BYTES;
+    const MAX_BYTES: usize = 44 + 2 * MAX_MEMBERS * Cover::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             payment: Decode::decode(r)?,
@@ -37,18 +37,14 @@ impl Decode for Count {
 /// are enough is for [`Records::judge`] and [`payee_accepts`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Opened {
-    pub(crate) id: PaymentId,
-    pub(crate) payment: Payment,
+    pub(crate) slip: Arc<Slip>,
     pub(crate) epoch: Epoch,
     /// Vote key and time, one entry per member.
     pub(crate) votes: Vec<(OwnerCommit, u64)>,
 }
 impl Opened {
-    pub fn id(&self) -> PaymentId {
-        self.id
-    }
-    pub fn payment(&self) -> &Payment {
-        &self.payment
+    pub fn slip(&self) -> &Arc<Slip> {
+        &self.slip
     }
     pub fn epoch(&self) -> Epoch {
         self.epoch
@@ -59,14 +55,16 @@ impl Opened {
 }
 
 impl Count {
-    /// Checks every signature and path. `keys` finds the public keys of
-    /// a vote key; a vote of an unknown key is an error, not skipped.
+    /// Checks every signature and path. `slip` is the payment, checked
+    /// by the rules. `keys` finds the public keys of a vote key; a vote
+    /// of an unknown key is an error, not skipped.
     pub fn open<'k>(
         &self,
+        slip: &Arc<Slip>,
         genesis: &GenesisHash,
         keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
     ) -> bhram_core::Result<Opened> {
-        self.open_with(genesis, |c| {
+        self.open_with(slip, |c| {
             let member = &c.signed.vote.member;
             c.signed
                 .check(genesis, keys(member).ok_or(CoreError::BadPublicKey)?)
@@ -75,14 +73,12 @@ impl Count {
     /// Everything but the signatures, which `check` looks at.
     pub(crate) fn open_with(
         &self,
-        genesis: &GenesisHash,
+        slip: &Arc<Slip>,
         check: impl Fn(&Cover) -> bhram_core::Result<()>,
     ) -> bhram_core::Result<Opened> {
-        self.payment.check_shape()?;
-        if self.payment.network != *genesis {
-            return Err(CoreError::Rule("payment of another network"));
+        if self.payment != slip.id() {
+            return Err(CoreError::Rule("count of another payment"));
         }
-        let id = self.payment.id();
         let mut seen = BTreeSet::new();
         let mut votes = Vec::new();
         for c in &self.covers {
@@ -94,13 +90,12 @@ impl Count {
                 return Err(CoreError::Rule("one member counted twice"));
             }
             // The cheap half first.
-            c.check_paths(&id)?;
+            c.check_paths(&self.payment)?;
             check(c)?;
             votes.push((v.member, v.time));
         }
         Ok(Opened {
-            id,
-            payment: self.payment.clone(),
+            slip: slip.clone(),
             epoch: self.epoch,
             votes,
         })
@@ -121,23 +116,24 @@ pub fn payee_accepts(records: &Records, count: &Opened, now: u64) -> Result<Rule
     let fresh: BTreeSet<OwnerCommit> = count
         .votes
         .iter()
-        .filter(|(_, t)| t.abs_diff(now) <= DAY_MS)
+        .filter(|(_, t)| t.abs_diff(now) <= records.times().day_ms)
         .map(|(m, _)| *m)
         .collect();
+    let (id, p) = (count.slip.id(), count.slip.payment());
     let before = count.epoch.saturating_sub(1);
-    if records.newest() >= before && !records.permits(before, &count.id, &count.payment) {
+    if records.newest() >= before && !records.permits(before, &id, p) {
         return Err(NotPaid::Forbidden);
     }
     records
-        .judge(&count.id, &count.payment, count.epoch, &fresh)
+        .judge(&id, p, count.epoch, &fresh)
         .map_err(NotPaid::Count)
 }
 
 /// S6: two votes of one member for one epoch that echo rivals.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Evidence {
-    pub first: (Payment, Cover),
-    pub second: (Payment, Cover),
+    pub first: (PaymentId, Cover),
+    pub second: (PaymentId, Cover),
 }
 impl Encode for Evidence {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -148,7 +144,7 @@ impl Encode for Evidence {
     }
 }
 impl Decode for Evidence {
-    const MAX_BYTES: usize = 2 * (Payment::MAX_BYTES + Cover::MAX_BYTES);
+    const MAX_BYTES: usize = 2 * (32 + Cover::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             first: (Decode::decode(r)?, Decode::decode(r)?),
@@ -158,19 +154,26 @@ impl Decode for Evidence {
 }
 impl Evidence {
     /// The vote key that loses its bond, and the epoch of the offence.
-    pub fn verify<'k>(
+    /// The two votes may be one and the same: one vote can cover both.
+    /// `first` and `second` are the two payments, checked by the rules.
+    pub fn verify(
         &self,
+        first: &Slip,
+        second: &Slip,
         genesis: &GenesisHash,
-        keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
+        keys: &PublicKeys,
     ) -> bhram_core::Result<(OwnerCommit, Epoch)> {
         let (a, b) = (&self.first.1.signed.vote, &self.second.1.signed.vote);
-        if a.member != b.member || a.epoch != b.epoch || !self.first.0.is_rival_of(&self.second.0) {
+        let conflict = a.member == b.member
+            && a.epoch == b.epoch
+            && self.first.0 == first.id()
+            && self.second.0 == second.id()
+            && first.is_rival_of(second);
+        if !conflict {
             return Err(CoreError::Rule("these votes do not conflict"));
         }
-        let keys = keys(&a.member).ok_or(CoreError::BadPublicKey)?;
-        for (p, c) in [&self.first, &self.second] {
-            p.check_shape()?;
-            c.check_paths(&p.id())?;
+        for (id, c) in [&self.first, &self.second] {
+            c.check_paths(id)?;
             c.signed.check(genesis, keys)?;
         }
         Ok((a.member, a.epoch))

@@ -1,12 +1,8 @@
 //! What is voted on: note numbers, versions, payments, slips.
 
 use alloc::{collections::BTreeSet, vec::Vec};
-use bhram_core::encoding::{put_list, put_option};
-use bhram_core::hash::tagged_hash;
-use bhram_core::{
-    Amount, CoreError, Decode, Encode, GenesisHash, Hash32, NoteId, OwnerCommit, Reader, TxHash,
-    TxOut,
-};
+use bhram_core::encoding::put_list;
+use bhram_core::{CoreError, Decode, Encode, Hash32, NoteId, OwnerCommit, Reader, TxHash};
 
 /// About ten minutes with one member list. The first epoch is 1; record
 /// 0 is the empty record before it.
@@ -14,19 +10,37 @@ pub type Epoch = u64;
 /// 0 at birth of a note, one more each time the week freed it.
 pub type Version = u32;
 
-/// One epoch by a member's own clock.
-pub const EPOCH_MS: u64 = 10 * 60 * 1_000;
-/// P3: how far a vote's time may be from the payee's clock.
-pub const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
-/// The public notice before a quarrelled note is free again.
-pub const WEEK_MS: u64 = 7 * DAY_MS;
-/// The week is at least this many records, whatever the clocks say.
-pub const WEEK_RECORDS: u64 = 3;
-/// Default life of a payment: 24 hours of epochs.
-pub const PAYMENT_EPOCHS: u64 = DAY_MS / EPOCH_MS;
+/// The times of section 11. All members of a network use the same ones.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Times {
+    /// One epoch by a member's own clock.
+    pub epoch_ms: u64,
+    /// P3: how far a vote's time may be from the payee's clock.
+    pub day_ms: u64,
+    /// The public notice before a quarrelled note is free again.
+    pub week_ms: u64,
+    /// Records the week lasts at least, whatever the clocks say.
+    pub week_records: u64,
+    /// Default life of a payment.
+    pub life_epochs: u64,
+    /// Longest life a payment may ask for. It bounds how long lists and
+    /// histories are kept.
+    pub max_life_epochs: u64,
+}
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            epoch_ms: 10 * 60 * 1_000,
+            day_ms: 24 * 60 * 60 * 1_000,
+            week_ms: 7 * 24 * 60 * 60 * 1_000,
+            week_records: 3,
+            life_epochs: 24 * 6,
+            max_life_epochs: 7 * 24 * 6,
+        }
+    }
+}
 
 pub const MAX_NOTES: usize = 64;
-pub const MAX_OUTPUTS: usize = 64;
 /// Members in one list. Votes are counted one by one; the counting by
 /// dice for large lists is not part of this crate yet.
 pub const MAX_MEMBERS: usize = 10_000;
@@ -58,6 +72,11 @@ id!(
     /// Hash of everything a payment says.
     PaymentId
 );
+impl From<TxHash> for PaymentId {
+    fn from(t: TxHash) -> Self {
+        Self(Hash32(t.0))
+    }
+}
 impl From<NoteId> for NoteKey {
     fn from(n: NoteId) -> Self {
         Self(Hash32(n.0))
@@ -86,42 +105,10 @@ impl Decode for Spend {
     }
 }
 
-/// What a payment makes. Every rule set shares these two forms.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Output {
-    Public(TxOut),
-    /// Commitment of a private note.
-    Private(Hash32),
-}
-impl Encode for Output {
-    fn encode(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Public(o) => {
-                out.push(0);
-                o.encode(out);
-            }
-            Self::Private(c) => {
-                out.push(1);
-                c.encode(out);
-            }
-        }
-    }
-}
-impl Decode for Output {
-    const MAX_BYTES: usize = 1 + TxOut::MAX_BYTES;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        match r.u8()? {
-            0 => Decode::decode(r).map(Self::Public),
-            1 => Decode::decode(r).map(Self::Private),
-            _ => Err(CoreError::Invalid("output kind")),
-        }
-    }
-}
-
-/// A payment, without its signature. The id covers every field.
+/// What the vote needs to know of a payment. Outputs, fee and locks are
+/// for the rules; the id, which the owner signs, covers all of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Payment {
-    pub network: GenesisHash,
     /// The rules it was made under (law kernel, 7b.3).
     pub rules: Hash32,
     /// No member echoes it after this epoch.
@@ -129,12 +116,11 @@ pub struct Payment {
     /// Strictly ascending by note number.
     pub spends: Vec<Spend>,
     /// Payments whose outputs are spent here and that no record names as
-    /// spent yet (M5). Strictly ascending. Naming one too many is
-    /// harmless; leaving one out makes the note unknown, so the slip is
-    /// refused by the check of the rules.
+    /// spent yet (M5). Strictly ascending. The number of a note already
+    /// binds the payment that made it, so this is a help for the reader
+    /// and not part of the id. Leaving one out makes the note unknown,
+    /// and the check of the rules refuses the slip.
     pub parents: Vec<PaymentId>,
-    pub outputs: Vec<Output>,
-    pub fee: Amount,
 }
 
 fn ascending<T: Ord>(items: impl IntoIterator<Item = T>) -> bool {
@@ -149,18 +135,10 @@ fn ascending<T: Ord>(items: impl IntoIterator<Item = T>) -> bool {
 }
 
 impl Payment {
-    pub fn id(&self) -> PaymentId {
-        PaymentId(Hash32(tagged_hash("vote-payment", &[&self.to_bytes()])))
-    }
-    /// Number of public output `index`.
-    pub fn output_note(id: &PaymentId, index: u32) -> NoteKey {
-        NoteId::from_tx(&TxHash(id.0 .0), index).into()
-    }
     pub fn check_shape(&self) -> bhram_core::Result<()> {
         let ok = !self.spends.is_empty()
             && self.spends.len() <= MAX_NOTES
             && self.parents.len() <= MAX_NOTES
-            && self.outputs.len() <= MAX_OUTPUTS
             && ascending(self.spends.iter().map(|s| s.note))
             && ascending(self.parents.iter());
         if ok {
@@ -173,44 +151,30 @@ impl Payment {
         let at = self.spends.binary_search_by(|s| s.note.cmp(note)).ok()?;
         self.spends.get(at).map(|s| s.version)
     }
-    /// Another payment with a note in common, in the same version.
-    pub fn is_rival_of(&self, other: &Self) -> bool {
-        self != other
-            && self
-                .spends
-                .iter()
-                .any(|s| other.version_of(&s.note) == Some(s.version))
+    /// A note in common, in the same version. Only for two payments with
+    /// different ids.
+    pub fn shares_note(&self, other: &Self) -> bool {
+        self.spends
+            .iter()
+            .any(|s| other.version_of(&s.note) == Some(s.version))
     }
 }
 impl Encode for Payment {
     fn encode(&self, out: &mut Vec<u8>) {
-        self.network.encode(out);
         self.rules.encode(out);
         self.last.encode(out);
         put_list(out, &self.spends);
         put_list(out, &self.parents);
-        put_list(out, &self.outputs);
-        self.fee.encode(out);
     }
 }
 impl Decode for Payment {
-    const MAX_BYTES: usize = 72
-        + 4
-        + MAX_NOTES * Spend::MAX_BYTES
-        + 4
-        + MAX_NOTES * 32
-        + 4
-        + MAX_OUTPUTS * Output::MAX_BYTES
-        + 8;
+    const MAX_BYTES: usize = 40 + 8 + MAX_NOTES * (Spend::MAX_BYTES + 32);
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let p = Self {
-            network: Decode::decode(r)?,
             rules: Decode::decode(r)?,
             last: Decode::decode(r)?,
             spends: r.list(MAX_NOTES, "spent notes")?,
             parents: r.list(MAX_NOTES, "parents")?,
-            outputs: r.list(MAX_OUTPUTS, "outputs")?,
-            fee: Decode::decode(r)?,
         };
         p.check_shape()?;
         Ok(p)
@@ -221,7 +185,6 @@ impl Decode for Payment {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SlipError {
     Shape,
-    OtherNetwork,
     /// One owner per note has to be named, and here it is not.
     Owners,
     /// W3: money of two owners never moves in one payment. Each owner
@@ -237,43 +200,52 @@ pub struct Slip {
     payment: Payment,
 }
 impl Slip {
-    /// The caller vouches for: the owner's signature or the proof over
-    /// [`Payment::id`]; every input exists or is an output of a named
-    /// parent; inputs = outputs + fee. `owners` holds the owner of each
-    /// spent note in order. A private payment gives the same value for
-    /// each: its circuit has forced one owner.
+    /// The caller vouches for: `id` is the hash of the whole payment on
+    /// this network; the owner's signature or the proof over it holds;
+    /// every input exists or is an output of a named parent; inputs =
+    /// outputs + fee. `owners` holds the owner of each spent note in
+    /// order. A private payment gives the same value for each: its
+    /// circuit has forced one owner.
     pub fn checked(
+        id: PaymentId,
         payment: Payment,
-        network: &GenesisHash,
         owners: &[OwnerCommit],
     ) -> Result<Self, SlipError> {
         payment.check_shape().map_err(|_| SlipError::Shape)?;
-        if payment.network != *network {
-            return Err(SlipError::OtherNetwork);
-        }
         if owners.len() != payment.spends.len() {
             return Err(SlipError::Owners);
         }
         if owners.iter().collect::<BTreeSet<_>>().len() > 1 {
             return Err(SlipError::TwoOwners);
         }
-        Ok(Self {
-            id: payment.id(),
-            payment,
-        })
-    }
-    /// From the member's own durable log only.
-    pub(crate) fn from_log(payment: Payment) -> Self {
-        Self {
-            id: payment.id(),
-            payment,
-        }
+        Ok(Self { id, payment })
     }
     pub fn id(&self) -> PaymentId {
         self.id
     }
     pub fn payment(&self) -> &Payment {
         &self.payment
+    }
+    /// Two payments with a note in common, in the same version.
+    pub fn is_rival_of(&self, other: &Self) -> bool {
+        self.id != other.id && self.payment.shares_note(&other.payment)
+    }
+}
+/// For the member's own durable log only: these bytes were checked
+/// before they were written.
+impl Encode for Slip {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.id.encode(out);
+        self.payment.encode(out);
+    }
+}
+impl Decode for Slip {
+    const MAX_BYTES: usize = 32 + Payment::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            id: Decode::decode(r)?,
+            payment: Decode::decode(r)?,
+        })
     }
 }
 
@@ -328,11 +300,4 @@ impl Encode for Mark {
             }
         }
     }
-}
-
-/// Field of a hash that may be missing.
-pub(crate) fn option_bytes<T: Encode>(v: &Option<T>) -> Vec<u8> {
-    let mut out = Vec::new();
-    put_option(&mut out, v);
-    out
 }
