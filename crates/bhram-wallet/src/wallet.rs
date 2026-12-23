@@ -162,6 +162,11 @@ pub struct Preview {
     /// Set if an unfinished payment to the same place with the same amount
     /// exists, so the app can ask "again?".
     pub same_as_pending: Option<Id>,
+    /// In the purse that pays, public or private, afterwards.
+    #[serde(with = "crate::amount::micro")]
+    pub left: u64,
+    /// PRINT ALL OF IT before asking for a yes, and nothing of your own.
+    pub says: crate::says::Says,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -944,16 +949,37 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, left: 0, says: Default::default(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
             (preview.total, preview.receives) = if n < 0 { (units, 0) } else { (0, units) };
             preview.amount = preview.total.saturating_sub(fee);
         }
+        let b = self.balance()?;
+        let purse = if crate::says::private_purse(&action) { b.private } else { b.available };
+        // Private money pays its fee itself, also when it comes out.
+        preview.left = purse.saturating_sub(preview.total);
+        preview.says = self.words(&action, &preview, &me).await?;
         self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, at: now, deposit });
         Ok(preview)
+    }
+    /// What the person reads. Without it there is no draft.
+    async fn words(&self, action: &Action, p: &Preview, me: &str) -> Result<crate::says::Says> {
+        let st = &self.open_session()?.state;
+        let vault = match (action, &p.call) {
+            (Action::ProgramCall { contract, .. }, Some(c)) if c.package == crate::savings::code()?.id => {
+                let mut trust = st.trust.clone();
+                Some(crate::savings::read(&self.contract_at(&mut trust, *contract).await?.1)?)
+            }
+            _ => None,
+        };
+        let position = match action { Action::Unstake { position } | Action::Withdraw { position } => st.positions.iter().find(|p| p.id == *position), _ => None };
+        let payment = match action { Action::Cancel { payment } => st.payments.iter().find(|p| p.id == *payment), _ => None };
+        let asset = match action { Action::AssetSend { asset, .. } => Some(st.asset_names.get(asset).map_or(("of an asset without a name", 0), |n| (n.symbol.as_str(), n.decimals))), _ => None };
+        crate::says::says(action, &crate::says::Facts { me, fee: p.fee, amount: p.amount, receives: p.receives, left: p.left, again: p.same_as_pending.is_some(),
+            call: p.call.as_ref(), vault: vault.as_ref(), position, payment, asset })
     }
     fn keep_draft(&mut self, name: &str, new: Draft) {
         self.drafts.retain(|_, d| new.at.saturating_sub(d.at) < DRAFT_LIFE_MS);
