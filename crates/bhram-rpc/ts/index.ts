@@ -14,7 +14,11 @@ export type Status = { network: string, genesis: string, version: string, health
 /**
  * One sentence a person can act on.
  */
-message: string, height: number, block: string, block_time_ms: number, state_root: string, epoch: number, peers: number, 
+message: string, height: number, block: string, block_time_ms: number, state_root: string, epoch: number, 
+/**
+ * Payments name the last of these epochs they may be voted in.
+ */
+vote_epoch: number, peers: number, 
 /**
  * Highest height a peer claims. Not verified.
  */
@@ -95,10 +99,19 @@ export type Tx = { hash: string, state: TxState,
  */
 reason: string | null, kind: string, fee: Micro, inputs: Array<Note>, outputs: Array<Note>, height: number | null, time_ms: number | null, 
 /**
- * The exact bytes, as hex.
+ * Votes for a payment that is not final yet.
+ */
+votes: Votes | null, 
+/**
+ * The exact bytes, as hex. Of a payment that a record booked,
+ * without its signatures.
  */
 raw: string, };
-export type Note = { id: string, owner: string, value: Micro, lock: Lock | null, };
+export type Note = { id: string, owner: string, value: Micro, 
+/**
+ * A payment that spends it names this number.
+ */
+version: number, lock: Lock | null, };
 
 /**
  * A script lock. `raw` is what the wallet code reads.
@@ -408,6 +421,16 @@ height: number, rtt_ms: number | null, };
  */
 export type SubmitTx = { raw: string, };
 export type Submitted = { hash: string, state: TxState, reason: string | null, height: number | null, };
+
+/**
+ * Only a hint: the wallet asks for the count of each and checks it.
+ */
+export type Incoming = { txs: Array<string>, };
+export type SignedTx = { 
+/**
+ * Canonical bytes, as hex.
+ */
+raw: string, };
 export type FeeRequest = { 
 /**
  * Size of the transaction, if known.
