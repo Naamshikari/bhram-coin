@@ -425,6 +425,17 @@ pub fn updates_configured(app: &AppHandle) -> bool {
     })
 }
 
+/// The updater keeps the whole key file in base64; people and minisign use
+/// the line after its comment.
+pub fn update_key(app: &AppHandle) -> Option<String> {
+    key_line(app.config().plugins.0.get("updater")?["pubkey"].as_str()?)
+}
+fn key_line(file: &str) -> Option<String> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD.decode(file.trim()).ok()?;
+    String::from_utf8(b).ok()?.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("untrusted comment")).map(Into::into)
+}
+
 async fn find(app: &AppHandle, s: &St<'_>) -> Answer<Option<tauri_plugin_updater::Update>> {
     if !updates_configured(app) {
         return Err("This copy cannot check for updates.".into());
@@ -454,4 +465,17 @@ pub async fn update_install(app: AppHandle, s: St<'_>) -> Answer<()> {
     // The signature is checked before anything is replaced.
     u.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update was not installed: {e}"))?;
     app.restart()
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+
+    #[test]
+    fn the_update_key_is_shown_as_people_check_it() {
+        let file = base64::engine::general_purpose::STANDARD.encode("untrusted comment: minisign public key: 1\nRWQabc\n");
+        assert_eq!(super::key_line(&file).as_deref(), Some("RWQabc"));
+        assert_eq!(super::key_line(""), None);
+        assert_eq!(super::key_line("not base64"), None);
+    }
 }

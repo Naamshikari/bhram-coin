@@ -227,9 +227,16 @@ fn a_payment_link_fills_in_the_amount() {
     let (mut d, t) = desk(dir.path());
     make(&mut d);
     fund(&mut d, &t, 5_000_000);
-    let link = PaymentRequest { address: someone(), network: bhram_core::params::NETWORK_ID.into(), amount: Some(2_000_000), note: None }
+    let link = PaymentRequest { address: someone(), network: bhram_wallet::network::link_name(rules().genesis()), amount: Some(2_000_000), note: None }
         .to_text().unwrap();
-    assert_eq!(d.prepare(&Act::Send { to: link, amount: String::new() }).unwrap().amount, Micro(2_000_000));
+    assert_eq!(d.prepare(&Act::Send { to: link.clone(), amount: String::new() }).unwrap().amount, Micro(2_000_000));
+    assert_eq!(d.prepare(&Act::Send { to: link.clone(), amount: "2".into() }).unwrap().amount, Micro(2_000_000));
+    for other in ["3", "max"] {
+        assert!(d.prepare(&Act::Send { to: link.clone(), amount: other.into() }).unwrap_err().contains("The link asks for 2 BHRAM"));
+    }
+    // Another network with the same name is still another network.
+    let twin = PaymentRequest { address: someone(), network: bhram_wallet::network::link_name(&bhram_core::GenesisHash([8; 32])), amount: None, note: None };
+    assert!(d.prepare(&Act::Send { to: twin.to_text().unwrap(), amount: "1".into() }).is_err());
     let (uri, side, dark) = d.receive_code("2").unwrap();
     assert!(uri.starts_with("bhram:bhr1") && side >= 21 && dark.starts_with("M0 0h1v1h-1z"));
     assert!(d.receive_code("abc").is_err());

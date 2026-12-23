@@ -2,6 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
+import { STRANGER } from "../tests/fixtures.ts";
 import { preview } from "./browser.ts";
 
 const out = process.argv[2] ?? "shots";
@@ -17,6 +18,12 @@ const sent = async (p: Page): Promise<void> => { await toReview(p); await btn(p,
 const toRecovery = async (p: Page): Promise<void> => { await nav("Settings")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).click(); await p.getByRole("heading", { name: "Recovery" }).waitFor(); };
 const O = "wallet=open&pays=1";
 const A = `${O}&all=1`;
+/** Parts that are not joined yet, with the made-up values of the tests. */
+const W = `${A}&new=1`;
+const toStranger = async (p: Page): Promise<void> => {
+  await nav("Send")(p); await p.getByLabel("To", { exact: true }).fill(STRANGER);
+  await p.getByLabel("Amount").fill("40"); await btn(p, "Review"); await p.getByText("Check and send").waitFor();
+};
 const N = "wallet=open&node=nonet&balance=none&net=none";
 const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["01-welcome", ""],
@@ -58,6 +65,14 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
   ["93-program-use", A, async (p) => { await nav("Contracts")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).nth(1).click(); await btn(p, "Give"); }],
   ["93-program-review", A, async (p) => { await nav("Contracts")(p); await p.locator("main").getByRole("button", { name: "Open", exact: true }).first().click(); await btn(p, "Release"); await btn(p, "Review"); await p.getByText("You give at most").waitFor(); }],
   ["93-program-start", A, async (p) => { await nav("Contracts")(p); await btn(p, "New contract"); await btn(p, "Continue"); await p.getByRole("heading", { name: "Start Escrow" }).waitFor(); }],
+  ["a0-pocket", `${W}&pocket=raise`, nav("Limits")], ["a1-pocket-wait", W, async (p) => { await toStranger(p); }],
+  ["a1-pocket-waiting", W, async (p) => { await toStranger(p); await p.getByLabel("This address looks like").check(); await btn(p, "Start the wait of 30 minutes"); await p.getByText("Waiting to leave").waitFor(); }],
+  ["a2-heir", W, async (p) => { await nav("Vault")(p); await p.getByText("Your heir").scrollIntoViewIfNeeded(); }], ["a2-heir-asked", `${W}&heir=asked`, nav("Vault")],
+  ["a3-trap", `${W}&trap=1`], ["a3-parts", `${W}&trap=1`, async (p) => { await nav("Nodes")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
+  ["a4-rules-unknown", `${W}&rule=unknown`, async (p) => { await nav("Nodes")(p); await p.locator("main").evaluate((m) => { m.scrollTop = m.scrollHeight; }); }],
+  ["a4-update", `${W}&update=1&newer=1&rule=unknown`, async (p) => { await nav("Settings")(p); await btn(p, "Check now"); await btn(p, "Install"); }],
+  ["a5-pieces", W, async (p) => { await nav("Staking")(p); await p.getByText("Keeping the records").evaluate((e) => e.scrollIntoView()); }],
+  ["a6-slip", `${W}&end=pending&upto=450`, sent], ["a6-slip-final", W, async (p) => { await sent(p); await p.getByText("Final 0.66").waitFor(); }],
   ["94-recovery", A, (p) => toRecovery(p)],
   ["94-recovery-running", `${A}&takes=1`, async (p) => { await toRecovery(p); }],
   ["94-recovery-new", A, async (p) => { await toRecovery(p); await btn(p, "Recover a wallet"); await p.getByLabel("The 24 words").fill("abandon ".repeat(24)); await btn(p, "Review"); await p.getByRole("button", { name: "Start the seven days" }).waitFor(); }],
@@ -73,7 +88,7 @@ const SHOTS: [string, string, ((p: Page) => Promise<void>)?][] = [
 const SIZES: [string, number, number][] = [["1400x900", 1400, 900], ["1000x700", 1000, 700]];
 if (process.argv.includes("--small")) SIZES.push(["500x350-at-200", 500, 350]);
 
-const s = await preview(4179);
+const s = await preview(41_000 + process.pid % 2_000);
 try {
   for (const [size, width, height] of SIZES) {
     mkdirSync(join(out, size), { recursive: true });

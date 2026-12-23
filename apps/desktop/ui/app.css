@@ -126,6 +126,12 @@ input[role=switch]:disabled{opacity:.5}
 .row select{width:180px;flex:none}
 .row .problem{min-height:0;margin:0}
 .row .problem:not(:empty){margin-top:6px}
+.says{display:grid;gap:16px;padding:0;margin:14px 0 6px}
+.says dt{color:var(--soft);font-size:13.5px}
+.says dd{margin-top:3px;line-height:1.45;overflow-wrap:anywhere;user-select:text}
+.says .amount dd{font-size:18px;font-weight:600;font-variant-numeric:lining-nums}
+.says .number dd{font-size:18px;font-weight:600;letter-spacing:.06em;font-variant-numeric:lining-nums}
+.says .address{margin:4px 0 0}
 .facts{display:grid;padding:0}
 .facts>div{display:flex;justify-content:space-between;gap:24px;padding:13px 0;border-bottom:1px solid var(--line)}
 .facts dt{color:var(--soft)}

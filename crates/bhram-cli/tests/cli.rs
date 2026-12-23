@@ -89,3 +89,20 @@ fn a_password_file_that_others_can_read_is_refused() {
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
     assert!(!d.path().join("w").join("wallet.bhram").exists());
 }
+
+/// A crash must not write the words to the disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_memory_is_kept_off_the_disk() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bhram-wallet")).arg("secret-hash").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let all = std::fs::read_to_string(format!("/proc/{}/limits", c.id())).unwrap();
+        let core: Vec<&str> = all.lines().find(|l| l.starts_with("Max core file size")).unwrap().split_whitespace().skip(4).take(2).collect();
+        if core == ["0", "0"] { break; }
+        assert!(std::time::Instant::now() < end, "{core:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(c.stdin.take());
+    let _ = c.wait();
+}

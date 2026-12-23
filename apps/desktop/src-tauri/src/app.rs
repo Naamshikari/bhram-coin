@@ -558,7 +558,9 @@ pub fn ask<T: Send + 'static>(
     rx.recv().map_err(gone)
 }
 
-
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod network_tests;

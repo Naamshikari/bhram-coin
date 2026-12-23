@@ -12,6 +12,7 @@ const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
 const SHOP = "bhr1m2ytd6kq0e7xw4gc9rz5hv8pn3sjulaf6wk2d0y4e8xq7mtzr5c3h9vnspg";
 const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
+const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
 const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
   amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, ...p });
@@ -102,8 +103,8 @@ const view: View = {
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
   stops: q.get("stopped") ? [{ part: "private", why: "itself", height: 48_190 }] : [],
   duty: q.get("pays") ? { asked: 1, answered: 1, able: 0 } : null,
-  update: { configured: q.get("update") === "1", available: null, notes: null, installing: false },
-  networkNumber: q.get("net") === "none" ? null : "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F", official: null, faucet: true,
+  update: { configured: q.get("update") === "1", key: q.get("update") === "1" ? "RWRMOCKKEY" : null, available: null, notes: null, installing: false },
+  networkNumber: q.get("net") === "none" ? null : NUMBER, official: null, faucet: true,
 };
 /** Parts that are not joined yet, with made-up values from the tests. */
 const fresh = q.get("new") === "1";
@@ -159,7 +160,6 @@ const track = (p: Payment): Payment => {
   push();
   return structuredClone(p);
 };
-const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
 const drafts = new Map<string, Payment>();
 /** In the shape of the wallet's own words, without their exactness. */
 const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
@@ -190,7 +190,7 @@ const prepare = (a: Act): Preview => {
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
-const joined = (): null => { view.node.phase = "synced"; view.node.message = null; push(); return null; };
+const joined = (): null => { view.networkNumber = NUMBER; view.node.phase = "synced"; view.node.message = null; push(); return null; };
 const square = (): { size: number; dark: string } => {
     let dark = "", seed = 7;
     for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {
@@ -283,7 +283,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   network_start: () => joined(),
   network_join: (a) => { if (!a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return joined(); },
   network_invite: () => "bhram-join:AAAA.BBBB", network_invite_save: () => "/tmp/x", open_data_dir: () => null, touch: () => null,
-  update_check: () => ({ configured: true, available: q.get("newer") ? "0.3.0" : null, notes: q.get("newer") ? NOTES : null, installing: false }), update_install: () => null,
+  update_check: () => ({ configured: true, key: "RWRMOCKKEY", available: q.get("newer") ? "0.3.0" : null, notes: q.get("newer") ? NOTES : null, installing: false }), update_install: () => null,
   wait_start: (a) => {
     const p = drafts.get(a.draft) as Payment, t = Date.now(), day = BigInt(p.amount) > 50_000_000n;
     view.pocket?.waits.push({ id: a.draft, to: p.other, amount: p.amount, why: day ? "pocket" : "stranger", sinceMs: t, untilMs: t + (day ? 1440 : 30) * min, over: false });
