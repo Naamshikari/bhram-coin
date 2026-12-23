@@ -5,7 +5,7 @@ use crate::desk::{Act, Desk};
 use crate::feed::{listen, Live};
 use crate::node::{look, rewards, Http, Seen};
 use crate::runner::{disk_use, Runner};
-use crate::settings::{write_atomic, Loaded, Settings, Store};
+use crate::settings::{write_atomic, Loaded, Route, Settings, Store};
 use crate::view::*;
 use crate::link;
 use bhram_wallet::bhram::Bhram;
@@ -151,24 +151,33 @@ impl Core {
             return;
         }
         self.trouble = None;
-        match self.settings.socks() {
-            Some(socks) => {
-                // The peer network cannot use a proxy, so nothing of ours
-                // may talk to it while one is chosen.
-                if let Some(r) = &mut self.runner {
-                    r.stop();
-                }
-                self.http.point_at(&self.settings.remote, Some(socks));
+        if let (Route::Proxy, Some(socks)) = (self.settings.route, self.settings.socks()) {
+            // The peer network cannot use a proxy, so nothing of ours
+            // may talk to it while one is chosen.
+            if let Some(r) = &mut self.runner {
+                r.stop();
             }
-            None => match &mut self.runner {
-                Some(r) => {
-                    r.stop();
-                    r.retry();
-                    self.trouble = r.start(&self.settings).err();
-                    self.http.point_at(&r.base(), None);
-                }
-                None => self.trouble = Some(GONE.into()),
-            },
+            self.http.point_at(&self.settings.remote, Some(socks));
+            return;
+        }
+        match &mut self.runner {
+            Some(r) => {
+                r.stop();
+                r.retry();
+                self.trouble = r.start(&self.settings).err();
+            }
+            None => self.trouble = Some(GONE.into()),
+        }
+        self.point();
+    }
+
+    /// At the program that runs here: the node, or the one for Tor and Nym.
+    fn point(&self) {
+        let Some(r) = &self.runner else { return };
+        if self.settings.hidden() {
+            self.http.point_at_route(&r.base());
+        } else {
+            self.http.point_at(&r.base(), None);
         }
     }
 
@@ -203,8 +212,8 @@ impl Core {
     /// Begin a new network. This computer is its first validator.
     pub fn found(&mut self, password: &str) -> Result<(), String> {
         self.may_choose()?;
-        if self.settings.socks().is_some() {
-            return Err("Your connection is set to Tor or a proxy, and a new network cannot begin there. Join one instead.".into());
+        if self.settings.away() {
+            return Err("Your connection is set to Tor, Nym or a proxy, and a new network cannot begin there. Join one instead.".into());
         }
         let seed = self.desk.voting_seed(password)?;
         let owner = self.desk_address().ok_or("Unlock your wallet first.")?;
@@ -249,14 +258,14 @@ impl Core {
 
     /// This node holds the voting key of the open wallet.
     fn votes_here(&self) -> bool {
-        self.settings.socks().is_none() && self.votes_for.is_some() && self.votes_for == self.desk_address()
+        !self.settings.away() && self.votes_for.is_some() && self.votes_for == self.desk_address()
     }
 
     /// First half of becoming a validator: without it a bond would sit
     /// behind a key that no computer votes with.
     pub fn vote_here(&mut self, password: &str) -> Result<(), String> {
-        if self.settings.socks().is_some() {
-            return Err("A validator cannot run through Tor or a proxy. Choose the normal connection in Settings first.".into());
+        if self.settings.away() {
+            return Err("A validator cannot run through Tor, Nym or a proxy. Choose the normal connection in Settings first.".into());
         }
         if self.held || self.no_network.is_some() {
             return Err("Join the network first.".into());
@@ -316,8 +325,14 @@ impl Core {
     }
 
     pub fn save(&mut self, next: Settings) -> Result<(), String> {
-        let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping);
+        let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping, s.open_waiting, s.visitors.clone());
+        if next.hidden() && next.route != self.settings.route && !self.can_hide() {
+            return Err("This copy cannot reach Tor or Nym. Your connection was not changed.".into());
+        }
         let reconnect = self.held || network(&next) != network(&self.settings);
+        if !next.visitors.is_empty() && !self.runner.as_ref().is_some_and(Runner::has_route) {
+            return Err("The program for Tor and Nym is missing from this installation. Install BHRAM again.".into());
+        }
         self.store.save(&next)?;
         self.held = false;
         self.settings = next;
@@ -325,6 +340,10 @@ impl Core {
             self.connect();
         }
         Ok(())
+    }
+
+    fn can_hide(&self) -> bool {
+        self.runner.as_ref().is_some_and(Runner::has_route)
     }
 
     pub fn touch(&mut self) {
@@ -343,8 +362,8 @@ impl Core {
         if self.held || self.no_network.is_some() {
             return;
         }
-        let remote = self.settings.socks().is_some();
-        if !remote {
+        let remote = self.settings.away();
+        if self.settings.route != Route::Proxy {
             if let Some(r) = &mut self.runner {
                 if slept {
                     r.retry();
@@ -352,7 +371,7 @@ impl Core {
                 let was = r.base();
                 self.trouble = r.keep(&self.settings).err();
                 if r.base() != was {
-                    self.http.point_at(&r.base(), None);
+                    self.point();
                 }
             }
         }
@@ -399,6 +418,7 @@ impl Core {
             time_ms: Some(i.time_ms),
             height: Some(i.height),
             reason: None,
+            joint_until_ms: None,
         }));
         // Undecided first, then by time.
         out.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));
@@ -422,8 +442,11 @@ impl Core {
         if let Some(t) = &self.no_network {
             v.node = NodeView { phase: Phase::Nonet, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
         }
+        v.node.visitors = self.settings.visitors.iter().filter_map(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned)).collect();
+        v.node.hidden_addresses = crate::link::hidden_addresses(&self.node_dir, &self.settings);
         v.update = self.updates.clone();
         v.ready = READY.on(&self.parts);
+        v.ready.nym &= self.can_hide();
         v.faucet = link::FAUCET > 0;
         self.desk.show(&mut v);
         if let Some(h) = &mut v.hidden {
@@ -535,6 +558,9 @@ pub fn ask<T: Send + 'static>(
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod network_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "devnet_tests.rs"]
 mod devnet_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tor_tests.rs"]
+mod tor_tests;

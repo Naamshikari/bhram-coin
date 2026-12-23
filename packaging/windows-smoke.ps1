@@ -9,7 +9,7 @@ $owner = (Get-Content "packaging/windows/address.txt").Trim()
 # Never on a computer where somebody uses BHRAM: this test writes stand-in
 # files where a real wallet would be, and removes the app at the end.
 if ((Test-Path $app) -or (Test-Path $data)) { throw "BHRAM is or was used here ($data). Nothing was touched; run this on an empty computer." }
-function Ours { Get-Process -Name "bhram", "bhram-desktop" -ErrorAction SilentlyContinue }
+function Ours { Get-Process -Name "bhram", "bhram-route", "bhram-desktop" -ErrorAction SilentlyContinue }
 function Until($what, $seconds, $ok) {
   $end = (Get-Date).AddSeconds($seconds)
   while (-not (& $ok)) { if ((Get-Date) -gt $end) { throw "$what did not happen" }; Start-Sleep -Milliseconds 500 }
@@ -21,7 +21,7 @@ $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($setup))
 if ($text -match "requireAdministrator|highestAvailable") { throw "the installer asks for an administrator" }
 $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "the installer ended with $($p.ExitCode)" }
-foreach ($f in "bhram-desktop.exe", "bhram.exe", "uninstall.exe") { if (-not (Test-Path "$app\$f")) { throw "$f is missing" } }
+foreach ($f in "bhram-desktop.exe", "bhram.exe", "bhram-route.exe", "uninstall.exe") { if (-not (Test-Path "$app\$f")) { throw "$f is missing" } }
 # Kind 2 is a program with a window; 3 would open a black console.
 $b = [IO.File]::ReadAllBytes("$app\bhram-desktop.exe"); $pe = [BitConverter]::ToInt32($b, 0x3c)
 if ([BitConverter]::ToUInt16($b, $pe + 0x5c) -ne 2) { throw "the app would open a console window" }

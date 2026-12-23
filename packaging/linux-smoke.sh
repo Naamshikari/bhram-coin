@@ -16,6 +16,6 @@ xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- bash -c '
   timeout 20 bhram-desktop; sleep 1
   [ "$(pgrep -xc bhram-desktop)" = 1 ]
   kill -TERM $app; for i in $(seq 30); do kill -0 $app 2>/dev/null || break; sleep 0.5; done
-  ! pgrep -x bhram-desktop && ! pgrep -x bhram
+  ! pgrep -x bhram-desktop && ! pgrep -x bhram && ! pgrep -x bhram-route
 ' "$out"
 echo "started, single, ended cleanly"
