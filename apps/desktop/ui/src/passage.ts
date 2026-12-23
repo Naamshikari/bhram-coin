@@ -87,6 +87,8 @@ export function passage(id: string, micro: string, from: string, to: string, val
   let first = new Set<string>(), signed = new Map<string, number>(), span = 2400, endWait = 0;
 
   const weight = (m: Iterable<number>): number => [...m].reduce((a, b) => a + b, 0);
+  /** The end. Votes can still come after it; they are shown, but add no time. */
+  const ended = (): Step | undefined => all.find((x) => x.what === "final" || x.what === "refused");
   const total = (): number => weight(voters.map((v) => v.weight));
   const even = (): boolean => voters.every((v) => v.weight === voters[0]?.weight);
   const go = (to_: string): void => { scene = to_; el.dataset["scene"] = to_; };
@@ -163,8 +165,8 @@ export function passage(id: string, micro: string, from: string, to: string, val
   };
   const t0 = (): number => all[0]?.ms ?? 0;
   const plot = (now: number): void => {
-    const last = all.at(-1), over = last?.what === "final" || last?.what === "refused";
-    span = Math.max(2400, over ? (last.ms - t0()) * 1.120 : now * 1.180);
+    const end = ended();
+    span = Math.max(2400, end ? (end.ms - t0()) * 1.120 : now * 1.180);
     const tick = span <= 6000 ? 100 : span <= 60_000 ? 1000 : 10_000;
     axis.style.setProperty("--tick", `${((tick / span) * 100).toFixed(4)}%`); axis.style.setProperty("--ten", `${((tick * 10 / span) * 100).toFixed(4)}%`);
     hand.style.left = `${Math.min(100, (now / span) * 100).toFixed(3)}%`;
@@ -188,11 +190,11 @@ export function passage(id: string, micro: string, from: string, to: string, val
       if (at === 1) show(record, true);
     }
     if (!all.length) return;
-    const done = at === all.length, last = all[at - 1] as Step, over = done && (last.what === "final" || last.what === "refused");
+    const done = at === all.length, last = all[at - 1] as Step, end = ended(), over = done && end !== undefined;
     const next = done ? Infinity : (all[at] as Step).ms - last.ms;
-    plot(last.ms - t0() + (over ? 0 : Math.min(next, (now - shownAt) * speed)));
-    if (over && last.what === "final") text(took, `Final ${(last.tookMs / 1000).toFixed(2)} seconds after you signed`);
-    show(slow, over && last.what === "final" && !calm());
+    plot(over ? end.ms - t0() : last.ms - t0() + Math.min(next, (now - shownAt) * speed));
+    if (over && end.what === "final") text(took, `Final ${(end.tookMs / 1000).toFixed(2)} seconds after you signed`);
+    show(slow, over && end.what === "final" && !calm());
     if (over) stopRun();
   };
   let halt: (() => void) | null = null;
@@ -215,7 +217,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
       state = next; el.dataset["state"] = next;
       window.clearTimeout(endWait);
       // Nothing was told about the way: show only what the payment itself says.
-      if (next === "final") endWait = window.setTimeout(() => { if (all.at(-1)?.what !== "final") go("final"); words(); }, all.length ? 2500 : 0);
+      if (next === "final") endWait = window.setTimeout(() => { if (ended()?.what !== "final") go("final"); words(); }, all.length ? 2500 : 0);
       else if (!all.length) go("signed");
       words();
     },

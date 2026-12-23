@@ -179,6 +179,10 @@ ul.pays{list-style:none;padding:0}
 .big span{font-size:15px;font-weight:500;font-stretch:100%;letter-spacing:0;color:var(--quiet);margin-left:4px}
 .address{display:grid;grid-template-columns:repeat(auto-fill,50px);gap:4px;margin:10px 0 18px;max-width:430px;font-size:15.5px;font-weight:500;font-variant-numeric:lining-nums;letter-spacing:.03em}
 .address span:nth-child(even){color:var(--soft)}
+/* A line of `says` has its kind as class; only the address inside it is a grid. */
+.says>.address{display:block;max-width:none;margin:0;letter-spacing:0}
+.says>.address dt{font-weight:400}
+.sending .says p.address{grid-template-columns:repeat(8,58px);max-width:none;font-size:19px}
 .result{display:grid;grid-template-columns:120px minmax(0,1fr);gap:36px;align-items:start}
 .result .seal{position:relative}
 .result .seal img{position:absolute;inset:9%;width:82%;height:82%;mix-blend-mode:lighten}
@@ -359,7 +363,6 @@ section:not(.wide)>*{max-width:860px}
 .sending .bill{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px;align-items:center;padding:38px 48px 34px;min-height:372px}
 .sending .bill .big{font-size:124px;letter-spacing:-.025em;margin:0 0 30px -8px}
 .sending .bill .big .unit{margin-left:8px;font-size:17px;letter-spacing:0;color:var(--soft)}
-.sending .bill .address{margin:8px 0 0;max-width:600px;grid-template-columns:repeat(8,1fr);font-size:20px}
 /* A hundred marks: one for each hundredth of what you have. */
 .purse{height:12px;margin-top:28px;display:flex;justify-content:flex-end;background:linear-gradient(90deg,var(--shade) 1px,transparent 1px) 0 0/calc((100% - 1px)/100) 100%}
 .purse i{display:block;background:var(--light);min-width:2px}
@@ -481,6 +484,7 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px));margin-top:4vh}
 
 /* ---- what waits, what stands still, what is kept ---- */
 .pocket .edge{width:min(100%,250px)}
+section>div+.actions.first{margin-top:34px}
 .notices .note,.notices .problem{margin-top:14px}
 .home-list .notice{margin-top:0;margin-bottom:26px}
 .home-list .notice+.notice{border-top:0;margin-top:-26px}
@@ -591,7 +595,7 @@ dialog p+.field,dialog .field{margin-top:18px}
   .hero{grid-template-columns:minmax(0,1fr) minmax(230px,36%);gap:32px}
   .sending .bill{grid-template-columns:minmax(0,1fr) 220px;padding:30px 34px 26px;min-height:270px}
   .sending .bill .big{font-size:80px}
-  .sending .bill .address{font-size:16px}
+
   .desk{gap:36px}.sky{gap:32px;grid-template-columns:minmax(0,1fr) minmax(0,270px)}
   .passage-words{grid-template-columns:150px 1fr 150px;font-size:13px}
   .medal{width:84px;height:84px}
@@ -614,7 +618,7 @@ dialog p+.field,dialog .field{margin-top:18px}
   .hero .dial,.column{display:none}.hero.vault,.desk,.sky{grid-template-columns:minmax(0,1fr)}.blank{padding:0}.medal{width:60px;height:60px}.head.struck{gap:16px}
   ul.notes,.keep{grid-template-columns:minmax(0,1fr)}.keep .pieces{display:none}
   .sending .bill{grid-template-columns:minmax(0,1fr);padding:26px}.sending .bill .big{font-size:56px;margin-bottom:18px}.sending .bill-seal{width:160px}
-  .sending .bill .address{grid-template-columns:repeat(4,1fr)}
+  .sending .says p.address{grid-template-columns:repeat(4,58px)}
   .passage-words{grid-template-columns:1fr}.passage-words p:nth-child(n){text-align:left;padding:0}
   .figures{grid-template-columns:1fr 1fr}.figures>div:last-child{text-align:left}
   .passage-words{gap:6px}.passage-words p:last-child{justify-self:start}

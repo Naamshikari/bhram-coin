@@ -623,10 +623,11 @@ test("a payment of the new vote shows each vote as it came, and no block", () =>
   await press(p, "Send 5 BHRAM");
   await p.getByRole("heading", { name: "Sent" }).waitFor();
   await p.getByText("Final 0.66 seconds after you signed").waitFor();
-  const words = await p.locator(".passage-words p").nth(1).innerText();
-  assert.equal(words, "5 of 7 signed, more than two thirds of the vote");
+  // One comes after the end. It is shown, and the time stays.
+  await p.getByText("6 of 7 signed, more than two thirds of the vote").waitFor();
+  await p.getByText("Final 0.66 seconds after you signed").waitFor();
   assert.equal(await p.locator(".half.up .lit").count(), 7);
-  assert.equal(await p.locator(".half.up.on").count(), 5, "the silent and the late one stay dark");
+  assert.equal(await p.locator(".half.up.on").count(), 6, "the silent one stays dark");
   assert.equal(await p.getByText(/^Block \d/).count(), 0);
 }));
 
