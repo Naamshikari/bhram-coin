@@ -2,7 +2,7 @@
 //! certificates.
 #[path = "../../bhram-ledger/tests/common/mod.rs"]
 mod common;
-use bhram_core::params::MIN_FEE_MICRO;
+use bhram_core::params::{MAX_TX_LIFE_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::module::{ModuleId, ModuleVersion};
 use bhram_ledger::Ledger;
@@ -400,7 +400,7 @@ fn a_recovered_wallet_on_the_real_ledger() {
         inputs,
         amt(total - MIN_FEE_MICRO),
         amt(MIN_FEE_MICRO),
-        c.ledger.time_ms() + LIFE,
+        c.ledger.time_ms() + MAX_TX_LIFE_MS,
     )
     .unwrap();
     tx.sign(&new).unwrap();
