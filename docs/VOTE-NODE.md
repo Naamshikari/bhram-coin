@@ -178,6 +178,12 @@ Then seven programs with real links (`bhram devnet --check`), then the owner's P
 ## 12. Answers of the theorist, 22 Dec
 Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes without holding them. Wrong slips, voted action, recovery, lock, start: yes, with the conditions written above. Drawn members asked directly: **unsafe**. Region counters: right, root before dice. Later, after the Lean proof: evidence also for a rival in the next epoch and for a report that leaves out an echo; the week starts with record `h+2`; clocks may be wrong by 12 hours at most, so the node should warn far earlier (**not built**).
 
+## 12a. New private notes (stage 5), agreed with branch `slips` on 23 Dec, not built
+- Module kind 36. Its number in the vote is the slip's id, not `tx.hash()`: the module gives it by a pure function `vote_form`, and the node asks `Ledger::payment_id` everywhere.
+- Two steps. **Count:** the note numbers are spent and **no money moves**, because a slip cannot show that its notes exist. A missing or false proof is no error here, since nothing can be given back. **Right proof:** the outputs enter the tree and only then the fee leaves the pool. Anybody may bring it, also later.
+- So rubbish slips cost no fee. What stops them is the share of each packer; that has to be built first.
+- They go through blocks with count and raw proof, never through a record's body.
+
 ## 12b. The 13 points of ATTACK-NETWORK.md
 | # | Payments by votes |
 |---|---|
@@ -205,4 +211,6 @@ Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes
 | Vote engines for the tests of all crates | `bhram-ledger/src/testkit.rs` |
 | Several nodes in one process | `bhram-consensus/tests/votes.rs` |
 
-Not built: the node program itself (disk, links, API, pool), the store's room for bodies, wallet, simulator, tests of the other crates on records; sending only what changed in a vote; `Have`; region counters.
+| The node program: vote book, voting thread, pool, API, own wallet; blocks stored with bodies | `bhram-node/src/{ballots,core,app,shared,api,bonding}.rs` (compiles, not run) |
+
+Not built: wallet, simulator, tests of the other crates on records; sending only what changed in a vote; `Have`; region counters.
