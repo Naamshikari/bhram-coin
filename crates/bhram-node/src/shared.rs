@@ -63,6 +63,7 @@ pub struct Shared {
     /// checked in full, again, by each block that takes it.
     refused: Mutex<LruCache<TxHash, String>>,
     net: OnceLock<Network>,
+    pieces: OnceLock<crate::pieces::Pieces>,
     pub feed: crate::events::Feed,
     pub trouble: Mutex<Option<Trouble>>,
     pub voting: Mutex<Voting>,
@@ -231,6 +232,7 @@ impl Shared {
                 NonZeroUsize::new(20_000).unwrap_or(NonZeroUsize::MIN),
             )),
             net: OnceLock::new(),
+            pieces: OnceLock::new(),
             feed: crate::events::Feed::new(feed),
             trouble: Mutex::default(),
             voting: Mutex::default(),
@@ -242,6 +244,12 @@ impl Shared {
     pub fn connect(&self, net: Network, wake: mpsc::Sender<()>) {
         let _ = self.net.set(net);
         let _ = self.wake.set(wake);
+    }
+    pub fn keep_pieces(&self, p: crate::pieces::Pieces) {
+        let _ = self.pieces.set(p);
+    }
+    pub fn pieces(&self) -> Option<&crate::pieces::Pieces> {
+        self.pieces.get()
     }
     pub fn net(&self) -> Option<&Network> {
         self.net.get()

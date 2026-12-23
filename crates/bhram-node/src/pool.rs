@@ -26,6 +26,8 @@ pub fn used(tx: &Tx) -> Vec<Used> {
     if first(tx) {
         let who = match &tx.payload {
             Payload::Evidence(pair) => Some(pair.0.validator),
+            // One key may answer for many stakes.
+            Payload::DutyAnswer { stake, .. } => Some(OwnerCommit(stake.0)),
             _ => tx.signer_commits().first().copied(),
         };
         all.extend(who.map(|w| Used::Notice(tx.kind().number(), w)));

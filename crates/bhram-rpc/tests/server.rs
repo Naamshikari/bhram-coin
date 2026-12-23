@@ -35,6 +35,7 @@ impl Api for Fake {
                 lock_vote: None,
                 need: None,
             }),
+            pieces: None,
             private_pool_stopped: None,
             self_names_stopped: None,
             lock_notice: None,

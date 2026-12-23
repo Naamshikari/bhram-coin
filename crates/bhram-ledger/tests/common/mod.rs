@@ -1,8 +1,11 @@
 //! A small chain driven by hand: real keys, real signatures, real blocks.
 #![allow(dead_code)]
 use bhram_core::*;
+use bhram_ledger::checking::{CheckItem, CheckTask};
+use bhram_ledger::duty::{EpochColumns, EpochRecord, Lane};
 use bhram_ledger::params::*;
 use bhram_ledger::*;
+use bhram_core::ModuleProof;
 use std::sync::Arc;
 
 /// How long a test's transaction stays valid.
@@ -368,20 +371,60 @@ impl Chain {
             self.vote(k, VoteKind::Prevote, height, 0, Some([2; 32])),
         )
     }
+    /// A closed epoch in pieces, cut again from the stored blocks.
+    pub fn columns(&self, lane: Lane, e: &EpochRecord) -> EpochColumns {
+        let first = e.first_height as usize - 1;
+        let before = first.checked_sub(1).map(|i| self.blocks[i].0.header.clone());
+        let blocks = &self.blocks[first..first + e.blocks as usize];
+        EpochColumns::build(lane, before, blocks.iter().map(|b| &b.0), |tx| {
+            self.ledger.keeps_proof(tx)
+        })
+    }
+    /// Let `by` answer for this stake of `owner`.
+    pub fn bind(&mut self, owner: &KeyPair, stake: Hash32, by: &KeyPair) {
+        let key = by.commit();
+        let tx = self.act(owner, Payload::DutyKey { stake, key }, &[], &[]);
+        self.block(MIN_BLOCK_MS, &[tx]);
+    }
     /// Answer this epoch's duty challenge from the stored blocks.
-    pub fn duty(&self, owner: &KeyPair, stake: Hash32) -> Option<Tx> {
+    pub fn duty(&self, by: &KeyPair, stake: Hash32) -> Option<Tx> {
+        self.duty_claiming(by, stake, |task, item| {
+            let ModuleProof::Raw(proof) = &item.proof else {
+                return None;
+            };
+            let t = self.ledger.trace(item, &task.key(), &task.plant(proof))?;
+            Some(task.claim(&t))
+        })
+    }
+    /// The proofs of a closed epoch that members check again.
+    pub fn check_items(&self, e: &EpochRecord) -> Vec<CheckItem> {
+        let first = e.first_height as usize - 1;
+        let blocks = &self.blocks[first..first + e.blocks as usize];
+        let txs = blocks.iter().flat_map(|b| &b.0.txs);
+        txs.filter_map(|tx| self.ledger.check_item(tx)).collect()
+    }
+    /// The same with a claim of the caller's making.
+    pub fn duty_claiming(
+        &self,
+        by: &KeyPair,
+        stake: Hash32,
+        claim: impl Fn(&CheckTask, &CheckItem) -> Option<Hash32>,
+    ) -> Option<Tx> {
         let c = self.ledger.challenge(&stake)?;
-        let at = |h: u64| &self.blocks[h as usize - 1].0;
-        let bodies: Vec<Hash32> = (c.record.first_height..c.record.first_height + c.record.blocks)
-            .map(|h| at(h).header.body)
-            .collect();
-        let b = at(c.height);
-        let answer = c.answer(&Block::body_bytes(&b.parent_commit, &b.txs), &bodies)?;
+        let claim = match &c.check {
+            None => None,
+            Some(t) => Some(claim(t, &self.check_items(&t.record)[t.at as usize])?),
+        };
+        let answer = c.answer(|q| {
+            let columns = self.columns(q.lane, &q.record);
+            let (column, beside) = columns.column(q.column)?;
+            bhram_ledger::pieces::CellProof::build(column, &beside, q.cell).ok()
+        }, claim)?;
         let p = Payload::DutyAnswer {
             stake,
             epoch: self.ledger.epoch(),
             answer,
         };
-        Some(self.act(owner, p, &[], &[]))
+        Some(self.signed(p, vec![], vec![], 0, &[by]))
     }
 }

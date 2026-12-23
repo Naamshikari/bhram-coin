@@ -36,6 +36,7 @@ export type Action =
   | { do: "send"; to: string; amount: Micro; note?: string }
   | { do: "stake"; amount: Micro }
   | { do: "unstake"; position: Id }
+  | { do: "duty"; position: Id; on: boolean }
   | { do: "bond"; amount: Micro }
   | { do: "unbond"; amount: Micro; position?: Id }
   | { do: "withdraw"; position: Id }
@@ -106,7 +107,9 @@ export interface Payment {
   joint?: { payer: string; until_ms: number; waits: boolean };
 }
 export interface TxFact { id: Id; height: number; time_ms: number; kind: string; spent: Id[]; received: Micro; sent: Micro; private_received: Micro; private_sent: Micro; fee: Micro; /** Contracts it started or called. */ contracts?: Id[]; with: string[] }
-export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number; /** A recovered wallet. */ owner?: string }
+export interface Position { id: Id; kind: "stake" | "bond" | "unbonding"; amount: Micro; ready_ms?: number; /** A recovered wallet. */ owner?: string; duty?: StakeDuty }
+/** Who answers for a stake; without a key it earns nothing. */
+export interface StakeDuty { key: Id | null; /** Of the node this wallet talks to. */ node_key: Id | null; asked: boolean; done: boolean; columns: number }
 export type LockView =
   | { template: "timelock"; to: string; unlock_at_ms: number }
   | { template: "hashlock"; to: string; hash: Id; refund_to: string; refund_at_ms: number }

@@ -105,8 +105,10 @@ pub struct Route {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Storage {
-    /// Keep the contents of only this many newest blocks; 0 keeps all.
-    /// A node that drops blocks cannot answer duty questions about them.
+    /// Always keep the contents of this many newest blocks. Older ones are
+    /// dropped once enough neighbours have shown the pieces they come back
+    /// from; 0 keeps all. A new node can only join through nodes that keep
+    /// all blocks.
     pub keep_blocks: u64,
     pub min_free_mb: u64,
 }

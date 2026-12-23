@@ -138,6 +138,8 @@ pub enum TxKind {
     PublishRules,
     RulesVote,
     TrapClaim,
+    DutyKey,
+    ShowProof,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -165,6 +167,9 @@ impl TxKind {
             Self::PublishRules => 17,
             Self::RulesVote => 18,
             Self::TrapClaim => 19,
+            // 20 and 21 belong to the joined vote.
+            Self::DutyKey => 22,
+            Self::ShowProof => 23,
             Self::Module(kind) => kind,
         }
     }
@@ -218,9 +223,9 @@ pub enum Payload {
     /// order [`Payload::evidence`] puts them. Carries nothing else: no
     /// notes, fee, height limit or signers, so it has one form.
     Evidence(Box<(Vote, Vote)>),
-    /// Answer to the duty challenge of `epoch`, an encoded
-    /// [`crate::BodyProof`]. The ledger requires the owner of `stake` to
-    /// sign.
+    /// Answer to the duty challenge of `epoch`: the pieces of history the
+    /// ledger asked `stake` for. The stake's duty key signs alone, so that
+    /// a node can answer without its owner. No notes, no fee.
     DutyAnswer {
         stake: Hash32,
         epoch: u64,
@@ -293,6 +298,24 @@ pub enum Payload {
     /// Proof that a module can be broken. Carries nothing else and needs
     /// no signer: the proof names who is paid.
     TrapClaim(Box<TrapClaim>),
+    /// Name the key that answers for a stake from now on; zero for none.
+    /// The ledger requires the stake's owner to sign. The key can do
+    /// nothing else: not move the stake, not choose where its pay goes.
+    DutyKey {
+        stake: Hash32,
+        key: OwnerCommit,
+    },
+    /// An old raw proof that paid checking has picked, beside the
+    /// transaction as [`Tx::proof`], so that every node can repeat the
+    /// checks of it. Carries nothing else and needs no signer: whoever
+    /// builds it builds the same bytes.
+    ShowProof {
+        paper: u16,
+        module: u8,
+        statement: Vec<u8>,
+        /// To the root of its epoch's proofs.
+        path: Vec<Hash32>,
+    },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
     /// and the module defines what `body` means.
@@ -436,6 +459,8 @@ impl Payload {
             Self::PublishRules(_) => TxKind::PublishRules,
             Self::RulesVote { .. } => TxKind::RulesVote,
             Self::TrapClaim(_) => TxKind::TrapClaim,
+            Self::DutyKey { .. } => TxKind::DutyKey,
+            Self::ShowProof { .. } => TxKind::ShowProof,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -569,6 +594,21 @@ impl Encode for Payload {
                 out.push(u8::from(*ready));
             }
             Self::TrapClaim(c) => c.encode(out),
+            Self::DutyKey { stake, key } => {
+                stake.encode(out);
+                key.encode(out);
+            }
+            Self::ShowProof {
+                paper,
+                module,
+                statement,
+                path,
+            } => {
+                paper.encode(out);
+                out.push(*module);
+                put_bytes(out, statement);
+                put_list(out, path);
+            }
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -642,6 +682,16 @@ impl Decode for Payload {
                 ready: r.bool()?,
             },
             19 => Self::TrapClaim(Box::new(Decode::decode(r)?)),
+            22 => Self::DutyKey {
+                stake: Decode::decode(r)?,
+                key: Decode::decode(r)?,
+            },
+            23 => Self::ShowProof {
+                paper: r.u16()?,
+                module: r.u8()?,
+                statement: r.bytes(MAX_STATEMENT_BYTES, "statement")?,
+                path: r.list(64, "path")?,
+            },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
                 body: r.bytes(MAX_TX_BYTES, "module body")?,
@@ -851,7 +901,10 @@ impl Tx {
     /// before they add a signature.
     pub fn check_expiry(&self, time_ms: u64) -> Result<()> {
         let proof_only = match &self.payload {
-            Payload::Evidence(_) | Payload::CanaryClaim(_) => true,
+            Payload::Evidence(_)
+            | Payload::CanaryClaim(_)
+            | Payload::TrapClaim(_)
+            | Payload::ShowProof { .. } => true,
             Payload::Module { .. } => {
                 self.signers.is_empty()
                     && self.inputs.is_empty()
@@ -1009,7 +1062,10 @@ impl Tx {
         let module = matches!(self.payload, Payload::Module { .. });
         match &self.proof {
             ModuleProof::None => {}
-            ModuleProof::Raw(_) => rule(module, "only a module transaction carries a proof")?,
+            ModuleProof::Raw(_) => rule(
+                module || self.kind() == TxKind::ShowProof,
+                "only a module transaction carries a proof",
+            )?,
             ModuleProof::Pruned(_) => {
                 return Err(CoreError::Rule("a pruned proof cannot be checked"))
             }
@@ -1021,7 +1077,7 @@ impl Tx {
             )?;
         } else if matches!(
             self.kind(),
-            TxKind::Evidence | TxKind::CanaryClaim | TxKind::TrapClaim
+            TxKind::Evidence | TxKind::CanaryClaim | TxKind::TrapClaim | TxKind::ShowProof
         ) {
             rule(
                 self.inputs.is_empty()
@@ -1037,13 +1093,14 @@ impl Tx {
                 | TxKind::EmergencyVote
                 | TxKind::RulesVote
                 | TxKind::ChainCatchUp
+                | TxKind::DutyAnswer
         ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
                     && self.signers.len() == 1,
-                "a validator notice carries no notes and one signer",
+                "a notice carries no notes and one signer",
             )?;
         } else if let Payload::Module { kind, .. } = &self.payload {
             if !MODULE_KINDS.contains(kind) {
@@ -1089,6 +1146,7 @@ impl Tx {
                 "duty answer must be 1 to 4096 bytes",
             ),
             Payload::Unstake { .. }
+            | Payload::DutyKey { .. }
             | Payload::CancelRecovery { .. }
             | Payload::Module { .. }
             | Payload::CanaryClaim(_)
@@ -1112,6 +1170,14 @@ impl Tx {
             Payload::TrapClaim(c) => rule(
                 !c.claimant.is_zero() && (1..=MAX_MODULE_PROOF_BYTES).contains(&c.proof.len()),
                 "a trap claim names somebody and carries a proof",
+            ),
+            Payload::ShowProof {
+                statement, path, ..
+            } => rule(
+                matches!(self.proof, ModuleProof::Raw(_))
+                    && statement.len() <= MAX_STATEMENT_BYTES
+                    && path.len() <= 64,
+                "a shown proof has its proof beside it",
             ),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
@@ -1166,6 +1232,7 @@ impl Tx {
                 | TxKind::CanaryClaim
                 | TxKind::TrapClaim
                 | TxKind::BackupTransfer
+                | TxKind::ShowProof
         );
         if optional && commits.is_empty() {
             return Ok(());

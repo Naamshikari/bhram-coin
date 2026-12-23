@@ -177,7 +177,21 @@ fn two_people_on_a_real_network() {
     a.pay(&["stake", "20"]);
     assert_eq!(a.has("staked"), 20_000_000);
     let s = a.run(&["positions"]);
-    a.pay(&["unstake", s[0]["id"].as_str().unwrap()]);
+    let stake = s[0]["id"].as_str().unwrap();
+    // From the owner's one yes to a reward, without its key again.
+    assert!(s[0]["duty"]["key"].is_null());
+    a.pay(&["duty", stake]);
+    let before = a.has("available");
+    let mine = a.run(&["positions"]);
+    assert_eq!(mine[0]["duty"]["key"], mine[0]["duty"]["node_key"]);
+    let end = Instant::now() + Duration::from_secs(300);
+    loop {
+        a.run(&["sync"]);
+        if a.has("available") > before { break; }
+        assert!(Instant::now() < end, "no reward for the duty");
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    a.pay(&["unstake", stake]);
     assert_eq!(a.has("unbonding"), 20_000_000);
 
     // Every node tells B the same.

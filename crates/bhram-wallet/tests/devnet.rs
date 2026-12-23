@@ -226,7 +226,8 @@ impl Net {
                 let mut p = vec![];
                 for s in l.stake_info().into_iter().filter(|s| s.owner == me) {
                     p.push(json!({ "id": s.id.to_string(), "kind": if s.ready.is_some() { "unbonding" } else { "stake" },
-                        "amount": s.amount.to_string(), "ready_ms": s.ready.map(ready) }));
+                        "amount": s.amount.to_string(), "ready_ms": s.ready.map(ready),
+                        "duty": { "key": s.duty.map(|k| k.to_string()), "node_key": hex::encode([6; 32]), "done": s.answered } }));
                 }
                 for v in l.validator_info().into_iter().filter(|v| v.owner == me) {
                     if v.bond > 0 { p.push(json!({ "id": v.id.to_string(), "kind": "bond", "amount": v.bond.to_string(),
@@ -335,7 +336,15 @@ fn faucet_pay_stake_and_back() {
     act(&mut a, &d, Action::Stake { amount: 20 * B });
     let bal = a.balance().unwrap();
     assert_eq!((bal.staked, bal.available), (20 * B, 100 * B - 2 * fee));
-    let s = a.positions().unwrap()[0].id;
+    let s = a.positions().unwrap()[0].clone();
+    assert_eq!(s.duty.unwrap().key, None);
+    let s = s.id;
+    // Named and taken back by the owner; each time only the fee is paid.
+    for (on, key) in [(true, Some(Id([6; 32]))), (false, None)] {
+        act(&mut a, &d, Action::Duty { position: s, on });
+        assert_eq!(a.positions().unwrap()[0].duty.clone().unwrap().key, key);
+    }
+    assert_eq!(a.balance().unwrap().available, 100 * B - 4 * fee);
     act(&mut a, &d, Action::Unstake { position: s });
     let p = a.positions().unwrap()[0].clone();
     assert_eq!((p.kind, a.balance().unwrap().unbonding), (PositionKind::Unbonding, 20 * B));
@@ -346,7 +355,7 @@ fn faucet_pay_stake_and_back() {
     assert_eq!((w.total, w.receives, w.fee), (0, 20 * B - fee, fee));
     act(&mut a, &d, Action::Withdraw { position: p.id });
     assert!(a.positions().unwrap().is_empty());
-    assert_eq!((a.balance().unwrap().available, truth(&d, &aa)), (120 * B - 4 * fee, 120 * B - 4 * fee));
+    assert_eq!((a.balance().unwrap().available, truth(&d, &aa)), (120 * B - 6 * fee, 120 * B - 6 * fee));
     d.0.borrow().ledger.audit().unwrap();
 }
 

@@ -67,7 +67,7 @@ fn private_free(pool: Option<&Pool>, ids: &[Id]) -> Result<()> {
     if ids.iter().all(|i| have.contains(i)) { Ok(()) } else { Err(WalletError::NoteUsed) }
 }
 
-struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. */ lost: Option<Secret>, /** A contract call. */ order: Option<crate::programs::Order>,
+struct Draft { leads: Option<(u32, u64)>, duty: Id, /** Words of the wallet to take over. */ lost: Option<Secret>, /** A contract call. */ order: Option<crate::programs::Order>,
     action: Action, private: bool, notes: Vec<NoteFact>, extra: Option<NoteFact>, claims: Vec<Id>,
     change: u64, fee: u64, income: u64, turn: u64, base: u64,
     /// Time of block `base`.
@@ -799,6 +799,14 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.after_restore(&action)?;
         let turn = if matches!(action, Action::Faucet { .. }) { self.chain.faucet_turn(&me).await? } else { 0 };
         // Adding to a bond has to repeat what the chain has for it.
+        let duty = match &action {
+            Action::Duty { position, on: true } => {
+                let p = self.chain.positions(&me).await?.into_iter().find(|p| p.id == *position);
+                let key = p.and_then(|p| p.duty).and_then(|d| d.node_key);
+                key.ok_or(WalletError::NotAllowed("this node cannot answer for a stake".into()))?
+            }
+            _ => Id::default(),
+        };
         let leads = if matches!(action, Action::Bond { .. }) {
             self.chain.positions(&me).await?.into_iter().find(|p| p.kind == PositionKind::Bond).and_then(|p| p.leads)
         } else { None };
@@ -842,7 +850,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 if !pool::valid_address(to) { return Err(WalletError::BadAddress("a private payment needs a private address (bhrp2...)".into())); }
                 if let Some(n) = note { crate::request::clean_note(n)?; }
             }
-            Action::Unstake { position } | Action::Withdraw { position } => {
+            Action::Unstake { position } | Action::Withdraw { position } | Action::Duty { position, .. } => {
                 let p = st.positions.iter().find(|p| p.id == *position)
                     .ok_or(WalletError::NotAllowed("this position does not exist any more".into()))?;
                 if matches!(action, Action::Withdraw { .. }) && p.ready_ms.is_some_and(|t| t > now) {
@@ -1013,7 +1021,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         preview.left = purse.saturating_sub(preview.total);
         preview.says = self.words(&action, &preview, &me).await?;
         self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
-            income, turn, leads, lost: None, base, base_ms, at: now, deposit });
+            income, turn, leads, duty, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)
     }
     /// What the person reads. Without it there is no draft.
@@ -1101,7 +1109,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             };
             pool.sign(&d.notes, &to, value, d.fee, d.base_ms)?
         } else { self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
-            extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, heir_of: &heir_of,
+            extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, duty: d.duty, heir_of: &heir_of,
             valid_until_ms, base: d.base, base_ms: d.base_ms, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
             device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key)
                 .or_else(|| self.island_signer(&d.action)) })? };

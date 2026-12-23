@@ -63,7 +63,16 @@ fn history(seed: u64, blocks: usize) -> Chain {
                 8 if !stakes.is_empty() => {
                     let s = &stakes[r.below(stakes.len() as u64) as usize];
                     let Some(o) = owner(s.owner) else { continue };
-                    match c.duty(o, s.id) {
+                    let d = key(7, 0);
+                    if s.duty.is_none() {
+                        let p = Payload::DutyKey {
+                            stake: s.id,
+                            key: d.commit(),
+                        };
+                        txs.push(c.act(o, p, &[], &[]));
+                        continue;
+                    }
+                    match c.duty(&d, s.id) {
                         Some(t) if r.below(4) > 0 => t,
                         _ => c.act(o, Payload::Unstake { id: s.id }, &[], &[]),
                     }
@@ -136,7 +145,7 @@ fn history(seed: u64, blocks: usize) -> Chain {
 
 #[test]
 fn random_histories_conserve_money_and_replay_to_the_same_root() {
-    let (mut kinds, mut epochs) = ([0usize; 10], 0);
+    let (mut kinds, mut epochs) = ([0usize; 23], 0);
     for seed in 0..40 {
         let c = history(seed, 90);
         let mut again = Ledger::genesis(&c.genesis).unwrap();
@@ -161,7 +170,7 @@ fn random_histories_conserve_money_and_replay_to_the_same_root() {
     }
     println!("transactions by kind {kinds:?}, epochs {epochs}");
     // Every kind the ledger has must have really happened.
-    for (k, n) in kinds.iter().enumerate() {
+    for (k, n) in kinds.iter().enumerate().filter(|(k, _)| *k < 10 || *k == 22) {
         assert!(*n > 0, "kind {k} never ran");
     }
 }
@@ -252,9 +261,15 @@ fn no_byte_of_a_transaction_can_change() {
     ];
     let ledger = c.ledger.clone();
     c.block(MIN_BLOCK_MS, &[stake]);
+    c.bind(&a, id, &key(7, 0));
     c.until_epoch(1);
     let later = c.ledger.clone();
-    txs.push(c.duty(&a, id).unwrap());
+    let p = Payload::DutyKey {
+        stake: id,
+        key: key(7, 0).commit(),
+    };
+    txs.push(c.act(&a, p, &[], &[]));
+    txs.push(c.duty(&key(7, 0), id).unwrap());
     txs.push(c.act(&a, Payload::Unstake { id }, &[], &[]));
     let mut flips = 0;
     for tx in &txs {

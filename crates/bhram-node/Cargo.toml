@@ -23,6 +23,7 @@ os-keystore = ["dep:keyring"]
 argon2 = "0.5"
 bhram-consensus = { path = "../bhram-consensus" }
 bhram-core = { path = "../bhram-core" }
+bhram-keeper = { path = "../bhram-keeper" }
 bhram-ledger = { path = "../bhram-ledger" }
 bhram-island = { path = "../bhram-island" }
 bhram-offline = { path = "../bhram-offline" }
