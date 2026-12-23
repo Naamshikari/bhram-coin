@@ -65,7 +65,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         out.sort_by_key(|v| (v.end_ms, v.id));
         Ok(out)
     }
-    fn lock(&self, contract: Id, needs: Move) -> Result<(Record, ArmedView)> {
+    fn locked(&self, contract: Id, needs: Move) -> Result<(Record, ArmedView)> {
         let v = self.armed()?.into_iter().find(|v| v.id == contract).ok_or(WalletError::NotAllowed("this wallet knows no such locked money; refresh first".into()))?;
         if !v.can.contains(&needs) {
             return no(match (v.stage, needs) {
@@ -88,8 +88,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let action = match act {
             Act::Rules {} => Action::ProgramPublish { package: hex::encode(&armed::code()?.bytes) },
             Act::Arm { shop, amount, lasts_ms } => self.arm(shop, *amount, *lasts_ms).await?,
-            Act::Release { contract } => { self.lock(*contract, Move::Release)?; call(*contract, "release") }
-            Act::Back { contract } => { self.lock(*contract, Move::Back)?; call(*contract, "give_back") }
+            Act::Release { contract } => { self.locked(*contract, Move::Release)?; call(*contract, "release") }
+            Act::Back { contract } => { self.locked(*contract, Move::Back)?; call(*contract, "give_back") }
         };
         self.prepare(action).await
     }
@@ -125,7 +125,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     fn grains(&self, contract: Id, price: u64) -> Result<(Record, u32)> {
-        let (r, _) = self.lock(contract, Move::Pay)?;
+        let (r, _) = self.locked(contract, Move::Pay)?;
         if price == 0 { return Err(WalletError::BadAmount("must be more than zero")); }
         if price > r.pot { return no("that is more than is locked for this shop"); }
         let (Some(n), Some(0)) = (price.checked_div(r.grain), price.checked_rem(r.grain)) else {
@@ -152,7 +152,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
     /// The same message once more.
     pub fn armed_show(&self, contract: Id) -> Result<String> {
-        let (r, _) = self.lock(contract, Move::Show)?;
+        let (r, _) = self.locked(contract, Move::Show)?;
         self.message(contract, &r)
     }
     fn message(&self, contract: Id, r: &Record) -> Result<String> {
@@ -165,7 +165,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// The shop's whole check, without a network: is this message worth the
     /// price? A good one is saved and collected by `armed_collect`.
     pub async fn armed_check(&mut self, contract: Id, price: u64, text: &str) -> Result<Says> {
-        let (r, _) = self.lock(contract, Move::Take)?;
+        let (r, _) = self.locked(contract, Move::Take)?;
         if price == 0 { return Err(WalletError::BadAmount("must be more than zero")); }
         let bad = || WalletError::BadRequest("this is not a payment for this shop, or a part is missing; ask the customer to show it again");
         let p = crate::joint::unpack(crate::joint::ARMED, text).and_then(|b| Promise::from_bytes(&b).ok()).ok_or_else(bad)?;

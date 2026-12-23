@@ -335,7 +335,8 @@ pub const READY: Ready = Ready {
     rules: false,
     pieces: false,
     slips: false,
-    armed: true,
+    // Its contract is not among those every network begins with.
+    armed: false,
 };
 
 /// A part of the network that holds money of its own.
