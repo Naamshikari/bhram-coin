@@ -152,3 +152,36 @@ fn a_test_that_reads_a_closed_contract_is_told_so() {
         }
     }
 }
+
+/// Contracts people may have started already: their code, and so its
+/// number, stays what it was before the attack on the language.
+#[test]
+fn finished_contracts_keep_their_number() {
+    for (name, number) in [
+        (
+            "vault",
+            "8eea2d052b4e1e3b33e32843aada726cba87eabb7ff053f56e42474397b70519",
+        ),
+        (
+            "loyalty",
+            "988176a90cfe8e9108f7f970558b8ab052f65a59872aa44ef43eaf25f4985f07",
+        ),
+        (
+            "safe",
+            "79487abc32d27b7195df41e55a11f905964e2e9c1c377432bda693a0d759663d",
+        ),
+        (
+            "savings",
+            "29935e6e484277e4a2046299e2edc6b1e4ae09460d541f5ed70c0795843d95a3",
+        ),
+        (
+            "clearing",
+            "3544a66d00eb266242b2f42418e666759864ca7b57b89a42b3cc42fcce08cd88",
+        ),
+    ] {
+        let source = TEMPLATES.iter().find(|t| t.0 == name).unwrap().1;
+        let c = compile(source).unwrap();
+        assert_eq!(bhram_core::hash::to_hex(&c.hash), number, "{name}");
+        assert_eq!(bhram_lang::promises(&c.package).unwrap().len(), c.package.claims.len());
+    }
+}

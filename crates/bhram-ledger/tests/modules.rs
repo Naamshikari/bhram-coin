@@ -84,7 +84,7 @@ impl Module for Vault {
         match kind {
             40 => {
                 let amount = Amount::from_bytes(body)?;
-                let owner = *cx.signers().first().ok_or(Error::NotOwner)?;
+                let owner = cx.spent().first().ok_or(Error::NotOwner)?.owner;
                 let r = Rec(owner, amount.micro(), cx.epoch());
                 if self.fault.load(Ordering::Relaxed) != FORGET {
                     cx.store_mut().write(Hash32(tx.hash().0), &r)?;

@@ -25,7 +25,8 @@ fn source_and_bytecode_agree_on_random_programs() {
             Err(e)
                 if e.message.contains("costs too much")
                     || e.message.contains("memory")
-                    || e.message.contains("nested too deeply") =>
+                    || e.message.contains("nested too deeply")
+                    || e.message.contains("one call may do") =>
             {
                 large += 1;
                 continue;

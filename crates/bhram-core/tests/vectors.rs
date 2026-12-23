@@ -93,7 +93,7 @@ fn build() -> Value {
             "hashlock",
             b.commit(),
             Lock::Hashlock {
-                hash: sha3_256(b"open sesame"),
+                hash: sha3_256(b"open sesame, 32 bytes, no less.."),
                 refund_to: a.commit(),
                 refund_at_ms: 1_800_000_000_000,
             },
@@ -344,7 +344,7 @@ fn build() -> Value {
         })).collect::<Vec<_>>(),
         "unlocks": [
             { "name": "key", "bytes": hex(Unlock::Key.to_bytes()) },
-            { "name": "claim", "bytes": hex(Unlock::Claim { preimage: b"open sesame".to_vec() }.to_bytes()) },
+            { "name": "claim", "bytes": hex(Unlock::Claim { preimage: b"open sesame, 32 bytes, no less..".to_vec() }.to_bytes()) },
             { "name": "refund", "bytes": hex(Unlock::Refund.to_bytes()) },
             { "name": "draw", "bytes": hex(Unlock::Draw.to_bytes()) },
         ],

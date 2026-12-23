@@ -105,6 +105,20 @@ pub fn price(store: &Store, run: &Run) -> Result<Price> {
         fee: fees::run(cost, assets),
     })
 }
+/// Fee for the notes a run leaves behind, at the ledger's price of a byte.
+/// A program decides while it runs whom it pays, so this is known only
+/// afterwards; [`preview`](preview()) tells it before anybody signs.
+fn notes_fee(made: u32, spent: usize) -> u64 {
+    let left = u64::from(made).saturating_sub(spent as u64);
+    left.saturating_sub(FREE_NOTES)
+        .saturating_mul(NOTE_BYTES)
+        .saturating_mul(bhram_core::params::STATE_BYTE_MICRO)
+}
+/// An [`AssetNote`] with its key; a little more than a plain BHRAM note.
+const NOTE_BYTES: u64 = 105;
+/// So many more than it spends are in the price of every run.
+pub const FREE_NOTES: u64 = 4;
+
 fn units(cost: u64) -> u32 {
     u32::try_from(cost.div_ceil(fees::COST_PER_UNIT)).unwrap_or(u32::MAX)
 }
@@ -175,9 +189,13 @@ impl Module for Programs {
             }
             RUN => {
                 let run = Run::from_bytes(body)?;
-                let units = price(cx.store(), &run)?.units;
-                Runner::new(cx, tx, &run)?.go(&run)?;
-                units
+                let p = price(cx.store(), &run)?;
+                let made = Runner::new(cx, tx, &run)?.go(&run)?;
+                let least = p.fee.saturating_add(notes_fee(made, run.notes.len()));
+                if tx.fee.micro() < least {
+                    return Err(Error::FeeTooSmall { least });
+                }
+                p.units
             }
             UPGRADE => {
                 upgrade(cx, &Upgrade::from_bytes(body)?)?;
@@ -426,6 +444,8 @@ struct Runner<'c, 'l> {
     supply: BTreeMap<Hash32, i128>,
     bucket: u64,
     next_note: u32,
+    /// Notes made, of BHRAM too.
+    made: u32,
 }
 
 impl<'c, 'l> Runner<'c, 'l> {
@@ -459,6 +479,7 @@ impl<'c, 'l> Runner<'c, 'l> {
             supply: BTreeMap::new(),
             bucket,
             next_note: 0,
+            made: 0,
             cx,
         };
         for n in r.cx.spent().to_vec() {
@@ -517,6 +538,7 @@ impl<'c, 'l> Runner<'c, 'l> {
             return no("a payment to nobody");
         }
         self.flow(to, asset, i128::from(n));
+        self.made = self.made.checked_add(1).ok_or(Error::Overflow)?;
         if asset == NATIVE {
             self.cx.pay(to, Amount::from_micro(n)?)?;
             return Ok(());
@@ -547,10 +569,12 @@ impl<'c, 'l> Runner<'c, 'l> {
         }
     }
 
-    fn go(mut self, run: &Run) -> Result<()> {
+    /// Returns how many notes it made.
+    fn go(mut self, run: &Run) -> Result<u32> {
         self.steps(run)?;
         self.guarantees(run)?;
-        self.count()
+        self.count()?;
+        Ok(self.made)
     }
     /// Everything but the guarantees and the count.
     fn steps(&mut self, run: &Run) -> Result<()> {

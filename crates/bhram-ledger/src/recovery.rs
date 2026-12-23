@@ -8,8 +8,8 @@
 
 use crate::error::{Error, Result};
 use crate::light::section_root;
-use crate::state::{Ledger, RECOVERIES_SECTION};
-use crate::table::GroupProof;
+use crate::state::{Ledger, Signers, RECOVERIES_SECTION};
+use crate::table::LookUp;
 use bhram_core::encoding::put_list;
 use bhram_core::params::RECOVERY_WAIT_MS;
 use bhram_core::{CoreError, Decode, Encode, Hash32, OwnerCommit, Reader};
@@ -90,14 +90,14 @@ impl Ledger {
     /// Only the wallet itself, with its normal keys, and only in time.
     pub(crate) fn cancel_recovery(
         &mut self,
-        signers: &[OwnerCommit],
+        signers: &Signers,
         owner: &OwnerCommit,
     ) -> Result<()> {
         let r = self.recoveries.get(owner).ok_or(Error::UnknownRecord)?;
         if self.in_force(r) {
             return Err(Error::Recovery("the recovery is in force"));
         }
-        if !signers.contains(owner) {
+        if !signers.has(owner) {
             return Err(Error::NotOwner);
         }
         self.recoveries.remove(owner);
@@ -111,7 +111,7 @@ impl Ledger {
         let (path, sections) = self.section_path(RECOVERIES_SECTION)?;
         let proof = RecoveryProof {
             owner: *who,
-            group: self.recoveries.prove_group(who)?,
+            found: self.recoveries.look_up(who),
             sections,
             path,
         };
@@ -121,12 +121,13 @@ impl Ledger {
 }
 
 /// What the ledger says about a recovery of one address: a record, or
-/// that there is none. It lists everything in the address's corner of
-/// the table, so a node cannot leave out a waiting recovery.
+/// that there is none: the address's own bits lead to the one place in
+/// the table where a record could stand, so a node cannot leave out a
+/// waiting recovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryProof {
     pub owner: OwnerCommit,
-    pub(crate) group: GroupProof,
+    pub(crate) found: LookUp,
     pub(crate) sections: u64,
     pub(crate) path: Vec<Hash32>,
 }
@@ -136,13 +137,12 @@ impl RecoveryProof {
     /// depends on the time in that header, and on the emergency lock
     /// ([`crate::LockProof`]), which puts every waiting one in force.
     pub fn verify(&self, state_root: &Hash32) -> Result<Option<RecoveryRecord>> {
-        let table = self.group.root(&self.owner.0)?;
+        let (table, record) = self.found.root(&self.owner.0)?;
         let root = section_root(self.sections, RECOVERIES_SECTION, &table, &self.path)?;
         if root != *state_root {
             return Err(Error::StateRootMismatch);
         }
-        self.group
-            .find(&self.owner.0)
+        record
             .map(|b| RecoveryRecord::from_bytes(b).map_err(Error::from))
             .transpose()
     }
@@ -150,17 +150,17 @@ impl RecoveryProof {
 impl Encode for RecoveryProof {
     fn encode(&self, o: &mut Vec<u8>) {
         self.owner.encode(o);
-        self.group.encode(o);
+        self.found.encode(o);
         self.sections.encode(o);
         put_list(o, &self.path);
     }
 }
 impl Decode for RecoveryProof {
-    const MAX_BYTES: usize = 48 + GroupProof::MAX_BYTES + 16 * 32;
+    const MAX_BYTES: usize = 48 + LookUp::MAX_BYTES + 16 * 32;
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             owner: Decode::decode(r)?,
-            group: Decode::decode(r)?,
+            found: Decode::decode(r)?,
             sections: r.u64()?,
             path: r.list(16, "path")?,
         })

@@ -255,21 +255,23 @@ contract Rain { asset D { decimals 0, cap 1_000_000_000 } holds { right: MintRig
     let id = w.start(&[&ana], M, create(&p, vec![], &[], vec![]));
     let victim = key(3, 1);
     let step = call(&p, id, "rain", &[], vec![k(&victim)]);
-    let tx = w.run_tx(&[&ana], plan(0, vec![step; 8]));
-    let fee = tx.fee.micro();
-    println!("rain x 8: fee {fee}");
-    w.go(tx);
-    let notes = notes_of(w.store(), &victim.commit());
-    assert_eq!(notes.len(), 512);
-    let bytes: u64 = notes
-        .iter()
-        .map(|n| n.1.to_bytes().len() as u64 + fees::RECORD_BYTES)
-        .sum();
-    assert!(
-        fee >= bytes * fees::STORAGE_PER_BYTE,
-        "{fee} micro for {bytes} bytes, {} by the table",
-        bytes * fees::STORAGE_PER_BYTE
-    );
+    let mut p = plan(0, vec![step; 8]);
+    let mut show = p.clone();
+    show.fee = Some(100_000);
+    let tried = w.run_tx(&[&ana], show);
+    let fee = preview(&w.c.ledger, &tried, &[ana.commit()], w.c.ledger.time_ms())
+        .unwrap()
+        .price
+        .fee;
+    p.fee = Some(fee - 1);
+    assert!(w.c.ledger.check_tx(&w.run_tx(&[&ana], p.clone())).is_err());
+    p.fee = Some(fee);
+    w.run(&[&ana], p);
+    let notes = notes_of(w.store(), &victim.commit()).len() as u64;
+    assert_eq!(notes, 512);
+    // The ledger's price of a byte, for all but the few in every price.
+    let bytes = (notes - FREE_NOTES) * 105;
+    assert!(fee >= bytes * bhram_core::params::STATE_BYTE_MICRO, "{fee}");
 }
 
 // L9
@@ -322,7 +324,7 @@ fn loading_a_contract_costs_what_it_says() {
     };
     let o = |op, regs: Vec<u16>| Instr::Op { op, imm: 0, regs };
     let list = Type::List(Box::new(Type::Bool), 1_023);
-    let state: Vec<Field> = (0..12)
+    let state: Vec<Field> = (0..11)
         .map(|i| Field {
             name: format!("f{i}"),
             ty: list.clone(),
@@ -332,7 +334,7 @@ fn loading_a_contract_costs_what_it_says() {
         d: 0,
         raw: [&1_023u32.to_le_bytes()[..], &[1; 1_023]].concat(),
     }];
-    start.extend((1..12).map(|i| o(Op::Copy, vec![i, 0])));
+    start.extend((1..11).map(|i| o(Op::Copy, vec![i, 0])));
     start.push(o(Op::Keep, vec![]));
     // The second case: a call with 1000 registers of a deep type.
     let deep = (0..8).fold(Type::Bool, |t, _| Type::List(Box::new(t), 1));
@@ -341,10 +343,10 @@ fn loading_a_contract_costs_what_it_says() {
         raw: n.to_le_bytes().to_vec(),
     };
     let calls = vec![
-        int(12, 1_000),
+        int(11, 1_000),
         Instr::Loop {
-            i: 13,
-            count: 12,
+            i: 12,
+            count: 11,
             max: 1_000,
             body: vec![o(Op::Call, vec![])],
         },
@@ -376,10 +378,10 @@ fn loading_a_contract_costs_what_it_says() {
         // No fixed registers in the second package.
         b.into_iter()
             .map(|i| match i {
-                Instr::Const { d, raw } => Instr::Const { d: d - 12, raw },
+                Instr::Const { d, raw } => Instr::Const { d: d - 11, raw },
                 Instr::Loop { i, count, max, body } => Instr::Loop {
-                    i: i - 12,
-                    count: count - 12,
+                    i: i - 11,
+                    count: count - 11,
                     max,
                     body,
                 },

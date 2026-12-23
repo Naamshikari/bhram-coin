@@ -90,10 +90,18 @@ fn code(c: &PackageView) -> CodeView {
         publish_fee: Micro(c.publish_fee),
     }
 }
+/// The name of an asset never stands alone: anybody can give theirs the
+/// name of another. BHRAM itself has no number.
+pub fn marked(symbol: &str, asset: Option<&Id>) -> String {
+    match asset {
+        Some(id) if !symbol.is_empty() => format!("{symbol} #{}", id.to_string().chars().take(6).collect::<String>()),
+        _ => symbol.into(),
+    }
+}
 fn asset(a: &AssetBalance) -> AssetView {
     AssetView {
         id: a.asset.to_string(),
-        symbol: a.symbol.clone(),
+        symbol: marked(&a.symbol, Some(&a.asset)),
         amount: format_units(a.units, a.decimals),
         issuer: a.issuer.map(|i| i.to_string()),
     }
@@ -104,7 +112,7 @@ pub fn call_view(c: &CallPreview) -> CallView {
         changes: c.changes.iter().map(|x| CallChange {
             gives: x.gives,
             amount: format_units(x.units, x.decimals),
-            symbol: x.symbol.clone(),
+            symbol: marked(&x.symbol, x.asset.as_ref()),
             asset: x.asset.map(|i| i.to_string()),
         }).collect(),
         signs_inside: c.signs_inside,

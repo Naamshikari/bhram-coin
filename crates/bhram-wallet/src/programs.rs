@@ -145,7 +145,12 @@ impl Code {
     pub fn promises(&self) -> Vec<String> {
         let needs = bhram_lang::conditions(&self.package).into_iter()
             .flat_map(|(f, all)| all.into_iter().map(move |c| format!("{f} needs: {c}")));
-        needs.chain(bhram_lang::promises(&self.package).unwrap_or_default()).collect()
+        // Whoever may replace the code can undo every line below.
+        let change = self.package.upgrade.as_ref().map(|u| {
+            let who = self.package.terms.get(usize::from(u.by)).map_or("?", |f| f.name.as_str());
+            format!("new code: `{who}` can put it in place {} days after announcing it", u.delay_ms / bhram_vm::DAY_MS)
+        });
+        change.into_iter().chain(needs).chain(bhram_lang::promises(&self.package).unwrap_or_default()).collect()
     }
 
     fn arguments(&self, f: &Func, values: &[String]) -> Result<Vec<Value>> {

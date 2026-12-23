@@ -34,7 +34,7 @@ impl<C: Chain> Desk<C> {
             gets: v.gets.iter().map(|x| CallChange {
                 gives: x.gives,
                 amount: format_units(x.units, x.decimals),
-                symbol: x.symbol.clone(),
+                symbol: super::programs_side::marked(&x.symbol, x.asset.as_ref()),
                 asset: x.asset.map(|i| i.to_string()),
             }).collect(),
             payer: v.payer,
