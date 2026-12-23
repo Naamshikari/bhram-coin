@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import { downloadsHtml, parseRelease, releaseLine, sourceHtml } from "./src/site/release.ts";
 import { foldHtml } from "./src/lib/fold.ts";
-import { CSP_META } from "./scripts/csp.ts";
+import { CSP_META, CSP_META_WALLET } from "./scripts/csp.ts";
 
 const root = import.meta.dirname;
 const demo = process.env["BHRAM_DEMO"] === "1";
@@ -26,7 +26,7 @@ function parts(): Plugin {
   const values: Record<string, () => string> = {
     downloads: () => downloadsHtml(release), releaseLine: () => releaseLine(release),
     networkId: () => release.network.id,
-    source: () => sourceHtml(release), csp: () => CSP_META, fold: foldHtml,
+    source: () => sourceHtml(release), csp: () => CSP_META, cspWallet: () => CSP_META_WALLET, fold: foldHtml,
   };
   const fill = (html: string, args: Record<string, string>): string =>
     html.replace(/<!--part:(\w+)((?:\s+\w+="[^"]*")*)\s*-->/g, (_, name: string, rest: string) => {

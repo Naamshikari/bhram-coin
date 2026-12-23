@@ -10,7 +10,8 @@ function apply(el: Element, props?: Props | null): void {
     if (k.startsWith("on")) {
       if (typeof v !== "function") throw new Error("event handlers must be functions");
       el.addEventListener(k.slice(2), v as EventListener);
-    } else if (k === "style") throw new Error("no inline style");
+    } else if (k === "css") for (const [n, x] of Object.entries(v as Record<string, string>)) (el as HTMLElement).style.setProperty(n, x);
+    else if (k === "style") throw new Error("no inline style");
     else if ((k === "href" || k === "src") && !ALLOWED_URL.test(String(v))) continue; // javascript: and friends
     else if (k === "value" && "value" in el) (el as HTMLInputElement).value = String(v);
     else el.setAttribute(k, v === true ? "" : String(v));
@@ -41,6 +42,10 @@ export function byId(id: string): HTMLElement {
   if (!el) throw new Error(`#${id} is missing`);
   return el;
 }
+
+/** Changes a text only when it is another one, so nothing is read out twice. */
+export function text(el: Element, value: string): void { if (el.textContent !== value) el.textContent = value; }
+export function show(el: HTMLElement, on: boolean): void { el.hidden = !on; }
 
 let n = 0;
 export const uid = (): string => `f${++n}`;

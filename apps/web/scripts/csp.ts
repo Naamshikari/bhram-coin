@@ -23,8 +23,14 @@ const join = (extra: Record<string, string>): string =>
 
 /** In the page itself, so it also holds on hosts that cannot send headers. */
 export const CSP_META = join({});
+/** The wallet's page has no network but this site. Its worker, a file with a
+ * policy of its own, talks to the node the person chose and to nothing else. */
+export const WALLET_ONLY: Record<string, string> = { "connect-src": "'self'" };
+export const CSP_META_WALLET = join(WALLET_ONLY);
 /** As a header: also forbids being framed, which a meta tag cannot. */
 export const CSP_HEADER = join({ "frame-ancestors": "'none'" });
+
+export const CSP_HEADER_WALLET = join({ ...WALLET_ONLY, "frame-ancestors": "'none'" });
 
 export const HEADERS: Record<string, string> = {
   "Content-Security-Policy": CSP_HEADER,
@@ -36,3 +42,5 @@ export const HEADERS: Record<string, string> = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=()",
   "Strict-Transport-Security": "max-age=31536000",
 };
+/** The headers of one path; the wallet's page has the narrower policy. */
+export const headersOf = (path: string): Record<string, string> => (path.startsWith("/wallet") ? { ...HEADERS, "Content-Security-Policy": CSP_HEADER_WALLET } : HEADERS);

@@ -1,9 +1,10 @@
 import { ownScript } from "../lib/dom.ts";
 import { WalletError, type Engine } from "./engine.ts";
+import type { Told } from "./host.ts";
 import type { Answer } from "./worker.ts";
 import workerUrl from "./worker.ts?worker&url";
 
-type Own = { ready(): boolean; set_node(url: string | null): void; erase(): Promise<void>; features(): { faucet: boolean } };
+type Own = { ready(): boolean; set_node(url: string | null): void; try_node(text: string): { url: string; status: Told; pays: boolean }; look(path: string): Told; erase(): Promise<void>; features(): { faucet: boolean } };
 type All = Required<Engine> & Own;
 type Back<K extends keyof All> = Awaited<ReturnType<All[K]>>;
 

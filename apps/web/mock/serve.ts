@@ -3,7 +3,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
-import { HEADERS } from "../scripts/csp.ts";
+import { headersOf } from "../scripts/csp.ts";
 import { MockNode } from "./node.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webp": "image/webp", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".wasm": "application/wasm", ".json": "application/json", ".webmanifest": "application/manifest+json", ".txt": "text/plain", ".map": "application/json" };
@@ -18,7 +18,7 @@ export async function serve(dir: string, port = 0): Promise<Site> {
     if (file.startsWith(base) && existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
     const ok = swapped !== undefined || (file.startsWith(base) && existsSync(file));
     if (!ok) file = join(base, "404.html");
-    res.writeHead(ok ? 200 : 404, { ...HEADERS, "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
+    res.writeHead(ok ? 200 : 404, { ...headersOf(path), "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
     if (swapped !== undefined) res.end(swapped); else createReadStream(file).pipe(res);
   });
   const rpc = createServer((req, res) => void node.handle(req, res));

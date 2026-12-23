@@ -1,4 +1,4 @@
-// The browser side of the wallet: two small records in IndexedDB and the
+// The browser side of the wallet: small encrypted records in IndexedDB and the
 // connection to the chosen node.
 import type { Expect, Host, Slot } from "./engine.ts";
 import { nodeUrl } from "../lib/rpc.ts";
@@ -15,6 +15,22 @@ function db(): Promise<IDBDatabase> {
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 const MAX_ANSWER = 16_000_000;
+type Reply = { status: number; body: Uint8Array };
+export type Told = { status: number; text: string } | null;
+/** What the page may ask the node for by itself: public facts, nothing sent. */
+const LOOK = /^\/v1\/(status|supply|epoch|peers|validators|events\?after=\d{1,16}&wait=\d{1,2}|block\/\d{1,12}|tx\/[0-9a-f]{64})$/;
+
+// The one way out of this worker. Taken here before `closeOthers`.
+const net = self.fetch.bind(self);
+/** After the wallet program is loaded nothing in this worker needs the network
+ * except `BrowserHost`, so every other way to it is removed. It limits what a
+ * faulty part could do; it does not help against a changed page. */
+export function closeOthers(): void {
+  const no = (): never => { throw new Error("The wallet talks only to the node you chose."); };
+  for (const [name, value] of [["fetch", no], ["XMLHttpRequest", undefined], ["WebSocket", undefined], ["EventSource", undefined], ["WebTransport", undefined], ["importScripts", undefined], ["Worker", undefined]] as const)
+    if (name in self) Object.defineProperty(self, name, { value, writable: false, configurable: false });
+}
+
 export class BrowserHost implements Host {
   node: string | null = null;
   setNode(url: string | null): void { this.node = url === null ? null : nodeUrl(url); }
@@ -51,15 +67,24 @@ export class BrowserHost implements Host {
     await new Promise<void>((ok, no) => { const r = indexedDB.deleteDatabase(DB); r.onsuccess = () => ok(); r.onerror = r.onblocked = () => no(new Error("Close other tabs with this wallet first.")); });
   }
 
-  async #ask(path: string, body?: string): Promise<{ status: number; body: Uint8Array } | null> {
-    if (this.node === null) return null;
-    try {
-      const res = await fetch(this.node + path, { method: body === undefined ? "GET" : "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(20_000),
-        ...(body === undefined ? {} : { body, headers: { "content-type": "application/json" } }) });
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      return bytes.length > MAX_ANSWER ? null : { status: res.status, body: bytes };
-    } catch { return null; }
+  #ask(path: string, body?: string): Promise<Reply | null> { return this.node === null ? Promise.resolve(null) : ask(this.node, path, body); }
+  get(path: string): Promise<Reply | null> { return this.#ask(path); }
+  post(path: string, json: string): Promise<Reply | null> { return this.#ask(path, json); }
+
+  async look(path: string): Promise<Told> { return LOOK.test(path) ? told(await this.#ask(path)) : null; }
+  /** Before a node is used. A public node lets every site read, but takes
+   * payments only from sites its owner named, so both are tried. */
+  async tryNode(text: string): Promise<{ url: string; status: Told; pays: boolean }> {
+    const url = nodeUrl(text), status = told(await ask(url, "/v1/status"));
+    return { url, status, pays: status !== null && (await ask(url, "/v1/fee", "{}")) !== null };
   }
-  get(path: string): Promise<{ status: number; body: Uint8Array } | null> { return this.#ask(path); }
-  post(path: string, json: string): Promise<{ status: number; body: Uint8Array } | null> { return this.#ask(path, json); }
+}
+const told = (r: Reply | null): Told => (r ? { status: r.status, text: new TextDecoder().decode(r.body) } : null);
+async function ask(node: string, path: string, body?: string): Promise<Reply | null> {
+  try {
+    const res = await net(node + path, { method: body === undefined ? "GET" : "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(20_000),
+      ...(body === undefined ? {} : { body, headers: { "content-type": "application/json" } }) });
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.length > MAX_ANSWER ? null : { status: res.status, body: bytes };
+  } catch { return null; }
 }

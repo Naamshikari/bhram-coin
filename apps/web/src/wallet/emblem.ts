@@ -1,9 +1,9 @@
-// The desktop app's emblems (apps/desktop/ui/src/emblem.ts, engrave.ts); keep
-// them the same. One family of thirteen emblems, one for each part of the app. Small ones
+// One family of emblems, one for each part of the app. Small ones
 // stand in the menu, large ones are struck as a medal at the top of a page.
 // Each is drawn on a square of 24. `line` is what is left at 20 pixels,
 // `body` is the raised metal behind it, `fine` is added only by the graver.
 import { svg as s } from "../lib/dom.ts";
+import { ringBand } from "./engrave.ts";
 
 interface Device { line: string; body: string; fine: string; turn?: number }
 
@@ -22,24 +22,6 @@ const rows = (y0: number, y1: number, gap: number, half: (y: number) => number, 
   for (let y = y0; y <= y1; y += gap) d += `M${f(x - half(y))} ${f(y)}H${f(x + half(y))}`;
   return d;
 };
-/** A closed or open curve through points given by an angle or a position. */
-function curve(n: number, at: (i: number) => [number, number], close: boolean): string {
-  let d = "";
-  for (let i = 0; i <= n; i++) { const [x, y] = at(i); d += `${i ? "L" : "M"}${f(x)} ${f(y)}`; }
-  return close ? `${d}Z` : d;
-}
-
-/** Interlaced waves on a circle, as cut by a rose engine. */
-export function ringBand(c: number, inner: number, outer: number, waves: number, strands: number): string {
-  const mid = (inner + outer) / 2, amp = (outer - inner) / 2, n = waves * 10;
-  let d = "";
-  for (let k = 0; k < strands; k++) d += curve(n, (i) => {
-    const a = (i / n) * TAU, r = mid + amp * Math.sin(waves * a + (k / strands) * TAU);
-    return [c + r * Math.cos(a), c + r * Math.sin(a)];
-  }, true);
-  return d;
-}
-
 /** Eight broad teeth of a wheel. */
 const gear = ((): string => {
   let d = "";
@@ -89,6 +71,12 @@ const DEVICES: Record<string, Device> = {
   // Computers that know each other, none above the rest.
   node: { line: FIVE.map(([x, y], i) => { const [u, v] = FIVE[(i + 2) % 5] as [number, number]; return `M${f(x)} ${f(y)}L${f(u)} ${f(v)}`; }).join("") + FIVE.map(([x, y]) => ring(x, y, 2)).join(""),
     body: FIVE.map(([x, y]) => ring(x, y, 2)).join(""), fine: ring(12, 12, 8.600) + FIVE.map(([x, y]) => ring(x, y, 0.800)).join("") },
+  // The second key, kept apart (page only, not in the menu).
+  recovery: { turn: 45, line: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900) + "M12 11.400V22.500M12 16.300h3.600v2.500H12M12 20h2.800v2.500H12", body: ring(12, 6.700, 4.700) + ring(12, 6.700, 1.900),
+    fine: rays(16, 3, 4).replace(/ (-?[\d.]+)(?=[ML]|$)/g, (_, y: string) => ` ${f(Number(y) - 5.300)}`) + "M10.900 12.400h2.200M10.900 13.700h2.200" },
+  // A signet, and the line it has just sealed (page only).
+  validator: { line: ring(12, 5, 3.200) + "M10.600 7.900 9.700 13.500h4.600l-.9-5.600M5 13.500h14v4.200H5ZM3 21.300h18", body: ring(12, 5, 3.200) + "M10.600 7.900 9.700 13.500h4.600l-.9-5.600ZM5 13.500h14v4.200H5Z",
+    fine: ring(12, 5, 1.500) + "M12 8.400v5.100M6.200 14.700h11.600M6.200 16.400h11.600M4.500 19.500h15" },
   settings: { line: gear + ring(12, 12, 3.200), body: gear + ring(12, 12, 3.200), fine: ring(12, 12, 5) + rays(24, 5, 6.200) },
 };
 
