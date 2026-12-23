@@ -1,10 +1,10 @@
 // What a stolen account, action or package could reach. Each rule here
 // closes one way into a release.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { overlay } from "./overlay.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flows = readdirSync(`${root}/.github/workflows`).map((f) => ({ f, text: readFileSync(`${root}/.github/workflows/${f}`, "utf8") }));
@@ -37,8 +37,15 @@ test("no workflow runs code of strangers with rights, or keeps the token", () =>
 test("no workflow has a key, and a build that finds one stops", () => {
   // Releases are signed elsewhere (packaging/README.md, "Signing").
   for (const { at, l } of lines) assert.doesNotMatch(l, /\bsecrets\b/, at);
-  for (const k of ["TAURI_SIGNING_PRIVATE_KEY", "APPLE_CERTIFICATE", "WINDOWS_CERTIFICATE"])
-    assert.throws(() => overlay({ [k]: "x" }), new RegExp(k));
+  // No tool can be found here, so the first one it starts would be the error.
+  const build = (env: Record<string, string>): string =>
+    spawnSync(process.execPath, [`${root}/packaging/build.ts`, "--unfinished"], { env: { PATH: "", SystemRoot: process.env["SystemRoot"] ?? "", ...env }, encoding: "utf8" }).stderr;
+  assert.match(build({}), /rustc/);
+  for (const k of ["TAURI_SIGNING_PRIVATE_KEY", "APPLE_CERTIFICATE", "WINDOWS_CERTIFICATE"]) {
+    const said = build({ [k]: "x" });
+    assert.match(said, new RegExp(`${k} is set`));
+    assert.doesNotMatch(said, /rustc/);
+  }
 });
 
 test("every package comes from the public registry with a checksum", () => {

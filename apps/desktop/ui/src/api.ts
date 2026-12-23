@@ -365,11 +365,11 @@ export interface PocketView {
   offline: Micro;
   /** Ordinary money above the pocket that belongs in the vault. */
   spare: Micro | null;
-  /** Of the safe, `bhrv1…`: to be paid straight into it. */
+  /** Of the vault, `bhrv1…`: to be paid straight into it. */
   address: string | null;
-  /** The safe that holds the limit. null: only this app holds the rules. */
+  /** The vault that holds the limit. null: only this app holds the rules. */
   vault: string | null;
-  /** What would go into a first safe now. 0: not worth one yet. */
+  /** What would go into a first vault now. 0: not worth one yet. */
   first: Micro;
   waits: WaitView[];
 }
@@ -432,7 +432,7 @@ export interface SafeLeaving {
   over: boolean;
   /** This device's payment list has the request. */
   askedHere: boolean;
-  /** The receiver's safe takes no coins any more. Nothing leaves by itself:
+  /** The receiver's vault takes no coins any more. Nothing leaves by itself:
    * take it back, or let it go to that person's own address. */
   shut: boolean;
 }
@@ -652,7 +652,7 @@ export type Act =
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
   | { do: "island"; act: IslandAct }
-  /** The safe: everything here but the fees goes in. `heir` empty: nobody. */
+  /** The vault: everything here but the fees goes in. `heir` empty: nobody. */
   | { do: "safestart"; recovery: string; limit: string; heir: string }
   | { do: "safefeed"; vault: string }
   | { do: "heir"; vault: string; heir: string }
@@ -784,7 +784,7 @@ export interface Commands extends ComingCommands {
   touch: { args: Record<string, never>; result: null };
   open_data_dir: { args: Record<string, never>; result: null };
   /** The rules change at once where they get stricter, else after 24 hours. A
-   * limit that a safe holds has to be signed: the preview for it, else null. */
+   * limit that a vault holds has to be signed: the preview for it, else null. */
   pocket_set: { args: { limit: string; large: string; waitMs: number }; result: Preview | null };
   /** Begin the wait of this draft. Nothing is signed. */
   wait_start: { args: { draft: string }; result: null };
@@ -796,7 +796,7 @@ export interface Commands extends ComingCommands {
   safe_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };
   /** The recovery address, once those three are right. */
   safe_words_check: { args: { answers: string[] }; result: string };
-  /** Watch the safe that this wallet is the heir of. */
+  /** Watch the vault that this wallet is the heir of. */
   safe_follow: { args: { address: string }; result: null };
   /** What the payer reads before the price is signed. */
   armed_ask: { args: { id: string; price: string }; result: Says };

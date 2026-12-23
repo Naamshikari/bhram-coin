@@ -200,7 +200,7 @@ pub struct Preview {
     /// What the rules of this wallet say, the most serious first. With
     /// `wait` or `block` among them `confirm` refuses: see `wait_start`.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub notices: Vec<crate::policy::Notice>,
-    /// The payment as the person asked for it, if a safe is part of it.
+    /// The payment as the person asked for it, if a vault is part of it.
     #[serde(skip_serializing_if = "Option::is_none")] pub asked: Option<Asked>,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,

@@ -115,7 +115,7 @@ enum Cmd {
     /// wallet ever had coins, any counts at once.
     Pocket { #[arg(long)] limit: Option<String>, /** More than this to somebody never paid before waits. */ #[arg(long)] large: Option<String>,
         /** Minutes such a payment waits. */ #[arg(long)] minutes: Option<u64> },
-    /// What the wallet does by itself: put coins into its safe, pay out what
+    /// What the wallet does by itself: put coins into its vault, pay out what
     /// was asked for, a sign of life. Run it now and then.
     Chores,
     /// Payments that wait. Nothing of them is signed.
@@ -230,7 +230,7 @@ enum VaultCmd {
     /// A new vault. RECOVERY is the address of another wallet, kept elsewhere.
     Start { amount: String, recovery: String, #[command(flatten)] go: Go },
     In { vault: Id2, amount: String, #[command(flatten)] go: Go },
-    /// The safe of this wallet: LIMIT leaves in 24 hours at once, the rest
+    /// The vault of this wallet: LIMIT leaves in 24 hours at once, the rest
     /// waits a day. AMOUNT is everything but the fees if left out.
     Pocket { limit: String, recovery: String, #[arg(long)] amount: Option<String>, #[arg(long)] heir: Option<String>, #[command(flatten)] go: Go },
     /// A new recovery wallet as 24 words to write down; asks for three.
@@ -243,7 +243,7 @@ enum VaultCmd {
     Heir { vault: Id2, heir: Option<String>, #[command(flatten)] go: Go },
     /// A sign of life; sends an heir away who came too early.
     Alive { vault: Id2, #[command(flatten)] go: Go },
-    /// Heir: look at the safe with this bhrv1... address.
+    /// Heir: look at the vault with this bhrv1... address.
     Follow { address: String },
     /// Heir: ask for everything. It takes 30 days.
     Inherit { vault: Id2, #[command(flatten)] go: Go },
@@ -561,7 +561,7 @@ impl App {
 
     fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
         if let Some(b) = p.asked.as_ref().filter(|a| a.from_safe) {
-            eprintln!("{} to {}, out of your safe{}.", amount::format(b.amount), b.to, if b.waits { ": more than the pocket has left, so it leaves after 24 hours. `vault take-back` stops it until then" } else { ", at once" });
+            eprintln!("{} to {}, out of your vault{}.", amount::format(b.amount), b.to, if b.waits { ": more than the pocket has left, so it leaves after 24 hours. `vault take-back` stops it until then" } else { ", at once" });
         }
         for n in &p.notices { eprintln!("{}", n.text); }
         if p.notices.iter().any(|n| n.level == Level::Wait) && p.notices.iter().all(|n| n.level != Level::Block) {
@@ -1221,7 +1221,7 @@ fn payment(p: &Payment) -> String {
 fn vault(v: &VaultView) -> String {
     let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", (_, true) => "recovery", _ => "heir" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours{}", amount::format(l.amount), l.into.as_ref().unwrap_or(&l.to), l.left_ms.div_ceil(3_600_000), if !l.shut { String::new() } else {
-        format!("\n  THAT SAFE IS CLOSED OR STOPPED: they would go to {} instead, where a thief may be. Ask the receiver. `vault take-back` stops them, `vault finish` lets them go.", l.to) })).unwrap_or_default();
+        format!("\n  THAT VAULT IS CLOSED OR STOPPED: they would go to {} instead, where a thief may be. Ask the receiver. `vault take-back` stops them, `vault finish` lets them go.", l.to) })).unwrap_or_default();
     let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
     let pocket = v.pocket.as_ref().map(|p| format!("\n  pocket {} in 24 hours, {} left now{}{}", amount::format(p.limit), amount::format(p.left),
         p.heir.as_ref().map(|h| format!("\n  heir {h}, from {} (ms since 1970)", p.heir_from_ms)).unwrap_or_default(),

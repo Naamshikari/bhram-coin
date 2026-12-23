@@ -59,7 +59,7 @@ pub enum Act {
     SafeOut { vault: String, amount: String, to: String },
     /// Everything else about a vault. `to` only for `agree`.
     SafeMove { vault: String, step: SafeStep, to: String },
-    /// The safe with a pocket: everything here but the fees goes in.
+    /// The vault with a pocket: everything here but the fees goes in.
     /// `heir`: empty for nobody.
     SafeStart { recovery: String, limit: String, heir: String },
     Heir { vault: String, heir: String },
@@ -424,7 +424,7 @@ impl<C: Chain> Desk<C> {
     fn recipient(&self, text: &str) -> Answer<PaymentRequest> {
         self.receiver(text, false)
     }
-    /// `safe`: also the address of somebody's safe, `bhrv1...`.
+    /// `safe`: also the address of somebody's vault, `bhrv1...`.
     fn receiver(&self, text: &str, safe: bool) -> Answer<PaymentRequest> {
         let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a) || safe && bhram_core::contract_from_text(a).is_ok();
         let network = self.link_network();
@@ -539,7 +539,7 @@ impl<C: Chain> Desk<C> {
             Act::Island { act } => self.island_action(act)?,
             Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
             Act::SafeStart { .. } | Act::Heir { .. } | Act::HeirMove { .. } | Act::SafeFeed { .. } | Act::Arm { .. } | Act::ArmedRelease { .. } | Act::ArmedBack { .. } =>
-                return Err("This is about the safe.".into()),
+                return Err("This is about the vault.".into()),
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -626,7 +626,7 @@ impl<C: Chain> Desk<C> {
     pub fn receive_code(&self, typed: &str) -> Answer<(String, usize, String)> {
         let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
         let r = PaymentRequest {
-            // Straight into the safe, if there is one: what lies outside waits
+            // Straight into the vault, if there is one: what lies outside waits
             // there for a thief.
             address: self.wallet.pocket().ok().and_then(|p| p.address).map_or_else(|| self.address(), Ok)?,
             network: self.link_network(),

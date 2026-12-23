@@ -34,7 +34,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             if savings::known(Id(c.package.0)) { st.vaults.insert(i, savings::read(&c)?); }
             else if c.package.0 == armed.0 { st.locks.open.insert(i, crate::armed::read(&c)?); } else { st.no_vaults.insert(i); }
         }
-        // The safe that a waiting request names may be gone since.
+        // The vault that a waiting request names may be gone since.
         let ask: Vec<(Id, Id)> = st.vaults.iter().filter(|(_, v)| v.stage == Stage::Owner && mine.contains(&v.owner)).filter_map(|(i, v)| Some((*i, v.into?))).collect();
         st.shut.clear();
         for (own, into) in ask {

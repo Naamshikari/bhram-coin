@@ -130,7 +130,7 @@ impl Person<'_> {
 fn open_pocket(p: &Person) { p.run(&["pocket", "--limit", "1000000", "--large", "1000000", "--minutes", "0"]); }
 
 /// The first day of an ordinary wallet, with the rules as they come: nobody
-/// publishes a contract, the coins go into the safe, and payments find
+/// publishes a contract, the coins go into the vault, and payments find
 /// their way out of it and into another one.
 #[test]
 #[ignore = "needs the node's program and several processes; some minutes"]
@@ -144,7 +144,7 @@ fn a_safe_on_a_real_network() {
         (p, a)
     };
     let ((a, _), (_, cold), (b, bb), (_, stranger)) = (who("a"), who("cold"), who("b"), who("stranger"));
-    // Large to a stranger, before there is a safe: the program begins the wait.
+    // Large to a stranger, before there is a vault: the program begins the wait.
     for p in [&a, &b] { p.pay(&["faucet", "100"]); }
     let (c, x) = a.raw(PORT, &["send", &stranger, "15", "--yes"]);
     assert!(c != Some(0) && x.to_string().contains("Nothing was paid"), "{x}");
@@ -167,7 +167,7 @@ fn a_safe_on_a_real_network() {
     assert_eq!((inside(&a), inside(&b)), (8_000_000, 11_000_000));
     let sent = a.run(&["payments"]).to_string();
     assert!(sent.contains("bread") && sent.contains(&sb), "{sent}");
-    // Chores bring in the rest once the safe is a day old; now they only
+    // Chores bring in the rest once the vault is a day old; now they only
     // feed the recovery wallet.
     a.run(&["chores"]);
     b.pay(&["vault", "spend", b.run(&["vault", "list"])[0]["vault"].as_str().unwrap(), "6", &bb]);

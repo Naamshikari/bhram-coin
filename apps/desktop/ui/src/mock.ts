@@ -166,7 +166,7 @@ const drafts = new Map<string, Payment>();
 /** In the shape of the wallet's own words, without their exactness. */
 const TITLE: Record<Act["do"], string> = { send: "Send", stake: "Stake", unstake: "Unstake", withdraw: "Take out", bond: "Post a bond", unbond: "Take the bond back", lock: "Lock until a date", claim: "Take coins out of a lock",
   cancel: "Take coins back", hide: "Make coins private", sendhidden: "Send privately", reveal: "Make coins public", deposit: "Add to the offline deposit", undeposit: "Take out of the offline deposit", register: "Allow offline notes on this device",
-  note: "Prepare an offline note", settle: "Settle an offline note", safein: "Put coins into the vault", safeout: "Take coins out of the vault", safemove: "Move the vault", safestart: "Start your safe", safefeed: "Send", heir: "Name an heir", heirmove: "Say that you are here",
+  note: "Prepare an offline note", settle: "Settle an offline note", safein: "Put coins into the vault", safeout: "Take coins out of the vault", safemove: "Move the vault", safestart: "Start your vault", safefeed: "Send", heir: "Name an heir", heirmove: "Say that you are here",
   duty: "Let this computer answer", arm: "Lock money for a shop", armedrelease: "Let a customer's money go", armedback: "Take locked money back", budget: "Set a spending limit", stopbudget: "Stop a spending limit", collect: "Bring coins here", stoprecovery: "Stop the recovery of this wallet",
   program: "Ask a contract", island: "Island", zone: "Move coins between zones" };
 const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
@@ -357,7 +357,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     [3, 11, 19].forEach((i, n) => { if (a.answers[n]?.trim().toLowerCase() !== [...WORDS].reverse()[i]) throw new Error("One of these words does not match. Look at your paper again."); });
     return OTHER;
   },
-  safe_follow: (a) => { if (!a.address.startsWith("bhrv1")) throw new Error("This is not the address of a safe. One starts with bhrv1."); view.safes.push(asHeir({ ...vault("quiet", true), id: "5c".repeat(32), owner: SHOP, heir: heir("mine", now) })); push(); return null; },
+  safe_follow: (a) => { if (!a.address.startsWith("bhrv1")) throw new Error("This is not the address of a vault. One starts with bhrv1."); view.safes.push(asHeir({ ...vault("quiet", true), id: "5c".repeat(32), owner: SHOP, heir: heir("mine", now) })); push(); return null; },
   armed_ask: (a) => ({ title: "Pay from locked money", lines: [{ label: "Price", value: `${Number(micro(a.price)) / 1e6} BHRAM`, kind: "amount" }, { label: "To", value: OTHER, kind: "address" }], warnings: ["You can sign one price only."] }),
   armed_promise: (a) => {
     const x = view.armed.find((y) => y.id === a.id);

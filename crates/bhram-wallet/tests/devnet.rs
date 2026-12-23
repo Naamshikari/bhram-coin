@@ -1818,9 +1818,9 @@ fn a_restored_or_empty_recovery_wallet() {
     assert!(matches!(block_on(late.prepare(send(&v.owner, 1_000))), Err(WalletError::RestoredWait(_))));
 }
 
-// ---- the safe every wallet starts with ----
+// ---- the vault every wallet starts with ----
 
-/// A wallet with 100 from the faucet and nearly all of it in its safe.
+/// A wallet with 100 from the faucet and nearly all of it in its vault.
 fn with_safe(d: &Dev, limit: u64, recovery: &str, heir: Option<String>) -> (W, String, Id) {
     let (mut me, a) = wallet(d);
     act(&mut me, d, Action::Faucet { amount: 100 * B });
@@ -1854,7 +1854,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     assert_eq!((k.contract, k.rules.limit, k.left), (Some(v), 20 * B, 20 * B));
     assert!(k.reach < 23 * B, "one pocket and the fees, not two: {}", k.reach);
 
-    // An ordinary payment goes out of the safe by itself.
+    // An ordinary payment goes out of the vault by itself.
     let p = block_on(me.prepare(send(&s, 15 * B))).unwrap();
     let by = p.asked.unwrap();
     assert_eq!((by.to.as_str(), by.amount, by.from_safe, by.waits), (s.as_str(), 15 * B, true, false));
@@ -1890,7 +1890,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     assert!(chores(&mut me, &d).contains(&"finish".to_string()));
     assert_eq!(truth(&d, &s), 65 * B);
 
-    // Coins that come in the ordinary way go into the safe; to the safe's
+    // Coins that come in the ordinary way go into the vault; to the vault's
     // address they never lie outside.
     let before = seen(&mut me, v).amount;
     sync(&mut shop);
@@ -1905,7 +1905,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let x = shop.payment(id).unwrap().asked.unwrap();
     assert_eq!((x.note.as_deref(), x.from_safe), (Some("tea"), false));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 5 * B, outside));
-    // From safe to safe, as the address says, with the note kept here.
+    // From vault to vault, as the address says, with the note kept here.
     let (mut other, o, u) = with_safe(&d, 20 * B, &cold, None);
     let noted = |n: u64, t: &str| Action::Send { to: to.clone(), amount: n, note: Some(t.into()) };
     let id = act(&mut other, &d, noted(7 * B, "rent"));
@@ -1915,7 +1915,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     assert_eq!((x.to.as_str(), x.note.as_deref(), x.waits), (to.as_str(), Some("rent"), false));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 12 * B, outside));
     assert_eq!(other.pocket().unwrap().left, 13 * B, "it counts as any payment");
-    // More than the pocket: a day later, straight into the safe.
+    // More than the pocket: a day later, straight into the vault.
     let id = act(&mut other, &d, noted(30 * B, "car"));
     let x = other.payment(id).unwrap().asked.unwrap();
     assert_eq!((x.waits, x.note.as_deref()), (true, Some("car")));
@@ -1935,10 +1935,10 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     sync(&mut shop);
     act(&mut shop, &d, call(u, "finish", vec![]));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 63 * B, outside));
-    // The person beside a safe has to be its owner.
+    // The person beside a vault has to be its owner.
     sync(&mut other);
     assert!(block_on(other.prepare(call(u, "spend", vec!["1.0 BHRAM".into(), at(&s), door(Some(v))]))).is_err());
-    // A safe that is closed takes nothing. What was asked for goes to its
+    // A vault that is closed takes nothing. What was asked for goes to its
     // owner's address then.
     act(&mut other, &d, noted(22 * B, "boat"));
     vault_act(&mut me, &d, Act::Rescue { vault: v });

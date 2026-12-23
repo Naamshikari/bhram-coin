@@ -22,6 +22,11 @@ const run = (cmd: string, args: string[], cwd = root): void => {
   console.log(`> ${cmd} ${args.join(" ")}`);
   execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
 };
+// Before any tool runs: with a signing key in the environment this stops here,
+// so no compiler, package script or bundler can read one.
+const genesis = existsSync(join(root, "packaging/genesis.bhram"));
+const release = overlay(process.env, genesis);
+
 const host = /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
 if (!host) throw new Error("rustc did not say which system this is");
 const target = arg("--target") ?? host;
@@ -59,9 +64,8 @@ for (const [name, what] of Object.entries(programs)) {
 
 // ---- 2. release settings ----
 const settings = join(shell, "tauri.release.json");
-const genesis = existsSync(join(root, "packaging/genesis.bhram"));
 if (!genesis) console.log("! packaging/genesis.bhram is missing: people choose a network by invitation, and the app says that there is no official one");
-writeFileSync(settings, JSON.stringify(overlay(process.env, genesis), null, 2));
+writeFileSync(settings, JSON.stringify(release, null, 2));
 
 // ---- 3. installers ----
 if (!existsSync(join(app, "node_modules"))) run("npm", ["ci", "--no-audit", "--no-fund"], app);

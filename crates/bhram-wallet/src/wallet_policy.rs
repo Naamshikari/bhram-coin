@@ -14,7 +14,7 @@ const WAIT_LIFE_MS: u64 = 7 * DAY_MS;
 pub struct Waiting {
     pub id: Id,
     pub action: Action,
-    /// What the person asked for, if a safe is part of it.
+    /// What the person asked for, if a vault is part of it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub asked: Option<Asked>,
     #[serde(with = "crate::amount::micro")] pub amount: u64,
     /// By the chain's clock.

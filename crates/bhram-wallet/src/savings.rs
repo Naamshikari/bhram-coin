@@ -73,7 +73,7 @@ pub struct Record {
     /// Only counts in the stage `Owner`.
     #[serde(with = "crate::amount::micro")] pub sum: u64,
     pub target: String,
-    /// The safe of `target` that is to take it.
+    /// The vault of `target` that is to take it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub into: Option<Id>,
     pub ready_ms: u64,
     /// Only the contract with a pocket has it.
@@ -115,7 +115,7 @@ impl Record {
     pub fn takes_coins(&self) -> bool { matches!(self.stage, Stage::Quiet | Stage::Owner) }
 }
 
-/// The last value of a payment out of the pocket: the receiver's own safe.
+/// The last value of a payment out of the pocket: the receiver's own vault.
 pub fn door(into: Option<Id>) -> String { format!("#{}", into.unwrap_or(Id([0; 32]))) }
 /// The same read back.
 pub fn door_of(v: &str) -> Option<Id> { v.strip_prefix('#').and_then(|h| h.parse().ok()).filter(|i| *i != Id([0; 32])) }
@@ -201,7 +201,7 @@ pub enum Move {
 pub enum Act {
     /// A new vault of this wallet. `recovery`: another wallet's address.
     Start { #[serde(with = "crate::amount::micro")] amount: u64, recovery: String },
-    /// The safe every wallet starts with. `limit`: what leaves in 24 hours at
+    /// The vault every wallet starts with. `limit`: what leaves in 24 hours at
     /// once. `heir`: nobody if not given.
     StartPocket { #[serde(with = "crate::amount::micro")] amount: u64, recovery: String, #[serde(with = "crate::amount::micro")] limit: u64,
         #[serde(default)] heir: Option<String> },
@@ -245,9 +245,9 @@ pub struct Leaving {
     pub to: String,
     /// `to` is this wallet, or one it has taken over.
     pub to_me: bool,
-    /// The safe of `to` they go into, if that one takes them.
+    /// The vault of `to` they go into, if that one takes them.
     #[serde(skip_serializing_if = "Option::is_none")] pub into: Option<String>,
-    /// SHOW LOUDLY: that safe has been closed or stopped since, and the
+    /// SHOW LOUDLY: that vault has been closed or stopped since, and the
     /// coins would lie at the address `to`. Its owner may have fled from a
     /// thief who has this key. Ask him before they go; `take_back` stops
     /// them. The wallet does not finish such a request by itself.

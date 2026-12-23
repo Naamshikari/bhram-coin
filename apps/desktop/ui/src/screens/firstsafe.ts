@@ -1,4 +1,4 @@
-// The first start of the safe: a pocket for the day, and everything else
+// The first start of the vault: a pocket for the day, and everything else
 // behind a second set of 24 words that never stay on this computer.
 import { type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
@@ -12,7 +12,7 @@ const LIMIT = "50";
 /** `done` is called once it is on its way to the network. */
 export function startSafe(done: () => void): void {
   let limit = LIMIT, closed = false, unguard = (): void => undefined;
-  dialog("Start your safe", (close) => {
+  dialog("Start your vault", (close) => {
     const body = h("div", { "aria-live": "polite" }), step = (n: number, title: string, ...kids: (Node | null)[]): void => {
       unguard(); unguard = () => undefined;
       put(body, h("p", { class: "step" }, `Step ${n} of 4`), h("h3", { class: "lead", tabindex: "-1" }, title), ...kids);
@@ -28,7 +28,7 @@ export function startSafe(done: () => void): void {
       step(1, "How much do you spend on a normal day?", sum.el, bad.el, go(next, button("Not now", "quiet", close)));
     };
     const second = (): void => step(2, "Who can bring everything back?",
-      h("p", null, "The safe needs a second key, kept away from this computer. It can say no to a thief who has this one. It can never be changed later."),
+      h("p", null, "The vault needs a second key, kept away from this computer. It can say no to a thief who has this one. It can never be changed later."),
       h("ul", { class: "locks choices" },
         h("li", null, h("div", null, h("strong", null, "Paper"), h("p", null, "24 new words, written down and kept in another place.")), button("Make the words", "primary", words, wrong)),
         h("li", null, h("div", null, h("strong", null, "My other device, or a person I trust"), h("p", null, "The address of a wallet there.")), button("Use an address", "plain", address))),
@@ -55,10 +55,10 @@ export function startSafe(done: () => void): void {
       step(3, "Where is the second key?", to.el, bad.el, go(next, button("Back", "quiet", second)));
     };
     const heir = (recovery: string): void => {
-      const bad = problem(), who = field("Your heir", { placeholder: "Nobody", class: "address-in" }, "If you sign nothing for a whole year, this address can ask for the safe and gets it 30 days later. You can name or change it at any time.");
+      const bad = problem(), who = field("Your heir", { placeholder: "Nobody", class: "address-in" }, "If you sign nothing for a whole year, this address can ask for the vault and gets it 30 days later. You can name or change it at any time.");
       const next = button("Review", "primary", async () => {
         const d = await call("prepare", { act: { do: "safestart", recovery, limit, heir: who.input.value.trim() } });
-        close(); review(d, "Start the safe", () => { say("Your safe is on its way"); done(); });
+        close(); review(d, "Start the vault", () => { say("Your vault is on its way"); done(); });
       }, bad);
       onEnter(who.el, () => next);
       step(4, "Who gets it if you fall silent?", h("p", null, "Your recovery address"), addressBlock(recovery), who.el, bad.el, go(next));
@@ -75,12 +75,12 @@ export function purse(ctx: Ctx): { el: HTMLElement; set(v: View): void } {
   return { el: h("div", null, el, start), set(v) {
     const p = v.pocket, s = p?.vault ? v.safes.find((x) => x.id === p.vault) : undefined;
     show(el, p !== null && s !== undefined);
-    text(parts, p && s ? `${amount(p.left)} BHRAM left in your pocket today. ${amount(s.amount)} in the safe.` : "");
+    text(parts, p && s ? `${amount(p.left)} BHRAM left in your pocket today. ${amount(s.amount)} in the vault.` : "");
     text(reach, p && s ? `Somebody with this computer and its key can take at most ${amount(p.reach)} BHRAM now.` : "");
     const key = p && !p.vault && v.ready.safe ? (p.first === "0" ? "soon" : p.first) : "";
     show(start, key !== "" && key !== "soon");
     if (key === shown) return;
     shown = key;
-    put(start, h("p", null, "Your safe is not started. Until then a thief who has this computer and its key can take everything."), button("Start your safe", "plain", () => startSafe(() => ctx.go("safe"))));
+    put(start, h("p", null, "Your vault is not started. Until then a thief who has this computer and its key can take everything."), button("Start your vault", "plain", () => startSafe(() => ctx.go("safe"))));
   } };
 }

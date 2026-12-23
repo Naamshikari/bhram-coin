@@ -1,4 +1,4 @@
-//! The safe every wallet starts with: how payments go through its contract,
+//! The vault every wallet starts with: how payments go through its contract,
 //! what it does by itself, and the second set of words for its recovery.
 use super::*;
 use crate::policy::{self, DAY_MS, LIFE_SIGN_MS};
@@ -6,7 +6,7 @@ use crate::programs;
 use crate::savings::{self, Act, Stage};
 
 impl State {
-    /// This device's own payment behind the request that waits in a safe.
+    /// This device's own payment behind the request that waits in a vault.
     fn request_of(&self, vault: Id) -> Option<&Payment> {
         let ready = self.vaults.get(&vault).filter(|r| r.stage == Stage::Owner)?.ready_ms;
         self.payments.iter().find(|p| match (&p.action, &p.status) {
@@ -20,7 +20,7 @@ impl State {
 /// Most chores done in one go.
 const MAX_CHORES: usize = 4;
 
-/// A payment as the person asked for it, when a safe is part of it. Stays
+/// A payment as the person asked for it, when a vault is part of it. Stays
 /// on this device, with the payment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Asked {
@@ -28,7 +28,7 @@ pub struct Asked {
     pub to: String,
     #[serde(with = "crate::amount::micro")] pub amount: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub note: Option<String>,
-    /// Out of this wallet's own safe.
+    /// Out of this wallet's own vault.
     pub from_safe: bool,
     /// More than the pocket has left: it leaves after 24 hours, and can be
     /// stopped until then.
@@ -39,19 +39,19 @@ fn names_safe(a: &str) -> bool { a.get(..5).is_some_and(|p| p.eq_ignore_ascii_ca
 fn safe_id(a: &str) -> Result<Id> { bhram_core::contract_from_text(a).map(Id).map_err(|e| WalletError::BadAddress(e.to_string())) }
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
-    /// The owner of the safe behind an address, if it takes coins now.
+    /// The owner of the vault behind an address, if it takes coins now.
     async fn open_safe(&self, id: Id) -> Result<String> {
         let mut trust = self.open_session()?.state.trust.clone();
-        let gone = || WalletError::NotAllowed("this safe is closed or takes no coins now; ask for another address".into());
+        let gone = || WalletError::NotAllowed("this vault is closed or takes no coins now; ask for another address".into());
         let c = programs::contract(&self.chain.program_record(&mut trust, id).await?.ok_or_else(gone)?)?;
-        if !savings::known(Id(c.package.0)) { return Err(WalletError::BadAddress("it names a contract that is not a safe".into())); }
+        if !savings::known(Id(c.package.0)) { return Err(WalletError::BadAddress("it names a contract that is not a vault".into())); }
         let r = savings::read(&c)?;
         if r.takes_coins() { Ok(r.owner) } else { Err(gone()) }
     }
 
     /// A payment as the person asked for it, turned into the one to make:
-    /// straight into the receiver's safe if the address names one, and out
-    /// of the own safe if there is not enough ordinary money.
+    /// straight into the receiver's vault if the address names one, and out
+    /// of the own vault if there is not enough ordinary money.
     pub(super) async fn by_safe(&self, a: Action, chain_ms: u64) -> Result<(Action, Option<Asked>)> {
         let Action::Send { to, amount, note } = &a else {
             // One of these that comes back after a wait, or as a chore.
@@ -60,13 +60,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 Action::ProgramCall { contract, call, .. } if call == "finish" => st.request_of(*contract).and_then(|p| p.asked.clone()),
                 _ => st.wait_of(&a, st.chain_ms.max(chain_ms)).and_then(|w| w.asked.clone()),
             };
-            // The person in it gets the coins if the safe takes none, so it
-            // has to be the owner of that safe.
+            // The person in it gets the coins if the vault takes none, so it
+            // has to be the owner of that vault.
             if let Action::ProgramCall { contract, call, values, .. } = &a {
                 let door = values.get(2).and_then(|d| savings::door_of(d)).filter(|_| st.vaults.contains_key(contract) && (call == "spend" || call == "ask"));
                 if let Some(id) = door {
                     if values.get(1).map(|t| t.trim_start_matches('@')) != Some(self.open_safe(id).await?.as_str()) {
-                        return Err(WalletError::NotAllowed("that safe belongs to somebody else".into()));
+                        return Err(WalletError::NotAllowed("that vault belongs to somebody else".into()));
                     }
                 }
             }
@@ -75,7 +75,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let amount = *amount;
         if let Some(n) = note { crate::request::clean_note(n)?; }
         let safe = if names_safe(to) { Some(safe_id(to)?) } else { None };
-        // Who gets the coins if that safe takes none any more.
+        // Who gets the coins if that vault takes none any more.
         let person = match safe { Some(id) => self.open_safe(id).await?, None => to.clone() };
         let asked = |from_safe, waits| Some(Asked { to: to.clone(), amount, note: note.clone(), from_safe, waits });
         let coins = format!("{} BHRAM", programs::format_units(amount, 6));
@@ -92,7 +92,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok((call, asked(true, waits)))
     }
 
-    /// Look at this safe too: this wallet is its heir. `address`: the
+    /// Look at this vault too: this wallet is its heir. `address`: the
     /// owner's `bhrv1...` address.
     pub async fn follow_safe(&mut self, address: &str) -> Result<()> {
         let id = safe_id(address)?;
@@ -103,7 +103,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.save().await
     }
 
-    /// Everything but the fees, for a new safe. 0: not worth one yet.
+    /// Everything but the fees, for a new vault. 0: not worth one yet.
     pub fn first_amount(&self) -> Result<u64> { Ok(policy::to_pocket(self.max_sendable()?).unwrap_or(0)) }
 
     // ---- recovery on paper ----
@@ -132,13 +132,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     /// What the wallet does without being asked, after a refresh: pay out a
     /// request of this device whose wait is over, put coins that came in
-    /// into the safe, give the recovery wallet its fees, and a sign of life
+    /// into the vault, give the recovery wallet its fees, and a sign of life
     /// once in half a year. Call it only after the owner opened the wallet:
     /// the sign of life keeps the heir away.
     ///
-    /// A request into a safe that has been closed since waits for a person.
+    /// A request into a vault that has been closed since waits for a person.
     ///
-    /// Nothing here pays anybody but the owner's own safe, the recovery
+    /// Nothing here pays anybody but the owner's own vault, the recovery
     /// address in it, and what the owner asked for on this device.
     pub async fn chores(&mut self) -> Result<Vec<Payment>> {
         let mut done = Vec::new();

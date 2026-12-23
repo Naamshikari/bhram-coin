@@ -34,7 +34,7 @@ export function gate(d: Preview, label: string, busy: string, run: () => Promise
 }
 
 const WHY: Record<WaitView["why"], string> = {
-  stranger: "A large first payment to somebody new", over_pocket: "More than your pocket of these 24 hours", new_vault: "A large first sum into a new safe",
+  stranger: "A large first payment to somebody new", over_pocket: "More than your pocket of these 24 hours", new_vault: "A large first sum into a new vault",
 };
 /** Payments that are not signed yet, each with its stop. */
 export function waits(): { el: HTMLElement; set(v: View): void; stop(): void } {
@@ -101,7 +101,7 @@ export function pocketPart(view: () => View): { el: HTMLElement; set(v: View): v
   ]);
   const spareText = h("p"), spare = h("div", { class: "notice" }, spareText, button("Put it in the vault", "plain", async () => {
     const s = view().safes.find((x) => x.isOwner && x.can.includes("putin")), n = p()?.spare;
-    if (!s || !n) throw new Error("Start your safe first. Its page is Vault.");
+    if (!s || !n) throw new Error("Start your vault first. Its page is Vault.");
     review(await call("prepare", { act: { do: "safein", vault: s.id, amount: amount(n).replaceAll(",", ""), recovery: "" } }), "Put in");
   }, bad));
   const el = h("div", null, h("div", { class: "hero vault pocket" }, h("div", null, h("h2", { class: "small" }, "Left in your pocket"),

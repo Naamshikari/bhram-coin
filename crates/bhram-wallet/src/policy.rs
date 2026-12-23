@@ -422,7 +422,7 @@ mod tests {
         assert!(codes(&vault("deposit", &["900.0 BHRAM"]), &f).is_empty());
         assert_eq!(codes(&vault("spend", &["31.0 BHRAM", "@bhr1shop"]), &f), ["over_pocket"]);
         assert!(codes(&vault("spend", &["30.0 BHRAM", "@bhr1shop"]), &f).is_empty());
-        // Another safe is known by its number, not by who gets the coins.
+        // Another vault is known by its number, not by who gets the coins.
         let safe = crate::savings::door(Some(Id([6; 32])));
         let known = facts(vec![old(&Id([6; 32]).to_string(), 1, 3)]);
         assert!(codes(&vault("spend", &["20.0 BHRAM", "@bhr1x", &safe]), &known).is_empty());

@@ -16,7 +16,7 @@ const left = (l: SafeLeaving): string => span(Math.max(60_000, l.readyMs - Date.
 /** What is happening in one vault, for its page and every other screen. */
 function alarmLine(s: SafeView, l: SafeLeaving): string {
   const sum = `${amount(l.amount)} BHRAM`;
-  if (l.shut) return `The safe that should get ${sum} is closed or stopped. Nothing leaves by itself. Take it back, or let it go to that person's own address.`;
+  if (l.shut) return `The vault that should get ${sum} is closed or stopped. Nothing leaves by itself. Take it back, or let it go to that person's own address.`;
   if (l.over) return `The wait is over: ${sum} can leave the vault at any moment. You can still say no.`;
   if (s.stage === "recovery") {
     return s.isOwner ? `Your recovery key wants to take everything from the vault, ${sum}, in ${left(l)}. Not you? Say no now.`
@@ -57,10 +57,10 @@ export function safe(ctx: Ctx): Screen {
     h("p", null, "The coins stay yours. From now on they leave only after a day, and you can say no until then."),
     h("p", { class: "note" }, "Keep the recovery words away from this device. Nobody can take everything at once with one key, but each key can block the vault."),
     h("p", { class: "note" }, "Put a little BHRAM into the recovery wallet too. Without it that wallet cannot pay the small fee for saying no.")], ["Recovery address", "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later."], "Put in", (a, w) => ({ do: "safein", vault: "", amount: a, recovery: w })));
-  const begin = button("Start your safe", "primary", () => startSafe(() => ctx.go("safe"))), early = h("p", { class: "note" }, "A safe starts as soon as some coins are here.");
-  const follow = button("I am somebody's heir", "quiet", () => dialog("The safe you are the heir of", (close) => {
-    const oops = problem(), at = field("Address of the safe", { placeholder: "bhrv1…", class: "address-in" }, "The owner has it. It starts with bhrv1.");
-    const go = button("Watch it", "primary", async () => { await call("safe_follow", { address: at.input.value }); close(); say("BHRAM watches this safe now"); }, oops);
+  const begin = button("Start your vault", "primary", () => startSafe(() => ctx.go("safe"))), early = h("p", { class: "note" }, "A vault starts as soon as some coins are here.");
+  const follow = button("I am somebody's heir", "quiet", () => dialog("The vault you are the heir of", (close) => {
+    const oops = problem(), at = field("Address of the vault", { placeholder: "bhrv1…", class: "address-in" }, "The owner has it. It starts with bhrv1.");
+    const go = button("Watch it", "primary", async () => { await call("safe_follow", { address: at.input.value }); close(); say("BHRAM watches this vault now"); }, oops);
     onEnter(at.el, () => go);
     return [h("p", null, "The network does not tell you by itself that somebody named you."), at.el, oops.el, h("div", { class: "actions" }, go)];
   }));
@@ -142,7 +142,7 @@ export function safe(ctx: Ctx): Screen {
       const door = s?.isOwner && s.id === v.pocket?.vault ? v.pocket.address : null;
       if (doorText.dataset["is"] !== (door ?? "")) {
         doorText.dataset["is"] = door ?? "";
-        put(doorText, door ? h("div", null, h("h2", null, "Its own address"), h("p", { class: "quiet" }, "Give this one to people who pay you: their coins go straight into the safe."), addressBlock(door), h("div", { class: "actions" }, button("Copy", "plain", () => copy(door, "Address copied")))) : null);
+        put(doorText, door ? h("div", null, h("h2", null, "Its own address"), h("p", { class: "quiet" }, "Give this one to people who pay you: their coins go straight into the vault."), addressBlock(door), h("div", { class: "actions" }, button("Copy", "plain", () => copy(door, "Address copied")))) : null);
       }
       const key = JSON.stringify([s, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;

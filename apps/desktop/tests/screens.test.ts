@@ -337,7 +337,7 @@ test("the recovery wallet sees the vault, can say no and can fetch", async () =>
     await p.locator(".alarm").getByText(/The owner's key takes 250 BHRAM .* Not the owner\? Say no now./).waitFor();
     await press(p, "Open vault");
     await p.getByText("You hold the recovery key.").waitFor();
-    await sees(p, ["No, this was not the owner", "Start your safe"], [RESCUE, "No, keep them in"]);
+    await sees(p, ["No, this was not the owner", "Start your vault"], [RESCUE, "No, keep them in"]);
   });
   await open(`${VAULT}r-quiet`, async (p) => {
     assert.equal(await p.locator(".alarm").isVisible(), false);
@@ -510,7 +510,7 @@ test("the pocket says what is left, what a thief could take, and when a looser s
     assert.equal(await d.getByLabel("It then waits").inputValue(), "1800000");
     await d.getByLabel("It then waits").selectOption({ label: "24 hours" });
     await d.getByRole("button", { name: "Change", exact: true }).click();
-    // The safe holds the limit, so its change is signed.
+    // The vault holds the limit, so its change is signed.
     await d.getByText("Can leave in 24 hours at once").waitFor();
     await d.getByRole("button", { name: "Change", exact: true }).click();
     await p.getByText("Waiting for approval").first().waitFor();
@@ -706,10 +706,10 @@ test("a shop checks without a network, not too late, and a restored wallet signs
   await open(`${NEW}&armed=over`, async (p) => { await go(p, "Send"); await press(p, "Take it back"); await p.getByRole("dialog").getByRole("button", { name: "Take it back" }).click(); });
 });
 
-test("the first safe: a day's money, a second set of words that is checked, an heir if wanted", async () => {
+test("the first vault: a day's money, a second set of words that is checked, an heir if wanted", async () => {
   await open(`${ALL}&safe=none`, async (p) => {
-    await p.getByText("Your safe is not started.").waitFor();
-    await press(p, "Start your safe");
+    await p.getByText("Your vault is not started.").waitFor();
+    await press(p, "Start your vault");
     const d = p.getByRole("dialog");
     assert.equal(await d.getByLabel("Your pocket").inputValue(), "50");
     await d.getByRole("button", { name: "Continue" }).click();
@@ -727,24 +727,24 @@ test("the first safe: a day's money, a second set of words that is checked, an h
     await d.getByRole("button", { name: "Continue" }).click();
     await d.getByLabel(OTHER).waitFor();
     await d.getByRole("button", { name: "Review" }).click();
-    await d.getByRole("button", { name: "Start the safe" }).click();
+    await d.getByRole("button", { name: "Start the vault" }).click();
     await p.getByRole("heading", { name: "Vault", exact: true }).waitFor();
     await p.getByRole("heading", { name: "Its own address" }).waitFor();
     await p.getByText("Nobody is named.").waitFor();
     await go(p, "Receive");
-    await p.getByText("Your safe's address").waitFor();
+    await p.getByText("Your vault's address").waitFor();
     await go(p, "Core");
     await p.getByText("left in your pocket today").waitFor();
     await p.getByText("Somebody with this computer and its key can take at most").waitFor();
   });
   await open(`${ALL}&safe=none&pocket=poor`, async (p) => {
-    assert.equal(await p.getByRole("button", { name: "Start your safe" }).isVisible(), false);
+    assert.equal(await p.getByRole("button", { name: "Start your vault" }).isVisible(), false);
     await go(p, "Vault");
-    await p.getByText("A safe starts as soon as some coins are here.").waitFor();
+    await p.getByText("A vault starts as soon as some coins are here.").waitFor();
   });
 });
 
-test("a recovery wallet without coins is mended, and an heir finds his safe by its address", async () => {
+test("a recovery wallet without coins is mended, and an heir finds his vault by its address", async () => {
   await open(`${ALL}&empty=1`, async (p) => {
     await go(p, "Vault");
     await p.getByText("it could neither say no nor fetch anything").waitFor();
@@ -756,17 +756,17 @@ test("a recovery wallet without coins is mended, and an heir finds his safe by i
     await go(p, "Vault");
     await press(p, "I am somebody's heir");
     const d = p.getByRole("dialog");
-    await d.getByLabel("Address of the safe").fill(OTHER);
+    await d.getByLabel("Address of the vault").fill(OTHER);
     await d.getByRole("button", { name: "Watch it" }).click();
     await d.getByText("One starts with bhrv1").waitFor();
-    await d.getByLabel("Address of the safe").fill(SAFE);
+    await d.getByLabel("Address of the vault").fill(SAFE);
     await d.getByRole("button", { name: "Watch it" }).click();
     await p.getByText("You are the heir. The owner is").waitFor();
   });
 });
 
-test("a request for a safe that has closed is said loudly and waits for a word", () => open(`${ALL}&safe=over&shut=1`, async (p) => {
-  await p.locator(".alarm").getByText("The safe that should get 250 BHRAM is closed or stopped.").waitFor();
+test("a request for a vault that has closed is said loudly and waits for a word", () => open(`${ALL}&safe=over&shut=1`, async (p) => {
+  await p.locator(".alarm").getByText("The vault that should get 250 BHRAM is closed or stopped.").waitFor();
   await p.locator(".alarm").getByRole("button", { name: "Open vault" }).click();
   await sees(p, ["Take it back", "Let it go"], ["Let them go", "No, keep them in"]);
   await press(p, "Take it back");
@@ -774,7 +774,7 @@ test("a request for a safe that has closed is said loudly and waits for a word",
   await p.locator(".alarm").waitFor({ state: "hidden" });
 }));
 
-test("a payment may go to somebody's safe", () => open(ALL, async (p) => {
+test("a payment may go to somebody's vault", () => open(ALL, async (p) => {
   await pay(p, SAFE, "5");
   await p.getByRole("button", { name: "Send 5 BHRAM" }).waitFor();
 }));

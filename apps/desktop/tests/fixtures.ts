@@ -11,7 +11,7 @@ export const STRANGER = "bhr1n3wpa7ee5x0qk2vz8l4sjy6mr9tcfgh2ud5kwx3q7ze0v4pt8sj
 export const SAFE = "bhrv1t7e5k2w9q4mx8z0nv6cy3hr5dj2apgfls7uqk4wx9z3e0r8hv5mt2n6sly";
 export const HEIR = "bhr1h3e7rk9q2mx5z0vw8n4slt6cyjf2apgdu7qkw3zx5e0r9hv4mt8n2sly6jc";
 
-/** `vault`: the safe with the pocket, if the picture has one. */
+/** `vault`: the vault with the pocket, if the picture has one. */
 export function pocket(kind: string, now: number, vault: string | null): PocketView {
   const rules = { limit: "50000000", large: "10000000", waitMs: 30 * MIN };
   return { rules, next: kind === "raise" ? { ...rules, limit: "900000000", fromMs: now + 20 * 60 * MIN } : null, left: "31500000", reach: "46500000", offline: "15000000",

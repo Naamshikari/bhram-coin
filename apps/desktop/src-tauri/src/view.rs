@@ -687,11 +687,11 @@ pub struct PocketView {
     pub reach: Micro,
     pub offline: Micro,
     pub spare: Option<Micro>,
-    /// Of the safe, `bhrv1...`: to be paid straight into it.
+    /// Of the vault, `bhrv1...`: to be paid straight into it.
     pub address: Option<String>,
-    /// The safe that holds the limit.
+    /// The vault that holds the limit.
     pub vault: Option<String>,
-    /// What would go into a first safe now. 0: not worth one yet.
+    /// What would go into a first vault now. 0: not worth one yet.
     pub first: Micro,
     pub waits: Vec<WaitView>,
 }
@@ -722,7 +722,7 @@ pub struct WaitView {
     pub until_ms: u64,
     pub over: bool,
 }
-/// Who gets a safe if both its keys fall silent.
+/// Who gets a vault if both its keys fall silent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeirView {
@@ -783,7 +783,7 @@ pub struct SafeLeaving {
     pub over: bool,
     /// This device's payment list has the request.
     pub asked_here: bool,
-    /// The receiver's safe takes no coins any more. It waits for a word of
+    /// The receiver's vault takes no coins any more. It waits for a word of
     /// the owner: take it back, or let it go to that person's own address.
     pub shut: bool,
 }

@@ -1,4 +1,4 @@
-//! The daily pocket, what waits, the safe every wallet starts with, its
+//! The daily pocket, what waits, the vault every wallet starts with, its
 //! heir, and money locked for a shop. The wallet decides; this only passes
 //! it on.
 use super::*;
@@ -59,7 +59,7 @@ impl<C: Chain> Desk<C> {
             Act::SafeStart { recovery, limit, heir: who } => {
                 let first = self.wallet.first_amount().map_err(say)?;
                 if first == 0 {
-                    return Err("There is too little here for a safe yet. It can start as soon as some coins are here.".into());
+                    return Err("There is too little here for a vault yet. It can start as soon as some coins are here.".into());
                 }
                 savings::Act::StartPocket { amount: first, recovery: self.recipient(recovery)?.address, limit: sum::<C>(limit)?, heir: heir(self, who)? }
             }
@@ -84,7 +84,7 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.prepare_vault(&act)).map(Some).map_err(say)
     }
 
-    /// The rules for strangers change here; the limit too, and if a safe
+    /// The rules for strangers change here; the limit too, and if a vault
     /// holds it, that change has to be signed: the preview for it.
     pub fn pocket_set(&mut self, limit: &str, large: &str, wait_ms: u64) -> Answer<Option<Preview>> {
         let to = Values { limit: sum::<C>(limit)?, large: sum::<C>(large)?, stranger_wait_ms: wait_ms };

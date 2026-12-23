@@ -56,7 +56,7 @@ pub struct Facts<'a> {
     /// In the purse that pays, afterwards.
     pub left: u64,
     pub again: bool,
-    /// What the person typed, if the wallet makes it out of or into a safe.
+    /// What the person typed, if the wallet makes it out of or into a vault.
     pub asked: Option<&'a Asked>,
     pub call: Option<&'a CallPreview>,
     /// The vault that is called.
@@ -302,28 +302,28 @@ pub fn armed_good(r: &armed::Record, contract: Id, worth: u64, price: u64) -> Sa
         .put("Collect before", r.end_ms.to_string(), LineKind::Date).warn("It is yours only when it is collected. This wallet does that as soon as it is connected: connect it before that time.")
 }
 
-/// The safe that is paid, or the person where no safe is named.
+/// The vault that is paid, or the person where no vault is named.
 fn receiver(c: &CallPreview) -> Result<String> {
     let door = c.values.iter().find(|v| v.name == "door").and_then(|v| v.value.as_deref()).and_then(savings::door_of);
     match door {
-        Some(i) => bhram_core::contract_text(&i.0).map_err(|_| WalletError::Internal("the address of a safe")),
+        Some(i) => bhram_core::contract_text(&i.0).map_err(|_| WalletError::Internal("the address of a vault")),
         None => Ok(value(c, "to")?.to_string()),
     }
 }
 fn coins_in(text: &str) -> Option<u64> { amount::parse(text.strip_suffix(" BHRAM")?.trim()).ok() }
-/// The safe every wallet starts with.
+/// The vault every wallet starts with.
 fn safe_start(c: &CallPreview) -> Result<Says> {
     let (owner, heir) = (value(c, "owner")?, value(c, "heir")?);
-    let s = Says::new("Start your safe").put("Goes in", value(c, "money")?.into(), LineKind::Amount).put("Can leave in 24 hours at once", value(c, "limit")?.into(), LineKind::Amount)
+    let s = Says::new("Start your vault").put("Goes in", value(c, "money")?.into(), LineKind::Amount).put("Can leave in 24 hours at once", value(c, "limit")?.into(), LineKind::Amount)
         .text("Everything else leaves after", span(OWNER_WAIT_MS)).to("Recovery address", value(c, "recovery")?);
     let s = if heir == owner { s.text("Heir", "nobody yet") } else { s.to("Heir", heir) };
     Ok(s.warn("The recovery address can never be changed. Be sure that you, and nobody else, can open that wallet.")
-        .warn("Everybody can read how much is in a safe, its limit and these addresses."))
+        .warn("Everybody can read how much is in a vault, its limit and these addresses."))
 }
-/// A payment that the wallet makes out of or into a safe, as it was typed.
+/// A payment that the wallet makes out of or into a vault, as it was typed.
 fn by_safe(x: &Asked) -> Says {
     let s = Says::new("Send").coins("Amount", x.amount).to("To", &x.to);
-    let s = if x.from_safe { s.text("From", "your safe") } else { s };
+    let s = if x.from_safe { s.text("From", "your vault") } else { s };
     let s = match &x.note { Some(n) => s.text("Note, kept on this device", n.as_str()), None => s };
     if x.waits { s.text("Leaves after", span(OWNER_WAIT_MS)).warn("It is more than your pocket has left. You can stop it until it has left.").warn(COMPARE) } else { s.warn(FOR_GOOD).warn(COMPARE) }
 }
@@ -345,7 +345,7 @@ fn vault(c: &CallPreview, v: &Record) -> Result<Says> {
             .warn("Both keys have to sign. After that nobody but the two together can stop it.").warn(COMPARE),
         "finish" => Says::new("Let the coins leave the vault").coins("Amount", v.sum).to("To", &v.target),
         "finish_all" => Says::new("Let everything leave the vault").coins("All of it", v.amount).to("To", &v.target),
-        "spend" => Says::new("Pay from your safe").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", &receiver(c)?).warn(FOR_GOOD).warn(COMPARE),
+        "spend" => Says::new("Pay from your vault").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", &receiver(c)?).warn(FOR_GOOD).warn(COMPARE),
         "set_limit" => {
             let raise = v.pocket.as_ref().is_none_or(|p| value(c, "n").ok().and_then(coins_in).is_none_or(|n| n > p.limit));
             Says::new("Change your pocket").put("Can leave in 24 hours at once", value(c, "n")?.into(), LineKind::Amount)
@@ -353,13 +353,13 @@ fn vault(c: &CallPreview, v: &Record) -> Result<Says> {
         }
         "set_heir" => {
             let to = value(c, "k")?;
-            if to.trim_start_matches('@') == v.owner { Says::new("Name nobody as heir").warn("If both keys are lost, what is in the safe stays there for good.") } else {
+            if to.trim_start_matches('@') == v.owner { Says::new("Name nobody as heir").warn("If both keys are lost, what is in the vault stays there for good.") } else {
                 Says::new("Name an heir").to("Heir", to).text("May ask after", format!("{} without a signature of yours", span(SILENCE_MS))).text("Then waits", span(HEIR_WAIT_MS))
                     .warn("Everybody can read this address. Use one that is used for nothing else.").warn("Tell them about it. BHRAM does not.").warn(COMPARE)
             }
         }
         "alive" => Says::new("Say that you are here").coins("Stays in", v.amount).text("The heir", "can ask again only after a year without a signature"),
-        "inherit" => Says::new("Ask for everything as heir").coins("All of it", v.amount).to("From", &v.owner).text("Yours after", span(HEIR_WAIT_MS)).warn("A signature of either key of this safe ends it."),
+        "inherit" => Says::new("Ask for everything as heir").coins("All of it", v.amount).to("From", &v.owner).text("Yours after", span(HEIR_WAIT_MS)).warn("A signature of either key of this vault ends it."),
         "finish_inherit" => Says::new("Let everything go to the heir").coins("All of it", v.amount).to("To", v.pocket.as_ref().map_or("", |p| p.heir.as_str())),
         "rescue" => Says::new("Send everything to the recovery wallet at once").coins("All of it", v.amount).to("To", &v.recovery).text("Leaves", "at once, with no way to say no")
             .warn("If the words of the recovery wallet were stolen or lost, the coins are gone. Say no instead."),
