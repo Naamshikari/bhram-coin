@@ -74,7 +74,7 @@ fn wallets_find_what_the_ledger_pays_into_the_pool() {
     // As the node does with every final block.
     let block = |c: &mut Chain, txs: &[Tx]| {
         let before = c.ledger.clone();
-        let receipt = c.block(2_000, txs);
+        let receipt = c.block(bhram_core::params::HEARTBEAT_MS, txs);
         let (b, commit) = c.blocks.last().unwrap();
         let mut f = record(b, Some(commit), &receipt, &before, &c.ledger);
         f.index = index(&store, b, &c.ledger).unwrap();

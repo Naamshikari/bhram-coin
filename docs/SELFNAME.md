@@ -38,7 +38,7 @@ Payout after a copy. The penalty (one largest note) goes to insurance and burn a
 
 Money. The module holds bonds and values in its own bucket and counts them again from its records at every epoch. It has no other way in than a bond's inputs and the pool, and no other way out than the pool, insurance, burn, the owner of a bond, and a claim's fee.
 
-Under the emergency lock (KEYS.md) nothing is armed or claimed. Notes run out and are refunded into the pool. Once the last can no longer be claimed, anybody may send a bond home, unsigned, to its owner's address, where the backup key spends it.
+Under the emergency lock (KEYS.md) nothing is armed or claimed. Notes run out and are refunded into the pool. **Open: a note that was tapped but not claimed before the lock is refunded too, so its payer keeps goods and money.** The opening rests on hashes, but the payee's right to be paid rests on signatures; who is paid under the lock needs a rule (branch offline2 has one for the other two notes). Once the last can no longer be claimed, anybody may send a bond home, unsigned, to its owner's address, where the backup key spends it.
 
 ## 3. The four games
 1. **Double spend without naming.** Two payees each hold a payment of one note that checks, and no bond on record follows from their claims.
