@@ -313,7 +313,11 @@ fn five_of_seven_validators_lock_the_network() {
         net.nodes.iter().all(|n| n.status().is_some_and(|s| s.block_time_ms >= set)).then_some(())
     });
     let coin = p.notes(&net.nodes[1]).remove(0);
-    let r = net.nodes[1].submit(&p.pay(&g, &coin, &Person::new(4), 1_000_000)).unwrap();
+    // Signed by the network's clock, which is three days ahead of ours.
+    let mut tx = p.pay(&g, &coin, &Person::new(4), 1_000_000);
+    tx.valid_until_ms = net.nodes[1].status().unwrap().block_time_ms + 3_600_000;
+    tx.sign(&p.0).unwrap();
+    let r = net.nodes[1].submit(&tx).unwrap();
     assert!(r.reason.clone().unwrap_or_default().contains("only backup keys count now"), "{r:?}");
 }
 

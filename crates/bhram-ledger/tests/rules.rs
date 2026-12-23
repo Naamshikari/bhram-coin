@@ -80,11 +80,15 @@ fn nothing_signed_is_good_for_ever() {
     c.fund(&a, 1);
     let stake = Payload::Stake {
         owner: a.commit(),
-        amount: amt(MICRO_PER_BHRAM),
+        amount: bhram(10),
     };
     // Two signers have no more time than one.
-    let (owner, validator) = (key(3, 5), key(1, 9));
-    c.fund(&owner, 11);
+    let (owner, validator, giver) = (key(3, 5), key(1, 9), key(3, 6));
+    c.fund(&owner, 10);
+    c.fund(&giver, 1);
+    // One address draws no more than the bond; the fee comes from another.
+    let tx = c.pay(&giver, &owner, 50 * MICRO_PER_BHRAM);
+    c.block(MIN_BLOCK_MS, &[tx]);
     let now = c.ledger.time_ms();
     let last = now + bhram_core::params::MAX_TX_LIFE_MS;
     for (tx, by) in [
@@ -369,19 +373,23 @@ fn a_leaving_cheater_cannot_save_its_bond() {
         .get(&v.commit())
         .is_some());
     let proof = c.double(&v, last_vote);
-    let withdraw = c.signed(
-        Payload::Withdraw { id },
-        vec![],
-        vec![(w.commit(), 1_000_000_000 - 1000)],
-        1000,
-        &[&w],
-    );
+    // Signed anew each time: a signature lasts a day, the wait is longer.
+    let leave = |c: &Chain| {
+        c.signed(
+            Payload::Withdraw { id },
+            vec![],
+            vec![(w.commit(), 1_000_000_000 - 1000)],
+            1000,
+            &[&w],
+        )
+    };
     // For every epoch from now on: either the proof still works and the
     // money cannot leave in the same block, or the proof is too old.
     let mut overlap = 0;
     let start = c.ledger.time_ms();
     let mut last_proof = 0;
-    while c.ledger.check_tx(&withdraw).is_err() {
+    while c.ledger.check_tx(&leave(&c)).is_err() {
+        let withdraw = leave(&c);
         let can_prove = c.ledger.check_tx(&proof).is_ok();
         let can_leave = c.ledger.check_tx(&withdraw).is_ok();
         assert!(!(can_prove && can_leave), "epoch {}", c.ledger.epoch());
@@ -606,16 +614,19 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
     let tx = c.act(&a, Payload::Unstake { id: ia }, &[], &[]);
     c.block(MIN_BLOCK_MS, &[tx]);
     assert!(c.ledger.challenge(&ia).is_none());
-    let back = c.signed(
-        Payload::Withdraw { id: ia },
-        vec![],
-        vec![(a.commit(), 300_000_000 - 1000)],
-        1000,
-        &[&a],
-    );
-    assert!(matches!(c.why(&back), Error::NotYet { .. }));
+    let back = |c: &Chain| {
+        c.signed(
+            Payload::Withdraw { id: ia },
+            vec![],
+            vec![(a.commit(), 300_000_000 - 1000)],
+            1000,
+            &[&a],
+        )
+    };
+    assert!(matches!(c.why(&back(&c)), Error::NotYet { .. }));
     c.until_released();
-    c.block(MIN_BLOCK_MS, &[back]);
+    let tx = back(&c);
+    c.block(MIN_BLOCK_MS, &[tx]);
 }
 
 /// The question depends on the hash of the block that opens the epoch:
