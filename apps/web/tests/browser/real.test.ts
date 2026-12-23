@@ -28,13 +28,13 @@ after(async () => { await browser?.close(); site?.close(); dev?.kill(); });
 
 const PASSWORD = "river lamp tuesday";
 const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
-const tab = (p: Page, name: string) => p.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name }).click();
+const tab = (p: Page, name: string) => p.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name, exact: true }).click();
 const total = (p: Page, text: string) => p.locator(".total", { hasText: text }).waitFor({ timeout: 40_000 });
 /** Waits for a final payment; if it does not come, says what the page shows. */
-const final = (p: Page): Promise<void> => p.getByRole("heading", { name: "Final" }).waitFor({ timeout: 60_000 }).catch(async () => { const shows = await p.locator("main").innerText(); await tab(p, "Wallet"); throw new Error(`not final: ${shows}\n${await p.locator(".say-node").innerText()}`); });
+const final = (p: Page): Promise<void> => p.getByRole("heading", { name: "Final" }).waitFor({ timeout: 60_000 }).catch(async () => { const shows = await p.locator("main").innerText(); await tab(p, "Core"); throw new Error(`not final: ${shows}\n${await p.locator(".say-node").innerText()}`); });
 const devnet = async (path: string, body?: unknown): Promise<unknown> => (await fetch(node + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) })).json();
 async function open(): Promise<{ ctx: BrowserContext; page: Page; errors: string[] }> {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", acceptDownloads: true }), page = await ctx.newPage(), errors: string[] = [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", acceptDownloads: true }), page = await ctx.newPage(), errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error" && !/ERR_EMPTY_RESPONSE/.test(m.text())) { errors.push(m.text()); console.log(m.text()); } });
   page.on("worker", (w) => w.on("console", (m) => console.log("worker:", m.text())));
@@ -51,8 +51,8 @@ async function create(): Promise<{ ctx: BrowserContext; page: Page; errors: stri
   const words = (await s.page.locator(".words li").evaluateAll((l) => l.map((x) => x.lastChild!.textContent))).join(" ");
   await button(s.page, "Do this later").click();
   await tab(s.page, "Receive");
-  const address = (await s.page.locator(".give .addr").innerText()).replace(/\s/g, "");
-  await tab(s.page, "Wallet");
+  const address = (await s.page.locator(".give .addr").getAttribute("aria-label"))!;
+  await tab(s.page, "Core");
   return { ...s, words, address };
 }
 
@@ -60,7 +60,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   const a = await create(), b = await create();
   assert.equal(a.words.split(" ").length, 24); assert.match(a.address, /^bhr1[a-z0-9]{59}$/); assert.notEqual(a.address, b.address);
 
-  await button(a.page, "Get coins").click(); await total(a.page, "100");
+  await button(a.page, "Get first coins").click(); await total(a.page, "100");
   const before = ((await devnet("/test/posts")) as string[]).length;
   await tab(a.page, "Send"); await a.page.getByLabel("To").fill(b.address); await a.page.getByLabel("Amount").fill("7");
   await button(a.page, "Review payment").click();
@@ -75,7 +75,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   assert.equal(await devnet(`/test/notes/${a.address}`), "92999000"); assert.equal(await devnet(`/test/notes/${b.address}`), "7000000");
 
   // The change that came back is not shown as money sent.
-  await tab(a.page, "Wallet"); await a.page.locator(".rows li", { hasText: "Sent" }).filter({ hasText: "−7" }).waitFor();
+  await tab(a.page, "Core"); await a.page.locator(".rows li", { hasText: "Sent" }).filter({ hasText: "−7" }).waitFor();
   await b.page.locator(".rows li", { hasText: "Received" }).filter({ hasText: "+7" }).waitFor();
 
   // Nothing readable is stored.
@@ -95,7 +95,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await button(c.page, "Restore wallet").click(); await total(c.page, "92.999");
 
   // Encrypted backup into a third browser.
-  await tab(a.page, "More"); await a.page.getByRole("button", { name: /Save a backup file/ }).click();
+  await tab(a.page, "Settings"); await a.page.getByRole("button", { name: /Save a backup file/ }).click();
   await a.page.getByLabel("Wallet password").fill(PASSWORD); await a.page.getByLabel("Password for the backup file").fill("backup password"); await a.page.getByLabel("Backup password again").fill("backup password");
   const [file] = await Promise.all([a.page.waitForEvent("download"), button(a.page, "Save file").click()]);
   const d = await open();
@@ -105,7 +105,7 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   await button(d.page, "Open backup").click(); await total(d.page, "92.999");
 
   // A budget: B takes one period's share, the ledger refuses more, A takes the rest back.
-  const budgets = async (p: Page): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: /^Limits/ }).click(); };
+  const budgets = async (p: Page): Promise<void> => { await tab(p, "Limits"); };
   await button(a.page, "Done").click(); await budgets(a.page);
   await a.page.getByLabel("Who may spend").fill(b.address); await a.page.getByLabel("Coins to set aside").fill("10"); await a.page.getByLabel("At most").fill("2");
   await button(a.page, "Review limit").click(); await button(a.page, "Set this limit").click(); await final(a.page);
@@ -117,27 +117,27 @@ test("real wallet: faucet, payment with lost answers, receive, restart, restore,
   assert.equal(await devnet(`/test/notes/${a.address}`), "90997000");
 
   // Private: A moves 30 in and pays B 12; the network never sees the 12.
-  const open2 = async (p: Page, n: RegExp): Promise<void> => { await tab(p, "More"); await p.getByRole("button", { name: n }).click(); };
+  const open2 = (p: Page, n: string): Promise<void> => tab(p, n);
   await b.page.evaluate(() => { navigator.clipboard.writeText = async (t: string) => { (window as unknown as { copied: string }).copied = t; }; });
   await tab(b.page, "Receive"); await button(b.page, "Copy private address").click();
   const hidden = await b.page.evaluate(() => (window as unknown as { copied: string }).copied); assert.match(hidden, /^bhrp1[a-z0-9]{2000,}$/);
-  await open2(a.page, /^Shielded/); await a.page.getByLabel("Amount to move").fill("30"); await button(a.page, "Make private").click(); await button(a.page, "Make private").click(); await final(a.page);
-  await open2(a.page, /^Shielded/); await total(a.page, "30");
+  await open2(a.page, "Shielded"); await a.page.getByLabel("Amount to move").fill("30"); await button(a.page, "Make private").click(); await button(a.page, "Make private").click(); await final(a.page);
+  await open2(a.page, "Shielded"); await total(a.page, "30");
   await a.page.getByLabel("To").fill(b.address); await a.page.getByLabel("Amount to send").fill("12"); await button(a.page, "Review payment").click(); await a.page.getByText("This is a public address.").waitFor();
   await a.page.getByLabel("To").fill(hidden); await button(a.page, "Review payment").click(); await a.page.getByText("Nobody but the two of you").waitFor();
   const seen = ((await devnet("/test/posts")) as string[]).length;
   await button(a.page, "Send privately").click(); await a.page.getByRole("heading", { name: /Pending|Final/ }).waitFor({ timeout: 180_000 }); await final(a.page);
   const raw = ((await devnet("/test/posts")) as string[]).slice(seen).join(""), twelve = "001bb70000000000";
   assert.ok(raw.length > 1000 && !raw.includes(twelve), "12 coins are nowhere in what was sent");
-  await open2(b.page, /^Shielded/); await total(b.page, "12");
-  await tab(b.page, "Wallet"); await b.page.locator(".rows li", { hasText: "Received privately" }).filter({ hasText: "+12" }).waitFor();
+  await open2(b.page, "Shielded"); await total(b.page, "12");
+  await tab(b.page, "Core"); await b.page.locator(".rows li", { hasText: "Received privately" }).filter({ hasText: "+12" }).waitFor();
 
   // Split backup: two of three parts in another browser.
-  await tab(a.page, "More"); await a.page.getByRole("button", { name: /^Split backup/ }).click(); await a.page.getByLabel("Password").fill(PASSWORD); await button(a.page, "Continue").click();
+  await tab(a.page, "Settings"); await a.page.getByRole("button", { name: /^Split backup/ }).click(); await a.page.getByLabel("Password").fill(PASSWORD); await button(a.page, "Continue").click();
   await a.page.locator(".share").nth(2).waitFor({ timeout: 20_000 }); const parts = await a.page.locator(".share").allInnerTexts();
   const e = await open(); await button(e.page, "I have a split backup").click();
   await e.page.getByLabel("The parts").fill(`${parts[2]}\n${parts[0]}`); await e.page.getByLabel("Password for this browser").fill("fifth password"); await e.page.getByLabel("Password again").fill("fifth password");
-  await button(e.page, "Restore wallet").click(); await tab(e.page, "Receive"); assert.equal((await e.page.locator(".give .addr").first().innerText()).replace(/\s/g, ""), a.address);
+  await button(e.page, "Restore wallet").click(); await tab(e.page, "Receive"); assert.equal(await e.page.locator(".give .addr").getAttribute("aria-label"), a.address);
   await e.ctx.close();
 
   for (const s of [a, b, c, d]) { assert.deepEqual(s.errors, []); await s.ctx.close(); }

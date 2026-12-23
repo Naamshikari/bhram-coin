@@ -4,3 +4,4 @@ core/
 dist-real/
 devnet/target/
 dist-open/
+dist-core/
