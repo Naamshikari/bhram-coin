@@ -1,0 +1,21 @@
+[package]
+name = "bhram-slip"
+description = "Light slips, armed money and the pocket: one-time note keys, the payee's check, small payments below a quorum."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+blake3 = { version = "=1.8.9", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+bhram-core = { path = "../bhram-core" }
+bhram-lang = { path = "../bhram-lang" }
+bhram-vm = { path = "../bhram-vm" }
+proptest = "=1.12.0"
