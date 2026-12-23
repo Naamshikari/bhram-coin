@@ -384,7 +384,9 @@ fn from_the_pool_through_a_tap_and_back_into_the_pool() {
         "change came back privately"
     );
     let (cert, phone) = w.certificate(&note);
-    assert_eq!(phone.issued_ms(&note, &cert).unwrap(), w.now());
+    // `World::block` lets a minute pass.
+    let armed = phone.issued_ms(&note, &cert).unwrap();
+    assert_eq!(armed, w.now() - 60_000);
     let mut never = note.clone();
     never.value = 100 * COIN;
     assert!(phone.issued_ms(&never, &cert).is_err());
@@ -560,6 +562,8 @@ fn a_copy_names_its_maker_a_refund_returns_and_a_lock_frees_bonds() {
     ] {
         assert!(w.c.ledger.check_tx(&bad).is_err());
     }
+    // Made anew: a transaction waits a day at most.
+    let good = home(&w, honest.commit(), MIN_FEE_MICRO);
     let before = w.c.balance(&honest);
     w.block(2_000, std::slice::from_ref(&good));
     assert_eq!(w.c.balance(&honest), before + amount - MIN_FEE_MICRO);
