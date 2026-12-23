@@ -19,6 +19,8 @@ path = "src/bindgen.rs"
 required-features = ["bindgen"]
 
 [features]
+# Tor inside the app, about 250 more crates. The apps are built with it.
+tor = ["dep:bhram-privnet", "dep:tokio"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
@@ -26,13 +28,16 @@ bhram-core = { path = "../../../crates/bhram-core" }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 bhram-offline = { path = "../../../crates/bhram-offline" }
 bhram-programs = { path = "../../../crates/bhram-programs" }
+bhram-privnet = { path = "../../../crates/bhram-privnet", default-features = false, features = ["tor"], optional = true }
 bhram-lang = { path = "../../../crates/bhram-lang" }
+base64 = "0.22"
 getrandom = "=0.4.4"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
 uniffi = "=0.33.0"
 zeroize = "1"
 

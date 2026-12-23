@@ -94,12 +94,10 @@ impl Storage for Store {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct Link(pub Arc<dyn NodeLink>);
 fn reply(r: core::result::Result<NodeReply, DeviceError>) -> core::result::Result<Reply, Unreachable> {
     r.map(|r| Reply { status: r.status, body: r.body }).map_err(|_| Unreachable)
 }
-impl Node for Link {
+impl Node for crate::route::Link {
     async fn get(&self, path: &str) -> core::result::Result<Reply, Unreachable> { reply(self.0.get(path.into())) }
     async fn post(&self, path: &str, json: &str) -> core::result::Result<Reply, Unreachable> { reply(self.0.post(path.into(), json.into())) }
 }

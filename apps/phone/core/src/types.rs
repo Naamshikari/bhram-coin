@@ -105,6 +105,12 @@ pub enum WalletAction {
     Faucet { amount: u64 },
     /// `package`: the bytes of `ContractCode`. It can never be removed.
     PublishCode { package: Vec<u8> },
+    /// While online: a note that can be paid on this island for so long.
+    /// `fallback`: with a bond of five times its value it can also be paid
+    /// when fewer than five keepers are there.
+    IslandLock { island: String, amount: u64, fallback: bool, minutes: u32 },
+    /// Show the network that a payer signed one note away twice.
+    IslandReport { sale: String },
     /// Made by `write_start` and `write_call`, which put what a person typed
     /// into the words of BHRAM Script.
     StartContract { code: String, assets: Vec<String>, values: Vec<String>, budget: Option<u64> },
@@ -148,6 +154,8 @@ impl TryFrom<WalletAction> for Action {
             WalletAction::CallContract { contract, call, values, budget, slip_bps } => Self::ProgramCall { contract: id(&contract)?, call, values, budget, slip_bps, with: Vec::new() },
             WalletAction::ChangeContract { contract, change } => Self::ProgramUpgrade { contract: id(&contract)?, change: match change {
                 ContractChange::Announce { code } => CodeChange::Announce { package: id(&code)? }, ContractChange::Withdraw => CodeChange::Withdraw, ContractChange::Activate => CodeChange::Activate } },
+            WalletAction::IslandLock { island, amount, fallback, minutes } => Self::IslandLock { island: id(&island)?, amount, fallback, minutes },
+            WalletAction::IslandReport { sale } => Self::IslandReport { sale: id(&sale)? },
             WalletAction::SendAsset { asset, units, to } => Self::AssetSend { asset: id(&asset)?, units, to },
         })
     }

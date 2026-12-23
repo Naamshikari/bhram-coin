@@ -12,26 +12,32 @@ mod chip;
 mod codes;
 mod contracts;
 mod device;
+mod island;
 mod live;
 mod net;
+mod route;
 mod talk;
 mod types;
 mod vaults;
 mod view;
 mod wallet;
+mod watch;
 
 pub use art::*;
 pub use chip::*;
 pub use codes::*;
 pub use contracts::*;
 pub use device::*;
+pub use island::*;
 pub use live::*;
 pub use net::*;
+pub use route::*;
 pub use talk::*;
 pub use types::*;
 pub use vaults::*;
 pub use view::*;
 pub use wallet::*;
+pub use watch::*;
 
 uniffi::setup_scaffolding!();
 

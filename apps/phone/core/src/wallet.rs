@@ -1,4 +1,5 @@
-use crate::device::{DeviceStore, Link, NodeLink, Store};
+use crate::device::{DeviceStore, NodeLink, Store};
+use crate::route::Link;
 use crate::types::*;
 use crate::{broken, genesis_of, PhoneError, Result};
 use bhram_wallet::bhram::Bhram;
@@ -66,11 +67,17 @@ impl PhoneWallet {
     pub fn new(store: Arc<dyn DeviceStore>, node: Arc<dyn NodeLink>, genesis: &str) -> Result<Self> {
         let g = genesis_of(genesis)?;
         let rules = Bhram::new(g);
-        let network = rules.network().to_string();
-        let link = Link(node);
+        let network = bhram_wallet::network::link_name(&g);
+        let link = Link::new(node);
         Ok(Self { inner: Mutex::new(Wallet::new(Store(store), HttpChain::new(link.clone(), g), rules, SystemClock)), network, genesis: g, link, chip: Mutex::new(None) })
     }
+    /// As payment links name it: another network's link is refused.
     pub fn network(&self) -> String { self.network.clone() }
+    /// Eight groups of four, made from the network's first block. A name
+    /// says nothing: anybody can start a network and call it BHRAM.
+    pub fn network_number(&self) -> String { bhram_wallet::network::number(&self.genesis) }
+    /// None: this release knows of no official network yet.
+    pub fn network_is_official(&self) -> Option<bool> { bhram_wallet::network::official(&self.genesis) }
 
     // ---- opening and closing ----
     pub fn presence(&self) -> Result<PhonePresence> { Ok(block_on(self.w()?.presence())?.into()) }

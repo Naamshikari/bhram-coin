@@ -23,7 +23,7 @@ ml-kem = { version = "=0.3.8", default-features = false, features = ["alloc", "z
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
 hkdf = "=0.13.0"
 hmac = "=0.13.0"
-sha2 = { version = "=0.11.0", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 raptorq = { version = "=2.0.2", default-features = false }
 # Phone chips and their certificates.
 ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc"] }

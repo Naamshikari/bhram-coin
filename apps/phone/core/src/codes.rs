@@ -15,7 +15,8 @@ const TEXT: &str = "BHRAM2:";
 const ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 /// Bytes per moving picture: two symbols, readable from a phone screen.
 const PICTURE: u32 = 452;
-const MAX_LONG_TEXT: u32 = 16 * 1024;
+/// An island's messages carry several signatures of about 5,000 bytes.
+const MAX_LONG_TEXT: u32 = 128 * 1024;
 
 /// RFC 9285, the alphabet QR codes store most densely.
 fn base45(bytes: &[u8]) -> String {
@@ -83,6 +84,8 @@ pub enum Scan {
     Offline { packet: Vec<u8> },
     /// Something the other key of a vault has to sign: for `joint_look`.
     Joint { text: String },
+    /// A message of an island payment: for `island_message`.
+    Island { text: String },
     /// A code that has nothing to do with BHRAM, or a damaged one.
     Other { why: String },
 }
@@ -104,12 +107,11 @@ impl CodeScanner {
             return Ok(match self.part(&p)? {
                 None => damaged(),
                 Some(Err(percent)) => Scan::Part { percent },
-                Some(Ok(t)) => self.pay(&t),
+                Some(Ok(t)) => self.whole(&t),
             });
         }
-        if joint::from_text(text).is_ok() { return Ok(Scan::Joint { text: text.into() }); }
         if let Some(s) = self.joint_part(text)? { return Ok(s); }
-        Ok(self.pay(text))
+        Ok(self.whole(text))
     }
 }
 fn damaged() -> Scan { Scan::Other { why: "This code could not be read. Hold still.".into() } }
@@ -124,6 +126,11 @@ impl CodeScanner {
         let now = joint::from_parts(&have).or_else(|_| { *have = vec![text.into()]; joint::from_parts(&have) })?;
         if let Some(text) = now.text { have.clear(); return Ok(Some(Scan::Joint { text })); }
         Ok(Some(Scan::Part { percent: u8::try_from(now.have.saturating_mul(100).checked_div(now.of).unwrap_or(0)).unwrap_or(99).min(99) }))
+    }
+    fn whole(&self, text: &str) -> Scan {
+        if crate::island::is_message(text) { Scan::Island { text: text.into() } }
+        else if joint::from_text(text).is_ok() { Scan::Joint { text: text.into() } }
+        else { self.pay(text) }
     }
     fn pay(&self, text: &str) -> Scan {
         match self.wallet.read_request(text) { Ok(request) => Scan::Pay { request }, Err(e) => Scan::Other { why: e.to_string() } }

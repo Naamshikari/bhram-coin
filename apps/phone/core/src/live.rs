@@ -6,7 +6,8 @@
 //! A node of one's own tells every step (`/v1/events`). A public one keeps
 //! that to itself; then only the state and the finished block are asked for.
 use crate::types::PaymentState;
-use crate::{broken, device::Link, short_address, PhoneWallet, Result};
+use crate::route::Link;
+use crate::{broken, short_address, PhoneWallet, Result};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -332,7 +333,7 @@ mod tests {
     }
     const SET: &str = r#"{"height":7,"total_weight":"3","quorum":"3","validators":[{"id":"a","weight":"1","bond":null},{"id":"b","weight":"1"},{"id":"c","weight":"1"},{"id":"out","weight":"0"}],"raw":""}"#;
     fn passage(answers: Vec<(&'static str, u16, String)>) -> Passage {
-        Passage { payment: "p".into(), to: "bhr1zzzzzzzzzzzzzzzzzzzzzzzzz".into(), link: Link(Arc::new(Told(Mutex::new(answers)))), state: Mutex::new(State::default()) }
+        Passage { payment: "p".into(), to: "bhr1zzzzzzzzzzzzzzzzzzzzzzzzz".into(), link: Link::new(Arc::new(Told(Mutex::new(answers)))), state: Mutex::new(State::default()) }
     }
 
     #[test]
