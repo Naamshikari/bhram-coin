@@ -118,3 +118,5 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 5. Neighbour phones help free of charge at the start; no helper's fee is built.
 6. Light one-time keys for public payments (more speed): yes, after everything else is joined and tested.
 7. Small change offline: talk only, he prefers notes split beforehand while online. Nothing is built from the list of 36 ideas before his clear yes.
+
+- [ ] **Folder clash with another program (found 23 Dec).** The Windows app installed to `%LOCALAPPDATA%\BHRAM` and the node's default folder was `%LOCALAPPDATA%\bhram`; the owner's Super Lane lives in `%LOCALAPPDATA%\Bhram`, which Windows treats as the same folder. Repaired on appfix 8f24c4a (`BHRAM Chronofold`, `org.bhram.node`; refuses a stranger's folder; removes only its own files). Open: Windows build with `windows-smoke.ps1`. No BHRAM installer runs on the owner's PC before that is green.
