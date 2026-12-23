@@ -45,6 +45,7 @@ struct Rules {
     member_looks: bool, // E1: a member refuses what his newest record forbids
     stop: bool,         // E3: no echo for an epoch after my report on it
     hold: bool,         // S2: payments seen without a count are written down
+    only_open: bool,    // S2: a payment that neither of the two records before permits had no chance in this epoch and is not held
     promote: bool,      // (wrong short cut) one payment seen alone counts as paid
     one_open: bool,     // S5: epoch e+1 opens only with record e-1 (off: members echo on any older record)
     parent_final: bool, // E4: a payment on a payment needs the count of the first
@@ -57,7 +58,7 @@ struct Rules {
     seek: Option<usize>, // not a rule: show the way to a state in which this payment is final (the check is not empty)
     loss: Option<u8>,   // a disk can be restored; silent for so many epochs (counting the running one)
 }
-const ALL: Rules = Rules { both_lists: true, payee_looks: true, book: true, member_looks: true, stop: true, hold: true, promote: false, one_open: true,
+const ALL: Rules = Rules { both_lists: true, payee_looks: true, book: true, member_looks: true, stop: true, hold: true, only_open: true, promote: false, one_open: true,
     parent_final: true, leaver_helps: true, fresh: true, late_clock: true, payee_shows: true, together: true, strike: true, seek: None, loss: None };
 
 #[derive(Default)]
@@ -229,6 +230,7 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
         let np = 1u8 << c.pays.len();
         for &u in &unions { for lie in 0..np { if c.bad[k] == 0 && lie > 0 { continue; } for show in 0..np { if show & !v != 0 { continue; }
             let mut show = show; let mut seen = u | lie;
+            if r.only_open { for j in 0..c.pays.len() { if k > c.pays[j].until as usize || !(k.saturating_sub(1)..=k).any(|q| record(s, q).is_some_and(|x| permits(c, &x, j))) { seen &= !(1 << j); } } }
             // who names a payment on a payment brings the count of the first with it
             for j in 0..c.pays.len() { if let p @ 1.. = c.pays[j].parent { if (seen | show) >> j & 1 == 1 && !spent(c, &prev, p as usize - 1) {
                 if v >> (p - 1) & 1 == 1 { show |= 1 << (p - 1); } else if r.parent_final { seen &= !(1 << j); show &= !(1 << j); } } } }
