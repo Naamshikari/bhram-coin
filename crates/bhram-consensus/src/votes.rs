@@ -1056,18 +1056,6 @@ impl Votes {
         let left = v.vote().report && !note.reporters.contains(&me);
         left.then(|| v.signed().to_bytes())
     }
-    /// P4: the counts we were paid with and that no block has yet.
-    pub fn show_again(&self, l: &Ledger) -> Vec<Gossip> {
-        self.paid
-            .iter()
-            .filter_map(|(id, _)| {
-                let k = self.known.get(id)?;
-                let (epoch, _) = self.counter.is_final(l.records(), &k.slip)?;
-                let c = self.counter.count(l.records(), &k.slip, epoch).ok()?;
-                Some(Gossip::Count(Box::new((k.tx.as_ref().clone(), c))))
-            })
-            .collect()
-    }
 }
 
 fn open(l: &Ledger, count: &Count, slip: &Arc<Slip>) -> Option<Opened> {

@@ -59,6 +59,22 @@ Each is bounded before it is read and checked before it is passed on.
 
 CHRONOFOLD-VOTE.md section 11 says "every 50 ms". On 20 Mbit/s that holds for few members only.
 
+### What counts from now on: docs/TRAFFIC.md (branch `root-cause`, 23 Dec)
+The table above and the tree of eager votes are the plan of 22 Dec. Built today is the first line only.
+| Rule | Built? |
+|---|---|
+| Up to 7 members: every vote to everybody | yes |
+| Above 7: regions of 32 with three counters; a vote goes to those three, at most 5 a second | no |
+| Every 5 s a certificate for all: the newest votes up to 100 members, opened by public dice above | no |
+| A payee fetches the votes for his payment from the counters | no |
+| P4: the payee's node puts its count into a block when a record does not say *spent* | yes, already after the first such record |
+| P4 towards others: send the 32-byte id only, votes on request | no; nothing is sent today |
+| Packers: twenty named by the record, two at once, others after a second | two at once and others each second, drawn by the payment's id |
+| Exceptions as bits, votes with changes only, "send me the full bits" | no; waits for the crate |
+| Refuse new payments above the measured limit | a fixed 6 MB per member and epoch, about 40 a second |
+
+**So a network of more than seven members works, but with more traffic than planned.**
+
 ### Above 100 members: region counters
 Members do not need each other's votes; only payees do.
 1. The beacon of the record deals the members into regions of 100. Each sends his vote to three counters of his region, every 200 to 400 ms. A counter takes in 7 to 14 Mbit/s: at 200 ms most of a 20 Mbit/s line, so counters should have more.
