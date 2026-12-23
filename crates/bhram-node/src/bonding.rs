@@ -14,6 +14,8 @@ type Res<T> = std::result::Result<T, String>;
 /// Blocks a transaction stays valid. After that it is certainly refused,
 /// so "pending" always ends.
 const VALID_BLOCKS: u64 = 200;
+/// A payment runs out after a day of vote epochs.
+const LIFE_EPOCHS: u64 = 144;
 
 pub fn owner_key(words_file: Option<&Path>) -> Res<KeyPair> {
     let words = Zeroizing::new(match words_file {
@@ -54,7 +56,7 @@ impl Wallet<'_> {
     }
 
     /// Unlocked coins worth at least `need`, largest first.
-    pub fn coins(&self, need: u64) -> Res<(Vec<TxIn>, u64)> {
+    pub fn coins(&self, need: u64) -> Res<(Vec<TxIn>, Vec<u32>, u64)> {
         let mut all = Vec::new();
         let mut after = String::new();
         loop {
