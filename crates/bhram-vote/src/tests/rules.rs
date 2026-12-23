@@ -128,6 +128,24 @@ fn s2_a_quorum_of_reports_is_a_count() {
     assert_eq!(c.state(2), State::Spent(pid(9)));
 }
 
+/// Who follows the chain books what a final block names, and stands
+/// where the others stand.
+#[test]
+fn a_follower_without_the_count_gets_the_same_records() {
+    let (x, d) = (slip(10, &[1], 0, 100, &[]), slip(9, &[2], 0, 100, &[10]));
+    let mut c = Chain::new(4, &[x.clone(), d.clone()]);
+    let mut follower = c.r.clone();
+    assert_eq!(follower.book_final(&d), Err(BookError::ParentOpen(pid(10))));
+    c.r.book(&count(&x, 1, &[0, 1, 2], T0)).unwrap();
+    follower.book_final(&x).unwrap();
+    assert_eq!(follower.root(), c.r.root());
+    let closing = c.plan(ALL, &[], &Orders::default()).unwrap();
+    c.r.apply(closing.clone()).unwrap();
+    follower.apply(closing).unwrap();
+    assert_eq!(follower.root(), c.r.root());
+    assert!(c.r.key_was_used(&key(0)) && !c.r.key_was_used(&key(8)));
+}
+
 #[test]
 fn s2_a_quarrel_cannot_be_fed() {
     let slips: Vec<Arc<Slip>> = (10..100).map(|i| slip(i, &[1], 0, 1_000, &[])).collect();
