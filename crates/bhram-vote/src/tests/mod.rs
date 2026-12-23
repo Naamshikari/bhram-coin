@@ -8,6 +8,7 @@ mod proofs;
 mod random;
 mod rules;
 mod signed;
+mod size;
 mod vectors;
 
 use crate::count::Opened;

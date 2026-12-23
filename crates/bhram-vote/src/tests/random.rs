@@ -39,6 +39,10 @@ struct Setup {
     deny_loss: bool,
     /// Broken on purpose: who was paid shows nothing.
     keep_quiet: bool,
+    /// Records in one era.
+    era: u64,
+    /// Broken on purpose: nobody checks what a payment claims (E3).
+    believe: bool,
 }
 const NORMAL: Setup = Setup {
     honest: 3,
@@ -47,6 +51,8 @@ const NORMAL: Setup = Setup {
     lose: false,
     deny_loss: false,
     keep_quiet: false,
+    era: 1_008,
+    believe: false,
 };
 
 struct Node {
@@ -76,8 +82,26 @@ struct World {
     /// Lost keys and the new ones, for the next record.
     rekey: Vec<(usize, usize)>,
     found: Option<String>,
+    /// Trees of the closed eras.
+    archive: Vec<crate::map::Map<NoteKey, Mark, true>>,
 }
 
+/// The same quarrels in many eras: every payment with every claim.
+fn slips_for_eras() -> Vec<Arc<Slip>> {
+    let mut v = Vec::new();
+    for ver in 0..2 {
+        for until in 0..12 {
+            for (i, notes) in [&[1][..], &[1], &[2, 3], &[2]].into_iter().enumerate() {
+                let mut p = payment(notes, ver, 900, &[]);
+                p.until = vec![until; notes.len()];
+                let id = 100 + 100 * ver as usize + 4 * until as usize + i;
+                let s = Slip::checked(pid(id), p, &vec![key(0); notes.len()], false);
+                v.push(Arc::new(s.unwrap()));
+            }
+        }
+    }
+    v
+}
 fn all_slips() -> Vec<Arc<Slip>> {
     let mut v = Vec::new();
     for ver in 0..2 {
@@ -99,7 +123,18 @@ fn all_slips() -> Vec<Arc<Slip>> {
 impl World {
     fn new(s: Setup, seed: u64) -> Self {
         let n = s.honest + s.crooks;
-        let head = genesis(n);
+        let mut head = genesis(n);
+        let small = s.era < 1_000;
+        if small {
+            let t = Times {
+                era_records: s.era,
+                week_records: 2,
+                ..times()
+            };
+            let members: Vec<(usize, u64)> = (0..n).map(|i| (i, 1)).collect();
+            head = Records::genesis(GenesisHash([9; 32]), t, list(&members), RULES, T0);
+        }
+        let slips = if small { slips_for_eras() } else { all_slips() };
         let nodes = (0..s.honest)
             .map(|i| {
                 let m = Member::new(key(i));
@@ -121,7 +156,7 @@ impl World {
             head,
             nodes,
             crooks: (s.honest..n).collect(),
-            slips: all_slips().into_iter().map(|s| (s.id(), s)).collect(),
+            slips: slips.into_iter().map(|s| (s.id(), s)).collect(),
             counter: Counter::new(),
             reports: BTreeMap::new(),
             echoes: BTreeMap::new(),
@@ -131,6 +166,7 @@ impl World {
             freed: 0,
             rekey: Vec::new(),
             found: None,
+            archive: Vec::new(),
         };
         for i in 0..s.honest {
             w.turn(i);
@@ -198,6 +234,22 @@ impl World {
         node.m.turn(&self.history[node.view], now, front);
         self.flush(i);
     }
+    fn era(&self) -> u64 {
+        self.newest() / self.s.era
+    }
+    /// E3, as the rules check it, with paths from an archive.
+    fn claims_hold(&self, slip: &Slip) -> bool {
+        self.s.believe
+            || slip.payment().claims().all(|(s, until)| {
+                until <= self.archive.len() as u64
+                    && (0..=until).any(|from| {
+                        let eras = (from..until).rev();
+                        let paths = eras.map(|e| self.archive[e as usize].prove(&s.note));
+                        let proof = crate::eras::ClaimProof(paths.collect());
+                        self.head.claim_holds(s, until, None, &proof)
+                    })
+            })
+    }
     fn is_final(&self, id: &PaymentId) -> bool {
         self.finals.contains_key(id)
     }
@@ -241,7 +293,18 @@ impl World {
         match self.dice.roll(20) {
             0..=8 => {
                 let i = self.pick(self.nodes.keys().copied().collect()).unwrap();
-                let slip = self.pick(self.slips.values().cloned().collect()).unwrap();
+                let mut from: Vec<Arc<Slip>> = self.slips.values().cloned().collect();
+                // Mostly the claim that an honest owner makes now.
+                let fits = self.era().saturating_sub(1);
+                if self.s.era < 1_000 && !self.dice.one_in(8) {
+                    from.retain(|s| s.payment().until.iter().all(|u| *u == fits));
+                }
+                let Some(slip) = self.pick(from) else {
+                    return;
+                };
+                if !self.claims_hold(&slip) {
+                    return;
+                }
                 let parents = slip.payment().parents.iter().all(|p| self.is_final(p));
                 let node = self.nodes.get_mut(&i).unwrap();
                 let _ = node.m.slip(&self.history[node.view], slip, parents, true);
@@ -403,6 +466,7 @@ impl World {
                 Some(
                     self.slips
                         .get(id)
+                        .filter(|s| self.claims_hold(s))
                         .cloned()
                         .map_or(Judged::Bad, Judged::Good),
                 )
@@ -427,6 +491,11 @@ impl World {
             self.s.crooks * 3 >= list.members().len() || r.broken.is_empty() || self.s.deny_loss
         );
         self.freed += r.freed.len();
+        if r.closed.is_some() {
+            let era = self.archive.len() as u64;
+            self.archive
+                .push(self.head.closed_era(era).unwrap().clone());
+        }
         // A snapshot is the same thing again.
         let bytes = bhram_core::Encode::to_bytes(&self.head);
         let back: Records = bhram_core::Decode::from_bytes(&bytes).unwrap();
@@ -527,7 +596,13 @@ impl World {
             }
             for r in &self.history[(*e as usize).min(self.history.len())..] {
                 for s in &x.payment().spends {
-                    let m = r.current(&s.note).unwrap_or(NEW);
+                    // Two eras later it may be forgotten.
+                    let Some(m) = r.current(&s.note) else {
+                        if r.newest() / self.s.era > e / self.s.era + 1 {
+                            continue;
+                        }
+                        return Some(format!("record {} lost {a:?}", r.newest()));
+                    };
                     if m.version == s.version && !m.names(a) {
                         return Some(format!("record {} forgot {a:?}", r.newest()));
                     }
@@ -559,7 +634,9 @@ impl World {
     /// Theorem 2: the honest members alone finish the payment of an
     /// honest owner, without a new record.
     fn honest_owner(&mut self) {
-        let x = slip(99, &[77], 0, 95, &[]);
+        let mut p = payment(&[77], 0, self.newest() + 20, &[]);
+        p.until = vec![self.era()];
+        let x = Arc::new(Slip::checked(pid(99), p, &[key(0)], false).unwrap());
         let top = self
             .nodes
             .values()
@@ -655,6 +732,41 @@ fn members_come_and_go() {
             ..NORMAL
         },
         30,
+    );
+}
+#[test]
+fn many_eras() {
+    let mut all = [0; 3];
+    for (honest, crooks, change, seeds) in [(3, 1, false, 40), (5, 2, true, 15)] {
+        let s = Setup {
+            honest,
+            crooks,
+            change,
+            era: 5,
+            ..NORMAL
+        };
+        let (fault, ends) = run(s, seeds, 1_500);
+        assert_eq!(fault, None);
+        assert!(ends[0] > 0 && ends[1] > 0, "{ends:?}");
+        for (a, n) in all.iter_mut().zip(ends) {
+            *a += n;
+        }
+    }
+    // Also in a version that the week made, over the borders of eras.
+    assert!(all[2] > 0, "{all:?}");
+}
+#[test]
+fn teeth_claims_nobody_checks() {
+    let s = Setup {
+        era: 5,
+        believe: true,
+        ..NORMAL
+    };
+    // The note of a final payment pays again.
+    let fault = run(s, 100, 1_500).0.unwrap();
+    assert!(
+        fault.contains("double payment") || fault.contains("forgot"),
+        "{fault}"
     );
 }
 #[test]

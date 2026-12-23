@@ -3,7 +3,7 @@
 
 use crate::map::{Map, MapKey, MapProof};
 use crate::vote::MAX_PACKET;
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use bhram_core::{CoreError, Decode, Encode, Hash32, Reader};
 
 /// Places in one chunk, the piece that is shown to others.
@@ -98,7 +98,7 @@ pub enum Piece {
     /// A whole chunk, where many runs would be longer.
     Raw {
         chunk: u32,
-        bits: Chunk,
+        bits: Box<Chunk>,
     },
 }
 /// More runs than this in one chunk are longer than the chunk itself.
@@ -125,7 +125,7 @@ impl Decode for Piece {
             0 => Decode::decode(r).map(Self::Run),
             1 => Ok(Self::Raw {
                 chunk: r.u32()?,
-                bits: Decode::decode(r)?,
+                bits: Box::new(Decode::decode(r)?),
             }),
             _ => Err(CoreError::Invalid("bits")),
         }
@@ -142,6 +142,7 @@ fn pieces(places: &[u32]) -> Vec<Piece> {
                 bits.set(*p, true);
             }
             let chunk = one.first().map_or(0, |p| p / CHUNK);
+            let bits = Box::new(bits);
             out.push(Piece::Raw { chunk, bits });
             continue;
         }
@@ -339,7 +340,7 @@ mod tests {
         let run = |from, ones| Piece::Run(Run { from, ones });
         let raw = |chunk| Piece::Raw {
             chunk,
-            bits: Chunk([255; 256]),
+            bits: Box::new(Chunk([255; 256])),
         };
         let bad: [&[Piece]; 6] = [
             &[run(0, 0)],

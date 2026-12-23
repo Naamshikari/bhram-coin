@@ -152,6 +152,52 @@ fn p4_a_keeper_has_room_for_each_sender_and_takes_only_valid_counts() {
     let _ = keeper.keep(&c.r, a, &big, &one(51)).unwrap();
 }
 
+/// P4: nobody showed the count, the week is over and the note is free.
+/// Then the count is worth nothing, and the keeper forgets it.
+#[test]
+fn p4_a_keeper_forgets_after_the_week() {
+    let (x, y) = (slip(10, &[1], 0, 900, &[]), slip(11, &[1], 0, 900, &[]));
+    let mut c = Chain::new(4, &[x.clone(), y]);
+    let mut keeper = Keeper::new();
+    let empty = crate::count::Count {
+        epoch: 1,
+        votes: vec![],
+        payments: vec![],
+    };
+    let o = [count(&x, 1, &[0, 1, 2], T0)];
+    let _ = keeper.keep(&c.r, Hash32([5; 32]), &empty, &o).unwrap();
+    c.close(&[(0, &[10]), (1, &[]), (3, &[11])], &[]);
+    loop {
+        assert_eq!(keeper.to_show(&c.r).count(), 1);
+        c.now += 24 * 60 * MIN;
+        let r = c.idle();
+        if !r.freed.is_empty() {
+            break;
+        }
+        assert!(keeper.settle(&c.r).is_empty());
+    }
+    assert_eq!(keeper.settle(&c.r), vec![pid(10)]);
+    assert_eq!(keeper.to_show(&c.r).count(), 0);
+}
+
+/// The limit that keeps every vote readable holds in the streams.
+#[test]
+fn a_stream_has_no_more_packets_than_the_limit() {
+    let mut s = crate::streams::Streams::new(1);
+    let packet = |n: usize| {
+        let mut id = [0xEE; 32];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        Arc::new(Packet {
+            epoch: 1,
+            packer: key(0),
+            number: n as u32,
+            ids: vec![PaymentId(Hash32(id))],
+        })
+    };
+    assert!((0..MAX_PACKETS).all(|n| s.push(packet(n))));
+    assert!(!s.push(packet(MAX_PACKETS)));
+}
+
 #[test]
 fn m1_first_payment_wins_and_is_logged_first() {
     let c = Chain::new(4, &[]);
