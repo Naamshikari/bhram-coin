@@ -141,7 +141,7 @@ impl Ledger {
         // silent ones would have had is never issued: if the others got
         // it, refusing somebody a piece would pay.
         let mut weights: Vec<u64> = duty.iter().map(|d| d.1).collect();
-        let answered = weights.iter().sum();
+        let answered: u64 = weights.iter().sum();
         weights.push(sub(self.duty_stake, answered, "stake on duty")?);
         let mut duty_pay = split(duty_budget, &weights);
         duty_pay.pop();

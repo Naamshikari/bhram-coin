@@ -189,7 +189,10 @@ every single changed byte of a real proof is refused.
 2. Time to cut and seal a full block, on a small computer.
 3. The checking claims in the ledger: a claim beside the duty answer, a payload
    that shows the picked proof, a tree over each epoch's proofs, the penalty,
-   and `Examiner` in both verifiers with one agreed list of values.
+   and `Examiner` in both verifiers with one agreed list of values. One
+   question first: a shown proof is about 160 KB, so one claim in sixteen of
+   10,000 stakes would put about 100 MB an hour on the chain [C]. The number
+   repeated must be capped, and a cap makes each lie safer.
 4. `BodyProof` in bhram-core has no user left once this is merged; its removal
    changes the published test vectors.
 5. Owner's yes on: silent shares are not issued; raw proofs for 30 days; the 48

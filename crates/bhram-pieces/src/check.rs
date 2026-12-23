@@ -207,7 +207,7 @@ mod tests {
             let proof = prove(&statement);
             let t = Task::draw(&seed, &m, 1).unwrap();
             let c = claim(&seed, &m, &blind.examine(&statement, &t.plant(&proof)));
-            let j = judge(&blind, &seed, &m, &t, (&statement, &proof), &c);
+            let j = judge(&blind, &seed, &m, &t, (&statement[..], &proof[..]), &c);
             assert_eq!((j.honest, j.alarm), (true, t.fault.is_some()));
             alarms += u32::from(j.alarm);
         }
