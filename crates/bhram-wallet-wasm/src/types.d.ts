@@ -72,6 +72,8 @@ export type Action =
   | { do: "collect"; from: string }
   /** Only as an answer: made by `prepare_recovery`. */
   | { do: "recover"; from: string }
+  /** From the own safe into another; `prepare` makes it out of "send". */
+  | { do: "safe_to_safe"; from: Id; to: Id; amount: Micro; finish?: boolean }
   | { do: "cancel"; payment: Id };
 export interface Preview {
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
@@ -80,8 +82,7 @@ export interface Preview {
   paid_before?: { id: Id; time_ms: number; private: boolean }[];
   /** Most serious first; show every text. With wait or block among them `confirm` throws WAITS or AGAINST_RULES. */
   notices?: Notice[];
-  /** The payment as it was asked for, made out of the safe. waits: it leaves after 24 hours. */
-  by_pocket?: { to: string; amount: Micro; waits: boolean };
+  /** The payment as it was asked for, if a safe is part of it. */ asked?: Asked;
   /** Only for contracts: show all of it. */
   call?: CallPreview;
 }
@@ -99,6 +100,7 @@ export interface AssetBalance { asset: Id; symbol: string; decimals: number; iss
 /** pending: not decided, also after a timeout or a node's refusal. refused: proven impossible. */
 export type State = "pending" | "final" | "refused";
 export interface Payment {
+  /** As it was asked for, with its note, if a safe is part of it. */ asked?: Asked;
   id: Id; draft: string; action: Action; inputs: Id[]; input_total: Micro; change: Micro; fee: Micro; raw: string;
   created_ms: number; private: boolean; base_height: number; valid_until_ms: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
@@ -146,8 +148,7 @@ export type VaultAct =
   /** Publish the vault's code, once for the whole network. */
   | { act: "rules" }
   | { act: "start"; amount: Micro; recovery: string }
-  /** The safe every wallet starts with; "pocket_rules" publishes its code, once for the network. heir: nobody if missing. */
-  | { act: "pocket_rules" }
+  /** The safe every wallet starts with. heir: nobody if missing. */
   | { act: "start_pocket"; amount: Micro; recovery: string; limit: Micro; heir?: string }
   | { act: "spend"; vault: Id; amount: Micro; to: string }
   | { act: "set_limit"; vault: Id; limit: Micro }
@@ -201,6 +202,8 @@ export type IslandSale = IslandSaleState & { id: Id; amount: Micro; votes: numbe
   /** `island_accept` works until then. */
   bond_until_ms: number | null; copy_proof: boolean };
 export type IslandStep = ({ step: "sale" } & IslandSale) | { step: "voted"; lock: Id } | { step: "conflict"; lock: Id } | { step: "noted" };
+/** `action` is then a call of a contract; show this instead. waits: it leaves the own safe after 24 hours. note: only on this device. */
+export interface Asked { to: string; amount: Micro; note?: string; from_safe: boolean; waits: boolean }
 /** confirm: a yes to this very text. wait: nothing is signed before `until_ms`; `wait_start` begins it. */
 export interface Notice { code: string; level: "info" | "confirm" | "wait" | "block"; text: string; until_ms?: number }
 export interface PocketRules { limit: Micro; large: Micro; stranger_wait_ms: number }

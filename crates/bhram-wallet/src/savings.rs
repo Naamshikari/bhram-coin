@@ -31,22 +31,18 @@ pub const HEIR_WAIT_MS: u64 = 30 * 24 * HOUR_MS;
 /// Payments out of the pocket in 24 hours.
 pub const DAY_PAYMENTS: usize = 16;
 
-fn compiled(name: &str) -> Option<Code> {
-    let (_, source) = bhram_lang::TEMPLATES.iter().find(|t| t.0 == name)?;
-    Code::read(bhram_lang::compile(source).ok()?.bytes).ok()
-}
 /// The contract with the pocket.
 pub fn pocket_code() -> Result<&'static Code> {
     static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| compiled("pocket")).as_ref().ok_or(WalletError::Internal("the pocket's rules"))
+    CODE.get_or_init(|| Code::read(bhram_programs::POCKET.to_vec()).ok()).as_ref().ok_or(WalletError::Internal("the pocket's rules"))
 }
 /// Whether this is the code of one of the two.
 pub fn known(package: Id) -> bool { [code(), pocket_code()].into_iter().flatten().any(|c| c.id == package) }
 
-/// The contract behind the vault, compiled from its source.
+/// The contract behind the vault, as every network has it.
 pub fn code() -> Result<&'static Code> {
     static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| compiled("savings")).as_ref().ok_or(WalletError::Internal("the vault's rules"))
+    CODE.get_or_init(|| Code::read(bhram_programs::SAVINGS.to_vec()).ok()).as_ref().ok_or(WalletError::Internal("the vault's rules"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,8 +193,6 @@ pub enum Move {
 pub enum Act {
     /// Publish the vault's code. Once for the whole network.
     Rules {},
-    /// The same for the contract with the pocket.
-    PocketRules {},
     /// A new vault of this wallet. `recovery`: another wallet's address.
     Start { #[serde(with = "crate::amount::micro")] amount: u64, recovery: String },
     /// The safe every wallet starts with. `limit`: what leaves in 24 hours at
@@ -229,7 +223,7 @@ pub enum Act {
 impl Act {
     pub fn vault(&self) -> Option<Id> {
         match self {
-            Self::Rules {} | Self::PocketRules {} | Self::Start { .. } | Self::StartPocket { .. } => None,
+            Self::Rules {} | Self::Start { .. } | Self::StartPocket { .. } => None,
             Self::Spend { vault, .. } | Self::SetLimit { vault, .. } | Self::SetHeir { vault, .. } | Self::Alive { vault } | Self::Inherit { vault }
             | Self::FinishInherit { vault } | Self::PutIn { vault, .. } | Self::Ask { vault, .. } | Self::TakeBack { vault } | Self::Rescue { vault } | Self::RefuseFetch { vault }
             | Self::Refuse { vault } | Self::Fetch { vault } | Self::Agree { vault, .. } | Self::Finish { vault } | Self::Feed { vault } => Some(*vault),

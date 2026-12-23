@@ -118,6 +118,10 @@ pub enum Action {
     ProgramCall { contract: Id, call: String, values: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
         #[serde(default)] slip_bps: u16, #[serde(default, skip_serializing_if = "Vec::is_empty")] with: Vec<String> },
+    /// Coins out of this wallet's own safe straight into somebody else's.
+    /// `finish`: the own request there whose wait is over; else the pocket
+    /// pays it.
+    SafeToSafe { from: Id, to: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] finish: bool },
     /// Change the code of a contract that allows it.
     ProgramUpgrade { contract: Id, change: CodeChange },
     /// Pay an asset that a contract created. `units`: its smallest units.
@@ -452,6 +456,9 @@ pub struct Payment {
     /// may contain it.
     pub base_height: u64,
     pub valid_until_ms: u64,
+    /// What the person asked for, if the payment had to take another form.
+    /// Stays on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub asked: Option<crate::wallet::Asked>,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
     /// Set if another wallet signs it too.

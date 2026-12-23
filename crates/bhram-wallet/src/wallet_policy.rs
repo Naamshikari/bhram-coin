@@ -14,6 +14,8 @@ const WAIT_LIFE_MS: u64 = 7 * DAY_MS;
 pub struct Waiting {
     pub id: Id,
     pub action: Action,
+    /// What the person asked for, if a safe is part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub asked: Option<Asked>,
     #[serde(with = "crate::amount::micro")] pub amount: u64,
     /// By the chain's clock.
     pub since_ms: u64,
@@ -102,7 +104,7 @@ impl State {
     fn rules_now(&self, me: &str, now_ms: u64) -> Rules {
         match self.own_pocket(me).and_then(|(_, r)| r.pocket.as_ref()) { Some(p) => self.rules.with_limit(p.limit_at(now_ms)), None => self.rules }
     }
-    fn wait_of(&self, action: &Action, now_ms: u64) -> Option<&Waiting> {
+    pub(super) fn wait_of(&self, action: &Action, now_ms: u64) -> Option<&Waiting> {
         self.waits.iter().filter(|w| w.live(now_ms) && w.action == *action).min_by_key(|w| w.since_ms)
     }
     /// It was paid: the same wait is not good for a second payment.
@@ -177,16 +179,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// signed. Asking twice for the same is one wait.
     pub async fn wait_start(&mut self, draft: &str) -> Result<WaitView> {
         let d = self.drafts.get(draft).ok_or(WalletError::StaleDraft("make a new one"))?;
-        let (action, total, base_ms) = (d.action.clone(), d.total, d.base_ms);
-        self.wait_for(action, total, base_ms).await
+        let (action, total, base_ms, asked) = (d.action.clone(), d.total, d.base_ms, d.asked.clone());
+        self.wait_for(action, total, base_ms, asked).await
     }
     /// The same for a payment out of a group's money, before `shared_start`.
     pub async fn shared_wait(&mut self, note: Id, to: &str) -> Result<WaitView> {
         let total = self.open_session()?.state.notes.get(&note).map(|n| n.value).ok_or(WalletError::NoteUsed)?;
         let (_, now) = self.newest().await?;
-        self.wait_for(Action::Release { note, how: Unlock::Key, to: Some(to.into()) }, total, now).await
+        self.wait_for(Action::Release { note, how: Unlock::Key, to: Some(to.into()) }, total, now, None).await
     }
-    async fn wait_for(&mut self, action: Action, total: u64, chain_ms: u64) -> Result<WaitView> {
+    async fn wait_for(&mut self, action: Action, total: u64, chain_ms: u64, asked: Option<Asked>) -> Result<WaitView> {
         let now = self.open_session()?.state.chain_ms.max(chain_ms);
         let says = self.policy_says(&action, total, now)?;
         if let Some(n) = says.iter().find(|n| n.level == Level::Block) { return Err(WalletError::AgainstRules(n.text.clone())); }
@@ -194,7 +196,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             return Err(WalletError::NotAllowed("this payment does not have to wait".into()));
         };
         let new = Waiting { id: Id(random::<32>()?), amount: total, since_ms: now, until_ms: n.until_ms.unwrap_or(now), why: n.code.into(),
-            ended: false, payment: None, action };
+            ended: false, payment: None, action, asked };
         let st = &mut self.session_mut()?.state;
         let id = match st.wait_of(&new.action, now) {
             Some(w) => w.id,
@@ -225,7 +227,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn waits(&self) -> Result<Vec<WaitView>> {
         let st = &self.open_session()?.state;
         let mut out: Vec<WaitView> = st.waits.iter().filter(|w| w.live(st.chain_ms)).map(|w| WaitView { id: w.id,
-            to: policy::receiver(&w.action).unwrap_or_default(), amount: w.amount, why: w.why.clone(), since_ms: w.since_ms, until_ms: w.until_ms,
+            to: w.asked.as_ref().map(|a| a.to.clone()).or_else(|| policy::receiver(&w.action)).unwrap_or_default(),
+            amount: w.asked.as_ref().map_or(w.amount, |a| a.amount), why: w.why.clone(), since_ms: w.since_ms, until_ms: w.until_ms,
             over: st.chain_ms >= w.until_ms }).collect();
         out.sort_by_key(|w| w.until_ms);
         Ok(out)

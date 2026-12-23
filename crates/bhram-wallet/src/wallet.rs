@@ -77,7 +77,8 @@ struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. 
     /// Into the island module.
     deposit: u64,
     /// What the preview says leaves the wallet.
-    total: u64 }
+    total: u64,
+    asked: Option<Asked> }
 
 pub struct Wallet<S, C, P: Protocol, K> {
     storage: S, chain: C, protocol: P, clock: K,
@@ -113,7 +114,7 @@ mod restore_side;
 mod policy_side;
 #[path = "wallet_pocket.rs"]
 mod pocket_side;
-pub use pocket_side::ByPocket;
+pub use pocket_side::Asked;
 pub use policy_side::{Pocket, WaitView, Waiting};
 pub use restore_side::{PaidBefore, RestoreWait, Restored};
 #[path = "wallet_recovery.rs"]
@@ -193,8 +194,8 @@ pub struct Preview {
     /// What the rules of this wallet say, the most serious first. With
     /// `wait` or `block` among them `confirm` refuses: see `wait_start`.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub notices: Vec<crate::policy::Notice>,
-    /// The payment a person asked for, if the pocket contract makes it.
-    #[serde(skip_serializing_if = "Option::is_none")] pub by_pocket: Option<ByPocket>,
+    /// The payment as the person asked for it, if a safe is part of it.
+    #[serde(skip_serializing_if = "Option::is_none")] pub asked: Option<Asked>,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -798,7 +799,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let (base, base_ms) = self.newest().await?;
         let me = self.info()?.address;
         self.after_restore(&action)?;
-        let (action, by_pocket) = self.by_pocket(action).await?;
+        let (action, asked) = self.by_safe(action, base_ms).await?;
         let turn = if matches!(action, Action::Faucet { .. }) { self.chain.faucet_turn(&me).await? } else { 0 };
         // Adding to a bond has to repeat what the chain has for it.
         let leads = if matches!(action, Action::Bond { .. }) {
@@ -990,7 +991,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), notices: Vec::new(), by_pocket, action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), notices: Vec::new(), asked: asked.clone(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
@@ -1001,7 +1002,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // What comes out of a lock can go straight to somebody else.
         let total = if matches!(action, Action::Release { .. }) { income } else { preview.total };
         preview.notices = self.policy_says(&action, total, base_ms)?;
-        self.keep_draft(&preview.draft, Draft { total, action, order, private, notes, extra, claims, change, fee,
+        self.keep_draft(&preview.draft, Draft { total, asked, action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)
     }
@@ -1087,7 +1088,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             Action::LockUp { template, .. } => self.protocol.watch_after(s.vault.address(), template)?,
             _ => None,
         };
-        let p = Payment { id: signed.id, draft: draft.into(), action: d.action,
+        let p = Payment { id: signed.id, draft: draft.into(), action: d.action, asked: d.asked,
             private: d.private, base_height: d.base, valid_until_ms, inputs: inputs.clone(),
             input_total, change: d.change, fee: d.fee, raw: hex::encode(&signed.bytes), created_ms: now,
             joint, status: Status::Pending, sends: 0, last_send_ms: 0, node_said: None };
@@ -1251,7 +1252,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let now = self.clock.now_ms();
         let p = Payment { id, draft: draft.clone(), action: Action::Release { note: n.id, how: Unlock::Key, to: Some(v.to) },
             inputs: vec![n.id], input_total: 0, change: 0, fee: v.fee, raw: hex::encode(tx.to_bytes()), created_ms: now,
-            private: false, joint: None, base_height: st.synced_height, valid_until_ms: tx.valid_until_ms, status: Status::Pending, sends: 0,
+            private: false, asked: None, joint: None, base_height: st.synced_height, valid_until_ms: tx.valid_until_ms, status: Status::Pending, sends: 0,
             last_send_ms: 0, node_said: None };
         let st = &mut self.session_mut()?.state;
         st.wait_paid(&p.action, st.chain_ms, id);

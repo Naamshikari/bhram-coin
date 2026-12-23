@@ -232,8 +232,6 @@ enum VaultCmd {
     /// The safe of this wallet: LIMIT leaves in 24 hours at once, the rest
     /// waits a day. AMOUNT is everything but the fees if left out.
     Pocket { limit: String, recovery: String, #[arg(long)] amount: Option<String>, #[arg(long)] heir: Option<String>, #[command(flatten)] go: Go },
-    /// Publish the code of that safe. Once for the whole network.
-    PocketRules { #[command(flatten)] go: Go },
     /// A new recovery wallet as 24 words to write down; asks for three.
     SecondWords,
     /// Pay out of the pocket at once. `send` does it by itself.
@@ -549,8 +547,8 @@ impl App {
     }
 
     fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
-        if let Some(b) = &p.by_pocket {
-            eprintln!("Out of your safe{}.", if b.waits { ": more than the pocket has left, so it leaves after 24 hours. `vault take-back` stops it until then" } else { ", at once" });
+        if let Some(b) = p.asked.as_ref().filter(|a| a.from_safe) {
+            eprintln!("{} to {}, out of your safe{}.", amount::format(b.amount), b.to, if b.waits { ": more than the pocket has left, so it leaves after 24 hours. `vault take-back` stops it until then" } else { ", at once" });
         }
         for n in &p.notices { eprintln!("{}", n.text); }
         if p.notices.iter().any(|n| n.level == Level::Wait) && p.notices.iter().all(|n| n.level != Level::Block) {
@@ -933,7 +931,6 @@ impl App {
                 self.news()?;
                 let (act, go) = match what {
                     VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
-                    VaultCmd::PocketRules { go } => (Act::PocketRules {}, go),
                     VaultCmd::Pocket { limit, recovery, amount, heir, go } => {
                         let amount = match amount { Some(a) => coins(&a)?, None => self.w.first_amount()? };
                         (Act::StartPocket { amount, recovery, limit: coins(&limit)?, heir }, go)

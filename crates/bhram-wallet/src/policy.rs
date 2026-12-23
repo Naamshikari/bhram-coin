@@ -153,6 +153,8 @@ fn outlay(action: &Action, total: u64, vaults: &[Id]) -> (Vec<String>, u64) {
         }, *amount),
         Action::Release { to: Some(to), how, .. } => (vec![to.clone()],
             if let crate::model::Unlock::Draw { amount } = how { *amount } else { total }),
+        // What its owner asked for has waited in the safe already.
+        Action::SafeToSafe { to, amount, finish, .. } => (vec![to.to_string()], if *finish { 0 } else { *amount }),
         // The vault's own rules hold for the rest of its calls.
         Action::ProgramCall { contract, call, values, .. } if vaults.contains(contract) && call != "deposit" => match (call.as_str(), values.as_slice()) {
             ("spend", [n, to]) => (vec![to.trim_start_matches('@').into()],
@@ -236,6 +238,7 @@ pub fn receiver(action: &Action) -> Option<String> {
         Action::ProgramStart { values, .. } => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
         Action::ProgramCall { call, values, .. } if (call == "spend" || call == "ask") && values.len() == 2 => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
         Action::ProgramCall { contract, .. } if pays_in(action) => bhram_core::contract_text(&contract.0).ok(),
+        Action::SafeToSafe { to, .. } => bhram_core::contract_text(&to.0).ok(),
         a => match outlay(a, 0, &[]).0.as_slice() { [one] => Some(one.clone()), _ => None },
     }
 }

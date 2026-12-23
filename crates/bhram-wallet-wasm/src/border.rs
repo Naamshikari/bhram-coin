@@ -287,7 +287,6 @@ impl JsWallet {
     pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
     /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
     pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
-    pub async fn pocket_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.pocket_rules().await) }
     /// What a new safe should start with: everything but the fees.
     pub fn first_amount(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.first_amount())?.to_string()) }
     /// The heir: look at the safe with this bhrv1... address.

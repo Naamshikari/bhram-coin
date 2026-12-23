@@ -68,12 +68,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Whether the vault's code is published on this network.
-    pub async fn vault_rules(&self) -> Result<bool> { self.published(savings::code()?.id).await }
-    /// The same for the contract with the pocket.
-    pub async fn pocket_rules(&self) -> Result<bool> { self.published(savings::pocket_code()?.id).await }
-    async fn published(&self, code: Id) -> Result<bool> {
+    pub async fn vault_rules(&self) -> Result<bool> {
         let mut trust = self.open_session()?.state.trust.clone();
-        Ok(self.chain.program_record(&mut trust, programs::package_key(code)).await?.is_some())
+        Ok(self.chain.program_record(&mut trust, programs::package_key(savings::code()?.id)).await?.is_some())
     }
 
     /// The contract call for something a person wants with a vault.
@@ -103,7 +100,6 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                         values: vec![who(&me)?, who(recovery)?, who(heir.as_deref().unwrap_or(&me))?, format!("{} BHRAM", programs::format_units(*limit, 6)), coins(*amount)?],
                         budget: None, with: Vec::new() })
                 }
-                Act::PocketRules {} => Ok(Action::ProgramPublish { package: hex::encode(&savings::pocket_code()?.bytes) }),
                 _ => Ok(Action::ProgramPublish { package: hex::encode(&code.bytes) }),
             };
         };

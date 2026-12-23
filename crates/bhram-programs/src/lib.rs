@@ -23,6 +23,14 @@ use bhram_vm::{fees, Asset, Entry, Env, Field, Instance, Outcome, Package, Stora
 use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 pub const MODULE_VERSION: u16 = 1;
+/// Contracts every network has from its first block, because every wallet
+/// uses them: the safe with a pocket and an heir, and the plain vault with
+/// two keys. The compiled packages themselves, not their source: a later
+/// compiler may write other bytes, and the network's rules must not change
+/// with it. A test compares them with the source.
+pub const POCKET: &[u8] = include_bytes!("../packages/pocket.core");
+pub const SAVINGS: &[u8] = include_bytes!("../packages/savings.core");
+pub const BUILT_IN: [&[u8]; 2] = [POCKET, SAVINGS];
 
 /// Work one transaction and one block may ask for. The ledger's limit
 /// for all modules is 300; programs leave half to the others.
@@ -124,6 +132,21 @@ impl Module for Programs {
     }
     fn kinds(&self) -> &[u8] {
         &[PUBLISH, RUN, UPGRADE]
+    }
+    /// The hashes of the built-in contracts, so that the genesis file names
+    /// them and a program with others refuses the network.
+    fn params(&self) -> Vec<u8> {
+        BUILT_IN.iter().flat_map(|b| Package::hash(b)).collect()
+    }
+    /// They are there before the first transaction, also on a network that
+    /// gets this module later.
+    fn on_block(&self, cx: &mut Cx<'_>) -> Result<()> {
+        for b in BUILT_IN {
+            if !cx.store().contains(&package_key(&Hash32(Package::hash(b)))) {
+                publish(cx, b)?;
+            }
+        }
+        Ok(())
     }
 
     fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {

@@ -58,7 +58,7 @@ impl State {
         match a {
             Action::Send { to, .. } | Action::AssetSend { to, .. } => to != me,
             Action::Release { how: Unlock::Draw { .. }, to, .. } => to.as_ref().is_some_and(|t| t != me),
-            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. }
+            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. } | Action::SafeToSafe { .. }
             // (The pool itself moves no private money before the wait is over.)
             // What pays without internet has to be made first.
             | Action::OfflineMake { .. } | Action::IslandLock { .. } => true,
