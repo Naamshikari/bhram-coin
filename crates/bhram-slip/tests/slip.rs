@@ -99,7 +99,10 @@ fn sizes_are_those_of_the_paper() {
     let s = signed(&c).to_bytes();
     assert_eq!((s.len(), Slip::BYTES), (1355, 1355));
     assert_eq!((c.payment.to_bytes().len(), Payment::BYTES), (304, 304));
-    assert_eq!(Payment::from_bytes(&c.payment.to_bytes()).unwrap(), c.payment);
+    assert_eq!(
+        Payment::from_bytes(&c.payment.to_bytes()).unwrap(),
+        c.payment
+    );
 }
 
 #[test]
@@ -132,7 +135,10 @@ fn every_byte_of_a_slip_counts() {
     for i in 0..bytes.len() {
         let mut b = bytes.clone();
         b[i] ^= 1;
-        assert!(Slip::from_bytes(&b).and_then(|s| s.check(100)).is_err(), "byte {i}");
+        assert!(
+            Slip::from_bytes(&b).and_then(|s| s.check(100)).is_err(),
+            "byte {i}"
+        );
     }
     assert!(Slip::from_bytes(&bytes[..1354]).is_err());
     assert!(Slip::from_bytes(&[&bytes[..], &[0]].concat()).is_err());

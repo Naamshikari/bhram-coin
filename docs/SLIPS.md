@@ -14,7 +14,9 @@
 Nobody outside has reviewed any of it.
 
 ## 1. The idea in five sentences
-The payee makes one-time keys for the note he will get, and gives the payer only a blinded name for them. When he spends the note he shows the real name and signs a **slip** of 1,355 bytes with those keys. Members check the slip with hashes, never the proof, and echo it. The payee checks the whole proof himself while the votes come in; he is paid when he has both. Later the proofs are folded, and only then can the new money be spent on.
+The payee makes one-time keys for the note he will get, and gives the payer only a blinded name for them. When he spends the note he shows the real name and signs a **slip** of 1,355 bytes with those keys. Members check the slip with hashes, never the proof, and echo it. The payee checks the whole proof himself while the votes come in; he is paid when he has both. In the background every member still checks every raw proof (first half of A); later folded proofs replace that reading (second half). Only then can the new money be spent on.
+
+**The two halves (BUILD-PLAN.md, stages 5 and 8).** Slip, payee's check and packer's debt are the same in both. Only the word "proven" changes: in the first half a payment is proven when a quorum has checked its raw proof, and no forged fold can make money, because there is no fold. That gives the speed. In the second half a folded proof with its second belt does it. That gives the volume. Where this text says "fold", read "check the raw proof in the background" for the first half.
 
 ## 2. Keys and formats
 `BK(k, m)` is BLAKE3 in keyed mode. `K_x = BLAKE3 derive_key("BHRAM2 <network> note keys v1 x", empty)`, but `K_tag` and `K_tap` use "private pool v2 x" and `K_note` is the pool's own key of today, "private pool v1 note", so that old and new notes can lie in one tree. All numbers little-endian, all lengths fixed. "16" after a hash means its first 16 bytes.
@@ -90,7 +92,7 @@ Against PRIVATE-SPEC.md section 1, with the two halves of TAP-PROOF.md:
 3. `v_i = 0`, or `cm_i` is a leaf under the root;
 4. `C_i = BK(K_tap, b_i, v_i, s_i 24 fresh random bytes)`.
 
-**Statement, one text for everybody.** Proposed to branch `fold` (22 Dec, answer open) as kind 2 of the section "Statement" that it writes into PRIVATE-SPEC.md: root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
+**Statement, one text for everybody.** The same text as kind 2 of PRIVATE-SPEC.md section 1a (branch `private`): root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
 
 **B** (public: `C_0, C_1`, the new commitments, the fee; context: payment id):
 5. the same `C_i` from `b_i, v_i, s_i`;
@@ -102,6 +104,8 @@ Every hash is one compression of 64 bytes, as today.
 **What changes against today's pool.** The tag stands where the owner stood. The nullifier *is* `t`: no nullifier key, no position in it. Each input needs 2 + 28 hashes and the tap commitment, 31 slots; today it is 3 + 28, and would be 32 with the tap commitment. The spending key leaves the circuit: who may spend is decided by the one-time signature under `t`.
 
 **The tap commitment (fault 7.1 of FOLD-CHOICE.md).** The key is fixed and public and the secret stands in the message, as repaired in TAP-PROOF.md. The secret is now `b` instead of `ask`. Different `(b, v, s)` with equal `C` is an ordinary collision. A copied cache without `b` cannot make a B, and without the seed it cannot sign a slip.
+
+**Size [D].** 2 x (tag, note, tap commitment, 28 nodes) = 62 slots for A, B apart; in one piece without tap commitments 2 x 30 + 2 = 62. Both fit the 64 slots of today. BUILD-PLAN.md expects 128 slots; that must be settled by building the circuit, not by this count.
 
 **Why position may leave the nullifier.** Today it stops somebody from paying you a note that cancels another. Here two notes on one tag do cancel each other, so the payee must use a tag once and count one note for it (`tag_used`). He makes the tags himself, so he can.
 
@@ -268,7 +272,7 @@ Settlement: the owner or a payee opens it in a block, a week of notice, every ac
 
 ## 9. What was tested, what is open
 The tests are listed in the crate (`tests/slip.rs`, `tests/armed.rs`, `tests/pocket.rs`, and beside the modules). They cover: every byte of a slip and signature changed; the pen after a crash and with a broken disk; every refusal of the payee; proof and count in both orders; packer over his share, silent, late; the contract's own five tests; 300 random pots where wallet, shop and contract must agree to the unit; the pocket bound over all 64-bit numbers and every way of signing with 6 members.
-STATUS_ROW
+**Run on 22 Dec 2026, debug build, cloud computer: all 27 tests pass.** Not run: anything on a phone, a speed measurement, the contract on a running network, the contract under `bhram-script prove`.
 
 Open, in this order:
 1. The vote (branch `vote`). A slip is worth nothing without it.

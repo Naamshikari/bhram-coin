@@ -22,8 +22,7 @@ pub(crate) struct Keys {
 pub(crate) fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let derive =
-            |tag: &str| blake3::derive_key(&format!("BHRAM2 {NETWORK_ID} {tag}"), &[]);
+        let derive = |tag: &str| blake3::derive_key(&format!("BHRAM2 {NETWORK_ID} {tag}"), &[]);
         let key = |tag: &str| derive(&format!("note keys v1 {tag}"));
         Keys {
             tag: derive("private pool v2 tag"),

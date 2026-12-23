@@ -46,7 +46,8 @@ impl Bound {
     }
     /// The smallest weight that is at least `num/den` of `total`.
     pub fn share(total: u64, num: u64, den: u64) -> Option<u64> {
-        let n = (u128::from(total) * u128::from(num)).checked_add(u128::from(den).checked_sub(1)?)?;
+        let n =
+            (u128::from(total) * u128::from(num)).checked_add(u128::from(den).checked_sub(1)?)?;
         u64::try_from(n / u128::from(den)).ok()
     }
     /// The largest weight below one third.

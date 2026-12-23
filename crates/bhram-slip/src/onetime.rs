@@ -63,7 +63,11 @@ fn digits(digest: &Half) -> [u8; CHAINS] {
 fn climb<const H: usize>(tree: &Half, key: u32, leaf: Half, path: &[Half; H]) -> [u8; 32] {
     let (mut at, mut node, mut root) = (key, leaf, [0; 32]);
     for (level, other) in (1u8..).zip(path) {
-        let (l, r) = if at & 1 == 0 { (node, *other) } else { (*other, node) };
+        let (l, r) = if at & 1 == 0 {
+            (node, *other)
+        } else {
+            (*other, node)
+        };
         at >>= 1;
         let place = place(at, 0, 0, level);
         if usize::from(level) == H {

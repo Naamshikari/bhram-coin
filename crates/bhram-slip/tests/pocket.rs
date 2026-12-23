@@ -15,7 +15,10 @@ fn the_table_of_the_paper() {
         assert_eq!(b.cap() / 10_000, spendable);
         assert!(b.worst() <= b.cover());
     }
-    assert!(Bound::new(100, 3, 1).is_ok(), "nobody of three may be crooked");
+    assert!(
+        Bound::new(100, 3, 1).is_ok(),
+        "nobody of three may be crooked"
+    );
     assert!(Bound::new(100, 4, 1).is_err());
     assert!(Bound::new(100, 9, 2).is_err());
     assert!(Bound::new(100, 9, 3).is_ok());
@@ -40,7 +43,12 @@ fn every_way_of_signing_stays_covered() {
         for code in 0..81u64 {
             let value: Vec<u64> = (0..4).map(|i| code / 3u64.pow(i) % 3).collect();
             let sets: Vec<u32> = (0..16)
-                .filter(|s| (0..4).map(|i| u64::from(s >> i & 1) * value[i]).sum::<u64>() <= cap)
+                .filter(|s| {
+                    (0..4)
+                        .map(|i| u64::from(s >> i & 1) * value[i])
+                        .sum::<u64>()
+                        <= cap
+                })
                 .collect();
             let mut signed = BTreeSet::from([[0u64; 4]]);
             for _ in 0..5 {
@@ -59,11 +67,17 @@ fn every_way_of_signing_stays_covered() {
             }
             for t in signed {
                 // The crooked member signs everything.
-                let taken = (0..4).filter(|i| t[*i] + 1 >= needed).map(|i| value[i]).sum::<u64>();
+                let taken = (0..4)
+                    .filter(|i| t[*i] + 1 >= needed)
+                    .map(|i| value[i])
+                    .sum::<u64>();
                 worst = worst.max(taken);
             }
         }
-        assert!(worst <= bound.worst() && bound.worst() <= 5, "{needed}: {worst}");
+        assert!(
+            worst <= bound.worst() && bound.worst() <= 5,
+            "{needed}: {worst}"
+        );
     }
 }
 

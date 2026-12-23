@@ -88,7 +88,12 @@ fn the_contract_passes_its_own_tests() {
     let reports = c.test();
     assert_eq!(reports.len(), 5);
     for r in reports {
-        assert!(r.failed.is_none(), "{}: {:?}", r.name, r.failed.map(|f| f.1));
+        assert!(
+            r.failed.is_none(),
+            "{}: {:?}",
+            r.name,
+            r.failed.map(|f| f.1)
+        );
     }
 }
 
@@ -157,8 +162,14 @@ fn pots_that_need_too_many_marks_are_refused() {
 #[test]
 fn the_end_belongs_to_the_payer() {
     let (mut keys, armed, i) = arm(100, 1);
-    let shown = keys.promise(&armed, 60).unwrap().argument(armed.marks.len());
-    assert_eq!(collect(&i, shown.clone(), &[SHOP], END - 1).unwrap(), (60, 40));
+    let shown = keys
+        .promise(&armed, 60)
+        .unwrap()
+        .argument(armed.marks.len());
+    assert_eq!(
+        collect(&i, shown.clone(), &[SHOP], END - 1).unwrap(),
+        (60, 40)
+    );
     assert!(collect(&i, shown, &[SHOP], END).is_err());
     let back = contract().package.action("give_back").unwrap();
     assert!(call(Entry::Action(back, &i), vec![], &[PAYER], END - 1).is_err());

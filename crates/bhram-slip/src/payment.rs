@@ -144,7 +144,10 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Not paid yet. Which of the two is missing.
-    Waiting { proof: bool, count: bool },
+    Waiting {
+        proof: bool,
+        count: bool,
+    },
     /// Final. The new note can be spent when an anchor contains it.
     Paid,
     Refused(Refusal),
