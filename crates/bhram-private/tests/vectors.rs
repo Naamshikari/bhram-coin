@@ -783,7 +783,7 @@ fn write_vectors() {
     let terms = Terms {
         network: GenesisHash([5; 32]),
         fee: amount(10_000),
-        valid_until: 500,
+        valid_until_ms: 500,
     };
     let input = TxIn {
         note: NoteId([1; 32]),

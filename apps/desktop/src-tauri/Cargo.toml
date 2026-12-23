@@ -30,7 +30,7 @@ bhram-wallet = { path = "../../../crates/bhram-wallet" }
 base64 = "=0.23.1"
 qrcode = { version = "=0.15.0", default-features = false }
 ctrlc = { version = "3", features = ["termination"] }
-getrandom = "=0.4.4"
+bhram-random = { path = "../../../crates/bhram-random" }
 pollster = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 serde = { version = "1", features = ["derive"] }

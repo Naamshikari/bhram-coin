@@ -7,7 +7,9 @@ use bhram_wallet::bhram::{secret_hash, shared_parse, Bhram};
 use bhram_wallet::host::{Clock, Expect, Node, Reply, Slot, Storage, StorageError, Swap, Unreachable};
 use bhram_wallet::model::{Action, Id, PositionKind, Status, Template, Unlock as How};
 use bhram_wallet::island::{NoteState, SaleState, Step as Heard};
+use bhram_wallet::joint;
 use bhram_wallet::node::HttpChain;
+use bhram_wallet::savings::{Act, Move, Stage, VaultView};
 use bhram_wallet::{Secret, Wallet, WalletError};
 use pollster::block_on;
 use serde_json::{json, Value};
@@ -177,6 +179,21 @@ impl Net {
                 all.truncate(limit.min(2));
                 json!({ "height": l.height(), "notes": all.iter().map(|(i, n)| json!({ "id": i.to_string(), "asset": n.asset.to_string(), "units": n.units.to_string() })).collect::<Vec<_>>(),
                     "next": more.then(|| all.last().unwrap().0.to_string()) })
+            }
+            ["programs", "address", a, "contracts"] => {
+                let who = a.parse::<Address>().ok()?.commit();
+                let store = l.module_store(bhram_ledger::ModuleId::Programs)?;
+                let mut all: Vec<Hash32> = vec![];
+                for t in self.blocks.iter().flat_map(|(b, _)| &b.txs) {
+                    let Payload::Module { kind: bhram_programs::RUN, body } = &t.payload else { continue };
+                    all.extend((0..).zip(&bhram_programs::Run::from_bytes(body).unwrap().steps).filter(|(_, s)| matches!(s, bhram_programs::Step::Create { .. }))
+                        .map(|(i, _)| bhram_programs::instance_id(&t.hash().0, i)).filter(|i| bhram_programs::parties(store, i).contains(&who)));
+                }
+                all.sort();
+                if let Some(x) = q.get("after") { all.retain(|n| n.to_string().as_str() > *x); }
+                let more = all.len() > limit.min(2);
+                all.truncate(limit.min(2));
+                json!({ "contracts": all.iter().map(|i| i.to_string()).collect::<Vec<_>>(), "next": more.then(|| all.last().unwrap().to_string()) })
             }
             ["offline", "address", a] => {
                 let me = a.parse::<Address>().ok()?.commit();
@@ -402,7 +419,16 @@ fn the_four_locks_on_the_real_ledger() {
     block_on(c.sync()).unwrap();
     let text = block_on(a.shared_start(shared.id, &bb)).unwrap();
     assert!(matches!(block_on(a.shared_send(&text)), Err(WalletError::NotAllowed(_))), "one signature is not enough");
+    // A signature without an end is not asked for and not given.
+    for until in [0, u64::MAX] {
+        let mut t = shared_parse(&text).unwrap();
+        t.valid_until_ms = until;
+        t.signers.clear();
+        let t = format!("bhram-shared:{}", hex::encode(bhram_core::Encode::to_bytes(&t)));
+        assert!(c.shared_view(&t).is_err() && block_on(c.shared_approve(&t)).is_err());
+    }
     let v = c.shared_view(&text).unwrap();
+    assert!(v.until_ms > 0);
     assert_eq!((v.to.as_str(), v.receives, v.needed, v.signed_by.len()), (bb.as_str(), 6 * B - 1_000, 2, 1));
     let full = block_on(c.shared_approve(&text)).unwrap();
     assert!(shared_parse(&full).unwrap().signers.len() == 2);
@@ -1157,8 +1183,8 @@ fn example(name: &str) -> (Vec<u8>, Id) {
     (c.bytes.clone(), Id(c.hash))
 }
 fn at(a: &str) -> String { format!("@{a}") }
-fn start(package: Id, values: Vec<String>) -> Action { Action::ProgramStart { package, assets: vec![], values, budget: None } }
-fn call(contract: Id, name: &str, values: Vec<String>) -> Action { Action::ProgramCall { contract, call: name.into(), values, budget: None, slip_bps: 0 } }
+fn start(package: Id, values: Vec<String>) -> Action { Action::ProgramStart { package, assets: vec![], values, budget: None, with: vec![] } }
+fn call(contract: Id, name: &str, values: Vec<String>) -> Action { Action::ProgramCall { contract, call: name.into(), values, budget: None, slip_bps: 0, with: vec![] } }
 
 #[test]
 fn a_shop_makes_its_own_points() {
@@ -1237,11 +1263,11 @@ fn a_wallet_taken_over_brings_its_vaults_and_can_stop_a_thief() {
     assert_eq!((new.contracts().unwrap(), new.signs_for().unwrap()), (both.clone(), vec![na.clone(), oa.clone()]));
     assert!(block_on(old.prepare(call(both[0], "ask", vec!["1.0 BHRAM".into(), at(&oa)]))).is_err());
 
-    let state = |w: &W, n: &str| block_on(w.contract(both[0])).unwrap().state.into_iter().find(|s| s.name == n).unwrap().value.unwrap();
+    let stage = |w: &W| w.vaults().unwrap().into_iter().find(|v| v.vault == both[0]).unwrap().stage;
     act(&mut new, &d, call(both[0], "ask", vec!["5.0 BHRAM".into(), at(&na)]));
-    assert_eq!(state(&new, "asked"), "true");
+    assert_eq!(stage(&new), Stage::Owner);
     act(&mut new, &d, call(both[0], "take_request_back", vec![]));
-    assert_eq!(state(&new, "asked"), "false");
+    assert_eq!(stage(&new), Stage::Quiet);
     act(&mut new, &d, call(both[0], "rescue", vec![]));
     assert!(block_on(new.contract(both[0])).is_err(), "it ended");
     assert!(truth(&d, &cold) >= 20 * B);
@@ -1301,4 +1327,455 @@ fn a_node_cannot_make_a_call_worse_than_shown() {
     assert_eq!(block_on(a.contract(c)).unwrap().holds[0].value.as_deref(), Some("8.000000 BHRAM"));
     assert_ne!(aa, bb);
     d.0.borrow().ledger.audit().unwrap();
+}
+
+// ---- vaults, and one transaction signed on two devices ----
+
+const DAY: u64 = 24 * HOUR;
+/// Final for this wallet.
+#[track_caller]
+fn vault_act(w: &mut W, d: &Dev, a: Act) {
+    sync(w);
+    let p = block_on(w.prepare_vault(&a)).unwrap_or_else(|e| panic!("{a:?}: {e}"));
+    let x = block_on(w.confirm(&p.draft)).unwrap();
+    assert_eq!(x.node_said, None, "{a:?}");
+    d.mine();
+    sync(w);
+    assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }), "{a:?}");
+}
+/// The second device sees what it signs, signs and sends.
+#[track_caller]
+fn both_sign(first: &mut W, second: &mut W, d: &Dev, vault: Id, to: &str) {
+    let p = block_on(first.prepare_vault(&Act::Agree { vault, to: to.into() })).unwrap();
+    let x = block_on(first.confirm(&p.draft)).unwrap();
+    let t = block_on(second.joint_sign(&first.joint_text(x.id).unwrap())).unwrap();
+    assert_eq!(block_on(second.joint_send(&t)).unwrap().node_said, None);
+    d.mine();
+    for w in [first, second] {
+        sync(w);
+        assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }));
+    }
+}
+fn seen(w: &mut W, vault: Id) -> VaultView {
+    assert_eq!(sync(w).program_error, None);
+    w.vaults().unwrap().into_iter().find(|v| v.vault == vault).unwrap()
+}
+fn wait(d: &Dev, mut ms: u64) {
+    while ms > 0 { let n = ms.min(12 * HOUR); d.mine_after(n); ms -= n; }
+}
+/// Owner, recovery wallet, and a vault of 50.
+fn two(d: &Dev) -> ((W, String), (W, String), Id) {
+    let ((mut me, a), (mut cold, c)) = (wallet(d), wallet(d));
+    for w in [&mut me, &mut cold] { act(w, d, Action::Faucet { amount: 100 * B }); }
+    sync(&mut me);
+    if !block_on(me.vault_rules()).unwrap() { vault_act(&mut me, d, Act::Rules {}); }
+    vault_act(&mut me, d, Act::Start { amount: 50 * B, recovery: c.clone() });
+    let v = me.vaults().unwrap();
+    assert_eq!((v.len(), v[0].amount, v[0].stage, v[0].is_owner, v[0].is_recovery), (1, 50 * B, Stage::Quiet, true, false));
+    ((me, a), (cold, c), v[0].vault)
+}
+/// A copy of a wallet on somebody else's device.
+fn stolen(d: &Dev, w: &W) -> W {
+    let g = d.genesis_hash();
+    let mut t = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    block_on(t.restore(PW, words(w))).unwrap();
+    sync(&mut t);
+    t
+}
+
+#[test]
+fn a_vault_lives_with_both_wallets() {
+    let d = Dev::new(1);
+    let ((mut me, a), (mut cold, c), v) = two(&d);
+    let x = seen(&mut cold, v);
+    assert_eq!((x.is_owner, x.is_recovery, x.alarm, x.can), (false, true, false, vec![Move::PutIn, Move::Fetch, Move::Agree]));
+    assert!(block_on(me.prepare_vault(&Act::Start { amount: B, recovery: a.clone() })).is_err());
+    assert!(block_on(cold.prepare_vault(&Act::Rescue { vault: v })).is_err());
+    assert!(block_on(me.prepare_vault(&Act::Ask { vault: v, amount: 51 * B, to: None })).is_err());
+
+    // A request is seen by both; only the device that made it knows it.
+    vault_act(&mut me, &d, Act::PutIn { vault: v, amount: 5 * B });
+    vault_act(&mut me, &d, Act::Ask { vault: v, amount: 10 * B, to: None });
+    let mut again = stolen(&d, &me);
+    for (w, here, mine) in [(&mut me, true, true), (&mut cold, false, false), (&mut again, false, true)] {
+        let l = seen(w, v);
+        assert!(l.alarm);
+        let l = l.leaving.unwrap();
+        assert_eq!((l.amount, l.to.as_str(), l.to_me, l.asked_here), (10 * B, a.as_str(), mine, here));
+        assert!(l.left_ms > DAY - 60_000 && l.left_ms <= DAY, "{}", l.left_ms);
+    }
+    assert!(block_on(me.prepare_vault(&Act::Finish { vault: v })).is_err());
+    wait(&d, DAY);
+    let x = seen(&mut cold, v);
+    assert!(x.alarm && x.leaving.unwrap().left_ms == 0 && x.can.contains(&Move::Refuse), "the no counts until it is paid");
+    sync(&mut me);
+    let before = truth(&d, &a);
+    vault_act(&mut me, &d, Act::Finish { vault: v });
+    assert!(truth(&d, &a) > before + 9 * B);
+    assert_eq!((seen(&mut me, v).amount, seen(&mut me, v).stage), (45 * B, Stage::Quiet));
+    vault_act(&mut me, &d, Act::Ask { vault: v, amount: B, to: Some(c.clone()) });
+    vault_act(&mut me, &d, Act::TakeBack { vault: v });
+
+    // The owner's stop, and what is left on the screen.
+    vault_act(&mut me, &d, Act::Rescue { vault: v });
+    assert!(truth(&d, &c) >= 145 * B - 10_000);
+    for w in [&mut me, &mut cold] {
+        let x = seen(w, v);
+        assert_eq!((x.stage, x.alarm, x.can.len(), x.leaving), (Stage::Closed, false, 0, None));
+    }
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+/// The table of the vault: who has which key, and who gets the coins.
+#[test]
+fn every_solved_case_of_stolen_and_lost_keys() {
+    // Owner key stolen, both at hand: rescue.
+    let d = Dev::new(1);
+    let ((mut me, _), (_, c), v) = two(&d);
+    let (mut thief, (_, t)) = (stolen(&d, &me), wallet(&d));
+    vault_act(&mut thief, &d, Act::Ask { vault: v, amount: 50 * B, to: Some(t.clone()) });
+    wait(&d, 20 * HOUR);
+    let l = seen(&mut me, v);
+    assert_eq!((l.alarm, l.leaving.unwrap().to.as_str()), (true, t.as_str()));
+    vault_act(&mut me, &d, Act::Rescue { vault: v });
+    wait(&d, DAY);
+    assert_eq!((truth(&d, &t), truth(&d, &c) >= 150 * B), (0, true));
+
+    // Owner key stolen, only the recovery key left: one no holds for good.
+    let ((me, _), (mut cold, c), v) = two(&d);
+    let mut thief = stolen(&d, &me);
+    drop(me);
+    vault_act(&mut thief, &d, Act::Ask { vault: v, amount: 50 * B, to: Some(t.clone()) });
+    wait(&d, 20 * HOUR);
+    assert!(seen(&mut cold, v).alarm);
+    vault_act(&mut cold, &d, Act::Refuse { vault: v });
+    wait(&d, 5 * DAY);
+    assert_eq!(seen(&mut thief, v).stage, Stage::Dispute);
+    for a in [Act::Ask { vault: v, amount: B, to: Some(t.clone()) }, Act::Finish { vault: v }, Act::Fetch { vault: v }] {
+        assert!(block_on(thief.prepare_vault(&a)).is_err(), "{a:?}");
+    }
+    // He can refuse each fetch. The one he misses brings the coins.
+    vault_act(&mut cold, &d, Act::Fetch { vault: v });
+    let left = seen(&mut cold, v).leaving.unwrap().left_ms;
+    assert!(left > 29 * DAY && left <= 30 * DAY);
+    sync(&mut thief);
+    vault_act(&mut thief, &d, Act::RefuseFetch { vault: v });
+    sync(&mut cold);
+    vault_act(&mut cold, &d, Act::Fetch { vault: v });
+    wait(&d, 30 * DAY);
+    sync(&mut cold);
+    let before = truth(&d, &c);
+    vault_act(&mut cold, &d, Act::Finish { vault: v });
+    assert_eq!((truth(&d, &t), truth(&d, &c) > before + 49 * B), (0, true));
+
+    // Recovery key stolen, both at hand: a no, then both to a new address.
+    let ((mut me, _), (mut cold, _), v) = two(&d);
+    let (mut thief, (_, new)) = (stolen(&d, &cold), wallet(&d));
+    vault_act(&mut thief, &d, Act::Fetch { vault: v });
+    wait(&d, 6 * DAY);
+    assert!(seen(&mut me, v).alarm);
+    vault_act(&mut me, &d, Act::RefuseFetch { vault: v });
+    sync(&mut thief);
+    vault_act(&mut thief, &d, Act::Fetch { vault: v });
+    sync(&mut me);
+    both_sign(&mut me, &mut cold, &d, v, &new);
+    let x = seen(&mut thief, v);
+    assert_eq!((x.stage, x.alarm, x.can), (Stage::Both, false, vec![Move::Agree]), "he can do nothing more");
+    wait(&d, DAY);
+    sync(&mut me);
+    vault_act(&mut me, &d, Act::Finish { vault: v });
+    assert_eq!(truth(&d, &new), 50 * B);
+
+    // Recovery key stolen, only the owner key left: each fetch refused.
+    let ((mut me, a), (cold, _), v) = two(&d);
+    let mut thief = stolen(&d, &cold);
+    drop(cold);
+    for days in [7, 30] {
+        sync(&mut thief);
+        vault_act(&mut thief, &d, Act::Fetch { vault: v });
+        wait(&d, (days - 1) * DAY);
+        assert!(seen(&mut me, v).alarm);
+        assert!(block_on(thief.prepare_vault(&Act::Finish { vault: v })).is_err());
+        vault_act(&mut me, &d, Act::RefuseFetch { vault: v });
+    }
+    assert!(block_on(me.prepare_vault(&Act::Ask { vault: v, amount: B, to: None })).is_err(), "and the owner cannot get at them either");
+    assert_eq!(seen(&mut me, v).amount, 50 * B);
+
+    // Owner key lost, no thief.
+    let ((_, _), (mut cold, c), v) = two(&d);
+    vault_act(&mut cold, &d, Act::Fetch { vault: v });
+    wait(&d, 7 * DAY);
+    sync(&mut cold);
+    let before = truth(&d, &c);
+    vault_act(&mut cold, &d, Act::Finish { vault: v });
+    assert!(truth(&d, &c) > before + 49 * B);
+
+    // Recovery key lost, no thief.
+    let _ = a;
+    let ((mut me, a), (_, _), v) = two(&d);
+    vault_act(&mut me, &d, Act::Ask { vault: v, amount: 50 * B, to: None });
+    wait(&d, DAY);
+    sync(&mut me);
+    let before = truth(&d, &a);
+    vault_act(&mut me, &d, Act::Finish { vault: v });
+    assert!(truth(&d, &a) > before + 49 * B);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+/// The 24 words of a stolen key take its rights in the vault back, if the
+/// thief lets seven days pass.
+#[test]
+fn the_words_of_a_stolen_key_against_the_vault() {
+    let d = Dev::new(1);
+    let ((mut me, _), (cold, _), v) = two(&d);
+    let ((mut new, n), (_, safe)) = (wallet(&d), wallet(&d));
+    act(&mut new, &d, Action::Faucet { amount: 100 * B });
+    let mut thief = stolen(&d, &cold);
+    vault_act(&mut thief, &d, Act::Fetch { vault: v });
+    vault_act(&mut me, &d, Act::RefuseFetch { vault: v });
+    recover(&mut new, &d, words(&cold));
+    // The thief sees it and can stop it, as often as he looks.
+    assert!(sync(&mut thief).taken_over.is_some());
+    act(&mut thief, &d, Action::CancelRecovery {});
+    recover(&mut new, &d, words(&cold));
+    assert_eq!(new.vaults().unwrap().len(), 0, "not before its time");
+    wait(&d, 7 * DAY);
+    let x = seen(&mut new, v);
+    assert_eq!((x.is_owner, x.is_recovery, x.inherited.is_some(), x.stage), (false, true, true, Stage::Dispute));
+    sync(&mut thief);
+    assert_eq!(thief.vaults().unwrap(), []);
+    assert!(block_on(thief.prepare(call(v, "fetch", vec![]))).is_err());
+    // The contract still knows the old name; the new wallet signs for it.
+    sync(&mut me);
+    both_sign(&mut me, &mut new, &d, v, &safe);
+    // Taken over on both sides: one wallet has both keys and needs nobody.
+    recover(&mut new, &d, words(&me));
+    wait(&d, 7 * DAY);
+    let x = seen(&mut new, v);
+    assert!(x.is_owner && x.is_recovery && x.can.contains(&Move::Rescue));
+    let p = block_on(new.prepare_vault(&Act::Agree { vault: v, to: n.clone() })).unwrap();
+    assert_eq!(p.call.unwrap().with, Vec::<String>::new());
+    vault_act(&mut new, &d, Act::Agree { vault: v, to: n.clone() });
+    wait(&d, DAY);
+    sync(&mut new);
+    vault_act(&mut new, &d, Act::Finish { vault: v });
+    assert_eq!(truth(&d, &safe), 0);
+    assert!(truth(&d, &n) > 149 * B);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+#[test]
+fn one_transaction_two_devices() {
+    let d = Dev::new(1);
+    let ((mut me, a), (mut cold, c), v) = two(&d);
+    let (mut other, o) = wallet(&d);
+    act(&mut other, &d, Action::Faucet { amount: B });
+    for w in [&mut me, &mut cold] { sync(w); }
+    let p = block_on(me.prepare_vault(&Act::Agree { vault: v, to: o.clone() })).unwrap();
+    let q = p.call.clone().unwrap();
+    assert_eq!((q.with, q.signs_inside, p.total), (vec![c.clone()], true, p.fee));
+    let x = block_on(me.confirm(&p.draft)).unwrap();
+    let j = x.joint.clone().unwrap();
+    assert_eq!((x.sends, j.waits, j.payer.as_str(), Some(j.until_ms)), (0, true, a.as_str(), q.until_ms));
+    assert!(x.valid_until_ms > 0, "the signature ends in any case");
+    // Its note is kept for it, and nothing is ever sent by itself.
+    assert_eq!(me.balance().unwrap().pending, x.input_total);
+    assert_eq!(sync(&mut me).resent, 0);
+    assert!(d.0.borrow().pool.is_empty());
+    me.lock();
+    block_on(me.open(PW)).unwrap();
+
+    // What the other device sees comes from the bytes and the chain.
+    let t = me.joint_text(x.id).unwrap();
+    let y = block_on(cold.joint_view(&t)).unwrap();
+    assert_eq!((y.contract, y.call.as_str(), y.values.len(), y.values[0].name.as_str(), y.values[0].value.clone()), (Some(v), "agree", 1, "to", Some(at(&o))));
+    assert_eq!((y.vault.as_ref().unwrap().amount, y.payer.as_str(), y.fee, y.gets.len(), y.complete, y.expired, y.refused_now), (50 * B, a.as_str(), 0, 0, false, false, None));
+    assert_eq!(y.signers.iter().map(|s| (s.address.as_str(), s.signed, s.mine)).collect::<Vec<_>>(), [(a.as_str(), true, false), (c.as_str(), false, true)]);
+    assert!(block_on(cold.joint_send(&t)).is_err() && block_on(me.joint_send(&t)).is_err(), "one is missing");
+    assert!(block_on(other.joint_sign(&t)).is_err(), "a stranger");
+
+    // Over QR codes, back as text: here the first device sends.
+    let parts = joint::to_parts(&t).unwrap();
+    assert!(parts.len() > 3 && parts.iter().all(|p| bhram_wallet::request::qr(p).is_ok()), "{}", parts.len());
+    let got = joint::from_parts(&parts.iter().rev().cloned().collect::<Vec<_>>()).unwrap().text.unwrap();
+    assert_eq!(got, t);
+    let full = block_on(cold.joint_sign(&got)).unwrap();
+    assert_eq!(block_on(cold.joint_sign(&full)).unwrap(), full, "twice changes nothing");
+    let broken: String = full.to_lowercase().chars().enumerate().flat_map(|(i, c)| if i % 70 == 69 { vec!['\r', '\n', c] } else { vec![c] }).collect();
+    assert!(block_on(me.joint_view(&broken)).unwrap().complete);
+    let z = block_on(me.joint_send(&broken)).unwrap();
+    assert_eq!((z.id, z.node_said.clone(), z.joint.unwrap().waits, z.sends), (x.id, None, false, 1));
+    assert_eq!(block_on(cold.joint_send(&full)).unwrap().id, x.id, "and the second too, to the same end");
+    d.mine();
+    for w in [&mut me, &mut cold] {
+        sync(w);
+        assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }));
+    }
+    assert_eq!((truth(&d, &c), cold.balance().unwrap().pending), (100 * B, 0), "the second device paid nothing");
+    assert!(seen(&mut me, v).leaving.unwrap().asked_here && seen(&mut cold, v).leaving.unwrap().asked_here);
+}
+
+#[test]
+fn a_joint_transaction_is_bound_and_ends() {
+    let d = Dev::new(1);
+    let ((mut me, a), (mut cold, c), v) = two(&d);
+    let (_, o) = wallet(&d);
+    let waiting = |me: &mut W| { let p = block_on(me.prepare_vault(&Act::Agree { vault: v, to: o.clone() })).unwrap(); block_on(me.confirm(&p.draft)).unwrap() };
+    let x = waiting(&mut me);
+    let t = me.joint_text(x.id).unwrap();
+
+    // Any changed letter is noticed: nothing outside the signature counts.
+    let from = "BHRAM-JOINT:".len();
+    for i in (from..t.len()).step_by(t.len() / 60) {
+        let c = if &t[i..=i] == "A" { "B" } else { "A" };
+        assert!(block_on(cold.joint_sign(&format!("{}{c}{}", &t[..i], &t[i + 1..]))).is_err(), "letter {i}");
+    }
+    // Another network, with the very same keys.
+    let far = Dev::new(2);
+    let g = far.genesis_hash();
+    let mut twin = Wallet::new(Mem::default(), HttpChain::new(far.clone(), g), Bhram::new(g), far.clone());
+    block_on(twin.restore(PW, words(&cold))).unwrap();
+    assert!(matches!(block_on(twin.joint_view(&t)), Err(WalletError::WrongNetwork(_))));
+
+    // A first signer who wants the other's money, asks for more than one
+    // thing, or whose own signature is missing.
+    let tx = joint::from_text(&t).unwrap();
+    let k = bhram_wallet::bhram::keys(&words(&me), KeyRole::Wallet).unwrap();
+    let forged = |f: &dyn Fn(&mut Tx, &mut bhram_programs::Run)| {
+        let mut n = tx.clone();
+        let Payload::Module { kind, body } = &tx.payload else { panic!() };
+        let mut run = bhram_programs::Run::from_bytes(body).unwrap();
+        f(&mut n, &mut run);
+        n.payload = Payload::Module { kind: *kind, body: run.to_bytes() };
+        n.signers.clear();
+        n.sign(&k).unwrap();
+        joint::to_text(&n)
+    };
+    assert!(block_on(cold.joint_sign(&forged(&|_, _| ()))).is_ok(), "the way of forging works");
+    let theirs = d.0.borrow().ledger.notes_of(&c.parse::<Address>().unwrap().commit())[0].clone();
+    let who = c.parse::<Address>().unwrap().commit();
+    type Forge<'a> = &'a dyn Fn(&mut Tx, &mut bhram_programs::Run);
+    let bad: [Forge<'_>; 4] = [
+        &|n, _| n.inputs.push(TxIn { note: theirs.id, unlock: Unlock::Key }),
+        &|_, r| r.guarantees.push(bhram_programs::Guarantee { account: who, gives: vec![bhram_programs::Limit { asset: bhram_programs::NATIVE, units: 9 }], gets: vec![] }),
+        &|_, r| { let s = r.steps[0].clone(); r.steps.push(s); },
+        &|_, r| r.steps = vec![bhram_programs::Step::Send { asset: bhram_programs::NATIVE, units: 1, to: who }],
+    ];
+    for (i, f) in bad.iter().enumerate() { assert!(block_on(cold.joint_sign(&forged(*f))).is_err(), "forgery {i}"); }
+    let mut bare = tx.clone();
+    bare.signers.clear();
+    assert!(block_on(cold.joint_sign(&joint::to_text(&bare))).is_err());
+
+    // It can be given up like any payment.
+    let p = block_on(me.prepare(Action::Cancel { payment: x.id })).unwrap();
+    block_on(me.confirm(&p.draft)).unwrap();
+    d.mine();
+    sync(&mut me);
+    assert!(matches!(me.payment(x.id).unwrap().status, Status::Refused { by: Some(_) }));
+    let full = block_on(cold.joint_sign(&t)).unwrap();
+    assert!(block_on(cold.joint_view(&full)).unwrap().refused_now.is_some());
+
+    // After a day it is over, for the wallets and for the network.
+    let x = waiting(&mut me);
+    let t = me.joint_text(x.id).unwrap();
+    let full = block_on(cold.joint_sign(&t)).unwrap();
+    wait(&d, 24 * HOUR - 60_000);
+    sync(&mut me);
+    assert_eq!(me.payment(x.id).unwrap().status, Status::Pending);
+    d.mine_after(120_000);
+    assert!(block_on(cold.joint_sign(&t)).is_err() && block_on(cold.joint_send(&full)).is_err());
+    let r = d.0.borrow().ledger.check_tx(&joint::from_text(&full).unwrap());
+    assert!(r.is_err(), "{r:?}");
+    sync(&mut me);
+    assert_eq!((me.payment(x.id).unwrap().status, me.balance().unwrap().pending), (Status::Refused { by: None }, 0));
+    assert_eq!(me.balance().unwrap().available, truth(&d, &a));
+    assert_eq!(seen(&mut cold, v).stage, Stage::Quiet);
+}
+
+// ---- after a restore ----
+
+/// The old device signed a payment that no block has yet, and is lost.
+#[test]
+fn a_restored_wallet_waits_before_it_pays_again() {
+    let d = Dev::new(1);
+    let ((mut old, a), (_, shop)) = (wallet(&d), wallet(&d));
+    assert_eq!(old.info().unwrap().restore_wait, None, "a new wallet waits for nothing");
+    act(&mut old, &d, Action::Faucet { amount: 100 * B });
+    act(&mut old, &d, Action::PrivateIn { amount: 30 * B });
+    act(&mut old, &d, send(&shop, 7 * B));
+    act(&mut old, &d, Action::PrivateSend { to: private_address(&old), amount: 3 * B, note: None });
+    act(&mut old, &d, Action::PrivateOut { amount: 5 * B, to: Some(shop.clone()) });
+    let p = block_on(old.prepare(send(&shop, 20 * B))).unwrap();
+    d.0.borrow_mut().refuse = true;
+    let lost = block_on(old.confirm(&p.draft)).unwrap();
+    d.0.borrow_mut().refuse = false;
+
+    let g = d.genesis_hash();
+    let mut new = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    let w = block_on(new.restore(PW, words(&old))).unwrap().restore_wait.unwrap();
+    assert_eq!((w.until_ms, w.left_ms), (None, None));
+    assert_eq!(sync(&mut new).private_error, None);
+    let w = new.info().unwrap().restore_wait.unwrap();
+    assert!(w.left_ms.unwrap() <= DAY && w.left_ms.unwrap() > DAY - 60_000 && w.why.contains("in 24 hours"), "{w:?}");
+    let refused = |w: &mut W, a: Action| matches!(block_on(w.prepare(a)), Err(WalletError::RestoredWait(_)));
+    let private = private_address(&old);
+    let waits = [send(&shop, 20 * B), Action::PrivateSend { to: private.clone(), amount: B, note: None }, Action::PrivateOut { amount: B, to: Some(shop.clone()) }];
+    for a in &waits { assert!(refused(&mut new, a.clone()), "{a:?}"); }
+    // Money of its own may move.
+    assert!(block_on(new.prepare(send(&a, B))).is_ok());
+    // Closing, opening and reading everything again change nothing.
+    let until = w.until_ms;
+    new.lock();
+    block_on(new.open(PW)).unwrap();
+    block_on(new.resync()).unwrap();
+    assert_eq!(new.info().unwrap().restore_wait.unwrap().until_ms, until);
+
+    // Half an hour later the forgotten payment goes through after all.
+    wait(&d, HOUR / 2);
+    let raw = bhram_core::hash::from_hex(&lost.raw, 1 << 20).unwrap();
+    d.0.borrow_mut().pool.push(Tx::from_bytes(&raw).unwrap());
+    d.mine();
+    sync(&mut new);
+    assert!(refused(&mut new, waits[0].clone()));
+    wait(&d, DAY);
+    assert!(refused(&mut new, waits[0].clone()), "time alone is not enough, it has to look");
+    sync(&mut new);
+    assert_eq!(new.info().unwrap().restore_wait, None);
+    // Now it can pay, and is asked about the ones that look the same.
+    let p = block_on(new.prepare(send(&shop, 20 * B))).unwrap();
+    assert_eq!(p.paid_before.iter().map(|p| (p.id, p.private)).collect::<Vec<_>>(), [(lost.id, false)]);
+    let p = block_on(new.prepare(Action::PrivateOut { amount: 5 * B, to: Some(shop.clone()) })).unwrap();
+    assert_eq!((p.paid_before.len(), p.paid_before[0].private), (1, true));
+    assert_eq!(block_on(new.prepare(send(&shop, 21 * B))).unwrap().paid_before, []);
+    act(&mut new, &d, Action::PrivateSend { to: private, amount: B, note: None });
+    act(&mut new, &d, send(&shop, B));
+    assert_eq!(truth(&d, &shop), (7 + 5 + 20 + 1) * B);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+/// Saying no to a thief must not wait, and needs a few coins.
+#[test]
+fn a_restored_or_empty_recovery_wallet() {
+    let d = Dev::new(1);
+    let ((mut me, _), (cold, c)) = (wallet(&d), wallet(&d));
+    act(&mut me, &d, Action::Faucet { amount: 100 * B });
+    vault_act(&mut me, &d, Act::Rules {});
+    assert!(block_on(me.vault_recovery_poor(&c)).unwrap());
+    vault_act(&mut me, &d, Act::Start { amount: 50 * B, recovery: c.clone() });
+    let v = me.vaults().unwrap()[0].clone();
+    assert!(v.recovery_empty && v.can.contains(&Move::Feed));
+    let mut late = stolen(&d, &cold);
+    let x = seen(&mut late, v.vault);
+    assert!(x.recovery_empty && !x.can.contains(&Move::Feed));
+    vault_act(&mut me, &d, Act::Ask { vault: v.vault, amount: 50 * B, to: None });
+    sync(&mut late);
+    assert!(block_on(late.prepare_vault(&Act::Refuse { vault: v.vault })).is_err(), "nothing to pay the fee with");
+    vault_act(&mut me, &d, Act::Feed { vault: v.vault });
+    assert!(!seen(&mut me, v.vault).recovery_empty && !block_on(me.vault_recovery_poor(&c)).unwrap());
+    // Restored a moment ago, and in time.
+    assert!(late.restore_wait().unwrap().is_some());
+    vault_act(&mut late, &d, Act::Refuse { vault: v.vault });
+    vault_act(&mut late, &d, Act::Fetch { vault: v.vault });
+    assert_eq!(seen(&mut me, v.vault).stage, Stage::Recovery);
+    assert!(matches!(block_on(late.prepare(send(&v.owner, 1_000))), Err(WalletError::RestoredWait(_))));
 }

@@ -230,17 +230,31 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     assert!(w.lock(&a, bhr(20), false, DAY).is_err(), "empty seat");
     let (new, owner) = (Key::keeper(50), Key::toy(51));
     w.fund(owner.id(), 100);
-    let yes = |w: &W, seats: &[u8]| -> Vec<Approval> {
+    let yes_until = |w: &W, seats: &[u8], until_ms: u64| -> Vec<Approval> {
         let mut d = Disk::default();
         seats
             .iter()
             .map(|i| {
                 keeper(&w.keepers[*i as usize], w.island, *i, &mut d)
-                    .approve(&old, 0, &new.id(), &owner.id())
+                    .approve(&old, 0, &new.id(), &owner.id(), until_ms)
                     .unwrap()
             })
             .collect()
     };
+    let yes = |w: &W, seats: &[u8]| yes_until(w, seats, w.host.time_ms() + DAY);
+    let all = [1, 2, 3, 4, 5];
+    // Signed for ever, too long, or used too late.
+    for end in [u64::MAX, w.host.time_ms() + 8 * DAY] {
+        assert!(w.join(0, &new, &owner, yes_until(&w, &all, end)).is_err());
+    }
+    let mut stretched = yes_until(&w, &all, w.host.time_ms() + MIN);
+    let stale = stretched.clone();
+    w.wait(2 * MIN);
+    assert!(w.join(0, &new, &owner, stale).is_err());
+    for a in &mut stretched {
+        a.until_ms += DAY;
+    }
+    assert!(w.join(0, &new, &owner, stretched).is_err(), "the end is signed too");
     let four = yes(&w, &[1, 2, 3, 4]);
     assert!(w.join(0, &new, &owner, four).is_err());
     let twice = yes(&w, &[1, 2, 3, 4, 4]);
@@ -271,7 +285,7 @@ fn a_keeper_is_replaced_and_old_notes_keep_their_seven() {
     let collect = Call::Collect { keeper: k0 };
     let earned = w.balance(&o0);
     let _ = w.run(&[o0], &collect);
-    w.wait(17 * DAY - MIN);
+    w.wait(17 * DAY - 3 * MIN);
     assert!(w.run(&[o0], &collect).is_err());
     w.wait(MIN);
     w.run(&[o0], &collect).unwrap();

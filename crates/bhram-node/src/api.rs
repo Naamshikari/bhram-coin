@@ -554,6 +554,23 @@ impl Api for NodeApi {
         Ok(OfflineFlags { flags, next })
     }
 
+    fn contracts_of(&self, address_: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<Contracts> {
+        let prefix = modules::party_prefix(&address(address_)?.commit().0);
+        let l = self.0.ledger();
+        let open = l.module_store(ModuleId::Programs).ok_or(ApiError::NotFound("contracts"))?;
+        let rows = self.0.store
+            .index_after(&prefix, after.as_ref().map(|a| a.as_slice()), limit)
+            .map_err(broken)?;
+        let ids = rows
+            .iter()
+            .map(|(k, _)| k.as_slice().try_into().map(Hash32).map_err(|_| broken("a damaged contract in the index")))
+            .collect::<ApiResult<Vec<Hash32>>>()?;
+        Ok(Contracts {
+            next: ids.last().filter(|_| ids.len() == limit).map(Hash32::to_string),
+            contracts: ids.iter().filter(|i| open.contains(i)).map(Hash32::to_string).collect(),
+        })
+    }
+
     fn asset_notes(&self, address_: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
         let owner = address(address_)?.commit();
         let l = self.0.ledger();

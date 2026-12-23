@@ -286,8 +286,8 @@ fn a_public_deposit_is_worth_what_was_paid() {
         SpendingKey::from_mnemonic(&words(2), "", 0),
     );
     let mut store = MemoryStore::default();
-    let mut w = PoolWallet::new(mine.viewing_key().clone());
-    let mut o = PoolWallet::new(other.viewing_key().clone());
+    let mut w = PoolWallet::for_new_keys(mine.viewing_key().clone());
+    let mut o = PoolWallet::for_new_keys(other.viewing_key().clone());
     let owner = mine.address().owner;
     assert!(deposit_public(&mut store, &owner, Amount::ZERO, &[1; 24]).is_err());
     let mut paid = 0;
@@ -307,7 +307,7 @@ fn a_public_deposit_is_worth_what_was_paid() {
         let mut lie = c.clone();
         lie.sealed[0].0[32] ^= 1;
         assert!(lie.as_public().is_none());
-        let mut fooled = PoolWallet::new(mine.viewing_key().clone());
+        let mut fooled = PoolWallet::for_new_keys(mine.viewing_key().clone());
         fooled.apply_compact(&lie);
         assert_eq!(fooled.balance().unwrap().micro(), 0);
     }

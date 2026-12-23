@@ -1,5 +1,7 @@
 //! Records in the module's table, and how to find them.
 
+use bhram_vm::{Package, Value};
+use std::collections::BTreeSet;
 use crate::body::{get, put, record};
 use bhram_core::encoding::{put_bytes, put_list};
 use bhram_core::hash::tagged_hash;
@@ -215,6 +217,27 @@ pub fn info(store: &Store, hash: &Hash32) -> Option<Info> {
 }
 pub fn contract(store: &Store, id: &Hash32) -> Option<Contract> {
     store.read(id).ok().flatten()
+}
+/// The keys in a contract's terms: its parties, who may know nothing of it
+/// yet.
+pub fn parties(store: &Store, id: &Hash32) -> Vec<OwnerCommit> {
+    fn keys(v: &Value, out: &mut BTreeSet<OwnerCommit>) {
+        match v {
+            Value::Key(k) => {
+                out.insert(OwnerCommit(*k));
+            }
+            Value::Struct(l) | Value::List(l) => l.iter().for_each(|v| keys(v, out)),
+            _ => {}
+        }
+    }
+    let terms = || {
+        let c = contract(store, id)?;
+        let p = Package::from_bytes(&package(store, &c.package)?).ok()?;
+        p.decode_values(&p.terms, &c.terms).ok()
+    };
+    let mut out = BTreeSet::new();
+    terms().iter().flatten().for_each(|v| keys(v, &mut out));
+    out.into_iter().collect()
 }
 pub fn asset(store: &Store, id: &Hash32) -> Option<AssetRecord> {
     store.read(&asset_key(id)).ok().flatten()

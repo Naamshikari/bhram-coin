@@ -5,7 +5,7 @@ use bhram_island::module::Islands;
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
-use bhram_programs::Programs;
+use bhram_programs::{Programs, Run, Step};
 use bhram_private::state::{meta_key, stopped, Meta, Stop};
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
@@ -63,9 +63,17 @@ pub fn lot_prefix(owner: &[u8; 32]) -> Vec<u8> {
 /// Followed by the ledger's record key; the value is who is flagged.
 pub const FLAG_PREFIX: &[u8] = b"offline/flag/";
 
+/// Contracts by a key in their terms; the contract's id follows.
+pub fn party_prefix(who: &[u8; 32]) -> Vec<u8> {
+    [b"programs/party/", who.as_slice()].concat()
+}
+
 fn record_of(l: &Ledger, id: ModuleId, key: &Hash32) -> Option<Vec<u8>> {
     l.prove_module(id, key).map(|p| p.value)
 }
+
+/// Keys and values for the store's index.
+pub type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// What the modules' transactions in this block did, for the lists
 /// above. `after` is the state after it.
@@ -73,8 +81,8 @@ pub fn index(
     store: &Store,
     block: &Block,
     after: &Ledger,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+) -> Result<Entries, StoreError> {
+    let mut out: Entries = Vec::new();
     let mut feed = Feed::open(store)?;
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
@@ -95,6 +103,17 @@ pub fn index(
         if offline::KINDS.contains(kind) {
             if let Ok(call) = Call::parse(*kind, body) {
                 offline_facts(store, &call, after, &mut out)?;
+            }
+        }
+        if *kind == bhram_programs::RUN {
+            if let (Ok(run), Some(all)) = (Run::from_bytes(body), after.module_store(ModuleId::Programs)) {
+                for (i, step) in (0u32..).zip(&run.steps) {
+                    let Step::Create { .. } = step else { continue };
+                    let id = bhram_programs::instance_id(&tx.hash().0, i);
+                    for who in bhram_programs::parties(all, &id) {
+                        out.push(([party_prefix(&who.0).as_slice(), &id.0].concat(), vec![]));
+                    }
+                }
             }
         }
     }
@@ -143,7 +162,7 @@ fn offline_facts(
     store: &Store,
     call: &Call,
     after: &Ledger,
-    out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    out: &mut Entries,
 ) -> Result<(), StoreError> {
     let get = |key: Hash32| record_of(after, ModuleId::Offline, &key);
     match call {

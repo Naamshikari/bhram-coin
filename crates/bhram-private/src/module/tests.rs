@@ -26,7 +26,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
-        valid_until: 0,
+        valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
     };
     let deposit = |c: &Chain, value: u64, random: u8| {
         let note = c.ledger.notes_of(&public.commit())[0].clone();
@@ -52,7 +52,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
 
     let first = deposit(&c, 60_000_000, 1);
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&first));
-    let mut wallet = PoolWallet::new(alice.viewing_key().clone());
+    let mut wallet = PoolWallet::for_new_keys(alice.viewing_key().clone());
     wallet.apply(&crate::body::parse(&first).unwrap().0);
     let notes: Vec<_> = wallet
         .choose(amt(1_010_000), &Default::default())

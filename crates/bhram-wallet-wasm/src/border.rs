@@ -228,6 +228,40 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn shared_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.shared_send(&text).await)?) }
 
+    // ---- signed by several wallets ----
+    // Prepare and confirm a call with `with` (or a vault's `agree`); that
+    // sends nothing. Then:
+    /// Text for the other wallet.
+    pub fn joint_text(&self, payment: &str) -> Result<String, JsValue> { let i = id(payment).map_err(fail)?; self.now(|w| w.joint_text(i)) }
+    /// SHOW ALL OF IT before `joint_sign`.
+    #[wasm_bindgen(unchecked_return_type = "JointView")]
+    pub async fn joint_view(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.joint_view(&text).await)?) }
+    /// The text with this wallet's signature. Sends nothing.
+    pub async fn joint_sign(&self, text: String) -> Result<String, JsValue> { run!(self, |w| w.joint_sign(&text).await) }
+    /// Once `complete`, on either device.
+    #[wasm_bindgen(unchecked_return_type = "Payment")]
+    pub async fn joint_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.joint_send(&text).await)?) }
+    /// Too long for one QR code: give each piece to `qr`, show them in turn.
+    pub fn to_parts(&self, text: &str) -> Result<Vec<String>, JsValue> { bhram_wallet::joint::to_parts(text).map_err(fail) }
+    /// Every piece read so far, in any order. `text` is set at the end.
+    #[wasm_bindgen(unchecked_return_type = "Parts")]
+    pub fn from_parts(&self, parts: Vec<String>) -> Result<JsValue, JsValue> { out(&bhram_wallet::joint::from_parts(&parts).map_err(fail)?) }
+
+    // ---- vaults ----
+    /// As of the last `sync`, alarms first. As owner and as recovery wallet.
+    #[wasm_bindgen(unchecked_return_type = "VaultView[]")]
+    pub fn vaults(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.vaults())?) }
+    /// Whether the vault's code is on this network; if not, `{ act: "rules" }`.
+    pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
+    /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
+    pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
+    /// Then `confirm`, as for any payment.
+    #[wasm_bindgen(unchecked_return_type = "Preview")]
+    pub async fn prepare_vault(&self, #[wasm_bindgen(unchecked_param_type = "VaultAct")] act: JsValue) -> Result<JsValue, JsValue> {
+        let a: bhram_wallet::savings::Act = read(&act).map_err(fail)?;
+        out(&run!(self, |w| w.prepare_vault(&a).await)?)
+    }
+
     // ---- contracts ----
     #[wasm_bindgen(unchecked_return_type = "ContractView")]
     pub async fn contract(&self, contract: String) -> Result<JsValue, JsValue> {

@@ -31,7 +31,7 @@ pub const ROOT_WINDOW: u32 = 4096;
 /// The pool's rules, both verifiers included. Raise it with every change
 /// of behaviour. A stop holds for the version that caused it: the corrected
 /// program has a higher one, and its pool runs again.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;

@@ -38,6 +38,10 @@ struct Saved {
     sets: BTreeMap<u64, String>,
 }
 
+/// `sets` are verdicts kept between starts: "this set decides from this
+/// height on". They hold for one network; a file of another network gives
+/// sets whose signatures do not count here, because every vote names the
+/// genesis hash that is checked against `genesis`.
 pub struct Light { genesis: GenesisHash, sets: BTreeMap<u64, ValidatorSet> }
 
 fn bad(why: &str) -> WalletError { WalletError::BadNode(why.into()) }
@@ -121,6 +125,11 @@ impl Light {
         // Signatures cover the header; this ties the transactions to it.
         b.check_shape().map_err(|_| bad("a block whose contents do not match its header"))?;
         Ok((b, c))
+    }
+
+    /// What the node says about a block's time. Proven by nobody.
+    pub async fn time_of(&self, src: &impl Blocks, height: u64) -> Result<u64> {
+        Ok(self.fetch(src, height).await?.0.header.time_ms)
     }
 
     /// The block at `height`, proven final.
