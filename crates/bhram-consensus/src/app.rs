@@ -43,6 +43,26 @@ pub trait Signer {
     fn reveal(&mut self, chain: &LeaderChain, height: u64) -> Option<Hash32>;
 }
 
+/// May the result of an earlier run be used for this block, whose hash is
+/// the same? The result depends on the state it ran on and on everything
+/// in the block. The state is always the present tip: an [`App`] forgets
+/// all results when it moves on. The hash is that of the header, which
+/// names the contents by hash, signatures and proofs included, but the
+/// bytes at hand may be others. So they are compared with the header
+/// again; without this a forged body would borrow a good block's verdict.
+pub fn same_as_run(block: &Block, parent: Parent<'_>) -> bool {
+    let signed = match parent {
+        Parent::Proven => true,
+        Parent::Signed(None) => block.parent_commit.is_none(),
+        Parent::Signed(Some(s)) => block.check_parent_sigs(s).is_ok(),
+    };
+    signed && block.check_shape().is_ok() && crate::wire::complete(block).is_ok()
+}
+
+/// A validator's own notice stays valid for one to two times as long. The
+/// node makes a new one while it is still due.
+const NOTICE_LIFE_MS: u64 = 60 * 60 * 1_000;
+
 type Chains = BTreeMap<(u32, u64), Arc<ChainSecret>>;
 
 /// Keys in memory. Clones share the leader chains they have made.
@@ -96,7 +116,11 @@ impl KeySigner {
     }
     fn free_tx(&self, ledger: &Ledger, payload: Payload) -> Option<Tx> {
         let genesis = ledger.genesis_hash();
-        let mut tx = Tx::new(genesis, payload, vec![], vec![], Amount::ZERO, 0);
+        // In steps, so that asking again soon gives the same transaction
+        // and not another one beside it in every waiting room.
+        let step = ledger.time_ms().div_euclid(NOTICE_LIFE_MS);
+        let until = step.saturating_add(2).saturating_mul(NOTICE_LIFE_MS);
+        let mut tx = Tx::new(genesis, payload, vec![], vec![], Amount::ZERO, until);
         tx.sign(&self.key).ok()?;
         ledger.check_tx(&tx).ok()?;
         Some(tx)
@@ -155,9 +179,15 @@ pub trait App {
     /// Is this a valid next block? Runs it completely.
     fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool;
     /// Store block and commit durably, as one write, then move to the
-    /// state after it. An error means the node must stop.
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String>;
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)>;
+    /// state after it. An error means the node must stop. No commit: it
+    /// came from a peer that had dropped it, and a later one is proof.
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String>;
+    /// Commits of old blocks may be gone, but never for good stretches:
+    /// from any height the next one that is left must come within
+    /// [`crate::wire::MAX_SYNC_BLOCKS`] blocks and half of
+    /// `MAX_BLOCK_BYTES`, and the last commit of every validator set
+    /// stays. Otherwise peers cannot sync from here.
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
     fn evidence(&mut self, a: Vote, b: Vote);
 }
 
@@ -166,8 +196,8 @@ pub trait App {
 /// these and the genesis file.
 pub trait BlockStore {
     fn height(&self) -> u64;
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Commit)>;
-    fn save(&mut self, block: &Block, commit: &Commit) -> Result<(), String>;
+    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
+    fn save(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String>;
 }
 
 /// Waiting transactions.
@@ -252,7 +282,12 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
     ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => Some(self.store.load(h).ok_or("the last commit is missing")?.1),
+            h => match self.store.load(h).ok_or("the last block is missing")?.1 {
+                Some(c) => Some(c),
+                // Stopped in the middle of a run. The next block from
+                // the others brings the commit; until then it cannot lead.
+                None => return Ok(None),
+            },
         };
         let (kept, sigs) = last.map(|c| c.split()).unzip();
         let outside = self
@@ -279,7 +314,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
     fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
-            return true;
+            return same_as_run(block, parent);
         }
         match self.ledger.after_block(block, parent) {
             Ok(next) => {
@@ -294,8 +329,9 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
             Err(_) => false,
         }
     }
-    fn commit(&mut self, block: &Block, commit: &Commit) -> Result<(), String> {
-        let (next, receipt) = match self.ready.remove(&block.hash()) {
+    fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
+        let known = self.ready.remove(&block.hash());
+        let (next, receipt) = match known.filter(|_| same_as_run(block, Parent::Proven)) {
             Some(r) => r,
             None => self
                 .ledger
@@ -308,7 +344,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
         self.txs.on_final(block, &receipt, &self.ledger);
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         self.store.load(height)
     }
     fn evidence(&mut self, a: Vote, b: Vote) {
@@ -332,19 +368,19 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
 
 /// Blocks in memory, for tests and the simulator.
 #[derive(Default, Clone)]
-pub struct MemStore(pub Vec<(Arc<Block>, Commit)>);
+pub struct MemStore(pub Vec<(Arc<Block>, Option<Commit>)>);
 impl BlockStore for MemStore {
     fn height(&self) -> u64 {
         self.0.len() as u64
     }
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Commit)> {
+    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
         self.0.get(height.checked_sub(1)? as usize).cloned()
     }
-    fn save(&mut self, b: &Block, c: &Commit) -> Result<(), String> {
+    fn save(&mut self, b: &Block, c: Option<&Commit>) -> Result<(), String> {
         if b.header.height != self.height() + 1 {
             return Err("not the next block".into());
         }
-        self.0.push((Arc::new(b.clone()), c.clone()));
+        self.0.push((Arc::new(b.clone()), c.cloned()));
         Ok(())
     }
 }

@@ -60,16 +60,50 @@ fn spending_someone_elses_note_or_unbalanced_is_refused() {
 }
 
 #[test]
-fn a_payment_past_its_last_block_is_refused() {
+fn a_payment_past_its_end_is_refused() {
     let mut c = Chain::new(1, EPOCH);
     let (a, b) = (key(3, 0), key(3, 1));
     c.fund(&a, 1);
     let mut tx = c.pay(&a, &b, 5);
-    tx.valid_until = c.ledger.height() + 1;
+    tx.valid_until_ms = c.ledger.time_ms() + MIN_BLOCK_MS;
     tx.sign(&a).unwrap();
     c.ledger.check_tx(&tx).unwrap();
     c.beat();
     assert_eq!(c.why(&tx), Error::Expired);
+}
+
+/// Drift lost $285 million in 2026 to approvals signed long before.
+#[test]
+fn nothing_signed_is_good_for_ever() {
+    let mut c = Chain::new(1, EPOCH);
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 1);
+    let stake = Payload::Stake {
+        owner: a.commit(),
+        amount: amt(MICRO_PER_BHRAM),
+    };
+    // Two signers have no more time than one.
+    let (owner, validator) = (key(3, 5), key(1, 9));
+    c.fund(&owner, 11);
+    let now = c.ledger.time_ms();
+    let last = now + bhram_core::params::MAX_TX_LIFE_MS;
+    for (tx, by) in [
+        (c.pay(&a, &b, 5), vec![&a]),
+        (c.act(&a, stake, &[], &[]), vec![&a]),
+        (c.faucet(&b, amt(5)), vec![&b]),
+        (c.bond(&owner, &validator, bhram(1_000)), vec![&owner, &validator]),
+    ] {
+        // 1,440: a height, as the first version of this field had it.
+        for (until, good) in [(0, false), (1_440, false), (now - 1, false), (last + 1, false), (u64::MAX, false), (last, true)] {
+            let mut tx = tx.clone();
+            tx.valid_until_ms = until;
+            tx.signers.clear();
+            for k in &by {
+                tx.sign(k).unwrap();
+            }
+            assert_eq!(c.ledger.check_tx(&tx).is_ok(), good, "{:?} {until}", tx.kind());
+        }
+    }
 }
 
 #[test]
@@ -1010,17 +1044,27 @@ fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
     for day in 0..20 * 365 {
         // Only the last block is needed to build the next one.
         c.blocks.drain(..c.blocks.len() - 1);
-        let r = c.block(DAY, &[]);
+        // From ten million minted on a bond must be 10,000. They have
+        // earned it long before.
+        let more: Vec<Tx> = if day == 100 {
+            (0..7)
+                .map(|i| c.bond(&key(4, i), &key(5, i), bhram(9_000)))
+                .collect()
+        } else {
+            vec![]
+        };
+        let r = c.block(DAY, &more);
         let e = r.epoch.expect("every block opens an epoch");
         // The carried remainder is worth less than one micro-unit.
         let exact = emission::epoch_pool(issued, DAY, 0).unwrap().0;
         assert!(e.pool == exact || e.pool == exact + 1, "day {day}");
         // Nobody did duty: a fifth stays unissued.
-        assert_eq!(e.issued, e.pool - e.pool / 5);
+        assert_eq!(e.issued, e.pool - e.pool / 5, "day {day}");
         issued += e.issued;
         assert_eq!(c.ledger.supply().issued, issued);
         assert!(issued <= SUPPLY_CAP_MICRO);
     }
+    assert_eq!(c.ledger.min_bond(), 10_000 * MICRO_PER_BHRAM);
     println!(
         "issued after 20 years: {} of {} BHRAM",
         issued / MICRO_PER_BHRAM,

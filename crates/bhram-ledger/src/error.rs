@@ -40,6 +40,8 @@ pub enum Error {
     /// See `bhram_core::LeaderChain`.
     LeaderChain(&'static str),
     Recovery(&'static str),
+    /// The emergency lock, see docs/KEYS.md.
+    Emergency(&'static str),
     /// This kind belongs on the main network.
     NotInAZone,
     Block(&'static str),
@@ -82,7 +84,7 @@ impl fmt::Display for Error {
             Error::UnknownNote(_) => f.write_str("a note does not exist or was already spent"),
             Error::NotOwner => f.write_str("the owner did not sign"),
             Error::Unbalanced => f.write_str("the money in does not equal the money out"),
-            Error::Expired => f.write_str("too late: the last allowed block has passed"),
+            Error::Expired => f.write_str("too late: the time to take it has passed"),
             Error::Spend(e) => write!(f, "{e}"),
             Error::UnknownValidator => f.write_str("unknown validator"),
             Error::UnknownRecord => f.write_str("no such stake or release"),
@@ -99,6 +101,7 @@ impl fmt::Display for Error {
             Error::Duty(w) => write!(f, "duty answer refused: {w}"),
             Error::LeaderChain(w) => write!(f, "leader chain refused: {w}"),
             Error::Recovery(w) => write!(f, "recovery refused: {w}"),
+            Error::Emergency(w) => write!(f, "emergency lock: {w}"),
             Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),

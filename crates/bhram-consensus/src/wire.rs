@@ -6,7 +6,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::params::{MAX_BLOCK_BYTES, MAX_VALIDATORS};
 use bhram_core::{
     Block, BlockHash, Commit, CommitSigs, CoreError, Decode, Encode, GenesisHash, HybridSig,
-    OwnerCommit, Reader, Vote,
+    ModuleProof, OwnerCommit, Reader, Vote,
 };
 use std::sync::Arc;
 
@@ -32,10 +32,11 @@ pub enum Msg {
     Status {
         height: u64,
     },
-    /// Final blocks with their commits, in order.
+    /// Final blocks in order. One whose commit was dropped is proved by
+    /// the next that has one; the last always has.
     Blocks {
         tip: u64,
-        blocks: Vec<(Arc<Block>, Commit)>,
+        blocks: Vec<(Arc<Block>, Option<Commit>)>,
     },
     /// A validator that just started asks what others know of it.
     Probe {
@@ -90,6 +91,19 @@ impl Trace {
     }
 }
 
+/// A block without its raw module proofs keeps its hash but cannot be
+/// checked. Taken from a peer, a good block would look like a bad one, and
+/// a final one like the end of this node. So it is refused at the door.
+pub(crate) fn complete(b: &Block) -> Result<()> {
+    if b.txs
+        .iter()
+        .any(|t| matches!(t.proof, ModuleProof::Pruned(_)))
+    {
+        return Err(CoreError::Rule("a block without its module proofs"));
+    }
+    Ok(())
+}
+
 /// A proposed block with the signatures that finalised its parent. They
 /// are not part of the block and can be thrown away once it is final.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +137,7 @@ impl Decode for Sealed {
             block: Decode::decode(r)?,
             sigs: r.option()?,
         };
+        complete(&s.block)?;
         if s.fits() {
             Ok(s)
         } else {
@@ -169,18 +184,20 @@ impl ProbeReply {
     }
 }
 
-struct Final(Arc<Block>, Commit);
+struct Final(Arc<Block>, Option<Commit>);
 impl Encode for Final {
     fn encode(&self, o: &mut Vec<u8>) {
         self.0.encode(o);
-        self.1.encode(o);
+        put_option(o, &self.1);
     }
 }
 impl Decode for Final {
-    const MAX_BYTES: usize = MAX_BLOCK_BYTES + Commit::MAX_BYTES;
+    const MAX_BYTES: usize = MAX_BLOCK_BYTES + 1 + Commit::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let (b, c) = (Block::decode(r)?, Commit::decode(r)?);
-        if c.block != b.hash() || c.height != b.header.height {
+        let (b, c) = (Block::decode(r)?, r.option::<Commit>()?);
+        complete(&b)?;
+        let fits = |c: &Commit| c.block == b.hash() && c.height == b.header.height;
+        if !c.as_ref().is_none_or(fits) {
             return Err(CoreError::Rule("commit is for another block"));
         }
         Ok(Self(Arc::new(b), c))

@@ -33,28 +33,6 @@ pub const ROOT_WINDOW: u32 = 4096;
 /// program has a higher one, and its pool runs again.
 pub const VERSION: u16 = 3;
 
-/// The longest a shield, payment or unshield may stay valid: its
-/// `valid_until` must be set and at most this many blocks above the block
-/// that takes it. Blocks come every 1.5 s when busy and every minute when
-/// idle, so this is between 36 minutes and a day: long enough for a slow
-/// path over Tor or Nym, short enough that a wallet restored from its
-/// words can wait out any payment it may have sent before (PRIVATE-POOL.md,
-/// "Restored wallets").
-pub const MAX_VALIDITY: u64 = 1_440;
-
-/// A pool transaction must expire, and not too far ahead. Without this a
-/// sent payment the wallet forgot could still be mined at any later time,
-/// and a wallet restored from its words could not avoid paying twice.
-pub fn check_expiry(height: u64, tx: &Tx) -> Result<(), PoolError> {
-    if tx.valid_until == 0 {
-        return Err(PoolError::Rule("a pool transaction must have valid_until"));
-    }
-    if tx.valid_until > height.saturating_add(MAX_VALIDITY) {
-        return Err(PoolError::Rule("valid_until is more than 1,440 blocks ahead"));
-    }
-    Ok(())
-}
-
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
     fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<(), PoolError>;

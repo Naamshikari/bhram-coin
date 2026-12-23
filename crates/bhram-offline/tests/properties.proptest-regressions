@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3539e2b3b33d46d1cb5cd7cc55471829b5142ed3cd78cec1205227418118ac3c # shrinks to acts = [Give { from: 0, to: 1, cheat: false }, Give { from: 2072944063092387179, to: 2, cheat: false }], many = false

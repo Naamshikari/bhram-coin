@@ -66,7 +66,7 @@ fn every_signed_field_is_covered() {
         |t| t.inputs[0].note = NoteId([9; 32]),
         |t| t.inputs[0].unlock = Unlock::Refund,
         |t| t.fee = amt(MIN_FEE_MICRO + 1),
-        |t| t.valid_until = 10,
+        |t| t.valid_until_ms = 10,
         |t| {
             t.payload = Payload::Unstake {
                 id: Hash32([1; 32]),
@@ -321,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(64..=255u8) {
+    for k in (17..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -344,7 +344,7 @@ fn every_module_kind_decodes_and_needs_nothing_here() {
         assert_eq!(Tx::from_bytes(&tx.to_bytes()).unwrap(), tx);
     }
     // Built by hand with another kind's number, it goes nowhere.
-    for kind in [0, 5, 31, 64, 255] {
+    for kind in [0, 5, 31, 96, 255] {
         assert_eq!(
             module(kind, vec![]).check(&NET),
             Err(CoreError::UnknownTxKind(kind))
@@ -801,7 +801,7 @@ fn evidence_has_one_form() {
         |t| t.inputs.push(input(1)),
         |t| t.outputs.push(pay(OwnerCommit([1; 32]), 1)),
         |t| t.fee = amt(MIN_FEE_MICRO),
-        |t| t.valid_until = 1,
+        |t| t.valid_until_ms = 1,
         |t| t.sign(&key(3)).unwrap(),
     ];
     for edit in edits {
