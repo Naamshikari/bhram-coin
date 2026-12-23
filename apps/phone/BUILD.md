@@ -3,9 +3,11 @@
 Both are built on GitHub's machines. Nothing has to be installed on the owner's PC or Mac for that.
 
 ## On GitHub
-1. The branch must be on GitHub, with `.github/workflows/phone.yml` also on the default branch: only then does the button appear.
-2. Open the repository, Actions, "Phone apps", "Run workflow". Choose the branch. For a first try leave "Android on an emulator" off.
-   The same from a terminal: `gh workflow run phone.yml --ref phones2 -f android=true -f emulator=false -f iphone=true`, then `gh run watch`.
+1. Push the state to build to one of three branches. Nothing else starts it:
+   - `git push origin phones2:build-android` builds the Android app
+   - `git push origin phones2:build-iphone` builds the iPhone app, unsigned
+   - `git push origin phones2:build-phones` does both and also tries Android on an emulator
+2. Watch it under Actions, "Phone apps", or with `gh run watch`. Once the workflow is on the default branch it can also be started there by hand.
 3. When a run is green, take the files from the bottom of its page, or with `gh run download`:
 
 | Package | Holds |

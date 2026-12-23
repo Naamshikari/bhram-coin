@@ -132,6 +132,6 @@ class LogicTest {
         taker.stop(); giver.stop()
 
         b.node.address = url; b.model.quiet = false
-        b.until("settles by itself") { it.offline!!.notes.single().state == PaymentState.SETTLING }
+        b.until("settles by itself") { it.offline!!.notes.singleOrNull()?.state == PaymentState.SETTLING }
     }
 }

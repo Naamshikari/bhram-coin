@@ -1,7 +1,11 @@
 # Builds and tests the phone apps. Never on an ordinary push: the iPhone part
 # needs a Mac runner, which uses up included minutes ten times as fast.
 #
-# Start it by hand (Actions, Phone apps, Run workflow) or with a version tag.
+# It starts only when one of these branches is pushed, or by hand (Actions,
+# Phone apps, Run workflow):
+#   build-android   the Android app
+#   build-iphone    the iPhone app, unsigned
+#   build-phones    both, and Android also on an emulator
 #
 # What it proves: the Rust core works from Kotlin and Swift, both apps compile,
 # the app logic pays and hands over a note on the real ledger, and the storage
@@ -11,7 +15,7 @@ name: Phone apps
 
 on:
   push:
-    tags: ["v*"]
+    branches: [build-android, build-iphone, build-phones]
   workflow_dispatch:
     inputs:
       android: { description: Android, type: boolean, default: true }
@@ -27,12 +31,14 @@ concurrency:
 
 env:
   RUST: "1.97.0"
+  # Stronger than rust-toolchain.toml, which only says "stable".
+  RUSTUP_TOOLCHAIN: "1.97.0"
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
 
 jobs:
   android:
-    if: github.event_name == 'push' || inputs.android
+    if: github.ref_name == 'build-android' || github.ref_name == 'build-phones' || inputs.android
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -69,7 +75,7 @@ jobs:
           ./build-core.sh
           ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
       - name: On an emulator
-        if: github.event_name == 'push' || inputs.emulator
+        if: github.ref_name == 'build-phones' || inputs.emulator
         working-directory: apps/phone/android
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -93,7 +99,7 @@ jobs:
           if-no-files-found: warn
 
   iphone:
-    if: github.event_name == 'push' || inputs.iphone
+    if: github.ref_name == 'build-iphone' || github.ref_name == 'build-phones' || inputs.iphone
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -126,6 +132,7 @@ jobs:
           TEST_RUNNER_BHRAM_DEVNET_URL="$BHRAM_DEVNET_URL" TEST_RUNNER_BHRAM_GENESIS="$BHRAM_GENESIS" \
             xcodebuild test -project BHRAM.xcodeproj -scheme BHRAM -destination "id=$id" -derivedDataPath DerivedData -resultBundlePath Tests.xcresult
       - name: For a real iPhone, unsigned
+        if: ${{ !cancelled() }}
         working-directory: apps/phone/ios
         run: |
           # Without a network of its own the app is a test build.

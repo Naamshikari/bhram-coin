@@ -5,10 +5,11 @@ One wallet in Rust (`crates/bhram-wallet`), one library around it for both phone
 ## What has run, and where
 | Part | Has run | Has never run |
 |---|---|---|
-| `core/`: wallet, private money, offline hand-over, codes, overview | see "Tests" | on a phone |
-| Kotlin app logic (`android/logic`) | see "Tests" | on a phone |
-| Android app: screens, Keystore, carriers | nothing: it has not been compiled by Android's tools | everything |
-| iPhone app: screens, enclave, carriers | nothing: it has not been compiled by Apple's tools | everything |
+| `core/`: wallet, private money, offline hand-over, codes, vaults, contracts, drawings | on 23 Dec: 25 unit tests, 9 through Python, the last one on the real ledger | on a phone |
+| Kotlin app logic (`android/logic`) | on 23 Dec: 3 tests, one on the real ledger, two phones by a bad radio | on a phone |
+| Android app: screens | type-checked against the core and stand-ins for Compose; not compiled by Android's tools | everything |
+| Android app: Keystore, carriers | nothing: only its grammar was checked | everything |
+| iPhone app: screens, enclave, carriers | nothing: only its grammar and the names it calls in the core were checked | everything |
 | NFC, Bluetooth, Wi-Fi, camera, distance, chip evidence | nothing | everything, on any device |
 
 Google's and Apple's tools cannot be installed where this was written. The steps are in BUILD.md. `.github/workflows/phone.yml` builds and tests both; it starts by hand or with a version tag. Nobody should be told that the apps work before that workflow is green and two real phones have paid each other.
@@ -66,6 +67,7 @@ Once a note is offered, the receiver's phone puts a 48-byte question where every
 ## Known gaps
 - A second phone with the same note is found only over Bluetooth, only while its wallet is open, and only if its app is unchanged. A finding is a warning; silence proves nothing. The carrying over Bluetooth has never run.
 - No notification when a payment becomes final; the app has to be open.
+- The page before signing prints only the wallet's own lines. The number of the network and "official or not" (desktop) are not on the phones yet.
 - Zones: the page explains them; no wallet or node call exists yet on any platform.
 - Island payments (seven keepers) are not on the phone's Offline page. The storage for them is there.
 - A phone can stake, but earns nothing without a node of the same wallet on a computer.
