@@ -6,7 +6,7 @@ use crate::plan::Trick;
 use crate::rng::Rng;
 use crate::sched::Cx;
 use crate::world::{bond_key, payment, vote_key, Load, Msg, Paid, Setup, CHECK_VOTE, SIGN, T0};
-use bhram_core::{Encode, OwnerCommit};
+use bhram_core::{Decode, Encode, Hash32, OwnerCommit};
 use bhram_vote::counter::{AddError, Counter};
 use bhram_vote::list::NewKey;
 use bhram_vote::member::{Ballot, Disk, Echo, LogEntry, Member};
@@ -14,7 +14,7 @@ use bhram_vote::records::Records;
 use bhram_vote::sim::{unsigned, verify_unsigned};
 use bhram_vote::streams::StreamError;
 use bhram_vote::types::PaymentId;
-use bhram_vote::vote::{TrueVote, VoteMsg};
+use bhram_vote::vote::{Packet, TrueVote, VoteMsg, MAX_STREAM};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -30,6 +30,8 @@ const CRASH: u64 = 9;
 const START: u64 = 10;
 const FAKE: u64 = 11;
 
+/// A new member looks so long where the others are before he votes.
+const LOOKS: Us = 3 * SEC;
 /// How long a restart takes.
 const DOWN: Us = 2 * SEC;
 
@@ -46,7 +48,7 @@ pub enum Habit {
     Silent,
     /// Keeps two books: one that saw the first of two rivals, one that
     /// saw the second, and shows each payee the book he likes. As a
-    /// packer he throws payments away.
+    /// packer he throws payments away, except the rivals.
     Lying,
 }
 
@@ -120,6 +122,10 @@ pub struct Node {
     restore: Option<Us>,
     restart: Option<Us>,
     down: bool,
+    /// Switched on for the first time at this moment.
+    late: Option<Us>,
+    /// Opens no epoch before.
+    looks_until: Us,
     /// Tricks played so far.
     tricks: u64,
     disk: Vec<LogEntry>,
@@ -128,6 +134,7 @@ pub struct Node {
     pub written: u64,
     pub wholes: u64,
     pub bad_votes: u64,
+    pub unreadable: u64,
 }
 
 impl Node {
@@ -139,6 +146,7 @@ impl Node {
         neighbours: Vec<u32>,
         restore: Option<Us>,
         restart: Option<Us>,
+        late: Option<Us>,
         rng: &mut Rng,
     ) -> Self {
         let sides: &[Option<bool>] = if habit == Habit::Lying {
@@ -174,13 +182,16 @@ impl Node {
             reported_at: 0,
             restore,
             restart,
-            down: false,
+            down: late.is_some(),
+            late,
+            looks_until: 0,
             tricks: 0,
             disk: Vec::new(),
             copy: Vec::new(),
             written: 0,
             wholes: 0,
             bad_votes: 0,
+            unreadable: 0,
         }
     }
     fn clock(&self, now: Us) -> u64 {
@@ -190,7 +201,15 @@ impl Node {
     pub fn timer(&mut self, cx: &mut Cx<'_, Msg>, tag: u64) {
         if self.down {
             match tag {
+                0 => {
+                    cx.after(self.late.unwrap_or(0), START);
+                }
                 TURN | COMPARE => cx.after(SEC, tag),
+                START if self.late.take().is_some() => {
+                    self.down = false;
+                    self.looks_until = cx.now + LOOKS;
+                    self.timer(cx, 0);
+                }
                 START => self.start_again(cx),
                 _ => {}
             }
@@ -278,7 +297,7 @@ impl Node {
             Msg::Whole => self.send_whole(cx, from),
             Msg::Ask(id) => self.asked(cx, from, id),
             Msg::Open { id, epoch, points } => self.open(cx, from, id, epoch, points),
-            Msg::Thanks => {}
+            Msg::Thanks => self.questions.retain(|q| q.from != from),
             Msg::Records(r) => self.record(cx, r),
             Msg::Cover(_) | Msg::Held { .. } | Msg::Bill(_) | Msg::Report(_) | Msg::NewKey(..) => {}
         }
@@ -287,7 +306,16 @@ impl Node {
     // --- payments -------------------------------------------------------
 
     fn from_wallet(&mut self, cx: &mut Cx<'_, Msg>, p: Arc<Paid>) {
-        if self.slot.is_none() || self.habit == Habit::Lying {
+        if self.slot.is_none() {
+            return;
+        }
+        if self.habit == Habit::Lying {
+            // He helps the rivals into the streams and nobody else.
+            if p.side.is_some() && p.side == self.minds[self.packs()].side {
+                self.slip(cx, &p);
+                self.pack(&p);
+                self.vote_soon(cx);
+            }
             return;
         }
         let id = p.slip.id();
@@ -316,8 +344,15 @@ impl Node {
         }
         self.vote_soon(cx);
     }
+    /// Which of his books fills his stream. A liar at an even place packs
+    /// for the second rival; the payer knows that and goes to him.
+    fn packs(&self) -> usize {
+        let even = self.slot.is_some_and(|s| s % 2 == 0);
+        usize::from(self.habit == Habit::Lying && even)
+    }
     fn pack(&mut self, p: &Arc<Paid>) {
-        for m in &mut self.minds {
+        let at = self.packs();
+        for m in self.minds.iter_mut().skip(at).take(1) {
             let done = m
                 .member
                 .slip(&self.records, Arc::clone(&p.slip), true, true);
@@ -437,11 +472,13 @@ impl Node {
             // A liar shows the block only one of his books.
             if at == 0 {
                 self.reported_at = cx.now;
-                let msg = self.played(vote.msg());
-                cx.send(self.setup.chain, msg.to_bytes().len(), Msg::Report(msg));
+                let (bytes, msg) = self.wire(vote.msg());
+                if let Some(msg) = msg {
+                    cx.send(self.setup.chain, bytes, Msg::Report(msg));
+                }
             }
         }
-        let packs = at == 0 && !ballot.packets.is_empty();
+        let packs = at == self.packs() && !ballot.packets.is_empty();
         if let (Some(slot), true) = (self.slot, packs) {
             if self.sent.0 != epoch {
                 self.sent = (epoch, 0);
@@ -451,7 +488,7 @@ impl Node {
                 Some(b) => vote.msg_since(b),
                 None => vote.msg(),
             };
-            let msg = self.played(msg);
+            let (bytes, msg) = self.wire(msg);
             self.bundled = Some(Arc::clone(&vote));
             let ids = ballot.packets.iter().flat_map(|p| &p.ids);
             // Packed again in a later epoch: the others have the slip.
@@ -459,7 +496,7 @@ impl Node {
                 .filter(|i| self.first_time.remove(i))
                 .filter_map(|i| self.slips.get(i).cloned())
                 .collect();
-            let size = msg.to_bytes().len()
+            let size = bytes
                 + ballot
                     .packets
                     .iter()
@@ -486,8 +523,7 @@ impl Node {
         if self.setup.plan.sampled {
             let counters = self.setup.counters(self.me).to_vec();
             let msg = before.map_or_else(|| vote.msg(), |b| vote.msg_since(&b));
-            let msg = self.played(msg);
-            let bytes = msg.to_bytes().len();
+            let (bytes, msg) = self.wire(msg);
             for (i, c) in counters.iter().enumerate() {
                 let mine = self.habit != Habit::Lying
                     || self.trick() == Trick::WrongBits
@@ -497,7 +533,7 @@ impl Node {
                 }
                 if *c == self.me {
                     self.counted(cx, Arc::clone(&vote));
-                } else {
+                } else if let Some(msg) = &msg {
                     cx.send(*c, bytes, Msg::Vote(msg.clone()));
                 }
             }
@@ -582,8 +618,9 @@ impl Node {
             .filter_map(|(_, m)| m.latest.as_ref().map(|v| v.msg()))
             .collect();
         for v in votes {
-            let v = self.played(v);
-            cx.send(to, v.to_bytes().len(), Msg::Vote(v));
+            if let (bytes, Some(v)) = self.wire(v) {
+                cx.send(to, bytes, Msg::Vote(v));
+            }
         }
     }
 
@@ -594,6 +631,12 @@ impl Node {
             &mut count.counter,
             &self.records,
             &self.minds[0].member,
+            |packer, from| {
+                let slot = (self.setup.packers.iter()).position(|p| vote_key(*p, 0) == *packer);
+                slot.map_or(Vec::new(), |s| {
+                    self.gossip.packets(vote.vote().epoch, s, from)
+                })
+            },
             &vote,
         ) {
             Ok(()) => {
@@ -732,6 +775,14 @@ impl Node {
             Trick::None
         }
     }
+    /// The vote as the real bytes on the line, and what is read out of
+    /// them on the other side: nothing, if they are too many.
+    fn wire(&mut self, v: VoteMsg) -> (usize, Option<VoteMsg>) {
+        let bytes = self.played(v).to_bytes();
+        let read = VoteMsg::from_bytes(&bytes).ok();
+        self.unreadable += u64::from(read.is_none());
+        (bytes.len(), read)
+    }
     /// A vote as a liar sends it.
     fn played(&mut self, mut v: VoteMsg) -> VoteMsg {
         self.tricks += 1;
@@ -752,24 +803,61 @@ impl Node {
     }
     /// Payments that only he knows, for his own stream.
     fn fakes(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.trick() == Trick::ThinPackets {
+            self.thin_packets(cx);
+            return;
+        }
         let n = if self.trick() == Trick::NoSlips {
             40
         } else {
             2
         };
+        let at = self.packs();
         for _ in 0..n {
             let fake = payment(&self.setup.plan, cx.rng.bytes(), 0, None);
             let slip = Arc::clone(&fake.slip);
-            let _ = self.minds[0].member.slip(&self.records, slip, true, true);
+            let _ = self.minds[at].member.slip(&self.records, slip, true, true);
         }
         self.to_pack = true;
         self.vote_soon(cx);
         cx.after(200 * MS, FAKE);
     }
 
+    /// A stream as long as the engine allows, one payment in each packet.
+    /// He writes it into a log and starts his engine with it; the rest
+    /// of the run he is silent.
+    fn thin_packets(&mut self, cx: &mut Cx<'_, Msg>) {
+        let (key, epoch, now) = (vote_key(self.me, 0), 1, self.clock(cx.now));
+        let packets: Vec<Arc<Packet>> = (0..MAX_STREAM as u32)
+            .map(|number| {
+                Arc::new(Packet {
+                    epoch,
+                    packer: key,
+                    number,
+                    ids: vec![PaymentId(Hash32(cx.rng.bytes()))],
+                })
+            })
+            .collect();
+        let open = LogEntry::Open { epoch, since: now };
+        let log = std::iter::once(open).chain(packets.iter().cloned().map(LogEntry::Packet));
+        let mut member = Member::restore(key, log, Disk::Newest, &self.records);
+        member.vote(&self.records, now);
+        let at = self.packs();
+        for mut ballot in member.take().written() {
+            ballot.packets = packets.clone();
+            self.ballot(cx, at, &ballot);
+        }
+        self.minds.clear();
+        self.slot = None;
+        self.down = true;
+    }
+
     // --- epochs, records, keys ------------------------------------------
 
     fn turn(&mut self, cx: &mut Cx<'_, Msg>) {
+        if cx.now < self.looks_until {
+            return;
+        }
         let now = self.clock(cx.now);
         let front = (self.count.as_ref()).map_or(0, |c| c.counter.front(&self.records));
         let mut moved = false;
@@ -798,8 +886,9 @@ impl Node {
         };
         self.reported_at = cx.now;
         let vote = unsigned(&b).expect("the engine's own ballot");
-        let msg = self.played(vote.msg());
-        cx.send(self.setup.chain, msg.to_bytes().len(), Msg::Report(msg));
+        if let (bytes, Some(msg)) = self.wire(vote.msg()) {
+            cx.send(self.setup.chain, bytes, Msg::Report(msg));
+        }
     }
     fn record(&mut self, cx: &mut Cx<'_, Msg>, r: Arc<Records>) {
         if r.newest() <= self.records.newest() {
@@ -940,7 +1029,8 @@ impl Mind {
             }) {
                 *next += 1;
                 let before = &mut self.before[slot];
-                let Ok(vote) = verify_unsigned(b.load.vote.clone(), before.as_ref()) else {
+                let vote = b.load.vote.clone();
+                let Some(vote) = vote.and_then(|v| verify_unsigned(v, before.as_ref()).ok()) else {
                     bad += 1;
                     continue;
                 };
@@ -970,11 +1060,13 @@ impl Mind {
     }
 }
 
-/// Adds a vote, with the packets it names from the counter's own book.
+/// Adds a vote, with the packets it names from the counter's own book, or
+/// from what came in while he is in another epoch.
 fn add(
     counter: &mut Counter,
     records: &Records,
     book: &Member,
+    came: impl Fn(&OwnerCommit, u32) -> Vec<Arc<Packet>>,
     vote: &Arc<TrueVote>,
 ) -> Result<(), AddError> {
     let mut packets = Vec::new();
@@ -986,11 +1078,14 @@ fn add(
                 let mine = book
                     .streams(vote.vote().epoch)
                     .map_or(&[][..], |s| s.packets(&packer));
-                let new = mine.get(have as usize..).unwrap_or(&[]);
+                let mut new = mine.get(have as usize..).unwrap_or(&[]).to_vec();
+                if new.is_empty() {
+                    new = came(&packer, have);
+                }
                 if new.is_empty() {
                     return Err(AddError::Epoch);
                 }
-                packets.extend(new.iter().cloned());
+                packets.extend(new);
             }
             Err(e) => return Err(e),
         }

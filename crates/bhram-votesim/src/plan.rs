@@ -13,6 +13,10 @@ pub enum Trick {
     WrongBits,
     /// As packers: names of payments whose slips nobody ever gets.
     NoSlips,
+    /// As packers, in the first epoch: a full stream of packets with one
+    /// payment each that nobody can get. Found by the Lean worker: three
+    /// of them made every whole vote longer than anybody reads.
+    ThinPackets,
 }
 
 /// Everything that decides a run. The same plan gives the same result,
@@ -63,7 +67,14 @@ pub struct Plan {
     /// Members that stop for two seconds and go on with the same disk and
     /// an empty memory.
     pub restarts: usize,
+    /// Members that are switched on for the first time so many seconds
+    /// after the others. Found by the Lean worker: they jumped over the
+    /// running epoch, and its record never came.
+    pub late: usize,
+    pub late_by: u64,
     pub trick: Trick,
+    /// The bond of each liar; everybody else has `world::BOND`.
+    pub crook_bond: u64,
     /// Members that leave, join or change weight in every epoch.
     pub changes: usize,
 }
@@ -101,9 +112,53 @@ impl Plan {
             cut: None,
             restores: 0,
             restarts: 0,
+            late: 0,
+            late_by: 0,
             trick: Trick::None,
+            crook_bond: crate::world::BOND,
             changes: 0,
         }
+    }
+    /// Nearly half of the members come when the others are in the second
+    /// epoch already. Everybody counts everybody's votes.
+    pub fn late_starters(name: &str) -> Self {
+        Self {
+            late: 9,
+            late_by: 8,
+            sampled: true,
+            group: 20,
+            counters: 20,
+            rate: 5.0,
+            block_ms: 500,
+            ..Self::calm(name, 20)
+        }
+        .epochs(5_000, 40)
+        .titled("Nine start one epoch late")
+    }
+    /// Three packers with little bond fill their streams with packets of
+    /// one payment. The lines are fast, so that the run can be short: the
+    /// attack is in what the packets hold, not in how fast they come.
+    pub fn thin_packets(name: &str) -> Self {
+        Self {
+            lying: 60,
+            crook_bond: crate::world::BOND / 10,
+            trick: Trick::ThinPackets,
+            rate: 5.0,
+            home_mbit: 10_000,
+            loss: 0,
+            block_ms: 500,
+            ..Self::calm(name, 5)
+        }
+        .epochs(10_000, 40)
+        .titled("Three of the packers send a million packets with one false payment each")
+    }
+    /// The share of the liars and the silent in all bonds, in percent.
+    pub fn crooked(&self) -> f64 {
+        let part = |percent: usize| crate::world::part(self.members, percent) as f64;
+        let liars = part(self.lying) * self.crook_bond as f64;
+        let bond = crate::world::BOND as f64;
+        let honest = (self.members as f64 - part(self.lying)) * bond;
+        100.0 * (liars + part(self.silent) * bond) / (liars + honest)
     }
     fn titled(mut self, title: &str) -> Self {
         self.title = format!("{title}, {} members", self.members);
@@ -222,6 +277,8 @@ pub fn all() -> Vec<Plan> {
             .titled("A tenth of the members put back an old disk"),
         );
     }
+    out.push(Plan::late_starters("late-20"));
+    out.push(Plan::thin_packets("thin-5"));
     for n in [100, 1_000] {
         for (trick, name, title) in [
             (
@@ -291,7 +348,7 @@ mod tests {
         let names: BTreeSet<_> = all.iter().map(|p| &p.name).collect();
         assert_eq!(names.len(), all.len());
         for p in &all {
-            assert!(p.silent + p.lying < 34, "{}", p.name);
+            assert!(p.crooked() * 3.0 < 100.0, "{}", p.name);
             assert!(p.streams <= crate::gossip::MAX_STREAMS);
         }
     }

@@ -57,8 +57,12 @@ pub struct Outcome {
     pub doubles: u64,
     pub doubles_none: u64,
     pub doubles_one: u64,
+    /// Both payees were shown votes: the attack was a real one.
+    pub doubles_shown: u64,
     /// The fault that must never happen.
     pub doubles_both: u64,
+    /// Votes of honest members that no program could read.
+    pub unreadable: u64,
     /// Honest payments that became final.
     pub finals: u64,
     /// The waiting times of the second half alone: if these are longer,
@@ -215,6 +219,8 @@ pub fn json(p: &Plan, o: &Outcome) -> String {
         ("honest_payments", o.honest.to_string()),
         ("honest_not_final", o.honest_open.to_string()),
         ("signed_twice", o.doubles.to_string()),
+        ("signed_twice_both_shown_votes", o.doubles_shown.to_string()),
+        ("honest_votes_too_long_to_read", o.unreadable.to_string()),
         ("signed_twice_nobody_paid", o.doubles_none.to_string()),
         ("signed_twice_one_paid", o.doubles_one.to_string()),
         ("signed_twice_both_paid", o.doubles_both.to_string()),

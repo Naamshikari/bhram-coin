@@ -49,7 +49,8 @@ pub struct Paid {
 /// slips nobody has yet.
 pub struct Load {
     /// Whole, or as changes since the vote of the bundle before.
-    pub vote: VoteMsg,
+    /// `None`: what came cannot be read.
+    pub vote: Option<VoteMsg>,
     pub packets: Vec<Arc<Packet>>,
     pub slips: Vec<Arc<Paid>>,
 }
@@ -201,23 +202,24 @@ fn moments(rate: f64, plan: &Plan, rng: &mut Rng) -> Vec<Us> {
         .collect()
 }
 
+/// So many of `n` members; 33 percent means all that are below a third.
+pub fn part(n: usize, percent: usize) -> usize {
+    if percent == 33 {
+        (n - 1) / 3
+    } else {
+        n * percent / 100
+    }
+}
+
 pub fn run(plan: &Plan, threads: usize) -> Outcome {
     let began = Instant::now();
     let mut rng = Rng::new(plan.seed);
     let n = plan.members;
-    let third = (n - 1) / 3;
-    let part = |percent: usize| {
-        if percent == 33 {
-            third
-        } else {
-            n * percent / 100
-        }
-    };
     // Who is what. The numbers of machines say nothing about it.
     let mut order: Vec<u32> = (0..n as u32).collect();
     rng.shuffle(&mut order);
-    let (silent, rest) = order.split_at(part(plan.silent));
-    let (lying, honest) = rest.split_at(part(plan.lying));
+    let (silent, rest) = order.split_at(part(n, plan.silent));
+    let (lying, honest) = rest.split_at(part(n, plan.lying));
     let mut habits = vec![Habit::Honest; n];
     for i in silent {
         habits[*i as usize] = Habit::Silent;
@@ -242,6 +244,10 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         .filter(|i| !restored.contains(i))
         .take(plan.restarts)
         .collect();
+    let late: Vec<u32> = (honest.iter().copied())
+        .filter(|i| !restored.contains(i) && !restarted.contains(i))
+        .take(plan.late)
+        .collect();
     let bond = |i: u32| {
         if restored.contains(&i) {
             bond_key(i).commit()
@@ -253,7 +259,11 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         .map(|i| Seat {
             bond: bond(i),
             vote_key: vote_key(i, 0),
-            weight: BOND,
+            weight: if habits[i as usize] == Habit::Lying {
+                plan.crook_bond
+            } else {
+                BOND
+            },
         })
         .collect();
     let bonds: Vec<OwnerCommit> = seats.iter().map(|s| s.bond).collect();
@@ -335,6 +345,7 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 std::mem::take(&mut links[i as usize]),
                 when(&restored),
                 when(&restarted),
+                late.contains(&i).then_some(plan.late_by * SEC),
                 &mut rng,
             )))
         };
@@ -370,10 +381,14 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                     .collect()
             }
             // Each of the two goes to its own half of the packers.
-            Some(side) => (setup.packers.iter().enumerate())
-                .filter(|(i, _)| (i % 2 == 0) == side || setup.packers.len() == 1)
-                .map(|(_, p)| *p)
-                .collect(),
+            Some(side) => {
+                let mut half: Vec<u32> = (setup.packers.iter().enumerate())
+                    .filter(|(i, _)| (i % 2 == 0) == side || setup.packers.len() == 1)
+                    .map(|(_, p)| *p)
+                    .collect();
+                rng.shuffle(&mut half);
+                half
+            }
         };
         for payer in [true, false] {
             let slow = rng.below(100) < plan.slow as u64;
@@ -440,7 +455,7 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     world.run(plan.seconds * SEC + TAIL, threads);
 
     let (mut early, mut late) = (Vec::new(), Vec::new());
-    let mut answers: Vec<Vec<bool>> = Vec::new();
+    let mut answers: Vec<Vec<(bool, bool)>> = Vec::new();
     let mut phone_bytes = 0;
     world.each(|i, machine, _, usage| {
         let i = i as usize;
@@ -451,7 +466,6 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 o.honest += 1;
                 let Some(at) = p.paid_at else {
                     o.honest_open += 1;
-                    eprintln!("DBG {i} start {} {}", p.start, p.dbg());
                     return;
                 };
                 phone_bytes += usage.down;
@@ -464,8 +478,7 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
             Machine::Payee(p) if i < last_double => {
                 let pair = (i - first_double) / 4;
                 answers.resize(pair + 1, Vec::new());
-                eprintln!("DBL {pair} {:?} {}", p.paid_at, p.dbg());
-                answers[pair].push(p.paid_at.is_some());
+                answers[pair].push((p.paid_at.is_some(), p.saw_votes));
             }
             Machine::Member(m) => {
                 if habits[i] == Habit::Honest {
@@ -473,6 +486,9 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 }
                 o.wholes += m.wholes;
                 o.bad_votes += m.bad_votes;
+                if habits[i] == Habit::Honest {
+                    o.unreadable += m.unreadable;
+                }
             }
             Machine::Chain(c) => {
                 o.records = c.made;
@@ -497,7 +513,8 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     o.to_final = Times::new(early);
     o.doubles = answers.len() as u64;
     for pair in &answers {
-        match pair.iter().filter(|a| **a).count() {
+        o.doubles_shown += u64::from(pair.iter().all(|(_, saw)| *saw));
+        match pair.iter().filter(|(paid, _)| *paid).count() {
             0 => o.doubles_none += 1,
             1 => o.doubles_one += 1,
             _ => o.doubles_both += 1,

@@ -11,6 +11,7 @@
 use crate::net::{far, Line, Us, MS};
 use crate::rng::Rng;
 use crate::sched::Cx;
+use bhram_vote::vote::Packet;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -88,7 +89,25 @@ impl<T> Gossip<T> {
     pub fn get(&self, key: &Key) -> Option<&Arc<Bundle<T>>> {
         self.have.get(key)
     }
+}
 
+impl Gossip<crate::world::Load> {
+    /// What is here of a stream, from packet number `from` on.
+    pub fn packets(&self, epoch: u64, slot: usize, from: u32) -> Vec<Arc<Packet>> {
+        let key = |number| Key {
+            epoch: epoch as u32,
+            slot: slot as u8,
+            number,
+        };
+        (self.have.range(key(0)..=key(u32::MAX)))
+            .flat_map(|(_, b)| &b.load.packets)
+            .filter(|p| p.number >= from)
+            .cloned()
+            .collect()
+    }
+}
+
+impl<T> Gossip<T> {
     /// One of our own, or a new one from outside: pass it on.
     pub fn publish<M: From<Talk<T>>>(&mut self, cx: &mut Cx<'_, M>, b: &Arc<Bundle<T>>) {
         self.take(b);

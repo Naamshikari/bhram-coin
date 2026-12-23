@@ -206,7 +206,8 @@ impl Chain {
                 number,
             }) {
                 number += 1;
-                let Ok(v) = verify_unsigned(b.load.vote.clone(), before.as_ref()) else {
+                let vote = b.load.vote.clone();
+                let Some(v) = vote.and_then(|v| verify_unsigned(v, before.as_ref()).ok()) else {
                     continue;
                 };
                 if let Some(h) = v.head(&v.vote().member) {

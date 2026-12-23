@@ -74,6 +74,10 @@ pub struct Payee {
     covers: BTreeMap<u64, BTreeMap<OwnerCommit, (SignedVote, Opening)>>,
     /// How often he asked: the waiting time doubles.
     asks: u32,
+    /// Machines whose lines are open; he closes them when he is paid.
+    asked: BTreeSet<u32>,
+    /// Somebody showed him votes: for two rivals the attack was a real one.
+    pub saw_votes: bool,
     /// Above 1,000 members: what each group's counter has fixed.
     held: BTreeMap<u64, BTreeMap<u32, (u32, u128)>>,
     dice: Option<Dice>,
@@ -95,15 +99,11 @@ impl Payee {
             paid_at: None,
             covers: BTreeMap::new(),
             asks: 0,
+            asked: BTreeSet::new(),
+            saw_votes: false,
             held: BTreeMap::new(),
             dice: None,
         }
-    }
-    pub fn dbg(&self) -> String {
-        let id = self.paid.as_ref().map(|p| p.slip.id());
-        format!("asks {} covers {:?} held {:?} dice {:?} rec {} {:?}", self.asks,
-            self.covers.iter().map(|(e, c)| (*e, c.len())).collect::<Vec<_>>(), self.held,
-            self.dice.as_ref().map(|d| (d.epoch, d.want)), self.records.newest(), id)
     }
     fn whom(&self, side: Option<bool>, turn: u32) -> Vec<u32> {
         if self.setup.plan.sampled {
@@ -132,6 +132,7 @@ impl Payee {
         for m in self.whom(paid.side, turn) {
             let known = !self.setup.plan.sampled && have.contains(&crate::world::vote_key(m, 0));
             if !known {
+                self.asked.insert(m);
                 cx.send(m, 40, Msg::Ask(id));
             }
         }
@@ -165,13 +166,16 @@ impl Payee {
                 if !good || !self.records.may_vote(epoch, &member) {
                     return;
                 }
+                self.saw_votes = true;
                 self.covers.entry(epoch).or_default().insert(member, *c);
                 self.judge(cx, epoch);
             }
             Msg::Held { epoch, weight, .. } => {
                 let g = self.setup.groups.iter().position(|g| g.contains(&from));
                 if let Some(g) = g {
-                    self.held.entry(epoch).or_default().insert(g as u32, (from, weight));
+                    self.saw_votes |= weight > 0;
+                    let groups = self.held.entry(epoch).or_default();
+                    groups.insert(g as u32, (from, weight));
                     self.count_groups(cx);
                 }
             }
@@ -218,6 +222,9 @@ impl Payee {
         self.paid_at = Some(cx.now);
         self.covers.clear();
         self.held.clear();
+        for m in std::mem::take(&mut self.asked) {
+            cx.send(m, 40, Msg::Thanks);
+        }
         cx.send(self.payer, 40, Msg::Thanks);
     }
 

@@ -56,6 +56,8 @@ fn a_third_silent_or_lying() {
         );
         assert_eq!((o.honest_open, o.doubles_both, o.broken), (0, 0, 0));
         assert!(o.doubles > 0);
+        // Not for want of trying.
+        assert!(lying == 0 || o.doubles_shown > 0);
     }
 }
 
@@ -158,4 +160,22 @@ fn restarts() {
     );
     assert_eq!((o.honest_open, o.left_out, o.broken), (0, 0, 0));
     assert!(o.wholes > 0);
+}
+
+/// Members that start late open the running epoch too, or its record
+/// never comes and nothing moves any more.
+#[test]
+fn late_starters_do_not_stop_the_records() {
+    let o = run(&Plan::late_starters("test"), 2);
+    assert!(o.records >= 5, "{} records", o.records);
+    assert_eq!((o.honest_open, o.broken), (0, 0));
+}
+
+/// Three crooks cannot make the votes of honest members unreadable.
+#[test]
+fn thin_packets_do_not_stop_the_records() {
+    let o = run(&Plan::thin_packets("test"), 2);
+    assert_eq!(o.unreadable, 0);
+    assert!(o.records >= 2, "{} records", o.records);
+    assert_eq!((o.honest_open, o.broken), (0, 0));
 }
