@@ -46,8 +46,10 @@ pub struct MemberList {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ListError {
-    /// Nobody, or more than [`MAX_MEMBERS`].
-    Size,
+    Nobody,
+    /// More than [`MAX_MEMBERS`]. Such lists need counting by sample,
+    /// which this version does not have.
+    TooMany,
     NoWeight,
     /// Two seats with one bond or one vote key.
     Twice,
@@ -128,9 +130,20 @@ impl Decode for NewKey {
 }
 
 impl MemberList {
-    pub fn new(mut members: Vec<Member>) -> Result<Self, ListError> {
-        if members.is_empty() || members.len() > MAX_MEMBERS {
-            return Err(ListError::Size);
+    pub fn new(members: Vec<Member>) -> Result<Self, ListError> {
+        if members.len() > MAX_MEMBERS {
+            return Err(ListError::TooMany);
+        }
+        Self::of_any_size(members)
+    }
+    /// Longer lists, to study them in the simulator only.
+    #[cfg(any(test, feature = "sim"))]
+    pub fn simulated(members: Vec<Member>) -> Result<Self, ListError> {
+        Self::of_any_size(members)
+    }
+    fn of_any_size(mut members: Vec<Member>) -> Result<Self, ListError> {
+        if members.is_empty() {
+            return Err(ListError::Nobody);
         }
         if members.iter().any(|m| m.weight == 0) {
             return Err(ListError::NoWeight);
@@ -156,6 +169,11 @@ impl MemberList {
             .ok()
             .and_then(|i| self.members.get(i))
             .map_or(0, |m| m.weight)
+    }
+    /// The bond behind a vote key.
+    pub fn bond(&self, vote_key: &OwnerCommit) -> Option<&Member> {
+        let find = |m: &Member| m.vote_key.cmp(vote_key);
+        self.members.get(self.members.binary_search_by(find).ok()?)
     }
     pub fn has(&self, vote_key: &OwnerCommit) -> bool {
         self.weight(vote_key) > 0
