@@ -22,7 +22,11 @@ Times are processor time on this shared 2-core machine (AVX-512), measured three
 - that recursion is sound is an assumption, in this system as in every other one;
 - there is no second verifier for it yet.
 
-## Your decision
+## Decision
+
+**The owner said yes to stage 2 (22 Dec 2026, 20:00):** build it fully, with two separate checkers (verifiers), and every node keeps the raw proofs, so that a fault in the fold cannot make money. Stage 3 (replacing the pool's proof) still waits for the outside review.
+
+## The question that was put
 
 1. **Yes, go to stage 2.** We write our own prover and verifier for this system from a specification, with the same tests the pool has now, a second verifier written independently, and an outside review. Only after that (stage 3) does it replace the pool's proof, as a new pool version. Notes, nullifiers, addresses and money stay as they are. Expect weeks of work, then the review.
 2. **No, or not yet.** The pool stays on Plonky3. The fold tree stays at layer 0 (records of payments), because the Plonky3 tree with BLAKE3 is too heavy to build. Validators keep checking every payment's proof themselves, as now.
