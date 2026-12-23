@@ -4,6 +4,7 @@ use crate::modules;
 use crate::route::Out;
 use crate::shared::{Shared, Taken, Trouble};
 use crate::warnings;
+use bhram_consensus::Stored;
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
@@ -38,7 +39,11 @@ fn micro(a: Amount) -> Micro {
     Micro(a.micro())
 }
 fn note(n: &bhram_core::Note) -> bhram_rpc::Note {
+    noted(n, 0)
+}
+fn noted(n: &bhram_core::Note, version: u32) -> bhram_rpc::Note {
     bhram_rpc::Note {
+        version,
         id: n.id.to_string(),
         owner: addr(&n.owner),
         value: micro(n.value),
@@ -98,7 +103,7 @@ impl NodeApi {
             .block(h)
             .map_err(broken)?
             .ok_or(ApiError::NotFound("block"))?;
-        Ok((bhram_core::Block::from_bytes(&b.block).map_err(broken)?, b))
+        Ok((Stored::read(&b.block).map_err(broken)?.0, b))
     }
     fn detail(&self, h: u64, i: u32) -> ApiResult<Detail> {
         self.0
@@ -120,6 +125,10 @@ impl NodeApi {
             outputs: tx.output_notes().iter().map(note).collect(),
             height: None,
             time_ms: None,
+            votes: self.0.ballots().weight.get(&tx.hash()).map(|(w, t)| bhram_rpc::Votes {
+                weight: Micro(*w),
+                total: Micro(*t),
+            }),
             raw: hex::encode(tx.to_bytes()),
         }
     }
@@ -208,6 +217,7 @@ impl Api for NodeApi {
             block_time_ms: l.time_ms(),
             state_root: l.state_root().to_string(),
             epoch: l.epoch(),
+            vote_epoch: l.vote_epoch(),
             peers: u32::try_from(peers.len()).unwrap_or(u32::MAX),
             claimed_height: peers.iter().map(|p| p.status.height).max().unwrap_or(0),
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
@@ -280,10 +290,12 @@ impl Api for NodeApi {
                 )),
                 e => e,
             })?;
-            let tx = usize::try_from(i)
-                .ok()
-                .and_then(|i| b.txs.get(i))
-                .ok_or(ApiError::Internal)?;
+            // The block's own come first, then what its record booked.
+            let stored = self.0.store.block(h).map_err(broken)?.ok_or(ApiError::Internal)?;
+            let body = Stored::read(&stored.block).map_err(broken)?.1;
+            let booked = body.iter().flat_map(|b| &b.payments);
+            let at = usize::try_from(i).map_err(|_| ApiError::Internal)?;
+            let tx = b.txs.iter().chain(booked).nth(at).ok_or(ApiError::Internal)?;
             let d = self.detail(h, i)?;
             return Ok(bhram_rpc::Tx {
                 hash: tx.hash().to_string(),
@@ -295,10 +307,15 @@ impl Api for NodeApi {
                 outputs: d.created.iter().map(note).collect(),
                 height: Some(h),
                 time_ms: Some(b.header.time_ms),
+                votes: None,
                 raw: hex::encode(tx.to_bytes()),
             });
         }
         let id = TxHash(hash);
+        let paid = s.ballots().is_paid(&id).cloned();
+        if let Some(tx) = paid {
+            return Ok(self.waiting(&tx, &s.ledger(), TxState::Final, None));
+        }
         let waiting = s.pool().get(&id).cloned();
         if let Some(e) = waiting {
             return Ok(self.waiting(&e.tx, &s.ledger(), TxState::Pending, None));
@@ -314,6 +331,7 @@ impl Api for NodeApi {
                 outputs: vec![],
                 height: None,
                 time_ms: None,
+                votes: None,
                 raw: String::new(),
             });
         }
@@ -337,12 +355,21 @@ impl Api for NodeApi {
                 .last()
                 .filter(|_| more)
                 .map(|n| NoteId(*n).to_string()),
+            // Final payments that no block has yet count already: what they
+            // spent is gone, what they made comes with the first page.
             // A note spent between the two reads is simply left out.
-            notes: page
-                .iter()
-                .filter_map(|id| l.note(&NoteId(*id)))
-                .map(|n| note(&n))
-                .collect(),
+            notes: {
+                let paid = self.0.ballots().paid.clone();
+                let gone: HashSet<NoteId> =
+                    paid.iter().flat_map(|t| t.inputs.iter().map(|i| i.note)).collect();
+                let new = paid.iter().filter(|t| only_pays(t)).flat_map(|t| t.output_notes());
+                page.iter()
+                    .filter_map(|id| l.note(&NoteId(*id)))
+                    .chain(new.filter(|n| after.is_none() && n.owner == a.0))
+                    .filter(|n| !gone.contains(&n.id))
+                    .map(|n| noted(&n, l.records().current(&n.id.into()).version))
+                    .collect()
+            },
         })
     }
 
@@ -759,7 +786,7 @@ impl Api for NodeApi {
                 }
                 answer(TxState::Pending, None, None)
             }
-            Taken::Final { height } => answer(TxState::Final, None, Some(height)),
+            Taken::Final { height } => answer(TxState::Final, None, height),
             Taken::Refused(why) | Taken::Broken(why) => {
                 answer(TxState::Refused, Some(why), None)
             }

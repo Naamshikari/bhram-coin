@@ -365,12 +365,10 @@ impl Votes {
             total,
         }
     }
-    /// Payments that are final and in no block yet, in the order in which
-    /// they became so: what a wallet sees on top of the ledger.
+    /// Payments that are final and in no block yet: what a wallet sees on
+    /// top of the ledger.
     pub fn ahead(&self) -> impl Iterator<Item = &Arc<Tx>> {
-        self.paid
-            .keys()
-            .filter_map(|id| self.known.get(id).map(|k| &k.tx))
+        self.paid.keys().filter_map(|id| self.known.get(id).map(|k| &k.tx))
     }
 
     /// Everything since the last call.

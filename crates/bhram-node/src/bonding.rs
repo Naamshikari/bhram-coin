@@ -74,11 +74,13 @@ impl Wallet<'_> {
         }
         all.sort_by_key(|n| std::cmp::Reverse(n.value));
         let (mut picked, mut total) = (Vec::new(), 0u64);
+        let mut versions = Vec::new();
         for n in all.into_iter().take(MAX_TX_INPUTS) {
             if total >= need {
                 break;
             }
             total = total.saturating_add(n.value.0);
+            versions.push(n.version);
             picked.push(TxIn {
                 note: NoteId::from_str(&n.id).map_err(|e| e.to_string())?,
                 unlock: Unlock::Key,
@@ -89,7 +91,7 @@ impl Wallet<'_> {
                 "not enough coins: {total} of {need} micro-BHRAM available in one payment"
             ));
         }
-        Ok((picked, total))
+        Ok((picked, versions, total))
     }
 
     /// Build, sign, send, and wait until the chain has decided.
@@ -117,8 +119,8 @@ impl Wallet<'_> {
             .checked_add(MIN_FEE_MICRO)
             .and_then(|n| n.checked_add(pay.map_or(0, |(_, a)| a.micro())))
             .ok_or("amount too large")?;
-        let (inputs, total) = if freed >= need {
-            (vec![], 0)
+        let (inputs, versions, total) = if freed >= need {
+            (vec![], vec![], 0)
         } else {
             self.coins(need.saturating_sub(freed))?
         };
@@ -145,8 +147,14 @@ impl Wallet<'_> {
             inputs,
             outputs,
             amount(MIN_FEE_MICRO)?,
-            status.height.saturating_add(VALID_BLOCKS),
+            0,
         );
+        if tx.inputs.is_empty() {
+            tx.valid_until = status.height.saturating_add(VALID_BLOCKS);
+        } else {
+            tx.last_epoch = status.vote_epoch.saturating_add(LIFE_EPOCHS);
+            tx.set_versions(versions);
+        }
         for k in [Some(self.owner), also].into_iter().flatten() {
             tx.sign(k).map_err(|e| e.to_string())?;
         }

@@ -392,7 +392,6 @@ mod tests {
                 })
                 .collect(),
             modules: crate::modules::versions(),
-            outside: 0,
         };
         let set = crate::modules::new_ledger(&g).unwrap().validators_at(1).unwrap();
         let vote = |k: usize, kind, round, block| {
@@ -434,9 +433,9 @@ mod tests {
         let h = Hash32([0; 32]);
         let header = BlockHeader {
             genesis: GenesisHash([1; 32]), height: 1, parent: BlockHash([0; 32]), time_ms: 1, proposer: kp.commit(),
-            body: h, tx_root: h, state_root: h, next_validators: h, reveal: h, outside: None,
+            body: h, tx_root: h, state_root: h, next_validators: h, reveal: h,
         };
-        let block = Block { header, parent_commit: None, txs: vec![tx.clone()] };
+        let block = Block { header, parent_commit: None, record: None, txs: vec![tx.clone()] };
         let id = tx.hash().to_string();
         let v = Vote::sign(&kp, &GenesisHash([1; 32]), VoteKind::Proposal, 1, 0, Some(block.hash()), None).unwrap();
         let f = Feed::new(true);

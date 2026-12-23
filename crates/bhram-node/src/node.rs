@@ -27,6 +27,10 @@ fn votes(dir: &Path, key: Option<&KeyPair>) -> PathBuf {
     let id = key.map(|k| k.commit().to_string()).unwrap_or_default();
     dir.join(format!("votes-{}.log", id.get(..16).unwrap_or("none")))
 }
+/// What it wrote before it voted on payments; also one for each key.
+fn book(dir: &Path, key: Option<&KeyPair>) -> PathBuf {
+    votes(dir, key).with_extension("book")
+}
 pub const PEERS: &str = "peers.json";
 
 pub fn read_genesis(dir: &Path) -> Result<Genesis, String> {
@@ -122,6 +126,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
     shared.connect(net.clone(), wake);
 
     let wal = votes(&s.dir, key.as_deref());
+    let book = book(&s.dir, key.as_deref());
     let signer = key.map(KeySigner::new);
     if let Some(s) = signer.clone() {
         // The secrets it leads with take a second or more to make, which
@@ -135,6 +140,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         shared: shared.clone(),
         net: net.clone(),
         wal,
+        book,
         signer: signer.clone(),
         inbox: rx.consensus,
         wake: woken,

@@ -69,6 +69,8 @@ api! {
         pub block_time_ms: u64,
         pub state_root: String,
         pub epoch: u64,
+        /// Payments name the last of these epochs they may be voted in.
+        pub vote_epoch: u64,
         pub peers: u32,
         /// Highest height a peer claims. Not verified.
         pub claimed_height: u64,
@@ -177,13 +179,24 @@ api! {
         pub outputs: Vec<Note>,
         pub height: Option<u64>,
         pub time_ms: Option<u64>,
-        /// The exact bytes, as hex.
+        /// Votes for a payment that is not final yet.
+        pub votes: Option<Votes>,
+        /// The exact bytes, as hex. Of a payment that a record booked,
+        /// without its signatures.
         pub raw: String,
+    }
+    /// Bonded micro-BHRAM behind a payment. It is final with more than two
+    /// thirds of `total`.
+    pub struct Votes {
+        pub weight: Micro,
+        pub total: Micro,
     }
     pub struct Note {
         pub id: String,
         pub owner: String,
         pub value: Micro,
+        /// A payment that spends it names this number.
+        pub version: u32,
         pub lock: Option<Lock>,
     }
     /// A script lock. `raw` is what the wallet code reads.

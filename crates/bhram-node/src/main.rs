@@ -3,6 +3,7 @@
 
 mod api;
 mod app;
+mod ballots;
 mod bonding;
 mod check;
 mod client;
@@ -872,7 +873,6 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
         epoch_ms: epoch_seconds.saturating_mul(1000),
         validators,
         modules: modules::versions(),
-        outside: 0,
     };
     g.validate().map_err(text)?;
     node::write_genesis(out, &g)?;

@@ -356,7 +356,7 @@ impl Shared {
                     b.add(&tx);
                     // Not before it left its quiet first leg.
                     if !quiet {
-                        b.queue.push((tx, false));
+                        b.queue.push(tx);
                     }
                 }
                 self.poke();

@@ -93,10 +93,9 @@ impl<S: WalStore> Book<S> {
 /// What the rest of the node knows about payments that are voted on.
 #[derive(Default)]
 pub struct Ballots {
-    /// Checked and waiting for the voting thread; `true`: from a wallet at
-    /// this node.
-    pub queue: Vec<(Arc<Tx>, bool)>,
-    /// Final, and in no block yet, parents first.
+    /// Checked and waiting for the voting thread.
+    pub queue: Vec<Arc<Tx>>,
+    /// Final, and in no block yet.
     pub paid: Vec<Arc<Tx>>,
     /// Weight that voted for a payment, of so much.
     pub weight: HashMap<TxHash, (u64, u64)>,

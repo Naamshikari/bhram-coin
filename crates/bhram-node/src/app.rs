@@ -459,7 +459,6 @@ mod tests {
                 })
                 .collect(),
             modules: modules::versions(),
-            outside: 0,
         };
         let id = g.hash();
         let dir = tempfile::tempdir().unwrap();
@@ -531,7 +530,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: modules::versions(),
-            outside: 0,
         };
         let l = modules::new_ledger(&g).unwrap();
         let time = l.time_ms() + bhram_core::params::HEARTBEAT_MS;
