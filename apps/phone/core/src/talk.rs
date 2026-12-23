@@ -54,7 +54,8 @@ pub enum HowFar { Near, Far, NotChecked }
 pub struct Meeting {
     /// Six digits. Both screens show them and both people compare.
     pub number: String,
-    /// The other wallet's address.
+    /// Receiver: the giver's wallet. Giver: the key of the other phone, which
+    /// is not the address of its wallet.
     pub with: String,
     pub amount: u64,
     /// Receiver: be online before this, or the money is lost.

@@ -43,7 +43,9 @@ impl Net {
     }
     /// `always`: also without payments, so that the chain's clock moves.
     fn mine(&mut self, always: bool) {
-        if self.pool.is_empty() && !always { return; }
+        // Blocks keep their distance; a payment waits for the next look.
+        let early = now() - self.behind < self.ledger.time_ms() + bhram_ledger::params::MIN_BLOCK_MS;
+        if !always && (self.pool.is_empty() || early) { return; }
         let pool = std::mem::take(&mut self.pool);
         let (last, sigs) = self.blocks.last().map(|b| b.1.split()).unzip();
         let reveal = self.leads.reveal(self.ledger.height() + 1).unwrap();

@@ -210,6 +210,10 @@ class RealLedger(unittest.TestCase):
         self.assertEqual((o.balance.private, o.lines[0].title, o.lines[0].amount), (7 * coin, "Received privately", "+7"))
         rest()
         self.assertEqual(c.act(A.PRIVATE_OUT(2 * coin, None)).title, "Made public")
+        # The note and the history can come with two looks at the chain.
+        for _ in range(20):
+            if c.w.overview().balance.available: break
+            time.sleep(0.5); c.w.sync()
         self.assertEqual(c.w.overview().balance.available, 2 * coin)
 
         # Offline: prepare online, then nobody has internet.
@@ -226,8 +230,10 @@ class RealLedger(unittest.TestCase):
             until = carry(giver, taker, radios, rng)
             g, t = until(lambda e: all(any(x.is_measure() for x in s) for s in e))
             gm, tm = giver.meeting(), taker.meeting()
-            self.assertEqual((gm.number, gm.amount, gm.with_), (tm.number, 20 * coin, c.address))
-            self.assertEqual((tm.with_, len(tm.number), tm.warned), (a.address, 6, False))
+            self.assertEqual((gm.number, gm.amount), (tm.number, 20 * coin))
+            # The giver sees the other phone's key, not its wallet.
+            self.assertTrue(gm._with.startswith('bhr1')); self.assertNotIn(gm._with, (a.address, c.address))
+            self.assertEqual((tm._with, len(tm.number), tm.warned), (a.address, 6, False))
             gx, tx = (next(x for x in s if x.is_measure()) for s in (g, t))
             self.assertEqual((gx.key, gx.token, gx.i_start), (tx.key, b"their token", True)); self.assertEqual(tx.token, b"my token")
             now = int(time.time() * 1000)

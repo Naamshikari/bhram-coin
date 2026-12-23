@@ -101,7 +101,7 @@ class LogicTest {
         val end = System.nanoTime() + 20_000_000_000; var way = passage.look(0uL, PaymentState.FINAL); var clock = 0uL
         while (!way.over) { assertTrue("the way ends", System.nanoTime() < end); Thread.sleep(20); clock += 2_000uL; way = passage.look(clock, PaymentState.FINAL) }
         follower.stop(); assertEquals(WayPoint.FINAL, way.scene)
-        assertTrue(a.until("network") { it.network?.message != null }.network!!.height > 0uL)
+        a.until("network") { (it.network?.height ?: 0uL) > 0uL }
         assertEquals("−7", a.model.state.view!!.lines.first { it.title == "Sent" }.amount)
         val left = a.available
         a.model.lock(); a.until("locked") { it.gate == Gate.Locked && it.view == null && it.offline == null }

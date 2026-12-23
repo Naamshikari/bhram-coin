@@ -15,9 +15,9 @@ import org.bhram.logic.*
 
 private fun under(n: OfflineItem): String = if (n.contested) "The same note was given to someone else. The bond pays the people it was given to." else when (n.state) {
     PaymentState.DRAFT -> if (n.usableUntilMs > now()) "Can be given for ${until(n.usableUntilMs)}" else "Too old to give. Take it back."
-    PaymentState.BONDED -> if (n.role == NoteRole.GIVEN) "To ${n.with?.let(::shortAddress)}" else "Be online within ${until(n.claimBeforeMs)} to keep it"
+    PaymentState.BONDED -> if (n.role == NoteRole.GIVEN) "To the phone ${n.with?.let(::shortAddress)}" else "Be online within ${until(n.claimBeforeMs)} to keep it"
     PaymentState.SETTLING -> n.settlesMs?.let { "Final in ${until(it)} if no copy turns up" } ?: "Waiting for a copy to turn up"
-    PaymentState.FINAL -> if (n.role == NoteRole.GIVEN) "To ${n.with?.let(::shortAddress)}" else "In your balance"
+    PaymentState.FINAL -> if (n.role == NoteRole.GIVEN) "To the phone ${n.with?.let(::shortAddress)}" else "In your balance"
     else -> "Worth nothing"
 }
 private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to give"; NoteRole.GIVEN -> "Given"; NoteRole.RECEIVED -> "Received" } + if (n.state == PaymentState.DRAFT) "" else ", ${word(n.state).lowercase()}"
@@ -114,7 +114,7 @@ private fun word(s: RadioState) = when (s) { RadioState.Missing -> "not on this 
                 Section("Ways across"); RadioKind.entries.forEach { k -> Fact(word(k), s.radios[k]?.let(::word) ?: "starting") }
             }
             Stage.Compare, Stage.Waiting, Stage.HandOver -> if (m != null) {
-                Small(if (asks) "From ${shortAddress(m.with)}" else "To ${shortAddress(m.with)}"); Sum(m.amount)
+                Small(if (asks) "From ${shortAddress(m.with)}" else "To the phone ${shortAddress(m.with)}"); Sum(m.amount)
                 Gap(); Soft("Both screens must show the same number:")
                 BasicText(m.number.chunked(3).joinToString(" "), Modifier.semantics { contentDescription = m.number.toList().joinToString(" ") }, type(44.sp, weight = 800, wide = true))
                 Gap(8.dp)

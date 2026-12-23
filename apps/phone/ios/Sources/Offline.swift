@@ -3,7 +3,7 @@ import SwiftUI
 
 private func under(_ n: OfflineItem) -> String {
     if n.contested { return "The same note was given to someone else. The bond pays the people it was given to." }
-    let to = "To \(n.with.map(short) ?? "")"
+    let to = "To the phone \(n.with.map(short) ?? "")"
     switch n.state {
     case .draft: return n.usableUntilMs > nowMs() ? "Can be given for \(until(n.usableUntilMs))" : "Too old to give. Take it back."
     case .bonded: return n.role == .given ? to : "Be online within \(until(n.claimBeforeMs)) to keep it"
@@ -131,7 +131,7 @@ private struct HandStages: View {
                 Press("Stop", .quiet) { nav.done() }
             case .compare, .waiting, .handOver:
                 if let m = s.meeting {
-                    Small((asks ? "From " : "To ") + short(m.with)); Sum(micro: m.amount)
+                    Small((asks ? "From " : "To the phone ") + short(m.with)); Sum(micro: m.amount)
                     Soft("Both screens must show the same number:")
                     Text(m.number.prefix(3) + " " + m.number.suffix(3)).font(mona(44, 800, 125, .largeTitle)).foregroundStyle(C.bone).accessibilityLabel(m.number.map(String.init).joined(separator: " "))
                     Fact("Distance", s.distance == .near ? "near" : s.distance == .far ? "far away" : s.distance == nil ? "measuring" : "not checked")
