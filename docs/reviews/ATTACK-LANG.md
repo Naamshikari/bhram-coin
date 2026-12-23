@@ -4,11 +4,12 @@ Reviewer: `audit-lang`, 22 Dec 2026. I wrote none of the reviewed code. Read lin
 
 How a finding was tried:
 
+- **TEST**: a test on a real ledger or the real machine, see the end.
 - **RUN**: the program or bytecode below was run in the already built browser versions (the compiler and machine of `bhram_script_wasm`, 05:37 the same day; the real `verify()` through the wallet's `read_package`, 19:03). `git diff 66d9e64 HEAD` shows no change of the compiler's or machine's rules after that build.
 - **SOLVER**: the question the prover would write, written by hand from `prove.rs`, given to z3.
 - **READ**: followed in the code to its end, not run.
 
-The Rust tests at the end were **not run** (no builds were allowed this hour).
+The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a, commit 382deac): 11 of 11 fail. Ten fail for the reason given here. The one for L5 failed only because that PC has no z3; there the evidence is the prover's own printed question, answered `unsat` by z3 here, and the run that breaks the same promise.
 
 **Result.** No way was found to copy, lose or invent a coin, to run code twice, to borrow a signature, or to make two machines disagree. The machine is sound as far as I could push it. What breaks is around it: what people are told a contract promises, what green tests and proofs mean, two ready contracts, and the price of things that stay for ever.
 
@@ -19,11 +20,11 @@ The Rust tests at the end were **not run** (no builds were allowed this hour).
 | L3 | high | A foreign asset can be named exactly `BHRAM` | RUN |
 | L4 | high | Tests say "closed" where the network refuses for ever | RUN + READ |
 | L6 | high | `flip`: the host sees the guess and leaves; never loses | RUN |
-| L8 | high | Asset notes stay for ever at about 1/750 of the stated storage price | RUN (price), READ |
-| L9 | high | Refused calls are free and can shut all modules out of a block | READ |
+| L8 | high | Asset notes stay for ever at about 1/750 of the stated storage price | TEST |
+| L9 | high | Refused calls are free and can shut all modules out of a block | TEST |
 | L7 | high for cheap or 12-decimal assets | `lending`: a price of 4 or less can never move again; the pool can be emptied | RUN |
-| L5 | medium | `prove` says "proven" for promises that fail | RUN + SOLVER |
-| L10 | medium | Loading state of empty values costs several times its price | estimate |
+| L5 | medium | `prove` says "proven" for promises that fail | RUN + SOLVER (the prover's own question) |
+| L10 | high | Loading a state of empty values takes 12 times its price; a block of it nearly 2 seconds | TEST |
 | L11 | medium | More than 64 payments: compiles silently, locks the money | RUN |
 | L12 | medium | `lending`: no end of a loan, no replacement of the price key; lenders locked | RUN |
 | L13 | medium | `flip`: host key lost before a guess, the stake is gone | RUN |
@@ -174,7 +175,7 @@ SOLVER: `look: n == 0` gives `unsat`, printed as "proven". RUN: after `part(0.00
 **Root fix.** An invariant is about what is stored. Refuse `now`, `after`, `before`, `signed`, `paid` and functions that use them in `invariant`, in the checker (they belong in `needs` and `ensures`). That removes both the false proof and the time bomb. The fuzz test `a_proof_is_never_contradicted_by_a_run` cannot see this today: it picks random states instead of states a run left behind.
 
 ### L10. Loading is cheaper than its work
-Loading a contract is priced by bytes (4 units each). A list of values of an empty struct has 4 bytes and up to 1,023 elements. The compiler has no way to make one; bytecode has (`Pack` without fields, or a literal). Package: a struct without fields, 30 state fields `List<E, 1023>`, action `[Keep]`. Verified worst case: cost 501, 30,720 cells of memory, 120 bytes of state. Every step decodes, clones, encodes and frees about 30,000 values for about 23,000 units (0.23 ms). My estimate is 1 to 2 ms: from browser runs with 11 lists of `Bool` on a loaded machine, not a native measurement. Then the 150 ms a block gives to programs are nearer one second. Terms are not in the price at all (`step_cost` has no terms). A call with 1,000 registers of an eight-deep type is probably about three times too cheap as well: `enter()` measures each type anew.
+Loading a contract is priced by bytes (4 units each). A list of values of an empty struct has 4 bytes and up to 1,023 elements. The compiler has no way to make one; bytecode has (`Pack` without fields, or a literal). Package: a struct without fields, 30 state fields `List<E, 1023>`, action `[Keep]`. Its verified worst case is cost 501, 30,720 cells of memory, 120 bytes of state. Every step decodes, clones, encodes and frees about 30,000 values for about 23,000 units (0.23 ms). **Measured on the owner's PC (release): 125 ns per unit instead of 10, so about 2.8 ms a step.** The 150 units a block gives to programs are then about 1.9 seconds for every node (15,000,000 units at 125 ns), more than the shortest time between blocks. Terms are not in the price at all (`step_cost` has no terms). A call with 1,000 registers of an eight-deep type is probably too cheap as well (not measured: the test stopped at the first case): `enter()` measures each type anew.
 
 **Root fix.** Price loading by cells, which the verifier knows: `Info` stores the largest cells of terms and state, `step_cost` charges 4 per cell and 4 per byte of terms and state. In `cost::of(Call)` charge the frame's type nodes, or keep each function's cell sum from verification instead of adding it up at each call. Give a struct without fields no place in Core.
 
@@ -217,6 +218,8 @@ RUN: without a guess, and with the host's key lost, `cancel`, `timeout` and `sho
 
 ## Tried and failed (the thing held)
 
+By reading to the end of each path, unless a run is named; the repository's own fuzz tests were not run again by me.
+
 - **Copy or lose a coin in bytecode**: `Move`, `Take`, `Put`, `Pack`, `Call` with one register twice, a coin as result twice, into itself, over a full one, on one side of an `If`, inside a `Loop` whose body ends, in a branch that stops; through `Return` with values left; through `Keep` with a mint right moved to another register. The verifier refuses each, and the machine and `balance()` count again.
 - **Two assets as one**: types carry the asset's index, the ledger refuses two places with one id, `Param` cannot be own or native twice.
 - **Mint above the cap in steps**: supply is counted within the call and again in the record.
@@ -245,7 +248,7 @@ RUN: without a guess, and with the host's key lost, `cancel`, `timeout` and `sho
 
 ## Failing tests
 
-One file, `crates/bhram-programs/tests/attack_lang.rs`. Each test states what should be true and should fail today. Written, not compiled yet. L10 fails only in a release build. L12 needs a design decision first, and L13 is covered by L6's test once `cancel` waits for `join_by`.
+One file, `crates/bhram-programs/tests/attack_lang.rs`. Each test states what should be true and fails on c165814. L10 fails only in a release build. L12 needs a design decision first, and L13 is covered by L6's test once `cancel` waits for `join_by`.
 
 ```rust
 //! Attacks on the language. Every test here states what should be true
@@ -256,7 +259,8 @@ use bhram_lang::prove::{judge, Verdict};
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_programs::*;
 use bhram_vm::verify::measure;
-use bhram_vm::*;
+use bhram_vm::{fees, run, verify, Asset, Block, Entry, Env, Field, Func, Instance, Instr, NoStorage};
+use bhram_vm::{Op, Package, StructDef, Type, Value};
 use common::*;
 use std::time::Instant;
 
@@ -359,7 +363,7 @@ test "end" {
 // L5
 #[test]
 fn a_proof_does_not_carry_yesterdays_clock_into_today() {
-    let ask = |q: &str| {
+    let ask = |q: &str| -> std::io::Result<String> {
         use std::io::Write;
         let mut c = std::process::Command::new("z3")
             .args(["-in", "-T:20"])
@@ -390,6 +394,9 @@ contract Lie { terms { owner: Key } state { n: Int } holds { pot: Coin<BHRAM> }
         ),
     ] {
         let c = compile(source).unwrap();
+        for q in c.questions(3).iter().filter(|q| q.action == action) {
+            println!("QUESTION {action}: {}\n{}END", q.promise, q.smt);
+        }
         for (a, promise, v) in judge(&c.questions(3), ask).unwrap() {
             assert!(
                 a != action || !matches!(v, Verdict::Proven { .. }),
@@ -444,6 +451,7 @@ contract Rain { asset D { decimals 0, cap 1_000_000_000 } holds { right: MintRig
     let step = call(&p, id, "rain", &[], vec![k(&victim)]);
     let tx = w.run_tx(&[&ana], plan(0, vec![step; 8]));
     let fee = tx.fee.micro();
+    println!("rain x 8: fee {fee}");
     w.go(tx);
     let notes = notes_of(w.store(), &victim.commit());
     assert_eq!(notes.len(), 512);
@@ -482,12 +490,14 @@ contract Busy { state { n: Int } holds { c: Coin<BHRAM> }
     }
     let honest = w.publish_tx(&ana, &compile(&example("escrow")).unwrap().bytes);
     txs.push(honest.clone());
-    let had = w.c.balance(&eve);
-    let (block, _) = w.c.build(MIN_BLOCK_MS, &txs);
-    let block = block.expect("a block");
-    assert_eq!(w.c.balance(&eve), had);
+    let inside = |txs: &[Tx]| {
+        let (block, refused) = w.c.build(MIN_BLOCK_MS, txs);
+        println!("{} refused: {:?}", refused.len(), refused.first().map(|r| r.1.to_string()));
+        block.is_some_and(|b| b.txs.iter().any(|t| t.hash() == honest.hash()))
+    };
+    assert!(inside(&[honest.clone()]), "alone it goes in");
     assert!(
-        block.txs.iter().any(|t| t.hash() == honest.hash()),
+        inside(&txs),
         "ten free refusals shut every module out of the block"
     );
 }
