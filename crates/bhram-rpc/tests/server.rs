@@ -415,7 +415,7 @@ async fn a_public_node_counts_the_work_of_a_try_and_not_the_calls() {
     };
     let ask = |at, work: u8| async move {
         let body = format!("{{\"raw\":\"{work:02x}\",\"signers\":[]}}");
-        let head = format!("POST /v1/programs/preview HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let head = format!("POST /v1/programs/preview HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         raw(at, head.as_bytes()).await
     };
     let count = |at, work, times| async move {

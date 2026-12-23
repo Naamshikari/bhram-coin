@@ -92,7 +92,9 @@ impl Person<'_> {
         let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
         let o = c.wait_with_output().unwrap();
         if !o.stderr.is_empty() { eprintln!("{} {args:?}: {}", self.name, String::from_utf8_lossy(&o.stderr)); }
-        let text = if o.stdout.is_empty() { &o.stderr } else { &o.stdout };
+        // A refusal comes after warnings for people.
+        let refusal = || o.stderr.split(|b| *b == b'\n').rfind(|l| l.starts_with(b"{")).map_or(o.stderr.clone(), <[u8]>::to_vec);
+        let text = &if o.stdout.is_empty() { refusal() } else { o.stdout.clone() };
         (o.status.code(), serde_json::from_slice(text).unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(text))))
     }
     fn run(&self, args: &[&str]) -> Value {
