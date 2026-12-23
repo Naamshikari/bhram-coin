@@ -19,6 +19,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     vec![
         Arc::new(PrivatePool),
         Arc::new(Offline::default()),
+        Arc::new(bhram_zones::MainSide),
         Arc::new(Programs),
         Arc::new(Islands::new(bhram_island::Params::V1)),
     ]
@@ -81,6 +82,7 @@ pub fn index(
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut feed = Feed::open(store)?;
+    out.extend(crate::zones::index(block));
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
             continue;

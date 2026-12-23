@@ -18,6 +18,7 @@ mod private_check;
 mod route;
 mod shared;
 mod warnings;
+mod zones;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
 use bhram_ledger::{Genesis, GenesisValidator};

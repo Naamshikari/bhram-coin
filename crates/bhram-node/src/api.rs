@@ -166,6 +166,33 @@ impl NodeApi {
     }
 }
 
+fn not_kept() -> ApiError {
+    ApiError::Unavailable("this node does not keep the coins of that zone".into())
+}
+impl NodeApi {
+    fn owner_only(&self) -> ApiResult<()> {
+        if self.1.is_some() && self.0.feed.on() {
+            return Ok(());
+        }
+        Err(ApiError::Bad("only the owner of this node may ask for that".into()))
+    }
+    fn zone_view(&self, l: &Ledger, id: &Hash32, z: &bhram_zones::Zone) -> ApiResult<bhram_rpc::Zone> {
+        let s = bhram_zones::look(l, now_ms(), |v| bhram_zones::MainSide::status(v, id));
+        let s = s.and_then(|s| s).map_err(broken)?;
+        Ok(bhram_rpc::Zone {
+            id: id.to_string(),
+            reserve: Micro(s.reserve),
+            steps: s.steps,
+            opened: z.opened,
+            waiting: s.waiting,
+            witnesses: u32::try_from(s.witnesses).unwrap_or(u32::MAX),
+            open_to_all: s.open_to_all,
+            turn: s.turn.map(|t| addr(&t)),
+            kept: self.0.zones.kept(id),
+        })
+    }
+}
+
 impl Api for NodeApi {
     fn status(&self) -> ApiResult<Status> {
         let s = &self.0;
@@ -596,6 +623,66 @@ impl Api for NodeApi {
         })
     }
 
+    fn zones(&self) -> ApiResult<bhram_rpc::Zones> {
+        let l = self.0.ledger();
+        let store = l.module_store(ModuleId::Zones).ok_or(ApiError::NotFound("zones"))?;
+        let all = bhram_zones::MainSide::zones(store).map_err(broken)?;
+        let zones = all.iter().map(|(id, z)| self.zone_view(&l, id, z)).collect::<ApiResult<_>>()?;
+        Ok(bhram_rpc::Zones { zones })
+    }
+    fn zone_keep(&self, zone: [u8; 32]) -> ApiResult<bhram_rpc::Zone> {
+        self.owner_only()?;
+        let id = Hash32(zone);
+        self.0.zones.keep(&self.0, id).map_err(ApiError::Unavailable)?;
+        let l = self.0.ledger();
+        let store = l.module_store(ModuleId::Zones).ok_or(ApiError::NotFound("zones"))?;
+        let z = bhram_zones::MainSide::zone(store, &id).map_err(|_| ApiError::NotFound("zone"))?;
+        self.zone_view(&l, &id, &z)
+    }
+    fn zone_notes(&self, zone: [u8; 32], address_: &str) -> ApiResult<bhram_rpc::ZoneNotes> {
+        let owner = address(address_)?.commit();
+        let part = |b: &bhram_zones::Book| {
+            let keys = b.notes_of(&owner).iter().map(|n| n.id).collect();
+            (b.tree().root(), hex::encode(b.tree().opened(&keys).to_bytes()))
+        };
+        let (root, tree) = self.0.zones.with_book(&Hash32(zone), part).ok_or_else(not_kept)?;
+        Ok(bhram_rpc::ZoneNotes { zone: hex::encode(zone), root: root.to_string(), tree })
+    }
+    fn zone_tx(&self, hash: [u8; 32]) -> ApiResult<bhram_rpc::ZoneTx> {
+        let found = crate::zones::found(&self.0.store, &hash).map_err(broken)?;
+        let (state, height) = match found {
+            Some((true, h)) => ("final", Some(h)),
+            Some((false, h)) => ("refused", Some(h)),
+            None if self.0.zones.waits(&TxHash(hash)) => ("waiting", None),
+            None => ("unknown", None),
+        };
+        Ok(bhram_rpc::ZoneTx { state: state.into(), height })
+    }
+    fn zone_pay(&self, zone: [u8; 32], raw: Vec<u8>) -> ApiResult<bhram_rpc::ZoneTx> {
+        let tx = bhram_core::Tx::from_bytes(&raw).map_err(|e| ApiError::Bad(e.to_string()))?;
+        let id = tx.hash();
+        let known = self.zone_tx(id.0)?;
+        if known.height.is_some() {
+            return Ok(known);
+        }
+        let main = self.0.ledger().genesis_hash();
+        let wrap = |b: &bhram_zones::Book| bhram_zones::Offer::of(b, tx).wrap(&main).to_bytes();
+        let raw = self.0.zones.with_book(&Hash32(zone), wrap).ok_or_else(not_kept)?;
+        // From here on like any payment, by Tor or Nym if that is chosen.
+        let sent = self.submit(raw)?;
+        if sent.state == TxState::Refused {
+            return Err(ApiError::Bad(sent.reason.unwrap_or_default()));
+        }
+        self.zone_tx(id.0)
+    }
+    fn zone_step(&self, zone: [u8; 32], ask: bhram_rpc::ZoneAuthor) -> ApiResult<bhram_rpc::ZoneStep> {
+        self.owner_only()?;
+        let (author, payee) = (address(&ask.author)?.commit(), address(&ask.payee)?.commit());
+        let made = self.0.zones.step(&self.0, &Hash32(zone), author, payee);
+        let tx = made.map_err(ApiError::Unavailable)?.ok_or(ApiError::NotFound("step to make in this zone"))?;
+        Ok(bhram_rpc::ZoneStep { raw: hex::encode(tx.to_bytes()) })
+    }
+
     fn preview_work(&self, raw: &[u8]) -> ApiResult<u32> {
         let bad = |e: &dyn std::fmt::Display| ApiError::Bad(e.to_string());
         let tx = bhram_core::Tx::from_bytes(raw).map_err(|e| bad(&e))?;
@@ -763,6 +850,7 @@ impl Api for NodeApi {
             Taken::Refused(why) | Taken::Broken(why) => {
                 answer(TxState::Refused, Some(why), None)
             }
+            Taken::Later(why) => return Err(ApiError::Unavailable(why)),
             Taken::NotYet => {
                 return Err(ApiError::Unavailable(
                     "it spends coins from a payment that is still waiting; send it again once \

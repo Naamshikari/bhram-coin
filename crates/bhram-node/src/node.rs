@@ -28,6 +28,8 @@ fn votes(dir: &Path, key: Option<&KeyPair>) -> PathBuf {
     dir.join(format!("votes-{}.log", id.get(..16).unwrap_or("none")))
 }
 pub const PEERS: &str = "peers.json";
+/// The coins of the zones this node keeps. Can be made again.
+pub const ZONES: &str = "zones";
 
 pub fn read_genesis(dir: &Path) -> Result<Genesis, String> {
     let path = dir.join(GENESIS);
@@ -148,6 +150,11 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .stack_size(8 * 1024 * 1024)
         .spawn(move || core.run(&rt))
         .map_err(|e| e.to_string())?;
+    let (books, dir) = (shared.clone(), s.dir.join(ZONES));
+    tokio::task::spawn_blocking(move || books.zones.open(&books, dir))
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::spawn(crate::zones::serve(shared.clone(), net.clone(), signer.clone(), stopped.clone()));
     tokio::spawn(payments(shared.clone(), net.clone(), rx.txs));
     if let Some(s) = signer {
         tokio::spawn(leader_chains(shared.clone(), net.clone(), s, stopped.clone()));

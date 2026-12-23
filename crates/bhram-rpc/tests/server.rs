@@ -12,6 +12,24 @@ struct Fake {
     came: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Api for Fake {
+    fn zones(&self) -> ApiResult<Zones> {
+        Ok(Zones { zones: vec![] })
+    }
+    fn zone_keep(&self, _: [u8; 32]) -> ApiResult<Zone> {
+        Err(ApiError::NotFound("zone"))
+    }
+    fn zone_notes(&self, _: [u8; 32], _: &str) -> ApiResult<ZoneNotes> {
+        Err(ApiError::NotFound("zone"))
+    }
+    fn zone_tx(&self, _: [u8; 32]) -> ApiResult<ZoneTx> {
+        Ok(ZoneTx { state: "unknown".into(), height: None })
+    }
+    fn zone_pay(&self, _: [u8; 32], _: Vec<u8>) -> ApiResult<ZoneTx> {
+        Err(ApiError::NotFound("zone"))
+    }
+    fn zone_step(&self, _: [u8; 32], _: ZoneAuthor) -> ApiResult<ZoneStep> {
+        Err(ApiError::NotFound("zone"))
+    }
     fn status(&self) -> ApiResult<Status> {
         Ok(Status {
             network: "t".into(),

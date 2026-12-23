@@ -62,17 +62,7 @@ impl World {
             .unwrap()
     }
     /// One block; every book follows it.
-    fn block(&mut self, txs: &[Tx]) -> Vec<Outcome> {
-        let mut books = std::mem::take(&mut self.books);
-        let done = self.look(|v| {
-            let mut out = Vec::new();
-            for b in &mut books {
-                for tx in txs {
-                    out.extend(b.follow(v, tx).unwrap());
-                }
-            }
-            out
-        });
+    fn block(&mut self, txs: &[Tx]) {
         // An empty block comes only as a heartbeat.
         let gap = if txs.is_empty() {
             HEARTBEAT_MS
@@ -80,7 +70,10 @@ impl World {
             MIN_BLOCK_MS
         };
         self.main.block(gap, txs);
-        self.books = books;
+        let block = &self.main.blocks.last().unwrap().0;
+        for b in &mut self.books {
+            b.follow(block).unwrap();
+        }
         for b in &self.books {
             // The witness of the whole thing: what the network keeps is
             // what everybody can rebuild, and the reserve is exactly the
@@ -90,22 +83,17 @@ impl World {
                 continue;
             };
             assert_eq!(z.root, b.tree().root());
+            assert!(self.look(|v| b.fits(v)).unwrap());
             let inside: u64 = b.tree().notes().iter().map(|n| n.value.micro()).sum();
+            let item = |n| MainSide::item(self.store(), &b.zone, n).unwrap().unwrap();
             let door: u64 = (z.taken..z.came)
-                .map(|n| {
-                    match MainSide::item(self.store(), &b.zone, n)
-                        .unwrap()
-                        .unwrap()
-                        .what
-                    {
-                        What::Coins { amount, .. } => amount.micro(),
-                        What::Asked(_) => 0,
-                    }
+                .map(|n| match item(n).what {
+                    What::Coins { amount, .. } => amount.micro(),
+                    What::Asked(_) => ITEM_FEE,
                 })
                 .sum();
             assert_eq!(z.reserve, inside + door);
         }
-        done
     }
     fn epochs(&mut self, n: u64) {
         let to = self.main.ledger.epoch() + n;
@@ -183,7 +171,7 @@ impl World {
     }
     fn ask(&self, z: usize, tx: Tx) -> Tx {
         let p = past_the_witnesses(self.books[z].zone, tx);
-        self.paid(&self.rich, p, 0, &[])
+        self.paid(&self.rich, p, ITEM_FEE, &[])
     }
     /// The key of the witness who has the turn in the next block.
     fn turn(&self, z: usize) -> Arc<KeyPair> {
@@ -192,52 +180,55 @@ impl World {
         let mut all = self.witnesses.iter();
         all.find(|k| k.commit() == who).unwrap().clone()
     }
-    fn made(&self, z: usize, take: u32, txs: &[Tx]) -> Made {
-        self.look(|v| self.books[z].make(v, take, txs))
+    fn made_by(&self, z: usize, by: &KeyPair, take: u32, txs: &[Tx]) -> Made {
+        let payee = self.rich.commit();
+        self.look(|v| self.books[z].make(v, by.commit(), payee, take, txs))
             .unwrap()
             .expect("something to do")
     }
-    /// Signed by `by`, its costs paid by the rich wallet and the fees of
-    /// the zone given to that one too.
+    fn made(&self, z: usize, take: u32, txs: &[Tx]) -> Made {
+        self.made_by(z, &self.turn(z), take, txs)
+    }
     fn sent(&self, m: &Made, by: &KeyPair) -> Tx {
-        let notes = self.main.ledger.notes_of(&self.rich.commit());
-        let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
-        let back = total + m.step.fees.micro() - m.least_fee;
-        let mut tx = self.main.signed(
-            m.payload.clone(),
-            notes.iter().map(|n| n.id).collect(),
-            vec![(self.rich.commit(), back)],
-            m.least_fee,
-            &[&self.rich, by],
-        );
-        tx.proof = m.proof.clone();
+        let mut tx = m.tx.clone();
+        tx.sign(by).unwrap();
         tx
     }
     /// What an honest witness does.
-    fn step(&mut self, z: usize, txs: &[Tx]) -> Outcome {
+    fn step(&mut self, z: usize, txs: &[Tx]) -> StepData {
         let m = self.made(z, MAX_TAKEN, txs);
         assert!(m.left_out.is_empty(), "{:?}", m.left_out);
         let tx = self.sent(&m, &self.turn(z));
-        self.block(&[tx]).remove(0)
+        self.block(std::slice::from_ref(&tx));
+        data(&tx)
     }
     /// The same step with other data or another claim, everything else
     /// around it made right again.
     fn changed(&self, z: usize, m: &Made, f: impl FnOnce(&mut Step, &mut StepData)) -> Tx {
-        let mut m = m.clone();
-        let ModuleProof::Raw(bytes) = &m.proof else {
-            unreachable!()
-        };
-        let mut d = StepData::from_bytes(bytes).unwrap();
-        f(&mut m.step, &mut d);
-        m.least_fee = FEE * (d.asked.len() + d.txs.len()).max(1) as u64;
-        m.proof = ModuleProof::Raw(d.to_bytes());
-        m.step.data = m.proof.commitment().unwrap();
-        m.payload = Payload::Module {
+        let (mut step, mut d) = (m.step, data(&m.tx));
+        f(&mut step, &mut d);
+        let proof = ModuleProof::Raw(d.to_bytes());
+        step.data = proof.commitment().unwrap();
+        let fee = FEE * (d.taken.len() + d.txs.len()).max(1) as u64;
+        let tip = step.fees.micro().saturating_sub(fee);
+        let outs = (tip > 0).then_some((self.rich.commit(), tip));
+        let p = Payload::Module {
             kind: STEP,
-            body: m.step.to_bytes(),
+            body: step.to_bytes(),
         };
-        self.sent(&m, &self.turn(z))
+        let mut tx = self
+            .main
+            .signed(p, vec![], outs.into_iter().collect(), fee, &[]);
+        tx.sign(&self.turn(z)).unwrap();
+        tx.proof = proof;
+        tx
     }
+}
+fn data(step: &Tx) -> StepData {
+    let ModuleProof::Raw(bytes) = &step.proof else {
+        unreachable!()
+    };
+    StepData::from_bytes(bytes).unwrap()
 }
 fn says(e: Error, what: &str) {
     let text = format!("{e:?} {e}");
@@ -252,17 +243,19 @@ fn there_and_back_again() {
     w.enter(z, &a, 20_000_000);
     assert_eq!(w.zone(z).reserve, 70_000_000);
     w.step(z, &[]);
-    assert_eq!(w.books[z].notes_of(&a.commit())[0].value, amt(20_000_000));
+    assert_eq!(
+        w.books[z].notes_of(&a.commit())[0].value,
+        amt(20_000_000 - FEE)
+    );
 
     // Two payments in a row, the second with money from the first.
     let one = w.pay(z, &a, &b, 5_000_000);
     w.step(z, &[one]);
     let two = w.leave(z, &b, &b, 4_000_000, None);
-    let done = w.step(z, std::slice::from_ref(&two));
-    assert_eq!((done.exits.len(), done.fees), (1, FEE));
+    w.step(z, std::slice::from_ref(&two));
     // In the same block, without any waiting.
     assert_eq!(w.main.balance(&b), 4_000_000);
-    assert_eq!(w.zone(z).reserve, 66_000_000 - 2 * FEE);
+    assert_eq!(w.zone(z).reserve, 66_000_000 - 4 * FEE);
     // It is gone inside.
     says(
         w.look(|v| w.books[z].check(v, &[], &two)).unwrap_err(),
@@ -285,8 +278,8 @@ fn there_and_back_again() {
     // The last one turns off the light.
     let rich = w.rich.clone();
     let out = [
-        w.leave(z, &rich, &rich, 50_000_000 - FEE, None),
-        w.leave(z, &a, &a, 15_000_000 - 2 * FEE, None),
+        w.leave(z, &rich, &rich, 50_000_000 - 2 * FEE, None),
+        w.leave(z, &a, &a, 15_000_000 - 3 * FEE, None),
         w.leave(z, &b, &b, 1_000_000 - 2 * FEE, None),
     ];
     w.step(z, &out);
@@ -320,14 +313,8 @@ fn all_witnesses_together_cannot_steal() {
     // A tree of their own, in which everything is the thief's.
     let tx = w.changed(z, &m, |_, d| {
         d.tree = Tree::new();
-        d.tree
-            .insert(entry_note(
-                &Hash32([1; 32]),
-                0,
-                thief.commit(),
-                amt(49_000_000),
-            ))
-            .unwrap();
+        let note = entry_note(&Hash32([1; 32]), 0, thief.commit(), amt(49_000_000));
+        d.tree.insert(note.unwrap()).unwrap();
     });
     says(w.main.why(&tx), "not the zone's tree");
     // Somebody's coins without his signature, or signed by the thief.
@@ -349,13 +336,16 @@ fn all_witnesses_together_cannot_steal() {
     }
     // More out than in.
     let mut more = steal.clone();
-    more.outputs[0].value = amt(9_000_000);
+    more.outputs[0].value = amt(8_999_999);
     more.signers.clear();
     more.sign(&a).unwrap();
     let tx = w.changed(z, &m, |_, d| d.txs = vec![more]);
     says(w.main.why(&tx), "Unbalanced");
     // The same payment twice in one step.
-    let tx = w.changed(z, &m, |_, d| d.txs = vec![good.clone(), good.clone()]);
+    let tx = w.changed(z, &m, |s, d| {
+        d.txs = vec![good.clone(), good.clone()];
+        s.fees = amt(2 * FEE);
+    });
     says(w.main.why(&tx), "UnknownNote");
     // Hiding what the step needs.
     let tx = w.changed(z, &m, |_, d| d.tree = d.tree.opened(&Default::default()));
@@ -365,12 +355,16 @@ fn all_witnesses_together_cannot_steal() {
     swapped.proof = ModuleProof::Raw(vec![0; 9]);
     says(w.main.why(&swapped), "other data");
     // Items nobody brought, an old step again, no payment to the network.
-    let tx = w.changed(z, &m, |s, _| s.taken = 1);
-    says(w.main.why(&tx), "more items");
+    let (to, amount) = (thief.commit(), amt(5_000_000));
+    let tx = w.changed(z, &m, |s, d| {
+        d.taken.push(Taken::Coins { to, amount });
+        s.fees = amt(3 * FEE);
+    });
+    says(w.main.why(&tx), "at the zone's door");
     let tx = w.sent(&m, &w.turn(z));
     w.block(std::slice::from_ref(&tx));
-    says(w.main.why(&w.sent(&m, &w.turn(z))), "next step");
-    assert_eq!(w.zone(z).reserve, 49_000_000 - FEE);
+    says(w.main.why(&tx), "next step");
+    assert_eq!(w.zone(z).reserve, 49_000_000 - 3 * FEE);
 }
 
 #[test]
@@ -393,7 +387,10 @@ fn who_may_open_and_who_may_step() {
     let m = w.made(z, MAX_TAKEN, &[]);
     let first = w.turn(z);
     for k in ws.iter().filter(|k| k.commit() != first.commit()) {
-        says(w.main.why(&w.sent(&m, k)), "the turn");
+        let theirs = w.made_by(z, k, MAX_TAKEN, &[]);
+        says(w.main.why(&w.sent(&theirs, k)), "the turn");
+        // Nor in his name.
+        says(w.main.why(&w.sent(&m, k)), "its author");
     }
     let mut seen = vec![first.commit()];
     for _ in 0..7 * TURN_BLOCKS {
@@ -407,9 +404,16 @@ fn who_may_open_and_who_may_step() {
     // Too little for the network.
     w.step(z, &[]);
     let rich = w.rich.clone();
-    let mut m = w.made(z, 0, &[w.pay(z, &rich, &rich, 1_000_000)]);
-    m.least_fee = FEE - 1;
-    says(w.main.why(&w.sent(&m, &w.turn(z))), "least fee");
+    let m = w.made(z, 0, &[w.pay(z, &rich, &rich, 1_000_000)]);
+    let mut cheap = m.tx.clone();
+    cheap.outputs.push(TxOut {
+        value: amt(1),
+        owner: rich.commit(),
+        lock: None,
+    });
+    cheap.fee = amt(FEE - 1);
+    cheap.sign(&w.turn(z)).unwrap();
+    says(w.main.why(&cheap), "least fee");
 }
 
 /// The witnesses do nothing. A user goes on without them.
@@ -420,14 +424,14 @@ fn a_zone_without_witnesses_lets_everybody_go() {
     let z = w.open(0..7, 40_000_000);
     w.enter(z, &a, 9_000_000);
     w.step(z, &[]);
-    let out = w.leave(z, &a, &a, 9_000_000 - FEE, None);
+    let out = w.leave(z, &a, &a, 9_000_000 - 2 * FEE, None);
     // Not before he asked, and not before it is due.
-    let m = w.made(z, 0, std::slice::from_ref(&out));
+    let m = w.made_by(z, &helper, 0, std::slice::from_ref(&out));
     says(w.main.why(&w.sent(&m, &helper)), "the turn");
     let ask = w.ask(z, out);
     w.block(&[ask]);
-    let m = w.made(z, MAX_TAKEN, &[]);
-    assert_eq!(m.step.taken, 1);
+    let m = w.made_by(z, &helper, MAX_TAKEN, &[]);
+    assert_eq!(data(&m.tx).taken.len(), 1);
     says(w.main.why(&w.sent(&m, &helper)), "the turn");
     w.epochs(DUE_EPOCHS);
     assert!(
@@ -441,10 +445,10 @@ fn a_zone_without_witnesses_lets_everybody_go() {
     let skip = w.made(z, 0, &[own]);
     says(w.main.why(&w.sent(&skip, &w.turn(z))), "overdue");
     // Anybody with a copy of the blocks makes the step.
-    let m = w.made(z, MAX_TAKEN, &[]);
+    let m = w.made_by(z, &helper, MAX_TAKEN, &[]);
     let tx = w.sent(&m, &helper);
     w.block(&[tx]);
-    assert_eq!(w.main.balance(&a), 9_000_000 - FEE);
+    assert_eq!(w.main.balance(&a), 9_000_000 - 2 * FEE);
     // Nothing is overdue any more: the witnesses have it back.
     assert!(
         !w.look(|v| MainSide::status(v, &w.books[z].zone))
@@ -461,7 +465,7 @@ fn brought_payments_are_taken_or_shown_to_be_impossible() {
     w.enter(z, &a, 9_000_000);
     w.step(z, &[]);
     // Two payments with the same note, both at the door.
-    let one = w.leave(z, &a, &a, 9_000_000 - FEE, None);
+    let one = w.leave(z, &a, &a, 9_000_000 - 2 * FEE, None);
     let two = w.pay(z, &a, &b, 1_000_000);
     let mut broken = one.clone();
     broken.signers = two.signers.clone();
@@ -473,16 +477,19 @@ fn brought_payments_are_taken_or_shown_to_be_impossible() {
     let m = w.made(z, MAX_TAKEN, &[]);
     // The witness cannot make the first one fail with a broken copy, or
     // leave it out, or put it later.
-    let tx = w.changed(z, &m, |_, d| d.asked[0] = broken);
-    says(w.main.why(&tx), "missing or changed");
-    let tx = w.changed(z, &m, |_, d| d.asked.clear());
-    says(w.main.why(&tx), "missing or changed");
-    let tx = w.changed(z, &m, |_, d| d.asked.swap(0, 1));
-    says(w.main.why(&tx), "missing or changed");
+    let door = "at the zone's door";
+    let tx = w.changed(z, &m, |_, d| d.taken[0] = Taken::Refused(broken));
+    says(w.main.why(&tx), door);
+    let tx = w.changed(z, &m, |_, d| d.taken.swap(0, 1));
+    says(w.main.why(&tx), door);
+    let tx = w.changed(z, &m, |_, d| d.taken[0] = Taken::Refused(one));
+    says(w.main.why(&tx), "a good payment is refused");
     let done = w.step(z, &[]);
-    assert_eq!(done.exits.len(), 1);
-    assert_eq!(done.refused.len(), 1);
-    assert_eq!(w.main.balance(&a), 9_000_000 - FEE);
+    assert!(matches!(
+        done.taken[..],
+        [Taken::Done(_), Taken::Refused(_)]
+    ));
+    assert_eq!(w.main.balance(&a), 9_000_000 - 2 * FEE);
     assert_eq!(w.zone(z).came, w.zone(z).taken);
 }
 
@@ -497,18 +504,21 @@ fn from_zone_to_zone() {
     let rich = w.rich.clone();
     let tx = w.leave(x, &rich, &a, 8_000_000, Some(y));
     w.step(x, &[tx]);
-    assert_eq!(w.zone(x).reserve, 42_000_000 - FEE);
-    assert_eq!(w.zone(y).reserve, 18_000_000);
+    assert_eq!(w.zone(x).reserve, 42_000_000 - 2 * FEE);
+    assert_eq!(w.zone(y).reserve, 18_000_000 - FEE);
     assert_eq!(w.main.balance(&a), 0);
     w.step(y, &[]);
-    assert_eq!(w.books[y].notes_of(&a.commit())[0].value, amt(8_000_000));
+    assert_eq!(
+        w.books[y].notes_of(&a.commit())[0].value,
+        amt(8_000_000 - FEE)
+    );
     // To itself: nonsense. To a zone that is gone: paid out here.
     let own = w.leave(x, &rich, &a, 1_000_000, Some(x));
     says(
         w.look(|v| w.books[x].check(v, &[], &own)).unwrap_err(),
         "where to",
     );
-    for (who, much) in [(&rich, 10_000_000 - FEE), (&a, 8_000_000 - FEE)] {
+    for (who, much) in [(&rich, 10_000_000 - 2 * FEE), (&a, 8_000_000 - 2 * FEE)] {
         let tx = w.leave(y, who, who, much, None);
         w.step(y, &[tx]);
     }
@@ -535,7 +545,7 @@ fn a_full_step() {
     bad.signers.clear();
     txs.insert(0, bad);
     let m = w.made(z, 0, &txs);
-    let ModuleProof::Raw(bytes) = &m.proof else {
+    let ModuleProof::Raw(bytes) = &m.tx.proof else {
         unreachable!()
     };
     let done = txs.len() - m.left_out.len();
@@ -586,4 +596,150 @@ fn random_use_keeps_the_books_right() {
         }
     }
     assert!(w.zone(z).steps > 5);
+    // Somebody who comes later gets the same from the steps alone, and a
+    // copy from a stranger is believed only if it is right.
+    let mut late = Book::new(w.books[z].zone);
+    for (b, _) in &w.main.blocks {
+        late.follow(b).unwrap();
+    }
+    assert!(w.look(|v| late.fits(v)).unwrap());
+    let copy = Book::from_bytes(&w.books[z].to_bytes()).unwrap();
+    assert!(w.look(|v| copy.fits(v)).unwrap());
+    let old = Book::new(w.books[z].zone);
+    assert!(!w.look(|v| old.fits(v)).unwrap());
+}
+
+/// From the wallet over nodes that know nothing of the zone to the
+/// witness, and past witnesses who sleep.
+#[test]
+fn nodes_carry_payments_and_make_steps() {
+    let mut w = World::new(7);
+    let (a, b, helper) = (key(3, 0), key(3, 1), key(5, 40));
+    let z = w.open(0..7, 40_000_000);
+    let id = w.books[z].zone;
+    w.enter(z, &a, 9_000_000);
+    w.step(z, &[]);
+    let net = w.main.net();
+    let order = |k: &KeyPair, help| Order {
+        author: k.commit(),
+        payee: k.commit(),
+        help,
+    };
+
+    let mut far = Desk::new();
+    let mut near = Desk::new();
+    w.look(|v| near.keep(v, w.books[z].clone())).unwrap();
+    let first = w.witnesses[0].commit();
+    assert_eq!(w.look(|v| far.missing(v, &first)).unwrap(), [id]);
+    assert!(w.look(|v| near.missing(v, &first)).unwrap().is_empty());
+
+    let pay = w.pay(z, &a, &b, 1_000_000);
+    let raw = Offer::of(&w.books[z], pay.clone()).wrap(&net).to_bytes();
+    let sent = Tx::from_bytes(&raw).unwrap();
+    // No block takes it.
+    says(w.main.why(&sent), "UnknownTxKind");
+    let read = || offer(&sent).unwrap().unwrap();
+    assert_eq!(w.look(|v| far.take(v, read())), Ok(true));
+    assert_eq!(w.look(|v| far.take(v, read())), Ok(false));
+    assert_eq!(w.look(|v| near.take(v, read())), Ok(true));
+    // Not signed; the same notes twice; another tree.
+    let mut o = read();
+    o.tx.signers.clear();
+    assert!(matches!(
+        w.look(|v| Desk::new().take(v, o)),
+        Err(OfferError::Bad(_))
+    ));
+    let mut o = read();
+    o.tx = w.pay(z, &a, &b, 2_000_000);
+    assert_eq!(w.look(|v| far.take(v, o)), Err(OfferError::Conflict));
+    let mut o = read();
+    o.tree = Tree::new();
+    assert_eq!(w.look(|v| Desk::new().take(v, o)), Err(OfferError::Old));
+
+    // Only the witness with the turn makes the step, and once.
+    let now = w.turn(z);
+    for k in w.witnesses.iter().filter(|k| k.commit() != now.commit()) {
+        assert!(w.look(|v| near.due(v, &order(k, true))).is_empty());
+    }
+    let made = w.look(|v| near.due(v, &order(&now, false)));
+    assert_eq!(made.len(), 1);
+    assert!(w.look(|v| near.due(v, &order(&now, false))).is_empty());
+    let tx = w.sent(&made[0], &now);
+    w.block(&[tx]);
+    let block = w.main.blocks.last().unwrap().0.clone();
+    for d in [&mut far, &mut near] {
+        assert!(d.waits(&pay.hash()));
+        assert!(d.block(&block).is_empty());
+        assert!(!d.waits(&pay.hash()));
+    }
+    assert_eq!(near.book(&id).unwrap().steps(), w.zone(z).steps);
+
+    // The witnesses sleep. A helper waits his few blocks, then does it.
+    let out = w.leave(z, &b, &b, 900_000, None);
+    let ask = w.ask(z, out);
+    w.block(&[ask]);
+    near.block(&w.main.blocks.last().unwrap().0.clone());
+    assert!(w.look(|v| near.due(v, &order(&helper, true))).is_empty());
+    w.epochs(DUE_EPOCHS);
+    let mut tries = 0;
+    let made = loop {
+        let m = w.look(|v| near.due(v, &order(&helper, true)));
+        if let Some(m) = m.into_iter().next() {
+            break m;
+        }
+        tries += 1;
+        assert!(tries < 9);
+        w.block(&[]);
+    };
+    let tx = w.sent(&made, &helper);
+    w.block(&[tx]);
+    assert_eq!(w.main.balance(&b), 900_000);
+}
+
+/// Busy zones use up their share of the line; a late one still gets
+/// through.
+#[test]
+fn zones_share_a_limit() {
+    let mut w = World::new(7);
+    let z = w.open(0..7, 40_000_000);
+    let x = w.open(0..7, 1_000_000);
+    let q = w.open(0..7, 1_000_000);
+    let many: Vec<_> = (0..25).map(|i| key(3, i)).collect();
+    for k in &many {
+        w.enter(z, k, 5_000_000);
+        w.enter(x, k, 5_000_000);
+    }
+    w.epochs(DUE_EPOCHS);
+    // Zone `q` is late by now, the others after these steps not.
+    w.step(z, &[]);
+    w.step(x, &[]);
+    assert!(w.look(|v| MainSide::room(v)).unwrap() > MAX_ROOM - 20_000);
+    let mut blocks = 0;
+    let why = loop {
+        // Two full steps a block are more than the share.
+        let mut both = Vec::new();
+        for zone in [z, x] {
+            let txs: Vec<Tx> = many.iter().map(|k| w.pay(zone, k, k, 100_000)).collect();
+            let m = w.made(zone, 0, &txs);
+            both.push(w.sent(&m, &w.turn(zone)));
+        }
+        if let Err(e) = w.main.ledger.check_tx(&both[0]) {
+            break e;
+        }
+        let (_, refused) = w.main.build(MIN_BLOCK_MS, &both);
+        if let Some((_, e)) = refused.into_iter().next() {
+            break e;
+        }
+        w.block(&both);
+        blocks += 1;
+        assert!(blocks < 20);
+    };
+    assert_eq!(why, Error::BlockFull("steps of zones"));
+    assert!(why.is_temporary());
+    let m = w.made(q, MAX_TAKEN, &[]);
+    let tx = w.sent(&m, &w.turn(q));
+    w.main.ledger.check_tx(&tx).unwrap();
+    // It fills up again with time.
+    w.block(&[]);
+    assert_eq!(w.look(|v| MainSide::room(v)).unwrap(), MAX_ROOM);
 }

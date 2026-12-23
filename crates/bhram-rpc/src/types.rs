@@ -359,6 +359,36 @@ api! {
         /// have one.
         pub next: Option<String>,
     }
+    /// A zone, see docs/ZONES2.md.
+    pub struct Zone {
+        pub id: String,
+        /// All coins in it.
+        pub reserve: Micro,
+        pub steps: u64,
+        pub opened: u64,
+        /// Coins and payments that wait at its door.
+        pub waiting: u64,
+        /// Witnesses with a full bond now.
+        pub witnesses: u32,
+        /// Its witnesses are late or gone: anybody may make its steps.
+        pub open_to_all: bool,
+        /// Whose turn it is.
+        pub turn: Option<String>,
+        /// This node keeps its coins and can answer about them.
+        pub kept: bool,
+    }
+    pub struct Zones { pub zones: Vec<Zone> }
+    /// `tree` is the zone's hash tree with the places of this address
+    /// opened; it hashes to the root in the zone's record, which
+    /// `/v1/module/3/record/{key}/proof` proves.
+    pub struct ZoneNotes { pub zone: String, pub root: String, pub tree: String }
+    /// A payment inside a zone. `state`: `waiting`, `final`, `refused`,
+    /// `unknown`.
+    pub struct ZoneTx { pub state: String, pub height: Option<u64> }
+    /// Who signs the step and who gets what is left of its fees.
+    pub struct ZoneAuthor { pub author: String, pub payee: String }
+    /// A main transaction to be signed by the author, and sent.
+    pub struct ZoneStep { pub raw: String }
     /// `raw` is a transaction with a contract call, signed or not;
     /// `signers` are the addresses that will sign it.
     pub struct TryRun { pub raw: String, pub signers: Vec<String> }
@@ -601,6 +631,7 @@ pub fn typescript() -> String {
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, Contracts, TryRun, AssetChange, Tried,
+        Zone, Zones, ZoneNotes, ZoneTx, ZoneAuthor, ZoneStep,
         PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,

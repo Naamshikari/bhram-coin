@@ -59,6 +59,7 @@ pub struct Shared {
     pub trouble: Mutex<Option<Trouble>>,
     pub voting: Mutex<Voting>,
     pub voter: Option<OwnerCommit>,
+    pub zones: crate::zones::Zones,
     /// The last warnings in the log: of the lock, and of the own bond in
     /// this epoch.
     warned: Mutex<(Option<bhram_rpc::LockNotice>, Option<u64>)>,
@@ -197,6 +198,8 @@ pub enum Taken {
     Broken(String),
     /// Depends on a payment that is still waiting.
     NotYet,
+    /// Not now, for this reason; nobody's fault.
+    Later(String),
     Full,
 }
 
@@ -224,6 +227,7 @@ impl Shared {
             trouble: Mutex::default(),
             voting: Mutex::default(),
             voter,
+            zones: crate::zones::Zones::default(),
             warned: Mutex::default(),
             wake: OnceLock::new(),
         })
@@ -286,6 +290,13 @@ impl Shared {
         };
         let hash = tx.hash();
         let done = |t| (Some(hash), t);
+        // A payment inside a zone goes to the zone's witnesses, never into
+        // a block by itself.
+        match bhram_zones::offer(&tx) {
+            Some(Ok(o)) => return done(self.zones.take(self, o)),
+            Some(Err(e)) => return done(Taken::Broken(e.to_string())),
+            None => {}
+        }
         if let Ok(Some((height, _))) = self.store.find_tx(&hash.0) {
             return done(Taken::Final { height });
         }

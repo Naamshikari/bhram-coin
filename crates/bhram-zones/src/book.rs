@@ -1,11 +1,15 @@
 //! A zone as those see it who keep all of it: witnesses, wallets of its
-//! users, watchers. Built only from what stands on the main network, so
-//! nobody has to be asked and nobody can lie.
-use crate::rules::Fault;
+//! users, helpers. Built only from what stands on the main network, so
+//! nobody has to be asked, and every step is compared with the root all
+//! members agreed on, so nobody can lie.
+use crate::rules::{again, Fault};
 use crate::*;
-use bhram_core::params::MAX_MODULE_PROOF_BYTES;
-use bhram_core::{Amount, Decode, Encode, Hash32, ModuleProof, Note, NoteId, OwnerCommit};
-use bhram_core::{Payload, Tx, TxHash};
+use bhram_core::encoding::put_list;
+use bhram_core::params::{MAX_MODULE_PROOF_BYTES, MIN_FEE_MICRO};
+use bhram_core::{
+    Amount, Block, CoreError, Decode, Encode, Hash32, ModuleProof, Note, NoteId, OwnerCommit,
+    Payload, Reader, Tx, TxHash, TxOut,
+};
 use bhram_ledger::module::View;
 use bhram_ledger::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,15 +25,11 @@ pub struct Book {
     asked: BTreeMap<Hash32, Tx>,
 }
 
-/// A step ready to be signed and sent: `payload` and `proof` of a main
-/// network transaction that must pay at least `least_fee` and may give
-/// the rest of `step.fees` to its author.
+/// A step ready to be signed by its author and sent.
 #[derive(Debug, Clone)]
 pub struct Made {
     pub step: Step,
-    pub payload: Payload,
-    pub proof: ModuleProof,
-    pub least_fee: u64,
+    pub tx: Tx,
     /// Payments left out, with the reason. `None`: no more room.
     pub left_out: Vec<(TxHash, Option<Error>)>,
 }
@@ -38,7 +38,25 @@ pub struct Made {
 /// large loses payments from its end.
 const TREE_ROOM: usize = 32 * 1024;
 
+fn wrong<T>(why: &str) -> Result<T> {
+    Err(Error::Module(why.into()))
+}
+/// A main transaction's step with its data, if it is one.
+pub(crate) fn step_of(tx: &Tx) -> Result<Option<(Step, StepData)>> {
+    let Payload::Module { kind: STEP, body } = &tx.payload else {
+        return Ok(None);
+    };
+    let ModuleProof::Raw(bytes) = &tx.proof else {
+        return wrong("this step's data was thrown away");
+    };
+    Ok(Some((
+        Step::from_bytes(body)?,
+        StepData::from_bytes(bytes)?,
+    )))
+}
+
 impl Book {
+    /// Of a zone that was opened just now.
     pub fn new(zone: Hash32) -> Self {
         Self {
             zone,
@@ -51,80 +69,73 @@ impl Book {
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
     /// All notes of one owner. Linear.
     pub fn notes_of(&self, who: &OwnerCommit) -> Vec<Note> {
         let all = self.tree.notes().into_iter();
         all.filter(|n| n.owner == *who).cloned().collect()
     }
-
-    /// Follow one transaction of a **final** main block. `v` is the main
-    /// network as it was before that block, with the block's height and
-    /// time (`Ledger::try_module` gives that). Says what a step of this
-    /// zone did. An error means that this book is wrong or incomplete:
-    /// throw it away and read the zone again from its opening.
-    pub fn follow(&mut self, v: &View<'_>, tx: &Tx) -> Result<Option<Outcome>> {
-        let Payload::Module { kind, body } = &tx.payload else {
-            return Ok(None);
-        };
-        match *kind {
-            ASK => {
-                let a = Ask::from_bytes(body)?;
-                if a.zone == self.zone {
-                    self.asked.insert(full_digest(&a.tx), a.tx);
-                }
-                Ok(None)
-            }
-            STEP => {
-                let s = Step::from_bytes(body)?;
-                if s.zone != self.zone {
-                    return Ok(None);
-                }
-                let ModuleProof::Raw(bytes) = &tx.proof else {
-                    return Err(Error::Module("this step's data was thrown away".into()));
-                };
-                let d = StepData::from_bytes(bytes)?;
-                if s.number != self.steps || d.tree.root() != self.tree.root() {
-                    return Err(Error::Module("this book missed a step".into()));
-                }
-                let first = self.taken;
-                let mut items = Vec::new();
-                for n in (first..).take(s.taken as usize) {
-                    let i = MainSide::item(v.store(), &self.zone, n)?;
-                    items.push(i.ok_or(Error::UnknownRecord)?);
-                }
-                let heir = |who: &OwnerCommit| v.heir(who);
-                let done = self
-                    .rules(v, &heir)
-                    .run(&self.tree, first, &items, &d.asked, &d.txs, true)?;
-                if done.tree.root() != s.root {
-                    return Err(Error::Module("this book went wrong".into()));
-                }
-                for i in &items {
-                    if let What::Asked(h) = i.what {
-                        self.asked.remove(&h);
-                    }
-                }
-                self.tree = done.tree.clone();
-                self.taken = first.saturating_add(items.len() as u64);
-                self.steps = self.steps.saturating_add(1);
-                Ok(Some(done))
-            }
-            _ => Ok(None),
+    /// Is this what the main network has? A copy of a book from a stranger
+    /// is as good as an own one if it is.
+    pub fn fits(&self, v: &View<'_>) -> Result<bool> {
+        let z = MainSide::zone(v.store(), &self.zone)?;
+        if z.steps != self.steps || z.taken != self.taken || z.root != self.tree.root() {
+            return Ok(false);
         }
+        for n in z.taken..z.came {
+            let i = MainSide::item(v.store(), &self.zone, n)?.ok_or(Error::UnknownRecord)?;
+            if matches!(i.what, What::Asked(h) if !self.asked.contains_key(&h)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Follow one final block, in their order from the one that opened the
+    /// zone. An error means that this book is wrong or incomplete: throw it
+    /// away and take a copy or read the zone again from its opening.
+    pub fn follow(&mut self, block: &Block) -> Result<()> {
+        block.txs.iter().try_for_each(|tx| self.follow_tx(tx))
+    }
+    fn follow_tx(&mut self, tx: &Tx) -> Result<()> {
+        if let Payload::Module { kind: ASK, body } = &tx.payload {
+            let a = Ask::from_bytes(body)?;
+            if a.zone == self.zone {
+                self.asked.insert(full_digest(&a.tx), a.tx);
+            }
+            return Ok(());
+        }
+        let mine = matches!(&tx.payload, Payload::Module { kind: STEP, body } if body.starts_with(&self.zone.0));
+        if !mine {
+            return Ok(());
+        }
+        let Some((s, d)) = step_of(tx)? else {
+            return Ok(());
+        };
+        if s.number != self.steps || d.tree.root() != self.tree.root() {
+            return wrong("this book missed a step");
+        }
+        let tree = again(&self.tree, &self.zone, self.taken, &d)?;
+        if tree.root() != s.root {
+            return wrong("this book went wrong");
+        }
+        for tx in d.taken.iter().filter_map(Taken::tx) {
+            self.asked.remove(&full_digest(tx));
+        }
+        self.tree = tree;
+        self.taken = self.taken.saturating_add(d.taken.len() as u64);
+        self.steps = self.steps.saturating_add(1);
+        Ok(())
     }
 
     fn rules<'a>(&self, v: &View<'_>, heir: &'a dyn Fn(&OwnerCommit) -> OwnerCommit) -> Rules<'a> {
-        Rules {
-            zone: self.zone,
-            main: v.genesis_hash(),
-            height: v.height(),
-            time_ms: v.time_ms(),
-            heir,
-        }
+        Rules::at(v, self.zone, heir)
     }
 
     /// Would this payment go through now, on top of `before`? For wallets
-    /// before they send, and for witnesses who collect.
+    /// before they send.
     pub fn check(&self, v: &View<'_>, before: &[Tx], tx: &Tx) -> Result<()> {
         let heir = |who: &OwnerCommit| v.heir(who);
         let rules = self.rules(v, &heir);
@@ -139,40 +150,56 @@ impl Book {
 
     /// Make the next step for the block `v` stands at: up to `take` items
     /// from the door, then as many of `txs` as are good and fit, in this
-    /// order. `None` if there is nothing to do.
-    pub fn make(&self, v: &View<'_>, take: u32, txs: &[Tx]) -> Result<Option<Made>> {
-        let z = MainSide::zone(v.store(), &self.zone)?;
-        if z.steps != self.steps || z.root != self.tree.root() {
-            return Err(Error::Module("this book is behind the main network".into()));
+    /// order. `author` signs the result; what is left of the fees goes to
+    /// `payee`. `None` if there is nothing to do.
+    pub fn make(
+        &self,
+        v: &View<'_>,
+        author: OwnerCommit,
+        payee: OwnerCommit,
+        take: u32,
+        txs: &[Tx],
+    ) -> Result<Option<Made>> {
+        if !self.fits(v)? {
+            return wrong("this book is not where the main network is");
         }
         let heir = |who: &OwnerCommit| v.heir(who);
         let rules = self.rules(v, &heir);
-        let mut items = MainSide::next_items(v, &self.zone, take)?;
-        let mut asked = Vec::new();
+        let mut tree = self.tree.clone();
         let mut room = MAX_MODULE_PROOF_BYTES - TREE_ROOM;
-        for (at, i) in items.iter().enumerate() {
-            if let What::Asked(h) = i.what {
-                let missing = || Error::Module("a payment at the door is not in this book".into());
-                let tx = self.asked.get(&h).ok_or_else(missing)?;
-                let left = room.checked_sub(tx.to_bytes().len());
-                // The first one always goes: `MAX_ASK_BYTES`.
-                match left {
-                    None if at > 0 => {
-                        items.truncate(at);
+        let mut taken = Vec::new();
+        for (n, i) in (self.taken..).zip(MainSide::next_items(v, &self.zone, take)?) {
+            let item = match i.what {
+                What::Coins { to, amount } => {
+                    let note = entry_note(&self.zone, n, to, amount)?;
+                    if tree.insert(note).is_err() {
+                        return wrong("note number taken");
+                    }
+                    Taken::Coins { to, amount }
+                }
+                What::Asked(h) => {
+                    let tx = self.asked.get(&h).ok_or(Error::UnknownRecord)?;
+                    let size = tx.to_bytes().len();
+                    // The first one always goes: `MAX_ASK_BYTES`.
+                    if size > room && !taken.is_empty() {
                         break;
                     }
-                    _ => room = left.unwrap_or(0),
+                    room = room.saturating_sub(size);
+                    match rules.pay(&tree, tx) {
+                        Ok((next, _)) => {
+                            tree = next;
+                            Taken::Done(tx.clone())
+                        }
+                        Err(_) => Taken::Refused(tx.clone()),
+                    }
                 }
-                asked.push(tx.clone());
-            }
+            };
+            taken.push(item);
         }
 
         // Which payments are good, and fit?
         let mut left_out = Vec::new();
         let mut good: Vec<Tx> = Vec::new();
-        let mut tree = rules
-            .run(&self.tree, self.taken, &items, &asked, &[], true)?
-            .tree;
         for tx in txs {
             let size = tx.to_bytes().len();
             if size > room {
@@ -186,77 +213,111 @@ impl Book {
             match tried {
                 Ok((next, _)) => {
                     tree = next;
-                    room -= size;
+                    room = room.saturating_sub(size);
                     good.push(tx.clone());
                 }
                 Err(e) => left_out.push((tx.hash(), Some(e))),
             }
         }
 
+        let mut data = StepData {
+            tree: Tree::new(),
+            taken,
+            txs: good,
+        };
         loop {
-            if items.is_empty() && good.is_empty() {
+            let all = data.taken.len().saturating_add(data.txs.len());
+            if all == 0 {
                 return Ok(None);
             }
-            let data = StepData {
-                tree: self.tree.opened(&self.touched(&items, &asked, &good)),
-                asked: asked.clone(),
-                txs: good.clone(),
-            };
+            data.tree = self.tree.opened(&self.touched(&data)?);
             let bytes = data.to_bytes();
             if bytes.len() > MAX_MODULE_PROOF_BYTES {
                 // The tree took more room than expected.
-                if let Some(tx) = good.pop() {
+                if let Some(tx) = data.txs.pop() {
                     left_out.push((tx.hash(), None));
-                } else if items.len() > 1 {
-                    if let Some(Item {
-                        what: What::Asked(_),
-                        ..
-                    }) = items.pop()
-                    {
-                        asked.pop();
-                    }
+                } else if data.taken.len() > 1 {
+                    data.taken.pop();
                 } else {
-                    return Err(Error::Module("one item does not fit into a step".into()));
+                    return wrong("one item does not fit into a step");
                 }
                 continue;
             }
             // Exactly what every member will do.
-            let done = rules.run(&data.tree, self.taken, &items, &asked, &good, true)?;
-            let payments = (asked.len() + good.len()).max(1) as u64;
+            let done = rules.run(&data, self.taken, true)?;
             let proof = ModuleProof::Raw(bytes);
             let step = Step {
                 zone: self.zone,
                 number: self.steps,
-                taken: u32::try_from(items.len()).map_err(|_| Error::Overflow)?,
+                author,
                 fees: Amount::from_micro(done.fees)?,
                 root: done.tree.root(),
                 data: proof.commitment().ok_or(Error::Overflow)?,
             };
-            return Ok(Some(Made {
-                payload: Payload::Module {
-                    kind: STEP,
-                    body: step.to_bytes(),
-                },
-                step,
-                proof,
-                least_fee: payments.saturating_mul(bhram_core::params::MIN_FEE_MICRO),
-                left_out,
-            }));
+            let fee = (all as u64).saturating_mul(MIN_FEE_MICRO);
+            let tip = done.fees.checked_sub(fee).ok_or(Error::Overflow)?;
+            let mut outputs = Vec::new();
+            if tip > 0 {
+                outputs.push(TxOut {
+                    value: Amount::from_micro(tip)?,
+                    owner: payee,
+                    lock: None,
+                });
+            }
+            let body = step.to_bytes();
+            let payload = Payload::Module { kind: STEP, body };
+            let fee = Amount::from_micro(fee)?;
+            let mut tx = Tx::new(v.genesis_hash(), payload, vec![], outputs, fee, 0);
+            tx.proof = proof;
+            return Ok(Some(Made { step, tx, left_out }));
         }
     }
 
     /// Every note number the step looks for, takes out or puts in.
-    fn touched(&self, items: &[Item], asked: &[Tx], txs: &[Tx]) -> BTreeSet<NoteId> {
+    fn touched(&self, d: &StepData) -> Result<BTreeSet<NoteId>> {
         let mut keys = BTreeSet::new();
-        for (n, i) in (self.taken..).zip(items) {
-            if let What::Coins { to, amount } = i.what {
-                keys.insert(entry_note(&self.zone, n, to, amount).id);
+        for (n, i) in (self.taken..).zip(&d.taken) {
+            if let Taken::Coins { to, amount } = i {
+                keys.insert(entry_note(&self.zone, n, *to, *amount)?.id);
             }
         }
-        for tx in asked.iter().chain(txs) {
-            keys.extend(tx.inputs.iter().map(|i| i.note));
-            keys.extend(tx.output_notes().iter().map(|n| n.id));
+        for tx in d.taken.iter().filter_map(Taken::tx).chain(&d.txs) {
+            keys.extend(touches(tx));
         }
-        keys
+        Ok(keys)
+    }
+}
+/// The note numbers one payment needs opened.
+pub(crate) fn touches(tx: &Tx) -> Vec<NoteId> {
+    let ins = tx.inputs.iter().map(|i| i.note);
+    ins.chain(tx.output_notes().iter().map(|n| n.id)).collect()
+}
+
+/// For the own disk, or for others: whoever gets it asks [`Book::fits`].
+impl Encode for Book {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.zone.encode(o);
+        self.steps.encode(o);
+        self.taken.encode(o);
+        self.tree.encode(o);
+        let asked: Vec<Tx> = self.asked.values().cloned().collect();
+        put_list(o, &asked);
+    }
+}
+impl Decode for Book {
+    /// A few million notes.
+    const MAX_BYTES: usize = 1 << 30;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            zone: Decode::decode(r)?,
+            steps: r.u64()?,
+            taken: r.u64()?,
+            tree: Decode::decode(r)?,
+            asked: r
+                .list::<Tx>(1 << 20, "payments at the door")?
+                .into_iter()
+                .map(|t| (full_digest(&t), t))
+                .collect(),
+        })
     }
 }

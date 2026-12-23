@@ -95,6 +95,13 @@ pub trait Module: Send + Sync {
         false
     }
 
+    /// Is that proof part of history, to be kept for good with the
+    /// transaction itself? For data nothing else can bring back. All other
+    /// proofs may be thrown away once a block with them is final.
+    fn keeps_proof(&self, _kind: u8) -> bool {
+        false
+    }
+
     /// May a transaction of this kind, without inputs and signers, still
     /// happen under the emergency lock? Only if it rests on nothing that
     /// Ed25519 or ML-DSA protect: a proof over hashes, not evidence made

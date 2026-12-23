@@ -31,6 +31,7 @@ bhram-programs = { path = "../bhram-programs" }
 bhram-net = { path = "../bhram-net" }
 bhram-rpc = { path = "../bhram-rpc" }
 bhram-store = { path = "../bhram-store" }
+bhram-zones = { path = "../bhram-zones" }
 chacha20poly1305 = "0.10"
 clap = { version = "4.5", features = ["derive", "env"] }
 getrandom = "0.3"

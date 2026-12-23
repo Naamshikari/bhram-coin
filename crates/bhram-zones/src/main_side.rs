@@ -1,7 +1,7 @@
 //! On the main network: reserves, the door of every zone, and its steps.
 use crate::*;
 use bhram_core::params::MIN_FEE_MICRO;
-use bhram_core::{Decode, Encode, Hash32, ModuleProof, OwnerCommit, Tx};
+use bhram_core::{Amount, Decode, Encode, Hash32, ModuleProof, OwnerCommit, Tx};
 use bhram_ledger::module::*;
 use bhram_ledger::{Error, Result};
 
@@ -16,6 +16,10 @@ pub mod keys {
     }
     pub fn item(zone: &Hash32, n: u64) -> Hash32 {
         Hash32(tagged_hash("zone-item", &[&zone.0, &n.to_le_bytes()]))
+    }
+    /// The limit shared by all zones.
+    pub fn room() -> Hash32 {
+        Hash32(tagged_hash("zone-room", &[]))
     }
 }
 
@@ -69,6 +73,16 @@ impl MainSide {
             _ => None,
         })
     }
+    /// All zones. Linear in everything that waits: not for every block.
+    pub fn zones(s: &Store) -> Result<Vec<(Hash32, Zone)>> {
+        let mut out = Vec::new();
+        for (_, bytes) in s.iter() {
+            if let Record::Zone(z) = Record::from_bytes(bytes)? {
+                out.push((z.id, z));
+            }
+        }
+        Ok(out)
+    }
     /// The next `n` items a step takes, or fewer if fewer may be taken in
     /// this block.
     pub fn next_items(v: &View<'_>, id: &Hash32, n: u32) -> Result<Vec<Item>> {
@@ -114,21 +128,33 @@ impl MainSide {
             turn,
         })
     }
-    /// May the signers of a step make it? The witness whose turn it is;
-    /// anybody, once something is overdue or no witness is left. While
-    /// something is overdue every step must take at least the first item,
-    /// so whoever steps, the queue moves.
-    pub fn check_author(v: &View<'_>, z: &Zone, s: &Step, tx: &Tx) -> Result<()> {
+    /// May the author make this step? The witness whose turn it is; anybody,
+    /// once something is overdue or no witness is left. While something is
+    /// overdue every step must take at least the first item, so whoever
+    /// steps, the queue moves.
+    fn check_author(v: &View<'_>, z: &Zone, s: &Step, takes: bool) -> Result<bool> {
         if Self::late(v, &s.zone, z)? {
-            if s.taken == 0 {
+            if !takes {
                 return refuse("something is overdue at the zone's door");
             }
-            return Ok(());
+            return Ok(true);
         }
         match Self::turn(v, z) {
-            Some(w) if tx.signer_keys(&w).is_none() => refuse("another witness has the turn"),
-            _ => Ok(()),
+            Some(w) if w != s.author => refuse("another witness has the turn"),
+            Some(_) => Ok(false),
+            None => Ok(true),
         }
+    }
+    /// Bytes zones may use in this block.
+    pub fn room(v: &View<'_>) -> Result<u64> {
+        Ok(match v.store().read(&keys::room())? {
+            Some(Record::Room { left, time_ms }) => {
+                let ms = v.time_ms().saturating_sub(time_ms);
+                let new = ms.saturating_mul(ZONE_BYTES_PER_SEC) / 1_000;
+                left.saturating_add(new).min(MAX_ROOM)
+            }
+            _ => MAX_ROOM,
+        })
     }
 
     fn quote_step(v: &View<'_>, tx: &Tx, body: &[u8]) -> Result<Quote> {
@@ -137,30 +163,33 @@ impl MainSide {
         if s.number != z.steps {
             return refuse("not the zone's next step");
         }
-        if tx.signers.is_empty() {
-            return refuse("somebody must sign a step");
+        if tx.signer_keys(&s.author).is_none() || tx.signers.len() != 1 {
+            return refuse("a step has the signature of its author and no other");
         }
-        Self::check_author(v, &z, &s, tx)?;
+        if !tx.inputs.is_empty() {
+            return refuse("a step pays from its fees");
+        }
         if tx.proof.commitment() != Some(s.data) {
             return refuse("other data than the step names");
         }
         let d = data_of(tx)?;
-        if s.taken as usize != Self::next_items(v, &s.zone, s.taken)?.len() {
-            return refuse("more items than are waiting");
-        }
-        let payments = d.asked.len().saturating_add(d.txs.len());
-        if s.taken == 0 && payments == 0 {
+        let late = Self::check_author(v, &z, &s, !d.taken.is_empty())?;
+        let all = d.taken.len().saturating_add(d.txs.len());
+        if all == 0 {
             return refuse("an empty step");
         }
         // Every member checks a payment here as he would outside a zone,
         // so it costs the main network's fee here too.
-        let least = (payments.max(1) as u64).saturating_mul(MIN_FEE_MICRO);
-        if tx.fee.micro() < least {
-            return refuse("less than the least fee for every payment in the step");
+        if tx.fee.micro() < (all as u64).saturating_mul(MIN_FEE_MICRO) {
+            return refuse("less than the least fee for everything in the step");
+        }
+        let need = size(tx).saturating_add(if late { 0 } else { LATE_ROOM });
+        if need > Self::room(v)? {
+            return Err(Error::BlockFull("steps of zones"));
         }
         let sigs = d.txs.iter().map(|t| t.signers.len()).sum::<usize>();
         Ok(Quote {
-            verify_units: units(sigs.saturating_add(tx.signers.len())),
+            verify_units: units(sigs.saturating_add(1)),
             release: s.fees,
             ..Quote::default()
         })
@@ -173,21 +202,23 @@ impl MainSide {
         if d.tree.root() != z.root {
             return refuse("not the zone's tree");
         }
-        let items = Self::next_items(&cx.view(), &s.zone, s.taken)?;
+        let n = u32::try_from(d.taken.len()).map_err(|_| Error::Overflow)?;
+        let items = Self::next_items(&cx.view(), &s.zone, n)?;
+        if items.len() != d.taken.len() || !items.iter().zip(&d.taken).all(|(i, t)| t.is(&i.what)) {
+            return refuse("not what waits at the zone's door");
+        }
         let done = {
             let heir = |who: &OwnerCommit| cx.heir(who);
-            Rules {
-                zone: s.zone,
-                main: cx.genesis_hash(),
-                height: cx.height(),
-                time_ms: cx.time_ms(),
-                heir: &heir,
-            }
-            .run(&d.tree, z.taken, &items, &d.asked, &d.txs, false)?
+            Rules::at(&cx.view(), s.zone, &heir).run(&d, z.taken, false)?
         };
         if done.tree.root() != s.root || done.fees != s.fees.micro() {
             return refuse("the step does not lead there");
         }
+        let room = Record::Room {
+            left: Self::room(&cx.view())?.saturating_sub(size(tx)),
+            time_ms: cx.time_ms(),
+        };
+        cx.store_mut().write(keys::room(), &room)?;
         for n in (z.taken..).take(items.len()) {
             cx.store_mut().delete(&keys::item(&s.zone, n));
         }
@@ -208,24 +239,25 @@ impl MainSide {
             save(cx, &s.zone, z)?;
         }
         for e in done.exits {
-            let next = e
-                .zone
-                .map(|to| Ok::<_, Error>((to, Self::find(cx.store(), &to)?)));
-            match next.transpose()? {
-                Some((to, Some(_))) => {
-                    let what = What::Coins {
-                        to: e.to,
-                        amount: e.amount,
-                    };
-                    file(cx, &to, what)?;
-                }
-                _ => {
-                    cx.pay(e.to, e.amount)?;
-                }
+            let there = match e.zone {
+                Some(to) => Self::find(cx.store(), &to)?.map(|_| to),
+                None => None,
+            };
+            if let Some(to) = there {
+                let what = What::Coins {
+                    to: e.to,
+                    amount: e.amount,
+                };
+                file(cx, &to, what)?;
+            } else {
+                cx.pay(e.to, e.amount)?;
             }
         }
         Ok(())
     }
+}
+fn size(tx: &Tx) -> u64 {
+    tx.to_bytes().len() as u64
 }
 
 fn data_of(tx: &Tx) -> Result<StepData> {
@@ -237,12 +269,15 @@ fn data_of(tx: &Tx) -> Result<StepData> {
 fn save(cx: &mut Cx<'_>, id: &Hash32, z: Zone) -> Result<()> {
     cx.store_mut().write(keys::zone(id), &Record::Zone(z))
 }
-/// Put something at a zone's door. Coins count into its reserve at once.
+/// Put something at a zone's door. What it brings counts into the
+/// zone's reserve at once.
 fn file(cx: &mut Cx<'_>, id: &Hash32, what: What) -> Result<()> {
     let mut z = MainSide::zone(cx.store(), id)?;
-    if let What::Coins { amount, .. } = what {
-        z.reserve = more(z.reserve, amount.micro())?;
-    }
+    let brings = match what {
+        What::Coins { amount, .. } => amount.micro(),
+        What::Asked(_) => ITEM_FEE,
+    };
+    z.reserve = more(z.reserve, brings)?;
     let item = Item {
         what,
         height: cx.height(),
@@ -260,12 +295,15 @@ impl Module for MainSide {
         ModuleId::Zones
     }
     fn version(&self) -> u16 {
-        2
+        3
     }
     fn kinds(&self) -> &[u8] {
         &[OPEN, ENTER, ASK, STEP]
     }
     fn takes_proof(&self, kind: u8) -> bool {
+        kind == STEP
+    }
+    fn keeps_proof(&self, kind: u8) -> bool {
         kind == STEP
     }
 
@@ -325,6 +363,7 @@ impl Module for MainSide {
                 a.tx.check_shape(&network_of(&v.genesis_hash(), &a.zone))?;
                 Ok(Quote {
                     verify_units: units(a.tx.signers.len()),
+                    deposit: Amount::from_micro(ITEM_FEE)?,
                     ..Quote::default()
                 })
             }
@@ -345,8 +384,10 @@ impl Module for MainSide {
                 }
                 witnesses.sort();
                 let z = Zone {
+                    id,
                     witnesses,
                     root: Tree::new().root(),
+                    opened: cx.height(),
                     steps: 0,
                     reserve: 0,
                     came: 0,

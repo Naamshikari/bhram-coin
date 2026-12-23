@@ -14,6 +14,7 @@
 //! waiting time on the way out.
 
 mod book;
+mod desk;
 mod main_side;
 mod records;
 mod rules;
@@ -21,6 +22,7 @@ mod tree;
 mod wallet;
 
 pub use book::{Book, Made};
+pub use desk::{look, offer, Desk, Offer, OfferError, Order};
 pub use main_side::{keys, MainSide, Status};
 pub use records::*;
 pub use rules::{entry_note, full_digest, network_of, Outcome, Rules};
@@ -41,7 +43,19 @@ pub const DUE_EPOCHS: u64 = 2;
 pub const MAX_TAKEN: u32 = 64;
 /// Smallest amount that can go in, in micro-BHRAM. Going out has no
 /// limit but the fee, so nothing is ever trapped for being small.
-pub const MIN_ENTRY: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
+pub const MIN_ENTRY: u64 = 100 * ITEM_FEE;
+/// What every item at the door brings along for the step that takes it:
+/// from the coins themselves, or paid with a brought payment. So a step
+/// always pays for itself, whoever makes it.
+pub const ITEM_FEE: u64 = bhram_core::params::MIN_FEE_MICRO;
+/// All zones together may use this many bytes a second: a tenth of a
+/// member's line of 20 Mbit/s.
+pub const ZONE_BYTES_PER_SEC: u64 = 250_000;
+/// Unused room is saved up to this much.
+pub const MAX_ROOM: u64 = 1_000_000;
+/// The last part of it, one largest step, is only for zones that are
+/// late: busy zones cannot hold up anybody's way out.
+pub const LATE_ROOM: u64 = bhram_core::params::MAX_TX_BYTES as u64;
 /// Limits of a payment brought to the door of a zone, so that it always
 /// fits into one step with the parts of the tree it needs.
 pub const MAX_ASK_BYTES: usize = 120 * 1024;
@@ -52,5 +66,8 @@ pub const OPEN: u8 = 48;
 pub const ENTER: u8 = 49;
 pub const ASK: u8 = 50;
 pub const STEP: u8 = 51;
+/// Never in a block: a zone payment on its way to the witnesses, in the
+/// form of a main transaction so that every road for those carries it.
+pub const OFFER: u8 = 47;
 /// The one kind inside a zone besides a transfer.
 pub const LEAVE: u8 = 39;

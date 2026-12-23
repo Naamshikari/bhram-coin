@@ -1,13 +1,14 @@
 //! What a step does, as a pure function of the old tree, the items it
 //! takes and its payments. The author, every member and every wallet
 //! that follows the zone run exactly this.
-use crate::{Exit, Item, Tree, TreeError, What, LEAVE};
+use crate::{Exit, StepData, Taken, Tree, TreeError, ITEM_FEE, LEAVE, MIN_ENTRY};
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, CoreError, Decode, Encode, GenesisHash, Hash32, ModuleProof, Note, NoteId, OwnerCommit,
     Payload, Tx,
 };
+use bhram_ledger::module::View;
 use bhram_ledger::{Error, Result};
 use bhram_script::{check_spends, BlockContext};
 
@@ -21,15 +22,17 @@ pub fn network_of(main: &GenesisHash, zone: &Hash32) -> GenesisHash {
 pub fn full_digest(tx: &Tx) -> Hash32 {
     Hash32(tagged_hash("zone-asked", &[&tx.to_bytes()]))
 }
-/// The note item `n` becomes inside the zone.
-pub fn entry_note(zone: &Hash32, n: u64, to: OwnerCommit, amount: Amount) -> Note {
+/// The note that `amount` at the door as item `n` becomes inside the
+/// zone: less what it brings for the step.
+pub fn entry_note(zone: &Hash32, n: u64, to: OwnerCommit, amount: Amount) -> Result<Note> {
     let id = tagged_hash("zone-entry-note", &[&zone.0, &n.to_le_bytes()]);
-    Note {
+    let left = amount.micro().checked_sub(ITEM_FEE);
+    Ok(Note {
         id: NoteId(id),
-        value: amount,
+        value: Amount::from_micro(left.ok_or(Error::Overflow)?)?,
         owner: to,
         lock: None,
-    }
+    })
 }
 
 /// Where and when a step happens.
@@ -49,9 +52,6 @@ pub struct Outcome {
     pub tree: Tree,
     pub fees: u64,
     pub exits: Vec<Exit>,
-    /// Asked payments that were not possible, by item number, and why.
-    /// They are dealt with and nothing moved.
-    pub refused: Vec<(u64, String)>,
 }
 
 /// The two ways a payment can fail. Only the second one is the
@@ -89,7 +89,17 @@ impl Fault {
     }
 }
 
-impl Rules<'_> {
+impl<'a> Rules<'a> {
+    /// In the block `v` stands at.
+    pub fn at(v: &View<'_>, zone: Hash32, heir: &'a dyn Fn(&OwnerCommit) -> OwnerCommit) -> Self {
+        Self {
+            zone,
+            main: v.genesis_hash(),
+            height: v.height(),
+            time_ms: v.time_ms(),
+            heir,
+        }
+    }
     pub fn network(&self) -> GenesisHash {
         network_of(&self.main, &self.zone)
     }
@@ -110,6 +120,9 @@ impl Rules<'_> {
                 let e = Exit::from_bytes(body)?;
                 if e.to.is_zero() || e.amount.is_zero() || e.zone == Some(self.zone) {
                     return no("where to, or how much?");
+                }
+                if e.zone.is_some() && e.amount.micro() < MIN_ENTRY {
+                    return no("too little for another zone's door");
                 }
                 if tx.inputs.is_empty() || tx.fee.micro() < MIN_FEE_MICRO {
                     return no("leaving spends notes and pays a fee");
@@ -145,51 +158,33 @@ impl Rules<'_> {
     }
 
     /// The whole step: first the items from number `first` on, then the
-    /// payments. `checked`: the signatures of `txs` are known to be good,
-    /// because the block with them is final. Those of asked payments were
-    /// checked when they came to the door.
-    pub fn run(
-        &self,
-        tree: &Tree,
-        first: u64,
-        items: &[Item],
-        asked: &[Tx],
-        txs: &[Tx],
-        checked: bool,
-    ) -> Result<Outcome> {
+    /// payments. The caller compares the items with those at the door.
+    /// `checked`: the signatures of `txs` are known to be good. Those of
+    /// brought payments were checked when they came to the door.
+    pub fn run(&self, d: &StepData, first: u64, checked: bool) -> Result<Outcome> {
         let mut out = Outcome {
-            tree: tree.clone(),
+            tree: d.tree.clone(),
             fees: 0,
             exits: Vec::new(),
-            refused: Vec::new(),
         };
-        let mut asked = asked.iter();
-        for (n, item) in (first..).zip(items) {
-            match item.what {
-                What::Coins { to, amount } => {
-                    let note = entry_note(&self.zone, n, to, amount);
-                    let id = note.id;
-                    out.tree
-                        .insert(note)
-                        .map_err(|e| Fault::from_tree(e, &id).error())?;
+        for (n, item) in (first..).zip(&d.taken) {
+            out.fees = out.fees.checked_add(ITEM_FEE).ok_or(Error::Overflow)?;
+            match item {
+                Taken::Coins { to, amount } => {
+                    enter(&mut out.tree, &self.zone, n, *to, *amount)?;
                 }
-                What::Asked(digest) => {
-                    let tx = asked.next().filter(|t| full_digest(t) == digest);
-                    let tx = tx.ok_or_else(|| {
-                        Error::Module("a payment brought to the door is missing or changed".into())
-                    })?;
-                    match self.pay(&out.tree, tx) {
-                        Ok(done) => out.take(tx, done)?,
-                        Err(Fault::NotOpened) => return Err(Fault::NotOpened.error()),
-                        Err(Fault::Payment(e)) => out.refused.push((n, e.to_string())),
-                    }
+                Taken::Done(tx) => {
+                    let done = self.pay(&out.tree, tx).map_err(Fault::error)?;
+                    out.take(tx, done)?;
                 }
+                Taken::Refused(tx) => match self.pay(&out.tree, tx) {
+                    Err(Fault::Payment(_)) => {}
+                    Err(hidden) => return Err(hidden.error()),
+                    Ok(_) => return Err(Error::Module("a good payment is refused".into())),
+                },
             }
         }
-        if asked.next().is_some() {
-            return Err(Error::Module("a payment nobody brought".into()));
-        }
-        for tx in txs {
+        for tx in &d.txs {
             // Everything cheap first.
             let done = self.pay(&out.tree, tx).map_err(Fault::error)?;
             if !checked {
@@ -200,6 +195,44 @@ impl Rules<'_> {
         Ok(out)
     }
 }
+
+fn enter(tree: &mut Tree, zone: &Hash32, n: u64, to: OwnerCommit, amount: Amount) -> Result<()> {
+    let note = entry_note(zone, n, to, amount)?;
+    let id = note.id;
+    let put = tree.insert(note);
+    put.map_err(|e| Fault::from_tree(e, &id).error())
+}
+
+/// Do again what a final step did, on the whole tree. The members judged
+/// it; here only the notes move, so nothing but the step is needed: no
+/// ledger, no clock. The caller compares the root.
+pub(crate) fn again(tree: &Tree, zone: &Hash32, first: u64, d: &StepData) -> Result<Tree> {
+    let mut tree = tree.clone();
+    let go = |tree: &mut Tree, tx: &Tx| -> Result<()> {
+        for i in &tx.inputs {
+            let n = tree.remove(&i.note);
+            n.map_err(|e| Fault::from_tree(e, &i.note).error())?;
+        }
+        for n in tx.output_notes() {
+            let id = n.id;
+            let put = tree.insert(n);
+            put.map_err(|e| Fault::from_tree(e, &id).error())?;
+        }
+        Ok(())
+    };
+    for (n, item) in (first..).zip(&d.taken) {
+        match item {
+            Taken::Coins { to, amount } => enter(&mut tree, zone, n, *to, *amount)?,
+            Taken::Done(tx) => go(&mut tree, tx)?,
+            Taken::Refused(_) => {}
+        }
+    }
+    for tx in &d.txs {
+        go(&mut tree, tx)?;
+    }
+    Ok(tree)
+}
+
 impl Outcome {
     fn take(&mut self, tx: &Tx, (tree, exit): (Tree, Option<Exit>)) -> Result<()> {
         self.tree = tree;

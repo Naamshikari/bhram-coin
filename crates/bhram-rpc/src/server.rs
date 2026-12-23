@@ -296,6 +296,30 @@ async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.asset_notes(&addr, after, limit)).await.map(Json)
 }
+async fn zone_keep(State(c): Shared, Path(id): Path<String>) -> Reply<Zone> {
+    let id = hash(&id, "zone")?;
+    call(&c, move |a| a.zone_keep(id)).await.map(Json)
+}
+async fn zone_notes(State(c): Shared, Path((id, addr)): Path<(String, String)>) -> Reply<ZoneNotes> {
+    let id = hash(&id, "zone")?;
+    call(&c, move |a| a.zone_notes(id, &addr)).await.map(Json)
+}
+async fn zone_tx(State(c): Shared, Path(id): Path<String>) -> Reply<ZoneTx> {
+    let id = hash(&id, "payment")?;
+    call(&c, move |a| a.zone_tx(id)).await.map(Json)
+}
+async fn zone_pay(State(c): Shared, Path(id): Path<String>, b: Result<Json<SubmitTx>, JsonRejection>) -> Reply<ZoneTx> {
+    let id = hash(&id, "zone")?;
+    let raw = unhex(&body(b)?.raw, MAX_TX_BYTES)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| bad("raw must be one transaction as hex"))?;
+    call(&c, move |a| a.zone_pay(id, raw)).await.map(Json)
+}
+async fn zone_step(State(c): Shared, Path(id): Path<String>, b: Result<Json<ZoneAuthor>, JsonRejection>) -> Reply<ZoneStep> {
+    let id = hash(&id, "zone")?;
+    let ask = body(b)?;
+    call(&c, move |a| a.zone_step(id, ask)).await.map(Json)
+}
 async fn preview(
     State(c): Shared,
     Extension(who): Extension<Caller>,
@@ -566,6 +590,12 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/offline/flags", get(offline_flags))
         .route("/v1/programs/address/{addr}/notes", get(asset_notes))
         .route("/v1/programs/address/{addr}/contracts", get(contracts_of))
+        .route("/v1/zones", simple!(zones))
+        .route("/v1/zones/{id}/keep", post(zone_keep))
+        .route("/v1/zones/{id}/address/{addr}", get(zone_notes))
+        .route("/v1/zones/{id}/pay", post(zone_pay))
+        .route("/v1/zones/{id}/step", post(zone_step))
+        .route("/v1/zones/tx/{hash}", get(zone_tx))
         .route("/v1/programs/preview", post(preview))
         .route("/v1/private/feed", get(private_feed))
         .route("/v1/address/{addr}/recovery", get(recovery))
