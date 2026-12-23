@@ -22,6 +22,9 @@ use bhram_core::{CoreError, Decode, Encode, GenesisHash, KeyPair, OwnerCommit, R
 
 /// Slips he keeps although he may not echo them yet.
 pub const MAX_WAITING: usize = 65_536;
+/// The shared half of the exceptions is divided by at least so many
+/// streams.
+const FEW_STREAMS: usize = 16;
 
 /// What he has to remember. In order; replayed by [`Member::restore`].
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -521,9 +524,12 @@ impl Member {
         self.cover_more(records);
         Ok(missing)
     }
-    /// Moves the heads on. Every stream has an equal share of the
-    /// exceptions: whoever packs payments that nobody may echo stops his
-    /// own stream and no other.
+    /// Moves the heads on, as far as the exceptions allow. Half of the
+    /// room for exceptions is divided by all seats: this part nobody can
+    /// take away, so whoever packs payments that nobody may echo stops
+    /// his own stream and no other. The other half is divided by the
+    /// streams that exist, because owners who sign twice make exceptions
+    /// in the streams of honest packers too.
     fn cover_more(&mut self, records: &Records) {
         let Some(e) = self.epoch() else { return };
         let seats = [Some(e), e.checked_sub(1)]
@@ -532,7 +538,15 @@ impl Member {
             .filter_map(|e| records.list(e))
             .map(|l| l.members().len())
             .fold(0usize, usize::saturating_add);
-        let share = MAX_EXCEPTIONS.checked_div(seats).unwrap_or(0);
+        let half = MAX_EXCEPTIONS / 2;
+        let sure = half.checked_div(seats).unwrap_or(0);
+        let streams = self.streams.packers().count().max(FEW_STREAMS);
+        let more = half.checked_div(streams).unwrap_or(0);
+        let over = |n: usize| n.saturating_sub(sure);
+        let mut taken = self
+            .open_in
+            .values()
+            .fold(0usize, |a, n| a.saturating_add(over(*n)));
         for packer in self.streams.packers() {
             let head = self.heads.entry(*packer).or_default();
             let open_in = self.open_in.entry(*packer).or_default();
@@ -543,9 +557,13 @@ impl Member {
                     .filter(|id| !self.echoed.contains_key(id))
                     .collect();
                 let sum = open_in.saturating_add(open.len());
-                if sum > share {
+                let with = taken
+                    .saturating_sub(over(*open_in))
+                    .saturating_add(over(sum));
+                if sum > sure && (sum > more || with > half) {
                     break;
                 }
+                taken = with;
                 *open_in = sum;
                 *head = head.saturating_add(1);
                 for id in open {

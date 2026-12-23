@@ -63,7 +63,7 @@ This is the only way out for a vote, so "write this before you send that" cannot
 |---|---|
 | Notes and parents per payment | 64 each |
 | Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576. A counter also keeps one second stream per voter and packer. **A crook with a seat can fill these with ids that mean nothing, about 100 MB each; the network layer has to slow him down** |
-| Exceptions per vote | 65,536, an equal share for each stream: whoever packs payments nobody may echo stops his own stream only |
+| Exceptions per vote | 65,536. Half is divided by all seats and safe for each stream, half by the streams that exist. **Open:** owners who sign many notes twice fill honest packers' shares; at 16 streams about 2,000 such notes per packer stop his stream until the epoch ends |
 | Slips that wait at a member | 65,536 |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
 | Rivals held per note | one per reporter in each of two records; later ones are not held |

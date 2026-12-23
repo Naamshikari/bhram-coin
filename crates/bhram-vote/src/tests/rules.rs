@@ -564,7 +564,7 @@ fn floods_are_bounded() {
     // A stream of payments that nobody can echo stops by itself and the
     // others go on.
     let mut m = open(&c, 0);
-    let share = MAX_EXCEPTIONS / 4;
+    let share = MAX_EXCEPTIONS / 2 / 4;
     let mut junk = Vec::new();
     let mut n = 0u32;
     for number in 0..=(share / 256) as u32 {
