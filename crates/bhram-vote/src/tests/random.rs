@@ -305,8 +305,14 @@ impl World {
         let list = self.head.list(e).unwrap().clone();
         let mut votes: Vec<Arc<TrueVote>> = Vec::new();
         for (m, v) in self.reports.get(&e).into_iter().flatten() {
-            if list.has(m) {
-                votes.push(v.clone());
+            if !list.has(m) {
+                continue;
+            }
+            // A member with an old disk makes a second stream. Every
+            // other report can be read.
+            match self.counter.streams(e).unwrap().resolve(v.clone()) {
+                Ok(_) => votes.push(v.clone()),
+                Err(why) => assert!(self.s.deny_loss, "{why:?}"),
             }
         }
         let weigh = |v: &[Arc<TrueVote>]| list.weigh(v.iter().map(|v| &v.vote().member));
@@ -538,6 +544,13 @@ impl World {
             let node = self.nodes.get_mut(&i).unwrap();
             let _ = node.m.slip(&self.history[newest], x.clone(), true, true);
             self.flush(i);
+            // More than once: the power may go.
+            for _ in 0..5 {
+                let now = self.now;
+                let node = self.nodes.get_mut(&i).unwrap();
+                node.m.vote(&self.history[newest], now);
+                self.flush(i);
+            }
         }
         let honest = self.echoes.get(&(top, x.id())).cloned().unwrap_or_default();
         if let Err(why) = self.history[newest].judge(&x, top, &honest) {
