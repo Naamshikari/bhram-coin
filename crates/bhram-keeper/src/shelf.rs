@@ -145,13 +145,15 @@ impl Shelf {
     }
     pub(crate) fn head(&self, p: &Place) -> Result<Option<Head>> {
         let r = self.db.begin_read()?;
-        let head = r.open_table(HEADS)?.get(p.key())?;
+        let heads = r.open_table(HEADS)?;
+        let head = heads.get(p.key())?;
         Ok(head.map(|h| Head::from_bytes(h.value())).transpose()?)
     }
     pub(crate) fn part(&self, p: &Place, n: u32) -> Result<Option<Vec<u8>>> {
         let (lane, epoch, column) = p.key();
         let r = self.db.begin_read()?;
-        let part = r.open_table(PARTS)?.get((lane, epoch, column, n))?;
+        let parts = r.open_table(PARTS)?;
+        let part = parts.get((lane, epoch, column, n))?;
         Ok(part.map(|b| b.value().to_vec()))
     }
 
@@ -234,7 +236,8 @@ impl Shelf {
     }
     pub(crate) fn last(&self, epoch: u64) -> Result<Option<BlockHeader>> {
         let r = self.db.begin_read()?;
-        let h = r.open_table(LAST)?.get(epoch)?;
+        let last = r.open_table(LAST)?;
+        let h = last.get(epoch)?;
         Ok(h.map(|h| BlockHeader::from_bytes(h.value())).transpose()?)
     }
     pub(crate) fn confirm(&self, epoch: u64) -> Result<()> {
