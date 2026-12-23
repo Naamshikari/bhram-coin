@@ -58,7 +58,7 @@ Columns: best in the world (what it really is today), BHRAM honestly, what to ta
 | Standards | ML-DSA (FIPS 204), SLH-DSA (FIPS 205) final [K]; NIST round 3 of extra signatures since 14 May 2026: FAEST, MAYO, MQOM, QR-UOV, SDitH, SNOVA, SQIsign, UOV; HAWK withdrawn [S][nist3] | Ed25519 + ML-DSA-87 wallets, SLH-DSA backup; ML-DSA-65 validators | **better than most chains**: two families (lattice and hash) on every wallet | keep the hash backup; it is what survives a HAWK-style surprise in lattices | none |
 | Lighter hash signatures | Zcash "Bonsai" (from SPHINCS+, 160-bit target, 7,812 B, less than half of SLH-DSA-192s) live 17 Dec 2026 [S][nu8]; Ethereum leanXMSS for votes [S][lvm] | SLH-DSA-256s backup 29,792 B; BETTER.md D one-time hash keys for votes | **worse in size** | study Bonsai's parameter choice for the backup key **only if** it gets an outside review; never a home-made parameter set | read |
 | Proof systems | Ethereum Foundation: "128-bit rule" and leanVM "end-to-end formal verification" announced 3 Nov 2026 [S][lvm][H]; OpenVM: an AI auditor found a critical soundness hole (unchecked prover hint) [S][zks] | Plonky3 STARK, 101.8 bits by the 2020 bound; second verifier | **worse** in margin (102 < 128) and in verification | **the 128-bit rule** for the next pool version (FOLD-CHOICE's 270 kB "unique" variant has 132) | part of pool v3 |
-| Threat clock | Google: <500,000 physical qubits, minutes per key [S][gq]; IonQ ~20,000 trapped-ion, 26 days [S][ionq] | every wallet has a post-quantum key from day one | **better** than Bitcoin, Ethereum, Solana, Monero | the **zero-knowledge disclosure** idea (Google published a proof of its estimate, not the circuit): use it for BHRAM's own bug reports (invention E) | none |
+| Threat clock | Google: <500,000 physical qubits, minutes per key [S][gq]; IonQ ~20,000 trapped-ion, 26 days [S][ionq] | every wallet has a post-quantum key from day one | **better** than Bitcoin, Ethereum, Solana, Monero | the **zero-knowledge disclosure** idea (Google published a proof of its estimate, not the circuit): a bug finder can show a break without publishing it (invention D) | none |
 
 ### 1.5 Light clients and networking
 
@@ -83,7 +83,7 @@ Columns: best in the world (what it really is today), BHRAM honestly, what to ta
 | Against force | Haven-style: big transfers need a second live verifier; changing the verifier waits 24 h; experts: discretion works best, decoy wallets unproven, a victim who complied was still hurt because the robber assumed more [S][panic] | dormant safe (24 h, cancel key, fixed recovery address), allowance, 7-day recovery | **equal on paper**; nobody, us included, has data | invention C: make the limit **visible and checkable to the robber**, because the harm comes from his doubt | design |
 | Against scams | banks: "confirmation of payee" [K]; nothing in self-custody at scale | four payment states, no undo | **worse** for a person who is talked into paying | a cooling window for first large payment to a new payee, owner's choice (invention C) | design |
 | Inheritance | timelocked heir paths (Liana, Casa) [K] | backup key + recovery wait + dormant safe | **equal** | an heir path is a template of the dormant safe: "after 365 days of no signature, the heir key may start recovery" | small |
-| Seed generation | Coldcard failed silently for five years [S][cold] | 24 words from the app's random source | **unknown**: not reviewed against this | fail-closed entropy with three sources (invention D in section 4.4 is not needed: this is plain engineering, item W3) | small |
+| Seed generation | Coldcard failed silently for five years [S][cold] | 24 words from the app's random source | **unknown**: not reviewed against this | fail-closed entropy with three sources; plain engineering, see W3 | small |
 
 ### 1.8 Formal verification and AI auditing
 
@@ -107,4 +107,127 @@ Columns: best in the world (what it really is today), BHRAM honestly, what to ta
 | YU (Sep 2025) [S][yu] | mint function abused, 120 M unbacked | linear coins, supply law | equal |
 | Wrench, $30 M+ H1 2026 [S][wrench] | people found and hurt | dormant safe | invention C |
 | Scams $17 B (2025) [S][scam] | people persuaded | none | invention C |
+
+## 2. Weakness hunt: the ten ways BHRAM as designed is most likely to fail
+
+Ordered by how likely and how bad [O]. Each fix is meant to remove the cause, not to cover it.
+
+| # | Failure | Why it is likely | Root fix |
+|---|---|---|---|
+| W1 | **One soundness bug makes money from nothing.** BHRAM has more new cryptography than any chain above: vote, fold, private pool, offline, self-naming, island, zones, programs. | Orchard and Liquid both happened in reviewed, older code in 2026 [S][orch][liq]; AI finds such bugs at a growing rate [S][scone][zks] | A **law kernel** that checks the supply equation and every module's bucket on every block (invention A, part 1), a **turnstile with an exit-rate cap** on every module that can hold value, and **canary notes** that stop a module the moment anyone proves a break (invention D). A module launches only with all three. |
+| W2 | **Both proof verifiers accept the same wrong thing**, because both follow one written specification. | verify2 is written from the spec, so a spec mistake passes twice; the OpenVM bug was an unchecked prover hint, the kind a spec forgets [S][zks] | A **machine-checked statement** (Lean) of the pool's rules and of the three laws, with the circuit tested against it; and planted faults in live checking (invention E). |
+| W3 | **Weak randomness, silently.** 24 words, vote keys made new at every start (M4), one-time hash keys (BETTER.md D: a reused one leaks the key), device keys for offline notes, hash-chain reveals for the lottery. | Coldcard ran five years on about 40 bits without anyone noticing [S][cold] | **Fail closed**: no code path returns key material unless the operating system's random source answered; mix it with a second source (user's taps or camera noise) and the hash of a recent final block; known-answer tests; a start-up self-test that refuses repeated or constant output; no fallback generator in any crate (a test that greps the dependency tree for one). One-time keys also need a counter written before use. |
+| W4 | **Our own release becomes the admin key.** Whoever controls the GitHub workflow or the signing certificate can ship a wallet that steals. | Binance (signing systems), Bybit (signers' interface), Ledger reseller (supply chain) [S][bin][bm][K] | **Reproducible builds by at least two builders** who are not us; the app shows the decoded payment in words, never a hash to approve; wallets start with pocket and safe (invention C), so a stolen hot key loses only the pocket. |
+| W5 | **A signature that never expires is used later, in another context.** | Drift's durable nonces [S][drift]; our pool accepts `valid_until = 0` (FOLD-CHOICE 7.2); the double payment after a restore (CHECKLIST, 22 Dec) | **Everything signed expires**: payments, slips, votes for rules, offline notes (already), recovery starts; a ledger constant bounds the window; a restored wallet waits it out before it pays. |
+| W6 | **The repair is slower than the attack.** The repair lane needs 3 days of support and 14 days of notice; the fix is public from the first day. | Glasswing: finding is now far easier than fixing, two weeks per critical patch [S][glass]; Liquid's fix was merged and not released [S][liq] | **Separate "stop" from "repair".** Stopping a module is instant and automatic on a proof (canary spend, two-verifier dispute, law-monitor refusal), with no person deciding; exits go on under the cap; the repair may then take its 17 days. |
+| W7 | **The network is cheap to capture at birth.** Few validators, low price: a third of the bonds stops payments; two thirds can rewrite rules. | every young BFT chain has this; BFT safety needs fewer than a third bad (a theorem, so no design removes it) | Limit what capture can do: the **kernel laws hold under any rules** (A), offline and island notes keep working, value allowed into modules grows with total bonds (caps on turnstiles), and the starting rule of the paper (row 38). |
+| W8 | **Nobody prices in BHRAM.** People earn and pay in dollars; a coin that can fall 30% in a week is not used for rent. | V2.md names it as the open problem; Aleo's users went to a private dollar [H][aleo] | Invention B: a two-sided swap that gives stable value **without any promise**, collateral in full, and the price at the tap. The demand for the other side cannot be designed; it must be measured. |
+| W9 | **Ordinary people lose money to force, fraud and forgetting.** | wrench attacks rising, family targeted [S][wrench]; scams $17 B [S][scam]; final payments cannot be undone | Invention C: safe by default (pocket and 24-h safe for everybody, so robbing a BHRAM user is known to yield little), a cooling window for large first payments to a new payee, names only from the owner's own address book, an heir path. |
+| W10 | **Offline cash is blocked by hardware lies or by law.** | leaked Android keyboxes beat attestation [S][gsq]; TEE.fail [S][tee]; patents (Crunchfish, Mastercard, G+D) [K][H][gd]; regulators want checks at load and unload [S][deur] | The bond must cover the worst case **if every chip lies** (it does: 3x the note); the chip only raises a limit; a lawyer reads the patents before any public build; the load and unload of the offline account is the one place where any future rule would sit, so no hop ever needs a third party. |
+
+Two smaller ones that did not make the ten: a verification cache keyed without the whole statement (Liquid's bug; check every cache in bhram-private, bhram-ledger and bhram-net), and validators voting on prices or markets (Hyperliquid; already forbidden by UPGRADES.md "What stays", keep it).
+
+## 3. Inventions: joins that this search did not find elsewhere
+
+Each was attacked before it was written down. The attacks that killed parts are kept. "Not found elsewhere" means only: this short search did not find it.
+
+### A. The law kernel: new rules arrive as checked data, nobody installs anything
+
+**The owner's question:** who pushes an update into BHRAM? Today (UPGRADES.md) a person writes a program, bonds vote for its hash, and every node owner installs it. The honest limit written there: old code cannot force new code to obey.
+
+**The join.** (1) A fixed **kernel** in the genesis program that never changes by vote. (2) **Rules** (modules: pool, offline, zones, fees of modules, programs) written in a small, total language with linear values, and stored **on the chain** as data. The kernel interprets them, so adopting a new rule set needs no download and no installer. (3) A rule set is adopted by the bonded vote of UPGRADES.md, and in addition only if it carries a **certificate** that any node and any phone can check: a proof, in a small proof format with a short checker in the kernel, that the new rules keep the laws written in the kernel's own formal statement. (4) Whatever the certificate says, the kernel checks the **laws on every block** at run time: the supply equation over all buckets, that every spent public note was authorised by its own lock as it was when the note was made, that no module's bucket goes below zero, and that a final payment is never undone. (5) **Exit law:** the kernel keeps a way out that no rule can switch off: a public note can always move under its old lock; a module bucket can always be left through its version-1 exit, under the turnstile cap. (6) **Automatic rollback:** if under new rules no block becomes final for a fixed number of epochs, the kernel returns to the previous rule set by itself. Payments that were final stay final, because finality belongs to the kernel, not to the rules.
+
+So the answer to "who pushes" becomes: **nobody**. Anyone may propose; bonds decide; the kernel refuses what breaks a law; nothing is downloaded; a rule set that stops the network removes itself.
+
+**Attacks.**
+- *A bug in the kernel is for ever.* True: the kernel cannot be changed by this path, or it would be a rule. Answer: make it small enough to verify (target: a few thousand lines), two independent implementations, and keep the slow installer path of UPGRADES.md only for the kernel. This attack does not kill the idea; it sets its price.
+- *The certificate proves the wrong statement.* Then the run-time law check is the second wall; that is why (4) does not trust (3).
+- *Lawful but bad rules* (fees raised, a feature removed): no rule of a kernel can stop two thirds of the bonds from choosing badly within the laws. The exit law and the 90-day notice are the answer; this is a limit, written down.
+- *The private pool:* the kernel cannot see private amounts. Its law there is only the turnstile: the pool bucket never pays out more than went in. A counterfeit inside the pool is then bounded by what is in the pool (Orchard's lesson).
+- *Speed:* interpreted rules are slower than native code; a compiler inside the node would be new attack surface. Measure before choosing.
+- *Rice's theorem* forbids deciding by machine what an arbitrary program does. So the language must make the main laws hold by its types (linear values cannot be copied or dropped), and the certificate covers only what the types do not.
+
+**Relatives.** Proof-carrying code (Necula and Lee, 1996-97) [K]. Tezos: the protocol is amended on chain by vote [K]. Polkadot: the runtime is on-chain WebAssembly, upgraded without a node release [K]. Bitcoin soft forks: new rules may only refuse more [K]. Cardano's formal ledger specification in Agda [K]. Proof-carrying smart contracts (workshop paper, 2018) [H][pcsc]. **Not found together:** rules as data with a law monitor that ignores the rules, an exit no rule can close, automatic rollback on loss of liveness, and no council or admin key.
+**Measure:** kernel size; interpreter time per block for the pool and offline modules; certificate check time on a phone; whether the law check fits into the block budget at 100 witnesses.
+
+### B. The balance swap: stable value without a promise of price
+
+**The join.** Stable Channels' two-sided collateral [H][stc] + BHRAM Script's linear coins + a **price band signed by the counterparty** + payment at the tap.
+1. Ann wants her money to keep its value in dollars for a week. Bob wants more of the swing. Both lock BHRAM in one contract: Ann `x`, Bob `y`. Bob is paid a fee that the two agree (market rate, like Liquity's user-set rate [S][liqv2]).
+2. When the contract ends, Ann gets `min(x + y, x * P0 / P1)` BHRAM, Bob the rest. `P0`, `P1` are BHRAM's dollar price at start and end. No coin is made or destroyed; nobody is liquidated; nobody has to sell to hold a peg.
+3. **Ann pays a shop from it.** The shop names a dollar amount and a price. Ann's share for that amount goes to the shop in BHRAM; Bob's margin shrinks in proportion. The price must lie inside a **band that Bob's wallet signed** for the current hour ("valid prices between `P_lo` and `P_hi` until 15:00"). Bob's wallet renews the band automatically while it is online.
+4. If Ann and Bob agree on the closing price, they sign it together and no outside price is used. If they do not, an outside source that both chose at the start decides, and its damage is limited to that one contract.
+
+**What a theorem forbids [D].** In dollars the contract is worth `(x + y) * P`. If Ann's share is to stay constant, Bob's absorbs all the movement; once `P` falls below `P0 * x / (x + y)`, nobody can keep Ann whole. So stability is **bounded by the margin**, and the app must say it: "stable while BHRAM falls less than 33% in this week; below that, you get all locked coins." No chain can see a price outside itself, so some outside word is needed; the design only bounds how much a false word can move.
+
+**Attacks.**
+- *Ann and the shop agree on a false price to take Bob's coins:* bounded by the band: Bob loses at most `amount * (1/P_lo - 1/P_true)`. A narrow band is safer and needs more renewals.
+- *Bob is offline at the tap:* the last band stands until it ends; a payment outside it waits or uses plain BHRAM.
+- *A crash larger than the margin:* Ann gets less than promised by nobody; it is shown in advance. BTC fell about 50% in days in March 2020 [K]; such weeks must be in the warning.
+- *Nobody wants to be Bob:* then there is no stable value. This cannot be designed away; it must be measured on the test network.
+- *Offline:* a band signed before going offline lets a stable payment happen without internet, within the band and the offline limits. Not designed further here.
+**Relatives:** Stable Channels; discreet log contracts (oracle-signed settlement) [K]; RAI's moving target [K]; price bands of exchanges [K]. **Not found together:** a counterparty-signed band that bounds the payer's and payee's collusion at the tap, on linear coins, with no issuer.
+**Measure:** how many Bob-side takers at what fee; band renewal traffic; how often a week's fall exceeded common margins in public price history.
+
+### C. Safe by default for ordinary people
+
+**The join.** Time-delay safes in shops ("staff cannot open the safe") [K] + Bitcoin vaults [K] + Haven's 24-h change delay and second verifier [S][panic] + BHRAM's dormant safe and allowance templates + the four payment states.
+1. **Every wallet starts with two parts:** a pocket (spendable now, a daily limit the owner sets) and a safe (24-h wait, cancel by a second device or a guardian, fixed recovery address). Changing the limit or the guardian waits 24 h too.
+2. **It is the known default for everybody.** The point is not to prove to one robber that a victim has nothing more (that is impossible: nobody can prove he holds no other keys [D]). The point is that robbing BHRAM users is known to yield a pocket, as robbing a shop with a time-delay safe yields the till.
+3. **The offline account counts as pocket**, otherwise a robber forces the victim to issue offline notes to him. Its free bond is capped by the same daily limit. (Hole found while writing this; the present OFFLINE.md does not tie the two.)
+4. **Cooling window:** a payment above the owner's limit to an address never paid before is `pending` for 30 minutes (or a time the owner sets), and the owner can cancel it. Shops he has paid before are not affected. It is not an undo of a final payment: the payment is not final until the window ends, and the payee sees "pending".
+5. **Names only from the owner's own book**; a new payee is always marked new. This answers address poisoning and look-alike names.
+6. **Heir path:** after a year with no signature, the heir's key may start recovery; the owner's normal keys cancel it.
+
+**Attacks.**
+- *The robber holds the victim for 24 hours:* possible; it raises his cost and risk greatly. The guardian gets a notice of every release and may cancel. A duress word in the "all clear" message makes the guardian cancel and raise the alarm.
+- *The robber turns on the guardian:* family members are targeted in a quarter of cases [S][wrench]. Two guardians in different places help; nothing makes it impossible.
+- *A victim who complies is hurt anyway* [S][panic]: no money rule prevents violence. The app may not claim safety; it may say "a robber cannot take more than your pocket quickly."
+- *A long scam over weeks:* the cooling window does not help; the new-payee mark and the first-time warning are all there is.
+- *Shops dislike pending payments:* only first large payments to new payees wait; a shop is new to a customer once.
+**Theorem [D]:** no rule can tell a forced signature from a free one; only time, place and other people can help.
+**Relatives** as listed; **not found together:** pocket and safe as a network-wide default, offline issuance tied to the pocket, and the cooling window inside the four payment states.
+**Measure:** user tests of the whole flow; how often a cancel is made by mistake; how many keep the defaults.
+
+### D. The canary bounty: a break pays its finder and stops the module
+
+**The join.** KEYS.md's canaries (today only for a break of both signature families) + the turnstile + an **exit-rate cap** + an automatic bounty + Google's idea of proving a break without publishing it [S][gq].
+1. Every module that holds value gets **canary notes** at birth: notes whose owner is the hash of a public string, so no spending key exists. Each holds a bounty funded from the insurance pool.
+2. A valid spend of a canary is proof that the module is broken (a forged proof, a broken signature or a broken hash). The spend pays the bounty to the finder's address **inside** the same proof, so nobody can copy the transaction and redirect it.
+3. In the same block the kernel **stops the module**: no new entries; exits go on under the cap; the repair lane opens. No person decides anything (this is W6's "stop").
+4. **Why a thief would rather claim:** with the exit cap, what he can take out before the module stops is bounded per epoch. If the bounty is above that bound, claiming is worth more than stealing [D].
+
+**Attacks.**
+- *A thief steals quietly and never touches a canary:* the canary does not catch him; the turnstile and exit cap bound him; the law check catches any public overdraft. The canary only turns a rational finder into a reporter.
+- *Validators hide the claim:* needs more than a third; then the network is already lost (W7).
+- *The bounty loses value as the news spreads:* ZEC fell more than 50% after the Orchard news [S][orch]; a finder may prefer to bet against the coin. Not solved.
+- *Exit cap annoys honest users:* large exits from a module wait several epochs; this is the price, shown in the app.
+- *A canary that someone can open:* the owner value must be a hash of a public string with no known preimage; any other choice is a hidden admin key.
+**Theorem [D]:** no mechanism makes a bug absent; an incentive works only if theft is bounded, which is why the exit cap is part of the invention and not an option.
+**Relatives:** Peter Todd's on-chain hash-collision bounties (2013; the SHA-1 one was claimed in 2017) [K]; DeFi circuit breakers that rate-limit exits [K]; Zcash's turnstile [S][orch]; KEYS.md. **Not found together:** per-module canaries, an automatic stop, and a cap sized so that the bounty is the better choice.
+**Measure:** the cap that honest users tolerate; the bounty that the insurance pool can carry; time from claim to stop.
+
+### E. The checking duty: paid for proving you checked, with planted faults
+
+**The join.** BHRAM's online duty (today: answer a challenge over stored history) + Ethereum's proof of custody [K] + TrueBit's forced errors [K] + the two independent verifiers.
+1. Each epoch, each staked node is drawn a few **old payments and proofs** and must re-check them in full, **without any cache**, and with the verifier it does not use day to day.
+2. Its answer contains a hash of values that only the full check produces (the evaluations at the query points, not just the transcript), so a node that skipped the work cannot answer.
+3. Among the drawn items are **planted faults**: old proofs with a damaged part, made by the same epoch randomness. A node that calls one good loses its duty pay for the epoch.
+4. A real disagreement goes on the chain as a dispute, as verify2 does now, and stops only that module.
+
+**What it buys:** the two verifiers are run against each other on real traffic all the time, by many machines; cache bugs of Liquid's kind are hit by cache-free re-checks; the 20% duty pays for checking instead of only for storing.
+**Attacks.**
+- *Lazy nodes copy answers from others:* the drawn items differ per node.
+- *Planted faults are told apart from real items:* they are made from real old proofs with a random damaged part, which a node can see only by checking; this is the point.
+- *Cost:* a pool proof check is cheap (17 to 25 ms in FOLD-CHOICE's measurements for the binary system; our present pool: not measured here); a few per epoch is small.
+- *It changes the owner's duty rule:* yes. It needs his yes. The reward stays linear in stake, as he fixed.
+**Theorem:** nobody can know that another computed correctly without recomputing or a proof; planted faults give a probability, not a certainty.
+**Relatives** as listed. **Not found together:** cache-free re-checks with the second verifier on live history as the paid duty, with planted faults.
+**Measure:** per-node cost per epoch; the chance that a lazy node is caught in an epoch.
+
+### Tried and dropped
+- **A patch that stays secret until adopted:** validators must run the code to check blocks, so they must see it. D's automatic stop removes the reason for secrecy instead.
+- **Proving to a robber that you have nothing more:** impossible (C). Kept only as a population default.
+- **A stable unit measured by the network's own costs** (fee per byte, proof-second): stable against nothing people buy. Dropped.
+- **A TEE that keeps vote keys:** TEE.fail [S][tee]. Dropped.
 
