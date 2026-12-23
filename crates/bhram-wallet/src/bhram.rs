@@ -314,8 +314,8 @@ impl Protocol for Bhram {
     fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, valid_until_ms: u64) -> Result<Vec<u8>> {
         Ok(self.ordered(owner(me)?, notes, change, order, valid_until_ms)?.to_bytes())
     }
-    fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState) -> Option<crate::pool::Pool> {
-        Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved))
+    fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState, restored: Option<u64>) -> Option<crate::pool::Pool> {
+        Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved, restored))
     }
     fn address_of(&self, keys: &Keys) -> String { keys.wallet.address().to_string() }
     fn valid_address(&self, a: &str) -> bool { a.parse::<Address>().is_ok() }
@@ -423,7 +423,7 @@ impl Protocol for Bhram {
             into_pool = *v;
             // An ordinary payment of the change alone has the right inputs.
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
-            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until_ms)?
+            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.base_ms)?
         } else if let Some(call) = p.call {
             (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
@@ -475,7 +475,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until_ms: 99, base: 9, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until_ms: 99, base_ms: 9, base: 9, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]
@@ -513,21 +513,21 @@ mod tests {
     fn locks_open_only_as_agreed() {
         let (b, s, me, other) = world();
         let t = locked(&b, &other, &Template::Timelock { to: me.clone(), unlock_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.release(&[me.clone()], &t, &Unlock::Key, None, NOW + 9).is_err());
-        assert_eq!(b.release(&[me.clone()], &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
-        assert!(b.release(&[me.clone()], &t, &Unlock::Refund, None, NOW + 10).is_err());
+        assert!(b.release(std::slice::from_ref(&me), &t, &Unlock::Key, None, NOW + 9).is_err());
+        assert_eq!(b.release(std::slice::from_ref(&me), &t, &Unlock::Key, None, NOW + 10), Ok(50_000));
+        assert!(b.release(std::slice::from_ref(&me), &t, &Unlock::Refund, None, NOW + 10).is_err());
 
         let secret = b"open sesame";
         let h = Template::Hashlock { to: me.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 };
         let n = locked(&b, &other, &h, &me, 50_000);
         let claim = |p: &[u8]| Unlock::Claim { preimage: hex::encode(p) };
-        assert_eq!(b.release(&[me.clone()], &n, &claim(secret), None, NOW), Ok(50_000));
-        assert!(b.release(&[me.clone()], &n, &claim(b"wrong"), None, NOW).is_err());
-        assert!(b.release(&[me.clone()], &n, &claim(secret), None, NOW + 10).is_err());
-        assert!(b.release(&[me.clone()], &n, &Unlock::Refund, None, NOW + 10).is_err());
+        assert_eq!(b.release(std::slice::from_ref(&me), &n, &claim(secret), None, NOW), Ok(50_000));
+        assert!(b.release(std::slice::from_ref(&me), &n, &claim(b"wrong"), None, NOW).is_err());
+        assert!(b.release(std::slice::from_ref(&me), &n, &claim(secret), None, NOW + 10).is_err());
+        assert!(b.release(std::slice::from_ref(&me), &n, &Unlock::Refund, None, NOW + 10).is_err());
         let back = locked(&b, &me, &Template::Hashlock { to: other.clone(), hash: secret_hash(secret), refund_to: None, refund_at_ms: NOW + 10 }, &me, 50_000);
-        assert!(b.concerns(&[me.clone()], &back) && b.release(&[me.clone()], &back, &claim(secret), None, NOW).is_err());
-        assert_eq!(b.release(&[me.clone()], &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
+        assert!(b.concerns(std::slice::from_ref(&me), &back) && b.release(std::slice::from_ref(&me), &back, &claim(secret), None, NOW).is_err());
+        assert_eq!(b.release(std::slice::from_ref(&me), &back, &Unlock::Refund, None, NOW + 10), Ok(50_000));
 
         let a = Action::Release { note: n.id, how: claim(secret), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 50_000, ..plan(&a, &[], 0) }).unwrap();
@@ -539,20 +539,20 @@ mod tests {
         let (b, s, me, other) = world();
         let t = Template::Allowance { to: me.clone(), limit: 10_000, period_ms: 60_000, revocable: false, expires_at_ms: None, payees: vec![] };
         let n = locked(&b, &other, &t, &me, 50_000);
-        assert!(b.concerns(&[me.clone()], &n));
+        assert!(b.concerns(std::slice::from_ref(&me), &n));
         let draw = |v| Unlock::Draw { amount: v };
-        assert!(b.release(&[me.clone()], &n, &draw(10_001), None, NOW).is_err() && b.release(&[me.clone()], &n, &draw(10), None, NOW - 1).is_err());
-        assert_eq!(b.release(&[me.clone()], &n, &draw(6_000), None, NOW), Ok(6_000));
+        assert!(b.release(std::slice::from_ref(&me), &n, &draw(10_001), None, NOW).is_err() && b.release(std::slice::from_ref(&me), &n, &draw(10), None, NOW - 1).is_err());
+        assert_eq!(b.release(std::slice::from_ref(&me), &n, &draw(6_000), None, NOW), Ok(6_000));
         let a = Action::Release { note: n.id, how: draw(6_000), to: None };
         let x = b.sign(&s, &Plan { extra: Some(&n), income: 6_000, ..plan(&a, &[], 0) }).unwrap();
         let tx = Tx::from_bytes(&x.bytes).unwrap();
         assert_eq!((tx.outputs[1].value.micro(), tx.outputs[0].value.micro()), (5_000, 44_000));
         assert_eq!(text(tx.outputs[0].owner), other);
         let rest = NoteFact { value: 44_000, lock: Some(hex::encode(tx.outputs[0].lock.as_ref().unwrap().to_bytes())), ..n.clone() };
-        assert!(b.release(&[me.clone()], &rest, &draw(4_001), None, NOW).is_err());
-        assert_eq!(b.release(&[me.clone()], &rest, &draw(4_000), None, NOW), Ok(4_000));
-        assert_eq!(b.release(&[me.clone()], &rest, &draw(10_000), None, NOW + 60_000), Ok(10_000));
-        assert!(b.release(&[other.clone()], &NoteFact { owner: None, ..rest }, &Unlock::Key, None, NOW).is_err(), "not revocable");
+        assert!(b.release(std::slice::from_ref(&me), &rest, &draw(4_001), None, NOW).is_err());
+        assert_eq!(b.release(std::slice::from_ref(&me), &rest, &draw(4_000), None, NOW), Ok(4_000));
+        assert_eq!(b.release(std::slice::from_ref(&me), &rest, &draw(10_000), None, NOW + 60_000), Ok(10_000));
+        assert!(b.release(std::slice::from_ref(&other), &NoteFact { owner: None, ..rest }, &Unlock::Key, None, NOW).is_err(), "not revocable");
     }
 
     #[test]
@@ -563,7 +563,7 @@ mod tests {
         let t = Template::MultiKey { needed: 2, members: vec![me.clone(), other.clone(), t3.clone()] };
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
-        assert!(b.concerns(&[me.clone()], &n) && b.release(&[me.clone()], &n, &Unlock::Key, None, NOW).is_err());
+        assert!(b.concerns(std::slice::from_ref(&me), &n) && b.release(std::slice::from_ref(&me), &n, &Unlock::Key, None, NOW).is_err());
         let one = b.shared_start(&s, &n, &t3, 99).unwrap();
         let v = b.shared_view(&n, &shared_parse(&one).unwrap()).unwrap();
         assert_eq!((v.to.as_str(), v.receives, v.complete, v.signed_by.len()), (t3.as_str(), 49_000, false, 1));

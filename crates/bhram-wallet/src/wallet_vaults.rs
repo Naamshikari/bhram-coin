@@ -19,6 +19,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let ids: std::collections::BTreeSet<Id> = st.vaults.keys().chain(&st.named).chain(st.history.iter().flat_map(|t| &t.contracts))
             .chain(st.theirs.values().flat_map(|t| &t.1)).filter(|i| !st.no_vaults.contains(i)).copied().collect();
         if ids.is_empty() { return Ok(()); }
+        let mine = st.signs_for(me);
         let rules = savings::code()?.id;
         for i in ids {
             let record = chain.program_record(trust, i).await?;
@@ -30,6 +31,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // The vault's code allows no change, so no other contract can
             // turn into one later.
             if c.package.0 == rules.0 { st.vaults.insert(i, savings::read(&c)?); } else { st.no_vaults.insert(i); }
+        }
+        // A recovery wallet without coins cannot pay the fee of its no.
+        let ask: Vec<(Id, String)> = st.vaults.iter().filter(|(_, v)| v.stage != Stage::Closed && (mine.contains(&v.owner) || mine.contains(&v.recovery)))
+            .map(|(i, v)| (*i, if mine.contains(&v.recovery) { me.to_string() } else { v.recovery.clone() })).collect();
+        for (i, a) in ask {
+            if chain.has_coins(&a, savings::FEE_COINS_LOW).await? { st.poor.remove(&i); } else { st.poor.insert(i); }
         }
         Ok(())
     }
@@ -43,15 +50,22 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if st.is_taken() { return Ok(Vec::new()); }
         let mine = st.signs_for(s.vault.address());
         let now = self.chain_now()?;
-        let mut out: Vec<VaultView> = st.vaults.iter().filter_map(|(i, r)| r.view(*i, &mine, now, asked_here(st, *i, r))).collect();
+        let mut out: Vec<VaultView> = st.vaults.iter().filter_map(|(i, r)| r.view(*i, &mine, now, asked_here(st, *i, r), st.poor.contains(i))).collect();
         out.sort_by_key(|v| (v.stage == Stage::Closed, !v.alarm, v.leaving.as_ref().map(|l| l.ready_ms), core::cmp::Reverse(v.amount), v.vault));
         Ok(out)
     }
     /// The chain's time, going on since the last refresh. This device's
     /// clock may be wrong; only what passed since counts.
-    fn chain_now(&self) -> Result<u64> {
+    pub(super) fn chain_now(&self) -> Result<u64> {
         let st = &self.open_session()?.state;
         Ok(st.chain_ms.saturating_add(self.clock.now_ms().saturating_sub(st.synced_ms)))
+    }
+
+    /// Before a vault is made: should its recovery wallet get a few coins
+    /// too? After it the vault itself says so, with a button for it.
+    pub async fn vault_recovery_poor(&self, recovery: &str) -> Result<bool> {
+        if !self.protocol.valid_address(recovery) { return Err(WalletError::BadAddress("check it for a missing or wrong letter".into())); }
+        Ok(!self.chain.has_coins(recovery, savings::FEE_COINS_LOW).await?)
     }
 
     /// Whether the vault's code is published on this network.
@@ -85,6 +99,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         };
         let v = self.vaults()?.into_iter().find(|v| v.vault == vault)
             .ok_or(WalletError::NotAllowed("this wallet has no key of that vault; refresh first".into()))?;
+        if let Act::Feed { .. } = act {
+            if v.is_recovery { return no("put coins into this wallet itself"); }
+            return Ok(Action::Send { to: v.recovery, amount: savings::FEE_COINS, note: Some("Fees for the vault's recovery wallet".into()) });
+        }
         let mut with = Vec::new();
         let (needs, call, values) = match act {
             Act::PutIn { amount, .. } => (Move::PutIn, "deposit", vec![coins(*amount)?]),

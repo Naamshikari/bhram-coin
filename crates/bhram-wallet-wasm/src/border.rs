@@ -253,6 +253,8 @@ impl JsWallet {
     pub fn vaults(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.vaults())?) }
     /// Whether the vault's code is on this network; if not, `{ act: "rules" }`.
     pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
+    /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
+    pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
     /// Then `confirm`, as for any payment.
     #[wasm_bindgen(unchecked_return_type = "Preview")]
     pub async fn prepare_vault(&self, #[wasm_bindgen(unchecked_param_type = "VaultAct")] act: JsValue) -> Result<JsValue, JsValue> {
@@ -375,6 +377,8 @@ impl JsWallet {
     // ---- texts ----
     pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }
     pub fn valid_address(&self, text: &str) -> bool { Bhram::new(GenesisHash([0; 32])).valid_address(text) }
+    /// Compare it on both screens before a large private payment.
+    pub fn check_number(&self, private_address: &str) -> Result<String, JsValue> { bhram_wallet::pool::check_number(private_address).map_err(fail) }
     pub fn valid_private_address(&self, text: &str) -> bool { bhram_wallet::pool::valid_address(text) }
     pub fn write_request(&self, #[wasm_bindgen(unchecked_param_type = "Request")] r: JsValue) -> Result<String, JsValue> {
         let r: JsRequest = read(&r).map_err(fail)?;

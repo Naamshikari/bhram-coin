@@ -231,6 +231,8 @@ enum VaultCmd {
     Agree { vault: Id2, to: String, #[command(flatten)] go: Go },
     /// Pay out what was asked for once its wait is over.
     Finish { vault: Id2, #[command(flatten)] go: Go },
+    /// Send the recovery wallet a few coins, so that it can pay its fees.
+    Feed { vault: Id2, #[command(flatten)] go: Go },
 }
 
 #[derive(Subcommand)]
@@ -889,7 +891,13 @@ impl App {
                 let (act, go) = match what {
                     VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
                     VaultCmd::Rules { go } => (Act::Rules {}, go),
-                    VaultCmd::Start { amount, recovery, go } => (Act::Start { amount: coins(&amount)?, recovery }, go),
+                    VaultCmd::Start { amount, recovery, go } => {
+                        if block_on(self.w.vault_recovery_poor(&recovery))? {
+                            eprintln!("The recovery wallet has no coins. It pays a small fee for each no and each fetch, so without coins it cannot protect the vault. \
+                                Once the vault is there, `vault feed` sends it {} BHRAM.", amount::format(bhram_wallet::savings::FEE_COINS));
+                        }
+                        (Act::Start { amount: coins(&amount)?, recovery }, go)
+                    }
                     VaultCmd::In { vault, amount, go } => (Act::PutIn { vault: vault.0, amount: coins(&amount)? }, go),
                     VaultCmd::Ask { vault, amount, to, go } => (Act::Ask { vault: vault.0, amount: coins(&amount)?, to }, go),
                     VaultCmd::TakeBack { vault, go } => (Act::TakeBack { vault: vault.0 }, go),
@@ -898,6 +906,7 @@ impl App {
                     VaultCmd::Refuse { vault, go } => (Act::Refuse { vault: vault.0 }, go),
                     VaultCmd::Fetch { vault, go } => (Act::Fetch { vault: vault.0 }, go),
                     VaultCmd::Agree { vault, to, go } => (Act::Agree { vault: vault.0, to }, go),
+                    VaultCmd::Feed { vault, go } => (Act::Feed { vault: vault.0 }, go),
                     VaultCmd::Finish { vault, go } => (Act::Finish { vault: vault.0 }, go),
                 };
                 let p = block_on(self.w.prepare_vault(&act))?;
@@ -953,7 +962,8 @@ impl App {
                 PrivateCmd::Address => {
                     self.open()?;
                     let a = self.w.info()?.private_address.ok_or_else(|| Fail::Other("this network has no private pool".into()))?;
-                    self.show(&a, String::clone)?;
+                    let n = bhram_wallet::pool::check_number(&a)?;
+                    self.show(&a, |a| format!("{a}\n\nCheck number, to compare with what the payer sees: {n}"))?;
                 }
                 PrivateCmd::In { amount, go } => self.pay(Action::PrivateIn { amount: coins(&amount)? }, go)?,
                 PrivateCmd::Send { to, amount, note, go } => {
@@ -1061,8 +1071,9 @@ fn preview(p: &Preview) -> String {
             if *fallback { ", with five times its value as bond until it is settled" } else { "" }),
         _ => p.call.as_ref().map(call_preview).unwrap_or_default() };
     let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
-    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
-    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
+    let before = if p.paid_before.is_empty() { "" } else { "\nBEFORE THIS WALLET WAS RESTORED it already made a payment of this amount. See `history`: was it this one?" };
+    if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}{before}", amount::format(p.receives), amount::format(p.fee)); }
+    format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}{before}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
 }
 fn sale(s: &Sale) -> String {
     let what = match &s.state {
@@ -1102,7 +1113,8 @@ fn payment(p: &Payment) -> String {
 fn vault(v: &VaultView) -> String {
     let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", _ => "recovery" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours", amount::format(l.amount), l.to, l.left_ms.div_ceil(3_600_000))).unwrap_or_default();
-    format!("{} {} ({role}, {:?}){leaving}", v.vault, amount::format(v.amount), v.stage)
+    let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
+    format!("{} {} ({role}, {:?}){leaving}{empty}", v.vault, amount::format(v.amount), v.stage)
 }
 /// Nobody signs what was not on the screen a moment before: Bybit lost
 /// $1.5 billion in 2025 through signers who approved what they could not read.
