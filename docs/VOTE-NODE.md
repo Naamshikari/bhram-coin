@@ -1,0 +1,157 @@
+# The node on the joined vote
+
+22 Dec 2026, branch `votenode`. How `bhram-node` runs the rules of CHRONOFOLD-VOTE.md (branch `root-cause`), with the engine crate `bhram-vote` (branch `vote`). Stages 2 and 3 of BUILD-PLAN.md.
+**Status: a plan. What is built stands in section 13 and nowhere else.** [D] derived here, not measured. Section 12: what the theorist answered.
+
+## 1. In five sentences
+A payment stays the transaction it is today; it only names the version of each note and its last epoch. Members write it into their book on disk, then sign a vote that covers thousands of payments at once. A payee's node counts these votes; more than two thirds of all bonds, and the payment is final, without a block. Every ten minutes one block carries the record of the epoch: what was spent, what is held, who votes later. Everything with a shared state (bonds, contracts, zones, rules) stands in blocks as before, but now all bonds vote on them and not a drawn hundred.
+
+## 2. What replaces what
+| Today | New | Where |
+|---|---|---|
+| A transfer waits in the pool for a block | echo, vote, count | `bhram-node/src/vote/` (new); `pool.rs` keeps block matters only |
+| Seats drawn daily | every bond in the member list | `bhram-ledger`: one list per vote epoch |
+| Final = in a block | final = a valid count exists; the block books it later | API, wallet, events |
+| `valid_until` = block height | **last epoch**, never 0 for a voted payment | `Tx` |
+| Of two waiting payments for one note each node keeps its first | both can be *held*; free after the week | record |
+| Double block vote costs the bond | also two votes of one epoch that echo rivals | second form of `Payload::Evidence` |
+| Restored disk: asks the others and goes on | the same for block votes; for payment votes a **new vote key** (`RotateKey`, signed by the bond's owner) | M4 |
+
+**Deleted when the gate of section 11 is passed, in the commit that makes the new path the only one:** `bhram-ledger/src/seats.rs`, `outside.rs`, the draw in `closing.rs`, `DRAW_MS`, `Ledger::{drawn, drawn_day, tally}`; `bhram-consensus/src/drand.rs`; `Genesis::outside`, `BlockHeader::outside`, `OutsideValue`, `TxSource::outside`; `tests/lottery.rs`; ordinary transfers in `pool.rs`, `build_block` and the simulator; their words in LEDGER.md, CONSENSUS.md and the app. No switch between old and new.
+
+**What stays, said plainly:** the block rounds (Malachite, `bhram-consensus`) are needed for section 6. "The old round voting goes completely" is true for payments: none waits for a round any more. Leader chains stay too: they choose block leaders and give offline cash its random numbers.
+
+## 3. The payment
+`Tx` of `bhram-core`, with two changes: `TxIn.version: u32`, and `valid_until` means the last vote epoch for voted kinds. The id stays the transaction hash and covers both. So note ids, wallet, script gate, law kernel, offline cash and the store's index need no second numbering. `bhram-vote` gets the id and four fields: rules, last epoch, notes with versions, parents.
+
+A **slip message** is the `Tx` and, for each parent that no record names as spent, its id and output index (and its count, if asked). A note id is a hash of parent and index, so the hint cannot lie and needs no signature.
+
+A transaction is **voted** if every note it spends is a plain note of one owner, or a private note in one owner's proof. It goes to a **block** alone if it spends nothing (evidence, settling) or a note with a lock that two may open.
+
+A voted transaction may also have an action: bond, stake, shield, pay a contract. The block that books its notes as spent carries the action out in the same step. If the action has become impossible, the value less the fee comes back to the owner as a note of the same transaction. **The wallet says "final" of the money, not of the action.**
+
+## 4. Messages
+Each is bounded before it is read and checked before it is passed on.
+
+| Kind | Content | Size |
+|---|---|---|
+| `Slip` (today `Tx`, `StemTx`) | slip message; the quiet first leg stays | about 7.5 KB public, 150 to 290 KB private |
+| `Vote` | vote, signature, stream heads and exceptions that changed since the vote it names, the sender's own new packets | 3.6 KB + 68 B per changed stream + 32 B per payment packed |
+| `Have`, `Want` | ids of slips, votes, reports I hold or lack; for the neighbour only | 32 B each |
+| `Report` | the last vote of an epoch with complete lists | 3.6 KB + lists |
+| `Count` | a finished count; on request, and from a payee to several members (P4) | 4 to 5 KB per member |
+| `Block` | as today (`Consensus`) | |
+| `Body` | a record's body in pieces of 256 KB with their path | section 6 |
+
+**Packets travel with their packer's next vote.** A signature of 3.4 KB for a few ids every 20 ms would alone be 17 MB/s at 100 members.
+
+**Votes go eagerly to few.** At once to at most three neighbours; the others get a `Have` and ask if nothing comes within 100 ms. Who delivers second becomes a `Have` neighbour. After a few votes each vote takes a tree through the network: a node receives it once and sends it on about once.
+
+### How often a member votes
+20 Mbit/s are 2.5 MB/s each way. Votes may take a fifth, 0.5 MB/s: `pause = max(50 ms, members x 3.6 KB / 0.5 MB/s)`, and no vote when nothing is new. [D]
+
+| Members | Pause | Payment final |
+|---|---|---|
+| 7 | 50 ms | 0.2 to 0.4 s |
+| 30 | 0.22 s | 0.4 to 0.6 s |
+| 100 | 0.72 s | about 1 s |
+| 1,000 | 7 s | **too slow this way** |
+
+CHRONOFOLD-VOTE.md section 11 says "every 50 ms". On 20 Mbit/s that holds for few members only.
+
+### Above 100 members: region counters
+Members do not need each other's votes; only payees do.
+1. The beacon of the record deals the members into regions of 100. Each sends his vote to three counters of his region, every 200 to 400 ms. A counter takes in 7 to 14 Mbit/s: at 200 ms most of a 20 Mbit/s line, so counters should have more.
+2. The region roots go into one top root, with a bitmap "covers P" for each payment asked for. **Root and bitmap are fixed first.**
+3. Then the payee throws his own secret dice: about 140 openings at 90 % of the weight, all must be good, 60 bits. About 0.7 MB, 0.3 s of his line, the same at 1,000 and at 10,000 members. For handing on: public dice from the root, 128 bits.
+
+*Refused by the theorist, never build it:* asking randomly drawn members directly. The payer sees whom the payee asks and shows the payment to just those.
+
+Members still read every slip: 7.5 KB, with repeats 10 KB. Half a line of 20 Mbit/s carries **about 120 public payments a second**. Reports of 10,000 members are 36 MB in ten minutes, 0.5 Mbit/s. A block with two rounds takes half a minute to a minute; only the matters of section 7 wait for it.
+
+This part is stage 7 of BUILD-PLAN.md. Until it is built the network takes 100 members, and a bond beyond that is refused, not drawn by lot. **With more than 100 bonds this is a step back from the lottery, so stage 7 must be ready before that.**
+
+## 5. Disk: what is written before what is sent
+One file, the **book** `book-<key>.log`, beside the block log, records as in `bhram-consensus/src/wal.rs`: length, check sum, chained. A torn end is cut off; damage in the middle stops voting. The engine makes a wrong order impossible: `take()` gives what to write, and only `written()` gives what to send.
+
+| Before | must be synced |
+|---|---|
+| a vote | every echo it covers, **and the whole slip**: whoever echoed must be able to hand it over at the close |
+| a packet | its content and number |
+| a report | "nothing more for `e`" |
+| opening `e+1` | the same, and record `e-1` in the block store |
+| a wallet's slip | the slip (W1) |
+| "final" shown to anyone | the count, kept until a record says *spent* (P4) |
+
+One sync carries all echoes since the last vote, at most 20 a second. A full disk stops voting, not reading. The book of an epoch goes when record `e+1` is final, except slips still held (S5). Reports are kept seven days as evidence.
+
+**An old disk is noticed** at the start: neighbours are asked for the newest vote they know under this key. If one is newer than the book, or the book is missing though the key stands in a list, the key is given up for good, the owner is told, and `RotateKey` with the bond key enters a new one. A disk that is old and unknown to all who answer stays undetected: backups leave the book out, and the owner is told never to restore it.
+
+## 6. Record and block
+A block may close one epoch. It then carries a **record note**: `epoch | bitmap of members | root of their reports | counts shown | hash of the body`. The **body** is what follows from it: transactions that became *spent* (without signatures, about 250 B each), changed *held* sets, struck, freed, list for `e+2`. It does not travel in the block.
+
+- The leader collects reports until he has a quorum and ten seconds have passed, or all are in. `plan()` names reports he must leave out: rivals in one report, a child without its final parent (or he adds the parent's count). A report that covers a missing or wrong slip is left out too.
+- What a slip is judged by follows from record `e-1` alone: rules, fee, last epoch. "The note exists" means *created by this record at the latest*, not *still unspent*. Parents first.
+- Whoever votes for the block holds all named reports and their slips, runs `plan()` himself and compares the hash. If he lacks some he asks; no vote until then.
+- **The reports are the count (C1 only):** covered by reports of a quorum and permitted by record `e-1` means *spent*, without anybody showing anything.
+- Applying: spent notes leave the ledger, new ones enter, fees go to the fee bucket, supply is checked over the whole body, actions are carried out, then the block's own transactions.
+- The root of all marks becomes a section of the state root.
+- Followers and latecomers fetch the body, check its hash and apply it; the quorum under the block has judged the reports.
+
+Between count and record money is final but not in the ledger. The node keeps such payments in an **overlay**: balance = ledger + overlay, rebuilt from the counts on disk.
+
+First version: at most 16 MB per body, about 60,000 payments in ten minutes. What is over stays held for itself and enters the next record.
+
+**Blocks stand still:** a member reports for `e` only with record `e-1` in hand, so epoch `e` stays open and payments go on. Then payments do not run out either; the theorist confirms this as intended.
+
+## 7. Order for everything else
+| What | Ordered by | Counts from |
+|---|---|---|
+| Contracts, hashlocks, allowances, multi-key | block | that block |
+| Private payment | votes; note number = nullifier | count |
+| Into the pool | vote with an action | record's block |
+| Out of the pool | vote for the nullifiers, then block (one shared counter) | record's block |
+| New anchors | record | record |
+| Zones | block: step of the last booked root; deposits only when *spent* | block |
+| Bond, unbond, vote key | block | list two records later |
+| Duty stake, islands, offline locks | vote with an action | record's block |
+| Evidence | block | next list; the bond is gone at once |
+| Recovery with the backup key | block in epoch `r`; record `r` marks the owner and permits nothing by the old key | record `r+1` hands over notes that say *nothing*; held ones follow when they are freed, never left out |
+| Emergency lock | block; its record permits only backup-signed slips; members report at once so that this takes a block's time | all ordinary payments still held count as run out |
+| New rules (law kernel) | block; named by record `e-2` | epoch `e` |
+
+Both marks (recovery, lock) belong to "the record permits P", so payees see them.
+
+## 8. A new network
+Record 0 is empty; `L_1` and `L_2` are the validators of the genesis file with equal weight. Epoch 1 knows only C1 with record 0; C3 starts in epoch 2. Epoch 1 opens at the genesis time. Test coins of the faucet are block transactions. `NETWORK_ID` rises: old transactions have no version, an old chain cannot be carried on. The genesis file loses `outside` and gains the times: epoch (real: 600,000 ms), payee's day, week (7 days **and at least 900 records**), life of a payment. Tests use seconds and run the same code.
+
+## 9. Joining and catching up
+1. Blocks, list by list from the genesis file; or a saved state whose root a final block names.
+2. The body of each record.
+3. The open epoch and the one before, by `Have` and `Want`. Until then the node says "not up to date" and accepts nothing.
+4. A new member echoes from the first epoch in which he stands in the list. He was not in the list before, so his book for that epoch is empty and M2 is met.
+5. More than two records behind: silent until caught up (M7).
+
+## 10. API for wallets
+| Call | Change |
+|---|---|
+| `GET /v1/status` | + `vote_epoch`, `record`, `members`, share of the bonds that answers |
+| `POST /v1/tx`, `GET /v1/tx/{id}` | + `votes: {weight, total}`, `recorded`, `action`. States `pending`, `final`, `held` (a rival exists), `refused`, `lapsed` |
+| `GET` and `POST /v1/count` | fetch a count; hand one in (P4) |
+| `GET /v1/address/{a}/notes` | each note + `version`, `state` (`free`, `held`, `paid` = a count but no record yet), `parent`, `free_at` |
+| `POST /v1/notes/state` | many note numbers at once: what book and record say. For a wallet restored from words, which asks several nodes |
+| `GET /v1/events` | + echo, votes, final by count, quarrel, record |
+| `GET /v1/validators` | all members with weight; seats go |
+
+A wallet takes `version` from the note, sets last epoch = present + 144, writes, sends, waits for `final`. A light wallet does not believe `final`: it checks the count with `bhram-vote` against lists that follow from the genesis file.
+
+## 11. Gate before the old path is deleted
+Several engines in one process, simulated clock and disk, real signatures:
+1 pay, final, no block made. 2 two of seven off. 3 three off: nothing final, nothing lost, final after they return. 4 no blocks for three epochs, payments go on. 5 one note signed twice: at most one final, held, free after a shortened week, spent in version 1. 6 crash between writing and sending. 7 old disk: no second vote. 8 members change each epoch while a cheater signs twice at each boundary. 9 ten payments in a chain within one epoch. 10 bond with a fresh note. 11 supply after each record. 12 a latecomer reaches the same state root. 13 recovery and lock against running votes.
+Then seven programs with real links (`bhram devnet --check`), then the owner's PC.
+
+## 12. Answers of the theorist, 22 Dec
+Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes without holding them. Wrong slips, voted action, recovery, lock, start: yes, with the conditions written above. Drawn members asked directly: **unsafe**. Region counters: right, root before dice.
+
+## 13. Built so far
+Nothing.
