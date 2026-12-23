@@ -316,6 +316,64 @@ units: string, };
 export type Tried = { fee: Micro, changes: Array<AssetChange>, };
 
 /**
+ * A zone, see docs/ZONES2.md.
+ */
+export type Zone = { id: string, 
+/**
+ * All coins in it.
+ */
+reserve: Micro, steps: number, opened: number, 
+/**
+ * Coins and payments that wait at its door.
+ */
+waiting: number, 
+/**
+ * Witnesses with a full bond now.
+ */
+witnesses: number, 
+/**
+ * Its witnesses are late or gone: anybody may make its steps.
+ */
+open_to_all: boolean, 
+/**
+ * Whose turn it is.
+ */
+turn: string | null, 
+/**
+ * This node keeps its coins and can answer about them.
+ */
+kept: boolean, };
+export type Zones = { zones: Array<Zone>, };
+
+/**
+ * Which places of the zone's hash tree to open: the coins of this
+ * address, and these note ids whether they are there or not.
+ */
+export type ZoneAskTree = { address: string, ids: Array<string>, };
+
+/**
+ * `tree` is the zone's hash tree with those places opened; it hashes to the root in the zone's record, which
+ * `/v1/module/3/record/{key}/proof` proves.
+ */
+export type ZoneNotes = { zone: string, root: string, tree: string, };
+
+/**
+ * A payment inside a zone. `state`: `waiting`, `final`, `refused`,
+ * `unknown`.
+ */
+export type ZoneTx = { state: string, height: number | null, time_ms: number, };
+
+/**
+ * Who signs the step and who gets what is left of its fees.
+ */
+export type ZoneAuthor = { author: string, payee: string, };
+
+/**
+ * A main transaction to be signed by the author, and sent.
+ */
+export type ZoneStep = { raw: string, };
+
+/**
  * Payments of the private pool in chain order, for wallets that
  * look for their own. A wallet asks for all of them, so a node
  * learns nothing from the question. The pool's record on the chain
