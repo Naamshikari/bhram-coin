@@ -12,8 +12,9 @@ struct Net(Child);
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Drop for Net {
     fn drop(&mut self) {
-        // Ask first, so that its own children stop too.
-        let _ = Command::new("kill").arg("-INT").arg(self.0.id().to_string()).status();
+        // Ask first, so that its own children stop too: the same way on
+        // every system.
+        drop(self.0.stdin.take());
         for _ in 0..150 {
             if matches!(self.0.try_wait(), Ok(Some(_))) { return; }
             std::thread::sleep(Duration::from_millis(100));
@@ -26,9 +27,12 @@ impl Drop for Net {
 /// Four validators as four programs. The genesis hash comes from the
 /// running network: these tests trust it.
 fn network(dir: &Path, clock: Option<&Clock>) -> (Net, String) {
-    let bin = std::env::var("BHRAM_BIN").expect("BHRAM_BIN");
+    // BHRAM_BIN, else the node built into the same target folder.
+    let bin = std::env::var_os("BHRAM_BIN").map_or_else(|| {
+        std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(format!("bhram{}", std::env::consts::EXE_SUFFIX))
+    }, PathBuf::from);
     let mut c = Command::new(bin);
-    c.arg("--dir").arg(dir).args(["devnet", "--nodes", "4", "--epoch", "60", "--port", &PORT.to_string()]).stdin(Stdio::null()).stdout(Stdio::null());
+    c.arg("--dir").arg(dir).args(["devnet", "--nodes", "4", "--epoch", "60", "--stop-with-stdin", "--port", &PORT.to_string()]).stdin(Stdio::piped()).stdout(Stdio::null());
     if let Some(k) = clock { k.on(&mut c); }
     let mut net = Net(c.spawn().unwrap());
     let end = Instant::now() + Duration::from_secs(120);
