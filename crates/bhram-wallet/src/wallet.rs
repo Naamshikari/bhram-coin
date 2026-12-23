@@ -16,7 +16,7 @@ use crate::model::*;
 use crate::island::{Desk, Seat};
 use crate::offline::Phone;
 use crate::pool::{self, Dest, Pool, PoolState, Record};
-use crate::vault::{self, check_new_password, Guard, Opened, Purpose, Vault};
+use crate::vault::{self, Guard, Opened, Purpose, Vault};
 use crate::words::{random, Secret};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -260,7 +260,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.start_at(password, secret, state, None).await
     }
     async fn start_at(&mut self, password: &str, secret: Secret, mut state: State, begin: Option<Record>) -> Result<Info> {
-        check_new_password(password)?;
+        crate::password::check(password)?;
         if self.storage.load(Slot::Wallet).await.map_err(storage)?.is_some() {
             return Err(WalletError::WalletExists);
         }
@@ -362,7 +362,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     pub async fn change_password(&mut self, old: &str, new: &str) -> Result<()> {
-        check_new_password(new)?;
+        crate::password::check(new)?;
         // Take in anything another window saved before the key changes.
         self.save().await?;
         let s = self.open_session()?;

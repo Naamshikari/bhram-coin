@@ -14,6 +14,7 @@ pub mod light;
 pub mod model;
 pub mod node;
 pub mod offline;
+pub mod password;
 pub mod pool;
 pub mod programs;
 pub mod request;

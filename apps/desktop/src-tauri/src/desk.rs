@@ -243,7 +243,7 @@ impl<C: Chain> Desk<C> {
     /// Bring a wallet back. If a locked one is here, it is set aside under
     /// a dated name first and put back if this fails.
     pub fn restore(&mut self, password: &str, secret: Secret) -> Answer<()> {
-        bhram_wallet::vault::check_new_password(password).map_err(say)?;
+        bhram_wallet::password::check(password).map_err(say)?;
         self.replacing(|w| block_on(w.restore(password, secret)).map(|_| ()))?;
         let words = self.wallet_words(password)?;
         let list: Vec<&str> = words.split(' ').collect();

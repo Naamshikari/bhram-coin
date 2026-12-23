@@ -8,7 +8,7 @@ use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 
 fn program() -> PathBuf {
     PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"))
