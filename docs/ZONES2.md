@@ -62,7 +62,7 @@ Binary, by note number, one form for one set of notes: a single note never hangs
 
 ## 6. What it costs a member
 Sizes from the code [D]: one signer 7,349 bytes (Ed25519 with ML-DSA-87, keys and signatures); a payment with one signer, two notes in and two out about 7.7 KB; its places in the tree about 1 to 2 KB (33 bytes for every level that is not shared; zones with a million notes, 20 to 25 payments in a step).
-**About 9.5 KB and one signature check for each zone payment, for every member.** A full step of 208 KB holds about 21 payments.
+**About 9.5 KB and one signature check for each zone payment, for every member.** A full step of 208 KB is planned for about 21 payments; **measured: 23 payments in 175 KB**, 7.6 KB each, in a small zone of 31 notes (a large zone needs more for the tree).
 
 | Line of a member | Share for zones | Zone payments per second, all zones together [D] |
 |---|---|---|
@@ -153,7 +153,7 @@ Never say that a zone is faster, more private, or carries more.
 `Rules::run` is a function of root, items and data. A STARK that this function was computed would replace the 9.5 KB for each payment by one proof for each step, and only then do zones carry more than the network. It would have to prove ML-DSA signatures; nobody here has built that. The step's body stays as it is.
 
 ## 12. Open
-1. Compile and run everything (this text was written in a round without test runs).
+1. Tested 23 Dec 2026: 11 tests of the crate (tree, theft, late zone, brought payments, zone to zone, full step, random use) and the ledger's pass. Not tested: a real network with nodes, very large zones, an outside review. The Lean proof (branch `lean`, 33de0d3) covers the rule for one fixed member list, not a changing one and not this program.
 2. Node: witnesses need a place where users send zone payments, and a loop that calls `make` in its turn.
 3. The rule for old step data (section 8), before eras.
 4. A separate limit for zones in a block, once there is traffic to measure.
