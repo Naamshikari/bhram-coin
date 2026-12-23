@@ -1,5 +1,0 @@
-111ed7c285752e525b8da5c6c3ba315fdab3d417
-cargo check -p bhram-wallet -p bhram-cli --tests --keep-going --message-format short
-cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --tests --keep-going --message-format short
-cargo test --release -p bhram-wallet --no-fail-fast
-cargo test --release --manifest-path apps/desktop/src-tauri/Cargo.toml --no-fail-fast

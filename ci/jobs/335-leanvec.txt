@@ -1,0 +1,2 @@
+62723ea380b701fc3fe1139aa6b5c8b5604dba57
+cargo test --release -p bhram-vote --no-fail-fast

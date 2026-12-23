@@ -1,2 +1,0 @@
-c1514f4266337f5183d135877764795d102ce510
-cargo test --release -p bhram-programs --test attack_pay --no-fail-fast -- --nocapture --test-threads 1

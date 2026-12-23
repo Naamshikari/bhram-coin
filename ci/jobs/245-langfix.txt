@@ -1,5 +1,0 @@
-7705ff340d3bd2f769b53b6d741ee048d5f54a07
-cargo test --release -p bhram-programs -p bhram-lang --no-fail-fast
-cargo test --release -p bhram-ledger -p bhram-core -p bhram-script-cli -p bhram-wallet --no-fail-fast
-cargo test --release -p bhram-node --no-fail-fast
-cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --tests
