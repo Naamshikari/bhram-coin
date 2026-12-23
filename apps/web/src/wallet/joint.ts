@@ -11,7 +11,7 @@ import { addr, back, copy, form, lede, onLeave, page, pairs, press, qrPicture, r
 /** Give a waiting transaction to the other device. */
 export async function handOver(payment: string): Promise<void> { await show(await call("joint_text", payment), "Nothing was sent yet. Take this to the device with the other wallet and sign it there."); }
 async function show(text: string, lead: string): Promise<void> {
-  const parts = await call("to_parts", text), codes = [];
+  const parts = await call("to_parts", text), codes: { size: number; dark: string }[] = [];
   for (const p of parts) codes.push(await call("qr", p));
   const box = h("div", { class: "qr" }), line = h("p", { class: "hint" }), out = says();
   let i = 0;

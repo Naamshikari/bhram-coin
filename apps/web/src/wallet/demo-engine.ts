@@ -15,7 +15,7 @@ const sha = async (s: string): Promise<Uint8Array> => new Uint8Array(await crypt
 const digest = (b: Uint8Array): Uint8Array => { let h = 2166136261; for (const x of b) h = Math.imul(h ^ x, 16777619) >>> 0; return new Uint8Array(new Uint32Array([h, b.length]).buffer); };
 const FEE = 1000n;
 
-interface Saved { words: string; password: string; address: string; created_ms: number; backed_up: boolean; payments: (Payment & { raw: string })[] }
+interface Saved { words: string; password: string; address: string; created_ms: number; backed_up: boolean; payments: Payment[] }
 
 export async function demoEngine(host: Host): Promise<Engine> {
   let s: Saved | null = null, disk: Uint8Array | null = null;
@@ -51,13 +51,15 @@ export async function demoEngine(host: Host): Promise<Engine> {
   const sumOf = (kinds: Action["do"][], states: string[]): bigint => need().payments.filter((p) => kinds.includes(p.action.do) && states.includes(p.state)).reduce((t, p) => t + amountOf(p.action) + (p.action.do === "private_in" ? 0n : FEE), 0n);
   const hidden = (): bigint => sumOf(["private_in"], ["final"]) - sumOf(["private_send", "private_out"], ["final", "pending"]);
   const reserved = (): bigint => need().payments.filter((p) => p.state === "pending").reduce((t, p) => t + costs(p.action), 0n);
-  const send = async (p: Payment & { raw: string }): Promise<void> => {
+  const send = async (p: Payment): Promise<void> => {
     p.sends++;
     const r = await host.post("/v1/tx", JSON.stringify({ raw: p.raw }));
     if (r && r.status !== 200) { const e = (JSON.parse(dec.decode(r.body)) as { error?: { message?: string } }).error; p.node_said = e?.message ?? "no reason given"; }
     else if (r) delete p.node_said;
     await save();
   };
+  const none = (): never => { throw new WalletError("NOT_ALLOWED", "Not possible: the demo has no contracts."); };
+  const blank = (d: Pick<Preview, "draft" | "action" | "fee" | "change">): Payment => ({ id: "", draft: d.draft, action: d.action, inputs: [], input_total: "0", change: d.change, fee: d.fee, raw: "", created_ms: host.now(), private: d.action.do.startsWith("private_"), base_height: chain.height, valid_until: chain.height + 1000, state: "pending", sends: 0, last_send_ms: 0 });
   const engine: Engine = {
     async presence() { return s ? "open" : (await host.load("wallet")) ? "locked" : "none"; },
     create: (password) => start(Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => LIST[b % LIST.length]!).join(" "), password, false),
@@ -86,12 +88,18 @@ export async function demoEngine(host: Host): Promise<Engine> {
     },
     async change_password(old, next) { checkNew(next); check(old); need().password = next; await save(); },
     balance(): Balance { const r = reserved(), z = "0"; return { available: String(chain.available > r ? chain.available - r : 0n), pending: String(r), staked: String(chain.staked), bonded: z, unbonding: z, locked: z, private: String(hidden()), recovered: z, passed_on: z, reported: z }; },
-    payments: () => need().payments.slice().reverse().map(({ raw: _raw, ...p }) => p),
+    payments: () => need().payments.slice().reverse(),
     history: (skip, limit) => chain.history.slice(skip, skip + limit),
     positions: (): Position[] => (chain.staked > 0n ? [{ id: "a".repeat(64), kind: "stake", amount: String(chain.staked) }] : []),
     locks: () => { const w = need(), gone = new Set(w.payments.filter((p) => p.state !== "refused").map((p) => (p.action.do === "release" ? p.action.note : "")));
-      return w.payments.flatMap((p) => (p.action.do === "lock_up" && p.state === "final" && !gone.has(p.id) ? [{ id: p.id, value: p.action.amount, mine: true, proven: true, lock: { from: w.address, available_now: p.action.template.limit, next_period_ms: (p.time_ms ?? 0) + p.action.template.period_ms, ...p.action.template } }] : [])); },
+      return w.payments.flatMap((p) => (p.action.do === "lock_up" && p.action.template.template === "allowance" && p.state === "final" && !gone.has(p.id) ? [{ id: p.id, value: p.action.amount, mine: true, proven: true, lock: { ...p.action.template, from: w.address, available_now: p.action.template.limit, next_period_ms: (p.time_ms ?? 0) + p.action.template.period_ms, expires_at_ms: null, payees: [] } }] : [])); },
     async watch() { /* the demo has one wallet */ },
+    resync: () => engine.sync(),
+    // No contracts in the demo: their screens are tried with the real core.
+    vaults: () => [], contracts: () => [], assets: () => [],
+    async vault_rules() { return false; },
+    async prepare_vault() { return none(); }, joint_text: () => none(), async joint_view() { return none(); }, async joint_sign() { return none(); }, async joint_send() { return none(); }, to_parts: () => none(),
+    async contract() { return none(); }, async package() { return none(); }, read_package: () => none(), parse_units: () => none(),
     recoveries: () => [],
     async adopt() { /* the demo has one wallet */ },
     async prepare_recovery() { throw new WalletError("NOT_ALLOWED", "Not possible: the demo has no recovery."); },
@@ -102,15 +110,15 @@ export async function demoEngine(host: Host): Promise<Engine> {
       const items = (n["txs"] as Record<string, unknown>[]).filter((t) => t["state"] === "final");
       chain = { available: BigInt(String(n["balance"])), staked: BigInt(String(n["staked"])), height: Number(st["height"]), ms: host.now(),
         history: items.map((t) => { const out = t["from"] === me, amount = String(t["amount"]), other = String(out ? t["to"] : t["from"]);
-          return { id: String(t["hash"]), height: Number(t["height"]), time_ms: Number(t["time_ms"]), kind: String(t["kind"]), received: out ? "0" : amount, sent: out ? String(BigInt(amount) + BigInt(String(t["fee"]))) : "0", fee: String(t["fee"]), with: other === "null" ? [] : [other] }; }) };
+          return { id: String(t["hash"]), height: Number(t["height"]), time_ms: Number(t["time_ms"]), kind: String(t["kind"]), received: out ? "0" : amount, sent: out ? String(BigInt(amount) + BigInt(String(t["fee"]))) : "0", fee: String(t["fee"]), spent: [], private_received: "0", private_sent: "0", with: other === "null" ? [] : [other] }; }) };
       let changed = false;
       for (const p of need().payments) { const f = chain.history.find((x) => x.id === p.id); if (f && p.state !== "final") { Object.assign(p, { state: "final", height: f.height, time_ms: f.time_ms }); delete p.node_said; changed = true; } }
       if (changed) await save();
-      return { height: chain.height, private_error: null, recovery_error: null };
+      return { height: chain.height, new_transactions: 0, finished: [], resent: 0, private_error: null, offline_error: null, island_error: null, program_error: null, taken_over: null, recovery_error: null };
     },
     async resend() { const open = need().payments.filter((p) => p.state === "pending"); for (const p of open) await send(p); return open.length; },
     async prepare(action) {
-      const to = action.do === "lock_up" ? action.template.to : "to" in action ? action.to : null;
+      const to = action.do === "lock_up" ? ("to" in action.template ? action.template.to : null) : "to" in action ? action.to : null;
       if (to !== undefined && to !== null && !isAddress(to) && !engine.valid_private_address(to)) throw new WalletError("BAD_ADDRESS", "Not a valid address: check it for a missing or wrong letter.");
       const amount = amountOf(action), secret = action.do === "private_send" || action.do === "private_out";
       const need1 = secret ? amount + FEE : costs(action), free = secret ? hidden() : BigInt(engine.balance().available), brings = action.do === "release" || action.do === "private_out";
@@ -127,19 +135,18 @@ export async function demoEngine(host: Host): Promise<Engine> {
       drafts.delete(draft);
       const a = d.action, me = need().address;
       const raw = hex(enc.encode(JSON.stringify({ kind: a.do === "send" ? "transfer" : a.do, amount: d.amount, fee: d.fee, from: me, to: a.do === "send" ? a.to : me, n: draft })));
-      const p = { id: hex(await sha(raw)), action: a, fee: d.fee, state: "pending" as const, created_ms: host.now(), sends: 0, raw };
+      const p: Payment = { ...blank(d), id: hex(await sha(raw)), raw };
       need().payments.push(p); await save(); await send(p);
-      const { raw: _raw, ...seen } = p;
-      return seen;
+      return { ...p };
     },
     max_sendable() { const f = BigInt(engine.balance().available); return String(f > FEE ? f - FEE : 0n); },
     async export_backup(p, backup) { check(p); checkNew(backup); return enc.encode(DEMO_MARK + JSON.stringify({ ...need(), password: backup })); },
     async import_backup(file, backup, next): Promise<ImportReport> {
       const w = read(file);
       if (w.password !== backup) throw new WalletError("WRONG_PASSWORD", "Wrong password.");
-      if (s) { if (s.address !== w.address) throw new WalletError("NOT_ALLOWED", "Not possible: this backup belongs to another wallet."); return { address: w.address, new_on_this_device: false, payments_added: 0, payments_already_here: w.payments.length, unfinished_payments: 0, history_entries: 0 }; }
+      if (s) { if (s.address !== w.address) throw new WalletError("NOT_ALLOWED", "Not possible: this backup belongs to another wallet."); return { address: w.address, created_ms: w.created_ms, recovery_secret: false, new_on_this_device: false, payments_added: 0, payments_already_here: w.payments.length, unfinished_payments: 0, history_entries: 0 }; }
       await start(w.words, next, true); need().payments = w.payments; await save();
-      return { address: w.address, new_on_this_device: true, payments_added: w.payments.length, payments_already_here: 0, unfinished_payments: w.payments.filter((p) => p.state === "pending").length, history_entries: 0 };
+      return { address: w.address, created_ms: w.created_ms, recovery_secret: false, new_on_this_device: true, payments_added: w.payments.length, payments_already_here: 0, unfinished_payments: w.payments.filter((p) => p.state === "pending").length, history_entries: 0 };
     },
     max_private() { const f = hidden(); return String(f > FEE ? f - FEE : 0n); },
     valid_address: (t) => isAddress(t),
@@ -161,7 +168,7 @@ export async function demoEngine(host: Host): Promise<Engine> {
       const raw = hex(enc.encode(JSON.stringify({ kind: "faucet", amount: "100000000", fee: "0", to: me, n })));
       const r = await host.post("/v1/tx", JSON.stringify({ raw }));
       if (!r) throw new WalletError("OFFLINE", "Could not reach the node.");
-      return { id: hex(await sha(raw)), action: { do: "faucet", amount: "100000000" }, fee: "0", state: "pending", created_ms: host.now(), sends: 1 };
+      return { ...blank({ draft: "", action: { do: "faucet", amount: "100000000" }, fee: "0", change: "0" }), id: hex(await sha(raw)), sends: 1 };
     },
   };
   return engine;

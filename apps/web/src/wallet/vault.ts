@@ -8,7 +8,7 @@ import { door } from "./door.ts";
 import type { VaultAct, VaultMove, VaultView } from "./engine.ts";
 import { handOver, takeOver } from "./joint.ts";
 import { detail, review, type Review } from "./pay.ts";
-import { app, now, Said, words } from "./state.ts";
+import { now, Said, words } from "./state.ts";
 import { addr, address, back, form, lede, money, onLeave, onRefresh, page, press, says, section, terms, type Field } from "./ui.ts";
 
 type Leaving = NonNullable<VaultView["leaving"]>;
