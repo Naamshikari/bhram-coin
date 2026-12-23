@@ -670,10 +670,17 @@ impl<'p> Machine<'p, '_> {
                 let k = f.key(*k)?;
                 f.set(*d, Value::Bool(self.env.signers.contains(&k)))?;
             }
-            (Op::Paid, [d, k]) => self.paid(f, *d, *k, None)?,
+            (Op::Paid, [d, k]) => self.paid(f, *d, *k, None, None)?,
             (Op::PaidFor, [d, k, t]) => {
                 let tag = tag(f.ty(*t)?, f.scalar(*t)?);
-                self.paid(f, *d, *k, Some(tag))?;
+                self.paid(f, *d, *k, Some(tag), None)?;
+            }
+            (Op::PaidInto, [d, h, k]) => {
+                let Value::Hash(into) = f.scalar(*h)? else {
+                    return bug("not a contract's number");
+                };
+                let into = *into;
+                self.paid(f, *d, *k, None, Some(into))?;
             }
             (Op::ValueOf, [d, c]) => {
                 let n = *f.coin(*c)?.1;
@@ -887,13 +894,20 @@ impl<'p> Machine<'p, '_> {
             .and_then(|s| s.checked_sub(*b))
             .ok_or(Trap::Internal("supply"))
     }
-    fn paid(&self, f: &mut Frame<'_>, d: Reg, k: Reg, tag: Option<Vec<u8>>) -> Res<()> {
+    fn paid(
+        &self,
+        f: &mut Frame<'_>,
+        d: Reg,
+        k: Reg,
+        tag: Option<Vec<u8>>,
+        into: Option<[u8; 32]>,
+    ) -> Res<()> {
         let (asset, to) = (f.asset(d)?, f.key(k)?);
         let sum = self
             .out
             .payments
             .iter()
-            .filter(|p| p.asset == asset && p.to == to && p.tag == tag)
+            .filter(|p| p.asset == asset && p.to == to && p.tag == tag && p.into == into)
             .try_fold(0u64, |s, p| s.checked_add(p.amount));
         f.set(d, Value::Amount(sum.ok_or(Trap::Overflow)?))
     }

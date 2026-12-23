@@ -86,7 +86,8 @@ export interface Preview {
 }
 /** asset null: BHRAM, fee included. gives: at most this leaves; otherwise at least this comes. The network enforces it. */
 export interface AssetChange { asset: Id | null; symbol: string; decimals: number; gives: boolean; units: string }
-export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; promises: string[]; can_change: boolean;
+export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; /** Say it before `confirm`; may be empty. */ fee_note: string; promises: string[]; can_change: boolean;
+  /** Contracts named in the values. SHOW THEM and whose they are (their terms) before a yes: coins may go into them. */ into?: { contract: Id; name: string; terms: Named[] }[];
   /** Who else has to sign, and until when. */ with?: string[]; until_ms?: number }
 export interface Named { name: string; type: string; value?: string }
 export interface ActionView { name: string; params: Named[]; uses: string[]; fee: Micro }
@@ -118,6 +119,7 @@ export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id;
 export interface JointView {
   id: Id; /** null: it starts a contract. */ contract: Id | null; package: Id; name: string; call: string; values: Named[];
   /** The contract before the call. */ terms: Named[]; state: Named[]; holds: Named[]; promises: string[]; can_change: boolean;
+  /** Contracts named in the values or by the contract. SHOW THEM and whose they are: coins may go into them. */ into?: { contract: Id; name: string; terms: Named[] }[];
   /** Set for a vault. */ vault: { owner: string; recovery: string; amount: Micro; stage: VaultStage; sum: Micro; target: string; ready_ms: number } | null;
   /** This wallet can give nothing, whatever the contract does. */ gets: AssetChange[];
   payer: string; /** For this wallet: 0 if the other one pays. */ fee: Micro;

@@ -953,9 +953,11 @@ fn from_safe_to_safe_within_the_limit() {
     assert!(had.0 - w.c.balance(&me) < 10_000, "only the fee");
     assert_eq!(w.c.balance(&shop), had.1, "nothing lies outside");
     w.refused(&[&me], pay(M + 1, &shop, theirs), "pocket");
-    // Into itself: it only counts against the limit.
+    // Its own number is no door: what it says it paid has left it.
+    let had = w.c.balance(&me);
     w.run(&[&me], pay(M, &me, mine));
-    assert_eq!(holds(&w, mine), 7 * M);
+    assert_eq!(holds(&w, mine), 6 * M);
+    assert!(w.c.balance(&me) > had + M - 10_000);
     w.refused(&[&me], pay(1, &me, mine), "pocket");
 }
 

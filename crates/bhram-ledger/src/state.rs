@@ -625,7 +625,11 @@ impl Ledger {
         l.seed.get_or_insert(l.tip);
         l.height = add(l.height, 1)?;
         l.new_block_limits();
-        l.apply_tx(tx).map(|_| ())
+        // One that would only lose its fee is not worth passing on.
+        match l.apply_tx(tx)?.failed {
+            None => Ok(()),
+            Some(why) => Err(why),
+        }
     }
 
     pub(crate) fn new_block_limits(&mut self) {

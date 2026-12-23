@@ -53,7 +53,7 @@ export function takeOver(v: View): void {
           h("p", { class: own ? "note" : "problem" }, own ? "That is this wallet." : "Compare this address letter by letter with the one you expect. Sign only if you asked for this yourself on the other device.")]
           : [h("p", { class: "lead" }, `${j.name}: ${j.call}`), h("dl", { class: "facts" }, ...j.values.map(([k, x]) => line(k, x)))]),
         ...(j.gets.length ? [h("h3", null, "You get at least"), h("ul", { class: "plain" }, ...j.gets.map((g) => h("li", null, h("span", null, g.symbol || "Asset"), h("span", { class: "sum" }, g.amount))))] : []),
-        h("dl", { class: "facts" }, line("Fee", `${amount(j.fee)} BHRAM, paid by the other wallet`), line("Void after", fullDate(j.untilMs)),
+        h("dl", { class: "facts" }, line("Fee", `${amount(j.fee)} BHRAM, paid by the other wallet, also if the contract refuses`), line("Void after", fullDate(j.untilMs)),
           ...j.signers.map((x) => line(x.mine ? "This wallet" : "Other wallet", x.signed ? "has signed" : "has not signed"))),
         ...(j.refused ? [h("p", { class: "note" }, `The network would refuse it at this moment: ${j.refused}`)] : []),
         ...(j.expired ? [h("p", { class: "problem" }, "It is void. Make a new one.")] : !mine && !j.complete ? [h("p", { class: "problem" }, "This wallet has nothing to sign here.")] : []),

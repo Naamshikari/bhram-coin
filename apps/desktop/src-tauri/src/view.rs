@@ -687,6 +687,8 @@ pub struct CallView {
     pub signs_inside: bool,
     pub promises: Vec<String>,
     pub can_change: bool,
+    /// Said before it is confirmed; may be empty.
+    pub fee_note: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CallChange {

@@ -86,7 +86,7 @@ impl Round {
         // A module paid it in, so no transaction of the pool shows it. It
         // gets an id of its own, or two of them would look like one.
         let id = if id == Id([0; 32]) { Id(bhram_core::hash::tagged_hash("wallet-pool-deposit", &[&self.w.payments().to_le_bytes(), &i.raw])) } else { id };
-        self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms,
+        self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms, refused: false, inside: 0,
             kind: if sent > 0 { "private_send" } else { "private_received" }.into(),
             spent: gone.into_iter().map(|n| n.0).collect(), created: vec![], received: 0, sent: 0,
             private_received: received, private_sent: sent, fee: 0, contracts: vec![], with: vec![] });

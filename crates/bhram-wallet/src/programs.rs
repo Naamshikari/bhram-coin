@@ -80,14 +80,23 @@ pub struct CallPreview {
     /// What the code promises, in its author's words; checked by the
     /// network at every call.
     pub promises: Vec<String>,
+    /// Contracts named in the values. SHOW THEM, with whose they are, before
+    /// a yes: coins may go into them.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub into: Vec<OtherContract>,
     /// Somebody can replace the code after a public waiting time.
     pub can_change: bool,
     /// Wallets that have to sign too, by their name in the contract. Then
     /// `confirm` sends nothing; hand over `joint_text`.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub with: Vec<String>,
+    /// What the person has to know before saying yes; may be empty.
+    pub fee_note: &'static str,
     /// The network refuses it from then on.
     #[serde(skip_serializing_if = "Option::is_none")] pub until_ms: Option<u64>,
 }
+
+/// Its terms say whose it is; its author chose their names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OtherContract { pub contract: Id, pub name: String, pub terms: Vec<Named> }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Named { pub name: String, #[serde(rename = "type")] pub kind: String, #[serde(skip_serializing_if = "Option::is_none")] pub value: Option<String> }
@@ -248,8 +257,8 @@ fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
 
 pub fn publish(code: &Code) -> Order {
     Order { kind: PUBLISH, body: code.bytes.clone(), deposit: 0, fee: fees::publish(code.bytes.len()), notes: Vec::new(), run: None,
-        call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), signs_inside: false,
-            promises: code.promises(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None }) }
+        call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), into: Vec::new(), signs_inside: false,
+            promises: code.promises(), can_change: code.package.upgrade.is_some(), with: Vec::new(), fee_note: "", until_ms: None }) }
 }
 
 pub fn upgrade(contract: Id, change: CodeChange) -> Order {
@@ -329,8 +338,8 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
         None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },
         Some((id, _)) => Step::Call { instance: h(id), package: h(code.id), action: index, seq: None, lend, args: raw },
     };
-    let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
-        promises: code.promises(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
+    let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), into: Vec::new(), signs_inside: signs,
+        promises: code.promises(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(), fee_note: FEE_WARNING,
         until_ms: (!f.with.is_empty()).then(|| f.now_ms.saturating_add(JOINT_LIFE_MS)) };
     order(f, deposit, fee, notes, step, Some(view))
 }
@@ -392,6 +401,38 @@ pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &
         }
     }
 }
+/// Calls and publications that a block took and the contract refused. The
+/// notes that came back have numbers only such a refusal gives, and they
+/// are proven, so no node has to be believed. The change this wallet
+/// expected from the call was never made.
+pub fn refunds(state: &mut crate::model::State, paid: &[(Id, u64)]) {
+    if paid.is_empty() { return; }
+    let own = [CALLED, "asset_sent", "program_published"];
+    let mut gone = Vec::new();
+    for t in state.history.iter_mut().rev().filter(|t| own.contains(&t.kind.as_str())).take(MAX_CREDITED) {
+        let hash = bhram_core::TxHash(t.id.0);
+        let number = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+        let back = (0..bhram_core::params::MAX_TX_INPUTS).map(|i| Id(bhram_core::NoteId::refund(&hash, number(i)).0))
+            .filter_map(|id| paid.iter().find(|p| p.0 == id)).fold(None, |s: Option<u64>, p| Some(s.unwrap_or(0).saturating_add(p.1)));
+        let Some(back) = back else { continue };
+        if !t.refused {
+            t.received = 0;
+            t.spent.truncate(t.spent.len().saturating_sub(t.inside));
+            t.inside = 0;
+        }
+        t.received = t.received.saturating_add(back);
+        t.refused = true;
+        gone.extend((0..bhram_core::params::MAX_TX_OUTPUTS).map(|i| Id(bhram_core::NoteId::from_tx(&hash, number(i)).0)));
+        for p in state.payments.iter_mut().filter(|p| p.id == t.id) {
+            p.status = crate::model::Status::Refused { by: Some(p.id) };
+        }
+    }
+    for id in gone { state.notes.remove(&id); }
+}
+
+/// Said before a call is confirmed.
+pub const FEE_WARNING: &str = "This was just tried out and works. If something else changes the contract first and it refuses, nothing happens, but the fee is still taken.";
+
 /// Kind of a transaction that starts or calls a contract.
 pub const CALLED: &str = "program_called";
 const MAX_CREDITED: usize = 200;

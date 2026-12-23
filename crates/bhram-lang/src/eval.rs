@@ -499,7 +499,19 @@ impl<'a> Eval<'a> {
                 let want = args.get(1).zip(v.get(1)).map(|(e, v)| tag(&e.ty, v));
                 let mut sum = 0u128;
                 for x in &self.out.payments {
-                    if x.asset == *a && x.to == *k && x.tag == want {
+                    if x.asset == *a && x.to == *k && x.tag == want && x.into.is_none() {
+                        sum += u128::from(x.amount);
+                    }
+                }
+                make(ty, sum)?
+            }
+            Op::PaidInto => {
+                let (Type::Amount(a), [Value::Hash(h), Value::Key(k)]) = (ty, v.as_slice()) else {
+                    return Err(Trap::Internal("paid"));
+                };
+                let mut sum = 0u128;
+                for x in &self.out.payments {
+                    if x.asset == *a && x.to == *k && x.into == Some(*h) {
                         sum += u128::from(x.amount);
                     }
                 }

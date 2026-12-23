@@ -551,7 +551,7 @@ impl<'p> Fun<'p> {
             Op::Signed => effect::SIGNERS,
             Op::Supply => effect::SUPPLY,
             Op::MapHas | Op::MapGet | Op::MapPut | Op::MapDel => effect::MAPS,
-            Op::Paid | Op::PaidFor | Op::Pay | Op::PayInto | Op::Settle | Op::Burn => effect::PAY,
+            Op::Paid | Op::PaidFor | Op::PaidInto | Op::Pay | Op::PayInto | Op::Settle | Op::Burn => effect::PAY,
             _ => 0,
         };
         match op {
@@ -700,6 +700,14 @@ impl<'p> Fun<'p> {
             }
             (Op::Paid, [r, k]) => {
                 need(matches!(self.ty(*r)?, T::Amount(_)) && self.data(*k)? == &T::Key)?;
+                d = Some(*r);
+            }
+            (Op::PaidInto, [r, h, k]) => {
+                need(
+                    matches!(self.ty(*r)?, T::Amount(_))
+                        && self.data(*h)? == &T::Hash
+                        && self.data(*k)? == &T::Key,
+                )?;
                 d = Some(*r);
             }
             (Op::PaidFor, [r, k, tag]) => {

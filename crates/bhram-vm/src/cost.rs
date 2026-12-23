@@ -44,7 +44,7 @@ pub fn of(op: Op, regs: usize, frame: usize, size: impl Fn(usize) -> u64) -> u64
         Op::Pack => 8 + all(),
         Op::Now | Op::SelfId | Op::Supply => 4,
         Op::Signed => 40,
-        Op::Paid | Op::PaidFor => 150,
+        Op::Paid | Op::PaidFor | Op::PaidInto => 150,
         Op::ValueOf | Op::Take | Op::Put | Op::Zero | Op::Discard => 6,
         Op::Mint | Op::Burn | Op::Retire => 10,
         // A note in the ledger, its hash and its place in the tree.

@@ -18,6 +18,20 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok((self.code(trust, Id(c.package.0)).await?, c))
     }
 
+    /// Contracts whose number stands in these values: coins may go into
+    /// them, so the person has to see whose they are.
+    pub(super) async fn others_named(&self, trust: &mut String, values: &[String], own: Option<Id>) -> Result<Vec<programs::OtherContract>> {
+        let mut out: Vec<programs::OtherContract> = Vec::new();
+        for id in values.iter().filter_map(|v| crate::savings::door_of(v.trim())) {
+            if Some(id) == own || out.iter().any(|o| o.contract == id) { continue; }
+            // Most hashes are no contract.
+            let Some(c) = self.chain.program_record(trust, id).await?.and_then(|r| programs::contract(&r).ok()) else { continue };
+            let v = self.code(trust, Id(c.package.0)).await?.contract(id, &c)?;
+            out.push(programs::OtherContract { contract: id, name: v.name, terms: v.terms });
+        }
+        Ok(out)
+    }
+
     /// A contract, proven: its code's promises, its data, what can be called.
     pub async fn contract(&self, id: Id) -> Result<ContractView> {
         let mut trust = self.open_session()?.state.trust.clone();
@@ -116,14 +130,22 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             Action::ProgramStart { package, assets, values, budget, with } => {
                 let code = self.code(&mut trust, *package).await?;
-                programs::call(&Facts { names: self.names(values)?, with: self.others(with)?, ..f()? }, &code, None, assets, "create", values, *budget)?
+                let into = self.others_named(&mut trust, values, None).await?;
+                let mut o = programs::call(&Facts { names: self.names(values)?, with: self.others(with)?, ..f()? }, &code, None, assets, "create", values, *budget)?;
+                if let Some(c) = &mut o.call { c.into = into; }
+                o
             }
             Action::ProgramCall { contract, call, values, budget, with, .. } => {
                 let (code, c) = self.contract_at(&mut trust, *contract).await?;
                 let v = code.contract(*contract, &c)?;
                 let said: Vec<String> = v.terms.into_iter().chain(v.state).filter_map(|n| n.value).collect();
                 let f = Facts { names: self.names(&said)?, with: self.others(with)?, ..f()? };
-                programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?
+                let mut o = programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?;
+                // Those it knows already may get something too.
+                let all: Vec<String> = values.iter().cloned().chain(said).collect();
+                let into = self.others_named(&mut trust, &all, Some(*contract)).await?;
+                if let Some(c) = &mut o.call { c.into = into; }
+                o
             }
             Action::ProgramUpgrade { contract, change } => {
                 self.contract_at(&mut trust, *contract).await?;

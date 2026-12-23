@@ -83,7 +83,6 @@ impl Ledger {
                     self.verify_units = units;
                     return self.refused_but_paid(tx, &signers, spent, *why);
                 }
-                (Err(Error::AfterWork(why)), None) => return Err(*why),
                 (Err(e), _) => return Err(e),
             }
         } else {
@@ -196,7 +195,7 @@ impl Ledger {
             let rest = sub(n.value.micro(), part, "refund")?;
             if rest != 0 {
                 let i = u32::try_from(i).map_err(|_| Error::Overflow)?;
-                let id = NoteId::from_tx(&hash, i);
+                let id = NoteId::refund(&hash, i);
                 let rest = Amount::from_micro(rest)?;
                 created.push(self.create_note(id, rest, n.owner, n.lock.clone())?);
             }

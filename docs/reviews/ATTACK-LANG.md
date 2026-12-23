@@ -15,7 +15,7 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 ## Where each finding stands (branch `langfix`, 23 Dec 2026)
 
-Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it. The tests of the prover (`bhram-lang/tests/prove.rs`) check nothing on that PC, which has no z3; they ran with z3 in the container on 147cad1 and pass, 4 of 4. They prove the promises of the smaller contracts and the money rules of the pool swaps; `lending`, `clearing` and `vault` are left out there because of their many ways, so for those only runs speak.
+Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it. The tests of the prover (`bhram-lang/tests/prove.rs`) check nothing on that PC, which has no z3; they ran with z3 in the container on 147cad1 and pass, 4 of 4. They prove the promises of the smaller contracts. `vault`, `clearing`, `lending` and `pool` have rules of their own in `tests/parts.rs`: who gets the money, what is kept, that no other entry changes. In a first run all but four were proven; those four were written so that the rule itself could overflow, are rewritten, and have not run again. The file lists what is open and what is not asked.
 
 | # | State | What was done |
 |---|---|---|
@@ -27,7 +27,7 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L6, L13 | repaired | `flip`: the stake stays until the time for a guess is over, then anybody can send it back |
 | L7 | repaired | `lending`: a price starts at 1,000,000 or more, with a scale for each contract, and at 1,000 lending stops |
 | L8 | repaired in `ledgerfix` | Every note beyond four more than a run spends pays 1,050 micro. That is a tenth of the price of bytes for contracts, and it is a fee, not a deposit |
-| L9 | **partly**, in `ledgerfix` | Refused work holds back only its own signers and notes first. Somebody with many keys can still do it. The full cure is written behind one word, `REFUSED_RUNS_PAY` in `bhram-programs`, with a test, and is off until the owner says yes. Then a call or publication refused after its work pays the stated fee, taken from the first notes without a lock, whoever's they are; all else goes back. Somebody who was only overtaken by another call pays too |
+| L9 | repaired | The owner decided on 23 Dec: a call or publication refused after its work pays its fee and does nothing else (module version 3). The tests are in job 245, not back when this was written. Honest nodes turn away what already fails, for nothing, and the wallet tries every call first and says beforehand that the fee is taken even if the contract refuses |
 | L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
 | L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
 | L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |
@@ -38,9 +38,9 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L21 | shown | The wallet says first who can replace the code and after how many days. A notice shorter than a contract's own waits is still possible |
 | L22 | repaired | Lengths and `create` are checked; the text about `retire` is right |
 
-**What this breaks.** Programs module version 2: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
+**What this breaks.** Programs module version 3: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
 
-**Still open:** L9 against many keys; L8 is priced low. 
+**Still open:** L8 is priced low. 
 
 **The outside reader of `lending`** (Grok, 23 Dec; an opinion, each point checked against the code):
 - *A safe loan is closed right after the last day and its borrower loses 5 %.* True, repaired: 30 days to repay first. The reward stays, or nobody would close loans at a price that may be old.
@@ -50,6 +50,27 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 - Of his 20 tests the useful ones were taken over, three with corrections (two expected something the contract rightly refuses, one the wrong words).
 
 ---
+
+## Attack on `pay(coin, key, contract)` (safedefault 37b5a9a, 23 Dec)
+
+Read to the end: `give_into`, `through_door`, `settle`, op `PayInto` in machine, verifier, prover and source evaluator, `pocket.bhs`. Tests: `attack_pay.rs`, commit c1514f4, job 244 (not back when this was written).
+
+**P1, high. "Paid to the seller" is true, and a thief has the money.** `paid(k)` counts a coin that went into contract h, whoever owns h.
+```
+action finish(door: Hash)
+  ensures paid(seller) == old(value(pot))
+{ pay(pot, seller, door); close; }
+```
+Anybody calls it with the number of his own contract, whose `deposit` keeps the coin and whose other action pays him. The network's check holds, `prove` says proven, and the wallet reads the promise back from the code and shows it. This undoes L1: the words and the code agree, and both say less than they seem to. In `pocket` the owner signs the door, so there it needs a wrong number on the owner's side (a false invoice, a changed clipboard); the comment "the coins are `to`'s either way" is not true.
+*Root repair:* coins that go through a door do not count in `paid(k)`. They count in a word of their own, `paid_into(h)`, in machine, prover, evaluator and `promises`. A contract that wants both writes both, and the reader sees that a contract number decides. The wallet shows the other contract's terms (whose it is) before the owner signs a door.
+
+**P2, medium. A payment out of a vault can end outside of the next one.** If `deposit` refuses, the coin becomes a plain note of k. `Savings` and `Pocket` refuse deposits while the recovery key fetches or in a dispute, so exactly when a key is stolen the money lands on the address of the owner's key, which may be the stolen one. *Repair:* the payer may ask for "into the contract or not at all" (then the call is refused), or `finish` keeps the request open; at least say it in the file and in the app.
+
+**P3, low. A promise can be false one moment after it was checked.** With `self_id()` as the door, `value(money) == old(value(money)) - n` is checked, and then the coin comes back in. *Repair:* the payer's own number is no door.
+
+**P4, medium. The module's version did not move.** A new instruction in Core 1 and another meaning of a payment, but `MODULE_VERSION` is the one of before: two nodes with one version would disagree about a block. *Repair:* 4, when merged with the paid refusal (3).
+
+**Tried, held:** a second call back into the payer (its record is written first, payments of a `deposit` make it no door, so depth is one); two payments into one contract in one call (each reads the new record); a door that ended, was never there, has another asset, needs a signature, pays, mints, burns or writes entries; a dear `deposit` (its price is looked up before it runs, and 100,000 is charged for each payment); the count of money and the guarantees of the signers (only notes count as received). A big package is read before its price is looked at; looking first is cheaper. The new translation of shifts by an unknown number: a table of all powers, larger shifts stop the call as in the machine; sound.
 
 ## The findings as they were on c165814
 

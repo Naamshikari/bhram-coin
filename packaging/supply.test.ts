@@ -29,13 +29,15 @@ test("a workflow may read; only the release job may write, and only drafts", () 
 test("no release without the proofs of the contracts", () => {
   const flow = flows.find(({ f }) => f === "desktop.yml")!.text;
   assert.match(flow.split("\n  release:\n")[1]!, /^    needs: \[test, build\]$/m);
-  const step = flow.split("\n  test:\n")[1]!.split("\n  build:\n")[0]!.split(/\n(?= {6}- )/).find((s) => s.includes("--test prove -- --ignored"));
+  const step = flow.split("\n  test:\n")[1]!.split("\n  build:\n")[0]!.split(/\n(?= {6}- )/).find((s) => s.includes("--test prove --test parts -- --ignored"));
   assert.ok(step);
   assert.doesNotMatch(step, /continue-on-error|\|\|/);
   // Without this word they would not run; without z3 they fail.
   const tests = readFileSync(`${root}/crates/bhram-lang/tests/prove.rs`, "utf8").split("#[test]").slice(1);
   assert.ok(tests.length >= 5);
   for (const t of tests) assert.match(t, /^\n#\[ignore = "needs z3"\]\nfn [\s\S]*need_z3\(\);/);
+  const parts = readFileSync(`${root}/crates/bhram-lang/tests/parts.rs`, "utf8");
+  assert.equal(parts.match(/#\[ignore = "needs z3"\]\nfn \w+\(\) \{\n {4}need_z3\(\);/g)?.length, 4);
 });
 
 test("no workflow runs code of strangers with rights, or keeps the token", () => {

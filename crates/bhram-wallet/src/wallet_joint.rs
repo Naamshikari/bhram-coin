@@ -38,6 +38,9 @@ pub struct JointView {
     pub state: Vec<Named>,
     pub holds: Vec<Named>,
     pub promises: Vec<String>,
+    /// Contracts named in the values and by the contract; coins may go
+    /// into them.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub into: Vec<programs::OtherContract>,
     pub can_change: bool,
     /// Set if the contract is a vault.
     pub vault: Option<crate::savings::Record>,
@@ -149,8 +152,11 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             Err(e) => return Err(e),
         };
         let (terms, state, holds) = v.map(|v| (v.terms, v.state, v.holds)).unwrap_or_default();
-        Ok(JointView { id: Id(r.tx.hash().0), contract: r.contract, package: r.package, name: code.package.name.clone(), call: f.name.clone(),
-            values: code.named(&f.params, &r.args).map_err(|_| odd("its values do not fit the action"))?, terms, state, holds,
+        let values = code.named(&f.params, &r.args).map_err(|_| odd("its values do not fit the action"))?;
+        let all: Vec<String> = values.iter().chain(&terms).chain(&state).filter_map(|n| n.value.clone()).collect();
+        let into = self.others_named(&mut trust, &all, r.contract).await?;
+        Ok(JointView { into, id: Id(r.tx.hash().0), contract: r.contract, package: r.package, name: code.package.name.clone(), call: f.name.clone(),
+            values, terms, state, holds,
             promises: code.promises(), can_change: code.package.upgrade.is_some(), vault, gets,
             fee: if i_pay || payer == me { r.tx.fee.micro() } else { 0 }, payer,
             complete: signers.iter().all(|s| s.signed), signers, until_ms: r.run.before_ms.min(end),

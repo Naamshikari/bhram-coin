@@ -132,6 +132,10 @@ ops! {
     Paid = 36, false, Some(2);
     /// d: Amount, key, tag
     PaidFor = 37, false, Some(3);
+    /// d: Amount, hash, key: handed over so far in this call for the
+    /// contract of that number, or for the key if it took nothing. `Paid`
+    /// does not count it: who gets it depends on whose contract that is.
+    PaidInto = 38, false, Some(3);
     // ---- coins ----
     /// d: Amount, coin. Looks without using it up.
     ValueOf = 40, false, Some(2);

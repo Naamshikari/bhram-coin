@@ -89,13 +89,13 @@ contract Pocket {
 
   // The pocket. A day is any 24 hours, not a date, so nobody gets two
   // pockets around midnight. `door` is the number of the receiver's own
-  // safe, or NONE. The coins are `to`'s either way: if that safe takes
-  // nothing, they go to the address.
+  // safe, or NONE. The coins go there, and to the address `to` only if
+  // that safe takes nothing: the owner has to know whose number it is.
   action spend(n: Amount<BHRAM>, to: Key, door: Hash)
     needs signed(owner)
     needs stage == Stage.Quiet or stage == Stage.Owner
     needs n > 0.0 BHRAM and n <= value(money)
-    ensures paid(to) == n
+    ensures paid_into(door, to) == n
     ensures value(money) == old(value(money)) - n
     ensures n <= limit
   {
@@ -237,7 +237,7 @@ contract Pocket {
   action finish()
     needs stage == Stage.Owner and after(ready)
     ensures sum == old(sum) and target == old(target) and into == old(into)
-    ensures paid(target) == sum
+    ensures paid_into(into, target) == sum
     ensures value(money) == old(value(money)) - sum
   {
     stage = Stage.Quiet;
@@ -313,7 +313,7 @@ test "the pocket pays at once, up to the limit in any 24 hours" {
   fails call spend(1.0 BHRAM, key("thief"), NONE) by key("thief");
   fails call spend(1.0 BHRAM, key("cold"), NONE) by key("cold");
   call spend(30.0 BHRAM, key("shop"), NONE) by me;
-  expect paid(key("shop")) == 30.0 BHRAM;
+  expect paid_into(NONE, key("shop")) == 30.0 BHRAM;
   wait 23 hours;
   call spend(20.0 BHRAM, key("shop"), NONE) by me;
   fails call spend(0.000001 BHRAM, key("shop"), NONE) by me: "pocket";
@@ -385,7 +385,7 @@ test "more than the pocket leaves after a day, and the pocket goes on" {
   fails call finish();
   wait 1 hours;
   call finish();
-  expect paid(key("shop")) == 70.0 BHRAM;
+  expect paid_into(NONE, key("shop")) == 70.0 BHRAM;
   expect value(money) == 0.0 BHRAM;
 }
 
@@ -501,13 +501,13 @@ test "a request names the safe of the receiver, and whoever finishes it changes 
   let safe = #5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a;
   create(me, key("cold"), me, 50.0 BHRAM, 100.0 BHRAM) by me;
   call spend(10.0 BHRAM, key("shop"), safe) by me;
-  expect paid(key("shop")) == 10.0 BHRAM;
+  expect paid_into(safe, key("shop")) == 10.0 BHRAM;
   call ask(70.0 BHRAM, key("shop"), safe) by me;
   expect into == safe;
   fails call ask(1.0 BHRAM, key("robber"), NONE) by me;
   wait 24 hours;
   call finish() by key("robber");
-  expect paid(key("shop")) == 70.0 BHRAM;
+  expect paid_into(safe, key("shop")) == 70.0 BHRAM;
   expect paid(key("robber")) == 0.0 BHRAM;
   expect value(money) == 20.0 BHRAM;
 }

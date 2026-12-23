@@ -34,6 +34,10 @@ fn need_z3() {
         "NOT CHECKED: the solver z3 is not installed here, so no promise was proven"
     );
 }
+/// The same promises, with ways that meet again.
+fn met(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
+    judge(&c.questions_meeting(rounds), |q| z3(q, seconds)).unwrap()
+}
 fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
     judge(&c.questions(rounds), |q| z3(q, seconds)).unwrap()
 }
@@ -44,7 +48,7 @@ fn the_examples_keep_their_promises() {
     need_z3();
     let (mut proven, mut few, mut open) = (0, 0, vec![]);
     for (name, source) in TEMPLATES.into_iter().chain([("armed", ARMED)]) {
-        // Many ways through these; the others are quick.
+        // In tests/parts.rs, with rules of their own.
         if matches!(name, "pool" | "lending" | "clearing" | "vault") {
             continue;
         }
@@ -225,6 +229,31 @@ contract Shifts {
     assert_eq!(of("1_000_000"), &Verdict::Broken, "{v:#?}");
 }
 
+/// Attack P1: a coin that went into a contract is not "paid to the seller",
+/// for anybody may own that contract.
+#[test]
+#[ignore = "needs z3"]
+fn what_goes_through_a_door_is_not_paid_to_the_person() {
+    need_z3();
+    let source = "language 1;
+contract Shop {
+  terms { seller: Key }
+  holds { pot: Coin<BHRAM> }
+  create(seller: Key, pot: Coin<BHRAM>) { keep; }
+  action finish(door: Hash, other: Hash)
+    ensures paid(seller) == old(value(pot))
+    ensures paid_into(door, seller) == old(value(pot))
+    ensures other == door or paid_into(other, seller) == 0.0 BHRAM
+  { pay(pot, seller, door); close; }
+}";
+    let v = verdicts(&compile(source).unwrap(), 3, 20);
+    let of = |words: &str| &v.iter().find(|v| v.1.starts_with(words)).expect(words).2;
+    assert_eq!(of("paid(seller)"), &Verdict::Broken, "{v:#?}");
+    for p in ["paid_into(door", "other == door"] {
+        assert_eq!(of(p), &Verdict::Proven { bounded: false }, "{v:#?}");
+    }
+}
+
 /// On random programs with random promises: what is proven never fails
 /// when the program runs, and what fails when it runs is not "proven".
 #[test]
@@ -236,12 +265,27 @@ fn a_proof_is_never_contradicted_by_a_run() {
         .and_then(|r| r.parse().ok())
         .unwrap_or(25);
     let (mut proven, mut broken, mut open, mut runs, mut seen) = (0, 0, 0, 0, 0);
+    let mut joined = 0;
     for seed in 0..n {
         let mut r = Rng(seed ^ 0x9200F);
         let source = with_promises(&mut r, true);
         let Ok(c) = compile(&source) else { continue };
         let p = &c.package;
-        let v = verdicts(&c, 4, 2);
+        // Both ways of asking; a run may contradict neither.
+        let mut v = verdicts(&c, 4, 2);
+        let both = met(&c, 4, 2);
+        for (a, b) in v.iter_mut().zip(both) {
+            assert_eq!((&a.0, &a.1), (&b.0, &b.1));
+            let clash = matches!(
+                (&a.2, &b.2),
+                (Verdict::Broken, Verdict::Proven { .. })
+            );
+            assert!(!clash, "seed {seed}: {a:?} {b:?}\n{source}");
+            if matches!(b.2, Verdict::Proven { .. }) {
+                a.2 = b.2;
+                joined += 1;
+            }
+        }
         for (_, _, x) in &v {
             match x {
                 Verdict::Proven { .. } => proven += 1,
@@ -286,7 +330,7 @@ fn a_proof_is_never_contradicted_by_a_run() {
         }
     }
     println!(
-        "{proven} proven, {broken} broken, {open} open; {runs} runs broke a promise {seen} times"
+        "{proven} proven, {broken} broken, {open} open, {joined} proven where ways meet; {runs} runs broke a promise {seen} times"
     );
-    assert!(proven > 20 && broken > 20 && seen > 100);
+    assert!(joined > 20 && proven > 20 && broken > 20 && seen > 100);
 }

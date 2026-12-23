@@ -700,7 +700,7 @@ fn action(w: &World, a: &ast::Action, invariants: &[Claim], creating: bool) -> R
     })
 }
 
-const BUILTINS: [&str; 41] = [
+const BUILTINS: [&str; 42] = [
     "value",
     "take",
     "put",
@@ -714,6 +714,7 @@ const BUILTINS: [&str; 41] = [
     "settle",
     "supply",
     "paid",
+    "paid_into",
     "signed",
     "now",
     "after",
@@ -1905,7 +1906,7 @@ impl<'w> Checker<'w> {
                 kind: ExprKind::Op(o, 0, args),
             })
         };
-        if asset.is_some() && !matches!(name, "zero" | "amount" | "paid") {
+        if asset.is_some() && !matches!(name, "zero" | "amount" | "paid" | "paid_into") {
             return Err(Error::new(
                 pos,
                 format!("`{name}` does not take an asset in `<...>`"),
@@ -1994,6 +1995,16 @@ impl<'w> Checker<'w> {
                     Op::PaidFor,
                     T::Amount(self.which(name, asset, pos)?),
                     vec![k, tag],
+                )
+            }
+            ("paid_into", [h, k]) => {
+                self.effects |= effect::PAY;
+                let h = self.typed(h, &T::Hash)?;
+                let k = self.typed(k, &T::Key)?;
+                op(
+                    Op::PaidInto,
+                    T::Amount(self.which(name, asset, pos)?),
+                    vec![h, k],
                 )
             }
             ("signed", [k]) => {

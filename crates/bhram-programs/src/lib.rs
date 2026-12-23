@@ -24,21 +24,16 @@ use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 /// 2: a contract can end with map entries, loading is priced by cells,
 /// and what a package may contain is stricter.
-/// 3: the same, and a refused run pays its fee.
-/// Both: a program can pay into another contract (`Op::PayInto`).
-pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
-
-/// THE OWNER'S DECISION, open since 23 Dec 2026. `false`: a call that the
-/// program refuses costs nothing, so somebody with many keys can keep
-/// proposers busy for nothing. `true`: it pays its fee and does nothing
-/// else. Changing this word is all there is to do in the code.
-pub const REFUSED_RUNS_PAY: bool = false;
+/// 3: a run or publication refused after its work pays its fee.
+/// 4: a program can pay into another contract (`Op::PayInto`).
+pub const MODULE_VERSION: u16 = 4;
 
 /// Contracts every network has from its first block, because every wallet
 /// uses them: the safe with a pocket and an heir, the plain vault with two
-/// keys, and money armed for one shop (`crates/bhram-slip/contracts`). The compiled packages themselves, not their source: a later
-/// compiler may write other bytes, and the network's rules must not change
-/// with it. A test compares them with the source.
+/// keys, and money armed for one shop (`crates/bhram-slip/contracts`). The
+/// compiled packages themselves, not their source: a later compiler may
+/// write other bytes, and the network's rules must not change with it. A
+/// test compares them with the source.
 pub const POCKET: &[u8] = include_bytes!("../packages/pocket.core");
 pub const SAVINGS: &[u8] = include_bytes!("../packages/savings.core");
 pub const ARMED: &[u8] = include_bytes!("../packages/armed.core");
@@ -237,7 +232,7 @@ impl Module for Programs {
     }
 
     fn refused_pays(&self, kind: u8) -> bool {
-        REFUSED_RUNS_PAY && kind != UPGRADE
+        kind != UPGRADE
     }
     fn refused(&self, cx: &mut Cx<'_>, _tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         let units = match kind {
@@ -981,18 +976,27 @@ impl<'c, 'l> Runner<'c, 'l> {
                 }
             }
         }
-        // Only now, when the payer's own record is written: the receiver
-        // may be the payer.
+        // Only now, when the payer's own record is written.
         for (asset, n, to, into) in into {
-            self.give_into(asset, n, to, into)?;
+            self.give_into(asset, n, to, into, &id)?;
         }
         Ok(())
     }
     /// A payment into a contract. If it cannot go there, for whatever
     /// reason, it is an ordinary payment to `to`, so no receiver can hold
     /// up the payer, and the coins are never without an owner.
-    fn give_into(&mut self, asset: Hash32, n: u64, to: OwnerCommit, into: Hash32) -> Result<()> {
-        let Some((at, out)) = self.through_door(asset, n, &into) else {
+    /// The payer's own number is no door: his promises about what is left
+    /// have been checked already.
+    fn give_into(
+        &mut self,
+        asset: Hash32,
+        n: u64,
+        to: OwnerCommit,
+        into: Hash32,
+        from: &Hash32,
+    ) -> Result<()> {
+        let door = if into == *from { None } else { self.through_door(asset, n, &into) };
+        let Some((at, out)) = door else {
             return self.give(asset, n, to);
         };
         self.settle(at, out)
@@ -1014,6 +1018,9 @@ impl<'c, 'l> Runner<'c, 'l> {
             return None;
         }
         let info: Info = store.read(&info_key(&c.package)).ok()??;
+        if fees::step_cost(info.bytes.into(), info.load, 0) > fees::DOOR_COST {
+            return None;
+        }
         let p = load(store, &c.package).ok()?;
         let i = p.actions.iter().position(|f| f.name == DOOR)?;
         let f = p.actions.get(i)?;

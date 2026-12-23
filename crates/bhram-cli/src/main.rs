@@ -1167,8 +1167,14 @@ fn call_preview(c: &CallPreview) -> String {
         s.push_str(&format!("{} {} {}{}\n", if x.gives { "You give at most" } else { "You receive at least" }, format_units(x.units, x.decimals), x.symbol,
             x.asset.map(|a| format!(" (asset {a})")).unwrap_or_default()));
     }
+    if !c.fee_note.is_empty() { s.push_str(c.fee_note); s.push('\n'); }
+    s.push_str(&doors(&c.into));
     if c.signs_inside { s.push_str("The contract gets your signature for this one call.\n"); }
     s
+}
+fn doors(all: &[bhram_wallet::programs::OtherContract]) -> String {
+    all.iter().map(|o| format!("Coins may go into the contract {} \"{}\", which is\n{}\n", o.contract, o.name,
+        lines(o.terms.iter().map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?")))))).collect()
 }
 fn preview(p: &Preview) -> String {
     let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"),
@@ -1242,7 +1248,7 @@ fn shared(v: &bhram_wallet::bhram::SharedView) -> String {
 fn joint(v: &JointView) -> String {
     let named = |l: &[bhram_wallet::programs::Named]| lines(l.iter().map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?"))));
     let who = lines(v.signers.iter().map(|s| format!("  {} {}{}", if s.signed { "signed " } else { "missing" }, s.address, if s.mine { " (this wallet)" } else { "" })));
-    format!("{} of {}\n{}\nin the contract now:\n{}\nsigners:\n{who}\npaid by {}{}{}", v.call, v.name, named(&v.values),
+    format!("{} of {}\n{}\n{}in the contract now:\n{}\nsigners:\n{who}\npaid by {}{}{}", v.call, v.name, named(&v.values), doors(&v.into),
         [named(&v.terms), named(&v.state), named(&v.holds)].join("\n"), v.payer, if v.expired { "\nits time is over" } else { "" },
         v.refused_now.as_ref().map(|r| format!("\nthe network would refuse it now: {r}")).unwrap_or_default())
 }

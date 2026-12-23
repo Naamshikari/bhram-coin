@@ -108,7 +108,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get install -y z3
-          cargo test --locked --release -p bhram-lang --test prove -- --ignored
+          cargo test --locked --release -p bhram-lang --test prove --test parts -- --ignored
       - name: Node program
         if: ${{ !cancelled() }}
         run: cargo build --locked --release -p bhram-node

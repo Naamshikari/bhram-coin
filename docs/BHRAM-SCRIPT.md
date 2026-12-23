@@ -129,7 +129,7 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `push(l, x);` `remove(l, i);` | list; stops when full or absent |
 | `remove(m, k);` | map; stops when absent |
 
-**Paying into a contract.** `pay(c, k, h)` hands the coin to the action `deposit` of the contract h, in the same step and whoever made the call. That action has to have one parameter, a coin of this asset; it must need no signature and may only keep the coin: no payments, no map entries, no minting. It may cost at most 100,000 with loading, and the paying program is charged for that much. If there is no such contract, if it has ended, or if its `deposit` refuses, the coin becomes a note of k. So a receiver can never hold up the payer, and the coin always has an owner. For `paid(k)` and for the prover both ways are a payment to k; the promises say who gets the money, not where it lies.
+**Paying into a contract.** `pay(c, k, h)` hands the coin to the action `deposit` of the contract h, in the same step and whoever made the call. That action has to have one parameter, a coin of this asset; it must need no signature and may only keep the coin: no payments, no map entries, no minting. It may cost at most 100,000 with loading, and the paying program is charged for that much. If there is no such contract, if it has ended, or if its `deposit` refuses, the coin becomes a note of k. So a receiver can never hold up the payer, and the coin always has an owner. `paid(k)` does not count such a coin: whoever may choose h could name a contract of his own. It counts in `paid_into(h, k)`, and a promise with that word says plainly that a contract's number decides. Take h from the terms, the state or an argument that the right person signs, never from anybody. The contract's own number is no door; the coin goes to k then.
 
 ## 5. Functions of the language
 
@@ -141,6 +141,7 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `mint(r, n)` | new coins; stops above the cap |
 | `owe(k, n, tag)` | a debt to k. Its tag is a simple value together with its type: 1, a time of 1 and the second variant of any enum are different tags. Two debts with the same tag cannot be settled in one call |
 | `paid<A>(k)`, `paid<A>(k, tag)` | what this call paid k so far: with `pay`, or by settling debts of this tag. `<A>` may be left out if the contract has one asset |
+| `paid_into<A>(h, k)` | what this call handed over with `pay(c, k, h)`: into the contract h, or to k if it took nothing |
 | `supply(A)` | of an own asset, now |
 | `signed(k)`, `now()`, `after(t)`, `before(t)` | `after(t)` is `now() >= t`, `before(t)` is `now() < t` |
 | `self_id()` | this instance's id |
@@ -206,7 +207,7 @@ One unit is meant to be about 10 ns. An action's cost is fixed when it is compil
 | `sha3(b)` | 200 + 40 c(b) |
 | `value` `take` `put` `zero` `discard` | 6 |
 | `mint` `burn` `retire` | 10 |
-| `paid` | 150 |
+| `paid`, `paid_into` | 150 |
 | `pay` | 3,000 |
 | `pay` into a contract | 103,000 |
 | `owe`, `settle` | 30 and 3,200 |
@@ -243,7 +244,7 @@ A signer whose address was recovered counts as its new key everywhere here. A lo
 
 **Fees.** At least 0.001 BHRAM + 1 micro-BHRAM per 100 units of cost + 0.02 BHRAM for each asset a new contract makes. Cost is the sum of the actions' costs, 20,000 per step and per transaction, 4 per byte of package, terms, state and arguments, 12 per cell of terms, state and arguments (all at their largest, except the arguments' bytes), 3,000 per asset note and per send. A run that makes more than four notes beyond those it spends, for whomever, pays 0.00105 BHRAM for each further one; a preview says so before anybody signs. Fees are divided like all others: 50 % burned, 10 % insurance, 40 % validators. `bhram-script cost` shows them.
 
-**Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A refused transaction pays nothing (the other way, that a refused run or publication pays its fee and does nothing else, is written and switched off: `REFUSED_RUNS_PAY` in `bhram-programs`); a proposer therefore stops trying module transactions after 300 units of refused work.
+**Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A run or publication that is refused after its work goes into the block all the same and pays its fee: nothing else happens, its outputs never exist, and its notes come back to their owners, under numbers of their own, less the fee, which comes out of the first notes without a lock. So such a transaction needs notes without a lock worth its fee, and its ordinary outputs can only be change for those whose notes it spends. What is seen without work (too late, not signed, a note that is gone, published already) is refused for nothing, and an honest node does not pass on what already fails. Other refused module transactions pay nothing; a proposer therefore stops trying module transactions after 300 units of refused work.
 
 **Storage.** A contract and each map entry lay down 100 micro-BHRAM for each byte they can ever need, plus 200 bytes a record (400 for a contract). It goes back to whoever paid it when the contract closes or the entry is removed. A contract that closes with entries left pays out and ends at once; its record stays, marked as ended, and nobody can call it. Anybody can then remove the entries with a *clear* step (contract, up to 64 places in the table); each entry's money goes to who paid it, and with the last one the record and its money go too.
 
