@@ -52,15 +52,19 @@ fn there_is_only_one_door() {
     assert!(bad.is_empty(), "random bytes past bhram-random:\n{}", bad.join("\n"));
 }
 
-/// The deterministic generator of the pool is only ever started from
-/// bytes that came through the door.
+/// Two places stretch bytes that came through the door: the numbers of a
+/// private payment (`rng` in wallet.rs) and the masks of its proof (`prove`
+/// in proof.rs). Both hash them with the payment itself first. Elsewhere
+/// proof.rs starts its generator with zeros, to check or measure proofs,
+/// which draws nothing.
 #[test]
 fn seeded_generators_are_known() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
     let mut files = Vec::new();
     walk(&root, &mut files);
+    files.sort();
     let with: Vec<_> = files.iter()
         .filter(|f| std::fs::read_to_string(f).unwrap().contains("Rng::from_seed(") && !f.ends_with("only_door.rs"))
         .map(|f| f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
-    assert_eq!(with, ["bhram-private/src/wallet.rs"]);
+    assert_eq!(with, ["bhram-private/src/proof.rs", "bhram-private/src/wallet.rs"]);
 }

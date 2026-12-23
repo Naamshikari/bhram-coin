@@ -1369,6 +1369,31 @@ fn vault_act(w: &mut W, d: &Dev, a: Act) {
     sync(w);
     assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }), "{a:?}");
 }
+/// The network stands still for five days. What was signed on its last block,
+/// before or during the halt, is dead with the first new one; the money is free and the
+/// wallet signs again. The dead one itself can never come back.
+#[test]
+fn after_a_long_halt_the_wallet_signs_again() {
+    let d = Dev::new(1);
+    let ((mut a, _), (_, b)) = (wallet(&d), wallet(&d));
+    act(&mut a, &d, Action::Faucet { amount: 100 * B });
+    let had = truth(&d, &b);
+    let send = || Action::Send { to: b.clone(), amount: B, note: None };
+    let p = block_on(a.prepare(send())).unwrap();
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    // No block comes: it waits, however often one looks.
+    block_on(a.sync()).unwrap();
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
+    d.mine_after(5 * 24 * 3_600_000);
+    assert_eq!(truth(&d, &b), had, "no block took the old one");
+    block_on(a.sync()).unwrap();
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: None });
+    assert_eq!(a.balance().unwrap().pending, 0);
+    act(&mut a, &d, send());
+    assert_eq!(truth(&d, &b), had + B, "paid once");
+    let old = <Tx as bhram_core::Decode>::from_bytes(&hex::decode(&x.raw).unwrap()).unwrap();
+    assert!(d.0.borrow().ledger.check_tx(&old).is_err());
+}
 /// The second device sees what it signs, signs and sends.
 #[track_caller]
 fn both_sign(first: &mut W, second: &mut W, d: &Dev, vault: Id, to: &str) {

@@ -44,6 +44,8 @@ A signature that never ends can be kept and used later, when nobody means it any
 
 *Can validators bend it?* A new block is only voted for if it is at most 2 s ahead of the voters' own clocks and at most 10 s behind, 10 s more with every failed round, and always later than the block before. With fewer than a third cheating, time can thus not run ahead. After many failed rounds a cheating leader can stamp a block some minutes too early and still take a payment whose hour has passed on the wall clock. Nobody is hurt by that as long as "dead" means "a final block is later than its end", which is the rule above.
 
+*After a long halt* the first new block is later than everything signed before it, so those payments are refused, not lost: the wallet sees that block, frees the money and signs again (`after_a_long_halt_the_wallet_signs_again`). Until such a block exists it calls nothing dead. It does not sign the new payment by itself; the person sends it again.
+
 *What the ledger cannot see:* when something was signed. A signature for a day far ahead is refused now and good on that day. BHRAM's wallets sign for a day at most and refuse to add a signature to anything longer; a person tricked into using other software is not protected. The only full remedy is to name a recent block in every transaction, a change of format that is not made here.
 
 Without an end, on purpose: proof of a double vote, of an opened canary, of two verifiers that disagree, of a copied note. Nobody signs these as permission; they are true for ever and give no right over anybody's coins. Payment requests and the local API carry no signature. A recovery that has entered the chain is not a signature waiting to be used: it takes effect after 7 days or is cancelled.
