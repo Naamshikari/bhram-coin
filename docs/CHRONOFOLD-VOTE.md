@@ -188,4 +188,4 @@ The good ends really occur in the search (a freed note is paid again, a payment 
 Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h from the time in record `h+2`, and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
 
 ## 12. Before code
-The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next, and only after the owner's yes to replacing the lottery: stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.
+The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next (the owner has said yes): stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.
