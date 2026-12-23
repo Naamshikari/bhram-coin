@@ -234,25 +234,31 @@ impl NoteRecord {
 }
 
 /// What the payee sends after seeing the note record. A claim is signed
-/// by `payee` and paid to `payee`.
+/// by `payee` and paid to `into`. Both are in the challenge, so an opening
+/// is good for this payee and this address alone, by hashes and without
+/// any signature: that is what a claim under the emergency lock rests on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub payee: OwnerCommit,
+    /// Owner part of a private-pool address used for nothing else.
+    pub into: Digest,
     pub nonce: [u8; 32],
     pub time_ms: u64,
 }
 impl Encode for Request {
     fn encode(&self, o: &mut Vec<u8>) {
         self.payee.encode(o);
+        o.extend_from_slice(&self.into);
         o.extend_from_slice(&self.nonce);
         self.time_ms.encode(o);
     }
 }
 impl Decode for Request {
-    const MAX_BYTES: usize = 32 + 32 + 8;
+    const MAX_BYTES: usize = 3 * 32 + 8;
     fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
         Ok(Self {
             payee: Decode::decode(r)?,
+            into: r.array()?,
             nonce: r.array()?,
             time_ms: Decode::decode(r)?,
         })

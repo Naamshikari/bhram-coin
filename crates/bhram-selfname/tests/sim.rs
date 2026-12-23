@@ -188,6 +188,7 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
         let payee_key = OwnerCommit(w.rng.digest());
         let mut payee = Payee {
             key: payee_key,
+            into: payee_key.0,
             store: Disk {
                 data: MemStore::default(),
                 fuse: payee_fuse.clone(),

@@ -146,7 +146,6 @@ enum Sel {
     Half3,
     KeepMessage,
     Finish,
-    InSlot,
     // whole trace from here
     KeyLeaf,
     KeyChain,
@@ -200,7 +199,6 @@ fn selectors(shape: Shape) -> Vec<Vec<F>> {
     set(Sel::Row2, 2, one);
     set(Sel::Finish, 30, one);
     for r in 0..31 {
-        set(Sel::InSlot, r, one);
         let half = (2..30).contains(&r).then(|| (r - 2) % 4);
         match half {
             Some(0) => set(Sel::Half0, r, one),

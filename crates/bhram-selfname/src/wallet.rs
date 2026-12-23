@@ -526,6 +526,8 @@ pub struct Payee<D: Durable> {
     /// Named in requests and signs the claims. A new one for every note:
     /// it is public with the claim.
     pub key: OwnerCommit,
+    /// Owner part of the pool address that is paid, as new as the key.
+    pub into: Digest,
     pub store: D,
     pub synced_ms: u64,
     /// Bond secrets of flagged wallets, as carried phone to phone.
@@ -550,6 +552,7 @@ impl<D: Durable> Payee<D> {
         }
         let req = Request {
             payee: self.key,
+            into: self.into,
             nonce,
             time_ms: now_ms,
         };

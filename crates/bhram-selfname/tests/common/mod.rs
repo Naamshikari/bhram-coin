@@ -333,6 +333,7 @@ impl World {
     pub fn request(&mut self, payee: OwnerCommit) -> bhram_selfname::note::Request {
         bhram_selfname::note::Request {
             payee,
+            into: payee.0,
             nonce: self.rng.digest(),
             time_ms: self.now,
         }
@@ -346,7 +347,7 @@ impl World {
     ) -> Result<()> {
         self.claim_with_fee(signer, id, req, tap, 0)
     }
-    /// Paid to the pool address that belongs to `signer`.
+    /// In these tests a payee's pool address has its name.
     pub fn claim_with_fee(
         &mut self,
         signer: OwnerCommit,
@@ -357,9 +358,7 @@ impl World {
     ) -> Result<()> {
         self.host.signer = Some(signer);
         let h = &mut self.host;
-        let r = self
-            .state
-            .claim(h, id, req, tap, &signer.0, fee, self.now);
+        let r = self.state.claim(h, id, req, tap, fee, self.now);
         if r.is_ok() {
             self.host.returned += u128::from(fee);
         }

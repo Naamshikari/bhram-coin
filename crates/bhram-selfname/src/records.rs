@@ -256,6 +256,9 @@ pub struct Flag {
     /// While paying: [`crate::rules::later_share`], and who is next.
     pub(crate) paying: Option<(u64, u32)>,
     pub closed: bool,
+    /// Somebody else was shown under the emergency lock. What is left stays
+    /// here for the release that ends the lock to decide.
+    pub doubt: bool,
 }
 /// The note itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +272,9 @@ pub struct Open {
     /// Money still here: for the first claim, or for the refund.
     pub value: u64,
     pub claims: u32,
+    /// Two receivers were shown under the emergency lock, and none before.
+    /// The value stays here for the release that ends the lock to decide.
+    pub doubt: bool,
     /// While cleaning up: claims whose records are gone.
     pub(crate) cleaned: u32,
 }
@@ -281,6 +287,8 @@ pub(crate) struct Payout {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FirstClaim {
+    /// Shown under the emergency lock.
+    pub late: bool,
     pub c: u128,
     pub payout: Payout,
     /// The revealed values alone; that is all extraction needs.
@@ -329,10 +337,11 @@ impl Encode for Flag {
         put_option(o, &self.paying.map(|p| p.0));
         self.paying.map_or(0, |p| p.1).encode(o);
         o.push(u8::from(self.closed));
+        o.push(u8::from(self.doubt));
     }
 }
 impl Decode for Flag {
-    const MAX_BYTES: usize = 8 + 4 + 8 + 9 + 4 + 1;
+    const MAX_BYTES: usize = 8 + 4 + 8 + 9 + 4 + 2;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
         let (pool, harmed, asked, share) = (r.u64()?, r.u32()?, r.u64()?, r.option::<u64>()?);
         let next = r.u32()?;
@@ -342,6 +351,7 @@ impl Decode for Flag {
             asked,
             paying: share.map(|s| (s, next)),
             closed: r.bool()?,
+            doubt: r.bool()?,
         })
     }
 }
@@ -364,15 +374,17 @@ impl Encode for Open {
     fn encode(&self, o: &mut Vec<u8>) {
         self.value.encode(o);
         self.claims.encode(o);
+        o.push(u8::from(self.doubt));
         self.cleaned.encode(o);
     }
 }
 impl Decode for Open {
-    const MAX_BYTES: usize = 8 + 4 + 4;
+    const MAX_BYTES: usize = 8 + 4 + 1 + 4;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
         Ok(Self {
             value: r.u64()?,
             claims: r.u32()?,
+            doubt: r.bool()?,
             cleaned: r.u32()?,
         })
     }
@@ -396,6 +408,7 @@ impl Decode for Payout {
 }
 impl Encode for FirstClaim {
     fn encode(&self, o: &mut Vec<u8>) {
+        o.push(u8::from(self.late));
         o.extend_from_slice(&self.c.to_le_bytes());
         self.payout.encode(o);
         put_length(o, self.revealed.len());
@@ -403,14 +416,16 @@ impl Encode for FirstClaim {
     }
 }
 impl Decode for FirstClaim {
-    const MAX_BYTES: usize = 16 + Payout::MAX_BYTES + 4 + 32 * PAIRS;
+    const MAX_BYTES: usize = 1 + 16 + Payout::MAX_BYTES + 4 + 32 * PAIRS;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
+        let late = r.bool()?;
         let (c, payout) = (u128::from_le_bytes(r.array()?), Decode::decode(r)?);
         let mut revealed = Vec::with_capacity(PAIRS);
         for _ in 0..r.length(PAIRS, "claim")? {
             revealed.push(r.array()?);
         }
         Ok(Self {
+            late,
             c,
             payout,
             revealed,

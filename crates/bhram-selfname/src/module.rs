@@ -25,7 +25,7 @@ use bhram_ledger::Error as LedgerError;
 use bhram_offline::ledger::KnownValidators;
 
 /// Raise with every change of behaviour.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const BOND: u8 = 72;
 pub const UNBOND: u8 = 73;
 pub const WITHDRAW: u8 = 74;
@@ -49,13 +49,13 @@ pub enum Call {
     /// output goes to the owner, less the smallest fee.
     Withdraw { id: Digest },
     /// The payee of `req` signs. It is paid in the pool, to the address
-    /// whose owner part is `into`, used for nothing else. Without inputs
-    /// the fee, at most [`rules::MAX_CLAIM_FEE`], comes out of the note.
+    /// named in `req`. Without inputs the fee, at most
+    /// [`rules::MAX_CLAIM_FEE`], comes out of the note. Under the emergency
+    /// lock anybody may send it, unsigned and free.
     Claim {
         note: Digest,
         req: Request,
         tap: Box<Tap>,
-        into: Digest,
     },
 }
 impl Call {
@@ -84,12 +84,10 @@ impl Call {
                 note,
                 req,
                 tap,
-                into,
             } => {
                 body.extend_from_slice(note);
                 req.encode(&mut body);
                 tap.encode(&mut body);
-                body.extend_from_slice(into);
             }
         }
         Payload::Module {
@@ -111,7 +109,6 @@ impl Call {
                 note: r.array()?,
                 req: Decode::decode(r)?,
                 tap: Box::new(Decode::decode(r)?),
-                into: r.array()?,
             },
             k => return Err(CoreError::UnknownTxKind(k).into()),
         };
@@ -254,6 +251,7 @@ impl<P: ProofCheck> SelfName<P> {
                 }
                 Quote {
                     release: claim_fee(tx),
+                    evidence: view.locked_since().is_some(),
                     verify_units: 2,
                     ..zero
                 }
@@ -298,11 +296,10 @@ impl<P: ProofCheck> SelfName<P> {
                 note,
                 req,
                 tap,
-                into,
             } => {
                 let fee = claim_fee(tx).micro();
                 self.rules
-                    .claim(&mut CxHost(cx), &note, &req, &tap, &into, fee, now)
+                    .claim(&mut CxHost(cx), &note, &req, &tap, fee, now)
             }
         }
     }
@@ -334,7 +331,7 @@ impl<P: ProofCheck> Module for SelfName<P> {
         &KINDS
     }
     fn survives_lock(&self, kind: u8) -> bool {
-        kind == WITHDRAW
+        kind == WITHDRAW || kind == CLAIM
     }
     fn quote(
         &self,

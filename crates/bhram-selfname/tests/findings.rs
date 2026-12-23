@@ -928,3 +928,93 @@ fn no_id_looks_like_money() {
     w.pass(8 * 24 * HOUR);
     assert!((0..8).all(|n| w.place(&id(n)).is_some()));
 }
+
+/// The three cases of a note under the emergency lock, where nobody's
+/// signature counts. One receiver shown: he is paid, at the end of the
+/// claim time. Two: neither, but the payer gets nothing back either and his
+/// bond is gone. One before and one under the lock: the first is paid.
+#[test]
+fn under_the_lock_nothing_goes_back_to_who_paid_twice() {
+    let run = |before: usize, under: usize| {
+        let mut w = World::new(23);
+        let mut payer = w.bonded();
+        let id = hash::bond_id(&payer.s);
+        let note = w.arm(&mut payer, 100 * COIN, 0);
+        let taps: Vec<_> = (1..=before + under)
+            .map(|to| {
+                let req = w.request(who(to as u8));
+                let tap = copy_of(&payer).pay(&note.id(), &req).unwrap();
+                (req, tap)
+            })
+            .collect();
+        for (req, tap) in &taps[..before] {
+            w.claim(req.payee, &note.id(), req, tap).unwrap();
+        }
+        w.pass(HOUR);
+        w.host.locked_since = Some(w.now);
+        let nobody = who(99);
+        for (i, (req, tap)) in taps[before..].iter().enumerate() {
+            // Anybody brings it, but cannot turn it or take a fee from it.
+            let mut mine = req.clone();
+            mine.into = nobody.0;
+            assert!(w.claim(nobody, &note.id(), &mine, tap).is_err());
+            assert!(w.claim_with_fee(nobody, &note.id(), req, tap, 1).is_err());
+            let r = w.claim(nobody, &note.id(), req, tap);
+            assert_eq!(r.is_ok(), before + i < 2, "{before} {under} {i}: {r:?}");
+        }
+        w.pass(80 * HOUR);
+        let paid = [1, 2].map(|n| w.paid(who(n)) / COIN);
+        assert_eq!(w.paid(OwnerCommit(note.refund_owner)), 0, "nothing back");
+        let bond_back = w.withdraw(&id, w.now).is_ok();
+        (paid, bond_back, w.host.held() / u128::from(COIN))
+    };
+    let p = rules::Params::V1;
+    let rest = u128::from((rules::bond_amount(&p) - rules::penalty(&p)) / COIN);
+    assert_eq!(run(0, 1), ([100, 0], true, 0));
+    assert_eq!(run(1, 0), ([100, 0], true, 0));
+    // The value and what is left of the bond wait for the next release.
+    assert_eq!(run(0, 2), ([0, 0], false, 100 + rest));
+    assert_eq!(run(0, 3), ([0, 0], false, 100 + rest));
+    assert_eq!(run(1, 1), ([100, 0], false, rest));
+    assert_eq!(run(2, 0), ([100, 100], false, 0));
+}
+
+/// Who learns `s` under the lock opens the note for himself before the
+/// victim is heard. He gains nothing by it.
+#[test]
+fn a_forger_under_the_lock_wins_nothing() {
+    let mut w = World::new(24);
+    let mut thief = w.bonded();
+    let (a, b) = (
+        w.arm(&mut thief, COIN, 0),
+        w.arm(&mut thief, 100 * COIN, 1),
+    );
+    let pay = |w: &mut World, note: &bhram_selfname::note::NoteRecord, to: u8| {
+        let req = w.request(who(to));
+        let tap = copy_of(&thief).pay(&note.id(), &req).unwrap();
+        (req, tap)
+    };
+    for to in [1, 2] {
+        let (req, tap) = pay(&mut w, &a, to);
+        w.claim(who(to), &a.id(), &req, &tap).unwrap();
+    }
+    let s = w.cuts()[0].s.0;
+    let (req, tap) = pay(&mut w, &b, 3);
+    w.host.locked_since = Some(w.now);
+    // The victim's claim is on its way; the forger is quicker. With `s` he
+    // makes the opening, and a broken scheme gives him the signature. What
+    // he then has is what the thief's own device would have given him.
+    let (hers, forged) = pay(&mut w, &b, 66);
+    let by_hash = forge(&s, &tap.opening, challenge(&b, &req), challenge(&b, &hers));
+    assert_eq!(by_hash, forged.opening);
+    w.claim(who(66), &b.id(), &hers, &forged).unwrap();
+    w.claim(who(3), &b.id(), &req, &tap).unwrap();
+    let (more, again) = pay(&mut w, &b, 67);
+    assert!(w.claim(who(67), &b.id(), &more, &again).is_err());
+    w.pass(80 * HOUR);
+    assert_eq!([3, 66, 67].map(|n| w.paid(who(n))), [0; 3]);
+    // Before the lock both victims of the other note were heard.
+    assert_eq!([1, 2].map(|n| w.paid(who(n))), [COIN; 2]);
+    let bond = w.bond(&w.cuts()[0].bond.0).flag.unwrap();
+    assert!(bond.closed && bond.doubt && bond.pool > 0);
+}

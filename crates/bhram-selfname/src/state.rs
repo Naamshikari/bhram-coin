@@ -10,6 +10,17 @@
 //! equal parts beyond that ([`rules::later_share`]); the remainder goes the
 //! way of the penalty.
 //!
+//! Under the emergency lock signatures may be forged, and nobody's counts
+//! (docs/KEYS.md). A claim then rests on the opening, which is a secret
+//! under hashes and fits one request. So a note can be shown until its
+//! claim time is over, by anybody, unsigned and for nothing, and the
+//! receiver it was opened for is paid when that time is over. If two are
+//! shown, the bond is cut as ever, because that proof is made of hashes
+//! too. But once `s` is public, anybody can open the note for himself, so
+//! those shown under the lock are not paid: the money stays where it is for
+//! the release that ends the lock. Nothing goes back to the payer, and a
+//! forger gains nothing. Who claimed before the lock is paid.
+//!
 //! All due work sits in one list, a bounded number of steps per block.
 //! The bond tree changes only there, so a block has one bond root, however
 //! many bonds come and go in it. (Under the emergency lock a withdrawal
@@ -301,7 +312,8 @@ impl<P: ProofCheck> Rules<P> {
     }
 
     fn pay_first(&self, h: &mut impl Host, id: &Digest) -> Result<()> {
-        let Some(mut n) = read::<Open>(h, &open_key(id))?.filter(|n| n.value > 0) else {
+        let Some(mut n) = read::<Open>(h, &open_key(id))?.filter(|n| n.value > 0 && !n.doubt)
+        else {
             return Ok(());
         };
         let Some(first) = read::<FirstClaim>(h, &first_claim(id))? else {
@@ -317,6 +329,9 @@ impl<P: ProofCheck> Rules<P> {
         let (Some(i), Some(mut n)) = (note(h, id)?, read::<Open>(h, &open_key(id))?) else {
             return Ok(None);
         };
+        if n.doubt {
+            return Ok(None);
+        }
         if n.claims > 0 && n.value > 0 {
             // Claimed near the end: wait for its settlement.
             let settled = rules::deadline(&self.params, i.issued_ms)
@@ -383,9 +398,11 @@ impl<P: ProofCheck> Rules<P> {
             f.paying = Some((share, next + 1));
             true
         } else {
-            let left = std::mem::take(&mut f.pool);
             f.closed = true;
-            self.sink(h, left)?;
+            if !f.doubt {
+                let left = std::mem::take(&mut f.pool);
+                self.sink(h, left)?;
+            }
             false
         };
         write(h, bond_key(id), &b)?;
@@ -428,6 +445,7 @@ impl<P: ProofCheck> Rules<P> {
         let open = Open {
             value: record.value,
             claims: 0,
+            doubt: false,
             cleaned: 0,
         };
         write(h, open_key(&id), &open)?;
@@ -436,22 +454,24 @@ impl<P: ProofCheck> Rules<P> {
         Ok(id)
     }
 
-    /// The payee of `req` claims `note`: it signs, and names the owner part
-    /// of the pool address that is paid. `fee` is what the transaction
-    /// takes out of the claim for its fee.
-    #[allow(clippy::too_many_arguments)]
+    /// The payee of `req` claims `note` and signs. `fee` is what the
+    /// transaction takes out of the claim for its fee. Under the emergency
+    /// lock anybody may bring the claim, without signature and fee.
     pub fn claim(
         &self,
         h: &mut impl Host,
         id: &Digest,
         req: &Request,
         tap: &Tap,
-        into: &Digest,
         fee: u64,
         now: u64,
     ) -> Result<()> {
-        if !h.signed_by(&req.payee) {
+        let late = h.locked_since().is_some();
+        if !late && !h.signed_by(&req.payee) {
             return Err(Error::Rule("the payee must sign its claim"));
+        }
+        if late && fee > 0 {
+            return Err(Error::Rule("under the lock a claim pays no fee"));
         }
         if fee > rules::MAX_CLAIM_FEE {
             return Err(Error::Rule("the fee is too high to be taken from the note"));
@@ -470,7 +490,7 @@ impl<P: ProofCheck> Rules<P> {
             return Err(Error::Rule("this payment was claimed already"));
         }
         let payout = Payout {
-            into: *into,
+            into: req.into,
             amount: record.value.saturating_sub(fee),
             blinding: payout_blinding(id, c),
         };
@@ -478,12 +498,18 @@ impl<P: ProofCheck> Rules<P> {
             None => {
                 n.value = n.value.checked_sub(fee).ok_or(Error::Storage)?;
                 let first = FirstClaim {
+                    late,
                     c,
                     payout,
                     revealed: tap.opening.revealed.clone(),
                 };
                 write(h, first_claim(id), &first)?;
-                let at = now.saturating_add(self.params.settle_ms);
+                // Under the lock another one may still be shown until the end.
+                let at = if late {
+                    rules::deadline(&self.params, issued_ms).saturating_add(1)
+                } else {
+                    now.saturating_add(self.params.settle_ms)
+                };
                 schedule(h, at, Due::Pay, id)?;
             }
             Some(first) => {
@@ -498,22 +524,25 @@ impl<P: ProofCheck> Rules<P> {
                 if b.flag.is_none() {
                     self.cut(h, &named, &mut b, &s, now)?;
                 }
-                let f = b
-                    .flag
-                    .as_mut()
-                    .filter(|f| {
-                        !f.closed && f.paying.is_none() && f.harmed < rules::MAX_CLAIMS
-                    })
-                    .ok_or(Error::Rule("no more claims on this bond"))?;
-                f.pool = f
-                    .pool
-                    .checked_sub(fee)
-                    .ok_or(Error::Rule("no more claims on this bond"))?;
-                if f.harmed > 0 {
-                    f.asked = f.asked.saturating_add(payout.amount);
+                let full = || Error::Rule("no more claims on this bond");
+                let f = b.flag.as_mut().ok_or_else(full)?;
+                if late {
+                    if f.doubt && (n.doubt || !first.late) {
+                        return Err(Error::Rule("the note is in doubt already"));
+                    }
+                    f.doubt = true;
+                    n.doubt = first.late;
+                } else {
+                    if f.closed || f.paying.is_some() || f.harmed >= rules::MAX_CLAIMS {
+                        return Err(full());
+                    }
+                    f.pool = f.pool.checked_sub(fee).ok_or_else(full)?;
+                    if f.harmed > 0 {
+                        f.asked = f.asked.saturating_add(payout.amount);
+                    }
+                    write(h, harmed_key(&named, f.harmed), &payout)?;
+                    f.harmed += 1;
                 }
-                write(h, harmed_key(&named, f.harmed), &payout)?;
-                f.harmed += 1;
                 write(h, bond_key(&named), &b)?;
             }
         }
@@ -540,6 +569,7 @@ impl<P: ProofCheck> Rules<P> {
             asked: 0,
             paying: None,
             closed: false,
+            doubt: false,
         });
         let mut m = meta(h)?;
         let cut = Cut {
@@ -581,8 +611,8 @@ impl<P: ProofCheck> Rules<P> {
     /// which the caller pays.
     ///
     /// Under the emergency lock no signature of the owner counts, and none
-    /// is asked for: from the lock on no note is armed and none claimed, so
-    /// once the last one's time is over the bond is free, and the caller
+    /// is asked for: from the lock on no note is armed, so once the last
+    /// one can no longer be claimed the bond is free, and the caller
     /// pays it to its owner whoever asks.
     pub fn withdraw(&self, h: &mut impl Host, id: &Digest, now: u64) -> Result<(OwnerCommit, u64)> {
         let b = bond(h, id)?.ok_or(Error::Unknown)?;

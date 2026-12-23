@@ -12,11 +12,12 @@ use p3_challenger::{HashChallenger, SerializingChallenger32};
 use p3_commit::ExtensionMmcs;
 use p3_dft::Radix2DitParallel;
 use p3_field::extension::BinomialExtensionField;
+use p3_fri::verifier::FriError;
 use p3_fri::{FriParameters, HidingFriPcs};
 use p3_matrix::dense::RowMajorMatrix;
-use p3_merkle_tree::MerkleTreeHidingMmcs;
+use p3_merkle_tree::{MerkleTreeError, MerkleTreeHidingMmcs, PrunedProofError};
 use p3_symmetric::{CompressionFunctionFromHasher, SerializingHasher};
-use p3_uni_stark::{StarkConfig, StarkGenericConfig};
+use p3_uni_stark::{PcsError, StarkConfig, StarkGenericConfig, VerificationError};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 use zeroize::Zeroizing;
@@ -37,8 +38,9 @@ pub const QUERY_GRINDING: usize = 20;
 pub const BATCH_GRINDING: usize = 12;
 pub const FOLD_GRINDING: usize = 4;
 const RANDOM_CODEWORDS: usize = 5;
-/// Hard limit, checked before anything is parsed.
-pub const MAX_PROOF_BYTES: usize = 200 * 1024;
+/// Hard limit, checked before anything is parsed. The largest proof of
+/// the right shape, with all queries far apart, is below 206,000 bytes.
+pub const MAX_PROOF_BYTES: usize = 205 * 1024;
 /// It travels behind a proof of the pool, whose length takes four bytes.
 const _: () = assert!(
     4 + bhram_private::proof::MAX_PROOF_BYTES + MAX_PROOF_BYTES
@@ -48,8 +50,8 @@ const _: () = assert!(
 pub fn fri_parameters<M>(shape: Shape, mmcs: M) -> FriParameters<M> {
     FriParameters {
         log_blowup: shape.log_blowup,
-        log_final_poly_len: 3,
-        max_log_arity: 3,
+        log_final_poly_len: LOG_FINAL,
+        max_log_arity: LOG_ARITY,
         num_queries: shape.queries,
         batch_proof_of_work_bits: BATCH_GRINDING,
         commit_proof_of_work_bits: FOLD_GRINDING,
@@ -138,23 +140,151 @@ pub fn prove_trace(
     Ok(Proof(bytes))
 }
 
+/// Why a proof was refused. The names are those of docs/SELFNAME-SPEC.md,
+/// so two verifiers can be compared; callers get [`Error::BadProof`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Size,
+    Encoding,
+    Shape,
+    Height,
+    Grinding,
+    InputTree,
+    FinalPolynomial,
+    FoldTree,
+    Constraints,
+    /// A challenge fell on a point where the check is undefined. Chance
+    /// below 2^-100; no known proof does it.
+    BadChallenge,
+    /// The library panicked. No known proof does it.
+    Panic,
+}
+
 /// Never panics; a panic inside the library is a refusal.
 pub fn verify(shape: Shape, statement: &Statement, proof: &Proof) -> Result<(), Error> {
+    explain(shape, statement, proof).map_err(|_| Error::BadProof)
+}
+
+/// As [`verify`], with the reason. The order of the first checks is the
+/// one of bhram-private, for the reasons given there: one proof has one
+/// encoding, the library never looks at a second root, and the height is
+/// only the prover's claim.
+pub fn explain(shape: Shape, statement: &Statement, proof: &Proof) -> Result<(), Reason> {
     if proof.0.len() > MAX_PROOF_BYTES {
-        return Err(Error::BadProof);
+        return Err(Reason::Size);
     }
     let public = statement.to_field();
-    let check = || -> Result<(), Error> {
-        let raw: RawProof = postcard::from_bytes(&proof.0).map_err(|_| Error::BadProof)?;
-        let again = postcard::to_allocvec(&raw).map_err(|_| Error::BadProof)?;
-        if again != proof.0 || raw.degree_bits != shape.log_rows() + 1 {
-            return Err(Error::BadProof);
+    let check = || -> Result<(), Reason> {
+        let raw: RawProof = postcard::from_bytes(&proof.0).map_err(|_| Reason::Encoding)?;
+        let again = postcard::to_allocvec(&raw).map_err(|_| Reason::Encoding)?;
+        if again != proof.0 {
+            return Err(Reason::Encoding);
+        }
+        let c = &raw.commitments;
+        if [&c.trace, &c.quotient_chunks]
+            .into_iter()
+            .chain(&c.random)
+            .chain(&raw.opening_proof.1.commit_phase_commits)
+            .any(|root| root.num_roots() != 1)
+        {
+            return Err(Reason::Shape);
+        }
+        if raw.degree_bits != shape.log_rows() + 1 {
+            return Err(Reason::Height);
+        }
+        if !has_exact_shape(shape, &raw) {
+            return Err(Reason::Shape);
         }
         let config = config(shape, [0; 32]);
-        p3_uni_stark::verify(&config, &ArmAir::new(shape), &raw, &public)
-            .map_err(|_| Error::BadProof)
+        p3_uni_stark::verify(&config, &ArmAir::new(shape), &raw, &public).map_err(|e| reason(&e))
     };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(Error::BadProof))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(Reason::Panic))
+}
+
+/// Pieces of the quotient.
+const CHUNKS: usize = 8;
+const LOG_FINAL: usize = 3;
+const LOG_ARITY: usize = 3;
+
+/// Every list has the one length the parameters allow. Only the number of
+/// hashes in the pruned trees depends on the challenges and is left to
+/// the library.
+fn has_exact_shape(shape: Shape, p: &RawProof) -> bool {
+    /// Widths of the committed matrices, random codewords included, and
+    /// the points each is opened at.
+    const MASK: &[usize] = &[2 * RANDOM_CODEWORDS];
+    const TRACE: &[usize] = &[col::WIDTH + RANDOM_CODEWORDS];
+    const QUOTIENT: &[usize] = &[2 * RANDOM_CODEWORDS; CHUNKS];
+    const TREES: [(&[usize], usize); 3] = [(MASK, 1), (TRACE, 2), (QUOTIENT, 1)];
+    fn all<T>(list: &[T], len: usize, each: impl Fn(&T) -> bool) -> bool {
+        list.len() == len && list.iter().all(each)
+    }
+    let of = |len: usize| move |v: &Vec<Challenge>| v.len() == len;
+    let salts = |s: &Vec<Vec<Vec<F>>>, matrices: usize| {
+        all(s, shape.queries, |q| all(q, matrices, |m| m.len() == 5))
+    };
+    // How much each round folds, by powers of two; the last does the rest.
+    let bits = (shape.log_rows() + 1).saturating_sub(LOG_FINAL);
+    let folds = bits.div_ceil(LOG_ARITY);
+    let siblings = |round: usize| (1 << LOG_ARITY.min(bits - LOG_ARITY * round)) - 1;
+
+    let o = &p.opened_values;
+    let (codewords, fri) = &p.opening_proof;
+    p.commitments.random.is_some()
+        && o.trace_local.len() == col::WIDTH
+        && o.trace_next.as_ref().is_some_and(of(col::WIDTH))
+        && o.preprocessed.is_none()
+        && all(&o.quotient_chunks, CHUNKS, of(5))
+        && o.random.as_ref().is_some_and(of(5))
+        && codewords.len() == TREES.len()
+        && codewords.iter().zip(TREES).all(|(tree, (widths, points))| {
+            all(tree, widths.len(), |matrix| {
+                all(matrix, points, of(RANDOM_CODEWORDS))
+            })
+        })
+        && fri.commit_phase_commits.len() == folds
+        && fri.commit_pow_witnesses.len() == folds
+        && fri.input_openings.len() == TREES.len()
+        && fri
+            .input_openings
+            .iter()
+            .zip(TREES)
+            .all(|(tree, (widths, _))| {
+                all(&tree.opened_values, shape.queries, |row| {
+                    row.len() == widths.len() && row.iter().zip(widths).all(|(m, w)| m.len() == *w)
+                }) && salts(&tree.opening_proof.0, widths.len())
+            })
+        && fri.commit_phase_openings.len() == folds
+        && fri.commit_phase_openings.iter().enumerate().all(|(r, fold)| {
+            all(&fold.sibling_values, shape.queries, of(siblings(r)))
+                && salts(&fold.opening_proof.0, 1)
+        })
+        && fri.final_poly.len() == 1 << LOG_FINAL
+        && p.ood_pow_witness == p3_field::PrimeCharacteristicRing::ZERO
+}
+
+fn reason(e: &VerificationError<PcsError<Config>>) -> Reason {
+    let tree = |e: &MerkleTreeError, wrong: Reason| match e {
+        MerkleTreeError::CapMismatch
+        | MerkleTreeError::MalformedPrunedProof(
+            PrunedProofError::InconsistentDuplicateOpenings { .. }
+            | PrunedProofError::InconsistentGroupOpening { .. },
+        ) => wrong,
+        _ => Reason::Shape,
+    };
+    match e {
+        VerificationError::OodEvaluationMismatch { .. } => Reason::Constraints,
+        VerificationError::OodPointInDomain => Reason::BadChallenge,
+        VerificationError::InvalidOpeningArgument(e) => match e {
+            FriError::InvalidPowWitness(_) => Reason::Grinding,
+            FriError::FinalPolyMismatch => Reason::FinalPolynomial,
+            FriError::OpeningPointMatchesQueryPoint { .. } => Reason::BadChallenge,
+            FriError::InputError(e) => tree(e, Reason::InputTree),
+            FriError::CommitPhaseMmcsError(e) => tree(e, Reason::FoldTree),
+            _ => Reason::Shape,
+        },
+        _ => Reason::Shape,
+    }
 }
 
 /// Proven bits (unique decoding, Johnson bound) and conjectured bits, from
