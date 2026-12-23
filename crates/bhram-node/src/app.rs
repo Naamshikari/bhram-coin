@@ -570,7 +570,9 @@ mod tests {
                  at first and {:.0} once old",
                 day(all.blocks), day(all.indexes), day(all.commits), day(kept.commits)
             );
-            assert!(kept.commits < all.commits / 10, "{all:?} {kept:?}");
+            // Large blocks keep more of them: one after every megabyte or two.
+            let share = if payments > 10 { 4 } else { 10 };
+            assert!(kept.commits < all.commits / share, "{all:?} {kept:?}");
             assert_eq!(kept.blocks, all.blocks);
         }
     }
