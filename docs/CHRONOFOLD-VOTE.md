@@ -160,7 +160,7 @@ M4 keeps this true: a member who forgot is one who takes no more steps; his new 
 | One owner, two notes, three payments; same list / unequal weights | 4 | 3 | 5,946,864 / 13,934,764 | no fault, all orders |
 | One owner, two notes, two payments, freed after the week; same / unequal | 4 | 5 | 1,761,895 / 3,570,768 | no fault, all orders |
 | A payment that ran out, freed, note spent again; same / unequal / one replaced | 4 | 5 | 3,167 / 4,898 / 176,795 | no fault, all orders |
-| A lost disk, one note signed twice, with the week | 4 | 4 | 6,896,715 | no fault, all orders |
+| A lost disk, one note signed twice, with the week | 4 | 5 | 56,902,964 | no fault, all orders |
 | 284 cases: every table of weights 0 or 1 for three honest identities in three epochs (people come, go and come back), four kinds of payment each | 2 to 4 | 3 | 118,588,583 together | no fault, all orders |
 | Zone steps | 4 | 2 steps | 820 | nothing stolen, nobody trapped or stuck |
 | *Not finished:* two notes, three payments, with the week, same / unequal | 4 | 4 | stopped at 58,000,000 each | no fault so far, **not all orders** |
