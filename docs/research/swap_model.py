@@ -127,6 +127,9 @@ def model(n=20_000):
         table(["", "7 days", "30 days", "90 days"],
               [[f"price below {pc(1 - f, 0)} of the start"] + [pc((end[d] < 1 - f).mean(), 2) for d in end]
                for f in (0.2, 0.5, 0.8)])
+        # The price counts as of the end, the coins may come a day later.
+        late = p[:, 24 * 8] / end[7]
+        print(f"- Paid a day after the end: worth less than 95 % in {pc((late < 0.95).mean())} of cases, less than 90 % in {pc((late < 0.9).mean())}, less than 80 % in {pc((late < 0.8).mean(), 2)}\n")
         rows = []
         for m in (0.25, 0.5, 1, 2, 3):
             k = 1 / (1 + m)
