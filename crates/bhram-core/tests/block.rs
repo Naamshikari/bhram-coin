@@ -30,11 +30,11 @@ fn block(parent_commit: ParentCommit, txs: Vec<Tx>) -> Block {
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
         reveal: Hash32([4; 32]),
-        outside: None,
     };
     Block {
         header,
         parent_commit,
+        record: None,
         txs,
     }
 }
@@ -97,16 +97,19 @@ fn a_header_with_another_tx_root_does_not_decode() {
 }
 
 #[test]
-fn an_outside_value_is_part_of_the_block_id() {
+fn a_record_is_part_of_the_block_id() {
     let (kept, _) = commit(BlockHash([1; 32]), &[val(1)]).split();
     let mut b = block(kept, vec![]);
     let mut ids = vec![b.hash()];
-    for (source, round, value) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-        b.header.outside = Some(OutsideValue {
-            source,
-            round,
-            value: Hash32([value; 32]),
+    for (epoch, who, reports, body) in [(1, 1, 0, 0), (2, 1, 0, 0), (1, 2, 0, 0), (1, 1, 1, 0), (1, 1, 0, 1)] {
+        b.record = Some(RecordNote {
+            epoch,
+            reporters: vec![OwnerCommit([who; 32])],
+            reports: Hash32([reports; 32]),
+            body: Hash32([body; 32]),
         });
+        assert!(Block::from_bytes(&b.to_bytes()).is_err(), "the header must name it");
+        b.header.body = Block::body_hash(&b.parent_commit, &b.record, &b.txs);
         assert_eq!(Block::from_bytes(&b.to_bytes()).unwrap(), b);
         assert!(!ids.contains(&b.hash()));
         ids.push(b.hash());

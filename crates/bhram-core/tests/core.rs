@@ -555,11 +555,11 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,
         reveal: Hash32([4; 32]),
-        outside: None,
     };
     let block = Block {
         header,
         parent_commit: None,
+        record: None,
         txs,
     };
     assert_eq!(Block::from_bytes(&block.to_bytes()).unwrap(), block);

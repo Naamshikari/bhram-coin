@@ -197,7 +197,7 @@ impl Block {
         }
         rule(self.header.height > 0, "block height 0 is genesis")?;
         rule(
-            self.header.body == Self::body_hash(&self.parent_commit, &self.record, &self.record, &self.txs)
+            self.header.body == Self::body_hash(&self.parent_commit, &self.record, &self.txs)
                 && self.header.tx_root == Self::tx_root(&self.txs),
             "block body does not match its header",
         )?;

@@ -296,15 +296,11 @@ fn build() -> Value {
         state_root: id(2),
         next_validators: id(3),
         reveal: v_chain.reveal(2).unwrap(),
-        outside: Some(OutsideValue {
-            source: 1,
-            round: 7,
-            value: id(4),
-        }),
     };
     let whole = Block {
         header: header.clone(),
         parent_commit,
+        record: None,
         txs: txs_in_block,
     };
     assert_eq!(Block::from_bytes(&whole.to_bytes()).unwrap(), whole);
