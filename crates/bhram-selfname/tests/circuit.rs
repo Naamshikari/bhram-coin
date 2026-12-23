@@ -8,9 +8,11 @@ use bhram_selfname::circuit::{col, row_of, ArmAir, Shape, Statement, F};
 use bhram_selfname::hash::{self, Digest};
 use bhram_selfname::proof;
 use bhram_selfname::trace::{generate, generate_with, Witness};
-use p3_air::check_all_constraints;
+use p3_air::{check_all_constraints, Air, BaseAir, DebugConstraintBuilder};
 use p3_field::PrimeCharacteristicRing;
-use p3_matrix::dense::RowMajorMatrix;
+use p3_matrix::dense::{RowMajorMatrix, RowMajorMatrixView};
+use p3_matrix::stack::ViewPair;
+use std::collections::BTreeSet;
 
 const SMALL: Shape = Shape {
     pairs: 3,
@@ -162,6 +164,152 @@ fn a_false_bond_path_is_refused() {
     w.path[1][0] ^= 1;
     let (t, ..) = generate(SMALL, &w).unwrap();
     assert!(failures(SMALL, &t, &statement(r, root, tag)) > 0);
+}
+
+/// Constraints broken between one row and the next, without a proof.
+struct Checker {
+    air: ArmAir,
+    periodic: Vec<Vec<F>>,
+    public: Vec<F>,
+}
+impl Checker {
+    fn new(shape: Shape, s: &Statement) -> Self {
+        let air = ArmAir::new(shape);
+        Self {
+            periodic: (0..shape.rows()).map(|r| air.periodic_values(r)).collect(),
+            public: s.to_field(),
+            air,
+        }
+    }
+    fn row(&self, trace: &[F], row: usize) -> Vec<usize> {
+        let rows = self.periodic.len();
+        let at = |r: usize| {
+            RowMajorMatrixView::new_row(&trace[r * col::WIDTH..(r + 1) * col::WIDTH])
+        };
+        let none = || RowMajorMatrixView::new(&[], 0);
+        let mut b: DebugConstraintBuilder<'_, F> = DebugConstraintBuilder::new(
+            row,
+            ViewPair::new(at(row), at((row + 1) % rows)),
+            ViewPair::new(none(), none()),
+            &self.public,
+            F::from_bool(row == 0),
+            F::from_bool(row == rows - 1),
+            F::from_bool(row != rows - 1),
+            &self.periodic[row],
+        );
+        self.air.eval(&mut b);
+        b.into_failures().iter().map(|f| f.constraint).collect()
+    }
+}
+/// Cells no constraint reads (docs/SELFNAME-SPEC.md, 4.5).
+fn free(shape: Shape, row: usize, column: usize) -> bool {
+    let (slot, r) = (row / 32, row % 32);
+    let leaf1 = slot < 3 * shape.pairs && slot % 3 == 1;
+    let node = slot > shape.bond_slot() && slot < shape.tag_slot();
+    match column {
+        col::A..col::CARRY => r < 2,
+        col::CARRY..col::M => r < 3 || r == 31,
+        col::DIR => !(node && r == 0),
+        col::HOLD..col::XC => !leaf1,
+        col::XC..col::WIDTH => !(leaf1 && r == 0),
+        _ => false,
+    }
+}
+
+/// Change every single cell of a valid trace. Each change breaks a
+/// constraint, except in the cells listed above; and every constraint is
+/// broken by some change, so none is dead.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs --release")]
+fn every_cell_and_every_constraint_matters() {
+    let (t, r, root, tag) = generate(SMALL, &witness(SMALL)).unwrap();
+    let s = statement(r, root, tag);
+    let c = Checker::new(SMALL, &s);
+    let rows = SMALL.rows();
+    let count =
+        check_all_constraints(&ArmAir::new(SMALL), &t, &s.to_field(), None).total_constraints_per_row;
+    // As the specification counts them.
+    assert_eq!(count, 966);
+    let mut t = t.values;
+    assert!((0..rows).all(|row| c.row(&t, row).is_empty()));
+    let mut hit = BTreeSet::new();
+    for row in 0..rows {
+        for column in 0..col::WIDTH {
+            let at = row * col::WIDTH + column;
+            let old = t[at];
+            let bit = column < col::A || column == col::DIR || column >= col::XC;
+            let carry = (col::CARRY..col::M).contains(&column);
+            t[at] = if bit || (carry && old == F::ZERO) {
+                F::ONE - old
+            } else if carry {
+                old - F::ONE
+            } else {
+                old + F::ONE
+            };
+            let mut fails = c.row(&t, row);
+            fails.extend(c.row(&t, (row + rows - 1) % rows));
+            assert_eq!(
+                fails.is_empty(),
+                free(SMALL, row, column),
+                "row {row} column {column}"
+            );
+            hit.extend(fails);
+            if bit || carry {
+                t[at] = F::from_u32(3);
+                let fails = c.row(&t, row);
+                assert!(!fails.is_empty(), "range: row {row} column {column}");
+                hit.extend(fails);
+            }
+            t[at] = old;
+        }
+    }
+    let missing: Vec<usize> = (0..count).filter(|i| !hit.contains(i)).collect();
+    assert_eq!(missing, Vec::<usize>::new(), "constraints nothing breaks");
+}
+
+/// The free cells may all be anything at once: free one by one could
+/// still mean tied to each other.
+#[test]
+fn unused_cells_together() {
+    let (t, r, root, tag) = generate(SMALL, &witness(SMALL)).unwrap();
+    let c = Checker::new(SMALL, &statement(r, root, tag));
+    let mut t = t.values;
+    let mut x: u32 = 2_463_534_242;
+    for (at, v) in t.iter_mut().enumerate() {
+        let (row, column) = (at / col::WIDTH, at % col::WIDTH);
+        if !free(SMALL, row, column) {
+            continue;
+        }
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let range = match column {
+            col::DIR | col::XC..col::WIDTH => 2,
+            col::CARRY..col::M => 3,
+            _ => 1 << 30,
+        };
+        *v = F::from_u32(x % range);
+    }
+    assert!((0..SMALL.rows()).all(|row| c.row(&t, row).is_empty()));
+}
+
+/// A slot of another valid trace fits nowhere: in particular no leaf made
+/// with another secret. The unused slots at the end are the exception.
+#[test]
+fn no_slot_can_be_borrowed() {
+    let w = witness(SMALL);
+    let (t, r, root, tag) = generate(SMALL, &w).unwrap();
+    let mut other = w.clone();
+    other.s = d("s", 1);
+    other.x0 = (0..SMALL.pairs).map(|i| d("y", i)).collect();
+    let (o, ..) = generate(SMALL, &other).unwrap();
+    let st = statement(r, root, tag);
+    for slot in 0..SMALL.used_slots() {
+        let range = row_of(slot) * col::WIDTH..row_of(slot + 1) * col::WIDTH;
+        let mut mixed = t.clone();
+        mixed.values[range.clone()].copy_from_slice(&o.values[range]);
+        assert!(failures(SMALL, &mixed, &st) > 0, "slot {slot}");
+    }
 }
 
 #[test]

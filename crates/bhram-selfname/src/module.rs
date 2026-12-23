@@ -162,6 +162,10 @@ fn up(e: Error) -> LedgerError {
     match e {
         Error::Encoding(e) => LedgerError::Core(e),
         Error::Ledger(e) => e,
+        // They depend on nothing but the transaction and the network.
+        e @ (Error::BadProof | Error::BadOpening | Error::BadTapKey) => {
+            LedgerError::Proof(e.to_string())
+        }
         e => LedgerError::Module(e.to_string()),
     }
 }
