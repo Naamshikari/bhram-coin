@@ -155,12 +155,12 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         // Being named in a contract is not having used it.
         let known = r.contract.is_none_or(|i| s.state.history.iter().any(|t| t.contracts.contains(&i)) || s.state.vaults.contains_key(&i));
         let asked = CallPreview { contract: r.contract, package: r.package, name: code.package.name.clone(), action: f.name.clone(), values: values.clone(), assets: Vec::new(),
-            changes: gets.clone(), signs_inside: true, promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None };
-        let says = says::joint(&says::Joint { call: &asked, vault: vault.as_ref(), payer: &payer, until_ms: r.run.before_ms, known })?;
+            changes: gets.clone(), signs_inside: true, promises: code.promises(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None };
+        let says = says::joint(&says::Joint { call: &asked, vault: vault.as_ref(), payer: &payer, until_ms: r.run.before_ms.min(end), known })?;
         let (terms, state, holds) = v.map(|v| (v.terms, v.state, v.holds)).unwrap_or_default();
         Ok(JointView { id: Id(r.tx.hash().0), contract: r.contract, package: r.package, name: code.package.name.clone(), call: f.name.clone(),
             values, terms, state, holds,
-            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), vault, gets,
+            promises: code.promises(), can_change: code.package.upgrade.is_some(), vault, gets,
             fee: if i_pay || payer == me { r.tx.fee.micro() } else { 0 }, payer,
             complete: signers.iter().all(|s| s.signed), signers, until_ms: r.run.before_ms.min(end),
             expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms.min(end), refused_now, says })

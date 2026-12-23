@@ -968,7 +968,9 @@ impl Prover<'_> {
             _ => 0,
         };
         match (op, v.as_slice()) {
-            (Op::Pay, [Sym::Num(n), Sym::Num(k)]) => {
+            // Into a contract or not, it is paid to that key: where the
+            // coin lies afterwards is the network's part.
+            (Op::Pay, [Sym::Num(n), Sym::Num(k)]) | (Op::PayInto, [Sym::Num(n), Sym::Num(k), _]) => {
                 path.paid.push((asset, k.clone(), None, n.clone()));
             }
             (Op::Settle, [Sym::Owed(k, n, tag), Sym::Num(c)]) => {

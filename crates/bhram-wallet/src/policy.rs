@@ -144,6 +144,14 @@ pub struct Facts {
 fn same(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
 fn known_as_home(home: &[String], a: &str) -> bool { home.iter().any(|h| same(h, a)) }
 
+/// Whom a vault's `spend` or `ask` pays: the values after the amount. A
+/// safe is known by its number, as for a payment straight into it.
+fn paid_to(v: &[String]) -> String {
+    match v.get(1).and_then(|d| crate::savings::door_of(d)) {
+        Some(safe) => safe.to_string(),
+        None => v.first().map(|a| a.trim_start_matches('@').to_string()).unwrap_or_default(),
+    }
+}
 /// Who gets how much, as far as the money leaves the owner's hands.
 /// `total`: what the preview says leaves the wallet.
 fn outlay(action: &Action, total: u64, vaults: &[Id]) -> (Vec<String>, u64) {
@@ -156,11 +164,9 @@ fn outlay(action: &Action, total: u64, vaults: &[Id]) -> (Vec<String>, u64) {
         }, *amount),
         Action::Release { to: Some(to), how, .. } => (vec![to.clone()],
             if let crate::model::Unlock::Draw { amount } = how { *amount } else { total }),
-        // What its owner asked for has waited in the safe already.
-        Action::SafeToSafe { to, amount, finish, .. } => (vec![to.to_string()], if *finish { 0 } else { *amount }),
         // The vault's own rules hold for the rest of its calls.
         Action::ProgramCall { contract, call, values, .. } if vaults.contains(contract) && call != "deposit" => match (call.as_str(), values.as_slice()) {
-            ("spend", [n, to]) => (vec![to.trim_start_matches('@').into()],
+            ("spend", [n, to @ ..]) => (vec![paid_to(to)],
                 n.trim().strip_suffix("BHRAM").and_then(|n| amount::parse(n.trim()).ok()).unwrap_or(u64::MAX)),
             _ => (Vec::new(), 0),
         },
@@ -240,9 +246,11 @@ fn pays_in(a: &Action) -> bool { matches!(a, Action::ProgramCall { call, .. } if
 pub fn receiver(action: &Action) -> Option<String> {
     match action {
         Action::ProgramStart { values, .. } => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
-        Action::ProgramCall { call, values, .. } if (call == "spend" || call == "ask") && values.len() == 2 => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
+        Action::ProgramCall { call, values, .. } if (call == "spend" || call == "ask") && values.len() > 1 => match values.get(2).and_then(|d| crate::savings::door_of(d)) {
+            Some(safe) => bhram_core::contract_text(&safe.0).ok(),
+            None => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
+        },
         Action::ProgramCall { contract, .. } if pays_in(action) => bhram_core::contract_text(&contract.0).ok(),
-        Action::SafeToSafe { to, .. } => bhram_core::contract_text(&to.0).ok(),
         a => match outlay(a, 0, &[]).0.as_slice() { [one] => Some(one.clone()), _ => None },
     }
 }
@@ -334,7 +342,7 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
 }
 fn asked_for(action: &Action) -> Option<String> {
     let Action::ProgramCall { values, .. } = action else { return None };
-    values.get(1).map(|v| v.trim_start_matches('@').to_string())
+    values.get(1..).filter(|v| !v.is_empty()).map(paid_to)
 }
 
 /// For the line "Somebody with this phone and its key can take at most ...
@@ -414,6 +422,12 @@ mod tests {
         assert!(codes(&vault("deposit", &["900.0 BHRAM"]), &f).is_empty());
         assert_eq!(codes(&vault("spend", &["31.0 BHRAM", "@bhr1shop"]), &f), ["over_pocket"]);
         assert!(codes(&vault("spend", &["30.0 BHRAM", "@bhr1shop"]), &f).is_empty());
+        // Another safe is known by its number, not by who gets the coins.
+        let safe = crate::savings::door(Some(Id([6; 32])));
+        let known = facts(vec![old(&Id([6; 32]).to_string(), 1, 3)]);
+        assert!(codes(&vault("spend", &["20.0 BHRAM", "@bhr1x", &safe]), &known).is_empty());
+        assert_eq!(codes(&vault("spend", &["20.0 BHRAM", "@bhr1x", &crate::savings::door(None)]), &known), ["stranger"]);
+        assert_eq!(codes(&vault("ask", &["900.0 BHRAM", "@bhr1x", &safe]), &facts(vec![old("bhr1x", 50, 3)])), ["new_payee"]);
         // What cannot be read counts as everything.
         assert_eq!(codes(&vault("spend", &["x", "@bhr1shop"]), &f), ["over_pocket"]);
     }

@@ -114,6 +114,9 @@ pub struct Payment {
     pub to: [u8; 32],
     /// Type and encoding of the tag of a settled debt.
     pub tag: Option<Vec<u8>>,
+    /// The contract it should go into. If that one does not take it, it is
+    /// an ordinary payment to `to`.
+    pub into: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +259,8 @@ struct Machine<'p, 'e> {
     out: Outcome,
     limit: u64,
     memory: u64,
+    /// Room each function needs, added up when it is first called.
+    rooms: Vec<Option<u64>>,
 }
 
 /// Run one action. `args` must have the types of its parameters, as
@@ -331,9 +336,11 @@ pub fn run(p: &Package, entry: Entry<'_>, args: Vec<Value>, env: &Env<'_>) -> Re
         },
         limit: f.cost.min(MAX_ACTION_COST),
         memory: 0,
+        rooms: vec![None; p.funcs.len()],
     };
     m.charge(cost::START)?;
-    m.enter(&types)?;
+    let room = m.room(&types);
+    m.enter(room)?;
     let mut frame = Frame { types, slots };
     match m.block(&mut frame, &f.body, 0)? {
         Flow::Keep => {
@@ -416,18 +423,19 @@ impl<'p> Machine<'p, '_> {
         }
         Ok(())
     }
-    /// Reserve room for every register at its largest. Exact and the
-    /// same on every machine.
-    fn enter(&mut self, types: &[&Type]) -> Res<u64> {
-        let n = types
+    /// Every register at its largest. Exact and the same on every machine.
+    fn room(&self, types: &[&Type]) -> u64 {
+        types
             .iter()
-            .fold(0u64, |s, t| s.saturating_add(self.sizes.cells(t)));
-        self.memory = self.memory.saturating_add(n);
+            .fold(0u64, |s, t| s.saturating_add(self.sizes.cells(t)))
+    }
+    fn enter(&mut self, room: u64) -> Res<()> {
+        self.memory = self.memory.saturating_add(room);
         if self.memory > MAX_MEMORY_CELLS {
             return Err(Trap::OutOfMemory);
         }
         self.out.cells = self.out.cells.max(self.memory);
-        Ok(n)
+        Ok(())
     }
 
     fn block(&mut self, f: &mut Frame<'p>, b: &'p Block, calls: usize) -> Res<Flow> {
@@ -721,7 +729,16 @@ impl<'p> Machine<'p, '_> {
             (Op::Pay, [c, k]) => {
                 let to = f.key(*k)?;
                 let (asset, amount) = f.take_coin(*c)?;
-                self.pay(asset, amount, to, None)?;
+                self.pay(asset, amount, to, None, None)?;
+            }
+            (Op::PayInto, [c, k, h]) => {
+                let to = f.key(*k)?;
+                let Value::Hash(into) = f.scalar(*h)? else {
+                    return bug("not a contract's number");
+                };
+                let into = *into;
+                let (asset, amount) = f.take_coin(*c)?;
+                self.pay(asset, amount, to, None, Some(into))?;
             }
             (Op::Owe, [d, k, n, t]) => {
                 let v = Value::Owed {
@@ -753,7 +770,7 @@ impl<'p> Machine<'p, '_> {
                 if self.out.payments.iter().any(same) {
                     return Err(Trap::TagUsed);
                 }
-                self.pay(asset, n, to, Some(tag))?;
+                self.pay(asset, n, to, Some(tag), None)?;
             }
             (Op::MapHas, [d, k]) => {
                 let v = self.entry(imm, f.scalar(*k)?)?.is_some();
@@ -825,7 +842,12 @@ impl<'p> Machine<'p, '_> {
         let types = registers(self.p, g, true);
         self.charge(cost::of(Op::Call, 1, types.len(), |_| size))?;
         slots.resize(types.len(), None);
-        let reserved = self.enter(&types)?;
+        let known = self.rooms.get(usize::from(imm)).copied().flatten();
+        let reserved = known.unwrap_or_else(|| self.room(&types));
+        if let Some(r) = self.rooms.get_mut(usize::from(imm)) {
+            *r = Some(reserved);
+        }
+        self.enter(reserved)?;
         let mut inner = Frame { types, slots };
         let Flow::Return(values) = self.block(&mut inner, &g.body, calls + 1)? else {
             return bug("function without a result");
@@ -876,7 +898,14 @@ impl<'p> Machine<'p, '_> {
         f.set(d, Value::Amount(sum.ok_or(Trap::Overflow)?))
     }
     /// An empty coin makes no payment.
-    fn pay(&mut self, asset: u8, amount: u64, to: [u8; 32], tag: Option<Vec<u8>>) -> Res<()> {
+    fn pay(
+        &mut self,
+        asset: u8,
+        amount: u64,
+        to: [u8; 32],
+        tag: Option<Vec<u8>>,
+        into: Option<[u8; 32]>,
+    ) -> Res<()> {
         if amount == 0 && tag.is_none() {
             return Ok(());
         }
@@ -888,6 +917,7 @@ impl<'p> Machine<'p, '_> {
             amount,
             to,
             tag,
+            into,
         });
         Ok(())
     }

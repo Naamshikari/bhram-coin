@@ -264,7 +264,16 @@ fn bank(rate: u64) -> World {
             (9, 0, r),
         ],
     );
-    let args = vec![key(9), int(rate), int(2 * M), amt(1_000 * M), key(1)];
+    let args = vec![
+        key(9),
+        key(8),
+        int(rate),
+        int(M),
+        int(2 * M),
+        Value::Time(w.now + 1_000 * 24 * HOUR),
+        amt(1_000 * M),
+        key(1),
+    ];
     w.go("create", 9, &[], args).unwrap();
     w
 }
@@ -368,11 +377,21 @@ fn the_first_lender_cannot_inflate_a_share() {
     let r = 1 << 40;
     let mut w = World::new("lending", &[(9, 0, r), (2, 0, r)]);
     // Eve runs the oracle too, and starts with the least possible.
+    let last = Value::Time(w.now + 1_000 * 24 * HOUR);
     w.go(
         "create",
         9,
         &[],
-        vec![key(9), int(10_000), int(1), amt(1_001), key(9)],
+        vec![
+            key(9),
+            key(9),
+            int(10_000),
+            int(M),
+            int(M),
+            last,
+            amt(1_001),
+            key(9),
+        ],
     )
     .unwrap();
     // `repay` for a debt that does not exist is refused, so no gift.
@@ -1055,7 +1074,7 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
             let promised = if t.stage == 1 { t.sum } else { 0 };
             let (args, may): (Vec<Value>, bool) = match name {
                 "spend" => (
-                    vec![amt(n), key(to)],
+                    vec![amt(n), key(to), Value::Hash([0; 32])],
                     owner
                         && open
                         && n > 0
@@ -1065,7 +1084,7 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
                 ),
                 "set_limit" => (vec![amt(n)], owner && open),
                 "ask" => (
-                    vec![amt(n * 3), key(to)],
+                    vec![amt(n * 3), key(to), Value::Hash([0; 32])],
                     owner && t.stage == 0 && n > 0 && n * 3 <= held,
                 ),
                 "take_request_back" => (vec![], owner && t.stage == 1),
@@ -1142,4 +1161,45 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
     }
     println!("{done:?}");
     assert!(done.iter().all(|n| *n > 3), "{done:?}");
+}
+
+/// At the highest rate, all lent, somebody calling every day: over ten
+/// years the debt outgrew its number, and then nothing could run at all.
+#[test]
+fn no_debt_can_outgrow_its_number() {
+    let r = 1 << 62;
+    let all = bhram_core::params::SUPPLY_CAP_MICRO;
+    let mut w = World::new("lending", &[(9, 0, r), (2, 0, r), (2, 1, r)]);
+    let day = 24 * HOUR;
+    let args = |w: &World, days: u64| {
+        vec![
+            key(9),
+            key(9),
+            int(10_000),
+            int(M),
+            int(M),
+            Value::Time(w.now + days * day),
+            amt(all),
+            key(9),
+        ]
+    };
+    let far = args(&w, 1_101);
+    assert!(w.go("create", 9, &[], far).is_err());
+    let near = args(&w, 1_100);
+    w.go("create", 9, &[], near).unwrap();
+    w.go("deposit", 2, &[], vec![key(2), amt(2 * all)]).unwrap();
+    w.go("borrow", 2, &[], vec![key(2), amt(all)]).unwrap();
+    for _ in 0..1_200 {
+        w.now += day;
+        // Little more than the smallest payment that changes anything.
+        let least = 2 * (w.state(0) / w.state(1)) + 2;
+        w.go("repay", 2, &[], vec![key(2), amt(least), key(2)])
+            .unwrap();
+    }
+    assert!(w.state(0) > 100 * all, "{}", w.state(0) / all);
+    w.go("liquidate", 2, &[], vec![key(2), amt(1 << 61), key(2)])
+        .unwrap();
+    assert_eq!(w.state(0), 0);
+    w.go("withdraw", 9, &[], vec![amt(all / 2), amt(0), key(9)])
+        .unwrap();
 }

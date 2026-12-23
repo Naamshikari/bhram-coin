@@ -425,6 +425,7 @@ name = "bhram-private"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-slip",
  "bhram-verify2",
  "blake3",
  "chacha20poly1305",
@@ -471,6 +472,7 @@ dependencies = [
  "bhram-core",
  "serde",
  "serde_json",
+ "sha3 0.11.0",
  "ts-rs",
 ]
 
@@ -479,6 +481,15 @@ name = "bhram-script"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+]
+
+[[package]]
+name = "bhram-slip"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "blake3",
+ "zeroize",
 ]
 
 [[package]]
@@ -511,6 +522,7 @@ dependencies = [
  "bhram-programs",
  "bhram-random",
  "bhram-script",
+ "bhram-slip",
  "bhram-vm",
  "bip39",
  "chacha20poly1305",

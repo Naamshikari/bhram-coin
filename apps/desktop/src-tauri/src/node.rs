@@ -173,8 +173,7 @@ impl Http {
             return Err(Unreachable);
         }
         if about_a_payment(path) {
-            let mut b = [0u8; 8];
-            getrandom::fill(&mut b).map_err(|_| Unreachable)?;
+            let b = bhram_random::bytes::<8>().map_err(|_| Unreachable)?;
             agent = way.agent(&format!("{:016x}", u64::from_le_bytes(b))).ok_or(Unreachable)?;
         }
         if self.signals.cut() {

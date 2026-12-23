@@ -35,6 +35,8 @@ record!(
         bytes: u32 = put, get;
         /// Largest encoded state.
         state_bytes: u32 = put, get;
+        /// `fees::load_cost`.
+        load: u64 = put, get;
         /// Assets each instance creates, and those it is given.
         own: u8 = put, get;
         create_cost: u64 = put, get;
@@ -47,6 +49,10 @@ pub const CONTRACT_VERSION: u8 = 1;
 /// Everybody runs the code. The only mode there is; 1 is kept for
 /// contracts whose state is private and whose calls are proven.
 pub const MODE_PUBLIC: u8 = 0;
+/// It ended and holds nothing, but some of its map entries are still
+/// there. Nobody can call it. Anybody can remove entries with
+/// [`Step::Clear`](crate::Step); with the last one the record goes too.
+pub const MODE_ENDED: u8 = 2;
 
 record!(
     /// A contract instance.

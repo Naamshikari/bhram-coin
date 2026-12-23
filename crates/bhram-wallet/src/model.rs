@@ -118,10 +118,6 @@ pub enum Action {
     ProgramCall { contract: Id, call: String, values: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
         #[serde(default)] slip_bps: u16, #[serde(default, skip_serializing_if = "Vec::is_empty")] with: Vec<String> },
-    /// Coins out of this wallet's own safe straight into somebody else's.
-    /// `finish`: the own request there whose wait is over; else the pocket
-    /// pays it.
-    SafeToSafe { from: Id, to: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] finish: bool },
     /// Change the code of a contract that allows it.
     ProgramUpgrade { contract: Id, change: CodeChange },
     /// Pay an asset that a contract created. `units`: its smallest units.
@@ -402,13 +398,22 @@ pub trait Chain {
     /// Open contracts whose terms name an address, whoever started them.
     /// Only a hint. None: no contracts here.
     async fn contracts_of(&self, _address: &str) -> Result<Option<Vec<Id>>> { Ok(None) }
-    /// What an unsigned call would change if these sign it: (who, asset,
-    /// units, below zero if it gives). The node's word, never a fact.
-    async fn try_call(&self, _unsigned: &[u8], _signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
+    /// What an unsigned call would do if these sign it. The node's word,
+    /// never a fact.
+    async fn try_call(&self, _unsigned: &[u8], _signers: &[String]) -> Result<Tried> {
         Err(WalletError::NotAllowed("this node cannot try out contracts".into()))
     }
     /// The validators of the newest certified block.
     async fn validators_now(&self, _trust: &mut String) -> Result<Option<bhram_ledger::ValidatorSet>> { Ok(None) }
+}
+
+/// See [`Chain::try_call`].
+#[derive(Debug, Clone, Default)]
+pub struct Tried {
+    /// The least fee it would need now.
+    pub fee: u64,
+    /// Who, asset, units; below zero if it gives.
+    pub changes: Vec<(String, Id, i128)>,
 }
 
 /// A payment has exactly four states; two more exist for offline notes

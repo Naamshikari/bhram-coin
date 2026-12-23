@@ -582,7 +582,12 @@ impl<'a> Eval<'a> {
         match (op, v.as_slice()) {
             (Op::Pay, [Value::Coin { asset, amount }, Value::Key(to)]) => {
                 if *amount > 0 {
-                    self.pay(*asset, *amount, *to, None)?;
+                    self.pay(*asset, *amount, *to, None, None)?;
+                }
+            }
+            (Op::PayInto, [Value::Coin { asset, amount }, Value::Key(to), Value::Hash(into)]) => {
+                if *amount > 0 {
+                    self.pay(*asset, *amount, *to, None, Some(*into))?;
                 }
             }
             (
@@ -605,7 +610,7 @@ impl<'a> Eval<'a> {
                 {
                     return Err(Trap::TagUsed);
                 }
-                self.pay(*asset, *n, *to, Some(tag.clone()))?;
+                self.pay(*asset, *n, *to, Some(tag.clone()), None)?;
             }
             (Op::Burn, [Value::Coin { asset, amount }]) => {
                 let b = self.out.burned.get_mut(usize::from(*asset)).ok_or(bad)?;
@@ -640,7 +645,14 @@ impl<'a> Eval<'a> {
             .ok_or(Trap::Internal("supply"))?;
         u64::try_from(now).map_err(|_| Trap::Internal("supply"))
     }
-    fn pay(&mut self, asset: u8, amount: u64, to: [u8; 32], tag: Option<Vec<u8>>) -> Res<()> {
+    fn pay(
+        &mut self,
+        asset: u8,
+        amount: u64,
+        to: [u8; 32],
+        tag: Option<Vec<u8>>,
+        into: Option<[u8; 32]>,
+    ) -> Res<()> {
         if self.out.payments.len() == bhram_vm::MAX_PAYMENTS {
             return Err(Trap::TooManyPayments);
         }
@@ -649,6 +661,7 @@ impl<'a> Eval<'a> {
             amount,
             to,
             tag,
+            into,
         });
         Ok(())
     }

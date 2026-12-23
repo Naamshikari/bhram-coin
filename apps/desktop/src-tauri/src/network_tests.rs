@@ -260,7 +260,8 @@ fn every_part_works() {
     act(&mut a, "making points", run(ProgramAct::Call { program: shop.id.clone(), name: "issue".into(), values: vec!["12.5".into(), me.clone()], budget: String::new(), slip_bps: 0 }));
     let v = until(&mut [&mut a], "points", |v| v[0].assets.len() == 1);
     let points = v[0].assets[0].clone();
-    assert_eq!((points.symbol.as_str(), points.amount.as_str()), ("Points", "12.50"));
+    assert!(points.symbol.starts_with("Points #"), "{}", points.symbol);
+    assert_eq!(points.amount, "12.50");
     act(&mut a, "sending points", run(ProgramAct::SendAsset { asset: points.id.clone(), amount: "2.5".into(), to: cold }));
     until(&mut [&mut a], "fewer points", |v| v[0].assets.first().is_some_and(|x| x.amount == "10.00"));
     a.close();

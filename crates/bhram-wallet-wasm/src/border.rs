@@ -448,7 +448,7 @@ impl JsWallet {
     /// Hash for a hashlock from its secret (hex).
     pub fn secret_hash(&self, preimage: &str) -> Result<String, JsValue> {
         let b = Zeroizing::new(from_hex(preimage, 1024).map_err(|_| fail(WalletError::BadRequest("the secret is not hex")))?);
-        Ok(secret_hash(&b).to_string())
+        Ok(secret_hash(&b).map_err(fail)?.to_string())
     }
     /// For people: the number made from the first block. Show it.
     #[wasm_bindgen(getter)]

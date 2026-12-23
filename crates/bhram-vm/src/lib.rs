@@ -42,6 +42,8 @@ pub const MAX_REGS: usize = 1024;
 pub const MAX_INSTRS: usize = 8192;
 pub const MAX_BLOCK_DEPTH: usize = 12;
 pub const MAX_CALL_DEPTH: usize = 12;
+/// Longest `Bytes<n>`.
+pub const MAX_BYTES: u16 = 1024;
 pub const MAX_LOOP: u32 = 1024;
 pub const MAX_ASSETS: usize = 8;
 pub const MAX_MAPS: usize = 8;

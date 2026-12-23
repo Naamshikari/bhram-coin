@@ -921,7 +921,6 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::Recover { from } => (Kind::Recovery, 0, from.clone()),
         Action::CancelRecovery {} => (Kind::RecoveryStopped, 0, String::new()),
         Action::Collect { from } => (Kind::Collected, p.input_total.saturating_sub(p.fee), from.clone()),
-        Action::SafeToSafe { to, amount, .. } => (Kind::Sent, *amount, bhram_core::contract_text(&to.0).unwrap_or_default()),
         Action::ProgramPublish { .. } => (Kind::Published, 0, String::new()),
         Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } =>
             (Kind::Contract, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),

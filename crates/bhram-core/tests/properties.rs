@@ -68,7 +68,7 @@ fn unlock() -> impl Strategy<Value = Unlock> {
         Just(Unlock::Key),
         Just(Unlock::Refund),
         Just(Unlock::Draw),
-        prop::collection::vec(any::<u8>(), 1..=64).prop_map(|preimage| Unlock::Claim { preimage }),
+        prop::collection::vec(any::<u8>(), 32).prop_map(|preimage| Unlock::Claim { preimage }),
     ]
 }
 fn hash32() -> impl Strategy<Value = Hash32> {

@@ -764,6 +764,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-slip",
  "bhram-verify2",
  "blake3",
  "chacha20poly1305 0.11.0",
@@ -917,6 +918,7 @@ dependencies = [
  "bhram-programs",
  "bhram-random",
  "bhram-script",
+ "bhram-slip",
  "bhram-vm",
  "bip39",
  "chacha20poly1305 0.11.0",

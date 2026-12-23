@@ -654,6 +654,7 @@ export type Act =
   | { do: "safefeed"; vault: string }
   | { do: "heir"; vault: string; heir: string }
   | { do: "heirmove"; vault: string; step: HeirMove }
+  | Coming["Act"]
   | { do: "arm"; to: string; amount: string; lastsMs: number }
   /** The shop gives all of it back. */
   | { do: "armedrelease"; id: string }

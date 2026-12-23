@@ -75,11 +75,11 @@ pub fn preview(ledger: &Ledger, tx: &Tx, signers: &[OwnerCommit], now_ms: u64) -
     let store = ledger
         .module_store(ModuleId::Programs)
         .ok_or(Error::UnknownRecord)?;
-    let price = price(store, &run)?;
+    let mut price = price(store, &run)?;
     if price.units > MAX_UNITS_PER_TX {
         return no("this needs more work than one transaction may ask for");
     }
-    let all = ledger.try_module(
+    let (all, made) = ledger.try_module(
         ModuleId::Programs,
         signers.to_vec(),
         &spent,
@@ -89,9 +89,10 @@ pub fn preview(ledger: &Ledger, tx: &Tx, signers: &[OwnerCommit], now_ms: u64) -
             let mut r = Runner::new(cx, tx, &run)?;
             r.steps(&run)?;
             r.count()?;
-            Ok(r.net)
+            Ok((r.net, r.made))
         },
     )?;
+    price.fee = price.fee.saturating_add(notes_fee(made, run.notes.len()));
     let changes = all
         .into_iter()
         .filter(|(_, n)| *n != 0)

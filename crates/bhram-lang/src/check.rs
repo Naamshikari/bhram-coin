@@ -6,8 +6,9 @@
 
 use crate::ast::{self, Bin, Claim, ExprKind as A, TyArg};
 use crate::error::{closest, Error, Pos, Result};
+use crate::lex::{lex, Kind};
 use crate::hir::{Base, Expr, ExprKind, Func, Program, Step, Stmt, StmtKind, Var};
-use crate::parse::NATIVE;
+use crate::parse::{KEYWORDS, NATIVE};
 use bhram_vm::*;
 use std::collections::BTreeMap;
 
@@ -250,6 +251,58 @@ fn count(e: &ast::Expr) -> Result<u64> {
     }
 }
 
+/// Words of a condition nobody is promised; the end may be cut.
+fn short(text: &str) -> String {
+    if text.len() <= MAX_TEXT_BYTES {
+        return text.into();
+    }
+    let cut: String = text.chars().take(MAX_TEXT_BYTES - 3).collect();
+    cut + "..."
+}
+/// A promise as it is shown: whole, and with the value in the place of
+/// each constant, whose name would say nothing.
+fn spelled(w: &World, c: &Claim) -> Result<String> {
+    let mut t = lex(&c.text)?;
+    t.pop();
+    let mut after_point = false;
+    for x in &mut t {
+        let own = x.kind == Kind::Name && !after_point;
+        after_point = x.text == ".";
+        if let Some(c) = w.consts.iter().find(|c| own && c.name == x.text) {
+            x.text = &c.text;
+        }
+    }
+    Ok(crate::format::join(&t))
+}
+/// The line of a promise in the package. `of`: an action, or `always`.
+fn claim(w: &World, of: &str, c: &Claim) -> Result<String> {
+    let s = format!("{of}: {}", spelled(w, c)?);
+    if s.len() > MAX_TEXT_BYTES {
+        return Err(Error::new(c.expr.pos, "this promise is too long to be shown whole")
+            .help("make two promises of it"));
+    }
+    Ok(s)
+}
+
+/// No name twice, and none that has a meaning already.
+fn unique<'a>(names: impl Iterator<Item = (&'a str, Pos)>) -> Result<()> {
+    let mut seen: BTreeMap<&str, Pos> = BTreeMap::new();
+    for (n, pos) in names {
+        if BUILTINS.contains(&n) || KEYWORDS.contains(&n) || n.eq_ignore_ascii_case(NATIVE) {
+            return Err(
+                Error::new(pos, format!("`{n}` already has a meaning")).help("choose another name")
+            );
+        }
+        if let Some(first) = seen.insert(n, pos) {
+            return Err(Error::new(
+                pos,
+                format!("`{n}` already exists, see line {}", first.line),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Check a parsed file. `library` functions come first.
 pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, Program)> {
     let Some(c) = &file.contract else {
@@ -270,7 +323,6 @@ pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, P
         funcs: BTreeMap::new(),
     };
     // Every top-level name once.
-    let mut seen: BTreeMap<&str, Pos> = BTreeMap::new();
     let all = c
         .params
         .iter()
@@ -293,19 +345,7 @@ pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, P
                 .chain(&c.funcs)
                 .map(|f| (f.name.as_str(), f.pos)),
         );
-    for (n, pos) in all {
-        if BUILTINS.contains(&n) || n == NATIVE {
-            return Err(
-                Error::new(pos, format!("`{n}` already has a meaning")).help("choose another name")
-            );
-        }
-        if let Some(first) = seen.insert(n, pos) {
-            return Err(Error::new(
-                pos,
-                format!("`{n}` already exists, see line {}", first.line),
-            ));
-        }
-    }
+    unique(all)?;
 
     if c.native {
         w.assets.push(Asset::Native);
@@ -351,8 +391,11 @@ pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, P
         });
     }
     for (name, pos, fields) in &c.structs {
-        if fields.len() > MAX_FIELDS {
-            return Err(Error::new(*pos, format!("more than {MAX_FIELDS} fields")));
+        if fields.is_empty() || fields.len() > MAX_FIELDS {
+            return Err(Error::new(
+                *pos,
+                format!("a struct has 1 to {MAX_FIELDS} fields"),
+            ));
         }
         // Resolved one by one: a struct can only use those above it.
         let fields = w.fields(fields, false)?;
@@ -473,19 +516,23 @@ pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, P
             .help("create(...) { keep; } says how a new one starts"));
     };
     for i in &c.invariants {
-        p.claims.push(format!("always: {}", i.text));
+        p.claims.push(claim(&w, "always", i)?);
     }
     p.create = action(&w, create, &c.invariants, true)?;
     for e in &create.ensures {
-        p.claims.push(format!("create: {}", e.text));
+        p.claims.push(claim(&w, "create", e)?);
     }
     for a in &c.actions {
+        if a.name == "always" {
+            return Err(Error::new(a.pos, "`always` is the word for invariants")
+                .help("choose another name"));
+        }
         if p.actions.iter().any(|b| b.name == a.name) {
             return Err(Error::new(a.pos, format!("a second action `{}`", a.name)));
         }
         p.actions.push(action(&w, a, &c.invariants, false)?);
         for e in &a.ensures {
-            p.claims.push(format!("{}: {}", a.name, e.text));
+            p.claims.push(claim(&w, &a.name, e)?);
         }
     }
     if p.actions.is_empty() {
@@ -493,9 +540,6 @@ pub(crate) fn check(file: &ast::File, library: &[ast::Func]) -> Result<(World, P
             c.pos,
             "the contract has no action, so nothing could ever leave it",
         ));
-    }
-    for s in &mut p.claims {
-        s.truncate(MAX_TEXT_BYTES);
     }
     p.enums = w.enums.clone();
     p.structs = w.structs.clone();
@@ -609,63 +653,19 @@ fn action(w: &World, a: &ast::Action, invariants: &[Claim], creating: bool) -> R
             format!("more than {MAX_PARAMS} parameters"),
         ));
     }
-    let mut body = Vec::new();
-    for (p, q) in params.iter().zip(&a.params) {
-        if matches!(p.ty, Type::Right(_) | Type::Owed(_)) {
-            return Err(Error::new(q.pos, "an action takes data and coins only"));
-        }
-        // In `create`, a parameter named like a field fills it.
-        let field = c.names.iter().find(|n| n.name == p.name).cloned();
-        match field {
-            Some(f) if creating => {
-                let want = c.ty_of(f.var);
-                if want != p.ty {
-                    return Err(Error::new(
-                        q.pos,
-                        format!(
-                            "`{}` has the name of a field but not its type {}",
-                            p.name,
-                            w.show(&want)
-                        ),
-                    ));
-                }
-                let var = c.fresh(p.ty.clone(), !p.ty.linear());
-                body.push(Stmt {
-                    pos: q.pos,
-                    kind: StmtKind::Set(
-                        f.var,
-                        Expr {
-                            pos: q.pos,
-                            ty: p.ty.clone(),
-                            kind: ExprKind::Var(var),
-                        },
-                    ),
-                });
-                c.set_live(f.var, true);
-            }
-            _ => c.define(&p.name, p.ty.clone(), q.pos, Place::Param, false)?,
-        }
-    }
+    let at: Vec<Pos> = a.params.iter().map(|p| p.pos).collect();
+    let mut body = c.parameters(&params, &at)?;
     c.mode = Mode::Look;
     for n in &a.needs {
         let e = c.typed(&n.expr, &Type::Bool)?;
         body.push(Stmt {
             pos: n.expr.pos,
-            kind: StmtKind::Check(e, n.text.clone()),
+            kind: StmtKind::Check(e, short(&spelled(w, n)?)),
         });
     }
     // Promises before the body, so that `old` values are known.
-    c.at_start = c.live.clone();
-    c.olds = Some(Vec::new());
-    c.mode = Mode::Promise;
-    let mut promise = |v: &[Claim]| -> Result<Vec<(Expr, String)>> {
-        v.iter()
-            .map(|n| Ok((c.typed(&n.expr, &Type::Bool)?, n.text.clone())))
-            .collect()
-    };
-    let ensures = promise(&a.ensures)?;
-    let invariants = promise(invariants)?;
-    for (var, e) in c.olds.take().unwrap_or_default() {
+    let (ensures, invariants, olds) = c.promises(&a.ensures, invariants)?;
+    for (var, e) in olds {
         body.push(Stmt {
             pos: e.pos,
             kind: StmtKind::Set(var, e),
@@ -810,6 +810,84 @@ impl<'w> Checker<'w> {
         });
         Ok(())
     }
+    /// The parameters of an action. In `create`, one named like a field
+    /// fills it; the statements that do so are returned.
+    fn parameters(&mut self, params: &[Field], at: &[Pos]) -> Result<Vec<Stmt>> {
+        let mut fill = Vec::new();
+        for (p, pos) in params.iter().zip(at) {
+            let pos = *pos;
+            if matches!(p.ty, Type::Right(_) | Type::Owed(_)) {
+                return Err(Error::new(pos, "an action takes data and coins only"));
+            }
+            let field = self.names.iter().find(|n| n.name == p.name).cloned();
+            let Some(f) = field.filter(|_| self.creating) else {
+                self.define(&p.name, p.ty.clone(), pos, Place::Param, false)?;
+                continue;
+            };
+            let want = self.ty_of(f.var);
+            if want != p.ty {
+                return Err(Error::new(
+                    pos,
+                    format!(
+                        "`{}` has the name of a field but not its type {}",
+                        p.name,
+                        self.show(&want)
+                    ),
+                ));
+            }
+            let var = self.fresh(p.ty.clone(), !p.ty.linear());
+            let e = Expr {
+                pos,
+                ty: p.ty.clone(),
+                kind: ExprKind::Var(var),
+            };
+            fill.push(Stmt {
+                pos,
+                kind: StmtKind::Set(f.var, e),
+            });
+            self.set_live(f.var, true);
+        }
+        Ok(fill)
+    }
+    /// `ensures`, `invariant`, and the values at the start they ask for.
+    #[allow(clippy::type_complexity)]
+    fn promises(
+        &mut self,
+        ensures: &[Claim],
+        invariants: &[Claim],
+    ) -> Result<(
+        Vec<(Expr, String)>,
+        Vec<(Expr, String)>,
+        Vec<(Var, Expr)>,
+    )> {
+        self.at_start = self.live.clone();
+        self.olds = Some(Vec::new());
+        self.mode = Mode::Promise;
+        let mut all = |v: &[Claim]| -> Result<Vec<(Expr, String)>> {
+            v.iter()
+                .map(|n| Ok((self.typed(&n.expr, &Type::Bool)?, spelled(self.w, n)?)))
+                .collect()
+        };
+        let ensures = all(ensures)?;
+        let mut lasting = Vec::new();
+        for n in invariants {
+            let before = std::mem::take(&mut self.effects);
+            let one = (self.typed(&n.expr, &Type::Bool)?, spelled(self.w, n)?);
+            // True when it is checked and false a moment later: that is
+            // no property of the contract, and could lock it.
+            if self.effects & (effect::TIME | effect::SIGNERS | effect::PAY) != 0 {
+                return Err(Error::new(
+                    n.expr.pos,
+                    "an invariant is about what the contract keeps, not about one call",
+                )
+                .help("time, signatures and payments belong in `needs` and `ensures`"));
+            }
+            self.effects |= before;
+            lasting.push(one);
+        }
+        let olds = self.olds.take().unwrap_or_default();
+        Ok((ensures, lasting, olds))
+    }
     fn unknown(&self, name: &str, pos: Pos) -> Error {
         let known = self
             .names
@@ -928,7 +1006,7 @@ impl<'w> Checker<'w> {
                 let e = self.typed(&c.expr, &Type::Bool)?;
                 push(StmtKind::Check(
                     e,
-                    words.clone().unwrap_or_else(|| c.text.clone()),
+                    words.clone().unwrap_or_else(|| short(&c.text)),
                 ));
             }
             ast::StmtKind::Stop(m) => {
@@ -1275,7 +1353,13 @@ impl<'w> Checker<'w> {
                 let c = self.coin(c)?;
                 done(Op::Pay, vec![c, self.typed(k, &Type::Key)?])
             }
-            ("pay", _) => Err(wrong(2).help("pay(coin, key)")),
+            ("pay", [c, k, h]) => {
+                self.effects |= effect::PAY;
+                let c = self.coin(c)?;
+                let k = self.typed(k, &Type::Key)?;
+                done(Op::PayInto, vec![c, k, self.typed(h, &Type::Hash)?])
+            }
+            ("pay", _) => Err(wrong(2).help("pay(coin, key), or pay(coin, key, contract)")),
             ("burn", [c]) => {
                 self.effects |= effect::PAY;
                 done(Op::Burn, vec![self.coin(c)?])
@@ -2237,4 +2321,91 @@ pub(crate) fn test(w: &World, p: &Program, t: &ast::Test) -> Result<Test> {
         vars: c.vars,
         steps,
     })
+}
+
+// ---- reading a package back, see `promises` ----
+
+/// The names of a package, as a contract's own.
+pub(crate) fn world(p: &Package) -> Result<World> {
+    let none = Pos::default();
+    let own = |a: &&Asset| **a != Asset::Native;
+    let names = p
+        .assets
+        .iter()
+        .filter(own)
+        .map(asset_name)
+        .chain(p.enums.iter().map(|e| e.name.as_str()))
+        .chain(p.structs.iter().map(|e| e.name.as_str()))
+        .chain(
+            [&p.terms, &p.state, &p.holds]
+                .into_iter()
+                .flatten()
+                .map(|f| f.name.as_str()),
+        )
+        .chain(p.maps.iter().map(|m| m.name.as_str()))
+        .chain(p.funcs.iter().map(|f| f.name.as_str()));
+    unique(names.map(|n| (n, none)))?;
+    let known = |(index, f): (usize, &bhram_vm::Func)| {
+        let k = Known {
+            index,
+            params: f.params.clone(),
+            results: f.results.clone(),
+            effects: f.effects,
+        };
+        (f.name.clone(), k)
+    };
+    Ok(World {
+        assets: p.assets.clone(),
+        enums: p.enums.clone(),
+        structs: p.structs.clone(),
+        terms: p.terms.clone(),
+        state: p.state.clone(),
+        maps: p.maps.clone(),
+        holds: p.holds.clone(),
+        consts: Vec::new(),
+        funcs: p.funcs.iter().enumerate().map(known).collect(),
+    })
+}
+/// What the code of an action must contain for its promises to hold.
+pub(crate) struct Skeleton {
+    pub vars: Vec<Type>,
+    pub fill: Vec<Stmt>,
+    pub olds: Vec<(Var, Expr)>,
+    pub ensures: Vec<(Expr, String)>,
+    pub invariants: Vec<(Expr, String)>,
+}
+pub(crate) fn skeleton(
+    w: &World,
+    params: &[Field],
+    creating: bool,
+    ensures: &[Claim],
+    invariants: &[Claim],
+) -> Result<Skeleton> {
+    let mut c = checker(w);
+    (c.action, c.creating) = (true, creating);
+    c.fixed(!creating)?;
+    let fill = c.parameters(params, &vec![Pos::default(); params.len()])?;
+    let (ensures, invariants, olds) = c.promises(ensures, invariants)?;
+    Ok(Skeleton {
+        vars: c.vars,
+        fill,
+        olds,
+        ensures,
+        invariants,
+    })
+}
+/// One condition at the start of an action.
+pub(crate) fn condition(
+    w: &World,
+    params: &[Field],
+    creating: bool,
+    e: &ast::Expr,
+) -> Result<(Vec<Type>, Expr)> {
+    let mut c = checker(w);
+    (c.action, c.creating) = (true, creating);
+    c.fixed(!creating)?;
+    c.parameters(params, &vec![Pos::default(); params.len()])?;
+    c.mode = Mode::Look;
+    let e = c.typed(e, &Type::Bool)?;
+    Ok((c.vars, e))
 }

@@ -46,6 +46,8 @@ pub struct Const {
     pub pos: Pos,
     pub ty: Ty,
     pub value: Expr,
+    /// The value as written.
+    pub text: String,
 }
 /// Name and type; also for fields.
 #[derive(Debug, Clone)]

@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 const DAY: u64 = 86_400_000;
 
+/// No contract: the coins go to the person.
+const NONE: Value = Value::Hash([0; 32]);
+
 fn people() -> (Arc<KeyPair>, Arc<KeyPair>, Arc<KeyPair>) {
     (key(3, 0), key(3, 1), key(3, 2))
 }
@@ -111,6 +114,32 @@ fn a_guarantee_stops_a_lying_program() {
     w.c.ledger.check_tx(&tx).unwrap();
     w.wait(60_000);
     w.refused_tx(&tx, "Expired");
+}
+
+/// Attack L1: notes that stay are paid for, whoever makes them.
+#[test]
+fn many_notes_cost_more_and_the_preview_says_so() {
+    let mut w = World::new(600_000);
+    let (ana, ben, _) = people();
+    w.c.fund(&ana, 1);
+    let to = ben.commit();
+    let send = |n: usize| {
+        let step = Step::Send { asset: NATIVE, units: 1, to };
+        Plan { fee: Some(MIN_FEE_MICRO), ..plan(n as u64, vec![step; n]) }
+    };
+    for (n, extra) in [(4usize, 0u64), (5, 1), (8, 4)] {
+        let mut p = send(n);
+        let shown = |p: &Plan| {
+            let tx = w.run_tx(&[&ana], p.clone());
+            preview(&w.c.ledger, &tx, &[ana.commit()], w.c.ledger.time_ms()).unwrap().price.fee
+        };
+        let least = shown(&p);
+        assert_eq!(least, shown(&send(1)) + (n as u64 - 1) * 30 + extra * 1_050);
+        p.fee = Some(least - 1);
+        assert!(w.c.ledger.check_tx(&w.run_tx(&[&ana], p.clone())).is_err());
+        p.fee = Some(least);
+        w.c.ledger.check_tx(&w.run_tx(&[&ana], p)).unwrap();
+    }
 }
 
 #[test]
@@ -805,11 +834,11 @@ fn a_pocket_holds_its_limit_against_whoever_has_the_key() {
     let press = |action: &str, by: &KeyPair, args: Vec<Value>| {
         plan(0, vec![call(&p, id, action, &[by], args)])
     };
-    let spend = |n: u64| press("spend", &me, vec![Value::Amount(n), k(&thief)]);
+    let spend = |n: u64| press("spend", &me, vec![Value::Amount(n), k(&thief), NONE]);
     w.run(&[&me], spend(2 * M));
     w.refused(&[&me], spend(M + 1), "pocket");
     // Two calls in one transaction are added up like any others.
-    let pay = || call(&p, id, "spend", &[&me], vec![Value::Amount(M), k(&thief)]);
+    let pay = || call(&p, id, "spend", &[&me], vec![Value::Amount(M), k(&thief), NONE]);
     w.refused(&[&me], plan(0, vec![pay(), pay()]), "pocket");
     w.run(&[&me], press("set_limit", &me, vec![Value::Amount(9 * M)]));
     w.refused(&[&me], spend(2 * M), "pocket");
@@ -846,33 +875,138 @@ fn a_fresh_network_has_the_contracts_of_every_wallet() {
     w.refused_tx(&again, "already published");
 }
 
-/// Two calls in one transaction, as wallets pay from safe to safe: out of
-/// one pocket into the purse, out of the purse into the other. The limit
-/// counts as for any payment.
-#[test]
-fn from_safe_to_safe_in_one_step() {
-    let mut w = World::new(DAY);
+/// Two safes on one network: the payer's with a limit of 3, the shop's.
+fn two_safes(w: &mut World) -> (Compiled, Hash32, Hash32) {
     let (me, cold, shop) = people();
-    for p in [&me, &shop] { w.c.fund(p, 2); }
+    for p in [&me, &shop, &key(3, 4)] {
+        w.c.fund(p, 2);
+    }
+    w.c.fund(&cold, 1);
     let p = w.publish(&me, &example("pocket"));
-    let safe = |w: &mut World, by: &KeyPair| {
+    let mut safe = |by: &KeyPair| {
         let args = vec![k(by), k(&cold), k(by), Value::Amount(3 * M), coin(9 * M)];
-        instance_id(&w.run(&[by], plan(10 * M, vec![create(&p, vec![], &[by], args)])), 0)
+        w.start(&[by], 10 * M, create(&p, vec![], &[by], args))
     };
-    let (mine, theirs) = (safe(&mut w, &me), safe(&mut w, &shop));
-    let pay = |out: u64, into: u64| plan(0, vec![
-        call(&p, mine, "spend", &[&me], vec![Value::Amount(out), k(&me)]),
-        call(&p, theirs, "deposit", &[], vec![coin(into)]),
-    ]);
-    let had = w.c.balance(&me);
-    w.run(&[&me], pay(2 * M, 2 * M));
-    let holds = |w: &World, i| contract(w.store(), &i).unwrap().holds[0];
+    let (mine, theirs) = (safe(&me), safe(&shop));
+    (p, mine, theirs)
+}
+fn holds(w: &World, i: Hash32) -> u64 {
+    contract(w.store(), &i).unwrap().holds[0]
+}
+
+#[test]
+fn from_safe_to_safe_within_the_limit() {
+    let mut w = World::new(DAY);
+    let (p, mine, theirs) = two_safes(&mut w);
+    let (me, _, shop) = people();
+    let pay = |n: u64, to: &KeyPair, into: Hash32| {
+        let args = vec![Value::Amount(n), k(to), Value::Hash(into.0)];
+        plan(0, vec![call(&p, mine, "spend", &[&me], args)])
+    };
+    let had = (w.c.balance(&me), w.c.balance(&shop));
+    w.run(&[&me], pay(2 * M, &shop, theirs));
     assert_eq!((holds(&w, mine), holds(&w, theirs)), (7 * M, 11 * M));
-    assert!(had - w.c.balance(&me) < 10_000, "only the fee");
-    w.refused(&[&me], pay(M + 1, M + 1), "pocket");
-    w.refused(&[&shop], pay(M, M), "NotOwner");
-    // If the second half fails, the first never happened.
-    w.run(&[&shop], plan(0, vec![call(&p, theirs, "rescue", &[&shop], vec![])]));
-    w.refused(&[&me], pay(M, M), "");
+    assert!(had.0 - w.c.balance(&me) < 10_000, "only the fee");
+    assert_eq!(w.c.balance(&shop), had.1, "nothing lies outside");
+    w.refused(&[&me], pay(M + 1, &shop, theirs), "pocket");
+    // Into itself: it only counts against the limit.
+    w.run(&[&me], pay(M, &me, mine));
     assert_eq!(holds(&w, mine), 7 * M);
+    w.refused(&[&me], pay(1, &me, mine), "pocket");
+}
+
+/// The payer's request names the shop and its safe. A stranger finishes it.
+#[test]
+fn whoever_finishes_a_request_it_goes_into_the_safe_it_names() {
+    let mut w = World::new(DAY);
+    let (p, mine, theirs) = two_safes(&mut w);
+    let ((me, _, shop), stranger) = (people(), key(3, 4));
+    let args = vec![Value::Amount(6 * M), k(&shop), Value::Hash(theirs.0)];
+    w.run(&[&me], plan(0, vec![call(&p, mine, "ask", &[&me], args.clone())]));
+    let finish = || plan(0, vec![call(&p, mine, "finish", &[], vec![])]);
+    w.refused(&[&stranger], finish(), "after(ready)");
+    w.refused(&[&stranger], plan(0, vec![call(&p, mine, "ask", &[&stranger], args)]), "signed(owner)");
+    w.wait(DAY);
+    let had = [&me, &shop, &stranger].map(|x| w.c.balance(x));
+    // Not even with a second step that would take what came out.
+    let more = call(&p, theirs, "deposit", &[], vec![coin(6 * M)]);
+    let greedy = plan(0, vec![call(&p, mine, "finish", &[], vec![]), more]);
+    w.refused(&[&stranger], greedy, "purse");
+    w.run(&[&stranger], finish());
+    assert_eq!((holds(&w, mine), holds(&w, theirs)), (3 * M, 15 * M));
+    assert_eq!([&me, &shop].map(|x| w.c.balance(x)), [had[0], had[1]]);
+    assert!(had[2] - w.c.balance(&stranger) < 10_000, "he paid the fee");
+    w.refused(&[&stranger], finish(), "Stage.Owner");
+}
+
+/// The safe is gone, or takes nothing because its keys disagree: the shop
+/// gets the coins at its address, and the payer's safe goes on.
+#[test]
+fn a_safe_that_takes_nothing_leaves_the_coins_to_its_owner() {
+    for gone in [true, false] {
+        let mut w = World::new(DAY);
+        let (p, mine, theirs) = two_safes(&mut w);
+        let ((me, cold, shop), stranger) = (people(), key(3, 4));
+        let args = vec![Value::Amount(6 * M), k(&shop), Value::Hash(theirs.0)];
+        w.run(&[&me], plan(0, vec![call(&p, mine, "ask", &[&me], args)]));
+        let (by, what) = if gone { (&shop, "rescue") } else { (&cold, "refuse") };
+        w.run(&[by], plan(0, vec![call(&p, theirs, what, &[by], vec![])]));
+        assert_eq!(contract(w.store(), &theirs).is_none(), gone);
+        w.wait(DAY);
+        let had = [&me, &shop].map(|x| w.c.balance(x));
+        w.run(&[&stranger], plan(0, vec![call(&p, mine, "finish", &[], vec![])]));
+        assert_eq!([&me, &shop].map(|x| w.c.balance(x)), [had[0], had[1] + 6 * M]);
+        assert_eq!(holds(&w, mine), 3 * M);
+        if !gone {
+            assert_eq!(holds(&w, theirs), 9 * M);
+        }
+        // It is the shop's own money: it can spend it.
+        w.run(&[&shop], plan(w.c.balance(&shop) - 10_000, vec![]));
+        let args = vec![Value::Amount(M), k(&shop), Value::Hash(theirs.0)];
+        w.run(&[&me], plan(0, vec![call(&p, mine, "spend", &[&me], args)]));
+        assert_eq!(holds(&w, mine), 2 * M);
+    }
+}
+
+/// Contracts made to disturb the payer: none can stop the payment, take
+/// more than the coins, or lead them on.
+#[test]
+fn no_receiver_can_hold_up_the_payer() {
+    let odd = |fields: &str, params: &str, needs: &str, body: &str| {
+        format!(
+            "language 1;\ncontract Odd {{\n  terms {{ owner: Key }}\n  state {{ times: Int }}\n  {fields}\n  \
+             holds {{ money: Coin<BHRAM> }}\n  create(owner: Key, money: Coin<BHRAM>) {{ times = 0; keep; }}\n  \
+             action deposit({params}) {needs} {{ {body} keep; }}\n  \
+             action end() needs signed(owner) {{ pay(money, owner); close; }}\n}}\n"
+        )
+    };
+    let one = "more: Coin<BHRAM>";
+    let put = "put(money, more);";
+    let cases = [
+        // Takes it.
+        (true, odd("", one, "", "times += 1; put(money, more);")),
+        // Is full.
+        (false, odd("", one, "needs value(money) + value(more) <= 1.0 BHRAM", put)),
+        (false, odd("", one, "needs signed(owner)", put)),
+        // Wants more than the coins, or something else.
+        (false, odd("", "more: Coin<BHRAM>, n: Int", "", "times = n; put(money, more);")),
+        // Would send them on, or write entries somebody has to pay for.
+        (false, odd("", one, "", "pay(more, owner);")),
+        (false, odd("map seen: Int => Int;", one, "", "times += 1; seen[times] = 1; put(money, more);")),
+        // Costs more than the payer's program was charged for.
+        (false, odd("", one, "", "for i in 0..1000 { for j in 0..100 { times += 1; } } put(money, more);")),
+    ];
+    for (i, (takes, source)) in cases.iter().enumerate() {
+        let mut w = World::new(DAY);
+        let (p, mine, _) = two_safes(&mut w);
+        let (me, _, shop) = people();
+        let q = w.publish(&shop, source);
+        let at = w.start(&[&shop], 2 * M, create(&q, vec![], &[], vec![k(&shop), coin(M)]));
+        let had = w.c.balance(&shop);
+        let args = vec![Value::Amount(2 * M), k(&shop), Value::Hash(at.0)];
+        w.run(&[&me], plan(0, vec![call(&p, mine, "spend", &[&me], args)]));
+        assert_eq!(holds(&w, mine), 7 * M, "case {i}");
+        let got = (holds(&w, at), w.c.balance(&shop) - had);
+        assert_eq!(got, if *takes { (3 * M, 0) } else { (M, 2 * M) }, "case {i}");
+    }
 }

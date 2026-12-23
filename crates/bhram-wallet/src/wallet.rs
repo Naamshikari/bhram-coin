@@ -34,10 +34,6 @@ const MAX_PROOFS: usize = 500;
 /// Notes a first block hands out, at most; they are nobody's reward.
 const MAX_FIRST_NOTES: u32 = 256;
 const LIFE_MS: u64 = 60 * 60_000;
-/// The same for one that several people sign: collecting signatures takes
-/// their time. An hour less than the network allows, for wallets that are
-/// not up to date.
-const SIGNING_MS: u64 = bhram_core::params::MAX_TX_LIFE_MS - LIFE_MS;
 /// Marks payments out of a shared note, which have no draft.
 const SHARED: &str = "shared-";
 /// Without a fresh answer from a node we still sign if our view of the
@@ -105,6 +101,7 @@ mod island_side;
 #[path = "wallet_programs.rs"]
 mod program_side;
 pub use program_side::read_package;
+use program_side::Limited;
 #[path = "wallet_joint.rs"]
 mod joint_side;
 pub use joint_side::{JointSigner, JointView};
@@ -889,7 +886,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let pool = || self.open_session()?.pool.as_ref().filter(|_| st.pool.height > 0)
             .ok_or(WalletError::NotAllowed("this network has no private pool, or it was not read yet; refresh first".into()));
         let sum = |n: &[NoteFact]| n.iter().try_fold(0u64, |a, n| a.checked_add(n.value)).ok_or(WalletError::Internal("sum"));
-        let (notes, extra, change, fee) = match &action {
+        let (mut notes, extra, mut change, mut fee) = match &action {
             Action::Faucet { amount } => { income = *amount; (Vec::new(), None, 0, 0) }
             Action::Withdraw { position } => {
                 income = st.positions.iter().find(|p| p.id == *position).map(|p| p.amount).unwrap_or(0);
@@ -995,7 +992,19 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             claims.extend(&o.notes);
             o.fee = fee;
             let slip = if let Action::ProgramCall { slip_bps, .. } = action { slip_bps } else { 0 };
-            net = Some(self.limit(o, &notes, change, base_ms.saturating_add(LIFE_MS), slip).await?);
+            let until = base_ms.saturating_add(LIFE_MS);
+            net = Some(match self.limit(o, &notes, change, until, slip).await? {
+                Limited::Net(n) => n,
+                Limited::NeedsFee(more) => {
+                    let c = coins::choose(free.iter().map(coin).collect(), o.deposit, max, &|_: usize, _: bool| Ok(more))?;
+                    notes = c.inputs.iter().filter_map(|c| st.notes.get(&c.id)).cloned().collect();
+                    (change, fee, o.fee) = (c.change, c.fee, c.fee);
+                    match self.limit(o, &notes, change, until, slip).await? {
+                        Limited::Net(n) => n,
+                        Limited::NeedsFee(_) => return Err(WalletError::NotAllowed("the contract is changing right now; try again".into())),
+                    }
+                }
+            });
         }
         let used = st.reserved();
         if claims.iter().any(|c| used.contains(c)) { return Err(WalletError::NoteUsed); }
@@ -1022,7 +1031,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if matches!(action, Action::OfflineDeposit { .. } | Action::IslandLock { .. }) { self.look_offline().await?; }
         // What comes out of a lock can go straight to somebody else.
         let total = if matches!(action, Action::Release { .. }) { income } else { preview.total };
-        preview.notices = self.policy_says(&Self::meant(&action, asked.as_ref()), total, base_ms)?;
+        preview.notices = self.policy_says(&action, total, base_ms)?;
         self.keep_draft(&preview.draft, Draft { total, asked, action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)
@@ -1102,7 +1111,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
             .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
         let valid_until_ms = if d.private || matches!(d.action, Action::PrivateIn { .. }) { pool::end_ms(d.base_ms) }
-            else { d.base_ms.saturating_add(if joint.is_some() { SIGNING_MS } else { LIFE_MS }) };
+            else { d.base_ms.saturating_add(if joint.is_some() { crate::programs::JOINT_LIFE_MS } else { LIFE_MS }) };
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
@@ -1271,7 +1280,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         // several owners are for.
         self.policy_gate(&Action::Release { note, how: Unlock::Key, to: Some(to.into()) }, n.value, 0)?;
         let s = self.open_session()?;
-        self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(SIGNING_MS))
+        self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(crate::programs::JOINT_LIFE_MS))
     }
     /// Show this before approving.
     pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {

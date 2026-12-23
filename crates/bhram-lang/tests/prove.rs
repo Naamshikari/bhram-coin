@@ -83,6 +83,13 @@ fn sloppy_contracts_are_caught() {
             "cancel",
         ),
         // Paying the wrong person, too much, too little.
+        (
+            "pocket",
+            "pay(take(money, sum), target, into);",
+            "pay(take(money, sum), recovery, into);",
+            "finish",
+        ),
+        ("pocket", "    into = door;\n", "", "ask"),
         ("escrow", "pay(pot, seller);", "pay(pot, buyer);", "release"),
         (
             "safe",

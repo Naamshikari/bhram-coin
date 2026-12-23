@@ -167,7 +167,7 @@ const drafts = new Map<string, Payment>();
 const TITLE: Record<Act["do"], string> = { send: "Send", stake: "Stake", unstake: "Unstake", withdraw: "Take out", bond: "Post a bond", unbond: "Take the bond back", lock: "Lock until a date", claim: "Take coins out of a lock",
   cancel: "Take coins back", hide: "Make coins private", sendhidden: "Send privately", reveal: "Make coins public", deposit: "Add to the offline deposit", undeposit: "Take out of the offline deposit", register: "Allow offline notes on this device",
   note: "Prepare an offline note", settle: "Settle an offline note", safein: "Put coins into the vault", safeout: "Take coins out of the vault", safemove: "Move the vault", safestart: "Start your safe", safefeed: "Send", heir: "Name an heir", heirmove: "Say that you are here",
-  arm: "Lock money for a shop", armedrelease: "Let a customer's money go", armedback: "Take locked money back", budget: "Set a spending limit", stopbudget: "Stop a spending limit", collect: "Bring coins here", stoprecovery: "Stop the recovery of this wallet",
+  duty: "Let this computer answer", arm: "Lock money for a shop", armedrelease: "Let a customer's money go", armedback: "Take locked money back", budget: "Set a spending limit", stopbudget: "Stop a spending limit", collect: "Bring coins here", stoprecovery: "Stop the recovery of this wallet",
   program: "Ask a contract", island: "Island", zone: "Move coins between zones" };
 const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
   const sum = (x: bigint): string => `${Number(x) / 1e6} BHRAM`;
@@ -192,6 +192,7 @@ const act = (a: Act, n: bigint): void => {
     case "claim": view.locks = view.locks.filter((l) => l.id !== a.id); break;
     case "safestart": view.safes.push({ ...vault("quiet", true), amount: String(n), recovery: a.recovery, heir: heir(a.heir ? "" : "none", Date.now()) });
       if (view.pocket) Object.assign(view.pocket, { vault: "5a".repeat(32), address: SAFE, first: "0", rules: { ...view.pocket.rules, limit: String(micro(a.limit)) } }); break;
+    case "duty": if (view.duty?.pieces) view.duty.pieces.silent = []; break;
     case "safefeed": view.safes.forEach((x) => { x.recoveryEmpty = false; }); break;
     case "safeout": case "safemove": case "safein": {
       const x = view.safes.find((y) => y.id === a.vault), step = a.do === "safemove" ? a.step : a.do;
@@ -214,7 +215,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", safestart: "contract", safefeed: "sent", arm: "locked", armedrelease: "contract", armedback: "contract", heir: "contract", heirmove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", duty: "other", safestart: "contract", safefeed: "sent", arm: "locked", armedrelease: "contract", armedback: "contract", heir: "contract", heirmove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !(a.do === "send" ? /^bhrv?1[02-9ac-hj-np-z]{40,}$/ : /^bhr1[02-9ac-hj-np-z]{40,}$/).test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");

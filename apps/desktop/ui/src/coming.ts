@@ -10,6 +10,8 @@ export interface Coming {
   View: { rules: RulesView | null };
   StopView: { /** What may still leave this part today. */ room: Micro };
   DutyView: { pieces: PiecesView | null };
+  /** Let this node answer for a stake, or nobody. It gets no other right. */
+  Act: { do: "duty"; position: string; on: boolean };
   Commands: {
     /** `change` empty: take the vote back. `ready`: this program has these
      * rules and its owner said yes to them. */
@@ -53,18 +55,14 @@ export interface RuleChange {
 
 /** Old records are cut into 96 columns each round; any 32 give them back. */
 export interface PiecesView {
-  /** Columns of each round that this stake keeps, 1 to 32. */
+  /** Columns of each round that the stakes keep, 1 to 32. */
   columns: number;
   /** Pieces that belong here, and those that are here. */
   needed: number;
   held: number;
   bytes: number;
-  /** Paid for it so far. null: not known completely. */
-  earned: Micro | null;
-  /** An old proof to check again in this round. */
-  check: "none" | "waiting" | "done" | "wrong";
-  /** No pay before then, because an answer was wrong. */
-  unpaidUntilMs: number | null;
+  /** Stakes that no node answers for: they earn nothing. */
+  silent: string[];
 }
 
 /** A payment of the new vote: no block, one round, each vote as it came. */

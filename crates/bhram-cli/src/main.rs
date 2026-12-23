@@ -576,7 +576,7 @@ impl App {
         let x = block_on(self.w.confirm(&p.draft))?;
         if x.joint.is_some() {
             let t = self.w.joint_text(x.id)?;
-            return self.show(&t, |t| format!("Nothing was sent. The other wallet has to sign it within a day:\n{t}"));
+            return self.show(&t, |t| format!("Nothing was sent. The other wallet has to sign it within 23 hours:\n{t}"));
         }
         self.follow(x.id, go)
     }
@@ -722,7 +722,7 @@ fn run(a: Args) -> Res<()> {
         return Ok(());
     }
     if let Cmd::SecretHash = a.cmd {
-        println!("{}", secret_hash(&from_hex(read_text("The secret, in hex (not shown):")?.trim(), 1024).map_err(|e| Fail::Other(e.to_string()))?));
+        println!("{}", secret_hash(&from_hex(read_text("The secret, in hex (not shown):")?.trim(), 1024).map_err(|e| Fail::Other(e.to_string()))?)?);
         return Ok(());
     }
     let passwords = a.password_file.as_ref().map(|f| {

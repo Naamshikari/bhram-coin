@@ -6,7 +6,7 @@ pub mod chain;
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 pub use bhram_lang::{compile, Compiled};
-use bhram_ledger::module::{ModuleId, ModuleVersion, Store};
+use bhram_ledger::module::{Module, ModuleId, ModuleVersion, Store};
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_ledger::{Error, Ledger};
 use bhram_programs::*;
@@ -86,9 +86,12 @@ pub fn call(p: &Compiled, at: Hash32, action: &str, lend: &[&KeyPair], args: Vec
 
 impl World {
     pub fn new(epoch_ms: u64) -> Self {
+        Self::with(epoch_ms, Arc::new(Programs))
+    }
+    pub fn with(epoch_ms: u64, m: Arc<dyn Module>) -> Self {
         let mut c = Chain::new(1, epoch_ms);
-        c.genesis.modules = vec![ModuleVersion::of(&Programs)];
-        c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Programs)]).unwrap();
+        c.genesis.modules = vec![ModuleVersion::of(m.as_ref())];
+        c.ledger = Ledger::genesis_with(&c.genesis, vec![m]).unwrap();
         Self { c }
     }
     pub fn store(&self) -> &Store {
@@ -136,27 +139,35 @@ impl World {
         }
         c
     }
-    pub fn run_tx(&self, by: &[&KeyPair], p: Plan) -> Tx {
-        let mut run = Run {
+    pub fn run_tx(&self, by: &[&KeyPair], mut p: Plan) -> Tx {
+        if p.fee.is_none() {
+            // As a wallet does: what a preview says it needs, notes too.
+            let run = self.run_of(by, &p, MIN_FEE_MICRO);
+            let least = price(self.store(), &run).map_or(MIN_FEE_MICRO, |x| x.fee);
+            p.fee = Some(least);
+            let who: Vec<OwnerCommit> = by.iter().map(|k| k.commit()).collect();
+            let tx = self.run_tx(by, p.clone());
+            let seen = preview(&self.c.ledger, &tx, &who, self.c.ledger.time_ms());
+            p.fee = Some(seen.map_or(least, |s| s.price.fee));
+        }
+        let fee = p.fee.unwrap();
+        let run = self.run_of(by, &p, fee);
+        self.tx(RUN, run.to_bytes(), p.deposit, fee, by)
+    }
+    fn run_of(&self, by: &[&KeyPair], p: &Plan, fee: u64) -> Run {
+        let p = p.clone();
+        Run {
             version: RUN_VERSION,
             owner: by[0].commit(),
             deposit: amt(p.deposit),
             notes: p.notes,
             steps: p.steps,
-            guarantees: vec![],
+            guarantees: p.guarantees.unwrap_or_else(|| {
+                let gives = vec![limit(NATIVE, p.deposit + fee)];
+                vec![guarantee(by[0], gives, vec![])]
+            }),
             before_ms: self.c.ledger.time_ms() + p.ahead,
-        };
-        let fee = p
-            .fee
-            .unwrap_or_else(|| price(self.store(), &run).map_or(MIN_FEE_MICRO, |x| x.fee));
-        run.guarantees = p.guarantees.unwrap_or_else(|| {
-            vec![guarantee(
-                by[0],
-                vec![limit(NATIVE, p.deposit + fee)],
-                vec![],
-            )]
-        });
-        self.tx(RUN, run.to_bytes(), p.deposit, fee, by)
+        }
     }
     /// Run and expect it to be accepted. Returns the transaction's hash.
     pub fn run(&mut self, by: &[&KeyPair], p: Plan) -> [u8; 32] {

@@ -49,6 +49,8 @@ pub fn of(op: Op, regs: usize, frame: usize, size: impl Fn(usize) -> u64) -> u64
         Op::Mint | Op::Burn | Op::Retire => 10,
         // A note in the ledger, its hash and its place in the tree.
         Op::Pay => 3_000,
+        // The same, and the work of the contract it may go into.
+        Op::PayInto => 3_000 + crate::fees::DOOR_COST,
         Op::Owe => 30,
         Op::Settle => 3_200,
         Op::MapHas => 1_000,

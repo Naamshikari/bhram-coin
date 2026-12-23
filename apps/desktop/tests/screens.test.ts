@@ -337,7 +337,7 @@ test("the recovery wallet sees the vault, can say no and can fetch", async () =>
     await p.locator(".alarm").getByText(/The owner's key takes 250 BHRAM .* Not the owner\? Say no now./).waitFor();
     await press(p, "Open vault");
     await p.getByText("You hold the recovery key.").waitFor();
-    await sees(p, ["No, this was not the owner", "Fill a new vault"], [RESCUE, "No, keep them in"]);
+    await sees(p, ["No, this was not the owner", "Start your safe"], [RESCUE, "No, keep them in"]);
   });
   await open(`${VAULT}r-quiet`, async (p) => {
     assert.equal(await p.locator(".alarm").isVisible(), false);
@@ -626,18 +626,23 @@ test("a stopped part is seen on Core and explained on Nodes", async () => {
   });
 });
 
-test("the duty shows the pieces that are really here and their pay", async () => {
+test("the duty shows the pieces that are really here and who answers", async () => {
   await open(NEW, async (p) => {
     await go(p, "Staking");
     await p.getByText("Your stake keeps 8.").waitFor();
     assert.equal(await p.locator(".pieces .cell.on").count(), 8);
     assert.equal(await p.locator(".pieces .cell").count(), 96);
     await p.getByText("1,144, 93.0 MB").waitFor();
-    await p.getByText("3.25 BHRAM").waitFor();
     await go(p, "Nodes");
     await p.getByText("1,144 pieces, 93.0 MB").waitFor();
   });
-  await open(`${NEW}&duty=wrong`, async (p) => { await go(p, "Staking"); await p.getByText("so this duty is not paid until").waitFor(); });
+  await open(`${NEW}&duty=off`, async (p) => {
+    await go(p, "Staking");
+    await p.getByText("Nobody answers for one of your stakes, so it earns nothing.").waitFor();
+    await press(p, "Let this computer answer");
+    await p.getByRole("dialog").getByRole("button", { name: "Let it answer" }).click();
+    await p.getByText("Nobody answers for one of your stakes").waitFor({ state: "hidden" });
+  });
   await open("wallet=open", async (p) => { await go(p, "Staking"); assert.equal(await p.getByText("Keeping the records").isVisible(), false); });
 });
 
@@ -707,6 +712,7 @@ test("the first safe: a day's money, a second set of words that is checked, an h
     assert.equal(await d.getByLabel("Your pocket").inputValue(), "50");
     await d.getByRole("button", { name: "Continue" }).click();
     await d.getByRole("button", { name: "Make the words" }).click();
+    await d.locator(".words li").first().waitFor();
     const words = await d.locator(".words li").allTextContents();
     assert.equal(words.length, 24);
     await d.getByText("They are not the words of this wallet.").waitFor();

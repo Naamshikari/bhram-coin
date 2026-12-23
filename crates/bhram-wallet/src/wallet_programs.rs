@@ -125,11 +125,6 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 let f = Facts { names: self.names(&said)?, with: self.others(with)?, ..f()? };
                 programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?
             }
-            Action::SafeToSafe { from, to, amount, finish } => {
-                let (a, b) = (self.contract_at(&mut trust, *from).await?, self.contract_at(&mut trust, *to).await?);
-                if !crate::savings::known(a.0.id) || !crate::savings::known(b.0.id) { return Err(WalletError::NotAllowed("both ends have to be safes".into())); }
-                programs::safe_to_safe(&f()?, (&a.0, *from, &a.1), (&b.0, *to, &b.1), *amount, *finish)?
-            }
             Action::ProgramUpgrade { contract, change } => {
                 self.contract_at(&mut trust, *contract).await?;
                 programs::upgrade(*contract, *change)
@@ -143,9 +138,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Ask the node what the call would do and write that into it as a
-    /// limit. Afterwards nothing worse can happen, whoever lied.
-    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until_ms: u64, slip_bps: u16) -> Result<i128> {
-        if o.run.is_none() { return Ok(0i128.saturating_sub(o.fee.into())); }
+    /// limit. Afterwards nothing worse can happen, whoever lied. A call
+    /// that pays many people needs a larger fee than it was planned with:
+    /// then nothing is written, and that fee comes back instead.
+    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until_ms: u64, slip_bps: u16) -> Result<Limited> {
+        if o.run.is_none() { return Ok(Limited::Net(0i128.saturating_sub(o.fee.into()))); }
         let s = self.open_session()?;
         let me = s.vault.address();
         let raw = self.protocol.unsigned(me, notes, change, o, valid_until_ms)?;
@@ -157,7 +154,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             if !others.contains(&w) { others.push(w); }
         }
         let signers: Vec<String> = std::iter::once(me.to_string()).chain(others.iter().cloned()).collect();
-        let all = self.chain.try_call(&raw, &signers).await?;
+        let tried = self.chain.try_call(&raw, &signers).await?;
+        if tried.fee > o.fee {
+            if tried.fee > o.fee.saturating_add(MOST_FOR_NOTES) { return Err(WalletError::BadNode("a fee no call can need".into())); }
+            return Ok(Limited::NeedsFee(tried.fee));
+        }
+        let all = tried.changes;
         let of = |who: &str| all.iter().filter(|c| c.0 == who).map(|c| (c.1, c.2)).collect::<Vec<(Id, i128)>>();
         let expected = of(me);
         let mut spends: BTreeMap<Hash32, u64> = BTreeMap::new();
@@ -190,7 +192,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             c.changes = shown;
         }
-        Ok(native)
+        Ok(Limited::Net(native))
     }
 
     /// Asset notes: the node says which, a certified state says whether.
@@ -213,6 +215,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok(())
     }
 }
+
+/// See `Wallet::limit`.
+pub(super) enum Limited {
+    /// What the call costs this wallet at worst, below zero, or brings.
+    Net(i128),
+    NeedsFee(u64),
+}
+/// One call makes 64 payments and what is left over for its owner.
+const MOST_FOR_NOTES: u64 = 100_000;
 
 /// Code before it is published: name, promises, parameters, costs.
 pub fn read_package(bytes: Vec<u8>) -> Result<PackageView> { Ok(Code::read(bytes)?.view()) }

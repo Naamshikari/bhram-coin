@@ -203,10 +203,6 @@ pub fn says(a: &Action, f: &Facts<'_>) -> Result<Says> {
             Says::new("Publish a contract's code").text("Name", c.name.as_str()).number("Code", &c.package).text("Its rules", changing(c.can_change))
                 .warn("It becomes public and can never be removed.")
         }
-        Action::SafeToSafe { to, amount, finish, .. } => {
-            let s = Says::new("Send").coins("Amount", *amount).to("To the safe", &bhram_core::contract_text(&to.0).map_err(|_| missing())?).text("From", "your safe");
-            if *finish { s.warn("You asked for this a day ago; its wait is over.") } else { s.warn(FOR_GOOD).warn(COMPARE) }
-        }
         Action::ProgramStart { package, .. } => {
             let c = f.call.ok_or_else(missing)?;
             if *package == savings::pocket_code()?.id { safe_start(c)? } else if *package == savings::code()?.id { vault_start(c)? } else if *package == armed::code()?.id { armed_start(c)? } else { called(c, "Start a contract")? }
@@ -306,6 +302,14 @@ pub fn armed_good(r: &armed::Record, contract: Id, worth: u64, price: u64) -> Sa
         .put("Collect before", r.end_ms.to_string(), LineKind::Date).warn("It is yours only when it is collected. This wallet does that as soon as it is connected: connect it before that time.")
 }
 
+/// The safe that is paid, or the person where no safe is named.
+fn receiver(c: &CallPreview) -> Result<String> {
+    let door = c.values.iter().find(|v| v.name == "door").and_then(|v| v.value.as_deref()).and_then(savings::door_of);
+    match door {
+        Some(i) => bhram_core::contract_text(&i.0).map_err(|_| WalletError::Internal("the address of a safe")),
+        None => Ok(value(c, "to")?.to_string()),
+    }
+}
 fn coins_in(text: &str) -> Option<u64> { amount::parse(text.strip_suffix(" BHRAM")?.trim()).ok() }
 /// The safe every wallet starts with.
 fn safe_start(c: &CallPreview) -> Result<Says> {
@@ -329,7 +333,7 @@ fn by_safe(x: &Asked) -> Says {
 fn vault(c: &CallPreview, v: &Record) -> Result<Says> {
     let s = match c.action.as_str() {
         "deposit" => Says::new("Put coins into the vault").put("Amount", value(c, "more")?.into(), LineKind::Amount).text("Coins leave only after", span(OWNER_WAIT_MS)),
-        "ask" => Says::new("Take coins out of the vault").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", value(c, "to")?).text("Leaves after", span(OWNER_WAIT_MS))
+        "ask" => Says::new("Take coins out of the vault").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", &receiver(c)?).text("Leaves after", span(OWNER_WAIT_MS))
             .warn("You can say no until they have left.").warn(COMPARE),
         "take_request_back" => Says::new("Keep the coins in the vault").coins("Stays in", v.amount),
         "refuse" => Says::new("Say no to the owner's key").coins("Stays in", v.amount).warn("From now on only both keys together can move the coins."),
@@ -341,7 +345,7 @@ fn vault(c: &CallPreview, v: &Record) -> Result<Says> {
             .warn("Both keys have to sign. After that nobody but the two together can stop it.").warn(COMPARE),
         "finish" => Says::new("Let the coins leave the vault").coins("Amount", v.sum).to("To", &v.target),
         "finish_all" => Says::new("Let everything leave the vault").coins("All of it", v.amount).to("To", &v.target),
-        "spend" => Says::new("Pay from your safe").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", value(c, "to")?).warn(FOR_GOOD).warn(COMPARE),
+        "spend" => Says::new("Pay from your safe").put("Amount", value(c, "n")?.into(), LineKind::Amount).to("To", &receiver(c)?).warn(FOR_GOOD).warn(COMPARE),
         "set_limit" => {
             let raise = v.pocket.as_ref().is_none_or(|p| value(c, "n").ok().and_then(coins_in).is_none_or(|n| n > p.limit));
             Says::new("Change your pocket").put("Can leave in 24 hours at once", value(c, "n")?.into(), LineKind::Amount)

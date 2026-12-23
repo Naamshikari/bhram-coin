@@ -358,7 +358,7 @@ mod tests {
             epoch_ms: DAY_MS,
             validators: vec![GenesisValidator {
                 keys: k.public().clone(),
-                chain: bhram_core::LeaderChain { number: 1, first_height: 1, end: Hash32([9; 32]) },
+                chain: bhram_core::LeaderChain { number: 30_000_000, first_height: 1, end: Hash32([9; 32]) },
                 owner: k.commit(),
             }],
             modules: vec![],
@@ -392,7 +392,7 @@ mod tests {
             validators: vec![GenesisValidator {
                 keys: k.public().clone(),
                 chain: bhram_core::LeaderChain {
-                    number: 1,
+                    number: 30_000_000,
                     first_height: 1,
                     end: Hash32([9; 32]),
                 },

@@ -156,6 +156,9 @@ ops! {
     Owe = 49, false, Some(4);
     /// owed, coin of exactly that amount. Each tag once per call.
     Settle = 50, false, Some(2);
+    /// coin, key, hash: like `Pay`, but the coin goes into the contract of
+    /// that number if it takes it.
+    PayInto = 51, false, Some(3);
     // ---- maps; imm = map ----
     /// d: Bool, key
     MapHas = 52, true, Some(2);

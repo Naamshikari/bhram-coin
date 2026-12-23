@@ -72,8 +72,6 @@ export type Action =
   | { do: "collect"; from: string }
   /** Only as an answer: made by `prepare_recovery`. */
   | { do: "recover"; from: string }
-  /** From the own safe into another; `prepare` makes it out of "send". */
-  | { do: "safe_to_safe"; from: Id; to: Id; amount: Micro; finish?: boolean }
   | { do: "cancel"; payment: Id };
 /** Print all of it before asking for a yes, and nothing of your own. */
 export interface Says { title: string; lines: { label: string; value: string; kind: "text" | "amount" | "address" | "number" | "date" }[]; warnings: string[] }
@@ -144,7 +142,7 @@ export interface VaultView {
   /** The recovered wallet the role came from. */ inherited: string | null;
   stage: VaultStage;
   /** Stays after the wait (left_ms 0) until the coins are gone; a no still counts until then. asked_here: this device made the request. */
-  leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean } | null;
+  leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean; /** The safe of `to` they go into. */ into?: string } | null;
   /** SHOW LOUDLY: coins are leaving and this wallet can say no. */ alarm: boolean;
   /** The recovery wallet cannot pay a fee, so it can neither say no nor fetch. Show it; "feed" mends it. */ recovery_empty: boolean;
   /** Buttons that work now. Never offer "rescue" without asking whether the recovery wallet is still in safe hands. */ can: VaultMove[];

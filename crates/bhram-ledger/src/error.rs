@@ -12,6 +12,10 @@ pub enum Error {
     /// Value in does not equal value out plus fee.
     Unbalanced,
     Expired,
+    /// It leaves more in the ledger than its fee pays for.
+    FeeTooSmall {
+        least: u64,
+    },
     /// The gate every spend passes said no.
     Spend(GateError),
     UnknownValidator,
@@ -26,7 +30,10 @@ pub enum Error {
     Module(String),
     /// A proof that is false in every state, not only in this one.
     Proof(String),
-    /// The same, counted in time.
+    /// Refused after the work was done, for this reason. See
+    /// [`Module::refused_pays`](crate::module::Module::refused_pays).
+    AfterWork(Box<Error>),
+    /// The same as [`Error::NotYet`], counted in time.
     NotYetTime {
         at_ms: u64,
     },
@@ -87,6 +94,9 @@ impl fmt::Display for Error {
             Error::NotOwner => f.write_str("the owner did not sign"),
             Error::Unbalanced => f.write_str("the money in does not equal the money out"),
             Error::Expired => f.write_str("too late: the time to take it has passed"),
+            Error::FeeTooSmall { least } => {
+                write!(f, "the fee must be at least {least} micro-BHRAM")
+            }
             Error::Spend(e) => write!(f, "{e}"),
             Error::UnknownValidator => f.write_str("unknown validator"),
             Error::UnknownRecord => f.write_str("no such stake or release"),
@@ -95,6 +105,7 @@ impl fmt::Display for Error {
             Error::TooSmall => f.write_str("below the minimum amount"),
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
             Error::Module(w) | Error::Proof(w) => f.write_str(w),
+            Error::AfterWork(e) => write!(f, "{e}"),
             Error::TooMany(w) => write!(f, "too many {w}"),
             Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),

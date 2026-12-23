@@ -22,7 +22,18 @@ use bhram_ledger::{Error, Result};
 use bhram_vm::{fees, Asset, Entry, Env, Field, Instance, Outcome, Package, Storage, Type, Value};
 use std::collections::{btree_map, BTreeMap, BTreeSet};
 
-pub const MODULE_VERSION: u16 = 1;
+/// 2: a contract can end with map entries, loading is priced by cells,
+/// and what a package may contain is stricter.
+/// 3: the same, and a refused run pays its fee.
+/// Both: a program can pay into another contract (`Op::PayInto`).
+pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
+
+/// THE OWNER'S DECISION, open since 23 Dec 2026. `false`: a call that the
+/// program refuses costs nothing, so somebody with many keys can keep
+/// proposers busy for nothing. `true`: it pays its fee and does nothing
+/// else. Changing this word is all there is to do in the code.
+pub const REFUSED_RUNS_PAY: bool = false;
+
 /// Contracts every network has from its first block, because every wallet
 /// uses them: the safe with a pocket and an heir, and the plain vault with
 /// two keys. The compiled packages themselves, not their source: a later
@@ -42,6 +53,11 @@ pub const MAX_UNITS_PER_BLOCK: u32 = 150;
 pub const MAX_AHEAD_MS: u64 = 7 * bhram_vm::DAY_MS;
 /// An announced upgrade lapses this long after its delay.
 pub const ACTIVATION_WINDOW_MS: u64 = 30 * bhram_vm::DAY_MS;
+
+/// Removing one entry and paying its money back.
+const CLEAR_COST: u64 = 8_000;
+/// The action through which a contract takes payments of other contracts.
+pub const DOOR: &str = "deposit";
 
 pub struct Programs;
 
@@ -75,6 +91,13 @@ pub fn price(store: &Store, run: &Run) -> Result<Price> {
                 cost = cost.saturating_add(fees::COST_PER_NOTE);
                 continue;
             }
+            Step::Clear { entries, .. } => {
+                let n = u64::try_from(entries.len()).map_err(|_| Error::Overflow)?;
+                cost = cost
+                    .saturating_add(fees::COST_PER_STEP)
+                    .saturating_add(n.saturating_mul(CLEAR_COST));
+                continue;
+            }
         };
         let info: Info = store
             .read(&info_key(package))?
@@ -91,7 +114,7 @@ pub fn price(store: &Store, run: &Run) -> Result<Price> {
         };
         cost = cost.saturating_add(own).saturating_add(fees::step_cost(
             info.bytes.into(),
-            info.state_bytes.into(),
+            info.load,
             args.len(),
         ));
     }
@@ -101,6 +124,20 @@ pub fn price(store: &Store, run: &Run) -> Result<Price> {
         fee: fees::run(cost, assets),
     })
 }
+/// Fee for the notes a run leaves behind, at the ledger's price of a byte.
+/// A program decides while it runs whom it pays, so this is known only
+/// afterwards; [`preview`](preview()) tells it before anybody signs.
+fn notes_fee(made: u32, spent: usize) -> u64 {
+    let left = u64::from(made).saturating_sub(spent as u64);
+    left.saturating_sub(FREE_NOTES)
+        .saturating_mul(NOTE_BYTES)
+        .saturating_mul(bhram_core::params::STATE_BYTE_MICRO)
+}
+/// An [`AssetNote`] with its key; a little more than a plain BHRAM note.
+const NOTE_BYTES: u64 = 105;
+/// So many more than it spends are in the price of every run.
+pub const FREE_NOTES: u64 = 4;
+
 fn units(cost: u64) -> u32 {
     u32::try_from(cost.div_ceil(fees::COST_PER_UNIT)).unwrap_or(u32::MAX)
 }
@@ -118,6 +155,26 @@ fn reserve(store: &Store, height: u64, units: u32) -> Result<u32> {
         return Err(Error::BlockFull("program work"));
     }
     Ok(sum)
+}
+/// Count work of this block.
+fn used_up(cx: &mut Cx<'_>, units: u32) -> Result<()> {
+    let height = cx.height();
+    let units = reserve(cx.store(), height, units)?;
+    cx.store_mut().write(
+        usage_key(),
+        &Usage {
+            tag: (),
+            height,
+            units,
+        },
+    )
+}
+/// Refused after the work. A fault of our own books is not the caller's.
+fn worked(e: Error) -> Error {
+    match e {
+        Error::Supply(_) => e,
+        e => Error::AfterWork(Box::new(e)),
+    }
 }
 fn publish_units(bytes: usize) -> u32 {
     units(fees::publish_cost(bytes)).saturating_add(1)
@@ -178,17 +235,39 @@ impl Module for Programs {
         })
     }
 
+    fn refused_pays(&self, kind: u8) -> bool {
+        REFUSED_RUNS_PAY && kind != UPGRADE
+    }
+    fn refused(&self, cx: &mut Cx<'_>, _tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
+        let units = match kind {
+            RUN => price(cx.store(), &Run::from_bytes(body)?)?.units,
+            _ => publish_units(body.len()),
+        };
+        used_up(cx, units)
+    }
+
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         let units = match kind {
             PUBLISH => {
-                publish(cx, body)?;
+                // Two people publish the same: no fault of the second.
+                let hash = Hash32(Package::hash(body));
+                if cx.store().contains(&package_key(&hash)) {
+                    return no("this package is already published");
+                }
+                publish(cx, body).map_err(worked)?;
                 publish_units(body.len())
             }
             RUN => {
                 let run = Run::from_bytes(body)?;
-                let units = price(cx.store(), &run)?.units;
-                Runner::new(cx, tx, &run)?.go(&run)?;
-                units
+                let p = price(cx.store(), &run)?;
+                // Too late, not signed, a note that is gone: seen at once.
+                let ready = Runner::new(cx, tx, &run)?;
+                let made = ready.go(&run).map_err(worked)?;
+                let least = p.fee.saturating_add(notes_fee(made, run.notes.len()));
+                if tx.fee.micro() < least {
+                    return Err(worked(Error::FeeTooSmall { least }));
+                }
+                p.units
             }
             UPGRADE => {
                 upgrade(cx, &Upgrade::from_bytes(body)?)?;
@@ -196,16 +275,7 @@ impl Module for Programs {
             }
             _ => return no("unknown kind"),
         };
-        let height = cx.height();
-        let units = reserve(cx.store(), height, units)?;
-        cx.store_mut().write(
-            usage_key(),
-            &Usage {
-                tag: (),
-                height,
-                units,
-            },
-        )
+        used_up(cx, units)
     }
 
     /// Recount every record. Besides the bucket, every asset's supply
@@ -216,15 +286,17 @@ impl Module for Programs {
         let mut found: BTreeMap<Hash32, u128> = BTreeMap::new();
         let mut entries: BTreeMap<Hash32, u64> = BTreeMap::new();
         let mut stated: BTreeMap<Hash32, u64> = BTreeMap::new();
-        // Many contracts share few packages.
-        let mut packages: BTreeMap<Hash32, Package> = BTreeMap::new();
+        // Many contracts share few packages; only their coins matter.
+        let mut packages: BTreeMap<Hash32, Vec<Field>> = BTreeMap::new();
         for (k, b) in store.iter() {
             match b.first() {
                 Some(&tag::INSTANCE) => {
                     let c = Contract::from_bytes(b)?;
                     native += u128::from(c.deposit);
                     let p = match packages.entry(c.package) {
-                        btree_map::Entry::Vacant(e) => e.insert(load(store, &c.package)?),
+                        btree_map::Entry::Vacant(e) => {
+                            e.insert(load(store, &c.package)?.holds)
+                        }
                         btree_map::Entry::Occupied(e) => e.into_mut(),
                     };
                     for (asset, n) in held_by(p, &c)? {
@@ -272,11 +344,11 @@ impl Module for Programs {
 }
 
 /// What a contract holds, by asset id.
-fn held_by(p: &Package, c: &Contract) -> Result<Vec<(Hash32, u64)>> {
-    if p.holds.len() != c.holds.len() {
+fn held_by(holds: &[Field], c: &Contract) -> Result<Vec<(Hash32, u64)>> {
+    if holds.len() != c.holds.len() {
         return Err(Error::Supply("contract does not fit its package"));
     }
-    p.holds
+    holds
         .iter()
         .zip(&c.holds)
         .filter_map(|(f, n)| match f.ty {
@@ -314,16 +386,14 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
     // packages already published.
     bhram_vm::verify(&p).map_err(|e| Error::Module(format!("the package is refused: {e}")))?;
     let hash = Hash32(Package::hash(bytes));
-    if cx.store().contains(&package_key(&hash)) {
-        return no("this package is already published");
-    }
     let info = Info {
         tag: (),
         bytes: u32::try_from(bytes.len()).map_err(|_| Error::Overflow)?,
         state_bytes: u32::try_from(fees::state_bytes(&p)).map_err(|_| Error::Overflow)?,
         own: u8::try_from(fees::own_assets(&p)).map_err(|_| Error::Overflow)?,
-        create_cost: p.create.cost,
-        action_costs: p.actions.iter().map(|a| a.cost).collect(),
+        load: fees::load_cost(&p),
+        create_cost: fees::call_cost(&p, &p.create),
+        action_costs: p.actions.iter().map(|a| fees::call_cost(&p, a)).collect(),
     };
     let mut record = vec![tag::PACKAGE];
     record.extend_from_slice(bytes);
@@ -334,6 +404,9 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
 fn upgrade(cx: &mut Cx<'_>, u: &Upgrade) -> Result<()> {
     let now = cx.time_ms();
     let mut c: Contract = cx.store().read(&u.instance)?.ok_or(Error::UnknownRecord)?;
+    if c.mode != MODE_PUBLIC {
+        return no("this contract has ended");
+    }
     let old = load(cx.store(), &c.package)?;
     let Some(path) = &old.upgrade else {
         return no("this contract can never change");
@@ -436,6 +509,8 @@ struct Runner<'c, 'l> {
     supply: BTreeMap<Hash32, i128>,
     bucket: u64,
     next_note: u32,
+    /// Notes made, of BHRAM too.
+    made: u32,
 }
 
 impl<'c, 'l> Runner<'c, 'l> {
@@ -469,6 +544,7 @@ impl<'c, 'l> Runner<'c, 'l> {
             supply: BTreeMap::new(),
             bucket,
             next_note: 0,
+            made: 0,
             cx,
         };
         for n in r.cx.spent().to_vec() {
@@ -527,6 +603,7 @@ impl<'c, 'l> Runner<'c, 'l> {
             return no("a payment to nobody");
         }
         self.flow(to, asset, i128::from(n));
+        self.made = self.made.checked_add(1).ok_or(Error::Overflow)?;
         if asset == NATIVE {
             self.cx.pay(to, Amount::from_micro(n)?)?;
             return Ok(());
@@ -557,10 +634,12 @@ impl<'c, 'l> Runner<'c, 'l> {
         }
     }
 
-    fn go(mut self, run: &Run) -> Result<()> {
+    /// Returns how many notes it made.
+    fn go(mut self, run: &Run) -> Result<u32> {
         self.steps(run)?;
         self.guarantees(run)?;
-        self.count()
+        self.count()?;
+        Ok(self.made)
     }
     /// Everything but the guarantees and the count.
     fn steps(&mut self, run: &Run) -> Result<()> {
@@ -586,6 +665,9 @@ impl<'c, 'l> Runner<'c, 'l> {
                         .store()
                         .read(instance)?
                         .ok_or(Error::UnknownRecord)?;
+                    if c.mode == MODE_ENDED {
+                        return no("this contract has ended");
+                    }
                     if c.package != *package {
                         return no("this contract runs other code than the call was signed for");
                     }
@@ -613,6 +695,7 @@ impl<'c, 'l> Runner<'c, 'l> {
                     self.draw(*asset, *units)?;
                     self.pay_out(*asset, *units, *to)?;
                 }
+                Step::Clear { instance, entries } => self.clear(instance, entries)?,
             }
         }
         // What is left belongs to the owner.
@@ -812,7 +895,7 @@ impl<'c, 'l> Runner<'c, 'l> {
             package: p,
             contract: mut c,
         } = at;
-        for (asset, n) in held_by(&p, &c)? {
+        for (asset, n) in held_by(&p.holds, &c)? {
             self.place(asset, -i128::from(n));
         }
         for ((a, asset), (minted, burned)) in p
@@ -823,12 +906,16 @@ impl<'c, 'l> Runner<'c, 'l> {
         {
             self.change_supply(a, *asset, *minted, *burned)?;
         }
+        let mut into = Vec::new();
         for x in &out.payments {
             let asset = *c
                 .assets
                 .get(usize::from(x.asset))
                 .ok_or(Error::UnknownRecord)?;
-            self.give(asset, x.amount, OwnerCommit(x.to))?;
+            match x.into {
+                None => self.give(asset, x.amount, OwnerCommit(x.to))?,
+                Some(h) => into.push((asset, x.amount, OwnerCommit(x.to), Hash32(h))),
+            }
         }
         let sizes = p.sizes();
         for ((map, key), value) in out.writes {
@@ -874,20 +961,128 @@ impl<'c, 'l> Runner<'c, 'l> {
                 c.commitment = commitment(&c.terms, &c.state);
                 c.holds = i.holds;
                 c.seq = add(c.seq, 1)?;
-                for (asset, n) in held_by(&p, &c)? {
+                for (asset, n) in held_by(&p.holds, &c)? {
                     self.place(asset, i128::from(n));
                 }
-                self.cx.store_mut().write(id, &c)
+                self.cx.store_mut().write(id, &c)?;
             }
             None => {
                 if c.entries != 0 {
-                    return no("a contract with map entries cannot close");
+                    // Refusing here would lock the money whenever an
+                    // entry is left, or added by a stranger.
+                    c.mode = MODE_ENDED;
+                    c.holds.iter_mut().for_each(|n| *n = 0);
+                    c.pending.clear();
+                    c.seq = add(c.seq, 1)?;
+                    self.cx.store_mut().write(id, &c)?;
+                } else {
+                    self.forget(&id, &c)?;
                 }
-                self.cx.store_mut().delete(&id);
-                self.place(NATIVE, -i128::from(c.deposit));
-                self.give(NATIVE, c.deposit, c.payer)
             }
         }
+        // Only now, when the payer's own record is written: the receiver
+        // may be the payer.
+        for (asset, n, to, into) in into {
+            self.give_into(asset, n, to, into)?;
+        }
+        Ok(())
+    }
+    /// A payment into a contract. If it cannot go there, for whatever
+    /// reason, it is an ordinary payment to `to`, so no receiver can hold
+    /// up the payer, and the coins are never without an owner.
+    fn give_into(&mut self, asset: Hash32, n: u64, to: OwnerCommit, into: Hash32) -> Result<()> {
+        let Some((at, out)) = self.through_door(asset, n, &into) else {
+            return self.give(asset, n, to);
+        };
+        self.settle(at, out)
+    }
+    /// What the contract's `deposit` would do with these coins. It has to
+    /// take one coin and nothing else, need nobody's signature, cost no more
+    /// than the payer's program paid for, and only keep the coins: no
+    /// payments, no map entries, no minting. So settling it cannot fail,
+    /// and payments never lead on from contract to contract.
+    fn through_door(&self, asset: Hash32, n: u64, into: &Hash32) -> Option<(Loaded, Outcome)> {
+        let store = self.cx.store();
+        if store.get(into).and_then(|b| b.first()) != Some(&tag::INSTANCE) {
+            return None;
+        }
+        let c: Contract = store.read(into).ok()??;
+        if (c.version, c.mode) != (CONTRACT_VERSION, MODE_PUBLIC)
+            || commitment(&c.terms, &c.state) != c.commitment
+        {
+            return None;
+        }
+        let info: Info = store.read(&info_key(&c.package)).ok()??;
+        let p = load(store, &c.package).ok()?;
+        let i = p.actions.iter().position(|f| f.name == DOOR)?;
+        let f = p.actions.get(i)?;
+        let [Field { ty: Type::Coin(a), .. }] = f.params.as_slice() else {
+            return None;
+        };
+        if c.assets.get(usize::from(*a)) != Some(&asset) {
+            return None;
+        }
+        let coin = Value::Coin { asset: *a, amount: n };
+        let work = fees::step_cost(info.bytes.into(), info.load, coin.to_bytes().len());
+        if work.saturating_add(*info.action_costs.get(i)?) > fees::DOOR_COST {
+            return None;
+        }
+        let before = Instance {
+            terms: p.decode_values(&p.terms, &c.terms).ok()?,
+            state: p.decode_values(&p.state, &c.state).ok()?,
+            holds: c.holds.clone(),
+        };
+        let env = Env {
+            now_ms: self.cx.time_ms(),
+            id: into.0,
+            signers: &[],
+            supply: &self.supplies(&p, &c.assets).ok()?,
+            storage: &Entries { store, instance: *into },
+        };
+        let action = u8::try_from(i).ok()?;
+        let out = bhram_vm::run(&p, Entry::Action(action, &before), vec![coin], &env).ok()?;
+        let keeps = out.instance.is_some()
+            && out.payments.is_empty()
+            && out.writes.is_empty()
+            && out.minted.iter().chain(&out.burned).all(|n| *n == 0);
+        keeps.then_some((
+            Loaded { id: *into, package: p, contract: c },
+            out,
+        ))
+    }
+    /// The record goes, its storage money goes back.
+    fn forget(&mut self, id: &Hash32, c: &Contract) -> Result<()> {
+        self.cx.store_mut().delete(id);
+        self.place(NATIVE, -i128::from(c.deposit));
+        self.give(NATIVE, c.deposit, c.payer)
+    }
+    fn clear(&mut self, id: &Hash32, entries: &[Hash32]) -> Result<()> {
+        let mut c: Contract = self.cx.store().read(id)?.ok_or(Error::UnknownRecord)?;
+        if c.mode != MODE_ENDED {
+            return no("this contract has not ended");
+        }
+        if entries.is_empty() {
+            return no("nothing to do");
+        }
+        for place in entries {
+            // Another kind of record has another first byte.
+            let kind = self.cx.store().get(place).and_then(|b| b.first());
+            if kind != Some(&tag::ENTRY) {
+                return Err(Error::UnknownRecord);
+            }
+            let e: MapEntry = self.cx.store().read(place)?.ok_or(Error::UnknownRecord)?;
+            if e.instance != *id {
+                return no("an entry of another contract");
+            }
+            self.cx.store_mut().delete(place);
+            c.entries = c.entries.checked_sub(1).ok_or(Error::Overflow)?;
+            self.place(NATIVE, -i128::from(e.deposit));
+            self.give(NATIVE, e.deposit, e.payer)?;
+        }
+        if c.entries == 0 {
+            return self.forget(id, &c);
+        }
+        self.cx.store_mut().write(*id, &c)
     }
 
     fn change_supply(&mut self, a: &Asset, id: Hash32, minted: u64, burned: u64) -> Result<()> {
