@@ -6,7 +6,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 |---|---|---|---|---|
 | 1 | Supply cap, 3.69% emission, 50/10/40 fees, 80/20 pool, n/7 below seven | ledger | built | |
 | 2 | BFT finality 1 to 2 s, up to 100 validators, blocks as record | consensus | building | |
-| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | built | `bhram devnet --check` PASSED, repeated by the coordinator 22 Dec 03:35 (branch nodes, before the key change; repeat after it) |
+| 3 | 7 processes: 2 killed continue, 3 killed stop safely and resume | node | built | nodes 346de0e, new keys, private and offline modules in: `bhram devnet --check` and the long seven-validator test pass; repeat with contracts module and pool version 2 |
 | 4 | New node syncs to the same state root | node | built | same run, step 6 |
 | 5 | Daily lottery of 100 by stake, internal beacon | ledger | building | C4: 25% of bonds can stop a drawn chain about every 18 days; remedy being compared |
 | 6 | drand input to the lottery | ledger | open | |
@@ -19,8 +19,8 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 13 | Agent budgets | script, wallet | built | |
 | 14 | Private pool: shield, transfer, unshield, turnstile | private | built | design check found no break; 101.8 proven bits by the 2020 bound, proof 158 KB, 1.5 s and 288 MB; ledger test open until the new core is in |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | built | c5796f0: 67 vectors agree, 8,099 damaged proofs refused, native = wasm32; comparison with the first program on the damage file still open; not wired into the node yet |
-| 17 | Proof compression per epoch | fold | building | |
+| 16 | Second independent proof verifier | verify2, private | built | private 8869083: every proof needs both; same answer and reason on 67 vectors, 8,099 damaged proofs, 5 double faults; a disagreement goes on the chain and stops only the private pool. Merge into the node open |
+| 17 | Proof compression per epoch | fold | building | fold 6e61330: a compressed proof is checked inside a circuit; tree node waits for the choice of hash (owner), which waits for the online design |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
 | 20 | Chip tier with real attestation | offline, phone | building | |
@@ -30,10 +30,10 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 24 | Island note | island | building | |
 | 25 | BHRAM Script language, people's programs on from day one | lang | building | |
 | 26 | Dormant safe, cycle clearing | lang | open | |
-| 27 | Peer network: node to node, no central server | net | building | |
+| 27 | Peer network: node to node, no central server | net | built | nodes 346de0e: two computers in one home link in ~1 s without an address (network namespaces, not real Wi-Fi) |
 | 28 | Adaptive (fungal) links with eclipse protection | net | open | |
 | 29 | Stem routing | net | open | |
-| 30 | Tor and Nym routes in the apps | privnet | built | docs/PRIVNET.md. 22 Dec, on networks of our own: `bhram-route` (Tor and Nym), a node and the desktop app (both Tor) pay, wait when the route is down, and never go another way. Open: the real networks (real-networks.ps1), Windows and macOS builds |
+| 30 | Tor and Nym routes in the apps | privnet | building | 4223238: work inside own test networks; real networks and app wiring open |
 | 31 | Faucet with limits, impossible in a mainnet build | core | built | |
 | 32 | Website, network explorer, web wallet | web | building | |
 | 33 | Desktop app Windows, macOS (DMG), Linux | desktop | building | |
@@ -64,3 +64,21 @@ Owner, 22 Dec, 04:46: no pauses, and no patch where a real solution exists. Boun
 
 ## Ideas for later
 - AI on the network: docs/ideas/AI-SWARM.md (owner: later, not now, not to be lost)
+
+## Standing order of the owner, 22 Dec, 10:04
+"All of it complete, A to Z. Do not stop until it is done." Stages: (1) join chain, node, wallet, app, new look: BHRAM on his PC; (2) finish the parts: 1-second voting replaces draw and zone witnesses (after comparison and his yes), private second verifier wired in, compression tree, offline notes, phones, web, Tor and Nym; (3) long tests on GitHub and real internet; (4) six attack teams at the deepest effort, fixes, the same attacks again, outside look by Grok; (5) launch preparation. At most six workers at a time.
+
+Owner, 22 Dec, 10:06: one final message only when everything on the list is built, tested, attacked and fixed, and every installer is ready so that the network can be started. That message may not say "this is left, we upgrade later". Best technology in every part, or our own where none is good enough. The first trial installer is skipped; he gets the complete one. Before that message is sent: every row above is `checked`, or the row needs a person or device outside and he was told so in advance (audit, lawyer, certificates, his phones and Mac).
+
+Open design point, 22 Dec: how a stopped private pool or any rule is renewed. There is no upgrade mechanism in the ledger; restarting the pool needs a higher pool version. Needs a design and the owner's yes.
+
+Owner's answers, 22 Dec, about 17:10: a note signed twice is freed after one week of public notice; private payments: the more private way (proof in two halves). Replacing the lottery: he asked for new, unheard-of technology, no plain yes yet. How new rules arrive (docs/UPGRADES.md): wants it explained first. Compression hash: not asked again yet.
+
+22 Dec evening. Compression: docs/FOLD-CHOICE.md (branch fold): BLAKE3 only, binary fields, after public note 000012; Plonky3 tree and Poseidon2 dropped as plan; stage 1 (measure) runs, stages 2-3 need the owner's yes. Fault found: a wallet restored from its words can pay twice privately; fix in work. Tor and Nym wired (privnet d3cf840); real networks still to be tried from the owner's PC.
+
+## Owner's yes, 22 Dec, 19:31 ("yes, all")
+Decided: (a) joined voting design in place of the daily lottery, once its machine check passes; with light slips, armed money, pocket; (b) new rules carry a proof / law kernel, nobody pushes; (c) app switch "let others reach my node by Tor or Nym", off at first; (d) all five inventions of docs/research/FRONTIER.md: 1 law kernel, 3 safe by default, 4 canary traps, 5 paid checking before launch; 2 balance swap (stable value) last and tested apart, no promise of price.
+New rows: 86 law kernel and upgrades · 87 balance swap · 88 safe by default (pocket, 24 h safe, 30 min for large first payments, heirs) · 89 canary traps stop a module · 90 paid checking duty · 91 Tor/Nym switch · 92 expiry, randomness, caches (harden).
+Queue, as workers get free (six at a time): law kernel + traps + checking duty in the ledger; vote and zones after the check; safe by default in wallet and app; phones and web on the new network; Lean proof of the vote rules; balance swap; then long tests and the six attack teams.
+
+Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, checked by randomness, so a fake shows." Forged coins are already refused (every node checks proof and supply). Use it for row 90 with storage: old records and proofs are cut into coded pieces spread over all nodes (any third restores all), and the paid checking duty asks random nodes for random pieces. Pieces must tell nothing about owners. Design with the checking duty.
