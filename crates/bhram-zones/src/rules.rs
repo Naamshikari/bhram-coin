@@ -5,8 +5,8 @@ use crate::{Exit, Item, Tree, TreeError, What, LEAVE};
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
-    Amount, Decode, Encode, GenesisHash, Hash32, ModuleProof, Note, NoteId, OwnerCommit, Payload,
-    Tx,
+    Amount, CoreError, Decode, Encode, GenesisHash, Hash32, ModuleProof, Note, NoteId, OwnerCommit,
+    Payload, Tx,
 };
 use bhram_ledger::{Error, Result};
 use bhram_script::{check_spends, BlockContext};
@@ -60,8 +60,13 @@ pub(crate) enum Fault {
     NotOpened,
     Payment(Error),
 }
-impl<E: Into<Error>> From<E> for Fault {
-    fn from(e: E) -> Self {
+impl From<Error> for Fault {
+    fn from(e: Error) -> Self {
+        Fault::Payment(e)
+    }
+}
+impl From<CoreError> for Fault {
+    fn from(e: CoreError) -> Self {
         Fault::Payment(e.into())
     }
 }
@@ -126,7 +131,7 @@ impl Rules<'_> {
             height: self.height,
             time_ms: self.time_ms,
         };
-        check_spends(tx, &spent, &now, |who| (self.heir)(who))?;
+        check_spends(tx, &spent, &now, |who| (self.heir)(who)).map_err(Error::from)?;
         let come = Amount::sum(spent.iter().map(|n| n.value))?;
         let left = exit.map_or(Amount::ZERO, |e| e.amount);
         if come != Amount::sum([tx.total_out()?, left])? {
