@@ -97,6 +97,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     // It carries nothing else, and must have its proof.
     let mut paid = good.clone();
     paid.fee = amt(MIN_POOL_FEE_MICRO);
+    paid.valid_until_ms = pay.valid_until_ms;
     let mut empty = good.clone();
     empty.proof = ModuleProof::None;
     lie::during(|| {
