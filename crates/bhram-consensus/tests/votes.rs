@@ -73,7 +73,7 @@ impl World {
                 on: true,
             })
             .collect();
-        Self {
+        let mut w = Self {
             genesis,
             keys,
             chains,
@@ -83,7 +83,10 @@ impl World {
             blocks: vec![],
             finals: vec![],
             cut: None,
-        }
+        };
+        // Everybody asks first whether its disk is old.
+        w.run(2_200);
+        w
     }
     fn flush(&mut self, i: usize) {
         let n = &mut self.nodes[i];
@@ -371,8 +374,6 @@ fn after_a_crash_the_book_decides_and_an_old_disk_is_silent() {
     // A copy from before: its own vote comes back from the others.
     let node = &mut w.nodes[0];
     node.votes = Votes::new(Some(w.keys[0].clone()), old, Disk::Newest, &node.ledger);
-    let mut to = [0; 32];
-    to[0] = 0;
     let ask = Gossip::WantPackets {
         epoch: node.ledger.vote_epoch(),
         packer: w.keys[0].commit(),

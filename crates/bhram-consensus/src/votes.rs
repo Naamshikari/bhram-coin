@@ -18,7 +18,7 @@ use bhram_vote::list::MemberList;
 use bhram_vote::member::{Disk, LogEntry, Member};
 use bhram_vote::records::{BookError, CloseError, Report};
 use bhram_vote::streams::StreamError;
-use bhram_vote::types::{Epoch, PaymentId, Slip};
+use bhram_vote::types::{Epoch, PaymentId, Slip, Spend};
 use bhram_vote::vote::{Packet, TrueVote, VoteMsg};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -38,6 +38,14 @@ pub const REPORT_WAIT_MS: u64 = 10_000;
 const VOTE_LINE: u64 = 500_000;
 const VOTE_BYTES: u64 = 3_600;
 const MIN_PAUSE_MS: u64 = 50;
+/// After a start: time for others to say what they have from this key
+/// before it signs again (M4).
+const ASK_MS: u64 = 2_000;
+/// Payments for one note that are kept without anybody having packed
+/// them. Its owner can sign any number.
+const MAX_RIVALS: usize = 4;
+/// Payments asked for and not here yet.
+const MAX_ASKED: usize = 65_536;
 /// A vote may get lost: said again while a payment waits.
 const AGAIN_MS: u64 = 3_000;
 
@@ -204,6 +212,8 @@ pub enum Refused {
     TooEarly,
     /// It goes into a block and not to the vote.
     NotVoted,
+    /// Its owner has signed too many payments for one note.
+    Crowded,
 }
 
 struct Known {
@@ -223,6 +233,10 @@ pub struct Votes {
     /// from our own counter the count itself.
     paid: BTreeMap<PaymentId, (Epoch, Option<Arc<Opened>>)>,
     early: VecDeque<Arc<Tx>>,
+    rivals: BTreeMap<Spend, usize>,
+    asked: BTreeSet<PaymentId>,
+    /// First tick after the start.
+    started: Option<u64>,
     /// Votes that wait for packets: the newest of each member.
     parked: BTreeMap<OwnerCommit, (Arc<TrueVote>, Vec<Arc<Packet>>)>,
     /// When a quorum of reports was here first, and for which epoch.
@@ -262,6 +276,9 @@ impl Votes {
             made: BTreeMap::new(),
             paid: BTreeMap::new(),
             early: VecDeque::new(),
+            rivals: BTreeMap::new(),
+            asked: BTreeSet::new(),
+            started: None,
             parked: BTreeMap::new(),
             reports_since: None,
             voted_ms: 0,
@@ -368,8 +385,22 @@ impl Votes {
         }
         for (vote, packets) in votes {
             let own = self.key.as_ref().map(|k| vote.clone().verify(&self.genesis, k.public()));
-            if let Some(Ok(own)) = own {
-                self.add(l, Arc::new(own), &packets);
+            let Some(Ok(own)) = own else { continue };
+            // The last guard before anything leaves, apart from the book:
+            // no vote may take back what the one before it said.
+            let own = Arc::new(own);
+            let full = match self.counter.add(l.records(), own, &packets) {
+                Err(AddError::Backwards { .. }) => {
+                    if let Some(m) = &mut self.member {
+                        m.retire();
+                    }
+                    continue;
+                }
+                Err(_) => Vec::new(),
+                Ok(full) => full,
+            };
+            for id in full {
+                self.look(l, &id);
             }
             let vote = Box::new(vote);
             self.out.send.push((None, Gossip::Vote { vote, packets }));
@@ -419,6 +450,13 @@ impl Votes {
             }
             Err(e) => return Err(Refused::Bad(e)),
         };
+        let crowd = slip.payment().spends.iter().map(|s| self.rivals.get(s).copied().unwrap_or(0));
+        if !self.asked.remove(&id) && !checked && crowd.max().unwrap_or(0) >= MAX_RIVALS {
+            return Err(Refused::Crowded);
+        }
+        for s in &slip.payment().spends {
+            *self.rivals.entry(*s).or_default() += 1;
+        }
         if only_pays(&tx) {
             for n in tx.output_notes() {
                 self.made.insert(n.id, (id, n));
@@ -502,7 +540,7 @@ impl Votes {
             Gossip::Payment(tx) => match self.pay(l, Arc::new(*tx), false) {
                 Ok(new) => Ok(new),
                 // Two honest nodes can differ about this for a moment.
-                Err(Refused::TooEarly | Refused::NotVoted) => Ok(false),
+                Err(Refused::TooEarly | Refused::NotVoted | Refused::Crowded) => Ok(false),
                 Err(Refused::Bad(LedgerError::Core(_))) => Err("broken payment"),
                 Err(Refused::Bad(_)) => Ok(false),
             },
@@ -577,6 +615,9 @@ impl Votes {
                     .flat_map(|p| p.ids.iter().copied())
                     .filter(|id| !self.known.contains_key(id) && !l.records().is_spent_by(id))
                     .collect();
+                if self.asked.len() < MAX_ASKED {
+                    self.asked.extend(&missing);
+                }
                 for ids in missing.chunks(MAX_WANTED) {
                     let want = Gossip::WantPayments(ids.to_vec());
                     self.out.send.push((Some(from), want));
@@ -650,6 +691,12 @@ impl Votes {
         if self.paid.contains_key(&id) || l.records().is_spent_by(&id) {
             return Ok(false);
         }
+        // Weight before signatures: too little needs no further look.
+        let list = l.records().list(count.epoch);
+        let who: BTreeSet<_> = count.covers.iter().map(|c| c.signed.vote.member).collect();
+        if !list.is_some_and(|m| m.is_quorum(m.weigh(&who))) {
+            return Ok(false);
+        }
         let opened = open(l, count, &slip).ok_or("forged count")?;
         if payee_accepts(l.records(), &opened, now).is_err() {
             return Ok(false);
@@ -663,6 +710,23 @@ impl Votes {
     /// Every few ten milliseconds, and after every message.
     pub fn tick(&mut self, l: &Ledger, now: u64) {
         let r = l.records();
+        let start = match self.started {
+            Some(at) => at,
+            None => {
+                self.started = Some(now);
+                if let Some(k) = &self.key {
+                    for epoch in [l.vote_epoch(), l.vote_epoch().saturating_add(1)] {
+                        let (packer, from) = (k.commit(), 0);
+                        let ask = Gossip::WantPackets { epoch, packer, from };
+                        self.out.send.push((None, ask));
+                    }
+                }
+                now
+            }
+        };
+        if now.saturating_sub(start) < ASK_MS {
+            return;
+        }
         let front = self.counter.front(r);
         let Some(m) = &mut self.member else { return };
         if m.turn(r, now, front) {
@@ -742,6 +806,16 @@ impl Votes {
             });
             open && !spent && !r.is_spent_by(id)
         });
+        self.asked.retain(|id| !r.is_spent_by(id));
+        if closed {
+            self.asked.clear();
+        }
+        self.rivals.clear();
+        for k in self.known.values() {
+            for s in &k.slip.payment().spends {
+                *self.rivals.entry(*s).or_default() += 1;
+            }
+        }
         let known = &self.known;
         self.made.retain(|_, (id, _)| known.contains_key(id));
         if let Some(m) = &mut self.member {

@@ -6,7 +6,7 @@ use bhram_consensus::wire::{Here, Msg, Sealed};
 use bhram_consensus::*;
 use bhram_core::params::HEARTBEAT_MS;
 use bhram_core::*;
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, Receipt};
+use bhram_ledger::{Beside, Genesis, GenesisValidator, Ledger, Parent, Receipt};
 use std::sync::Arc;
 
 struct NoTxs;
@@ -41,7 +41,6 @@ fn two() -> Two {
             owner: OwnerCommit([9; 32]),
         }],
         modules: vec![],
-        outside: 0,
     };
     let mut l = Ledger::genesis(&genesis).unwrap();
     let mut t = Two {
@@ -54,14 +53,22 @@ fn two() -> Two {
         let time = t.genesis.time_ms + h * HEARTBEAT_MS;
         let reveal = secret.reveal(h).unwrap();
         let me = t.key.commit();
-        let (b, _) = l.build_block(time, me, reveal, None, kept, &[]).unwrap();
+        let beside = Beside::default();
+        let (b, _) = l.build_block(time, me, reveal, kept, &[], &beside).unwrap();
         let b = b.unwrap();
-        l.apply_block(&b, Parent::Proven).unwrap();
+        l.apply_block(&b, Parent::Proven, &beside).unwrap();
         let v = t.vote(VoteKind::Precommit, h, Some(b.hash()));
         let c = Commit::from_votes(h, 0, b.hash(), [v]).unwrap();
         t.blocks.push((Arc::new(b), c));
     }
     t
+}
+fn stored(block: Arc<Block>, commit: Option<Commit>) -> Stored {
+    Stored {
+        block,
+        body: None,
+        commit,
+    }
 }
 impl Two {
     fn vote(&self, kind: VoteKind, h: u64, block: Option<BlockHash>) -> Vote {
@@ -102,7 +109,7 @@ impl Two {
         let mut f =
             Engine::new(app, None, MemWal(vec![]), Config::default(), now, [5; 32]).unwrap();
         let (b, c) = self.blocks[0].clone();
-        let blocks = vec![(b, Some(c))];
+        let blocks = vec![stored(b, Some(c))];
         self.send(&mut f, Msg::Blocks { tip: 1, blocks });
         assert_eq!(f.app.tip().height, 1);
         f
@@ -159,7 +166,7 @@ fn a_block_without_its_raw_proofs_is_not_taken_from_others() {
     c.block = full.hash();
     let final_block = |b: &Block| Msg::Blocks {
         tip: 1,
-        blocks: vec![(Arc::new(b.clone()), Some(c.clone()))],
+        blocks: vec![stored(Arc::new(b.clone()), Some(c.clone()))],
     };
     let proposal = |b: &Block| {
         let v = t.vote(VoteKind::Proposal, 1, Some(b.hash()));

@@ -5,7 +5,7 @@ use bhram_consensus::wire::Msg;
 use bhram_consensus::*;
 use bhram_core::params::HEARTBEAT_MS;
 use bhram_core::*;
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, Receipt};
+use bhram_ledger::{testkit, Beside, Genesis, GenesisValidator, Ledger, Parent, Receipt, RecordBody};
 use std::sync::Arc;
 
 struct NoTxs;
@@ -24,7 +24,7 @@ type Follower = Engine<LedgerApp<MemStore, NoTxs>, KeySigner, MemWal>;
 
 struct Chain {
     genesis: Genesis,
-    blocks: Vec<(Arc<Block>, Commit)>,
+    blocks: Vec<(Arc<Block>, Commit, Option<Arc<RecordBody>>)>,
     /// First height decided by another set than the first one.
     change: u64,
     key: Arc<KeyPair>,
@@ -44,28 +44,33 @@ fn chain() -> Chain {
             owner: OwnerCommit([9; 32]),
         }],
         modules: vec![],
-        outside: 0,
     };
     let mut l = Ledger::genesis(&genesis).unwrap();
     let g = genesis.hash();
     let first = l.validators_at(1).unwrap().hash();
-    let mut blocks: Vec<(Arc<Block>, Commit)> = vec![];
+    let mut blocks: Vec<(Arc<Block>, Commit, Option<Arc<RecordBody>>)> = vec![];
     let mut change = 0;
     for h in 1..=16u64 {
         if change == 0 && l.validators_at(h).unwrap().hash() != first {
             change = h;
         }
-        let kept = blocks.last().map(|(_, c)| c.split().0);
+        let kept = blocks.last().map(|(_, c, _)| c.split().0);
         let time = genesis.time_ms + h * HEARTBEAT_MS;
         let reveal = secret.reveal(h).unwrap();
+        let mut beside = Beside::default();
+        if l.time_ms() >= l.epoch_ends_ms() {
+            beside = testkit::close(&l, std::slice::from_ref(&key), &[]);
+            let (_, body) = l.plan_record(&beside).unwrap();
+            beside.body = Some(Arc::new(body));
+        }
         let (b, _) = l
-            .build_block(time, key.commit(), reveal, None, kept, &[])
+            .build_block(time, key.commit(), reveal, kept, &[], &beside)
             .unwrap();
         let b = b.unwrap();
-        l.apply_block(&b, Parent::Proven).unwrap();
+        l.apply_block(&b, Parent::Proven, &beside).unwrap();
         let v = Vote::sign(&key, &g, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap();
         let c = Commit::from_votes(h, 0, b.hash(), [v]).unwrap();
-        blocks.push((Arc::new(b), c));
+        blocks.push((Arc::new(b), c, beside.body));
     }
     assert!((6..=14).contains(&change), "{change}");
     Chain {
@@ -96,17 +101,21 @@ impl Chain {
         }
     }
     /// Blocks `from` to `to`, with the commits of these heights only.
-    fn run(&self, from: u64, to: u64, with: &[u64]) -> Vec<(Arc<Block>, Option<Commit>)> {
+    fn run(&self, from: u64, to: u64, with: &[u64]) -> Vec<Stored> {
         (from..=to)
             .map(|h| {
-                let (b, c) = &self.blocks[h as usize - 1];
-                (b.clone(), with.contains(&h).then(|| c.clone()))
+                let (b, c, body) = &self.blocks[h as usize - 1];
+                Stored {
+                    block: b.clone(),
+                    body: body.clone(),
+                    commit: with.contains(&h).then(|| c.clone()),
+                }
             })
             .collect()
     }
     /// Height of a fresh follower after this message, which travels as
     /// bytes.
-    fn after(&self, f: &mut Follower, blocks: Vec<(Arc<Block>, Option<Commit>)>) -> u64 {
+    fn after(&self, f: &mut Follower, blocks: Vec<Stored>) -> u64 {
         let m = Msg::Blocks { tip: 16, blocks };
         let m = Msg::from_bytes(&m.to_bytes()).unwrap();
         f.handle(self.now(), [7; 32], m).unwrap();
@@ -126,7 +135,7 @@ fn a_run_is_all_or_nothing() {
         c.blocks[last as usize - 1].0.header.state_root
     );
     // The follower has the same gaps and can still serve others.
-    assert!(f.app.stored(1).unwrap().1.is_none() && f.app.stored(last).unwrap().1.is_some());
+    assert!(f.app.stored(1).unwrap().commit.is_none() && f.app.stored(last).unwrap().commit.is_some());
     // It overlaps with what is known already, and goes on.
     assert_eq!(c.after(&mut f, c.run(last - 2, 16, &[last, 16])), 16);
 
@@ -146,9 +155,9 @@ fn one_forged_block_in_the_middle_spoils_the_run() {
     let mut f = c.follower();
     let forge = |change: fn(&mut Block)| {
         let mut run = c.run(1, 5, &[5]);
-        let mut b = (*run[2].0).clone();
+        let mut b = (*run[2].block).clone();
         change(&mut b);
-        run[2].0 = Arc::new(b);
+        run[2].block = Arc::new(b);
         run
     };
     for change in [
@@ -218,12 +227,12 @@ fn the_certificate_is_checked() {
         let mut bad = Commit::from_votes(height, round, hash, [v]).unwrap();
         bad.round = 0;
         let mut run = c.run(1, 5, &[]);
-        run[4].1 = Some(bad);
+        run[4].commit = Some(bad);
         assert_eq!(c.after(&mut f, run), 0);
     }
     // For another block: does not even decode.
     let mut run = c.run(1, 5, &[]);
-    run[4].1 = Some(c.blocks[3].1.clone());
+    run[4].commit = Some(c.blocks[3].1.clone());
     let m = Msg::Blocks {
         tip: 16,
         blocks: run,
