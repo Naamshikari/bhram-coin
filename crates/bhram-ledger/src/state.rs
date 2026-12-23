@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::genesis::Genesis;
 use crate::light::{BlockProof, ModuleProof, NoteProof};
 use crate::module::{Module, ModuleId, ModuleState};
-use crate::outside::{outside_day, Source, Tally};
+use crate::paid::{count_of, times, Beside, PayOpen, RecordBody};
 use crate::params::*;
 use crate::recovery::RecoveryRecord;
 use crate::table::Table;
@@ -16,10 +16,12 @@ use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root};
 use bhram_core::{
-    Amount, Block, BlockHash, BlockHeader, ChainPoint, CommitSigs, CoreError, Decode, Encode,
-    GenesisHash, Hash32, LeaderChain, Lock, Note, NoteId, OutsideValue, OwnerCommit, ParentCommit,
+    Amount, Block, BlockHash, BlockHeader, RecordNote, ChainPoint, CommitSigs, CoreError, Decode, Encode,
+    GenesisHash, Hash32, LeaderChain, Lock, Note, NoteId, OwnerCommit, ParentCommit,
     PublicKeys, Reader, Tx, TxHash,
 };
+use bhram_vote::list::{Member as Seat, MemberList};
+use bhram_vote::records::Records;
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -133,8 +135,7 @@ pub(crate) struct Validator {
     /// Earlier keys and the last height each was used at.
     pub old_keys: Vec<(u64, PublicKeys)>,
     pub bond: u64,
-    /// The weight it was due when the running epoch began: what the next
-    /// draw goes by, so nobody can shift it once the randomness shows.
+    /// Its weight in the newest member list.
     pub settled: u64,
     pub unbonding: Vec<Unbonding>,
     /// Listed in the genesis file.
@@ -234,19 +235,20 @@ pub struct Ledger {
     pub(crate) faucet: Table<OwnerCommit, FaucetUse>,
     pub(crate) faucet_block: u64,
     pub(crate) evidence_block: u32,
-    /// Precommits counted this epoch.
-    pub(crate) signed: BTreeMap<OwnerCommit, u64>,
+    /// What is spent, held or free by votes, and who votes.
+    pub(crate) records: Arc<Records>,
+    /// Over all of `records`, worked out when they change.
+    pub(crate) records_root: Hash32,
+    /// Closed epochs in which a late report is still paid.
+    pub(crate) pay_open: BTreeMap<u64, PayOpen>,
+    pub(crate) late_block: u32,
     /// The beacon: every block's leader has added its value.
     pub(crate) mix: Hash32,
-    /// Seats from the last draw; empty while everybody votes.
-    pub(crate) drawn: BTreeMap<OwnerCommit, u64>,
-    pub(crate) drawn_day: u64,
     pub(crate) recoveries: Table<OwnerCommit, RecoveryRecord>,
     pub(crate) heir_depth: Table<OwnerCommit, u64>,
     pub(crate) chains_block: u32,
     pub(crate) emergency: Emergency,
     pub(crate) emergency_block: u32,
-    pub(crate) tally: Tally,
     /// Set that decided the last block, and the set for the next one.
     pub(crate) last_set: Arc<ValidatorSet>,
     pub(crate) next_set: Arc<ValidatorSet>,
@@ -272,6 +274,9 @@ pub struct TxReceipt {
     pub hash: TxHash,
     pub spent: Vec<Note>,
     pub created: Vec<Note>,
+    /// It was final, but what it was to do had become impossible: the
+    /// value came back, for this reason.
+    pub returned: Option<Error>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +307,8 @@ pub struct Receipt {
     pub block: BlockHash,
     pub state_root: Hash32,
     pub txs: Vec<TxReceipt>,
+    /// Payments the record of this block booked.
+    pub paid: Vec<TxReceipt>,
     pub epoch: Option<EpochSummary>,
     /// Notes modules made on their own, outside any transaction.
     pub module_notes: Vec<Note>,
@@ -334,7 +341,8 @@ pub struct ValidatorInfo {
     pub owner: OwnerCommit,
     pub bond: u64,
     pub weight: u64,
-    pub votes_this_epoch: u64,
+    /// Its report stands in the last record, or came late.
+    pub reported: bool,
     pub founding: bool,
     pub dormant: bool,
     pub banned: bool,
@@ -407,6 +415,19 @@ impl Ledger {
         let genesis_hash = g.hash();
         let set = Arc::new(g.first_set()?);
         let mix = *set.seed();
+        let seats = g.validators.iter().map(|v| Seat {
+            bond: v.keys.commit(),
+            vote_key: v.keys.commit(),
+            weight: START_BOND,
+        });
+        let first = MemberList::new(seats.collect()).map_err(|_| Error::Genesis("validators"))?;
+        let records = Records::genesis(
+            genesis_hash,
+            times(g.epoch_ms),
+            first,
+            Hash32::default(),
+            g.time_ms,
+        );
         let mut l = Self {
             genesis: Arc::new(g.clone()),
             genesis_hash,
@@ -431,16 +452,16 @@ impl Ledger {
             faucet: Table::new(),
             faucet_block: 0,
             evidence_block: 0,
-            signed: BTreeMap::new(),
+            records_root: records.root(),
+            records: Arc::new(records),
+            pay_open: BTreeMap::new(),
+            late_block: 0,
             mix,
-            drawn: BTreeMap::new(),
-            drawn_day: 0,
             recoveries: Table::new(),
             heir_depth: Table::new(),
             chains_block: 0,
             emergency: Emergency::default(),
             emergency_block: 0,
-            tally: Tally::default(),
             last_set: set.clone(),
             next_set: set,
             epoch_bodies: Arc::new(Vec::new()),
@@ -478,7 +499,8 @@ impl Ledger {
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
-    /// The first block with this timestamp or later opens a new epoch.
+    /// From this time on members send their reports; the block with the
+    /// record of the epoch then opens the next one.
     pub fn epoch_ends_ms(&self) -> u64 {
         self.epoch_ends_ms
     }
@@ -535,7 +557,11 @@ impl Ledger {
                 owner: v.owner,
                 bond: v.bond,
                 weight: self.next_set.get(&v.keys.commit()).map_or(0, |m| m.weight),
-                votes_this_epoch: self.signed.get(id).copied().unwrap_or(0),
+                reported: self
+                    .pay_open
+                    .values()
+                    .next_back()
+                    .is_some_and(|p| p.paid.contains(id)),
                 founding: v.founding,
                 dormant: v.dormant,
                 banned: v.banned,
@@ -587,8 +613,12 @@ impl Ledger {
 
     // ---- blocks ----
 
-    /// Would this transaction be valid in a block right after the tip?
+    /// Would this transaction be valid in a block right after the tip, or,
+    /// if it is voted on, do now what it says?
     pub fn check_tx(&self, tx: &Tx) -> Result<()> {
+        if self.voted(tx, |n| self.note(n))?.is_some() {
+            return self.try_voted(tx);
+        }
         let mut l = self.clone();
         l.seed.get_or_insert(l.tip);
         l.height = add(l.height, 1)?;
@@ -597,6 +627,7 @@ impl Ledger {
     }
 
     pub(crate) fn new_block_limits(&mut self) {
+        self.late_block = 0;
         self.faucet_block = 0;
         self.evidence_block = 0;
         self.module_notes = 0;
@@ -638,14 +669,8 @@ impl Ledger {
         }
     }
 
-    /// The leader's element, and the outside value if one counts now.
-    fn mix_in(
-        &mut self,
-        time_ms: u64,
-        proposer: &OwnerCommit,
-        reveal: &Hash32,
-        outside: &Option<OutsideValue>,
-    ) -> Result<()> {
+    /// The leader's element goes into the beacon.
+    fn mix_in(&mut self, proposer: &OwnerCommit, reveal: &Hash32) -> Result<()> {
         if self.next_set.get(proposer).is_none() {
             return Err(Error::Block("proposer is not a validator"));
         }
@@ -672,71 +697,34 @@ impl Ledger {
             .map_err(|_| Error::Block("leader chain element"))?;
         self.validators.insert(name, v);
         self.mix = Hash32(tagged_hash("beacon", &[&self.mix.0, &reveal.0]));
-
-        let Some(o) = outside else { return Ok(()) };
-        let day = self
-            .outside_round(time_ms)
-            .filter(|(source, round, _)| (*source as u8, *round) == (o.source, o.round))
-            .map(|(_, _, day)| day)
-            .ok_or(Error::Block("outside value"))?;
-        let set = self.next_set.clone();
-        if let Some(value) = self.tally.state(*proposer, o.value, day, &set)? {
-            self.mix = Hash32(tagged_hash(
-                "beacon-outside",
-                &[&self.mix.0, &[o.source], &o.round.to_le_bytes(), &value.0],
-            ));
-        }
         Ok(())
     }
 
-    /// The outside value a leader may state in a block of this time:
-    /// source, round and the day of the draw it is for.
-    pub fn outside_round(&self, time_ms: u64) -> Option<(Source, u64, u64)> {
-        let source = Source::from_u8(self.genesis.outside)?;
-        let day = outside_day(time_ms, self.genesis.epoch_ms)?;
-        Some((source, source.round_for(day)?, day))
-    }
-
-    /// Everything a block does before its transactions.
+    /// Everything a block does before its transactions. A record comes
+    /// first: it books what was final and closes the epoch.
+    #[allow(clippy::type_complexity)]
     fn open_block(
         &mut self,
         time_ms: u64,
-        signers: &[OwnerCommit],
-    ) -> Result<(Option<EpochSummary>, Vec<Note>)> {
-        for s in signers {
-            let id = self.key_owner.get(s).ok_or(Error::UnknownValidator)?;
-            let n = self.signed.entry(*id).or_insert(0);
-            *n = add(*n, 1)?;
-        }
+        record: Option<(&RecordNote, &RecordBody)>,
+    ) -> Result<(Vec<TxReceipt>, Option<EpochSummary>, Vec<Note>)> {
         self.seed.get_or_insert(self.tip);
         if self.height > 0 {
             Arc::make_mut(&mut self.epoch_hashes).push(Hash32(self.tip.0));
         }
         self.height = add(self.height, 1)?;
-        let parent_ms = self.time_ms;
         self.time_ms = time_ms;
         self.new_block_limits();
         self.last_set = self.next_set.clone();
-        // The parent's time decides. A leader that knows its own value
-        // could otherwise pick a timestamp on this or that side of the
-        // boundary, whichever draw it likes better, and nobody would see.
-        if parent_ms >= self.epoch_ends_ms {
-            let g = &self.genesis;
-            let whole = parent_ms
-                .checked_sub(g.time_ms)
-                .and_then(|t| t.checked_div(g.epoch_ms))
-                .ok_or(Error::Block("timestamp out of bounds"))?;
-            self.epoch_ends_ms = whole
-                .checked_add(1)
-                .and_then(|n| n.checked_mul(g.epoch_ms))
-                .and_then(|n| n.checked_add(g.time_ms))
-                .ok_or(Error::Overflow)?;
-            let summary = self.close_epoch()?;
-            let mut notes = self.modules_on_epoch()?;
-            notes.extend(self.modules_on_block()?);
-            return Ok((Some(summary), notes));
-        }
-        Ok((None, self.modules_on_block()?))
+        let Some((note, body)) = record else {
+            return Ok((Vec::new(), None, self.modules_on_block()?));
+        };
+        let paid = self.apply_record(note, body)?;
+        self.epoch_ends_ms = add(time_ms, self.genesis.epoch_ms)?;
+        let summary = self.close_epoch(note)?;
+        let mut notes = self.modules_on_epoch()?;
+        notes.extend(self.modules_on_block()?);
+        Ok((paid, Some(summary), notes))
     }
 
     /// Everything after its transactions, up to the state root.
@@ -748,14 +736,27 @@ impl Ledger {
     }
 
     /// Apply a block completely, or return an error and change nothing.
-    pub fn apply_block(&mut self, block: &Block, parent: Parent<'_>) -> Result<Receipt> {
-        let (next, receipt) = self.after_block(block, parent)?;
+    pub fn apply_block(
+        &mut self,
+        block: &Block,
+        parent: Parent<'_>,
+        beside: &Beside,
+    ) -> Result<Receipt> {
+        let (next, receipt) = self.after_block(block, parent, beside)?;
         *self = next;
         Ok(receipt)
     }
 
-    /// The state after a block, without moving to it.
-    pub fn after_block(&self, block: &Block, parent: Parent<'_>) -> Result<(Ledger, Receipt)> {
+    /// The state after a block, without moving to it. A block that is only
+    /// proposed must bring everything it rests on; of a final one only the
+    /// body of its record is needed.
+    pub fn after_block(
+        &self,
+        block: &Block,
+        parent: Parent<'_>,
+        beside: &Beside,
+    ) -> Result<(Ledger, Receipt)> {
+        let proposed = matches!(parent, Parent::Signed(_));
         let h = &block.header;
         if h.genesis != self.genesis_hash {
             return Err(Error::Block("other network"));
@@ -767,15 +768,32 @@ impl Ledger {
             return Err(Error::Block("too large"));
         }
         block.check_shape()?;
-        self.check_time(h.time_ms, block.txs.is_empty())?;
+        self.check_time(h.time_ms, block.txs.is_empty() && block.record.is_none())?;
         self.check_parent(block, parent)?;
         let mut l = self.clone();
-        l.mix_in(h.time_ms, &h.proposer, &h.reveal, &h.outside)?;
-        let signers = block.parent_commit.as_ref().map(|c| c.signers.as_slice());
-        let (epoch, module_notes) = l.open_block(h.time_ms, signers.unwrap_or_default())?;
+        let planned;
+        let record = match &block.record {
+            None => None,
+            Some(note) if proposed => {
+                let (own, body) = self
+                    .plan_record(beside)
+                    .map_err(|e| Error::Record(format!("{e:?}")))?;
+                if own != *note {
+                    return Err(Error::Block("another record follows from the reports"));
+                }
+                planned = body;
+                Some((note, &planned))
+            }
+            Some(note) => {
+                let body = beside.body.as_deref();
+                Some((note, body.ok_or(Error::Block("the body of the record is missing"))?))
+            }
+        };
+        l.mix_in(&h.proposer, &h.reveal)?;
+        let (paid, epoch, module_notes) = l.open_block(h.time_ms, record)?;
         let mut txs = Vec::with_capacity(block.txs.len());
         for tx in &block.txs {
-            txs.push(l.apply_tx(tx)?);
+            txs.push(l.apply_in_block(tx, proposed, beside)?);
         }
         l.close_block(h.body)?;
         if l.root != h.state_root {
@@ -790,10 +808,24 @@ impl Ledger {
             block: l.tip,
             state_root: l.root,
             txs,
+            paid,
             epoch,
             module_notes,
         };
         Ok((l, receipt))
+    }
+
+    /// A transaction that is voted on needs its count; any other stands
+    /// for itself.
+    fn apply_in_block(&mut self, tx: &Tx, proposed: bool, beside: &Beside) -> Result<TxReceipt> {
+        if self.voted(tx, |n| self.note(n))?.is_none() {
+            return self.apply_tx(tx);
+        }
+        let count = count_of(&beside.counts, &tx.hash());
+        if proposed && count.is_none() {
+            return Err(Error::Votes("a payment without its count"));
+        }
+        self.apply_voted(tx, count.filter(|_| proposed))
     }
 
     /// Build the next block. Candidates that do not apply are left out
@@ -806,17 +838,23 @@ impl Ledger {
         time_ms: u64,
         proposer: OwnerCommit,
         reveal: Hash32,
-        outside: Option<OutsideValue>,
         parent_commit: Option<ParentCommit>,
         candidates: &[Tx],
+        beside: &Beside,
     ) -> Result<(Option<Block>, Vec<(TxHash, Error)>)> {
         let mut l = self.clone();
         let mut refused = Vec::new();
         self.check_time(time_ms, false)?;
-        l.mix_in(time_ms, &proposer, &reveal, &outside)?;
-        let signers = parent_commit.as_ref().map(|c| c.signers.as_slice());
-        l.open_block(time_ms, signers.unwrap_or_default())?;
-        let mut size = Block::body_bytes(&parent_commit, &[])
+        let planned = if beside.reports.is_empty() {
+            None
+        } else {
+            let plan = self.plan_record(beside);
+            Some(plan.map_err(|e| Error::Record(format!("{e:?}")))?)
+        };
+        l.mix_in(&proposer, &reveal)?;
+        l.open_block(time_ms, planned.as_ref().map(|(n, b)| (n, b)))?;
+        let record = planned.map(|(n, _)| n);
+        let mut size = Block::body_bytes(&parent_commit, &record, &[])
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);
         let mut txs = Vec::new();
@@ -835,7 +873,7 @@ impl Ledger {
                 break;
             }
             let mut trial = l.clone();
-            match trial.apply_tx(tx) {
+            match trial.apply_in_block(tx, true, beside) {
                 Ok(_) => {
                     l = trial;
                     size += len;
@@ -855,10 +893,10 @@ impl Ledger {
                 }
             }
         }
-        if self.check_time(time_ms, txs.is_empty()).is_err() {
+        if self.check_time(time_ms, txs.is_empty() && record.is_none()).is_err() {
             return Ok((None, refused));
         }
-        let body = Block::body_hash(&parent_commit, &txs);
+        let body = Block::body_hash(&parent_commit, &record, &txs);
         l.close_block(body)?;
         let header = BlockHeader {
             genesis: self.genesis_hash,
@@ -871,12 +909,12 @@ impl Ledger {
             state_root: l.root,
             next_validators: l.next_set.hash(),
             reveal,
-            outside,
         };
         Ok((
             Some(Block {
                 header,
                 parent_commit,
+                record,
                 txs,
             }),
             refused,
@@ -965,6 +1003,7 @@ impl Ledger {
             self.recoveries.root().0,
             self.heir_depth.root().0,
             self.emergency.lock.leaf(),
+            self.records_root.0,
         ]
     }
 
@@ -1118,22 +1157,16 @@ impl Ledger {
         self.free_module_txs.encode(o);
         self.verify_units.encode(o);
         self.totals.encode(o);
-        (self.signed.len() as u32).encode(o);
-        for (id, n) in &self.signed {
-            id.encode(o);
-            n.encode(o);
+        (self.pay_open.len() as u32).encode(o);
+        for (epoch, p) in &self.pay_open {
+            epoch.encode(o);
+            p.encode(o);
         }
+        self.late_block.encode(o);
         self.mix.encode(o);
         self.chains_block.encode(o);
         self.emergency.encode(o);
         self.emergency_block.encode(o);
-        self.tally.encode(o);
-        self.drawn_day.encode(o);
-        (self.drawn.len() as u32).encode(o);
-        for (id, n) in &self.drawn {
-            id.encode(o);
-            n.encode(o);
-        }
     }
 }
 

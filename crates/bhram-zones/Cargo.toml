@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "BHRAM zones: small networks whose coins are locked on the main network and whose witnesses are bonded there"
+description = "BHRAM zones: sets of coins locked on the main network and moved in steps that every member computes himself"
 
 [lints]
 workspace = true
@@ -16,3 +16,4 @@ testnet = ["bhram-core/testnet", "bhram-ledger/testnet"]
 [dependencies]
 bhram-core = { path = "../bhram-core", default-features = false }
 bhram-ledger = { path = "../bhram-ledger", default-features = false }
+bhram-script = { path = "../bhram-script" }

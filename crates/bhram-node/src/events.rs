@@ -392,7 +392,6 @@ mod tests {
                 })
                 .collect(),
             modules: crate::modules::versions(),
-            zone: None,
             outside: 0,
         };
         let set = crate::modules::new_ledger(&g).unwrap().validators_at(1).unwrap();

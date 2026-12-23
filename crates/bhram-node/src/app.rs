@@ -387,7 +387,6 @@ mod tests {
                 })
                 .collect(),
             modules: modules::versions(),
-            zone: None,
             outside: 0,
         };
         let id = g.hash();
@@ -460,7 +459,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: modules::versions(),
-            zone: None,
             outside: 0,
         };
         let l = modules::new_ledger(&g).unwrap();

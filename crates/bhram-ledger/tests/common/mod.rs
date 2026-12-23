@@ -78,7 +78,6 @@ impl Chain {
                 })
                 .collect(),
             modules: vec![],
-            zone: None,
             outside: 0,
         };
         let ledger = Ledger::genesis(&genesis).unwrap();
@@ -156,8 +155,7 @@ impl Chain {
         }
         // Rounded, so tests can share the work.
         let first = (self.ledger.height() + CHAIN_LEAD_HEIGHTS + 2).next_multiple_of(64);
-        let zone = self.genesis.zone.is_some();
-        *secret(k, 1 + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
+        *secret(k, 1, first).public()
     }
     /// Six-hour steps until what was asked for by now may leave.
     pub fn until_released(&mut self) {

@@ -41,7 +41,6 @@ fn two() -> Two {
             owner: OwnerCommit([9; 32]),
         }],
         modules: vec![],
-        zone: None,
         outside: 0,
     };
     let mut l = Ledger::genesis(&genesis).unwrap();

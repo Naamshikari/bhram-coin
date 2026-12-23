@@ -872,7 +872,6 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
         epoch_ms: epoch_seconds.saturating_mul(1000),
         validators,
         modules: modules::versions(),
-        zone: None,
         outside: 0,
     };
     g.validate().map_err(text)?;

@@ -39,12 +39,8 @@ pub struct BondOutlook {
 }
 
 impl Ledger {
-    /// For every validator that is not banned. Empty in a zone, whose
-    /// witnesses have their bonds on the main network.
+    /// For every validator that is not banned.
     pub fn bond_outlook(&self) -> Vec<BondOutlook> {
-        if self.genesis.zone.is_some() {
-            return Vec::new();
-        }
         let ordinary = self.next_minimum(self.totals.minted);
         // While the start lasts, a starter needs a bond only at its end.
         let starters = self.next_minimum(START_ENDS.saturating_sub(1));

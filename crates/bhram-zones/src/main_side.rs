@@ -1,32 +1,21 @@
-//! On the main network: reserves, certificates, payouts, and what
-//! happens when a zone stops or cheats.
-use crate::zone_side::check_exit;
+//! On the main network: reserves, the door of every zone, and its steps.
 use crate::*;
-use bhram_core::{Amount, Decode, GenesisHash, Hash32, OwnerCommit, Tx, Vote};
+use bhram_core::params::MIN_FEE_MICRO;
+use bhram_core::{Decode, Encode, Hash32, ModuleProof, OwnerCommit, Tx};
 use bhram_ledger::module::*;
-use bhram_ledger::params::{MIN_EPOCH_MS, START_BOND, ZONE_CHAIN_NUMBERS};
-use bhram_ledger::{Error, Genesis, GenesisValidator, Member, Result, ValidatorSet, ZoneOrigin};
+use bhram_ledger::{Error, Result};
 
 pub struct MainSide;
 
 /// Where records are in the table, for `Ledger::prove_module`.
 pub mod keys {
     use bhram_core::hash::tagged_hash;
-    use bhram_core::{Hash32, NoteId, OwnerCommit};
+    use bhram_core::Hash32;
     pub fn zone(id: &Hash32) -> Hash32 {
         Hash32(tagged_hash("zone", &[&id.0]))
     }
-    pub fn entry(zone: &Hash32, n: u64) -> Hash32 {
-        Hash32(tagged_hash("zone-entry", &[&zone.0, &n.to_le_bytes()]))
-    }
-    pub fn claim(zone: &Hash32, n: u64) -> Hash32 {
-        Hash32(tagged_hash("zone-claim", &[&zone.0, &n.to_le_bytes()]))
-    }
-    pub fn seat(validator: &OwnerCommit) -> Hash32 {
-        Hash32(tagged_hash("zone-seat", &[&validator.0]))
-    }
-    pub fn note(zone: &Hash32, id: &NoteId) -> Hash32 {
-        Hash32(tagged_hash("zone-note", &[&zone.0, &id.0]))
+    pub fn item(zone: &Hash32, n: u64) -> Hash32 {
+        Hash32(tagged_hash("zone-item", &[&zone.0, &n.to_le_bytes()]))
     }
 }
 
@@ -41,168 +30,6 @@ fn units(sigs: usize) -> u32 {
         .unwrap_or(u32::MAX)
         .saturating_mul(SIG_UNITS)
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Open,
-    Closing,
-    Closed,
-}
-impl Zone {
-    pub fn phase(&self, epoch: u64) -> Phase {
-        match &self.closing {
-            None => Phase::Open,
-            Some(c) if epoch < c.epoch => Phase::Closing,
-            Some(_) => Phase::Closed,
-        }
-    }
-    fn set(&self) -> Result<ValidatorSet> {
-        let member = |v: &GenesisValidator| Member {
-            id: v.keys.commit(),
-            keys: v.keys.clone(),
-            weight: START_BOND,
-        };
-        // The seed only decides who leads, which does not matter here.
-        let members = self.genesis.validators.iter().map(member).collect();
-        ValidatorSet::new(members, Hash32::default())
-    }
-    fn limit(&self) -> Option<u64> {
-        self.closing.and_then(|c| c.limit)
-    }
-    fn void(&self, p: &Pending) -> bool {
-        self.limit().is_some_and(|l| p.height >= l)
-    }
-    /// The cheap half of a certificate check.
-    fn fits(&self, c: &Certificate, genesis: &GenesisHash) -> Result<()> {
-        if c.header.genesis != *genesis
-            || c.header.height == 0
-            || c.commit.height != c.header.height
-            || c.commit.block != c.header.hash()
-        {
-            return refuse("certificate of something else");
-        }
-        Ok(())
-    }
-}
-
-impl MainSide {
-    pub fn zone(s: &Store, id: &Hash32) -> Result<Zone> {
-        match s.read(&keys::zone(id))? {
-            Some(Record::Zone(z)) => Ok(*z),
-            _ => Err(Error::UnknownRecord),
-        }
-    }
-    pub fn entry(s: &Store, id: &Hash32, n: u64) -> Result<Option<Entry>> {
-        Ok(match s.read(&keys::entry(id, n))? {
-            Some(Record::Entry(e)) => Some(e),
-            _ => None,
-        })
-    }
-    pub fn pending(s: &Store, id: &Hash32, n: u64) -> Result<Option<Pending>> {
-        Ok(match s.read(&keys::claim(id, n))? {
-            Some(Record::Pending(p)) => Some(p),
-            _ => None,
-        })
-    }
-    /// May this much more be locked in the zone now?
-    pub fn room(v: &View<'_>, z: &Zone, amount: u64) -> Result<()> {
-        if z.phase(v.epoch()) != Phase::Open {
-            return refuse("the zone is closing");
-        }
-        let (mut live, mut bonds) = (0, 0u64);
-        for w in &z.genesis.validators {
-            if let Some(b) = v.bonded(&w.keys.commit()) {
-                if !b.banned && b.bond >= v.min_bond() {
-                    live += 1;
-                    bonds = bonds.checked_add(b.bond).ok_or(Error::Overflow)?;
-                }
-            }
-        }
-        if live < MIN_WITNESSES {
-            return refuse("fewer than 7 witnesses still have a bond");
-        }
-        let after = z.reserve.checked_add(amount).ok_or(Error::Overflow)?;
-        if after > bonds / BOND_COVER {
-            return refuse("more than the witnesses' bonds cover");
-        }
-        Ok(())
-    }
-
-    /// Where a ready claim goes. A target zone that cannot take it now
-    /// does not hold it up: the receiver is then paid here.
-    pub fn target(v: &View<'_>, p: &Pending) -> Result<Option<Hash32>> {
-        let Some(to) = p.exit.zone else {
-            return Ok(None);
-        };
-        let amount = net(&p.exit)?;
-        Ok(match Self::zone(v.store(), &to) {
-            Ok(z) if Self::room(v, &z, amount.micro()).is_ok() => Some(to),
-            _ => None,
-        })
-    }
-
-    fn quote_claim(v: &View<'_>, tx: &Tx, body: &[u8]) -> Result<Quote> {
-        let c = Claim::from_bytes(body)?;
-        let z = Self::zone(v.store(), &c.zone)?;
-        z.fits(&c.cert, &z.genesis.hash())?;
-        if v.store().contains(&keys::claim(&c.zone, c.n)) {
-            return refuse("already claimed");
-        }
-        if c.proof.key != exit_key(c.n) || c.proof.module != ModuleId::Zones {
-            return refuse("proof of something else");
-        }
-        let e = Exit::from_bytes(&c.proof.value)?;
-        check_exit(&e)?;
-        match (z.phase(v.epoch()), z.closing) {
-            (Phase::Open, _) => {}
-            // Said to stand still, but here is something newer.
-            (
-                Phase::Closing,
-                Some(Closing {
-                    limit: None, last, ..
-                }),
-            ) if last.is_none_or(|l| c.cert.header.height > l.0) => {}
-            (Phase::Closing, _) => return refuse("wait until the zone is closed"),
-            (Phase::Closed, k) => {
-                if k.and_then(|k| k.last).map(|l| l.1) != Some(c.cert.header.state_root) {
-                    return refuse("only the last good state counts");
-                }
-            }
-        }
-        if e.amount.micro() > z.reserve {
-            return refuse("more than the zone's reserve");
-        }
-        only(tx, &[], e.fee)?;
-        Ok(Quote {
-            verify_units: units(c.cert.commit.sigs.len()),
-            release: e.fee,
-            ..Quote::default()
-        })
-    }
-}
-
-/// An unsigned transaction does exactly this and nothing else.
-fn only(tx: &Tx, outputs: &[(OwnerCommit, Amount)], fee: Amount) -> Result<()> {
-    let same = tx.outputs.len() == outputs.len()
-        && tx
-            .outputs
-            .iter()
-            .zip(outputs)
-            .all(|(a, b)| a.owner == b.0 && a.value == b.1 && a.lock.is_none());
-    if !same || tx.fee != fee || !tx.inputs.is_empty() || !tx.signers.is_empty() {
-        return refuse("not what the exit says");
-    }
-    Ok(())
-}
-fn net(e: &Exit) -> Result<Amount> {
-    let n = e
-        .fee
-        .micro()
-        .checked_mul(2)
-        .and_then(|f| e.amount.micro().checked_sub(f))
-        .ok_or(Error::Overflow)?;
-    Ok(Amount::from_micro(n)?)
-}
 fn less(from: u64, n: u64) -> Result<u64> {
     from.checked_sub(n)
         .ok_or_else(|| Error::Module("more than the zone's reserve".into()))
@@ -210,19 +37,221 @@ fn less(from: u64, n: u64) -> Result<u64> {
 fn more(to: u64, n: u64) -> Result<u64> {
     to.checked_add(n).ok_or(Error::Overflow)
 }
-fn save(cx: &mut Cx<'_>, id: &Hash32, z: Zone) -> Result<()> {
-    cx.store_mut()
-        .write(keys::zone(id), &Record::Zone(Box::new(z)))
+
+/// How a zone is doing, for wallets and the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub reserve: u64,
+    pub steps: u64,
+    /// Items at the door.
+    pub waiting: u64,
+    /// Witnesses with a full bond now.
+    pub witnesses: usize,
+    /// Its witnesses are late or gone: anybody may make its steps.
+    pub open_to_all: bool,
+    /// Whose turn it is now, by the key he signs with.
+    pub turn: Option<OwnerCommit>,
 }
-/// Lock `e` in the reserve and announce it to the zone.
-fn enter(cx: &mut Cx<'_>, id: &Hash32, e: Entry) -> Result<()> {
+
+impl MainSide {
+    pub fn find(s: &Store, id: &Hash32) -> Result<Option<Zone>> {
+        Ok(match s.read(&keys::zone(id))? {
+            Some(Record::Zone(z)) => Some(z),
+            _ => None,
+        })
+    }
+    pub fn zone(s: &Store, id: &Hash32) -> Result<Zone> {
+        Self::find(s, id)?.ok_or(Error::UnknownRecord)
+    }
+    pub fn item(s: &Store, id: &Hash32, n: u64) -> Result<Option<Item>> {
+        Ok(match s.read(&keys::item(id, n))? {
+            Some(Record::Item(i)) => Some(i),
+            _ => None,
+        })
+    }
+    /// The next `n` items a step takes, or fewer if fewer may be taken in
+    /// this block.
+    pub fn next_items(v: &View<'_>, id: &Hash32, n: u32) -> Result<Vec<Item>> {
+        let z = Self::zone(v.store(), id)?;
+        let mut out = Vec::new();
+        for k in (z.taken..z.came).take(n.min(MAX_TAKEN) as usize) {
+            let i = Self::item(v.store(), id, k)?.ok_or(Error::UnknownRecord)?;
+            if i.height >= v.height() {
+                break;
+            }
+            out.push(i);
+        }
+        Ok(out)
+    }
+    /// The first waiting item is overdue.
+    pub fn late(v: &View<'_>, id: &Hash32, z: &Zone) -> Result<bool> {
+        Ok(Self::item(v.store(), id, z.taken)?.is_some_and(|i| v.epoch() >= i.due))
+    }
+    /// The keys of the witnesses who still have a full bond.
+    fn serving(v: &View<'_>, z: &Zone) -> Vec<OwnerCommit> {
+        z.witnesses
+            .iter()
+            .filter_map(|w| v.bonded(w))
+            .filter(|b| !b.banned && b.bond >= v.min_bond())
+            .map(|b| b.keys.commit())
+            .collect()
+    }
+    /// Whose turn it is in this block. `None`: no witness is left.
+    pub fn turn(v: &View<'_>, z: &Zone) -> Option<OwnerCommit> {
+        let who = Self::serving(v, z);
+        let n = (v.height() / TURN_BLOCKS).checked_rem(who.len() as u64)?;
+        who.get(usize::try_from(n).ok()?).copied()
+    }
+    pub fn status(v: &View<'_>, id: &Hash32) -> Result<Status> {
+        let z = Self::zone(v.store(), id)?;
+        let turn = Self::turn(v, &z);
+        Ok(Status {
+            reserve: z.reserve,
+            steps: z.steps,
+            waiting: z.came.saturating_sub(z.taken),
+            witnesses: Self::serving(v, &z).len(),
+            open_to_all: turn.is_none() || Self::late(v, id, &z)?,
+            turn,
+        })
+    }
+    /// May the signers of a step make it? The witness whose turn it is;
+    /// anybody, once something is overdue or no witness is left. While
+    /// something is overdue every step must take at least the first item,
+    /// so whoever steps, the queue moves.
+    pub fn check_author(v: &View<'_>, z: &Zone, s: &Step, tx: &Tx) -> Result<()> {
+        if Self::late(v, &s.zone, z)? {
+            if s.taken == 0 {
+                return refuse("something is overdue at the zone's door");
+            }
+            return Ok(());
+        }
+        match Self::turn(v, z) {
+            Some(w) if tx.signer_keys(&w).is_none() => refuse("another witness has the turn"),
+            _ => Ok(()),
+        }
+    }
+
+    fn quote_step(v: &View<'_>, tx: &Tx, body: &[u8]) -> Result<Quote> {
+        let s = Step::from_bytes(body)?;
+        let z = Self::zone(v.store(), &s.zone)?;
+        if s.number != z.steps {
+            return refuse("not the zone's next step");
+        }
+        if tx.signers.is_empty() {
+            return refuse("somebody must sign a step");
+        }
+        Self::check_author(v, &z, &s, tx)?;
+        if tx.proof.commitment() != Some(s.data) {
+            return refuse("other data than the step names");
+        }
+        let d = data_of(tx)?;
+        if s.taken as usize != Self::next_items(v, &s.zone, s.taken)?.len() {
+            return refuse("more items than are waiting");
+        }
+        let payments = d.asked.len().saturating_add(d.txs.len());
+        if s.taken == 0 && payments == 0 {
+            return refuse("an empty step");
+        }
+        // Every member checks a payment here as he would outside a zone,
+        // so it costs the main network's fee here too.
+        let least = (payments.max(1) as u64).saturating_mul(MIN_FEE_MICRO);
+        if tx.fee.micro() < least {
+            return refuse("less than the least fee for every payment in the step");
+        }
+        let sigs = d.txs.iter().map(|t| t.signers.len()).sum::<usize>();
+        Ok(Quote {
+            verify_units: units(sigs.saturating_add(tx.signers.len())),
+            release: s.fees,
+            ..Quote::default()
+        })
+    }
+
+    fn step(cx: &mut Cx<'_>, tx: &Tx, body: &[u8]) -> Result<()> {
+        let s = Step::from_bytes(body)?;
+        let d = data_of(tx)?;
+        let mut z = Self::zone(cx.store(), &s.zone)?;
+        if d.tree.root() != z.root {
+            return refuse("not the zone's tree");
+        }
+        let items = Self::next_items(&cx.view(), &s.zone, s.taken)?;
+        let done = {
+            let heir = |who: &OwnerCommit| cx.heir(who);
+            Rules {
+                zone: s.zone,
+                main: cx.genesis_hash(),
+                height: cx.height(),
+                time_ms: cx.time_ms(),
+                heir: &heir,
+            }
+            .run(&d.tree, z.taken, &items, &d.asked, &d.txs, false)?
+        };
+        if done.tree.root() != s.root || done.fees != s.fees.micro() {
+            return refuse("the step does not lead there");
+        }
+        for n in (z.taken..).take(items.len()) {
+            cx.store_mut().delete(&keys::item(&s.zone, n));
+        }
+        z.taken = more(z.taken, items.len() as u64)?;
+        z.steps = more(z.steps, 1)?;
+        z.root = s.root;
+        let out = done.exits.iter().try_fold(done.fees, |sum, e| {
+            sum.checked_add(e.amount.micro()).ok_or(Error::Overflow)
+        })?;
+        z.reserve = less(z.reserve, out)?;
+        if done.tree.is_empty() && z.taken == z.came {
+            // Everybody has left. Nothing can be behind this but a fault.
+            if z.reserve != 0 {
+                return refuse("coins of a zone are in no note");
+            }
+            cx.store_mut().delete(&keys::zone(&s.zone));
+        } else {
+            save(cx, &s.zone, z)?;
+        }
+        for e in done.exits {
+            let next = e
+                .zone
+                .map(|to| Ok::<_, Error>((to, Self::find(cx.store(), &to)?)));
+            match next.transpose()? {
+                Some((to, Some(_))) => {
+                    let what = What::Coins {
+                        to: e.to,
+                        amount: e.amount,
+                    };
+                    file(cx, &to, what)?;
+                }
+                _ => {
+                    cx.pay(e.to, e.amount)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn data_of(tx: &Tx) -> Result<StepData> {
+    match &tx.proof {
+        ModuleProof::Raw(bytes) => Ok(StepData::from_bytes(bytes)?),
+        _ => refuse("a step without its data"),
+    }
+}
+fn save(cx: &mut Cx<'_>, id: &Hash32, z: Zone) -> Result<()> {
+    cx.store_mut().write(keys::zone(id), &Record::Zone(z))
+}
+/// Put something at a zone's door. Coins count into its reserve at once.
+fn file(cx: &mut Cx<'_>, id: &Hash32, what: What) -> Result<()> {
     let mut z = MainSide::zone(cx.store(), id)?;
-    MainSide::room(&cx.view(), &z, e.amount.micro())?;
-    z.reserve = more(z.reserve, e.amount.micro())?;
-    let n = z.entries;
-    z.entries = more(n, 1)?;
+    if let What::Coins { amount, .. } = what {
+        z.reserve = more(z.reserve, amount.micro())?;
+    }
+    let item = Item {
+        what,
+        height: cx.height(),
+        due: more(cx.epoch(), DUE_EPOCHS)?,
+    };
+    let n = z.came;
+    z.came = more(n, 1)?;
     cx.store_mut()
-        .write(keys::entry(id, n), &Record::Entry(e))?;
+        .write(keys::item(id, n), &Record::Item(item))?;
     save(cx, id, z)
 }
 
@@ -231,32 +260,16 @@ impl Module for MainSide {
         ModuleId::Zones
     }
     fn version(&self) -> u16 {
-        1
+        2
     }
     fn kinds(&self) -> &[u8] {
-        &[
-            OPEN,
-            ENTER,
-            CLAIM,
-            COLLECT,
-            CANCEL,
-            HEADER,
-            CONFLICT,
-            DOUBLE_VOTE,
-            CLAIM_NOTE,
-        ]
+        &[OPEN, ENTER, ASK, STEP]
+    }
+    fn takes_proof(&self, kind: u8) -> bool {
+        kind == STEP
     }
 
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
-        if v.origin().is_some() {
-            return refuse("zones hang on the main network only");
-        }
-        let s = v.store();
-        let evidence = |sigs| Quote {
-            verify_units: units(sigs),
-            evidence: true,
-            ..Quote::default()
-        };
         match kind {
             OPEN => {
                 let o = Open::from_bytes(body)?;
@@ -265,35 +278,17 @@ impl Module for MainSide {
                 {
                     return refuse("7 to 15 witnesses, each once");
                 }
-                if o.reserve.micro() < MIN_CROSSING || o.owner.is_zero() {
+                if o.reserve.micro() < MIN_ENTRY || o.owner.is_zero() {
                     return refuse("reserve or its owner");
                 }
-                if !(MIN_EPOCH_MS..=bhram_ledger::params::MAX_EPOCH_MS).contains(&o.epoch_ms) {
-                    return refuse("epoch length");
-                }
-                if o.chains.len() != o.witnesses.len() {
-                    return refuse("one leader chain for every witness");
-                }
                 let mut names = Vec::new();
-                for (w, chain) in o.witnesses.iter().zip(&o.chains) {
+                for w in &o.witnesses {
                     if tx.signer_keys(w).is_none() {
                         return refuse("every witness must sign");
                     }
                     let b = v.bonded(w).ok_or(Error::UnknownValidator)?;
                     if b.keys.commit() != *w || b.banned || b.bond < v.min_bond() {
                         return refuse("a witness has no bond or another key");
-                    }
-                    if chain.first_height != 1 || chain.number < ZONE_CHAIN_NUMBERS {
-                        return refuse("a leader chain of the zone starts at 1");
-                    }
-                    if let Some(Record::Seat(at, number)) = s.read(&keys::seat(&b.name))? {
-                        // Room for every renewal it can have made there.
-                        if chain.number < number.saturating_add(1_000) {
-                            return refuse("this leader chain was used before");
-                        }
-                        if Self::zone(s, &at)?.phase(v.epoch()) != Phase::Closed {
-                            return refuse("a witness already serves another zone");
-                        }
                     }
                     names.push(b.name);
                 }
@@ -310,288 +305,74 @@ impl Module for MainSide {
             }
             ENTER => {
                 let e = Enter::from_bytes(body)?;
-                if e.amount.micro() < MIN_CROSSING || e.to.is_zero() {
+                if e.amount.micro() < MIN_ENTRY || e.to.is_zero() {
                     return refuse("amount or receiver");
                 }
-                Self::room(v, &Self::zone(s, &e.zone)?, e.amount.micro())?;
+                Self::zone(v.store(), &e.zone)?;
                 Ok(Quote {
                     deposit: e.amount,
                     ..Quote::default()
                 })
             }
-            CLAIM => Self::quote_claim(v, tx, body),
-            COLLECT | CANCEL => {
-                let c = ClaimId::from_bytes(body)?;
-                let z = Self::zone(s, &c.zone)?;
-                let p = Self::pending(s, &c.zone, c.n)?.ok_or(Error::UnknownRecord)?;
-                if p.done {
-                    return refuse("already paid");
+            ASK => {
+                let a = Ask::from_bytes(body)?;
+                Self::zone(v.store(), &a.zone)?;
+                if a.tx.to_bytes().len() > MAX_ASK_BYTES
+                    || a.tx.inputs.len().saturating_add(a.tx.outputs.len()) > MAX_ASK_NOTES
+                {
+                    return refuse("too large to be brought to a zone's door");
                 }
-                if kind == CANCEL {
-                    if !z.void(&p) || z.phase(v.epoch()) != Phase::Closed {
-                        return refuse("this claim is not void");
-                    }
-                    return Ok(Quote::default());
-                }
-                if z.void(&p) {
-                    return refuse("from a history the witnesses contradicted");
-                }
-                if z.limit().is_some() && z.phase(v.epoch()) == Phase::Closing {
-                    return refuse("wait until the zone is closed");
-                }
-                if v.epoch() < p.ready_epoch {
-                    return Err(Error::NotYet {
-                        epoch: p.ready_epoch,
-                    });
-                }
-                let amount = net(&p.exit)?;
-                let release = if Self::target(v, &p)?.is_some() {
-                    only(tx, &[], p.exit.fee)?;
-                    p.exit.fee
-                } else {
-                    only(tx, &[(p.exit.to, amount)], p.exit.fee)?;
-                    Amount::sum([amount, p.exit.fee])?
-                };
+                a.tx.check_shape(&network_of(&v.genesis_hash(), &a.zone))?;
                 Ok(Quote {
-                    release,
+                    verify_units: units(a.tx.signers.len()),
                     ..Quote::default()
                 })
             }
-            HEADER => {
-                let h = ShowHeader::from_bytes(body)?;
-                let z = Self::zone(s, &h.zone)?;
-                z.fits(&h.cert, &z.genesis.hash())?;
-                let at = h.cert.header.height;
-                if z.limit().is_some_and(|l| at >= l) {
-                    return refuse("the witnesses contradicted themselves there");
-                }
-                let last = z.closing.and_then(|c| c.last);
-                if last.is_some_and(|l| at <= l.0) {
-                    return refuse("not newer");
-                }
-                if z.phase(v.epoch()) == Phase::Closed && last.is_some() {
-                    return refuse("the zone is closed");
-                }
-                Ok(Quote {
-                    verify_units: units(h.cert.commit.sigs.len()),
-                    ..Quote::default()
-                })
-            }
-            CONFLICT => {
-                let c = Conflict::from_bytes(body)?;
-                let z = Self::zone(s, &c.zone)?;
-                let g = z.genesis.hash();
-                z.fits(&c.a, &g)?;
-                z.fits(&c.b, &g)?;
-                let at = c.a.header.height;
-                if at != c.b.header.height || c.a.commit.block == c.b.commit.block {
-                    return refuse("no contradiction");
-                }
-                if z.phase(v.epoch()) == Phase::Closed || z.limit().is_some_and(|l| at >= l) {
-                    return refuse("known already");
-                }
-                Ok(evidence(c.a.commit.sigs.len() + c.b.commit.sigs.len()))
-            }
-            DOUBLE_VOTE => {
-                let d = DoubleVote::from_bytes(body)?;
-                Vote::check_conflict(&d.a, &d.b)?;
-                let z = Self::zone(s, &d.zone)?;
-                if z.set()?.get(&d.a.validator).is_none() {
-                    return Err(Error::UnknownValidator);
-                }
-                let b = v.bonded(&d.a.validator).ok_or(Error::UnknownValidator)?;
-                if b.banned {
-                    return refuse("punished already");
-                }
-                Ok(evidence(2))
-            }
-            CLAIM_NOTE => {
-                let c = ClaimNote::from_bytes(body)?;
-                let z = Self::zone(s, &c.zone)?;
-                if z.phase(v.epoch()) != Phase::Closed {
-                    return refuse("the zone is not closed: leave it normally");
-                }
-                let n = &c.proof.note;
-                if n.lock.is_some() {
-                    return refuse("only notes without a script");
-                }
-                if tx.signer_keys(&v.heir(&n.owner)).is_none() {
-                    return Err(Error::NotOwner);
-                }
-                if s.contains(&keys::note(&c.zone, &n.id)) {
-                    return refuse("already claimed");
-                }
-                if n.value.micro() > z.reserve {
-                    return refuse("more than the zone's reserve");
-                }
-                let root = z.closing.and_then(|k| k.last).map(|l| l.1);
-                c.proof.verify(&root.ok_or(Error::UnknownRecord)?)?;
-                Ok(Quote {
-                    release: n.value,
-                    ..Quote::default()
-                })
-            }
+            STEP => Self::quote_step(v, tx, body),
             _ => refuse("unknown kind"),
         }
     }
 
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
-        let epoch = cx.epoch();
         match kind {
             OPEN => {
                 let o = Open::from_bytes(body)?;
                 let id = Hash32(tx.hash().0);
-                let mut validators = Vec::new();
-                for (w, chain) in o.witnesses.iter().zip(&o.chains) {
+                let mut witnesses = Vec::new();
+                for w in &o.witnesses {
                     let b = cx.view().bonded(w).ok_or(Error::UnknownValidator)?;
-                    cx.store_mut()
-                        .write(keys::seat(&b.name), &Record::Seat(id, chain.number))?;
-                    validators.push(GenesisValidator {
-                        keys: b.keys,
-                        chain: *chain,
-                        owner: b.owner,
-                    });
+                    witnesses.push(b.name);
                 }
-                let genesis = Genesis {
-                    time_ms: cx.time_ms(),
-                    epoch_ms: o.epoch_ms,
-                    validators,
-                    modules: vec![ModuleVersion::of(&ZoneSide)],
-                    zone: Some(ZoneOrigin {
-                        main: cx.genesis_hash(),
-                        zone: id,
-                    }),
-                    outside: 0,
-                };
-                genesis.validate()?;
+                witnesses.sort();
                 let z = Zone {
-                    genesis,
+                    witnesses,
+                    root: Tree::new().root(),
+                    steps: 0,
                     reserve: 0,
-                    entries: 0,
-                    closing: None,
+                    came: 0,
+                    taken: 0,
                 };
                 save(cx, &id, z)?;
-                let first = Entry {
+                let what = What::Coins {
                     to: o.owner,
                     amount: o.reserve,
                 };
-                enter(cx, &id, first)
+                file(cx, &id, what)
             }
             ENTER => {
                 let e = Enter::from_bytes(body)?;
-                let entry = Entry {
+                let what = What::Coins {
                     to: e.to,
                     amount: e.amount,
                 };
-                enter(cx, &e.zone, entry)
+                file(cx, &e.zone, what)
             }
-            CLAIM => {
-                let c = Claim::from_bytes(body)?;
-                let mut z = Self::zone(cx.store(), &c.zone)?;
-                let e = Exit::from_bytes(c.proof.verify(&c.cert.header.state_root)?)?;
-                z.set()?.verify_commit(&z.genesis.hash(), &c.cert.commit)?;
-                let closed = z.phase(epoch) == Phase::Closed;
-                if !closed {
-                    z.closing = None;
-                }
-                z.reserve = less(z.reserve, e.amount.micro())?;
-                let p = Pending {
-                    exit: e,
-                    height: c.cert.header.height,
-                    ready_epoch: if closed {
-                        epoch
-                    } else {
-                        more(epoch, EXIT_EPOCHS)?
-                    },
-                    done: false,
-                };
-                save(cx, &c.zone, z)?;
-                cx.store_mut()
-                    .write(keys::claim(&c.zone, c.n), &Record::Pending(p))
+            ASK => {
+                let a = Ask::from_bytes(body)?;
+                a.tx.check_signatures()?;
+                file(cx, &a.zone, What::Asked(full_digest(&a.tx)))
             }
-            COLLECT | CANCEL => {
-                let c = ClaimId::from_bytes(body)?;
-                let mut p = Self::pending(cx.store(), &c.zone, c.n)?.ok_or(Error::UnknownRecord)?;
-                let key = keys::claim(&c.zone, c.n);
-                if kind == CANCEL {
-                    // Back to the reserve, for those who can prove
-                    // something from the good part of the history. The
-                    // real exit of this number may be claimed again.
-                    let mut z = Self::zone(cx.store(), &c.zone)?;
-                    z.reserve = more(z.reserve, p.held())?;
-                    cx.store_mut().delete(&key);
-                    return save(cx, &c.zone, z);
-                }
-                let to = Self::target(&cx.view(), &p)?;
-                p.done = true;
-                cx.store_mut().write(key, &Record::Pending(p))?;
-                if let Some(zone) = to {
-                    let e = Entry {
-                        to: p.exit.to,
-                        amount: net(&p.exit)?,
-                    };
-                    enter(cx, &zone, e)?;
-                }
-                Ok(())
-            }
-            HEADER => {
-                let h = ShowHeader::from_bytes(body)?;
-                let mut z = Self::zone(cx.store(), &h.zone)?;
-                z.set()?.verify_commit(&z.genesis.hash(), &h.cert.commit)?;
-                let last = Some((h.cert.header.height, h.cert.header.state_root));
-                z.closing = match z.closing {
-                    None => Some(Closing {
-                        epoch: more(epoch, CLOSE_EPOCHS)?,
-                        limit: None,
-                        last,
-                    }),
-                    // It moves after all.
-                    Some(c) if c.limit.is_none() => None,
-                    // The first good header after the time was up: others
-                    // get time to show a newer one.
-                    Some(c) if epoch >= c.epoch => Some(Closing {
-                        epoch: more(epoch, CLOSE_EPOCHS)?,
-                        last,
-                        ..c
-                    }),
-                    Some(c) => Some(Closing { last, ..c }),
-                };
-                save(cx, &h.zone, z)
-            }
-            CONFLICT => {
-                let c = Conflict::from_bytes(body)?;
-                let mut z = Self::zone(cx.store(), &c.zone)?;
-                let (set, g) = (z.set()?, z.genesis.hash());
-                set.verify_commit(&g, &c.a.commit)?;
-                set.verify_commit(&g, &c.b.commit)?;
-                let at = c.a.header.height;
-                z.closing = Some(Closing {
-                    epoch: more(epoch, CLOSE_EPOCHS)?,
-                    limit: Some(at),
-                    last: z.closing.and_then(|k| k.last).filter(|l| l.0 < at),
-                });
-                save(cx, &c.zone, z)
-            }
-            DOUBLE_VOTE => {
-                let d = DoubleVote::from_bytes(body)?;
-                let z = Self::zone(cx.store(), &d.zone)?;
-                let set = z.set()?;
-                let m = set.get(&d.a.validator).ok_or(Error::UnknownValidator)?;
-                Vote::verify_conflict(&d.a, &d.b, &z.genesis.hash(), &m.keys)?;
-                let b = cx
-                    .view()
-                    .bonded(&d.a.validator)
-                    .ok_or(Error::UnknownValidator)?;
-                cx.slash(&b.name)
-            }
-            CLAIM_NOTE => {
-                let c = ClaimNote::from_bytes(body)?;
-                let mut z = Self::zone(cx.store(), &c.zone)?;
-                z.reserve = less(z.reserve, c.proof.note.value.micro())?;
-                cx.store_mut()
-                    .write(keys::note(&c.zone, &c.proof.note.id), &Record::Note)?;
-                save(cx, &c.zone, z)
-            }
+            STEP => Self::step(cx, tx, body),
             _ => refuse("unknown kind"),
         }
     }
@@ -599,11 +380,9 @@ impl Module for MainSide {
     fn held(&self, s: &Store) -> Result<u128> {
         let mut sum = 0u128;
         for (_, bytes) in s.iter() {
-            sum += u128::from(match Record::from_bytes(bytes)? {
-                Record::Zone(z) => z.reserve,
-                Record::Pending(p) => p.held(),
-                _ => 0,
-            });
+            if let Record::Zone(z) = Record::from_bytes(bytes)? {
+                sum += u128::from(z.reserve);
+            }
         }
         Ok(sum)
     }

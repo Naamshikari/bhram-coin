@@ -45,11 +45,13 @@ pub const MIN_STAKE: u64 = 10 * MICRO_PER_BHRAM;
 pub const EVIDENCE_MS: u64 = 7 * DAY_MS;
 pub const EVIDENCE_EPOCHS: u64 = 2;
 /// Between asking for a bond or stake back and getting it: both of these
-/// must have passed. A leaving validator still decides the block that
-/// opens the next epoch, so its last possible vote is in epoch
-/// `asked + 1`. While evidence against it could still arrive, the money
-/// is still there.
-pub const UNBONDING_EPOCHS: u64 = EVIDENCE_EPOCHS + 2;
+/// must have passed. Asked for in epoch `r`, a weight stands in the list of
+/// `r + 1` for the last time, and that list counts for payments of `r + 2`
+/// once more (M6, C3 of docs/CHRONOFOLD-VOTE.md). The money can leave seven
+/// days after the record of `r + 2`, however long the epochs last.
+pub const UNBONDING_EPOCHS: u64 = 3;
+/// Votes on the emergency lock are counted over a day of epochs.
+pub const LOCK_VOTE_EPOCHS: u64 = 144;
 pub fn unbonding_ms(epoch_ms: u64) -> u64 {
     EVIDENCE_MS.saturating_add(epoch_ms.saturating_mul(3))
 }
@@ -62,7 +64,7 @@ pub const MAX_EVIDENCE_PER_BLOCK: u32 = 4;
 /// machines that are gone for good would one day stop the network. Long
 /// on purpose: cutting honest validators off for an hour must not be a
 /// way to gain weight. An epoch counts only with enough blocks in it.
-pub const DORMANT_EPOCHS: u8 = 24;
+pub const DORMANT_EPOCHS: u8 = 144;
 pub const DORMANT_MIN_BLOCKS: u64 = 10;
 
 /// Consecutive blocks are at least this far apart by timestamp.
@@ -80,15 +82,6 @@ pub const CHAIN_LEAD_EPOCHS: u64 = 2;
 pub const CATCH_UP_MIN: u32 = 1 << 14;
 /// Registering a chain is free, so few per block.
 pub const MAX_CHAINS_PER_BLOCK: u32 = 4;
-/// Leader chains inside zones have numbers from here on, so the same key
-/// never shows one element on two networks.
-pub const ZONE_CHAIN_NUMBERS: u32 = 1 << 31;
-
-/// With more than 100 bonded validators the seats are drawn this often.
-/// Rarely on purpose: a cheater below a third needs luck to win a third
-/// of the seats, and every draw is another try.
-pub const DRAW_MS: u64 = 24 * 3600 * 1000;
-
 pub const MIN_EPOCH_MS: u64 = 60_000;
 pub const MAX_EPOCH_MS: u64 = 24 * 3600 * 1000;
 

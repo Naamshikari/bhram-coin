@@ -1,19 +1,40 @@
-//! Payments that are final by votes, before and without a block. See
-//! docs/VOTE-NODE.md, sections 3 and 6.
+//! Payments that are final by votes, and the record that closes a vote
+//! epoch. See docs/VOTE-NODE.md, sections 3 and 6.
 //!
-//! The vote decides *that* a payment happened; this file decides what it
-//! does to the books. A final payment is always booked: if what it was to
-//! do besides paying has become impossible, its value less the fee goes
+//! `bhram-vote` decides *that* a payment happened; this file decides what
+//! it does to the books. A final payment is always booked: if what it was
+//! to do besides paying has become impossible, its value less the fee goes
 //! back to its owner, never nowhere.
 
 use crate::error::{Error, Result};
-use crate::state::{sub, Ledger, TxReceipt};
-use bhram_core::{Amount, CoreError, Hash32, NoteId, OwnerCommit, Payload, Tx, TxKind, Unlock};
-use std::collections::BTreeSet;
+use crate::params::MAX_VALIDATORS;
+use crate::state::{add, sub, Ledger, TxReceipt};
+use crate::validators::{Member, ValidatorSet};
+use bhram_core::encoding::put_list;
+use bhram_core::hash::tagged_hash;
+use bhram_core::merkle::merkle_root;
+use bhram_core::{
+    Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit, Payload, PublicKeys,
+    Reader, RecordNote, Tx, TxHash, TxKind, Unlock,
+};
+use bhram_script::{check_spends, BlockContext};
+use bhram_vote::count::{Evidence, Opened};
+use bhram_vote::list::{Change, Member as Seat, MemberList};
+use bhram_vote::records::{CloseError, Closing, Judged, Orders, Records, Report};
+use bhram_vote::types::{Bars, Epoch, Payment, PaymentId, Slip, Spend, Times};
+use bhram_vote::vote::SignedVote;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Index of the note that brings the value back when an action failed.
 /// No transaction has so many outputs.
 pub const RETURNED: u32 = u32::MAX;
+/// A report left out of its record is still paid so many epochs later.
+pub const LATE_EPOCHS: u64 = 3;
+/// Of these per block; neither costs a fee.
+pub const MAX_LATE_PER_BLOCK: u32 = 16;
+/// Transactions of one record, so that everybody can keep up.
+pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why a transaction is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,185 +42,636 @@ pub(crate) enum By {
     /// It stands in a block of its own right: every rule of this moment.
     Block,
     /// It was final before this block. A lock or a recovery that began
-    /// later does not undo it.
+    /// later does not undo it, and who may spend was checked by all who
+    /// voted for it.
     Votes,
 }
 
-/// What a voted transaction spends.
+/// A transaction that is voted on, as the vote sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Voted {
-    /// Note number and version, in the order of [`Tx::versions`].
-    pub spends: Vec<(Hash32, u32)>,
+    pub spends: Vec<Spend>,
+    /// Who holds the rights of the notes' owner now.
     pub owner: OwnerCommit,
-    /// Signed by the backup key, as the emergency lock asks.
+    /// Signed by the backup key.
     pub by_backup: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Booked {
-    pub receipt: TxReceipt,
-    /// Why its action did not happen and the value came back.
-    pub returned: Option<Error>,
+/// What travels beside a block and is not in it.
+#[derive(Clone, Default)]
+pub struct Beside {
+    /// Counts of the voted transactions in the block, and of payments
+    /// that reports build on.
+    pub counts: Vec<Opened>,
+    /// For a record: the reports, by vote key.
+    pub reports: Vec<Report>,
+    /// For a record: every payment named in the reports or the counts.
+    pub payments: BTreeMap<PaymentId, Arc<Tx>>,
+    /// Of these the signatures were checked here before.
+    pub checked: BTreeSet<PaymentId>,
+    /// For a record that is final: all one needs.
+    pub body: Option<Arc<RecordBody>>,
 }
 
-/// Does it only move money? What such a payment makes can be spent on
-/// before a record names it. The outputs of any other are there only once
-/// a block has carried the action out.
-pub fn only_pays(tx: &Tx, ledger: &Ledger) -> bool {
-    match tx.kind() {
-        TxKind::Transfer | TxKind::BackupTransfer => true,
-        _ => ledger.private_spends(tx).is_some_and(|s| !s.is_empty()) && tx.inputs.is_empty(),
+/// What follows from the reports of an epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordBody {
+    pub closing: Closing,
+    /// Payments booked by it, parents first. Those that only pay come
+    /// without signatures: a quorum has checked them.
+    pub payments: Vec<Tx>,
+}
+impl RecordBody {
+    pub fn hash(&self) -> Hash32 {
+        let ids: Vec<[u8; 32]> = self.payments.iter().map(Tx::full_hash).collect();
+        Hash32(tagged_hash(
+            "record-body",
+            &[&self.closing.id().0, &merkle_root("record-payments", &ids).0],
+        ))
     }
+}
+impl Encode for RecordBody {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.closing.encode(o);
+        put_list(o, &self.payments);
+    }
+}
+impl Decode for RecordBody {
+    const MAX_BYTES: usize = usize::MAX;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            closing: Decode::decode(r)?,
+            payments: r.list(MAX_RECORD_BYTES / 64, "payments")?,
+        })
+    }
+}
+
+/// What reporters of a closed epoch get, for those who come late.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PayOpen {
+    pub each: u64,
+    pub paid: BTreeSet<OwnerCommit>,
+}
+impl Encode for PayOpen {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.each.encode(o);
+        put_list(o, &self.paid.iter().copied().collect::<Vec<_>>());
+    }
+}
+impl Decode for PayOpen {
+    const MAX_BYTES: usize = 12 + 32 * MAX_VALIDATORS;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            each: r.u64()?,
+            paid: r.list(MAX_VALIDATORS, "paid members")?.into_iter().collect(),
+        })
+    }
+}
+
+/// Every time of the vote in the ratio of docs/CHRONOFOLD-VOTE.md, section
+/// 11, to the length of an epoch, so a test runs the same rules faster.
+pub fn times(epoch_ms: u64) -> Times {
+    let real = Times::default();
+    let scaled = |ms: u64| (ms / real.epoch_ms).saturating_mul(epoch_ms);
+    Times {
+        epoch_ms,
+        day_ms: scaled(real.day_ms),
+        week_ms: scaled(real.week_ms),
+        ..real
+    }
+}
+
+/// Does it only move money? Its outputs can then be spent on before any
+/// block. Those of any other exist once a block has carried it out.
+pub fn only_pays(tx: &Tx) -> bool {
+    matches!(tx.kind(), TxKind::Transfer | TxKind::BackupTransfer)
+}
+/// Bytes of a payment as a record's body has it.
+fn bare(tx: &Tx) -> Tx {
+    let mut tx = tx.clone();
+    if only_pays(&tx) {
+        tx.signers.clear();
+    }
+    tx
 }
 
 impl Ledger {
-    /// Numbers of the private notes a module transaction spends.
-    fn private_spends(&self, tx: &Tx) -> Option<Vec<Hash32>> {
-        let Payload::Module { kind, body } = &tx.payload else {
-            return Some(Vec::new());
-        };
-        let m = self.running.iter().find(|m| m.kinds().contains(kind))?;
-        m.spends(*kind, body)
+    pub fn records(&self) -> &Arc<Records> {
+        &self.records
     }
-
-    /// Is this for the vote? `Ok(None)`: it belongs into a block as it
-    /// is, because it spends nothing or a note that two may open. An
-    /// unknown note is an error: nobody can say yet.
-    pub fn voted(&self, tx: &Tx) -> Result<Option<Voted>> {
-        // Signed by the backup key against the will of the normal ones.
-        if matches!(tx.payload, Payload::Recover(_)) {
-            return Ok(None);
-        }
-        let private = self
-            .private_spends(tx)
-            .ok_or(Error::Core(CoreError::Invalid("module transaction")))?;
-        let mut owners = BTreeSet::new();
-        for i in &tx.inputs {
-            let n = self.note(&i.note).ok_or(Error::UnknownNote(i.note))?;
-            if n.lock.is_some() || i.unlock != Unlock::Key {
-                return Ok(None);
-            }
-            owners.insert(n.owner);
-        }
-        if tx.inputs.is_empty() && private.is_empty() {
-            return Ok(None);
-        }
-        if owners.len() > 1 {
-            return Err(Error::Votes("money of two owners in one payment"));
-        }
-        if tx.valid_until == 0 {
-            return Err(Error::Votes("a payment names its last epoch"));
-        }
-        let numbers = tx.inputs.iter().map(|i| Hash32(i.note.0)).chain(private);
-        let spends: Vec<_> = numbers
-            .enumerate()
-            .map(|(at, n)| (n, tx.version(at)))
-            .collect();
-        if tx.versions.len() > spends.len() {
-            return Err(Error::Votes("a version without its note"));
-        }
-        Ok(Some(Voted {
-            spends,
-            // Private notes have no public owner; their proof speaks for
-            // all of them at once.
-            owner: owners.into_iter().next().unwrap_or_default(),
-            by_backup: tx.kind() == TxKind::BackupTransfer,
-        }))
+    /// The epoch being voted in, as far as this ledger knows.
+    pub fn vote_epoch(&self) -> Epoch {
+        self.records.newest().saturating_add(1)
     }
-
-    /// M1, first half: signature or proof, the notes exist, the money
-    /// adds up. Everything here follows from the last record and the
-    /// payments before this one, so every member says the same. Whether
-    /// an action will succeed is not asked: only a block can tell.
-    pub fn check_slip(&self, tx: &Tx) -> Result<Voted> {
-        let v = self
-            .voted(tx)?
-            .ok_or(Error::Votes("this goes into a block, not to the vote"))?;
-        if tx.rules != self.rules() {
-            return Err(Error::Votes("made under other rules"));
-        }
-        let mut l = self.clone();
-        if only_pays(tx, self) {
-            l.apply_by(tx, By::Votes)?;
-        } else {
-            l.give_back(tx)?;
-        }
-        Ok(v)
-    }
-
-    /// The hash of the rules in force: zero for those of the genesis
-    /// file.
+    /// The hash of the rules in force: zero for those of the genesis file.
     pub fn rules(&self) -> Hash32 {
         Hash32::default()
     }
 
-    /// Book a payment that is final. The caller has its count or a record
-    /// that names it. An error means that this payment can never have
-    /// become final under an honest quorum: the block is refused.
-    pub fn book(&mut self, tx: &Tx) -> Result<Booked> {
-        let mut l = self.clone();
-        // The work was done when it was voted on, not in this block.
-        l.new_block_limits();
-        let done = match l.apply_by(tx, By::Votes) {
-            Ok(receipt) => Booked {
-                receipt,
-                returned: None,
-            },
-            Err(e) if only_pays(tx, self) => return Err(e),
-            Err(why) => {
-                l = self.clone();
-                Booked {
-                    receipt: l.give_back(tx)?,
-                    returned: Some(why),
-                }
-            }
+    /// Is this for the vote? `Ok(None)`: it belongs into a block as it is,
+    /// because it spends nothing, or a note that two may open. `find` knows
+    /// the notes; one that it does not know is an error, for nobody can
+    /// say yet.
+    pub fn voted(&self, tx: &Tx, find: impl Fn(&NoteId) -> Option<Note>) -> Result<Option<Voted>> {
+        Ok(self.voted_notes(tx, find)?.map(|(v, _)| v))
+    }
+    fn voted_notes(
+        &self,
+        tx: &Tx,
+        find: impl Fn(&NoteId) -> Option<Note>,
+    ) -> Result<Option<(Voted, Vec<Note>)>> {
+        let mut notes = Vec::with_capacity(tx.inputs.len());
+        for i in &tx.inputs {
+            notes.push(find(&i.note).ok_or(Error::UnknownNote(i.note))?);
+        }
+        let plain = |(n, i): (&Note, &bhram_core::TxIn)| n.lock.is_none() && i.unlock == Unlock::Key;
+        let Some(first) = notes.first() else {
+            return Ok(None);
         };
-        l.new_block_limits();
-        *self = l;
-        Ok(done)
+        if !notes.iter().zip(&tx.inputs).all(plain) {
+            return Ok(None);
+        }
+        let owner = self.heir(&first.owner);
+        if notes.iter().any(|n| self.heir(&n.owner) != owner) {
+            return Err(Error::Votes("money of two owners in one payment"));
+        }
+        if tx.last_epoch == 0 || tx.valid_until != 0 {
+            return Err(Error::Votes("a payment names its last epoch, and no block"));
+        }
+        let mut spends: Vec<Spend> = tx
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(at, i)| Spend {
+                note: i.note.into(),
+                version: tx.version(at),
+            })
+            .collect();
+        spends.sort_unstable();
+        let by_backup = matches!(tx.payload, Payload::BackupTransfer(_) | Payload::Recover(_));
+        Ok(Some((
+            Voted {
+                spends,
+                owner,
+                by_backup,
+            },
+            notes,
+        )))
     }
 
-    /// The notes are spent, the fee is paid, the rest goes back.
-    fn give_back(&mut self, tx: &Tx) -> Result<TxReceipt> {
+    /// M1, first half: the owner signed, the notes exist, the money adds
+    /// up. Whether an action besides will succeed is not asked: only a
+    /// block can tell. `made` knows the outputs of payments that are final
+    /// and in no block yet, and who made them. `checked`: the signatures
+    /// were seen to be good before.
+    pub fn check_payment(
+        &self,
+        tx: &Tx,
+        made: &impl Fn(&NoteId) -> Option<(PaymentId, Note)>,
+        checked: bool,
+    ) -> Result<Arc<Slip>> {
         tx.check_shape(&self.genesis_hash)?;
-        tx.check_signatures()?;
+        let find = |id: &NoteId| self.note(id).or_else(|| made(id).map(|m| m.1));
+        let (v, notes) = self
+            .voted_notes(tx, find)?
+            .ok_or(Error::Votes("this goes into a block, not to the vote"))?;
+        if matches!(tx.payload, Payload::BackupTransfer(_)) && !self.locked() {
+            return Err(Error::Emergency("backup payments need the lock"));
+        }
+        if !checked {
+            tx.check_signatures()?;
+            let now = BlockContext {
+                height: self.height,
+                time_ms: self.time_ms,
+            };
+            check_spends(tx, &notes, &now, |who| self.heir(who))?;
+        }
+        let have = Amount::sum(notes.iter().map(|n| n.value))?;
+        let pays = tx.total_out()?;
+        if have < tx.fee || (only_pays(tx) && have != pays) {
+            return Err(Error::Unbalanced);
+        }
+        let parents: BTreeSet<PaymentId> = tx
+            .inputs
+            .iter()
+            .filter(|i| self.note(&i.note).is_none())
+            .filter_map(|i| made(&i.note).map(|m| m.0))
+            .collect();
+        self.slip(tx, &v, parents.into_iter().collect())
+    }
+    fn slip(&self, tx: &Tx, v: &Voted, parents: Vec<PaymentId>) -> Result<Arc<Slip>> {
+        let owners = vec![v.owner; v.spends.len()];
+        let payment = Payment {
+            rules: tx.rules,
+            last: tx.last_epoch,
+            spends: v.spends.clone(),
+            parents,
+        };
+        Slip::checked(tx.hash().into(), payment, &owners, v.by_backup)
+            .map(Arc::new)
+            .map_err(|_| Error::Votes("not a payment"))
+    }
+
+    /// Would this voted transaction do in a block now what it says? For
+    /// wallets: a payment whose action fails only brings the value back.
+    pub(crate) fn try_voted(&self, tx: &Tx) -> Result<()> {
+        self.check_lock(tx)?;
+        self.check_payment(tx, &|_| None, false)?;
+        let mut l = self.clone();
+        l.seed.get_or_insert(l.tip);
+        l.height = add(l.height, 1)?;
+        l.new_block_limits();
+        l.apply_by(tx, By::Votes).map(|_| ())
+    }
+
+    /// A voted transaction in a block. `count`: for a block that is only
+    /// proposed. Without one, a quorum has looked at it already.
+    pub(crate) fn apply_voted(&mut self, tx: &Tx, count: Option<&Opened>) -> Result<TxReceipt> {
+        let slip = self.check_payment(tx, &|_| None, count.is_none())?;
+        let r = Arc::make_mut(&mut self.records);
+        match count {
+            Some(c) if c.slip().id() == slip.id() => r.book(c),
+            Some(_) => return Err(Error::Votes("the count of another payment")),
+            None => r.book_final(&slip),
+        }
+        .map_err(|e| Error::Record(format!("{e:?}")))?;
+        self.records_root = self.records.root();
+        self.book(tx)
+    }
+
+    /// The books after a payment that is final. An error means that no
+    /// honest quorum can have voted for it: the block is refused.
+    fn book(&mut self, tx: &Tx) -> Result<TxReceipt> {
+        if only_pays(tx) {
+            let spent = self.consume(tx, By::Votes)?;
+            return self.pay_out(tx, spent);
+        }
+        let mut l = self.clone();
+        // A block has little room for proofs; those of a record were
+        // checked before it.
+        l.new_block_limits();
+        let receipt = match l.apply_by(tx, By::Votes) {
+            Ok(r) => r,
+            Err(why) => {
+                l = self.clone();
+                l.give_back(tx, why)?
+            }
+        };
+        (l.faucet_block, l.evidence_block, l.module_notes) =
+            (self.faucet_block, self.evidence_block, self.module_notes);
+        (l.free_module_txs, l.verify_units) = (self.free_module_txs, self.verify_units);
+        (l.chains_block, l.emergency_block, l.late_block) =
+            (self.chains_block, self.emergency_block, self.late_block);
+        *self = l;
+        Ok(receipt)
+    }
+    fn pay_out(&mut self, tx: &Tx, spent: Vec<Note>) -> Result<TxReceipt> {
+        let have = Amount::sum(spent.iter().map(|n| n.value))?;
+        if have != tx.total_out()? {
+            return Err(Error::Unbalanced);
+        }
+        let mut created = Vec::with_capacity(tx.outputs.len());
+        for n in tx.output_notes() {
+            created.push(self.create_note(n.id, n.value, n.owner, n.lock)?);
+        }
+        self.totals.fees = add(self.totals.fees, tx.fee.micro())?;
+        Ok(TxReceipt {
+            hash: tx.hash(),
+            spent,
+            created,
+            returned: None,
+        })
+    }
+    /// The notes are spent, the fee is paid, the rest goes back.
+    fn give_back(&mut self, tx: &Tx, why: Error) -> Result<TxReceipt> {
         let spent = self.consume(tx, By::Votes)?;
-        let owner = spent
-            .first()
-            .map(|n| n.owner)
-            .ok_or(Error::Votes("an action without a note"))?;
-        let sum = Amount::sum(spent.iter().map(|n| n.value))?;
-        let rest = sub(sum.micro(), tx.fee.micro(), "fee")?;
+        let owner = spent.first().map(|n| n.owner).unwrap_or_default();
+        let have = Amount::sum(spent.iter().map(|n| n.value))?;
+        let rest = sub(have.micro(), tx.fee.micro(), "fee")?;
         let hash = tx.hash();
         let mut created = Vec::new();
         if rest > 0 {
             let id = NoteId::from_tx(&hash, RETURNED);
             created.push(self.create_note(id, Amount::from_micro(rest)?, owner, None)?);
         }
-        self.totals.fees = crate::state::add(self.totals.fees, tx.fee.micro())?;
+        self.totals.fees = add(self.totals.fees, tx.fee.micro())?;
         Ok(TxReceipt {
             hash,
             spent,
             created,
+            returned: Some(why),
         })
     }
 
-    /// This state with payments on top that are final but in no record
-    /// yet, parents first. What a wallet may spend and what a member
-    /// checks new slips against.
-    pub fn ahead<'a>(&self, paid: impl IntoIterator<Item = &'a Tx>) -> Result<Ledger> {
-        let mut l = self.clone();
-        for tx in paid {
-            l.book_ahead(tx)?;
+    // ---- the record ----
+
+    /// Works out the record of the present vote epoch. The same input gives
+    /// the same record everywhere; the error names what the maker of the
+    /// block has to leave out or to get.
+    pub fn plan_record(
+        &self,
+        b: &Beside,
+    ) -> std::result::Result<(RecordNote, RecordBody), CloseError> {
+        // What each payment is, by the rules. One can stand on another
+        // that is named too, in any order.
+        let mut good: BTreeMap<PaymentId, Arc<Slip>> = BTreeMap::new();
+        let mut made: BTreeMap<NoteId, (PaymentId, Note)> = BTreeMap::new();
+        let mut open: Vec<(&PaymentId, &Arc<Tx>)> = b.payments.iter().collect();
+        loop {
+            let before = open.len();
+            open.retain(|(id, tx)| {
+                let known = |n: &NoteId| made.get(n).cloned();
+                match self.check_payment(tx, &known, b.checked.contains(id)) {
+                    Err(Error::UnknownNote(_)) => true,
+                    Err(_) => false,
+                    Ok(slip) if slip.id() == **id => {
+                        if only_pays(tx) {
+                            for n in tx.output_notes() {
+                                made.insert(n.id, (**id, n));
+                            }
+                        }
+                        good.insert(**id, slip);
+                        false
+                    }
+                    Ok(_) => false,
+                }
+            });
+            if open.len() == before {
+                break;
+            }
         }
-        Ok(l)
-    }
-    /// As [`Ledger::book`], for a state that is only looked at: an action
-    /// waits for its block, and until then its notes are just gone.
-    pub fn book_ahead(&mut self, tx: &Tx) -> Result<()> {
-        if only_pays(tx, self) {
-            return self.book(tx).map(|_| ());
+        let judged = |id: &PaymentId| {
+            b.payments.contains_key(id).then(|| match good.get(id) {
+                Some(s) => Judged::Good(s.clone()),
+                None => Judged::Bad,
+            })
+        };
+        let orders = self.orders().map_err(|_| CloseError::Stale)?;
+        let closing = self.records.plan(&b.reports, &b.counts, judged, &orders)?;
+
+        let mut after = self.records.as_ref().clone();
+        let record = after.apply(closing.clone())?;
+        let mut left: Vec<&Arc<Tx>> = record
+            .spent
+            .iter()
+            .filter(|id| !self.records.is_spent_by(id))
+            .filter_map(|id| b.payments.get(id))
+            .collect();
+        // Parents first; within that by id.
+        let mut payments = Vec::with_capacity(left.len());
+        let mut there: BTreeSet<NoteId> = BTreeSet::new();
+        while !left.is_empty() {
+            let before = left.len();
+            left.retain(|tx| {
+                let ready = |i: &bhram_core::TxIn| {
+                    there.contains(&i.note) || self.notes.contains(&i.note)
+                };
+                if !tx.inputs.iter().all(ready) {
+                    return true;
+                }
+                there.extend(tx.output_notes().iter().map(|n| n.id));
+                payments.push(bare(tx));
+                false
+            });
+            if left.len() == before {
+                return Err(CloseError::Stale);
+            }
         }
-        self.consume(tx, By::Votes).map(|_| ())
+        let body = RecordBody { closing, payments };
+        let mut signed: Vec<(OwnerCommit, [u8; 32])> = b
+            .reports
+            .iter()
+            .map(|r| {
+                let bytes = r.vote().signed().to_bytes();
+                (r.member(), tagged_hash("record-report", &[&bytes]))
+            })
+            .collect();
+        signed.sort_unstable();
+        let leaves: Vec<[u8; 32]> = signed.iter().map(|s| s.1).collect();
+        let note = RecordNote {
+            epoch: self.vote_epoch(),
+            reporters: signed.iter().map(|s| s.0).collect(),
+            reports: merkle_root("record-reports", &leaves),
+            body: body.hash(),
+        };
+        Ok((note, body))
     }
+
+    /// Books the payments of a record and moves to the next vote epoch.
+    pub(crate) fn apply_record(
+        &mut self,
+        note: &RecordNote,
+        body: &RecordBody,
+    ) -> Result<Vec<TxReceipt>> {
+        if note.epoch != self.vote_epoch() || body.hash() != note.body {
+            return Err(Error::Block("not the body of this record"));
+        }
+        let list = self
+            .records
+            .list(note.epoch)
+            .cloned()
+            .ok_or(Error::Block("record without a list"))?;
+        let ascending = note.reporters.windows(2).all(|w| matches!(w, [a, b] if a < b));
+        if !ascending || !list.is_quorum(list.weigh(&note.reporters)) {
+            return Err(Error::Block("the reports are no quorum"));
+        }
+        // From the state before the block, as `plan_record` had it.
+        let next = self.due_list()?;
+        let mut receipts = Vec::with_capacity(body.payments.len());
+        for tx in &body.payments {
+            receipts.push(self.book(tx)?);
+        }
+        Arc::make_mut(&mut self.records)
+            .apply(body.closing.clone())
+            .map_err(|e| Error::Record(format!("{e:?}")))?;
+        if self.records.list(note.epoch.saturating_add(2)).map(AsRef::as_ref) != Some(&next) {
+            return Err(Error::Block("the record names other members"));
+        }
+        self.records_root = self.records.root();
+        Ok(receipts)
+    }
+
+    /// What the next record changes besides payments.
+    fn orders(&self) -> Result<Orders> {
+        let next = self.vote_epoch().saturating_add(1);
+        let now = self.records.list(next).ok_or(Error::Block("no list"))?;
+        let due = self.due_list()?;
+        let mut changes = Vec::new();
+        for m in now.members() {
+            match due.members().iter().find(|d| d.bond == m.bond) {
+                Some(d) if d.vote_key == m.vote_key && d.weight != m.weight => {
+                    changes.push(Change::Weight {
+                        bond: m.bond,
+                        weight: d.weight,
+                    });
+                }
+                Some(d) if d.vote_key == m.vote_key => {}
+                _ => changes.push(Change::Leave { bond: m.bond }),
+            }
+        }
+        // A new key is a new member (M4); its owner signed `RotateKey`.
+        for d in due.members() {
+            if !now.members().iter().any(|m| m.bond == d.bond && m.vote_key == d.vote_key) {
+                changes.push(Change::Join(*d));
+            }
+        }
+        let owners: BTreeSet<OwnerCommit> = self.recoveries.iter().map(|(o, _)| *o).collect();
+        Ok(Orders {
+            changes,
+            rules: None,
+            bars: Some(Bars {
+                owners,
+                all: self.locked(),
+            }),
+        })
+    }
+
+    /// The list of the epoch after the next: every bond, weighed as it is
+    /// now.
+    pub(crate) fn due_list(&self) -> Result<MemberList> {
+        let next = self.vote_epoch().saturating_add(1);
+        let now = self.records.list(next).ok_or(Error::Block("no list"))?;
+        let mut seats = Vec::new();
+        for (name, weight) in self.weights()? {
+            let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
+            let key = self.key_due(v).commit();
+            let sits = now.members().iter().any(|m| m.vote_key == key);
+            // A key that had a seat and lost it never votes again: nobody
+            // can say what its owner still has on disk.
+            if sits || !self.records.key_was_used(&key) {
+                seats.push(Seat {
+                    bond: name,
+                    vote_key: key,
+                    weight,
+                });
+            }
+        }
+        if seats.is_empty() {
+            // Nobody eligible: rather those who sit than nobody for ever.
+            return Ok(now.as_ref().clone());
+        }
+        MemberList::new(seats).map_err(|_| Error::Block("member list"))
+    }
+
+    /// Who votes on blocks: the member list of the present vote epoch.
+    pub(crate) fn block_voters(&self) -> Result<ValidatorSet> {
+        let list = self
+            .records
+            .list(self.vote_epoch())
+            .ok_or(Error::Block("no list"))?;
+        let mut members = Vec::with_capacity(list.members().len());
+        for m in list.members() {
+            members.push(Member {
+                id: m.vote_key,
+                keys: self.vote_keys(&m.vote_key).ok_or(Error::UnknownValidator)?,
+                weight: m.weight,
+            });
+        }
+        ValidatorSet::new(members, self.mix)
+    }
+    /// The public keys behind any vote key that can still matter.
+    pub fn vote_keys(&self, key: &OwnerCommit) -> Option<PublicKeys> {
+        let v = self.validators.get(self.key_owner.get(key)?)?;
+        let next = v.next_keys.iter().map(|(k, _)| k);
+        let old = v.old_keys.iter().map(|(_, k)| k);
+        std::iter::once(&v.keys)
+            .chain(next)
+            .chain(old)
+            .find(|k| k.commit() == *key)
+            .cloned()
+    }
+
+    // ---- what follows from votes and reports ----
+
+    /// S6: two votes of one member that echo rivals.
+    pub(crate) fn echo_evidence(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.evidence_block >= crate::params::MAX_EVIDENCE_PER_BLOCK {
+            return Err(Error::BlockFull("evidence"));
+        }
+        self.evidence_block = self.evidence_block.saturating_add(1);
+        let r = &mut Reader::new(bytes);
+        let (e, x, y) = (Evidence::decode(r)?, Tx::decode(r)?, Tx::decode(r)?);
+        if r.remaining() != 0 {
+            return Err(Error::Evidence("bytes left over"));
+        }
+        let key = e.first.1.signed.vote.member;
+        let name = *self.key_owner.get(&key).ok_or(Error::UnknownValidator)?;
+        let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
+        if v.banned {
+            return Err(Error::ValidatorBanned);
+        }
+        let sits = self.next_set.get(&v.keys.commit()).is_some();
+        if v.bond == 0 && v.unbonding.is_empty() && !sits {
+            return Err(Error::Evidence("nothing left to take"));
+        }
+        let keys = self.vote_keys(&key).ok_or(Error::Evidence("key forgotten"))?;
+        // The ids bind the notes. Whether the two payments are good does
+        // not matter: an honest member never echoes two for one note.
+        let plain = |tx: &Tx| {
+            let mut spends: Vec<Spend> = tx
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(at, i)| Spend {
+                    note: i.note.into(),
+                    version: tx.version(at),
+                })
+                .collect();
+            spends.sort_unstable();
+            let v = Voted {
+                spends,
+                owner: OwnerCommit::default(),
+                by_backup: false,
+            };
+            self.slip(tx, &v, Vec::new())
+        };
+        e.verify(plain(&x)?.as_ref(), plain(&y)?.as_ref(), &self.genesis_hash, &keys)?;
+        self.slash(&name)
+    }
+
+    /// Pays a member whose report the maker of the record left out, so
+    /// that leaving out earns nothing.
+    pub(crate) fn late_report(&mut self, bytes: &[u8]) -> Result<Option<Note>> {
+        if self.late_block >= MAX_LATE_PER_BLOCK {
+            return Err(Error::BlockFull("late reports"));
+        }
+        self.late_block = self.late_block.saturating_add(1);
+        let s = SignedVote::from_bytes(bytes)?;
+        let (epoch, member) = (s.vote.epoch, s.vote.member);
+        let refused = Error::Votes("this report is not paid for");
+        let sat = self.records.list(epoch).is_some_and(|l| l.has(&member));
+        let name = *self.key_owner.get(&member).ok_or(Error::UnknownValidator)?;
+        let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
+        let mut open = self.pay_open.get(&epoch).cloned().ok_or(refused.clone())?;
+        if !s.vote.report || !sat || v.banned || !open.paid.insert(name) {
+            return Err(refused);
+        }
+        let keys = self.vote_keys(&member).ok_or(Error::UnknownValidator)?;
+        s.check(&self.genesis_hash, &keys)?;
+        let (owner, each) = (self.heir(&v.owner), open.each);
+        self.pay_open.insert(epoch, open);
+        if each == 0 {
+            return Ok(None);
+        }
+        self.totals.issued = add(self.totals.issued, each)?;
+        self.totals.minted = add(self.totals.minted, each)?;
+        let id = NoteId(tagged_hash(
+            "late-pay",
+            &[&self.genesis_hash.0, &epoch.to_le_bytes(), &name.0],
+        ));
+        self.create_note(id, Amount::from_micro(each)?, owner, None).map(Some)
+    }
+}
+
+/// Bytes of [`Payload::EchoEvidence`].
+pub fn evidence_bytes(e: &Evidence, first: &Tx, second: &Tx) -> Vec<u8> {
+    let mut o = e.to_bytes();
+    first.encode(&mut o);
+    second.encode(&mut o);
+    o
+}
+
+/// The voted transactions of a block by id, for whoever collects counts.
+pub fn count_of<'a>(counts: &'a [Opened], tx: &TxHash) -> Option<&'a Opened> {
+    counts.iter().find(|c| c.slip().id() == PaymentId::from(*tx))
 }

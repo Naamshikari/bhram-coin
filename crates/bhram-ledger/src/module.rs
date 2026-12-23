@@ -73,11 +73,6 @@ pub struct Quote {
     pub deposit: Amount,
     /// From the bucket to the transaction's outputs and fee.
     pub release: Amount,
-    /// New to this chain, into the bucket: coins locked on the main
-    /// network. Only in a zone.
-    pub import: Amount,
-    /// Out of the bucket and off this chain. Only in a zone.
-    pub export: Amount,
     /// Proof of cheating: may be free and unsigned, a few per block.
     pub evidence: bool,
 }
@@ -273,10 +268,6 @@ impl View<'_> {
     pub fn min_bond(&self) -> u64 {
         self.ledger.min_bond()
     }
-    /// Where this chain belongs, if it is a zone.
-    pub fn origin(&self) -> Option<crate::ZoneOrigin> {
-        self.ledger.genesis.zone
-    }
     /// A validator by any key it ever used.
     pub fn bonded(&self, key: &OwnerCommit) -> Option<Bonded> {
         let l = self.ledger;
@@ -289,10 +280,6 @@ impl View<'_> {
             bond: v.bond,
             banned: v.banned,
         })
-    }
-    /// The network's validators, for certificates about them.
-    pub fn validators(&self) -> &crate::ValidatorSet {
-        &self.ledger.next_set
     }
 }
 
@@ -578,11 +565,7 @@ impl Ledger {
         if value_in != add(tx.total_out()?.micro(), quote.deposit.micro())? {
             return Err(Error::Unbalanced);
         }
-        let foreign = !(quote.import.is_zero() && quote.export.is_zero());
-        if foreign && self.genesis.zone.is_none() {
-            return Err(Error::Module("only a zone imports or exports".into()));
-        }
-        if quote.release.micro() > add(mine.bucket, quote.import.micro())? {
+        if quote.release.micro() > mine.bucket {
             return Err(Error::Module("not enough in the module's bucket".into()));
         }
         self.verify_units = self.verify_units.saturating_add(quote.verify_units);
@@ -592,14 +575,8 @@ impl Ledger {
         tx.check_signatures()?;
 
         let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
-            let come = add(quote.deposit.micro(), quote.import.micro())?;
-            cx.mine.bucket = add(cx.mine.bucket, come)?;
-            let t = &mut cx.ledger.totals;
-            t.issued = add(t.issued, quote.import.micro())?;
+            cx.mine.bucket = add(cx.mine.bucket, quote.deposit.micro())?;
             module.apply(cx, tx, *kind, body)?;
-            cx.mine.bucket = sub(cx.mine.bucket, quote.export.micro(), "module export")?;
-            let t = &mut cx.ledger.totals;
-            t.issued = sub(t.issued, quote.export.micro(), "export")?;
             cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
             Ok(())
         })?;

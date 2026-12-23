@@ -658,6 +658,20 @@ impl Records {
         Ok(())
     }
 
+    /// The same for a block that is final: a quorum has seen the count, and
+    /// whoever only follows the chain does not have it.
+    pub fn book_final(&mut self, slip: &Arc<Slip>) -> Result<(), BookError> {
+        let mut d = self.draft();
+        d.spend(slip)?;
+        let changes = d.new;
+        self.commit(self.newest.saturating_add(1), changes);
+        Ok(())
+    }
+    /// M4: did this vote key ever have a seat?
+    pub fn key_was_used(&self, vote_key: &OwnerCommit) -> bool {
+        self.used_keys.contains(vote_key)
+    }
+
     /// S1 to S5: works out the record of epoch `newest + 1` and changes
     /// nothing. `counts` are booked first, in order, so a parent stands
     /// before what is built on it. `judged` tells what the rules say

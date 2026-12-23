@@ -44,8 +44,9 @@ pub enum Error {
     Emergency(&'static str),
     /// Payments that are voted on, see docs/VOTE-NODE.md.
     Votes(&'static str),
+    /// The vote engine said no.
+    Record(String),
     /// This kind belongs on the main network.
-    NotInAZone,
     Block(&'static str),
     Commit(&'static str),
     StateRootMismatch,
@@ -105,7 +106,7 @@ impl fmt::Display for Error {
             Error::Recovery(w) => write!(f, "recovery refused: {w}"),
             Error::Emergency(w) => write!(f, "emergency lock: {w}"),
             Error::Votes(w) => write!(f, "payment refused: {w}"),
-            Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
+            Error::Record(w) => write!(f, "record refused: {w}"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),
             Error::Block(w) => write!(f, "block refused: {w}"),

@@ -7,12 +7,13 @@ use crate::duty::EpochRecord;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
 use crate::module::{Module, ModuleState, Store};
-use crate::params::MAX_VALIDATORS;
+use crate::paid::PayOpen;
 use crate::state::{check_modules, Ledger, Totals};
 use crate::table::Table;
 use crate::validators::ValidatorSet;
 use bhram_core::encoding::{put_length, put_list};
 use bhram_core::{BlockHeader, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
+use bhram_vote::records::Records;
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ impl Ledger {
         self.heir_depth.encode(&mut o);
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
+        self.records.encode(&mut o);
         put_list(&mut o, &self.epoch_bodies);
         put_list(&mut o, &self.epoch_hashes);
         let epochs: Vec<EpochRecord> = self.epochs.values().copied().collect();
@@ -74,20 +76,15 @@ impl Ledger {
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
         let totals = Totals::decode(r)?;
-        let mut signed = BTreeMap::new();
-        for _ in 0..r.length(MAX_VALIDATORS * 2, "voters")? {
-            signed.insert(OwnerCommit::decode(r)?, r.u64()?);
+        let mut pay_open = BTreeMap::new();
+        for _ in 0..r.length(16, "open pay")? {
+            pay_open.insert(r.u64()?, PayOpen::decode(r)?);
         }
+        let late_block = r.u32()?;
         let mix = Hash32::decode(r)?;
         let chains_block = r.u32()?;
         let emergency = crate::emergency::Emergency::read(r)?;
         let emergency_block = r.u32()?;
-        let tally = crate::outside::Tally::decode(r)?;
-        let drawn_day = r.u64()?;
-        let mut drawn = BTreeMap::new();
-        for _ in 0..r.length(MAX_VALIDATORS, "seats")? {
-            drawn.insert(OwnerCommit::decode(r)?, r.u64()?);
-        }
         let mut l = Self {
             genesis: Arc::new(genesis.clone()),
             genesis_hash: genesis.hash(),
@@ -114,16 +111,16 @@ impl Ledger {
             heir_depth: Table::read(r)?,
             faucet_block,
             evidence_block,
-            signed,
+            pay_open,
+            late_block,
+            records_root: Hash32::default(),
             mix,
-            drawn,
-            drawn_day,
             chains_block,
             emergency,
             emergency_block,
-            tally,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
+            records: Arc::new(Records::decode(r)?),
             epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),
             epoch_hashes: Arc::new(r.list(1 << 20, "blocks")?),
             epochs: Map::new_sync(),

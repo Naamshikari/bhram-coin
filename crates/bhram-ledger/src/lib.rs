@@ -20,22 +20,22 @@ pub mod light;
 pub mod module;
 mod outlook;
 mod paid;
-pub mod outside;
 pub mod params;
 pub mod recovery;
-pub mod seats;
 mod snapshot;
 mod state;
 mod table;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod transactions;
 pub mod validators;
 
 pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
-pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
+pub use genesis::{Genesis, GenesisValidator};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
-pub use paid::{only_pays, Booked, Voted, RETURNED};
+pub use paid::{evidence_bytes, only_pays, Beside, RecordBody, Voted, RETURNED};
 pub use outlook::{BondOutlook, NextMinimum};
 pub use recovery::{RecoveryProof, RecoveryRecord};
 pub use state::{

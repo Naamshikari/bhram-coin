@@ -3,6 +3,7 @@
 //! moves the same amount between two totals.
 
 use crate::error::{Error, Result};
+use crate::paid::By;
 use crate::params::*;
 use crate::state::{add, sub, Leads, Ledger, Stake, TxReceipt, Unbonding, Validator};
 use bhram_core::chain::CHAIN_MAX_GAP;
@@ -21,22 +22,6 @@ impl Ledger {
         tx.check_shape(&self.genesis_hash)?;
         if by == By::Block && tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
-        }
-        if self.genesis.zone.is_some()
-            && !matches!(
-                tx.payload,
-                Payload::Transfer
-                    | Payload::Module { .. }
-                    | Payload::Recover(_)
-                    | Payload::CancelRecovery { .. }
-                    | Payload::RegisterChain { .. }
-                    | Payload::ChainCatchUp { .. }
-                    | Payload::CanaryClaim(_)
-                    | Payload::EmergencyVote { .. }
-                    | Payload::BackupTransfer(_)
-            )
-        {
-            return Err(Error::NotInAZone);
         }
         if by == By::Block {
             self.check_lock(tx)?;
@@ -120,6 +105,8 @@ impl Ledger {
             Payload::EmergencyVote { validator, at_ms } => {
                 self.emergency_vote(validator, *at_ms)?;
             }
+            Payload::EchoEvidence(bytes) => self.echo_evidence(bytes)?,
+            Payload::LateReport(bytes) => created.extend(self.late_report(bytes)?),
             #[cfg(feature = "testnet")]
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
@@ -128,6 +115,7 @@ impl Ledger {
                     hash,
                     spent,
                     created,
+                    returned: None,
                 });
             }
         }
@@ -147,6 +135,7 @@ impl Ledger {
             hash,
             spent,
             created,
+            returned: None,
         })
     }
 
@@ -160,15 +149,13 @@ impl Ledger {
             .iter()
             .map(|i| self.note(&i.note).ok_or(Error::UnknownNote(i.note)))
             .collect::<Result<_>>()?;
-        let now = BlockContext {
-            height: self.height,
-            time_ms: self.time_ms,
-        };
-        check_spends(tx, &spent, &now, |who| match by {
-            By::Block => self.heir(who),
-            // Its owner signed before any recovery could take it.
-            By::Votes => *who,
-        })?;
+        if by == By::Block {
+            let now = BlockContext {
+                height: self.height,
+                time_ms: self.time_ms,
+            };
+            check_spends(tx, &spent, &now, |who| self.heir(who))?;
+        }
         for note in &spent {
             self.notes.remove(&note.id);
             self.totals.notes = sub(self.totals.notes, note.value.micro(), "notes")?;
@@ -205,6 +192,11 @@ impl Ledger {
             }
             None => {
                 let chain = self.new_chain(chain)?;
+                // Nobody is left out by lot: until votes are counted by
+                // region, the network has so many seats and no more.
+                if self.awake() >= MAX_VALIDATORS {
+                    return Err(Error::TooMany("validators"));
+                }
                 self.key_owner.insert(validator, validator);
                 Validator {
                     owner,
@@ -230,11 +222,26 @@ impl Ledger {
         if v.bond < self.min_bond() && !(v.founding && self.starting()) {
             return Err(Error::TooSmall);
         }
+        if v.dormant {
+            // It lost its seat, and that vote key never gets one again.
+            if v.next_keys.is_none() {
+                return Err(Error::Votes("enter a new vote key first"));
+            }
+            if self.awake() >= MAX_VALIDATORS {
+                return Err(Error::TooMany("validators"));
+            }
+        }
         v.dormant = false;
         v.silent_epochs = 0;
         self.validators.insert(name, v);
         self.totals.bonded = add(self.totals.bonded, amount)?;
         Ok(())
+    }
+
+    /// Validators that have a seat or can get one.
+    fn awake(&self) -> usize {
+        let counts = |v: &Validator| !v.banned && !v.dormant && (v.founding || v.bond > 0);
+        self.validators.iter().filter(|(_, v)| counts(v)).count()
     }
 
     /// The record behind any key this validator ever used, if its owner
@@ -307,9 +314,6 @@ impl Ledger {
     fn new_chain(&self, chain: &LeaderChain) -> Result<Leads> {
         if chain.first_height < add(self.height, CHAIN_LEAD_HEIGHTS)? {
             return Err(Error::LeaderChain("it starts too soon"));
-        }
-        if (chain.number >= ZONE_CHAIN_NUMBERS) != self.genesis.zone.is_some() {
-            return Err(Error::LeaderChain("this number is for another network"));
         }
         Ok(Leads::new(*chain, add(self.epoch, CHAIN_LEAD_EPOCHS)?))
     }
@@ -403,7 +407,9 @@ impl Ledger {
         Ok(())
     }
 
-    /// Epoch and time at which money asked for now can leave.
+    /// Epoch and time at which money asked for now can leave. The weight
+    /// counts for the last time in the count of the epoch after the next;
+    /// once that one is closed, the closing sets the time anew.
     fn release_at(&self) -> Result<(u64, u64)> {
         let wait = unbonding_ms(self.genesis.epoch_ms);
         Ok((add(self.epoch, UNBONDING_EPOCHS)?, add(self.time_ms, wait)?))
@@ -658,7 +664,6 @@ mod tests {
                 owner: k.commit(),
             }],
             modules: vec![],
-            zone: None,
             outside: 0,
         })
         .unwrap();

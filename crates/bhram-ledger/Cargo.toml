@@ -13,11 +13,15 @@ workspace = true
 default = ["testnet"]
 # Coins from nothing. A mainnet build turns default features off: the
 # transaction kind does not decode and the code that mints is absent.
-testnet = ["bhram-core/testnet"]
+testnet = ["bhram-core/testnet", "bhram-vote/testnet"]
+
+# Vote engines for tests; never in a node.
+testkit = []
 
 [dependencies]
 bhram-core = { path = "../bhram-core", default-features = false }
 bhram-script = { path = "../bhram-script" }
+bhram-vote = { path = "../bhram-vote", default-features = false }
 # Persistent ordered maps (MIT). Copying a state costs nothing, so a
 # refused block cannot leave half its effects behind; iteration is in
 # key order on every machine.
