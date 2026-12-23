@@ -29,7 +29,7 @@ Accepting means, except with negligible chance: the prover knows two spent notes
 
 A note of value 0 has no single nullifier: a dummy proves its keys, its commitment and its nullifier, but `pos` is any number below 2^28 of the prover's choice. Section 9 says why that is harmless.
 
-Not part of the proof, checked elsewhere (section 9): that the root is known, that nullifiers are new and different from each other, and the balance of the pool.
+Not part of the proof, checked elsewhere (section 9): that the transaction expires within 1,440 blocks, that the root is known, that nullifiers are new and different from each other, and the balance of the pool.
 
 **Hashes.** `BK(key, m)` is BLAKE3 in keyed mode, 32 bytes out. `m` is always 64 bytes, so each is one compression.
 
@@ -404,7 +404,7 @@ Nothing follows the module proof. Where another number or byte than the ones abo
 
 The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee. `shield.tx` is a complete example.
 
-**Rules of the ledger**, in this order: a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
+**Rules of the ledger**, in this order: `valid_until` is not 0 and at most 1,440 above the height of the block that takes the transaction (the ledger itself refuses it once the height is above `valid_until`); a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
 **Rule of the tree.** A commitment enters the tree in two ways only:
 

@@ -39,6 +39,14 @@ The proof absorbs the id the transaction would have with an empty proof and no s
 
 **Signatures and recovery.** Private notes have no signature: the proof shows knowledge of the spend key, and that rests on BLAKE3 alone. A break of Ed25519 and ML-DSA therefore does not open them, and they need no emergency switch. The recovery of KEYS.md does **not** cover them: a recovered wallet's new owner gets its public notes only. Whoever still has the 24 words still has the private spend key and moves private notes with an ordinary payment; if someone else has the words, only being faster helps. There is no way to change that without publishing which private notes belong to a wallet.
 
+**Restored wallets: link or wait.** A payment sent and not yet in a block is known only to the wallet that sent it. If that wallet is lost and restored from the words, it sees its notes as unspent; paying again with other notes would pay the same debt twice, both payments valid. There are only two ways out (link-or-wait theorem, note 000012, `notes/wallets/paying-once.md`): spend the same notes again, or wait until the lost payment can no longer be taken. So:
+
+1. every shield, payment and unshield must have `valid_until`, at most 1,440 blocks above the block that takes it (`state::MAX_VALIDITY`). Blocks come every 1.5 s when busy and every minute when idle, so that is 36 minutes to a day: room for a slow path over Tor or Nym;
+2. a wallet restored from the words (`PoolWallet::new`) makes no new private payment that a block could take at or below the height it was told on finishing its scan plus 1,440 (`restored_at`, `waits_until`). The same holds after loading a backup that may be older than the last payment: call `restored_at` then. The only way to pay earlier is to send the very bytes of the earlier payment again, if the app kept them (same nullifiers, so it can be taken once);
+3. it lists its own payments found on chain (`own_spends`: which pool payment, and what left its notes), so the user sees what was already paid before approving it again. Whom it paid cannot be read back.
+
+Keys made just now use `PoolWallet::for_new_keys` or `starting_at`, which have nothing to wait for. Finality is by certificates, so a fork that brings back an expired payment needs more than a third of the validators to fail.
+
 ## Choice of proof system
 
 Compared in December 2026 from the crates' source on crates.io, their documentation, and measurements here.
