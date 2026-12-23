@@ -130,6 +130,10 @@ function status(): void {
 }
 
 async function lock(): Promise<void> {
+  // Gone from the screen first; the app may still be waiting for a node.
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  view = { ...view, wallet: { ...view.wallet, state: "locked", address: null }, balance: null, payments: [] };
+  render();
   await call("wallet_lock", {});
   await ctx.reload();
 }

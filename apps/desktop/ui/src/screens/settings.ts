@@ -110,7 +110,7 @@ export function settings(ctx: Ctx): Screen {
       h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version} for ${SYSTEM[s.platform]}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
       rules.el,
       h("h2", null, "About"),
-      h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().network?.id ?? "not connected"}.`),
+      h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().networkNumber ?? "none chosen"}.`),
       line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); }))),
   };
 }

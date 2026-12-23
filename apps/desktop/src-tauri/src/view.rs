@@ -1,5 +1,6 @@
 //! What the window is told. Mirrors ui/src/api.ts; `tests/contract.test.ts`
 //! checks that the names agree.
+use bhram_wallet::Says;
 use serde::{Serialize, Serializer};
 
 /// Micro units, as a decimal string: JavaScript numbers cannot hold them.
@@ -133,6 +134,15 @@ pub enum WalletState {
 pub struct WalletView {
     pub state: WalletState,
     pub address: Option<String>,
+    /// While locked: wallets that were set aside on this computer.
+    pub others: Vec<OtherWallet>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherWallet {
+    pub name: String,
+    pub address: String,
+    pub at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -222,6 +232,8 @@ pub struct LockAsk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LockWarning {
+    /// Only somebody else's node says so.
+    pub hearsay: bool,
     pub locks_ms: Option<u64>,
     /// Votes of this round by time, the heaviest first.
     pub asks: Vec<LockAsk>,
@@ -281,6 +293,14 @@ pub struct Ready {
     pub recovery: bool,
     /// Tor and Nym: one program reaches both.
     pub nym: bool,
+    /// Pocket, waits and heirs.
+    pub pocket: bool,
+    /// New rules by vote, and traps.
+    pub rules: bool,
+    /// Old records in coded pieces.
+    pub pieces: bool,
+    /// Final by one round of votes, without a block.
+    pub slips: bool,
 }
 impl Ready {
     /// What works on a network that was made with these parts.
@@ -308,7 +328,46 @@ pub const READY: Ready = Ready {
     programs: true,
     recovery: true,
     nym: true,
+    pocket: false,
+    rules: false,
+    pieces: false,
+    slips: false,
 };
+
+/// A part of the network that holds money of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Private,
+    Offline,
+    Zones,
+    Contracts,
+    Island,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    Trap,
+    Failed,
+    Count,
+    Itself,
+}
+/// Such a part stands still, on every computer alike.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StopView {
+    pub part: Part,
+    pub why: Why,
+    pub height: u64,
+}
+/// The staker's duty: show that the old records are here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DutyView {
+    /// Stakes that were asked in this round, and those that answered.
+    pub asked: usize,
+    pub answered: usize,
+    /// Not answered yet, and this node has what they are asked for.
+    pub able: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrivateView {
@@ -535,6 +594,8 @@ pub enum IslandSaleState {
 #[serde(rename_all = "camelCase")]
 pub struct IslandSale {
     pub id: String,
+    /// The payer's screen shows the same six digits.
+    pub digits: String,
     pub amount: Micro,
     pub state: IslandSaleState,
     pub votes: usize,
@@ -576,6 +637,9 @@ pub enum IslandStepKind {
 pub struct IslandStep {
     pub step: IslandStepKind,
     pub amount: Option<Micro>,
+    /// Who asks to be paid, and the digits on their screen.
+    pub to: Option<String>,
+    pub digits: Option<String>,
     pub sale: Option<IslandSale>,
     pub reply: Option<Handover>,
 }
@@ -606,6 +670,8 @@ pub struct SafeLeaving {
     pub amount: Micro,
     pub to: String,
     pub to_me: bool,
+    /// By this computer's clock, however wrong that is: now, and what is left
+    /// by the network's.
     pub ready_ms: u64,
     /// The wait is over by the network's clock. A no still counts.
     pub over: bool,
@@ -654,52 +720,22 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JointView {
-    pub name: String,
-    pub call: String,
-    pub values: Vec<(String, String)>,
-    pub rows: Vec<(String, String)>,
-    pub promises: Vec<String>,
-    pub can_change: bool,
-    /// It empties a vault with this much in it.
-    pub vault: Option<Micro>,
-    pub gets: Vec<CallChange>,
-    pub payer: String,
-    pub fee: Micro,
-    pub signers: Vec<JointSigner>,
+    pub says: Says,
+    /// Every signature is there; it can be sent.
     pub complete: bool,
-    pub until_ms: u64,
+    /// This wallet's signature is missing.
+    pub wanted: bool,
     pub expired: bool,
+    /// Why the network would refuse it at this moment.
     pub refused: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct JointSigner {
-    pub address: String,
-    pub signed: bool,
-    pub mine: bool,
-}
-
-/// What a call does at worst; the network refuses anything worse.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CallView {
-    pub name: String,
-    pub changes: Vec<CallChange>,
-    pub signs_inside: bool,
-    pub promises: Vec<String>,
-    pub can_change: bool,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CallChange {
-    pub gives: bool,
-    pub amount: String,
-    pub symbol: String,
-    pub asset: Option<String>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateView {
     pub configured: bool,
     pub available: Option<String>,
+    /// The publisher's own words about it, covered by nothing: the
+    /// signature is on the program.
+    pub notes: Option<String>,
     pub installing: bool,
 }
 
@@ -730,20 +766,36 @@ pub struct View {
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
     pub lock_warning: Option<LockWarning>,
+    pub stops: Vec<StopView>,
+    pub duty: Option<DutyView>,
     pub update: UpdateView,
     pub faucet: bool,
+    /// Made from the network's first block; no two networks have the same.
+    pub network_number: Option<String>,
+    /// None: this release knows of no official network.
+    pub official: Option<bool>,
+}
+
+/// A network that an invitation leads to, before anybody joins it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkLook {
+    pub number: String,
+    pub official: Option<bool>,
+    pub began_ms: u64,
+    /// Different owners among its first validators. One of them alone can
+    /// have given all coins to themselves.
+    pub founders: usize,
+    /// To hand back when the person says yes.
+    pub invitation: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Preview {
     pub draft: String,
-    pub to: String,
     pub amount: Micro,
-    pub fee: Micro,
     pub total: Micro,
     pub left: Micro,
-    #[serde(rename = "self")]
-    pub own: bool,
-    pub again: bool,
-    pub call: Option<CallView>,
+    /// The wallet's own words. The window prints all of them and adds none.
+    pub says: Says,
 }

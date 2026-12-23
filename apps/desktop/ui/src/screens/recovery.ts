@@ -25,8 +25,7 @@ function start(): void {
       const d = await call("recovery_prepare", { words: area.value });
       area.value = "";
       close();
-      review("Recover a wallet", d, "Start the seven days",
-        `Everything of ${short(d.to)} passes to the wallet that is open now, seven days from now. Until then its owner can stop it. The fee is paid from the recovered wallet.`);
+      review(d, "Start the seven days");
     }, bad, "Looking for it");
     return [
       h("p", null, "Use this when the main key of a wallet may be in someone else's hands. If you only changed computers, restore that wallet with its words instead; that is instant."),
@@ -51,7 +50,7 @@ export function recovery(ctx: Ctx): Screen {
     const t = r.against;
     if (t?.state === "waiting") return [t.endsMs === null ? null : days(r.waitMs, t.endsMs), h("p", { class: "lead" }, "Someone is recovering this wallet."),
       h("p", { class: "quiet" }, `It passes to ${short(t.to ?? "")} on ${day(t)}, in ${left(t)}. If this is not you, stop it now and then move your coins to a new wallet: whoever did this has your 24 words.`),
-      h("div", { class: "actions" }, ask("Stop it", () => ({ do: "stoprecovery" }), "Stop it", "The recovery ends as soon as the network approves this.", bad))];
+      h("div", { class: "actions" }, ask("Stop it", () => ({ do: "stoprecovery" }), "Stop it", bad))];
     if (t?.state === "done") return [h("p", { class: "lead" }, "This wallet has a new owner."),
       h("p", { class: "quiet" }, `It passed to ${short(t.to ?? "")} on ${day(t)}. Open that wallet to use the coins.`)];
     return [h("p", { class: "lead" }, "Your backup key is in place."),
@@ -63,7 +62,7 @@ export function recovery(ctx: Ctx): Screen {
         : t.state === "done" ? "Yours" : "Not on the network: waiting for approval, or stopped by its owner")),
     h("span", { class: "sum" }, t.left === "0" ? "" : amount(t.left)),
     t.state === "done" && t.left !== "0"
-      ? ask("Bring coins here", () => ({ do: "collect", from: t.address }), "Bring here", "They join the balance of this wallet.", bad) : null);
+      ? ask("Bring coins here", () => ({ do: "collect", from: t.address }), "Bring here", bad) : null);
   const draw = (r: RecoveryView | null): void => {
     put(state, ...(r ? mine(r) : [h("p", { class: "quiet" }, "Waiting for the network.")]));
     put(takes, r?.takes.length ? h("h2", null, "Wallets you recover") : null,

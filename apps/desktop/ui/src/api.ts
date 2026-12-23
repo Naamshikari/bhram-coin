@@ -109,6 +109,8 @@ export interface NeedView {
 export interface LockAsk { atMs: number; votes: number; weight: Micro }
 /** Signs of the emergency lock. What is not claimed when it comes is lost. */
 export interface LockWarning {
+  /** Only somebody else's node says so. */
+  hearsay: boolean;
   /** Decided. */
   locksMs: number | null;
   /** Votes of this round by time, the heaviest first. */
@@ -178,10 +180,8 @@ export interface DutyView extends Partial<Coming["DutyView"]> {
   /** Stakes that were asked in this round, and those that answered. */
   asked: number;
   answered: number;
-  /** This computer has what the others are asked for. */
+  /** Not answered yet, and this computer has what they are asked for. */
   able: number;
-  /** Paid for it so far. null: not known completely. */
-  earned: Micro | null;
 }
 
 export interface PrivateView {
@@ -262,6 +262,8 @@ export interface IslandNoteView {
   backMs: number;
 }
 export interface IslandSale {
+  /** The payer's screen shows the same six digits. */
+  digits: string;
   id: string;
   amount: Micro;
   /** "waiting" is not paid; "unknown": five keepers of an island never approved here. */
@@ -299,6 +301,9 @@ export interface IslandRound {
 export interface IslandStep {
   step: "asked" | "sale" | "voted" | "conflict" | "noted";
   amount: Micro | null;
+  /** Who asks to be paid, and the digits on their screen. */
+  to: string | null;
+  digits: string | null;
   sale: IslandSale | null;
   reply: Handover | null;
 }
@@ -347,21 +352,13 @@ export interface JointOut {
 }
 /** What such a transaction does, worked out from its bytes and the chain. */
 export interface JointView {
-  name: string;
-  call: string;
-  values: [string, string][];
-  rows: [string, string][];
-  promises: string[];
-  canChange: boolean;
-  /** It empties a vault with this much in it. */
-  vault: Micro | null;
-  gets: { gives: boolean; amount: string; symbol: string; asset: string | null }[];
-  payer: string;
-  fee: Micro;
-  signers: { address: string; signed: boolean; mine: boolean }[];
+  says: Says;
+  /** Every signature is there; it can be sent. */
   complete: boolean;
-  untilMs: number;
+  /** This wallet's signature is missing. */
+  wanted: boolean;
   expired: boolean;
+  /** Why the network would refuse it at this moment. */
   refused: string | null;
 }
 
@@ -403,13 +400,6 @@ export interface AssetView {
   issuer: string | null;
 }
 /** What a call does at worst: the network refuses anything worse. */
-export interface CallView {
-  name: string;
-  changes: { gives: boolean; amount: string; symbol: string; asset: string | null }[];
-  signsInside: boolean;
-  promises: string[];
-  canChange: boolean;
-}
 
 /** One wallet passing to another with its backup key. */
 export interface Takeover {
@@ -469,8 +459,22 @@ export interface UpdateView {
   installing: boolean;
 }
 
+export interface OtherWallet {
+  name: string;
+  address: string;
+  atMs: number;
+}
+/** A network that an invitation leads to, before anybody joins it. */
+export interface NetworkLook {
+  number: string;
+  official: boolean | null;
+  beganMs: number;
+  /** Different owners among its first validators. */
+  founders: number;
+  invitation: string;
+}
 export interface View extends Partial<Coming["View"]> {
-  wallet: { state: "none" | "locked" | "open"; address: string | null };
+  wallet: { state: "none" | "locked" | "open"; address: string | null; /** Set aside on this computer; only while locked. */ others: OtherWallet[] };
   /** null until the first full check of this wallet's coins. */
   balance: { spendable: Micro; /** In payments not decided yet, change included. */ held: Micro } | null;
   payments: Payment[];
@@ -498,6 +502,10 @@ export interface View extends Partial<Coming["View"]> {
   duty: DutyView | null;
   update: UpdateView;
   faucet: boolean;
+  /** Made from the network's first block; no two networks have the same. */
+  networkNumber: string | null;
+  /** null: this release knows of no official network. */
+  official: boolean | null;
 }
 
 export interface Settings {
@@ -569,20 +577,19 @@ export type ProgramAct =
 /** One message for the other device. No picture when it is too long for one. */
 export interface Handover { text: string; size: number; dark: string }
 
-/** The exact cost. Nothing is signed until this draft is confirmed. */
+/** What the wallet says before anything is signed. Print all of it, add nothing. */
+export interface Says {
+  title: string;
+  lines: { label: string; value: string; kind: "text" | "amount" | "address" | "number" | "date" }[];
+  warnings: string[];
+}
+/** Nothing is signed until this draft is confirmed. */
 export interface Preview extends Partial<Coming["Preview"]> {
   draft: string;
-  to: string;
   amount: Micro;
-  fee: Micro;
   total: Micro;
   left: Micro;
-  /** The address is this wallet's own. */
-  self: boolean;
-  /** The same payment is already waiting for approval. */
-  again: boolean;
-  /** Only for contracts. */
-  call: CallView | null;
+  says: Says;
 }
 
 type ComingCommands = Coming["Commands"];
@@ -600,6 +607,9 @@ export interface Commands extends ComingCommands {
   wallet_cancel: { args: Record<string, never>; result: null };
   wallet_restore: { args: { words: string; password: string }; result: null };
   wallet_unlock: { args: { password: string }; result: null };
+  /** While words are on the screen, no other program can take a picture of it. */
+  words_shown: { args: { on: boolean }; result: null };
+  wallet_switch: { args: { name: string }; result: null };
   wallet_lock: { args: Record<string, never>; result: null };
   wallet_reveal: { args: { password: string }; result: string[] };
   wallet_password: { args: { old: string; new: string }; result: null };
@@ -608,7 +618,7 @@ export interface Commands extends ComingCommands {
   /** Asks where to save. null = the person closed the file window. */
   wallet_backup: { args: { password: string }; result: string | null };
   /** Asks for the file. false = the person closed the file window. */
-  wallet_import: { args: { password: string }; result: boolean };
+  wallet_import: { args: { password: string; next: string | null }; result: boolean };
   prepare: { args: { act: Act }; result: Preview };
   /** Taking over the wallet of these words. Confirmed like any payment. */
   recovery_prepare: { args: { words: string }; result: Preview };
@@ -633,7 +643,7 @@ export interface Commands extends ComingCommands {
   island_approve: { args: { number: string; yes: boolean }; result: null };
   island_key: { args: { fresh: boolean }; result: string };
   island_admit: { args: { seat: number; key: string; owner: string }; result: string };
-  island_sell: { args: { amount: string }; result: Handover };
+  island_sell: { args: { amount: string }; result: { digits: string; request: Handover } };
   /** Signing is paying. */
   island_pay: { args: { text: string; note: string | null }; result: Handover };
   island_meet: { args: { note: string }; result: Handover };
@@ -651,7 +661,8 @@ export interface Commands extends ComingCommands {
   network_start: { args: { password: string }; result: null };
   network_join: { args: { invitation: string; password: string }; result: null };
   /** Asks for the invitation file. false = closed without choosing. */
-  network_choose: { args: { password: string }; result: boolean };
+  /** Without a text a file is chosen; null: none was. */
+  network_look: { args: { invitation: string | null }; result: NetworkLook | null };
   network_invite: { args: Record<string, never>; result: string };
   /** Asks where to save. null = closed without choosing. */
   network_invite_save: { args: Record<string, never>; result: string | null };

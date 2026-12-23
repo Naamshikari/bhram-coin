@@ -7,7 +7,7 @@ import { amount, count, fullDate } from "./format.ts";
  * lock. The app claims by itself; it needs an open wallet and a connection. */
 export function lockSign(v: View): string {
   const l = v.lockWarning;
-  return l ? `${sign(l)} ${advice(l)}` : "";
+  return !l ? "" : l.hearsay ? `The node you chose says: ${sign(l)} Nobody here could check that. Ask others before you do anything, and connect with your own node to be sure.` : `${sign(l)} ${advice(l)}`;
 }
 function sign(l: LockWarning): string {
   if (l.locksMs !== null) {

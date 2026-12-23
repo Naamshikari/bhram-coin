@@ -47,8 +47,8 @@ export function rules(kind: string, now: number): NonNullable<Coming["View"]["ru
         : kind === "trial" ? [] : [change(now, {})] };
 }
 export const trapped = (height: number): StopView => ({ part: "private", why: "trap", height, room: "812000000" });
-export const duty = (kind: string, now: number): DutyView => ({ asked: 1, answered: 1, able: 1, earned: "3250000",
-  pieces: { columns: 8, needed: 1144, held: 1144, bytes: 93_000_000, check: kind === "wrong" ? "wrong" : "done", unpaidUntilMs: kind === "wrong" ? now + 2 * DAY : null } });
+export const duty = (kind: string, now: number): DutyView => ({ asked: 1, answered: 1, able: 0,
+  pieces: { columns: 8, needed: 1144, held: 1144, bytes: 93_000_000, earned: "3250000", check: kind === "wrong" ? "wrong" : "done", unpaidUntilMs: kind === "wrong" ? now + 2 * DAY : null } });
 
 /** One payment by the new vote: seven members, five are enough, one is silent
  * and one comes after the end. */

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const read = (p: string): string => readFileSync(new URL(p, import.meta.url), "utf8");
 const api = read("../ui/src/api.ts");
@@ -11,7 +12,7 @@ const camel = (s: string): string => s.replace(/_([a-z])/g, (_, c: string) => c.
 const sorted = (x: Iterable<string>): string[] => [...x].sort();
 
 test("every command exists on both sides", () => {
-  const asked = [...(/export interface Commands \{([\s\S]*?)\n\}/.exec(api)?.[1] ?? "").matchAll(/^ {2}(\w+): \{/gm)].map((m) => m[1] as string);
+  const asked = [...(/export interface Commands extends \w+ \{([\s\S]*?)\n\}/.exec(api)?.[1] ?? "").matchAll(/^ {2}(\w+): \{/gm)].map((m) => m[1] as string);
   const made = [...rust("commands").matchAll(/#\[tauri::command[^\]]*\]\npub (?:async )?fn (\w+)/g)].map((m) => m[1] as string);
   const listed = [...rust("main").matchAll(/commands::(\w+),/g)].map((m) => m[1] as string);
   assert.ok(asked.length > 20);
@@ -21,7 +22,7 @@ test("every command exists on both sides", () => {
 
 /** Top-level field names of a TypeScript interface. */
 function fields(name: string): string[] {
-  const body = new RegExp(`export interface ${name} \\{([\\s\\S]*?)\\n\\}`).exec(api)?.[1];
+  const body = new RegExp(`export interface ${name}(?: extends [^{]*)? \\{([\\s\\S]*?)\\n\\}`).exec(api)?.[1];
   assert.ok(body, name);
   return sorted([...body.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1] as string));
 }
@@ -32,7 +33,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "CallView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview", "OtherWallet", "NetworkLook", "StopView", "DutyView"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
@@ -43,12 +44,39 @@ test("fixed words are the same on both sides", () => {
   const list = (name: string): string[] => sorted([...(new RegExp(`pub enum ${name} \\{([\\s\\S]*?)\\n\\}`).exec(rust("view"))?.[1] ?? "").matchAll(/^ {4}(\w+),/gm)].map((m) => (m[1] as string).toLowerCase()));
   assert.deepEqual(list("Phase"), words("NodePhase"));
   assert.deepEqual(list("Kind"), words("PaymentKind"));
-  const kinds = (name: string, field: string): string[] => sorted([...(new RegExp(`export interface ${name} \\{[\\s\\S]*?\\n  ${field}: ([^;]*);`).exec(api)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1] as string));
-  for (const [rust, name, field] of [["IslandNoteState", "IslandNoteView", "state"], ["IslandSaleState", "IslandSale", "state"], ["IslandStepKind", "IslandStep", "step"], ["SafeStage", "SafeView", "stage"]] as const) {
+  assert.deepEqual(list("Part"), words("Part"));
+  const kinds = (name: string, field: string): string[] => sorted([...(new RegExp(`export interface ${name}(?: extends [^{]*)? \\{[\\s\\S]*?\\n  ${field}: ([^;]*);`).exec(api)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1] as string));
+  for (const [rust, name, field] of [["IslandNoteState", "IslandNoteView", "state"], ["IslandSaleState", "IslandSale", "state"], ["IslandStepKind", "IslandStep", "step"], ["SafeStage", "SafeView", "stage"], ["Why", "StopView", "why"]] as const) {
     assert.ok(list(rust).length > 2);
     assert.deepEqual(list(rust), kinds(name, field), name);
   }
   assert.deepEqual(sorted([...list("PaymentState"), "draft"]), words("PaymentState"));
+});
+
+/** Parts of the window that the app cannot feed yet. Whoever joins one moves
+ * its shape to api.ts and view.rs and takes its name out here. */
+const COMING = { pocket: ["pocket", "heir", "notices"], rules: ["rules", "room"], pieces: ["pieces"], slips: [] as string[] };
+test("a part that is not joined is switched off, and no half of it is in the app", () => {
+  const ready = /pub const READY: Ready = Ready \{([\s\S]*?)\n\};/.exec(rust("view"))?.[1] ?? "", coming = read("../ui/src/coming.ts");
+  for (const [part, names] of Object.entries(COMING)) {
+    assert.match(ready, new RegExp(`\\b${part}: false,`), part);
+    for (const n of names) {
+      assert.match(coming, new RegExp(`\\b${n}: `), n);
+      for (const s of ["View", "SafeView", "StopView", "DutyView", "Preview"]) assert.ok(!struct("view", s).includes(n), `${s}.${n}`);
+    }
+  }
+  const asked = [...(/  Commands: \{([\s\S]*?)\n  \};/.exec(coming)?.[1] ?? "").matchAll(/^ {4}(\w+): \{/gm)].map((m) => m[1] as string);
+  assert.equal(asked.length, 4);
+  for (const c of asked) assert.doesNotMatch(rust("commands"), new RegExp(`fn ${c}\\b`), c);
+});
+
+test("made-up values are only in the tests: the built app has none", async () => {
+  const { build } = await import("esbuild");
+  const out = await build({ entryPoints: [fileURLToPath(new URL("../ui/src/main.ts", import.meta.url))], bundle: true, write: false, format: "esm", logLevel: "silent" });
+  const text = out.outputFiles[0]?.text ?? "";
+  assert.ok(text.length > 100_000);
+  const { HEIR, MARK, STRANGER } = await import("./fixtures.ts");
+  for (const made of [MARK, HEIR, STRANGER, "a7\".repeat", "7f7fa7d6"]) assert.ok(!text.includes(made), made);
 });
 
 test("what the window draws of a payment is what the app tells", () => {

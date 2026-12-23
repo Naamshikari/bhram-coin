@@ -124,6 +124,8 @@ export interface PiecesView {
   needed: number;
   held: number;
   bytes: number;
+  /** Paid for it so far. null: not known completely. */
+  earned: Micro | null;
   /** An old proof to check again in this round. */
   check: "none" | "waiting" | "done" | "wrong";
   /** No pay before then, because an answer was wrong. */

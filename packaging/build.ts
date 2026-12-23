@@ -2,13 +2,14 @@
 //   node packaging/build.ts [--bundles deb,rpm] [--target universal-apple-darwin] [--debug]
 // 1. builds the node program and the one for Tor and Nym, and puts them
 //    where the bundler expects them
-// 2. writes the release settings that depend on the owner's keys
+// 2. writes the release settings; nothing here signs
 // 3. runs the bundler, 4. writes SHA-256 sums next to the results
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { INSTALLERS } from "./latest.ts";
 import { overlay } from "./overlay.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -59,7 +60,7 @@ for (const [name, what] of Object.entries(programs)) {
 // ---- 2. release settings ----
 const settings = join(shell, "tauri.release.json");
 const genesis = existsSync(join(root, "packaging/genesis.bhram"));
-if (!genesis) console.log("! packaging/genesis.bhram is missing: people will have to choose a network file themselves");
+if (!genesis) console.log("! packaging/genesis.bhram is missing: people choose a network by invitation, and the app says that there is no official one");
 writeFileSync(settings, JSON.stringify(overlay(process.env, genesis), null, 2));
 
 // ---- 3. installers ----
@@ -75,12 +76,13 @@ run("npx", ["tauri", "build", "--ci", "--config", settings, ...(profile === "deb
 const dist = join(root, "packaging/out");
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
-const wanted = /\.(exe|dmg|AppImage|deb|rpm|sig|app\.tar\.gz)$/;
 const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
   const p = join(d, n);
   return statSync(p).isDirectory() ? (n.endsWith(".app") || n.endsWith(".AppDir") ? [] : walk(p)) : [p];
 });
-const files = walk(folder).filter((p) => wanted.test(p));
+// The Mac app as an update takes it. Links and rights inside it matter.
+if (existsSync(join(folder, "macos/BHRAM.app"))) run("tar", ["-czf", join(folder, "macos/BHRAM.app.tar.gz"), "-C", join(folder, "macos"), "BHRAM.app"]);
+const files = walk(folder).filter((p) => INSTALLERS.test(p));
 if (!files.length) throw new Error("the bundler made no installer");
 const sums = files.map((p) => {
   copyFileSync(p, join(dist, basename(p)));
@@ -92,3 +94,11 @@ const sums = files.map((p) => {
 const note = { win32: "windows", darwin: "macos" }[process.platform as string] ?? "linux";
 copyFileSync(join(root, `packaging/notes/${note}.txt`), join(dist, `READ-ME-FIRST-${note}.txt`));
 writeFileSync(join(dist, `SHA256SUMS-${process.platform}-${process.arch}.txt`), sums.join(""));
+// From what, where and with what it was made. Not a proof by itself: it says
+// which run to look at, and what to repeat to get the same.
+const say = (cmd: string, ...args: string[]): string => execFileSync(cmd, args, { cwd: root, encoding: "utf8" }).trim();
+const env = process.env, origin = env["GITHUB_RUN_ID"] ? `${env["GITHUB_SERVER_URL"]}/${env["GITHUB_REPOSITORY"]}/actions/runs/${env["GITHUB_RUN_ID"]}` : "built by hand";
+const provenance = [`commit ${say("git", "rev-parse", "HEAD")}${say("git", "status", "--porcelain", "--untracked-files=no") ? " with changes" : ""}`, `run ${origin}`, say("rustc", "-V"), `node ${process.version}`,
+  `system ${process.platform} ${process.arch} ${env["ImageOS"] ?? ""} ${env["ImageVersion"] ?? ""}`.trim(), `command node packaging/build.ts ${process.argv.slice(2).join(" ")}`, "", ...sums.map((s) => s.trim())].join("\n");
+writeFileSync(join(dist, `PROVENANCE-${process.platform}-${process.arch}.txt`), `${provenance}\n`);
+console.log(`\n${provenance}`);

@@ -18,36 +18,58 @@ each with a note on what the system says about unsigned software. A tag such as
 `v0.2.0` also makes a draft release that you publish by hand; that is refused
 while a part of the app does not reach the network. A Mac or Windows installer can only be made on that system.
 
-## What you have to do once
+Beside the installers lie `SHA256SUMS…` and `PROVENANCE…`: the commit, the run,
+the tools and the hash of every file. Both are printed in the log as well.
 
-Everything works without these steps, but Windows and macOS then warn people
-about an unknown publisher, and the app does not look for updates. Add the
-values on GitHub under Settings, Secrets and variables, Actions. Never put
-them into a file here.
+## Signing
 
-**Updates.** On your own computer:
+GitHub builds and signs nothing. No secret is stored there, so nobody who gets
+into a build, a dependency or the account can make an update that installed
+copies accept. You sign on a computer of your own.
 
-    cd apps/desktop && npx tauri signer generate -w ~/bhram-update.key
+**Once.** On that computer, from a checkout of this repository:
 
-Keep that file and its password safe and offline: whoever has them can send an
-update to everybody, and without them you can never update installed copies.
+    npm --prefix apps/desktop ci --ignore-scripts
+    node apps/desktop/node_modules/@tauri-apps/cli/tauri.js signer generate -w ~/bhram-update.key
 
-| Kind | Name | Value |
-|---|---|---|
-| secret | `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/bhram-update.key` |
-| secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
-| variable | `BHRAM_UPDATE_PUBKEY` | contents of `~/bhram-update.key.pub` |
-| variable | `BHRAM_UPDATE_URL` | `https://github.com/<you>/<repository>/releases/latest/download/latest.json` |
+Choose a long password. Copy `bhram-update.key` to two USB sticks and keep them
+in two places, then delete it from the disk. Whoever has the key and its password can
+send an update to everybody; without them you can never update installed copies.
+Never put either on GitHub, in a cloud folder or in a chat.
+Then add two **public** values on GitHub under Settings, Secrets and variables,
+Actions, Variables:
 
-**macOS** (needs an Apple Developer membership): `APPLE_CERTIFICATE` (a
-"Developer ID Application" certificate exported as .p12, base64),
-`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
-`APPLE_PASSWORD` (an app-specific password), `APPLE_TEAM_ID`.
+| Name | Value |
+|---|---|
+| `BHRAM_UPDATE_PUBKEY` | contents of `bhram-update.key.pub` |
+| `BHRAM_UPDATE_URL` | `https://github.com/<you>/<repository>/releases/latest/download/latest.json` |
 
-**Windows** (needs a code signing certificate): `WINDOWS_CERTIFICATE` (.pfx,
-base64), `WINDOWS_CERTIFICATE_PASSWORD`. Many certificate sellers now keep the
-key in their own service or on a USB token; then the signing step in the
-workflow has to call their tool instead.
+**For each release.**
 
-If only some values of a group are present the build stops and names the
-missing ones.
+1. Push the tag `v1.2.3`. The run makes a draft release.
+2. Take the computer's hands off everything else, then:
+
+       gh release download v1.2.3 --dir release-1.2.3
+       gh run view --log <number of the run> | grep -A1 "Hash of SHA256SUMS"
+       node packaging/sign-release.ts release-1.2.3 1.2.3 https://github.com/<you>/<repository>/releases/download/v1.2.3 /path/to/usb/bhram-update.key
+
+   It compares every file with the sums, shows the hash of the sums for you to compare
+   with the log, asks for the password, signs each installer for exactly this version, and
+   writes `latest.json` and `SHA256SUMS.txt.minisig`.
+3. Pull out the stick. Upload what was added, and publish:
+
+       gh release upload v1.2.3 release-1.2.3/*.sig release-1.2.3/latest.json release-1.2.3/SHA256SUMS.txt.minisig
+       gh release edit v1.2.3 --draft=false
+
+**Windows and macOS** warn people about an unknown publisher until you have a
+certificate from them. With one, sign the installer or the app on your own computer **before** step 2
+(`signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 BHRAM…-setup.exe`; on the Mac
+`codesign --deep --options runtime`, then `xcrun notarytool submit` and `xcrun stapler staple`), and write the
+new hashes into `SHA256SUMS.txt`: a signature changes the file.
+
+**The official network.** Once its first block exists, put it here as `genesis.bhram` and set the variable
+`BHRAM_OFFICIAL_NETWORK` to its hash. The app then says of every other network that it is not the official one.
+
+## Long tests
+
+`bash packaging/heavy-tests.sh` runs them on a computer of your own. GitHub cannot start anything there.

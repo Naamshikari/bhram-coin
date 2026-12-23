@@ -4,7 +4,7 @@ import { plate, seal } from "../engrave.ts";
 import { amount, split } from "../format.ts";
 import { type Passage, passage } from "../passage.ts";
 import { type Ctx, type Screen, amountField, button, field, head, onEnter, problem } from "../ui.ts";
-import { addressBlock } from "./payments.ts";
+import { said } from "./payments.ts";
 import { gate } from "./pocket.ts";
 
 const STATE_TEXT: Record<Payment["state"], [string, string]> = {
@@ -56,30 +56,23 @@ export function send(ctx: Ctx): Screen {
   };
   for (const f of [to, sum]) f.input.addEventListener("input", sketch);
 
-  const confirm = (p: Preview): void => {
-    const oops = problem();
-    const label = `Send ${amount(p.amount)} BHRAM`;
-    const last = gate(p, label, "Signing", async () => {
-      result(await call("confirm", { draft: p.draft }), p.to);
+  const confirm = (d: Preview): void => {
+    const oops = problem(), payee = d.says.lines.find((l) => l.kind === "address")?.value ?? "";
+    const label = `Send ${amount(d.amount)} BHRAM`;
+    const last = gate(d, label, "Signing", async () => {
+      result(await call("confirm", { draft: d.draft }), payee);
     }, oops, () => ctx.go("home"));
-    const sum = split(p.amount), have = Number(p.total) + Number(p.left);
-    const leaves = have > 0 ? Math.min(100, (Number(p.total) / have) * 100) : 0;
+    const sum = split(d.amount), have = Number(d.total) + Number(d.left);
+    const leaves = have > 0 ? Math.min(100, (Number(d.total) / have) * 100) : 0;
     el.className = "wide sending";
     put(el, head("Check and send"),
-      h("div", { class: "bill" }, plate(1076, 384, p.to, 0.81, "live"),
+      h("div", { class: "bill" }, plate(1076, 384, payee, 0.81, "live"),
         h("div", { class: "bill-sum" },
-          h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null, h("span", { class: "unit" }, " BHRAM")),
-          h("h2", { class: "small" }, "To"), addressBlock(p.to)),
-        h("div", { class: "bill-seal" }, seal(p.to))),
-      p.self ? h("p", { class: "note" }, "This is your own address. You would only pay the fee.") : null,
-      p.again ? h("p", { class: "note warn" }, "The same payment is already waiting for approval. Send this one only if you want to pay twice.") : null,
+          h("p", { class: "big" }, sum.whole, sum.part ? h("span", { class: "part" }, `.${sum.part}`) : null, h("span", { class: "unit" }, " BHRAM"))),
+        h("div", { class: "bill-seal" }, seal(payee))),
       // The whole length is what you have now; the bright end is what leaves.
       h("div", { class: "purse", "aria-hidden": "true" }, h("i", { style: `width:${leaves.toFixed(3)}%` })),
-      h("dl", { class: "figures" },
-        h("div", null, h("dt", null, "Left after"), h("dd", null, amount(p.left))),
-        h("div", null, h("dt", null, "Fee"), h("dd", null, amount(p.fee))),
-        h("div", null, h("dt", null, "Total"), h("dd", null, amount(p.total)))),
-      last.el, oops.el,
+      ...said(d.says), last.el, oops.el,
       h("div", { class: "actions" }, last.button, button("Change", "quiet", form)));
     last.button?.focus();
   };

@@ -1,13 +1,14 @@
 //! `bhram-route`: BHRAM's connection through Tor or Nym. A program of its
 //! own beside `bhram`, started by it and by the desktop app, or by hand.
 //!
-//!     bhram-route run --dir FOLDER [--stop-with-stdin]
+//!     bhram-route run --dir FOLDER [--stop-with-stdin [--key-stdin]]
 //!     bhram-route check [tor | nym | ADDRESS]
 //!
 //! `run` reads `FOLDER/config.json`. It never connects to a node in any
 //! other way than the one chosen there.
 mod check;
 
+use bhram_privnet::door::Key;
 use bhram_privnet::front::{onward, router};
 use bhram_privnet::host::{keep_serving, HostLimits};
 use bhram_privnet::{Carrier, Fault, Limits, Privnet, Route, Target};
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 type Res<T = ()> = Result<T, String>;
 
-const HELP: &str = "use: bhram-route run --dir FOLDER [--stop-with-stdin]\n     \
+const HELP: &str = "use: bhram-route run --dir FOLDER [--stop-with-stdin [--key-stdin]]\n     \
                     bhram-route check [tor | nym | ADDRESS]";
 
 #[derive(Deserialize)]
@@ -85,7 +86,7 @@ fn tell(what: serde_json::Value) {
     let _ = writeln!(out, "{what}").and_then(|()| out.flush());
 }
 
-async fn run(dir: PathBuf) -> Res {
+async fn run(dir: PathBuf, key: Option<Key>) -> Res {
     let c = read(&dir)?;
     let mut work = tokio::task::JoinSet::new();
     if let Some(a) = &c.ask {
@@ -94,7 +95,7 @@ async fn run(dir: PathBuf) -> Res {
             .map_err(|e| e.to_string())?;
         let door = tokio::net::TcpListener::bind(a.api).await.map_err(|e| format!("cannot use {}: {e}", a.api))?;
         tell(serde_json::json!({ "api": door.local_addr().map_err(|e| e.to_string())? }));
-        let app = router(net.clone());
+        let app = router(net.clone(), key);
         work.spawn(async move { net.keep().await });
         work.spawn(async move {
             if let Err(e) = axum::serve(door, app).await {
@@ -186,11 +187,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (dir, stdin) = match args.as_slice() {
+    let (dir, stdin, keyed) = match args.as_slice() {
         ["check"] => return rt.block_on(check::run(None)),
         ["check", what] => return rt.block_on(check::run(Some(what))),
-        ["run", "--dir", dir] => (PathBuf::from(dir), false),
-        ["run", "--dir", dir, "--stop-with-stdin"] => (PathBuf::from(dir), true),
+        ["run", "--dir", dir] => (PathBuf::from(dir), false, false),
+        ["run", "--dir", dir, "--stop-with-stdin"] => (PathBuf::from(dir), true, false),
+        ["run", "--dir", dir, "--stop-with-stdin", "--key-stdin"] => (PathBuf::from(dir), true, true),
         _ => {
             eprintln!("{HELP}");
             return ExitCode::from(2);
@@ -199,8 +201,19 @@ fn main() -> ExitCode {
     let filter = std::env::var("BHRAM_LOG").unwrap_or_else(|_| "error,bhram_route=info,bhram_privnet=info".into());
     let filter = tracing_subscriber::EnvFilter::try_new(filter).unwrap_or_else(|_| "error".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let key = if keyed {
+        let mut l = String::new();
+        let k = std::io::stdin().read_line(&mut l).ok().and_then(|_| Key::from_line(&l));
+        if k.is_none() {
+            eprintln!("bhram-route: the key on standard input is not 64 hexadecimal digits");
+            return ExitCode::FAILURE;
+        }
+        k
+    } else {
+        None
+    };
     let r = rt.block_on(async {
-        tokio::select! { r = run(dir) => r, () = asked_to_stop(stdin) => Ok(()) }
+        tokio::select! { r = run(dir, key) => r, () = asked_to_stop(stdin) => Ok(()) }
     });
     // Nothing here has to be finished; a half-open circuit simply ends.
     rt.shutdown_timeout(std::time::Duration::from_secs(3));

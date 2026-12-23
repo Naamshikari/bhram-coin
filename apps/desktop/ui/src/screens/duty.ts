@@ -8,7 +8,7 @@ import { facts } from "../ui.ts";
 
 const round = (d: DutyView): string => d.asked === 0 ? "Not asked in this round"
   : d.answered === d.asked ? "Answered in this round"
-    : d.answered + d.able >= d.asked ? "Asked in this round, the answer is on its way" : "Asked in this round, but this computer lacks the record";
+    : d.answered + d.able >= d.asked ? "Asked in this round, not answered yet" : "Asked in this round, but this computer lacks the record";
 const CHECK = { none: "No old proof in this round", waiting: "One is being checked", done: "One checked in this round", wrong: "The last check was wrong" } as const;
 
 /** For the list on Nodes. */
@@ -21,11 +21,11 @@ export function dutyPart(view: () => View): { el: HTMLElement; set(v: View): voi
   const d = (): DutyView | null => view().duty, p = (): NonNullable<DutyView["pieces"]> | null => d()?.pieces ?? null;
   const base = facts([
     ["Question of the network", () => { const x = d(); return x ? round(x) : "—"; }],
-    ["Paid for it so far", () => { const x = d()?.earned; return x == null ? "—" : `${amount(x)} BHRAM`; }],
   ]);
   const more = facts([
     ["Pieces that belong here", () => count(p()?.needed ?? 0)],
     ["Pieces that are here", () => { const x = p(); return x ? `${count(x.held)}, ${bytes(x.bytes)}` : "—"; }],
+    ["Paid for it so far", () => { const x = p()?.earned; return x == null ? "—" : `${amount(x)} BHRAM`; }],
     ["Old proofs checked again", () => { const x = p(); return x ? CHECK[x.check] : "—"; }],
   ]);
   const ring = h("div"), lead = h("p", { class: "quiet" }), unpaid = h("p", { class: "problem free" });
@@ -33,7 +33,7 @@ export function dutyPart(view: () => View): { el: HTMLElement; set(v: View): voi
   let columns = -1;
   return { el, set(v) {
     const x = v.duty?.pieces ?? null;
-    show(el, v.duty !== null && (v.duty.asked > 0 || v.duty.earned !== "0" || x !== null));
+    show(el, v.duty !== null && (v.duty.asked > 0 || x !== null));
     show(more.el, x !== null); show(ring, x !== null);
     put(lead, x ? `Old records are cut into 96 columns each round. Any 32 give everything back, so no computer keeps it all. Your stake keeps ${count(x.columns)}.`
       : "Once a round the network asks each stake for one old record. Who shows it is paid.");

@@ -807,6 +807,7 @@ dependencies = [
  "lru 0.16.4",
  "serde",
  "serde_json",
+ "sha3 0.11.0",
  "tokio",
  "tower",
  "tower-http 0.7.1",

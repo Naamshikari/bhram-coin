@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
 import { preview } from "../scripts/browser.ts";
+import { HEIR, STRANGER } from "./fixtures.ts";
 
 let s: Awaited<ReturnType<typeof preview>>;
-before(async () => { s = await preview(4181); });
+before(async () => { s = await preview(20_000 + process.pid % 20_000); });
 after(async () => { await s?.close(); });
 
 const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
@@ -409,6 +410,203 @@ test("a validator is told early that the smallest bond rises, and can add to its
   await open("wallet=open&pays=1&validator=active&here=1&bond=now", async (p) => { await p.locator(".alarm").getByText("Your bond is 400 BHRAM too small. It counts until").waitFor(); });
   await open("wallet=open&pays=1&validator=active&here=1", async (p) => { assert.equal(await p.locator(".alarm").isVisible(), false); });
 });
+
+// Parts that the app cannot feed yet, with the made-up values of fixtures.ts.
+const NEW = "wallet=open&pays=1&all=1&new=1";
+const pay = async (p: Page, to: string, n: string): Promise<void> => {
+  await go(p, "Send");
+  await p.getByLabel("To", { exact: true }).fill(to);
+  await p.getByLabel("Amount").fill(n);
+  await press(p, "Review");
+  await p.getByRole("heading", { name: "Check and send" }).waitFor();
+};
+
+test("parts that are not joined to the app are not there at all", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Limits");
+  assert.equal(await p.getByText("Left in your pocket").isVisible(), false);
+  await go(p, "Vault");
+  assert.equal(await p.getByText("Your heir").count(), 0);
+  await go(p, "Nodes");
+  for (const t of ["New rules", "Parts of the network"]) assert.equal(await p.getByRole("heading", { name: t }).isVisible(), false, t);
+  await go(p, "Staking");
+  await p.getByText("Answered in this round").waitFor();
+  assert.equal(await p.locator(".pieces").count(), 0);
+}));
+
+test("a large first payment waits, is seen, and one press stops it", () => open(NEW, async (p) => {
+  await pay(p, STRANGER, "40");
+  await p.getByText("If somebody is on the phone telling you to hurry, hang up.").waitFor();
+  assert.equal(await p.getByRole("button", { name: "Send 40 BHRAM" }).count(), 0, "no way around the wait");
+  await press(p, "Start the wait of 30 minutes");
+  await p.getByText("Read each point and tick it").waitFor();
+  await p.getByLabel("This address looks like one which you have paid").check();
+  await press(p, "Start the wait of 30 minutes");
+  await p.getByRole("heading", { name: "Waiting to leave" }).waitFor();
+  await p.getByText(/A large first payment to somebody new\. (29|30) minutes left\. Nothing is signed yet\./).waitFor();
+  assert.equal(await p.getByRole("button", { name: "Send now" }).count(), 0);
+  await press(p, "Stop it");
+  await p.getByText("Stopped. Nothing left your wallet.").waitFor();
+  assert.equal(await p.getByRole("heading", { name: "Waiting to leave" }).isVisible(), false);
+}));
+
+test("a payment above the pocket waits a day, a known payee and a small one do not", () => open(NEW, async (p) => {
+  await pay(p, STRANGER, "60");
+  await p.getByRole("button", { name: "Start the wait of 24 hours" }).waitFor();
+  await pay(p, STRANGER, "5");
+  await p.getByText("You have never paid this address before.").waitFor();
+  await p.getByRole("button", { name: "Send 5 BHRAM" }).waitFor();
+  await pay(p, OTHER, "40");
+  await p.getByRole("button", { name: "Send 40 BHRAM" }).waitFor();
+}));
+
+test("after the wait nothing leaves by itself", () => open(`${NEW}&pocket=over`, async (p) => {
+  await p.getByText("The wait is over. Nothing leaves until you send it.").waitFor();
+  await press(p, "Send now");
+  const d = p.getByRole("dialog");
+  await d.getByLabel(STRANGER).waitFor();
+  await d.getByRole("button", { name: "Send", exact: true }).click();
+  await d.waitFor({ state: "detached" });
+}));
+
+test("the pocket says what is left, what a thief could take, and when a looser setting counts", async () => {
+  await open(`${NEW}&pocket=raise`, async (p) => {
+    await go(p, "Limits");
+    await p.getByText("of 50 in any 24 hours.").waitFor();
+    await p.getByText("46.5 BHRAM").waitFor();
+    await p.getByText(/your pocket is 900 BHRAM, and a first payment above 10 waits 30 minutes\. Not you\?/).waitFor();
+    await press(p, "Change");
+    const d = p.getByRole("dialog");
+    assert.equal(await d.getByLabel("Can leave in 24 hours").inputValue(), "50");
+    assert.equal(await d.getByLabel("It then waits").inputValue(), "1800000");
+    await d.getByLabel("It then waits").selectOption({ label: "24 hours" });
+    await d.getByRole("button", { name: "Review" }).click();
+    await p.getByRole("dialog").getByRole("button", { name: "Change", exact: true }).click();
+    await p.getByText("Waiting for approval").first().waitFor();
+  });
+  await open(`${NEW}&pocket=spare`, async (p) => {
+    await go(p, "Limits");
+    await p.getByText("120 BHRAM lie outside the vault").waitFor();
+    await press(p, "Put it in the vault");
+    await p.getByRole("dialog").getByText("120 BHRAM").waitFor();
+  });
+});
+
+test("an heir is named, asks after a year, and is sent away by a sign of life", async () => {
+  await open(`${NEW}&heir=none`, async (p) => {
+    await go(p, "Vault");
+    await p.getByText("Nobody is named.").waitFor();
+    await press(p, "Name an heir");
+    await p.getByRole("dialog").getByLabel("Address of the heir").fill(HEIR);
+    await p.getByRole("dialog").getByRole("button", { name: "Review" }).click();
+    await p.getByRole("button", { name: "Name them" }).waitFor();
+  });
+  await open(`${NEW}&heir=asked`, async (p) => {
+    await p.locator(".alarm").getByText(/Your heir has asked for everything in your vault, 18,400 BHRAM\..*You are here\? Say so now\./).waitFor();
+    await p.locator(".alarm").getByRole("button", { name: "Open vault" }).click();
+    await press(p, "I am here");
+    await p.getByRole("dialog").getByRole("button", { name: "I am here" }).click();
+  });
+  await open(`${NEW}&heir=mine`, async (p) => {
+    assert.equal(await p.locator(".alarm").isVisible(), false, "the heir is not warned of himself");
+    await go(p, "Vault");
+    await p.getByText("You are the heir. The owner is").waitFor();
+    await sees(p, ["Ask for everything"], ["I am here", "Take coins out", "Put coins in"]);
+  });
+});
+
+test("a vote for new rules shows what they change and needs the password; ready is a second yes", async () => {
+  await open(NEW, async (p) => {
+    await go(p, "Nodes");
+    await p.getByRole("heading", { name: "New rules for Contracts" }).waitFor();
+    await p.getByText("42.9% of the bonds want it, 14.3% are ready. More than 66.7% decide.").waitFor();
+    await press(p, "Vote for it");
+    const d = p.getByRole("dialog");
+    await d.getByText("Contracts: version 1 becomes 2").waitFor();
+    await d.getByText("no rule can name a person or a coin").waitFor();
+    await d.getByRole("button", { name: "Vote", exact: true }).click();
+    await d.getByText("That password is not right.").waitFor();
+    await d.getByLabel("Password").fill("correct horse");
+    await d.getByRole("button", { name: "Vote", exact: true }).click();
+    await p.getByText("You voted for it.").waitFor();
+    await sees(p, [], ["Vote for it", "This computer is ready", "Take my vote back"]);
+  });
+  await open(`${NEW}&rule=watch`, async (p) => { await go(p, "Nodes"); await p.getByText("New rules for Contracts").waitFor(); await sees(p, [], ["Vote for it", "This computer is ready"]); });
+  await open(`${NEW}&rule=repair`, async (p) => {
+    await go(p, "Nodes");
+    await p.getByRole("heading", { name: "Repair of Shielded" }).waitFor();
+    await press(p, "Vote for it");
+    await p.getByRole("dialog").getByText("Do not vote for what you cannot read.").waitFor();
+  });
+});
+
+test("rules that this program does not know are said on every screen, and an update is never installed without a yes", async () => {
+  await open(`${NEW}&rule=unknown&update=1&newer=1`, async (p) => {
+    await p.locator(".alarm").getByText("this version of BHRAM does not know them").waitFor();
+    await p.locator(".alarm").getByRole("button", { name: "See the rules" }).click();
+    await sees(p, ["Look for an update"], ["This computer is ready"]);
+    await press(p, "Look for an update");
+    await p.getByText("Without an update it stops on that day").waitFor();
+    await press(p, "Check now");
+    await press(p, "Install");
+    const d = p.getByRole("dialog");
+    await d.getByRole("heading", { name: "Install this update?" }).waitFor();
+    await d.getByText("Contracts may hold more kinds of coins.").waitFor();
+    await d.getByText("does not know them").waitFor();
+    await d.getByRole("button", { name: "Not now" }).click();
+    await d.waitFor({ state: "detached" });
+  });
+  await open("wallet=open&pays=1&update=1", async (p) => {
+    await go(p, "Settings");
+    await press(p, "Check now");
+    await p.getByText("This is the newest version.").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Install", exact: true }).isVisible(), false);
+  });
+});
+
+test("a stopped part is seen on Core and explained on Nodes", async () => {
+  await open(`${NEW}&trap=1`, async (p) => {
+    await p.getByText("Shielded is stopped.").waitFor();
+    await p.getByText("812 BHRAM more today, for everybody together").waitFor();
+    await press(p, "See more");
+    await p.getByText("Trap opened. Somebody proved that it can be broken").waitFor();
+    await p.getByText("Stopped at block 48,190").waitFor();
+    assert.equal(await p.getByText("Running, trap closed").count(), 3);
+    await p.getByText("is paid 2,150 BHRAM").waitFor();
+  });
+  // As the app tells it today: the pool only, and no word about a way out.
+  await open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
+    await p.getByText("Its two independent checks disagreed about a proof. Nothing goes in or out for now").waitFor();
+    await press(p, "See more");
+    assert.equal(await p.getByText("trap").count(), 0);
+  });
+});
+
+test("the duty shows the pieces that are really here and their pay", async () => {
+  await open(NEW, async (p) => {
+    await go(p, "Staking");
+    await p.getByText("Your stake keeps 8.").waitFor();
+    assert.equal(await p.locator(".pieces .cell.on").count(), 8);
+    assert.equal(await p.locator(".pieces .cell").count(), 96);
+    await p.getByText("1,144, 93.0 MB").waitFor();
+    await p.getByText("3.25 BHRAM").waitFor();
+    await go(p, "Nodes");
+    await p.getByText("1,144 pieces, 93.0 MB").waitFor();
+  });
+  await open(`${NEW}&duty=wrong`, async (p) => { await go(p, "Staking"); await p.getByText("so this duty is not paid until").waitFor(); });
+  await open("wallet=open", async (p) => { await go(p, "Staking"); assert.equal(await p.getByText("Keeping the records").isVisible(), false); });
+});
+
+test("a payment of the new vote shows each vote as it came, and no block", () => open(NEW, async (p) => {
+  await pay(p, OTHER, "5");
+  await press(p, "Send 5 BHRAM");
+  await p.getByRole("heading", { name: "Sent" }).waitFor();
+  await p.getByText("Final 0.66 seconds after you signed").waitFor();
+  const words = await p.locator(".passage-words p").nth(1).innerText();
+  assert.equal(words, "5 of 7 signed, more than two thirds of the vote");
+  assert.equal(await p.locator(".half.up .lit").count(), 7);
+  assert.equal(await p.locator(".half.up.on").count(), 5, "the silent and the late one stay dark");
+  assert.equal(await p.getByText(/^Block \d/).count(), 0);
+}));
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");

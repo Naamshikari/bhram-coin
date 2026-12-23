@@ -24,7 +24,7 @@ export function budgets(ctx: Ctx): Screen {
       const at = ends.input.value ? new Date(`${ends.input.value}T23:59:59`).getTime() : null;
       const d = await call("prepare", { act: { do: "budget", name: name.input.value, to: to.input.value, limit: limit.input.value,
         total: total.input.value, periodMs: Number(period.value), endsMs: at, only: only.input.value } });
-      close(); review("New limit", d, "Set limit", "This amount leaves your balance now. Stop it at any time to get back what is left. The program finds it by your address.");
+      close(); review(d, "Set limit");
     }, oops);
     const form = h("div", null, name.el, to.el, h("div", { class: "pair" }, limit.el, h("div", { class: "field" }, h("label", { for: "period" }, "Renews"), period)),
       total.el, h("div", { class: "pair" }, ends.el, only.el), oops.el, h("div", { class: "actions" }, go));
@@ -53,7 +53,7 @@ export function budgets(ctx: Ctx): Screen {
           meter(share / 100, `${Math.round(share)}% of the limit left`),
           h("p", null, b.ended ? "Ended. Take back what is left." : `${amount(b.left)} of ${amount(b.limit)} left, renews every ${b.periodMs === DAY ? "day" : span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}${b.payees ? `, pays only ${b.payees === 1 ? "one address" : `${b.payees} addresses`}` : ""}`)),
         h("span", { class: "sum" }, amount(b.total), h("small", null, " set aside")),
-        ask(b.ended ? "Take back" : "Stop", () => ({ do: "stopbudget", id: b.id }), b.ended ? "Take back" : "Stop", "It can no longer pay anyone. What is left comes back to your balance.", bad));
+        ask(b.ended ? "Take back" : "Stop", () => ({ do: "stopbudget", id: b.id }), b.ended ? "Take back" : "Stop", bad));
       })) : h("p", { class: "quiet" }, "None yet."));
     },
   };

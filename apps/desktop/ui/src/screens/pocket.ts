@@ -57,7 +57,7 @@ export function waits(): { el: HTMLElement; set(v: View): void; stop(): void } {
           const line = h("p");
           lines.set(w.id, line);
           return h("li", null, h("div", null, h("strong", { title: w.to }, `To ${short(w.to)}`), line), h("span", { class: "sum" }, amount(w.amount)),
-            h("div", { class: "actions" }, w.over ? button("Send now", "primary", async () => review("Send now", await call("wait_send", { id: w.id }), "Send"), bad) : null,
+            h("div", { class: "actions" }, w.over ? button("Send now", "primary", async () => review(await call("wait_send", { id: w.id }), "Send"), bad) : null,
               button("Stop it", "plain", async () => { await call("wait_stop", { id: w.id }); say("Stopped. Nothing left your wallet."); }, bad)));
         }));
       }
@@ -76,9 +76,9 @@ function change(now: PocketRules): void {
     wait.value = String(Math.round(now.waitMs / 60_000) * 60_000);
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: { do: "pocket", limit: limit.input.value, large: large.input.value, waitMs: Number(wait.value) } });
-      close(); review("Change your pocket", d, "Change", "What is stricter counts at once. What is looser counts after 24 hours, and you can put it back until then.");
+      close(); review(d, "Change");
     }, bad);
-    const f = h("div", null, limit.el, h("div", { class: "pair" }, large.el, h("div", { class: "field" }, h("label", { for: "stranger-wait" }, "It then waits"), wait)), bad.el, h("div", { class: "actions" }, go));
+    const f = h("div", null, limit.el, h("div", { class: "pair" }, large.el, h("div", { class: "field" }, h("label", { for: "stranger-wait" }, "It then waits"), wait)), h("p", { class: "note" }, "What is stricter counts at once. What is looser counts after 24 hours, and you can put it back until then."), bad.el, h("div", { class: "actions" }, go));
     onEnter(f, () => go);
     return [f];
   });
@@ -98,7 +98,7 @@ export function pocketPart(view: () => View): { el: HTMLElement; set(v: View): v
   const spareText = h("p"), spare = h("div", { class: "notice" }, spareText, button("Put it in the vault", "plain", async () => {
     const s = view().safes.find((x) => x.isOwner && x.stage !== "closed"), n = p()?.spare;
     if (!s || !n) throw new Error("Fill a vault first. Its page is Vault.");
-    review("Put coins in", await call("prepare", { act: { do: "safein", vault: s.id, amount: amount(n).replaceAll(",", ""), recovery: "" } }), "Put in", "From then on they leave only within your pocket, or after a day.");
+    review(await call("prepare", { act: { do: "safein", vault: s.id, amount: amount(n).replaceAll(",", ""), recovery: "" } }), "Put in");
   }, bad));
   const el = h("div", null, h("div", { class: "hero vault pocket" }, h("div", null, h("h2", { class: "small" }, "Left in your pocket"),
     h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), of,
@@ -135,12 +135,12 @@ export function heirPart(): { el: HTMLElement; set(s: SafeView | null): void } {
     const oops = problem(), who = field("Address of the heir", { placeholder: "bhr1…", class: "address-in" }, "Their own wallet. Tell them about it; BHRAM does not. Leave empty for nobody.");
     const go = button("Review", "primary", async () => {
       const heir = who.input.value.trim(), d = await call("prepare", { act: { do: "heir", vault: s.id, heir } });
-      close(); review(title, d, heir ? "Name them" : "Name nobody", heir ? "They can do nothing while you or your recovery key sign something at least once a year. BHRAM reminds you." : "If both keys are lost, what is in the vault stays there for good.");
+      close(); review(d, heir ? "Name them" : "Name nobody");
     }, oops);
     onEnter(who.el, () => go);
-    return [who.el, oops.el, h("div", { class: "actions" }, go)];
+    return [who.el, h("p", { class: "note" }, "They can do nothing while you or your recovery key sign something at least once a year. BHRAM reminds you."), oops.el, h("div", { class: "actions" }, go)];
   }));
-  const move = (s: SafeView, step: HeirMove, label: string, note: string): HTMLButtonElement => ask(label, () => ({ do: "heirmove", vault: s.id, step }), label, note, bad);
+  const move = (s: SafeView, step: HeirMove, label: string): HTMLButtonElement => ask(label, () => ({ do: "heirmove", vault: s.id, step }), label, bad);
   return {
     el,
     set(s) {
@@ -158,10 +158,10 @@ export function heirPart(): { el: HTMLElement; set(s: SafeView | null): void } {
               : "Nobody is named. If both of your keys are lost, what is in the vault stays there for good."),
         x.address && !x.mine ? addressBlock(x.address) : null, h("p", { class: "note" }, ago(x)), bad.el,
         h("div", { class: "actions" },
-          can("alive") ? move(s, "alive", "I am here", "A sign of life and nothing else. The year begins again.") : null,
+          can("alive") ? move(s, "alive", "I am here") : null,
           can("name") ? name(s, x.address ? "Change the heir" : "Name an heir") : null,
-          can("inherit") ? move(s, "inherit", "Ask for everything", "It takes 30 days. A signature of either key of this vault ends it.") : null,
-          can("finishinherit") ? move(s, "finishinherit", x.mine ? "Take it now" : "Let it go to the heir", "Everything in the vault goes to the heir and the vault closes.") : null));
+          can("inherit") ? move(s, "inherit", "Ask for everything") : null,
+          can("finishinherit") ? move(s, "finishinherit", x.mine ? "Take it now" : "Let it go to the heir") : null));
     },
   };
 }

@@ -36,7 +36,7 @@ impl Chain for Toy2 {
     }
 }
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
 
 fn rules() -> Bhram { Bhram::new(bhram_core::GenesisHash([7; 32])) }
@@ -129,10 +129,22 @@ fn restoring_sets_the_old_wallet_aside_and_a_failure_puts_it_back() {
     let aside = std::fs::read_dir(dir.path()).unwrap().flatten()
         .find(|f| f.file_name().to_string_lossy().starts_with("wallet-set-aside-")).unwrap();
     let old = tempfile::tempdir().unwrap();
-    std::fs::copy(aside.path(), Files::new(old.path()).wallet_path()).unwrap();
+    std::fs::copy(aside.path().join("wallet.bhram"), Files::new(old.path()).wallet_path()).unwrap();
     let (mut o, _) = desk(old.path());
     o.unlock(PW).unwrap();
     assert_eq!(state(&o).wallet.address, first);
+    // And back again, with all that belongs to it.
+    std::fs::write(aside.path().join("phone.bhram"), b"cash of the first").unwrap();
+    d.lock();
+    let others = state(&d).wallet.others;
+    assert_eq!((others.len(), Some(others[0].address.clone())), (1, first.clone()));
+    assert!(d.switch("../elsewhere").is_err());
+    d.switch(&others[0].name).unwrap();
+    assert!(dir.path().join("phone.bhram").exists());
+    d.unlock(PW).unwrap();
+    assert_eq!(state(&d).wallet.address, first);
+    d.lock();
+    assert_eq!(state(&d).wallet.others[0].address, someone(), "the other one waits now");
 }
 
 #[test]
@@ -151,9 +163,13 @@ fn split_backup_and_file_backup_bring_the_same_wallet_back() {
     assert_eq!(state(&x).wallet.address, me);
     let b = tempfile::tempdir().unwrap();
     let (mut y, _) = desk(b.path());
-    assert!(y.import(&file, "wrong wrong").is_err());
+    assert!(y.import(&file, "wrong wrong", "nine lamps 41 river").is_err());
     assert_eq!(state(&y).wallet.state, WalletState::None);
-    y.import(&file, PW).unwrap();
+    assert!(y.import(&file, PW, "password12").is_err(), "a common password for this computer");
+    y.import(&file, PW, "nine lamps 41 river").unwrap();
+    y.lock();
+    assert!(y.unlock(PW).is_err());
+    y.unlock("nine lamps 41 river").unwrap();
     assert_eq!(state(&y).wallet.address, me);
 }
 
@@ -166,11 +182,11 @@ fn a_payment_with_a_lost_answer_is_pending_and_only_sent_again_unchanged() {
     assert_eq!(state(&d).balance.unwrap().spendable, Micro(100_000_000));
     let act = Act::Send { to: someone(), amount: "12,5".into() };
     let p = d.prepare(&act).unwrap();
-    assert_eq!((p.amount, p.total.0, p.again), (Micro(12_500_000), 12_500_000 + p.fee.0, false));
-    assert_eq!(p.left.0, 100_000_000 - p.total.0);
+    assert_eq!((p.amount, p.left.0), (Micro(12_500_000), 100_000_000 - p.total.0));
+    assert!(p.says.lines.iter().any(|l| l.value.replace(' ', "").contains(&someone())), "{:?}", p.says);
     t.0.offline.set(true);
     let sent = d.confirm(&p.draft).unwrap();
-    assert_eq!(sent.state, PaymentState::Pending);
+    assert_eq!((sent.state, p.total.0), (PaymentState::Pending, 12_500_000 + sent.fee.0));
     // The same button again gives the same payment.
     assert_eq!(d.confirm(&p.draft).unwrap().id, sent.id);
     drop(d);
@@ -245,6 +261,7 @@ fn a_budget_is_checked_before_it_is_made() {
     assert!(d.prepare(&b(&someone(), "1", "5", None, "bhr1x")).unwrap_err().contains("not a BHRAM address"));
     assert!(d.prepare(&b(&someone(), "1", "500", None, "")).is_err());
     let p = d.prepare(&b(&someone(), "1", "5", None, &me)).unwrap();
-    assert_eq!((p.amount, p.total.0), (Micro(5_000_000), 5_000_000 + p.fee.0));
+    assert_eq!(p.amount, Micro(5_000_000));
+    assert_eq!(d.confirm(&p.draft).unwrap().fee.0, p.total.0 - 5_000_000);
     assert!(d.prepare(&Act::StopBudget { id: "00".repeat(32) }).is_err());
 }

@@ -40,12 +40,12 @@ export function safe(ctx: Ctx): Screen {
   /** The one the buttons speak of: the chosen one, else the first; those
    * with an alarm come first. */
   const chosen = (): SafeView | null => { const all = ctx.view().safes; return all.find((s) => s.id === pick.value) ?? all[0] ?? null; };
-  const form = (title: string, lead: Node[], who: [string, string] | null, verb: string, note: string, act: (a: string, w: string) => Act, sums = true): void =>
+  const form = (title: string, lead: Node[], who: [string, string] | null, verb: string, act: (a: string, w: string) => Act, sums = true): void =>
     dialog(title, (close) => {
       const oops = problem(), sum = amountField("Amount"), to = who ? field(who[0], { placeholder: "bhr1…", class: "address-in" }, who[1]) : null;
       const go = button("Review", "primary", async () => {
         const d = await call("prepare", { act: act(sum.input.value, to?.input.value ?? "") });
-        close(); review(title, d, verb, note);
+        close(); review(d, verb);
       }, oops);
       const f = h("div", null, ...lead, sums ? sum.el : null, to?.el ?? null, oops.el, h("div", { class: "actions" }, go));
       onEnter(f, () => go);
@@ -54,22 +54,20 @@ export function safe(ctx: Ctx): Screen {
   const fresh = button("Fill a new vault", "primary", () => form("Fill a new vault", [
     h("p", null, "The coins stay yours. From now on they leave only after a day, and you can say no until then."),
     h("p", { class: "note" }, "Keep the recovery words away from this device. Nobody can take everything at once with one key, but each key can block the vault."),
-    h("p", { class: "note" }, "Put a little BHRAM into the recovery wallet too. Without it that wallet cannot pay the small fee for saying no.")],
-    ["Recovery address", "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later."],
-    "Put in", "The recovery address cannot be changed later. Be sure you can open that wallet.", (a, w) => ({ do: "safein", vault: "", amount: a, recovery: w })));
+    h("p", { class: "note" }, "Put a little BHRAM into the recovery wallet too. Without it that wallet cannot pay the small fee for saying no.")], ["Recovery address", "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later."], "Put in", (a, w) => ({ do: "safein", vault: "", amount: a, recovery: w })));
   const rules = h("div", null, h("p", { class: "note" }, "The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."),
-    h("div", { class: "actions" }, ask("Publish the vault", () => ({ do: "saferules" }), "Publish", "Once this is final you can put coins in.", bad)));
-  const sign = button("Sign with this key", "quiet", () => takeOver(ctx.view()));
+    h("div", { class: "actions" }, ask("Publish the vault", () => ({ do: "saferules" }), "Publish", bad)));
+  const sign = button("Sign with this key", "quiet", () => takeOver());
 
-  const step = (s: SafeView, m: SafeStep, label: string, note: string): HTMLButtonElement =>
-    ask(label, () => ({ do: "safemove", vault: s.id, step: m, to: "" }), label, note, bad);
+  const step = (s: SafeView, m: SafeStep, label: string): HTMLButtonElement =>
+    ask(label, () => ({ do: "safemove", vault: s.id, step: m, to: "" }), label, bad);
   /** The recovery wallet gets it: never without asking about that wallet. */
   const rescue = (s: SafeView): HTMLButtonElement => button("Send everything to the recovery wallet", "danger", () => dialog("Send everything to the recovery wallet", (close) => {
     const oops = problem(), sure = h("input", { type: "checkbox", id: "still-mine" });
     const go = button("Review", "danger", async () => {
       if (!sure.checked) throw new Error("Tick the box if this is true.");
       const d = await call("prepare", { act: { do: "safemove", vault: s.id, step: "rescue", to: "" } });
-      close(); review("Send everything to the recovery wallet", d, "Send everything", `All ${amount(s.amount)} BHRAM go to the recovery wallet at once and the vault closes.`);
+      close(); review(d, "Send everything");
     }, oops);
     return [h("p", { class: "lead" }, "Do you still have the recovery wallet, and only you?"),
       h("p", null, "If its words were stolen or lost, do not do this: the coins would be gone. Say no instead."), addressBlock(s.recovery),
@@ -81,17 +79,7 @@ export function safe(ctx: Ctx): Screen {
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: { do: "safemove", vault: s.id, step: "agree", to: to.input.value } });
       close();
-      dialog("Move with both keys", (shut) => {
-        const p = problem();
-        return [h("p", { class: "lead" }, `All ${amount(s.amount)} BHRAM go to`), addressBlock(to.input.value.trim()),
-          h("p", null, "The other wallet of this vault has to sign as well, on its own device, within 24 hours."),
-          h("dl", { class: "facts" }, h("div", null, h("dt", null, "Fee"), h("dd", null, `${amount(d.fee)} BHRAM`))), p.el,
-          h("div", { class: "actions" }, button("Sign", "primary", async () => {
-            const paid = await call("confirm", { draft: d.draft });
-            shut();
-            if (paid.jointUntilMs !== null) await handOver(paid.id); else say("Waiting for approval");
-          }, p, "Signing"), button("Cancel", "quiet", shut))];
-      });
+      review(d, "Sign", async (paid) => { if (paid.jointUntilMs !== null) await handOver(paid.id); else say("Waiting for approval"); });
     }, oops);
     onEnter(to.el, () => go);
     return [h("p", null, "One key alone cannot do this. It is the way to a new vault, and out of a dispute."), to.el, oops.el, h("div", { class: "actions" }, go)];
@@ -100,14 +88,13 @@ export function safe(ctx: Ctx): Screen {
   const actions = (s: SafeView): (HTMLElement | null)[] => {
     const can = (m: SafeMove): boolean => s.can.includes(m), l = s.leaving;
     return [
-      can("takeback") ? step(s, "takeback", l?.askedHere ? "Keep them in" : "No, keep them in", "The request ends and the coins stay in the vault.") : null,
-      can("refusefetch") ? step(s, "refusefetch", "No, this was not me", "The coins stay. After this the two keys count as in disagreement: you alone cannot take coins out any more, only both keys together can. If the recovery key was stolen, move the coins with both keys next.") : null,
-      can("refuse") ? step(s, "refuse", "No, this was not the owner", "The coins stay. After this the owner's key alone cannot take coins out any more, only both keys together can.") : null,
-      can("finish") ? step(s, "finish", l?.toMe ? "Take them now" : "Let them go", `They leave the vault for ${short(l?.to ?? "")}.`) : null,
-      can("putin") ? button("Put coins in", s.stage === "quiet" ? "primary" : "plain", () => form("Put coins in", [h("p", null, "They join the coins in the vault.")], null, "Put in", "From now on they leave only after a day.", (a) => ({ do: "safein", vault: s.id, amount: a, recovery: "" }))) : null,
-      can("ask") ? button("Take coins out", "plain", () => form("Take coins out", [h("p", null, "They arrive after 24 hours. You can say no at any time before.")], ["To", "Leave empty for your own balance."],
-        "Start the day", "Both wallets of this vault show that coins are leaving.", (a, w) => ({ do: "safeout", vault: s.id, amount: a, to: w }))) : null,
-      can("fetch") ? step(s, "fetch", "I lost my main wallet", `Everything goes to this wallet in ${s.stage === "dispute" ? "30" : "7"} days, unless the owner's key says no.`) : null,
+      can("takeback") ? step(s, "takeback", l?.askedHere ? "Keep them in" : "No, keep them in") : null,
+      can("refusefetch") ? step(s, "refusefetch", "No, this was not me") : null,
+      can("refuse") ? step(s, "refuse", "No, this was not the owner") : null,
+      can("finish") ? step(s, "finish", l?.toMe ? "Take them now" : "Let them go") : null,
+      can("putin") ? button("Put coins in", s.stage === "quiet" ? "primary" : "plain", () => form("Put coins in", [h("p", null, "They join the coins in the vault.")], null, "Put in", (a) => ({ do: "safein", vault: s.id, amount: a, recovery: "" }))) : null,
+      can("ask") ? button("Take coins out", "plain", () => form("Take coins out", [h("p", null, "They arrive after 24 hours. You can say no at any time before.")], ["To", "Leave empty for your own balance."], "Start the day", (a, w) => ({ do: "safeout", vault: s.id, amount: a, to: w }))) : null,
+      can("fetch") ? step(s, "fetch", "I lost my main wallet") : null,
       can("agree") ? agree(s) : null,
       // Never as the answer to a fetch: it would give that key everything now.
       can("rescue") && s.stage !== "recovery" ? rescue(s) : null,

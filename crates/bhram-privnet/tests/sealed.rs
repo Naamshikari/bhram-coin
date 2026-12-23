@@ -455,11 +455,44 @@ async fn busy_is_passed_on_and_size_is_bounded() {
     assert!(e.maybe_sent());
 }
 
+/// With a key nobody else gets a word through, however old the browser.
+#[tokio::test]
+async fn with_a_key_only_its_owner_is_answered() {
+    use bhram_privnet::door::{Key, ASK, TOLD};
+    let w = World::on(Route::Tor).await;
+    let key = Key::new([5; 32]);
+    let app = bhram_privnet::front::router(w.net.clone(), Some(key.clone()));
+    let ask = |head: String| {
+        let app = app.clone();
+        async move {
+            let (mut near, far) = tokio::io::duplex(64 * 1024);
+            let (tx, rx) = mpsc::channel(1);
+            tx.send(Visitor { io: Box::new(far), circuit: 1 }).await.unwrap();
+            drop(tx);
+            tokio::spawn(serve(FakeDoor(rx), app, HostLimits::default()));
+            near.write_all(format!("GET /v1/block/1?x=mark HTTP/1.1\r\nhost: 127.0.0.1:8655\r\n{head}\r\n").as_bytes()).await.unwrap();
+            let mut s = String::new();
+            near.read_to_string(&mut s).await.unwrap();
+            s
+        }
+    };
+    let n = w.seen().len();
+    assert!(ask(String::new()).await.contains(" 403 "));
+    let other = Key::new([6; 32]).ask([1; 16], "GET", "/v1/block/1?x=mark");
+    assert!(ask(format!("{ASK}: {other}\r\n")).await.contains(" 403 "));
+    assert_eq!(w.seen().len(), n, "nothing went out");
+    let right = key.ask([1; 16], "GET", "/v1/block/1?x=mark");
+    let s = ask(format!("{ASK}: {right}\r\n")).await;
+    let (head, body) = s.split_once("\r\n\r\n").unwrap();
+    let told = head.lines().find_map(|l| l.strip_prefix(&format!("{TOLD}: "))).unwrap();
+    assert!(key.is_answer(&right, told, head[9..12].parse().unwrap(), body.as_bytes()), "{s}");
+}
+
 /// What a wallet on this computer meets.
 #[tokio::test]
 async fn the_local_side_answers_only_programs_here_and_never_decides_a_payment() {
     let w = World::off(Route::Tor);
-    let app = bhram_privnet::front::router(w.net.clone());
+    let app = bhram_privnet::front::router(w.net.clone(), None);
     let ask = |head: &str, body: &str| {
         let (app, text) = (app.clone(), format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()));
         async move {
@@ -497,6 +530,8 @@ async fn the_local_side_answers_only_programs_here_and_never_decides_a_payment()
         "GET /v1/status HTTP/1.1\r\nhost: evil.example:8655".to_string(),
         format!("GET /v1/status HTTP/1.1{here}\r\norigin: https://evil.example"),
         format!("{pay}\r\norigin: https://evil.example"),
+        // A picture: no origin at all, and this computer's own host.
+        format!("GET /v1/block/1?x=mark HTTP/1.1{here}\r\nsec-fetch-site: cross-site\r\nsec-fetch-mode: no-cors"),
         "GET /v1/status HTTP/1.0".into(),
     ] {
         assert_eq!(ask(&head, "").await.0, "403", "{head}");

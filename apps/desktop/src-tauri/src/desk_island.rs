@@ -54,6 +54,7 @@ fn sale(s: Sale) -> IslandSale {
     };
     IslandSale {
         id: s.id.to_string(),
+        digits: s.digits,
         amount: Micro(s.amount),
         state,
         votes: s.votes,
@@ -163,10 +164,10 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.island_admit(seat, key.trim(), owner.trim())).map_err(say)
     }
 
-    pub fn island_sell(&mut self, amount: &str) -> Answer<Handover> {
-        let (_, m) = block_on(self.wallet.island_sell(Self::money(amount)?)).map_err(say)?;
+    pub fn island_sell(&mut self, amount: &str) -> Answer<(String, Handover)> {
+        let (s, m) = block_on(self.wallet.island_sell(Self::money(amount)?)).map_err(say)?;
         self.island_refresh();
-        Ok(pack(ASK, &[m]))
+        Ok((s.digits, pack(ASK, &[m])))
     }
     /// Pay a request that was looked at before. This cannot be undone.
     pub fn island_pay(&mut self, text: &str, note: Option<&str>) -> Answer<Handover> {
@@ -193,11 +194,13 @@ impl<C: Chain> Desk<C> {
     /// A message from any other device on the island.
     pub fn island_message(&mut self, text: &str) -> Answer<IslandStep> {
         let (first, parts) = unpack(ASK, SAY, text)?;
-        let mut out = IslandStep { step: IslandStepKind::Noted, amount: None, sale: None, reply: None };
+        let mut out = IslandStep { step: IslandStepKind::Noted, amount: None, to: None, digits: None, sale: None, reply: None };
         if first {
             let v = block_on(self.wallet.island_look(parts.first().ok_or("This message is empty.")?)).map_err(say)?;
             out.step = IslandStepKind::Asked;
-            out.amount = Some(Micro(v));
+            out.amount = Some(Micro(v.amount));
+            out.to = Some(v.to);
+            out.digits = Some(v.digits);
             return Ok(out);
         }
         let mut replies = Vec::new();

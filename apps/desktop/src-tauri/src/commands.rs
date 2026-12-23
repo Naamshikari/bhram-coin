@@ -16,10 +16,18 @@ type Answer<T> = Result<T, String>;
 type St<'a> = tauri::State<'a, State>;
 
 fn on<T: Send + 'static>(s: &St<'_>, f: impl FnOnce(&mut Core) -> Answer<T> + Send + 'static) -> Answer<T> {
-    ask(&s.sender()?, |c| {
-        c.touch();
+    s.signals.touch();
+    s.signals.queued();
+    let begun = s.signals.clone();
+    // Counted until it starts: what the worker only looks at meanwhile stops.
+    let r = s.sender().and_then(|j| ask(&j, move |c| {
+        begun.begun();
         f(c)
-    })?
+    }));
+    if r.is_err() {
+        s.signals.begun();
+    }
+    r?
 }
 
 #[tauri::command(async)]
@@ -28,8 +36,8 @@ pub fn view(s: St<'_>) -> Answer<View> {
 }
 
 #[tauri::command(async)]
-pub fn touch(s: St<'_>) -> Answer<()> {
-    on(&s, |_| Ok(()))
+pub fn touch(s: St<'_>) {
+    s.signals.touch();
 }
 
 #[derive(Serialize)]
@@ -82,6 +90,13 @@ pub fn settings_save(app: AppHandle, s: St<'_>, change: Change) -> Answer<Settin
     Ok(settings_view(&app, saved))
 }
 
+/// While the 24 words are on the screen, other programs, a shared screen and
+/// the system's own memory of the screen see an empty window.
+#[tauri::command(async)]
+pub fn words_shown(app: AppHandle, on: bool) -> Answer<()> {
+    app.get_webview_window("main").map_or(Ok(()), |w| w.set_content_protected(on).map_err(|e| e.to_string()))
+}
+
 #[derive(Serialize)]
 pub struct Words {
     words: Vec<String>,
@@ -114,7 +129,7 @@ pub fn wallet_restore(s: St<'_>, words: Typed, password: Typed) -> Answer<()> {
 #[tauri::command(async)]
 pub fn wallet_join(s: St<'_>, parts: Vec<Typed>, password: Typed) -> Answer<()> {
     on(&s, move |c| {
-        let parts: Vec<String> = parts.iter().map(|p| p.0.clone()).collect();
+        let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
         c.desk.restore_parts(&parts, &password.0)
     })
 }
@@ -124,10 +139,12 @@ pub fn wallet_unlock(s: St<'_>, password: Typed) -> Answer<()> {
 }
 #[tauri::command(async)]
 pub fn wallet_lock(s: St<'_>) -> Answer<()> {
-    on(&s, |c| {
-        c.desk.lock();
-        Ok(())
-    })
+    crate::app::lock_now(&s.sender()?, &s.signals)
+}
+/// Change to a wallet that was set aside on this computer.
+#[tauri::command(async)]
+pub fn wallet_switch(s: St<'_>, name: String) -> Answer<()> {
+    on(&s, move |c| c.desk.switch(&name))
 }
 #[tauri::command(async)]
 pub fn wallet_reveal(s: St<'_>, password: Typed) -> Answer<Vec<String>> {
@@ -172,9 +189,9 @@ fn pick(app: &AppHandle, kind: &str, ends: &[&str], max: u64) -> Answer<Option<(
 }
 
 #[tauri::command(async)]
-pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
+pub fn wallet_import(app: AppHandle, s: St<'_>, password: Typed, next: Option<Typed>) -> Answer<bool> {
     let Some((_, bytes)) = pick(&app, "BHRAM backup", &["bhram"], 32 * 1024 * 1024)? else { return Ok(false) };
-    on(&s, move |c| c.desk.import(&bytes, &password.0))?;
+    on(&s, move |c| c.desk.import(&bytes, &password.0, next.as_ref().unwrap_or(&password).0.as_str()))?;
     Ok(true)
 }
 
@@ -211,9 +228,14 @@ pub fn island_key(s: St<'_>, fresh: bool) -> Answer<String> {
 pub fn island_admit(s: St<'_>, seat: u8, key: String, owner: String) -> Answer<String> {
     on(&s, move |c| c.desk.island_admit(seat, &key, &owner))
 }
+#[derive(Serialize)]
+pub struct IslandRequest {
+    digits: String,
+    request: Handover,
+}
 #[tauri::command(async)]
-pub fn island_sell(s: St<'_>, amount: String) -> Answer<Handover> {
-    on(&s, move |c| c.desk.island_sell(&amount))
+pub fn island_sell(s: St<'_>, amount: String) -> Answer<IslandRequest> {
+    on(&s, move |c| c.desk.island_sell(&amount).map(|(digits, request)| IslandRequest { digits, request }))
 }
 #[tauri::command(async)]
 pub fn island_pay(s: St<'_>, text: String, note: Option<String>) -> Answer<Handover> {
@@ -363,11 +385,14 @@ pub fn network_start(s: St<'_>, password: Typed) -> Answer<()> {
 pub fn network_join(s: St<'_>, invitation: String, password: Typed) -> Answer<()> {
     on(&s, move |c| c.join(invitation.as_bytes(), &password.0))
 }
+/// Which network an invitation leads to, before the yes. Without a text the
+/// person chooses a file. None: they closed the file window.
 #[tauri::command(async)]
-pub fn network_choose(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
-    let Some((_, b)) = pick(&app, "BHRAM invitation", &["bhram"], 4 * 1024 * 1024)? else { return Ok(false) };
-    on(&s, move |c| c.join(&b, &password.0))?;
-    Ok(true)
+pub fn network_look(app: AppHandle, invitation: Option<String>) -> Answer<Option<NetworkLook>> {
+    match invitation {
+        Some(t) => crate::link::look(t.as_bytes()).map(Some),
+        None => pick(&app, "BHRAM invitation", &["bhram"], 4 * 1024 * 1024)?.map(|(_, b)| crate::link::look(&b)).transpose(),
+    }
 }
 #[tauri::command(async)]
 pub fn network_invite(s: St<'_>) -> Answer<String> {
@@ -404,8 +429,8 @@ async fn find(app: &AppHandle, s: &St<'_>) -> Answer<Option<tauri_plugin_updater
     if !updates_configured(app) {
         return Err("This copy cannot check for updates.".into());
     }
-    if on(s, |c| Ok(c.settings.socks().is_some()))? {
-        return Err("Updates are fetched directly, which would show your internet address. Set the connection to Direct to check.".into());
+    if on(s, |c| Ok(!c.may_go_direct()))? {
+        return Err("Updates are fetched directly, which would show your internet address. Choose the normal connection to check, or get the new version by hand.".into());
     }
     app.updater().map_err(|e| e.to_string())?.check().await
         .map_err(|e| format!("Could not check for updates: {e}"))
@@ -413,9 +438,12 @@ async fn find(app: &AppHandle, s: &St<'_>) -> Answer<Option<tauri_plugin_updater
 
 #[tauri::command]
 pub async fn update_check(app: AppHandle, s: St<'_>) -> Answer<UpdateView> {
-    let found = find(&app, &s).await?.map(|u| u.version);
+    let found = find(&app, &s).await?.map(|u| (u.version, u.body));
     on(&s, move |c| {
-        c.updates.available = found;
+        let (version, notes) = found.unzip();
+        c.updates.available = version;
+        // Lines stay, tricks with direction and controls do not.
+        c.updates.notes = notes.flatten().map(|n| n.lines().take(40).map(|l| bhram_wallet::request::clean_line(l, 400)).collect::<Vec<_>>().join("\n"));
         Ok(c.updates.clone())
     })
 }

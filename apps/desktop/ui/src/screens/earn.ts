@@ -7,12 +7,12 @@ import { dutyPart } from "./duty.ts";
 import { ask, review } from "./payments.ts";
 import { bondLine, lockWeights } from "../warnings.ts";
 
-function amountDialog(title: string, lead: string, verb: string, act: (amount: string) => Act, note?: string): void {
+function amountDialog(title: string, lead: string, verb: string, act: (amount: string) => Act): void {
   dialog(title, (close) => {
     const bad = problem(), sum = amountField("Amount");
     const go = button("Review", "primary", async () => {
       const d = await call("prepare", { act: act(sum.input.value) });
-      close(); review(title, d, verb, note);
+      close(); review(d, verb);
     }, bad);
     const form = h("div", null, h("p", null, lead), sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
@@ -37,9 +37,7 @@ export function earn(ctx: Ctx): Screen {
       head("Staking", "Set coins aside and keep this computer online. A fifth of each round's new coins is shared among stakers whose computers can prove they hold the network's history.", "earn"),
       h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "Staked"),
         h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), running,
-      h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake",
-        "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake",
-        (a) => ({ do: "stake", amount: a })))),
+      h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake", "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake", (a) => ({ do: "stake", amount: a })))),
       mine, bad.el), column), f.el, duty.el,
       h("div", { class: "aside" }, h("div", null, h("h2", null, "Run a validator"),
         h("p", null, "Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk.")),
@@ -53,13 +51,13 @@ export function earn(ctx: Ctx): Screen {
         put(column, drums(x.earn.stakes.map((k) => Number(k.amount)), x.earn.leaving.map((k) => Number(k.amount))));
         put(mine, h("ul", { class: "locks" },
           ...x.earn.stakes.map((k) => h("li", null, h("div", null, h("strong", null, "Staked")), h("span", { class: "sum" }, amount(k.amount)),
-            ask("Unstake", () => ({ do: "unstake", position: k.id }), "Unstake", "The coins come back after the network's waiting time and earn nothing until then.", bad))),
+            ask("Unstake", () => ({ do: "unstake", position: k.id }), "Unstake", bad))),
           ...x.earn.leaving.map((k) => h("li", null, h("div", null, h("strong", null, "Coming back"),
             h("p", null, k.ready ? "Ready" : k.readyMs ? `Ready ${fullDate(k.readyMs)}` : "Waiting")), h("span", { class: "sum" }, amount(k.amount)),
-          k.ready ? ask("Return to balance", () => ({ do: "withdraw", position: k.id }), "Return", "The coins become spendable again.", bad) : null))));
+          k.ready ? ask("Return to balance", () => ({ do: "withdraw", position: k.id }), "Return", bad) : null))));
       }
       text(running, x.node.helping && x.node.phase === "synced"
-        ? "This computer is online and counted."
+        ? (x.duty?.asked ? (x.duty.answered === x.duty.asked ? "This computer is online, and your stake is counted in this round." : "This computer is online. Your stake is not counted in this round yet.") : "This computer is online.")
         : x.node.helping ? "This computer is not up to date yet, so it is not counted."
           : "You earn only while “Help run the network” is on. It is off.");
       f.update(); duty.set(x);
@@ -80,7 +78,7 @@ export function validator(ctx: Ctx): Screen {
       const go = button("Review", "primary", async () => {
         if (!sure.checked) throw new Error("Tick the box if you accept the risk.");
         const d = await call("prepare", { act: { do: "bond", amount: sum.input.value } });
-        close(); review("Post a bond", d, "Post bond");
+        close(); review(d, "Post bond");
       }, p);
       return [sum.el, h("div", { class: "tick" }, sure,
         h("label", { for: "sure" }, "I will not run this wallet as a validator on two computers. I know that doing so costs me the bond.")),
@@ -135,7 +133,7 @@ export function validator(ctx: Ctx): Screen {
   const emergency = h("div", null, h("h2", null, "Emergency lock"),
     h("p", { class: "note" }, "If signatures can be forged, validators can lock the network, so that only backup keys move money. A public proof of a forgery does the same without a vote."),
     weights, h("div", { class: "actions" }, vote, unvote));
-  const leave = ask("Stop validating", () => ({ do: "unbond" }), "Stop", "You stop with the next round. The bond comes back after the waiting time.", bad);
+  const leave = ask("Stop validating", () => ({ do: "unbond" }), "Stop", bad);
   const days = (): string => {
     const ms = v().validator?.waitMs;
     return ms ? `It comes back about ${span(ms)} after you stop.` : "It comes back only after a waiting time.";

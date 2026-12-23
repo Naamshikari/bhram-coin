@@ -239,17 +239,28 @@ impl Store {
     }
 }
 
-/// Afterwards the old or the new content is there, never half of one.
+/// Afterwards the old or the new content is there, never half of one. Only
+/// this person can read it. The name in between is new and random, so no
+/// neighbour is overwritten and no link is followed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(std::io::Error::other)?;
+    let name: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!(".bhram-{name}.new"));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
     }
-    let tmp = path.with_extension("new");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    let done = o.open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 #[cfg(test)]
@@ -340,5 +351,22 @@ mod tests {
         assert_eq!(visit(vec![Route::Tor]).unwrap().visitors, [Route::Tor]);
         assert!(Settings::default().visitors.is_empty(), "off at first");
         for bad in [vec![Route::Direct], vec![Route::Proxy], vec![Route::Tor, Route::Tor]] { assert!(visit(bad).is_err()); }
+    }
+
+    #[test]
+    fn a_saved_file_harms_no_neighbour_and_is_private() {
+        let d = tempfile::tempdir().unwrap();
+        let (to, near) = (d.path().join("copy.bhram"), d.path().join("copy.new"));
+        std::fs::write(&near, b"mine").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        write_atomic(&to, b"new").unwrap();
+        assert_eq!((std::fs::read(&to).unwrap(), std::fs::read(&near).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nothing is left over");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(write_atomic(&d.path().join("no\0name"), b"x").is_err());
     }
 }

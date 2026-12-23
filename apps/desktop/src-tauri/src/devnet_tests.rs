@@ -5,7 +5,7 @@ use bhram_wallet::Secret;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
 const NODES: usize = 4;
 const API: u16 = 28_645;
@@ -106,7 +106,7 @@ fn real_network() {
     let act = Act::Budget { name: "Assistant".into(), to: to.clone(), limit: "2".into(), total: "6".into(),
         period_ms: 86_400_000, ends_ms: None, only: String::new() };
     let made = c.prepare(&act).unwrap();
-    c.desk.confirm(&made.draft).unwrap();
+    let made = c.desk.confirm(&made.draft).unwrap();
     let v = until(&mut c, "the budget", |v| v.budgets.len() == 1);
     let left = left - 6_000_000 - made.fee.0;
     assert_eq!((v.budgets[0].name.as_str(), v.budgets[0].left, v.budgets[0].total), ("Assistant", Micro(2_000_000), Micro(6_000_000)));
@@ -121,7 +121,7 @@ fn real_network() {
     let v = until(&mut c, "the program's payment", |v| v.budgets.first().is_some_and(|b| b.total.0 == 4_000_000));
     assert_eq!(v.budgets[0].left, Micro(0), "nothing more in this period");
     let stop = c.prepare(&Act::StopBudget { id: v.budgets[0].id.clone() }).unwrap();
-    c.desk.confirm(&stop.draft).unwrap();
+    let stop = c.desk.confirm(&stop.draft).unwrap();
     let v = until(&mut c, "the budget's end", |v| v.budgets.is_empty());
     let left = left + 4_000_000 - stop.fee.0;
     assert_eq!(spendable(&v), Some(left));

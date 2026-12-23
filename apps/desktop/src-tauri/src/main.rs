@@ -27,6 +27,7 @@ const QUIET: &str = "--quiet";
 pub struct State {
     pub jobs: Mutex<Option<Sender<Job>>>,
     pub live: std::sync::Arc<feed::Live>,
+    pub signals: std::sync::Arc<node::Signals>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Closing the window keeps the node running.
     stay: AtomicBool,
@@ -59,6 +60,10 @@ pub fn show(app: &AppHandle) {
         // The window shows this app and nothing else, ever.
         .on_navigation(|u| matches!(u.scheme(), "tauri") || u.host_str() == Some("tauri.localhost"))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        // Nothing typed is kept to be offered again, and no key prints or
+        // saves the page: it can show the 24 words.
+        .general_autofill_enabled(false)
+        .browser_accelerator_keys(false)
         .build();
     match made {
         Ok(w) => {
@@ -93,6 +98,8 @@ fn quit(app: &AppHandle) {
 
 fn finish(app: &AppHandle) {
     let s = app.state::<State>();
+    // Not after an answer that may never come.
+    s.signals.stop();
     // The worker stops the node when the last sender is gone.
     drop(s.jobs.lock().ok().and_then(|mut j| j.take()));
     if let Some(w) = s.worker.lock().ok().and_then(|mut w| w.take()) {
@@ -122,7 +129,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         // that nobody claims in time is lost.
         let warned = AtomicBool::new(false);
         let push = Box::new(move |v: &view::View| {
-            let sign = v.lock_warning.is_some();
+            // What only somebody else's node says opens no window.
+            let sign = v.lock_warning.as_ref().is_some_and(|l| !l.hearsay);
             if sign != warned.swap(sign, Ordering::SeqCst) && sign {
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || show(&app));
@@ -131,7 +139,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
         match Core::new(&dir, runner::program(), shipped, updates, push, told) {
             Ok(core) => {
-                let _ = made.send(Ok(core.settings.helping));
+                let _ = made.send(Ok((core.settings.helping, core.signals())));
                 work(core, rx);
             }
             Err(e) => {
@@ -139,14 +147,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     })?;
-    let stay = ready.recv()??;
+    let (stay, signals) = ready.recv()??;
     app.manage(State {
         jobs: Mutex::new(Some(tx)),
         live,
+        signals,
         worker: Mutex::new(Some(worker)),
         stay: AtomicBool::new(stay),
         closing: AtomicBool::new(false),
     });
+
+    // Its own clock: the worker may be waiting for a node.
+    let clock = app.handle().clone();
+    std::thread::Builder::new().name("bhram-clock".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let s = clock.state::<State>();
+        let Ok(jobs) = s.sender() else { return };
+        if s.signals.idle() {
+            let _ = app::lock_now(&jobs, &s.signals);
+        }
+    })?;
 
     let open = MenuItem::with_id(app, "open", "Open BHRAM", true, None::<&str>)?;
     let leave = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -183,7 +203,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The keys and the 24 words are in this program's memory. If it ends badly,
+/// the system must not write that memory to a disk.
+fn keep_memory_here() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{setrlimit, Resource, Rlimit};
+        let _ = setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) });
+    }
+    // Also not when another program of this person asks for it.
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
 fn main() {
+    keep_memory_here();
     let app = tauri::Builder::default()
         // First, so a second start ends before it touches any file.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
@@ -205,6 +239,7 @@ fn main() {
             commands::view,
             commands::settings,
             commands::settings_save,
+            commands::words_shown,
             commands::wallet_words,
             commands::wallet_check,
             commands::wallet_create,
@@ -214,6 +249,7 @@ fn main() {
             commands::wallet_import,
             commands::wallet_unlock,
             commands::wallet_lock,
+            commands::wallet_switch,
             commands::wallet_reveal,
             commands::wallet_password,
             commands::wallet_split,
@@ -254,7 +290,7 @@ fn main() {
             commands::node_retry,
             commands::network_start,
             commands::network_join,
-            commands::network_choose,
+            commands::network_look,
             commands::network_invite,
             commands::network_invite_save,
             commands::open_data_dir,
