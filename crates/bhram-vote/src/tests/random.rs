@@ -345,7 +345,7 @@ impl World {
             }
         }
         // A day or so between two records, so that weeks pass.
-        self.now += [10 * MIN, 10 * MIN, 24 * 60 * MIN][self.dice.roll(3)];
+        self.now += [10 * MIN, 24 * 60 * MIN, 24 * 60 * MIN][self.dice.roll(3)];
         let mut orders = Orders::default();
         if self.s.change && self.dice.one_in(2) {
             let next = self.head.list(e + 1).unwrap().clone();
@@ -585,22 +585,22 @@ fn run(s: Setup, seeds: u64, steps: usize) -> (Option<String>, [usize; 3]) {
     (None, ends)
 }
 fn clean(s: Setup, seeds: u64) {
-    let (fault, ends) = run(s, seeds, 400);
+    let (fault, ends) = run(s, seeds, 1_500);
     assert_eq!(fault, None);
     assert!(ends.iter().all(|n| *n > 0), "good ends never came: {ends:?}");
 }
 
 #[test]
 fn four_members_one_crook() {
-    clean(NORMAL, 150);
+    clean(NORMAL, 60);
 }
 #[test]
 fn seven_members_two_crooks() {
-    clean(Setup { honest: 5, crooks: 2, ..NORMAL }, 60);
+    clean(Setup { honest: 5, crooks: 2, ..NORMAL }, 30);
 }
 #[test]
 fn members_come_and_go() {
-    clean(Setup { honest: 5, crooks: 2, change: true, ..NORMAL }, 60);
+    clean(Setup { honest: 5, crooks: 2, change: true, ..NORMAL }, 30);
 }
 #[test]
 fn disks_are_lost() {
@@ -622,6 +622,6 @@ fn teeth_an_old_disk_that_votes_on() {
 }
 #[test]
 fn teeth_paid_and_silent_for_the_week() {
-    let (fault, _) = run(Setup { keep_quiet: true, ..NORMAL }, 300, 400);
+    let (fault, _) = run(Setup { keep_quiet: true, ..NORMAL }, 100, 1_500);
     assert!(fault.unwrap().contains("free"));
 }
