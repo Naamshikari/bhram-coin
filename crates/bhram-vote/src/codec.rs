@@ -66,28 +66,6 @@ impl<T: Decode> Decode for Shared<T> {
         T::decode(r).map(|v| Self(Arc::new(v)))
     }
 }
-/// A list as one value of a map.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct List<T>(pub Vec<T>);
-impl<T> Default for List<T> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-impl<T: Encode> Encode for List<T> {
-    fn encode(&self, out: &mut Vec<u8>) {
-        put_length(out, self.0.len());
-        for v in &self.0 {
-            v.encode(out);
-        }
-    }
-}
-impl<T: Decode> Decode for List<T> {
-    const MAX_BYTES: usize = usize::MAX;
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        r.list(usize::MAX, "list").map(Self)
-    }
-}
 /// Two values, one after the other.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Two<A, B>(pub A, pub B);

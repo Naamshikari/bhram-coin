@@ -2,7 +2,7 @@
 //! or free, who is a member, which rules hold. Every node applies the
 //! same blocks to it and gets the same answer.
 
-use crate::codec::{self, List, Shared, Two};
+use crate::codec::{self, Shared, Two};
 use crate::count::Opened;
 use crate::list::{counts_from, Change, ListError, MemberList};
 use crate::map::{Map, MapProof};
@@ -1216,7 +1216,6 @@ impl Decode for Records {
         }
         // The marks of the records before, one step back at a time.
         let mut marks = new.marks.clone();
-        let last = new.newest.saturating_sub(1);
         for (e, undo) in new.undo.iter().rev().take(2) {
             for (note, old) in undo.iter() {
                 if *old == Mark::NEW {
@@ -1225,9 +1224,7 @@ impl Decode for Records {
                     marks.insert(*note, old.clone());
                 }
             }
-            if *e <= last.saturating_add(1) && *e > 0 {
-                new.earlier.insert(e.saturating_sub(1), marks.clone());
-            }
+            new.earlier.insert(e.saturating_sub(1), marks.clone());
         }
         Ok(new)
     }
