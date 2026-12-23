@@ -157,6 +157,8 @@ fn a_member_counts_every_payment_once() {
     assert!(!m.ask(id(2), 41));
     assert!(m.ask(id(3), 40));
     assert!(!m.ask(id(4), 1));
+    assert_eq!(m.report().count(), 2);
+    assert!(!m.ask(id(1), 60));
 }
 
 #[test]
@@ -166,9 +168,11 @@ fn a_pocket_payment_is_the_owners() {
         owner: *keys.root(),
         list: 7,
         bound: Bound::new(100, 9, 5).unwrap(),
+        last_hour_ms: 1_000,
     };
     let p = PocketPayment::sign(&keys, terms.id(), 63, NoteTag([2; 32]), 5).unwrap();
-    assert_eq!(p.check(&terms), Ok(p.id()));
+    assert_eq!(p.check(&terms, 1_000), Ok(p.id()));
+    assert!(p.check(&terms, 1_001).is_err());
     let bytes = p.to_bytes();
     assert_eq!((bytes.len(), PocketPayment::BYTES), (761, 761));
     assert_eq!(PocketPayment::from_bytes(&bytes).unwrap(), p);
@@ -176,11 +180,50 @@ fn a_pocket_payment_is_the_owners() {
         let mut b = bytes.clone();
         b[i] ^= 1;
         let q = PocketPayment::from_bytes(&b).unwrap();
-        assert!(q.check(&terms).is_err(), "byte {i}");
+        assert!(q.check(&terms, 0).is_err(), "byte {i}");
     }
     assert!(PocketPayment::sign(&keys, terms.id(), 64, NoteTag([2; 32]), 5).is_err());
     let other = Terms { list: 8, ..terms };
-    assert!(p.check(&other).is_err());
+    assert!(p.check(&other, 0).is_err());
     let nothing = PocketPayment::sign(&keys, terms.id(), 1, NoteTag([2; 32]), 0).unwrap();
-    assert!(nothing.check(&terms).is_err());
+    assert!(nothing.check(&terms, 0).is_err());
+}
+
+#[test]
+fn a_pocket_is_open_for_three_days_at_most() {
+    let terms = |last_hour_ms| Terms {
+        owner: [1; 32],
+        list: 7,
+        bound: Bound::new(100, 9, 5).unwrap(),
+        last_hour_ms,
+    };
+    assert!(terms(6).may_open(5));
+    assert!(!terms(5).may_open(5));
+    assert!(terms(5 + MAX_OPEN_MS).may_open(5));
+    assert!(!terms(6 + MAX_OPEN_MS).may_open(5));
+}
+
+/// With one member less of weight, honest signers and honest reporters
+/// could be strangers to each other; with this weight they cannot.
+#[test]
+fn quick_closing_forgets_nobody() {
+    for total in 1..60u64 {
+        for needed in 1..=total {
+            let Ok(bound) = Bound::new(10, total, needed) else {
+                continue;
+            };
+            let t = Terms {
+                owner: [1; 32],
+                list: 7,
+                bound,
+                last_hour_ms: 1,
+            };
+            let (b, honest) = (bound.crooked(), total - bound.crooked());
+            let meets = |reports: u64| needed - b + reports.saturating_sub(b) > honest;
+            match t.quick_close() {
+                Some(w) => assert!(meets(w) && !meets(w - 1), "{total} {needed}"),
+                None => assert!(!meets(total)),
+            }
+        }
+    }
 }

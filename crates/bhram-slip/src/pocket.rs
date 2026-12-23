@@ -90,7 +90,14 @@ pub struct Terms {
     /// Epoch of the one member list whose signatures count.
     pub list: u64,
     pub bound: Bound,
+    /// Unix milliseconds. After it no member signs, by his own clock,
+    /// and no payee accepts, by his. An epoch would not do: honest
+    /// members may lag in an old one for weeks.
+    pub last_hour_ms: u64,
 }
+
+/// The longest time from opening to the last hour.
+pub const MAX_OPEN_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 
 impl Terms {
     pub fn id(&self) -> PocketId {
@@ -103,8 +110,23 @@ impl Terms {
                 &self.bound.cover.to_le_bytes(),
                 &self.bound.total.to_le_bytes(),
                 &self.bound.needed.to_le_bytes(),
+                &self.last_hour_ms.to_le_bytes(),
             ],
         ))
+    }
+    /// For the block that opens the pocket.
+    pub fn may_open(&self, block_ms: u64) -> bool {
+        self.last_hour_ms > block_ms && self.last_hour_ms - block_ms <= MAX_OPEN_MS
+    }
+    /// Quick closing: reports of this weight or more cannot all have
+    /// missed a payment, because `honest signers + honest reporters` is
+    /// more than all honest members together. `None` if there is no such
+    /// weight, and then only the slow way is left.
+    pub fn quick_close(&self) -> Option<u64> {
+        let b = &self.bound;
+        // (needed - B) + (reports - B) > total - B
+        let least = u128::from(b.total) + u128::from(b.crooked()) - u128::from(b.needed) + 1;
+        u64::try_from(least).ok().filter(|w| *w <= b.total)
     }
 }
 
@@ -144,7 +166,11 @@ impl PocketPayment {
     pub fn id(&self) -> PocketPaymentId {
         payment_id(&self.pocket, self.number, &self.payee, self.value)
     }
-    pub fn check(&self, terms: &Terms) -> Result<PocketPaymentId> {
+    /// `now_ms`: the own clock of whoever checks, member or payee.
+    pub fn check(&self, terms: &Terms, now_ms: u64) -> Result<PocketPaymentId> {
+        if now_ms > terms.last_hour_ms {
+            return Err(CoreError::Rule("the pocket's last hour is over"));
+        }
         if self.pocket != terms.id() {
             return Err(CoreError::Rule("another pocket"));
         }
@@ -198,6 +224,8 @@ impl Decode for PocketPayment {
 pub struct Signed {
     left: u64,
     seen: BTreeSet<PocketPaymentId>,
+    /// He has reported: he signs nothing more, not even again.
+    frozen: bool,
 }
 
 impl Signed {
@@ -205,10 +233,20 @@ impl Signed {
         Self {
             left: bound.cap(),
             seen: BTreeSet::new(),
+            frozen: false,
         }
+    }
+    /// The owner wants to close: everything signed so far, and the end of
+    /// signing. A payment signed and left out of it costs the bond.
+    pub fn report(&mut self) -> impl Iterator<Item = &PocketPaymentId> {
+        self.frozen = true;
+        self.seen.iter()
     }
     /// May the member sign? The same payment again costs nothing.
     pub fn ask(&mut self, id: PocketPaymentId, value: u64) -> bool {
+        if self.frozen {
+            return false;
+        }
         if self.seen.contains(&id) {
             return true;
         }

@@ -5,8 +5,8 @@
 
 | Part | State |
 |---|---|
-| Note keys, slip, payee's check, payer's pen, packer's debt | code and tests in the crate; connected to nothing, because the vote and the new circuit do not exist yet |
-| Changed pool circuit | **only specified** (section 3). The pool of today is untouched |
+| Note keys, slip, payee's check, payer's pen, packer's debt | code and tests in the crate; connected to nothing, because the vote does not exist yet |
+| Proof for the new notes | circuit in two halves in `bhram-private/src/halves.rs`, text for a second verifier in PRIVATE-SPEC.md section 12. **No ledger rule uses it** before a second verifier exists. The proof of today is unchanged |
 | Armed money, public | a BHRAM Script contract for today's network, with the wallet's and the shop's half |
 | Armed money inside the pool | not designed beyond section 7.5 |
 | Pocket | exact bound, member, payee and settlement in code; the locking and settling transactions are only specified |
@@ -26,9 +26,11 @@ The payee makes one-time keys for the note he will get, and gives the payer only
 |---|---|---|---|
 | salt | fresh random for every note, **never a counter** | 16 | payee, payer |
 | seed of the keys | `BK(w, "note keys " , salt)`, `w` the wallet's secret for this use | 32 | payee |
-| `b`, blind | `BK(w, "note blind", salt)` | 32 | payee |
+| `b`, blind | `BK(w, "note blind")`, the same for all notes of the account | 32 | payee |
 | `t`, note number | root over 4 one-time keys | 32 | payee; everybody once it is spent |
 | `T`, note tag | `BK(K_tag, t, b)` | 32 | payee, payer |
+
+**`b` is guarded like a viewing key.** It cannot spend. But whoever has it, for example from a backup or because he makes proofs for others, can try it on every number that appears and so link the spent notes of the account to their tags. The prover needs it, so the first half is made on the owner's own devices, never by a hired computer.
 
 The payer puts the salt into the sealed note. So a wallet restored from its 24 words opens its notes, finds the salts, and has all its keys again. A counter would start from zero after a restore and give a tag out twice; the second note on it would be lost (section 6, row 5).
 
@@ -65,7 +67,7 @@ Work for a member: about 263 one-block hashes for each signature, two signatures
 | fee | 8 |
 | **together** | **304** |
 
-`payment id = BK(K_payment, those bytes)`. It is the context of both proof halves. Beside it travel the two halves (about 293 KB, TAP-PROOF.md) and the sealed notes.
+`payment id = BK(K_payment, those bytes)`. The second half of the proof is made for it. The first half is made before the payment is known and does not name it; the id covers all that the first half says. Beside it travel the two halves (about 293 KB, TAP-PROOF.md) and the sealed notes.
 Shielding and unshielding are not payments of this kind; they go through blocks.
 
 ### 2.4 The slip (all that members read)
@@ -83,35 +85,31 @@ A slip lives at most 144 epochs (24 hours of ten-minute epochs). Members refuse 
 
 **What the slip does not show to a member who does not hold the payment:** the fee, and whether anything is true. He learns: two numbers never seen before, a payment id, a time limit.
 
-## 3. The changed circuit (specified, not built)
-Against PRIVATE-SPEC.md section 1, with the two halves of TAP-PROOF.md:
+## 3. The circuit
+The exact text is PRIVATE-SPEC.md section 12. In short:
 
-**A, for each spent note `i`** (public: root, tree, `t_i`, `C_i`):
-1. `T_i = BK(K_tag, t_i, b_i)`;
-2. `cm_i = BK(K_note, T_i, v_i as 8 bytes, r_i 24 bytes)`, `v_i < 2^49`;
+**A, made ahead** (public: root, `t_i`, `C_i`), for each spent note `i`:
+1. `T_i = BK(K_tag, t_i, b)`, with **one `b` for both notes**;
+2. `cm_i = BK(K_note, T_i, v_i, r_i)`, `v_i < 2^49`;
 3. `v_i = 0`, or `cm_i` is a leaf under the root;
-4. `C_i = BK(K_tap, b_i, v_i, s_i 24 fresh random bytes)`.
+4. `C_i = BK(K_tap, b, v_i, s_i)`, `s_i` 24 fresh random bytes.
 
-**Statement, one text for everybody.** The same text as kind 2 of PRIVATE-SPEC.md section 1a (branch `private`): root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
+**B, at the tap** (public: `C_i`, the new commitments, value in, value out, context):
+5. the same `C_i`; 6. the new notes, `v'_j < 2^49`; 7. `v_0 + v_1 + value in = v'_0 + v'_1 + value out`.
 
-**B** (public: `C_0, C_1`, the new commitments, the fee; context: payment id):
-5. the same `C_i` from `b_i, v_i, s_i`;
-6. the new notes `cm'_j = BK(K_note, T'_j, v'_j, r'_j)`, `v'_j < 2^49`;
-7. `v_0 + v_1 = v'_0 + v'_1 + fee`.
-
-Every hash is one compression of 64 bytes, as today.
+**Statement, one text for everybody:** kind 2 of PRIVATE-SPEC.md section 1a, 212 bytes. A and B together prove it if their `C_i` are equal. `Payment::statement` makes the bytes.
 
 **What changes against today's pool.** The tag stands where the owner stood. The nullifier *is* `t`: no nullifier key, no position in it. Each input needs 2 + 28 hashes and the tap commitment, 31 slots; today it is 3 + 28, and would be 32 with the tap commitment. The spending key leaves the circuit: who may spend is decided by the one-time signature under `t`.
 
 **The tap commitment (fault 7.1 of FOLD-CHOICE.md).** The key is fixed and public and the secret stands in the message, as repaired in TAP-PROOF.md. The secret is now `b` instead of `ask`. Different `(b, v, s)` with equal `C` is an ordinary collision. A copied cache without `b` cannot make a B, and without the seed it cannot sign a slip.
 
-**Size [D].** 2 x (tag, note, tap commitment, 28 nodes) = 62 slots for A, B apart; in one piece without tap commitments 2 x 30 + 2 = 62. Both fit the 64 slots of today. BUILD-PLAN.md expects 128 slots; that must be settled by building the circuit, not by this count.
+**Size.** 62 of the 64 slots of today for A (tag, note, tap and 28 levels for each note), 4 slots for B. BUILD-PLAN.md expected 128 slots; that is not needed.
 
 **Why position may leave the nullifier.** Today it stops somebody from paying you a note that cancels another. Here two notes on one tag do cancel each other, so the payee must use a tag once and count one note for it (`tag_used`). He makes the tags himself, so he can.
 
 **The proof alone never marks a number as spent.** Anybody who has seen your `t` can make a dummy note `BK(K_tag, t, own b)` of value 0 and prove a payment with your number. What he cannot make is the slip. So folders and blocks take a payment only together with a valid count, and the count only covers signed slips.
 
-**One owner per payment (W3)** is no longer forced by the circuit: two people could spend together, each signing for his note. If one of them quarrels, the other's money waits a week. The wallet never does it; forcing it would need a shared secret in both `b`, one more hash. *Open question for the private worker.*
+**One owner per payment (W3)** is forced by A: `b` belongs to the account and stands once in the table. The wallet always did it this way, so nothing changes for users. (Two people who share a secret on purpose count as one owner, as with a shared key.)
 
 **Notes on fixed addresses.** To pay somebody who cannot make a tag at that moment, the payer uses today's note and nullifier. Members then have no key in the nullifier and must read the whole proof: the slow way, as today.
 
@@ -155,10 +153,10 @@ M5 (a payment on a payment) falls away for slips: every input is in an anchor, a
 |---|---|---|
 | **Got** | slip, payment, proof | checks all of it: drops, or *Owes* |
 | **Owes** | packs the slip; it counts against his share | proof folded, or slip struck by a record: *Free*. Grace over: *Late* |
-| **Late** | he pays the fee of the payment; the slip goes on filling his share | proof folded: *Free* |
+| **Late** | he pays the fixed price; the slip goes on filling his share | proof folded: *Free* |
 
 Share = `floor(room x his bond / all bonds)` slips without proof. Room and grace are constants still to be set with the folding speed. A packer who packs unread rubbish fills his own share and nobody else's.
-*Not solved:* the fee of a payment that never shows up is unknown, because the slip does not carry it. So *Late* costs a fixed price for each slip, set by the rules, not "the fee".
+The fee of a payment that never shows up is unknown, because the slip does not carry it. So *Late* costs a fixed price for each slip. It is taken only when a quorum has said "no proof here" in a record after the grace: slow members must not cost an honest packer money. The rule text is with the vote (branch `root-cause`); `Proofs` names who is late and takes nothing.
 
 ## 5. Failures
 | What fails | What happens |
@@ -249,7 +247,7 @@ Rounding is always down, products are taken in 128 bits, and nothing can overflo
 |---|---|---|---|
 | owner | root over 64 one-time keys | pocket id | 32 |
 | list | epoch of the one member list that counts | number of the key | 1 |
-| `D, W, N` | u64 each | payee's note tag | 32 |
+| `D, W, N`, last hour | u64 each | payee's note tag | 32 |
 | | | value | 8 |
 | pocket id | hash of these | signature, path of 6 | 688 |
 | | | **together** | **761** |
@@ -261,12 +259,12 @@ A member's answer is an ordinary signature over the payment's id; its form belon
 Owner: *Locked -> Spending* (up to 64 payments, sum up to `c`) *-> Closing -> Settled*.
 Member, for each pocket: what is left of `c`, and the payments signed. Same payment again: signs again, costs nothing. On disk before he signs; a lost disk means a new vote key (M4), and the new key is not in the pocket's list.
 Payee: checks the terms in a final block, the owner's signature, and signatures of different members *of that list* with weight `N`. He hands them in when records run again.
-Settlement: the owner or a payee opens it in a block, a week of notice, every accepted payment is booked once, the rest goes to the owner. The booked sum cannot pass `D` unless a third or more was crooked; then the signatures themselves name members who signed more than `c`.
+**The end, closing and punishment are those of docs/POCKET.md** (branch `root-cause`, checked by machine in small networks): a last hour at most 3 days after opening, by everybody's own clock; quick closing with reports of weight at least `W + B - N + 1`; slow closing 7 days and 900 records after the last hour. In code: `Terms::may_open`, `Terms::quick_close`, `Signed::report`, and the clock in `PocketPayment::check`.
 
 ### 8.4 Limits
 - The cover must be locked before the trouble, and is not refilled while no record can be made.
 - One list only. Two lists would mean two times `c`. Lists change only with a record, so while the pocket is needed its list stays. When records run again and the list has changed, the pocket is closed and a new one locked.
-- A member who has left can no longer be punished once his bond is out. So bonds of a list stay until the pockets of that list are settled. *This is a rule for the vote's bond exit, not written there yet.*
+- Bonds are not locked for a pocket. They leave seven days after the last use of the list, and a pocket ends within three, so about four days are left for evidence.
 - The same `c` is spent faster if payments reach only some members: the bound is for safety; it does not promise that the owner can spend `c` in pieces when members see different ones.
 - Not private: payments of one pocket belong together, and members see their values.
 
@@ -276,11 +274,9 @@ The tests are listed in the crate (`tests/slip.rs`, `tests/armed.rs`, `tests/poc
 
 Open, in this order:
 1. The vote (branch `vote`). A slip is worth nothing without it.
-2. Machine check of the slip rules together with the vote. BETTER.md asks for it before this is switched on. Only the pocket's bound was checked.
-3. The circuit of section 3, its spec and vectors, the second verifier, a review.
+2. Machine check of the slip rules together with the vote. BETTER.md asks for it before this is switched on.
+3. A second verifier from PRIVATE-SPEC.md section 12, by somebody who has not seen the first; then the ledger rule for the new notes; then an outside review.
 4. Second belt for the fold, before members stop reading raw proofs.
-5. Fixed price for a late packer; room and grace.
-6. One owner for each payment: in the circuit or only in the wallet.
-7. Question to a quorum after a restore.
-8. Bond exit waits for pockets.
-9. Armed money inside the pool.
+5. Late price, room and grace as numbers, from the measured speed of checking.
+6. Question to a quorum after a restore.
+7. Armed money inside the pool.
