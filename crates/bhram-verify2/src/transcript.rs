@@ -9,10 +9,10 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    /// start: in = tagged("pool-proof-v1"), out empty.
-    pub fn new() -> Transcript {
+    /// start: in = tagged(start), out empty; "pool-proof-v1" for kind 1.
+    pub fn new(start: &str) -> Transcript {
         Transcript {
-            input: tagged(b"pool-proof-v1", &[]).to_vec(),
+            input: tagged(start.as_bytes(), &[]).to_vec(),
             out: Vec::new(),
         }
     }

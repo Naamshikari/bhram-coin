@@ -63,10 +63,12 @@ One text for every proof of a pool payment: today's Plonky3 proof (its public va
 
 A proof that merges carries one digest of it: `S1 = BLAKE3 keyed_hash(K_stmt, 212 bytes)` with `K_stmt = BLAKE3 derive_key(context = "BHRAM2 bhram-testnet-4 private pool v1 statement", empty input)`. This is the standard keyed hash of a 212-byte message (four blocks in one chunk), not the one-compression `BK`.
 
-**Kind 2 (BETTER.md A, one-time keys; design, not built).** Same 212 bytes and positions, with these differences:
+**The 212 bytes alone are not enough to check a proof of kind 2.** Both halves have the two tap commitments as public values, and these are not among the 212 bytes. A verifier takes them from the payment that stands beside the statement; the context binds them, because the payment id covers them. Where one string has to carry everything (section 12.5) it is the 212 bytes followed by `C_0` and `C_1`, 276 bytes.
+
+**Kind 2 (BETTER.md A, one-time keys; circuit in section 12, no ledger rule yet).** Same 212 bytes and positions, with these differences:
 - the digest uses `K_stmt2 = derive_key("BHRAM2 bhram-testnet-4 private pool v2 statement")`, so a proof of one kind never passes as the other;
 - bytes 36..100 hold `t_0, t_1`, for each spent note the root of the payee's one-time keys (public);
-- each spent note opens as `T_i = BK(K_tag, t_i || b_i)` with secret `b_i` (32 bytes), `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")`, and `cm_i = Note(T_i, v_i, r_i)` with today's `K_note`. There is no ask, nk or pos in any hash, and `T_i` is never public;
+- each spent note opens as `T_i = BK(K_tag, t_i || b)`, with **the same secret `b`** (32 bytes, one for the whole account) **for both spent notes**, `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")`, and `cm_i = Note(T_i, v_i, r_i)` with today's `K_note`. There is no ask, nk or pos in any hash, and `T_i` is never public;
 - made notes: `Note(x, v', r')` where x is the receiver's tag `T'` or an owner of kind 1; the proof does not tell which;
 - rules 3, 4 and 5 are unchanged (membership under `K_node`, values below 2^49, balance). For a slip payment, value_in = 0 and value_out = fee;
 - context = `tagged("pool-context", payment id)`; the payment id covers root, tree, `t_0`, `t_1`, the tap commitments, outputs, hashes of the sealed notes, fee and rules.
@@ -75,7 +77,7 @@ Both kinds share `K_note` and `K_node`, so their notes sit in one tree and hide 
 
 What a proof of either kind does not say:
 1. *Who may spend.* Under kind 2, anyone who has seen `t` can prove a dummy of value 0 with it. A payment of kind 2 is taken only with a valid count for its slip.
-2. *That both spent notes have one owner.* Each input has its own keys, in kind 1 as in kind 2. Kind 1 could force one owner with four equality constraints on `ask` and `nk`. That would be a rule change of its own, and is not made.
+2. *That both spent notes have one owner,* under kind 1: each input has its own keys. Four equality constraints on `ask` and `nk` could force it; that would be a rule change of its own, and is not made. Kind 2 forces it through the one `b`.
 
 ## 2. Fields
 
@@ -511,7 +513,7 @@ Beyond these, compare the two verifiers on random damage of the valid proofs; bo
 
 ## 12. Notes with one-time keys: the proof in two halves
 
-For a second verifier of kind 2 (docs/SLIPS.md section 3). No ledger rule uses it before that verifier exists. Everything not named here is as in sections 2 to 8. Do not read `crates/bhram-private/src/{halves,circuit,proof}.rs` or `tools/spec_check.py` before you are done.
+For notes of kind 2 (docs/SLIPS.md section 3). The second verifier was written from this section alone by somebody who had not seen the first (`bhram-verify2`, `halves.rs`); its questions and the answers are in VERIFY2-QUESTIONS.md, H1 to H7. The ledger does not take such payments yet. Everything not named here is as in sections 2 to 8.
 
 ### 12.1 Task
 
@@ -527,7 +529,9 @@ For a second verifier of kind 2 (docs/SLIPS.md section 3). No ledger rule uses i
     verify_spend(root, numbers, taps, proof A)                             -> ACCEPT or a reason
     verify_tap(taps, commitments, value_in, value_out, context, proof B)   -> ACCEPT or a reason
 
-A payment needs both, with the same taps. The keys are `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")` and `K_tap`, the same with `tap`; `K_note`, `K_node` are those of section 1.
+A payment needs both, with the same taps. **Joint answer:** one statement for both, so the taps stand in it once. A is checked first; if it is refused, the answer is "A" and its reason, and B is not looked at. Then B, with "B" and its reason. The number of the tree is part of the statement but read by neither half: it is bound through the context only.
+
+The keys are `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")` and `K_tap`, the same with `tap`; `K_note`, `K_node` are those of section 1.
 
     T(t, b)       = BK(K_tag, t || b)
     C(b, v, s)    = BK(K_tap, b || v as 8 bytes LE || s (24 bytes))
@@ -559,7 +563,7 @@ Columns 0..311 and rows, slots and half-rounds are those of 4.1 and 4.2.
 | further columns | 312 + j (j < 16): b[j], the limbs of `b`; 328: dir; 329: real; 330 + j (j < 4): val[j], 16-bit limbs of the value | 312, 313: lo, hi |
 | public values | 80: root 0..16, `t_0` 16.., `t_1` 32.., `C_0` 48.., `C_1` 64.. | 84: `C_0` 0..16, `C_1` 16.., `cm'_0` 32.., `cm'_1` 48..; 64, 65: value_in mod 2^25, floor(value_in / 2^25); 66, 67: value_out the same way; 68..84 context |
 
-In B a public value of 2^49 or more is refused first, `VALUE_RANGE`. The context is in no constraint.
+**Order of refusals.** A has no values: its order is that of 7.1 without rule 2. In B the values come before everything else, the size included: value_in or value_out of 2^49 or more is `VALUE_RANGE`, whatever the proof; then `SIZE`, then 7.1 from rule 3 on. (Kind 1 looks at the size first.) The context is in no constraint.
 
 **Selectors.** R0 to IN_SLOT as in 4.3, period 32. The others have the period of the table, 1 at these rows, else 0; `(s, r)` is row `32s + r`, I = 31i.
 
@@ -662,9 +666,39 @@ Constant seeds of the transcript:
     TAP FRI (149 bytes)
       0170332d6672690000000000000000000000000000000000000000000000000000000000000000000000000000000000
       00000000000000000000000000000006f9b84b5deb88b2afd1af777d1ed933e5ac20e60302f2267c74599154226a0893
-      000000300000000800000000000000050000000800000000000000020000000800000000000000030000000800000000
+      000000300000000800000000000000050000000800000000000000030000000800000000000000030000000800000000
       0000000380
 
-### 12.4 Test vectors
+In 7.3 and 7.5 this also means: `rev(i, 17)` -> `rev(i, n + 6)`; the final polynomial is taken at `g(n+6)^rev(i, n+6)`, with i now below 2^8 in A and 2^7 in B.
 
-`docs/private-vectors/halves/vectors.json`: `keys` (K_tag, K_tap); `proofs`, each with `half` (spend or tap), file, statement and expected answer; `damage`, for each half a list of single bytes to change by xor in a named file, with the expected answer. Every valid proof is damaged in about 40 places. `tools/spec_check.py` follows this text and gives the same answers.
+**Order inside a line of 12.2.** "For x (10 each)" means all ten for x = 0, then all ten for x = 1. A.3: for each j first the tie to the message, then KEEP_IN. B.4: `FIRST S` and the running sum for lo, then both for hi. C.6 of A: all four pairs before C.8, for each l, h.
+
+### 12.4 Strength
+
+The same arithmetic as in PRIVATE-POOL.md, Strength, for the smaller table and the other numbers of B.
+
+| What is assumed | payment (kind 1) | A | B |
+|---|---|---|---|
+| bound of 2020 (BCIKS20, Theorem 8.3, m = 3): batching / each fold / queries | 106.4 / 107.2 / 102.0 | 106.4 / 107.2 / 102.0 | 114.5 / 115.2 / 103.1 |
+| **the same, together** | **101.8** | **101.8** | **103.1** |
+| the same with the best m | 101.9 (m = 4) | 101.9 (m = 4) | 106.2 (m = 5) |
+| up to the Johnson bound, by Plonky3's calculator | 109 | 109 | 111 |
+| unique decoding only: `queries * log2(2 / (1 + 1/32)) + work` | 54.4 | 54.4 | **50.2** |
+
+The standard for these notes is at least 100 bits by the bound of 2020, and A and B both meet it. By that bound B is a little stronger than A. **By unique decoding alone B is 4.2 bits weaker** than A and than the old proof: four queries more (3.8 bits) do not make up for 8 bits less work. Neither figure of that line is a claim of security for any of the three proofs; it is what would be left if the bound of 2020 were wrong. The two halves of one payment together: 101.3 bits (m = 3), 50.1 by unique decoding. A second, independent count (VERIFY2-QUESTIONS.md, Strength, branch `verify-selfname`) finds the same terms; it gives the weakest single term at the best m, 103.8 for A and 107.4 for B, where this table adds the failures of all terms.
+
+### 12.5 Trace for paid checking
+
+`trace_halves(key, statement, A, B) -> (accepted, digest)`. SHA3-256 of the concatenation of
+
+1. the 20 bytes `"BHRAM2 pool trace v2"`, `key` (32 bytes), the length of `statement` (u32 LE), `statement`: the 276 bytes of section 1a (212 bytes of kind 2, then `C_0`, `C_1`);
+2. for A: its items, then its check number, one byte;
+3. only if that number is 255, for B: its items, then its check number.
+
+Items and check numbers are those of 7.7, with the numbers of 12.3: in A 36 query indices, 36 leaves for each tree, f before and after each of three folds; in B 40, 40, and f before and after each of two folds, betas and fold trees r = 0, 1. The final comparison comes after all queries. In B a value of 2^49 or more is check number 0, as every failure of 7.1. A statement of any other length than 276 gives, after part 1, the single byte 0. `accepted` is true exactly when both numbers are 255.
+
+Vectors: `private-vectors/halves/trace.json`, key `00 01 .. 1f`: two good pairs, two pairs of halves that do not belong together, a pair in the wrong places, a bad A, a bad B. They were computed by `tools/spec_check.py` from this text.
+
+### 12.6 Test vectors
+
+`docs/private-vectors/halves/vectors.json`: `keys` (K_tag, K_tap); `proofs`, each with `half` (spend or tap), file, statement and expected answer; `damage`, for each half a list of single bytes to change by xor in a named file, with the expected answer. Every valid proof is damaged in about 40 places. `verify2-damage.json`, by the author of the second verifier: 3,064 more single changed bytes in the four valid proofs, as `[place, xor, answer]`. `tools/spec_check.py` follows this text and gives the same answers.

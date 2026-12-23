@@ -218,11 +218,25 @@ pub fn parse(bytes: &[u8]) -> R<Raw> {
     })
 }
 
-pub const COLS: usize = 333;
-pub const QUERIES: usize = 36;
 pub const CHUNKS: usize = 8;
-pub const ROUNDS: usize = 3;
-pub const HEIGHT: u64 = 12;
+
+/// The numbers in which the three kinds of proof differ (sections 5 to 7,
+/// and the table of section 12.3).
+pub struct Dims {
+    /// `tagged(...)` at the start of the transcript.
+    pub start: &'static str,
+    pub max_bytes: usize,
+    /// log2 of the rows; the stated height is one more.
+    pub n: u32,
+    pub cols: usize,
+    pub rounds: usize,
+    pub final_len: usize,
+    pub queries: usize,
+    /// Bits of work before the queries.
+    pub query_work: u32,
+    /// Constant seeds STARK, PCS, FRI, in hex.
+    pub seeds: [&'static str; 3],
+}
 
 /// One opened leaf of an input tree: per matrix its row and its salt.
 pub struct Leaf {
@@ -231,13 +245,13 @@ pub struct Leaf {
 }
 
 pub struct InputTree {
-    /// QUERIES leaves, in query order.
+    /// One leaf per query, in query order.
     pub leaves: Vec<Leaf>,
     pub hashes: Vec<Digest>,
 }
 
 pub struct FoldRound {
-    /// QUERIES entries of 7 siblings and the salt.
+    /// Per query 7 siblings and the salt.
     pub siblings: Vec<[E; 7]>,
     pub salts: Vec<[F; 5]>,
     pub hashes: Vec<Digest>,
@@ -257,12 +271,12 @@ pub struct Proof {
     pub extra_trace_next: [E; 5],
     pub extra_quotient: Vec<[E; 5]>,
     pub batch_witness: F,
-    pub fold_roots: [Digest; ROUNDS],
-    pub fold_witnesses: [F; ROUNDS],
+    pub fold_roots: Vec<Digest>,
+    pub fold_witnesses: Vec<F>,
     /// mask, trace, quotient
     pub inputs: Vec<InputTree>,
     pub folds: Vec<FoldRound>,
-    pub final_poly: [E; 8],
+    pub final_poly: Vec<E>,
     pub query_witness: F,
 }
 
@@ -283,7 +297,7 @@ fn one<T: Copy>(v: &[T]) -> R<T> {
 }
 
 /// Section 7.1 steps 4, 5 and 6.
-pub fn shape(raw: &Raw) -> R<Proof> {
+pub fn shape(raw: &Raw, dims: &Dims) -> R<Proof> {
     // 4. More than one root in any of fields 1, 2, 3, 12.
     let many = |v: &Vec<Digest>| v.len() > 1;
     if many(&raw.trace_root)
@@ -294,18 +308,18 @@ pub fn shape(raw: &Raw) -> R<Proof> {
         return Err(Reason::Shape);
     }
     // 5. Height.
-    if raw.height != HEIGHT {
+    if raw.height != dims.n as u64 + 1 {
         return Err(Reason::Height);
     }
     // 6. Everything else.
     let trace_root = one(&raw.trace_root)?;
     let quotient_root = one(&raw.quotient_root)?;
     let mask_root = one(raw.mask_root.as_deref().ok_or(Reason::Shape)?)?;
-    if raw.trace_zeta.len() != COLS {
+    if raw.trace_zeta.len() != dims.cols {
         return Err(Reason::Shape);
     }
     let trace_next = raw.trace_next.clone().ok_or(Reason::Shape)?;
-    if trace_next.len() != COLS {
+    if trace_next.len() != dims.cols {
         return Err(Reason::Shape);
     }
     if raw.pre_zeta.is_some() || raw.pre_next.is_some() {
@@ -351,23 +365,19 @@ pub fn shape(raw: &Raw) -> R<Proof> {
         })
         .collect::<R<Vec<_>>>()?;
 
-    if raw.fold_roots.len() != ROUNDS {
+    if raw.fold_roots.len() != dims.rounds || raw.fold_witnesses.len() != dims.rounds {
         return Err(Reason::Shape);
     }
-    let mut fold_roots = [[0u8; 32]; ROUNDS];
-    for (dst, src) in fold_roots.iter_mut().zip(raw.fold_roots.iter()) {
-        *dst = one(src)?;
-    }
-    let fold_witnesses = arr::<F, ROUNDS>(&raw.fold_witnesses)?;
+    let fold_roots = raw.fold_roots.iter().map(|r| one(r)).collect::<R<Vec<_>>>()?;
 
-    // 14: mask [10], trace [338], quotient [10 x 8]; salts of 5.
-    let widths: [&[usize]; 3] = [&[10], &[COLS + 5], &[10; CHUNKS]];
+    // 14: mask [10], trace [cols + 5], quotient [10 x 8]; salts of 5.
+    let widths: [&[usize]; 3] = [&[10], &[dims.cols + 5], &[10; CHUNKS]];
     if raw.input_openings.len() != 3 {
         return Err(Reason::Shape);
     }
     let mut inputs = Vec::new();
     for (t, w) in raw.input_openings.iter().zip(widths.iter()) {
-        if t.rows.len() != QUERIES || t.salts.len() != QUERIES {
+        if t.rows.len() != dims.queries || t.salts.len() != dims.queries {
             return Err(Reason::Shape);
         }
         let mut leaves = Vec::new();
@@ -395,13 +405,13 @@ pub fn shape(raw: &Raw) -> R<Proof> {
         });
     }
 
-    // 15: siblings 36 of 7; salts 36 of 1 of 5.
-    if raw.fold_openings.len() != ROUNDS {
+    // 15: per query 7 siblings, and 1 salt of 5.
+    if raw.fold_openings.len() != dims.rounds {
         return Err(Reason::Shape);
     }
     let mut folds = Vec::new();
     for f in raw.fold_openings.iter() {
-        if f.siblings.len() != QUERIES || f.salts.len() != QUERIES {
+        if f.siblings.len() != dims.queries || f.salts.len() != dims.queries {
             return Err(Reason::Shape);
         }
         let siblings = f
@@ -423,7 +433,9 @@ pub fn shape(raw: &Raw) -> R<Proof> {
             hashes: f.hashes.clone(),
         });
     }
-    let final_poly = arr::<E, 8>(&raw.final_poly)?;
+    if raw.final_poly.len() != dims.final_len {
+        return Err(Reason::Shape);
+    }
     if raw.unused_witness != F::ZERO {
         return Err(Reason::Shape);
     }
@@ -441,10 +453,10 @@ pub fn shape(raw: &Raw) -> R<Proof> {
         extra_quotient,
         batch_witness: raw.batch_witness,
         fold_roots,
-        fold_witnesses,
+        fold_witnesses: raw.fold_witnesses.clone(),
         inputs,
         folds,
-        final_poly,
+        final_poly: raw.final_poly.clone(),
         query_witness: raw.query_witness,
     })
 }

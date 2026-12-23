@@ -4,9 +4,9 @@ use crate::circuit::Statement;
 use crate::error::PoolError;
 use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
-use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
 use crate::state::END_MS;
+use bhram_core::ModuleProof;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs
@@ -142,7 +142,7 @@ impl Encode for Compact {
         }
     }
 }
-fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
+pub(crate) fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
     Sealed::from_bytes(r.take(Sealed::BYTES)?).map_err(|_| CoreError::Invalid("note"))
 }
 impl Decode for Compact {

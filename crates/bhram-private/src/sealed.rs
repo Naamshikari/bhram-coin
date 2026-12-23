@@ -171,6 +171,13 @@ impl Scanner {
     /// commitment on chain: a payer who seals one amount and commits to
     /// another has paid nothing, and this returns `None`.
     pub fn open(&self, commitment: &Digest, sealed: &Sealed) -> Option<NoteSecret> {
+        self.unseal(commitment, sealed)
+            .filter(|n| n.commitment(&self.owner) == *commitment)
+    }
+
+    /// What the payer sealed. It may not be what the commitment holds: the
+    /// caller compares.
+    pub(crate) fn unseal(&self, commitment: &Digest, sealed: &Sealed) -> Option<NoteSecret> {
         let p = sealed.parts()?;
         let kem_secret = Zeroizing::new(self.kem.decapsulate(&(*p.kem).into()));
         if view_tag(kem_secret.as_slice(), commitment) != p.tag {
@@ -190,10 +197,9 @@ impl Scanner {
             .ok()?,
         );
         let (value, blinding) = plain.split_first_chunk()?;
-        let note = NoteSecret {
+        Some(NoteSecret {
             value: u64::from_le_bytes(*value),
             blinding: blinding.try_into().ok()?,
-        };
-        (note.commitment(&self.owner) == *commitment).then_some(note)
+        })
     }
 }

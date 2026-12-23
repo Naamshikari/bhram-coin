@@ -36,24 +36,30 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
             unlock: Unlock::Key,
         };
         let (inputs, to) = (vec![input], alice.address());
-        let mut tx = shield(&alice, &terms(c), inputs, vec![change], &to, amt(value), &[random; 32])
-            .unwrap();
+        let mut tx = shield(
+            &alice,
+            &terms(c),
+            inputs,
+            vec![change],
+            &to,
+            amt(value),
+            &[random; 32],
+        )
+        .unwrap();
         tx.sign(&public).unwrap();
         tx
     };
     let pool = |c: &Chain| c.ledger.module(ModuleId::PrivatePool).unwrap().0;
-    let stop = |c: &Chain| {
-        state::stopped(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap()
-    };
+    let stop =
+        |c: &Chain| state::stopped(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap();
 
     let first = deposit(&c, 60_000_000, 1);
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&first));
     let mut wallet = PoolWallet::for_new_keys(alice.viewing_key().clone());
     wallet.apply(&crate::body::parse(&first).unwrap().0);
     c.block(HEARTBEAT_MS, &[]);
-    let record = |c: &Chain| {
-        state::meta(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap()
-    };
+    let record =
+        |c: &Chain| state::meta(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap();
     assert!(wallet.settle(&record(&c)));
     let notes: Vec<_> = wallet
         .choose(amt(1_010_000), &Default::default())
@@ -62,7 +68,14 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
         .map(|n| n.nullifier)
         .collect();
     let pay = wallet
-        .transfer(&alice, &terms(&c), &bob.address(), amt(1_000_000), &notes, &[2; 32])
+        .transfer(
+            &alice,
+            &terms(&c),
+            &bob.address(),
+            amt(1_000_000),
+            &notes,
+            &[2; 32],
+        )
         .unwrap();
 
     // While they agree there is nothing to show, and nobody can stop the
@@ -182,7 +195,10 @@ impl Module for Payer {
 fn another_module_pays_into_a_private_note() {
     let mut c = Chain::new(4, 3 * HEARTBEAT_MS);
     let modules: Vec<Arc<dyn Module>> = vec![Arc::new(PrivatePool), Arc::new(Payer)];
-    c.genesis.modules = modules.iter().map(|m| ModuleVersion::of(m.as_ref())).collect();
+    c.genesis.modules = modules
+        .iter()
+        .map(|m| ModuleVersion::of(m.as_ref()))
+        .collect();
     c.ledger = Ledger::genesis_with(&c.genesis, modules).unwrap();
     let public = key(3, 0);
     c.fund(&public, 1);
@@ -202,7 +218,14 @@ fn another_module_pays_into_a_private_note() {
             unlock: Unlock::Key,
         };
         let end = c.ledger.time_ms() + 60_000;
-        let mut tx = Tx::new(c.net(), payload, vec![input], vec![change], amt(10_000), end);
+        let mut tx = Tx::new(
+            c.net(),
+            payload,
+            vec![input],
+            vec![change],
+            amt(10_000),
+            end,
+        );
         tx.sign(&public).unwrap();
         tx
     };
@@ -215,7 +238,10 @@ fn another_module_pays_into_a_private_note() {
     c.block(MIN_BLOCK_MS, &[tx]);
     let (bucket, store) = c.ledger.module(ModuleId::PrivatePool).unwrap();
     let meta = state::meta(store).unwrap();
-    assert_eq!((bucket, meta.balance, meta.payments), (5_000_000, 5_000_000, 1));
+    assert_eq!(
+        (bucket, meta.balance, meta.payments),
+        (5_000_000, 5_000_000, 1)
+    );
     let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
     w.apply_compact(&state::public_deposit(store, 0).unwrap());
     assert!(w.settle(&meta));

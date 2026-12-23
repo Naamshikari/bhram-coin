@@ -1,0 +1,40 @@
+{
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "traces": [
+    {
+      "check": 255,
+      "digest": "78dc4b9c6670ef4a40e750926e5aa17ec1c3b071d2ecdfc88f2ab36b5f25395a",
+      "file": "valid-1.proof"
+    },
+    {
+      "check": 255,
+      "digest": "7a8e9f1f920bc54fa8bc2d3232e51a7a44a9818add2ccfe2a2c6ef46a4ec231d",
+      "file": "valid-2.proof"
+    },
+    {
+      "check": 6,
+      "digest": "a2033997c905bb3874d1231d728b5bd75ba7d2740e169d1f33ddf1acc369f61b",
+      "file": "invalid-balance.proof"
+    },
+    {
+      "check": 6,
+      "digest": "fb15cf811a5be42054ee9020a357abdd671aa1a596808c44a362148efafe962e",
+      "file": "invalid-membership.proof"
+    },
+    {
+      "check": 6,
+      "digest": "01320d9a51a26a448be78f048cbf6ba288b460bae019eb3833b4fb7962fd365d",
+      "file": "invalid-nullifier.proof"
+    },
+    {
+      "check": 4,
+      "digest": "16d7fef3e5e4dfa262bea5b25f07c05ee341c521511304af5ba4267a0ca95a4c",
+      "file": "invalid-degree.proof"
+    },
+    {
+      "check": 0,
+      "digest": "87d0cb52f09e929c6f182bf330eaf4baca5758cbcd9bcd25baab5508a5b6320d",
+      "file": "invalid-height.proof"
+    }
+  ]
+}

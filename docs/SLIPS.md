@@ -6,7 +6,7 @@
 | Part | State |
 |---|---|
 | Note keys, slip, payee's check, payer's pen, packer's debt | code and tests in the crate; connected to nothing, because the vote does not exist yet |
-| Proof for the new notes | circuit in two halves in `bhram-private/src/halves.rs`, text for a second verifier in PRIVATE-SPEC.md section 12. **No ledger rule uses it** before a second verifier exists. The proof of today is unchanged |
+| Proof for the new notes | circuit in two halves in `bhram-private/src/halves.rs`, text for a second verifier in PRIVATE-SPEC.md section 12. Second verifier: `bhram-verify2`. **The ledger does not take it yet** (3b). The proof of today is unchanged |
 | Armed money, public | a BHRAM Script contract for today's network, with the wallet's and the shop's half |
 | Armed money inside the pool | not designed beyond section 7.5 |
 | Pocket | exact bound, member, payee and settlement in code; the locking and settling transactions are only specified |
@@ -32,7 +32,7 @@ The payee makes one-time keys for the note he will get, and gives the payer only
 
 **`b` is guarded like a viewing key.** It cannot spend. But whoever has it, for example from a backup or because he makes proofs for others, can try it on every number that appears and so link the spent notes of the account to their tags. The prover needs it, so the first half is made on the owner's own devices, never by a hired computer.
 
-The payer puts the salt into the sealed note. So a wallet restored from its 24 words opens its notes, finds the salts, and has all its keys again. A counter would start from zero after a restore and give a tag out twice; the second note on it would be lost (section 6, row 5).
+The payer puts the salt into the sealed note, as the first 16 bytes of the note's blinding `r`; the other 8 are random. `r` need not be secret from the payee, because `T` is already a random secret of the two. So a wallet restored from its 24 words opens its notes, finds the salts, and has all its keys again. A counter would start from zero after a restore and give a tag out twice; the second note on it would be lost (section 6, row 5).
 
 One key for each **version** 0 to 3 of the note. A note freed by the record gets the next version and is signed with the next key. After version 3 there is no key left: a note whose owner quarrelled four times is dead. That is his own doing, and the wallet says so.
 
@@ -58,14 +58,15 @@ Work for a member: about 263 one-block hashes for each signature, two signatures
 ### 2.3 The payment (the payee, the packer and the folders read it)
 | Field | Bytes |
 |---|---|
-| rules, tree | 4 + 4 |
+| hash of the genesis document, hash of the rules | 32 + 32 |
+| tree | 4 |
 | anchor root | 32 |
 | note numbers `t_0, t_1` | 64 |
 | tap commitments `C_0, C_1` | 64 |
 | new note commitments | 64 |
 | hashes of the two sealed notes | 64 |
 | fee | 8 |
-| **together** | **304** |
+| **together** | **364** |
 
 `payment id = BK(K_payment, those bytes)`. The second half of the proof is made for it. The first half is made before the payment is known and does not name it; the id covers all that the first half says. Beside it travel the two halves (about 293 KB, TAP-PROOF.md) and the sealed notes.
 Shielding and unshielding are not payments of this kind; they go through blocks.
@@ -112,6 +113,17 @@ The exact text is PRIVATE-SPEC.md section 12. In short:
 **One owner per payment (W3)** is forced by A: `b` belongs to the account and stands once in the table. The wallet always did it this way, so nothing changes for users. (Two people who share a secret on purpose count as one owner, as with a shared key.)
 
 **Notes on fixed addresses.** To pay somebody who cannot make a tag at that moment, the payer uses today's note and nullifier. Members then have no key in the nullifier and must read the whole proof: the slow way, as today.
+
+## 3b. The ledger rule (switched off)
+`crates/bhram-private/src/pay.rs`, transaction kind 36, agreed with branch `votenode`. The body is the payment (364), last epoch (8), two versions (1 each) and the two sealed notes. Beside it, outside the id: both signatures and both proof halves, about 293 KB. The vote's id for it is the slip id, not the transaction hash.
+1. **Booked** as soon as a valid count exists. The numbers are spent. This is never refused, and **no money moves, not even the fee**: a slip does not show whether its notes exist, and a fee for invented notes would come out of everybody else's money.
+2. **Proven** when anybody brings the proof, then or later: both verifiers on both halves; then the new notes enter the tree and the fee leaves the pool. The root is looked up in step 1, so the proof may come after the root has left the window.
+
+A payment without a good proof stays booked and makes nothing. A payment for another chain, under other rules, with an unknown root or a wrong fee is booked (if members were careless enough to vote for it) and marked as one that can never make notes.
+**Both verifiers** decide, in the wallet and in the ledger, as for the old proof (`second::verify_halves`). The second one was written by somebody else from PRIVATE-SPEC.md section 12 alone.
+**Still switched off:** the pool does not name kind 36. Missing are the count from the vote; `MAX_MODULE_PROOF_BYTES` from 212,992 to 328,936; a dispute transaction for kind 2 (today's covers kind 1 only), so that a disagreement of the verifiers stops the pool; then the kind in the pool's list and a new pool version.
+
+**Wallet** (`onetime.rs`): `Request` (tag, salt, address) is what a payee gives; `PoolWallet::prepare` makes the first half; `pay` makes the second and signs with the pen, last of all. **A viewing key alone does not see the new notes**: a note's number comes from its signing keys. Two notes on one tag: the wallet counts the dearer one only.
 
 ## 4. States
 
@@ -177,7 +189,7 @@ The fee of a payment that never shows up is unknown, because the slip does not c
 | 1 | Quarrel with a stranger's note, once its number is seen | no slip without his one-time key |
 | 2 | Pay twice | Lemma 1 of the vote. The two slips are signed evidence against the payer |
 | 3 | Two crooks make a "final" payment without value | the proof fails, no anchor takes it, an honest payee never says "paid". It costs the packer his share |
-| 4 | Proof valid for the payee, not for the folder | both must run the same check on the same 304 bytes. One function, called twice. Until the fold has its second belt, every member still reads raw proofs (BUILD-PLAN stage 8) and only speed is won, not volume |
+| 4 | Proof valid for the payee, not for the folder | both must run the same check on the same 364 bytes. One function, called twice. Until the fold has its second belt, every member still reads raw proofs (BUILD-PLAN stage 8) and only speed is won, not volume |
 | 5 | Payer pays twice on one tag, or two payers get the same tag | the payee counts one note for a tag; a second payer's note is refused (`TagUsed`). The app never shows the same tag twice |
 | 6 | Payer changes payment or time limit after the vote | both are inside the slip id |
 | 7 | Payee prepares two payments with one digest | the salt is the signer's |
@@ -270,12 +282,12 @@ Payee: checks the terms in a final block, the owner's signature, and signatures 
 
 ## 9. What was tested, what is open
 The tests are listed in the crate (`tests/slip.rs`, `tests/armed.rs`, `tests/pocket.rs`, and beside the modules). They cover: every byte of a slip and signature changed; the pen after a crash and with a broken disk; every refusal of the payee; proof and count in both orders; packer over his share, silent, late; the contract's own five tests; 300 random pots where wallet, shop and contract must agree to the unit; the pocket bound over all 64-bit numbers and every way of signing with 6 members.
-**Run on 22 Dec 2026, debug build, cloud computer: all 27 tests pass.** Not run: anything on a phone, a speed measurement, the contract on a running network, the contract under `bhram-script prove`.
+**Run.** The slip, armed and pocket tests pass (PC, 22 Dec). Of the circuit (cloud computer, release build, 23 Dec): all 20 tests pass. They change every cell of both tables and find that each of the 787 and 653 constraints is needed. The text of PRIVATE-SPEC.md section 12, followed by a separate Python program of the same author, gives the same answer as the program on all 172 vectors. Program and second verifier also give the same answer, reason included, on 3,064 changed bytes. Asking, paying, booking and proving pass with both verifiers in wallet and ledger rule (`pay/tests.rs`). Measured there: first half 2.0 s and 157 KB, tap half 0.10 s and 136 KB, checking both 11 ms, 101.8 and 103.1 bits by the bound of 2020 (by unique decoding alone 54.4 and 50.2: B is weaker there, PRIVATE-SPEC.md 12.4). Not run: a phone, the contract on a running network, the contract under `bhram-script prove`.
 
 Open, in this order:
 1. The vote (branch `vote`). A slip is worth nothing without it.
 2. Machine check of the slip rules together with the vote. BETTER.md asks for it before this is switched on.
-3. A second verifier from PRIVATE-SPEC.md section 12, by somebody who has not seen the first; then the ledger rule for the new notes; then an outside review.
+3. What 3b lists before kind 36 is switched on; then an outside review.
 4. Second belt for the fold, before members stop reading raw proofs.
 5. Late price, room and grace as numbers, from the measured speed of checking.
 6. Question to a quorum after a restore.

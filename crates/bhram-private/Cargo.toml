@@ -12,6 +12,8 @@ workspace = true
 [features]
 # The ledger module. Nodes turn it on; wallets need only the rest.
 ledger = ["dep:bhram-ledger"]
+# Core and ledger must agree on the faucet kind.
+testnet = ["bhram-core/testnet", "bhram-ledger?/testnet"]
 
 [dependencies]
 bhram-ledger = { path = "../bhram-ledger", default-features = false, optional = true }

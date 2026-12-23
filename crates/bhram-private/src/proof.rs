@@ -20,7 +20,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::{MerkleTreeError, MerkleTreeHidingMmcs, PrunedProofError};
 use p3_symmetric::{CompressionFunctionFromHasher, SerializingHasher};
 use p3_uni_stark::{
-    PcsError, QuotientAir, StarkConfig, StarkGenericConfig, VerificationError,
+    PcsError, QuotientAir, StarkConfig, StarkGenericConfig, SymbolicAirBuilder, VerificationError,
     VerifierConstraintFolder,
 };
 use rand_chacha::ChaCha20Rng;
@@ -92,6 +92,7 @@ pub const WHOLE: Params = Params {
 pub trait Circuit:
     Default
     + QuotientAir<Config>
+    + Air<SymbolicAirBuilder<F, Challenge>>
     + for<'a> Air<VerifierConstraintFolder<'a, Config>>
     + for<'a> Air<DebugConstraintBuilder<'a, F>>
 {

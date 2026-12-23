@@ -20,8 +20,12 @@ pub const STATEMENT_BYTES: usize = 32 + 4 + 4 * 32 + 8 + 8 + 32;
 /// folding members all check the proof against exactly this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payment {
-    /// Rules under which it was made.
-    pub rules: u32,
+    /// Hash of the genesis document: a payment is for one chain, also if
+    /// another is started under the same name.
+    pub network: [u8; 32],
+    /// Hash of the rules under which it was made, zero for those of the
+    /// genesis file.
+    pub rules: [u8; 32],
     /// An anchor: both real notes are leaves under this root.
     pub tree: u32,
     pub root: [u8; 32],
@@ -35,7 +39,7 @@ pub struct Payment {
 }
 
 impl Payment {
-    pub const BYTES: usize = 4 + 4 + 32 + 4 * 64 + 8;
+    pub const BYTES: usize = 2 * 32 + 4 + 32 + 4 * 64 + 8;
 
     pub fn id(&self) -> PaymentId {
         PaymentId(hash(&keys().payment, &[&self.to_bytes()]))
@@ -77,7 +81,8 @@ impl Payment {
 }
 impl Encode for Payment {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.rules.to_le_bytes());
+        out.extend_from_slice(&self.network);
+        out.extend_from_slice(&self.rules);
         out.extend_from_slice(&self.tree.to_le_bytes());
         out.extend_from_slice(&self.root);
         out.extend_from_slice(&self.spent[0].0);
@@ -92,7 +97,8 @@ impl Decode for Payment {
     const MAX_BYTES: usize = Self::BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
-            rules: r.u32()?,
+            network: r.array()?,
+            rules: r.array()?,
             tree: r.u32()?,
             root: r.array()?,
             spent: [NoteNumber::decode(r)?, NoteNumber::decode(r)?],
@@ -117,7 +123,8 @@ pub struct Offer {
 pub struct Asked {
     pub tag: NoteTag,
     pub value: u64,
-    pub rules: u32,
+    pub network: [u8; 32],
+    pub rules: [u8; 32],
 }
 
 /// The two checks that live elsewhere: the pool proof, and the count of
@@ -143,6 +150,7 @@ pub enum Refusal {
     /// The tag has carried money before: the new note would have the
     /// same number as the old one, and only one of them can be spent.
     TagUsed,
+    /// Made for another chain or under other rules.
     Rules,
     Proof,
 }
@@ -181,7 +189,7 @@ impl Intake {
         epoch: u64,
         outside: &impl Outside,
     ) -> core::result::Result<Self, Refusal> {
-        if payment.rules != asked.rules {
+        if payment.rules != asked.rules || payment.network != asked.network {
             return Err(Refusal::Rules);
         }
         let mine = payment.made.get(usize::from(offer.output));

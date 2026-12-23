@@ -11,8 +11,9 @@
 use crate::body;
 use crate::circuit::Statement;
 use crate::error::PoolError;
+use crate::halves::{self, SpendPublic, Statement2};
 use crate::hash::Digest;
-use crate::proof::{self, Proof};
+use crate::proof::{self, Proof, Reason};
 use bhram_core::{Amount, CoreError, Decode, Encode, ModuleProof, Payload, Reader, Tx};
 
 /// The kind of transaction that carries a [`Dispute`]. Free, unsigned,
@@ -30,15 +31,52 @@ pub enum Accepted {
 /// The payment needs both. Both always run, so a proof that only the
 /// second accepts is noticed as well.
 pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
-    match (
-        proof::explain(statement, proof),
-        accepts(statement, proof),
-    ) {
+    both(proof::explain(statement, proof), accepts(statement, proof))
+}
+
+/// The same for the first half of a payment with one-time keys, which is
+/// made before there is a payment, see [`crate::halves`].
+pub fn verify_spend(public: &SpendPublic, proof: &Proof) -> Result<(), PoolError> {
+    let second = second(|| {
+        bhram_verify2::verify_spend(&public.root, &public.numbers, &public.taps, &proof.0).is_ok()
+    });
+    both(halves::explain_spend(public, proof), second)
+}
+/// And for the second half.
+pub fn verify_tap(s: &Statement2, proof: &Proof) -> Result<(), PoolError> {
+    let statement = bhram_verify2::HalvesStatement {
+        root: s.root,
+        tree: s.tree,
+        numbers: s.numbers,
+        taps: s.taps,
+        commitments: s.commitments,
+        value_in: s.value_in,
+        value_out: s.value_out,
+        context: s.context,
+    };
+    let second = second(|| bhram_verify2::verify_tap(&statement, &proof.0).is_ok());
+    both(halves::explain_tap(s, proof), second)
+}
+/// Both halves of one payment, the spend half first.
+pub fn verify_halves(s: &Statement2, spend: &Proof, tap: &Proof) -> Result<(), PoolError> {
+    verify_spend(&s.spend_half(), spend)?;
+    verify_tap(s, tap)
+}
+
+fn both(first: Result<(), Reason>, second: bool) -> Result<(), PoolError> {
+    match (first, second) {
         (Ok(()), true) => Ok(()),
         (Err(why), false) => Err(why.into()),
         (Ok(()), false) => Err(PoolError::Disagreement(Accepted::First)),
         (Err(_), true) => Err(PoolError::Disagreement(Accepted::Second)),
     }
+}
+/// A panic of the second verifier is a refusal, as with the first.
+fn second(check: impl FnOnce() -> bool) -> bool {
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(false);
+    #[cfg(test)]
+    let answer = answer != lie::told();
+    answer
 }
 
 /// The second verifier's answer. It is not known to panic; if it does,
@@ -78,7 +116,9 @@ pub(crate) mod lie {
         LIE.set(true);
         answer
     }
-    /// On this thread, while `f` runs.
+    /// On this thread, while `f` runs. Its users make real proofs, which
+    /// only the release build does.
+    #[cfg(not(debug_assertions))]
     pub fn during<R>(f: impl FnOnce() -> R) -> R {
         LIE.set(true);
         let r = f();

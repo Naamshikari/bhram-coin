@@ -50,7 +50,9 @@ impl fmt::Display for PoolError {
                 f.write_str("the pool state this payment was made from is too old")
             }
             Self::Spent => f.write_str("a private note is spent already"),
-            Self::NotYet => f.write_str("a private note that just arrived can be spent in about a minute"),
+            Self::NotYet => {
+                f.write_str("a private note that just arrived can be spent in about a minute")
+            }
             Self::BadProof => f.write_str("the private proof does not verify"),
             Self::Disagreement(_) => f.write_str(DISAGREEMENT),
             Self::Stopped => f.write_str(
