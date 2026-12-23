@@ -11,6 +11,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import org.bhram.core.*
+import org.bhram.logic.Shelf
 import org.bhram.logic.Told
 import java.io.File
 import java.io.FileOutputStream
@@ -39,13 +40,46 @@ private fun <T> strongest(make: (Boolean) -> T): T = try { make(true) } catch (_
  * file key is locked by a key inside the chip, which opens it only after the
  * owner showed a finger, a face or the screen lock. The passcode inside the
  * wallet file is a second, separate lock.
+ *
+ * The present wallet lies in the folder `now`. Others of this phone lie beside
+ * it, each in one folder, so that they change places in one step. All share the
+ * file key.
  */
-class Vault(private val context: Context) : DeviceStore {
+class Vault(private val context: Context) : DeviceStore, Shelf {
     private val dir = File(context.noBackupFilesDir, "bhram").apply { mkdirs() }
+    private val now = File(dir, "now")
     private val lockFile = File(dir, "key")
     @Volatile private var fileKey: ByteArray? = null
 
-    fun hasWallet() = File(dir, "wallet").exists()
+    /** The chip has destroyed the key to every file here, for good. */
+    private var keyGone = false
+    private var label: String? = null
+
+    fun hasWallet() = File(now, "wallet").exists()
+
+    // ---- wallets of this phone that are not in use ----
+    class Other(val name: String, val address: String, val atMs: ULong)
+    fun others(): List<Other> = dir.listFiles().orEmpty().filter { it.name.startsWith(ASIDE) && File(it, "wallet").exists() }
+        .map { Other(it.name, File(it, "address").takeIf(File::exists)?.readText() ?: "", it.name.removePrefix(ASIDE).toULongOrNull() ?: 0uL) }.sortedByDescending { it.atMs }
+    /** The present wallet's own key in the chip, if it has one. */
+    var chipName: String?
+        get() = File(now, "chip").takeIf(File::exists)?.readText()
+        set(v) { if (v != null) replace(File(now, "chip"), v.toByteArray()) }
+    /** Of the present wallet, once it was open. */
+    val address: String? get() = File(now, "address").takeIf(File::exists)?.readText()
+    /** Public, and readable here, so that a person finds the right one. */
+    @Synchronized fun label(address: String) { if (label != address) try { replace(File(now, "address"), address.toByteArray()); label = address } catch (_: java.io.IOException) { } }
+    @Synchronized override fun setAside(): String? {
+        if (!hasWallet()) return null
+        val to = "$ASIDE${System.currentTimeMillis()}"; move(now, File(dir, to)); return to
+    }
+    @Synchronized override fun bringBack(name: String) {
+        // Without a wallet in it this is what a failed attempt left.
+        if (hasWallet()) setAside() else now.deleteRecursively()
+        move(File(dir, name), now)
+    }
+    override fun use(name: String) = bringBack(name)
+    private fun move(from: File, to: File) { label = null; if (!from.renameTo(to)) throw Told("The wallet could not be moved on this phone.") }
     /** Without a screen lock the chip cannot ask for the owner. */
     fun phoneIsLocked() = context.getSystemService(KeyguardManager::class.java).isDeviceSecure
     /** False: made while the phone had no screen lock. */
@@ -56,7 +90,7 @@ class Vault(private val context: Context) : DeviceStore {
         if (fileKey != null) return done(null)
         try {
             if (!lockFile.exists()) {
-                if (hasWallet()) throw Told("The key to this wallet's file is missing on this phone. Restore the wallet with your 24 words.")
+                if (hasWallet() || others().isNotEmpty()) throw Told("The key to this wallet's file is missing on this phone. Restore the wallet with your 24 words.")
                 return make(activity, done)
             }
             val b = lockFile.readBytes()
@@ -66,9 +100,18 @@ class Vault(private val context: Context) : DeviceStore {
             else activity.askOwner("Open your wallet", BiometricPrompt.CryptoObject(c)) { r ->
                 r.fold({ try { finish(it!!.cipher!!) } catch (e: GeneralSecurityException) { done(LOST) } }, { done(it.message) })
             }
-        } catch (_: KeyPermanentlyInvalidatedException) { done(LOST) } catch (e: Told) { done(e.message) } catch (e: GeneralSecurityException) { done(LOST) }
+        } catch (_: KeyPermanentlyInvalidatedException) { keyGone = true; done(LOST) } catch (e: Told) { done(e.message) } catch (e: GeneralSecurityException) { done(LOST) }
     }
     fun close() { fileKey?.fill(0); fileKey = null }
+    /** Before a wallet is made or brought back. If the chip has destroyed the
+     * key, nobody can read the old files: they go out of the way. */
+    fun openFor(activity: MainActivity, done: (String?) -> Unit) = open(activity) { no ->
+        if (no == null || !keyGone) return@open done(no)
+        val lost = File(dir, "lost-${System.currentTimeMillis()}").apply { mkdirs() }
+        for (f in dir.listFiles().orEmpty()) if (f.name == "key" || f.name == "now" || f.name.startsWith(ASIDE)) f.renameTo(File(lost, f.name))
+        keyGone = false; label = null
+        open(activity, done)
+    }
 
     /** The first time: a new file key, locked by a new key in the chip. */
     private fun make(activity: MainActivity, done: (String?) -> Unit) {
@@ -92,10 +135,10 @@ class Vault(private val context: Context) : DeviceStore {
         }
     }
     private fun store(mode: Byte, c: Cipher, key: ByteArray) { val sealed = c.doFinal(key); replace(lockFile, byteArrayOf(mode) + c.iv + sealed) }
-    private fun wrapKey() = keys().getKey(WRAP, null) as? SecretKey ?: throw Told(LOST)
+    private fun wrapKey() = keys().getKey(WRAP, null) as? SecretKey ?: run { keyGone = true; throw Told(LOST) }
 
     // ---- DeviceStore, called from the wallet thread ----
-    private fun file(slot: StoreSlot) = File(dir, slot.name.lowercase())
+    private fun file(slot: StoreSlot) = File(now, slot.name.lowercase())
     private fun key() = SecretKeySpec(fileKey ?: throw DeviceException.Failed("the wallet's file is closed"), "AES")
 
     override fun load(slot: StoreSlot): ByteArray? {
@@ -121,40 +164,41 @@ class Vault(private val context: Context) : DeviceStore {
     }
     /** Old or new content, never half of it, also after a power cut. */
     private fun replace(f: File, bytes: ByteArray) {
-        val tmp = File(dir, f.name + ".new")
+        val at = f.parentFile!!.apply { mkdirs() }; val tmp = File(at, f.name + ".new")
         FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
         if (!tmp.renameTo(f)) throw java.io.IOException("cannot write")
-        android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0).let { d -> try { android.system.Os.fsync(d) } finally { android.system.Os.close(d) } }
+        android.system.Os.open(at.path, android.system.OsConstants.O_RDONLY, 0).let { d -> try { android.system.Os.fsync(d) } finally { android.system.Os.close(d) } }
     }
 
     private companion object {
         const val WRAP = "bhram-file"
+        const val ASIDE = "aside-"
         const val LOST = "This phone no longer has the key to the wallet's file. That happens when its screen lock is removed. Restore the wallet with your 24 words."
     }
 }
 
 /** A key made in the chip and unable to leave it. It signs hand-overs of
- * offline cash, each time after the owner agreed. */
-class ChipKey : SecurityChip {
+ * offline cash, each time after the owner agreed. Each wallet has its own. */
+class ChipKey private constructor(private val name: String) : SecurityChip {
     override fun sign(message: ByteArray): ByteArray = try {
-        Signature.getInstance("SHA256withECDSA").run { initSign(keys().getKey(NAME, null) as PrivateKey); update(message); sign() }
+        Signature.getInstance("SHA256withECDSA").run { initSign(keys().getKey(name, null) as PrivateKey); update(message); sign() }
     } catch (e: GeneralSecurityException) { throw DeviceException.Failed("the security chip did not sign") }
 
     companion object {
-        private const val NAME = "bhram-chip"
-        fun existing(): ChipKey? = if (keys().containsAlias(NAME)) ChipKey() else null
-        fun forget() { keys().deleteEntry(NAME) }
+        fun of(vault: Vault): ChipKey? = vault.chipName?.takeIf(keys()::containsAlias)?.let(::ChipKey)
         /** A new key and the maker's certificates for it, naming `challenge`. */
-        fun make(challenge: ByteArray): Pair<SecurityChip, ByteArray> {
+        fun make(vault: Vault, challenge: ByteArray): Pair<SecurityChip, ByteArray> {
+            val name = "bhram-chip-${System.currentTimeMillis()}"
             strongest { box ->
                 KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).run {
-                    initialize(KeyGenParameterSpec.Builder(NAME, KeyProperties.PURPOSE_SIGN).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    initialize(KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_SIGN).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                         .setDigests(KeyProperties.DIGEST_SHA256).setAttestationChallenge(challenge).setIsStrongBoxBacked(box)
                         .setUserAuthenticationRequired(true).setUserAuthenticationParameters(30, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL).build())
                     generateKeyPair()
                 }
             }
-            return ChipKey() to androidEvidence(keys().getCertificateChain(NAME).map { it.encoded })
+            vault.chipName = name
+            return ChipKey(name) to androidEvidence(keys().getCertificateChain(name).map { it.encoded })
         }
     }
 }

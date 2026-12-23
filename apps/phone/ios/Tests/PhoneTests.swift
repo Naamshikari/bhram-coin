@@ -49,10 +49,18 @@ final class PhoneTests: XCTestCase {
         XCTAssertFalse(try v.swap(slot: .wallet, expect: .digest(sha3256: sha3256(bytes: two)), new: two)); XCTAssertTrue(try v.swap(slot: .wallet, expect: .digest(sha3256: sha3256(bytes: one)), new: two))
         v.close(); XCTAssertThrowsError(try v.load(slot: .wallet))
         let again = Vault(name: name); XCTAssertTrue(again.hasWallet); try again.open(); XCTAssertEqual(try again.load(slot: .wallet), two)
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name), at = dir.appendingPathComponent("wallet")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name), at = dir.appendingPathComponent("now/wallet")
+        // Set aside, it is found by its address, and comes back whole.
+        again.label("bhr1a"); let aside = try XCTUnwrap(try again.setAside()); XCTAssertFalse(again.hasWallet); XCTAssertNil(try again.load(slot: .wallet))
+        XCTAssertEqual(again.others().map(\.id), [aside]); XCTAssertEqual(again.others().first?.address, "bhr1a")
+        XCTAssertTrue(try again.swap(slot: .wallet, expect: .nothing, new: one)); try again.bringBack(aside)
+        XCTAssertEqual(try again.load(slot: .wallet), two); XCTAssertEqual(again.others().count, 1)
         var raw = try Data(contentsOf: at); XCTAssertNil(raw.range(of: two)); raw[20] ^= 1; try raw.write(to: at)
         XCTAssertThrowsError(try again.load(slot: .wallet))
         XCTAssertEqual(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+    func testRubbishIsNoInvitation() {
+        for t in ["", "hello", "bhram-join:AAAA.AAAA"] { XCTAssertThrowsError(try lookAtInvitation(given: Data(t.utf8))) { XCTAssertTrue(words($0).hasPrefix("This is not an invitation")) } }
     }
     func testFiguresAndTimes() {
         XCTAssertEqual(money(1_234_567_500_000), "1,234,567.5"); XCTAssertEqual(grouped("−1000"), "−1,000"); XCTAssertEqual(grouped("+999.25"), "+999.25")

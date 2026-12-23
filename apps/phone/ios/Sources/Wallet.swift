@@ -2,12 +2,12 @@ import SwiftUI
 
 /// A page above the tabs.
 enum Over: Hashable {
-    case send(MoneyRequest?, hidden: Bool), receive(hidden: Bool), entry(String), confirm(Ask), hand(UInt64?)
+    case send(MoneyRequest?, hidden: Bool), receive(hidden: Bool), entry(PaymentLine), confirm(Ask), hand(UInt64?)
     /// A payment on its way.
     case way(String, to: String, amount: UInt64)
     case handOver(String, JointHandover?), signJoint(String?), contract(String), newContract(ContractCode), call(ContractInfo, ContractAction), sendAsset(AssetItem)
     case islandPlace(IslandItem), islandTalk(String?, String?), island
-    case ledger, zones, limits, vault, contracts, staking, nodes, settings, backup, code, recovery, about
+    case ledger, zones, limits, vault, contracts, staking, validator, nodes, settings, backup, code, recovery, about
 }
 /// Something to be signed. What it does, the wallet itself says there.
 struct Ask: Hashable {
@@ -34,7 +34,7 @@ struct WalletView: View {
         switch o {
         case .send(let r, let hidden): SendView(request: r, hidden: hidden)
         case .receive(let hidden): ReceiveView(hidden: hidden)
-        case .entry(let id): EntryView(id: id)
+        case .entry(let l): EntryView(line: l)
         case .confirm(let a): ConfirmView(ask: a)
         case .hand(let amount): HandView(amount: amount).navigationBarBackButtonHidden()
         case .way(let id, let to, let amount): WayView(id: id, to: to, amount: amount).navigationBarBackButtonHidden()
@@ -45,7 +45,7 @@ struct WalletView: View {
         case .call(let c, let a): CallPage(c: c, a: a)
         case .sendAsset(let a): SendAssetView(a: a)
         case .island: IslandPage(); case .islandPlace(let i): IslandPlace(i: i); case .islandTalk(let l, let t): IslandTalk(lead: l, first: t)
-        case .ledger: LedgerView(); case .zones: ZonesView(); case .limits: LimitsView(); case .vault: VaultView(); case .contracts: ContractsView(); case .staking: StakingView(); case .nodes: NodesView()
+        case .ledger: LedgerView(); case .zones: ZonesView(); case .limits: LimitsView(); case .vault: VaultView(); case .contracts: ContractsView(); case .staking: StakingView(); case .validator: ValidatorPage(); case .nodes: NodesView()
         case .settings: SettingsView(); case .backup: BackupView(); case .code: CodeView(); case .recovery: RecoveryPage(); case .about: AboutView()
         }
     }
@@ -93,10 +93,10 @@ struct Lines: View { let lines: [PaymentLine]; @EnvironmentObject var nav: Nav
             Emblem(name: emblemName(l)).frame(width: 34)
         }
     }
-    var body: some View { VStack(spacing: 0) { ForEach(lines, id: \.id) { l in Row(title: l.title, under: lineUnder(l), figure: grouped(l.amount), bad: l.state == .refused, sign: AnyView(sign(l))) { nav.open(.entry(l.id)) } } } } }
+    var body: some View { VStack(spacing: 0) { ForEach(lines, id: \.id) { l in Row(title: l.title, under: lineUnder(l), figure: grouped(l.amount), bad: l.state == .refused, sign: AnyView(sign(l))) { nav.open(.entry(l)) } } } } }
 
 struct MoneyTab: View {
-    @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
+    @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     var body: some View {
         if let v = model.shown.view { let b = v.balance; Page {
             Image("Coin").resizable().frame(width: 196, height: 196).frame(maxWidth: .infinity).accessibilityHidden(true)
@@ -106,22 +106,45 @@ struct MoneyTab: View {
             let staked = b.staked + b.bonded + b.unbonding
             let parts: [String?] = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in limits and locks" : nil], rest = parts.compactMap { $0 }
             if !rest.isEmpty { Small("Besides that: " + rest.joined(separator: ", ")) }
-            Problem(model.shown.trouble); if let w = v.info.restoreWait { Notice(w.why) }
+            Problem(model.shown.trouble); if model.shown.node == nil && home.onion == nil { Buttons { Press("Choose a node", .primary) { nav.open(.nodes) } } }
+            if let w = v.info.restoreWait { Notice(w.why) }
             if !v.info.backedUp { Row(title: "Your 24 words are not checked yet", under: "Without them a lost phone is lost money") { nav.open(.backup) } }
             Buttons { Press("Send", .primary) { nav.open(.send(nil, hidden: false)) }; Press("Receive") { nav.open(.receive(hidden: false)) } }
             Section_("Recent payments")
-            if v.lines.isEmpty { Soft("Nothing yet. Receive coins, or take some from the network under Settings.") }
+            if v.lines.isEmpty { empty }
             Lines(lines: Array(v.lines.prefix(6)))
             if v.lines.count > 6 { Press("See all", .quiet) { nav.open(.ledger) } }
         } }
     }
+    @ViewBuilder private var empty: some View {
+        Soft("Nothing here yet. Share your address to be paid.")
+        // Only once the wallet is up to date, so that nobody asks in vain.
+        if model.shown.height != nil && model.shown.trouble == nil { Buttons { Press("Get first coins") { nav.open(.confirm(Ask(what: .act(.faucet(amount: 100_000_000)), verb: "Take them"))) } } }
+    }
 }
-struct LedgerView: View { @EnvironmentObject var model: AppModel; var body: some View { Page { Head("Ledger", "history", "Every payment of this wallet, newest first."); Lines(lines: model.shown.view?.lines ?? []) } } }
+struct LedgerView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var older: [PaymentLine] = []; @State private var end = false; @State private var problem: String?
+    var body: some View {
+        let recent = model.shown.view?.lines ?? [], ids = Set(recent.map(\.id)), booked = recent.filter { $0.height != nil }, rest = older.filter { !ids.contains($0.id) }
+        Page {
+            Head("Ledger", "history", "Every payment of this wallet, newest first."); if recent.isEmpty { Soft("Payments you send and receive are listed here.") }
+            Lines(lines: recent + rest); Problem(problem)
+            // The overview goes back this far; the rest is read when asked for.
+            if booked.count >= 200 && !end { Press("Show older") { more(UInt32(booked.count + rest.count)) } }
+        }
+        // Read again from the start when something new moves the list.
+        .onChange(of: booked.first?.id) { older = []; end = false }
+    }
+    private func more(_ skip: UInt32) { model.run({ try $0.olderLines(skip: skip) }) { r in switch r { case .success(let l): older += l; end = l.count < 50; problem = nil; case .failure(let e): problem = words(e) } } }
+}
 struct EntryView: View {
-    let id: String
+    /// As it was in the list; the newest state of it is shown.
+    let line: PaymentLine
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     var body: some View {
-        if let l = model.shown.view?.lines.first(where: { $0.id == id }) { Page {
+        let l = model.shown.view?.lines.first { $0.id == line.id } ?? line
+        Page {
             Title(l.title); if !l.amount.isEmpty { Plain("\(grouped(l.amount)) BHRAM") }
             Fact("State", word(l.state)); Fact(l.state == .final ? "Final since" : "Made", date(l.timeMs))
             if let w = l.with { Fact("With", short(w)) }; if let f = l.fee { Fact("Fee", money(f)) }; if let h = l.height { Fact("Block", "\(h)") }
@@ -134,7 +157,7 @@ struct EntryView: View {
                 Press("Cancel it") { nav.open(.confirm(Ask(what: .act(.cancel(payment: l.id)), verb: "Cancel payment"))) }
             }
             if let w = l.with { Press("Copy address") { UIPasteboard.general.string = w } }
-        } }
+        }
     }
 }
 
@@ -240,8 +263,10 @@ struct ReceiveView: View {
                 Code(q: picture, about: "Moving code of your private address").onReceive(beat) { _ in if moving == nil { moving = try? MovingCode(text: address) }; picture = try? moving?.next() }
                 if let n = privateCheckNumber(address: address) { Fact("Check number", n); Small("Tell it to the payer another way than the address, so nobody can swap the address unseen.") }
                 Small("The picture moves because the address is long: it carries a key built to withstand quantum computers. The other person holds the camera still for a few seconds.")
-            } else { Code(q: try? makeQr(text: text), about: "Code of your address"); HStack(spacing: 12) { AddressText(address); SealOf(address: address, size: 84) }; Amount(value: $amount, label: "Ask for an amount") }
-            Buttons { ShareLink(item: text) { Text("Share").font(mona(16, 600)).padding(.horizontal, 22).frame(minHeight: 52).foregroundStyle(C.void).background(C.bone) }; Press("Copy") { UIPasteboard.general.string = text } }
+            } else { Code(q: try? makeQr(text: text), about: "Code of your address"); HStack(spacing: 12) { AddressText(address); SealOf(address: address, size: 84) }; Amount(value: $amount, label: "Ask for an amount (optional)") }
+            Buttons { ShareLink(item: text) { Text("Share").font(mona(16, 600)).padding(.horizontal, 22).frame(minHeight: 52).foregroundStyle(C.void).background(C.bone) }; Press("Copy address") { UIPasteboard.general.string = address }; if !hidden { Press("Copy payment link") { UIPasteboard.general.string = text } } }
+            if model.wallet.networkIsOfficial() == false { Problem("This copy is NOT on the official BHRAM network. Coins you receive here are worth nothing there.") }
+            Small("On the network \(model.wallet.networkNumber())")
             if !hidden { Small("Payments to this address are public. For a payment nobody else can see, use your private address.") }
         } }
     }

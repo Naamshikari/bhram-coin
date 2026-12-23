@@ -63,8 +63,8 @@ final class Notices: @unchecked Sendable {
     private func write(_ t: String) { try? Data(t.utf8).write(to: list, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
     private func look() {
         guard on, direct, let l = try? String(contentsOf: list, encoding: .utf8) else { return }
-        let n = HttpNode(); n.address = store.string(forKey: "node") ?? Network.own.nodes.first
-        guard n.address != nil, let r = try? watchLook(node: n, genesis: Network.own.genesis, list: l, dates: Dates()) else { return }
+        let n = HttpNode(); n.address = Home.node; n.proxy = Home.proxy
+        guard n.address != nil, let network = Home.genesis, let r = try? watchLook(node: n, genesis: network, list: l, dates: Dates()) else { return }
         for x in r.notices { center.add(Self.note(x, nil)) }
         write(r.list)
     }

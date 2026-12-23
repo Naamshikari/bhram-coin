@@ -29,7 +29,8 @@ sealed interface What { data class Act(val action: WalletAction) : What; data cl
 sealed interface Over {
     data class Send(val request: MoneyRequest? = null, val private: Boolean = false) : Over
     data class Receive(val private: Boolean = false) : Over
-    data class Entry(val id: String) : Over
+    /** `line`: as it was in the list, for one from further back. */
+    data class Entry(val id: String, val line: PaymentLine? = null) : Over
     /** Something to be signed. What it does, the wallet itself says there. */
     data class Confirm(val what: What, val verb: String) : Over {
         constructor(action: WalletAction, verb: String) : this(What.Act(action), verb)
@@ -46,12 +47,13 @@ sealed interface Over {
     data class IslandTalk(val lead: String? = null, val show: String? = null) : Over
     data object Island : Over
     data class Hand(val amount: ULong?) : Over
-    data object Limits : Over; data object Zones : Over; data object Vault : Over; data object Contracts : Over; data object Staking : Over; data object Nodes : Over; data object Settings : Over; data object Backup : Over; data object Code : Over; data object Ledger : Over; data object Recovery : Over; data object About : Over
+    data object Limits : Over; data object Zones : Over; data object Vault : Over; data object Contracts : Over; data object Staking : Over; data object Validator : Over; data object Nodes : Over; data object Settings : Over; data object Backup : Over; data object Code : Over; data object Ledger : Over; data object Recovery : Over; data object About : Over
 }
 
 @Composable
 fun Root(activity: MainActivity) {
     val app = activity.app; val s = app.state
+    if (app.genesis == null) { Box(Modifier.fillMaxSize().background(C.void)) { Join(activity) }; return }
     // The words are shown before the wallet counts as ready.
     var starting by remember { mutableStateOf(false) }
     LaunchedEffect(s.gate) { if (s.gate == Gate.Empty) starting = true }
@@ -90,7 +92,7 @@ private fun Wallet(activity: MainActivity) {
                     null -> when (tab) { Tab.Money -> MoneyTab(activity, nav); Tab.Private -> PrivateTab(activity, nav); Tab.Offline -> OfflineTab(activity, nav); Tab.More -> MoreTab(activity, nav) }
                     is Over.Send -> Send(activity, nav, top)
                     is Over.Receive -> Receive(activity, nav, top.private)
-                    is Over.Entry -> Entry(activity, nav, top.id)
+                    is Over.Entry -> Entry(activity, nav, top.id, top.line)
                     is Over.Confirm -> Confirm(activity, nav, top)
                     is Over.Hand -> Hand(activity, nav, top.amount)
                     is Over.Way -> Way(activity, nav, top.id, top.to, top.amount)
@@ -104,7 +106,7 @@ private fun Wallet(activity: MainActivity) {
                     is Over.IslandTalk -> IslandTalk(activity, nav, top.lead, top.show)
                     Over.Island -> IslandPage(activity, nav)
                     Over.Limits -> Limits(activity, nav); Over.Zones -> Zones(nav); Over.Vault -> VaultPage(activity, nav); Over.Contracts -> Contracts(activity, nav)
-                    Over.Staking -> Staking(activity, nav); Over.Nodes -> Nodes(activity, nav); Over.Settings -> Settings(activity, nav); Over.Backup -> Backup(activity, nav)
+                    Over.Staking -> Staking(activity, nav); Over.Validator -> ValidatorPage(activity, nav); Over.Nodes -> Nodes(activity, nav); Over.Settings -> Settings(activity, nav); Over.Backup -> Backup(activity, nav)
                     Over.Code -> ChangeCode(activity, nav); Over.Ledger -> Ledger(activity, nav); Over.Recovery -> RecoveryPage(activity, nav); Over.About -> About(nav)
                 }
             }

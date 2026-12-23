@@ -129,7 +129,7 @@ struct VaultView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Section_("How it protects you")
                 Term("Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once.")
-                Term("The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving, but this app has to be open for that.")
+                Term("The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving, and while the app is closed only if you allow it under Settings, and then often late.")
                 Term("Main wallet lost", "The recovery wallet fetches everything. That takes 7 days, so that you can say no if it was not you.")
                 Term("One key stolen", "Say no. After that only both keys together move the coins, so the thief gets nothing. If you have both, move them to a new vault.")
                 Term("What it cannot do", "If both keys are stolen, or both are lost, nothing helps. Nor if one is lost and the other stolen.")
@@ -184,7 +184,7 @@ struct VaultView: View {
             switch f {
             case .start: let r = try to(); return Ask(what: .safe(.start(amount: try sum(), recovery: r)), verb: "Put in")
             case .putIn: return Ask(what: .safe(.putIn(vault: id, amount: try sum())), verb: "Put in")
-            case .take: let r = w.isEmpty ? nil : try to(); return Ask(what: .safe(.ask(vault: id, amount: try sum(), to: r)), verb: "Start the day")
+            case .take: let r = try w.isEmpty ? nil : to(); return Ask(what: .safe(.ask(vault: id, amount: try sum(), to: r)), verb: "Start the day")
             case .both: let r = try to(); return Ask(what: .safe(.agree(vault: id, to: r)), verb: "Sign")
             case .rescue: return Ask(what: .safe(.rescue(vault: id)), verb: "Send everything")
             }
@@ -218,7 +218,7 @@ struct StakingView: View {
             if !own.isEmpty { Section_("Yours"); ForEach(own, id: \.id) { one($0) } }
             VStack(alignment: .leading, spacing: 8) {
                 Section_("The present round"); Fact("Ends", n?.roundEndsMs.map(date) ?? "unknown"); Fact("Staked by everyone", n?.staked.map(money) ?? "unknown")
-                Section_("Run a validator"); Soft("Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk. Set it up in BHRAM on that computer.")
+                Section_("Run a validator"); Soft("Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk."); Press("Learn more") { nav.open(.validator) }
             }
         } }
     }
@@ -226,17 +226,38 @@ struct StakingView: View {
         let ready = p.readyMs.map { $0 <= nowMs() } ?? false
         switch p.kind {
         case "stake": Row(title: "Staked", under: "Touch to unstake", figure: money(p.amount), sign: AnyView(Emblem(name: "earn"))) { nav.open(.confirm(Ask(what: .act(.unstake(position: p.id)), verb: "Unstake"))) }
-        case "bond": Row(title: "Validator bond", under: "Managed on the computer that validates", figure: money(p.amount), sign: AnyView(Emblem(name: "validator")))
+        case "bond": Row(title: "Validator bond", under: "Touch to see what it does", figure: money(p.amount), sign: AnyView(Emblem(name: "validator"))) { nav.open(.validator) }
         default: Row(title: "Coming back", under: ready ? "Ready. Touch to take it" : p.readyMs.map { "Ready " + date($0) } ?? "Waiting", figure: money(p.amount), sign: AnyView(Emblem(name: "earn")), go: ready ? { nav.open(.confirm(Ask(what: .act(.withdraw(position: p.id)), verb: "Return"))) } : nil)
         }
     }
+}
+
+/// Why a phone is none, what it means, and the one thing a phone can do.
+struct ValidatorPage: View {
+    @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
+    private var bond: UInt64 { (model.shown.view?.positions ?? []).filter { $0.of == nil && $0.kind == "bond" }.reduce(UInt64(0)) { $0 + $1.amount } }
+    var body: some View { Page {
+        Head("Run a validator", "validator", "Validators take turns proposing blocks and approve every payment together.")
+        Notice("A phone cannot be one. It sleeps, changes networks and keeps no copy of the chain, and a validator that is off helps to stop everybody's payments. Set it up in BHRAM on a computer, under Staking, with the same 24 words.")
+        if bond > 0 {
+            Plain("You have a bond of \(money(bond)) BHRAM. The computer that holds its voting key votes for it; this phone never does.")
+            Buttons { Press("Stop validating") { nav.open(.confirm(Ask(what: .act(.unbond(amount: bond)), verb: "Stop"))) } }
+            Small("This works from here too, for example if that computer is lost.")
+        }
+        Term("The bond", "You lock coins as a promise to follow the rules. You cannot spend them while you validate, and they come back only after a waiting time.")
+        Term("The risk", "If your validator approves two different versions of the same block, the network destroys the bond. This happens by accident when the same wallet runs on two computers. The rest of your balance is never touched.")
+        Term("Being online", "The computer must stay on, awake and connected. While it is off you earn nothing, and if a third of all validators are off, nobody's payments are approved.")
+        Term("The reward", "Validators share 80% of each round's new coins and 40% of fees, by how many approvals they signed.")
+        Term("Emergency lock", "If signatures can be forged, validators can lock the network, so that only backup keys move money. They vote for it on their computers. This phone warns you as soon as your node hears of it.")
+    } }
 }
 
 // ---- nodes ----
 
 struct NodesView: View {
     @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel
-    @State private var tor = false; @State private var onion = ""; @State private var openly = false
+    private enum Path { case normal, tor, proxy }
+    @State private var way = Path.normal; @State private var proxy = ""; @State private var onion = ""; @State private var openly = false
     @State private var to = ""; @State private var problem: String?; @State private var busy = false
     var body: some View {
         let s = model.shown, n = s.network
@@ -244,8 +265,9 @@ struct NodesView: View {
             Head("Nodes", "node", "BHRAM has no central server. This phone asks one computer about the network and checks every block and every coin itself: a node can stay silent, it cannot lie to you about your money.")
             if let n { Plain(n.message ?? "Your node does not answer.") }
             Fact("Newest checked block", s.height.map { "\($0)" } ?? "none yet"); if let n, n.peers > 0 { Fact("Computers it is connected to", "\(n.peers)") }
-            Section_("Connection"); Choice("How this phone reaches the node", [(false, "Normal"), (true, "Tor")], $tor)
-            if tor { byTor(s) } else { normal(s) }
+            Section_("Connection"); Choice("How this phone reaches the node", [(Path.normal, "Normal"), (.tor, "Tor"), (.proxy, "Own proxy")], $way)
+            if way == .tor { byTor(s) } else { normal(s) }
+            own
             VStack(alignment: .leading, spacing: 8) {
                 Section_("The whole network")
                 Plain(official == true ? "This is the official BHRAM network." : official == false ? "This is NOT the official BHRAM network." : "There is no official network yet. Compare the number with a source you trust.")
@@ -253,7 +275,7 @@ struct NodesView: View {
                 if let n { Fact("Validators", n.validators == 0 ? "unknown" : "\(n.validators), more than two thirds approve each block"); Fact("Coins in existence", n.issued.map { i in money(i) + (n.cap.map { " of " + money($0) } ?? "") } ?? "unknown"); Fact("Destroyed with fees", n.burned.map(money) ?? "unknown") }
                 Small("The figures about the whole network are the node's word. Your own coins are proven.")
             }
-        }.onAppear { if to.isEmpty { to = s.node ?? "" }; if onion.isEmpty, let o = home.onion { onion = o; tor = true } }
+        }.onAppear { if to.isEmpty { to = s.node ?? "" }; if onion.isEmpty, let o = home.onion { onion = o; way = .tor } else if proxy.isEmpty, let p = Home.proxy { proxy = p; way = .proxy } }
     }
     private var official: Bool? { model.wallet.networkIsOfficial() }
     @ViewBuilder private func byTor(_ s: AppState) -> some View {
@@ -264,11 +286,16 @@ struct NodesView: View {
         Small(canUseTor() ? "Tor is part of BHRAM. The node does not see your internet address, and your internet provider sees Tor but not BHRAM. Someone who watches both ends can match them by time. Each payment takes a way of its own. If Tor fails, nothing is sent any other way." : "This build cannot reach Tor.")
     }
     @ViewBuilder private func normal(_ s: AppState) -> some View {
-        Field("Address", $to, hint: "https://, or http:// for a computer in your home", keys: .URL)
-        if home.onion != nil { Problem("Without Tor the node and your internet provider see your internet address again."); Tick("Also send openly what was given to Tor and is not final yet", $openly) }
+        if way == .proxy { Field("Proxy address", $proxy, hint: "A SOCKS5 proxy, such as 127.0.0.1:1080 of another app on this phone. If it stops, BHRAM stops too and never connects around it.", keys: .URL) }
+        Field("Address of the node", $to, hint: "https://, or http:// for a computer in your home", keys: .URL)
+        if home.onion != nil { if way == .normal { Problem("Without Tor the node and your internet provider see your internet address again.") }; Tick("Also send openly what was given to Tor and is not final yet", $openly) }
         Problem(problem ?? s.trouble)
-        Press(busy ? "One moment" : "Use this node", .primary) { busy = true; model.useNode(Home.torDir, to, openly: openly) { r in busy = false; switch r { case .success(let a): to = a; problem = nil; UserDefaults.standard.set(a, forKey: "node"); home.onion = nil; case .failure(let e): problem = words(e) } } }.disabled(busy)
-        Small("The node learns your address and your internet address, and when you pay. Best is a node of your own.")
+        Press(busy ? "One moment" : "Use this node", .primary) { busy = true; model.useNode(Home.torDir, to, openly: openly, proxy: way == .proxy ? proxy : nil) { r in busy = false; switch r { case .success(let (a, p)): to = a; proxy = p ?? proxy; problem = nil; UserDefaults.standard.set(a, forKey: "node"); Home.proxy = p; home.onion = nil; case .failure(let e): problem = words(e) } } }.disabled(busy)
+        Small(way == .proxy ? "The node learns your address and when you pay. What it learns of your internet address, and what your internet provider sees, depends on the proxy." : "The node learns your address and your internet address, and when you pay. Best is a node of your own.")
+    }
+    @ViewBuilder private var own: some View {
+        Term("A node of your own", "It runs in BHRAM on a computer. A phone runs none: the system stops programs in the background, and the whole chain does not belong on a phone. Which computers it talks to is set there too.")
+        if let i = home.invitation { Section_("Invite someone"); Small("With this invitation their BHRAM joins this network and finds the computer that yours came from. It says nothing about your wallet."); Press("Copy invitation") { UIPasteboard.general.string = i } }
     }
 }
 /// The emergency lock: from its time on only backup keys count.

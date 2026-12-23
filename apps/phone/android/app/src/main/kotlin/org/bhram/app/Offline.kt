@@ -55,7 +55,7 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
                 if (ask == "deposit") sum("Review", null) { Over.Confirm(WalletAction.OfflineDeposit(it), "Put down") } else Buttons { Plain("Put down a deposit") { ask = "deposit"; problem = null } } }
             !a.deviceRegistered -> { Soft("Your deposit is in place. Allow this phone to make notes from it. If its security chip can prove itself, larger notes and a longer life are possible.")
                 Problem(problem); Buttons { Plain(if (busy) "One moment" else "Allow this phone", !busy) { busy = true; problem = null
-                    app.model.registerPhone(if (app.vault.phoneIsLocked()) ChipKey.Companion::make else null, app.onMain { r -> busy = false; r.onFailure { problem = words(it) } }) } } }
+                    app.model.registerPhone(if (app.vault.phoneIsLocked()) ({ ChipKey.make(app.vault, it) }) else null, app.onMain { r -> busy = false; r.onFailure { problem = words(it) } }) } } }
             else -> {
                 val early = a.canMakeFromMs > now()
                 Fact("Deposit not in use", money(a.free)); Fact("Largest note", money(a.noteLimit)); Fact("A note lives for", span(a.noteLifeMs)); Fact("Security chip", if (a.chip) "proven to the network" else "not used")

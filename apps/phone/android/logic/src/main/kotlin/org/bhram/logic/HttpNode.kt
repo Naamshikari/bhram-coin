@@ -7,17 +7,22 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 
 /** The chosen node. Anything but a complete answer is "no answer". */
 class HttpNode : NodeLink {
     /** Cleaned by `nodeAddress` of the core. */
     @Volatile var address: String? = null
+    /** A SOCKS5 proxy, cleaned by `proxyAddress`. If it stops, so does this:
+     * nothing goes around it, also not the question where the node is. */
+    @Volatile var proxy: String? = null
 
     private fun ask(path: String, json: String?): NodeReply {
         val base = address ?: throw DeviceException.Failed("no node chosen")
         try {
-            val c = URI(base + path).toURL().openConnection() as HttpURLConnection
+            val c = URI(base + path).toURL().openConnection(proxy?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress(it.substringBeforeLast(':'), it.substringAfterLast(':').toInt())) } ?: Proxy.NO_PROXY) as HttpURLConnection
             try {
                 c.connectTimeout = 8_000; c.readTimeout = 20_000; c.instanceFollowRedirects = false; c.useCaches = false
                 if (json != null) {

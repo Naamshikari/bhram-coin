@@ -14,15 +14,15 @@ struct SettingsView: View {
                 Row(title: "Backup", under: safe ? "24 words, split backup, encrypted copy" : "Your 24 words are not checked yet", bad: !safe) { nav.open(.backup) }
                 Row(title: "Recovery", under: "Take a wallet over with its backup key if its main key is lost or stolen", figure: taken > 0 ? "\(taken)" : "") { nav.open(.recovery) }
             }
-            Choice("Lock automatically", [(1, "After 1 minute"), (5, "After 5 minutes"), (15, "After 15 minutes")], $after)
+            Choice("Lock automatically", [(1, "After 1 minute"), (5, "After 5 minutes"), (15, "After 15 minutes"), (60, "After 1 hour")], $after)
             Tick("Tell me while the app is closed", Binding(get: { telling }, set: { home.notices.turn($0) { telling = $0; if $0 { model.refreshSoon() } } }))
             Small("Payments to you, coins leaving a vault, somebody taking the wallet over, and the last moment to settle offline cash. There is no server behind it: iOS itself decides when the app may ask your node, often a few times a day, and never after you swiped the app away. Only the dates come on time in any case. Private payments cannot be noticed while the wallet is locked. Your address is kept readable on this phone for it, no key.")
             if home.onion != nil { Small("Through Tor only the dates work: connecting takes longer than iOS gives an app in the background.") }
             VStack(alignment: .leading, spacing: 0) {
                 Section_("This phone"); Fact("Passcode of the phone", Vault.phoneIsLocked ? "set" : "not set"); Fact("Security chip", model.chip != nil ? "signs offline cash" : "not used yet")
-                Section_("Network")
-                Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(what: .act(.faucet(amount: 100_000_000)), verb: "Take them"))) }
+                Small("The size of the text follows the settings of this phone.")
                 Section_("About"); Row(title: "BHRAM \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", under: "What protects your coins, and what does not") { nav.open(.about) }
+                Small("BHRAM does not look for updates by itself. Get new versions from where you got this one."); Small("Network: \(model.wallet.networkNumber())")
             }
             Buttons { Press("Lock now") { model.lock() } }
         }.onAppear { after = home.lockAfter; telling = home.notices.on }.onChange(of: after) { _, m in home.lockAfter = m }
@@ -39,7 +39,7 @@ struct Backup: FileDocument {
 struct BackupView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Step { case menu, words, check, parts }
-    @State private var at = Step.menu; @State private var code = ""; @State private var phrase = ""; @State private var filePassword = ""; @State private var parts: [String] = []; @State private var problem: String?; @State private var news: String?
+    @State private var at = Step.menu; @State private var code = ""; @State private var phrase = ""; @State private var filePassword = ""; @State private var parts: [String] = []; @State private var kind = 3; @State private var problem: String?; @State private var news: String?
     @State private var file: Backup?; @State private var saving = false
     private func with<T>(_ work: @escaping (PhoneWallet) throws -> T, _ next: @escaping (T) -> Void) { problem = nil; model.run(work) { r in switch r { case .success(let v): code = ""; next(v); case .failure(let e): problem = words(e) } } }
     var body: some View {
@@ -49,13 +49,14 @@ struct BackupView: View {
                 Title("Backup"); Soft("The 24 words restore your coins on any phone or computer. Offline cash is not in any backup: it lives on this phone alone.")
                 Field("Your code", $code, secret: true); Problem(problem); let c = code
                 Section_("On paper"); Press("Show my 24 words", .primary) { with({ try $0.reveal(passcode: c) }) { phrase = $0; at = .words } }
-                Section_("Split in three"); Soft("Any two of three parts restore the wallet; one alone says nothing. Give them to people or places that do not meet."); Press("Show the parts") { with({ try $0.revealShares(passcode: c, needed: 2, total: 3) }) { parts = $0; at = .parts } }
+                Section_("Split backup"); Soft("The words cut into parts, so no single place holds them all. Keep them in different places or with people who do not meet."); Choice("How many", [(3, "3 parts, any 2 bring it back"), (5, "5 parts, any 3 bring it back")], $kind)
+                Press("Make parts") { let total = UInt8(kind); with({ try $0.revealShares(passcode: c, needed: total / 2 + 1, total: total) }) { parts = $0; at = .parts } }
                 Section_("A file"); Soft("Holds the words and your notes and payment list, locked by a password of its own."); Field("Password for the file", $filePassword, secret: true); let p = filePassword
                 Press("Save the file") { news = nil; with({ try $0.exportBackup(passcode: c, backupPassword: p) }) { filePassword = ""; file = Backup($0); saving = true } }
                 if let news { Plain(news) }
             case .words: WordList(phrase: phrase); Buttons { Press("Check my paper", .primary) { at = .check }; Press("Done", .quiet) { phrase = ""; nav.back() } }
             case .check: CheckWords(phrase: phrase, back: { at = .words }) { phrase = ""; model.refreshSoon(); nav.done("Checked. Keep the paper safe.") }
-            case .parts: Title("Three parts"); ForEach(Array(parts.enumerated()), id: \.offset) { i, p in Section_("Part \(i + 1)"); Plain(p) }; Buttons { Press("Done", .primary) { parts = []; nav.back() } }
+            case .parts: Title("Your parts"); Soft(parts.count == 3 ? "Write each part on its own paper. Any 2 of them bring the wallet back; one alone reveals nothing." : "Write each part on its own paper. Any 3 of them bring the wallet back; 2 together reveal nothing."); ForEach(Array(parts.enumerated()), id: \.offset) { i, p in Section_("Part \(i + 1)"); Plain(p) }; Buttons { Press("Done", .primary) { parts = []; nav.back() } }
             }
         }.fileExporter(isPresented: $saving, document: file, contentType: .data, defaultFilename: "bhram-backup.bhram") { r in if case .success = r { news = "Saved. The file is as safe as its password." } else { problem = "The file could not be saved." }; file = nil }
     }

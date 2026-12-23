@@ -34,6 +34,15 @@ func words(_ e: Error) -> String {
     }
 }
 
+/// Where a phone keeps wallets that are not in use.
+protocol Shelf: AnyObject {
+    /// Puts the present wallet away. Nil: there was none.
+    func setAside() throws -> String?
+    /// Undoes that after a failure. Also changes the present wallet, if any,
+    /// for this one.
+    func bringBack(_ name: String) throws
+}
+
 /// Everything the screens need. All wallet calls run one after another on one
 /// queue. What the lines say, and every rule, comes from the Rust core.
 final class AppModel: ObservableObject, @unchecked Sendable {
@@ -42,6 +51,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     private let node: HttpNode
     private let hasWallet: () -> Bool
     private let onLock: () -> Void
+    private let shelf: Shelf?
+    /// Called with the address of the open wallet, on the wallet's queue.
+    var label: ((String) -> Void)?
     private let line = DispatchQueue(label: "wallet", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     /// Belongs to `line`.
@@ -55,15 +67,18 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     /// While two phones hand over a note, nothing else may hold the wallet up.
     var quiet = false
     var chip: SecurityChip?
+    /// Each wallet of this phone has its own: asked for when one is opened.
+    var findChip: (() -> SecurityChip?)?
 
-    init(store: DeviceStore, node: HttpNode, genesis: String, idle: TimeInterval = 300, hasWallet: @escaping () -> Bool, onLock: @escaping () -> Void = {}) throws {
+    init(store: DeviceStore, node: HttpNode, genesis: String, idle: TimeInterval = 300, hasWallet: @escaping () -> Bool, shelf: Shelf? = nil, onLock: @escaping () -> Void = {}) throws {
         wallet = try PhoneWallet(store: store, node: node, genesis: genesis)
-        self.node = node; self.hasWallet = hasWallet; self.idle = idle; self.onLock = onLock
+        self.node = node; self.hasWallet = hasWallet; self.idle = idle; self.shelf = shelf; self.onLock = onLock
     }
-    /// `tor`: its folder and the node's onion address.
-    func start(_ saved: String?, _ tor: (String, String)? = nil) {
+    /// `torDir`: Tor's folder. `onion`: the node's address there, while Tor is
+    /// chosen. Without it nothing that was given to Tor leaves openly.
+    func start(_ saved: String?, torDir: String? = nil, onion: String? = nil) {
         node.address = saved
-        line.async { if let tor { do { try self.wallet.useTor(dir: tor.0, onion: tor.1) } catch { self.state.trouble = words(error) } }; self.state.node = saved; self.state.gate = self.hasWallet() ? .locked : .empty }
+        line.async { if let torDir { do { if let onion { try self.wallet.useTor(dir: torDir, onion: onion) } else { try self.wallet.useDirect(dir: torDir, sendOpenly: false) } } catch { self.state.trouble = words(error) } }; self.state.node = saved; self.state.gate = self.hasWallet() ? .locked : .empty }
         let t = DispatchSource.makeTimerSource(queue: line); t.schedule(deadline: .now() + 4, repeating: 4)
         t.setEventHandler { [weak self] in
             guard let self, self.state.gate == .open, !self.quiet else { return }
@@ -78,13 +93,22 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         line.async { let r = Result { try work(self.wallet) }; DispatchQueue.main.async { done(r) } }
     }
     func create(_ code: String, _ done: @escaping (Result<String, Error>) -> Void) { run({ w in _ = try w.create(passcode: code); let p = try w.reveal(passcode: code); try self.opened(); return p }, done) }
-    func restore(_ code: String, _ phrase: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ _ = try $0.restore(passcode: code, words: phrase); try self.opened() }, done) }
-    func restoreShares(_ code: String, _ parts: [String], _ done: @escaping (Result<Void, Error>) -> Void) { run({ _ = try $0.restoreShares(passcode: code, shares: parts); try self.opened() }, done) }
-    func importFile(_ file: Data, _ password: String, _ code: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ _ = try $0.importBackup(file: file, backupPassword: password, newPasscode: code); try self.opened() }, done) }
+    func restore(_ code: String, _ phrase: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ w in try self.instead { _ = try w.restore(passcode: code, words: phrase) } }, done) }
+    func restoreShares(_ code: String, _ parts: [String], _ done: @escaping (Result<Void, Error>) -> Void) { run({ w in try self.instead { _ = try w.restoreShares(passcode: code, shares: parts) } }, done) }
+    func importFile(_ file: Data, _ password: String, _ code: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ w in try self.instead { _ = try w.importBackup(file: file, backupPassword: password, newPasscode: code) } }, done) }
     func unlock(_ code: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ _ = try $0.unlock(passcode: code); try self.opened() }, done) }
+    /// A wallet in the place of the locked one, which stays on this phone.
+    private func instead(_ make: () throws -> Void) throws {
+        let old = try hasWallet() ? shelf?.setAside() : nil
+        do { try make() } catch { if let old { try? shelf?.bringBack(old) }; throw error }
+        try opened()
+    }
+    /// Another wallet of this phone; it is locked then.
+    func use(_ name: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ _ in try self.shelf?.bringBack(name); self.lockNow() }, done) }
     private func opened() throws {
         touch()
         // Without this a phone that never paid offline could not accept.
+        if let findChip { chip = findChip() }
         _ = try wallet.offline(); try wallet.useChip(chip: chip)
         accountAt = .distantPast; networkAt = .distantPast; islandsAt = .distantPast
         state.gate = .open; state.height = nil; state.trouble = nil; try read()
@@ -93,9 +117,10 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     func lock() { line.async { self.lockNow() } }
     private func lockNow() { try? wallet.lock(); onLock(); state = AppState(gate: hasWallet() ? .locked : .empty, node: state.node) }
 
-    /// The open way. What was given to Tor is not sent there unless `openly`.
-    func useNode(_ torDir: String, _ text: String, openly: Bool, _ done: @escaping (Result<String, Error>) -> Void) {
-        run({ w in let a = try nodeAddress(text: text); try w.useDirect(dir: torDir, sendOpenly: openly); self.node.address = a; self.state.node = a; self.anew(); return a }, done)
+    /// The open way, or a SOCKS5 proxy. What was given to Tor is not sent there
+    /// unless `openly`.
+    func useNode(_ torDir: String, _ text: String, openly: Bool, proxy: String?, _ done: @escaping (Result<(String, String?), Error>) -> Void) {
+        run({ w -> (String, String?) in let a = try nodeAddress(text: text), p = try proxy.map { try proxyAddress(text: $0) }; try w.useDirect(dir: torDir, sendOpenly: openly); self.node.proxy = p; self.node.address = a; self.state.node = a; self.anew(); return (a, p) }, done)
     }
     func useTor(_ dir: String, _ onion: String, _ done: @escaping (Result<Void, Error>) -> Void) { run({ w in try w.useTor(dir: dir, onion: onion); self.anew() }, done) }
     private func anew() { state.height = nil; state.network = nil; networkAt = .distantPast; refresh() }
@@ -146,6 +171,6 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         if trouble == nil { after?(wallet) }
         do { try read(); state.trouble = trouble } catch { state.trouble = words(error) }
     }
-    private func read() throws { let v = try wallet.overview(), o = try wallet.offline(), i = try wallet.islandSide(); state.view = v; state.offline = o; state.island = i }
+    private func read() throws { let v = try wallet.overview(), o = try wallet.offline(), i = try wallet.islandSide(); state.view = v; state.offline = o; state.island = i; label?(v.info.address) }
     func close() { timer?.cancel() }
 }

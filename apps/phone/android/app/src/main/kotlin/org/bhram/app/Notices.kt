@@ -53,10 +53,10 @@ class Notices(private val app: App) {
 
     /** One look, away from the main thread. */
     fun look() {
-        val node = app.nodeAddress ?: return
+        val node = app.nodeAddress ?: return; val network = app.genesis ?: return
         if (!on || app.onion != null || !list.exists()) return
         try {
-            val r = watchLook(HttpNode().apply { address = node }, BuildConfig.GENESIS, list.readText(), dates)
+            val r = watchLook(HttpNode().apply { address = node; proxy = app.proxy }, network, list.readText(), dates)
             r.notices.forEach(::show); write(r.list)
         } catch (_: PhoneException) { } catch (_: java.io.IOException) { }
     }

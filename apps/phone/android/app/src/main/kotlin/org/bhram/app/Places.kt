@@ -166,7 +166,7 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
         Buttons { Quiet("Sign with this key") { nav.open(Over.SignJoint()) } }
         Section("How it protects you")
         Term("Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once.")
-        Term("The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving, but this app has to be open for that.")
+        Term("The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving, and while the app is closed only if you allow it under Settings, and then often late.")
         Term("Main wallet lost", "The recovery wallet fetches everything. That takes 7 days, so that you can say no if it was not you.")
         Term("One key stolen", "Say no. After that only both keys together move the coins, so the thief gets nothing. If you have both, move them to a new vault.")
         Term("What it cannot do", "If both keys are stolen, or both are lost, nothing helps. Nor if one is lost and the other stolen.")
@@ -201,20 +201,42 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
         for (p in own) { val ready = p.readyMs?.let { it <= now() } == true
             when (p.kind) {
                 "stake" -> Line("Staked", "Touch to unstake", money(p.amount), sign = { Emblem("earn") }) { nav.open(Over.Confirm(WalletAction.Unstake(p.id), "Unstake")) }
-                "bond" -> Line("Validator bond", "Managed on the computer that validates", money(p.amount), sign = { Emblem("validator") })
+                "bond" -> Line("Validator bond", "Touch to see what it does", money(p.amount), sign = { Emblem("validator") }) { nav.open(Over.Validator) }
                 else -> Line("Coming back", if (ready) "Ready. Touch to take it" else p.readyMs?.let { "Ready ${date(it)}" } ?: "Waiting", money(p.amount), sign = { Emblem("earn") }, onClick = if (ready) ({ nav.open(Over.Confirm(WalletAction.Withdraw(p.id), "Return")) }) else null)
             } }
         Section("The present round"); Fact("Ends", n?.roundEndsMs?.let(::date) ?: "unknown"); Fact("Staked by everyone", n?.staked?.let(::money) ?: "unknown")
-        Section("Run a validator"); Soft("Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk. Set it up in BHRAM on that computer.")
+        Section("Run a validator"); Soft("Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk.")
+        Buttons { Plain("Learn more") { nav.open(Over.Validator) }; Quiet("Back", onClick = nav.back) }
+    }
+}
+
+/** Why a phone is none, what it means, and the one thing a phone can do. */
+@Composable fun ValidatorPage(activity: MainActivity, nav: Nav) {
+    val v = activity.app.state.view ?: return; val bond = v.positions.filter { it.of == null && it.kind == "bond" }.fold(0uL) { a, p -> a + p.amount }
+    Page {
+        Head("Run a validator", "validator", "Validators take turns proposing blocks and approve every payment together.")
+        Notice("A phone cannot be one. It sleeps, changes networks and keeps no copy of the chain, and a validator that is off helps to stop everybody's payments. Set it up in BHRAM on a computer, under Staking, with the same 24 words.")
+        if (bond > 0uL) {
+            Text("You have a bond of ${money(bond)} BHRAM. The computer that holds its voting key votes for it; this phone never does.")
+            Buttons { Plain("Stop validating") { nav.open(Over.Confirm(WalletAction.Unbond(bond), "Stop")) } }
+            Small("This works from here too, for example if that computer is lost.")
+        }
+        Term("The bond", "You lock coins as a promise to follow the rules. You cannot spend them while you validate, and they come back only after a waiting time.")
+        Term("The risk", "If your validator approves two different versions of the same block, the network destroys the bond. This happens by accident when the same wallet runs on two computers. The rest of your balance is never touched.")
+        Term("Being online", "The computer must stay on, awake and connected. While it is off you earn nothing, and if a third of all validators are off, nobody's payments are approved.")
+        Term("The reward", "Validators share 80% of each round's new coins and 40% of fees, by how many approvals they signed.")
+        Term("Emergency lock", "If signatures can be forged, validators can lock the network, so that only backup keys move money. They vote for it on their computers. This phone warns you as soon as your node hears of it.")
         Buttons { Quiet("Back", onClick = nav.back) }
     }
 }
 
 // ---- nodes ----
 
+private enum class Path { Normal, Tor, Proxy }
+
 @Composable fun Nodes(activity: MainActivity, nav: Nav) {
     val app = activity.app; val s = app.state; val n = s.network
-    var tor by remember { mutableStateOf(app.onion != null) }; var onion by remember { mutableStateOf(app.onion ?: "") }; var openly by remember { mutableStateOf(false) }
+    var way by remember { mutableStateOf(if (app.onion != null) Path.Tor else if (app.proxy != null) Path.Proxy else Path.Normal) }; var proxy by remember { mutableStateOf(app.proxy ?: "") }; var onion by remember { mutableStateOf(app.onion ?: "") }; var openly by remember { mutableStateOf(false) }
     val number = remember { app.model.wallet.networkNumber() }; val official = remember { app.model.wallet.networkIsOfficial() }
     var to by remember { mutableStateOf(s.node ?: "") }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     Page {
@@ -222,20 +244,23 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
         if (n != null) Text(n.message ?: "Your node does not answer.")
         Fact("Newest checked block", s.height?.let { "$it" } ?: "none yet"); if (n != null && n.peers > 0u) Fact("Computers it is connected to", "${n.peers}")
         Section("Connection")
-        Choice("How this phone reaches the node", listOf(false to "Normal", true to "Tor"), tor) { tor = it; problem = null }
-        if (tor) {
+        Choice("How this phone reaches the node", listOf(Path.Normal to "Normal", Path.Tor to "Tor", Path.Proxy to "Own proxy"), way) { way = it; problem = null }
+        if (way == Path.Tor) {
             Field("Onion address of the node", onion, { onion = it }, "56 letters and digits and .onion. A node shows its own under Nodes, once it lets others in by Tor.", lines = 2)
             when (val r = s.route) { is RouteState.Connecting -> Text("Connecting to Tor: ${r.percent}%"); is RouteState.Failed -> Problem(r.why); is RouteState.Ready -> Text("Connected through Tor."); is RouteState.Direct -> {} }
             Problem(problem ?: s.trouble.takeIf { s.route is RouteState.Ready })
             Buttons { Primary(if (busy) "One moment" else "Use Tor", !busy && canUseTor()) { busy = true; app.model.useTor(app.torDir, onion, app.onMain { r -> busy = false; r.fold({ app.keepOnion(onion.trim()); problem = null }, { problem = words(it) }) }) } }
             Small(if (canUseTor()) "Tor is part of BHRAM. The node does not see your internet address, and your internet provider sees Tor but not BHRAM. Someone who watches both ends can match them by time. Each payment takes a way of its own. If Tor fails, nothing is sent any other way." else "This build cannot reach Tor.")
         } else {
-            Field("Address", to, { to = it }, "https://, or http:// for a computer in your home", keyboard = androidx.compose.ui.text.input.KeyboardType.Uri)
-            if (app.onion != null) { Problem("Without Tor the node and your internet provider see your internet address again."); Tick("Also send openly what was given to Tor and is not final yet", openly) { openly = it } }
+            if (way == Path.Proxy) Field("Proxy address", proxy, { proxy = it }, "A SOCKS5 proxy, such as 127.0.0.1:1080 of another app on this phone. If it stops, BHRAM stops too and never connects around it.", keyboard = androidx.compose.ui.text.input.KeyboardType.Uri)
+            Field("Address of the node", to, { to = it }, "https://, or http:// for a computer in your home", keyboard = androidx.compose.ui.text.input.KeyboardType.Uri)
+            if (app.onion != null) { if (way == Path.Normal) Problem("Without Tor the node and your internet provider see your internet address again."); Tick("Also send openly what was given to Tor and is not final yet", openly) { openly = it } }
             Problem(problem ?: s.trouble)
-            Buttons { Primary(if (busy) "One moment" else "Use this node", !busy) { busy = true; app.model.useNode(app.torDir, to, openly, app.onMain { r -> busy = false; r.fold({ to = it; app.keepNode(it); app.keepOnion(null); problem = null }, { problem = words(it) }) }) } }
-            Small("The node learns your address and your internet address, and when you pay. Best is a node of your own.")
+            Buttons { Primary(if (busy) "One moment" else "Use this node", !busy) { busy = true; app.model.useNode(app.torDir, to, openly, if (way == Path.Proxy) proxy else null, app.onMain { r -> busy = false; r.fold({ (node, through) -> to = node; proxy = through ?: proxy; app.keepNode(node); app.keepProxy(through); app.keepOnion(null); problem = null }, { problem = words(it) }) }) } }
+            Small(if (way == Path.Proxy) "The node learns your address and when you pay. What it learns of your internet address, and what your internet provider sees, depends on the proxy." else "The node learns your address and your internet address, and when you pay. Best is a node of your own.")
         }
+        Term("A node of your own", "It runs in BHRAM on a computer. A phone runs none: the system stops programs in the background, and the whole chain does not belong on a phone. Which computers it talks to is set there too.")
+        app.invitation?.let { i -> Section("Invite someone"); Small("With this invitation their BHRAM joins this network and finds the computer that yours came from. It says nothing about your wallet."); Buttons { Plain("Copy invitation") { copy(activity, i) } } }
         Section("The whole network")
         Text(when (official) { true -> "This is the official BHRAM network."; false -> "This is NOT the official BHRAM network."; null -> "There is no official network yet. Compare the number with a source you trust." })
         Small("Number of this network"); Text(number); Small("It is made from the network's first block. A name says nothing: anybody can start a network and call it BHRAM.")

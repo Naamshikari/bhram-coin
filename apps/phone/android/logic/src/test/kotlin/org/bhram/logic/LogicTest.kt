@@ -53,7 +53,36 @@ class FixedRanger(private val cm: Int) : Ranger {
     }
 }
 
+/** Answers one request as a SOCKS5 proxy and as the node behind it. */
+class OneProxy {
+    private val door = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+    val port get() = door.localPort
+    @Volatile var asked = ""
+    private val work = Thread { door.accept().use { s ->
+        val i = java.io.DataInputStream(s.getInputStream()); val o = s.getOutputStream()
+        i.readByte(); i.skipBytes(i.readUnsignedByte()); o.write(byteArrayOf(5, 0))
+        i.skipBytes(3)
+        // Kind 3: the name itself, so nobody here was asked where it is.
+        asked = if (i.readByte().toInt() == 3) String(ByteArray(i.readUnsignedByte()).also(i::readFully)) + ":" + i.readUnsignedShort() else "an address"
+        o.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        val r = i.bufferedReader(); while (r.readLine().orEmpty().isNotEmpty()) { }
+        o.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".toByteArray()); o.flush()
+    } }.apply { isDaemon = true; start() }
+    fun close() { door.close(); work.join(2_000) }
+}
+
 class LogicTest {
+    @Test fun `a proxy is asked by name and nothing goes around it`() {
+        val p = OneProxy(); val n = HttpNode().apply { address = "http://node.invalid:8645"; proxy = "127.0.0.1:${p.port}" }
+        assertEquals("hi", String(n.get("/v1/status").body)); assertEquals("node.invalid:8645", p.asked)
+        p.close()
+        // The node can be reached openly now, the proxy cannot.
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { open ->
+            n.address = "http://127.0.0.1:${open.localPort}"; open.soTimeout = 500
+            assertThrows(DeviceException::class.java) { n.get("/v1/status") }
+            assertThrows(java.net.SocketTimeoutException::class.java) { open.accept() }
+        }
+    }
     @Test fun `errors are words for a person`() {
         assertEquals("No node chosen", words(assertThrows(DeviceException::class.java) { HttpNode().get("/v1/status") }))
         assertTrue(words(IllegalStateException("x.y.Z")).startsWith("Something went wrong"))

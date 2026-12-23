@@ -38,4 +38,4 @@ JDK 17, Android SDK 36, the NDK (`ANDROID_NDK_HOME`), Rust, Python 3.
 2. `cd apps/phone/android && ./build-core.sh && ./gradlew :app:assembleDebug`
 
 ## Before a release
-Put the genesis hash and at least one node into `network.json`. Without it the Android release stops, and the iPhone is built as a test version.
+Once there is an official network: its genesis hash and at least one node go into `network.json`. While the hash is empty, the app asks for an invitation at its first start, as the desktop does.

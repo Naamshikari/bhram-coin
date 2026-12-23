@@ -12,7 +12,7 @@ import org.bhram.logic.words
         Line("Code", "Opens the wallet on this phone") { nav.open(Over.Code) }
         Line("Backup", if (v.info.backedUp) "24 words, split backup, encrypted copy" else "Your 24 words are not checked yet", bad = !v.info.backedUp) { nav.open(Over.Backup) }
         Line("Recovery", "Take a wallet over with its backup key if its main key is lost or stolen", v.recoveries.size.takeIf { it > 0 }?.toString() ?: "") { nav.open(Over.Recovery) }
-        Choice("Lock automatically", listOf(1 to "After 1 minute", 5 to "After 5 minutes", 15 to "After 15 minutes"), after) { after = it; app.keepLockAfter(it) }
+        Choice("Lock automatically", listOf(1 to "After 1 minute", 5 to "After 5 minutes", 15 to "After 15 minutes", 60 to "After 1 hour"), after) { after = it; app.keepLockAfter(it) }
         Section("This phone")
         Fact("Wallet file", if (app.vault.asksForOwner) "opens only for you" else "not bound to a screen lock"); Fact("Security chip", if (app.model.chip != null) "signs offline cash" else "not used yet")
         Tick("Tell me while the app is closed", telling) { want ->
@@ -21,9 +21,10 @@ import org.bhram.logic.words
         }
         Small("Payments to you, coins leaving a vault, somebody taking the wallet over, and the last moment to settle offline cash. There is no server behind it: Android lets the app ask your node about every half hour, less often when the phone sleeps, and never after a forced stop. Private payments cannot be noticed while the wallet is locked. Your address is kept readable on this phone for it, no key.")
         if (app.onion != null) Small("Through Tor only the dates work: connecting takes longer than Android gives an app in the background.")
-        Section("Network")
-        Line("Coins from the network", "A small amount for everyone, limited per wallet") { nav.open(Over.Confirm(WalletAction.Faucet(100_000_000uL), "Take them")) }
+        Small("The size of the text follows the settings of this phone.")
         Section("About"); Line("BHRAM ${BuildConfig.VERSION_NAME}", "What protects your coins, and what does not") { nav.open(Over.About) }
+        Small("BHRAM does not look for updates by itself. Get new versions from where you got this one.")
+        Small("Network: ${app.model.wallet.networkNumber()}")
         Buttons { Plain("Lock now") { app.model.lock() }; Quiet("Back", onClick = nav.back) }
     }
 }
@@ -31,7 +32,7 @@ import org.bhram.logic.words
 private enum class Step { Menu, Words, Check, Parts }
 @Composable fun Backup(activity: MainActivity, nav: Nav) {
     val app = activity.app
-    var at by remember { mutableStateOf(Step.Menu) }; var code by remember { mutableStateOf("") }; var phrase by remember { mutableStateOf("") }; var parts by remember { mutableStateOf(emptyList<String>()) }
+    var at by remember { mutableStateOf(Step.Menu) }; var code by remember { mutableStateOf("") }; var phrase by remember { mutableStateOf("") }; var parts by remember { mutableStateOf(emptyList<String>()) }; var kind by remember { mutableStateOf(3) }
     var filePassword by remember { mutableStateOf("") }; var problem by remember { mutableStateOf<String?>(null) }; var news by remember { mutableStateOf<String?>(null) }
     val save = rememberSaveFile { ok -> news = if (ok) "Saved. The file is as safe as its password." else null; if (!ok) problem = "The file could not be saved." }
     fun <T> with(work: (PhoneWallet) -> T, next: (T) -> Unit) { problem = null; app.model.run(work, app.onMain { r -> r.fold({ code = ""; next(it) }, { problem = words(it) }) }) }
@@ -41,14 +42,15 @@ private enum class Step { Menu, Words, Check, Parts }
                 Title("Backup"); Soft("The 24 words restore your coins on any phone or computer. Offline cash is not in any backup: it lives on this phone alone.")
                 Field("Your code", code, { code = it }, secret = true); Problem(problem)
                 Section("On paper"); Buttons { Primary("Show my 24 words") { with({ it.reveal(code) }) { phrase = it; at = Step.Words } } }
-                Section("Split in three"); Soft("Any two of three parts restore the wallet; one alone says nothing. Give them to people or places that do not meet."); Buttons { Plain("Show the parts") { with({ it.revealShares(code, 2u.toUByte(), 3u.toUByte()) }) { parts = it; at = Step.Parts } } }
+                Section("Split backup"); Soft("The words cut into parts, so no single place holds them all. Keep them in different places or with people who do not meet."); Choice("How many", listOf(3 to "3 parts, any 2 bring it back", 5 to "5 parts, any 3 bring it back"), kind) { kind = it }
+                Buttons { Plain("Make parts") { val total = kind; with({ it.revealShares(code, (total / 2 + 1).toUByte(), total.toUByte()) }) { parts = it; at = Step.Parts } } }
                 Section("A file"); Soft("Holds the words and your notes and payment list, locked by a password of its own."); Field("Password for the file", filePassword, { filePassword = it }, secret = true)
                 Buttons { Plain("Save the file") { news = null; with({ it.exportBackup(code, filePassword) }) { filePassword = ""; save(it) } } }; news?.let { Text(it) }
                 Buttons { Quiet("Back", onClick = nav.back) }
             }
             Step.Words -> { WordList(phrase); Buttons { Primary("Check my paper") { at = Step.Check }; Quiet("Done") { phrase = ""; nav.back() } } }
             Step.Check -> CheckWords(activity, phrase, { at = Step.Words }) { phrase = ""; app.model.refreshSoon(); nav.done("Checked. Keep the paper safe.") }
-            Step.Parts -> { Title("Three parts"); parts.forEachIndexed { i, p -> Section("Part ${i + 1}"); Text(p) }; Buttons { Primary("Done") { parts = emptyList(); nav.back() } } }
+            Step.Parts -> { Title("Your parts"); Soft(if (parts.size == 3) "Write each part on its own paper. Any 2 of them bring the wallet back; one alone reveals nothing." else "Write each part on its own paper. Any 3 of them bring the wallet back; 2 together reveal nothing."); parts.forEachIndexed { i, p -> Section("Part ${i + 1}"); Text(p) }; Buttons { Primary("Done") { parts = emptyList(); nav.back() } } }
         }
     }
 }

@@ -23,7 +23,7 @@ fun lineUnder(l: PaymentLine): String = when (l.state) {
 @Composable private fun Sign(l: PaymentLine) { val w = l.with
     if (w != null && !l.`private` && w.startsWith("bhr1")) SmallSeal(w, l.state == PaymentState.REFUSED)
     else Emblem(when { l.`private` -> "private"; l.title.contains("take", true) -> "earn"; l.title.contains("ontract") || l.title.startsWith("Asset") -> "programs"; l.title.contains("ffline") || l.title.contains("eposit") -> "offline"; l.title.contains("imit") -> "budgets"; l.title.contains("ecover") -> "recovery"; else -> "home" }, size = 34.dp, modifier = Modifier.padding(4.dp)) }
-@Composable private fun Payments(all: List<PaymentLine>, nav: Nav) { for (l in all) Line(l.title, lineUnder(l), grouped(l.amount), l.state == PaymentState.REFUSED, { Sign(l) }) { nav.open(Over.Entry(l.id)) } }
+@Composable private fun Payments(all: List<PaymentLine>, nav: Nav) { for (l in all) Line(l.title, lineUnder(l), grouped(l.amount), l.state == PaymentState.REFUSED, { Sign(l) }) { nav.open(Over.Entry(l.id, l)) } }
 
 @Composable fun MoneyTab(activity: MainActivity, nav: Nav) {
     val app = activity.app; val s = app.state; val v = s.view ?: return
@@ -34,20 +34,36 @@ fun lineUnder(l: PaymentLine): String = when (l.state) {
         if (v.balance.pending > 0uL) Small("${money(v.balance.pending)} more is in payments that are not final yet")
         val rest = listOfNotNull(v.balance.`private`.takeIf { it > 0uL }?.let { "${money(it)} private" }, (v.balance.staked + v.balance.bonded + v.balance.unbonding).takeIf { it > 0uL }?.let { "${money(it)} staked" }, v.balance.locked.takeIf { it > 0uL }?.let { "${money(it)} in limits and locks" })
         if (rest.isNotEmpty()) Small("Besides that: ${rest.joinToString(", ")}")
-        Problem(s.trouble); v.info.restoreWait?.let { Notice(it.why) }
+        Problem(s.trouble); if (s.node == null && app.onion == null) Buttons { Primary("Choose a node") { nav.open(Over.Nodes) } }; v.info.restoreWait?.let { Notice(it.why) }
         if (!v.info.backedUp) Line("Your 24 words are not checked yet", "Without them a lost phone is lost money", onClick = { nav.open(Over.Backup) })
         Buttons { Primary("Send") { nav.open(Over.Send()) }; Plain("Receive") { nav.open(Over.Receive()) } }
         Section("Recent payments")
-        if (v.lines.isEmpty()) Soft("Nothing yet. Receive coins, or take some from the network under Settings.")
+        if (v.lines.isEmpty()) {
+            Soft("Nothing here yet. Share your address to be paid.")
+            // Only once the wallet is up to date, so that nobody asks in vain.
+            if (s.height != null && s.trouble == null) Buttons { Plain("Get first coins") { nav.open(Over.Confirm(WalletAction.Faucet(100_000_000uL), "Take them")) } }
+        }
         Payments(v.lines.take(6), nav)
         if (v.lines.size > 6) Quiet("See all") { nav.open(Over.Ledger) }
     }
 }
-@Composable fun Ledger(activity: MainActivity, nav: Nav) { val v = activity.app.state.view ?: return
-    Page { Head("Ledger", "history", "Every payment of this wallet, newest first."); if (v.lines.isEmpty()) Soft("Nothing yet."); Payments(v.lines, nav); Buttons { Quiet("Back", onClick = nav.back) } }
+@Composable fun Ledger(activity: MainActivity, nav: Nav) { val app = activity.app; val v = app.state.view ?: return
+    // Read again from the start when something new moves the list.
+    val newest = v.lines.firstOrNull { it.height != null }?.id
+    var older by remember(newest) { mutableStateOf(emptyList<PaymentLine>()) }; var problem by remember { mutableStateOf<String?>(null) }; val recent = v.lines.map { it.id }.toSet(); val booked = v.lines.count { it.height != null }
+    // The overview goes back this far; the rest is read when asked for.
+    var more by remember(newest) { mutableStateOf(booked >= 200) }
+    Page {
+        Head("Ledger", "history", "Every payment of this wallet, newest first."); if (v.lines.isEmpty()) Soft("Payments you send and receive are listed here.")
+        Payments(v.lines, nav); Payments(older.filter { it.id !in recent }, nav); Problem(problem)
+        Buttons {
+            if (more) Plain("Show older") { val skip = booked + older.count { it.id !in recent }; app.model.run({ it.olderLines(skip.toUInt()) }, app.onMain { r -> r.fold({ older = older + it; more = it.size == 50; problem = null }, { problem = words(it) }) }) }
+            Quiet("Back", onClick = nav.back)
+        }
+    }
 }
-@Composable fun Entry(activity: MainActivity, nav: Nav, id: String) {
-    val l = activity.app.state.view?.lines?.find { it.id == id } ?: return
+@Composable fun Entry(activity: MainActivity, nav: Nav, id: String, older: PaymentLine?) {
+    val app = activity.app; val l = app.state.view?.lines?.find { it.id == id } ?: older ?: return
     Page {
         Title(l.title); if (l.amount.isNotEmpty()) { Text("${grouped(l.amount)} BHRAM"); Gap() }
         Fact("State", word(l.state)); Fact(if (l.state == PaymentState.FINAL) "Final since" else "Made", date(l.timeMs))
@@ -165,11 +181,13 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
             Code(q, "Moving code of your private address")
             privateCheckNumber(address)?.let { Fact("Check number", it); Small("Tell it to the payer another way than the address, so nobody can swap the address unseen.") }
             Small("The picture moves because the address is long: it carries a key built to withstand quantum computers. The other person holds the camera still for a few seconds.")
-        } else { Code(remember(text) { makeQr(text) }, "Code of your address"); Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { Address(address) }; SealOf(address, 84.dp, Modifier.padding(start = 12.dp)) }; Amount(amount, { amount = it }, "Ask for an amount") }
+        } else { Code(remember(text) { makeQr(text) }, "Code of your address"); Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { Address(address) }; SealOf(address, 84.dp, Modifier.padding(start = 12.dp)) }; Amount(amount, { amount = it }, "Ask for an amount (optional)") }
         Buttons {
             Primary("Share") { activity.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)) }
-            Plain("Copy") { copy(activity, text) }; Quiet("Back", onClick = nav.back)
+            Plain("Copy address") { copy(activity, address) }; if (!hidden) Plain("Copy payment link") { copy(activity, text) }; Quiet("Back", onClick = nav.back)
         }
+        if (app.model.wallet.networkIsOfficial() == false) Problem("This copy is NOT on the official BHRAM network. Coins you receive here are worth nothing there.")
+        Small("On the network ${app.model.wallet.networkNumber()}")
         if (!hidden) Small("Payments to this address are public. For a payment nobody else can see, use your private address.")
     }
 }

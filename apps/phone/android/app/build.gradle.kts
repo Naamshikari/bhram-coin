@@ -23,7 +23,7 @@ android {
         versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
-        buildConfigField("String", "GENESIS", "\"${genesis.ifEmpty { "11".repeat(32) }}\"")
+        buildConfigField("String", "GENESIS", "\"$genesis\"")
         buildConfigField("String", "NODE", "\"${nodes.firstOrNull().orEmpty()}\"")
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -46,10 +46,8 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-// A release without a network to belong to must not exist.
-tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
-    doFirst { require(Regex("[0-9a-f]{64}").matches(genesis)) { "apps/phone/network.json has no genesis hash" } }
-}
+// Empty: the person joins a network with an invitation.
+require(genesis.isEmpty() || Regex("[0-9a-f]{64}").matches(genesis)) { "apps/phone/network.json: not a genesis hash" }
 
 dependencies {
     implementation(project(":logic"))

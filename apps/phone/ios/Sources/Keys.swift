@@ -13,8 +13,17 @@ private let lost = "This phone no longer has the key to the wallet's file. That 
 /// file key is locked by a key inside the Secure Enclave, which opens it only
 /// after Face ID, Touch ID or the phone's passcode. The code inside the wallet
 /// file is a second, separate lock.
-final class Vault: DeviceStore, @unchecked Sendable {
+///
+/// The present wallet lies in the folder `now`. Others of this phone lie beside
+/// it, each in one folder, so that they change places in one step. All share the
+/// file key.
+final class Vault: DeviceStore, Shelf, @unchecked Sendable {
     private let dir: URL
+    private var now: URL { dir.appendingPathComponent("now", isDirectory: true) }
+    /// The chip has destroyed the key to every file here, for good.
+    private var keyGone = false
+    private var labelled: String?
+    private static let aside = "aside-"
     private let tag: Data
     private let gate = NSLock()
     private var fileKey: SymmetricKey?
@@ -28,15 +37,54 @@ final class Vault: DeviceStore, @unchecked Sendable {
         try? d.setResourceValues(v)
     }
     var hasWallet: Bool { FileManager.default.fileExists(atPath: file(.wallet).path) }
+
+    // ---- wallets of this phone that are not in use ----
+    struct Other: Identifiable { let id: String, address: String, atMs: UInt64 }
+    func others() -> [Other] {
+        let all = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return all.filter { $0.hasPrefix(Vault.aside) && FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).appendingPathComponent("wallet").path) }
+            .map { Other(id: $0, address: (try? String(contentsOf: dir.appendingPathComponent($0).appendingPathComponent("address"), encoding: .utf8)) ?? "", atMs: UInt64($0.dropFirst(Vault.aside.count)) ?? 0) }
+            .sorted { $0.atMs > $1.atMs }
+    }
+    /// Of the present wallet, once it was open.
+    var address: String? { try? String(contentsOf: now.appendingPathComponent("address"), encoding: .utf8) }
+    /// Public, and readable here, so that a person finds the right one.
+    func label(_ address: String) {
+        gate.lock(); defer { gate.unlock() }
+        if labelled != address, (try? write(Data(address.utf8), now.appendingPathComponent("address"))) != nil { labelled = address }
+    }
+    func setAside() throws -> String? { gate.lock(); defer { gate.unlock() }; return try putAway() }
+    func bringBack(_ name: String) throws {
+        gate.lock(); defer { gate.unlock() }
+        // Without a wallet in it this is what a failed attempt left.
+        if try putAway() == nil { try? FileManager.default.removeItem(at: now) }
+        try move(dir.appendingPathComponent(name), now)
+    }
+    private func putAway() throws -> String? {
+        guard hasWallet else { return nil }
+        let to = Vault.aside + String(nowMs()); try move(now, dir.appendingPathComponent(to)); return to
+    }
+    private func move(_ from: URL, _ to: URL) throws { labelled = nil; do { try FileManager.default.moveItem(at: from, to: to) } catch { throw Told("The wallet could not be moved on this phone.") } }
     static var phoneIsLocked: Bool { LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) }
 
     /// Opens the file key; asks the owner. Call away from the main thread.
-    func open() throws {
+    func open() throws { gate.lock(); defer { gate.unlock() }; try unlock() }
+    /// Before a wallet is made or brought back. If the chip has destroyed the
+    /// key, nobody can read the old files: they go out of the way.
+    func openFresh() throws {
         gate.lock(); defer { gate.unlock() }
+        do { return try unlock() } catch { if !keyGone { throw error } }
+        let lost = dir.appendingPathComponent("lost-" + String(nowMs()), isDirectory: true)
+        try? FileManager.default.createDirectory(at: lost, withIntermediateDirectories: true)
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where f == "key" || f == "now" || f.hasPrefix(Vault.aside) { try move(dir.appendingPathComponent(f), lost.appendingPathComponent(f)) }
+        keyGone = false
+        try unlock()
+    }
+    private func unlock() throws {
         if fileKey != nil { return }
         let at = dir.appendingPathComponent("key")
         guard let sealed = try? Data(contentsOf: at) else {
-            if hasWallet { throw Told("The key to this wallet's file is missing on this phone. Restore the wallet with your 24 words.") }
+            if hasWallet || !others().isEmpty { throw Told("The key to this wallet's file is missing on this phone. Restore the wallet with your 24 words.") }
             return try make(at)
         }
         let key: SecKey = try find()
@@ -72,14 +120,15 @@ final class Vault: DeviceStore, @unchecked Sendable {
         let c = LAContext(); c.localizedReason = "Open your wallet"
         var r: CFTypeRef?
         let s = SecItemCopyMatching([kSecClass: kSecClassKey, kSecAttrApplicationTag: tag, kSecReturnRef: true, kSecUseAuthenticationContext: c] as CFDictionary, &r)
-        guard s == errSecSuccess, let r else { throw Told(lost) }
+        if s == errSecItemNotFound { keyGone = true }
+        guard s == errSecSuccess, let r else { throw Told(s == errSecUserCanceled ? "Not opened." : lost) }
         return r as! SecKey
     }
 
     // ---- DeviceStore, called from the wallet's queue ----
-    private func file(_ s: StoreSlot) -> URL { dir.appendingPathComponent(name(s)) }
+    private func file(_ s: StoreSlot) -> URL { now.appendingPathComponent(name(s)) }
     private func name(_ s: StoreSlot) -> String { switch s { case .wallet: return "wallet"; case .guard: return "guard"; case .phone: return "phone"; case .island: return "island"; case .keeper: return "keeper" } }
-    private func write(_ d: Data, _ at: URL) throws { try d.write(to: at, options: [.atomic, .completeFileProtection]) }
+    private func write(_ d: Data, _ at: URL) throws { try FileManager.default.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true); try d.write(to: at, options: [.atomic, .completeFileProtection]) }
     private func key() throws -> SymmetricKey { guard let k = fileKey else { throw DeviceError.Failed(reason: "the wallet's file is closed") }; return k }
 
     private func read(_ slot: StoreSlot) throws -> Data? {
@@ -92,11 +141,11 @@ final class Vault: DeviceStore, @unchecked Sendable {
     func load(slot: StoreSlot) throws -> Data? { gate.lock(); defer { gate.unlock() }; return try read(slot) }
     func swap(slot: StoreSlot, expect: StoreExpect, new: Data) throws -> Bool {
         gate.lock(); defer { gate.unlock() }
-        let now = try read(slot)
+        let old = try read(slot)
         switch expect {
         case .anything: break
-        case .nothing: if now != nil { return false }
-        case .digest(let want): guard let now, sha3256(bytes: now) == want else { return false }
+        case .nothing: if old != nil { return false }
+        case .digest(let want): guard let old, sha3256(bytes: old) == want else { return false }
         }
         do { try write(AES.GCM.seal(new, using: key(), authenticating: Data(name(slot).utf8)).combined!, file(slot)) }
         catch let e as DeviceError { throw e } catch { throw DeviceError.Failed(reason: error.localizedDescription) }
@@ -111,7 +160,8 @@ final class ChipKey: SecurityChip, @unchecked Sendable {
     private let old: SecureEnclave.P256.Signing.PrivateKey?
     private let new: Any?
     /// What the enclave gives out: the key locked by itself, useless elsewhere.
-    private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("bhram/chip")
+    /// It lies with the wallet that uses it.
+    private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("bhram/now/chip")
 
     private init(old: SecureEnclave.P256.Signing.PrivateKey?, new: Any?) { self.old = old; self.new = new }
 

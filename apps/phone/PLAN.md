@@ -25,7 +25,7 @@ Google's and Apple's tools cannot be installed where this was written. The steps
 - `core/src/art.rs`: the desktop's emblems, medals, seals and notes as plain lines. Both apps only draw them.
 - Tabs: Core, Shielded, Offline, More. Under More, as on the desktop: Send, Receive, Ledger, Zones, Limits, Vault, Contracts, Staking, Nodes, Settings.
 - The apps supply storage, a connection to a node, radios, a chip key and screens. Wallet calls never run on the screen's thread.
-- `network.json`: which network both apps belong to. Without a genesis hash a release build stops.
+- `network.json`: which network both apps belong to. Without a genesis hash the person joins a network with an invitation at the first start (`core/src/join.rs`).
 
 ## Storage
 | | Android | iPhone |
