@@ -160,7 +160,7 @@ pub fn prepare(program: &Path, dir: &Path, s: &Settings, api: u16) -> Result<(),
     }
     // No key store here, as on many small Linux systems.
     let mut b = [0u8; 24];
-    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    bhram_random::fill(&mut b).map_err(|e| e.to_string())?;
     let word: String = b.iter().map(|x| format!("{x:02x}")).collect();
     let file = dir.join(UNLOCK);
     write_private(&file, word.as_bytes()).map_err(|e| format!("The node's keys could not be made: {e}"))?;

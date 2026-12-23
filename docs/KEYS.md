@@ -21,6 +21,28 @@ A normal signature shows both normal public keys and the 32-byte hash of the bac
 ### Device keys: a key without a backup
 `KeyPair::device` makes a key that lives in one device and dies with it (one offline note, a phone's chip, a keeper). In place of the backup hash it carries a fixed marker, the hash of a name under a domain tag of its own, for which nobody can show a key. So no recovery can name it, it can do nothing under the emergency lock, and `PublicKeys::has_backup` says so. It is never the same key as the normal one of the same seed. It is quick to make because the SLH-DSA key is the slow part. It is not for wallets: who loses the seed loses what it owns.
 
+## Everything signed ends
+A signature that never ends can be kept and used later, when nobody means it any more: Drift lost $285 million in April 2026 to approvals signed a week before.
+
+| Signed | Ends | Where |
+|---|---|---|
+| Transaction, every kind with a signer, recovery and backup payment included | `valid_until`: required, at most 1,440 blocks ahead with one signer (`MAX_TX_LIFE_BLOCKS`: 24 minutes to a day), 86,400 with several (`MAX_JOINT_LIFE_BLOCKS`: a day to 60 days on an idle chain) | `Tx::check_expiry`, asked by the ledger for every transaction |
+| Own payments of the wallet | 240 blocks | `LIFE_BLOCKS` |
+| Private pool payment | 1,440 blocks (branch `private`) | `check_expiry` of the pool |
+| Payment out of a shared note, call signed by several wallets | 82,800 blocks; the call also after 24 hours | `SIGNING_BLOCKS`, `JOINT_LIFE_MS` |
+| Validator's own notice (leader chain, catch-up) | 200 to 400 blocks | `NOTICE_LIFE_BLOCKS` |
+| Vote for the emergency lock | with its transaction; it counts only in the epoch of its `at_ms` | ledger, `emergency.rs` |
+| Proposal, prevote, precommit, "I stand here" | one height and round | the digest names both |
+| Answer to a starting validator | one question | its nonce is random and secret until asked |
+| Offline invitation, and the hello that answers it | 10 minutes | `MAX_WINDOW_MS` |
+| Offline hop, claim of a note | the note's life of 30 minutes or 6 hours, claim 24 hours more | `Params::deadline` |
+| Nearby answer | one question | nonce |
+| Evidence about a phone's chip | 30 days | `attest_ms` |
+| Island payment and keeper's vote | the note's own two times, at most 10 days | lock record |
+| Keeper's yes to a newcomer | 7 days | `APPROVAL_MS` |
+
+Without an end, on purpose: proof of a double vote, of an opened canary, of two verifiers that disagree, of a copied note. Nobody signs these as permission; they are true for ever and give no right over anybody's coins. Payment requests and the local API carry no signature. A recovery that has entered the chain is not a signature waiting to be used: it takes effect after 7 days or is cancelled.
+
 ## Recovery
 1. `Recover` (kind 10) names the wallet by showing `normal` and the backup public key, and names a new owner. The backup key signs the whole transaction. The new owner signs too, so a mistyped address cannot be the target. It spends plain notes of the same wallet, only to pay a fee of at most 0.1 BHRAM; the rest goes back to that wallet.
 2. The ledger keeps one entry per wallet: the new owner, and when it takes effect (`RECOVERY_WAIT_MS`, 7 days after its block). It refuses a second entry for the same wallet, and a new owner that has an entry itself, so there can be no circle.

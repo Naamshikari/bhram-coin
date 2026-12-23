@@ -94,7 +94,7 @@ impl Trace {
 /// A block without its raw module proofs keeps its hash but cannot be
 /// checked. Taken from a peer, a good block would look like a bad one, and
 /// a final one like the end of this node. So it is refused at the door.
-fn complete(b: &Block) -> Result<()> {
+pub(crate) fn complete(b: &Block) -> Result<()> {
     if b.txs
         .iter()
         .any(|t| matches!(t.proof, ModuleProof::Pruned(_)))

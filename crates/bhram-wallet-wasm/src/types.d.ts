@@ -105,7 +105,7 @@ export type LockView =
   | { template: "multi_key"; needed: number; members: string[] }
   | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms: number | null; payees: string[]; available_now: Micro; next_period_ms: number };
 export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boolean; lock: LockView }
-export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
+export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; /** No block after this one may contain it. */ last_block: number; signed_by: string[]; complete: boolean }
 /** Worked out from the transaction, the proven code and the proven contract, never from the sender's word. */
 export interface JointView {
   id: Id; /** null: it starts a contract. */ contract: Id | null; package: Id; name: string; call: string; values: Named[];

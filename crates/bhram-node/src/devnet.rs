@@ -75,7 +75,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
             .map_err(|e| e.to_string())?
             .ok_or("no voting key")?;
         let mut entropy = Zeroizing::new([0u8; 32]);
-        getrandom::fill(entropy.as_mut()).map_err(|e| e.to_string())?;
+        bhram_random::fill(entropy.as_mut()).map_err(|e| e.to_string())?;
         let words = Mnemonic::from_entropy(&entropy).map_err(|e| e.to_string())?;
         let owner = KeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0)
             .map_err(|e| e.to_string())?;
@@ -106,7 +106,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
     for ((s, words), m) in secrets.iter().zip(&made) {
         keys::private_dir(&m.dir).map_err(e)?;
         let mut p = [0u8; 16];
-        getrandom::fill(&mut p).map_err(|e| e.to_string())?;
+        bhram_random::fill(&mut p).map_err(|e| e.to_string())?;
         let ke = |e: keys::KeyError| e.to_string();
         keys::write_private(&m.pass, hex::encode(p).as_bytes()).map_err(ke)?;
         keys::write_private(&m.dir.join("owner-words"), words.phrase().as_bytes()).map_err(ke)?;

@@ -215,6 +215,8 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// No test network gets this high; valid from its first block on.
+const UNTIL: u64 = 1_400;
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {
@@ -227,7 +229,7 @@ impl Person {
     pub fn faucet(&self, net: &GenesisHash, nonce: u64) -> Tx {
         let amount = Amount::from_micro(100_000_000).unwrap();
         let p = Payload::Faucet { to: self.0.commit(), amount, nonce };
-        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, 0);
+        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, UNTIL);
         tx.sign(&self.0).unwrap();
         tx
     }
@@ -237,7 +239,7 @@ impl Person {
         let out = |value, owner: &Person| TxOut { value: a(value), owner: owner.0.commit(), lock: None };
         let input = TxIn { note: NoteId::from_str(&from.id).unwrap(), unlock: Unlock::Key };
         let mut tx = Tx::new(*net, Payload::Transfer, vec![input],
-            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), 0);
+            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), UNTIL);
         tx.sign(&self.0).unwrap();
         tx
     }

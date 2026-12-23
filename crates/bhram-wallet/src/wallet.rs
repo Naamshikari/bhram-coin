@@ -32,6 +32,12 @@ const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
 const LIFE_BLOCKS: u64 = 240;
+/// The same for one that several people sign: collecting signatures takes
+/// their time. The network allows a little more, for wallets that are
+/// not up to date.
+const SIGNING_BLOCKS: u64 = bhram_core::params::MAX_JOINT_LIFE_BLOCKS - 3_600;
+/// Marks payments out of a shared note, which have no draft.
+const SHARED: &str = "shared-";
 /// Without a fresh answer from a node we still sign if our view of the
 /// chain is at most this old.
 const STALE_MS: u64 = 10 * 60_000;
@@ -553,7 +559,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // proof. Read those blocks.
         let mut over = Vec::new();
         for p in &s.state.payments {
-            if p.private || p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
+            let by_note = p.joint.is_some() || shared_note(p, &s.state).is_some();
+            if p.private || by_note || p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
                 || s.state.history.iter().any(|t| t.id == p.id) { continue; }
             match self.chain.absent(&mut trust, p.id, p.base_height, p.valid_until).await {
                 Ok(true) => over.push(p.id),
@@ -566,9 +573,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // the other wallet: a block after its time in which its first note
         // is still there proves that it cannot happen any more.
         for p in s.state.payments.iter().filter(|p| p.status == Status::Pending) {
-            let (Some(j), Some(note)) = (&p.joint, p.inputs.first()) else { continue };
-            if chain_ms < j.until_ms || s.state.history.iter().any(|t| t.id == p.id) { continue; }
-            if self.chain.prove_notes(&mut trust, &j.payer, &[*note]).await.is_ok_and(|n| n.iter().any(|n| n.height >= height)) { over.push(p.id); }
+            let Some(note) = p.inputs.first() else { continue };
+            let late = p.valid_until > 0 && p.valid_until < height;
+            let (holder, ended) = match (&p.joint, shared_note(p, &s.state)) {
+                (Some(j), _) => (j.payer.clone(), late || chain_ms >= j.until_ms),
+                (None, Some(n)) => (n.owner.clone().unwrap_or_else(|| address.clone()), late),
+                (None, None) => continue,
+            };
+            if !ended || s.state.history.iter().any(|t| t.id == p.id) { continue; }
+            if self.chain.prove_notes(&mut trust, &holder, &[*note]).await.is_ok_and(|n| n.iter().any(|n| n.height >= height)) { over.push(p.id); }
         }
         if gap {
             // Start over, but never forget something proven because this
@@ -1000,10 +1013,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         still_free(&s.state, &inputs, &public_ids, replaces)?;
         if d.private { private_free(s.pool.as_ref(), &inputs)?; }
 
-        // With another wallet it is a time, not a block, that ends it.
+        // With another wallet it is a time that ends it; the last block only
+        // makes sure that the signature ends in any case.
         let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
             .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
-        let valid_until = if joint.is_some() { 0 } else { d.base.saturating_add(LIFE_BLOCKS) };
+        let valid_until = d.base.saturating_add(if joint.is_some() { SIGNING_BLOCKS } else { LIFE_BLOCKS });
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
@@ -1115,6 +1129,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 }
 
+/// The note a payment out of a multi-key lock spends, while it is there.
+fn shared_note<'a>(p: &Payment, st: &'a State) -> Option<&'a NoteFact> {
+    if !p.draft.starts_with(SHARED) { return None; }
+    p.inputs.first().and_then(|n| st.notes.get(n))
+}
+
 /// Payments out of a multi-key lock. The text travels between members by
 /// any means; nobody has to trust it.
 impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
@@ -1147,12 +1167,17 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     fn shared_tx(&self, text: &str) -> Result<(NoteFact, bhram_core::Tx)> {
         let tx = crate::bhram::shared_parse(text)?;
         let id = tx.inputs.first().map(|i| Id(i.note.0)).ok_or(WalletError::BadRequest("it spends nothing"))?;
-        Ok((self.shared_note(id)?, tx))
+        let note = self.shared_note(id)?;
+        let height = self.open_session()?.state.synced_height;
+        tx.check_joint_expiry(height).map_err(|_| WalletError::NotAllowed("this shared payment does not end in time; start a new one".into()))?;
+        if tx.valid_until <= height { return Err(WalletError::NotAllowed("the time of this shared payment is over; start a new one".into())); }
+        Ok((note, tx))
     }
 
     pub async fn shared_start(&self, note: Id, to: &str) -> Result<String> {
         let n = self.shared_note(note)?;
-        self.protocol.shared_start(&self.open_session()?.keys, &n, to)
+        let s = self.open_session()?;
+        self.protocol.shared_start(&s.keys, &n, to, s.state.synced_height.saturating_add(SIGNING_BLOCKS))
     }
     /// Show this before approving.
     pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {
@@ -1170,7 +1195,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let v = self.protocol.shared_view(&n, &tx)?;
         if !v.complete { return Err(WalletError::NotAllowed("more members have to sign first".into())); }
         let id = Id(tx.hash().0);
-        let draft = format!("shared-{id}");
+        let draft = format!("{SHARED}{id}");
         let st = &self.open_session()?.state;
         if let Some(p) = st.payments.iter().find(|p| p.id == id) { return Ok(p.clone()); }
         still_free(st, &[n.id], &[n.id], None)?;

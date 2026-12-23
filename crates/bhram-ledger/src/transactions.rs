@@ -15,6 +15,7 @@ impl Ledger {
     /// Caller works on a copy: an error may leave this one half done.
     pub(crate) fn apply_tx(&mut self, tx: &Tx) -> Result<TxReceipt> {
         tx.check_shape(&self.genesis_hash)?;
+        tx.check_expiry(self.height)?;
         if tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
         }
@@ -658,7 +659,7 @@ mod tests {
                 height,
                 value,
             };
-            let mut tx = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, 0);
+            let mut tx = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, l.height + 9);
             tx.sign(by).unwrap();
             tx
         };

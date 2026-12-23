@@ -189,17 +189,19 @@ impl Keeper {
     }
 
     /// Say yes to a new keeper. The person decides; nothing calls this
-    /// by itself.
+    /// by itself. `until_ms`: at most [`crate::params::APPROVAL_MS`] ahead.
     pub fn approve(
         &self,
         roster: &Roster,
         seat: u8,
         key: &bhram_core::OwnerCommit,
         owner: &bhram_core::OwnerCommit,
+        until_ms: u64,
     ) -> Result<Approval> {
-        let d = Approval::digest(&self.genesis, roster, seat, key, owner);
+        let d = Approval::digest(&self.genesis, roster, seat, key, owner, until_ms);
         Ok(Approval {
             seat: self.seat,
+            until_ms,
             sig: self.key.sign_digest(&d)?,
         })
     }

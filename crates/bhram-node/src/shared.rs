@@ -53,6 +53,11 @@ pub struct Shared {
     /// Cheap to clone: the maps inside are shared.
     ledger: RwLock<Ledger>,
     pool: Mutex<Pool>,
+    /// Why a payment that had been checked and waited here cannot happen.
+    /// The id leaves out signatures and proof, so a copy with bad ones must
+    /// never get in here: it would block the good one. Only payments that
+    /// passed `Ledger::check_tx` do. An entry only refuses; every payment is
+    /// checked in full, again, by each block that takes it.
     refused: Mutex<LruCache<TxHash, String>>,
     net: OnceLock<Network>,
     pub feed: crate::events::Feed,

@@ -5,6 +5,7 @@ use crate::modules;
 use crate::shared::Shared;
 use bhram_consensus::wal::WalStore;
 use bhram_consensus::wire::Sealed;
+use bhram_consensus::app::same_as_run;
 use bhram_consensus::{App, Tip};
 use bhram_core::encoding::put_list;
 use bhram_core::params::MAX_BLOCK_BYTES;
@@ -235,7 +236,7 @@ impl App for NodeApp {
     fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
-            return true;
+            return same_as_run(block, parent);
         }
         match self.ledger.after_block(block, parent) {
             Ok(next) => {
@@ -258,7 +259,8 @@ impl App for NodeApp {
         }
     }
     fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
-        let (next, receipt) = match self.ready.remove(&block.hash()) {
+        let known = self.ready.remove(&block.hash());
+        let (next, receipt) = match known.filter(|_| same_as_run(block, Parent::Proven)) {
             Some(r) => r,
             None => self
                 .ledger
@@ -407,7 +409,7 @@ mod tests {
                     let mut tx = match l.notes_of(&p.commit()).first() {
                         None => {
                             let gift = Payload::Faucet { to: p.commit(), amount: amt(50_000_000), nonce: 0 };
-                            Tx::new(id, gift, vec![], vec![], Amount::ZERO, 0)
+                            Tx::new(id, gift, vec![], vec![], Amount::ZERO, h)
                         }
                         // To a stranger, with change: the usual shape.
                         Some(n) => {
@@ -416,7 +418,7 @@ mod tests {
                             let change = n.value.micro() - 1_000 - fee;
                             let outs = vec![out(1_000, OwnerCommit([h as u8; 32])), out(change, p.commit())];
                             let input = TxIn { note: n.id, unlock: Unlock::Key };
-                            Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), 0)
+                            Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), h)
                         }
                     };
                     tx.sign(p).unwrap();

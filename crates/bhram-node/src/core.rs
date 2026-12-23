@@ -49,6 +49,15 @@ impl Clock {
     }
 }
 
+/// Names a message in the memory of those already judged. The verdict
+/// depends on the bytes and on the height at the time (whose turn it is,
+/// which keys count, whether it is too early), so both are in the name: a
+/// vote that came one block too soon is judged again when its time comes.
+/// A hit only ever means "do nothing"; nothing is believed because of it.
+fn once_per_height(bytes: &[u8], next: u64) -> [u8; 32] {
+    bhram_core::hash::tagged_hash("relay-once", &[&next.to_le_bytes(), bytes])
+}
+
 /// A validator that starts asks all others where they stand, and is
 /// linked to a few of them only. Questions are passed on; each answer
 /// goes back the way its question came.
@@ -169,7 +178,7 @@ impl Core {
             offset_ms: self.clock_offset_ms,
         };
         let mut entropy = [0u8; 32];
-        if getrandom::fill(&mut entropy).is_err() {
+        if bhram_random::fill(&mut entropy).is_err() {
             return End::Failed(Fatal::Engine("no random numbers".into()));
         }
         let engine = Engine::new(
@@ -272,7 +281,7 @@ impl Core {
                 return;
             }
             Msg::Here(h) => {
-                let key = bhram_core::hash::sha3_256(&m.bytes);
+                let key = once_per_height(&m.bytes, next);
                 if checked.put(key, ()).is_some() || h.height != next {
                     return;
                 }
@@ -294,7 +303,7 @@ impl Core {
             },
             _ => return,
         };
-        let key = bhram_core::hash::sha3_256(&m.bytes);
+        let key = once_per_height(&m.bytes, next);
         if checked.put(key, ()).is_some() {
             return;
         }
@@ -398,6 +407,14 @@ mod tests {
         assert_eq!(passed, 7);
         assert!(p.question(&[100; 32], peer(2), t), "others are not affected");
         assert!(p.question(&[101; 32], peer(1), t + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_message_that_came_too_early_is_judged_again() {
+        let mut checked = LruCache::new(NonZeroUsize::new(8).unwrap());
+        assert!(checked.put(once_per_height(b"vote for 6", 5), ()).is_none());
+        assert!(checked.put(once_per_height(b"vote for 6", 5), ()).is_some(), "once is enough");
+        assert!(checked.put(once_per_height(b"vote for 6", 6), ()).is_none());
     }
 
     #[test]

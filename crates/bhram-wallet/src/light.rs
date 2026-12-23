@@ -38,6 +38,10 @@ struct Saved {
     sets: BTreeMap<u64, String>,
 }
 
+/// `sets` are verdicts kept between starts: "this set decides from this
+/// height on". They hold for one network; a file of another network gives
+/// sets whose signatures do not count here, because every vote names the
+/// genesis hash that is checked against `genesis`.
 pub struct Light { genesis: GenesisHash, sets: BTreeMap<u64, ValidatorSet> }
 
 fn bad(why: &str) -> WalletError { WalletError::BadNode(why.into()) }
