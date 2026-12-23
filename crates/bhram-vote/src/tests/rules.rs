@@ -122,6 +122,36 @@ fn a_stream_for_each_member_does_not_stop_the_records() {
     }
 }
 
+/// One crooked voter of a hundred names a second stream of junk for each
+/// packer. With 33 of them that filled 2 GB. Streams of honest packers
+/// cannot be made up, and of a crooked one there is a small rest.
+#[test]
+fn second_streams_do_not_fill_the_memory() {
+    const PACKERS: usize = 10;
+    let c = Chain::new(100, &[]);
+    let mut counter = Counter::new();
+    let ids = |of: usize| -> Vec<PaymentId> {
+        let first = (of as u32) << 16;
+        (first..first + ROOM as u32).map(long_id).collect()
+    };
+    let mut junk: Vec<Vec<Arc<Packet>>> = Vec::new();
+    for p in 0..PACKERS {
+        junk.push(packets_of(p, &ids(p + 1), 256));
+    }
+    let mut b = ballot_for(99, 1, T0, false, &junk, &[]);
+    let all: Vec<u32> = (0..ROOM as u32).collect();
+    for (h, bits) in b.heads.iter_mut().zip(&mut b.bits) {
+        bits.set(all.iter().copied(), |_| true);
+        h.open = bits.root();
+    }
+    b.vote = Vote::new(1, key(99), T0, false, &b.heads, &[]);
+    let v = VoteMsg::from_bytes(&vote(&b).msg().to_bytes()).unwrap();
+    let v = Arc::new(sim::verify_unsigned(v, None).unwrap());
+    let _ = counter.add(&c.r, v, &junk.concat(), |_| false);
+    let held = counter.streams(1).map_or(0, |s| s.held());
+    assert!(held <= PACKERS * 1_024, "{held} ids for one voter");
+}
+
 /// Found by the Lean worker: one note signed again and again gives valid
 /// slips for nothing. They are no delivery.
 #[test]

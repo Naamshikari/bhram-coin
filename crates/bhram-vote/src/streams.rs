@@ -287,6 +287,11 @@ impl Streams {
     pub(crate) fn goes_on(&self, old: &Head, new: &Head) -> bool {
         old.count <= new.count && self.find(new).is_some_and(|s| s.is(old))
     }
+    /// Payment ids in memory, those of second streams included.
+    pub fn held(&self) -> usize {
+        let all = self.streams.values().flat_map(BTreeMap::values);
+        all.fold(0usize, |n, s| n.saturating_add(s.at.len()))
+    }
     /// The payments a report echoes. Every node that votes for the block
     /// does this for itself.
     pub fn resolve(&self, vote: Arc<TrueVote>) -> Result<Report, StreamError> {
