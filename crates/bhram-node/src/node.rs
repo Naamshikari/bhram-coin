@@ -252,10 +252,6 @@ async fn watch_peers(shared: Arc<Shared>, net: Network, mut stop: watch::Receive
     }
 }
 
-fn carries_proof(raw: &[u8]) -> bool {
-    Tx::from_bytes(raw).is_ok_and(|t| matches!(t.kind(), TxKind::Module(_)))
-}
-
 /// Check payments from peers, two at a time, and pass good ones on.
 async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Message>) {
     let slots = Arc::new(Semaphore::new(2));
@@ -279,9 +275,11 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                 Taken::Pending { new: true } if !ours => net.relay_tx(&m),
                 // Went round in a circle: the network layer decides.
                 Taken::Pending { new: false } if m.quiet && !ours => net.relay_tx(&m),
-                // Only for what no honest node would pass on. Two nodes
-                // may well disagree about which of two payments that
-                // spend the same coins came first.
+                // Only for what no honest node would pass on, a false proof
+                // included. What depends on the state costs nothing: a node
+                // that is behind refuses much that is good, and two nodes
+                // may well disagree about which of two payments that spend
+                // the same coins came first.
                 Taken::Broken(why) if !ours => {
                     tracing::debug!(%why, "bad payment from a peer");
                     let bad = if hash.is_none() {
@@ -290,12 +288,6 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                         Offence::Invalid
                     };
                     net.report(m.from, bad);
-                }
-                // An honest node passes on only what it checked itself,
-                // so this is a race, and rare. A proof costs far more to
-                // check than to invent: who sends many is dropped.
-                Taken::Refused(_) if !ours && carries_proof(&m.bytes) => {
-                    net.report(m.from, Offence::Unhelpful);
                 }
                 _ => {}
             }

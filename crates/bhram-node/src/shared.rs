@@ -1,16 +1,17 @@
 //! State that the voting thread, the network and the API all look at.
 use crate::app::record;
-use crate::pool::{Added, Entry, Pool, Refusal};
+use crate::pool::{used, Added, Entry, Pool, Refusal, Used};
 use crate::modules;
 use crate::warnings;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Error as LedgerError, Genesis, Ledger, Parent, ValidatorSet};
+use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ModuleId, Parent, ValidatorSet};
 use bhram_consensus::sync::verify_run;
 use bhram_ledger::Module;
 use bhram_net::Network;
 use bhram_private::error::PoolError;
 use bhram_private::module::{is_disagreement, PrivatePool};
+use bhram_private::state::is_spent;
 use bhram_private::Dispute;
 use bhram_store::{Store, StoreError};
 use lru::LruCache;
@@ -65,6 +66,8 @@ pub struct Shared {
     /// Tells the voting thread that there is something new.
     wake: OnceLock<mpsc::Sender<()>>,
 }
+
+const TWICE: &str = "another waiting payment already spends these coins";
 
 fn for_private_pool(tx: &Tx) -> bool {
     matches!(&tx.payload, Payload::Module { kind, .. } if PrivatePool.kinds().contains(kind))
@@ -193,7 +196,8 @@ pub enum Taken {
     /// Not possible in the present state. Honest nodes can disagree
     /// about that for a moment.
     Refused(String),
-    /// Broken in itself: bad signature, bad shape, another network.
+    /// Broken in itself: bad signature, bad shape, another network, a false
+    /// proof. It was so at every height, so no honest node passes it on.
     Broken(String),
     /// Depends on a payment that is still waiting.
     NotYet,
@@ -298,6 +302,10 @@ impl Shared {
         if let Some(why) = self.refusal(&hash) {
             return done(Taken::Refused(why));
         }
+        // Before the proof is checked: that costs far more.
+        if self.pool().room_for(&tx, &used(&tx)).is_err() {
+            return done(Taken::Refused(TWICE.into()));
+        }
         let ledger = self.ledger();
         match ledger.check_tx(&tx) {
             Ok(()) => {}
@@ -317,7 +325,15 @@ impl Shared {
                     Taken::Refused(LedgerError::UnknownNote(id).to_string())
                 });
             }
-            Err(LedgerError::Core(e)) => return done(Taken::Broken(e.to_string())),
+            Err(LedgerError::Proof(why)) => return done(Taken::Broken(why)),
+            // Some of these rules depend on the last block, which differs
+            // between honest nodes.
+            Err(LedgerError::Core(e)) => {
+                return done(match tx.check(&ledger.genesis_hash()) {
+                    Err(e) => Taken::Broken(e.to_string()),
+                    Ok(()) => Taken::Refused(e.to_string()),
+                })
+            }
             Err(e) => {
                 if is_disagreement(&e) {
                     self.dispute(&tx);
@@ -333,7 +349,7 @@ impl Shared {
             }
             Ok(Added::Known) => Taken::Pending { new: false },
             Err(Refusal::Conflict) => {
-                Taken::Refused("another waiting payment already spends these coins".into())
+                Taken::Refused(TWICE.into())
             }
             Err(Refusal::Full) => Taken::Full,
         })
@@ -387,6 +403,7 @@ impl Shared {
         self.warn(ledger);
         let mut gone: Vec<(Entry, String)> = Vec::new();
         let stop = modules::pool_stop(ledger);
+        let private = ledger.module_store(ModuleId::PrivatePool);
         if let Some(s) = stop.filter(|s| s.height == ledger.height()) {
             modules::tell_pool_stop(&s);
         }
@@ -398,7 +415,10 @@ impl Shared {
             // Waiting payments that can no longer happen.
             for e in pool.all() {
                 let late = e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height();
-                let spent = e.tx.inputs.iter().any(|i| ledger.note(&i.note).is_none());
+                let spent = e.used.iter().any(|u| match u {
+                    Used::Note(n) => ledger.note(n).is_none(),
+                    Used::Private(n) => private.is_some_and(|s| is_spent(s, n)),
+                });
                 let stopped = stop.is_some() && for_private_pool(&e.tx);
                 if late || spent || stopped {
                     pool.remove(&e.hash);
