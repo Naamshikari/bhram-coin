@@ -29,7 +29,7 @@ impl ToyTx { fn id(&self) -> Id { h(&[&serde_json::to_vec(self).unwrap()]) } }
 struct Coin { owner: String, value: u64, height: u64 }
 
 #[derive(Default)]
-struct Ledger { coins: BTreeMap<Id, Coin>, blocks: Vec<Vec<ToyTx>>, pool: Vec<ToyTx>, minted: u64, burned: u64, seen: BTreeSet<Vec<u8>> }
+struct Ledger { now: Rc<Cell<u64>>, coins: BTreeMap<Id, Coin>, blocks: Vec<Vec<ToyTx>>, pool: Vec<ToyTx>, minted: u64, burned: u64, seen: BTreeSet<Vec<u8>> }
 
 impl Ledger {
     fn mint(&mut self, to: &str, value: u64) {
@@ -42,7 +42,7 @@ impl Ledger {
     fn valid(&self, t: &ToyTx) -> bool {
         let mut total = 0;
         for s in &t.spends { match self.coins.get(s) { Some(c) if c.owner == t.owner => total += c.value, _ => return false } }
-        !t.spends.is_empty() && self.blocks.len() as u64 + 1 <= t.until && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
+        !t.spends.is_empty() && self.now.get() <= t.until && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
     }
     fn submit(&mut self, bytes: &[u8]) -> Submitted {
         self.seen.insert(bytes.to_vec());
@@ -79,11 +79,13 @@ enum Net { Good, LoseRequest, LoseReply, Refuse, HideSpends }
 
 /// Shared by everything in one test: the chain, the disk, and a countdown
 /// after which the "computer" loses power.
-struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, now: Cell<u64>, fake: RefCell<BTreeMap<Id, Coin>> }
+struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, now: Rc<Cell<u64>>, fake: RefCell<BTreeMap<Id, Coin>> }
 impl World {
     fn new() -> Rc<Self> {
-        Rc::new(Self { ledger: Default::default(), net: Cell::new(Net::Good), fuse: Cell::new(-1),
-            dead: Cell::new(false), now: Cell::new(1_000_000), fake: Default::default() })
+        let now = Rc::new(Cell::new(1_000_000));
+        let ledger = RefCell::new(Ledger { now: now.clone(), ..Default::default() });
+        Rc::new(Self { ledger, net: Cell::new(Net::Good), fuse: Cell::new(-1),
+            dead: Cell::new(false), now, fake: Default::default() })
     }
     /// Counts one step. True: power goes out at this step.
     fn step(&self) -> bool {
@@ -144,9 +146,9 @@ impl Chain for ToyChain {
     }
     async fn positions(&self, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
     async fn faucet_turn(&self, _: &str) -> Result<u64> { Ok(0) }
-    async fn absent(&self, _: &mut String, id: Id, from: u64, to: u64) -> Result<bool> {
+    async fn absent(&self, _: &mut String, id: Id, from: u64, until_ms: u64) -> Result<bool> {
         let l = self.0.ledger.borrow();
-        Ok(l.blocks.len() as u64 >= to && !l.blocks[from as usize..to as usize].iter().flatten().any(|t| t.id() == id))
+        Ok(self.0.now.get() > until_ms && !l.blocks[from as usize..].iter().flatten().any(|t| t.id() == id))
     }
     async fn submit(&self, bytes: &[u8]) -> Submitted {
         if self.0.step() { return Submitted::NoAnswer; }
@@ -179,7 +181,7 @@ impl Protocol for Toy {
         let mut pays = vec![];
         if let Action::Send { to, amount, .. } = p.action { pays.push((to.clone(), *amount)); }
         if p.change > 0 { pays.push((me.clone(), p.change)); }
-        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me, until: p.valid_until };
+        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me, until: p.valid_until_ms };
         Ok(Signed { id: t.id(), bytes: serde_json::to_vec(&t).unwrap() })
     }
 }
@@ -372,15 +374,17 @@ fn giving_up_on_a_payment_cannot_pay_twice() {
 }
 
 #[test]
-fn a_payment_nobody_took_ends_after_its_last_block() {
+fn a_payment_nobody_took_ends_after_its_time() {
     let w = World::new();
     let (mut a, _, me) = fresh(&w, &[100]);
     w.net.set(Net::Refuse);
     let p = block_on(a.prepare(send("abob", 30))).unwrap();
     let x = block_on(a.confirm(&p.draft)).unwrap();
-    for _ in 0..240 { w.ledger.borrow_mut().mine(); }
+    w.now.set(w.now.get() + 3_600_000);
+    w.ledger.borrow_mut().mine();
     block_on(a.sync()).unwrap();
-    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending, "its last block just passed");
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending, "this block may still have it");
+    w.now.set(w.now.get() + 1);
     w.ledger.borrow_mut().mine();
     // A node that says nothing about old transactions proves nothing...
     block_on(a.sync()).unwrap();
@@ -543,8 +547,9 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+type Saved = (BTreeMap<Slot, Vec<u8>>, String);
 fn start_file() -> (BTreeMap<Slot, Vec<u8>>, String) {
-    thread_local!(static ONE: RefCell<Option<(BTreeMap<Slot, Vec<u8>>, String)>> = const { RefCell::new(None) });
+    thread_local!(static ONE: RefCell<Option<Saved>> = const { RefCell::new(None) });
     ONE.with(|o| o.borrow_mut().get_or_insert_with(|| {
         let w = World::new();
         let (_, f, me) = fresh(&w, &[]);
@@ -641,4 +646,112 @@ proptest! {
             }
         }
     }
+}
+
+const B: u64 = 1_000_000;
+const MINUTE: u64 = 60_000;
+/// Time passes and the chain goes on.
+fn pass(w: &Rc<World>, a: &mut W, ms: u64) {
+    w.now.set(w.now.get() + ms);
+    w.ledger.borrow_mut().mine();
+    block_on(a.sync()).unwrap();
+}
+fn waits(r: Result<Payment>) -> u64 {
+    match r { Err(WalletError::Waits { until_ms, .. }) => until_ms, r => panic!("{r:?}") }
+}
+fn codes(p: &Preview) -> Vec<&str> { p.notices.iter().map(|n| n.code).collect() }
+
+#[test]
+fn confirm_refuses_a_large_first_payment_until_it_has_waited() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[40 * B, 40 * B]);
+    let big = || send("astranger", 20 * B);
+    let p = block_on(a.prepare(big())).unwrap();
+    assert_eq!(codes(&p), ["stranger"]);
+    waits(block_on(a.confirm(&p.draft)));
+    assert!(w.ledger.borrow().seen.is_empty() && a.payments().unwrap().is_empty(), "nothing was signed or sent");
+
+    let p = block_on(a.prepare(big())).unwrap();
+    let x = block_on(a.wait_start(&p.draft)).unwrap();
+    let p = block_on(a.prepare(big())).unwrap();
+    assert_eq!(block_on(a.wait_start(&p.draft)).unwrap().id, x.id, "one wait for one payment");
+    assert_eq!((x.to.as_str(), x.over, x.until_ms - x.since_ms), ("astranger", false, 30 * MINUTE));
+    // The device's clock set forward does not help: the chain's counts.
+    let now = w.now.get();
+    w.now.set(now + 60 * MINUTE);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    w.now.set(now);
+    pass(&w, &mut a, 29 * MINUTE);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+
+    // The wait is in the file, not only in this program.
+    let mut a = device(&w, &files);
+    block_on(a.unlock(PW)).unwrap();
+    pass(&w, &mut a, MINUTE);
+    assert!(a.waits().unwrap()[0].over);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    block_on(a.confirm(&p.draft)).unwrap();
+    assert!(a.waits().unwrap().is_empty());
+    // It was good for one payment only.
+    let p = block_on(a.prepare(big())).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    w.ledger.borrow_mut().mine();
+    assert_eq!(w.ledger.borrow().has("astranger"), 20 * B);
+}
+
+#[test]
+fn a_stopped_payment_stays_stopped() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[40 * B]);
+    let mut b = device(&w, &files);
+    let p = block_on(a.prepare(send("astranger", 20 * B))).unwrap();
+    let x = block_on(a.wait_start(&p.draft)).unwrap();
+    block_on(b.unlock(PW)).unwrap();
+    pass(&w, &mut a, 31 * MINUTE);
+    // Ready to go in one window; the other one says stop.
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    assert!(p.notices.iter().all(|n| n.level < bhram_wallet::policy::Level::Wait));
+    block_on(b.wait_stop(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    assert!(a.payments().unwrap().is_empty() && a.waits().unwrap().is_empty() && w.ledger.borrow().seen.is_empty());
+    assert_eq!(block_on(a.wait_send(x.id)).unwrap_err(), WalletError::UnknownPayment);
+}
+
+#[test]
+fn two_drafts_or_two_windows_do_not_get_two_pockets() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[9 * B; 12]);
+    let small = |i: usize| send(&format!("ashop{i}"), 5 * B);
+    let p = block_on(a.prepare(small(0))).unwrap();
+    let q = block_on(a.prepare(small(1))).unwrap();
+    let r = block_on(a.prepare(small(2))).unwrap();
+    for p in [&p, &q, &r] { assert_eq!(codes(p), ["new_payee"]); }
+    block_on(a.confirm(&p.draft)).unwrap();
+    let mut b = device(&w, &files);
+    block_on(b.unlock(PW)).unwrap();
+    let s = block_on(b.prepare(small(3))).unwrap();
+    block_on(a.confirm(&q.draft)).unwrap();
+    // Ten to strangers today; the third draft was made before that.
+    waits(block_on(a.confirm(&r.draft)));
+    waits(block_on(b.confirm(&s.draft)));
+    assert_eq!(a.pocket().unwrap().left, 40 * B);
+}
+
+#[test]
+fn the_pocket_is_looser_only_after_a_day() {
+    let w = World::new();
+    let (mut a, _, _) = fresh(&w, &[400 * B]);
+    use bhram_wallet::policy::Values;
+    let v = a.pocket().unwrap().rules;
+    assert_eq!((v, a.pocket().unwrap().spare), (Values::default(), Some(350 * B)));
+    block_on(a.set_pocket(Values { limit: 200 * B, large: 200 * B, stranger_wait_ms: 0 })).unwrap();
+    let p = block_on(a.prepare(send("ashop", 100 * B))).unwrap();
+    assert_eq!(waits(block_on(a.confirm(&p.draft))), w.now.get() + 24 * 60 * MINUTE);
+    pass(&w, &mut a, 24 * 60 * MINUTE);
+    let p = block_on(a.prepare(send("ashop", 100 * B))).unwrap();
+    block_on(a.confirm(&p.draft)).unwrap();
+    let k = block_on(a.set_pocket(Values { limit: 20 * B, ..v })).unwrap();
+    assert_eq!((k.rules.limit, k.left, k.next), (20 * B, 0, None));
 }

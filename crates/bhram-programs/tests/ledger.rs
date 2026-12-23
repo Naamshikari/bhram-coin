@@ -783,3 +783,45 @@ fn asset_notes_come_in_pages_without_reading_them_all() {
         );
     }
 }
+
+/// The pocket on the real ledger: the limit binds a signed transaction,
+/// not only an app, and the recovery key closes it.
+#[test]
+fn a_pocket_holds_its_limit_against_whoever_has_the_key() {
+    let mut w = World::new(DAY);
+    let (me, cold, thief) = people();
+    w.c.fund(&me, 2);
+    w.c.fund(&cold, 2);
+    let p = w.publish(&me, &example("pocket"));
+    let args = vec![
+        k(&me),
+        k(&cold),
+        k(&me),
+        Value::Amount(3 * M),
+        coin(9 * M),
+    ];
+    let new = plan(10 * M, vec![create(&p, vec![], &[&me], args)]);
+    let id = instance_id(&w.run(&[&me], new), 0);
+    let press = |action: &str, by: &KeyPair, args: Vec<Value>| {
+        plan(0, vec![call(&p, id, action, &[by], args)])
+    };
+    let spend = |n: u64| press("spend", &me, vec![Value::Amount(n), k(&thief)]);
+    w.run(&[&me], spend(2 * M));
+    w.refused(&[&me], spend(M + 1), "pocket");
+    // Two calls in one transaction are added up like any others.
+    let pay = || call(&p, id, "spend", &[&me], vec![Value::Amount(M), k(&thief)]);
+    w.refused(&[&me], plan(0, vec![pay(), pay()]), "pocket");
+    w.run(&[&me], press("set_limit", &me, vec![Value::Amount(9 * M)]));
+    w.refused(&[&me], spend(2 * M), "pocket");
+    w.run(&[&me], spend(M));
+    assert_eq!(w.c.balance(&thief), 3 * M);
+    assert_eq!(contract(w.store(), &id).unwrap().holds, vec![6 * M]);
+
+    w.run(&[&cold], press("refuse", &cold, vec![]));
+    w.wait(2 * DAY);
+    w.refused(&[&me], spend(1), "Stage.Owner");
+    let had = w.c.balance(&cold);
+    w.run(&[&me], press("rescue", &me, vec![]));
+    assert_eq!(w.c.balance(&cold), had + 6 * M);
+    assert!(contract(w.store(), &id).is_none());
+}

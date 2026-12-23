@@ -190,7 +190,8 @@ enum ReleaseCmd {
 enum SharedCmd {
     Start { note: Id2, to: String },
     Show { text: String },
-    Approve { text: String },
+    /// Shows what it pays, then asks, then signs.
+    Approve { text: String, /** Do not ask. */ #[arg(long)] yes: bool },
     Send { text: String },
 }
 
@@ -200,8 +201,9 @@ enum JointCmd {
     Text { payment: Id2 },
     /// What it does, before you sign it.
     Show { text: String },
-    /// Add this wallet's signature. It sends nothing.
-    Sign { text: String },
+    /// Shows what it does, asks, then adds this wallet's signature. It
+    /// sends nothing.
+    Sign { text: String, /** Do not ask. */ #[arg(long)] yes: bool },
     /// Send it once everybody has signed.
     Send { text: String },
 }
@@ -232,6 +234,8 @@ enum VaultCmd {
     Agree { vault: Id2, to: String, #[command(flatten)] go: Go },
     /// Pay out what was asked for once its wait is over.
     Finish { vault: Id2, #[command(flatten)] go: Go },
+    /// Send the recovery wallet a few coins, so that it can pay its fees.
+    Feed { vault: Id2, #[command(flatten)] go: Go },
 }
 
 #[derive(Subcommand)]
@@ -888,10 +892,9 @@ impl App {
                     SharedCmd::Start { note, to } => { let t = block_on(self.w.shared_start(note.0, &to))?; self.show(&t, String::clone)?; }
                     SharedCmd::Show { text } => {
                         let v = self.w.shared_view(&text)?;
-                        self.show(&v, |v| format!("Pays {} to {} (fee {}). Signed by {} of {} needed:\n{}", amount::format(v.receives), v.to,
-                            amount::format(v.fee), v.signed_by.len(), v.needed, v.signed_by.join("\n")))?;
+                        self.show(&v, shared)?;
                     }
-                    SharedCmd::Approve { text } => { let t = block_on(self.w.shared_approve(&text))?; self.show(&t, String::clone)?; }
+                    SharedCmd::Approve { text, yes } => { seen_first(&shared(&self.w.shared_view(&text)?), yes)?; let t = block_on(self.w.shared_approve(&text))?; self.show(&t, String::clone)?; }
                     SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
                 }
             }
@@ -900,7 +903,7 @@ impl App {
                 match what {
                     JointCmd::Text { payment } => { let t = self.w.joint_text(payment.0)?; self.show(&t, String::clone)?; }
                     JointCmd::Show { text } => { let v = block_on(self.w.joint_view(&text))?; self.show(&v, joint)?; }
-                    JointCmd::Sign { text } => { let t = block_on(self.w.joint_sign(&text))?; self.show(&t, String::clone)?; }
+                    JointCmd::Sign { text, yes } => { seen_first(&joint(&block_on(self.w.joint_view(&text))?), yes)?; let t = block_on(self.w.joint_sign(&text))?; self.show(&t, String::clone)?; }
                     JointCmd::Send { text } => { let p = block_on(self.w.joint_send(&text))?; self.show(&p, payment)?; }
                 }
             }
@@ -910,7 +913,13 @@ impl App {
                 let (act, go) = match what {
                     VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
                     VaultCmd::Rules { go } => (Act::Rules {}, go),
-                    VaultCmd::Start { amount, recovery, go } => (Act::Start { amount: coins(&amount)?, recovery }, go),
+                    VaultCmd::Start { amount, recovery, go } => {
+                        if block_on(self.w.vault_recovery_poor(&recovery))? {
+                            eprintln!("The recovery wallet has no coins. It pays a small fee for each no and each fetch, so without coins it cannot protect the vault. \
+                                Once the vault is there, `vault feed` sends it {} BHRAM.", amount::format(bhram_wallet::savings::FEE_COINS));
+                        }
+                        (Act::Start { amount: coins(&amount)?, recovery }, go)
+                    }
                     VaultCmd::In { vault, amount, go } => (Act::PutIn { vault: vault.0, amount: coins(&amount)? }, go),
                     VaultCmd::Ask { vault, amount, to, go } => (Act::Ask { vault: vault.0, amount: coins(&amount)?, to }, go),
                     VaultCmd::TakeBack { vault, go } => (Act::TakeBack { vault: vault.0 }, go),
@@ -919,6 +928,7 @@ impl App {
                     VaultCmd::Refuse { vault, go } => (Act::Refuse { vault: vault.0 }, go),
                     VaultCmd::Fetch { vault, go } => (Act::Fetch { vault: vault.0 }, go),
                     VaultCmd::Agree { vault, to, go } => (Act::Agree { vault: vault.0, to }, go),
+                    VaultCmd::Feed { vault, go } => (Act::Feed { vault: vault.0 }, go),
                     VaultCmd::Finish { vault, go } => (Act::Finish { vault: vault.0 }, go),
                 };
                 let p = block_on(self.w.prepare_vault(&act))?;
@@ -1103,7 +1113,20 @@ fn payment(p: &Payment) -> String {
 fn vault(v: &VaultView) -> String {
     let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", _ => "recovery" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours", amount::format(l.amount), l.to, l.left_ms.div_ceil(3_600_000))).unwrap_or_default();
-    format!("{} {} ({role}, {:?}){leaving}", v.vault, amount::format(v.amount), v.stage)
+    let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
+    format!("{} {} ({role}, {:?}){leaving}{empty}", v.vault, amount::format(v.amount), v.stage)
+}
+/// Nobody signs what was not on the screen a moment before: Bybit lost
+/// $1.5 billion in 2025 through signers who approved what they could not read.
+fn seen_first(what: &str, yes: bool) -> Res<()> {
+    eprintln!("{what}");
+    if yes { return Ok(()); }
+    if !std::io::stdin().is_terminal() { return other("add --yes to sign without being asked"); }
+    if ask("Sign this?")? { Ok(()) } else { other("not signed") }
+}
+fn shared(v: &bhram_wallet::bhram::SharedView) -> String {
+    format!("Pays {} to {} (fee {}), until {} (ms since 1970). Signed by {} of {} needed:\n{}", amount::format(v.receives), v.to,
+        amount::format(v.fee), v.until_ms, v.signed_by.len(), v.needed, v.signed_by.join("\n"))
 }
 fn joint(v: &JointView) -> String {
     let who = lines(v.signers.iter().map(|s| format!("  {} {}{}", if s.signed { "signed " } else { "missing" }, s.address, if s.mine { " (this wallet)" } else { "" })));

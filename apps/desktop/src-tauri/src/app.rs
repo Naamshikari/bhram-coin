@@ -299,7 +299,8 @@ impl Core {
             .ok_or("The voting key could not be read.")?;
         let key = KeyPair::from_seed(&seed, KeyRole::Validator).map_err(|e| e.to_string())?;
         let vote = Payload::EmergencyVote { validator: key.commit(), at_ms };
-        let mut tx = Tx::new(self.genesis, vote, vec![], vec![], bhram_core::Amount::ZERO, self.seen.node.height.saturating_add(200));
+        let now = self.seen.node.last_block_ms.ok_or("There is no block yet.")?;
+        let mut tx = Tx::new(self.genesis, vote, vec![], vec![], bhram_core::Amount::ZERO, now.saturating_add(3_600_000));
         tx.sign(&key).map_err(|e| e.to_string())?;
         let body = format!("{{\"raw\":\"{}\"}}", bhram_core::hash::to_hex(&tx.to_bytes()));
         let r = pollster::block_on(bhram_wallet::host::Node::post(&self.http, "/v1/tx", &body)).map_err(|_| "This computer is not connected. Nothing was sent.")?;

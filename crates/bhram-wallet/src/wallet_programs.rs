@@ -139,11 +139,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     /// Ask the node what the call would do and write that into it as a
     /// limit. Afterwards nothing worse can happen, whoever lied.
-    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until: u64, slip_bps: u16) -> Result<i128> {
+    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until_ms: u64, slip_bps: u16) -> Result<i128> {
         if o.run.is_none() { return Ok(0i128.saturating_sub(o.fee.into())); }
         let s = self.open_session()?;
         let me = s.vault.address();
-        let raw = self.protocol.unsigned(me, notes, change, o, valid_until)?;
+        let raw = self.protocol.unsigned(me, notes, change, o, valid_until_ms)?;
         let mut others = Vec::new();
         let mut trust = s.state.trust.clone();
         for w in o.call.iter().flat_map(|c| &c.with) {

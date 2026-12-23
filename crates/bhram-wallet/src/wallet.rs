@@ -31,9 +31,15 @@ const MAX_WATCHED: usize = 64;
 const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
-const LIFE_BLOCKS: u64 = 240;
 /// Notes a first block hands out, at most; they are nobody's reward.
 const MAX_FIRST_NOTES: u32 = 256;
+const LIFE_MS: u64 = 60 * 60_000;
+/// The same for one that several people sign: collecting signatures takes
+/// their time. An hour less than the network allows, for wallets that are
+/// not up to date.
+const SIGNING_MS: u64 = bhram_core::params::MAX_TX_LIFE_MS - LIFE_MS;
+/// Marks payments out of a shared note, which have no draft.
+const SHARED: &str = "shared-";
 /// Without a fresh answer from a node we still sign if our view of the
 /// chain is at most this old.
 const STALE_MS: u64 = 10 * 60_000;
@@ -67,9 +73,13 @@ fn private_free(pool: Option<&Pool>, ids: &[Id]) -> Result<()> {
 
 struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. */ lost: Option<Secret>, /** A contract call. */ order: Option<crate::programs::Order>,
     action: Action, private: bool, notes: Vec<NoteFact>, extra: Option<NoteFact>, claims: Vec<Id>,
-    change: u64, fee: u64, income: u64, turn: u64, base: u64, at: u64,
+    change: u64, fee: u64, income: u64, turn: u64, base: u64,
+    /// Time of block `base`.
+    base_ms: u64, at: u64,
     /// Into the island module.
-    deposit: u64 }
+    deposit: u64,
+    /// What the preview says leaves the wallet.
+    total: u64 }
 
 pub struct Wallet<S, C, P: Protocol, K> {
     storage: S, chain: C, protocol: P, clock: K,
@@ -80,6 +90,8 @@ pub struct Wallet<S, C, P: Protocol, K> {
     /// The same for island payments and this device's island keeper.
     desk: Option<Desk>,
     seat: Option<Seat>,
+    /// What an app saw in the clipboard.
+    clip: Option<crate::policy::Clip>,
 }
 
 #[path = "wallet_offline.rs"]
@@ -95,6 +107,14 @@ mod joint_side;
 pub use joint_side::{JointSigner, JointView};
 #[path = "wallet_vaults.rs"]
 mod vault_side;
+#[path = "wallet_armed.rs"]
+mod armed_side;
+#[path = "wallet_restore.rs"]
+mod restore_side;
+#[path = "wallet_policy.rs"]
+mod policy_side;
+pub use policy_side::{Pocket, WaitView, Waiting};
+pub use restore_side::{PaidBefore, RestoreWait, Restored};
 #[path = "wallet_recovery.rs"]
 mod recovery_side;
 pub use recovery_side::{RecoveryState, RecoveryView};
@@ -111,7 +131,9 @@ pub struct Info { pub address: String,
     pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64,
     /// Not None: SHOW THIS LOUDLY. Somebody uses the backup key to take
     /// this wallet over. While it waits, `cancel_recovery` stops it.
-    pub taken_over: Option<RecoveryView> }
+    pub taken_over: Option<RecoveryView>,
+    /// Not None: this wallet was restored and does not pay others yet.
+    pub restore_wait: Option<RestoreWait> }
 
 /// Every micro unit the wallet knows of is in exactly one field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -169,6 +191,12 @@ pub struct Preview {
     pub left: u64,
     /// PRINT ALL OF IT before asking for a yes, and nothing of your own.
     pub says: crate::says::Says,
+    /// Payments of the same amount before this wallet was restored. If there
+    /// are any, ask "was it one of these?" first.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub paid_before: Vec<PaidBefore>,
+    /// What the rules of this wallet say, the most serious first. With
+    /// `wait` or `block` among them `confirm` refuses: see `wait_start`.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub notices: Vec<crate::policy::Notice>,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -227,7 +255,7 @@ impl<Keys> Session<Keys> {
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
-        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None }
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None, clip: None }
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn storage(&self) -> &S { &self.storage }
@@ -255,7 +283,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// Wallet from existing words or shares. Those already exist somewhere,
     /// so it does not nag for a backup.
     pub async fn restore(&mut self, password: &str, secret: Secret) -> Result<Info> {
-        self.start(password, secret, State { backed_up: true, ..State::default() }).await
+        self.start(password, secret, State { backed_up: true, restored: Some(Restored::default()), ..State::default() }).await
     }
 
     async fn start(&mut self, password: &str, secret: Secret, state: State) -> Result<Info> {
@@ -269,7 +297,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let keys = self.protocol.unlock(&secret)?;
         let address = self.protocol.address_of(&keys);
         let vault = Vault::create(password, self.protocol.network(), &address, self.clock.now_ms())?;
-        let mut pool = self.protocol.pool(&keys, &state.pool);
+        let mut pool = self.protocol.pool(&keys, &state.pool, state.restored.map(|r| r.at_ms));
         if let (Some(p), Some(r)) = (&mut pool, begin) { p.start_at(&r, &mut state.pool); }
         let mut s = Session { pool, vault, secret, keys, state, disk: [0; 32] };
         let bytes = s.seal()?;
@@ -312,13 +340,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         let mut state = read_state(&state)?;
         state.settle();
-        self.session = Some(Session { pool: self.protocol.pool(&keys, &state.pool), vault, secret, keys, state, disk: digest(&bytes) });
+        self.session = Some(Session { pool: self.protocol.pool(&keys, &state.pool, state.restored.map(|r| r.at_ms)), vault, secret, keys, state, disk: digest(&bytes) });
         self.drafts.clear();
         self.info()
     }
 
     /// Forget the key, the words and all previews.
-    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.drafts.clear(); }
+    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.clip = None; self.drafts.clear(); }
 
     pub fn info(&self) -> Result<Info> {
         let s = self.open_session()?;
@@ -326,7 +354,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             network: s.vault.network().into(),
             created_ms: s.vault.created_ms(), backed_up: s.state.backed_up,
             synced_height: s.state.synced_height, synced_ms: s.state.synced_ms,
-            taken_over: s.state.taken.as_ref().map(|t| s.state.recovery_view(s.vault.address(), s.vault.address(), Some(t))) })
+            taken_over: s.state.taken.as_ref().map(|t| s.state.recovery_view(s.vault.address(), s.vault.address(), Some(t))),
+            restore_wait: self.restore_wait()? })
     }
 
     // ---- recovery secret ----
@@ -410,12 +439,19 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     };
                     let own = new.as_ref().and_then(|n| s.state.payments.iter()
                         .position(|p| p.draft == n.draft)).map(|i| s.state.payments.remove(i));
+                    // Looked at again below: the other window may have
+                    // stopped it.
+                    if let Some(p) = &own { s.state.wait_unpaid(p.id); }
                     s.state.merge(read_state(&state)?);
-                    if let Some(p) = &mut s.pool { p.reload(&s.state.pool); }
+                    if let Some(p) = &mut s.pool { p.reload(&s.state.pool, s.state.restored.map(|r| r.at_ms)); }
                     s.disk = digest(&theirs);
                     if let (Some(n), Some(p)) = (&new, own) {
                         still_free(&s.state, &n.inputs, &n.notes, n.replaces)?;
                         if n.private { private_free(s.pool.as_ref(), &n.inputs)?; }
+                        // The other window may have used the pocket.
+                        if !p.draft.starts_with(SHARED) { self.policy_gate(&p.action, p.input_total.saturating_sub(p.change), 0)?; }
+                        let s = self.session_mut()?;
+                        s.state.wait_paid(&p.action, s.state.chain_ms, p.id);
                         s.state.payments.push(p);
                     }
                     continue;
@@ -526,6 +562,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut reported = self.chain.reported_notes(&address).await?;
         for n in &mut reported { n.owner = None; }
         s.state.chain_ms = chain_ms;
+        s.state.restore_begins();
+        if let (Some(p), Some(r)) = (&mut s.pool, s.state.restored) { p.restored_at(r.at_ms); }
         let recovery_error = Self::sync_recovery(&self.chain, &mut s.state, &fresh, &address, &mut trust).await;
         let held = s.state.signs_for(&address);
         for a in held.iter().skip(1) {
@@ -560,9 +598,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // proof. Read those blocks.
         let mut over = Vec::new();
         for p in &s.state.payments {
-            if p.private || p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
+            let by_note = p.joint.is_some() || shared_note(p, &s.state).is_some();
+            if p.private || by_note || p.status != Status::Pending || p.valid_until_ms == 0 || p.valid_until_ms >= chain_ms
                 || s.state.history.iter().any(|t| t.id == p.id) { continue; }
-            match self.chain.absent(&mut trust, p.id, p.base_height, p.valid_until).await {
+            match self.chain.absent(&mut trust, p.id, p.base_height, p.valid_until_ms).await {
                 Ok(true) => over.push(p.id),
                 // It is in a block the history did not mention.
                 Ok(false) => gap = true,
@@ -573,9 +612,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // the other wallet: a block after its time in which its first note
         // is still there proves that it cannot happen any more.
         for p in s.state.payments.iter().filter(|p| p.status == Status::Pending) {
-            let (Some(j), Some(note)) = (&p.joint, p.inputs.first()) else { continue };
-            if chain_ms < j.until_ms || s.state.history.iter().any(|t| t.id == p.id) { continue; }
-            if self.chain.prove_notes(&mut trust, &j.payer, &[*note]).await.is_ok_and(|n| n.iter().any(|n| n.height >= height)) { over.push(p.id); }
+            let Some(note) = p.inputs.first() else { continue };
+            let late = p.valid_until_ms > 0 && p.valid_until_ms < chain_ms;
+            let (holder, ended) = match (&p.joint, shared_note(p, &s.state)) {
+                (Some(j), _) => (j.payer.clone(), late || chain_ms >= j.until_ms),
+                (None, Some(n)) => (n.owner.clone().unwrap_or_else(|| address.clone()), late),
+                (None, None) => continue,
+            };
+            if !ended || s.state.history.iter().any(|t| t.id == p.id) { continue; }
+            if self.chain.prove_notes(&mut trust, &holder, &[*note]).await.is_ok_and(|n| n.iter().any(|n| n.height >= height)) { over.push(p.id); }
         }
         if gap {
             // Start over, but never forget something proven because this
@@ -635,11 +680,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         s.state.trust = trust;
         s.state.synced_height = height;
         s.state.synced_ms = now;
+        if r.private_error.is_none() { s.state.restore_ends(); }
         s.state.settle();
         for p in &mut s.state.payments {
             // Every private payment up to that block was checked against the
             // chain's record, and none used these notes.
-            let missed = p.private && p.valid_until > 0 && s.state.pool.height >= p.valid_until;
+            let missed = p.private && p.valid_until_ms > 0 && chain_ms > p.valid_until_ms && s.state.pool.height >= height;
             if p.status == Status::Pending && (missed || over.contains(&p.id)) {
                 p.status = Status::Refused { by: None };
                 p.node_said = None;
@@ -695,7 +741,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         st.pool = PoolState::default();
         let s = self.session_mut()?;
         s.pool = None;
-        let pool = { let s = self.open_session()?; self.protocol.pool(&s.keys, &s.state.pool) };
+        let pool = { let s = self.open_session()?; self.protocol.pool(&s.keys, &s.state.pool, s.state.restored.map(|r| r.at_ms)) };
         self.session_mut()?.pool = pool;
         self.sync().await
     }
@@ -743,13 +789,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     // ---- paying ----
 
-    /// Newest block, asking the node if it answers.
-    async fn current_height(&self) -> Result<u64> {
+    /// Newest block and its time, asking the node if it answers.
+    async fn newest(&self) -> Result<(u64, u64)> {
         let st = &self.open_session()?.state;
         let mut trust = st.trust.clone();
         match self.chain.tip(&mut trust).await {
-            Ok((h, _)) => Ok(h.max(st.synced_height)),
-            Err(_) if self.clock.now_ms().saturating_sub(st.synced_ms) <= STALE_MS => Ok(st.synced_height),
+            Ok((h, t)) => Ok((h.max(st.synced_height), t.max(st.chain_ms))),
+            Err(_) if self.clock.now_ms().saturating_sub(st.synced_ms) <= STALE_MS => Ok((st.synced_height, st.chain_ms)),
             Err(e) => Err(e),
         }
     }
@@ -767,8 +813,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// Work out exactly what an action costs. Nothing is signed or saved.
     pub async fn prepare(&mut self, action: Action) -> Result<Preview> {
         let now = self.clock.now_ms();
-        let base = self.current_height().await?;
+        let (base, base_ms) = self.newest().await?;
         let me = self.info()?.address;
+        self.after_restore(&action)?;
         let turn = if matches!(action, Action::Faucet { .. }) { self.chain.faucet_turn(&me).await? } else { 0 };
         // Adding to a bond has to repeat what the chain has for it.
         let leads = if matches!(action, Action::Bond { .. }) {
@@ -946,7 +993,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             claims.extend(&o.notes);
             o.fee = fee;
             let slip = if let Action::ProgramCall { slip_bps, .. } = action { slip_bps } else { 0 };
-            net = Some(self.limit(o, &notes, change, base.saturating_add(LIFE_BLOCKS), slip).await?);
+            net = Some(self.limit(o, &notes, change, base_ms.saturating_add(LIFE_MS), slip).await?);
         }
         let used = st.reserved();
         if claims.iter().any(|c| used.contains(c)) { return Err(WalletError::NoteUsed); }
@@ -958,7 +1005,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, left: 0, says: Default::default(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, left: 0, paid_before: st.paid_before(&action), notices: Vec::new(), says: Default::default(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
@@ -970,8 +1017,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // Private money pays its fee itself, also when it comes out.
         preview.left = purse.saturating_sub(preview.total);
         preview.says = self.words(&action, &preview, &me).await?;
-        self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
-            income, turn, leads, lost: None, base, at: now, deposit });
+        if matches!(action, Action::OfflineDeposit { .. } | Action::IslandLock { .. }) { self.look_offline().await?; }
+        // What comes out of a lock can go straight to somebody else.
+        let total = if matches!(action, Action::Release { .. }) { income } else { preview.total };
+        preview.notices = self.policy_says(&action, total, base_ms)?;
+        self.keep_draft(&preview.draft, Draft { total, action, order, private, notes, extra, claims, change, fee,
+            income, turn, leads, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)
     }
     /// What the person reads. Without it there is no draft.
@@ -987,7 +1038,14 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let position = match action { Action::Unstake { position } | Action::Withdraw { position } => st.positions.iter().find(|p| p.id == *position), _ => None };
         let payment = match action { Action::Cancel { payment } => st.payments.iter().find(|p| p.id == *payment), _ => None };
         let asset = match action { Action::AssetSend { asset, .. } => Some(st.asset_names.get(asset).map_or(("of an asset without a name", 0), |n| (n.symbol.as_str(), n.decimals))), _ => None };
-        crate::says::says(action, &crate::says::Facts { me, fee: p.fee, amount: p.amount, receives: p.receives, left: p.left, again: p.same_as_pending.is_some(),
+        let locked = match (action, &p.call) {
+            (Action::ProgramCall { contract, .. }, Some(c)) if c.package == crate::armed::code()?.id => {
+                let mut trust = st.trust.clone();
+                Some(crate::armed::read(&self.contract_at(&mut trust, *contract).await?.1)?)
+            }
+            _ => None,
+        };
+        crate::says::says(action, &crate::says::Facts { locked: locked.as_ref(), me, fee: p.fee, amount: p.amount, receives: p.receives, left: p.left, again: p.same_as_pending.is_some(),
             call: p.call.as_ref(), vault: vault.as_ref(), position, payment, asset })
     }
     fn keep_draft(&mut self, name: &str, new: Draft) {
@@ -1026,6 +1084,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if s.state.payments.len() >= MAX_LOCAL_PAYMENTS {
             return Err(WalletError::NotAllowed("the payment list is full".into()));
         }
+        // Again, not only in the preview: another payment may have used the
+        // pocket since, or somebody pressed stop.
+        self.policy_gate(&d.action, d.total, d.base_ms)?;
         let note_ids: Vec<Id> = d.notes.iter().chain(d.extra.iter()).map(|n| n.id).collect();
         let inputs: Vec<Id> = note_ids.iter().copied().chain(d.claims).collect();
         let replaces = if let Action::Cancel { payment } = d.action { Some(payment) } else { None };
@@ -1035,10 +1096,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         still_free(&s.state, &inputs, &public_ids, replaces)?;
         if d.private { private_free(s.pool.as_ref(), &inputs)?; }
 
-        // With another wallet it is a time, not a block, that ends it.
+        // With another wallet the call has an end of its own as well.
         let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
             .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
-        let valid_until = if joint.is_some() { 0 } else { d.base.saturating_add(LIFE_BLOCKS) };
+        let valid_until_ms = d.base_ms.saturating_add(if joint.is_some() { SIGNING_MS }
+            // The pool wants proof that it cannot be taken before the wait
+            // after a restore was over.
+            else if d.private && s.state.restored.is_some() { bhram_core::params::MAX_TX_LIFE_MS } else { LIFE_MS });
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
@@ -1048,7 +1112,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let heir_of: Vec<String> = s.state.signs_for(s.vault.address()).into_iter().skip(1).collect();
         let signed = if let Some(lost) = &d.lost {
             let note = d.notes.first().ok_or(WalletError::NoteUsed)?;
-            self.protocol.recover(&s.keys, lost, note, d.fee, valid_until)?
+            self.protocol.recover(&s.keys, lost, note, d.fee, valid_until_ms)?
         } else if d.private {
             let pool = s.pool.as_ref().ok_or(WalletError::NoteUsed)?;
             let (to, value) = match &d.action {
@@ -1056,10 +1120,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 Action::PrivateOut { to, amount } => (Dest::Public(to.as_deref().unwrap_or(s.vault.address())), *amount),
                 _ => (Dest::Own, d.change),
             };
-            pool.sign(&d.notes, &to, value, d.fee, valid_until)?
+            pool.sign(&d.notes, &to, value, d.fee, valid_until_ms)?
         } else { self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
             extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, heir_of: &heir_of,
-            valid_until, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
+            valid_until_ms, base: d.base, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
             device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key)
                 .or_else(|| self.island_signer(&d.action)) })? };
         let input_total = if d.lost.is_some() { 0 } else { d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))
@@ -1069,19 +1133,20 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             _ => None,
         };
         let p = Payment { id: signed.id, draft: draft.into(), action: d.action,
-            private: d.private, base_height: d.base, valid_until, inputs: inputs.clone(),
+            private: d.private, base_height: d.base, valid_until_ms, inputs: inputs.clone(),
             input_total, change: d.change, fee: d.fee, raw: hex::encode(&signed.bytes), created_ms: now,
             joint, status: Status::Pending, sends: 0, last_send_ms: 0, node_said: None };
         let alone = p.joint.is_none();
         let st = &mut self.session_mut()?.state;
         if let Action::Recover { from } = &p.action { st.takes.entry(from.clone()).or_insert(None); }
+        st.wait_paid(&p.action, st.chain_ms.max(d.base_ms), p.id);
         st.payments.push(p);
         if let Some(a) = watch.filter(|_| st.watched.len() < MAX_WATCHED) { st.watched.insert(a); }
         if let Err(e) = self.save_new(Some(New { draft: draft.into(), inputs, notes: public_ids, private: d.private, replaces })).await {
             // Not on disk, so it must not exist here either.
             // (By preview, not by id: another window can have made the very
             // same transaction, and that one stays.)
-            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); }
+            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); s.state.wait_unpaid(signed.id); }
             return Err(e);
         }
         if alone { self.send(signed.id).await?; }
@@ -1120,6 +1185,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             Presence::Locked => return Err(WalletError::Locked),
             Presence::None => {
                 theirs.backed_up = true;
+                // The backup may be older than the last payment.
+                theirs.restored = Some(Restored::default());
                 self.start(new_password, secret, theirs).await?;
                 (true, 0)
             }
@@ -1148,6 +1215,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             unfinished_payments: st.payments.iter().filter(|p| p.status == Status::Pending).count(),
             history_entries, recovery_secret: true })
     }
+}
+
+/// The note a payment out of a multi-key lock spends, while it is there.
+fn shared_note<'a>(p: &Payment, st: &'a State) -> Option<&'a NoteFact> {
+    if !p.draft.starts_with(SHARED) { return None; }
+    p.inputs.first().and_then(|n| st.notes.get(n))
 }
 
 /// Payments out of a multi-key lock. The text travels between members by
@@ -1182,12 +1255,23 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     fn shared_tx(&self, text: &str) -> Result<(NoteFact, bhram_core::Tx)> {
         let tx = crate::bhram::shared_parse(text)?;
         let id = tx.inputs.first().map(|i| Id(i.note.0)).ok_or(WalletError::BadRequest("it spends nothing"))?;
-        Ok((self.shared_note(id)?, tx))
+        let note = self.shared_note(id)?;
+        // By the chain's clock, as the network will judge it.
+        let chain_ms = self.open_session()?.state.chain_ms;
+        let odd = |w: &str| Err(WalletError::NotAllowed(format!("{w}; start a new one")));
+        if tx.valid_until_ms <= chain_ms { return odd("this shared payment has no end or its time is over"); }
+        if tx.check_expiry(chain_ms).is_err() { return odd("this shared payment would last longer than a day"); }
+        Ok((note, tx))
     }
 
     pub async fn shared_start(&self, note: Id, to: &str) -> Result<String> {
         let n = self.shared_note(note)?;
-        self.protocol.shared_start(&self.open_session()?.keys, &n, to)
+        self.after_restore(&Action::Send { to: to.into(), amount: n.value, note: None })?;
+        // Members who approve it later decide for themselves; that is what
+        // several owners are for.
+        self.policy_gate(&Action::Release { note, how: Unlock::Key, to: Some(to.into()) }, n.value, 0)?;
+        let s = self.open_session()?;
+        self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(SIGNING_MS))
     }
     /// Show this before approving.
     pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {
@@ -1205,14 +1289,14 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let v = self.protocol.shared_view(&n, &tx)?;
         if !v.complete { return Err(WalletError::NotAllowed("more members have to sign first".into())); }
         let id = Id(tx.hash().0);
-        let draft = format!("shared-{id}");
+        let draft = format!("{SHARED}{id}");
         let st = &self.open_session()?.state;
         if let Some(p) = st.payments.iter().find(|p| p.id == id) { return Ok(p.clone()); }
         still_free(st, &[n.id], &[n.id], None)?;
         let now = self.clock.now_ms();
         let p = Payment { id, draft: draft.clone(), action: Action::Release { note: n.id, how: Unlock::Key, to: Some(v.to) },
             inputs: vec![n.id], input_total: 0, change: 0, fee: v.fee, raw: hex::encode(tx.to_bytes()), created_ms: now,
-            private: false, joint: None, base_height: st.synced_height, valid_until: tx.valid_until, status: Status::Pending, sends: 0,
+            private: false, joint: None, base_height: st.synced_height, valid_until_ms: tx.valid_until_ms, status: Status::Pending, sends: 0,
             last_send_ms: 0, node_said: None };
         self.session_mut()?.state.payments.push(p);
         if let Err(e) = self.save_new(Some(New { draft: draft.clone(), inputs: vec![n.id], notes: vec![n.id], private: false, replaces: None })).await {

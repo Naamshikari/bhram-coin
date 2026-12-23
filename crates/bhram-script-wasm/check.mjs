@@ -6,7 +6,7 @@ import init, { check, test, format, templates, encode_args as encode } from "./p
 
 await init({ module_or_path: readFileSync(new URL("./playground/pkg/bhram_script_wasm_bg.wasm", import.meta.url)) });
 const all = JSON.parse(templates());
-assert.equal(all.length, 10);
+assert.equal(all.length, 12);
 for (const { name, source } of all) {
   const c = JSON.parse(check(source));
   assert.ok(c.ok, name);

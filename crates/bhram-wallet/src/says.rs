@@ -6,6 +6,7 @@
 //! compile before it is worded, and one that cannot be worded is an error,
 //! so there is no draft to sign.
 use crate::amount;
+use crate::armed;
 use crate::error::{Result, WalletError};
 use crate::model::*;
 use crate::programs::{format_units, CallPreview, CodeChange};
@@ -57,6 +58,8 @@ pub struct Facts<'a> {
     pub call: Option<&'a CallPreview>,
     /// The vault that is called.
     pub vault: Option<&'a Record>,
+    /// The locked money that is called.
+    pub locked: Option<&'a armed::Record>,
     /// The stake or bond it is about.
     pub position: Option<&'a Position>,
     /// The payment to be taken back.
@@ -199,11 +202,11 @@ pub fn says(a: &Action, f: &Facts<'_>) -> Result<Says> {
         }
         Action::ProgramStart { package, .. } => {
             let c = f.call.ok_or_else(missing)?;
-            if *package == savings::code()?.id { vault_start(c)? } else { called(c, "Start a contract")? }
+            if *package == savings::code()?.id { vault_start(c)? } else if *package == armed::code()?.id { armed_start(c)? } else { called(c, "Start a contract")? }
         }
         Action::ProgramCall { slip_bps, .. } => {
             let c = f.call.ok_or_else(missing)?;
-            if let Some(v) = f.vault { vault(c, v)? } else {
+            if let Some(v) = f.vault { vault(c, v)? } else if let Some(l) = f.locked { armed_call(c, l)? } else {
                 let s = called(c, "Ask a contract")?;
                 if *slip_bps > 0 { s.text("It may turn out worse by", percent(u32::from(*slip_bps).saturating_mul(100))) } else { s }
             }
@@ -262,6 +265,38 @@ fn vault_start(c: &CallPreview) -> Result<Says> {
     Ok(Says::new("Fill a new vault").put("Amount", value(c, "money")?.into(), LineKind::Amount).to("Owner", value(c, "owner")?).to("Recovery wallet", value(c, "recovery")?)
         .text("Coins leave only after", span(OWNER_WAIT_MS))
         .warn("The recovery address can never be changed. Be sure that you, and nobody else, can open that wallet.").warn(COMPARE))
+}
+
+/// The two sentences of docs/SLIPS.md, 7.5. Everybody has to read them
+/// before money is locked.
+pub const ARMED_OPEN: &str = "Everyone can see this: who pays, which shop, how much you lock, what you spend, and when. For a private payment, pay the normal way.";
+pub const ARMED_STUCK: &str = "Until the shop finishes or the time runs out, you cannot use this money for anything else.";
+fn armed_start(c: &CallPreview) -> Result<Says> {
+    let end = value(c, "end")?.strip_suffix(" ms").and_then(|t| t.parse().ok()).ok_or(WalletError::Internal("the end of a lock"))?;
+    Ok(Says::new("Lock money for a shop").put("Amount", value(c, "pot")?.into(), LineKind::Amount).to("Only this shop can take it", value(c, "shop")?)
+        .date("The rest comes back at the latest", end).put("Prices in steps of", value(c, "grain")?.into(), LineKind::Amount)
+        .warn(ARMED_OPEN).warn(ARMED_STUCK).warn(COMPARE))
+}
+/// A call on locked money. One that is not known here cannot be signed.
+fn armed_call(c: &CallPreview, r: &armed::Record) -> Result<Says> {
+    let s = match c.action.as_str() {
+        "collect" => Says::new("Collect a customer's payment").coins("Was locked", r.pot).to("From", &r.payer),
+        "release" => Says::new("Let a customer's money go").coins("All of it", r.pot).to("Back to", &r.payer).warn("If the customer has paid you from it, do not do this."),
+        "give_back" => Says::new("Take locked money back").coins("All of it", r.pot).to("Back to", &r.payer),
+        other => return Err(WalletError::NotAllowed(format!("this app does not know what \"{other}\" does to locked money, so it does not sign it"))),
+    };
+    Ok(waits(if let Some(i) = &c.contract { s.number("Locked money", i) } else { s }, c))
+}
+/// At the till, before the price is signed.
+pub fn armed_price(r: &armed::Record, contract: Id, price: u64) -> Says {
+    Says::new("Pay from locked money").coins("Price", price).to("To", &r.shop).coins("Comes back to you", r.pot.saturating_sub(price)).number("Locked money", &contract)
+        .warn("You can sign one price only. If it is wrong, the shop has to let the money go and you begin again.").warn(FOR_GOOD)
+}
+/// What the shop reads after a good check.
+pub fn armed_good(r: &armed::Record, contract: Id, worth: u64, price: u64) -> Says {
+    Says::new("Paid").coins("The customer showed", worth).to("From", &r.payer).number("Locked money", &contract)
+        .warn_if(worth > price, "This is more than the price.")
+        .put("Collect before", r.end_ms.to_string(), LineKind::Date).warn("It is yours only when it is collected. This wallet does that as soon as it is connected: connect it before that time.")
 }
 
 /// A call on the app's own vault, in its own words. One that is not known
@@ -343,7 +378,7 @@ pub fn joint(j: &Joint<'_>) -> Result<Says> {
 mod tests {
     use super::*;
     fn facts() -> Facts<'static> {
-        Facts { me: "bhr1me", fee: 1000, amount: 0, receives: 0, left: 5_000_000, again: false, call: None, vault: None, position: None, payment: None, asset: None }
+        Facts { me: "bhr1me", fee: 1000, amount: 0, receives: 0, left: 5_000_000, again: false, call: None, vault: None, locked: None, position: None, payment: None, asset: None }
     }
     fn has(s: &Says, kind: LineKind, v: &str) -> bool { s.lines.iter().any(|l| l.kind == kind && l.value == v) }
 
@@ -396,6 +431,17 @@ mod tests {
         }
         let s = ask(&call("agree", &[("to", "@bhr1far")])).unwrap();
         assert!(has(&s, LineKind::Address, "bhr1far") && has(&s, LineKind::Amount, "50 BHRAM") && s.plain().contains("24 hours"));
+    }
+    #[test]
+    fn locked_money_says_that_it_is_public_and_stuck_and_signs_nothing_unknown() {
+        let r = armed::Record { payer: "bhr1me".into(), shop: "bhr1shop".into(), pot: 50_000_000, grain: 10_000, marks: vec![Id([1; 32])], end_ms: 1_800_000_000_000 };
+        for f in &armed::code().unwrap().package.actions { assert!(armed_call(&call(&f.name, &[]), &r).is_ok(), "{}", f.name); }
+        assert!(armed_call(&call("sweep", &[]), &r).is_err());
+        let s = armed_start(&call("create", &[("pot", "50.000000 BHRAM"), ("shop", "@bhr1shop"), ("end", "1800000000000 ms"), ("grain", "0.010000 BHRAM")])).unwrap();
+        assert!(s.warnings.iter().any(|w| w == ARMED_OPEN) && s.warnings.iter().any(|w| w == ARMED_STUCK));
+        assert!(has(&s, LineKind::Address, "bhr1shop") && has(&s, LineKind::Date, "1800000000000"));
+        assert!(has(&armed_price(&r, Id([2; 32]), 12_340_000), LineKind::Amount, "37.66 BHRAM"));
+        assert!(armed_good(&r, Id([2; 32]), 6_000_000, 5_000_000).plain().contains("more than the price"));
     }
     #[test]
     fn dates_and_spans() {

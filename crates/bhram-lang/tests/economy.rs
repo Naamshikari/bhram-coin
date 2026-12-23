@@ -952,3 +952,194 @@ fn an_invented_debt_is_worth_nothing() {
     // The book never had money at any moment.
     assert_eq!(w.hold(0), 0);
 }
+
+// ---- pocket and vault: anybody presses anything at any time ----
+
+/// Written down from the promises and not read from the contract: what was
+/// asked, by whom, since when.
+#[derive(Default)]
+struct Told {
+    limit: u64,
+    higher: Option<(u64, u64)>,
+    spent: Vec<(u64, u64)>,
+    /// 0 quiet, 1 owner, 2 recovery, 3 both, 4 dispute.
+    stage: u8,
+    sum: u64,
+    to: u8,
+    ready: u64,
+    heir: u8,
+    seen: u64,
+    heir_ready: Option<u64>,
+}
+impl Told {
+    fn limit_at(&self, now: u64) -> u64 {
+        self.higher
+            .filter(|h| h.1 <= now)
+            .map_or(self.limit, |h| h.0)
+    }
+}
+
+/// Owner's key 1, recovery 3, thief 4, child 5. Every accepted and every
+/// refused press is foretold from `Told`, so the limit, all waits and the
+/// year of silence hold in every order that was drawn.
+#[test]
+fn pocket_and_vault_do_what_their_five_sentences_say() {
+    const DAY: u64 = 24 * HOUR;
+    const NAMES: [&str; 18] = [
+        "spend",
+        "spend",
+        "spend",
+        "set_limit",
+        "ask",
+        "take_request_back",
+        "refuse",
+        "fetch",
+        "refuse_fetch",
+        "agree",
+        "finish",
+        "finish_all",
+        "inherit",
+        "finish_inherit",
+        "rescue",
+        "set_heir",
+        "alive",
+        "deposit",
+    ];
+    let mut done = [0u32; NAMES.len()];
+    for seed in 0..rounds(400) {
+        let mut r = Rng(seed ^ 0x90C4);
+        let mut w = World::new("pocket", &[(1, 0, 1_100), (3, 0, 100), (4, 0, 100)]);
+        let args = vec![key(1), key(3), key(5), amt(50), amt(1_000)];
+        w.go("create", 1, &[], args).unwrap();
+        let mut t = Told {
+            limit: 50,
+            heir: 5,
+            seen: w.now,
+            ..Told::default()
+        };
+        // Some lives are busy, some are quiet for years.
+        let pace = [2 * HOUR, 12 * HOUR, 200 * DAY][r.below(3) as usize];
+        for _ in 0..60 {
+            // Often to the very moment a wait ends, or just before it.
+            let mut ends: Vec<u64> = t.spent.iter().map(|s| s.0 + DAY).collect();
+            ends.extend([t.ready, t.seen + 365 * DAY]);
+            ends.extend(t.higher.map(|h| h.1).into_iter().chain(t.heir_ready));
+            ends.retain(|e| *e > w.now);
+            let edge = ends.get(r.below(ends.len().max(1) as u64) as usize);
+            w.now = match edge {
+                Some(e) if r.below(3) == 0 => e - r.below(2),
+                _ => w.now + r.below(pace),
+            };
+            let now = w.now;
+            let by = [1, 1, 1, 3, 4, 5][r.below(6) as usize];
+            let both = r.below(8) == 0;
+            let also: &[u8] = if both { &[1, 3] } else { &[] };
+            let signs = |k: u8| by == k || both && (k == 1 || k == 3);
+            let (owner, cold) = (signs(1), signs(3));
+            let to = [1, 3, 4, 5][r.below(4) as usize];
+            let n = r.below(70);
+            let k = match r.below(3) {
+                // The heir needs luck to come at the right time.
+                0 if pace > DAY => 12 + r.below(2) as usize,
+                _ => r.below(NAMES.len() as u64) as usize,
+            };
+            let name = NAMES[k];
+            // Closing presses are rare, or no life would be long.
+            if ["rescue", "agree"].contains(&name) && r.below(6) > 0 {
+                continue;
+            }
+            let held = w.hold(0);
+            let open = t.stage <= 1;
+            t.spent.retain(|s| now < s.0 + DAY);
+            let used: u64 = t.spent.iter().map(|s| s.1).sum();
+            let promised = if t.stage == 1 { t.sum } else { 0 };
+            let (args, may): (Vec<Value>, bool) = match name {
+                "spend" => (
+                    vec![amt(n), key(to)],
+                    owner
+                        && open
+                        && n > 0
+                        && used + n <= t.limit_at(now)
+                        && t.spent.len() < 16
+                        && promised + n <= held,
+                ),
+                "set_limit" => (vec![amt(n)], owner && open),
+                "ask" => (
+                    vec![amt(n * 3), key(to)],
+                    owner && t.stage == 0 && n > 0 && n * 3 <= held,
+                ),
+                "take_request_back" => (vec![], owner && t.stage == 1),
+                "refuse" => (vec![], cold && open),
+                "fetch" => (vec![], cold && [0, 4].contains(&t.stage)),
+                "refuse_fetch" => (vec![], owner && t.stage == 2),
+                "agree" => (vec![key(to)], owner && cold),
+                "finish" => (vec![], t.stage == 1 && now >= t.ready),
+                "finish_all" => (vec![], [2, 3].contains(&t.stage) && now >= t.ready),
+                "rescue" => (vec![], owner),
+                "set_heir" => (vec![key(to)], owner && open),
+                "alive" => (vec![], owner || cold),
+                "inherit" => (
+                    vec![],
+                    signs(t.heir)
+                        && t.heir != 1
+                        && t.heir_ready.is_none()
+                        && now >= t.seen + 365 * DAY,
+                ),
+                "finish_inherit" => (vec![], t.heir_ready.is_some_and(|h| now >= h)),
+                _ => (vec![amt(1)], open && w.has(by, 0) > 0),
+            };
+            let got = w.go(name, by, also, args);
+            let who = if both { "both keys" } else { "one" };
+            assert_eq!(got.is_ok(), may, "seed {seed}: {name} by {by}, {who}: {got:?}");
+            if !may {
+                continue;
+            }
+            done[k] += 1;
+            let left = w.inst.as_ref().map_or(0, |i| i.holds[0]);
+            let paid: Vec<(u8, u64)> = w.last.iter().map(|p| (p.to[0], p.amount)).collect();
+            let all = |to: u8| if held > 0 { vec![(to, held)] } else { vec![] };
+            match name {
+                "spend" => {
+                    assert_eq!((paid, left), (vec![(to, n)], held - n));
+                    t.limit = t.limit_at(now);
+                    t.higher = t.higher.filter(|h| h.1 > now);
+                    t.spent.push((now, n));
+                }
+                "set_limit" => {
+                    t.limit = t.limit_at(now);
+                    t.higher = (n > t.limit).then_some((n, now + DAY));
+                    t.limit = t.limit.min(n);
+                }
+                "ask" => (t.stage, t.sum, t.to, t.ready) = (1, n * 3, to, now + DAY),
+                "take_request_back" => t.stage = 0,
+                "refuse" => (t.stage, t.higher) = (4, None),
+                "fetch" => {
+                    let days = if t.stage == 4 { 30 } else { 7 };
+                    (t.stage, t.to, t.ready) = (2, 3, now + days * DAY);
+                }
+                "refuse_fetch" => t.stage = 4,
+                "agree" => (t.stage, t.to, t.ready) = (3, to, now + DAY),
+                "finish" => {
+                    assert_eq!((paid, left), (vec![(t.to, t.sum)], held - t.sum));
+                    t.stage = 0;
+                }
+                "finish_all" => assert_eq!(paid, all(t.to)),
+                "rescue" => assert_eq!(paid, all(3)),
+                "set_heir" => t.heir = to,
+                "inherit" => t.heir_ready = Some(now + 30 * DAY),
+                "finish_inherit" => assert_eq!(paid, all(t.heir)),
+                "deposit" => assert_eq!(left, held + 1),
+                _ => {}
+            }
+            // Only the two keys count as a sign of life.
+            if !["finish", "inherit", "deposit"].contains(&name) {
+                (t.seen, t.heir_ready) = (now, None);
+            }
+            if w.inst.is_none() {
+                break;
+            }
+        }
+    }
+    println!("{done:?}");
+    assert!(done.iter().all(|n| *n > 3), "{done:?}");
+}

@@ -11,7 +11,9 @@ export interface Info {
   network: string; created_ms: number; backed_up: boolean; synced_height: number; synced_ms: number;
   /** Not null: show it loudly on every screen. Somebody uses the backup key to
    * take this wallet over. While `state` is "waiting", `cancel_recovery` stops it. */
-  taken_over: RecoveryView | null }
+  taken_over: RecoveryView | null;
+  /** Not null: restored from the words or a backup, and pays nobody yet (error RESTORED_WAIT). Show `why`. */
+  restore_wait: { until_ms: number | null; left_ms: number | null; why: string } | null }
 /** none: nothing on chain (not there yet, or cancelled). in_force: the new owner holds every right. */
 export interface RecoveryView { address: string; state: "none" | "waiting" | "in_force"; new_owner: string | null; at_ms: number | null;
   /** This wallet can sign for it now. */ mine: boolean; /** Its ordinary money, not brought here yet. */ left: Micro }
@@ -78,6 +80,8 @@ export interface Preview {
   says: Says; /** In the purse that pays, afterwards. */ left: Micro;
   draft: string; action: Action; amount: Micro; fee: Micro; total: Micro; receives: Micro; change: Micro;
   notes_used: number; same_as_pending: Id | null;
+  /** After a restore: earlier payments of the same amount. Ask "was it one of these?". private: whom it paid is not known. */
+  paid_before?: { id: Id; time_ms: number; private: boolean }[];
   /** Only for contracts: show all of it. */
   call?: CallPreview;
 }
@@ -96,7 +100,7 @@ export interface AssetBalance { asset: Id; symbol: string; decimals: number; iss
 export type State = "pending" | "final" | "refused";
 export interface Payment {
   id: Id; draft: string; action: Action; inputs: Id[]; input_total: Micro; change: Micro; fee: Micro; raw: string;
-  created_ms: number; private: boolean; base_height: number; valid_until: number; state: State;
+  created_ms: number; private: boolean; base_height: number; valid_until_ms: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
   /** Another wallet signs it too. waits: not yet, so nothing was sent; hand over `joint_text`. */
   joint?: { payer: string; until_ms: number; waits: boolean };
@@ -109,7 +113,7 @@ export type LockView =
   | { template: "multi_key"; needed: number; members: string[] }
   | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms: number | null; payees: string[]; available_now: Micro; next_period_ms: number };
 export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boolean; lock: LockView }
-export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
+export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; /** No block later than this may contain it. */ until_ms: number; signed_by: string[]; complete: boolean }
 /** Worked out from the transaction, the proven code and the proven contract, never from the sender's word. */
 export interface JointView {
   says: Says;
@@ -125,13 +129,14 @@ export interface Parts { have: number; of: number; text: string | null }
 /** owner: the owner's key asked, 24 hours. recovery: the recovery key asked for everything, 7 or 30 days. both: both keys, 24 hours.
  * dispute: one said no; only both together can move the coins, or the recovery key after 30 days without a no. closed: gone, says the node. */
 export type VaultStage = "quiet" | "owner" | "recovery" | "both" | "dispute" | "closed";
-export type VaultMove = "put_in" | "ask" | "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "agree" | "finish";
+export type VaultMove = "put_in" | "ask" | "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "agree" | "finish" | "feed";
 export interface VaultView {
   vault: Id; amount: Micro; owner: string; recovery: string; is_owner: boolean; is_recovery: boolean; /** The recovered wallet the role came from. */ inherited: string | null;
   stage: VaultStage;
   /** Stays after the wait (left_ms 0) until the coins are gone; a no still counts until then. asked_here: this device made the request. */
   leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean } | null;
   /** SHOW LOUDLY: coins are leaving and this wallet can say no. */ alarm: boolean;
+  /** The recovery wallet cannot pay a fee, so it can neither say no nor fetch. Show it; "feed" mends it. */ recovery_empty: boolean;
   /** Buttons that work now. Never offer "rescue" without asking whether the recovery wallet is still in safe hands. */ can: VaultMove[];
 }
 export type VaultAct =
@@ -143,7 +148,9 @@ export type VaultAct =
   | { act: "ask"; vault: Id; amount: Micro; to?: string }
   /** Everything to any address. Needs both keys: see `Payment.joint`. */
   | { act: "agree"; vault: Id; to: string }
-  | { act: "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "finish"; vault: Id };
+  | { act: "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "finish"; vault: Id }
+  /** A few coins for the recovery wallet's fees. */
+  | { act: "feed"; vault: Id };
 export interface SyncReport { height: number; new_transactions: number; finished: Id[]; resent: number;
   /** Why private or offline money could not be refreshed. The rest was. */
   private_error: string | null; offline_error: string | null; island_error: string | null; program_error: string | null;

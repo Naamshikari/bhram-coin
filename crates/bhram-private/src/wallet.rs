@@ -10,6 +10,7 @@ use crate::keys::{PoolAddress, SpendingKey, ViewingKey};
 use crate::proof;
 use crate::sealed::{NoteSecret, Scanner, Sealed};
 use crate::state::Meta;
+use bhram_core::params::MAX_TX_LIFE_MS;
 use crate::trace::{InputWitness, OutputWitness, Witness};
 use crate::tree::{empty, Frontier, Path, CAPACITY};
 use bhram_core::encoding::put_length;
@@ -22,12 +23,36 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /// The parts of a transaction that do not depend on the pool.
+/// `valid_until_ms` must be set: the ledger refuses 0 and anything more than
+/// [`MAX_TX_LIFE_MS`] after the time of the block that takes it.
 #[derive(Debug, Clone, Copy)]
 pub struct Terms {
     pub network: GenesisHash,
     pub fee: Amount,
-    pub valid_until: u64,
+    pub valid_until_ms: u64,
 }
+impl Terms {
+    /// Valid for as long as the ledger allows, from `chain_ms`, the time of
+    /// the newest final block (never the device's clock).
+    pub fn at(network: GenesisHash, fee: Amount, chain_ms: u64) -> Self {
+        Self {
+            network,
+            fee,
+            valid_until_ms: chain_ms.saturating_add(MAX_TX_LIFE_MS),
+        }
+    }
+    fn check(&self) -> Result<(), PoolError> {
+        if self.valid_until_ms == 0 {
+            return Err(PoolError::Rule("a pool transaction must have an end"));
+        }
+        Ok(())
+    }
+}
+
+/// After a restore from the words, the wallet waits for the chain's time.
+/// No new private payment is made before [`PoolWallet::restored_at`] has
+/// been told it.
+const HOLD_UNTIL_TOLD: u64 = u64::MAX;
 
 /// A note this wallet owns.
 #[derive(Clone)]
@@ -53,14 +78,24 @@ pub struct PoolWallet {
     payments: u64,
     feed: Digest,
     unspent: BTreeMap<Digest, OwnedNote>,
+    /// 0, or the block time (ms) up to which a payment sent before a
+    /// restore may still be taken; [`HOLD_UNTIL_TOLD`] until it is known.
+    hold: u64,
 }
 
-const SAVED_VERSION: u8 = 1;
+const SAVED_VERSION: u8 = 2;
 const SAVED_NOTE_BYTES: usize = 8 + 24 + 4 + 4 + 32 * DEPTH;
 /// A saved wallet with more is refused; it would take a gigabyte.
 const MAX_SAVED_NOTES: usize = 1 << 20;
 
 impl PoolWallet {
+    /// Restored from the words: begins at the pool's first payment, and
+    /// makes no new payment until [`Self::restored_at`] has been told the
+    /// chain's time and that payment could not be taken before every one
+    /// sent earlier from these words has ended. That wait is at most
+    /// [`MAX_TX_LIFE_MS`], 24 hours of block time. It is what keeps a payment
+    /// the lost wallet had already sent from being paid a second time
+    /// (notes/wallets/paying-once.md of note 000012: link or wait).
     pub fn new(view: ViewingKey) -> Self {
         Self {
             scanner: Arc::new(Scanner::new(&view)),
@@ -70,6 +105,39 @@ impl PoolWallet {
             payments: 0,
             feed: [0; 32],
             unspent: BTreeMap::new(),
+            hold: HOLD_UNTIL_TOLD,
+        }
+    }
+
+    /// `chain_ms`, the time of the newest final block, once a restore has
+    /// taken in every final payment up to it. Also for a wallet loaded from a backup that may
+    /// be older than its last payment: call it then, and the same wait
+    /// applies. Never shortens a wait already set.
+    pub fn restored_at(&mut self, chain_ms: u64) {
+        let until = chain_ms.saturating_add(MAX_TX_LIFE_MS);
+        if self.hold == HOLD_UNTIL_TOLD || until > self.hold {
+            self.hold = until;
+        }
+    }
+
+    /// The first block time (ms) at which a new private payment may be
+    /// taken, if the wallet is still waiting after a restore; `None` if it
+    /// is not waiting, or no longer at `chain_ms`.
+    pub fn waits_until(&self, chain_ms: u64) -> Option<u64> {
+        match self.hold {
+            0 => None,
+            HOLD_UNTIL_TOLD => Some(HOLD_UNTIL_TOLD),
+            h if chain_ms > h => None,
+            h => Some(h.saturating_add(1)),
+        }
+    }
+
+    /// For keys made just now, from the pool's first payment: such keys
+    /// cannot have sent anything, so there is nothing to wait for.
+    pub fn for_new_keys(view: ViewingKey) -> Self {
+        Self {
+            hold: 0,
+            ..Self::new(view)
         }
     }
 
@@ -82,6 +150,7 @@ impl PoolWallet {
             frontier: record.frontier.clone(),
             payments: record.payments,
             feed: record.feed,
+            hold: 0,
             ..Self::new(view)
         }
     }
@@ -171,6 +240,7 @@ impl PoolWallet {
         out.extend_from_slice(&self.frontier.root);
         self.payments.encode(out);
         out.extend_from_slice(&self.feed);
+        self.hold.encode(out);
         put_length(out, self.unspent.len());
         for n in self.unspent.values() {
             n.secret.value.encode(out);
@@ -204,6 +274,7 @@ impl PoolWallet {
         w.frontier.root = r.array()?;
         w.payments = r.u64()?;
         w.feed = r.array()?;
+        w.hold = r.u64()?;
         let owner = *w.view.owner();
         for _ in 0..r.length(MAX_SAVED_NOTES, "notes")? {
             let secret = NoteSecret {
@@ -318,6 +389,15 @@ impl PoolWallet {
         chosen: &[Digest],
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
+        terms.check()?;
+        // A block may take this from valid_until_ms - MAX_TX_LIFE_MS on; that
+        // must lie above every block time at which a payment sent before the
+        // restore could still be mined.
+        if self.hold != 0 && terms.valid_until_ms.saturating_sub(MAX_TX_LIFE_MS) <= self.hold {
+            return Err(PoolError::Rule(
+                "restored wallet: no new private payment until every payment sent before the restore has expired",
+            ));
+        }
         let paid = pay.map_or(Amount::ZERO, |(_, a)| a);
         let public = Amount::sum(outputs.iter().map(|o| o.value))?.checked_add(terms.fee)?;
         let need = paid.checked_add(public)?;
@@ -365,7 +445,7 @@ impl PoolWallet {
             Vec::new(),
             outputs,
             terms.fee,
-            terms.valid_until,
+            terms.valid_until_ms,
         );
         let paid_to = pay.map(|(to, _)| to.to_bytes()).unwrap_or_default();
         let mut rng = rng(
@@ -406,6 +486,7 @@ pub fn shield(
     amount: Amount,
     entropy: &[u8; 32],
 ) -> Result<Tx, PoolError> {
+    terms.check()?;
     let tx = Tx::new(
         terms.network,
         Payload::Module {
@@ -415,7 +496,7 @@ pub fn shield(
         inputs,
         change,
         terms.fee,
-        terms.valid_until,
+        terms.valid_until_ms,
     );
     let paid = [to.to_bytes(), amount.to_bytes()];
     let mut rng = rng(entropy, &payer.spend, &[&paid[0], &paid[1]], &tx);

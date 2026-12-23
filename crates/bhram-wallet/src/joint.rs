@@ -57,6 +57,14 @@ pub fn from_text(t: &str) -> Result<Tx> {
     unbase32(b).and_then(|b| Tx::from_bytes(&b).ok()).ok_or(bad("the transaction is damaged; copy all of it again"))
 }
 
+/// A payment out of locked money, for the shop at the till.
+pub(crate) const ARMED: &str = "BHRAM-ARMED:";
+pub(crate) fn pack(name: &str, b: &[u8]) -> String { format!("{name}{}", base32(b)) }
+pub(crate) fn unpack(name: &str, t: &str) -> Option<Vec<u8>> {
+    if t.len() > 4_096 { return None; }
+    unbase32(tidy(t).strip_prefix(name)?)
+}
+
 fn mark(t: &str) -> String {
     let d = Sha3_256::new().chain_update(b"bhram-parts-v1\0").chain_update(t).finalize();
     hex::encode_upper(d.get(..8).unwrap_or(&[]))

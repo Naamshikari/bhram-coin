@@ -72,14 +72,17 @@ fn record_of(l: &Ledger, id: ModuleId, key: &Hash32) -> Option<Vec<u8>> {
     l.prove_module(id, key).map(|p| p.value)
 }
 
+/// Keys and values for the store's index.
+pub type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What the modules' transactions in this block did, for the lists
 /// above. `after` is the state after it.
 pub fn index(
     store: &Store,
     block: &Block,
     after: &Ledger,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+) -> Result<Entries, StoreError> {
+    let mut out: Entries = Vec::new();
     let mut feed = Feed::open(store)?;
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
@@ -159,7 +162,7 @@ fn offline_facts(
     store: &Store,
     call: &Call,
     after: &Ledger,
-    out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    out: &mut Entries,
 ) -> Result<(), StoreError> {
     let get = |key: Hash32| record_of(after, ModuleId::Offline, &key);
     match call {

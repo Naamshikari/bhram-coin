@@ -19,10 +19,11 @@ bhram-island = { path = "../bhram-island" }
 bhram-programs = { path = "../bhram-programs" }
 bhram-vm = { path = "../bhram-vm" }
 bhram-lang = { path = "../bhram-lang" }
+bhram-slip = { path = "../bhram-slip" }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "=3.0.0", default-features = false, features = ["std", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-getrandom = "=0.4.4"
+bhram-random = { path = "../bhram-random" }
 hex = "0.4"
 qrcode = { version = "=0.15.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
