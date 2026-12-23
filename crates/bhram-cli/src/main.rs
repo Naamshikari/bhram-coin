@@ -115,6 +115,9 @@ enum Cmd {
     /// wallet ever had coins, any counts at once.
     Pocket { #[arg(long)] limit: Option<String>, /** More than this to somebody never paid before waits. */ #[arg(long)] large: Option<String>,
         /** Minutes such a payment waits. */ #[arg(long)] minutes: Option<u64> },
+    /// What the wallet does by itself: put coins into its safe, pay out what
+    /// was asked for, a sign of life. Run it now and then.
+    Chores,
     /// Payments that wait. Nothing of them is signed.
     Waits,
     /// Stop a waiting payment. This never waits.
@@ -226,6 +229,26 @@ enum VaultCmd {
     /// A new vault. RECOVERY is the address of another wallet, kept elsewhere.
     Start { amount: String, recovery: String, #[command(flatten)] go: Go },
     In { vault: Id2, amount: String, #[command(flatten)] go: Go },
+    /// The safe of this wallet: LIMIT leaves in 24 hours at once, the rest
+    /// waits a day. AMOUNT is everything but the fees if left out.
+    Pocket { limit: String, recovery: String, #[arg(long)] amount: Option<String>, #[arg(long)] heir: Option<String>, #[command(flatten)] go: Go },
+    /// Publish the code of that safe. Once for the whole network.
+    PocketRules { #[command(flatten)] go: Go },
+    /// A new recovery wallet as 24 words to write down; asks for three.
+    SecondWords,
+    /// Pay out of the pocket at once. `send` does it by itself.
+    Spend { vault: Id2, amount: String, to: String, #[command(flatten)] go: Go },
+    /// Lower counts at once, higher after 24 hours.
+    Limit { vault: Id2, limit: String, #[command(flatten)] go: Go },
+    /// Who gets it after a year of silence. Without an address: nobody.
+    Heir { vault: Id2, heir: Option<String>, #[command(flatten)] go: Go },
+    /// A sign of life; sends an heir away who came too early.
+    Alive { vault: Id2, #[command(flatten)] go: Go },
+    /// Heir: look at the safe with this bhrv1... address.
+    Follow { address: String },
+    /// Heir: ask for everything. It takes 30 days.
+    Inherit { vault: Id2, #[command(flatten)] go: Go },
+    FinishInherit { vault: Id2, #[command(flatten)] go: Go },
     /// Ask for some of it; it leaves after 24 hours.
     Ask { vault: Id2, amount: String, #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
     /// Owner: take the own request back.
@@ -526,6 +549,9 @@ impl App {
     }
 
     fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
+        if let Some(b) = &p.by_pocket {
+            eprintln!("Out of your safe{}.", if b.waits { ": more than the pocket has left, so it leaves after 24 hours. `vault take-back` stops it until then" } else { ", at once" });
+        }
         for n in &p.notices { eprintln!("{}", n.text); }
         if p.notices.iter().any(|n| n.level == Level::Wait) && p.notices.iter().all(|n| n.level != Level::Block) {
             let w = block_on(self.w.wait_start(&p.draft))?;
@@ -907,6 +933,35 @@ impl App {
                 self.news()?;
                 let (act, go) = match what {
                     VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
+                    VaultCmd::PocketRules { go } => (Act::PocketRules {}, go),
+                    VaultCmd::Pocket { limit, recovery, amount, heir, go } => {
+                        let amount = match amount { Some(a) => coins(&a)?, None => self.w.first_amount()? };
+                        (Act::StartPocket { amount, recovery, limit: coins(&limit)?, heir }, go)
+                    }
+                    VaultCmd::SecondWords => {
+                        if !std::io::stdin().is_terminal() { return other("the words are only shown to a person at a terminal"); }
+                        let w = self.w.second_words()?;
+                        eprintln!("Write these down, on paper, and keep them somewhere else than this device:\n");
+                        for (i, x) in w.split(' ').enumerate() { eprintln!("{:>2} {x}", i.saturating_add(1)); }
+                        eprintln!("\nThen type word 3, word 11 and word 20.");
+                        let mut said = Vec::new();
+                        for n in [3usize, 11, 20] {
+                            eprint!("{n}: ");
+                            let mut l = String::new();
+                            std::io::stdin().lock().read_line(&mut l)?;
+                            said.push((n, l.trim().to_string()));
+                        }
+                        let said: Vec<(usize, &str)> = said.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                        let a = self.w.second_words_written(&said)?;
+                        return self.show(&a, |a| format!("The recovery address:\n{a}"));
+                    }
+                    VaultCmd::Follow { address } => { block_on(self.w.follow_safe(&address))?; return self.show(&true, |_| "Added. Run sync.".into()); }
+                    VaultCmd::Spend { vault, amount, to, go } => (Act::Spend { vault: vault.0, amount: coins(&amount)?, to }, go),
+                    VaultCmd::Limit { vault, limit, go } => (Act::SetLimit { vault: vault.0, limit: coins(&limit)? }, go),
+                    VaultCmd::Heir { vault, heir, go } => (Act::SetHeir { vault: vault.0, heir }, go),
+                    VaultCmd::Alive { vault, go } => (Act::Alive { vault: vault.0 }, go),
+                    VaultCmd::Inherit { vault, go } => (Act::Inherit { vault: vault.0 }, go),
+                    VaultCmd::FinishInherit { vault, go } => (Act::FinishInherit { vault: vault.0 }, go),
                     VaultCmd::Rules { go } => (Act::Rules {}, go),
                     VaultCmd::Start { amount, recovery, go } => {
                         if block_on(self.w.vault_recovery_poor(&recovery))? {
@@ -1028,6 +1083,12 @@ impl App {
                         p.next.as_ref().map(|(n, t)| format!("\nFrom {t} (ms since 1970): {}", v(n))).unwrap_or_default(),
                         p.spare.map(|n| format!("\nAbove the pocket, better in a vault: {}", amount::format(n))).unwrap_or_default())
                 })?;
+            }
+            Cmd::Chores => {
+                self.open()?;
+                self.news()?;
+                let done = block_on(self.w.chores())?;
+                self.show(&done, |l| if l.is_empty() { "Nothing to do.".into() } else { lines(l.iter().map(payment)) })?;
             }
             Cmd::Waits => {
                 self.open()?;
@@ -1163,10 +1224,13 @@ fn payment(p: &Payment) -> String {
     format!("{} {} fee {} {s}{said}", p.id, amount::format(p.action.amount()), amount::format(p.fee))
 }
 fn vault(v: &VaultView) -> String {
-    let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", _ => "recovery" };
+    let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", (_, true) => "recovery", _ => "heir" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours", amount::format(l.amount), l.to, l.left_ms.div_ceil(3_600_000))).unwrap_or_default();
     let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
-    format!("{} {} ({role}, {:?}){leaving}{empty}", v.vault, amount::format(v.amount), v.stage)
+    let pocket = v.pocket.as_ref().map(|p| format!("\n  pocket {} in 24 hours, {} left now{}{}", amount::format(p.limit), amount::format(p.left),
+        p.heir.as_ref().map(|h| format!("\n  heir {h}, from {} (ms since 1970)", p.heir_from_ms)).unwrap_or_default(),
+        p.heir_ready_ms.map(|t| format!("\n  THE HEIR ASKED and gets everything at {t}. `vault alive` stops it.")).unwrap_or_default())).unwrap_or_default();
+    format!("{} {} ({role}, {:?}){leaving}{pocket}{empty}", v.vault, amount::format(v.amount), v.stage)
 }
 /// Nobody signs what was not on the screen a moment before: Bybit lost
 /// $1.5 billion in 2025 through signers who approved what they could not read.

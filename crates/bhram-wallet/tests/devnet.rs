@@ -1802,3 +1802,163 @@ fn a_restored_or_empty_recovery_wallet() {
     assert_eq!(seen(&mut me, v.vault).stage, Stage::Recovery);
     assert!(matches!(block_on(late.prepare(send(&v.owner, 1_000))), Err(WalletError::RestoredWait(_))));
 }
+
+// ---- the safe every wallet starts with ----
+
+/// A wallet with 100 from the faucet and nearly all of it in its safe.
+fn with_safe(d: &Dev, limit: u64, recovery: &str, heir: Option<String>) -> (W, String, Id) {
+    let (mut me, a) = wallet(d);
+    act(&mut me, d, Action::Faucet { amount: 100 * B });
+    if !block_on(me.pocket_rules()).unwrap() { vault_act(&mut me, d, Act::PocketRules {}); }
+    let amount = me.first_amount().unwrap();
+    assert!(amount > 95 * B);
+    vault_act(&mut me, d, Act::StartPocket { amount, recovery: recovery.into(), limit, heir });
+    let v = me.vaults().unwrap();
+    assert_eq!((v.len(), v[0].amount, v[0].is_owner), (1, amount, true));
+    (me, a, v[0].vault)
+}
+/// Does the chores and names the calls it made.
+fn chores(w: &mut W, d: &Dev) -> Vec<String> {
+    sync(w);
+    let done = block_on(w.chores()).unwrap();
+    d.mine();
+    sync(w);
+    done.iter().map(|p| {
+        assert!(matches!(w.payment(p.id).unwrap().status, Status::Final { .. }), "{:?}", p.action);
+        match &p.action { Action::ProgramCall { call, .. } => call.clone(), Action::Send { .. } => "feed".into(), a => format!("{a:?}") }
+    }).collect()
+}
+
+#[test]
+fn the_network_holds_the_limit_and_payments_find_their_way() {
+    let d = Dev::new(1);
+    let ((_, cold), (mut shop, s)) = (wallet(&d), wallet(&d));
+    let (mut me, a, v) = with_safe(&d, 20 * B, &cold, None);
+    assert_eq!(chores(&mut me, &d), ["feed"], "the recovery wallet gets its fees once");
+    assert!(chores(&mut me, &d).is_empty());
+    let k = me.pocket().unwrap();
+    assert_eq!((k.contract, k.rules.limit, k.left), (Some(v), 20 * B, 20 * B));
+    assert!(k.reach < 23 * B, "one pocket and the fees, not two: {}", k.reach);
+
+    // An ordinary payment goes out of the safe by itself.
+    let p = block_on(me.prepare(send(&s, 15 * B))).unwrap();
+    let by = p.by_pocket.unwrap();
+    assert_eq!((by.to.as_str(), by.amount, by.waits), (s.as_str(), 15 * B, false));
+    act(&mut me, &d, send(&s, 15 * B));
+    assert_eq!((truth(&d, &s), me.pocket().unwrap().left), (15 * B, 5 * B));
+
+    // Somebody with the words and an app without rules: the network says no.
+    let mut thief = stolen(&d, &me);
+    wait(&d, 25 * HOUR);
+    sync(&mut thief);
+    let spend = |n: &str| call(v, "spend", vec![format!("{n} BHRAM"), at(&s)]);
+    assert!(block_on(thief.prepare(spend("20.000001"))).is_err());
+    act(&mut thief, &d, spend("20.0"));
+    assert!(block_on(thief.prepare(spend("0.000001"))).is_err());
+    act(&mut thief, &d, call(v, "set_limit", vec!["90.0 BHRAM".into()]));
+    assert!(block_on(thief.prepare(spend("1.0"))).is_err(), "a higher limit waits");
+    act(&mut thief, &d, call(v, "ask", vec!["40.0 BHRAM".into(), at(&s)]));
+    let x = seen(&mut me, v);
+    assert!(x.alarm && !x.leaving.as_ref().unwrap().asked_here && x.pocket.unwrap().raise.is_some());
+    vault_act(&mut me, &d, Act::TakeBack { vault: v });
+    vault_act(&mut me, &d, Act::SetLimit { vault: v, limit: 20 * B });
+    assert_eq!(truth(&d, &s), 35 * B);
+    wait(&d, 25 * HOUR);
+
+    // More than the pocket: it leaves after a day, by itself.
+    sync(&mut me);
+    let p = block_on(me.prepare(send(&s, 30 * B))).unwrap();
+    assert!(p.by_pocket.as_ref().unwrap().waits);
+    act(&mut me, &d, send(&s, 30 * B));
+    assert_eq!(truth(&d, &s), 35 * B);
+    assert!(!chores(&mut me, &d).contains(&"finish".to_string()));
+    wait(&d, 24 * HOUR);
+    assert!(chores(&mut me, &d).contains(&"finish".to_string()));
+    assert_eq!(truth(&d, &s), 65 * B);
+
+    // Coins that come in the ordinary way go into the safe; to the safe's
+    // address they never lie outside.
+    let before = seen(&mut me, v).amount;
+    act(&mut shop, &d, send(&a, 10 * B));
+    assert_eq!(chores(&mut me, &d), ["deposit"]);
+    let inside = seen(&mut me, v).amount;
+    assert!(inside > before + 9 * B);
+    let to = me.pocket().unwrap().address.unwrap();
+    assert!(to.starts_with("bhrv1"));
+    let outside = truth(&d, &a);
+    act(&mut shop, &d, send(&to, 5 * B));
+    assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 5 * B, outside));
+    // Somebody whose own coins are in a safe can pay there too.
+    act(&mut me, &d, send(&s, 1_000));
+    let (mut other, _, _) = with_safe(&d, 20 * B, &cold, None);
+    act(&mut other, &d, send(&to, 7 * B));
+    assert_eq!(truth(&d, &a) / B, (outside + 7 * B) / B);
+    assert_eq!(chores(&mut me, &d), ["deposit"]);
+    // A safe that is closed takes nothing.
+    vault_act(&mut me, &d, Act::Rescue { vault: v });
+    sync(&mut shop);
+    assert!(block_on(shop.prepare(send(&to, B))).is_err());
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+#[test]
+fn an_heir_gets_the_safe_after_a_year_of_silence() {
+    let d = Dev::new(1);
+    let ((_, cold), (mut child, c)) = (wallet(&d), wallet(&d));
+    act(&mut child, &d, Action::Faucet { amount: B });
+    let (mut me, _, v) = with_safe(&d, 20 * B, &cold, Some(c.clone()));
+    chores(&mut me, &d);
+    let safe = me.pocket().unwrap().address.unwrap();
+    block_on(child.follow_safe(&safe)).unwrap();
+    let x = seen(&mut child, v);
+    assert_eq!((x.is_heir, x.is_owner, x.is_recovery, x.alarm), (true, false, false, false));
+    assert!(!x.can.contains(&Move::Inherit) && block_on(child.prepare_vault(&Act::Inherit { vault: v })).is_err());
+
+    vault_act(&mut me, &d, Act::SetLimit { vault: v, limit: 40 * B });
+    let k = me.pocket().unwrap();
+    assert_eq!((k.rules.limit, k.next.map(|n| n.0.limit)), (20 * B, Some(40 * B)));
+    wait(&d, 181 * DAY);
+    assert_eq!(chores(&mut me, &d), ["alive"]);
+    assert_eq!(me.pocket().unwrap().rules.limit, 40 * B);
+    wait(&d, 200 * DAY);
+    sync(&mut child);
+    assert!(block_on(child.prepare_vault(&Act::Inherit { vault: v })).is_err(), "the sign of life counts");
+    wait(&d, 166 * DAY);
+    vault_act(&mut child, &d, Act::Inherit { vault: v });
+    assert!(seen(&mut me, v).alarm);
+    sync(&mut child);
+    assert!(block_on(child.prepare_vault(&Act::FinishInherit { vault: v })).is_err());
+    wait(&d, 30 * DAY);
+    vault_act(&mut child, &d, Act::FinishInherit { vault: v });
+    assert!(truth(&d, &c) > 90 * B);
+    assert_eq!(seen(&mut me, v).stage, Stage::Closed);
+}
+
+#[test]
+fn the_second_words_on_paper_bring_the_safe_back() {
+    let d = Dev::new(1);
+    let (mut first, _) = wallet(&d);
+    let paper = first.second_words().unwrap();
+    let w: Vec<&str> = paper.split(' ').collect();
+    assert_eq!(w.len(), 24);
+    assert_ne!(paper.as_str(), first_words(&first), "not the words of this device");
+    assert!(first.second_words_written(&[(1, w[0]), (2, w[1])]).is_err());
+    assert!(first.second_words_written(&[(1, w[0]), (2, w[1]), (3, "wrong")]).is_err());
+    let recovery = first.second_words_written(&[(1, w[0]), (9, w[8]), (24, w[23])]).unwrap();
+    assert!(first.second_words_written(&[(1, w[0]), (9, w[8]), (24, w[23])]).is_err(), "forgotten");
+
+    let (mut me, _, v) = with_safe(&d, 20 * B, &recovery, None);
+    chores(&mut me, &d);
+    drop(me);
+    // The device is gone. Only the paper is left.
+    let g = d.genesis_hash();
+    let mut old = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    block_on(old.restore(PW, Secret::from_words(&paper).unwrap())).unwrap();
+    assert_eq!(old.info().unwrap().address, recovery);
+    assert!(seen(&mut old, v).is_recovery);
+    vault_act(&mut old, &d, Act::Fetch { vault: v });
+    wait(&d, 7 * DAY);
+    vault_act(&mut old, &d, Act::Finish { vault: v });
+    assert!(truth(&d, &recovery) > 95 * B);
+}
+fn first_words(w: &W) -> String { words(w).words().unwrap().to_string() }

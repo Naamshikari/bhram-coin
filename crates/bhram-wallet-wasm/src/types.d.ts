@@ -80,6 +80,8 @@ export interface Preview {
   paid_before?: { id: Id; time_ms: number; private: boolean }[];
   /** Most serious first; show every text. With wait or block among them `confirm` throws WAITS or AGAINST_RULES. */
   notices?: Notice[];
+  /** The payment as it was asked for, made out of the safe. waits: it leaves after 24 hours. */
+  by_pocket?: { to: string; amount: Micro; waits: boolean };
   /** Only for contracts: show all of it. */
   call?: CallPreview;
 }
@@ -126,9 +128,13 @@ export interface Parts { have: number; of: number; text: string | null }
 /** owner: the owner's key asked, 24 hours. recovery: the recovery key asked for everything, 7 or 30 days. both: both keys, 24 hours.
  * dispute: one said no; only both together can move the coins, or the recovery key after 30 days without a no. closed: gone, says the node. */
 export type VaultStage = "quiet" | "owner" | "recovery" | "both" | "dispute" | "closed";
-export type VaultMove = "put_in" | "ask" | "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "agree" | "finish" | "feed";
+export type VaultMove = "put_in" | "ask" | "take_back" | "rescue" | "refuse_fetch" | "refuse" | "fetch" | "agree" | "finish" | "feed"
+  | "spend" | "set_limit" | "set_heir" | "alive" | "inherit" | "finish_inherit";
 export interface VaultView {
-  vault: Id; amount: Micro; owner: string; recovery: string; is_owner: boolean; is_recovery: boolean; /** The recovered wallet the role came from. */ inherited: string | null;
+  vault: Id; amount: Micro; owner: string; recovery: string; is_owner: boolean; is_recovery: boolean; is_heir: boolean;
+  /** null: the plain vault with two keys. raise: [limit, from ms]. heir_ready_ms: SHOW LOUDLY, the heir asked and gets all then. */
+  pocket: { limit: Micro; left: Micro; raise: [number, number] | null; heir: string | null; seen_ms: number; heir_from_ms: number; heir_ready_ms: number | null } | null;
+  /** The recovered wallet the role came from. */ inherited: string | null;
   stage: VaultStage;
   /** Stays after the wait (left_ms 0) until the coins are gone; a no still counts until then. asked_here: this device made the request. */
   leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean } | null;
@@ -140,6 +146,13 @@ export type VaultAct =
   /** Publish the vault's code, once for the whole network. */
   | { act: "rules" }
   | { act: "start"; amount: Micro; recovery: string }
+  /** The safe every wallet starts with; "pocket_rules" publishes its code, once for the network. heir: nobody if missing. */
+  | { act: "pocket_rules" }
+  | { act: "start_pocket"; amount: Micro; recovery: string; limit: Micro; heir?: string }
+  | { act: "spend"; vault: Id; amount: Micro; to: string }
+  | { act: "set_limit"; vault: Id; limit: Micro }
+  | { act: "set_heir"; vault: Id; heir?: string }
+  | { act: "alive" | "inherit" | "finish_inherit"; vault: Id }
   | { act: "put_in"; vault: Id; amount: Micro }
   /** to: this wallet if missing. */
   | { act: "ask"; vault: Id; amount: Micro; to?: string }
@@ -196,7 +209,9 @@ export interface WaitView { id: Id; to: string; amount: Micro; why: string; sinc
 export interface Pocket {
   rules: PocketRules; /** A looser setting and from when it counts. */ next: [PocketRules, number] | null;
   left: Micro; /** The most somebody with this device and its key can take now. */ reach: Micro;
-  offline: Micro; spare?: Micro; waits: WaitView[];
+  offline: Micro; spare?: Micro;
+  /** The safe that holds the limit; change it there with set_limit. */ contract: Id | null;
+  /** Show this one to be paid (bhrv1...): coins never lie outside the safe. */ address: string | null; waits: WaitView[];
 }
 export interface ImportReport {
   address: string; created_ms: number; new_on_this_device: boolean; payments_added: number; payments_already_here: number;

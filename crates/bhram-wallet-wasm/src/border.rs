@@ -287,6 +287,24 @@ impl JsWallet {
     pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
     /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
     pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
+    pub async fn pocket_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.pocket_rules().await) }
+    /// What a new safe should start with: everything but the fees.
+    pub fn first_amount(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.first_amount())?.to_string()) }
+    /// The heir: look at the safe with this bhrv1... address.
+    pub async fn follow_safe(&self, address: String) -> Result<(), JsValue> { run!(self, |w| w.follow_safe(&address).await) }
+    /// 24 new words for recovery, to be written down. Never saved.
+    pub async fn second_words(&self) -> Result<String, JsValue> { run!(self, |w| w.second_words().map(|s| s.to_string())) }
+    /// `answers`: [[number from 1, word], ...], three or more. Gives the
+    /// recovery address and forgets the words.
+    pub async fn second_words_written(&self, #[wasm_bindgen(unchecked_param_type = "[number, string][]")] answers: JsValue) -> Result<String, JsValue> {
+        let a: Vec<(usize, String)> = read(&answers).map_err(fail)?;
+        let a: Vec<(usize, &str)> = a.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        run!(self, |w| w.second_words_written(&a))
+    }
+    /// After a refresh, once the owner has opened the wallet: coins into the
+    /// safe, what was asked for out of it, a sign of life.
+    #[wasm_bindgen(unchecked_return_type = "Payment[]")]
+    pub async fn chores(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.chores().await)?) }
     /// Then `confirm`, as for any payment.
     #[wasm_bindgen(unchecked_return_type = "Preview")]
     pub async fn prepare_vault(&self, #[wasm_bindgen(unchecked_param_type = "VaultAct")] act: JsValue) -> Result<JsValue, JsValue> {
