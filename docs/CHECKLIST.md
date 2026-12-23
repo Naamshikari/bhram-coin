@@ -73,3 +73,5 @@ Owner, 22 Dec, 10:06: one final message only when everything on the list is buil
 Open design point, 22 Dec: how a stopped private pool or any rule is renewed. There is no upgrade mechanism in the ledger; restarting the pool needs a higher pool version. Needs a design and the owner's yes.
 
 Owner's answers, 22 Dec, about 17:10: a note signed twice is freed after one week of public notice; private payments: the more private way (proof in two halves). Replacing the lottery: he asked for new, unheard-of technology, no plain yes yet. How new rules arrive (docs/UPGRADES.md): wants it explained first. Compression hash: not asked again yet.
+
+22 Dec evening. Compression: docs/FOLD-CHOICE.md (branch fold): BLAKE3 only, binary fields, after public note 000012; Plonky3 tree and Poseidon2 dropped as plan; stage 1 (measure) runs, stages 2-3 need the owner's yes. Fault found: a wallet restored from its words can pay twice privately; fix in work. Tor and Nym wired (privnet d3cf840); real networks still to be tried from the owner's PC.
