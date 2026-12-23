@@ -78,6 +78,8 @@ export interface Preview {
   notes_used: number; same_as_pending: Id | null;
   /** After a restore: earlier payments of the same amount. Ask "was it one of these?". private: whom it paid is not known. */
   paid_before?: { id: Id; time_ms: number; private: boolean }[];
+  /** Most serious first; show every text. With wait or block among them `confirm` throws WAITS or AGAINST_RULES. */
+  notices?: Notice[];
   /** Only for contracts: show all of it. */
   call?: CallPreview;
 }
@@ -186,6 +188,16 @@ export type IslandSale = IslandSaleState & { id: Id; amount: Micro; votes: numbe
   /** `island_accept` works until then. */
   bond_until_ms: number | null; copy_proof: boolean };
 export type IslandStep = ({ step: "sale" } & IslandSale) | { step: "voted"; lock: Id } | { step: "conflict"; lock: Id } | { step: "noted" };
+/** confirm: a yes to this very text. wait: nothing is signed before `until_ms`; `wait_start` begins it. */
+export interface Notice { code: string; level: "info" | "confirm" | "wait" | "block"; text: string; until_ms?: number }
+export interface PocketRules { limit: Micro; large: Micro; stranger_wait_ms: number }
+/** `over`: by the network's clock; then `wait_send` and `confirm`. */
+export interface WaitView { id: Id; to: string; amount: Micro; why: string; since_ms: number; until_ms: number; over: boolean }
+export interface Pocket {
+  rules: PocketRules; /** A looser setting and from when it counts. */ next: [PocketRules, number] | null;
+  left: Micro; /** The most somebody with this device and its key can take now. */ reach: Micro;
+  offline: Micro; spare?: Micro; waits: WaitView[];
+}
 export interface ImportReport {
   address: string; created_ms: number; new_on_this_device: boolean; payments_added: number; payments_already_here: number;
   unfinished_payments: number; history_entries: number; recovery_secret: boolean;

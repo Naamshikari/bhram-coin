@@ -192,6 +192,38 @@ impl JsWallet {
     }
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn confirm(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.confirm(&draft).await)?) }
+    /// Begin the wait of a draft whose notices ask for one. Nothing is signed.
+    #[wasm_bindgen(unchecked_return_type = "WaitView")]
+    pub async fn wait_start(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.wait_start(&draft).await)?) }
+    /// The same for `shared_start`.
+    #[wasm_bindgen(unchecked_return_type = "WaitView")]
+    pub async fn shared_wait(&self, note: String, to: String) -> Result<JsValue, JsValue> {
+        let n = id(&note).map_err(fail)?;
+        out(&run!(self, |w| w.shared_wait(n, &to).await)?)
+    }
+    /// The stop button.
+    pub async fn wait_stop(&self, wait: String) -> Result<(), JsValue> {
+        let i = id(&wait).map_err(fail)?;
+        run!(self, |w| w.wait_stop(i).await)
+    }
+    /// After the wait: the same payment, for `confirm`.
+    #[wasm_bindgen(unchecked_return_type = "Preview")]
+    pub async fn wait_send(&self, wait: String) -> Result<JsValue, JsValue> {
+        let i = id(&wait).map_err(fail)?;
+        out(&run!(self, |w| w.wait_send(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Pocket")]
+    pub fn pocket(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.pocket())?) }
+    /// Stricter at once, looser after 24 hours.
+    #[wasm_bindgen(unchecked_return_type = "Pocket")]
+    pub async fn set_pocket(&self, #[wasm_bindgen(unchecked_param_type = "PocketRules")] rules: JsValue) -> Result<JsValue, JsValue> {
+        let v: bhram_wallet::policy::Values = read(&rules).map_err(fail)?;
+        out(&run!(self, |w| w.set_pocket(v).await)?)
+    }
+    /// What the clipboard held, first and now, while the page was in front.
+    pub async fn saw_clipboard(&self, first: String, now: String) -> Result<(), JsValue> {
+        run!(self, |w| { w.saw_clipboard(Some(bhram_wallet::policy::Clip { first, now })); Ok(()) })
+    }
     pub fn max_sendable(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_sendable())?.to_string()) }
     /// The most one private payment can carry.
     pub fn max_private(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_private())?.to_string()) }

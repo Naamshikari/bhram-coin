@@ -25,7 +25,7 @@ Owner's yes of 22 Dec 2026 to invention C in `docs/research/FRONTIER.md` (failur
 
 An app rule does not stop somebody who has the key: he uses another app. A rule of the network does.
 
-| Rule | Network (contract) | App | Holds against a stolen key |
+| Rule | Network (contract `pocket`; not in the app yet, see 7) | App | Holds against a stolen key |
 |---|---|---|---|
 | Limit for money in the vault | `spend`: sum of the last 24 h, at most 16 payments | the same limit | yes |
 | 24 h for the rest | `ask`, `finish` | shows it on every device | yes, if somebody says no in time |
@@ -105,6 +105,10 @@ Left open: a patient scam of weeks. After the first day the address is known, an
 
 *Ways around the 30 minutes, looked for on purpose* (outside review, 22 Dec). Adding the address to the address book changes nothing: `Facts` does not contain the book, and only a final payment that is a day old makes somebody known. Paying through a lock, a group, a contract, the private pool or out of the vault meets the same check. `home`, the owner's own addresses, is worked out from keys and never typed in; an app that let people add to it would open the door. One way is left: offline money handed over in person does not wait, because it cannot; it is never more than the pocket. A stop never waits.
 
+*The false vault.* A swindler has the victim make a vault with his address for recovery and then press "Stop it", which never waits. So a first sum above 10 BHRAM into a new vault waits 30 minutes too (`new_vault`), unless the recovery address was paid before or the vault is a day old. Not caught: somebody talked into filling it over days.
+
+*Groups.* Who starts a payment out of a shared note is held by the rules, who approves it is not: several owners are the protection there. Such payments do not count against the pocket.
+
 **A thief with the unlocked phone.** In the app he has one limit in 24 hours, and only 10 BHRAM of it to his own address without the 30 minutes. Showing the words needs the password. The clock of the phone does not help him.
 Left open: the owner must notice within 24 hours. A phone that is broken open is a stolen key: two limits at worst, then one a day until `rescue` or `refuse`.
 
@@ -123,6 +127,8 @@ policy::check(&action, preview.total, &facts, &state.rules) -> Vec<Notice>
 Notice { code, level: info | confirm | wait | block, text, until_ms }
 ```
 `Facts`: `now_ms` = `State.chain_ms`; `home` = own addresses (public and private, wallets taken over), the numbers of the vaults it **owns** and of their code; `vaults` = every vault it has a key of, so that a no is never delayed (those with only the recovery key are not in `home`: anybody can name you there and ask for a deposit); `paid` = `policy::paid(&state, &vaults)`; `offline` = free deposit + what backs own notes + notes held; `clip` from the screen; `waiting_since_ms` = the chain's time when this very action was put aside.
+
+**Built** (`wallet_policy.rs`; Rust, browser and command line have the same names): `Preview.notices`; `confirm` asks the rules again and throws `WAITS` or `AGAINST_RULES`; `wait_start(draft)`, `wait_stop(id)`, `wait_send(id)` (gives a preview for `confirm`), `waits()`, `pocket()`, `set_pocket(values)`, `shared_wait(note, to)` before `shared_start`, `saw_clipboard(first, now)`. Command line: `pocket`, `waits`, `wait-stop`, `wait-send`; `send` begins the wait by itself. A wait is good for one payment and ends seven days after its time. The first setting of a wallet that never had coins counts at once. A payment that waited does not use up the limit it waited for.
 
 `confirm` refuses a draft with `wait` or `block`. For `wait` the wallet keeps `{ action, since_ms }` unsigned in `State` and prepares it again after `until_ms`; the check then finds it has waited. Fees and coins are worked out new. Merging two copies of the state must not bring a stopped one back.
 
@@ -145,8 +151,8 @@ type PocketAct =
 ```
 A payment uses ordinary money first, then `spend` for the rest of the limit; above that it is an `ask`. Phones and the web wallet use the same calls through their existing bridges.
 
-## 7. State of the work, 22 Dec 2026
+## 7. State of the work, 23 Dec 2026
 
-Run and seen: the contract compiles; its 12 own tests pass; random lives with about 75,000 presses of any key at any time, checked against a separate description of the rules, gave no difference (through the language module of the playground, built earlier; seven deliberate faults put into the contract were used to see whether the checks notice). Not run: the Rust version of that walk (`tests/economy.rs`), the tests of `policy.rs`, `prove` on the contract, and the contract on a real ledger.
-Not built: the call in `wallet.rs` (branch `money`), the waiting list, the desk and the screens, the second set of words, the notice to a phone that is asleep. Nobody outside has reviewed this, and nobody has tried the texts on ordinary people: how many keep the defaults, and how often a stop is pressed by mistake, is unknown.
-Questions for the owner: the two starting numbers; and whether a payer's app should be able to pay straight into a vault, which would close the gap for incoming money.
+Run and seen: the 12 tests of the contract; the random walk against a separate description, in Rust and through the playground module (31,336 and 37,037 presses without a difference in the last two runs); seven deliberate faults in the contract, each noticed by the walk or by its own tests; an earlier version of the policy tests (10 of 10). Written and not seen running yet: the link to the wallet with its tests in `tests/payments.rs`, the command line, the browser side, and the contract on the real ledger.
+Not built: the desk and the screens of the desktop app (branch `screens`), the second set of words for the recovery key, the move of spare money into the vault, the contract `pocket` in the app (the vault there is `savings` today, so the limit binds only who uses the app), the heir on the screen, the notice to a phone that is asleep. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
+The owner keeps 50 and 10 BHRAM as starting numbers; everybody can change them. Open question: should a payer's app be able to pay straight into a vault, which would close the gap for incoming money?

@@ -5,6 +5,7 @@ mod http;
 
 use bhram_core::hash::from_hex;
 use bhram_core::GenesisHash;
+use bhram_wallet::policy::{Level, Values};
 use bhram_wallet::bhram::{secret_hash, Bhram, FAUCET_MICRO};
 use bhram_wallet::host::files::{Files, MarkFile, SystemClock};
 use bhram_wallet::host::Node;
@@ -109,6 +110,17 @@ enum Cmd {
     Collect { from: String, #[command(flatten)] go: Go },
     /// Look for rights that this wallet passed to us earlier.
     Adopt { address: String },
+    /// The pocket: what can leave in 24 hours without a wait. A stricter
+    /// setting counts at once, a looser one after 24 hours; before the
+    /// wallet ever had coins, any counts at once.
+    Pocket { #[arg(long)] limit: Option<String>, /** More than this to somebody never paid before waits. */ #[arg(long)] large: Option<String>,
+        /** Minutes such a payment waits. */ #[arg(long)] minutes: Option<u64> },
+    /// Payments that wait. Nothing of them is signed.
+    Waits,
+    /// Stop a waiting payment. This never waits.
+    WaitStop { id: Id2 },
+    /// Make a waiting payment whose time is over.
+    WaitSend { id: Id2, #[command(flatten)] go: Go },
     /// Take out a stake or bond whose waiting time is over.
     Withdraw { position: Id2, #[command(flatten)] go: Go },
     /// Join small notes.
@@ -514,6 +526,11 @@ impl App {
     }
 
     fn agree(&mut self, p: Preview, go: Go) -> Res<()> {
+        for n in &p.notices { eprintln!("{}", n.text); }
+        if p.notices.iter().any(|n| n.level == Level::Wait) && p.notices.iter().all(|n| n.level != Level::Block) {
+            let w = block_on(self.w.wait_start(&p.draft))?;
+            return other(format!("Nothing was paid. It waits until {} (ms since 1970). Then: bhram-wallet wait-send {}\nTo stop it: bhram-wallet wait-stop {}", w.until_ms, w.id, w.id));
+        }
         if !go.yes {
             if !std::io::stdin().is_terminal() { return other("add --yes to pay without being asked"); }
             eprintln!("{}", preview(&p));
@@ -994,6 +1011,41 @@ impl App {
                 OfflineCmd::Take { amount, yes } => { let v = coins(&amount)?; self.take(v, yes)? }
             },
             Cmd::Island { what } => self.island(what)?,
+            Cmd::Pocket { limit, large, minutes } => {
+                self.open()?;
+                self.news()?;
+                let p = self.w.pocket()?;
+                let p = if limit.is_none() && large.is_none() && minutes.is_none() { p } else {
+                    let r = p.rules;
+                    block_on(self.w.set_pocket(Values { limit: limit.as_deref().map(coins).transpose()?.unwrap_or(r.limit),
+                        large: large.as_deref().map(coins).transpose()?.unwrap_or(r.large),
+                        stranger_wait_ms: minutes.map_or(r.stranger_wait_ms, |m| m.saturating_mul(60_000)) }))?
+                };
+                self.show(&p, |p| {
+                    let v = |v: &Values| format!("{} in 24 hours; more than {} to somebody new waits {} minutes", amount::format(v.limit), amount::format(v.large), v.stranger_wait_ms.div_ceil(60_000));
+                    format!("Pocket: {}\nLeft now: {}\nSomebody with this device and its key can take now: {}{}{}", v(&p.rules), amount::format(p.left), amount::format(p.reach),
+                        p.next.as_ref().map(|(n, t)| format!("\nFrom {t} (ms since 1970): {}", v(n))).unwrap_or_default(),
+                        p.spare.map(|n| format!("\nAbove the pocket, better in a vault: {}", amount::format(n))).unwrap_or_default())
+                })?;
+            }
+            Cmd::Waits => {
+                self.open()?;
+                self.news()?;
+                let l = self.w.waits()?;
+                self.show(&l, |l| lines(l.iter().map(|w| format!("{} {} to {}: {}", w.id, amount::format(w.amount), w.to,
+                    if w.over { "can be made now".into() } else { format!("waits until {} (ms since 1970)", w.until_ms) }))))?;
+            }
+            Cmd::WaitStop { id } => {
+                self.open()?;
+                block_on(self.w.wait_stop(id.0))?;
+                self.show(&true, |_| "Stopped. Nothing was paid.".into())?;
+            }
+            Cmd::WaitSend { id, go } => {
+                self.open()?;
+                self.news()?;
+                let p = block_on(self.w.wait_send(id.0))?;
+                self.agree(p, go)?;
+            }
             Cmd::Watch { address } => {
                 self.open()?;
                 block_on(self.w.watch(&address))?;

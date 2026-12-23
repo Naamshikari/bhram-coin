@@ -115,6 +115,10 @@ impl Person<'_> {
     fn has(&self, what: &str) -> u64 { self.run(&["balance"])[what].as_str().unwrap().parse().unwrap() }
 }
 
+/// For tests about something else: nothing waits. It counts at once, for
+/// this wallet never had anything.
+fn open_pocket(p: &Person) { p.run(&["pocket", "--limit", "1000000", "--large", "1000000", "--minutes", "0"]); }
+
 #[test]
 #[ignore = "needs BHRAM_BIN, several processes and about five minutes"]
 fn two_people_on_a_real_network() {
@@ -123,7 +127,9 @@ fn two_people_on_a_real_network() {
     let (_net, genesis) = network(d.path(), None);
     let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: None }, Person { dir: d.path(), name: "b", genesis, clock: None });
     a.run(&["create"]);
+    open_pocket(&a);
     let to = b.run(&["create"])["address"].as_str().unwrap().to_string();
+    open_pocket(&b);
 
     a.pay(&["faucet", "100"]);
     assert_eq!(a.has("available"), 100_000_000);
@@ -214,7 +220,9 @@ fn an_offline_note_on_a_real_network() {
     let (_net, genesis) = network(d.path(), Some(&k));
     let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: Some(&k) }, Person { dir: d.path(), name: "b", genesis, clock: Some(&k) });
     a.run(&["create"]);
+    open_pocket(&a);
     b.run(&["create"]);
+    open_pocket(&b);
     a.pay(&["faucet", "100"]);
     b.pay(&["faucet", "1"]);
 
@@ -289,6 +297,7 @@ fn an_island_payment_on_a_real_network() {
     let mut open = vec!["island".to_string(), "open".into()];
     for k in &keepers {
         k.run(&["create"]);
+        open_pocket(k);
         for _ in 0..2 { k.pay(&["faucet", "100"]); }
         open.push(k.run(&["island", "keeper-key"]).as_str().unwrap().into());
     }
@@ -297,7 +306,9 @@ fn an_island_payment_on_a_real_network() {
     let island = keepers[0].run(&["island", "list"])[0].as_str().unwrap().to_string();
     for (n, k) in keepers.iter().enumerate() { k.pay(&["island", "join", &island, &n.to_string()]); }
     a.run(&["create"]);
+    open_pocket(&a);
     b.run(&["create"]);
+    open_pocket(&b);
     a.pay(&["faucet", "100"]);
     a.pay(&["island", "lock", &island, "10", "--minutes", "600"]);
     let n = a.run(&["island", "notes"])[0].clone();
@@ -348,6 +359,7 @@ fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
     let who = |name: &'static str| {
         let p = Person { dir: d.path(), name, genesis: genesis.clone(), clock: Some(&k) };
         let a = p.run(&["create"])["address"].as_str().unwrap().to_string();
+        open_pocket(&p);
         (p, a)
     };
     // The same words on somebody else's device.

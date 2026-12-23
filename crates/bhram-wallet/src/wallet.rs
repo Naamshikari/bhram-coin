@@ -52,7 +52,7 @@ struct Session<Keys> {
     disk: [u8; 32],
 }
 
-struct New { draft: String, inputs: Vec<Id>, notes: Vec<Id>, private: bool, replaces: Option<Id> }
+struct New { draft: String, inputs: Vec<Id>, notes: Vec<Id>, private: bool, replaces: Option<Id>, /** Newest block time known then. */ chain_ms: u64 }
 
 /// The notes exist, are unspent and belong to no other live payment
 /// (except the one being cancelled).
@@ -437,12 +437,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     if let Some(p) = &mut s.pool { p.reload(&s.state.pool, s.state.restored.map(|r| r.at_ms)); }
                     s.disk = digest(&theirs);
                     if let (Some(n), Some(p)) = (&new, own) {
+                        // The other window may have used the pocket.
+                        if !p.draft.starts_with(SHARED) { self.policy_gate(&p.action, p.input_total.saturating_sub(p.change), n.chain_ms)?; }
+                        let s = self.session_mut()?;
                         still_free(&s.state, &n.inputs, &n.notes, n.replaces)?;
                         if n.private { private_free(s.pool.as_ref(), &n.inputs)?; }
-                        // The other window may have used the pocket.
-                        if !p.draft.starts_with(SHARED) { self.policy_gate(&p.action, p.input_total.saturating_sub(p.change), 0)?; }
-                        let s = self.session_mut()?;
-                        s.state.wait_paid(&p.action, s.state.chain_ms, p.id);
+                        s.state.wait_paid(&p.action, s.state.chain_ms.max(n.chain_ms), p.id);
                         s.state.payments.push(p);
                     }
                     continue;
@@ -1098,7 +1098,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         st.wait_paid(&p.action, st.chain_ms.max(d.base_ms), p.id);
         st.payments.push(p);
         if let Some(a) = watch.filter(|_| st.watched.len() < MAX_WATCHED) { st.watched.insert(a); }
-        if let Err(e) = self.save_new(Some(New { draft: draft.into(), inputs, notes: public_ids, private: d.private, replaces })).await {
+        if let Err(e) = self.save_new(Some(New { draft: draft.into(), inputs, notes: public_ids, private: d.private, replaces, chain_ms: d.base_ms })).await {
             // Not on disk, so it must not exist here either.
             // (By preview, not by id: another window can have made the very
             // same transaction, and that one stays.)
@@ -1254,9 +1254,11 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             inputs: vec![n.id], input_total: 0, change: 0, fee: v.fee, raw: hex::encode(tx.to_bytes()), created_ms: now,
             private: false, joint: None, base_height: st.synced_height, valid_until_ms: tx.valid_until_ms, status: Status::Pending, sends: 0,
             last_send_ms: 0, node_said: None };
-        self.session_mut()?.state.payments.push(p);
-        if let Err(e) = self.save_new(Some(New { draft: draft.clone(), inputs: vec![n.id], notes: vec![n.id], private: false, replaces: None })).await {
-            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); }
+        let st = &mut self.session_mut()?.state;
+        st.wait_paid(&p.action, st.chain_ms, id);
+        st.payments.push(p);
+        if let Err(e) = self.save_new(Some(New { draft: draft.clone(), inputs: vec![n.id], notes: vec![n.id], private: false, replaces: None, chain_ms: 0 })).await {
+            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); s.state.wait_unpaid(id); }
             return Err(e);
         }
         self.send(id).await?;
