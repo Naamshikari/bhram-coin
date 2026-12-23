@@ -555,7 +555,7 @@ pub fn ask<T: Send + 'static>(
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod network_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "devnet_tests.rs"]
 mod devnet_tests;
 #[cfg(all(test, target_os = "linux"))]

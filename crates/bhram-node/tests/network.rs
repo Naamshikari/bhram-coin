@@ -390,6 +390,16 @@ fn driven_by_another_program() {
     assert!(code.success());
 }
 
+/// How systemd and launchd stop it.
+#[cfg(unix)]
+#[test]
+fn a_signal_stops_it_cleanly() {
+    let mut net = Net::new(1, 60);
+    net.start_all();
+    until("up", 60, || net.nodes[0].status().filter(|s| s.height > 0).map(|_| ()));
+    assert!(net.nodes[0].terminate());
+}
+
 /// The settings a new folder gets, on this computer as it is: with or
 /// without IPv6. Then a second node that wants the same port.
 #[test]

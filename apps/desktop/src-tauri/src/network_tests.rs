@@ -10,8 +10,17 @@ use std::time::Instant;
 
 const PW: &str = "tulip arcade 58 mill";
 
-fn program() -> PathBuf {
-    PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"))
+/// The node: BHRAM_PROGRAM, else the one built into the same target folder,
+/// else into the workspace's.
+pub fn program() -> PathBuf {
+    if let Some(p) = std::env::var_os("BHRAM_PROGRAM") {
+        return p.into();
+    }
+    let name = format!("bhram{}", std::env::consts::EXE_SUFFIX);
+    let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let beside = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(&name);
+    let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target").join(kind).join(&name);
+    [beside, there].into_iter().find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
 }
 fn start(dir: &Path) -> Core {
     start_with(dir, program())

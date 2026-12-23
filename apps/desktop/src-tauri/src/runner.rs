@@ -124,7 +124,7 @@ impl Runner {
         crate::link::found(&self.program, &self.dir, owner)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
