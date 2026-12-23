@@ -1,4 +1,6 @@
 // Stage 1 of docs/CHRONOFOLD-VOTE.md: the joined rules, every order of events inside small bounds.
+// ONE RULE HERE IS OLDER THAN THE TEXT: it frees all notes of a quarrel together. Since 23 Dec each note has its own week
+// (section 6); that is proved in Lean (branch lean) and not checked here.
 // It checks the RULES, not the code of any program. One round of votes, the records at the end of an
 // epoch, the week after a double signature, payments with several notes, payments on payments,
 // lost disks, changing member lists with weights, and the steps of a zone.
