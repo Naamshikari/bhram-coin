@@ -248,14 +248,18 @@ pub fn check(params: &Params, table: &Table, r: &Record) -> Result<(), Refused> 
         return Err(Refused::Length);
     }
     let acc = if merge { Some(Acc::read(&mut Native::new(&r.acc), dims)?) } else { None };
+    let clock = prover::Clock::new();
     let mut n = Native::new(&r.proof);
     let h = statement(&mut n, &K(r.id), &layer_word(r.layer), &r.d, acc.as_ref());
     let f = id_factors(&mut n, r.id);
     let left = verify(&mut n, sys, &K(r.id), f, &h)?;
     n.done()?;
+    clock.at("  check: proof read");
     let mut claims: Vec<Claim<Native>> = left.claims.into();
     claims.extend(acc.map(|a| a.claim(dims)));
-    table.decide(&claims)
+    let out = table.decide(&claims);
+    clock.at("  check: claims decided");
+    out
 }
 
 const _: () = assert!(ID_BITS >= 2 && PUBLIC == 4);

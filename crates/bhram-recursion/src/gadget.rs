@@ -161,11 +161,6 @@ impl Builder {
             .map(|w| (w[0], w[1]))
             .collect()
     }
-    /// The last word that a sum of products defines: for tests.
-    pub fn last_product(&self) -> Var {
-        let r = self.rows.iter().zip(&self.groups).rev().find(|(r, g)| **g == Group::Value && !r.0.is_empty());
-        r.expect("a product").0 .1.iter().map(|x| x.0).max().expect("a new word")
-    }
     /// The next public word.
     pub fn public(&mut self, a: &Lc) {
         self.publics.push(self.eval(a).0);

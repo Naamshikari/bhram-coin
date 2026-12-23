@@ -62,15 +62,38 @@ Time estimate, not measured: encoding about 0.7 billion carry-less products and 
 
 Johnson sizing (BCGM 2025) would cut the queries about 2.5 times. It is noted here only, not built, because the rule is unique decoding.
 
+## Measured (23 Dec, the owner's PC, Ryzen 5 4600H, commit of PC job 098-fold2)
+
+Merge parameters: 2^22 words, three levels of 133 strata, 17 bits of work; at least 128.2 bits per round by unique decoding (leaf 128.28).
+
+| | first version (job 099-y-fold) | job 098-fold2 |
+|---|---|---|
+| leaf (one payment) | 0.43 to 0.82 s | 0.09 s, 112,824 bytes |
+| merge of two leaves, 1 thread | 9.5 s | 4.98 s |
+| merge of two leaves, 4 threads | 4.0 s | 2.12 s |
+| merge of two merges, all threads | | 2.74 s |
+| merged proof with accumulator | 275,552 bytes (128 queries, 22 bits of work) | 286,048 bytes (133 queries, 17 bits) |
+| check of a merge | 2.05 s | 0.35 to 0.45 s, one thread |
+
+A merge of two merges uses 14,294 of the 15,360 hash blocks, 117,700 of 262,144 glue words, 275,446 of 524,288 constraints. The size is under the limit of 300 kB, the target of 1 s per merge is **not** reached. Later savings (fold over short vectors, block sides by replay) are in the code and not in this table.
+
+**What the check consists of.** Almost all is deciding the three claims about matrices: 2.10 million entries for the triple, 1.72 million for the circuit's own glue, 4.46 million (all circuits) for the accumulator. It is needed once, for the last proof that a node takes, never for the proofs below it. The claims cannot be left out. The triple's part can fall by running the compression backwards on the weights in place of its entries; that is not built.
+
+## What the tests show, and what not
+
+- `tests/small.rs`: every single damaged word of a small proof is refused. For each of the groups Wire, Bit, Value, Public, Glue, Bits, Grinding, Tree, Table and Fold of the verifier's circuit there is a lie that this group alone notices, so none can be dropped. The groups Point (a challenge among 64 points) and Circuit (the child's number is 2 or 3) have no such lie: a false number is also noticed by others.
+- `tests/merge.rs`, with sizes that have next to no security: another number, layer, digest, accumulator, swapped or doubled children are refused; nine false children are refused by the builder and leave the merge's circuit unsatisfied.
+- Not shown: that no constraint is missing within a group. A second verifier and an outside review are still needed.
+- Proofs are not zero knowledge yet: a leaf may leak its witness.
+
 ## State
 
 | part | state |
 |---|---|
-| fields K, F; Cantor basis; additive FFT | written with tests (9867cda), not compiled yet (PC job 121-recursion) |
-| Reed-Solomon encoding, Merkle trees, transcript | next |
-| constraint system (blocks of one compression, glue) | |
-| prover and verifier of one proof, unique-decoding shapes | |
-| leaf: the pool statement | |
-| merge, many-child merge, block proof, accumulator | |
-| RECURSION-SPEC.md and vectors for the second verifier | |
+| fields, FFT, codes, trees, transcript, constraint system | done, tested |
+| prover and verifier of one proof; the verifier as a circuit | done, tested |
+| leaf: the pool statement, kind 1 | done, tested; not zero knowledge |
+| merge of two, accumulator, last check | done, tested, measured |
+| many-child merge, block proof, numbers that are not a power of two | |
+| RECURSION-SPEC.md | complete for what exists; vectors for the second verifier missing |
 | node side: records, ranges, resume after a stop, memory bound | |

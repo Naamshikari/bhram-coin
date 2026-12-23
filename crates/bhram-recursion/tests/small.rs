@@ -268,24 +268,37 @@ fn each_group_of_the_verifiers_constraints_is_needed() {
     c.b.set(lo, x + K(2));
     c.b.set(hi, y + K(1));
     assert_eq!(c.b.violated().into_iter().collect::<Vec<_>>(), [Group::Bit]);
-    // the last hash with another counter
-    let (mut c, left) = circuit(&good, &s);
-    let u = c.b.size().blocks as u32 - 1;
-    let w: [u64; 256] = std::array::from_fn(|j| c.b.value(Var::Hash(u, j as u8)).0);
-    let half = |w: u64| [w as u32, (w >> 32) as u32];
-    let cv: Vec<u32> = w[8..12].iter().flat_map(|w| half(*w)).collect();
-    let [len, flags] = half(w[21]);
-    let new = block::fill_swapped(w[..8].try_into().unwrap(), false, cv.try_into().unwrap(), 1, len, flags & 0x7fff_ffff);
-    assert_ne!(new[248..], w[248..]);
-    (0..=255u8).for_each(|j| c.b.set(Var::Hash(u, j), K(new[j as usize])));
-    assert!(c.b.violated().contains(&Group::Wire));
-    assert_eq!(left.state.len(), 4);
-    // a value: G's place in the last check is the only one of the last product
-    let (mut c, _) = circuit(&good, &s);
-    let v = c.b.last_product();
-    let k = c.b.value(v);
-    c.b.set(v, k + K(1));
-    assert!(c.b.violated().contains(&Group::Value));
+    // what follows a proof in a merge: a hash of its state, public; a product, public
+    let outer = || {
+        let (mut c, left) = circuit(&good, &s);
+        let d = c.b.hash(&left.state);
+        d.iter().for_each(|d| c.b.public(d));
+        let x = c.b.dot(&[(left.state[0].clone(), left.state[1].clone())]);
+        c.b.public(&x);
+        assert_eq!(c.b.violated().len(), 0);
+        (c.b, x[0].0)
+    };
+    let of = |b: &Builder| b.violated().into_iter().collect::<Vec<_>>();
+    // that hash with another counter: a true compression, and its output is what is public
+    let (mut b, _) = outer();
+    let u = b.size().blocks as u32 - 1;
+    let w: [u64; 256] = std::array::from_fn(|j| b.value(Var::Hash(u, j as u8)).0);
+    let cv: Vec<u32> = w[8..12].iter().flat_map(|w| [*w as u32, (w >> 32) as u32]).collect();
+    let new = block::fill_swapped(w[..8].try_into().unwrap(), false, cv.try_into().unwrap(), 1, w[21] as u32, (w[21] >> 32) as u32);
+    assert_ne!(new[248..252], w[248..252]);
+    (0..=255u8).for_each(|j| b.set(Var::Hash(u, j), K(new[j as usize])));
+    (0..4u8).for_each(|i| b.set(Var::Public(i), K(new[248 + i as usize])));
+    assert_eq!(of(&b), [Group::Wire]);
+    // a false product, and a false public word
+    let (mut b, x) = outer();
+    let k = b.value(x) + K(1);
+    b.set(x, k);
+    b.set(Var::Public(4), k);
+    assert_eq!(of(&b), [Group::Value]);
+    let (mut b, _) = outer();
+    let k = b.value(Var::Public(2)) + K(1);
+    b.set(Var::Public(2), k);
+    assert_eq!(of(&b), [Group::Public]);
 
     // the fold: its last value
     let state = [K(5); 4];
