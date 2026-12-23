@@ -1020,7 +1020,16 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
         // Some lives are busy, some are quiet for years.
         let pace = [2 * HOUR, 12 * HOUR, 200 * DAY][r.below(3) as usize];
         for _ in 0..60 {
-            w.now += r.below(pace);
+            // Often to the very moment a wait ends, or just before it.
+            let mut ends: Vec<u64> = t.spent.iter().map(|s| s.0 + DAY).collect();
+            ends.extend([t.ready, t.seen + 365 * DAY]);
+            ends.extend(t.higher.map(|h| h.1).into_iter().chain(t.heir_ready));
+            ends.retain(|e| *e > w.now);
+            let edge = ends.get(r.below(ends.len().max(1) as u64) as usize);
+            w.now = match edge {
+                Some(e) if r.below(3) == 0 => e - r.below(2),
+                _ => w.now + r.below(pace),
+            };
             let now = w.now;
             let by = [1, 1, 1, 3, 4, 5][r.below(6) as usize];
             let both = r.below(8) == 0;
