@@ -31,6 +31,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // turn into one later.
             if savings::known(Id(c.package.0)) { st.vaults.insert(i, savings::read(&c)?); } else { st.no_vaults.insert(i); }
         }
+        // The safe that a waiting request names may be gone since.
+        let ask: Vec<(Id, Id)> = st.vaults.iter().filter(|(_, v)| v.stage == Stage::Owner && mine.contains(&v.owner)).filter_map(|(i, v)| Some((*i, v.into?))).collect();
+        st.shut.clear();
+        for (own, into) in ask {
+            let open = match chain.program_record(trust, into).await? {
+                None => false,
+                Some(r) => { let c = programs::contract(&r)?; savings::known(Id(c.package.0)) && savings::read(&c)?.takes_coins() }
+            };
+            if !open { st.shut.insert(own); }
+        }
         // A recovery wallet without coins cannot pay the fee of its no.
         let ask: Vec<(Id, String)> = st.vaults.iter().filter(|(_, v)| v.stage != Stage::Closed && (mine.contains(&v.owner) || mine.contains(&v.recovery)))
             .map(|(i, v)| (*i, if mine.contains(&v.recovery) { me.to_string() } else { v.recovery.clone() })).collect();
@@ -50,6 +60,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mine = st.signs_for(s.vault.address());
         let now = self.chain_now()?;
         let mut out: Vec<VaultView> = st.vaults.iter().filter_map(|(i, r)| r.view(*i, &mine, now, asked_here(st, *i, r), st.poor.contains(i))).collect();
+        for v in &mut out { if let Some(l) = &mut v.leaving { l.shut = st.shut.contains(&v.vault); } }
         out.sort_by_key(|v| (v.stage == Stage::Closed, !v.alarm, v.leaving.as_ref().map(|l| l.ready_ms), core::cmp::Reverse(v.amount), v.vault));
         Ok(out)
     }

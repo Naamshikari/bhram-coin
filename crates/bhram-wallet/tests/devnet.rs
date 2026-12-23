@@ -1905,7 +1905,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let x = other.payment(id).unwrap().asked.unwrap();
     assert_eq!((x.waits, x.note.as_deref()), (true, Some("car")));
     let l = seen(&mut other, u).leaving.unwrap();
-    assert_eq!((l.to.as_str(), l.into.as_deref(), l.to_me), (a.as_str(), Some(to.as_str()), false));
+    assert_eq!((l.to.as_str(), l.into.as_deref(), l.to_me, l.shut), (a.as_str(), Some(to.as_str()), false, false));
     wait(&d, 24 * HOUR);
     sync(&mut other);
     let done = block_on(other.chores()).unwrap();
@@ -1931,7 +1931,11 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     sync(&mut shop);
     assert!(block_on(shop.prepare(send(&to, B))).is_err());
     wait(&d, 24 * HOUR);
-    assert!(chores(&mut other, &d).contains(&"finish".to_string()));
+    // The wallet says so and leaves it to its owner.
+    assert!(!chores(&mut other, &d).contains(&"finish".to_string()));
+    let l = seen(&mut other, u).leaving.unwrap();
+    assert!(l.shut && l.left_ms == 0 && l.asked_here);
+    vault_act(&mut other, &d, Act::Finish { vault: u });
     assert_eq!((truth(&d, &a), seen(&mut other, u).stage), (had + 22 * B, Stage::Quiet));
     d.0.borrow().ledger.audit().unwrap();
 }

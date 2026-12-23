@@ -858,6 +858,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-slip"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
+ "blake3",
+ "proptest",
+ "zeroize",
+]
+
+[[package]]
 name = "bhram-store"
 version = "0.2.0"
 dependencies = [

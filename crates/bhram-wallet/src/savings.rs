@@ -247,6 +247,11 @@ pub struct Leaving {
     pub to_me: bool,
     /// The safe of `to` they go into, if that one takes them.
     #[serde(skip_serializing_if = "Option::is_none")] pub into: Option<String>,
+    /// SHOW LOUDLY: that safe has been closed or stopped since, and the
+    /// coins would lie at the address `to`. Its owner may have fled from a
+    /// thief who has this key. Ask him before they go; `take_back` stops
+    /// them. The wallet does not finish such a request by itself.
+    #[serde(default)] pub shut: bool,
     pub ready_ms: u64,
     /// 0: they can go in the next block. A no still counts until they do.
     pub left_ms: u64,
@@ -324,7 +329,7 @@ impl Record {
         if !is_owner && !is_recovery && !is_heir { return None; }
         let amount = match self.stage { Stage::Owner => Some(self.sum), Stage::Recovery | Stage::Both => Some(self.amount), _ => None };
         let leaving = amount.map(|amount| Leaving { amount, to: self.target.clone(), into: self.into.filter(|_| self.stage == Stage::Owner).and_then(|i| bhram_core::contract_text(&i.0).ok()), to_me: has(&self.target), ready_ms: self.ready_ms,
-            left_ms: self.ready_ms.saturating_sub(now_ms), asked_here });
+            left_ms: self.ready_ms.saturating_sub(now_ms), asked_here, shut: false });
         let mut can = self.can(is_owner, is_recovery, leaving.as_ref().is_some_and(|l| l.left_ms == 0));
         if let Some(p) = self.pocket.as_ref().filter(|_| self.stage != Stage::Closed) {
             let mut add = |yes: bool, m: Move| if yes { can.push(m); };

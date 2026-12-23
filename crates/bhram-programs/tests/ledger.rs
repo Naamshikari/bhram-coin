@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 const DAY: u64 = 86_400_000;
 
+const ARMED_SOURCE: &str = include_str!("../../bhram-slip/contracts/armed.bhs");
 /// No contract: the coins go to the person.
 const NONE: Value = Value::Hash([0; 32]);
 
@@ -857,8 +858,10 @@ fn a_pocket_holds_its_limit_against_whoever_has_the_key() {
 
 #[test]
 fn a_fresh_network_has_the_contracts_of_every_wallet() {
-    for (name, bytes) in [("pocket", POCKET), ("savings", SAVINGS)] {
-        let c = compile(&example(name)).unwrap_or_else(|_| panic!("{name}"));
+    let sources = [example("pocket"), example("savings"), ARMED_SOURCE.into()];
+    let names = ["pocket", "savings", "armed"];
+    for ((name, source), bytes) in names.into_iter().zip(sources).zip(BUILT_IN) {
+        let c = compile(&source).unwrap_or_else(|_| panic!("{name}"));
         assert!(c.bytes == bytes, "packages/{name}.core is not its source");
         assert!(bhram_ledger::ModuleVersion::of(&Programs).params.windows(32).any(|w| w == c.hash));
     }
@@ -871,8 +874,49 @@ fn a_fresh_network_has_the_contracts_of_every_wallet() {
     let id = instance_id(&w.run(&[&me], plan(10 * M, vec![create(&p, vec![], &[&me], args)])), 0);
     assert_eq!(contract(w.store(), &id).unwrap().holds, vec![9 * M]);
     // And nobody can publish it again.
-    let again = w.publish_tx(&me, POCKET);
-    w.refused_tx(&again, "already published");
+    for b in BUILT_IN {
+        w.refused_tx(&w.publish_tx(&me, b), "already published");
+    }
+}
+
+/// Money armed for a shop, on a network where nobody published anything.
+#[test]
+fn a_shop_takes_what_was_shown_and_an_old_lock_goes_back() {
+    let mut w = World::new(DAY);
+    let (me, thief, shop) = people();
+    for p in [&me, &thief, &shop] {
+        w.c.fund(p, 2);
+    }
+    let p = compile(ARMED_SOURCE).ok().unwrap();
+    let secrets = [[1u8; 32], [2; 32], [3; 32]];
+    let marks = secrets.map(|s| Value::Hash(bhram_core::hash::sha3_256(&s))).to_vec();
+    let arm = |w: &mut World| {
+        let end = Value::Time(w.c.ledger.time_ms() + DAY);
+        let args = vec![k(&me), k(&shop), Value::Amount(M), Value::List(marks.clone()), end, coin(7 * M)];
+        w.start(&[&me], 8 * M, create(&p, vec![], &[], args))
+    };
+    let show = |id: Hash32, by: &KeyPair| {
+        let shown = [secrets[0].to_vec(), vec![], secrets[2].to_vec()].map(Value::Bytes);
+        plan(0, vec![call(&p, id, "collect", &[by], vec![Value::List(shown.to_vec())])])
+    };
+    let id = arm(&mut w);
+    let had = (w.c.balance(&me), w.c.balance(&shop));
+    w.refused(&[&thief], show(id, &thief), "signed(shop)");
+    w.refused(&[&me], show(id, &me), "signed(shop)");
+    w.run(&[&shop], show(id, &shop));
+    let got = w.c.balance(&shop) - had.1;
+    assert!(got > 5 * M - 10_000 && got <= 5 * M, "{got}");
+    assert!(w.c.balance(&me) >= had.0 + 2 * M);
+    assert!(contract(w.store(), &id).is_none());
+
+    let id = arm(&mut w);
+    let back = || plan(0, vec![call(&p, id, "give_back", &[], vec![])]);
+    w.refused(&[&thief], back(), "after(end)");
+    w.wait(DAY);
+    w.refused(&[&shop], show(id, &shop), "before(end)");
+    let had = w.c.balance(&me);
+    w.run(&[&thief], back());
+    assert!(w.c.balance(&me) >= had + 7 * M);
 }
 
 /// Two safes on one network: the payer's with a limit of 3, the shop's.

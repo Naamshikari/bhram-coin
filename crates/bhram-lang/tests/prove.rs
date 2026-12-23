@@ -1,5 +1,5 @@
 //! The symbolic checker against what really happens. Needs `z3`; without
-//! it the tests say so and pass.
+//! it the tests fail, because then nothing is checked.
 mod gen;
 use bhram_lang::prove::{judge, Verdict};
 use bhram_lang::{compile, Compiled, TEMPLATES};
@@ -22,12 +22,13 @@ fn z3(q: &str, seconds: u32) -> std::io::Result<String> {
     assert!(!first.contains("error"), "{first}\n{q}");
     Ok(first)
 }
-fn there() -> bool {
-    let yes = Command::new("z3").arg("--version").output().is_ok();
-    if !yes {
-        println!("z3 is not installed: nothing was checked");
-    }
-    yes
+/// A test that checks nothing must not look like one that passed.
+fn need_z3() {
+    let there = Command::new("z3").arg("--version").output();
+    assert!(
+        there.is_ok_and(|o| o.status.success()),
+        "NOT CHECKED: the solver z3 is not installed here, so no promise was proven"
+    );
 }
 fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
     judge(&c.questions(rounds), |q| z3(q, seconds)).unwrap()
@@ -35,25 +36,27 @@ fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Ver
 
 #[test]
 fn the_examples_keep_their_promises() {
-    if !there() {
-        return;
-    }
-    let (mut proven, mut open) = (0, vec![]);
-    for (name, source) in TEMPLATES {
+    need_z3();
+    let (mut proven, mut few, mut open) = (0, 0, vec![]);
+    let armed = include_str!("../../bhram-slip/contracts/armed.bhs");
+    for (name, source) in TEMPLATES.into_iter().chain([("armed", armed)]) {
         // Many ways through these; the others are quick.
         if matches!(name, "pool" | "lending" | "clearing" | "vault") {
             continue;
         }
         let c = compile(source).unwrap();
         for (action, promise, v) in verdicts(&c, 3, 20) {
+            println!("{name}.{action}: {promise}: {v:?}");
             match v {
                 Verdict::Proven { bounded: false } => proven += 1,
+                // Their lists are proven for up to three entries only.
+                Verdict::Proven { bounded: true } if matches!(name, "pocket" | "armed") => few += 1,
                 v => open.push(format!("{name}.{action}: {promise}: {v:?}")),
             }
         }
     }
     assert!(open.is_empty(), "{open:#?}");
-    assert!(proven > 25, "{proven}");
+    assert!(proven > 25 && few > 50, "{proven} {few}");
     // A limit the caller sets is not true by itself: it can be missed,
     // and then the call is refused. The money rules hold for all.
     let pool = compile(TEMPLATES.iter().find(|t| t.0 == "pool").unwrap().1).unwrap();
@@ -69,9 +72,7 @@ fn the_examples_keep_their_promises() {
 
 #[test]
 fn sloppy_contracts_are_caught() {
-    if !there() {
-        return;
-    }
+    need_z3();
     let find = |name: &str| TEMPLATES.iter().find(|t| t.0 == name).unwrap().1;
     for (name, from, to, action) in [
         // The two faults this checker found while the examples were made.
@@ -130,12 +131,13 @@ fn sloppy_contracts_are_caught() {
         ),
     ] {
         let good = find(name);
-        assert!(good.contains(from), "{name}: {from}");
+        assert_eq!(good.matches(from).count(), 1, "{name}: {from}");
         let bad = compile(&good.replacen(from, to, 1)).unwrap();
         let v = verdicts(&bad, 3, 20);
         let found = v
             .iter()
             .any(|(a, p, v)| a == action && *v == Verdict::Broken && !p.contains("least"));
+        println!("{name}.{action}, {to:?}: caught: {found}");
         // The pool's fee can hide one unit of rounding; then the solver
         // may prove it or give up, but it must not be silent about `add`.
         if action != "buy_b" {
@@ -147,9 +149,7 @@ fn sloppy_contracts_are_caught() {
 /// Same number, other type: another tag, for the solver too.
 #[test]
 fn the_solver_keeps_tags_of_different_types_apart() {
-    if !there() {
-        return;
-    }
+    need_z3();
     let source = "language 1;
 contract Kinds {
   enum Colour { Red, Blue }
@@ -181,9 +181,7 @@ contract Kinds {
 /// when the program runs, and what fails when it runs is not "proven".
 #[test]
 fn a_proof_is_never_contradicted_by_a_run() {
-    if !there() {
-        return;
-    }
+    need_z3();
     let n: u64 = std::env::var("ROUNDS")
         .ok()
         .and_then(|r| r.parse().ok())
