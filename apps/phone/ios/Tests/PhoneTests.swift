@@ -59,6 +59,14 @@ final class PhoneTests: XCTestCase {
         XCTAssertNotNil(UIFont(name: "MonaSans-ExtraLight", size: 12), "the font is in the app")
     }
 
+    func testDrawingsAndReadyContracts() throws {
+        for n in ["home", "send", "receive", "history", "private", "offline", "zones", "budgets", "safe", "programs", "earn", "node", "recovery", "validator", "settings"] { XCTAssertFalse(drawn(try XCTUnwrap(emblem(name: n), n).line).isEmpty, n) }
+        XCTAssertNotEqual(seal(address: "bhr1a", small: false), seal(address: "bhr1b", small: false))
+        let c = try readyContract(name: XCTUnwrap(readyContracts().first).id); XCTAssertFalse(c.actions.isEmpty); XCTAssertFalse(c.package.isEmpty)
+        XCTAssertThrowsError(try openCode(file: Data([1, 2]), source: false))
+        XCTAssertEqual(readable("10.500000 BHRAM"), "10.5 BHRAM"); XCTAssertNotEqual(readable("1767225600000 ms"), "1767225600000 ms")
+    }
+
     /// The whole app logic on the real ledger of apps/web/devnet.
     func testTwoPeoplePayAndHandOverANoteOffline() throws {
         guard let url = env["BHRAM_DEVNET_URL"], !url.isEmpty else { throw XCTSkip("BHRAM_DEVNET_URL is not set") }
@@ -69,6 +77,9 @@ final class PhoneTests: XCTestCase {
         try act(a, .faucet(amount: 100 * coin)); try act(a, .faucet(amount: 100 * coin)); try act(a, .offlineDeposit(amount: 100 * coin))
         _ = try ask { a.registerPhone(nil, $0) }; wait("registered") { a.shown.account?.deviceRegistered == true }
         try act(a, .send(to: XCTUnwrap(b.shown.view).info.address, amount: 7 * coin, note: nil)); wait("paid") { b.shown.view?.balance.available == 7 * coin }
+        let sent = try XCTUnwrap(a.shown.view?.lines.first { $0.title == "Sent" }), passage = Passage(wallet: a.wallet, payment: sent.id, to: sent.with ?? ""), follower = Follower(passage)
+        var clock: UInt64 = 0; wait("the way ends") { clock += 2_000; return (try? passage.look(nowMs: clock, state: .final))?.over == true }
+        follower.stop(); XCTAssertEqual(try passage.look(nowMs: clock, state: .final).scene, .final); wait("network") { (a.shown.network?.height ?? 0) > 0 }
         a.lock(); wait("locked") { a.shown.gate == .locked && a.shown.view == nil }
         XCTAssertThrowsError(try ask { a.unlock("0000000001", $0) }) { XCTAssertEqual(words($0), "Wrong password.") }
         try ask { a.unlock(code, $0) }; wait("open") { a.shown.height != nil }

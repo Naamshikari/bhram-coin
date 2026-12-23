@@ -125,17 +125,25 @@ jobs:
           id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")][-1])')"
           TEST_RUNNER_BHRAM_DEVNET_URL="$BHRAM_DEVNET_URL" TEST_RUNNER_BHRAM_GENESIS="$BHRAM_GENESIS" \
             xcodebuild test -project BHRAM.xcodeproj -scheme BHRAM -destination "id=$id" -derivedDataPath DerivedData -resultBundlePath Tests.xcresult
-      - name: Compiles for a real iPhone (unsigned)
+      - name: For a real iPhone, unsigned
         working-directory: apps/phone/ios
-        run: xcodebuild build -project BHRAM.xcodeproj -scheme BHRAM -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
+        run: |
+          # Without a network of its own the app is a test build.
+          c=Release; python3 -c 'import json,sys; sys.exit(not json.load(open("../network.json"))["genesis"])' || c=Debug
+          xcodebuild build -project BHRAM.xcodeproj -scheme BHRAM -configuration $c -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
+          # Unsigned: a tool that signs with the owner's Apple ID puts it on
+          # his iPhone. See apps/phone/BUILD.md.
+          rm -rf Payload && mkdir Payload && cp -R "DerivedData/Build/Products/$c-iphoneos/BHRAM.app" Payload/
+          ditto -c -k --keepParent Payload BHRAM-unsigned.ipa
       - name: Pack the simulator app
         if: always()
         run: cd apps/phone/ios && ditto -c -k --keepParent DerivedData/Build/Products/Debug-iphonesimulator/BHRAM.app BHRAM-simulator.zip || true
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()
         with:
-          name: bhram-iphone-simulator
+          name: bhram-iphone
           path: |
+            apps/phone/ios/BHRAM-unsigned.ipa
             apps/phone/ios/BHRAM-simulator.zip
             apps/phone/ios/Tests.xcresult
           if-no-files-found: warn

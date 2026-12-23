@@ -1,5 +1,6 @@
 package org.bhram.app
 
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,6 +16,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PhoneTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+
+    /** Every drawing of the app on a real canvas. */
+    @Test fun drawings_appear() {
+        screen.activityRule.scenario.onActivity { it.setContent { Page {
+            for (n in listOf("home", "send", "receive", "history", "private", "offline", "zones", "budgets", "safe", "programs", "earn", "node", "recovery", "validator", "settings")) { Medal(n); Emblem(n, true) }
+            SealOf("bhr1a"); SmallSeal("bhr1b"); Banknote("20", "note", .6f); Banknote("5", "other", 0f, true); Meter(.4f)
+        } } }
+        screen.onNodeWithText("20").assertExists()
+    }
 
     @Test fun create_a_wallet_and_find_it_again() {
         val app = screen.activity.app

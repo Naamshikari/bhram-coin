@@ -71,6 +71,13 @@ class LogicTest {
         val available get() = model.state.view?.balance?.available
     }
 
+    @Test fun `drawings and ready contracts come from the core`() {
+        for (n in listOf("home", "send", "receive", "history", "private", "offline", "zones", "budgets", "safe", "programs", "earn", "node", "recovery", "validator", "settings")) assertTrue(n, emblem(n)!!.line.isNotEmpty())
+        assertNotEquals(seal("bhr1a", false), seal("bhr1b", false)); assertTrue(notePlate(320f, 132f, "a", .78f).field.isNotEmpty())
+        val c = readyContract(readyContracts().first().id); assertTrue(c.actions.isNotEmpty() && c.`package`.isNotEmpty())
+        assertThrows(PhoneException::class.java) { openCode(byteArrayOf(1, 2), false) }
+    }
+
     /** The whole app logic, twice, on the real ledger of apps/web/devnet. */
     @Test fun `two people create, pay, lock, restore and hand over a note offline`() {
         val url = System.getenv("BHRAM_DEVNET_URL"); assumeTrue("BHRAM_DEVNET_URL is not set", url != null)
@@ -87,7 +94,14 @@ class LogicTest {
 
         val to = b.model.state.view!!.info.address
         val r = a.ask<MoneyRequest> { d -> b.model.run({ w -> w.readRequest(w.writeRequest(MoneyRequest(to, false, 7uL * COIN, "tea"))) }, d) }
-        a.act(WalletAction.Send(r.to, r.amount!!, null)); b.until("paid") { b.available == 7uL * COIN }
+        val sent = a.ask<WalletPayment> { a.model.act(WalletAction.Send(r.to, r.amount!!, null), it) }
+        // The way of this payment: followed until the wallet itself says final.
+        val passage = Passage(a.model.wallet, sent.id, r.to); val follower = Follower(passage)
+        a.until("final") { s -> s.view!!.lines.any { it.id == sent.id && it.state == PaymentState.FINAL } }; b.until("paid") { b.available == 7uL * COIN }
+        val end = System.nanoTime() + 20_000_000_000; var way = passage.look(0uL, PaymentState.FINAL); var clock = 0uL
+        while (!way.over) { assertTrue("the way ends", System.nanoTime() < end); Thread.sleep(20); clock += 2_000uL; way = passage.look(clock, PaymentState.FINAL) }
+        follower.stop(); assertEquals(WayPoint.FINAL, way.scene)
+        assertTrue(a.until("network") { it.network?.message != null }.network!!.height > 0uL)
         assertEquals("−7", a.model.state.view!!.lines.first { it.title == "Sent" }.amount)
         val left = a.available
         a.model.lock(); a.until("locked") { it.gate == Gate.Locked && it.view == null && it.offline == null }

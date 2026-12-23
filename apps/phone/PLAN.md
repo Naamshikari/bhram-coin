@@ -11,7 +11,7 @@ One wallet in Rust (`crates/bhram-wallet`), one library around it for both phone
 | iPhone app: screens, enclave, carriers | nothing: it has not been compiled by Apple's tools | everything |
 | NFC, Bluetooth, Wi-Fi, camera, distance, chip evidence | nothing | everything, on any device |
 
-Google's and Apple's tools cannot be installed where this was written. `.github/workflows/phone.yml` builds and tests both; it starts by hand or with a version tag. Nobody should be told that the apps work before that workflow is green and two real phones have paid each other.
+Google's and Apple's tools cannot be installed where this was written. The steps are in BUILD.md. `.github/workflows/phone.yml` builds and tests both; it starts by hand or with a version tag. Nobody should be told that the apps work before that workflow is green and two real phones have paid each other.
 
 ## Shape
 - `core/src/wallet.rs`: the wallet's calls, the rule for the code (10 digits or words with letters).
@@ -19,6 +19,10 @@ Google's and Apple's tools cannot be installed where this was written. `.github/
 - `core/src/codes.rs`: QR codes, also moving ones for things too long for one picture.
 - `core/src/chip.rs`: chip signatures and the makers' evidence, in the form the network checks.
 - `core/src/view.rs`: every line the screens show.
+- `core/src/live.rs`: a payment on its way. A node of one's own tells every step and vote; a public one tells only the end, and then only that is drawn. Whether it is final, the wallet proves for itself.
+- `core/src/vaults.rs`, `contracts.rs`, `net.rs`: the vault and signing on two devices, contracts and assets, what the node says about the network.
+- `core/src/art.rs`: the desktop's emblems, medals, seals and notes as plain lines. Both apps only draw them.
+- Tabs: Core, Shielded, Offline, More. Under More, as on the desktop: Send, Receive, Ledger, Zones, Limits, Vault, Contracts, Staking, Nodes, Settings.
 - The apps supply storage, a connection to a node, radios, a chip key and screens. Wallet calls never run on the screen's thread.
 - `network.json`: which network both apps belong to. Without a genesis hash a release build stops.
 
@@ -62,6 +66,10 @@ Once a note is offered, the receiver's phone puts a 48-byte question where every
 ## Known gaps
 - A second phone with the same note is found only over Bluetooth, only while its wallet is open, and only if its app is unchanged. A finding is a warning; silence proves nothing. The carrying over Bluetooth has never run.
 - No notification when a payment becomes final; the app has to be open.
+- Zones: the page explains them; no wallet or node call exists yet on any platform.
+- Island payments (seven keepers) are not on the phone's Offline page. The storage for them is there.
+- A phone can stake, but earns nothing without a node of the same wallet on a computer.
+- A warning about the vault or a takeover appears only while the app is open.
 - Tor, Nym and stem routing (`bhram-privnet`) are not in the apps yet.
 - English only.
 
