@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { latest } from "./latest.ts";
+import { KNOWN, askers, findings, judge } from "./locks.ts";
 import { overlay } from "./overlay.ts";
 import { checked, minisig } from "./sign-release.ts";
 
@@ -95,4 +96,22 @@ test("a release stops while a part does not reach the network", () => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL("build.ts", import.meta.url)), "--check"], { encoding: "utf8" });
   assert.equal(r.status === 0, !unfinished, r.stderr);
   if (unfinished) assert.match(r.stderr, /No release while a part is not connected/);
+});
+
+test("a known weakness is excused only where and as it was read", () => {
+  const route = "crates/bhram-privnet/Cargo.lock", lock = readFileSync(new URL(`../${route}`, import.meta.url), "utf8");
+  const all = KNOWN.filter((k) => k.lock === route).map((k) => ({ id: k.id, name: k.name, version: k.version, kind: "vulnerable" }));
+  assert.deepEqual(judge(route, lock, all), []);
+  assert.equal(judge("Cargo.lock", lock, all).length, all.length, "nowhere else");
+  assert.match(judge(route, lock, [...all, { id: "RUSTSEC-9", name: "x", version: "1.0.0", kind: "unsound" }]).join(), /RUSTSEC-9/);
+  assert.match(judge(route, lock, all.slice(1)).join(), /no longer found/);
+  const more = `${lock}\n[[package]]\nname = "new-user"\nversion = "1.0.0"\ndependencies = [\n "rsa 0.9.10",\n]\n`;
+  assert.match(judge(route, more, all).join(), /new-user 1.0.0 uses it now/);
+  assert.ok(askers(lock, "curve25519-dalek", "5.1.0").length > 0);
+  const json = JSON.stringify({ vulnerabilities: { list: [{ advisory: { id: "A" }, package: { name: "a", version: "1.0.0" } }] },
+    warnings: { unmaintained: [{ advisory: { id: "B" }, package: { name: "b", version: "1.0.0" } }], yanked: [{ advisory: null, package: { name: "c", version: "1.0.0" } }] } });
+  assert.deepEqual([findings(json).bad.map((x) => x.id), findings(json).notes.map((x) => x.id)], [["A", "yanked"], ["B"]]);
+  // Our own signatures: the repaired version, in every lock file.
+  for (const f of ["../Cargo.lock", "../apps/desktop/src-tauri/Cargo.lock"])
+    assert.doesNotMatch(readFileSync(new URL(f, import.meta.url), "utf8"), /name = "curve25519-dalek"\nversion = "(?:[0-4]\.|5\.0\.)/, f);
 });

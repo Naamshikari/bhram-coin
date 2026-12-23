@@ -464,6 +464,7 @@ dependencies = [
  "bhram-core",
  "serde",
  "serde_json",
+ "sha3 0.11.0",
  "ts-rs",
 ]
 

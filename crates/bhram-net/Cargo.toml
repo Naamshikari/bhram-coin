@@ -14,7 +14,7 @@ bhram-core = { path = "../bhram-core" }
 bytes = "1"
 iroh = "1.7.0"
 iroh-mdns-address-lookup = "0.6.1"
-lru = "0.16"
+lru = "0.19"
 n0-future = "0.3"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.9"
