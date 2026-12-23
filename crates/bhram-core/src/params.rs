@@ -34,15 +34,11 @@ pub const MAX_VALIDATORS: usize = 100;
 pub const BLOCK_TIME_TARGET_MS: u64 = 1_500;
 pub const HEARTBEAT_MS: u64 = 60_000;
 
-/// The furthest ahead a transaction with one signer may name its last
-/// block: between 24 minutes on the fastest chain and a day on an idle one.
-/// A wallet restored from its words waits this long before it pays, because
-/// a payment it no longer knows of may still be on its way.
-pub const MAX_TX_LIFE_BLOCKS: u64 = 1_440;
-/// The same with several signers, who sit at different devices. At the
-/// fastest pace, one block a second, this is a day; on an idle chain it is
-/// 60 days.
-pub const MAX_JOINT_LIFE_BLOCKS: u64 = 86_400;
+/// The furthest a transaction's end may lie after the block that takes it:
+/// 24 hours of block time, for every kind and any number of signers. So a
+/// wallet restored from its words knows when a payment it has forgotten can
+/// no longer happen, and a signature is not good for another year.
+pub const MAX_TX_LIFE_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Smallest fee for kinds that pay one: 0.001 BHRAM.
 pub const MIN_FEE_MICRO: u64 = 1_000;

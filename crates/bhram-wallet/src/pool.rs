@@ -92,7 +92,7 @@ impl Pool {
             None => PoolWallet::for_new_keys(key.viewing_key().clone()),
             Some(_) => PoolWallet::new(key.viewing_key().clone()),
         });
-        if let Some(h) = restored.filter(|h| *h > 0) { wallet.restored_at(h); }
+        if let Some(t) = restored.filter(|t| *t > 0) { wallet.restored_at(t); }
         Self { key, genesis, wallet }
     }
     pub fn address(&self) -> String { self.key.address().to_string() }
@@ -100,8 +100,8 @@ impl Pool {
     pub fn reload(&mut self, st: &PoolState, restored: Option<u64>) {
         if st.count != self.count() { *self = Self::open(self.key.clone(), self.genesis, st, restored); }
     }
-    /// The first refresh after a restore has reached this height.
-    pub fn restored_at(&mut self, height: u64) { self.wallet.restored_at(height); }
+    /// The first refresh after a restore has seen a block of this time.
+    pub fn restored_at(&mut self, at_ms: u64) { self.wallet.restored_at(at_ms); }
 
     /// Private notes by nullifier, the one-time id a payment uses up.
     pub fn notes(&self) -> Vec<NoteFact> {
@@ -184,8 +184,8 @@ impl Pool {
     }
 
     /// A payment out of private notes, proof included. Slow.
-    pub fn sign(&self, notes: &[NoteFact], to: &Dest<'_>, value: u64, fee: u64, valid_until: u64) -> Result<Signed> {
-        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until };
+    pub fn sign(&self, notes: &[NoteFact], to: &Dest<'_>, value: u64, fee: u64, valid_until_ms: u64) -> Result<Signed> {
+        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until: valid_until_ms };
         let ids: Vec<[u8; 32]> = notes.iter().map(|n| n.id.0).collect();
         let entropy = Zeroizing::new(random::<32>()?);
         let private = |to: &PoolAddress| self.wallet.transfer(&self.key, &terms, to, amount(value)?, &ids, &entropy).map_err(pool);
@@ -205,8 +205,8 @@ impl Pool {
 /// Move public notes into the pool, to this wallet's own private address.
 /// The owner still has to sign.
 pub fn shield(key: &SpendingKey, genesis: GenesisHash, inputs: Vec<TxIn>, change: Vec<TxOut>,
-    value: u64, fee: u64, valid_until: u64) -> Result<Tx> {
-    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until };
+    value: u64, fee: u64, valid_until_ms: u64) -> Result<Tx> {
+    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until: valid_until_ms };
     bhram_private::shield(key, &terms, inputs, change, &key.address(), amount(value)?, &random()?).map_err(pool)
 }
 

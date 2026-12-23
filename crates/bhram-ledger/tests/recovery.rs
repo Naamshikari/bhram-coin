@@ -46,7 +46,7 @@ fn recover(c: &Chain, old: u8, new: &KeyPair) -> Tx {
         vec![input],
         back,
         fee,
-        c.ledger.height() + 9,
+        c.ledger.time_ms() + LIFE,
     )
     .unwrap();
     tx.sign(new).unwrap();

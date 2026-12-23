@@ -59,9 +59,9 @@ pub fn same_as_run(block: &Block, parent: Parent<'_>) -> bool {
     signed && block.check_shape().is_ok() && crate::wire::complete(block).is_ok()
 }
 
-/// A validator's own notice stays valid for one to two times as many
-/// blocks. The node makes a new one while it is still due.
-const NOTICE_LIFE_BLOCKS: u64 = 200;
+/// A validator's own notice stays valid for one to two times as long. The
+/// node makes a new one while it is still due.
+const NOTICE_LIFE_MS: u64 = 60 * 60 * 1_000;
 
 type Chains = BTreeMap<(u32, u64), Arc<ChainSecret>>;
 
@@ -118,8 +118,8 @@ impl KeySigner {
         let genesis = ledger.genesis_hash();
         // In steps, so that asking again soon gives the same transaction
         // and not another one beside it in every waiting room.
-        let step = ledger.height().div_euclid(NOTICE_LIFE_BLOCKS);
-        let until = step.saturating_add(2).saturating_mul(NOTICE_LIFE_BLOCKS);
+        let step = ledger.time_ms().div_euclid(NOTICE_LIFE_MS);
+        let until = step.saturating_add(2).saturating_mul(NOTICE_LIFE_MS);
         let mut tx = Tx::new(genesis, payload, vec![], vec![], Amount::ZERO, until);
         tx.sign(&self.key).ok()?;
         ledger.check_tx(&tx).ok()?;

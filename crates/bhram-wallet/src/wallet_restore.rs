@@ -3,7 +3,7 @@
 //! The lost device may have signed a payment that is in no block yet. The
 //! words say nothing about it, so the same debt could be paid a second time
 //! with other notes. The network lets nothing signed live longer than
-//! `LIFE_MS` of block time. Once a final block is later than that after the
+//! `MAX_TX_LIFE_MS` of block time. Once a final block is later than that after the
 //! restore, every such payment is either in the history or impossible.
 //! Until then this wallet gives nothing to others. It still does what
 //! cannot pay twice: vaults, recoveries, moving its own money.
@@ -13,14 +13,13 @@
 //! note, which nobody can spend twice.
 use super::*;
 
-/// The longest life of anything this wallet has ever signed.
-const LIFE_MS: u64 = 24 * 60 * 60_000;
+use bhram_core::params::MAX_TX_LIFE_MS;
 
 /// Kept from the restore on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Restored {
-    /// Newest block at the first refresh; 0 before it.
-    pub height: u64,
+    /// Time of the newest block at the first refresh; 0 before it.
+    pub at_ms: u64,
     /// Block time until which a forgotten payment can still happen.
     pub until_ms: u64,
     /// A refresh of everything went past that time.
@@ -83,11 +82,11 @@ impl State {
         out
     }
     /// A refresh starts and has seen the newest block.
-    pub(super) fn restore_begins(&mut self, height: u64) {
+    pub(super) fn restore_begins(&mut self) {
         let chain_ms = self.chain_ms;
         if let Some(r) = self.restored.as_mut().filter(|r| r.until_ms == 0) {
-            r.height = height;
-            r.until_ms = chain_ms.saturating_add(LIFE_MS);
+            r.at_ms = chain_ms;
+            r.until_ms = chain_ms.saturating_add(MAX_TX_LIFE_MS);
         }
     }
     /// A refresh of everything, private money too, is complete.
@@ -122,7 +121,7 @@ mod tests {
 
     #[test]
     fn times_in_words() {
-        for (ms, t) in [(0, "1 minute"), (60_001, "2 minutes"), (3_600_000, "1 hour"), (3_660_000, "1 hour and 1 minute"), (LIFE_MS - 60_000, "23 hours and 59 minutes")] {
+        for (ms, t) in [(0, "1 minute"), (60_001, "2 minutes"), (3_600_000, "1 hour"), (3_660_000, "1 hour and 1 minute"), (MAX_TX_LIFE_MS - 60_000, "23 hours and 59 minutes")] {
             assert_eq!(left(ms), t);
         }
     }

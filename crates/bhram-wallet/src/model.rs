@@ -259,7 +259,7 @@ pub trait Protocol {
     /// Set if the network has offline cash.
     fn offline(&self) -> Option<bhram_core::GenesisHash> { None }
     /// The private side of this wallet, if the network has one.
-    /// `restored`: the height at the first refresh after a restore, 0 if
+    /// `restored`: the chain's time at the first refresh after a restore, 0 if
     /// there was none yet.
     fn pool(&self, _keys: &Self::Keys, _saved: &PoolState, _restored: Option<u64>) -> Option<Pool> { None }
     fn max_inputs(&self) -> usize;
@@ -304,8 +304,10 @@ pub struct Plan<'a> {
     pub leads: Option<(u32, u64)>,
     /// Addresses whose rights this wallet holds after a recovery.
     pub heir_of: &'a [String],
-    /// Last block that may contain it.
-    pub valid_until: u64,
+    /// Latest time of a block that may contain it.
+    pub valid_until_ms: u64,
+    /// Newest block when it was prepared.
+    pub base: u64,
     /// A module call, and this device's key if it has to sign too.
     pub call: Option<&'a ModuleCall>,
     pub device: Option<&'a bhram_core::KeyPair>,
@@ -360,9 +362,10 @@ pub trait Chain {
     async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
-    /// Read every block after `from` up to `to`. True only if all of them
-    /// were checked and none contains the transaction.
-    async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
+    /// Read every block after `from` up to the first one later than
+    /// `until_ms`. True only if all of them were checked and none contains
+    /// the transaction. Block times only grow, so no later one can.
+    async fn absent(&self, trust: &mut String, id: Id, from: u64, until_ms: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
     /// Is this address passing to another one? Proven either way, also
     /// that it is not. An error means: nobody knows.
@@ -443,10 +446,10 @@ pub struct Payment {
     /// The one and only signed transaction, hex. Resent, never rebuilt.
     pub raw: String,
     pub created_ms: u64,
-    /// Newest block when it was made, and the last one that may contain it
-    /// (0: no limit).
+    /// Newest block when it was made, and the latest time of a block that
+    /// may contain it.
     pub base_height: u64,
-    pub valid_until: u64,
+    pub valid_until_ms: u64,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
     /// Set if another wallet signs it too.

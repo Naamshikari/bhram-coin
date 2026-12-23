@@ -66,7 +66,7 @@ fn every_signed_field_is_covered() {
         |t| t.inputs[0].note = NoteId([9; 32]),
         |t| t.inputs[0].unlock = Unlock::Refund,
         |t| t.fee = amt(MIN_FEE_MICRO + 1),
-        |t| t.valid_until = 10,
+        |t| t.valid_until_ms = 10,
         |t| {
             t.payload = Payload::Unstake {
                 id: Hash32([1; 32]),
@@ -801,7 +801,7 @@ fn evidence_has_one_form() {
         |t| t.inputs.push(input(1)),
         |t| t.outputs.push(pay(OwnerCommit([1; 32]), 1)),
         |t| t.fee = amt(MIN_FEE_MICRO),
-        |t| t.valid_until = 1,
+        |t| t.valid_until_ms = 1,
         |t| t.sign(&key(3)).unwrap(),
     ];
     for edit in edits {

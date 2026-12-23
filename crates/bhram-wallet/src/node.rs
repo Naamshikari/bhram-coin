@@ -317,8 +317,18 @@ impl<N: Node> Chain for HttpChain<N> {
     }
     async fn faucet_turn(&self, address: &str) -> Result<u64> { Ok(self.positions_raw(address).await?.faucet_turns) }
 
-    async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool> {
+    async fn absent(&self, trust: &mut String, id: Id, from: u64, until_ms: u64) -> Result<bool> {
+        let (height, time_ms) = self.tip(trust).await?;
+        if time_ms <= until_ms { return Err(bad("its time is not over")); }
         let mut l = Light::load(self.genesis, trust);
+        // The first later block. What the node says here is only where to
+        // look; `walk` proves the block and everything before it.
+        let (mut low, mut to) = (from, height);
+        while to.saturating_sub(low) > 1 {
+            let mid = low.saturating_add(to.saturating_sub(low).div_euclid(2));
+            if l.time_of(self, mid).await? > until_ms { to = mid; } else { low = mid; }
+        }
+        if l.block(self, to).await?.header.time_ms <= until_ms { return Err(bad("a block with another time")); }
         let mut seen = false;
         l.walk(self, from, to, |b| seen |= b.txs.iter().any(|t| t.hash().0 == id.0)).await?;
         *trust = l.save();
