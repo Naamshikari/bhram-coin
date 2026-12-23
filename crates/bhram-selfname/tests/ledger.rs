@@ -31,6 +31,18 @@ use std::sync::Arc;
 const HOUR: u64 = 3_600_000;
 const COIN: u64 = bhram_core::params::MICRO_PER_BHRAM;
 
+/// 1,300 BHRAM. The faucet gives one address little, so friends help.
+fn fund(c: &mut Chain, to: &KeyPair, friends: u8) {
+    for i in 0..13 {
+        let friend = key(4, friends + i);
+        c.fund(&friend, 1);
+        let note = c.ledger.notes_of(&friend.commit())[0].clone();
+        let all = vec![(to.commit(), note.value.micro() - MIN_FEE_MICRO)];
+        let tx = c.signed(Payload::Transfer, vec![note.id], all, MIN_FEE_MICRO, &[&friend]);
+        c.block(2_000, &[tx]);
+    }
+}
+
 /// Every device has a lock.
 struct AnyHardware;
 impl Locks for AnyHardware {
@@ -238,7 +250,7 @@ fn start(people: usize) -> (World, Wallet, Arc<KeyPair>) {
     c.genesis.modules = mods.iter().map(|m| ModuleVersion::of(m.as_ref())).collect();
     c.ledger = Ledger::genesis_with(&c.genesis, mods).unwrap();
     let owner = key(3, 1);
-    c.fund(&owner, 13);
+    fund(&mut c, &owner, 100);
     let mut w = World {
         c,
         dice: Dice(0),
@@ -492,7 +504,7 @@ fn a_copy_names_its_maker_a_refund_returns_and_a_lock_frees_bonds() {
 
     // An honest bond, for the lock.
     let honest = key(3, 2);
-    w.c.fund(&honest, 13);
+    fund(&mut w.c, &honest, 150);
     let other = [77; 32];
     let open = Call::Bond {
         id: other,
