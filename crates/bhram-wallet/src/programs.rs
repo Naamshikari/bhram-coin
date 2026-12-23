@@ -9,7 +9,7 @@
 use crate::amount::MICRO;
 use crate::error::{Result, WalletError};
 use crate::model::*;
-use bhram_core::{Amount, Decode, Encode, Hash32, OwnerCommit};
+use bhram_core::{Address, Amount, Decode, Encode, Hash32, OwnerCommit};
 use bhram_programs::{Contract, Guarantee, Limit, Run, Step, NATIVE, PUBLISH, RUN, UPGRADE};
 use bhram_vm::{effect, fees, Asset, Func, Package, Type, Value};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 /// A run is refused in blocks later than this after it was prepared.
 const RUN_LIFE_MS: u64 = 60 * 60_000;
+/// The same if another wallet has to sign too: it may be somewhere else.
+pub const JOINT_LIFE_MS: u64 = 24 * 60 * 60_000;
 /// Most a wallet lets a moving price slip: a tenth.
 const MAX_SLIP_BPS: u16 = 1_000;
 
@@ -78,6 +80,11 @@ pub struct CallPreview {
     pub promises: Vec<String>,
     /// Somebody can replace the code after a public waiting time.
     pub can_change: bool,
+    /// Wallets that have to sign too, by their name in the contract. Then
+    /// `confirm` sends nothing; hand over `joint_text`.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub with: Vec<String>,
+    /// The network refuses it from then on.
+    #[serde(skip_serializing_if = "Option::is_none")] pub until_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -161,14 +168,17 @@ impl Code {
             actions: self.package.actions.iter().map(|a| self.action(a, 0)).collect(), publish_fee: fees::publish(self.bytes.len()) }
     }
 
+    /// Values in the contract's own encoding, readable.
+    pub fn named(&self, fields: &[bhram_vm::Field], bytes: &[u8]) -> Result<Vec<Named>> {
+        let p = &self.package;
+        let v = p.decode_values(fields, bytes).map_err(|_| bad("a contract that does not fit its code"))?;
+        Ok(fields.iter().zip(&v).map(|(f, v)| Named { name: f.name.clone(), kind: bhram_lang::show_type(p, &f.ty),
+            value: Some(bhram_lang::show_value(p, &f.ty, v)) }).collect())
+    }
+
     pub fn contract(&self, id: Id, c: &Contract) -> Result<ContractView> {
         let p = &self.package;
-        let odd = |_| bad("a contract that does not fit its code");
-        let named = |fields: &[bhram_vm::Field], bytes: &[u8]| -> Result<Vec<Named>> {
-            let v = p.decode_values(fields, bytes).map_err(odd)?;
-            Ok(fields.iter().zip(&v).map(|(f, v)| Named { name: f.name.clone(), kind: bhram_lang::show_type(p, &f.ty),
-                value: Some(bhram_lang::show_value(p, &f.ty, v)) }).collect())
-        };
+        let named = |fields: &[bhram_vm::Field], bytes: &[u8]| self.named(fields, bytes);
         Ok(ContractView { contract: id, package: self.id, name: p.name.clone(), promises: p.claims.clone(),
             terms: named(&p.terms, &c.terms)?, state: named(&p.state, &c.state)?,
             holds: p.holds.iter().zip(&c.holds).filter_map(|(f, n)| match f.ty {
@@ -198,8 +208,9 @@ pub struct Order {
 }
 
 /// Everything about the wallet and the chain a call is built from.
-/// `names`: whose signatures a contract gets.
-pub struct Facts<'a> { pub me: OwnerCommit, pub names: Vec<OwnerCommit>, pub now_ms: u64, pub held: &'a BTreeMap<Id, AssetHeld>, pub free: &'a dyn Fn(&Id) -> bool }
+/// `names`: those to sign with inside a contract, this wallet's own and
+/// others it has taken over. `with`: those of other wallets that sign too.
+pub struct Facts<'a> { pub me: OwnerCommit, pub names: Vec<OwnerCommit>, pub with: Vec<OwnerCommit>, pub now_ms: u64, pub held: &'a BTreeMap<Id, AssetHeld>, pub free: &'a dyn Fn(&Id) -> bool }
 
 /// Asset notes worth at least `units`, the largest first.
 fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
@@ -222,7 +233,7 @@ fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
 pub fn publish(code: &Code) -> Order {
     Order { kind: PUBLISH, body: code.bytes.clone(), deposit: 0, fee: fees::publish(code.bytes.len()), notes: Vec::new(), run: None,
         call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), signs_inside: false,
-            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some() }) }
+            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None }) }
 }
 
 pub fn upgrade(contract: Id, change: CodeChange) -> Order {
@@ -236,9 +247,10 @@ pub fn upgrade(contract: Id, change: CodeChange) -> Order {
 }
 
 fn order(f: &Facts<'_>, deposit: u64, fee: u64, notes: Vec<Hash32>, step: Step, call: Option<CallPreview>) -> Result<Order> {
+    let life = if f.with.is_empty() { RUN_LIFE_MS } else { JOINT_LIFE_MS };
     let run = Run { version: bhram_programs::RUN_VERSION, owner: f.me,
         deposit: Amount::from_micro(deposit).map_err(|_| WalletError::BadAmount("more than can ever exist"))?,
-        notes: notes.clone(), steps: vec![step], guarantees: Vec::new(), before_ms: f.now_ms.saturating_add(RUN_LIFE_MS) };
+        notes: notes.clone(), steps: vec![step], guarantees: Vec::new(), before_ms: f.now_ms.saturating_add(life) };
     Ok(Order { kind: RUN, body: run.to_bytes(), deposit, fee, notes: notes.iter().map(|n| Id(n.0)).collect(), run: Some(run), call })
 }
 
@@ -293,14 +305,17 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
     let notes = pick(f, &need)?;
     let raw: Vec<u8> = args.iter().flat_map(Value::to_bytes).collect();
     let signs = func.effects & effect::SIGNERS != 0;
-    let lend = if signs { f.names.clone() } else { Vec::new() };
+    if !signs && !f.with.is_empty() { return no("this action asks nobody for a signature"); }
+    let lend: Vec<OwnerCommit> = if signs { f.names.iter().chain(&f.with).copied().collect() } else { Vec::new() };
+    if lend.len() > bhram_programs::MAX_LENT { return no("too many signatures for one call"); }
     let fee = code.fee(func.cost, raw.len(), notes.len(), if at.is_none() { fees::own_assets(p) } else { 0 });
     let step = match at {
         None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },
         Some((id, _)) => Step::Call { instance: h(id), package: h(code.id), action: index, seq: None, lend, args: raw },
     };
     let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
-        promises: p.claims.clone(), can_change: p.upgrade.is_some() };
+        promises: p.claims.clone(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
+        until_ms: (!f.with.is_empty()).then(|| f.now_ms.saturating_add(JOINT_LIFE_MS)) };
     order(f, deposit, fee, notes, step, Some(view))
 }
 
@@ -333,6 +348,16 @@ pub fn agree(run: &mut Run, me: OwnerCommit, expected: &[(Id, i128)], slip_bps: 
     if gives.len().max(gets.len()) > bhram_programs::MAX_LIMITS { return no("this call moves too many different assets at once"); }
     run.guarantees = vec![Guarantee { account: me, gives, gets }];
     Ok(out)
+}
+
+/// The same for another wallet that signs too. It pays nothing, whatever
+/// the node says, and the network holds it to that.
+pub fn agree_with(run: &mut Run, who: OwnerCommit, expected: &[(Id, i128)], slip_bps: u16) -> Result<()> {
+    if expected.iter().any(|(_, n)| *n < 0) { return no("the other wallet would have to pay for this, and only one wallet can"); }
+    let mut purse = Run { deposit: Amount::ZERO, ..run.clone() };
+    agree(&mut purse, who, expected, slip_bps, 0, &BTreeMap::new())?;
+    run.guarantees.extend(purse.guarantees);
+    Ok(())
 }
 
 /// Money a contract paid out is not in the transaction itself, only in the
