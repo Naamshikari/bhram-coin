@@ -71,9 +71,9 @@ def Voted (s : State N) (e : Nat) (m : N.Member) (p : N.Pay) : Prop :=
   (∃ t, s.vote e m p t) ∨ ∃ c t r, s.report e m c t r ∧ c p
 
 /-- P1: a valid count. `V` are the members whose votes the payee holds, all of epoch `e`.
-First case C1, second case C3. (A payee may also refuse more than this; that only removes counts.) -/
+First case C1, second case C3. A payment without a good slip is none, with whatever votes. (A payee may also refuse more than this; that only removes counts.) -/
 def Count (s : State N) (V : N.Member → Prop) (e : Nat) (p : N.Pay) : Prop :=
-  e ≤ N.last p ∧ Quorum (N.L e) V ∧
+  N.sound p ∧ e ≤ N.last p ∧ Quorum (N.L e) V ∧
   ((∃ k, e = k + 1 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p) ∨
    (∃ k, e = k + 2 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p ∧ Quorum (N.L (k + 1)) V))
 
@@ -95,9 +95,9 @@ def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → 
   (∀ p, Touches Q p → (held' p ↔ (s.rcd k).held p)) ∧                         -- and nothing new now
   s.clock (h + N.lag) + N.W ≤ T                                               -- a week by the times in the records
 
-/-- S2: may a payment that stands in a report of epoch `k + 1` be held? Only if it could have a count from that epoch. -/
+/-- S2: may a payment that stands in a report of epoch `k + 1` be held? Only if its slip is good and it could have a count from that epoch. -/
 def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
-  k + 1 ≤ N.last p ∧ (Permits (s.rcd k) p ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p)
+  N.sound p ∧ k + 1 ≤ N.last p ∧ (Permits (s.rcd k) p ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p)
 
 /-- S2, S3, S4: `r` with time `T`, made at true time `F`, is a correct record after record `k`.
 Which reports go in, which counts are shown and which quarrels are freed is chosen freely (by a crook, if he makes the block). -/
@@ -107,7 +107,7 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
     (∀ m, inc m → s.report (k + 1) m (cont m) (tm m) (rl m) ∧ rl m ≤ F) ∧      -- the reports counted; a report is signed before it is counted
     Quorum (N.L (k + 1)) inc ∧
     wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ tm m ≤ T) ∧  -- T is the weighted middle of the report times
-    wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ T ≤ tm m) ∧
+    (wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ T ≤ tm m) ∨ T = s.clock k) ∧  -- (or the time of the record before, if that is later)
     (∀ p, shown p → ∃ e, e ≤ k + 1 ∧ FinalIn s e p) ∧                          -- only real counts, of epochs up to this one
     (∀ p e a, s.accepted p e a → a + N.S < F → e ≤ k + 1 → shown p) ∧          -- A4 with P4: who was paid gets his count in, within the time S
     (∀ p, r.spent p ↔ (s.rcd k).spent p ∨ (shown p ∧ Matches (s.rcd k) p)) ∧
@@ -141,8 +141,8 @@ inductive Step : State N → State N → Prop
         report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨
           (e' = s.cur m ∧ m' = m ∧ c' = (fun p => Voted s (s.cur m) m p) ∧ t' = t ∧ r' = s.now)
         cur := bump s m }
-  /-- An honest member that was away goes on to a later epoch without a report. -/
-  | skip (s : State N) (m) : ¬ N.bad m → Step s { s with cur := bump s m }
+  /-- An honest member that was away goes on without a report, at most to the epoch after the newest record and one more (S1). -/
+  | skip (s : State N) (m) : ¬ N.bad m → s.cur m ≤ s.closed + 1 → Step s { s with cur := bump s m }
   /-- A crooked member signs any vote, for any epoch, with any time. -/
   | badVote (s : State N) (m e p t) : N.bad m →
       Step s { s with vote := fun e' m' p' t' => s.vote e' m' p' t' ∨ (e' = e ∧ m' = m ∧ p' = p ∧ t' = t) }
@@ -180,6 +180,12 @@ permit the second; G3 his report leaves out a payment that he echoed in that epo
 def Guilty (s : State N) (m : N.Member) : Prop :=
   (∃ e x y, Voted s e m x ∧ Voted s e m y ∧ Rival x y) ∨
   (∃ e x y, Voted s e m x ∧ Voted s (e + 1) m y ∧ Rival x y ∧ ¬ (e ≤ s.closed ∧ Permits (s.rcd e) y)) ∨
+  (∃ e c t r x, s.report e m c t r ∧ Voted s e m x ∧ ¬ c x)
+
+/-- The same, but with evidence that can be laid on the table today: in G2 the record between the two votes is there. -/
+def Shown (s : State N) (m : N.Member) : Prop :=
+  (∃ e x y, Voted s e m x ∧ Voted s e m y ∧ Rival x y) ∨
+  (∃ e x y, Voted s e m x ∧ Voted s (e + 1) m y ∧ Rival x y ∧ e ≤ s.closed ∧ ¬ Permits (s.rcd e) y) ∨
   (∃ e c t r x, s.report e m c t r ∧ Voted s e m x ∧ ¬ c x)
 
 /-- A1: in every member list the crooked hold less than a third of the bonds. -/

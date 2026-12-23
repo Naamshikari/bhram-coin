@@ -12,14 +12,27 @@ theorem two_final_proves_guilt (r : Reach s) {x y : N.Pay} (hx : Final s x) (hy 
     ∃ e, total (N.L e) < 3 * wt (N.L e) (Guilty s) := by
   apply Classical.byContradiction
   intro g
-  exact no_two (inv r).chain (fun e => Nat.le_of_not_lt fun l => g ⟨e, l⟩) hx hy h
+  obtain ⟨k, hx⟩ := hx
+  obtain ⟨e, hy⟩ := hy
+  exact no_two (inv r).chain (covers_guilty fun e => Nat.le_of_not_lt fun l => g ⟨e, l⟩) hx hy (Or.inr trivial) h
+
+/-- **Rule S6 with the three kinds of evidence is complete.** As soon as the record of the earlier of the two epochs is made,
+the evidence against more than a third of a member list lies on the table: signed votes, signed reports, public records. -/
+theorem s6_complete (r : Reach s) {x y : N.Pay} {k e : Nat} (hx : FinalIn s k x) (hy : FinalIn s e y) (h : Rival x y)
+    (hk : min k e ≤ s.closed) : ∃ e, total (N.L e) < 3 * wt (N.L e) (Shown s) := by
+  apply Classical.byContradiction
+  intro g
+  exact no_two (inv r).chain (covers_shown fun e => Nat.le_of_not_lt fun l => g ⟨e, l⟩) hx hy (Or.inl hk) h
+
+/-- **Rule S6 is just:** it never touches an honest member. -/
+theorem s6_just (r : Reach s) {m : N.Member} (hb : ¬ N.bad m) : ¬ Shown s m := fun h => honest_not_guilty r hb (shown_guilty h)
 
 /-- **And no honest member is ever among the guilty.** -/
 theorem no_framing (r : Reach s) {m : N.Member} (hb : ¬ N.bad m) : ¬ Guilty s m := honest_not_guilty r hb
 
 /-- **No double payment.** With crooked bonds below a third, two conflicting payments are never both final. -/
 theorem no_double_payment (a : A1 N) (r : Reach s) {x y : N.Pay} (hx : Final s x) (hy : Final s y) : ¬ Rival x y :=
-  no_two (inv r).chain (few_guilty a r) hx hy
+  let ⟨_, hx⟩ := hx; let ⟨_, hy⟩ := hy; no_two (inv r).chain (few_guilty a r) hx hy (Or.inr trivial)
 
 theorem Steps.trans {a b c : State N} (h : Steps a b) (g : Steps b c) : Steps a c := by
   induction g with
@@ -70,7 +83,7 @@ theorem one_note_one_payee (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) (hw : N.S
   have fy := (i.acc y e' b' hy).1
   have at_ : ∀ {z : N.Pay} {k : Nat}, FinalIn s k z → N.uses z n → ∃ j, j ≤ s.closed ∧ N.ver z n = (s.rcd j).ver n := by
     intro z k f u
-    rcases f.2.2 with ⟨j, _, h, p⟩ | ⟨j, _, h, p, _⟩ <;> exact ⟨j, h, p.1 n u⟩
+    rcases f.2.2.2 with ⟨j, _, h, p⟩ | ⟨j, _, h, p, _⟩ <;> exact ⟨j, h, p.1 n u⟩
   obtain ⟨j, hj, vx⟩ := at_ fx ux
   obtain ⟨j', hj', vy⟩ := at_ fy uy
   have h1 := (week_is_safe a r hl hw hy hj).1 n uy
@@ -95,7 +108,7 @@ theorem signed_real (a : A1 N) (r : Reach s) :
       have old : Voted b e m p → Real c n := fun w => (ih e m p nb w n un).ext x
       have real_final : ∀ q, Final b q → ∀ n', N.uses q n' → Real b n' := by
         rintro q ⟨k, f⟩ n' u'
-        obtain ⟨m', w, nb'⟩ := quorum_honest (few_bad a k) f.2.1
+        obtain ⟨m', w, nb'⟩ := quorum_honest (few_bad a k) f.2.2.1
         exact ih k m' q nb' w n' u'
       obtain ⟨t, v⟩ := (inv_step ib st).voted nb v
       cases st with
@@ -127,7 +140,7 @@ the check of an honest member (owner's slip or private proof, sums, network id).
 theorem no_payment_from_nothing (a : A1 N) (r : Reach s) {x : N.Pay} (hx : Final s x) :
     N.sound x ∧ ∀ n, N.uses x n → Real s n := by
   obtain ⟨e, f⟩ := hx
-  obtain ⟨m, v, nb⟩ := quorum_honest (few_bad a e) f.2.1
+  obtain ⟨m, v, nb⟩ := quorum_honest (few_bad a e) f.2.2.1
   obtain ⟨b, w⟩ := (inv r).voted nb v
   exact ⟨((inv r).voteCur e m x b nb w).2.2, signed_real a r e m x nb v⟩
 

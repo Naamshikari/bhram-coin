@@ -47,7 +47,7 @@ theorem next_made {s : State N} {inc : N.Member → Prop} {cont : N.Member → N
     (h6 : ∀ p, ¬ (s.rcd s.closed).spent p)
     (h7 : (∀ n, ¬ Q n) ∨ ∃ h, FreeOK s h s.closed T Q (heldNext s inc cont)) :
     Made s s.closed (next s inc cont Q) T s.now := by
-  refine ⟨inc, cont, tm, rl, fun _ => False, Q, _, h1, h2, h3, h4, fun _ h => h.elim, ?_, ?_, fun _ => Iff.rfl,
+  refine ⟨inc, cont, tm, rl, fun _ => False, Q, _, h1, h2, h3, Or.inl h4, fun _ h => h.elim, ?_, ?_, fun _ => Iff.rfl,
     fun _ => Iff.rfl, ?_, fun p _ => h6 p, h7⟩
   · intro p e a h h' _; have := h5 p e a h; omega
   · intro p; simp [next]
@@ -139,10 +139,10 @@ end Run1
 theorem s6_alone_is_not_enough : ∃ s : State N1, Reach s ∧ Final s (true : Bool) ∧ Final s (false : Bool) ∧ Rival (N := N1) true false ∧
     ∀ e m x y, Voted s e m x → Voted s e m y → ¬ Rival x y := by
   refine ⟨Run1.a10, Run1.reach, ⟨1, ?_⟩, ⟨2, ?_⟩, ⟨by decide, (), trivial, trivial, rfl⟩, ?_⟩
-  · refine ⟨by decide, ?_, Or.inl ⟨0, rfl, Nat.zero_le _, ?_⟩⟩
+  · refine ⟨trivial, by decide, ?_, Or.inl ⟨0, rfl, Nat.zero_le _, ?_⟩⟩
     · simp [Quorum, total, wt, Voted, Run1.a10, Run1.a9, Run1.a8, Run1.a7, Run1.a6, Run1.a5, Run1.a4, Run1.a3, Run1.a2, Run1.a1, start, bump]
     · constructor <;> simp [Matches, Run1.a10, Run1.a9, Run1.a8, Run1.a7, Run1.a6, Run1.a5, Run1.a4, Run1.a3, Run1.a2, Run1.a1, start, bump, Rec.empty]
-  · refine ⟨by decide, ?_, Or.inl ⟨1, rfl, ?_, ?_⟩⟩
+  · refine ⟨trivial, by decide, ?_, Or.inl ⟨1, rfl, ?_, ?_⟩⟩
     · simp [Quorum, total, wt, Voted, Run1.a10, Run1.a9, Run1.a8, Run1.a7, Run1.a6, Run1.a5, Run1.a4, Run1.a3, Run1.a2, Run1.a1, start, bump]
     · simp [Run1.a10, Run1.a9, Run1.a8, Run1.a7]
     · have : Run1.a10.rcd 1 = Run1.r1 := by simp [Run1.a10, Run1.a9, Run1.a8, Run1.a7, Run1.a6, Run1.a5, Run1.a4, Run1.a3, Run1.a2, Run1.a1, start, bump]
@@ -194,7 +194,7 @@ def R1 : Rec N2 := next b5 (fun m : Fin 4 => m ≠ 2) cR1 (fun _ => False)
 theorem R1_spent (p : Bool) : ¬ R1.spent p := by simp [R1, next, b5, b4, b3, b2, b1, start, bump, Rec.empty]
 theorem R1_ver (n : Unit) : R1.ver n = 0 := by simp [R1, next, b5, b4, b3, b2, b1, start, bump, Rec.empty]
 theorem R1_held (p : Bool) : R1.held p := by
-  refine ⟨⟨Or.inr ⟨⟨by simp [b5, b4, b3, b2, b1, start, bump], Or.inl ⟨?_, ?_⟩⟩, ?_⟩, ?_, ?_, ?_⟩, ?_⟩
+  refine ⟨⟨Or.inr ⟨⟨trivial, by simp [b5, b4, b3, b2, b1, start, bump], Or.inl ⟨?_, ?_⟩⟩, ?_⟩, ?_, ?_, ?_⟩, ?_⟩
   · intro n _; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
   · intro q n _ _; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
   · cases p
@@ -256,7 +256,7 @@ theorem r12 : Steps (start N2) b12 := .step r11 (
     (by intro q h; revert h; cases q <;> simp [Voted, Rival, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump])
     (by intro q e he h; revert he h; cases q <;> simp [Voted, Rival, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump] <;> omega) (fun _ _ => Or.inl trivial))
 theorem r13 : Steps (start N2) b13 := .step r12 (
-  .accept b12 true 2 120 (by simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Near]) ⟨by decide, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump],
+  .accept b12 true 2 120 (by simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Near]) ⟨trivial, by decide, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump],
     Or.inr ⟨0, rfl, Nat.zero_le _, ⟨by intro n _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty], by intro q n _ _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty]⟩, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump]⟩⟩)
 theorem r14 : Steps (start N2) b14 := .step r13 (
   .report b13 (2 : Fin 4) 120 (by simp) (by simp [b13, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Near]) (by simp [b13, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Near]))

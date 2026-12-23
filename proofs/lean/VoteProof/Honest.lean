@@ -66,8 +66,8 @@ theorem Voted.ext {s t : State N} (h : Ext s t) {e m p} (v : Voted s e m p) : Vo
 
 theorem Count.ext {s t : State N} (h : Ext s t) {V V' : N.Member → Prop} (hv : ∀ m, V m → V' m) {e p}
     (c : Count s V e p) : Count t V' e p := by
-  obtain ⟨a, b, c⟩ := c
-  refine ⟨a, b.mono hv, ?_⟩
+  obtain ⟨z, a, b, c⟩ := c
+  refine ⟨z, a, b.mono hv, ?_⟩
   rcases c with ⟨k, e1, k1, p1⟩ | ⟨k, e1, k1, p1, q1⟩
   · exact Or.inl ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1⟩
   · exact Or.inr ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1, q1.mono hv⟩
@@ -93,18 +93,18 @@ theorem Chance.ext {s t : State N} (h : Ext s t) {k p} (hk : k ≤ s.closed) : C
   unfold Chance
   rw [h.rcd k hk]
   constructor
-  · rintro ⟨a, b | ⟨i, e, b⟩⟩
-    · exact ⟨a, Or.inl b⟩
-    · exact ⟨a, Or.inr ⟨i, e, by rw [← h.rcd i (by omega)]; exact b⟩⟩
-  · rintro ⟨a, b | ⟨i, e, b⟩⟩
-    · exact ⟨a, Or.inl b⟩
-    · exact ⟨a, Or.inr ⟨i, e, by rw [h.rcd i (by omega)]; exact b⟩⟩
+  · rintro ⟨z, a, b | ⟨i, e, b⟩⟩
+    · exact ⟨z, a, Or.inl b⟩
+    · exact ⟨z, a, Or.inr ⟨i, e, by rw [← h.rcd i (by omega)]; exact b⟩⟩
+  · rintro ⟨z, a, b | ⟨i, e, b⟩⟩
+    · exact ⟨z, a, Or.inl b⟩
+    · exact ⟨z, a, Or.inr ⟨i, e, by rw [h.rcd i (by omega)]; exact b⟩⟩
 
 /-- A record that was correct when it was made stays correct. -/
 theorem Made.ext {s t : State N} (h : Ext s t) {k r T F} (hk : k ≤ s.closed) (hF : F ≤ s.now)
     (m : Made s k r T F) : Made t k r T F := by
   obtain ⟨inc, cont, tm, rl, shown, Q, held', m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12⟩ := m
-  refine ⟨inc, cont, tm, rl, shown, Q, held', ?_, m2, m3, m4, ?_, ?_, ?_, ?_, m9, ?_, m11, ?_⟩
+  refine ⟨inc, cont, tm, rl, shown, Q, held', ?_, m2, m3, by rw [h.clock k hk]; exact m4, ?_, ?_, ?_, ?_, m9, ?_, m11, ?_⟩
   · exact fun m i => ⟨h.report _ _ _ _ _ (m1 m i).1, (m1 m i).2⟩
   · intro p x; obtain ⟨e, a, b⟩ := m5 p x; exact ⟨e, a, b.ext h⟩
   · intro p e a x y z
@@ -131,6 +131,9 @@ theorem Real.ext {s t : State N} (h : Ext s t) {n} (r : Real s n) : Real t n := 
 /-- What is true in every reachable state. The first part needs no assumption about bonds. -/
 structure Inv (s : State N) : Prop where
   chain : Chain s
+  clock0 : s.clock 0 = 0
+  curTop : ∀ m, ¬ N.bad m → s.cur m ≤ s.closed + 2
+  heldSound : ∀ j p, j ≤ s.closed → (s.rcd j).held p → N.sound p
   madeNow : ∀ j, j ≤ s.closed → s.made j ≤ s.now
   madeGrows : ∀ j, j < s.closed → s.made j ≤ s.made (j + 1)
   repNow : ∀ e m c a r, s.report e m c a r → r ≤ s.now
@@ -150,6 +153,9 @@ theorem Inv.voted {s : State N} (i : Inv s) {e m p} (h : ¬ N.bad m) (v : Voted 
 
 theorem inv_start : Inv (start N) where
   chain := ⟨rfl, fun k h => absurd h (Nat.not_lt_zero _)⟩
+  clock0 := rfl
+  curTop := fun _ _ => by simp [start]
+  heldSound := fun _ _ _ h => h.elim
   madeNow := fun _ _ => Nat.le_refl _
   madeGrows := fun _ h => absurd h (Nat.not_lt_zero _)
   repNow := fun _ _ _ _ _ h => h.elim
@@ -177,6 +183,9 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
   | tick t h =>
     exact { i with
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := i.curTop
+      heldSound := i.heldSound
       madeNow := fun j hj => Nat.le_trans (i.madeNow j hj) h
       repNow := fun e m c a r hr => Nat.le_trans (i.repNow e m c a r hr) h
       voteCur := fun e m p a hb hv => by
@@ -195,6 +204,9 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       intro e q v; obtain ⟨b, v⟩ := i.voted hb v; exact (i.voteCur e m q b hb v).1
     exact {
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := i.curTop
+      heldSound := i.heldSound
       madeNow := i.madeNow
       madeGrows := i.madeGrows
       repNow := i.repNow
@@ -237,6 +249,12 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       · simp [bump, h]
     exact {
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := fun m' hb' => by
+        by_cases h : m' = m
+        · subst h; simp [bump]; omega
+        · simp [bump, h]; exact i.curTop m' hb'
+      heldSound := i.heldSound
       madeNow := i.madeNow
       madeGrows := i.madeGrows
       repNow := fun e m' c a r hr => by
@@ -257,13 +275,19 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       one := fun e m' y z hb' v w => i.one e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       next := fun e m' y z hb' v w => i.next e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       acc := accx }
-  | skip m hb =>
+  | skip m hb hc =>
     have grow : ∀ m', s.cur m' ≤ bump s m m' := by
       intro m'; by_cases h : m' = m
       · subst h; simp [bump]
       · simp [bump, h]
     exact { i with
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := fun m' hb' => by
+        by_cases h : m' = m
+        · subst h; simp [bump]; omega
+        · simp [bump, h]; exact i.curTop m' hb'
+      heldSound := i.heldSound
       voteCur := fun e m' q a hb' v => by
         obtain ⟨a1, a2⟩ := i.voteCur e m' q a hb' v
         exact ⟨Nat.le_trans a1 (grow m'), a2⟩
@@ -284,6 +308,9 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       · subst b2; exact absurd hb h
     exact {
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := i.curTop
+      heldSound := i.heldSound
       madeNow := i.madeNow
       madeGrows := i.madeGrows
       repNow := i.repNow
@@ -306,6 +333,9 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       · subst a2; exact absurd hb h
     exact {
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := i.curTop
+      heldSound := i.heldSound
       madeNow := i.madeNow
       madeGrows := i.madeGrows
       repNow := fun e m' c a r hr => by
@@ -322,6 +352,18 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       acc := accx }
   | close r T hm =>
     exact {
+      clock0 := (x.clock 0 (Nat.zero_le _)).trans i.clock0
+      curTop := fun m hb => Nat.le_succ_of_le (i.curTop m hb)
+      heldSound := fun j p hj h => by
+        by_cases e : j = s.closed + 1
+        · subst e
+          have h : r.held p := by simpa using h
+          obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, hh', hh, _⟩ := hm
+          rcases ((hh' p).1 ((hh p).1 h).1).1 with z | ⟨z, _⟩
+          · exact i.heldSound _ p (Nat.le_refl _) z
+          · exact z.1
+        · have hj : j ≤ s.closed := by have : j ≤ s.closed + 1 := hj; omega
+          rw [x.rcd j hj] at h; exact i.heldSound j p hj h
       chain := by
         refine ⟨by rw [x.rcd 0 (Nat.zero_le _)]; exact i.chain.1, fun k hk => ?_⟩
         rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hk) with h | h
@@ -356,10 +398,13 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
   | accept p e u hu hc =>
     exact { i with
       chain := i.chain.ext x i.madeNow rfl
+      clock0 := i.clock0
+      curTop := i.curTop
+      heldSound := i.heldSound
       acc := fun p' e' a h => by
         rcases h with h | ⟨rfl, rfl, rfl⟩
         · exact accx p' e' a h
-        · exact ⟨hc.ext x (fun m v => by obtain ⟨b, v, _⟩ := v; exact Or.inl ⟨b, v⟩), _, u, hu, hc.2.1, fun m v => v⟩ }
+        · exact ⟨hc.ext x (fun m v => by obtain ⟨b, v, _⟩ := v; exact Or.inl ⟨b, v⟩), _, u, hu, hc.2.2.1, fun m v => v⟩ }
 
 theorem inv {s : State N} (h : Reach s) : Inv s := by
   have : ∀ a b : State N, Steps a b → Inv a → Inv b := by
@@ -377,8 +422,26 @@ theorem honest_not_guilty {s : State N} (h : Reach s) {m : N.Member} (hb : ¬ N.
   · exact n (i.next e m x y hb v w r)
   · exact n (((i.repCur e m c t r hb v).2.2.1 x).2 (i.voted hb w))
 
-theorem few_guilty {s : State N} (a : A1 N) (h : Reach s) : FewGuilty s := by
-  intro e
+theorem shown_guilty {s : State N} {m} (h : Shown s m) : Guilty s m := by
+  rcases h with h | ⟨e, x, y, a, b, c, _, d⟩ | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl ⟨e, x, y, a, b, c, fun z => d z.2⟩)
+  · exact Or.inr (Or.inr h)
+
+theorem covers_guilty {s : State N} (h : ∀ e, 3 * wt (N.L e) (Guilty s) ≤ total (N.L e)) : Covers s True (Guilty s) where
+  g1 := fun e _ x y a b c => Or.inl ⟨e, x, y, a, b, c⟩
+  g2 := fun e _ x y _ a b c d => Or.inr (Or.inl ⟨e, x, y, a, b, c, d⟩)
+  g3 := fun e _ c t r x a b d => Or.inr (Or.inr ⟨e, c, t, r, x, a, b, d⟩)
+  few := h
+
+theorem covers_shown {s : State N} (h : ∀ e, 3 * wt (N.L e) (Shown s) ≤ total (N.L e)) : Covers s False (Shown s) where
+  g1 := fun e _ x y a b c => Or.inl ⟨e, x, y, a, b, c⟩
+  g2 := fun e _ x y u a b c d => Or.inr (Or.inl ⟨e, x, y, a, b, c, u.elim id False.elim, fun p => d ⟨u.elim id False.elim, p⟩⟩)
+  g3 := fun e _ c t r x a b d => Or.inr (Or.inr ⟨e, c, t, r, x, a, b, d⟩)
+  few := h
+
+theorem few_guilty {s : State N} (a : A1 N) (h : Reach s) : Covers s True (Guilty s) := by
+  refine covers_guilty fun e => ?_
   have := wt_mono (l := N.L e) (P := Guilty s) (Q := N.bad)
     (fun m g => Classical.byContradiction fun b => honest_not_guilty h b g)
   have := a e

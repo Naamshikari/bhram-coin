@@ -26,6 +26,21 @@ theorem accepted_soon (a : A1 N) (i : Inv s) {p : N.Pay} {e t : Nat} (h : s.acce
   obtain ⟨_, _⟩ := hb
   omega
 
+/-- The time written in a record is at most a clock error ahead of the moment it was made. -/
+theorem clock_le (a : A1 N) (i : Inv s) : ∀ k, k ≤ s.closed → s.clock k ≤ s.made k + N.c := by
+  intro k
+  induction k with
+  | zero => intro _; rw [i.clock0]; exact Nat.zero_le _
+  | succ k ih =>
+    intro hk
+    obtain ⟨inc, _, tm, rl, _, _, _, hin, qi, _, high, _⟩ := i.chain.2 k hk
+    rcases high with high | high
+    · obtain ⟨m, ⟨im, le⟩, nb⟩ := half_honest (few_bad a (k + 1)) qi high
+      have n2 := (hin m im).2
+      obtain ⟨_, ⟨_, _⟩, _⟩ := i.repCur _ _ _ _ _ nb (hin m im).1
+      omega
+    · have := ih (by omega); have := i.madeGrows k hk; omega
+
 /-- From the record after the first one that shows a quarrel until its freeing, more than `d` of true time goes by. -/
 def LongWeek (s : State N) (d : Nat) : Prop :=
   ∀ h i Q held', i < s.closed → FreeOK s h i (s.clock (i + 1)) Q held' → s.made (h + 1) + d < s.made (i + 1)
@@ -42,13 +57,9 @@ theorem long_week (a : A1 N) (i : Inv s) (hl : 2 ≤ N.lag) {d : Nat} (hd : d + 
   have n3 := (n2 g rfl).2
   have n4 := made_grows i (j := h + 1) g (by omega) (by omega)
   -- the time in the freeing record is not much later than that record was made
-  obtain ⟨inc', _, tm', rl', _, _, _, hin', qi', _, high, _⟩ := i.chain.2 k hk
-  obtain ⟨m', ⟨im', le'⟩, nb'⟩ := half_honest (few_bad a (k + 1)) qi' high
-  obtain ⟨_, n5, _⟩ := i.repCur _ _ _ _ _ nb' (hin' m' im').1
-  have n6 := (hin' m' im').2
+  have n5 := clock_le a i (k + 1) hk
   rw [hg] at hw
   obtain ⟨_, _⟩ := n1
-  obtain ⟨_, _⟩ := n5
   omega
 
 /-- Theorem 3 of the paper. Whoever accepted a payment: no record ever frees one of its notes. -/
@@ -58,7 +69,7 @@ theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d
   have i := inv r
   have hc := i.chain
   have hf : FinalIn s e x := (i.acc x e t hx).1
-  have he : 1 ≤ e := by obtain ⟨_, _, ⟨k, h, _⟩ | ⟨k, h, _⟩⟩ := hf <;> omega
+  have he : 1 ≤ e := by obtain ⟨_, _, _, ⟨k, h, _⟩ | ⟨k, h, _⟩⟩ := hf <;> omega
   intro j
   induction j with
   | zero => intro _ n _; rw [hc.1]; exact Nat.zero_le _
@@ -86,9 +97,9 @@ theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d
           have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x → (s.rcd (k + 1)).ver n ≤ N.ver x n := by
             intro j' h1 h2 h3 hp
             by_cases h4 : j' ≤ k
-            · exact absurd hp (quarrel_not_permitted hfr q un h1 h4 h3 hf.1)
+            · exact absurd hp (quarrel_not_permitted hfr q un h1 h4 h3 hf.2.1)
             · rw [hp.1 n un]; exact ver_grows hc n j' (by omega) h2
-          rcases hf.2.2 with ⟨j', e1, e2, e3⟩ | ⟨j', e1, e2, e3, _⟩
+          rcases hf.2.2.2 with ⟨j', e1, e2, e3⟩ | ⟨j', e1, e2, e3, _⟩
           · exact key j' (by omega) e2 (by omega) e3
           · exact key j' (by omega) e2 (by omega) e3
     · rw [(hv n).2 q]; exact ih

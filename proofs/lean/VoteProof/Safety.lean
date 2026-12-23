@@ -120,15 +120,20 @@ theorem ver_grows (hc : Chain s) (n : N.Note) {i : Nat} :
     · have := (hv n).1 q; omega
     · have := (hv n).2 q; omega
 
-/-- In every member list the provably guilty hold at most a third. -/
-def FewGuilty (s : State N) : Prop := ∀ e, 3 * wt (N.L e) (Guilty s) ≤ total (N.L e)
+/-- `G` contains everybody against whom there is evidence G1, G2, G3; if `U` is false, G2 only where the record is there. -/
+structure Covers (s : State N) (U : Prop) (G : N.Member → Prop) : Prop where
+  g1 : ∀ e m x y, Voted s e m x → Voted s e m y → Rival x y → G m
+  g2 : ∀ e m x y, (e ≤ s.closed ∨ U) → Voted s e m x → Voted s (e + 1) m y → Rival x y → ¬ (e ≤ s.closed ∧ Permits (s.rcd e) y) → G m
+  g3 : ∀ e m c t r x, s.report e m c t r → Voted s e m x → ¬ c x → G m
+  few : ∀ e, 3 * wt (N.L e) G ≤ total (N.L e)
+variable {U : Prop} {G : N.Member → Prop}
 
 /-- Theorem 1 (a) of the paper, given Theorem 1 (b) for all earlier records. `x` is the earlier payment. -/
-theorem no_two_step (hg : FewGuilty s) {k e : Nat} {x y : N.Pay} (hke : k ≤ e)
+theorem no_two_step (hg : Covers s U G) {k e : Nat} {x y : N.Pay} (hku : k ≤ s.closed ∨ U) (hke : k ≤ e)
     (hb : ∀ i, i < e → i ≤ s.closed → k ≤ i → Names (s.rcd i) x)
     (hx : FinalIn s k x) (hy : FinalIn s e y) (hr : Rival x y) : False := by
-  obtain ⟨_, qx, _⟩ := hx
-  obtain ⟨_, qy, hy⟩ := hy
+  obtain ⟨_, _, qx, _⟩ := hx
+  obtain ⟨_, _, qy, hy⟩ := hy
   rcases Nat.lt_or_eq_of_le hke with hlt | heq
   · rcases hy with ⟨i, rfl, hi, hp⟩ | ⟨i, rfl, hi, hp, qy'⟩
     · exact names_blocks (hb i (by omega) hi (by omega)) hr hp
@@ -136,13 +141,13 @@ theorem no_two_step (hg : FewGuilty s) {k e : Nat} {x y : N.Pay} (hke : k ≤ e)
       · exact names_blocks (hb i (by omega) hi h) hr hp
       · have : k = i + 1 := by omega
         subst this
-        obtain ⟨m, v1, v2, ng⟩ := overlap (hg (i + 1)) qx qy'
+        obtain ⟨m, v1, v2, ng⟩ := overlap (hg.few (i + 1)) qx qy'
         by_cases hok : i + 1 ≤ s.closed ∧ Permits (s.rcd (i + 1)) y
         · exact names_blocks (hb (i + 1) (by omega) hok.1 (by omega)) hr hok.2
-        · exact ng (Or.inr (Or.inl ⟨i + 1, x, y, v1, v2, hr, hok⟩))
+        · exact ng (hg.g2 (i + 1) m x y hku v1 v2 hr hok)
   · subst heq
-    obtain ⟨m, v1, v2, ng⟩ := overlap (hg k) qx qy
-    exact ng (Or.inl ⟨k, x, y, v1, v2, hr⟩)
+    obtain ⟨m, v1, v2, ng⟩ := overlap (hg.few k) qx qy
+    exact ng (hg.g1 k m x y v1 v2 hr)
 
 /-- A payment that a record permits is not touched by a freeing in the very next record. -/
 theorem permitted_not_freed (hc : Chain s) {i e : Nat} {x : N.Pay} (hi : i + 1 ≤ s.closed)
@@ -158,7 +163,7 @@ theorem permitted_not_freed (hc : Chain s) {i e : Nat} {x : N.Pay} (hi : i + 1 �
   rw [(hv n).2 nq]; exact hp.1 n un
 
 /-- Theorem 1 (b): every record from the epoch on names a final payment, until its notes are freed. -/
-theorem named (hc : Chain s) (hg : FewGuilty s) :
+theorem named (hc : Chain s) (hg : Covers s U G) :
     ∀ j, j ≤ s.closed → ∀ x e, e ≤ j → FinalIn s e x → Names (s.rcd j) x := by
   intro j
   induction j using Nat.strongRecOn with
@@ -169,11 +174,11 @@ theorem named (hc : Chain s) (hg : FewGuilty s) :
       intro q hq hr
       obtain ⟨e', he', hf⟩ := (good hc j hj).real q hq
       rcases Nat.le_total e e' with h | h
-      · exact no_two_step hg h (fun i a b c => ih i (by omega) b x e c hx) hx hf hr.symm
-      · exact no_two_step hg h (fun i a b c => ih i (by omega) b q e' c hf) hf hx hr
+      · exact no_two_step hg (Or.inl (by omega)) h (fun i a b c => ih i (by omega) b x e c hx) hx hf hr.symm
+      · exact no_two_step hg (Or.inl (by omega)) h (fun i a b c => ih i (by omega) b q e' c hf) hf hx hr
     cases j with
     | zero =>
-      obtain ⟨_, _, ⟨k, h, _⟩ | ⟨k, h, _⟩⟩ := hx <;> omega
+      obtain ⟨_, _, _, ⟨k, h, _⟩ | ⟨k, h, _⟩⟩ := hx <;> omega
     | succ i =>
       obtain ⟨inc, cont, tm, rl, shown, Q, held', hin, qi, _, _, hsh, _, hsp, hh', hh, hv, hQs, hf⟩ := hc.2 i hj
       -- once x is among the held ones before the freeing, it stays held or all its notes are freed
@@ -202,9 +207,9 @@ theorem named (hc : Chain s) (hg : FewGuilty s) :
             omega
         · have : e = i + 1 := by omega
           subst this
-          obtain ⟨hl, qx, hx⟩ := hx
+          obtain ⟨hsound, hl, qx, hx⟩ := hx
           have hch : Chance s i x := by
-            refine ⟨hl, ?_⟩
+            refine ⟨hsound, hl, ?_⟩
             rcases hx with ⟨k, h, _, hp⟩ | ⟨k, h, _, hp, _⟩
             · have : k = i := by omega
               subst this; exact Or.inl hp
@@ -215,22 +220,23 @@ theorem named (hc : Chain s) (hg : FewGuilty s) :
               subst this; exact hp.1
             · have : i = k + 1 := by omega
               subst this; exact permitted_not_freed hc (by omega) hp (by omega) hl
-          obtain ⟨m, v, im, ng⟩ := overlap (hg (i + 1)) qx qi
+          obtain ⟨m, v, im, ng⟩ := overlap (hg.few (i + 1)) qx qi
           have hcm : cont m x := Classical.byContradiction fun h =>
-            ng (Or.inr (Or.inr ⟨i + 1, cont m, tm m, rl m, x, (hin m im).1, v, h⟩))
+            ng (hg.g3 (i + 1) m (cont m) (tm m) (rl m) x (hin m im).1 v h)
           have h1 : held' x := (hh' x).2 ⟨Or.inr ⟨hch, m, im, hcm⟩, hm, hs, hno⟩
           refine key h1 (fun n qn un => ?_)
           rcases hf with hf | ⟨h, hf⟩
           · exact absurd qn (hf n)
           · exact (hf.2.2.2.2.2.1 x ⟨n, qn, un⟩).1 h1
 
-/-- Theorem 1 (a), from the history alone. -/
-theorem no_two (hc : Chain s) (hg : FewGuilty s) {x y : N.Pay} (hx : Final s x) (hy : Final s y) : ¬ Rival x y := by
+/-- Theorem 1 (a), from the history alone. Without `U` the record of the earlier of the two epochs has to be there. -/
+theorem no_two (hc : Chain s) (hg : Covers s U G) {x y : N.Pay} {k e : Nat}
+    (hx : FinalIn s k x) (hy : FinalIn s e y) (hu : min k e ≤ s.closed ∨ U) : ¬ Rival x y := by
   intro hr
-  obtain ⟨k, hx⟩ := hx
-  obtain ⟨e, hy⟩ := hy
   rcases Nat.le_total k e with h | h
-  · exact no_two_step hg h (fun i _ b c => named hc hg i b x k c hx) hx hy hr
-  · exact no_two_step hg h (fun i _ b c => named hc hg i b y e c hy) hy hx hr.symm
+  · rw [Nat.min_eq_left h] at hu
+    exact no_two_step hg hu h (fun i _ b c => named hc hg i b x k c hx) hx hy hr
+  · rw [Nat.min_eq_right h] at hu
+    exact no_two_step hg hu h (fun i _ b c => named hc hg i b y e c hy) hy hx hr.symm
 
 end Vote
