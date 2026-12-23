@@ -762,14 +762,20 @@ fn the_lock_takes_nothing_from_a_payee() {
         let n = w.issue(&a, LotKind::Note, bhr(25), i).unwrap();
         let start = chain_of(&n, &[], &[]);
         let now = w.host.time_ms;
-        shown.push((n.id, steal_sign(&a, &start, &n, &n, i, shop.id(), i, now), n));
+        shown.push((
+            n.id,
+            steal_sign(&a, &start, &n, &n, i, shop.id(), i, now),
+            n,
+        ));
     }
     w.host.locked = true;
     w.wait(20 * HOUR);
     for (id, hop, n) in &shown[..3] {
         let at = chain_of(n, std::slice::from_ref(hop), &[]);
         let signed = claim_sign(&shop, &at, id);
-        assert!(w.redeem(id, std::slice::from_ref(hop), Some(signed)).is_err());
+        assert!(w
+            .redeem(id, std::slice::from_ref(hop), Some(signed))
+            .is_err());
         w.redeem(id, std::slice::from_ref(hop), None).unwrap();
     }
     w.wait(2 * DAY);
@@ -808,7 +814,10 @@ fn copies_shown_under_the_lock_bring_the_issuer_nothing() {
         assert_eq!((w.balance(&b.id()), w.balance(&c.id())), (sure, 0));
         assert_eq!(free(&w, &a), 0, "neither value nor bond is back");
         assert_eq!(w.host.bucket, bhr(400).micro() - sure);
-        assert!(!w.flagged(&a.owner), "no sentence on signatures that may be forged");
+        assert!(
+            !w.flagged(&a.owner),
+            "no sentence on signatures that may be forged"
+        );
         assert!(module::lot_state(&w.host, &n.id).unwrap().unwrap().doubt);
     }
 }
@@ -827,7 +836,8 @@ fn a_second_receiver_under_the_lock_holds_the_bond() {
     let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
     let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
     let at = chain_of(&n, std::slice::from_ref(&x), &[]);
-    w.redeem(&n.id, &[x], Some(claim_sign(&b, &at, &n.id))).unwrap();
+    w.redeem(&n.id, &[x], Some(claim_sign(&b, &at, &n.id)))
+        .unwrap();
     w.wait(7 * HOUR);
     assert_eq!(w.balance(&b.owner), bhr(100).micro());
     w.host.locked = true;

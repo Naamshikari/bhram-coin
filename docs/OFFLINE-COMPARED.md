@@ -22,7 +22,7 @@
 
 ## Where we are ahead, as far as was read
 - **Island note:** a stated and model-checked limit (at most 2 bad of 7: no second final payment) instead of a probability. LocalCoin's own simulation has double spends succeed about 60% of the time when half the users collude and two minutes lie between the payments. Beyond 2 bad keepers we fail too.
-- **Bonded note:** a copy has a price fixed in advance, with rules for who is paid; nothing here depends on a crowd. The price is limited: with false names among the harmed, copying pays from 3 real victims (chip) or 5 (no chip).
+- **Bonded note:** a copy has a price fixed in advance, with rules for who is paid; nothing here depends on a crowd. The price is limited: copying pays from 4 real victims (chip) or 6 (no chip), one fewer if a friend of the cheat was paid before the victims came online.
 - **Self-naming note:** no issuer.
 
 ## What nobody here solves

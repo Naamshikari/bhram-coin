@@ -1127,9 +1127,13 @@ impl Offline {
             let all = live.saturating_add(s.paid);
             let share = match live {
                 0 => Amount::ZERO,
-                n => total.mul_div(1, u64::from(n))?.min(Amount::from_micro(
-                    self.params.share(l.tier, l.value.micro(), all),
-                )?),
+                n => total
+                    .mul_div(1, u64::from(n))?
+                    .min(Amount::from_micro(self.params.share(
+                        l.tier,
+                        l.value.micro(),
+                        all,
+                    ))?),
             };
             s.paying = Some(Paying { share, next: 0 });
         }

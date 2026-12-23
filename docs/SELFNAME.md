@@ -34,7 +34,7 @@ Tap (offline).
 
 Claim (online). Kind 75. **Signed by the payee named in `req`, who names the pool address that is paid.** The payee needs no other money: the fee, at most 0.1 BHRAM, comes out of the note. The first is paid after 6 h, by the ledger itself, straight into the pool; no second transaction. The payee's key is public with the claim, so a wallet makes a new key and a new pool address for every note. A second valid one with another `c` gives `s`.
 
-Payout after a copy. The penalty (2/3 of the bond) goes to insurance and burn at once. The rest waits until no more claims can come. The claim that proved the copy is paid first and in full; later ones share the rest, at most one note each. Nobody without the tap key can make a claim, also when `s` is public.
+Payout after a copy. The penalty (one largest note) goes to insurance and burn at once. The rest waits until no more claims can come. The claim that proved the copy is paid first and in full; later ones are paid in full too while the bond stands for them, and in equal parts beyond that (`rules::later_share`), so that claims of the thief's own never turn his loss into a gain. Nobody without the tap key can make a claim, also when `s` is public.
 
 Money. The module holds bonds and values in its own bucket and counts them again from its records at every epoch. It has no other way in than a bond's inputs and the pool, and no other way out than the pool, insurance, burn, the owner of a bond, and a claim's fee.
 

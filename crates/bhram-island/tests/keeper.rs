@@ -180,11 +180,17 @@ fn an_honest_wallet_signs_once_even_after_a_restore() {
     let old = d.bytes.clone();
     let (c1, c2) = (Hash32([1; 32]), Hash32([2; 32]));
     let first = p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap();
-    assert_eq!(p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(), first);
+    assert_eq!(
+        p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(),
+        first
+    );
     assert!(p.pay(&s.payer, &s.lock, c2, OPENING, &mut d).is_err());
     let (mut p, _) = Purse::open(G, &d.bytes, d.mark).unwrap();
     assert!(p.pay(&s.payer, &s.lock, c2, OPENING, &mut d).is_err());
-    assert_eq!(p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(), first);
+    assert_eq!(
+        p.pay(&s.payer, &s.lock, c1, OPENING, &mut d).unwrap(),
+        first
+    );
     assert!(Purse::open(G, &old, d.mark).is_err());
     assert!(Purse::open(G, &[], d.mark).is_err());
 }

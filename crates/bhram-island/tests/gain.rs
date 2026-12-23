@@ -18,13 +18,7 @@ use common::*;
 type W = World<Toy>;
 const BOND: u64 = 100;
 fn world() -> W {
-    W::new(
-        Params::V1,
-        Toy,
-        (0..7).map(Key::keeper).collect(),
-        BOND,
-        0,
-    )
+    W::new(Params::V1, Toy, (0..7).map(Key::keeper).collect(), BOND, 0)
 }
 fn name(n: u64) -> OwnerCommit {
     OwnerCommit(tagged_hash("gain-test", &[&n.to_le_bytes()]))

@@ -98,7 +98,16 @@ fn copies(p: &Params) {
             (1000, 0),
             (20, 1000),
         ] {
-            let real = gang(p, tier, v, Plan { real: k, own: s, ..Plan::default() });
+            let real = gang(
+                p,
+                tier,
+                v,
+                Plan {
+                    real: k,
+                    own: s,
+                    ..Plan::default()
+                },
+            );
             // The ledger keeps at most MAX_LEAVES claims.
             let seen = (k + s).min(u64::from(MAX_LEAVES));
             let f = formula(p, tier, v, seen - s, Some(s));
@@ -270,7 +279,15 @@ fn main() {
     for tier in [Tier::Chip, Tier::Plain] {
         let v = p.tier(tier).limit;
         for s in [2u64, 10, 200] {
-            let r = gang(&p, tier, v, Plan { own: s, ..Plan::default() });
+            let r = gang(
+                &p,
+                tier,
+                v,
+                Plan {
+                    own: s,
+                    ..Plan::default()
+                },
+            );
             println!(
                 "  farming compensation, {tier:?}, {s} own names, nobody real: {}",
                 show(r.gang)

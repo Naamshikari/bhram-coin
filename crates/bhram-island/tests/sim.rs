@@ -370,7 +370,8 @@ fn run(s: &Setup, seed: u64) -> Report {
                     // A purse that forgets.
                     let mut d = Disk::default();
                     let mut p = Purse::create(G, &mut d).unwrap();
-                    p.pay(&payers[who], &pays[i].lock, c, OPENING, &mut d).unwrap()
+                    p.pay(&payers[who], &pays[i].lock, c, OPENING, &mut d)
+                        .unwrap()
                 } else {
                     let (p, d) = &mut purses[who];
                     p.pay(&payers[who], &pays[i].lock, c, OPENING, d).unwrap()

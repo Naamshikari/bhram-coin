@@ -178,7 +178,10 @@ fn a_copy_proof_cuts_the_bond_and_cannot_be_made_up() {
     assert!(w.run(&[], &Call::CopyProof(Box::new(p))).is_err());
     let p = CopyProof::new(s2, s1).unwrap();
     w.run(&[], &Call::CopyProof(Box::new(p))).unwrap();
-    assert_eq!(w.host.insurance, V, "the penalty; the rest waits for the harmed");
+    assert_eq!(
+        w.host.insurance, V,
+        "the penalty; the rest waits for the harmed"
+    );
 }
 
 /// Three bad keepers: two certificates. The ledger pays the note once,

@@ -3,8 +3,8 @@
 
 use crate::error::{ensure, Error, Result};
 use crate::module::{held, lot_key, Call, Host, Offline, KINDS, REDEEM, VERSION, WITHDRAW};
-use bhram_core::params::MIN_FEE_MICRO;
 use crate::types::{Anchor, ProvenLot};
+use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
     Reader, Tx,

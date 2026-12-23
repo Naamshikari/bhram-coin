@@ -209,7 +209,13 @@ fn from_lock_to_certificate_on_a_real_chain() {
     let mut purse = Purse::create(g, &mut disk).unwrap();
     let now = lock.locked_ms + 1_000;
     let s = purse
-        .pay(payer.as_ref(), &lock, till.request().challenge(), OPENING, &mut disk)
+        .pay(
+            payer.as_ref(),
+            &lock,
+            till.request().challenge(),
+            OPENING,
+            &mut disk,
+        )
         .unwrap();
     till.receive(&Real, &lock, &roster, s.clone(), now).unwrap();
     for i in [6usize, 1, 2, 5, 3] {
@@ -282,7 +288,9 @@ fn the_emergency_lock_does_not_give_a_paid_note_back() {
     let mut disk = Ram::default();
     let mut purse = Purse::create(g, &mut disk).unwrap();
     let c1 = shop.request().challenge();
-    let paid = purse.pay(payer.as_ref(), &lock, c1, OPENING, &mut disk).unwrap();
+    let paid = purse
+        .pay(payer.as_ref(), &lock, c1, OPENING, &mut disk)
+        .unwrap();
     let claim = Call::Claim {
         spend: Box::new(paid),
         request: *shop.request(),

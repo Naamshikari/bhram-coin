@@ -59,7 +59,10 @@ impl Purse {
         log: &mut dyn Persist,
     ) -> Result<Spend> {
         ensure(key.keys().commit() == lock.spend_key, "not your note")?;
-        ensure(seal_of(&opening) == lock.seal, "not the secret of this note")?;
+        ensure(
+            seal_of(&opening) == lock.seal,
+            "not the secret of this note",
+        )?;
         match self.spent.get(&lock.id) {
             Some(c) if *c == challenge => {}
             Some(_) => return Err(Error::Rule("this note is already paid to somebody")),

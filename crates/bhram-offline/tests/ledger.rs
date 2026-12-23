@@ -174,7 +174,10 @@ fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
         c.signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
     };
     let show = bare(&c, &redeem);
-    assert!(c.ledger.check_tx(&show).is_err(), "free only under the lock");
+    assert!(
+        c.ledger.check_tx(&show).is_err(),
+        "free only under the lock"
+    );
     while c.ledger.time_ms() < at_ms {
         c.block(HOUR / 2, &[]);
     }
@@ -191,7 +194,10 @@ fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
         }
         hops[0] = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
     }
-    assert!(c.why(&bare(&c, &guess)).to_string().contains("moving number"));
+    assert!(c
+        .why(&bare(&c, &guess))
+        .to_string()
+        .contains("moving number"));
     c.block(2_000, std::slice::from_ref(&show));
     assert!(c.why(&show).to_string().contains("nothing new"));
     for _ in 0..48 {

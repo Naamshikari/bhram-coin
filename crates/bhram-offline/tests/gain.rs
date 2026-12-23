@@ -95,7 +95,10 @@ fn a_friend_who_is_paid_first() {
                 ..plan(real, own)
             };
             for real in 1..b {
-                assert!(gang(&p, tier, v, how(real)).gang < 0, "{tier:?} {real} {own}");
+                assert!(
+                    gang(&p, tier, v, how(real)).gang < 0,
+                    "{tier:?} {real} {own}"
+                );
             }
             let g = gang(&p, tier, v, how(b)).gang;
             assert!((g == 0 && own == 1) || (0 < g && g < i128::from(v)));
