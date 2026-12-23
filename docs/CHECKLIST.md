@@ -89,3 +89,9 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 - Windows PC, main 9bf45c7: chain, private, offline and wallet tests pass; node tests network and trouble do not compile on Windows (Node::stop), fix with the integration engineer.
 - Balance swap: designed, verdict "not now" (no market price, thin market at the end, probably a regulated derivative). Owner decides.
 - Outside review (Grok), second round: hand/GROK-ROUND2.md; no break of vote, pocket, tap proof.
+
+## 23 Dec, 01:25
+- ATTACK-NETWORK was incomplete (its author said so himself): a second, independent review of consensus messages, relaying, sync, restart, final block storage and the API is required before the installers, on the new node.
+- drand and the beacon slot are removed together with the lottery (owner: "remove the lottery at the root").
+- Open question to the owner: does a contract call that the network refuses still pay its small fee? (L9; proposal: yes)
+- The rewritten `lending` contract needs a second reader. The self-naming note needs a second verifier by another author.
