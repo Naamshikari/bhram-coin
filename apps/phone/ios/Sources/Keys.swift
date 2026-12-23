@@ -78,7 +78,7 @@ final class Vault: DeviceStore, @unchecked Sendable {
 
     // ---- DeviceStore, called from the wallet's queue ----
     private func file(_ s: StoreSlot) -> URL { dir.appendingPathComponent(name(s)) }
-    private func name(_ s: StoreSlot) -> String { switch s { case .wallet: return "wallet"; case .guard: return "guard"; case .phone: return "phone" } }
+    private func name(_ s: StoreSlot) -> String { switch s { case .wallet: return "wallet"; case .guard: return "guard"; case .phone: return "phone"; case .island: return "island"; case .keeper: return "keeper" } }
     private func write(_ d: Data, _ at: URL) throws { try d.write(to: at, options: [.atomic, .completeFileProtection]) }
     private func key() throws -> SymmetricKey { guard let k = fileKey else { throw DeviceError.Failed(reason: "the wallet's file is closed") }; return k }
 

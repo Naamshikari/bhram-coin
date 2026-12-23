@@ -8,7 +8,9 @@ enum C {
     static let void = Color.black, field = hex(0x0B0A09), bone = hex(0xF2EEE6), soft = hex(0xBAB4A9), quiet = hex(0x969085)
     static let line = hex(0xF2EEE6, 0.12), strong = hex(0xF2EEE6, 0.26), bad = hex(0xEE8F86)
     /// The painted coin's aged gold, in light.
-    static let light = hex(0xF6E6C2)
+    static let light = hex(0xF6E6C2), gold = hex(0xD8B981), shade = hex(0x7A664C), groove = hex(0x5A4229)
+    /// Enamel, the dark inside a medal, and a burning edge.
+    static let red = hex(0xC0393B), wine = hex(0x741A1E), deep = hex(0x0D0906), ember = hex(0xFFB45E)
 }
 /// Mona Sans with its two axes, growing with the text size of the phone.
 func mona(_ size: CGFloat, _ weight: CGFloat = 400, _ width: CGFloat = 100, _ style: UIFont.TextStyle = .body) -> Font {
@@ -78,9 +80,10 @@ struct Amount: View { @Binding var value: String; var label = "Amount"; var hint
 
 /// One row of a list: two lines on the left, a figure on the right.
 struct Row: View {
-    let title: String, under: String?; var figure = ""; var bad = false; var go: (() -> Void)?
+    let title: String, under: String?; var figure = ""; var bad = false; var sign: AnyView?; var go: (() -> Void)?
     var body: some View {
-        let inside = HStack(alignment: .center, spacing: 12) {
+        let inside = HStack(alignment: .center, spacing: 14) {
+            if let sign { sign }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(mona(16, 500)).foregroundStyle(C.bone)
                 if let under { Text(under).font(mona(14, 400, 100, .footnote)).foregroundStyle(bad ? C.bad : C.quiet).multilineTextAlignment(.leading) }

@@ -12,6 +12,8 @@ struct AppState {
     /// Nil until a node has answered since the wallet was opened.
     var height: UInt64?
     var trouble: String?
+    /// What the node says about everyone; nothing of it touches this wallet's money.
+    var network: NetworkView?
     /// Received notes whose settlement needs the chip, so the owner.
     var waiting: UInt32 = 0
 }
@@ -40,8 +42,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     /// Belongs to `line`.
     private var state = AppState() { didSet { let s = state; DispatchQueue.main.async { self.shown = s } } }
-    private var accountAt = Date.distantPast
-    private let idle: TimeInterval
+    private var accountAt = Date.distantPast, networkAt = Date.distantPast
+    /// Seconds without a touch before the wallet locks itself.
+    var idle: TimeInterval
     private var touched = Date()
     /// While two phones hand over a note, nothing else may hold the wallet up.
     var quiet = false
@@ -76,7 +79,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         touch()
         // Without this a phone that never paid offline could not accept.
         _ = try wallet.offline(); try wallet.useChip(chip: chip)
-        accountAt = .distantPast
+        accountAt = .distantPast; networkAt = .distantPast
         state.gate = .open; state.height = nil; state.trouble = nil; try read()
         line.async { self.refresh() }
     }
@@ -84,7 +87,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     private func lockNow() { try? wallet.lock(); onLock(); state = AppState(gate: hasWallet() ? .locked : .empty, node: state.node) }
 
     func useNode(_ text: String, _ done: @escaping (Result<String, Error>) -> Void) {
-        run({ _ in let a = try nodeAddress(text: text); self.node.address = a; self.state.node = a; self.state.height = nil; self.refresh(); return a }, done)
+        run({ _ in let a = try nodeAddress(text: text); self.node.address = a; self.state.node = a; self.state.height = nil; self.state.network = nil; self.networkAt = .distantPast; self.refresh(); return a }, done)
     }
     func refreshSoon() { line.async { if self.state.gate == .open && !self.quiet { self.refresh() } } }
     /// Prepares, signs and sends in one step, for things that were just shown.
@@ -121,7 +124,8 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 state.height = r.height
                 if r.offlineError == nil { state.waiting = try wallet.settleOffline(ownerPresent: false).waiting }
                 if Date().timeIntervalSince(accountAt) > 15 { state.account = try wallet.offlineAccount(); accountAt = Date() }
-                trouble = r.recoveryError.map { "Nobody could say whether a recovery of this wallet is running: \($0)" } ?? r.privateError ?? r.offlineError
+                if Date().timeIntervalSince(networkAt) > 20 { state.network = try wallet.lookAtNetwork(); networkAt = Date() }
+                trouble = r.recoveryError.map { "Nobody could say whether a recovery of this wallet is running: \($0)" } ?? r.privateError ?? r.offlineError ?? r.contractError
             } catch { trouble = words(error) }
         }
         do { try read(); state.trouble = trouble } catch { state.trouble = words(error) }

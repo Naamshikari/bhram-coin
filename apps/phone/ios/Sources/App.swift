@@ -39,9 +39,11 @@ final class Home: ObservableObject {
     init() {
         let v = vault
         do { model = try AppModel(store: v, node: HttpNode(), genesis: Network.own.genesis, hasWallet: { v.hasWallet }, onLock: { v.close() }) } catch { fatalError("the wallet core did not start: \(error)") }
-        model.chip = ChipKey.existing()
+        model.chip = ChipKey.existing(); model.idle = Double(lockAfter) * 60
         model.start(UserDefaults.standard.string(forKey: "node") ?? Network.own.nodes.first)
     }
+    /// Minutes without a touch before the wallet locks itself.
+    var lockAfter: Int { get { let m = UserDefaults.standard.integer(forKey: "lock"); return m > 0 ? m : 5 } set { UserDefaults.standard.set(newValue, forKey: "lock"); model.idle = Double(newValue) * 60 } }
     /// Opens the file key, away from the main thread: the system asks the owner.
     func open(_ done: @escaping (String?) -> Void) {
         let v = vault
