@@ -1,7 +1,7 @@
 //! Every example compiles, passes its own tests, formats to itself and
 //! compiles to the same bytes again.
 mod gen;
-use bhram_lang::{compile, format, read_arguments, read_value};
+use bhram_lang::{compile, format, read_arguments, read_value, TEMPLATES};
 use bhram_vm::{verify, Package};
 
 fn examples() -> Vec<(String, String)> {
@@ -129,5 +129,26 @@ fn formatting_changes_nothing_but_the_layout() {
             .collect::<Vec<_>>()
             .join("\n\n\n");
         assert_eq!(compile(&ugly).unwrap().hash, compile(&source).unwrap().hash);
+    }
+}
+
+/// Found by the fuzzer: these said "internal", as if the compiler had a fault.
+#[test]
+fn a_test_that_reads_a_closed_contract_is_told_so() {
+    let escrow = TEMPLATES.iter().find(|t| t.0 == "escrow").unwrap().1;
+    for line in [
+        "expect paid(seller) == 0.0 BHRAM;",
+        "expect value(pot) == 0.0 BHRAM;",
+    ] {
+        for (before, after) in [("", line), (line, "")] {
+            let source = format!(
+                "{escrow}\ntest \"names\" {{ {before}
+                 create(key(\"a\"), key(\"b\"), key(\"c\"), now() + 7 days, 5.0 BHRAM);
+                 call release() by key(\"a\"); {after} }}"
+            );
+            let r = compile(&source).unwrap().test();
+            let why = &r.last().unwrap().failed.as_ref().unwrap().1;
+            assert_eq!(why, "the contract is not open, it has no values");
+        }
     }
 }

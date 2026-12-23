@@ -1,23 +1,26 @@
 language 1;
 
 // The app's vault: savings that leave only after a wait of 24 hours,
-// except to the recovery address fixed at creation. `safe` is the same
-// with a third key, a guard, and with the recovery key's signature at
-// creation; this one needs a single person and one second address.
+// except to the recovery address fixed at creation. For one person with
+// two wallets; `safe` has a third key, a guard.
 //
 // * A thief with the owner's key can only ask. During the wait the owner
 //   sends everything to the recovery address instead.
 // * A lost owner key: the recovery key fetches the money at any time.
-// * A lost recovery key changes nothing for the owner.
+// * A lost recovery key changes nothing for the owner, as long as nobody
+//   sends the money there.
+// * A STOLEN RECOVERY KEY TAKES EVERYTHING AT ONCE, without a wait. It
+//   can fetch the money, and the money goes where that same key rules.
+//   In `safe` the recovery key alone can do nothing. So this key belongs
+//   on no computer and no phone in daily use.
 //
-// The recovery address does not sign, so whoever fills the vault has to
-// be sure of it: an address has a checksum, but not a proof that somebody
-// still holds its key.
+// The wait protects only those who look within it. Once it is over, both
+// `finish` and `rescue` work, and whichever is in a block first counts.
 //
-// Against `safe`: no guard; the recovery key can stop as well as the owner
-// (there it is the guard); no signature of the recovery key at creation.
-// The wait, the fixed address and the stop at any time are the same.
-// NOT REVIEWED YET by anybody but its author (22 Dec 2026).
+// The owner signs at creation. Otherwise anybody could start a vault in
+// the owner's name with a recovery address of their own, and wait for a
+// deposit. The recovery address does not sign: its checksum catches a
+// mistyped one, but nothing shows that somebody still holds its key.
 contract Savings {
   const WAIT: Int = 24 hours;
 
@@ -29,6 +32,7 @@ contract Savings {
 
   create(owner: Key, recovery: Key, money: Coin<BHRAM>)
     needs owner != recovery
+    needs signed(owner)
   {
     asked = false;
     sum = 0.0 BHRAM;
@@ -113,7 +117,7 @@ test "a stolen owner key gets nothing while someone looks once a day" {
 }
 
 test "with the owner key lost the recovery key fetches the money" {
-  create(key("lost"), key("cold"), 100.0 BHRAM);
+  create(key("lost"), key("cold"), 100.0 BHRAM) by key("lost");
   fails call rescue() by key("thief");
   fails call ask(1.0 BHRAM, key("cold")) by key("cold");
   call rescue() by key("cold");
@@ -130,6 +134,21 @@ test "a request can be taken back and more put in" {
   fails call finish();
   call deposit(2.0 BHRAM);
   expect value(money) == 3.0 BHRAM;
+}
+
+test "nobody can start a vault in someone else's name" {
+  fails create(key("me"), key("thief"), 1.0 BHRAM);
+  fails create(key("me"), key("thief"), 1.0 BHRAM) by key("thief");
+}
+
+test "after the wait the first one in a block counts" {
+  let me = key("me");
+  create(me, key("cold"), 100.0 BHRAM) by me;
+  call ask(60.0 BHRAM, key("thief")) by me;
+  wait 25 hours;
+  call finish();
+  call rescue() by me;
+  expect paid(key("cold")) == 40.0 BHRAM;
 }
 
 test "the recovery address must be another one" {

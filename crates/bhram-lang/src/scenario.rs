@@ -66,7 +66,14 @@ fn steps(
     let mut vars: Vec<Option<Value>> = vec![None; t.vars.len()];
     let fixed = p.terms.len() + p.state.len() + p.holds.len();
     for (pos, step) in &t.steps {
-        let at = |e: Trap| (*pos, e.to_string());
+        let open = inst.is_some();
+        let at = |e: Trap| match e {
+            // The names of the contract stand for nothing now.
+            Trap::Internal("empty variable" | "coin") if !open => {
+                (*pos, "the contract is not open, it has no values".into())
+            }
+            e => (*pos, e.to_string()),
+        };
         // What the contract looks like now, for names in the test.
         if let Some(i) = &inst {
             let held = p.holds.iter().zip(&i.holds).map(|(f, n)| match f.ty {

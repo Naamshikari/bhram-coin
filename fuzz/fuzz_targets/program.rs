@@ -242,9 +242,7 @@ fn live(p: &Package, d: &mut Dice<'_>) {
         if let Some(i) = &out.instance {
             for (fields, values) in [(&p.terms, &i.terms), (&p.state, &i.state)] {
                 let mut raw = Vec::new();
-                values
-                    .iter()
-                    .for_each(|v| bhram_core::Encode::encode(v, &mut raw));
+                values.iter().for_each(|v| v.encode(&mut raw));
                 assert_eq!(p.decode_values(fields, &raw).as_ref(), Ok(values));
             }
         }

@@ -45,13 +45,7 @@ struct Call {
 }
 fn opened(source: &str, params: Vec<Value>, signers: &[[u8; 32]]) -> Call {
     let c = compile(source).unwrap_or_else(|e| panic!("{}", e.show(source)));
-    let o = run(
-        &c.package,
-        Entry::Create,
-        params,
-        &env(signers, &vec![0; 8]),
-    )
-    .unwrap();
+    let o = run(&c.package, Entry::Create, params, &env(signers, &[0; 8])).unwrap();
     Call {
         pkg: c.package,
         inst: o.instance.unwrap(),
@@ -518,7 +512,7 @@ fn deep_and_broken_source_is_refused_without_a_crash() {
         "else if true {}".repeat(8_000),
         format!("if true {{}} {}", "else if true {} ".repeat(8_000)),
     ] {
-        assert!(compile(&ok.replace("keep; }\n}", &format!("{deep}"))).is_err());
+        assert!(compile(&ok.replace("keep; }\n}", &deep)).is_err());
     }
     // Long but flat is only slow or too large, never a crash.
     let long = ok.replace(

@@ -695,3 +695,78 @@ fn a_snapshot_keeps_programs_and_epochs_recount_them() {
     let c = Contract::from_bytes(proof.verify(&head.state_root).unwrap()).unwrap();
     assert_eq!(c.holds, vec![M]);
 }
+
+/// The app's vault, with real signatures and block times.
+#[test]
+fn savings_wait_a_day_and_nobody_opens_them_in_another_name() {
+    let mut w = World::new(DAY);
+    let (me, cold, thief) = people();
+    w.c.fund(&me, 2);
+    w.c.fund(&thief, 2);
+    let p = w.publish(&me, &example("savings"));
+    let new = |lend: &[&KeyPair]| {
+        let args = vec![k(&me), k(&cold), coin(9 * M)];
+        plan(10 * M, vec![create(&p, vec![], lend, args)])
+    };
+    w.refused(&[&thief], new(&[&thief]), "signed(owner)");
+    w.refused(&[&thief], new(&[&me]), "NotOwner");
+    let id = instance_id(&w.run(&[&me], new(&[&me])), 0);
+
+    let press = |action: &str, by: &KeyPair, args: Vec<Value>| {
+        plan(0, vec![call(&p, id, action, &[by], args)])
+    };
+    let ask = |n: u64| press("ask", &me, vec![Value::Amount(n), k(&thief)]);
+    w.refused(&[&thief], ask(M), "NotOwner");
+    w.run(&[&me], ask(4 * M));
+    let end = w.c.ledger.time_ms() + DAY;
+    // Two shortest blocks before the end it is refused, at the end not.
+    let finish = || press("finish", &thief, vec![]);
+    w.wait(end - w.c.ledger.time_ms() - 2 * MIN_BLOCK_MS);
+    w.refused(&[&thief], finish(), "after(ready)");
+    w.wait(2 * MIN_BLOCK_MS);
+    let had = w.c.balance(&thief);
+    w.run(&[&thief], finish());
+    assert!(w.c.balance(&thief) > had + 3 * M);
+    assert_eq!(contract(w.store(), &id).unwrap().holds, vec![5 * M]);
+
+    w.run(&[&me], ask(5 * M));
+    w.refused(&[&thief], press("rescue", &thief, vec![]), "signed");
+    let had = w.c.balance(&cold);
+    w.run(&[&me], press("rescue", &me, vec![]));
+    assert_eq!(w.c.balance(&cold), had + 5 * M);
+    assert!(contract(w.store(), &id).is_none());
+}
+
+#[test]
+fn asset_notes_come_in_pages_without_reading_them_all() {
+    let mut w = World::new(DAY);
+    let (shop, ana, ben) = people();
+    w.c.fund(&shop, 1);
+    let p = w.publish(&shop, &example("loyalty"));
+    let id = w.start(&[&shop], M, create(&p, vec![], &[], vec![k(&shop)]));
+    for to in [&ana, &ben, &ana, &ben, &ana, &ana] {
+        let args = vec![Value::Amount(5), k(to)];
+        w.run(
+            &[&shop],
+            plan(0, vec![call(&p, id, "issue", &[&shop], args)]),
+        );
+    }
+    for (who, n) in [(&ana, 4), (&ben, 2), (&key(9, 9), 0)] {
+        let who = who.commit();
+        let all = notes_of(w.store(), &who);
+        assert_eq!(all.len(), n);
+        assert!(all.windows(2).all(|w| w[0].0 < w[1].0));
+        let (mut seen, mut after) = (vec![], None);
+        while let Some(x) = notes_after(w.store(), &who, after).next() {
+            after = Some(x.0);
+            seen.push(x);
+        }
+        assert_eq!(seen, all);
+        // A foreign place to start from shows nobody else's notes.
+        assert_eq!(notes_after(w.store(), &who, Some(Hash32::ZERO)).count(), n);
+        assert_eq!(
+            notes_after(w.store(), &who, Some(Hash32([255; 32]))).count(),
+            0
+        );
+    }
+}

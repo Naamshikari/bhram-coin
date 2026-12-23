@@ -20,7 +20,7 @@ use bhram_core::{Amount, Decode, Encode, Hash32, OwnerCommit, Payload, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 use bhram_vm::{fees, Asset, Entry, Env, Field, Instance, Outcome, Package, Storage, Type, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 pub const MODULE_VERSION: u16 = 1;
 
@@ -200,10 +200,10 @@ impl Module for Programs {
                 Some(&tag::INSTANCE) => {
                     let c = Contract::from_bytes(b)?;
                     native += u128::from(c.deposit);
-                    if !packages.contains_key(&c.package) {
-                        packages.insert(c.package, load(store, &c.package)?);
-                    }
-                    let p = packages.get(&c.package).ok_or(Error::UnknownRecord)?;
+                    let p = match packages.entry(c.package) {
+                        btree_map::Entry::Vacant(e) => e.insert(load(store, &c.package)?),
+                        btree_map::Entry::Occupied(e) => e.into_mut(),
+                    };
                     for (asset, n) in held_by(p, &c)? {
                         if asset == NATIVE {
                             native += u128::from(n);

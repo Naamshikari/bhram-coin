@@ -1,6 +1,5 @@
 # Coverage-guided fuzzing. Needs a nightly compiler and cargo-fuzz:
 #   cargo +nightly fuzz run decode
-#   cargo +nightly fuzz run script
 #   cargo +nightly fuzz run program
 #   cargo +nightly fuzz run source
 # The same properties run on stable as proptest suites.
@@ -25,7 +24,6 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 bhram-core = { path = "../crates/bhram-core" }
-bhram-script = { path = "../crates/bhram-script" }
 bhram-offline = { path = "../crates/bhram-offline" }
 bhram-vm = { path = "../crates/bhram-vm" }
 bhram-lang = { path = "../crates/bhram-lang" }
@@ -34,12 +32,6 @@ bhram-island = { path = "../crates/bhram-island" }
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "script"
-path = "fuzz_targets/script.rs"
 test = false
 doc = false
 
