@@ -15,7 +15,11 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 ## Where each finding stands (branch `langfix`, 23 Dec 2026)
 
-Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it. The tests of the prover (`bhram-lang/tests/prove.rs`) check nothing on that PC, which has no z3; they ran with z3 in the container on 147cad1 and pass, 4 of 4. They prove the promises of the smaller contracts. `vault`, `clearing`, `lending` and `pool` have rules of their own in `tests/parts.rs`: who gets the money, what is kept, that no other entry changes. In a first run all but four were proven; those four were written so that the rule itself could overflow, are rewritten, and have not run again. The file lists what is open and what is not asked.
+Run on GitHub's Linux machine and the owner's PC (job 245, commit 9327f9a, release): all tests of L1 to L11, of the machine, the language, the programs and the wallet pass. Four ledger tests failed there because they were older than the price of state and the faucet's block limit; with ledgerfix af82cff merged they pass here. A node on a computer with two network cards named itself in a form another node's `--seed` refused; repaired.
+
+**The prover was wrong for a day (d845367 to 0c7e9e5), and I had made the fault.** Where an action has too many ways, the two sides of an `if` meet again, and the condition was kept as true for both. The facts then contradicted each other and everything was "proven": `clearing.clear` never reached its end, and `1 == 2` held there. Ways that do not meet, so all contracts with few ways, were not touched. Every proof with meeting ways from before 0c7e9e5 is worthless and was done again. Three tests stand against it now: every side of every `if` and loop must be reachable (all contracts, asked of z3), random programs are asked both ways and run (174 promises proven where ways meet, none broken in 10,000 runs), and 18 faults put into the contracts must each break a rule.
+
+**The money rules** (`tests/parts.rs`, z3 in the container; the PC has none): 70 are proven for `vault`, `clearing`, `lending` and `pool`: who gets the money, what is kept, that no other entry changes, that no loan makes the debt of others grow. Those with lists only for short ones. One rule for `pool.add` was broken by z3: its own sum passed 2^64. In the real machine those numbers move the money right, so the rule is written in wide numbers now. Not proven: that a payment in `lending.repay` never makes the debt of others grow (z3 gives up; by hand it follows from the rounding), and what the file lists.
 
 | # | State | What was done |
 |---|---|---|
@@ -27,7 +31,7 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L6, L13 | repaired | `flip`: the stake stays until the time for a guess is over, then anybody can send it back |
 | L7 | repaired | `lending`: a price starts at 1,000,000 or more, with a scale for each contract, and at 1,000 lending stops |
 | L8 | repaired in `ledgerfix` | Every note beyond four more than a run spends pays 1,050 micro. That is a tenth of the price of bytes for contracts, and it is a fee, not a deposit |
-| L9 | repaired | The owner decided on 23 Dec: a call or publication refused after its work pays its fee and does nothing else (module version 3). The tests are in job 245, not back when this was written. Honest nodes turn away what already fails, for nothing, and the wallet tries every call first and says beforehand that the fee is taken even if the contract refuses |
+| L9 | repaired | The owner decided on 23 Dec: a call or publication refused after its work pays its fee and does nothing else (module version 3). Its tests pass (job 245). Honest nodes turn away what already fails, for nothing, and the wallet tries every call first and says beforehand that the fee is taken even if the contract refuses |
 | L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
 | L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
 | L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |
@@ -53,7 +57,7 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 
 ## Attack on `pay(coin, key, contract)` (safedefault 37b5a9a, 23 Dec)
 
-Read to the end: `give_into`, `through_door`, `settle`, op `PayInto` in machine, verifier, prover and source evaluator, `pocket.bhs`. Tests: `attack_pay.rs`, commit c1514f4, job 244 (not back when this was written).
+Read to the end: `give_into`, `through_door`, `settle`, op `PayInto` in machine, verifier, prover and source evaluator, `pocket.bhs`. Tests: `attack_pay.rs`, commit c1514f4; job 244: both fail there, as they should. P1, P3 and P4 are repaired on `safedefault` eb6bbdd according to its author, with these tests passing; I have not checked the repair.
 
 **P1, high. "Paid to the seller" is true, and a thief has the money.** `paid(k)` counts a coin that went into contract h, whoever owns h.
 ```
