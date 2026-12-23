@@ -181,35 +181,29 @@ impl Decode for Open {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct Quarrel {
-    /// First record that shows it as it is.
+/// The week of one stuck note (Q1 to Q3 in docs/VOTE-ENGINE.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Week {
+    /// First record of the unbroken row in which the note is stuck.
     first: Epoch,
-    /// Record and time where the week starts.
+    /// Record and time from which the week is counted.
     start: Option<(Epoch, u64)>,
-    notes: Vec<NoteKey>,
 }
-impl Encode for Quarrel {
+impl Encode for Week {
     fn encode(&self, out: &mut Vec<u8>) {
         self.first.encode(out);
         let (record, time) = self.start.unwrap_or_default();
         record.encode(out);
         time.encode(out);
-        put_list(out, &self.notes);
     }
 }
-impl Decode for Quarrel {
-    const MAX_BYTES: usize = usize::MAX;
+impl Decode for Week {
+    const MAX_BYTES: usize = 24;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let (first, record, time) = (r.u64()?, r.u64()?, r.u64()?);
         // Record 0 starts no week.
         let start = (record > 0).then_some((record, time));
-        let notes = r.list(usize::MAX, "quarrel")?;
-        Ok(Self {
-            first,
-            start,
-            notes,
-        })
+        Ok(Self { first, start })
     }
 }
 
@@ -252,7 +246,8 @@ pub struct Records {
     open: Map<PaymentId, Open, true>,
     owing: BTreeMap<OwnerCommit, u64>,
     proven: Map<PaymentId, Epoch, true>,
-    quarrels: BTreeMap<Hash32, Quarrel>,
+    /// The stuck notes.
+    weeks: BTreeMap<NoteKey, Week>,
     /// M4: every vote key that ever had a seat.
     used_keys: BTreeSet<OwnerCommit>,
 }
@@ -274,7 +269,8 @@ pub struct Closing {
     number: Epoch,
     time: u64,
     changes: Changes,
-    quarrels: BTreeMap<Hash32, Quarrel>,
+    /// The stuck notes.
+    weeks: BTreeMap<NoteKey, Week>,
     new_keys: BTreeSet<OwnerCommit>,
     list: Shared<MemberList>,
     rules: Hash32,
@@ -308,7 +304,7 @@ impl Closing {
         self.time.encode(out);
         codec::put_map(out, &self.changes.waiting);
         codec::put_set(out, &self.changes.done);
-        codec::put_map(out, &self.quarrels);
+        codec::put_map(out, &self.weeks);
         codec::put_set(out, &self.new_keys);
         self.list.encode(out);
         self.rules.encode(out);
@@ -342,7 +338,7 @@ impl Decode for Closing {
                 waiting: codec::map(r)?,
                 done: codec::set(r)?,
             },
-            quarrels: codec::map(r)?,
+            weeks: codec::map(r)?,
             new_keys: codec::set(r)?,
             list: Decode::decode(r)?,
             rules: Decode::decode(r)?,
@@ -488,65 +484,27 @@ impl Draft<'_> {
             self.new.waiting.insert(id, Shared(slip.clone()));
         }
     }
-    /// Section 6: the quarrels after record `number`, each with all
-    /// notes that hang on it, by a name that changes when it changes.
-    fn quarrels(&self, number: Epoch, bars: &Bars) -> BTreeMap<Hash32, Vec<(NoteKey, Mark)>> {
-        let held: BTreeMap<NoteKey, (Mark, BTreeSet<PaymentId>)> = self
-            .base
-            .held
-            .keys()
-            .chain(self.new.marks.keys())
-            .filter_map(|n| {
-                let m = self.mark(n)?;
-                let State::Held(set) = &m.state else {
-                    return None;
-                };
-                let set = set.clone();
-                Some((*n, (m, set)))
-            })
-            .collect();
+    /// Q1: can nobody echo any of these payments, held for one note, on
+    /// the word of record `number`?
+    fn is_stuck(&self, set: &BTreeSet<PaymentId>, number: Epoch, bars: &Bars) -> bool {
         // Ran out, or its owner is being recovered. The emergency lock
         // passes; it starts no week. The backup key is not barred, so its
         // payment is over only when it ran out.
-        let over = |id: &PaymentId| {
-            self.slip(id).is_none_or(|slip| {
-                let barred = !slip.by_backup() && bars.owners.contains(&slip.owner());
-                slip.payment().last <= number || barred
-            })
+        let over = |slip: &Slip| {
+            let barred = !slip.by_backup() && bars.owners.contains(&slip.owner());
+            slip.payment().last <= number || barred
         };
-        let mut seen: BTreeSet<NoteKey> = BTreeSet::new();
-        let mut found = BTreeMap::new();
-        for (start, (_, set)) in &held {
-            let quarrels = set.len() > 1 || set.iter().any(over);
-            if !quarrels || !seen.insert(*start) {
-                continue;
-            }
-            let mut todo = Vec::from([*start]);
-            let mut notes: BTreeMap<NoteKey, Mark> = BTreeMap::new();
-            while let Some(n) = todo.pop() {
-                let Some((mark, set)) = held.get(&n) else {
-                    continue;
-                };
-                notes.insert(n, mark.clone());
-                for slip in set.iter().filter_map(|p| self.slip(p)) {
-                    for s in &slip.payment().spends {
-                        if held.contains_key(&s.note) && seen.insert(s.note) {
-                            todo.push(s.note);
-                        }
-                    }
-                }
-            }
-            let mut bytes = Vec::new();
-            for (n, m) in &notes {
-                n.encode(&mut bytes);
-                m.encode(&mut bytes);
-            }
-            found.insert(
-                Hash32(tagged_hash("vote-quarrel", &[&bytes])),
-                notes.into_iter().collect(),
-            );
-        }
-        found
+        // Another of its notes is held for a rival too, or was freed.
+        let blocked = |slip: &Slip| {
+            let id = slip.id();
+            let free = |s: &Spend| {
+                self.mark(&s.note)
+                    .is_some_and(|m| m.permits(&id, s.version))
+            };
+            !slip.payment().spends.iter().all(free)
+        };
+        let dead = |id: &PaymentId| self.slip(id).is_none_or(|s| over(s) || blocked(s));
+        set.len() > 1 || set.iter().any(dead)
     }
 }
 
@@ -591,7 +549,7 @@ impl Records {
             done: Map::default(),
             done_at: BTreeMap::new(),
             done_fresh: Map::default(),
-            quarrels: BTreeMap::new(),
+            weeks: BTreeMap::new(),
             used_keys,
         }
     }
@@ -805,12 +763,11 @@ impl Records {
     pub fn waiting(&self) -> impl Iterator<Item = &Arc<Slip>> {
         self.waiting.values().map(|s| &s.0)
     }
-    /// Section 6: does the newest record show a quarrel that touches this
-    /// payment? Whoever was paid with it shows his count now (P4).
+    /// Is a note of this payment stuck in the newest record? Whoever was
+    /// paid with it shows his count now (P4).
     pub fn in_quarrel(&self, slip: &Slip) -> bool {
         let spends = &slip.payment().spends;
-        let touched = |n: &NoteKey| spends.iter().any(|s| s.note == *n);
-        self.quarrels.values().flat_map(|q| &q.notes).any(touched)
+        spends.iter().any(|s| self.weeks.contains_key(&s.note))
     }
     /// "Record `record` permits P", without the last epoch, which
     /// [`Records::judge`] looks at.
@@ -1025,7 +982,7 @@ impl Records {
             Some(b) => Shared(Arc::new(b.clone())),
             None => Shared(self.bars(before).cloned().unwrap_or_default()),
         };
-        let (quarrels, freed) = self.run_weeks(&mut d, e, time, &bars.0);
+        let (weeks, freed) = self.run_weeks(&mut d, e, time, &bars.0);
         let mut new_keys = BTreeSet::new();
         let next = self.list(after).ok_or(CloseError::NoQuorum)?;
         let next = if orders.changes.is_empty() {
@@ -1074,7 +1031,7 @@ impl Records {
             number: e,
             time,
             changes: d.new,
-            quarrels,
+            weeks,
             new_keys,
             list: Shared(next),
             rules,
@@ -1134,7 +1091,7 @@ impl Records {
         self.earlier.insert(self.newest, self.marks.clone());
         self.marks = marks;
         self.rests.insert(e, rest);
-        self.quarrels = closing.quarrels;
+        self.weeks = closing.weeks;
         self.used_keys.extend(closing.new_keys);
         self.lists.insert(counts_from(e), closing.list);
         self.rules.insert(counts_from(e), closing.rules);
@@ -1197,43 +1154,52 @@ impl Records {
         Err(CloseError::NoQuorum)
     }
 
-    /// Section 6. `h` is the first record that shows the quarrel as it
-    /// is; the week is counted from the time in record `h+2`.
+    /// Q2 and Q3: each stuck note has its own week, which nothing that
+    /// happens to other notes can move.
     fn run_weeks(
         &self,
         d: &mut Draft<'_>,
         e: Epoch,
         time: u64,
         bars: &Bars,
-    ) -> (BTreeMap<Hash32, Quarrel>, BTreeSet<NoteKey>) {
-        let mut next = BTreeMap::new();
+    ) -> (BTreeMap<NoteKey, Week>, BTreeSet<NoteKey>) {
+        // All looked at before the first is freed.
+        let notes: BTreeSet<&NoteKey> = self.held.keys().chain(d.new.marks.keys()).collect();
+        let stuck: Vec<(NoteKey, Version)> = notes
+            .into_iter()
+            .filter_map(|n| match d.mark(n)? {
+                Mark {
+                    version,
+                    state: State::Held(set),
+                } if d.is_stuck(&set, e, bars) => Some((*n, version)),
+                _ => None,
+            })
+            .collect();
+        let mut weeks = BTreeMap::new();
         let mut freed = BTreeSet::new();
-        for (name, notes) in d.quarrels(e, bars) {
-            let mut q = self.quarrels.get(&name).cloned().unwrap_or(Quarrel {
+        for (n, version) in stuck {
+            let new = Week {
                 first: e,
                 start: None,
-                notes: notes.iter().map(|(n, _)| *n).collect(),
-            });
-            if q.start.is_none() && e.saturating_sub(q.first) >= 2 {
-                q.start = Some((e, time));
+            };
+            let mut w = self.weeks.get(&n).copied().unwrap_or(new);
+            if w.start.is_none() && e.saturating_sub(w.first) >= 2 {
+                w.start = Some((e, time));
             }
-            let over = q.start.is_some_and(|(record, at)| {
+            let over = w.start.is_some_and(|(record, at)| {
                 e.saturating_sub(record) >= self.times.week_records
                     && time.saturating_sub(at) >= self.times.week_ms
             });
             // A version that cannot grow stays held; 2^32 weeks.
-            if !over || notes.iter().any(|(_, m)| m.version == Version::MAX) {
-                next.insert(name, q);
+            let Some(version) = version.checked_add(1).filter(|_| over) else {
+                weeks.insert(n, w);
                 continue;
-            }
-            for (n, m) in notes {
-                let version = m.version.saturating_add(1);
-                let state = State::Nothing;
-                d.new.marks.insert(n, Mark { version, state });
-                freed.insert(n);
-            }
+            };
+            let state = State::Nothing;
+            d.new.marks.insert(n, Mark { version, state });
+            freed.insert(n);
         }
-        (next, freed)
+        (weeks, freed)
     }
 
     /// Changes for the next record.
@@ -1362,7 +1328,7 @@ impl Records {
         codec::put_map(out, &self.rests);
         codec::put_map(out, &self.held);
         codec::put_map(out, &self.waiting);
-        codec::put_map(out, &self.quarrels);
+        codec::put_map(out, &self.weeks);
         codec::put_set(out, &self.used_keys);
         put_list(out, &self.eras);
     }
@@ -1403,7 +1369,7 @@ impl Decode for Records {
             rests: codec::map(r)?,
             held: codec::map(r)?,
             waiting: codec::map(r)?,
-            quarrels: codec::map(r)?,
+            weeks: codec::map(r)?,
             used_keys: codec::set(r)?,
             eras: r.list(usize::MAX, "eras")?,
             marks: Decode::decode(r)?,

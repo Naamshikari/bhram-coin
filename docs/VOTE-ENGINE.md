@@ -16,6 +16,7 @@ Pure: no clock, disk, network, randomness, threads or floats, no dependency but 
 | `wallet::Purse` | wallet | W1 and P4 |
 | `keeper::Keeper` | every member | P4: stores counts of payees who are offline |
 | `eras` | inside `Records` | marks by week, E1 to E4 |
+| `fate` | whoever paid in another way as well | is a payment final, dead, or open? |
 
 ## What the node does
 
@@ -48,18 +49,29 @@ This is the only way out for a vote, so "write this before you send that" cannot
 - Log entries of epochs before `step.forget_before()` may be deleted.
 - A vote key must exist in one place. It is never in a backup.
 
-**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per place, 1 = not echoed (docs/TRAFFIC.md). `VoteMsg` carries the bits as pieces (runs, or a raw chunk of 256 bytes where many runs would be longer), whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0. The longest whole vote a member can be forced into is `VoteMsg::MAX_BYTES`, about 200 MB with 200 streams that are all full of gaps; the network layer has to pass a whole vote of an honest member in parts, not refuse it.
+**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per payment, 1 = not echoed (docs/TRAFFIC.md). The place of a payment is its number in the stream; a packet carries the place of its first one, and the root covers it. (Before, a place was packet x 256 + position, and thin packets left gaps.) `VoteMsg` carries the bits as pieces (runs, or a raw chunk of 256 bytes where many runs would be longer), whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0. A stream has at most 4,096 payments that an honest member has not echoed (S7.5), so a vote with more ones is refused. **The longest whole vote** has 200 streams with 4,096 single ones each, 9 bytes for each: about 7.4 MB, and a report up to 2 MB more for missing proofs. Changes since the last vote are at most twice the bits, about 15 MB. `VoteMsg::MAX_BYTES` covers all of it. (Counted; a test builds the longest vote of three streams and multiplies.)
 
-**Counter.** It works from votes that jump far ahead. `add(records, vote, packets, has_slip)` returns the payments that just got a quorum. `has_slip(id)`: does the node have a valid slip of it? Tell slips that come later with `delivered(id)` (S7.5). `StreamError::NoRoom` is no fault of the vote: get the slips, then add it again. `is_final`, `count`, `weights`, openings through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
+**Counter.** It works from votes that jump far ahead. `add(records, vote, packets, has_slip)` returns the payments that just got a quorum. `has_slip(id)`: does the node have a valid slip of it? Tell slips that come later with `delivered(id)` (S7.5). `StreamError::NoRoom` is no fault of the vote: the voter has echoed payments whose slips you lack. He has them; get them from him and add the vote again. What he has *not* echoed never stops you from reading his vote. `is_final`, `count`, `weights`, openings through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
 
 **Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(slip_lookup, records, keys)` (weight and paths first, then signatures) -> `payee_accepts(records, &opened, now)` -> `purse.paid(slip, epoch, bytes)`, write. One count can carry many payments and has each vote once: `counter.count(records, &slips, epoch)`. After accepting, hand the count to at least three members who keep it, see below. With every record: `purse.settle(records)`, then put what `purse.to_show(records)` names into a block: normally nothing, because the reports are the count. **Whoever is told by a record that his payment is in a quarrel and does not show his count within four days can lose it.**
 
 **Keepers (P4).** A payee may be offline for the week only when others hold his count. `purse.to_keep()` names each count that fewer than three members have stored, and who has. Send the payment's id first; a member who lacks votes asks for the count. The payee picks the members himself and never takes a hint from the payer.
-- Member: `keeper.keep(records, sender, &count, &opened)` -> write `KeepStep` -> answer "kept" for `written()`. Payee: `purse.kept(id, member)`. `NothingNew` for a payment that is here already is also "kept"; `Full`: ask another member.
+- Member: `keeper.keep(records, sender, &count, &opened)` -> write `step.write()`, sync -> answer "kept" for `keeper.written(step)`. Payee: `purse.kept(id, member)`. `NothingNew` for a payment that is here already is also "kept"; `OnItsWay`: not on the disk yet, answer later; `Full`: ask another member.
+- **In time:** a keeper must have it on his disk within `H` after the payee accepted. With clocks up to 6 hours wrong `H` is just under one day, with clocks an hour wrong one day and 20 hours (Lean README, P4). The wallet does it at once and may not say "you can go offline" before enough members have answered.
 - A keeper sends a count to nobody. With every record: `keeper.settle(records)`, then put `keeper.to_show(records)` into a block. That is the same rule as for the payee: a quarrel, or three records without *spent*.
 - He forgets a count when the payment is booked, or its note is spent or free again, or its last epoch is over and no record names it.
 - Limits: 8 MB for each sender, 512 MB in all, and only valid counts, so filling it takes final payments with their fees, and the room is free again with the next record.
-- **What it does not give:** one honest keeper is enough, but three can all be crooked. If a third of the members are crooks and he picks at random, that is one time in 27. For large sums or a long absence the wallet should ask more than three. Keepers can only help; none of them can take the money.
+- **How many keepers.** One honest keeper is enough, and nobody can see which one is honest. The chance that all are crooked, when the payee draws them at random from 100 members:
+
+| Keepers | 33 crooks | 20 crooks | Use |
+|---|---|---|---|
+| 3 | 1 in 30 | 1 in 142 | the least; small money, or a payee who stays online |
+| 5 | 1 in 317 | 1 in 4,900 | everyday amounts |
+| 7 | 1 in 3,700 | 1 in 206,000 | more than a day's wages |
+| 10 | 1 in 187,000 | 1 in 94 million | savings |
+| 15 | 1 in 244 million | about 1 in 10^13 | everything somebody owns |
+
+  The wallet passes the number to `purse.paid(slip, epoch, count, keepers)`. Which amount means which row is the wallet's choice, a proposal and no result. Loss needs both: a payer who signed twice and a payee who is away the whole week. So the money at risk for each payment is the amount divided by the number in the table. Keepers can only help; none of them can take the money.
 
 Somebody without the records gets `records.prove(record, note)`: with the record's id it shows what one of the last three records says about a note, also that it says nothing.
 
@@ -80,11 +92,11 @@ Somebody without the records gets `records.prove(record, note)`: with the record
 | What | Bound |
 |---|---|
 | Notes and parents per payment | 64 each |
-| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576, of which 4,096 without a slip. A counter also keeps one second stream per voter and packer, with room for 256 |
+| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576, of which 4,096 without an echo of the member. A counter also keeps one second stream per voter and packer |
 | Exceptions | one bit per place in a stream, never full. A stream nobody can echo is one run |
 | Slips that wait at a member | 65,536, at most 4 for one note, so filling it takes many real notes. A slip that can be echoed never needs this room |
 | Log of one epoch | echoes: payments that passed the rules, so their fees; packets: ids of these payments, and at most 4,096 ids per packer without a slip (S7.5) |
-| Packets in one stream | 30,000 (one every 20 ms for ten minutes) |
+| Packets in one stream | 4,096. The packer paces himself: 64 at once, 3,072 in the first ten minutes (one in 200 ms), then ever fewer of the last 1,024, so an epoch may last as long as it likes; the report may use the rest. Payments that find no packet wait for the next vote or the next epoch |
 | Counts at a keeper | 8 MB per sender, 512 MB in all |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
 | Rivals held per note | one per reporter in each of two records; later ones are not held |
@@ -100,15 +112,15 @@ The number of payments that pass the rules is bounded by their fees, not here.
 
 Section 6 counts one week for all notes that hang together and starts it again when the quarrel changes. A payer with one crooked member can add a fresh note with every epoch, so that week never starts, and the honest payees in it wait for ever (test `a_chain_of_new_notes_moves_no_week`). The rule is now:
 
-- **Q1.** A held note is **stuck** in record `r` when no payment held for it can be echoed on the word of `r`: it is held for two or more, or for one that ran out or whose owner is barred (payments by the backup key are not barred).
+- **Q1.** A held note is **stuck** in record `r` when no payment held for it can be echoed on the word of `r`: it is held for two or more; or for one that ran out, whose owner is barred (payments by the backup key are not), or that is blocked on another of its notes (held there for a rival too, or freed).
 - **Q2.** Each note has its own clock. `h` is the first record of the unbroken row of records in which the note is stuck. Its week is counted from the time in record `h+2` and lasts seven days and 900 records. Nothing else moves it: not another note, not another payment, not a change in who holds it.
-- **Q3.** When its week is over, this note alone is freed (*nothing, version + 1*). Each payment that was held for it has lost a note and is struck from its other notes (S3); they keep their version. A note that was stuck only because of such a payment is not stuck any more, and its last payment can go on.
+- **Q3.** When its week is over, this note is freed (*nothing, version + 1*). A payment that was held for it is dead. It keeps its place on its other notes, which are stuck because of it, until their own weeks are over; most of them began in the same record and are freed in the same one.
 
-**Why no payment is final after its note is freed.** Let `p` spend note `n`, stuck in all records from `h` on, until it is freed. A count of epoch `e` stands on record `e-1` (C1) or `e-2` (C3), and that record has to permit `p` for each of its notes. No record from `h` on permits anything for `n`: with two holders each is a rival of the other, a payment that ran out has no epoch left, a barred one is refused, and a payment that is not held is refused because others are. So `e <= h+1`. That is all the proof of Theorem 3 asks of the quarrel: the count was accepted by about record `h+1`, record `h+2` is not older than that but for a clock error, a week later the freeing comes. It never asks that the *other* notes are quiet. Who was paid sees the quarrel, for `n` is a note of his payment.
+**Why no payment is final after its note is freed.** Let `p` spend note `n`, stuck in all records from `h` on, until it is freed. A count of epoch `e` stands on record `e-1` (C1) or `e-2` (C3), and that record has to permit `p` for each of its notes. No record from `h` on permits anything for `n`: with two holders each is a rival of the other, a payment that ran out has no epoch left, a barred or blocked one is refused, and a payment that is not held is refused because others are. So `e <= h+1`. That is all the proof of Theorem 3 asks of the quarrel: the count was accepted by about record `h+1`, record `h+2` is not older than that but for a clock error, a week later the freeing comes. It never asks that the *other* notes are quiet. Who was paid sees the quarrel, for `n` is a note of his payment.
 
-**Why striking is safe.** After the freeing `p` needs a version of `n` that is gone, so it can neither be booked nor taken by a payee (P3: its votes are a week old). What was wrong for `p` before is not needed on its other notes.
+**Why a dead payment is not struck from its other notes.** A count of it may exist that nobody showed. If such a note went back to *nothing* in its old version, a rival could get a count too, and two valid counts would stand for one note and version (Theorem 1a). The first form of this rule did that; the random networks found it.
 
-**Why nobody waits for ever.** From record `h+1` on nothing new can be held for `n`: only strikes change it. Either it stays stuck, and is free a week after `h+2`; or one payment is left, which is permitted there and becomes final or runs out, and then the note is stuck once more and for the last time. So each payment is settled at the latest one week and two records after the later of `h` and its own last epoch, whatever others sign.
+**Why nobody waits for ever.** From record `h+1` on nothing new can be held for `n`; only a rival that is *spent* takes something away. Either it stays stuck and is free a week after `h+2`; or one payment is left that can be echoed again. All its notes are then held for it alone, so nobody can bring a rival any more: it becomes final or runs out. So each payment is settled at the latest one week and two records after the later of `h` and its own last epoch, whatever others sign.
 
 This text is argued here and tested, not yet checked in Lean.
 
@@ -130,13 +142,19 @@ Era `j` is the records `j*N .. (j+1)*N - 1`, with `N` = 1,008 (seven days). Each
 - **S7.2** An honest packer packs such a payment only with the proof in hand. Then he can always end it by handing the proof in, whoever is named.
 - **S7.3** A bond may have `floor(room * bond / all bonds)` open payments. Above it members take no more packets from him.
 - **S7.4** A report can say of an open payment that is due (`grace` records old): *asked for, no proof here*. Saying nothing means nothing. If the reports in the record that say so are a quorum of `L_e`, the record names bond and payment as **late**, once. The ledger takes the fixed price. The payment stays open.
-- **S7.5** A packer may have at most 4,096 ids at a member for which no valid slip has come. Whoever has more than 256 of them when the epoch ends has room for only 256 in the next one. Each member decides that for himself; it changes only whose packets he takes, never what he echoes. A stream that a voter brings has room for 256.
+- **S7.5** A member has at most 4,096 payments in one stream that he has not echoed, for whatever reason: no slip yet, a rival, a parent that is missing. He takes no packets beyond that. So a vote that leaves out more is nobody's honest vote and is refused, and every other honest vote can be read by everybody: what its voter left out needs no room and no slip. Whoever has more than 256 ids at a member for which no slip came that he echoed or kept has room for only 256 of these in the next epoch. A rival of a payment that is echoed already costs its maker nothing, so it is no delivery.
 
-S7.3 and S7.5 are not needed for safety. **Exact number for the network layer:** what a crooked packer can make a member keep for nothing is 4,096 ids (131,072 bytes) in the first epoch and 256 ids (8,192 bytes) in each later one, until an epoch in which he delivered.
+S7.3 and S7.5 are not needed for safety, but the first form of S7.5 stopped the records: a voter's stream had less room at others than at himself (found by the Lean worker, test `a_stream_for_each_member_does_not_stop_the_records`).
+
+**What crooks can fill (counted, open).** One crooked voter can name a second stream of every packer and leave 4,096 junk ids in each, about 150 bytes for each in memory: 0.6 MB for each pair of voter and packer, 60 MB for one voter with 100 packers, about 2 GB for one epoch if 33 of 100 members do it. Crooked packers who send every member a different stream of *real* payments cost more, up to the traffic of the epoch for each member. Both need a cure at the root: a second stream should count only with the packer's own signed vote for it, and whoever signed two is caught and gets no more packets taken. That is not built. A node needs a watch on its memory until then.
 
 ## Cost
 
 `Records` is cheap to copy: copies share all marks that did not change. A record changes one path per mark. `root()` reads no marks. The id of a record is a hash over the root of all marks and the rest.
+
+## Final or dead
+
+`records.fate(id, last, spends)` tells whoever paid in another way in case this payment fails. `Waits` may change, `Final` and `Dead` never do. It answers from one longest life (1,008 records) before `last` until one after; later the records may have forgotten the payment, and `None` means *not known*, never *dead*. Taken over from branch `instead`, whose first form called an old final payment dead once its mark had left memory.
 
 ## What is not here
 

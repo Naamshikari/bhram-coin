@@ -3,6 +3,7 @@
 //! runs of whole networks with crooked members.
 
 mod eras;
+mod fate;
 mod planted;
 mod proofs;
 mod random;
