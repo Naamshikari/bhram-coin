@@ -63,6 +63,12 @@ pub enum SigPurpose {
     Handshake,
     /// Offline cash: hops, invitations, session messages.
     Offline,
+    /// A member's vote on online payments (bhram-vote).
+    Echo,
+    /// A numbered list of payments in a member's stream (bhram-vote).
+    Packet,
+    /// A bond key gives itself a new vote key (bhram-vote).
+    Bond,
 }
 impl SigPurpose {
     fn tag(self) -> &'static str {
@@ -73,6 +79,9 @@ impl SigPurpose {
             Self::Precommit => "sign/precommit",
             Self::Handshake => "sign/handshake",
             Self::Offline => "sign/offline",
+            Self::Echo => "sign/echo",
+            Self::Packet => "sign/packet",
+            Self::Bond => "sign/bond",
         }
     }
 }
