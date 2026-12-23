@@ -1879,6 +1879,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     // Coins that come in the ordinary way go into the safe; to the safe's
     // address they never lie outside.
     let before = seen(&mut me, v).amount;
+    sync(&mut shop);
     act(&mut shop, &d, send(&a, 10 * B));
     assert_eq!(chores(&mut me, &d), ["deposit"]);
     let inside = seen(&mut me, v).amount;
