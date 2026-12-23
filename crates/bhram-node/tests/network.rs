@@ -259,10 +259,10 @@ fn five_of_seven_validators_lock_the_network() {
     assert!(!ok && said.contains("nothing was sent") && said.contains("STOPS ORDINARY PAYMENTS"), "{said}");
     let epoch = || net.nodes[1].status().unwrap().epoch;
     // Without payments there is a block a minute; an epoch ends in one.
-    let (busy, turn) = (Person::new(9), std::cell::Cell::new(0));
+    let turn = std::cell::Cell::new(100u8);
     let next = |e: u64| until("the next epoch", 150, || {
         if epoch() > e { return Some(()); }
-        finalise(&net.nodes[1], &busy.faucet(&g, turn.replace(turn.get() + 1)), 60);
+        finalise(&net.nodes[1], &Person::new(turn.replace(turn.get() + 1)).faucet(&g, 0), 60);
         std::thread::sleep(Duration::from_secs(5));
         None
     });
