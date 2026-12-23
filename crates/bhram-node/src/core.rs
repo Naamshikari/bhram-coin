@@ -328,6 +328,21 @@ impl Core {
                 }
             }
         }
+        let shown = std::mem::take(&mut self.shared.ballots().shown);
+        for c in shown {
+            let g = Gossip::Count(Box::new(c));
+            let bytes = Msg::Pay(g.clone()).to_bytes();
+            // Others have to know it too: any of them may lead.
+            if app.votes.handle(&app.ledger, now, [0; 32], g) == Ok(true) {
+                let _ = self.net.repeat_consensus(&bytes);
+            }
+        }
+        let asks = self.shared.ballots().take_asks();
+        for (tx, answer) in asks {
+            let found = app.votes.show(&app.ledger, &tx.into());
+            // Whoever asked may be gone.
+            let _ = answer.try_send(found.map(|(t, c)| (t, c, app.ledger.clone())));
+        }
         app.votes.tick(&app.ledger, now);
         let out = app.votes.take(&app.ledger);
         if !out.write().is_empty() {

@@ -1055,3 +1055,48 @@ fn twenty_years_of_blocks_follow_the_curve_and_stay_under_the_cap() {
         SUPPLY_CAP_BHRAM
     );
 }
+
+/// What a wallet counts: P1, P2 and P3 against a final block, and nothing
+/// else will do.
+#[test]
+fn a_wallet_counts_the_votes_against_a_final_block() {
+    let mut c = Chain::new(4, EPOCH);
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 1);
+    let tx = c.pay(&a, &b, 1_000_000);
+    let round = testkit::Round::vote(&c.ledger, &c.awake(), std::slice::from_ref(&tx));
+    let count = round.raw_count(&c.ledger, &tx.hash().into()).unwrap();
+    let p = c.ledger.prove_paid(&tx, count.clone()).unwrap();
+    let p = PaidProof::from_bytes(&p.to_bytes()).unwrap();
+    let (net, root, now) = (c.net(), c.ledger.state_root(), c.ledger.time_ms());
+    let paid = p.verify(&net, &root, now).unwrap();
+    assert_eq!((paid.epoch, paid.payer), (c.ledger.vote_epoch(), Some(a.commit())));
+    // Another network, another state, votes of more than a day ago or
+    // from the future.
+    assert!(p.verify(&GenesisHash([9; 32]), &root, now).is_err());
+    assert!(p.verify(&net, &Hash32([9; 32]), now).is_err());
+    let day = c.ledger.records().times().day_ms + 10;
+    assert!(p.verify(&net, &root, now + day).is_err());
+    assert!(p.verify(&net, &root, now - day).is_err());
+    // A vote less than a quorum, one vote twice, or for something else.
+    let mut few = p.clone();
+    few.count.payments[0].openings.pop();
+    assert!(few.verify(&net, &root, now).is_err());
+    let mut twice = p.clone();
+    let again = twice.count.payments[0].openings[0].clone();
+    twice.count.votes.push(twice.count.votes[0].clone());
+    let last = twice.count.votes.len() as u32 - 1;
+    let o = &mut twice.count.payments[0].openings;
+    *o.last_mut().unwrap() = (last, again.1);
+    assert!(twice.verify(&net, &root, now).is_err());
+    let mut other = p.clone();
+    other.tx = c.pay(&a, &b, 2_000_000);
+    assert!(other.verify(&net, &root, now).is_err());
+    // Once a record is made, votes of the epoch before it are of no use.
+    let old = c.ledger.vote_epoch();
+    while c.ledger.vote_epoch() == old {
+        c.beat();
+    }
+    let late = c.ledger.prove_paid(&tx, count).unwrap();
+    assert!(late.verify(&net, &c.ledger.state_root(), now).is_err());
+}

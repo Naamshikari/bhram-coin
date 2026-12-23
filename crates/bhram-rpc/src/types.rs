@@ -435,6 +435,15 @@ api! {
         pub raw: String,
     }
 
+    /// Only a hint: the wallet asks for the count of each and checks it.
+    pub struct Incoming {
+        pub txs: Vec<String>,
+    }
+    pub struct SignedTx {
+        /// Canonical bytes, as hex.
+        pub raw: String,
+    }
+
     /// What a wallet has registered for offline cash. Ids as hex.
     pub struct OfflineAccount {
         pub account: String,
@@ -616,7 +625,7 @@ pub fn typescript() -> String {
         OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, Contracts, TryRun, AssetChange, Tried,
         PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
-        Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,
+        Epoch, Peers, Peer, SubmitTx, Submitted, Incoming, SignedTx, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,
     );
     out
 }

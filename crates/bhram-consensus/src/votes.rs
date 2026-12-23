@@ -374,6 +374,17 @@ impl Votes {
         self.paid.keys().filter_map(|id| self.known.get(id).map(|k| &k.tx))
     }
 
+    /// For a wallet that asks: the payment with its signatures, and the
+    /// votes that make it final.
+    pub fn show(&self, l: &Ledger, id: &PaymentId) -> Option<(Arc<Tx>, Count)> {
+        let k = self.known.get(id).filter(|_| self.paid.contains_key(id))?;
+        let one = std::slice::from_ref(&k.slip);
+        let now = l.vote_epoch();
+        let count = [now, now.saturating_add(1)]
+            .into_iter()
+            .find_map(|e| self.counter.count(l.records(), one, e).ok())?;
+        Some((k.tx.clone(), count))
+    }
     /// Everything since the last call.
     pub fn take(&mut self, l: &Ledger) -> Out {
         let mut votes = Vec::new();
@@ -731,12 +742,25 @@ impl Votes {
             return Ok(false);
         };
         let id = slip.id();
-        if self.paid.contains_key(&id) || l.records().is_spent_by(&id) {
+        // P4: a record has passed without it. Then it goes into a block with
+        // this count, however old the votes are by now.
+        let passed = count.epoch < l.vote_epoch();
+        let kept = self.paid.get(&id).map(|p| p.1.is_some());
+        if kept == Some(true) || (kept.is_some() && !passed) || l.records().is_spent_by(&id) {
             return Ok(false);
         }
         let opened = open(l, count, &slip).ok_or("forged count")?;
-        if payee_accepts(l.records(), &opened, now).is_err() {
+        let good = if passed {
+            l.records().as_ref().clone().book(&opened).is_ok()
+        } else {
+            payee_accepts(l.records(), &opened, now).is_ok()
+        };
+        if !good {
             return Ok(false);
+        }
+        if let (Some(p), true) = (self.paid.get_mut(&id), passed) {
+            *p = (opened.epoch(), Some(Arc::new(opened)));
+            return Ok(true);
         }
         self.finish(l, id, opened.epoch(), Some(Arc::new(opened)));
         Ok(true)

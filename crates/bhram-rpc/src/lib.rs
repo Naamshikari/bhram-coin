@@ -75,6 +75,16 @@ pub trait Api: Send + Sync + 'static {
     fn block_proof(&self, height: u64) -> ApiResult<BlockProof>;
     /// A payment that the record in this block booked.
     fn booked_proof(&self, height: u64, tx: [u8; 32]) -> ApiResult<BlockProof>;
+    /// Payments to this address that are final by votes and in no block.
+    fn incoming(&self, address: &str) -> ApiResult<Incoming>;
+    /// The votes that make a payment final, with all that a wallet needs
+    /// to check them against the block at `height`.
+    fn count(&self, tx: [u8; 32]) -> ApiResult<BlockProof>;
+    /// A payment and its count, from whoever was paid (P4).
+    fn show_count(&self, raw: Vec<u8>) -> ApiResult<Incoming>;
+    /// A booked payment as it was sent, as long as this node has it: a
+    /// record keeps no signatures.
+    fn signed_tx(&self, tx: [u8; 32]) -> ApiResult<SignedTx>;
     /// What the newest record says about a note; `height` is its block.
     fn note_mark(&self, id: [u8; 32]) -> ApiResult<BlockProof>;
     fn module_proof(&self, module: u8, key: [u8; 32]) -> ApiResult<ModuleProof>;

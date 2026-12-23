@@ -538,6 +538,53 @@ impl Api for NodeApi {
         })
     }
 
+    fn incoming(&self, a: &str) -> ApiResult<Incoming> {
+        let who = address(a)?.commit();
+        let txs = self.0.ballots().incoming(&who, 200);
+        Ok(Incoming {
+            txs: txs.iter().map(|t| t.to_string()).collect(),
+        })
+    }
+
+    fn count(&self, tx: [u8; 32]) -> ApiResult<BlockProof> {
+        let tx = bhram_core::TxHash(tx);
+        let rx = self.0.ballots().ask(tx).ok_or(ApiError::Unavailable("too many ask at once".into()))?;
+        self.0.poke();
+        let late = |_| ApiError::Unavailable("the voting part of this node does not answer".into());
+        let found = rx.recv_timeout(std::time::Duration::from_secs(3)).map_err(late)?;
+        let (tx, count, l) = found.ok_or(ApiError::NotFound("count for this payment"))?;
+        let p = l.prove_paid(&tx, count).ok_or(ApiError::Internal)?;
+        Ok(BlockProof {
+            height: l.height(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn show_count(&self, raw: Vec<u8>) -> ApiResult<Incoming> {
+        let r = &mut bhram_core::Reader::new(&raw);
+        let read = |r: &mut bhram_core::Reader<'_>| {
+            let c = (bhram_core::Tx::decode(r)?, bhram_vote::count::Count::decode(r)?);
+            if r.remaining() > 0 {
+                return Err(bhram_core::CoreError::Invalid("bytes after a count"));
+            }
+            Ok(c)
+        };
+        let (tx, count) = read(r).map_err(|e| ApiError::Bad(e.to_string()))?;
+        let id = tx.hash().to_string();
+        if !self.0.ballots().show(tx, count) {
+            return Err(ApiError::Unavailable("too many at once".into()));
+        }
+        self.0.poke();
+        Ok(Incoming { txs: vec![id] })
+    }
+
+    fn signed_tx(&self, tx: [u8; 32]) -> ApiResult<SignedTx> {
+        let t = self.0.signed(&bhram_core::TxHash(tx)).ok_or(ApiError::NotFound("signed payment"))?;
+        Ok(SignedTx {
+            raw: hex::encode(t.to_bytes()),
+        })
+    }
+
     fn note_mark(&self, id: [u8; 32]) -> ApiResult<BlockProof> {
         let l = self.0.ledger();
         let none = ApiError::NotFound("record");

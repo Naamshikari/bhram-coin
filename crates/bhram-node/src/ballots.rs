@@ -6,10 +6,12 @@ use bhram_consensus::wal::{Read, Wal, WalStore};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Decode, Encode, GenesisHash, Note, NoteId, OwnerCommit, Tx, TxHash};
 use bhram_ledger::{only_pays, Ledger};
+use bhram_vote::count::Count;
 use bhram_vote::member::{Disk, LogEntry};
 use bhram_vote::types::{Epoch, PaymentId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 
 /// The log counts heights; the book has one that never ends. Above 1, so
@@ -103,8 +105,38 @@ pub struct Ballots {
     pub weight: HashMap<TxHash, (u64, u64)>,
     /// Outputs of `paid` and of what waits here.
     made: BTreeMap<NoteId, (PaymentId, Note)>,
+    /// Final payments by who gets them.
+    to: BTreeMap<OwnerCommit, BTreeSet<TxHash>>,
+    /// Wallets that ask for a count, answered by the voting thread.
+    asks: Vec<Ask>,
+    /// Counts that wallets hand in (P4).
+    pub shown: Vec<(Tx, Count)>,
 }
+/// The payment as it was sent, its count, and the ledger they fit.
+pub type Shown = Option<(Arc<Tx>, Count, Ledger)>;
+type Ask = (TxHash, SyncSender<Shown>);
+/// Of either kind waiting at once; the rest ask again.
+const MAX_ASKS: usize = 512;
 impl Ballots {
+    pub fn ask(&mut self, tx: TxHash) -> Option<Receiver<Shown>> {
+        let (answer, rx) = sync_channel(1);
+        let room = self.asks.len() < MAX_ASKS;
+        room.then(|| self.asks.push((tx, answer))).map(|()| rx)
+    }
+    pub fn take_asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks)
+    }
+    pub fn show(&mut self, tx: Tx, count: Count) -> bool {
+        let room = self.shown.len() < MAX_ASKS;
+        if room {
+            self.shown.push((tx, count));
+        }
+        room
+    }
+    /// The newest are not sorted out: a wallet that gets so many asks again.
+    pub fn incoming(&self, who: &OwnerCommit, most: usize) -> Vec<TxHash> {
+        self.to.get(who).into_iter().flatten().take(most).copied().collect()
+    }
     pub fn made(&self, id: &NoteId) -> Option<(PaymentId, Note)> {
         self.made.get(id).cloned()
     }
@@ -122,6 +154,12 @@ impl Ballots {
     /// Only what is final or still waits.
     pub fn renew(&mut self, paid: Vec<Arc<Tx>>, waiting: &[Arc<Tx>]) {
         self.made.clear();
+        self.to.clear();
+        for tx in paid.iter().filter(|t| only_pays(t)) {
+            for o in &tx.outputs {
+                self.to.entry(o.owner).or_default().insert(tx.hash());
+            }
+        }
         for tx in paid.iter().chain(waiting) {
             self.add(tx);
         }

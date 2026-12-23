@@ -80,6 +80,9 @@ impl Options {
     }
 }
 
+/// A payment with its count: about 4 KB for each member who voted.
+const MAX_COUNT_BYTES: usize = 2 * 1024 * 1024;
+const _: () = assert!(MAX_COUNT_BYTES >= MAX_TX_BYTES);
 /// Callers waiting for the next event at the same time, and how long.
 /// As many as one transaction can carry.
 const MAX_SIGNERS: usize = 16;
@@ -283,6 +286,26 @@ async fn booked_proof(
         .map_err(|_| bad("height must be a whole number"))?;
     let tx = hash(&tx, "transaction hash")?;
     call(&c, move |a| a.booked_proof(h, tx)).await.map(Json)
+}
+async fn incoming(State(c): Shared, Path(addr): Path<String>) -> Reply<Incoming> {
+    call(&c, move |a| a.incoming(&addr)).await.map(Json)
+}
+async fn count(State(c): Shared, Path(tx): Path<String>) -> Reply<BlockProof> {
+    let tx = hash(&tx, "transaction hash")?;
+    call(&c, move |a| a.count(tx)).await.map(Json)
+}
+async fn show_count(
+    State(c): Shared,
+    b: Result<Json<SubmitTx>, JsonRejection>,
+) -> Reply<Incoming> {
+    let raw = unhex(&body(b)?.raw, MAX_COUNT_BYTES)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| bad("raw must be a payment and its count as hex"))?;
+    call(&c, move |a| a.show_count(raw)).await.map(Json)
+}
+async fn signed_tx(State(c): Shared, Path(tx): Path<String>) -> Reply<SignedTx> {
+    let tx = hash(&tx, "transaction hash")?;
+    call(&c, move |a| a.signed_tx(tx)).await.map(Json)
 }
 async fn note_mark(State(c): Shared, Path(id): Path<String>) -> Reply<BlockProof> {
     let id = hash(&id, "note id")?;
@@ -581,6 +604,10 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/block/{height}/proof", get(block_proof))
         .route("/v1/block/{height}/booked/{tx}", get(booked_proof))
         .route("/v1/tx/{hash}", get(tx))
+        .route("/v1/tx/{hash}/signed", get(signed_tx))
+        .route("/v1/count", post(show_count))
+        .route("/v1/count/{tx}", get(count))
+        .route("/v1/address/{addr}/incoming", get(incoming))
         .route("/v1/address/{addr}/notes", get(notes))
         .route("/v1/address/{addr}/history", get(history))
         .route("/v1/address/{addr}/positions", get(positions))
@@ -603,7 +630,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/fee", post(fee))
         .fallback(missing)
         .method_not_allowed_fallback(wrong)
-        .layer(RequestBodyLimitLayer::new(MAX_TX_BYTES * 2 + 1024))
+        .layer(RequestBodyLimitLayer::new(MAX_COUNT_BYTES * 2 + 1024))
         .layer(RequestBodyTimeoutLayer::new(body_time))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .layer(cors)

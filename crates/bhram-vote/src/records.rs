@@ -673,7 +673,8 @@ impl Records {
         self.mark_before(Epoch::MAX, note)
     }
     /// Bars in force in a record. Kept as long as the lists.
-    fn bars(&self, record: Epoch) -> Option<&Arc<Bars>> {
+    /// Who may not pay with the everyday key, as this record has it.
+    pub fn bars(&self, record: Epoch) -> Option<&Arc<Bars>> {
         self.bars.range(..=record).next_back().map(|(_, b)| &b.0)
     }
     /// "Spent by P". Known by P's id for twice the longest life of a

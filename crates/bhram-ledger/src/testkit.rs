@@ -6,7 +6,7 @@
 use crate::paid::{only_pays, Beside};
 use crate::state::Ledger;
 use bhram_core::{KeyPair, NoteId, Tx};
-use bhram_vote::count::Opened;
+use bhram_vote::count::{Count, Opened};
 use bhram_vote::counter::Counter;
 use bhram_vote::member::{Ballot, Member};
 use bhram_vote::types::{PaymentId, Slip};
@@ -69,10 +69,13 @@ impl Round {
         }
         round
     }
+    /// As it travels.
+    pub fn raw_count(&self, l: &Ledger, id: &PaymentId) -> Option<Count> {
+        let one = std::slice::from_ref(self.slips.get(id)?);
+        self.counter.count(l.records(), one, l.vote_epoch()).ok()
+    }
     pub fn count(&self, l: &Ledger, id: &PaymentId) -> Option<Opened> {
-        let slip = self.slips.get(id)?;
-        let one = std::slice::from_ref(slip);
-        let c = self.counter.count(l.records(), one, l.vote_epoch()).ok()?;
+        let c = self.raw_count(l, id)?;
         let who = c.votes.iter().map(|v| v.vote.member);
         let keys: BTreeMap<_, _> = who.filter_map(|m| Some((m, l.vote_keys(&m)?))).collect();
         let find = |id: &PaymentId| self.slips.get(id).cloned();

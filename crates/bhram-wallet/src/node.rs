@@ -7,7 +7,7 @@ use crate::model::*;
 use crate::pool::{self, FeedItem, Record};
 use crate::bhram::Bhram;
 use bhram_core::{Address, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Payload, Tx, TxKind};
-use bhram_ledger::{only_pays, BookedProof, Genesis, ModuleId, ModuleProof, NoteMark, NoteProof, RecoveryProof, ValidatorSet, RETURNED};
+use bhram_ledger::{only_pays, BookedProof, Genesis, ModuleId, ModuleProof, NoteMark, NoteProof, PaidProof, RecoveryProof, ValidatorSet, RETURNED};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -33,6 +33,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
 #[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64, vote_epoch: u64 }
+#[derive(Deserialize)] struct IncomingJ { txs: Vec<Id> }
 #[derive(Deserialize)] struct RawJ { raw: String }
 #[derive(Deserialize)] struct BlockJ { raw: String, #[serde(default)] commit: Option<String> }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
@@ -60,6 +61,10 @@ impl<'de> Deserialize<'de> for Micro {
     }
 }
 
+/// Who signed it, apart from this wallet.
+fn payers(tx: &Tx, me: OwnerCommit) -> Vec<String> {
+    tx.signer_commits().into_iter().filter(|c| *c != me).map(|c| Address(c).to_string()).collect()
+}
 fn bad(w: &str) -> WalletError { WalletError::BadNode(w.into()) }
 fn clean(s: &str) -> String { s.chars().filter(|c| !c.is_control()).take(300).collect() }
 fn unhex(s: &str) -> Result<Vec<u8>> { hex::decode(s).map_err(|_| bad("unreadable bytes")) }
@@ -123,7 +128,7 @@ impl<N: Node> HttpChain<N> {
                 _ => crate::model::PAYOUT,
             }.into(),
             created: vec![NoteFact { height, ..n }], spent: vec![], received: 0, sent: 0, fee: 0,
-            private_received: 0, private_sent: 0, contracts: vec![], with: vec![] }).collect())
+            private_received: 0, private_sent: 0, contracts: vec![], with: vec![], with_claimed: false }).collect())
     }
 
     /// The modules of the network, by its genesis file.
@@ -179,7 +184,7 @@ impl<N: Node> HttpChain<N> {
                 }.into(),
                 k => format!("{k:?}").to_lowercase(),
             }, spent, created, contracts,
-            received: 0, sent: 0, private_received: 0, private_sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
+            received: 0, sent: 0, private_received: 0, private_sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect(), with_claimed: false }
     }
 }
 
@@ -242,6 +247,7 @@ impl<N: Node> Chain for HttpChain<N> {
         // Final by votes, but what they ask for besides paying can have
         // failed: (id, note that brings the money back, its value).
         let mut acts = Vec::new();
+        let mut bare = Vec::new();
         for (height, mut ids) in at {
             let b = l.block(self, height).await?;
             ids.sort();
@@ -268,9 +274,23 @@ impl<N: Node> Chain for HttpChain<N> {
                 let tx = p.verify(&note.body).map_err(|_| bad("a proof that proves nothing"))?;
                 if tx.hash().0 != id.0 { return Err(bad("another transaction than asked for")); }
                 take(tx);
+                // The record keeps no signatures. Who paid is then only what
+                // the node still has.
+                if tx.signers.is_empty() { bare.push(id); }
             }
         }
         *trust = l.save();
+        for id in bare {
+            let Ok(r) = self.get::<RawJ>(&format!("/v1/tx/{id}/signed")).await else { continue };
+            let Some(tx) = unhex(&r.raw).ok().and_then(|b| Tx::from_bytes(&b).ok()) else { continue };
+            if tx.hash().0 != id.0 || tx.check_signatures().is_err() { continue; }
+            for t in out.iter_mut().filter(|t| t.id == id) {
+                let who = payers(&tx, me);
+                t.with_claimed = !who.is_empty();
+                t.with.retain(|w| !who.contains(w));
+                t.with.splice(0..0, who);
+            }
+        }
         for (id, note, value) in acts {
             let there = self.prove_notes(trust, address, &[note]).await?;
             let spent = out.iter().any(|t| t.spent.contains(&note));
@@ -361,6 +381,54 @@ impl<N: Node> Chain for HttpChain<N> {
         if m.note.0 != note.0 || !m.is_free(&r.body).map_err(|_| bad("a proof that proves nothing"))? { return Ok(false); }
         // Still there after that record, so nothing has spent it.
         Ok(self.prove_notes(trust, payer, &[note]).await?.iter().any(|n| n.height >= p.height))
+    }
+
+    async fn incoming(&self, address: &str) -> Result<Vec<Id>> {
+        Ok(self.get::<IncomingJ>(&format!("/v1/address/{address}/incoming")).await?.txs)
+    }
+
+    async fn counted(&self, trust: &mut String, address: &str, id: Id, height: u64, now: u64) -> Result<Option<Counted>> {
+        let me = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
+        let p: ProofJ = match self.get(&format!("/v1/count/{id}")).await {
+            Ok(p) => p,
+            Err(WalletError::Node { code, .. }) if code == "NOT_FOUND" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // An older block may not know of a quarrel.
+        if p.height < height { return Err(bad("votes that fit an old block")); }
+        let proof = PaidProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("votes that cannot be read"))?;
+        let mut l = Light::load(self.genesis, trust);
+        let root = l.block(self, p.height).await?.header.state_root;
+        *trust = l.save();
+        let tx = &proof.tx;
+        if tx.hash().0 != id.0 { return Err(bad("another transaction than asked for")); }
+        // What one does besides paying shows only in a block.
+        if !only_pays(tx) { return Ok(None); }
+        let paid = proof.verify(&self.genesis, &root, now).map_err(|e| WalletError::BadNode(format!("votes that do not count: {e}")))?;
+        let mut fact = self.facts(tx, me, 0, now);
+        let notes = core::mem::take(&mut fact.created);
+        let who = payers(tx, me);
+        fact.with_claimed = false;
+        match paid.payer {
+            // The spent note itself says whose it was.
+            Some(c) if c != me => {
+                let c = Address(c).to_string();
+                fact.with.retain(|w| *w != c);
+                fact.with.insert(0, c);
+            }
+            Some(_) => {}
+            None => {
+                fact.with_claimed = !who.is_empty();
+                fact.with.retain(|w| !who.contains(w));
+                fact.with.splice(0..0, who);
+            }
+        }
+        Ok(Some(Counted { fact, notes, raw: hex::encode(tx.to_bytes()), count: hex::encode(proof.count.to_bytes()), epoch: paid.epoch }))
+    }
+
+    async fn show_count(&self, c: &Counted) -> Result<()> {
+        let body = format!("{{\"raw\":\"{}{}\"}}", c.raw, c.count);
+        Self::read::<IncomingJ>(self.node.post("/v1/count", &body).await).map(|_| ())
     }
 
     async fn submit(&self, bytes: &[u8]) -> Submitted {

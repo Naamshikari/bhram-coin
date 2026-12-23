@@ -29,6 +29,12 @@ struct Net {
     bodies: Vec<Option<std::sync::Arc<RecordBody>>>,
     /// Payments wait for the record instead of the next block.
     by_record: bool,
+    /// Members vote at once, and wallets can ask for the count.
+    quick: bool,
+    /// The next records say nothing about what waits.
+    forgetful: bool,
+    /// Counts wallets handed in, and all payments as they were sent.
+    shown: Vec<TxHash>, sent: Vec<Tx>,
     blocks: Vec<(Block, Commit)>, sets: Vec<ValidatorSet>, pool: Vec<Tx>,
     receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool,
     /// Drops the signatures of old blocks where nobody needs them.
@@ -61,7 +67,7 @@ impl Dev {
             .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 1, 1).public(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
-        Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, bodies: vec![], by_record: false, blocks: vec![], sets,
+        Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, bodies: vec![], by_record: false, quick: false, forgetful: false, shown: vec![], sent: vec![], blocks: vec![], sets,
             pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![] })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
@@ -72,9 +78,9 @@ impl Dev {
         let mut pool = std::mem::take(&mut n.pool);
         let over = n.now >= n.ledger.epoch_ends_ms();
         let mut later = vec![];
-        if n.by_record { (later, pool) = pool.into_iter().partition(|t| t.last_epoch > 0); }
-        let mut beside = if over { testkit::close(&n.ledger, &n.keys, &later) } else { Beside::default() };
-        if !over { n.pool = later; }
+        if n.by_record { (later, pool) = { let shown = n.shown.clone(); pool.into_iter().partition(|t| t.last_epoch > 0 && !shown.contains(&t.hash())) }; }
+        let mut beside = if over { testkit::close(&n.ledger, &n.keys, if n.forgetful { &[] } else { &later }) } else { Beside::default() };
+        if !over || n.forgetful { n.pool = later; }
         beside.counts = testkit::counts(&n.ledger, &n.keys, &pool);
         let (last, sigs) = n.blocks.last().map(|b| b.1.split()).unzip();
         let proposer = n.sets.last().unwrap().proposer(&n.ledger.genesis_hash(), n.ledger.height() + 1, 0).id;
@@ -134,6 +140,19 @@ impl Net {
                 let id = TxHash(bhram_core::hash::from_hex(id, 32).ok()?.try_into().ok()?);
                 json!({ "height": h.parse::<u64>().ok()?, "raw": hx(&b.prove(&id)?) })
             }
+            ["address", a, "incoming"] => {
+                let me = a.parse::<Address>().ok()?.commit();
+                let txs: Vec<String> = self.pool.iter().filter(|t| self.quick && t.last_epoch > 0 && t.outputs.iter().any(|o| o.owner == me))
+                    .map(|t| t.hash().to_string()).collect();
+                json!({ "txs": txs })
+            }
+            ["count", id] if self.quick => {
+                let voted: Vec<Tx> = self.pool.iter().filter(|t| t.last_epoch > 0).cloned().collect();
+                let tx = voted.iter().find(|t| t.hash().to_string() == **id)?;
+                let c = testkit::Round::vote(l, &self.keys, &voted).raw_count(l, &tx.hash().into())?;
+                json!({ "height": l.height(), "raw": hx(&l.prove_paid(tx, c)?) })
+            }
+            ["tx", id, "signed"] => json!({ "raw": hx(self.sent.iter().find(|t| t.hash().to_string() == **id)?) }),
             ["note", id, "mark"] => {
                 let h = l.record_height()?;
                 let b = self.bodies[h as usize - 1].as_ref()?;
@@ -275,6 +294,14 @@ impl Node for Dev {
         let mut n = self.0.borrow_mut();
         if n.down || n.refuse { return Err(Unreachable); }
         let v: Value = serde_json::from_str(body).unwrap();
+        if path == "/v1/count" {
+            let raw = bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 22).unwrap();
+            let r = &mut Reader::new(&raw);
+            let id = Tx::decode(r).unwrap().hash();
+            assert!(r.remaining() > 0, "no count");
+            n.shown.push(id);
+            return Ok(Reply { status: 200, body: serde_json::to_vec(&json!({ "txs": [id.to_string()] })).unwrap() });
+        }
         let tx = Tx::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
         if path == "/v1/programs/preview" {
             let who: Vec<OwnerCommit> = v["signers"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().parse::<Address>().unwrap().commit()).collect();
@@ -288,7 +315,10 @@ impl Node for Dev {
         }
         let known = n.blocks.iter().flat_map(|b| &b.0.txs).chain(&n.pool).any(|t| t.hash() == tx.hash());
         let (state, reason) = if known { ("pending", None) } else {
-            match n.ledger.check_tx(&tx) { Ok(()) => { n.pool.push(tx); ("pending", None) }, Err(e) => ("refused", Some(e.to_string())) } };
+            let made = |i: &NoteId| n.pool.iter().find_map(|t| t.output_notes().into_iter().find(|o| o.id == *i).map(|o| (t.hash().into(), o)));
+            let fits = if n.quick && tx.last_epoch > 0 { n.ledger.check_payment(&tx, &made, false).map(|_| ()) } else { n.ledger.check_tx(&tx) };
+            n.sent.push(tx.clone());
+            match fits { Ok(()) => { n.pool.push(tx); ("pending", None) }, Err(e) => ("refused", Some(e.to_string())) } };
         Ok(Reply { status: 200, body: serde_json::to_vec(&json!({ "hash": "", "state": state, "reason": reason, "height": null })).unwrap() })
     }
 }
@@ -418,6 +448,91 @@ fn payments_in_a_record_come_with_a_proof_and_lapse_only_with_one() {
     sync(&mut a);
     assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: None });
     assert!(a.balance().unwrap().available >= before);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+/// The heart of it: no block is made, and both wallets have counted the
+/// votes themselves. What came can be paid on at once.
+#[test]
+fn a_payment_is_final_when_the_wallets_have_counted_the_votes() {
+    let d = Dev::new(4);
+    let ((mut a, aa), (mut b, bb), (mut c, cc)) = (wallet(&d), wallet(&d), wallet(&d));
+    let (mut late, ll) = wallet(&d);
+    for _ in 0..4 { act(&mut a, &d, Action::Faucet { amount: 50 * B }); }
+    for w in [&mut b, &mut c, &mut late] { sync(w); }
+    { let mut n = d.0.borrow_mut(); n.by_record = true; n.quick = true; }
+    let height = d.0.borrow().ledger.height();
+    let go = |w: &mut W, x: Action| { let p = block_on(w.prepare(x)).unwrap(); block_on(w.confirm(&p.draft)).unwrap() };
+    let x = go(&mut a, send(&bb, 30 * B));
+    assert_eq!(x.node_said, None);
+
+    // The node's word is worth nothing: every changed byte is noticed, and
+    // votes for another payment do not count for this one.
+    for at in [40usize, 900, 6_000, 12_000, 20_000] {
+        d.tamper(move |p, mut v| { if p.contains("/count/") {
+            let mut raw = v["raw"].as_str().unwrap().to_string();
+            let at = at.min(raw.len() - 2);
+            let new = if &raw[at..=at] == "0" { "1" } else { "0" };
+            raw.replace_range(at..=at, new);
+            v["raw"] = json!(raw);
+        } v });
+        assert!(block_on(b.look()).is_err(), "letter {at}");
+        assert_eq!(b.balance().unwrap().available, 0);
+    }
+    d.tamper(|p, v| if p.contains("/count/") { json!({ "height": 1, "raw": v["raw"] }) } else { v });
+    assert!(block_on(b.look()).is_err());
+    d.honest();
+
+    assert_eq!(block_on(b.look()).unwrap(), vec![x.id]);
+    assert!(block_on(b.look()).unwrap().is_empty(), "told once");
+    assert_eq!(b.balance().unwrap().available, 30 * B);
+    let h = b.history(0, 1).unwrap()[0].clone();
+    assert_eq!((h.height, h.received, h.with.clone(), h.with_claimed), (0, 30 * B, vec![aa.clone()], false));
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
+    block_on(a.look()).unwrap();
+    assert!(matches!(a.payment(x.id).unwrap().status, Status::Final { height: 0, .. }));
+    let have = a.balance().unwrap();
+    assert_eq!((have.available, have.pending), (170 * B - 1_000, 0));
+
+    // On to the next, still without a block. That the money came from the
+    // second wallet is only the node's word: its note is in no block.
+    let y = go(&mut b, send(&cc, 10 * B));
+    assert_eq!(y.node_said, None);
+    assert_eq!(block_on(c.look()).unwrap(), vec![y.id]);
+    let h = c.history(0, 1).unwrap()[0].clone();
+    assert_eq!((h.with[0].as_str(), h.with_claimed), (bb.as_str(), true));
+    // A look at the chain in between changes nothing.
+    for w in [&mut a, &mut b, &mut c] { sync(w); }
+    let sums = |a: &W, b: &W, c: &W| [a, b, c].map(|w| w.balance().unwrap().available);
+    let before = sums(&a, &b, &c);
+    assert_eq!(before, [170 * B - 1_000, 20 * B - 1_000, 10 * B]);
+    assert_eq!(d.0.borrow().ledger.height(), height, "no block was made");
+    // Somebody who was away finds his payment in the record.
+    let z = go(&mut a, send(&ll, 5 * B));
+
+    d.epochs(2);
+    for w in [&mut a, &mut b, &mut c, &mut late] { sync(w); }
+    assert_eq!(sums(&a, &b, &c), [165 * B - 2_000, before[1], before[2]]);
+    for (w, me) in [(&a, &aa), (&b, &bb), (&c, &cc), (&late, &ll)] { assert_eq!(w.balance().unwrap().available, truth(&d, me)); }
+    assert!(matches!(a.payment(x.id).unwrap().status, Status::Final { height: 1.., .. }));
+    let h = b.history(0, 9).unwrap().into_iter().find(|t| t.id == x.id).unwrap();
+    assert_eq!((h.height > 0, h.received, h.with.clone(), h.with_claimed), (true, 30 * B, vec![aa.clone()], false));
+    let h = late.history(0, 1).unwrap()[0].clone();
+    assert_eq!((h.id, h.with[0].as_str(), h.with_claimed), (z.id, aa.as_str(), true));
+
+    // P4: a record that leaves it out. The payee hands the votes in, and
+    // a block takes it.
+    d.0.borrow_mut().forgetful = true;
+    let w = go(&mut a, send(&bb, B));
+    assert_eq!(block_on(b.look()).unwrap(), vec![w.id]);
+    assert!(d.0.borrow().shown.is_empty());
+    d.epochs(2);
+    sync(&mut b);
+    assert!(d.0.borrow().shown.contains(&TxHash(w.id.0)));
+    d.mine();
+    sync(&mut b);
+    assert!(b.history(0, 9).unwrap().iter().any(|t| t.id == w.id && t.height > 0));
+    assert_eq!(b.balance().unwrap().available, truth(&d, &bb));
     d.0.borrow().ledger.audit().unwrap();
 }
 

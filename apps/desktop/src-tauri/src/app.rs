@@ -21,6 +21,9 @@ pub type Money = Desk<HttpChain<Http>>;
 pub type Job = Box<dyn FnOnce(&mut Core) + Send>;
 
 const TICK: Duration = Duration::from_millis(1500);
+/// Between two looks at the votes on payments: a payment shows as final
+/// this long after it is.
+const LOOK: Duration = Duration::from_millis(400);
 /// A tick this late means the computer slept.
 const SLEPT_MS: u64 = 20_000;
 
@@ -399,6 +402,11 @@ impl Core {
         }
     }
 
+    /// Has a payment become final since the last look?
+    fn look(&mut self) -> bool {
+        !self.held && self.no_network.is_none() && self.seen.usable && self.desk.is_open() && self.desk.look()
+    }
+
     fn desk_address(&self) -> Option<String> {
         let mut v = View::default();
         self.desk.show(&mut v);
@@ -523,11 +531,16 @@ impl Core {
 pub fn work(mut core: Core, jobs: Receiver<Job>) {
     let mut next = std::time::Instant::now();
     loop {
-        let wait = next.saturating_duration_since(std::time::Instant::now());
+        let wait = next.saturating_duration_since(std::time::Instant::now()).min(LOOK);
         match jobs.recv_timeout(wait) {
             Ok(job) => {
                 job(&mut core);
                 core.publish();
+            }
+            Err(RecvTimeoutError::Timeout) if std::time::Instant::now() < next => {
+                if core.look() {
+                    core.publish();
+                }
             }
             Err(RecvTimeoutError::Timeout) => {
                 core.tick();

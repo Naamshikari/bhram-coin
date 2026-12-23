@@ -87,6 +87,18 @@ impl Api for Fake {
     fn booked_proof(&self, height: u64, _: [u8; 32]) -> ApiResult<BlockProof> {
         Ok(BlockProof { height, raw: String::new() })
     }
+    fn incoming(&self, _: &str) -> ApiResult<Incoming> {
+        Ok(Incoming { txs: vec![] })
+    }
+    fn count(&self, _: [u8; 32]) -> ApiResult<BlockProof> {
+        Err(ApiError::NotFound("count"))
+    }
+    fn show_count(&self, _: Vec<u8>) -> ApiResult<Incoming> {
+        Ok(Incoming { txs: vec![] })
+    }
+    fn signed_tx(&self, _: [u8; 32]) -> ApiResult<SignedTx> {
+        Err(ApiError::NotFound("transaction"))
+    }
     fn note_mark(&self, _: [u8; 32]) -> ApiResult<BlockProof> {
         Err(ApiError::NotFound("record"))
     }
@@ -245,6 +257,8 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/validators?height=x", 400, "BAD_REQUEST"),
         ("/v1/note/00/proof", 400, "BAD_REQUEST"),
         ("/v1/note/00/mark", 400, "BAD_REQUEST"),
+        ("/v1/count/00", 400, "BAD_REQUEST"),
+        ("/v1/tx/00/signed", 400, "BAD_REQUEST"),
         ("/v1/block/1/booked/00", 400, "BAD_REQUEST"),
         ("/v1/module/2/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),

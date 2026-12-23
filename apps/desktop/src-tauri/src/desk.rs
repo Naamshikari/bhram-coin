@@ -523,6 +523,11 @@ impl<C: Chain> Desk<C> {
         Ok(())
     }
 
+    /// Only the votes on payments. True: one is final now.
+    pub fn look(&mut self) -> bool {
+        block_on(self.wallet.look()).is_ok_and(|new| !new.is_empty())
+    }
+
     pub fn sync(&mut self) -> Result<(), WalletError> {
         let report = block_on(self.wallet.sync())?;
         self.private_problem = report.private_error;
@@ -716,8 +721,8 @@ impl<C: Chain> Desk<C> {
                 other: if matches!(kind, Kind::Sent | Kind::Received) { t.with.first().cloned().unwrap_or_default() } else { String::new() },
                 state: PaymentState::Final,
                 time_ms: Some(t.time_ms),
-                height: Some(t.height),
-                reason: None,
+                height: Some(t.height).filter(|h| *h > 0),
+                reason: t.with_claimed.then(|| "The payment is proven. Who sent it is only what the node says.".to_string()),
                 joint_until_ms: None,
             });
         }
@@ -845,7 +850,7 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {
-        Status::Final { height, time_ms } => (PaymentState::Final, *time_ms, Some(*height), None),
+        Status::Final { height, time_ms } => (PaymentState::Final, *time_ms, Some(*height).filter(|h| *h > 0), None),
         Status::Refused { by: Some(_) } => (
             PaymentState::Refused, p.created_ms, None,
             Some("Another payment used the same coins first, for example from another computer with this wallet.".to_string()),

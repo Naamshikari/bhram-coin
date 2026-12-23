@@ -7,9 +7,9 @@
 //! back to its owner, never nowhere.
 
 use crate::error::{Error, Result};
-use crate::light::{body_hash, BookedProof, NoteMark, PAYMENTS_TREE};
+use crate::light::{body_hash, BookedProof, NoteMark, PaidProof, VoterSheet, PAYMENTS_TREE};
 use crate::params::MAX_VALIDATORS;
-use crate::state::{add, sub, Ledger, TxReceipt};
+use crate::state::{add, sub, Ledger, TxReceipt, VOTERS_SECTION};
 use crate::validators::{Member, ValidatorSet};
 use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
@@ -19,7 +19,7 @@ use bhram_core::{
     Reader, RecordNote, Tx, TxHash, TxKind, Unlock,
 };
 use bhram_script::{check_spends, BlockContext};
-use bhram_vote::count::{Evidence, Opened};
+use bhram_vote::count::{Count, Evidence, Opened};
 use bhram_vote::list::{Change, Member as Seat, MemberList};
 use bhram_vote::records::{CloseError, Closing, Judged, Orders, Records, Report};
 use bhram_vote::types::{Bars, Epoch, Payment, PaymentId, Slip, Spend, Times};
@@ -188,6 +188,39 @@ impl Ledger {
             record: body.closing.id(),
             proof: self.records.prove(record, &key)?,
             payments: body.payments_root(),
+        })
+    }
+    pub(crate) fn voter_sheet(&self) -> Option<VoterSheet> {
+        let (r, n) = (&self.records, self.records.newest());
+        Some(VoterSheet {
+            record: n,
+            id: r.id(),
+            day_ms: r.times().day_ms,
+            first: r.list(n.checked_add(1)?)?.as_ref().clone(),
+            second: r.list(n.checked_add(2)?)?.as_ref().clone(),
+            bars: r.bars(n).map(|b| b.as_ref().clone()).unwrap_or_default(),
+        })
+    }
+    /// For a wallet: that `count` makes `tx` final, against the state root
+    /// of the last block.
+    pub fn prove_paid(&self, tx: &Tx, count: Count) -> Option<PaidProof> {
+        let (path, sections) = self.section_path(VOTERS_SECTION)?;
+        let record = self.records.newest();
+        let mut marks = Vec::with_capacity(tx.inputs.len());
+        for i in &tx.inputs {
+            let key = i.note.into();
+            marks.push((self.records.mark(record, &key)?, self.records.prove(record, &key)?));
+        }
+        let voters = count.votes.iter().map(|v| self.vote_keys(&v.vote.member));
+        Some(PaidProof {
+            tx: tx.clone(),
+            keys: voters.collect::<Option<_>>()?,
+            count,
+            sheet: self.voter_sheet()?,
+            sections,
+            path,
+            marks,
+            payer: tx.inputs.first().and_then(|i| self.prove_note(&i.note)),
         })
     }
     /// The last block with a record: it opened the epoch now running.

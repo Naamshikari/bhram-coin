@@ -32,6 +32,7 @@ pub(crate) const MODULES_SECTION: usize = 1;
 pub(crate) const EPOCHS_SECTION: usize = 12;
 pub(crate) const RECOVERIES_SECTION: usize = 13;
 pub(crate) const LOCK_SECTION: usize = 15;
+pub(crate) const VOTERS_SECTION: usize = 17;
 pub(crate) const MODULES_TREE: &str = "state-modules";
 pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
     tagged_hash(
@@ -1018,6 +1019,7 @@ impl Ledger {
             self.heir_depth.root().0,
             self.emergency.lock.leaf(),
             self.records_root.0,
+            self.voter_sheet().map_or([0; 32], |s| s.leaf()),
         ]
     }
 

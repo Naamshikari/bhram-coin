@@ -4,6 +4,7 @@ use crate::pool::{Added, Entry, Pool, Refusal};
 use crate::modules;
 use crate::warnings;
 use bhram_core::*;
+use std::collections::HashMap;
 use std::result::Result;
 use crate::ballots::Ballots;
 use bhram_consensus::Stored;
@@ -60,6 +61,8 @@ pub struct Shared {
     pool: Mutex<Pool>,
     ballots: Mutex<Ballots>,
     refused: Mutex<LruCache<TxHash, String>>,
+    /// Payments a record booked, as they were sent. In memory only.
+    signed: Mutex<LruCache<TxHash, Arc<Tx>>>,
     net: OnceLock<Network>,
     pub feed: crate::events::Feed,
     pub trouble: Mutex<Option<Trouble>>,
@@ -235,6 +238,9 @@ impl Shared {
             refused: Mutex::new(LruCache::new(
                 NonZeroUsize::new(20_000).unwrap_or(NonZeroUsize::MIN),
             )),
+            signed: Mutex::new(LruCache::new(
+                NonZeroUsize::new(4_096).unwrap_or(NonZeroUsize::MIN),
+            )),
             net: OnceLock::new(),
             feed: crate::events::Feed::new(feed),
             trouble: Mutex::default(),
@@ -265,6 +271,9 @@ impl Shared {
     }
     pub fn refusal(&self, h: &TxHash) -> Option<String> {
         locked(&self.refused).get(h).cloned()
+    }
+    pub fn signed(&self, h: &TxHash) -> Option<Arc<Tx>> {
+        locked(&self.signed).get(h).cloned()
     }
     pub fn refuse(&self, h: &TxHash, why: String) {
         self.pool().remove(h);
@@ -437,10 +446,19 @@ impl Shared {
             for tx in &block.txs {
                 pool.remove(&tx.hash());
             }
-            for t in &receipt.paid {
-                pool.remove(&t.hash);
-            }
             let ballots = self.ballots();
+            if !receipt.paid.is_empty() {
+                let known: HashMap<TxHash, &Arc<Tx>> =
+                    ballots.paid.iter().map(|t| (t.hash(), t)).collect();
+                let mut signed = locked(&self.signed);
+                for t in &receipt.paid {
+                    let waits = || pool.get(&t.hash).map(|e| e.tx.clone());
+                    if let Some(tx) = known.get(&t.hash).map(|t| (*t).clone()).or_else(waits) {
+                        signed.put(t.hash, tx);
+                    }
+                    pool.remove(&t.hash);
+                }
+            }
             // Waiting payments that can no longer happen.
             for e in pool.all() {
                 let late = (e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height())

@@ -244,6 +244,25 @@ pub struct TxFact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub contracts: Vec<Id>,
     /// Counterparty addresses, for display.
     #[serde(default)] pub with: Vec<String>,
+    /// Who paid is only what the node says: the payment itself is proven,
+    /// but its signatures came from the node and the spent note is gone.
+    #[serde(default, skip_serializing_if = "no")] pub with_claimed: bool,
+}
+fn no(b: &bool) -> bool { !*b }
+
+/// A payment whose votes this wallet has counted itself. It is final; a
+/// block or a record has it a little later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    /// With height 0 until it is booked.
+    pub fact: TxFact,
+    /// What it made for this wallet.
+    pub notes: Vec<NoteFact>,
+    /// The payment as it was sent, and its votes, hex. Kept until it is
+    /// booked: if the record leaves it out, this is the proof (P4).
+    pub raw: String,
+    pub count: String,
+    pub epoch: u64,
 }
 
 /// What a node said to a submitted transaction. None of it is proof.
@@ -372,6 +391,14 @@ pub trait Chain {
     /// True only if it is proven that no payment of this note of `payer`
     /// whose last vote epoch is `last` can still happen.
     async fn lapsed(&self, _trust: &mut String, _payer: &str, _note: Id, _last: u64) -> Result<bool> { Ok(false) }
+    /// Payments to this address that are final and in no block yet, says
+    /// the node. Only a hint.
+    async fn incoming(&self, _address: &str) -> Result<Vec<Id>> { Ok(Vec::new()) }
+    /// The votes for a payment, counted here against a certified block not
+    /// below `height`. `now`: this device's clock. None: not final yet.
+    async fn counted(&self, _trust: &mut String, _address: &str, _id: Id, _height: u64, _now: u64) -> Result<Option<Counted>> { Ok(None) }
+    /// Hand in a count that no record has taken over yet.
+    async fn show_count(&self, _c: &Counted) -> Result<()> { Ok(()) }
     async fn submit(&self, bytes: &[u8]) -> Submitted;
     /// Is this address passing to another one? Proven either way, also
     /// that it is not. An error means: nobody knows.
@@ -509,6 +536,8 @@ pub struct State {
     pub synced_height: u64,
     /// For dating payments when the node is out of reach.
     #[serde(default)] pub vote_epoch: Option<u64>,
+    /// Final by votes counted here, in no block yet.
+    #[serde(default)] pub counted: BTreeMap<Id, Counted>,
     pub synced_ms: u64,
     pub trust: String,
     /// Other addresses whose locked notes may concern this wallet.
@@ -549,10 +578,35 @@ impl State {
                 t.received = t.received.saturating_add(c.value);
                 self.notes.insert(c.id, c);
             }
+            // Counted before: what it moved and who paid is known better.
+            if let Some(c) = self.counted.remove(&t.id) {
+                (t.sent, t.received) = (c.fact.sent, c.fact.received);
+                t.with = c.fact.with;
+                t.with_claimed = c.fact.with_claimed;
+            }
             self.history.push(t);
             n = n.saturating_add(1);
         }
         n
+    }
+
+    /// Take in payments whose votes were counted. True: there was a new one.
+    pub fn count(&mut self, new: Vec<Counted>) -> bool {
+        let mut any = false;
+        for mut c in new {
+            let id = c.fact.id;
+            if self.counted.contains_key(&id) || self.history.iter().any(|t| t.id == id) { continue; }
+            for s in &c.fact.spent {
+                if let Some(own) = self.notes.remove(s).filter(|n| n.owner.is_none()) {
+                    c.fact.sent = c.fact.sent.saturating_add(own.value);
+                }
+            }
+            for n in &c.notes { c.fact.received = c.fact.received.saturating_add(n.value); }
+            self.counted.insert(id, c);
+            any = true;
+        }
+        if any { self.settle(); }
+        any
     }
 
     /// Combine with a copy of the same wallet that was saved elsewhere.
@@ -579,6 +633,7 @@ impl State {
             self.vaults = other.vaults;
             self.no_vaults = other.no_vaults;
         }
+        for (id, c) in other.counted { self.counted.entry(id).or_insert(c); }
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
     }
@@ -622,13 +677,16 @@ impl State {
     /// Bring payments in line with proven history. This is the only place
     /// where a payment becomes final or refused.
     pub fn settle(&mut self) {
+        for t in &self.history { self.counted.remove(&t.id); }
+        for n in self.counted.values().flat_map(|c| &c.notes) { self.notes.entry(n.id).or_insert_with(|| n.clone()); }
         let mut spent: BTreeMap<Id, &TxFact> = BTreeMap::new();
         // The chain's own history last: its times are proven.
-        let all = || self.pool.history.iter().chain(&self.history);
+        let all = || self.counted.values().map(|c| &c.fact).chain(&self.pool.history).chain(&self.history);
         let known: BTreeMap<Id, &TxFact> = all().map(|t| (t.id, t)).collect();
         for t in all() { for n in &t.spent { spent.insert(*n, t); } }
         for p in &mut self.payments {
-            if p.status != Status::Pending { continue; }
+            // Final by votes has no height; the block comes later.
+            if !matches!(p.status, Status::Pending | Status::Final { height: 0, .. }) { continue; }
             if let Some(t) = known.get(&p.id).or_else(|| p.inputs.iter().find_map(|i| spent.get(i))) {
                 p.status = if t.id == p.id {
                     Status::Final { height: t.height, time_ms: t.time_ms }

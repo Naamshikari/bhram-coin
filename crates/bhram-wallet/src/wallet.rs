@@ -35,6 +35,9 @@ const LIFE_BLOCKS: u64 = 240;
 /// The same for one that is voted on: four hours. One that waits for the
 /// signature of another wallet gets a day.
 const LIFE_EPOCHS: u64 = 24;
+/// Payments counted in one look.
+const MAX_COUNTS: usize = 64;
+const EPOCH_MINUTES: u64 = 10;
 const JOINT_EPOCHS: u64 = 144;
 /// Without a fresh answer from a node we still sign if our view of the
 /// chain is at most this old.
@@ -180,6 +183,8 @@ pub struct SyncReport { pub height: u64, pub new_transactions: usize, pub finish
     pub offline_error: Option<String>,
     /// The same for island notes.
     pub island_error: Option<String>,
+    /// The votes of a payment did not count, or could not be handed in.
+    pub count_error: Option<String>,
     /// Why the assets of contracts could not be refreshed.
     pub program_error: Option<String>,
     /// The same warning as in `Info`.
@@ -485,6 +490,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn history(&self, skip: usize, limit: usize) -> Result<Vec<TxFact>> {
         let st = &self.open_session()?.state;
         let mut all: Vec<TxFact> = st.history.clone();
+        // Newest of all: no block has them yet.
+        all.extend(st.counted.values().map(|c| c.fact.clone()));
         let at: BTreeMap<Id, usize> = all.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         for p in &st.pool.history {
             // One transaction can have a public and a private side.
@@ -545,8 +552,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // shown did that. Either it happened this second, or an earlier
         // answer left something out.
         let listed: std::collections::BTreeSet<Id> = reported.iter().map(|n| n.id).collect();
-        let lost: Vec<Id> = s.state.notes.values().filter(|n| n.proven && n.owner.is_none() && !listed.contains(&n.id) && !gone.contains(&n.id))
+        let lost: Vec<Id> = s.state.notes.values().filter(|n| n.proven && n.height > 0 && n.owner.is_none() && !listed.contains(&n.id) && !gone.contains(&n.id))
             .map(|n| n.id).collect();
+        // The node still lists what a counted payment has spent.
+        let ahead: std::collections::BTreeSet<Id> = s.state.counted.values().flat_map(|c| c.fact.spent.iter().copied()).collect();
+        reported.retain(|n| !ahead.contains(&n.id));
         let mut gap = false;
         if !lost.is_empty() {
             let now: Vec<Id> = self.chain.history(&mut trust, &address, height).await?.into_iter().flat_map(|t| t.spent).collect();
@@ -640,6 +650,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         s.state.vote_epoch = vote_epoch;
         s.state.synced_ms = now;
         s.state.settle();
+        // P4: a record is made and does not have it. Until one has, every
+        // look hands the votes in again, for they must reach a block.
+        for c in s.state.counted.values().filter(|c| vote_epoch.is_some_and(|e| e > c.epoch)) {
+            if let Err(e) = self.chain.show_count(c).await { r.count_error = Some(e.to_string()); }
+        }
+        if let Err(e) = Self::count_votes(&self.chain, &mut s.state, &address, now).await { r.count_error = Some(e.to_string()); }
         for p in &mut s.state.payments {
             // Every private payment up to that block was checked against the
             // chain's record, and none used these notes.
@@ -662,6 +678,40 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         r.resent = self.resend(false).await?;
         Ok(r)
+    }
+
+    /// Only the votes: payments to this wallet and from it that have become
+    /// final since the last look. Quick enough to ask twice a second.
+    /// Returns those that are new.
+    pub async fn look(&mut self) -> Result<Vec<Id>> {
+        let now = self.clock.now_ms();
+        let s = self.session.as_mut().ok_or(WalletError::Locked)?;
+        let address = s.vault.address().to_string();
+        let new = Self::count_votes(&self.chain, &mut s.state, &address, now).await?;
+        if !new.is_empty() { self.save().await?; }
+        Ok(new)
+    }
+
+    /// Rules P1 to P3: every vote is checked here. A node that says "final"
+    /// without them changes nothing.
+    async fn count_votes(chain: &C, st: &mut State, address: &str, now: u64) -> Result<Vec<Id>> {
+        let mut ids = chain.incoming(address).await?;
+        ids.extend(st.payments.iter().filter(|p| p.status == Status::Pending && p.last_epoch > 0).map(|p| p.id));
+        ids.retain(|i| !st.counted.contains_key(i) && !st.history.iter().any(|t| t.id == *i));
+        ids.sort();
+        ids.dedup();
+        let (mut trust, mut new, mut trouble) = (st.trust.clone(), Vec::new(), None);
+        for id in ids.into_iter().take(MAX_COUNTS) {
+            // One that does not count must not hide the others.
+            match chain.counted(&mut trust, address, id, st.synced_height, now).await {
+                Ok(c) => new.extend(c.filter(|c| c.fact.id == id && (!c.notes.is_empty() || st.payments.iter().any(|p| p.id == id)))),
+                Err(e) => trouble = Some(e),
+            }
+        }
+        st.trust = trust;
+        let ids: Vec<Id> = new.iter().map(|c| c.fact.id).collect();
+        if !st.count(new) { if let Some(e) = trouble { return Err(e); } }
+        Ok(ids)
     }
 
     async fn sync_pool(chain: &C, pool: &mut Pool, st: &mut State, trust: &mut String) -> Result<usize> {
@@ -910,7 +960,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 // Two payments of one note look like a try to pay twice: if
                 // others have the first one, both may be held for a week.
                 if p.last_epoch > 0 && p.out {
-                    return Err(WalletError::NotAllowed("a payment that was sent cannot be taken back. If it does not happen, its money becomes free by itself".into()));
+                    let left = p.last_epoch.saturating_add(2).saturating_sub(vote.unwrap_or(0)).saturating_mul(EPOCH_MINUTES);
+                    let wait = if left > 90 { format!("about {} hours", left.div_ceil(60)) } else { format!("about {left} minutes") };
+                    return Err(WalletError::NotAllowed(format!("this payment has left this device and can still happen. A second one \
+                        with the same money would look like paying twice, and the network would hold the money for a week. \
+                        If the payment does not happen, its money is free again in {wait}")));
                 }
                 let notes: Vec<NoteFact> = p.inputs.iter().filter_map(|i| st.notes.get(i)).cloned().collect();
                 let assets = p.inputs.iter().filter(|i| st.assets.contains_key(i)).count();

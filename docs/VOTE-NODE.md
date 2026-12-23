@@ -173,11 +173,16 @@ A wallet takes `version` from the note, sets last epoch = present + 144, writes,
 ### What the wallet does with it (built 23 Dec)
 
 - A payment of ordinary notes names its last vote epoch (four hours ahead, a day if another wallet signs too) and the version of each note. Locked, private and free transactions wait for a block and name the last one, as before.
-- A payment that a record booked stands in no block. `/v1/block/{height}/booked/{tx}` gives it with a path to the hash in the block (`BookedProof`), so the wallet still believes no node. Such a payment comes without signatures, so the history of the one who was paid does not say who paid. **Open.**
+- A payment that a record booked stands in no block. `/v1/block/{height}/booked/{tx}` gives it with a path to the hash in the block (`BookedProof`), so the wallet still believes no node.
 - "It can no longer happen" is proven, not believed: `/v1/note/{id}/mark` shows that the record of a later epoch leaves the note to nobody (`NoteMark`), and the note is still in the state after it. Only then its money is free again.
 - A payment cannot be cancelled once a node has it: a second payment of the same notes can hold both for a week (rule W1). One that no node took, or that still waits for a signature here, can.
 - An action that had become impossible is shown as `came_back`, with the note that brought the value back.
-- **Not built:** the wallet shows a payment as final when a block or record has it, up to ten minutes after the votes made it final. For less it has to check the count itself.
+- **Final is what the wallet has counted.** `/v1/address/{a}/incoming` names payments, `/v1/count/{tx}` gives one with its signatures, the votes, the voters' keys, and two things under the state root of the newest block: a new section of the state with the members of the next two epochs, the bars and the id of the newest record, and what that record says about each spent note. The wallet checks the block, every signature and P1 to P3 (`PaidProof::verify`), then shows Final. A node that says "final" without votes changes nothing. Payer and payee do the same; the desktop app looks every 400 ms.
+- What came that way can be paid on at once, and what was paid is gone at once. The history has it with height 0 until a block or record does.
+- P4: the wallet keeps payment and votes. If the record of that epoch is made without it, every look hands them in (`POST /v1/count`) until it is booked; the node passes them on and a leader puts the payment into a block. **A wallet that stays closed for the whole week of a quarrel does not do this.**
+- Only for what merely pays. A stake, a contract call, money into the private pool is final with its block, because only that shows whether it did what it says.
+- Who paid: proven when the spent note was in the block that the votes were checked against. If it was itself just received, or the payment was booked while this wallet was away, the name comes from the signatures the node still has (4,096 payments, in memory) and is marked `with_claimed`: a node could have put others there. If it has none, nobody is named.
+- For more than 100 members the votes are too many to load; counting by dice is not built.
 
 ## 11. Gate before the old path is deleted
 Several engines in one process, simulated clock and disk, real signatures:
@@ -225,4 +230,4 @@ Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes
 | Wallet: dating, versions, proofs of booked and of lapsed payments | `bhram-wallet/src/{wallet,node,bhram}.rs`, `bhram-ledger/src/light.rs` (compiles, not run) |
 | Simulator: every node runs the driver beside the engine, its book on the simulated disk | `bhram-sim/src/{world,disk}.rs` (compiles, not run) |
 
-Not built: the wallet's own check of a count; sending only what changed in a vote; `Have`; region counters.
+Not built: sending only what changed in a vote; `Have`; region counters.

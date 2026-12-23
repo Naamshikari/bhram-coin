@@ -67,7 +67,7 @@ impl Round {
         self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms,
             kind: if sent > 0 { "private_send" } else { "private_received" }.into(),
             spent: gone.into_iter().map(|n| n.0).collect(), created: vec![], received: 0, sent: 0,
-            private_received: received, private_sent: sent, fee: 0, contracts: vec![], with: vec![] });
+            private_received: received, private_sent: sent, fee: 0, contracts: vec![], with: vec![], with_claimed: false });
         Ok(())
     }
 }
