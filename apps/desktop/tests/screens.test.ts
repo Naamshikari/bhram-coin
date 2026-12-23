@@ -679,8 +679,10 @@ test("money is locked for a shop only after the wallet said what everyone sees, 
     await d.getByRole("button", { name: "Pay", exact: true }).click();
     await d.getByText("This is the payment. Only this shop can use it.").waitFor();
     await d.getByRole("button", { name: "Done" }).click();
-    await p.getByText("You showed the shop 12.34 BHRAM.").waitFor();
-    await sees(p, ["Show it again"], ["Pay at the till"]);
+    // The newly locked money may have its own line, with its own buttons, by now.
+    const paid = p.locator(".locks li", { hasText: "You showed the shop 12.34 BHRAM." });
+    await paid.getByRole("button", { name: "Show it again" }).waitFor();
+    assert.equal(await paid.getByRole("button", { name: "Pay at the till" }).count(), 0);
   });
 });
 
@@ -762,6 +764,15 @@ test("a recovery wallet without coins is mended, and an heir finds his safe by i
     await p.getByText("You are the heir. The owner is").waitFor();
   });
 });
+
+test("a request for a safe that has closed is said loudly and waits for a word", () => open(`${ALL}&safe=over&shut=1`, async (p) => {
+  await p.locator(".alarm").getByText("The safe that should get 250 BHRAM is closed or stopped.").waitFor();
+  await p.locator(".alarm").getByRole("button", { name: "Open vault" }).click();
+  await sees(p, ["Take it back", "Let it go"], ["Let them go", "No, keep them in"]);
+  await press(p, "Take it back");
+  await p.getByRole("dialog").getByRole("button", { name: "Take it back" }).click();
+  await p.locator(".alarm").waitFor({ state: "hidden" });
+}));
 
 test("a payment may go to somebody's safe", () => open(ALL, async (p) => {
   await pay(p, SAFE, "5");

@@ -34,7 +34,7 @@ env:
   RUST: "1.97.0"
   # Stronger than rust-toolchain.toml, which only says "stable".
   RUSTUP_TOOLCHAIN: "1.97.0"
-  NODE: "22"
+  NODE: "22.24.0"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # Windows runners have no assembler for one of the TLS parts.

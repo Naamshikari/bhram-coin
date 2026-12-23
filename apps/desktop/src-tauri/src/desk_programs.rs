@@ -73,6 +73,7 @@ fn safe(v: savings::VaultView) -> SafeView {
             ready_ms: SystemClock.now_ms().saturating_add(l.left_ms),
             over: l.left_ms == 0,
             asked_here: l.asked_here,
+            shut: l.shut,
         }),
     }
 }

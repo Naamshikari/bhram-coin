@@ -16,6 +16,7 @@ const left = (l: SafeLeaving): string => span(Math.max(60_000, l.readyMs - Date.
 /** What is happening in one vault, for its page and every other screen. */
 function alarmLine(s: SafeView, l: SafeLeaving): string {
   const sum = `${amount(l.amount)} BHRAM`;
+  if (l.shut) return `The safe that should get ${sum} is closed or stopped. Nothing leaves by itself. Take it back, or let it go to that person's own address.`;
   if (l.over) return `The wait is over: ${sum} can leave the vault at any moment. You can still say no.`;
   if (s.stage === "recovery") {
     return s.isOwner ? `Your recovery key wants to take everything from the vault, ${sum}, in ${left(l)}. Not you? Say no now.`
@@ -96,10 +97,10 @@ export function safe(ctx: Ctx): Screen {
   const actions = (s: SafeView): (HTMLElement | null)[] => {
     const can = (m: SafeMove): boolean => s.can.includes(m), l = s.leaving;
     return [
-      can("takeback") ? step(s, "takeback", l?.askedHere ? "Keep them in" : "No, keep them in") : null,
+      can("takeback") ? step(s, "takeback", l?.shut ? "Take it back" : l?.askedHere ? "Keep them in" : "No, keep them in") : null,
       can("refusefetch") ? step(s, "refusefetch", "No, this was not me") : null,
       can("refuse") ? step(s, "refuse", s.stage === "quiet" ? "The owner's key is stolen: close it" : "No, this was not the owner") : null,
-      can("finish") ? step(s, "finish", l?.toMe ? "Take them now" : "Let them go") : null,
+      can("finish") ? step(s, "finish", l?.shut ? "Let it go" : l?.toMe ? "Take them now" : "Let them go") : null,
       can("putin") ? button("Put coins in", s.stage === "quiet" ? "primary" : "plain", () => form("Put coins in", [h("p", null, "They join the coins in the vault.")], null, "Put in", (a) => ({ do: "safein", vault: s.id, amount: a, recovery: "" }))) : null,
       can("ask") ? button("Take coins out", "plain", () => form("Take coins out", [h("p", null, "They arrive after 24 hours. You can say no at any time before.")], ["To", "Leave empty for your own balance."], "Start the day", (a, w) => ({ do: "safeout", vault: s.id, amount: a, to: w }))) : null,
       can("fetch") ? step(s, "fetch", "I lost my main wallet") : null,

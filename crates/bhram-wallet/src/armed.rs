@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use bhram_slip::armed::SHOP_MARGIN_MS;
-use bhram_slip::armed::{Armed, ArmedKeys, CONTRACT, MAX_MARKS};
+use bhram_slip::armed::{Armed, ArmedKeys, MAX_MARKS};
 
 /// Smallest step of a price, 0.01 BHRAM. Larger pots take larger steps.
 pub const GRAIN: u64 = 10_000;
@@ -21,10 +21,10 @@ pub const MIN_LIFE_MS: u64 = 2 * 60 * 60_000;
 /// The contract allows no more.
 pub const MAX_LIFE_MS: u64 = 7 * 24 * 60 * 60_000;
 
-/// The contract, compiled from its source.
+/// The contract, as every network has it from its first block.
 pub fn code() -> Result<&'static Code> {
     static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| Code::read(bhram_lang::compile(CONTRACT).ok()?.bytes).ok()).as_ref().ok_or(WalletError::Internal("the rules of armed money"))
+    CODE.get_or_init(|| Code::read(bhram_programs::ARMED.to_vec()).ok()).as_ref().ok_or(WalletError::Internal("the rules of armed money"))
 }
 /// Does this start such a contract?
 pub fn starts(a: &Action) -> bool {
@@ -158,8 +158,6 @@ pub fn grain_for(pot: u64) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Act {
-    /// Publish the code. Once for the whole network.
-    Rules {},
     Arm { shop: String, #[serde(with = "crate::amount::micro")] amount: u64, lasts_ms: u64 },
     /// The shop: all of it back to the customer.
     Release { contract: Id },

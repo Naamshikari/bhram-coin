@@ -2035,7 +2035,6 @@ fn lock_act(w: &mut W, d: &Dev, a: armed::Act) -> bhram_wallet::Preview {
 fn at_the_shop(d: &Dev) -> ((W, String), (W, String), Id) {
     let ((mut me, a), (mut shop, s)) = (wallet(d), wallet(d));
     for w in [&mut me, &mut shop] { act(w, d, Action::Faucet { amount: 100 * B }); }
-    if !block_on(me.armed_rules()).unwrap() { lock_act(&mut me, d, armed::Act::Rules {}); }
     let p = lock_act(&mut me, d, armed::Act::Arm { shop: s.clone(), amount: 50 * B, lasts_ms: 2 * HOUR });
     for w in [bhram_wallet::says::ARMED_OPEN, bhram_wallet::says::ARMED_STUCK] { assert!(p.says.warnings.iter().any(|x| x == w), "{w}"); }
     sync(&mut shop);

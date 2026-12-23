@@ -22,12 +22,6 @@ impl State {
 }
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
-    /// Whether the code is published on this network.
-    pub async fn armed_rules(&self) -> Result<bool> {
-        let mut trust = self.open_session()?.state.trust.clone();
-        Ok(self.chain.program_record(&mut trust, crate::programs::package_key(armed::code()?.id)).await?.is_some())
-    }
-
     /// Locked money of this wallet and, at a shop, of its customers, as of
     /// the last refresh. Works without a network.
     pub fn armed(&self) -> Result<Vec<ArmedView>> {
@@ -86,7 +80,6 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub async fn prepare_armed(&mut self, act: &Act) -> Result<Preview> {
         let call = |contract: Id, call: &str| Action::ProgramCall { contract, call: call.into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         let action = match act {
-            Act::Rules {} => Action::ProgramPublish { package: hex::encode(&armed::code()?.bytes) },
             Act::Arm { shop, amount, lasts_ms } => self.arm(shop, *amount, *lasts_ms).await?,
             Act::Release { contract } => { self.locked(*contract, Move::Release)?; call(*contract, "release") }
             Act::Back { contract } => { self.locked(*contract, Move::Back)?; call(*contract, "give_back") }

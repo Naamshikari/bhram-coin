@@ -25,7 +25,7 @@ const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "wait
 /** A vault in one of its stages, as its owner or as the recovery wallet ("r-" in front). */
 function vault(name: string, daily = false): SafeView {
   const rec = name.startsWith("r-"), at = name.replace("r-", ""), day = 1440 * min;
-  const go = (amount: string, to: string, ms: number): SafeLeaving => ({ amount, to, toMe: to === ADDRESS, readyMs: now + ms, over: ms <= 0, askedHere: false });
+  const go = (amount: string, to: string, ms: number): SafeLeaving => ({ amount, to, toMe: to === ADDRESS, readyMs: now + ms, over: ms <= 0, askedHere: false, shut: q.get("shut") !== null });
   const [stage, leaving, own, other]: [SafeView["stage"], SafeLeaving | null, SafeMove[], SafeMove[]] =
     at === "ask" ? ["owner", go("250000000", SHOP, 19 * 60 * min), ["putin", "takeback", "agree", "rescue"], ["putin", "refuse", "agree"]]
     : at === "over" ? ["owner", go("250000000", SHOP, -min), ["putin", "takeback", "agree", "finish", "rescue"], ["putin", "refuse", "agree", "finish"]]

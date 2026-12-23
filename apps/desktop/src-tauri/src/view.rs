@@ -335,8 +335,7 @@ pub const READY: Ready = Ready {
     rules: false,
     pieces: false,
     slips: false,
-    // Its contract is not among those every network begins with.
-    armed: false,
+    armed: true,
 };
 
 /// A part of the network that holds money of its own.
@@ -784,6 +783,9 @@ pub struct SafeLeaving {
     pub over: bool,
     /// This device's payment list has the request.
     pub asked_here: bool,
+    /// The receiver's safe takes no coins any more. It waits for a word of
+    /// the owner: take it back, or let it go to that person's own address.
+    pub shut: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

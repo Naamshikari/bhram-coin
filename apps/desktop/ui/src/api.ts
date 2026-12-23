@@ -432,6 +432,9 @@ export interface SafeLeaving {
   over: boolean;
   /** This device's payment list has the request. */
   askedHere: boolean;
+  /** The receiver's safe takes no coins any more. Nothing leaves by itself:
+   * take it back, or let it go to that person's own address. */
+  shut: boolean;
 }
 export type SafeMove = "putin" | "ask" | SafeStep;
 export type SafeStep = "takeback" | "rescue" | "refusefetch" | "refuse" | "fetch" | "agree" | "finish";
