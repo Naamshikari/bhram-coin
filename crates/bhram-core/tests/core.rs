@@ -819,3 +819,21 @@ fn evidence_has_one_form() {
     let precommit = Vote::sign(&k, &NET, VoteKind::Precommit, 5, 0, None, None).unwrap();
     assert_ne!(a.offence_id(), precommit.offence_id());
 }
+
+/// Leaf by leaf gives the same root as all at once, for every length, and
+/// survives being written down in between.
+#[test]
+fn a_merkle_frontier_agrees_with_the_tree() {
+    use bhram_core::merkle::MerkleFrontier;
+    let mut f = MerkleFrontier::default();
+    let mut leaves: Vec<[u8; 32]> = Vec::new();
+    assert_eq!(f.root("t"), merkle_root("t", &leaves));
+    for i in 0..300u64 {
+        let leaf = bhram_core::hash::tagged_hash("test", &[&i.to_le_bytes()]);
+        leaves.push(leaf);
+        f.push(&leaf);
+        assert_eq!(f.root("t"), merkle_root("t", &leaves), "{i}");
+        assert_eq!(f.count(), i + 1);
+        f = MerkleFrontier::from_bytes(&f.to_bytes()).unwrap();
+    }
+}

@@ -105,6 +105,57 @@ pub fn merkle_root_from_path(
     Ok(root_hash(tag, count, &hash))
 }
 
+/// The same tree, built leaf by leaf without keeping the leaves: one hash
+/// for each whole subtree so far, the largest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MerkleFrontier {
+    count: u64,
+    whole: Vec<[u8; 32]>,
+}
+impl MerkleFrontier {
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+    pub fn push(&mut self, leaf: &[u8; 32]) {
+        let mut hash = leaf_hash(leaf);
+        let mut done = self.count;
+        while done & 1 == 1 {
+            if let Some(left) = self.whole.pop() {
+                hash = node_hash(&left, &hash);
+            }
+            done >>= 1;
+        }
+        self.whole.push(hash);
+        self.count = self.count.saturating_add(1);
+    }
+    /// [`merkle_root`] of every leaf pushed so far.
+    pub fn root(&self, tag: &str) -> Hash32 {
+        let mut top: Option<[u8; 32]> = None;
+        for left in self.whole.iter().rev() {
+            top = Some(top.map_or(*left, |right| node_hash(left, &right)));
+        }
+        root_hash(tag, self.count, &top.unwrap_or([0; 32]))
+    }
+}
+impl Encode for MerkleFrontier {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.count.encode(out);
+        for h in &self.whole {
+            out.extend_from_slice(h);
+        }
+    }
+}
+impl Decode for MerkleFrontier {
+    const MAX_BYTES: usize = 8 + 64 * 32;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let count = r.u64()?;
+        let whole = (0..count.count_ones())
+            .map(|_| r.array())
+            .collect::<Result<_>>()?;
+        Ok(Self { count, whole })
+    }
+}
+
 // ---- transactions ----------------------------------------------------
 
 const TX_TAG: &str = "transactions";
