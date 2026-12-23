@@ -162,7 +162,24 @@ Then seven programs with real links (`bhram devnet --check`), then the owner's P
 ## 12. Answers of the theorist, 22 Dec
 Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes without holding them. Wrong slips, voted action, recovery, lock, start: yes, with the conditions written above. Drawn members asked directly: **unsafe**. Region counters: right, root before dice. Later, after the Lean proof: evidence also for a rival in the next epoch and for a report that leaves out an echo; the week starts with record `h+2`; clocks may be wrong by 12 hours at most, so the node should warn far earlier (**not built**).
 
-## 13. Built so far (written; see the last report for what ran)
+## 12b. The 13 points of ATTACK-NETWORK.md
+| # | Payments by votes |
+|---|---|
+| 1 Disk before sending | Built: `Out::write`, then `Out::written`. A **missing** book must count as an old disk: the node's part, open |
+| 2 Bounded log | Built in part: old epochs can be forgotten; inside an epoch the log grows with payments, each of which paid a fee. The node must cut the file, open |
+| 3 No space: voting stops, not the node | Node, open |
+| 4 Nothing new after a start until sure | Built in part: the driver asks for its own votes, waits two seconds, and gives the key up if they say more than its book. If all who know are silent, it does not notice; so the node passes `Disk::Restored` unless it is sure |
+| 5 Last guard before the key | Built: a vote that takes back an earlier one is not sent, and the key is given up. It knows only votes since the start |
+| 6 Cheap checks first | Built for votes and counts |
+| 7 Limits per sender | Built: four rivals per note unless a member packed them, one parked vote per member. Open: payments that wait for an unknown note share one list of 4,096, so one sender can push others out |
+| 8 Speed of following | Members follow only more than a third of the weight, an honest one among them |
+| 9 A bundle counts as a whole | Built: packets are proved by the root in the vote |
+| 10 Verdict only for the same bytes | Block part, comes with `harden`; open |
+| 11 No message ends the program | Built for false record bodies (refused while decoding). Tests of their own: open |
+| 12 Runs of final blocks | Kept, with bodies; tested |
+| 13 Reasons shown to the owner | Node, open |
+
+## 13. Built so far (consensus tests ran on 23 Dec: 21 passed; ledger and core type-checked)
 | Part | File |
 |---|---|
 | Fields, record note, evidence, late report; outside beacon gone | `bhram-core/src/{tx,block,params}.rs` |
