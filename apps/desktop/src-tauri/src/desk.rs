@@ -17,6 +17,8 @@ use zeroize::{Zeroize, Zeroizing};
 mod offline_side;
 #[path = "desk_island.rs"]
 mod island_side;
+#[path = "desk_joint.rs"]
+mod joint_side;
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -55,9 +57,20 @@ pub enum Act {
     /// `vault`: its number; empty for a new one.
     SafeIn { vault: String, amount: String, recovery: String },
     SafeOut { vault: String, amount: String, to: String },
-    SafeFinish { vault: String },
-    SafeKeep { vault: String },
-    SafeStop { vault: String },
+    /// Everything else about a vault. `to` only for `agree`.
+    SafeMove { vault: String, step: SafeStep, to: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SafeStep {
+    TakeBack,
+    Rescue,
+    RefuseFetch,
+    Refuse,
+    Fetch,
+    Agree,
+    Finish,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -112,10 +125,7 @@ pub struct Desk<C> {
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
-    vaults: Vec<SafeView>,
     vault_rules: bool,
-    /// Contracts that are not this wallet's vault, and never will be.
-    no_vault: BTreeSet<Id>,
     /// Code from a file, not published yet.
     opened: Option<bhram_wallet::programs::Code>,
 }
@@ -163,9 +173,9 @@ impl<C: Chain> Desk<C> {
         Self::with(dir, Files::new(dir), chain, rules)
     }
     fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vaults: Vec::new(), vault_rules: false,
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault_rules: false,
             islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
-            no_vault: Default::default(), opened: None }
+            opened: None }
     }
 
     /// With another counter for its keeper.
@@ -289,9 +299,7 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
-        self.vaults = Vec::new();
         self.vault_rules = false;
-        self.no_vault.clear();
         self.islands = Vec::new();
         self.islands_at = None;
         self.island_notes = Vec::new();
@@ -441,7 +449,7 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
-            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish { .. } | Act::SafeKeep { .. } | Act::SafeStop { .. } => self.safe_action(act)?,
+            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -710,6 +718,7 @@ impl<C: Chain> Desk<C> {
                 time_ms: Some(t.time_ms),
                 height: Some(t.height),
                 reason: None,
+                joint_until_ms: None,
             });
         }
         Ok(out)
@@ -853,7 +862,7 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
     };
     Payment {
         id: p.id.to_string(), kind, amount: Micro(amount), fee: Micro(p.fee), other, state,
-        time_ms: Some(time_ms), height, reason,
+        time_ms: Some(time_ms), height, reason, joint_until_ms: p.joint.as_ref().filter(|j| j.waits && matches!(state, PaymentState::Pending)).map(|j| j.until_ms),
     }
 }
 
