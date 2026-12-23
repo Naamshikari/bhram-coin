@@ -3,7 +3,7 @@
 
 use crate::field::{g, rev, E, F, SHIFT};
 use crate::merkle;
-use crate::proof::{Proof, QUERIES, ROUNDS};
+use crate::proof::{Dims, Proof};
 use crate::Reason;
 
 /// One (matrix, point) opening. The combination of section 7.5,
@@ -41,14 +41,14 @@ pub fn interpolate_at(points: &[F; 8], y: &[E; 8], beta: E) -> E {
 pub struct Challenges {
     pub zeta: E,
     pub gamma: E,
-    pub betas: [E; ROUNDS],
-    pub queries: [usize; QUERIES],
+    pub betas: Vec<E>,
+    pub queries: Vec<usize>,
 }
 
-pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
-    let zeta_next = ch.zeta.mul_f(g(11));
-    // Powers of gamma for the 766 claimed values.
-    let total = 10 + 338 + 338 + 80;
+pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
+    let zeta_next = ch.zeta.mul_f(g(dims.n));
+    // Powers of gamma for the claimed values, 766 in a proof of kind 1.
+    let total = 10 + 2 * (dims.cols + 5) + 80;
     let mut gp = Vec::with_capacity(total);
     let mut acc = E::ONE;
     for _ in 0..total {
@@ -77,10 +77,11 @@ pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
     }
 
     // Leaves of the fold trees, per round: (index, bytes).
-    let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); ROUNDS];
+    let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); dims.rounds];
 
+    let bits = dims.n + 6;
     for (qn, &q) in ch.queries.iter().enumerate() {
-        let x = F::new(SHIFT).mul(g(17).pow(rev(q, 17) as u64));
+        let x = F::new(SHIFT).mul(g(bits).pow(rev(q, bits) as u64));
         let mut f = E::ZERO;
         for o in &openings {
             let row = p
@@ -103,7 +104,7 @@ pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
 
         let mut i = q;
         for (r, (round, beta)) in p.folds.iter().zip(ch.betas.iter()).enumerate() {
-            let h = 14 - 3 * r as u32;
+            let h = dims.n + 3 - 3 * r as u32;
             let sib = round.siblings.get(qn).ok_or(Reason::Shape)?;
             let salt = round.salts.get(qn).ok_or(Reason::Shape)?;
             let place = i % 8;
@@ -128,8 +129,8 @@ pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
                 list.push((i, bytes));
             }
         }
-        // i < 2^8 now.
-        let xf = g(17).pow(rev(i, 17) as u64);
+        // i < 2^(n + 6 - 3 rounds) now.
+        let xf = g(bits).pow(rev(i, bits) as u64);
         let mut fin = E::ZERO;
         for c in p.final_poly.iter().rev() {
             fin = fin.mul_f(xf).add(*c);
@@ -141,7 +142,7 @@ pub fn check(p: &Proof, ch: &Challenges) -> Result<(), Reason> {
 
     for (r, (round, leaves)) in p.folds.iter().zip(fold_leaves.iter()).enumerate() {
         let root = p.fold_roots.get(r).ok_or(Reason::Shape)?;
-        merkle::check(root, 14 - 3 * r as u32, leaves, &round.hashes, Reason::FoldTree)?;
+        merkle::check(root, dims.n + 3 - 3 * r as u32, leaves, &round.hashes, Reason::FoldTree)?;
     }
     Ok(())
 }

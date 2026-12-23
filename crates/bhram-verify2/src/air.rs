@@ -75,7 +75,7 @@ pub fn after() -> [usize; 16] {
 }
 
 /// The 8 words of a key, read LE.
-fn key_words(k: &[u8; 32]) -> [u32; 8] {
+pub(crate) fn key_words(k: &[u8; 32]) -> [u32; 8] {
     core::array::from_fn(|i| {
         let mut b = [0u8; 4];
         b.copy_from_slice(&k[4 * i..4 * i + 4]);
@@ -264,40 +264,42 @@ pub fn sel_at_row(t: &Table, rw: usize) -> Sel<F> {
 
 /// Lagrange basis of the subgroup <w> of order n at y (y^n != 1):
 /// L_r(y) = (y^n - 1)/n * w^r / (y - w^r). None if y is in the subgroup.
-struct Lagrange {
+pub(crate) struct Lagrange {
     y: E,
     w: F,
     /// (y^n - 1)/n, the same for every r.
     head: E,
 }
 impl Lagrange {
-    fn new(y: E, n: usize, w: F) -> Self {
+    pub(crate) fn new(y: E, n: usize, w: F) -> Self {
         let head = y.pow(n as u64).sub(E::ONE).mul_f(F::new(n as u64).inv());
         Self { y, w, head }
     }
-    fn at(&self, r: usize) -> Option<E> {
+    pub(crate) fn at(&self, r: usize) -> Option<E> {
         let wr = self.w.pow(r as u64);
         let den = self.y.sub_f(wr).inv()?;
         Some(self.head.mul_f(wr).mul(den))
     }
 }
 
+/// The ten selectors of period 32 at zeta, in a table of `rows` rows:
+/// S(zeta^(rows/32)) with w = g(5).
+pub(crate) fn short_at(zeta: E, rows: usize) -> Option<[E; 10]> {
+    let basis = Lagrange::new(zeta.pow((rows / 32) as u64), 32, g(5));
+    let mut short = [E::ZERO; 10];
+    for r in 0..32 {
+        let lr = basis.at(r)?;
+        for (sk, v) in short.iter_mut().zip(short_rows(r)) {
+            *sk = sk.add(lr.mul_f(v));
+        }
+    }
+    Some(short)
+}
+
 /// Selectors at zeta (section 4.3). None if zeta^2048 = 1.
 pub fn sel_at(zeta: E) -> Option<Sel<E>> {
     let t = table();
-    // Period 32: S(zeta^64) with w = g(5).
-    let y = zeta.pow((ROWS / 32) as u64);
-    let mut l32 = [E::ZERO; 32];
-    let basis = Lagrange::new(y, 32, g(5));
-    for (r, lr) in l32.iter_mut().enumerate() {
-        *lr = basis.at(r)?;
-    }
-    let mut short = [E::ZERO; 10];
-    for (r, lr) in l32.iter().enumerate() {
-        for (k, v) in short_rows(r).iter().enumerate() {
-            short[k] = short[k].add(lr.mul_f(*v));
-        }
-    }
+    let short = short_at(zeta, ROWS)?;
     // Period 2048: S(zeta) with w = g(11).
     let basis = Lagrange::new(zeta, ROWS, g(11));
     let big = |list: &Vec<(usize, F)>| -> Option<E> {
@@ -379,16 +381,30 @@ const REAL: usize = 332;
 
 // ---- 4.4 constraints ----
 
-/// The 823 constraints in order, at one point.
-pub fn constraints<T: Ring>(
-    cur: &[T; WIDTH],
-    next: &[T; WIDTH],
-    pubv: &[F; PUBLICS],
-    s: &Sel<T>,
-) -> Vec<T> {
+/// The selectors of period 32 that A to E of section 4.4 use.
+pub struct Short<T> {
+    pub r0: T,
+    pub r1: T,
+    pub r2: T,
+    pub h: [T; 4],
+    pub keep_m: T,
+    pub fin: T,
+}
+
+/// Section 4.4 A to E, the same in all three tables. `flags`: the columns
+/// of A.2; `keys`: the pairs of C.6; `k_null`: C.7, only in kind 1.
+/// `cur` and `next` must have at least 312 columns, and 328 with `k_null`.
+pub(crate) fn compression<T: Ring>(
+    cur: &[T],
+    next: &[T],
+    s: &Short<T>,
+    flags: &[usize],
+    keys: &[(T, [u32; 8])],
+    k_null: Option<T>,
+    out: &mut Vec<T>,
+) {
     let k_ = |x: u64| T::c(F::new(x));
     let one = k_(1);
-    let p = |i: usize| T::c(pubv[i]);
     let xor = |x: T, y: T| x.add(y).sub(k_(2).mul(x).mul(y));
     // pack_h of a 32-entry bit array given by a function of the index.
     let pack = |h: usize, bit: &dyn Fn(usize) -> T| -> T {
@@ -398,14 +414,14 @@ pub fn constraints<T: Ring>(
         }
         acc
     };
-    let mut out: Vec<T> = Vec::with_capacity(CONSTRAINTS);
 
     // A. Ranges.
     for i in 0..256 {
         out.push(cur[i].mul(cur[i].sub(one)));
     }
-    out.push(cur[DIR].mul(cur[DIR].sub(one)));
-    out.push(cur[REAL].mul(cur[REAL].sub(one)));
+    for i in flags {
+        out.push(cur[*i].mul(cur[*i].sub(one)));
+    }
     for i in 0..8 {
         let kk = cur[272 + i];
         out.push(kk.mul(kk.sub(one)).mul(kk.sub(k_(2))));
@@ -426,11 +442,6 @@ pub fn constraints<T: Ring>(
     }
 
     // C. Starting state.
-    let keys = [
-        (s.k_owner, key_words(&key("owner"))),
-        (s.k_note, key_words(&key("note"))),
-        (s.k_node, key_words(&key("node"))),
-    ];
     for l in 0..4 {
         for h in 0..2 {
             let q = 4 + (l + 1) % 4;
@@ -438,8 +449,10 @@ pub fn constraints<T: Ring>(
                 out.push(sel.mul(cur[a(l, h)].sub(T::c(limb(wk[l], h)))));
                 out.push(sel.mul(pack(h, &|i| cur[b(l, i)]).sub(T::c(limb(wk[q], h)))));
             }
-            out.push(s.k_null.mul(cur[a(l, h)].sub(cur[nk(2 * l + h)])));
-            out.push(s.k_null.mul(pack(h, &|i| cur[b(l, i)]).sub(cur[nk(2 * q + h)])));
+            if let Some(k_null) = k_null {
+                out.push(k_null.mul(cur[a(l, h)].sub(cur[nk(2 * l + h)])));
+                out.push(k_null.mul(pack(h, &|i| cur[b(l, i)]).sub(cur[nk(2 * q + h)])));
+            }
             out.push(s.r2.mul(cur[c(l, h)].sub(T::c(limb(IV[(l + 2) % 4], h)))));
             out.push(s.r2.mul(pack(h, &|i| cur[d(l, i)]).sub(T::c(limb(TAIL[(l + 3) % 4], h)))));
         }
@@ -495,6 +508,28 @@ pub fn constraints<T: Ring>(
             }))));
         }
     }
+}
+
+/// The 823 constraints in order, at one point.
+pub fn constraints<T: Ring>(
+    cur: &[T; WIDTH],
+    next: &[T; WIDTH],
+    pubv: &[F; PUBLICS],
+    s: &Sel<T>,
+) -> Vec<T> {
+    let k_ = |x: u64| T::c(F::new(x));
+    let one = k_(1);
+    let p = |i: usize| T::c(pubv[i]);
+    let mut out: Vec<T> = Vec::with_capacity(CONSTRAINTS);
+
+    // A to E.
+    let short = Short { r0: s.r0, r1: s.r1, r2: s.r2, h: s.h, keep_m: s.keep_m, fin: s.fin };
+    let keys = [
+        (s.k_owner, key_words(&key("owner"))),
+        (s.k_note, key_words(&key("note"))),
+        (s.k_node, key_words(&key("node"))),
+    ];
+    compression(cur, next, &short, &[DIR, REAL], &keys, Some(s.k_null), &mut out);
 
     // F. Links.
     let aft = after();
