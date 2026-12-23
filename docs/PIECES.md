@@ -3,7 +3,8 @@
 The owner's idea (22 Dec): old records are cut into coded pieces spread over
 all members, any third restores all, and random members are asked for random
 pieces. Code: `crates/bhram-pieces` (pure), the rule in
-`crates/bhram-ledger/src/duty.rs`. Not externally audited. Figures marked [C]
+`crates/bhram-ledger/src/duty.rs` and `checking.rs`, a node's disk and
+neighbours in `crates/bhram-keeper`. Not externally audited. Figures marked [C]
 are calculated, none is measured on a network yet.
 
 Forged coins are refused elsewhere: every node checks every proof and the
@@ -109,6 +110,17 @@ few large ones kept their full copies. Before large stakes were left out of the
 count, exponent 1.2 went down to 24 in 60 runs; now it stayed at 32 in 150, that
 is, one full copy. No placement by stake cures that one owner has most of it.
 
+**Why no more columns cure that case.** What is left after the attack is made of
+honest small stakes and honest large ones. One honest large stake is a whole copy.
+Without any, the honest small ones must hold 32 different columns: with a share `x`
+of all small stake they hold about 96 (1 - e^(-8x)), so `x` must be above 5%, and
+with a margin 8% [C]. Twice the copies would halve that and double everybody's disk.
+If the attacker silences all small stakes (they are less than a third together) and
+every large one has quietly deleted its share, there is no data left, whatever the
+placement. Three things stand against it: a deleter answers no question and is paid
+nothing; a node drops blocks only after neighbours proved 64 columns (section 8); and
+whoever keeps all blocks can always hand out all columns.
+
 **Placing anew** needs no message: when members leave, the shares of the others
 grow, their loads double, and they have one epoch to fetch.
 
@@ -151,17 +163,39 @@ somebody a piece, or keeping his answer out of a block, raised one's own pay.
 Written and tested as rules in `bhram_pieces::check`, with a stand-in for the
 proof system. **Not yet wired into the ledger**, see section 11.
 
-1. The seed draws for each stake one raw proof of the last 30 days and, in half
-   of the cases, one byte of it to damage.
-2. The member runs the whole check on that, without a cache and with the verifier
-   it does not use day to day, and claims a hash over every value the check
-   computed until it accepted or refused.
-3. The next seed picks one claim in sixteen. Its maker shows the proof (its hash
-   is on the chain), every node repeats the check. A false claim, or one not
-   shown, costs 48 epochs of duty pay. Who could not get the proof makes no claim
-   and loses only that epoch's pay: others who withhold can cost no more.
+1. The seed draws some raw proofs of the last days, the **papers**: one for each
+   64 members, at most 256. Each stake gets one paper and, in half of the cases,
+   one byte of it to damage. Only epochs count whose blocks every node still has
+   (the seven days of evidence, less two epochs).
+2. The member runs the whole check on that, without a cache, and claims a hash
+   over every value the check computed until it accepted or refused. The claim
+   goes with its storage answer.
+3. The next seed picks one paper in 32, at least one and at most eight. Any node
+   shows it (`ShowProof`, free, the same bytes whoever builds it), and every node
+   repeats the checks of all members that had it, eight in a block. A false claim
+   costs 96 epochs of duty pay. A lie saves less than one epoch's pay and costs
+   three on average. A paper nobody shows costs nobody anything.
 4. If a damaged proof is accepted or a sound one refused, that is an **alarm**
-   about the verifier, not about the member. It goes to the module's stop rule.
+   about the verifier, not about the member (`Ledger::alarms`). It stops nothing
+   by itself yet.
+
+**The cap.** Members share papers, so what is shown does not grow with them:
+
+| Members | Papers | Shown an hour | Checks repeated an hour |
+|---|---|---|---|
+| 1,000 | 16 | 1, 160 KB | about 64 |
+| 10,000 | 157 | 5, 0.8 MB | about 320 |
+| 100,000 | 256 | 8, 1.3 MB | about 3,100 |
+
+[C] for epochs of an hour. Eight checks in a block are about 0.2 s at 25 ms each.
+With heartbeat blocks only, 480 checks fit an hour; what is left over when the next
+epoch opens is dropped, so above 15,000 members an idle network finds fewer liars.
+
+**Where the claim comes from.** From the second verifier alone (`bhram-verify2`,
+PRIVATE-SPEC 7.7): the first one shows no values on the way. **The claim proves
+work, not truth.** Whether a proof is accepted is still decided by both verifiers.
+It works for any module that names its statements (`Module::statement`, `trace`)
+and sleeps while none does. Today none does.
 
 **A correction to invention E.** FRONTIER.md says a planted fault can be seen
 only by checking. It cannot be so: the draw is public, so everybody can work out
@@ -177,7 +211,7 @@ check, not one hash. Members run by one person can still share that work.
 
 **Does skipping pay?** Skipping pays if the check costs more than a lie loses. A
 lie is found with certainty when picked, so the rate of planted faults does not
-enter; the loss is 48/16 = 3 epochs of duty pay.
+enter; the loss is 96/32 = 3 epochs of duty pay.
 
 - Cost [C]: 17 to 25 ms on a computer (FOLD-CHOICE.md, another proof system than
   today's pool). Taken ten times slower for the cheapest board, 0.25 s at 10 W are
@@ -197,7 +231,32 @@ may change without harm, a planted fault there raises a false alarm and would
 stop a sound module. Before an alarm may stop anything, a test must show that
 every single changed byte of a real proof is refused.
 
-## 8. Repair
+## 8. A node's disk
+
+`bhram-keeper`, one file `pieces.redb` beside the blocks, apart from how blocks are
+agreed on.
+
+- After an epoch closes the node cuts it once and keeps the columns of the stakes
+  that named its duty key; without any, four columns of its own order.
+- It offers three questions to its neighbours: what do you keep of this epoch, prove
+  this cell in these columns, give me this part (1 MB) of a column. Whoever does not
+  keep a column passes the question on to its own neighbours, once and no further.
+  At most 1 GB leaves in ten minutes.
+- **Blocks are dropped only if** the owner asked for it (`keep_blocks`), they are
+  older than the time of evidence, the node's own columns are there, and at least
+  three neighbours have shown together 64 different columns, by cells they could not
+  guess. Otherwise they stay.
+- A dropped block is put together again when its own user asks for it.
+- **By default every node keeps all blocks.** A new node can only join by running
+  all blocks with their raw proofs, and those are gone from pieces after 30 days.
+  Until a node can start from a proven state, some must keep everything. With a
+  copy of the state taken over from others that would end; it is not built.
+
+**Who answers.** The stake's owner names a duty key once (`DutyKey`). The key can
+answer and nothing else: not move the stake, not change where the pay goes. The node
+derives its own from its own secret and sends the answers by itself, free of charge.
+
+## Repair
 
 - A member that lacks a column asks its other keepers and checks it against the
   seal. Cost: one column.
@@ -237,18 +296,12 @@ every single changed byte of a real proof is refused.
 
 ## 11. Open
 
-1. **A node must cut and keep columns on disk** (bhram-store), offer them over
-   the network, repair, and then drop old blocks. Today it keeps all blocks and
-   cuts the asked epoch again for each answer. Until this is built the pieces
-   save no disk.
-2. Time to cut and seal a full block, on a small computer.
-3. The checking claims in the ledger: a claim beside the duty answer, a payload
-   that shows the picked proof, a tree over each epoch's proofs, the penalty,
-   and `Examiner` in both verifiers with one agreed list of values. One
-   question first: a shown proof is about 160 KB, so one claim in sixteen of
-   10,000 stakes would put about 100 MB an hour on the chain [C]. The number
-   repeated must be capped, and a cap makes each lie safer.
-4. `BodyProof` in bhram-core has no user left once this is merged; its removal
+1. Starting a node from a proven state, so that not even a few must keep all blocks.
+2. Time to cut and seal a full block on a small computer:
+   `cargo run --release -p bhram-pieces --example measure`. Figures: see below.
+3. Paid checking sleeps until the private pool names its statements and calls
+   the trace of `bhram-verify2`. Before that: a test that no single bit of a proof
+   is free (`no_bit_of_a_proof_is_free`), or a planted fault raises a false alarm.
+4. An alarm stops nothing yet; that belongs to the module's stop rule (law kernel).
+5. `BodyProof` in bhram-core has no user left once this is merged; its removal
    changes the published test vectors.
-5. Owner's yes on: silent shares are not issued; raw proofs for 30 days; the 48
-   epochs.
