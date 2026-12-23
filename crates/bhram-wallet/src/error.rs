@@ -9,6 +9,8 @@ pub enum WalletError {
     TryLater { wait_seconds: u64 },
     #[error("The password must have at least {min} characters.")]
     PasswordTooShort { min: usize },
+    #[error("This password is easy to guess. Use four or more words that have nothing to do with each other, or something longer that is not a word, a name, a date or a run on the keyboard.")]
+    PasswordCommon,
     #[error("There is no wallet on this device yet.")]
     NoWallet,
     #[error("A wallet already exists on this device. It was not replaced.")]
@@ -66,6 +68,7 @@ impl WalletError {
             Self::WrongPassword => "WRONG_PASSWORD",
             Self::TryLater { .. } => "TRY_LATER",
             Self::PasswordTooShort { .. } => "PASSWORD_TOO_SHORT",
+            Self::PasswordCommon => "PASSWORD_COMMON",
             Self::NoWallet => "NO_WALLET",
             Self::WalletExists => "WALLET_EXISTS",
             Self::Locked => "LOCKED",

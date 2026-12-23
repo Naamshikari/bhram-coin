@@ -7,7 +7,8 @@
 //! signature sends. The first wallet pays; the network lets nothing leave
 //! any other wallet that signs.
 use super::*;
-use crate::programs::{self, AssetChange, Named};
+use crate::programs::{self, AssetChange, CallPreview, Named};
+use crate::says;
 use crate::joint;
 use bhram_core::{Address, Decode, Encode, OwnerCommit, Payload, Tx};
 use bhram_programs::{Run, Step, NATIVE, RUN};
@@ -53,6 +54,8 @@ pub struct JointView {
     pub expired: bool,
     /// Why the network would refuse it at this moment, says the node.
     pub refused_now: Option<String>,
+    /// PRINT ALL OF IT before asking for a yes, and nothing of your own.
+    pub says: crate::says::Says,
 }
 
 fn odd(w: &str) -> WalletError { WalletError::NotAllowed(format!("this joint transaction is not acceptable: {w}")) }
@@ -148,13 +151,19 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             Err(WalletError::Node { message, .. }) => Some(message),
             Err(e) => return Err(e),
         };
+        let values = code.named(&f.params, &r.args).map_err(|_| odd("its values do not fit the action"))?;
+        // Being named in a contract is not having used it.
+        let known = r.contract.is_none_or(|i| s.state.history.iter().any(|t| t.contracts.contains(&i)) || s.state.vaults.contains_key(&i));
+        let asked = CallPreview { contract: r.contract, package: r.package, name: code.package.name.clone(), action: f.name.clone(), values: values.clone(), assets: Vec::new(),
+            changes: gets.clone(), signs_inside: true, promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None };
+        let says = says::joint(&says::Joint { call: &asked, vault: vault.as_ref(), payer: &payer, until_ms: r.run.before_ms.min(end), known })?;
         let (terms, state, holds) = v.map(|v| (v.terms, v.state, v.holds)).unwrap_or_default();
         Ok(JointView { id: Id(r.tx.hash().0), contract: r.contract, package: r.package, name: code.package.name.clone(), call: f.name.clone(),
-            values: code.named(&f.params, &r.args).map_err(|_| odd("its values do not fit the action"))?, terms, state, holds,
+            values, terms, state, holds,
             promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), vault, gets,
             fee: if i_pay || payer == me { r.tx.fee.micro() } else { 0 }, payer,
             complete: signers.iter().all(|s| s.signed), signers, until_ms: r.run.before_ms.min(end),
-            expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms.min(end), refused_now })
+            expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms.min(end), refused_now, says })
     }
 
     /// Add this wallet's signature. The text goes on to the next signer, or

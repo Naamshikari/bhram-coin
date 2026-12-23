@@ -36,7 +36,7 @@ impl Chain for Toy2 {
     }
 }
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
 
 fn rules() -> Bhram { Bhram::new(bhram_core::GenesisHash([7; 32])) }

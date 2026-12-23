@@ -8,7 +8,7 @@ use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 
 /// The node: BHRAM_PROGRAM, else the one built into the same target folder,
 /// else into the workspace's.

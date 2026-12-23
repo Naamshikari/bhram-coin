@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 const API: u16 = 28_745;
 
 /// Ends when its input closes, or, having none, when it is asked to.

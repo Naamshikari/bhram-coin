@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::result::Result;
 
-const PW: &str = "test password";
+const PW: &str = "tulip arcade 58 mill";
 const B: u64 = 1_000_000;
 const EPOCH_MS: u64 = 60_000;
 
@@ -975,10 +975,10 @@ fn a_device_never_signs_a_note_away_twice() {
 
     // Neither the key nor the notes are in a backup; a restored wallet is
     // a new device.
-    let file = block_on(a.export_backup(PW, "backup password")).unwrap();
+    let file = block_on(a.export_backup(PW, "walnut ferry 77 loft")).unwrap();
     let g = d.genesis_hash();
     let mut other = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
-    block_on(other.import_backup(&file, "backup password", PW)).unwrap();
+    block_on(other.import_backup(&file, "walnut ferry 77 loft", PW)).unwrap();
     let (x, y) = (offline(&mut other), offline(&mut a));
     assert!(x.notes.is_empty() && x.device != y.device);
     assert!(y.notes.iter().any(|n| n.id == note));
@@ -1071,7 +1071,8 @@ fn five_neighbours_finish_a_payment_without_internet() {
     d.0.borrow_mut().down = true;
     let meet = block_on(a.island_meet(n[0].id)).unwrap();
     assert_eq!(block_on(k[0].island_receive(&meet)).unwrap(), (Heard::Noted, None));
-    assert_eq!(block_on(a.island_look(&invite)).unwrap(), 10 * B);
+    let asked = block_on(a.island_look(&invite)).unwrap();
+    assert_eq!((asked.amount, asked.to.as_str(), asked.digits.as_str()), (10 * B, block_on_address(&b).as_str(), sale.digits.as_str()));
     let (v, m) = block_on(a.island_pay(&invite, None)).unwrap();
     assert_eq!(v.note, n[0].id);
     assert_eq!(block_on(a.island_pay(&invite, None)).unwrap().1, m, "the same sale, the same bytes");

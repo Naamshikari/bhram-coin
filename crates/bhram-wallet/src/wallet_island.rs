@@ -367,8 +367,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         self.save_desk().await?;
         Ok((s, m))
     }
-    /// Payer: what a sale asks for.
-    pub async fn island_look(&mut self, invite: &[u8]) -> Result<u64> { Ok(self.desk().await?.read_invite(invite)?.1) }
+    /// Payer: what a sale asks for. Show all of it before `island_pay`.
+    pub async fn island_look(&mut self, invite: &[u8]) -> Result<crate::island::AskView> { self.desk().await?.look(invite) }
     /// Payer: pay a sale. Signing is paying; it cannot be undone. The same
     /// sale again gives the same bytes. To take a note home early, pay it
     /// to a sale of one's own.

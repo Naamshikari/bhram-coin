@@ -5,7 +5,7 @@ use bhram_wallet::Secret;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
-const PW: &str = "correct horse";
+const PW: &str = "tulip arcade 58 mill";
 const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
 const NODES: usize = 4;
 const API: u16 = 28_645;
