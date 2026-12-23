@@ -117,7 +117,7 @@ pub fn enter(c: &Client, from: &KeyPair, by: &Secret, to: &Secret, micro: u64) -
         client: c,
         owner: from,
     };
-    let (inputs, total) = w.coins(need)?;
+    let (inputs, versions, total) = w.coins(need)?;
     let change = total.saturating_sub(need);
     let mut outputs = Vec::new();
     if change > 0 {
@@ -132,6 +132,7 @@ pub fn enter(c: &Client, from: &KeyPair, by: &Secret, to: &Secret, micro: u64) -
         &by.key,
         &terms(c)?,
         inputs,
+        versions,
         outputs,
         &to,
         amount(micro)?,
@@ -149,6 +150,7 @@ fn terms(c: &Client) -> Res<Terms> {
         fee: amount(FEE.max(MIN_FEE_MICRO))?,
         // Making the proof takes seconds, on a slow computer a minute.
         valid_until: s.height.saturating_add(2_000),
+        last_epoch: s.vote_epoch.saturating_add(144),
     })
 }
 fn send(c: &Client, tx: &Tx) -> Res {

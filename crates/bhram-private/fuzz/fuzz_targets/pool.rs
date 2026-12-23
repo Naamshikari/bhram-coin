@@ -21,10 +21,10 @@ fn sample() -> &'static Tx {
         let terms = Terms {
             network: GenesisHash([1; 32]),
             fee: Amount::from_micro(10_000).unwrap(),
-            valid_until: 0,
+            valid_until: 0, last_epoch: 99,
         };
         let input = TxIn { note: NoteId([1; 32]), unlock: Unlock::Key };
-        shield(&key,&terms, vec![input], vec![], &to, Amount::from_micro(5).unwrap(), &[1; 32]).unwrap()
+        shield(&key,&terms, vec![input], vec![], vec![], &to, Amount::from_micro(5).unwrap(), &[1; 32]).unwrap()
     })
 }
 

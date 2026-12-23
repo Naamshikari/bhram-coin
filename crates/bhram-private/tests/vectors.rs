@@ -783,7 +783,7 @@ fn write_vectors() {
     let terms = Terms {
         network: GenesisHash([5; 32]),
         fee: amount(10_000),
-        valid_until: 500,
+        valid_until: 500, last_epoch: 99,
     };
     let input = TxIn {
         note: NoteId([1; 32]),
@@ -797,7 +797,7 @@ fn write_vectors() {
     let tx = shield(
         &me,
         &terms,
-        vec![input],
+        vec![input], vec![],
         vec![out],
         &me.address(),
         amount(5_000_000),

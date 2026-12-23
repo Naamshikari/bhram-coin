@@ -26,7 +26,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
-        valid_until: 0,
+        valid_until: 0, last_epoch: 99,
     };
     let deposit = |c: &Chain, value: u64, random: u8| {
         let note = c.ledger.notes_of(&public.commit())[0].clone();
@@ -40,7 +40,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
             unlock: Unlock::Key,
         };
         let (inputs, to) = (vec![input], alice.address());
-        let mut tx = shield(&alice, &terms, inputs, vec![change], &to, amt(value), &[random; 32])
+        let mut tx = shield(&alice, &terms, inputs, vec![], vec![change], &to, amt(value), &[random; 32])
             .unwrap();
         tx.sign(&public).unwrap();
         tx

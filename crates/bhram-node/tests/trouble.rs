@@ -206,6 +206,7 @@ fn hostile_peers_do_no_harm() {
                 let mut id = [0; 32];
                 id[..8].copy_from_slice(&n.to_le_bytes());
                 let note = bhram_rpc::Note {
+                    version: 0,
                     id: NoteId(id).to_string(),
                     owner: String::new(),
                     value: bhram_rpc::Micro(5_000_000),

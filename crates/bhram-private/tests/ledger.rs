@@ -35,7 +35,7 @@ fn shield_pay_unshield_in_blocks() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
-        valid_until: 0,
+        valid_until: 0, last_epoch: 99,
     };
     let mut wallets = [
         PoolWallet::new(alice.viewing_key().clone()),
@@ -55,7 +55,7 @@ fn shield_pay_unshield_in_blocks() {
         vec![TxIn {
             note: note.id,
             unlock: Unlock::Key,
-        }],
+        }], vec![],
         vec![TxOut {
             value: amt(change),
             owner: public.commit(),

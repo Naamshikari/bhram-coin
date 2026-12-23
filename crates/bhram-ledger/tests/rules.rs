@@ -986,15 +986,9 @@ fn a_wallet_can_check_a_note_from_a_header_and_a_commit() {
     }
     // Once spent there is no proof under the new root.
     let old = c.ledger.prove_note(&paid).unwrap();
-    let tx = c.signed(
-        Payload::Transfer,
-        vec![paid, c.ledger.notes_of(&a.commit())[0].id],
-        vec![(a.commit(), {
-            7 + c.ledger.notes_of(&a.commit())[0].value.micro() - MIN_FEE_MICRO
-        })],
-        MIN_FEE_MICRO,
-        &[&a, &b],
-    );
+    let more = c.pay(&a, &b, MICRO_PER_BHRAM);
+    c.block(MIN_BLOCK_MS, &[more]);
+    let tx = c.pay(&b, &a, 7);
     c.block(MIN_BLOCK_MS, &[tx]);
     assert!(c.ledger.prove_note(&paid).is_none());
     assert!(old.verify(&c.ledger.state_root()).is_err());

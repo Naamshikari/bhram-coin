@@ -251,6 +251,8 @@ impl Person {
         let input = TxIn { note: NoteId::from_str(&from.id).unwrap(), unlock: Unlock::Key };
         let mut tx = Tx::new(*net, Payload::Transfer, vec![input],
             vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), 0);
+        tx.last_epoch = 100;
+        tx.set_versions(vec![from.version]);
         tx.sign(&self.0).unwrap();
         tx
     }

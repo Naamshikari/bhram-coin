@@ -26,7 +26,11 @@ use zeroize::Zeroizing;
 pub struct Terms {
     pub network: GenesisHash,
     pub fee: Amount,
+    /// Last block for a payment out of the pool or inside it.
     pub valid_until: u64,
+    /// Last vote epoch for one into the pool: it spends ordinary notes, so
+    /// it is voted on.
+    pub last_epoch: u64,
 }
 
 /// A note this wallet owns.
@@ -391,7 +395,7 @@ impl PoolWallet {
 }
 
 /// Move `amount` from ordinary notes into the pool, to `to`. `inputs`
-/// must be worth `amount` + `change` + fee. Returns the transaction with
+/// must be worth `amount` + `change` + fee, `versions` are theirs. Returns the transaction with
 /// its proof; the owners of the inputs still have to sign it.
 ///
 /// `payer` is any key of the depositor. It only strengthens `entropy`: if
@@ -401,12 +405,13 @@ pub fn shield(
     payer: &SpendingKey,
     terms: &Terms,
     inputs: Vec<TxIn>,
+    versions: Vec<u32>,
     change: Vec<TxOut>,
     to: &PoolAddress,
     amount: Amount,
     entropy: &[u8; 32],
 ) -> Result<Tx, PoolError> {
-    let tx = Tx::new(
+    let mut tx = Tx::new(
         terms.network,
         Payload::Module {
             kind: SHIELD,
@@ -415,8 +420,11 @@ pub fn shield(
         inputs,
         change,
         terms.fee,
-        terms.valid_until,
+        0,
     );
+    // Before the proof, which covers both.
+    tx.last_epoch = terms.last_epoch;
+    tx.set_versions(versions);
     let paid = [to.to_bytes(), amount.to_bytes()];
     let mut rng = rng(entropy, &payer.spend, &[&paid[0], &paid[1]], &tx);
     build(

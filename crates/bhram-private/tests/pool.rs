@@ -23,7 +23,7 @@ fn terms() -> Terms {
     Terms {
         network: CHAIN,
         fee: amount(10_000),
-        valid_until: 500,
+        valid_until: 500, last_epoch: 99,
     }
 }
 fn person(n: u8) -> (SpendingKey, KeyPair) {
@@ -90,7 +90,7 @@ fn story() -> &'static Story {
             vec![TxIn {
                 note: NoteId([1; 32]),
                 unlock: Unlock::Key,
-            }],
+            }], vec![],
             vec![TxOut {
                 value: amount(123),
                 owner: alice_public.commit(),
@@ -303,7 +303,7 @@ fn weak_entropy_is_hedged() {
         let tx = shield(
             payer,
             &terms(),
-            vec![input],
+            vec![input], vec![],
             vec![],
             &to.address(),
             amount(v),
@@ -665,7 +665,7 @@ fn addresses() {
     let got = shield(
         &person(1).0,
         &terms(),
-        vec![input],
+        vec![input], vec![],
         vec![],
         &weak,
         amount(5),
