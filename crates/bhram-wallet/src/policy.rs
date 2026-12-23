@@ -36,9 +36,17 @@ impl Default for Values {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     values: Values,
+    /// When they were last set, by the chain's clock.
+    #[serde(default)] set_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] next: Option<(Values, u64)>,
 }
 impl Rules {
+    /// For a wallet that never had anything.
+    pub fn first(values: Values, now_ms: u64) -> Self {
+        Self { values: Values { stranger_wait_ms: values.stranger_wait_ms.min(MAX_STRANGER_WAIT_MS), ..values }, set_ms: now_ms, next: None }
+    }
+    /// Two copies of one wallet: what was set last counts.
+    pub fn merge(&mut self, other: Self) { if other.set_ms > self.set_ms { *self = other; } }
     pub fn at(&self, now_ms: u64) -> Values {
         match self.next { Some((v, from)) if from <= now_ms => v, _ => self.values }
     }
@@ -51,6 +59,7 @@ impl Rules {
         let v = self.at(now_ms);
         self.values = Values { limit: v.limit.min(to.limit), large: v.large.min(to.large),
             stranger_wait_ms: v.stranger_wait_ms.max(to.stranger_wait_ms) };
+        self.set_ms = now_ms;
         self.next = (self.values != to).then(|| (to, now_ms.saturating_add(DAY_MS)));
     }
 }
@@ -80,12 +89,17 @@ impl Notice {
 /// Money that went to somebody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paid {
+    /// The payment, if this wallet has it in its own list.
+    pub id: Option<Id>,
     /// An address, or the number of a contract.
     pub to: String,
     pub amount: u64,
     pub at_ms: u64,
     /// Final. What is not counts for today, but makes nobody known.
     pub done: bool,
+    /// It waited so long before it was signed. What waited does not use up
+    /// the limit it waited for.
+    pub waited_ms: u64,
 }
 
 /// What the clipboard held, while this app was in front the whole time.
@@ -107,6 +121,8 @@ pub struct Facts {
     /// vault's own code. Those it owns are in `home` too; the others are
     /// not, for anybody can name a stranger's address as recovery key.
     pub vaults: Vec<Id>,
+    /// Vaults it owns that are not a day old.
+    pub fresh: Vec<Id>,
     pub paid: Vec<Paid>,
     /// Already usable without internet, with everything that backs it.
     pub offline: u64,
@@ -156,13 +172,13 @@ pub fn paid(st: &State, vaults: &[Id]) -> Vec<Paid> {
             _ => continue,
         };
         let (to, amount) = outlay(&p.action, p.input_total.saturating_sub(p.change).saturating_sub(p.fee), vaults);
-        out.extend(to.into_iter().map(|to| Paid { to, amount, at_ms, done }));
+        out.extend(to.into_iter().map(|to| Paid { id: Some(p.id), to, amount, at_ms, done, waited_ms: 0 }));
     }
     for t in &st.history {
         let amount = t.sent.saturating_sub(t.received).saturating_sub(t.fee);
         if amount == 0 || st.payments.iter().any(|p| p.id == t.id) { continue; }
         out.extend(t.with.iter().cloned().chain(t.contracts.iter().map(Id::to_string))
-            .map(|to| Paid { to, amount, at_ms: t.time_ms, done: true }));
+            .map(|to| Paid { id: None, to, amount, at_ms: t.time_ms, done: true, waited_ms: 0 }));
     }
     out
 }
@@ -177,6 +193,8 @@ fn today(f: &Facts) -> impl Iterator<Item = &Paid> {
 }
 /// A payment to a group counts once for each member: too much rather than
 /// too little.
+/// Used up of the pocket in the last 24 hours.
+pub fn spent_today(f: &Facts) -> u64 { sum(today(f).filter(|p| p.waited_ms < DAY_MS)) }
 fn sum<'a>(l: impl Iterator<Item = &'a Paid>) -> u64 { l.fold(0, |a, p| a.saturating_add(p.amount)) }
 
 /// Two addresses that look alike where people look: the same three letters
@@ -190,6 +208,25 @@ fn alike(a: &str, b: &str) -> bool {
         (n > 20).then(|| (body.chars().skip(2).take(3).collect(), body.chars().skip(n.saturating_sub(3)).collect()))
     };
     a != b && ends(&a).is_some_and(|x| ends(&b) == Some(x))
+}
+
+/// Money into a vault of one's own that is new: some swindlers have their
+/// victim make the vault, with the swindler's address for recovery, and
+/// then press `rescue`, which never waits.
+fn new_vault<'a>(action: &'a Action, f: &Facts) -> Option<Option<&'a str>> {
+    match action {
+        Action::ProgramStart { package, values, .. } if known_as_home(&f.home, &package.to_string()) =>
+            Some(values.get(1).map(|r| r.trim_start_matches('@'))),
+        Action::ProgramCall { contract, call, .. } if call == "deposit" && f.fresh.contains(contract) => Some(None),
+        _ => None,
+    }
+}
+/// The one receiver, for a list of what waits.
+pub fn receiver(action: &Action) -> Option<String> {
+    match action {
+        Action::ProgramStart { values, .. } => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
+        a => match outlay(a, 0, &[]).0.as_slice() { [one] => Some(one.clone()), _ => None },
+    }
 }
 
 /// Calls that race a thief. Nothing here ever delays or comments them.
@@ -213,11 +250,19 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
             "Money for paying without internet belongs to your pocket. With this it would be {} BHRAM, and your pocket is {}.",
             bh(f.offline.saturating_add(total)), bh(v.limit))));
     }
+    if let Some(recovery) = new_vault(action, f) {
+        let until = f.waiting_since_ms.unwrap_or(f.now_ms).saturating_add(v.stranger_wait_ms);
+        if total > v.large && until > f.now_ms && !recovery.is_some_and(|r| is_known(f, r)) {
+            out.push(Notice::wait("new_vault", until, format!(
+                "Everything in a vault can go to its recovery address at once. Be sure that wallet is yours and nobody told you to use it. \
+                 A first sum this large waits {} minutes, and you can stop it until then.", v.stranger_wait_ms.div_ceil(60_000))));
+        }
+    }
     let (to, amount) = outlay(action, total, &f.vaults);
     let to: Vec<String> = to.into_iter().filter(|a| !known_as_home(&f.home, a)).collect();
     let since = f.waiting_since_ms.unwrap_or(f.now_ms);
     if !to.is_empty() && amount > 0 {
-        let day = sum(today(f)).saturating_add(amount);
+        let day = spent_today(f).saturating_add(amount);
         if day > v.limit {
             let until = since.saturating_add(DAY_MS);
             if until > f.now_ms {
@@ -233,7 +278,7 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
         let who = if matches!(action, Action::ProgramStart { .. } | Action::ProgramCall { .. }) && !ask { "contract" } else { "address" };
         // All strangers of a day together, or ten small payments would do
         // what one large one may not.
-        let day = sum(today(f).filter(|p| !is_known(f, &p.to))).saturating_add(amount);
+        let day = sum(today(f).filter(|p| p.waited_ms == 0 && !is_known(f, &p.to))).saturating_add(amount);
         let until = since.saturating_add(v.stranger_wait_ms);
         if amount > 0 && day > v.large && until > f.now_ms {
             out.push(Notice::wait("stranger", until, format!(
@@ -311,11 +356,11 @@ mod tests {
     /// An address-like text with these letters where people look.
     fn addr(start: &str, end: &str) -> String { format!("bhr1qz{start}{}{end}", "m".repeat(40)) }
     fn send(to: &str, n: u64) -> Action { Action::Send { to: to.into(), amount: n * B, note: None } }
-    fn old(to: &str, n: u64, days: u64) -> Paid { Paid { to: to.into(), amount: n * B, at_ms: NOW - days * DAY_MS, done: true } }
+    fn old(to: &str, n: u64, days: u64) -> Paid { Paid { id: None, waited_ms: 0, to: to.into(), amount: n * B, at_ms: NOW - days * DAY_MS, done: true } }
     fn facts(paid: Vec<Paid>) -> Facts { Facts { now_ms: NOW, home: vec!["bhr1me".into(), Id([7; 32]).to_string()], vaults: vec![Id([7; 32]), Id([6; 32])], paid, ..Facts::default() } }
     fn codes(a: &Action, f: &Facts) -> Vec<&'static str> { check(a, a.amount(), f, &Rules::default()).iter().map(|n| n.code).collect() }
     fn vault(call: &str, values: &[&str]) -> Action {
-        Action::ProgramCall { contract: Id([7; 32]), call: call.into(), values: values.iter().map(|v| v.to_string()).collect(), budget: None, slip_bps: 0 }
+        Action::ProgramCall { contract: Id([7; 32]), call: call.into(), values: values.iter().map(|v| v.to_string()).collect(), budget: None, slip_bps: 0, with: vec![] }
     }
 
     #[test]
@@ -372,15 +417,40 @@ mod tests {
         assert!(codes(&Action::CancelRecovery {}, &f).is_empty() && codes(&Action::Cancel { payment: Id([1; 32]) }, &f).is_empty());
         // A vault of which this wallet only holds the recovery key: saying no
         // is free, putting money in is a payment to a stranger.
-        let theirs = |call: &str| Action::ProgramCall { contract: Id([6; 32]), call: call.into(), values: vec!["20.0 BHRAM".into()], budget: None, slip_bps: 0 };
+        let theirs = |call: &str| Action::ProgramCall { contract: Id([6; 32]), call: call.into(), values: vec!["20.0 BHRAM".into()], budget: None, slip_bps: 0, with: vec![] };
         assert!(codes(&theirs("refuse"), &f).is_empty() && codes(&theirs("fetch"), &f).is_empty());
         let n = check(&theirs("deposit"), 20 * B, &facts(vec![]), &Rules::default());
         assert_eq!((n[0].code, n[0].level), ("stranger", Level::Wait));
         // Another contract with the same words is not the vault.
-        let other = Action::ProgramCall { contract: Id([8; 32]), call: "rescue".into(), values: vec![], budget: None, slip_bps: 0 };
+        let other = Action::ProgramCall { contract: Id([8; 32]), call: "rescue".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         assert!(!check(&other, 20 * B, &f, &Rules::default()).is_empty());
         // The vault waits a day by itself; the person only learns who it is for.
         assert_eq!(codes(&vault("ask", &["900.0 BHRAM", "@bhr1y"]), &facts(vec![old("bhr1a", 50, 0)])), ["new_payee"]);
+    }
+
+    #[test]
+    fn a_new_vault_waits_like_a_stranger() {
+        let start = |r: &str| Action::ProgramStart { package: Id([5; 32]), assets: vec![], values: vec!["@bhr1me".into(), format!("@{r}"), "20.0 BHRAM".into()], budget: None, with: vec![] };
+        let mut f = facts(vec![old("bhr1cold", 1, 3)]);
+        f.home.push(Id([5; 32]).to_string());
+        let says = |a: &Action, n: u64, f: &Facts| check(a, n * B, f, &Rules::default()).iter().map(|n| n.code).collect::<Vec<_>>();
+        assert_eq!((says(&start("bhr1new"), 20, &f), says(&start("bhr1new"), 9, &f)), (vec!["new_vault"], vec![]));
+        assert!(says(&start("bhr1cold"), 20, &f).is_empty());
+        assert!(says(&vault("deposit", &[]), 900, &f).is_empty());
+        f.fresh = vec![Id([7; 32])];
+        assert_eq!(says(&vault("deposit", &[]), 900, &f), ["new_vault"]);
+        assert!(says(&vault("rescue", &[]), 900, &f).is_empty());
+    }
+
+    #[test]
+    fn what_waited_does_not_use_up_the_limit() {
+        let mut p = old("bhr1shop", 900, 0);
+        p.waited_ms = DAY_MS;
+        let f = facts(vec![old("bhr1shop", 1, 3), p.clone()]);
+        assert_eq!(spent_today(&f), 0);
+        assert!(!codes(&send("bhr1shop", 50), &f).contains(&"over_pocket"));
+        p.waited_ms = 30 * 60_000;
+        assert_eq!(codes(&send("bhr1shop", 1), &facts(vec![old("bhr1shop", 1, 3), p])), ["over_pocket"]);
     }
 
     #[test]

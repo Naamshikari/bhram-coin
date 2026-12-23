@@ -75,7 +75,9 @@ struct Draft { leads: Option<(u32, u64)>, /** Words of the wallet to take over. 
     /// Time of block `base`.
     base_ms: u64, at: u64,
     /// Into the island module.
-    deposit: u64 }
+    deposit: u64,
+    /// What the preview says leaves the wallet.
+    total: u64 }
 
 pub struct Wallet<S, C, P: Protocol, K> {
     storage: S, chain: C, protocol: P, clock: K,
@@ -86,6 +88,8 @@ pub struct Wallet<S, C, P: Protocol, K> {
     /// The same for island payments and this device's island keeper.
     desk: Option<Desk>,
     seat: Option<Seat>,
+    /// What an app saw in the clipboard.
+    clip: Option<crate::policy::Clip>,
 }
 
 #[path = "wallet_offline.rs"]
@@ -103,6 +107,9 @@ pub use joint_side::{JointSigner, JointView};
 mod vault_side;
 #[path = "wallet_restore.rs"]
 mod restore_side;
+#[path = "wallet_policy.rs"]
+mod policy_side;
+pub use policy_side::{Pocket, WaitView, Waiting};
 pub use restore_side::{PaidBefore, RestoreWait, Restored};
 #[path = "wallet_recovery.rs"]
 mod recovery_side;
@@ -178,6 +185,9 @@ pub struct Preview {
     /// Payments of the same amount before this wallet was restored. If there
     /// are any, ask "was it one of these?" first.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub paid_before: Vec<PaidBefore>,
+    /// What the rules of this wallet say, the most serious first. With
+    /// `wait` or `block` among them `confirm` refuses: see `wait_start`.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub notices: Vec<crate::policy::Notice>,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -236,7 +246,7 @@ impl<Keys> Session<Keys> {
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
-        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None }
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None, clip: None }
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn storage(&self) -> &S { &self.storage }
@@ -327,7 +337,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Forget the key, the words and all previews.
-    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.drafts.clear(); }
+    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.clip = None; self.drafts.clear(); }
 
     pub fn info(&self) -> Result<Info> {
         let s = self.open_session()?;
@@ -420,12 +430,19 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     };
                     let own = new.as_ref().and_then(|n| s.state.payments.iter()
                         .position(|p| p.draft == n.draft)).map(|i| s.state.payments.remove(i));
+                    // Looked at again below: the other window may have
+                    // stopped it.
+                    if let Some(p) = &own { s.state.wait_unpaid(p.id); }
                     s.state.merge(read_state(&state)?);
                     if let Some(p) = &mut s.pool { p.reload(&s.state.pool, s.state.restored.map(|r| r.at_ms)); }
                     s.disk = digest(&theirs);
                     if let (Some(n), Some(p)) = (&new, own) {
                         still_free(&s.state, &n.inputs, &n.notes, n.replaces)?;
                         if n.private { private_free(s.pool.as_ref(), &n.inputs)?; }
+                        // The other window may have used the pocket.
+                        if !p.draft.starts_with(SHARED) { self.policy_gate(&p.action, p.input_total.saturating_sub(p.change), 0)?; }
+                        let s = self.session_mut()?;
+                        s.state.wait_paid(&p.action, s.state.chain_ms, p.id);
                         s.state.payments.push(p);
                     }
                     continue;
@@ -972,14 +989,18 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), notices: Vec::new(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
             (preview.total, preview.receives) = if n < 0 { (units, 0) } else { (0, units) };
             preview.amount = preview.total.saturating_sub(fee);
         }
-        self.keep_draft(&preview.draft, Draft { action, order, private, notes, extra, claims, change, fee,
+        if matches!(action, Action::OfflineDeposit { .. } | Action::IslandLock { .. }) { self.look_offline().await?; }
+        // What comes out of a lock can go straight to somebody else.
+        let total = if matches!(action, Action::Release { .. }) { income } else { preview.total };
+        preview.notices = self.policy_says(&action, total, base_ms)?;
+        self.keep_draft(&preview.draft, Draft { total, action, order, private, notes, extra, claims, change, fee,
             income, turn, leads, lost: None, base, base_ms, at: now, deposit });
         Ok(preview)
     }
@@ -1019,6 +1040,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if s.state.payments.len() >= MAX_LOCAL_PAYMENTS {
             return Err(WalletError::NotAllowed("the payment list is full".into()));
         }
+        // Again, not only in the preview: another payment may have used the
+        // pocket since, or somebody pressed stop.
+        self.policy_gate(&d.action, d.total, d.base_ms)?;
         let note_ids: Vec<Id> = d.notes.iter().chain(d.extra.iter()).map(|n| n.id).collect();
         let inputs: Vec<Id> = note_ids.iter().copied().chain(d.claims).collect();
         let replaces = if let Action::Cancel { payment } = d.action { Some(payment) } else { None };
@@ -1071,13 +1095,14 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let alone = p.joint.is_none();
         let st = &mut self.session_mut()?.state;
         if let Action::Recover { from } = &p.action { st.takes.entry(from.clone()).or_insert(None); }
+        st.wait_paid(&p.action, st.chain_ms.max(d.base_ms), p.id);
         st.payments.push(p);
         if let Some(a) = watch.filter(|_| st.watched.len() < MAX_WATCHED) { st.watched.insert(a); }
         if let Err(e) = self.save_new(Some(New { draft: draft.into(), inputs, notes: public_ids, private: d.private, replaces })).await {
             // Not on disk, so it must not exist here either.
             // (By preview, not by id: another window can have made the very
             // same transaction, and that one stays.)
-            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); }
+            if let Some(s) = self.session.as_mut() { s.state.payments.retain(|p| p.draft != draft); s.state.wait_unpaid(signed.id); }
             return Err(e);
         }
         if alone { self.send(signed.id).await?; }
@@ -1198,6 +1223,9 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     pub async fn shared_start(&self, note: Id, to: &str) -> Result<String> {
         let n = self.shared_note(note)?;
         self.after_restore(&Action::Send { to: to.into(), amount: n.value, note: None })?;
+        // Members who approve it later decide for themselves; that is what
+        // several owners are for.
+        self.policy_gate(&Action::Release { note, how: Unlock::Key, to: Some(to.into()) }, n.value, 0)?;
         let s = self.open_session()?;
         self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(SIGNING_MS))
     }

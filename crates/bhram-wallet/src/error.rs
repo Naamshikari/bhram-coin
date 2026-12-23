@@ -54,6 +54,11 @@ pub enum WalletError {
     /// Restored from the words; see `restore_wait`.
     #[error("{0}")]
     RestoredWait(String),
+    /// See `wait_start`. Nothing was signed.
+    #[error("{text}")]
+    Waits { text: String, until_ms: u64 },
+    #[error("{0}")]
+    AgainstRules(String),
     #[error("Not possible: {0}")]
     NotAllowed(String),
     #[error("Internal check failed: {0}")]
@@ -88,6 +93,8 @@ impl WalletError {
             Self::BadNode(_) => "BAD_NODE",
             Self::Node { .. } => "NODE",
             Self::RestoredWait(_) => "RESTORED_WAIT",
+            Self::Waits { .. } => "WAITS",
+            Self::AgainstRules(_) => "AGAINST_RULES",
             Self::NotAllowed(_) => "NOT_ALLOWED",
             Self::Internal(_) => "INTERNAL",
         }

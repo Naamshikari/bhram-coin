@@ -286,10 +286,15 @@ impl Storage for Mem {
 }
 
 type W = Wallet<Mem, HttpChain<Dev>, Bhram, Dev>;
+/// For tests about something else: nothing waits.
+fn open_pocket(w: &mut W) {
+    block_on(w.set_pocket(bhram_wallet::policy::Values { limit: u64::MAX, large: u64::MAX, stranger_wait_ms: 0 })).unwrap();
+}
 fn wallet(d: &Dev) -> (W, String) {
     let g = d.genesis_hash();
     let mut w = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     let a = block_on(w.create(PW)).unwrap().address;
+    open_pocket(&mut w);
     (w, a)
 }
 fn act(w: &mut W, d: &Dev, a: Action) -> Id {
@@ -485,6 +490,7 @@ fn bonding_a_validator_and_following_the_new_set() {
     d.epochs(8);
     d.0.borrow_mut().prune = true;
     block_on(late.restore(PW, s)).unwrap();
+    open_pocket(&mut late);
     block_on(late.sync()).unwrap();
     block_on(a.sync()).unwrap();
     assert_eq!(late.balance().unwrap(), a.balance().unwrap());
@@ -664,6 +670,7 @@ fn a_recovery_is_seen_stopped_and_at_last_taken_over() {
     let g = d.genesis_hash();
     let mut again = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     block_on(again.restore(PW, words(&new))).unwrap();
+    open_pocket(&mut again);
     sync(&mut again);
     assert_eq!((again.recoveries().unwrap(), again.balance().unwrap()), (new.recoveries().unwrap(), new.balance().unwrap()));
     d.0.borrow().ledger.audit().unwrap();
@@ -720,6 +727,7 @@ fn private_money_in_across_and_out() {
     let g = d.genesis_hash();
     let mut again = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     block_on(again.restore(PW, s)).unwrap();
+    open_pocket(&mut again);
     block_on(again.sync()).unwrap();
     assert_eq!(again.balance().unwrap(), a.balance().unwrap());
     // Closing and opening keeps the place in the pool.
@@ -1238,6 +1246,7 @@ fn a_shop_makes_its_own_points() {
     let g = d.genesis_hash();
     let mut again = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     block_on(again.restore(PW, words(&ana))).unwrap();
+    open_pocket(&mut again);
     sync(&mut again);
     assert_eq!((has(&again), again.contracts().unwrap()), (700, vec![c]));
 
@@ -1379,6 +1388,7 @@ fn stolen(d: &Dev, w: &W) -> W {
     let g = d.genesis_hash();
     let mut t = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     block_on(t.restore(PW, words(w))).unwrap();
+    open_pocket(&mut t);
     sync(&mut t);
     t
 }
@@ -1635,6 +1645,7 @@ fn a_joint_transaction_is_bound_and_ends() {
     let g = far.genesis_hash();
     let mut twin = Wallet::new(Mem::default(), HttpChain::new(far.clone(), g), Bhram::new(g), far.clone());
     block_on(twin.restore(PW, words(&cold))).unwrap();
+    open_pocket(&mut twin);
     assert!(matches!(block_on(twin.joint_view(&t)), Err(WalletError::WrongNetwork(_))));
 
     // A first signer who wants the other's money, asks for more than one
@@ -1713,6 +1724,7 @@ fn a_restored_wallet_waits_before_it_pays_again() {
     let g = d.genesis_hash();
     let mut new = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
     let w = block_on(new.restore(PW, words(&old))).unwrap().restore_wait.unwrap();
+    open_pocket(&mut new);
     assert_eq!((w.until_ms, w.left_ms), (None, None));
     assert_eq!(sync(&mut new).private_error, None);
     let w = new.info().unwrap().restore_wait.unwrap();

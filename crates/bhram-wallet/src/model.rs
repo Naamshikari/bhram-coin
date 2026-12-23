@@ -513,6 +513,11 @@ pub struct State {
     #[serde(default)] pub theirs: BTreeMap<String, (u64, Vec<Id>)>,
     /// Set if this wallet came back from its words or a backup.
     #[serde(default)] pub restored: Option<crate::wallet::Restored>,
+    /// Pocket and waits; see `wallet_policy.rs`.
+    #[serde(default)] pub rules: crate::policy::Rules,
+    #[serde(default)] pub waits: Vec<crate::wallet::Waiting>,
+    /// What can pay without internet, as last seen.
+    #[serde(default, with = "crate::amount::micro")] pub offline_total: u64,
     /// Vaults whose recovery wallet has no coins for fees, says the node.
     #[serde(default)] pub poor: BTreeSet<Id>,
     /// Contracts whose terms name this wallet, says the node.
@@ -548,6 +553,7 @@ impl State {
     /// No payment is ever lost and none goes back to an earlier state.
     pub fn merge(&mut self, other: Self) {
         self.backed_up |= other.backed_up;
+        let height = self.synced_height;
         self.watched.extend(other.watched);
         for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
         // Only the wait of this very device counts; the longer one.
@@ -570,6 +576,7 @@ impl State {
             self.poor = other.poor;
             self.no_vaults = other.no_vaults;
         }
+        self.merge_policy(other.rules, other.waits, (other.synced_height > height).then_some(other.offline_total));
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
     }

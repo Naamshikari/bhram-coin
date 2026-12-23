@@ -647,3 +647,111 @@ proptest! {
         }
     }
 }
+
+const B: u64 = 1_000_000;
+const MINUTE: u64 = 60_000;
+/// Time passes and the chain goes on.
+fn pass(w: &Rc<World>, a: &mut W, ms: u64) {
+    w.now.set(w.now.get() + ms);
+    w.ledger.borrow_mut().mine();
+    block_on(a.sync()).unwrap();
+}
+fn waits(r: Result<Payment>) -> u64 {
+    match r { Err(WalletError::Waits { until_ms, .. }) => until_ms, r => panic!("{r:?}") }
+}
+fn codes(p: &Preview) -> Vec<&str> { p.notices.iter().map(|n| n.code).collect() }
+
+#[test]
+fn confirm_refuses_a_large_first_payment_until_it_has_waited() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[40 * B, 40 * B]);
+    let big = || send("astranger", 20 * B);
+    let p = block_on(a.prepare(big())).unwrap();
+    assert_eq!(codes(&p), ["stranger"]);
+    waits(block_on(a.confirm(&p.draft)));
+    assert!(w.ledger.borrow().seen.is_empty() && a.payments().unwrap().is_empty(), "nothing was signed or sent");
+
+    let p = block_on(a.prepare(big())).unwrap();
+    let x = block_on(a.wait_start(&p.draft)).unwrap();
+    let p = block_on(a.prepare(big())).unwrap();
+    assert_eq!(block_on(a.wait_start(&p.draft)).unwrap().id, x.id, "one wait for one payment");
+    assert_eq!((x.to.as_str(), x.over, x.until_ms - x.since_ms), ("astranger", false, 30 * MINUTE));
+    // The device's clock set forward does not help: the chain's counts.
+    let now = w.now.get();
+    w.now.set(now + 60 * MINUTE);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    w.now.set(now);
+    pass(&w, &mut a, 29 * MINUTE);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+
+    // The wait is in the file, not only in this program.
+    let mut a = device(&w, &files);
+    block_on(a.unlock(PW)).unwrap();
+    pass(&w, &mut a, MINUTE);
+    assert!(a.waits().unwrap()[0].over);
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    block_on(a.confirm(&p.draft)).unwrap();
+    assert!(a.waits().unwrap().is_empty());
+    // It was good for one payment only.
+    let p = block_on(a.prepare(big())).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    w.ledger.borrow_mut().mine();
+    assert_eq!(w.ledger.borrow().has("astranger"), 20 * B);
+}
+
+#[test]
+fn a_stopped_payment_stays_stopped() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[40 * B]);
+    let mut b = device(&w, &files);
+    let p = block_on(a.prepare(send("astranger", 20 * B))).unwrap();
+    let x = block_on(a.wait_start(&p.draft)).unwrap();
+    block_on(b.unlock(PW)).unwrap();
+    pass(&w, &mut a, 31 * MINUTE);
+    // Ready to go in one window; the other one says stop.
+    let p = block_on(a.wait_send(x.id)).unwrap();
+    assert!(p.notices.iter().all(|n| n.level < bhram_wallet::policy::Level::Wait));
+    block_on(b.wait_stop(x.id)).unwrap();
+    waits(block_on(a.confirm(&p.draft)));
+    assert!(a.payments().unwrap().is_empty() && a.waits().unwrap().is_empty() && w.ledger.borrow().seen.is_empty());
+    assert_eq!(block_on(a.wait_send(x.id)).unwrap_err(), WalletError::UnknownPayment);
+}
+
+#[test]
+fn two_drafts_or_two_windows_do_not_get_two_pockets() {
+    let w = World::new();
+    let (mut a, files, _) = fresh(&w, &[9 * B; 12]);
+    let small = |i: usize| send(&format!("ashop{i}"), 5 * B);
+    let p = block_on(a.prepare(small(0))).unwrap();
+    let q = block_on(a.prepare(small(1))).unwrap();
+    let r = block_on(a.prepare(small(2))).unwrap();
+    for p in [&p, &q, &r] { assert_eq!(codes(p), ["new_payee"]); }
+    block_on(a.confirm(&p.draft)).unwrap();
+    let mut b = device(&w, &files);
+    block_on(b.unlock(PW)).unwrap();
+    let s = block_on(b.prepare(small(3))).unwrap();
+    block_on(a.confirm(&q.draft)).unwrap();
+    // Ten to strangers today; the third draft was made before that.
+    waits(block_on(a.confirm(&r.draft)));
+    waits(block_on(b.confirm(&s.draft)));
+    assert_eq!(a.pocket().unwrap().left, 40 * B);
+}
+
+#[test]
+fn the_pocket_is_looser_only_after_a_day() {
+    let w = World::new();
+    let (mut a, _, _) = fresh(&w, &[400 * B]);
+    use bhram_wallet::policy::Values;
+    let v = a.pocket().unwrap().rules;
+    assert_eq!((v, a.pocket().unwrap().spare), (Values::default(), Some(350 * B)));
+    block_on(a.set_pocket(Values { limit: 200 * B, large: 200 * B, stranger_wait_ms: 0 })).unwrap();
+    let p = block_on(a.prepare(send("ashop", 100 * B))).unwrap();
+    assert_eq!(waits(block_on(a.confirm(&p.draft))), w.now.get() + 24 * 60 * MINUTE);
+    pass(&w, &mut a, 24 * 60 * MINUTE);
+    let p = block_on(a.prepare(send("ashop", 100 * B))).unwrap();
+    block_on(a.confirm(&p.draft)).unwrap();
+    let k = block_on(a.set_pocket(Values { limit: 20 * B, ..v })).unwrap();
+    assert_eq!((k.rules.limit, k.left, k.next), (20 * B, 0, None));
+}
