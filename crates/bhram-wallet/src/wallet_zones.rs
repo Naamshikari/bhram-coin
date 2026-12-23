@@ -9,7 +9,7 @@ use super::*;
 use crate::joint;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Address, Amount, Decode, Encode, Hash32, ModuleProof, Note, NoteId, OwnerCommit, Payload, Tx};
-use bhram_zones::{draft, network_of, Ask, Exit, Go, Open, Step, StepData, Tree, ASK, ENTER, ITEM_FEE, MIN_ENTRY, OPEN, STEP};
+use bhram_zones::{draft, Ask, Exit, Go, Open, Step, StepData, Tree, ASK, ENTER, ITEM_FEE, MIN_ENTRY, OPEN, STEP};
 
 /// Longer than a plain payment: seven people have to sign.
 const OPEN_BLOCKS: u64 = 2_400;
@@ -217,7 +217,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             let notes = tree.notes().into_iter().filter(|n| n.owner == me && n.lock.is_none()).map(|n| (Id(n.id.0), n.value.micro())).collect();
             let st = &mut self.session_mut()?.state;
             for (id, s) in done {
-                for p in st.payments.iter_mut().filter(|p| p.id == id && p.status == Status::Pending) { p.status = s; p.node_said = None; }
+                for p in st.payments.iter_mut().filter(|p| p.id == id && p.status == Status::Pending) { p.status = s.clone(); p.node_said = None; }
             }
             st.zones.insert(zone, ZoneHeld { height: height.unwrap_or(0), notes });
         }
@@ -315,7 +315,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
 impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     /// This wallet's validator, as others name it when they open a zone.
-    pub fn zone_witness(&self) -> Result<String> { Ok(Address(self.open_session()?.keys.validator.commit()).to_string()) }
+    pub fn zone_witness(&self) -> Result<String> { Ok(Address(self.open_session()?.keys.voting().commit()).to_string()) }
 
     /// Look at an opening before signing it.
     pub fn zone_opening(&self, text: &str) -> Result<ZoneOpening> { self.opening(&joint::from_text(text)?) }
@@ -326,7 +326,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let Payload::Module { kind: OPEN, body } = &tx.payload else { return no("this opens no zone") };
         let o = Open::from_bytes(body).map_err(core)?;
         let s = self.open_session()?;
-        let (mine, me, signed) = (s.keys.validator.commit(), owner(s.vault.address())?, tx.signer_commits());
+        let (mine, me, signed) = (s.keys.voting().commit(), owner(s.vault.address())?, tx.signer_commits());
         if tx.valid_until == 0 { return no("this opening never ends; do not sign it"); }
         if o.owner != me && (signed.contains(&me) || tx.inputs.iter().any(|i| s.state.notes.contains_key(&Id(i.note.0)))) {
             return no("it would take money out of this wallet");
@@ -345,7 +345,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let mut tx = joint::from_text(text)?;
         let v = self.opening(&tx)?;
         if v.witnesses.iter().any(|w| w.2 && !w.1) {
-            tx.sign(&self.open_session()?.keys.validator).map_err(core)?;
+            tx.sign(self.open_session()?.keys.voting()).map_err(core)?;
         } else if !v.complete {
             return no("this wallet's validator is not asked, or has signed already");
         }
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn a_zone_payment_is_for_its_zone_alone() {
         use bhram_core::{GenesisHash, Hash32};
-        let n = |g, z| super::network_of(&GenesisHash([g; 32]), &Hash32([z; 32]));
+        let n = |g, z| bhram_zones::network_of(&GenesisHash([g; 32]), &Hash32([z; 32]));
         assert_ne!(n(1, 1), n(1, 2));
         assert_ne!(n(1, 1), n(2, 1));
         assert_ne!(n(1, 1), GenesisHash([1; 32]));

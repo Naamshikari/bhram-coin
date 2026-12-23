@@ -33,6 +33,9 @@ struct Net {
     refuse: bool,
     /// Wallets that may be flagged, for the list.
     watch_flags: Vec<OwnerCommit>,
+    zones: bhram_zones::Desk,
+    /// The witnesses of all zones sleep.
+    lazy: bool,
 }
 
 /// Making a leader chain is a million hashes, so each is made once.
@@ -44,7 +47,7 @@ fn leads(k: &KeyPair, number: u32, first: u64) -> std::sync::Arc<ChainSecret> {
 
 fn modules() -> Vec<std::sync::Arc<dyn bhram_ledger::Module>> {
     vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default()),
-        std::sync::Arc::new(bhram_programs::Programs), std::sync::Arc::new(bhram_island::module::Islands::new(bhram_island::Params::V1))]
+        std::sync::Arc::new(bhram_zones::MainSide), std::sync::Arc::new(bhram_programs::Programs), std::sync::Arc::new(bhram_island::module::Islands::new(bhram_island::Params::V1))]
 }
 
 #[derive(Clone)]
@@ -58,13 +61,15 @@ impl Dev {
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
-            pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![] })))
+            pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![], zones: bhram_zones::Desk::new(), lazy: false })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
     fn mine(&self) { self.mine_after(2_000); }
     fn mine_after(&self, ms: u64) {
         let mut n = self.0.borrow_mut();
+        let n = &mut *n;
         n.now += ms;
+        n.witnesses();
         let pool = std::mem::take(&mut n.pool);
         let (last, sigs) = n.blocks.last().map(|b| b.1.split()).unzip();
         let proposer = n.sets.last().unwrap().proposer(&n.ledger.genesis_hash(), n.ledger.height() + 1, 0).id;
@@ -82,6 +87,7 @@ impl Dev {
         let r = n.ledger.apply_block(&b, Parent::Signed(sigs.as_ref())).unwrap();
         let next = (*n.ledger.validators_at(h + 1).unwrap()).clone();
         n.receipts.push(r);
+        assert!(n.zones.block(&b).is_empty());
         n.sets.push(next);
         n.blocks.push((b, c));
     }
@@ -99,6 +105,64 @@ fn hx(b: &impl Encode) -> String { hex(&b.to_bytes()) }
 fn hex(b: &[u8]) -> String { bhram_core::hash::to_hex(b) }
 
 impl Net {
+    /// What the nodes of the validators do for their zones.
+    fn witnesses(&mut self) {
+        if self.lazy { return; }
+        for k in &self.keys {
+            let by = bhram_zones::Order { author: k.commit(), payee: k.commit(), help: false };
+            for m in bhram_zones::look(&self.ledger, self.now, |v| self.zones.due(v, &by)).unwrap() {
+                let mut tx = m.tx;
+                tx.sign(k).unwrap();
+                self.ledger.check_tx(&tx).unwrap();
+                self.pool.push(tx);
+            }
+        }
+    }
+    fn zone_post(&mut self, zone: &str, what: &str, v: &Value) -> Result<Value, String> {
+        let id = Hash32(bhram_core::hash::from_hex(zone, 32).unwrap().try_into().unwrap());
+        let look = |l: &Ledger, now| bhram_zones::look(l, now, |v| bhram_zones::MainSide::status(v, &id)).unwrap();
+        match what {
+            "keep" => {
+                look(&self.ledger, self.now).map_err(|e| e.to_string())?;
+                if self.zones.book(&id).is_none() {
+                    let mut b = bhram_zones::Book::new(id);
+                    for (x, _) in &self.blocks { b.follow(x).unwrap(); }
+                    bhram_zones::look(&self.ledger, self.now, |v| self.zones.keep(v, b)).unwrap().unwrap();
+                }
+                Ok(self.zone_rows().into_iter().find(|z| z["id"] == zone).unwrap())
+            }
+            "open" => {
+                let me = v["address"].as_str().unwrap().parse::<Address>().unwrap().commit();
+                let b = self.zones.book(&id).ok_or("not kept")?;
+                let ids = v["ids"].as_array().unwrap().iter().map(|i| NoteId(bhram_core::hash::from_hex(i.as_str().unwrap(), 32).unwrap().try_into().unwrap()));
+                let keys = b.notes_of(&me).into_iter().map(|n| n.id).chain(ids).collect();
+                Ok(json!({ "zone": zone, "root": b.tree().root().to_string(), "tree": hx(&b.tree().opened(&keys)) }))
+            }
+            "pay" => {
+                let tx = Tx::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+                let o = bhram_zones::Offer::of(self.zones.book(&id).ok_or("not kept")?, tx);
+                // As over the network, through the form it travels in.
+                let o = bhram_zones::offer(&Tx::from_bytes(&o.wrap(&self.ledger.genesis_hash()).to_bytes()).unwrap()).unwrap().unwrap();
+                bhram_zones::look(&self.ledger, self.now, |v| self.zones.take(v, o)).unwrap().map_err(|e| e.to_string())?;
+                Ok(json!({ "state": "waiting", "height": null, "time_ms": 0 }))
+            }
+            "step" => {
+                let who = |k: &str| v[k].as_str().unwrap().parse::<Address>().unwrap().commit();
+                let by = bhram_zones::Order { author: who("author"), payee: who("payee"), help: true };
+                let m = bhram_zones::look(&self.ledger, self.now, |v| self.zones.make(v, &by, &id)).unwrap().map_err(|e| e.to_string())?;
+                Ok(json!({ "raw": hx(&m.ok_or("nothing waits")?.tx) }))
+            }
+            _ => panic!("{what}"),
+        }
+    }
+    fn zone_rows(&self) -> Vec<Value> {
+        let store = self.ledger.module_store(bhram_ledger::ModuleId::Zones).unwrap();
+        bhram_zones::MainSide::zones(store).unwrap().iter().map(|(id, _)| {
+            let s = bhram_zones::look(&self.ledger, self.now, |v| bhram_zones::MainSide::status(v, id)).unwrap().unwrap();
+            json!({ "id": id.to_string(), "reserve": s.reserve.to_string(), "waiting": s.waiting, "witnesses": s.witnesses,
+                "open_to_all": s.open_to_all, "kept": self.zones.book(id).is_some() })
+        }).collect()
+    }
     fn answer(&self, path: &str) -> Option<Value> {
         let l = &self.ledger;
         let (p, q) = path.split_once('?').unwrap_or((path, ""));
@@ -195,6 +259,16 @@ impl Net {
                 all.truncate(limit.min(2));
                 json!({ "contracts": all.iter().map(|i| i.to_string()).collect::<Vec<_>>(), "next": more.then(|| all.last().unwrap().to_string()) })
             }
+            ["zones"] => json!({ "zones": self.zone_rows() }),
+            ["zones", "tx", id] => {
+                let at = self.blocks.iter().find(|(b, _)| b.txs.iter().any(|t| {
+                    let ModuleProof::Raw(d) = &t.proof else { return false };
+                    bhram_zones::StepData::from_bytes(d).is_ok_and(|d| d.txs.iter().chain(d.taken.iter().filter_map(|t| match t {
+                        bhram_zones::Taken::Done(tx) => Some(tx), _ => None })).any(|t| t.hash().to_string() == *id))
+                }));
+                let h = at.map(|(b, _)| (b.header.height, b.header.time_ms));
+                json!({ "state": if h.is_some() { "final" } else { "unknown" }, "height": h.map(|h| h.0), "time_ms": h.map_or(0, |h| h.1) })
+            }
             ["offline", "address", a] => {
                 let me = a.parse::<Address>().ok()?.commit();
                 let lots: Vec<String> = (1..200u64).map(|n| bhram_offline::module::lot_id(&me, n))
@@ -249,7 +323,13 @@ impl Node for Dev {
     async fn post(&self, path: &str, body: &str) -> Result<Reply, Unreachable> {
         let mut n = self.0.borrow_mut();
         if n.down || n.refuse { return Err(Unreachable); }
-        let v: Value = serde_json::from_str(body).unwrap();
+        let v: Value = serde_json::from_str(if body.is_empty() { "{}" } else { body }).unwrap();
+        if let ["zones", id, what] = path.split('/').skip(2).collect::<Vec<_>>().as_slice() {
+            let (status, v) = match n.zone_post(id, what, &v) { Ok(v) => (200, v),
+                Err(e) => (400, json!({ "error": { "code": "REFUSED", "message": e } })) };
+            let v = match &n.tamper { Some(t) => t(path, v), None => v };
+            return Ok(Reply { status, body: serde_json::to_vec(&v).unwrap() });
+        }
         let tx = Tx::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
         if path == "/v1/programs/preview" {
             let who: Vec<OwnerCommit> = v["signers"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().parse::<Address>().unwrap().commit()).collect();
@@ -1679,4 +1759,134 @@ fn a_joint_transaction_is_bound_and_ends() {
     assert_eq!((me.payment(x.id).unwrap().status, me.balance().unwrap().pending), (Status::Refused { by: None }, 0));
     assert_eq!(me.balance().unwrap().available, truth(&d, &a));
     assert_eq!(seen(&mut cold, v).stage, Stage::Quiet);
+}
+
+/// Seven wallets with a bond each, whose nodes serve zones.
+fn validators(d: &Dev) -> Vec<W> {
+    let mut all: Vec<W> = (0..7).map(|_| wallet(d).0).collect();
+    for _ in 0..10 {
+        for w in &mut all {
+            let p = block_on(w.prepare(Action::Faucet { amount: 100 * B })).unwrap();
+            block_on(w.confirm(&p.draft)).unwrap();
+        }
+        d.mine();
+        for w in &mut all { block_on(w.sync()).unwrap(); }
+    }
+    // The bond is 1,000; the fee has to come from somewhere.
+    let (mut rich, _) = wallet(d);
+    act(&mut rich, d, Action::Faucet { amount: 100 * B });
+    for w in &mut all {
+        let a = w.info().unwrap().address;
+        act(&mut rich, d, send(&a, B));
+        block_on(w.sync()).unwrap();
+        act(w, d, Action::Bond { amount: 1_000 * B });
+        let seed = block_on(w.reveal_validator_seed(PW)).unwrap();
+        let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
+        d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap());
+    }
+    all
+}
+
+#[test]
+fn zones_from_the_wallet() {
+    let d = Dev::new(4);
+    let mut ws = validators(&d);
+    let ((mut a, aa), (mut b, bb)) = (wallet(&d), wallet(&d));
+    act(&mut a, &d, Action::Faucet { amount: 100 * B });
+    let fee = 1_000;
+
+    // Open it: the text goes round, the last signature sends it.
+    let names: Vec<String> = ws.iter().map(|w| w.zone_witness().unwrap()).collect();
+    let few = Action::ZoneOpen { witnesses: names[..6].to_vec(), amount: 10 * B };
+    assert!(block_on(a.prepare(few)).is_err());
+    let open = Action::ZoneOpen { witnesses: names, amount: 10 * B };
+    assert!(!open.tells().is_empty());
+    let p = block_on(a.prepare(open)).unwrap();
+    assert_eq!((p.amount, p.fee), (10 * B, fee));
+    let id = block_on(a.confirm(&p.draft)).unwrap().id;
+    d.mine();
+    assert!(d.0.borrow().zone_rows().is_empty(), "nothing before all have signed");
+    let mut text = a.zone_open_text(id).unwrap();
+    assert!(block_on(a.zone_open_sign(&text)).is_err());
+    for (i, w) in ws.iter_mut().enumerate() {
+        let v = w.zone_opening(&text).unwrap();
+        assert_eq!((v.reserve, v.witnesses.iter().filter(|x| x.1).count(), v.complete), (10 * B, i, false));
+        let (next, sent) = block_on(w.zone_open_sign(&text)).unwrap();
+        assert_eq!(sent, i == 6);
+        text = next;
+    }
+    d.mine();
+    sync(&mut a);
+    assert!(matches!(a.payment(id).unwrap().status, Status::Final { .. }));
+
+    // Its coins show once this wallet uses it, and after the first step.
+    block_on(a.zone_use(id)).unwrap();
+    for w in &mut ws { let _ = w; }
+    d.mine();
+    assert_eq!(sync(&mut a).zone_error, None);
+    let mine = |w: &W| block_on(w.zones()).unwrap()[0].mine;
+    assert_eq!(mine(&a), 10 * B - fee);
+
+    // In for somebody else, inside, and out.
+    act(&mut a, &d, Action::ZoneIn { zone: id, amount: 5 * B, to: Some(bb.clone()) });
+    d.mine();
+    block_on(b.zone_use(id)).unwrap();
+    assert_eq!(sync(&mut b).zone_error, None);
+    assert_eq!(mine(&b), 5 * B - fee);
+    let run = |w: &mut W, x: Action| {
+        let p = block_on(w.prepare(x.clone())).unwrap();
+        let y = block_on(w.confirm(&p.draft)).unwrap();
+        // Again the same, never a second one.
+        assert_eq!(block_on(w.confirm(&p.draft)).unwrap().id, y.id);
+        assert_eq!((y.node_said, y.status), (None, Status::Pending));
+        y.id
+    };
+    let pay = run(&mut b, Action::ZonePay { zone: id, to: aa.clone(), amount: 2 * B });
+    assert_eq!(mine(&b), 0, "set aside while it is under way");
+    assert_eq!(b.balance().unwrap().pending, 0, "coins of a zone are not on the main network");
+    d.mine();
+    sync(&mut b);
+    assert!(matches!(b.payment(pay).unwrap().status, Status::Final { .. }));
+    assert_eq!(mine(&b), 3 * B - 2 * fee);
+    let out = run(&mut b, Action::ZoneOut { zone: id, amount: B, to: None, into: None });
+    d.mine();
+    sync(&mut b);
+    sync(&mut b);
+    assert!(matches!(b.payment(out).unwrap().status, Status::Final { .. }));
+    assert_eq!(b.balance().unwrap().available, B);
+
+    // The witnesses sleep: past them, wait, finish it alone.
+    d.0.borrow_mut().lazy = true;
+    let last = run(&mut b, Action::ZoneOut { zone: id, amount: B, to: None, into: None });
+    let row = |w: &W| block_on(w.zones()).unwrap()[0].clone();
+    d.mine();
+    sync(&mut b);
+    assert_eq!(b.payment(last).unwrap().status, Status::Pending);
+    act(&mut b, &d, Action::ZoneAsk { payment: last });
+    assert_eq!((row(&b).waiting, row(&b).late), (1, false));
+    assert!(block_on(b.zone_finish(id)).is_err(), "not yet");
+    d.epochs(2);
+    assert!(row(&b).late);
+    // A node that wants another signature than for this step gets none.
+    d.tamper(|path, mut v| {
+        if path.ends_with("/step") {
+            let mut tx = Tx::from_bytes(&bhram_core::hash::from_hex(v["raw"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+            tx.outputs.push(TxOut { value: Amount::from_micro(1).unwrap(), owner: OwnerCommit([9; 32]), lock: None });
+            v["raw"] = json!(hx(&tx));
+        }
+        v
+    });
+    assert!(matches!(block_on(b.zone_finish(id)), Err(WalletError::BadNode(_))));
+    d.honest();
+    block_on(b.zone_finish(id)).unwrap();
+    d.mine();
+    sync(&mut b);
+    assert!(matches!(b.payment(last).unwrap().status, Status::Final { .. }));
+
+    // A node that invents coins is caught.
+    d.tamper(|path, mut v| {
+        if path.ends_with("/open") { v["tree"] = json!("00"); }
+        v
+    });
+    assert!(sync(&mut a).zone_error.is_some());
 }

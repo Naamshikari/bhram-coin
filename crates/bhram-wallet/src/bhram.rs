@@ -55,6 +55,10 @@ fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
 /// The open wallet's signing keys.
 pub struct Keys { wallet: KeyPair, validator: KeyPair, pool: SpendingKey }
+impl Keys {
+    /// The key this wallet's validator votes with.
+    pub(crate) fn voting(&self) -> &KeyPair { &self.validator }
+}
 
 pub fn keys(secret: &Secret, role: KeyRole) -> Result<KeyPair> {
     let bad = |_| WalletError::Internal("keys");
