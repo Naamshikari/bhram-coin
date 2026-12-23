@@ -23,7 +23,7 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 fn random() -> Res<[u8; 32]> {
     let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(text)?;
+    bhram_random::fill(&mut b).map_err(text)?;
     Ok(b)
 }
 fn amount(micro: u64) -> Res<Amount> {

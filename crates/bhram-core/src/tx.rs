@@ -651,8 +651,8 @@ pub struct Tx {
     pub inputs: Vec<TxIn>,
     pub outputs: Vec<TxOut>,
     pub fee: Amount,
-    /// Last block height that may include it; 0 means no limit. After
-    /// that height a pending payment is certainly refused.
+    /// Last block height that may include it; see [`Tx::check_expiry`].
+    /// After that height a pending payment is certainly refused.
     pub valid_until: u64,
     /// Strictly ascending by commitment, one entry per key.
     pub signers: Vec<Signer>,
@@ -743,6 +743,33 @@ impl Tx {
     }
     pub fn kind(&self) -> TxKind {
         self.payload.kind()
+    }
+    /// Everything somebody signed must end: `valid_until` is set and at
+    /// most [`MAX_TX_LIFE_BLOCKS`] above `height`, the block it would be in
+    /// (or the newest one known, for a wallet). Only a proof of a fault, of
+    /// a break or of a disagreement has none, because nobody signs it and
+    /// it stays true.
+    pub fn check_expiry(&self, height: u64) -> Result<()> {
+        let proof_only = match &self.payload {
+            Payload::Evidence(_) | Payload::CanaryClaim(_) => true,
+            Payload::Module { .. } => {
+                self.signers.is_empty()
+                    && self.inputs.is_empty()
+                    && self.outputs.is_empty()
+                    && self.fee.is_zero()
+            }
+            _ => false,
+        };
+        if self.valid_until == 0 && proof_only {
+            return Ok(());
+        }
+        if self.valid_until == 0 {
+            return Err(CoreError::Rule("a signed transaction must name its last block"));
+        }
+        if self.valid_until > height.saturating_add(MAX_TX_LIFE_BLOCKS) {
+            return Err(CoreError::Rule("the last block is too far ahead"));
+        }
+        Ok(())
     }
     fn encode_unsigned(&self, out: &mut Vec<u8>) {
         PROTOCOL_VERSION.encode(out);

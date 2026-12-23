@@ -27,6 +27,8 @@ pub struct SharedView {
     pub fee: u64,
     pub note: Id,
     pub needed: usize,
+    /// No block after this one may contain it.
+    pub last_block: u64,
     pub signed_by: Vec<String>,
     pub complete: bool,
 }
@@ -227,18 +229,16 @@ impl Bhram {
         Ok(Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, valid_until))
     }
 
-    pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str) -> Result<String> {
+    pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str, valid_until: u64) -> Result<String> {
         let Some(Lock::MultiKey { .. }) = lock_of(note)? else {
             return Err(WalletError::NotAllowed("this note is not shared".into()));
         };
         let fee = params::MIN_FEE_MICRO;
         let v = note.value.checked_sub(fee).filter(|v| *v > 0)
             .ok_or(WalletError::NotAllowed("the fee is more than the money in it".into()))?;
-        // No last block: collecting signatures takes people's time. The
-        // note itself can still be spent only once.
         let tx = Tx::new(self.genesis, Payload::Transfer,
             vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }],
-            vec![TxOut { value: amount(v)?, owner: owner(to)?, lock: None }], amount(fee)?, 0);
+            vec![TxOut { value: amount(v)?, owner: owner(to)?, lock: None }], amount(fee)?, valid_until);
         self.shared_sign_tx(keys, note, tx)
     }
 
@@ -260,7 +260,7 @@ impl Bhram {
         }
         let signed: BTreeSet<OwnerCommit> = tx.signer_commits().into_iter().collect();
         Ok(SharedView { to: text(o.owner), receives: o.value.micro(), fee: tx.fee.micro(), note: note.id,
-            needed: threshold.into(), complete: signed.len() >= usize::from(threshold),
+            needed: threshold.into(), last_block: tx.valid_until, complete: signed.len() >= usize::from(threshold),
             signed_by: signed.into_iter().map(text).collect() })
     }
 
@@ -560,7 +560,7 @@ mod tests {
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
         assert!(b.concerns(&[me.clone()], &n) && b.release(&[me.clone()], &n, &Unlock::Key, None, NOW).is_err());
-        let one = b.shared_start(&s, &n, &t3).unwrap();
+        let one = b.shared_start(&s, &n, &t3, 99).unwrap();
         let v = b.shared_view(&n, &shared_parse(&one).unwrap()).unwrap();
         assert_eq!((v.to.as_str(), v.receives, v.complete, v.signed_by.len()), (t3.as_str(), 49_000, false, 1));
         // Signing twice does not count twice.

@@ -95,7 +95,8 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
     async fn joint_look(&self, r: &Read) -> Result<JointView> {
         let s = self.open_session()?;
         let mut trust = s.state.trust.clone();
-        let (_, chain_ms) = self.chain.tip(&mut trust).await?;
+        let (height, chain_ms) = self.chain.tip(&mut trust).await?;
+        r.tx.check_expiry(height).map_err(|e| odd(&e.to_string()))?;
         let mine = s.state.signs_for(s.vault.address());
         let payer = name(&r.run.owner);
         let signed: Vec<String> = r.tx.signer_commits().iter().map(name).collect();
@@ -152,7 +153,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), vault, gets,
             fee: if i_pay || payer == me { r.tx.fee.micro() } else { 0 }, payer,
             complete: signers.iter().all(|s| s.signed), signers, until_ms: r.run.before_ms,
-            expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms, refused_now })
+            expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms || r.tx.valid_until <= height, refused_now })
     }
 
     /// Add this wallet's signature. The text goes on to the next signer, or
@@ -200,7 +201,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             // The payer's notes; they say when it has happened.
             let inputs = r.tx.inputs.iter().map(|i| Id(i.note.0)).chain(r.run.notes.iter().map(|n| Id(n.0))).collect();
             st.payments.push(Payment { id, draft: format!("joint-{id}"), action, inputs, input_total: 0, change: 0, fee: v.fee, raw,
-                created_ms: now, base_height: st.synced_height, valid_until: 0, private: false, joint: Some(joint), status: Status::Pending,
+                created_ms: now, base_height: st.synced_height, valid_until: r.tx.valid_until, private: false, joint: Some(joint), status: Status::Pending,
                 sends: 0, last_send_ms: 0, node_said: None });
         }
         if let Err(e) = self.save().await {

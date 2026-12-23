@@ -179,7 +179,7 @@ struct Password([u8; 32]);
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];
-    getrandom::fill(&mut b).map_err(|e| Refused::Chip(e.to_string()))?;
+    bhram_random::fill(&mut b).map_err(|e| Refused::Chip(e.to_string()))?;
     Ok(b)
 }
 

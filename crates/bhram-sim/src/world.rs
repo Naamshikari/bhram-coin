@@ -14,6 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub const T0: u64 = 1_800_000_000_000;
+/// Last block of every payment here; no run gets this high.
+const UNTIL: u64 = 80_000;
 
 /// What a run may do to its nodes. `n` founding validators of equal
 /// weight, `followers` nodes without a vote.
@@ -464,7 +466,7 @@ impl<'a> World<'a> {
                         amount: hundred,
                         nonce,
                     };
-                    let mut tx = Tx::new(net, p, vec![], vec![], Amount::ZERO, 0);
+                    let mut tx = Tx::new(net, p, vec![], vec![], Amount::ZERO, UNTIL);
                     tx.sign(who).expect("sign");
                     inputs.push(TxIn {
                         note: NoteId::from_tx(&tx.hash(), 0),
@@ -487,7 +489,7 @@ impl<'a> World<'a> {
                 lock: None,
             };
             let fee = Amount::from_micro(1_000_000).expect("amount");
-            let mut tx = Tx::new(net, p, inputs, vec![change], fee, 0);
+            let mut tx = Tx::new(net, p, inputs, vec![change], fee, UNTIL);
             for k in [&validator, &owner, &payer] {
                 tx.sign(k).expect("sign");
             }
@@ -976,7 +978,7 @@ impl<'a> World<'a> {
             vec![],
             vec![],
             Amount::ZERO,
-            0,
+            UNTIL,
         );
         tx.sign(&claims[k]).expect("sign");
         for i in 0..self.nodes.len() {

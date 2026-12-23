@@ -34,6 +34,12 @@ pub const MAX_VALIDATORS: usize = 100;
 pub const BLOCK_TIME_TARGET_MS: u64 = 1_500;
 pub const HEARTBEAT_MS: u64 = 60_000;
 
+/// The furthest ahead a signed transaction may name its last block. At the
+/// fastest pace, one block a second, this is a day, the time a joint
+/// signature may take; on an idle chain it is 60 days. A signature given
+/// today therefore cannot be kept and used in another year.
+pub const MAX_TX_LIFE_BLOCKS: u64 = 86_400;
+
 /// Smallest fee for kinds that pay one: 0.001 BHRAM.
 pub const MIN_FEE_MICRO: u64 = 1_000;
 

@@ -235,6 +235,8 @@ struct State {
     peers: HashMap<PeerId, Peer>,
     dialing: HashSet<PeerId>,
     book: Book,
+    /// Hashes of whole messages with their kind. It saves passing the same
+    /// bytes on twice and says nothing about whether they are good.
     seen: LruCache<[u8; 32], ()>,
     stem: Stem,
     banned: HashMap<PeerId, Instant>,
