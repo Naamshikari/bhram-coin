@@ -1,6 +1,7 @@
 //! For the tests of other parts: a Tor network of our own that runs until
 //! standard input closes. Start it through `tests/own_network/enter.sh`.
-//! Prints one line, the `tor_network` for `bhram-route`'s `config.json`.
+//! Prints one line, to be saved in the file that BHRAM_TEST_TOR_NETWORK
+//! names for `bhram-route`.
 #![allow(clippy::unwrap_used)]
 #[path = "../tests/own_network/tor.rs"]
 mod tor_network;

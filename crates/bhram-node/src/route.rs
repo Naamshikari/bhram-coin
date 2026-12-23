@@ -115,11 +115,6 @@ pub fn start(dir: &Path, cfg: &Config, visitors: Option<SocketAddr>) -> Result<(
     if let Some(to) = visitors {
         c.insert("visitors".into(), serde_json::json!({ "ways": r.visitors, "to": to }));
     }
-    #[cfg(feature = "own-network")]
-    if let Some(f) = std::env::var_os("BHRAM_TEST_TOR_NETWORK") {
-        let b = std::fs::read(f).map_err(|e| e.to_string())?;
-        c.insert("tor_network".into(), serde_json::from_slice(&b).map_err(|e| e.to_string())?);
-    }
     let text = serde_json::to_vec_pretty(&c).map_err(|e| e.to_string())?;
     bhram_net::write_atomic(&folder.join("config.json"), &text).map_err(|e| format!("{}: {e}", folder.display()))?;
     let line = Arc::new(Line::default());

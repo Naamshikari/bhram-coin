@@ -47,7 +47,7 @@ jobs:
       - name: A node that pays by Tor and is visited by Tor
         run: |
           cargo build --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network --bin bhram-route --example own-tor
-          cargo test --locked -p bhram-node --features own-network --test route --no-run
+          cargo test --locked -p bhram-node --test route --no-run
           sh crates/bhram-node/tests/route.sh
 
   build:

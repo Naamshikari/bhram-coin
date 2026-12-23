@@ -30,9 +30,6 @@ struct Config {
     ask: Option<Ask>,
     /// For those who come to this computer's node.
     visitors: Option<Visitors>,
-    /// Tests only: a Tor network of one's own.
-    #[cfg(feature = "own-network")]
-    tor_network: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,16 +62,19 @@ fn read(dir: &Path) -> Res<Config> {
     Ok(c)
 }
 
-fn tor(dir: &Path, #[cfg_attr(not(feature = "own-network"), allow(unused_variables))] c: &Config) -> Res<bhram_privnet::tor::Tor> {
+fn tor(dir: &Path) -> Res<bhram_privnet::tor::Tor> {
+    // Tests only: a file with a Tor network of our own.
     #[cfg(feature = "own-network")]
-    if let Some(n) = &c.tor_network {
-        return bhram_privnet::tor::Tor::on_network(dir, n);
+    if let Some(f) = std::env::var_os("BHRAM_TEST_TOR_NETWORK") {
+        let n = std::fs::read(f).map_err(|e| e.to_string())?;
+        let n = serde_json::from_slice(&n).map_err(|e| e.to_string())?;
+        return bhram_privnet::tor::Tor::on_network(dir, &n);
     }
     bhram_privnet::tor::Tor::open(dir)
 }
-fn carrier(way: Route, dir: &Path, c: &Config) -> Res<Arc<dyn Carrier>> {
+fn carrier(way: Route, dir: &Path) -> Res<Arc<dyn Carrier>> {
     match way {
-        Route::Tor => Ok(Arc::new(tor(&dir.join("tor"), c)?)),
+        Route::Tor => Ok(Arc::new(tor(&dir.join("tor"))?)),
         Route::Nym => Ok(Arc::new(bhram_privnet::nym::Nym::default())),
     }
 }
@@ -90,7 +90,7 @@ async fn run(dir: PathBuf) -> Res {
     let mut work = tokio::task::JoinSet::new();
     if let Some(a) = &c.ask {
         let nodes: Vec<Target> = a.nodes.iter().map(|n| n.parse()).collect::<Result<_, _>>().map_err(|e| format!("{e}"))?;
-        let net = Privnet::open(Some(dir.join("sent.json")), nodes, carrier(a.way, &dir, &c)?, Limits::default())
+        let net = Privnet::open(Some(dir.join("sent.json")), nodes, carrier(a.way, &dir)?, Limits::default())
             .map_err(|e| e.to_string())?;
         let door = tokio::net::TcpListener::bind(a.api).await.map_err(|e| format!("cannot use {}: {e}", a.api))?;
         tell(serde_json::json!({ "api": door.local_addr().map_err(|e| e.to_string())? }));
@@ -120,7 +120,7 @@ async fn run(dir: PathBuf) -> Res {
                 Route::Tor => {
                     // Not the folder of the wallet's side: the two must not
                     // share entry relays, or one could be known by the other.
-                    let tor = Arc::new(tor(&dir.join("tor-visitors"), &c)?);
+                    let tor = Arc::new(tor(&dir.join("tor-visitors"))?);
                     let open = move || {
                         let tor = tor.clone();
                         async move { tor.host(80).await }

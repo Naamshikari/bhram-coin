@@ -490,3 +490,6 @@ impl Core {
 #[cfg(all(test, unix))]
 #[path = "devnet_tests.rs"]
 mod devnet_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tor_tests.rs"]
+mod tor_tests;

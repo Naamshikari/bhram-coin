@@ -83,6 +83,10 @@ fn a_wallet_and_a_node_meet_through_real_tor_only() {
     }
     let dir = tempfile::tempdir().unwrap();
     let mut net = Net::start(dir.path());
+    let known = dir.path().join("network.json");
+    std::fs::write(&known, net.known().to_string()).unwrap();
+    // Read by the programs this test starts.
+    std::env::set_var("BHRAM_TEST_TOR_NETWORK", &known);
     own_network::no_udp();
     let since = Instant::now();
     let say = |s: &str| println!("{:>4} s  {s}", since.elapsed().as_secs());
@@ -102,13 +106,13 @@ fn a_wallet_and_a_node_meet_through_real_tor_only() {
     rt.spawn(async move { axum::serve(api, app).await });
 
     let (beside_node, beside_wallet) = (dir.path().join("a"), dir.path().join("b"));
-    let host = json!({ "visitors": { "ways": ["tor"], "to": to }, "tor_network": net.known() });
+    let host = json!({ "visitors": { "ways": ["tor"], "to": to } });
     let (door, _) = Route::start(&beside_node, &host);
     let address = || std::fs::read_to_string(beside_node.join("tor-address")).unwrap_or_default();
     until("the node has an onion address", &mut || address().ends_with(".onion"));
     let onion = address();
 
-    let config = json!({ "ask": { "way": "tor", "nodes": [onion], "api": "127.0.0.1:0" }, "tor_network": net.known() });
+    let config = json!({ "ask": { "way": "tor", "nodes": [onion], "api": "127.0.0.1:0" } });
     let (wallet, mut said) = Route::start(&beside_wallet, &config);
     let mut line = String::new();
     said.read_line(&mut line).unwrap();
