@@ -100,7 +100,7 @@ const view: View = {
   zones: all ? [
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
-  update: { configured: q.get("update") === "1", available: null, installing: false },
+  update: { configured: q.get("update") === "1", key: q.get("update") === "1" ? "RWRMOCKKEY" : null, available: null, installing: false },
   networkNumber: q.get("net") === "none" ? null : NUMBER, official: null, faucet: true,
 };
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, visitors: [], peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
@@ -277,7 +277,7 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   network_start: () => joined(),
   network_join: (a) => { if (!a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return joined(); },
   network_invite: () => "bhram-join:AAAA.BBBB", network_invite_save: () => "/tmp/x", open_data_dir: () => null, touch: () => null,
-  update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
+  update_check: () => ({ configured: true, key: "RWRMOCKKEY", available: null, installing: false }), update_install: () => null,
 };
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => {

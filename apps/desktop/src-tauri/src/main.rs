@@ -111,7 +111,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_local_data_dir()?;
     std::fs::create_dir_all(&dir)?;
     let handle = app.handle().clone();
-    let updates = view::UpdateView { configured: commands::updates_configured(app.handle()), ..Default::default() };
+    let updates = view::UpdateView { configured: commands::updates_configured(app.handle()), key: commands::update_key(app.handle()), ..Default::default() };
     let shipped = app.path().resource_dir().ok().map(|d| d.join(link::GENESIS));
     let (tx, rx) = std::sync::mpsc::channel();
     let (made, ready) = std::sync::mpsc::channel();

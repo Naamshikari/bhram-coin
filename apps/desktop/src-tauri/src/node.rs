@@ -325,7 +325,7 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
@@ -432,7 +432,7 @@ mod tests {
     }
 
     /// Takes every question and never answers.
-    fn silent() -> String {
+    pub fn silent() -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
         std::thread::spawn(move || { let mut all = Vec::new(); for c in l.incoming() { all.push(c); } });

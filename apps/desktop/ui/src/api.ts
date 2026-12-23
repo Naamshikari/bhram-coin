@@ -424,6 +424,8 @@ export interface ZoneView {
 export interface UpdateView {
   /** False until the owner has published an update key. */
   configured: boolean;
+  /** The publisher's public key, to check a download by hand. */
+  key: string | null;
   available: string | null;
   installing: boolean;
 }

@@ -685,6 +685,8 @@ pub struct JointView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateView {
     pub configured: bool,
+    /// The publisher's public key, as `minisign -P` takes it.
+    pub key: Option<String>,
     pub available: Option<String>,
     pub installing: bool,
 }

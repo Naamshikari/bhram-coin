@@ -72,6 +72,10 @@ fn first_day() {
 
     // The invitation survives a mail program's line breaks.
     let text = a.invite().unwrap();
+    // Whoever is invited sees which network it is, before anything is kept.
+    let look = link::look(text.as_bytes()).unwrap();
+    assert_eq!((Some(look.number), look.official, look.founders), (a.view().network_number, a.view().official, 1));
+    assert!(look.began_ms > 0 && link::look(b"bhram-join:x.y").is_err());
     let broken: String = text.chars().enumerate().flat_map(|(i, c)| if i % 70 == 69 { vec!['\r', '\n', c] } else { vec![c] }).collect();
     assert!(b.join(&broken.as_bytes()[..900], PW).is_err());
     assert!(b.join(broken.as_bytes(), "wrong wrong").is_err());

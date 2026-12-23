@@ -71,7 +71,7 @@ export function settings(ctx: Ctx): Screen {
   const install = button("Update and restart", "primary", async () => { await call("update_install", {}); }, upBad, "Updating");
   show(install, false);
   const configured = ctx.view().update.configured;
-  text(upText, configured ? "Updates are installed only if they carry the publisher's signature."
+  text(upText, configured ? `Updates are installed only if they carry the signature of this key: ${ctx.view().update.key ?? "unknown"}`
     : "This copy has no publisher key, so it cannot check for updates. Get new versions from where you got this one and compare the checksum.");
   show(check, configured);
 
