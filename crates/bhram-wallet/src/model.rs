@@ -259,7 +259,9 @@ pub trait Protocol {
     /// Set if the network has offline cash.
     fn offline(&self) -> Option<bhram_core::GenesisHash> { None }
     /// The private side of this wallet, if the network has one.
-    fn pool(&self, _keys: &Self::Keys, _saved: &PoolState) -> Option<Pool> { None }
+    /// `restored`: the height at the first refresh after a restore, 0 if
+    /// there was none yet.
+    fn pool(&self, _keys: &Self::Keys, _saved: &PoolState, _restored: Option<u64>) -> Option<Pool> { None }
     fn max_inputs(&self) -> usize;
     /// What unlocking `note` would take out of it now, fee included, or
     /// why it cannot be done. `me`: this wallet's address, then those of
@@ -351,6 +353,10 @@ pub trait Chain {
     /// Those of `ids` that provably belong to `address` and were unspent in
     /// a certified state. The rest is left out, not judged.
     async fn prove_notes(&self, trust: &mut String, address: &str, ids: &[Id]) -> Result<Vec<NoteFact>>;
+    /// Whether an address has this much in ordinary notes, says the node.
+    async fn has_coins(&self, address: &str, micro: u64) -> Result<bool> {
+        Ok(self.reported_notes(address).await?.iter().filter(|n| n.lock.is_none()).map(|n| n.value).fold(0, u64::saturating_add) >= micro)
+    }
     async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
@@ -502,6 +508,10 @@ pub struct State {
     /// Contracts of wallets taken over, oldest first, and how far their
     /// history was read.
     #[serde(default)] pub theirs: BTreeMap<String, (u64, Vec<Id>)>,
+    /// Set if this wallet came back from its words or a backup.
+    #[serde(default)] pub restored: Option<crate::wallet::Restored>,
+    /// Vaults whose recovery wallet has no coins for fees, says the node.
+    #[serde(default)] pub poor: BTreeSet<Id>,
     /// Contracts whose terms name this wallet, says the node.
     #[serde(default)] pub named: Vec<Id>,
     /// Vaults as last proven, and contracts known to be none.
@@ -537,6 +547,8 @@ impl State {
         self.backed_up |= other.backed_up;
         self.watched.extend(other.watched);
         for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
+        // Only the wait of this very device counts; the longer one.
+        if let (Some(a), Some(b)) = (&mut self.restored, other.restored) { if b.until_ms > a.until_ms || b.over { *a = b; } }
         for p in other.payments { self.merge_payment(p); }
         if other.synced_height > self.synced_height {
             self.notes = other.notes;
@@ -552,6 +564,7 @@ impl State {
             self.theirs = other.theirs;
             self.named = other.named;
             self.vaults = other.vaults;
+            self.poor = other.poor;
             self.no_vaults = other.no_vaults;
         }
         if other.pool.count > self.pool.count { self.pool = other.pool; }

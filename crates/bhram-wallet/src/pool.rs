@@ -82,19 +82,26 @@ fn amount(v: u64) -> Result<Amount> { Amount::from_micro(v).map_err(|_| WalletEr
 pub fn valid_address(a: &str) -> bool { a.parse::<PoolAddress>().is_ok() }
 
 impl Pool {
-    pub fn open(key: SpendingKey, genesis: GenesisHash, st: &PoolState) -> Self {
-        // Damaged or missing: read the pool again from the start.
+    pub fn open(key: SpendingKey, genesis: GenesisHash, st: &PoolState, restored: Option<u64>) -> Self {
+        // Damaged, missing or in an older form: read the pool again from the
+        // start. The wait belongs to a restore and not to that.
         let saved = hex::decode(&st.saved).ok().map(Zeroizing::new)
             .and_then(|b| PoolWallet::from_bytes(&b, key.viewing_key().clone()).ok())
             .filter(|w| w.payments() == st.count);
-        let wallet = saved.unwrap_or_else(|| PoolWallet::new(key.viewing_key().clone()));
+        let mut wallet = saved.unwrap_or_else(|| match restored {
+            None => PoolWallet::for_new_keys(key.viewing_key().clone()),
+            Some(_) => PoolWallet::new(key.viewing_key().clone()),
+        });
+        if let Some(h) = restored.filter(|h| *h > 0) { wallet.restored_at(h); }
         Self { key, genesis, wallet }
     }
     pub fn address(&self) -> String { self.key.address().to_string() }
     pub fn count(&self) -> u64 { self.wallet.payments() }
-    pub fn reload(&mut self, st: &PoolState) {
-        if st.count != self.count() { *self = Self::open(self.key.clone(), self.genesis, st); }
+    pub fn reload(&mut self, st: &PoolState, restored: Option<u64>) {
+        if st.count != self.count() { *self = Self::open(self.key.clone(), self.genesis, st, restored); }
     }
+    /// The first refresh after a restore has reached this height.
+    pub fn restored_at(&mut self, height: u64) { self.wallet.restored_at(height); }
 
     /// Private notes by nullifier, the one-time id a payment uses up.
     pub fn notes(&self) -> Vec<NoteFact> {

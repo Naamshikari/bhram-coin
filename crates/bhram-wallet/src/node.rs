@@ -274,6 +274,12 @@ impl<N: Node> Chain for HttpChain<N> {
         }
     }
 
+    /// One page is enough to know.
+    async fn has_coins(&self, address: &str, micro: u64) -> Result<bool> {
+        let n: NotesJ = self.get(&format!("/v1/address/{address}/notes?limit={PAGE}")).await?;
+        Ok(n.notes.iter().filter(|n| n.lock.is_none()).map(|n| n.value.0).fold(0, u64::saturating_add) >= micro)
+    }
+
     async fn prove_notes(&self, trust: &mut String, address: &str, ids: &[Id]) -> Result<Vec<NoteFact>> {
         let owner = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
         let mut l = Light::load(self.genesis, trust);

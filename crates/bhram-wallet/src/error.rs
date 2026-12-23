@@ -51,6 +51,9 @@ pub enum WalletError {
     BadNode(String),
     #[error("The node refused the request: {code}: {message}")]
     Node { code: String, message: String },
+    /// Restored from the words; see `restore_wait`.
+    #[error("{0}")]
+    RestoredWait(String),
     #[error("Not possible: {0}")]
     NotAllowed(String),
     #[error("Internal check failed: {0}")]
@@ -84,6 +87,7 @@ impl WalletError {
             Self::Offline => "OFFLINE",
             Self::BadNode(_) => "BAD_NODE",
             Self::Node { .. } => "NODE",
+            Self::RestoredWait(_) => "RESTORED_WAIT",
             Self::NotAllowed(_) => "NOT_ALLOWED",
             Self::Internal(_) => "INTERNAL",
         }

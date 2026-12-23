@@ -229,6 +229,8 @@ enum VaultCmd {
     Agree { vault: Id2, to: String, #[command(flatten)] go: Go },
     /// Pay out what was asked for once its wait is over.
     Finish { vault: Id2, #[command(flatten)] go: Go },
+    /// Send the recovery wallet a few coins, so that it can pay its fees.
+    Feed { vault: Id2, #[command(flatten)] go: Go },
 }
 
 #[derive(Subcommand)]
@@ -897,6 +899,7 @@ impl App {
                     VaultCmd::Refuse { vault, go } => (Act::Refuse { vault: vault.0 }, go),
                     VaultCmd::Fetch { vault, go } => (Act::Fetch { vault: vault.0 }, go),
                     VaultCmd::Agree { vault, to, go } => (Act::Agree { vault: vault.0, to }, go),
+                    VaultCmd::Feed { vault, go } => (Act::Feed { vault: vault.0 }, go),
                     VaultCmd::Finish { vault, go } => (Act::Finish { vault: vault.0 }, go),
                 };
                 let p = block_on(self.w.prepare_vault(&act))?;
@@ -1101,7 +1104,8 @@ fn payment(p: &Payment) -> String {
 fn vault(v: &VaultView) -> String {
     let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", _ => "recovery" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours", amount::format(l.amount), l.to, l.left_ms.div_ceil(3_600_000))).unwrap_or_default();
-    format!("{} {} ({role}, {:?}){leaving}", v.vault, amount::format(v.amount), v.stage)
+    let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
+    format!("{} {} ({role}, {:?}){leaving}{empty}", v.vault, amount::format(v.amount), v.stage)
 }
 fn joint(v: &JointView) -> String {
     let named = |l: &[bhram_wallet::programs::Named]| lines(l.iter().map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?"))));

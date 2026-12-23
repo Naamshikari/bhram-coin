@@ -42,7 +42,7 @@ impl Ledger {
     fn valid(&self, t: &ToyTx) -> bool {
         let mut total = 0;
         for s in &t.spends { match self.coins.get(s) { Some(c) if c.owner == t.owner => total += c.value, _ => return false } }
-        !t.spends.is_empty() && self.blocks.len() as u64 + 1 <= t.until && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
+        !t.spends.is_empty() && (self.blocks.len() as u64) < t.until && t.fee >= FEE && total == t.fee + t.pays.iter().map(|p| p.1).sum::<u64>()
     }
     fn submit(&mut self, bytes: &[u8]) -> Submitted {
         self.seen.insert(bytes.to_vec());
@@ -543,8 +543,9 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+type Disk = (BTreeMap<Slot, Vec<u8>>, String);
 fn start_file() -> (BTreeMap<Slot, Vec<u8>>, String) {
-    thread_local!(static ONE: RefCell<Option<(BTreeMap<Slot, Vec<u8>>, String)>> = const { RefCell::new(None) });
+    thread_local!(static ONE: RefCell<Option<Disk>> = const { RefCell::new(None) });
     ONE.with(|o| o.borrow_mut().get_or_insert_with(|| {
         let w = World::new();
         let (_, f, me) = fresh(&w, &[]);
