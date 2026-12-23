@@ -172,6 +172,23 @@ impl<S: WalStore> Wal<S> {
         }
         Ok(())
     }
+    /// Write the log anew with only the records `keep` wants, in one step.
+    pub fn compact(&mut self, mut keep: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+        let bytes = self.store.read()?;
+        let Read::Records(all) = self.parse(&bytes) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the vote log cannot be read back"));
+        };
+        let mut out = self.frame(0, &self.height.to_le_bytes());
+        let mut next = 1;
+        for r in all.iter().filter(|r| keep(r)) {
+            out.extend_from_slice(&self.frame(next, r));
+            next += 1;
+        }
+        self.store.replace(&out)?;
+        self.next = next;
+        self.dirty = false;
+        Ok(())
+    }
     /// Start the log of a new height.
     pub fn reset(&mut self, height: u64) -> io::Result<()> {
         self.height = height;
@@ -369,5 +386,18 @@ mod tests {
         let (_, r) = Wal::open(FileWal::open(&path).unwrap(), G, 2).unwrap();
         assert_eq!(r, Read::Records(vec![b"three".to_vec()]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_compacted_log_reads_back_and_goes_on() {
+        let (bytes, records, _) = filled(9);
+        let (mut w, _) = Wal::open(MemWal(bytes), G, 5).unwrap();
+        w.compact(|r| r.len() % 2 == 1).unwrap();
+        w.append(b"next").unwrap();
+        let mut want: Vec<_> = records.into_iter().filter(|r| r.len() % 2 == 1).collect();
+        assert!(want.len() > 2 && want.len() < 9);
+        want.push(b"next".to_vec());
+        let (_, r) = Wal::open(w.into_store(), G, 5).unwrap();
+        assert_eq!(r, Read::Records(want));
     }
 }

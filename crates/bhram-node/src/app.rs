@@ -309,10 +309,34 @@ impl App for NodeApp {
 pub struct WalFile {
     path: PathBuf,
     file: Option<std::fs::File>,
+    disk: Box<dyn Disk>,
+}
+/// What the vote log asks about the disk it lies on.
+pub trait Disk: Send {
+    fn room(&self) -> bool;
+    /// It is full: the node waits for space instead of giving up.
+    fn full(&self);
+}
+impl Disk for Arc<Shared> {
+    fn room(&self) -> bool {
+        self.store.has_space_for_votes()
+    }
+    fn full(&self) {
+        self.storage_failed(&bhram_store::StoreError::DiskFull);
+    }
 }
 impl WalFile {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, file: None }
+    pub fn new(path: PathBuf, disk: Box<dyn Disk>) -> Self {
+        Self { path, file: None, disk }
+    }
+    /// A full disk is told apart from a broken one.
+    fn told<T>(&self, r: io::Result<T>) -> io::Result<T> {
+        if let Err(e) = &r {
+            if matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) {
+                self.disk.full();
+            }
+        }
+        r
     }
     fn open(&mut self) -> io::Result<&mut std::fs::File> {
         if self.file.is_none() {
@@ -344,14 +368,20 @@ impl WalStore for WalFile {
         }
     }
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.open()?.write_all(bytes)
+        let r = if self.disk.room() {
+            self.open().and_then(|f| f.write_all(bytes))
+        } else {
+            Err(io::ErrorKind::StorageFull.into())
+        };
+        self.told(r)
     }
     fn sync(&mut self) -> io::Result<()> {
-        self.open()?.sync_data()
+        let r = self.open().and_then(|f| f.sync_data());
+        self.told(r)
     }
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.file = None;
-        bhram_net::write_atomic(&self.path, bytes)?;
+        self.told(bhram_net::write_atomic(&self.path, bytes))?;
         sync_dir(&self.path);
         Ok(())
     }
@@ -487,6 +517,35 @@ mod tests {
         assert_eq!((row.height, row.id), (1, paid.id.0));
         let d = Detail::read(&store.item(1, row.index).unwrap().unwrap()).unwrap();
         assert!(d.source == Source::Module && d.created == vec![paid]);
+    }
+
+    /// The log stops while the disk still has room for the rest of the
+    /// node, says why, and is whole when there is space again.
+    #[test]
+    fn a_full_disk_stops_the_vote_log_before_the_last_byte() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        #[derive(Clone, Default)]
+        struct Fake(Arc<(AtomicBool, AtomicBool)>);
+        impl Disk for Fake {
+            fn room(&self) -> bool {
+                !self.0 .0.load(Ordering::SeqCst)
+            }
+            fn full(&self) {
+                self.0 .1.store(true, Ordering::SeqCst);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d = Fake::default();
+        let mut w = WalFile::new(dir.path().join("votes.log"), Box::new(d.clone()));
+        w.replace(b"head").unwrap();
+        w.append(b"one").unwrap();
+        d.0 .0.store(true, Ordering::SeqCst);
+        assert_eq!(w.append(b"two").unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(d.0 .1.load(Ordering::SeqCst), "the node knows that it is the disk");
+        d.0 .0.store(false, Ordering::SeqCst);
+        w.append(b"three").unwrap();
+        w.sync().unwrap();
+        assert_eq!(w.read().unwrap(), b"headonethree");
     }
 
     /// `cargo test -p bhram-node size_per_day -- --nocapture`

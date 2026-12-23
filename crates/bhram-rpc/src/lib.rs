@@ -12,7 +12,11 @@ mod types;
 pub use types::*;
 
 #[cfg(feature = "server")]
+mod gate;
+#[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "server")]
+pub use gate::ConnLimits;
 #[cfg(feature = "server")]
 pub use server::{router, serve, serve_visitors, Access, Limits, Options};
 

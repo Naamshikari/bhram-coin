@@ -224,3 +224,28 @@ fn one_validator_cannot_fill_the_log() {
     let both = size(f);
     assert!(both > 62 * one && both < 80 * one, "{both} of {one} each");
 }
+
+/// Ten minutes in which no block comes. The furthest `Here` stays, the ones
+/// before it go, and the log is still good for a restart.
+#[test]
+fn a_long_stop_does_not_fill_the_disk() {
+    let t = two();
+    let mut f = t.follower();
+    let mut now = t.now();
+    let one = t.here(1).to_bytes().len();
+    let mut round = 0;
+    for _ in 0..60 {
+        now.mono_ms += 10_000;
+        for _ in 0..32 {
+            round += 1;
+            f.handle(now, [7; 32], t.here(round)).unwrap();
+        }
+    }
+    let (app, wal) = f.into_parts();
+    // 65 replaced ones at most, the last one, and the rounds gone through.
+    assert!(wal.0.len() < 90 * one, "{} of {one} each", wal.0.len());
+    let mut f: Follower = Engine::new(app, None, wal, Config::default(), now, [6; 32]).unwrap();
+    // It goes on in the same height and can still finish it.
+    t.send(&mut f, t.proposal(t.blocks[0].1.split().1));
+    assert_eq!(t.decide(&mut f), 2);
+}

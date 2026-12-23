@@ -144,6 +144,9 @@ const STEPS: u32 = 32;
 /// signature of some kilobytes. An honest one says it again if it stays.
 const STEPS_MS: u64 = 10_000;
 
+/// So many replaced `Here`s may stay in the log, or four for each validator.
+const STALE_HERES: usize = 64;
+
 type Step = (u64, u32, VoteKind);
 
 /// A height being decided and a round in it; `None`: not even round 0.
@@ -211,6 +214,8 @@ pub struct Engine<A, S, W> {
     silent: BTreeMap<OwnerCommit, u32>,
     /// `Here`s logged of each validator: since when, and how many.
     heres: BTreeMap<OwnerCommit, (u64, u32)>,
+    /// `Here`s in the log that a later one of the same validator replaced.
+    stale_heres: usize,
     round_since: u64,
     here_at: u64,
     /// When we last began to count the rounds left by `pace`, and how many.
@@ -268,6 +273,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             traces: BTreeMap::new(),
             silent: BTreeMap::new(),
             heres: BTreeMap::new(),
+            stale_heres: 0,
             round_since: now.mono_ms,
             here_at: now.mono_ms,
             steps: (now.mono_ms, 0),
@@ -557,6 +563,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.proposals_seen.clear();
         self.traces.clear();
         self.silent.clear();
+        self.stale_heres = 0;
         // Not started anew at every height, or fast blocks would undo it.
         self.heres.retain(|w, _| self.set.get(w).is_some());
         if let Some(p) = &mut self.probing {
@@ -841,7 +848,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             sig,
         };
         if self.silent.get(&self.me) < Some(&round) {
-            self.wal.append(&tagged(7, &h)).map_err(io)?;
+            self.log_here(&h)?;
         }
         self.trace(Trace::Here(h.clone()));
         self.wal.sync().map_err(io)?;
@@ -866,9 +873,33 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             return Ok(());
         }
         self.heres.insert(h.validator, (since, n + 1));
-        self.wal.append(&tagged(7, &h)).map_err(io)?;
+        self.log_here(&h)?;
         self.trace(Trace::Here(h));
         Ok(())
+    }
+
+    /// Only the furthest `Here` of each validator says anything. Earlier
+    /// ones leave the log again, or a stop of hours would fill the disk.
+    /// Not one by one: every time costs writing the whole log.
+    fn log_here(&mut self, h: &Here) -> Res {
+        self.wal.append(&tagged(7, h)).map_err(io)?;
+        if !self.silent.contains_key(&h.validator) {
+            return Ok(());
+        }
+        self.stale_heres += 1;
+        if self.stale_heres < STALE_HERES.max(4 * self.set.members().len()) {
+            return Ok(());
+        }
+        let mut last = self.silent.clone();
+        last.insert(h.validator, h.round);
+        self.stale_heres = 0;
+        let keep = |rec: &[u8]| match rec.split_first() {
+            Some((7, b)) => {
+                decode::<Here>(b).is_none_or(|h| last.get(&h.validator).is_none_or(|r| h.round >= *r))
+            }
+            _ => true,
+        };
+        self.wal.compact(keep).map_err(io)
     }
 
     fn remember(&mut self, v: &Vote) {
@@ -1001,6 +1032,12 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         // makes no difference.
         if r.height == tip {
             let fits = |t: &Trace| t.at().0 == tip + 1 && self.genuine_trace(t);
+            // Whose answer counts already is not checked again: a proof is a
+            // hundred signatures. What it saw of us was looked at above.
+            let counted = self.probing.as_ref().is_some_and(|p| p.replies.contains_key(&r.from));
+            if counted {
+                return;
+            }
             if r.round.is_some_and(|x| x > 0) {
                 let mut who = BTreeSet::new();
                 let once = r.proof.iter().all(|t| who.insert(t.who()));

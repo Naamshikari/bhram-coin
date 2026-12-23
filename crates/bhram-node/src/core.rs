@@ -175,7 +175,7 @@ impl Core {
         let engine = Engine::new(
             NodeApp::new(self.shared.clone()),
             self.signer.clone(),
-            WalFile::new(self.wal.clone()),
+            WalFile::new(self.wal.clone(), Box::new(self.shared.clone())),
             Config::default(),
             clock.now(),
             entropy,

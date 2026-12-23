@@ -143,8 +143,8 @@ fn wrong_clocks() {
 
 struct Mute;
 impl Handler for Mute {
-    fn answer(&self, _: PeerId, _: &[u8]) -> Option<Vec<u8>> {
-        None
+    fn answer(&self, _: PeerId, _: &[u8]) -> bhram_net::Answer {
+        bhram_net::Answer::Nothing
     }
 }
 
