@@ -22,6 +22,9 @@ use bhram_core::{CoreError, Decode, Encode, GenesisHash, KeyPair, OwnerCommit, R
 
 /// Slips he keeps although he may not echo them yet.
 pub const MAX_WAITING: usize = 65_536;
+/// And of these for one note. One note costs a fee, signatures on it
+/// cost nothing.
+pub const MAX_WAITING_PER_NOTE: usize = 4;
 /// The shared half of the exceptions is divided by at least so many
 /// streams.
 const FEW_STREAMS: usize = 16;
@@ -38,6 +41,8 @@ pub enum LogEntry {
     /// S1. If he stops before it is sent, it is sent when he is back:
     /// without his report the record may have to wait for ever.
     Report(Arc<Ballot>),
+    /// How far his votes have gone in a stream. They never go back.
+    Said { packer: OwnerCommit, count: u32 },
     /// M4: this vote key is given up.
     Retired,
 }
@@ -59,6 +64,11 @@ impl Encode for LogEntry {
                 p.encode(out);
             }
             Self::Retired => out.push(3),
+            Self::Said { packer, count } => {
+                out.push(5);
+                packer.encode(out);
+                count.encode(out);
+            }
             Self::Report(b) => {
                 out.push(4);
                 b.encode(out);
@@ -80,6 +90,10 @@ impl Decode for LogEntry {
             },
             2 => Self::Packet(Arc::new(Decode::decode(r)?)),
             3 => Self::Retired,
+            5 => Self::Said {
+                packer: Decode::decode(r)?,
+                count: r.u32()?,
+            },
             4 => Self::Report(Arc::new(Decode::decode(r)?)),
             _ => return Err(CoreError::Invalid("log entry")),
         })
@@ -222,6 +236,8 @@ pub struct Member {
     /// Slips echoed in this epoch.
     echoed: BTreeMap<PaymentId, Arc<Slip>>,
     waiting: BTreeMap<PaymentId, Waiting>,
+    /// How many of these spend a note.
+    waiting_for: BTreeMap<Spend, usize>,
     streams: Streams,
     /// The epoch before: others may still need its packets for his report.
     streams_before: Streams,
@@ -229,6 +245,8 @@ pub struct Member {
     report: Option<Arc<Ballot>>,
     /// How many packets of each stream his votes cover.
     heads: BTreeMap<OwnerCommit, usize>,
+    /// The same as his last vote had it, and as his log has it.
+    said: BTreeMap<OwnerCommit, usize>,
     /// Exceptions: covered and not echoed, with the streams they are in.
     open: BTreeMap<PaymentId, BTreeSet<OwnerCommit>>,
     open_in: BTreeMap<OwnerCommit, usize>,
@@ -250,10 +268,12 @@ impl Member {
             pages: BTreeMap::new(),
             echoed: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            waiting_for: BTreeMap::new(),
             streams: Streams::new(0),
             streams_before: Streams::new(0),
             report: None,
             heads: BTreeMap::new(),
+            said: BTreeMap::new(),
             open: BTreeMap::new(),
             open_in: BTreeMap::new(),
             to_pack: Vec::new(),
@@ -287,11 +307,24 @@ impl Member {
                     m.streams.push(p);
                 }
                 LogEntry::Report(b) => m.report = Some(b),
+                LogEntry::Said { packer, count } => {
+                    let count = usize::try_from(count).unwrap_or(usize::MAX);
+                    m.said.insert(packer, count);
+                }
                 LogEntry::Retired => m.seat = Seat::Retired,
             }
         }
         if disk == Disk::Restored {
             m.retire();
+        }
+        // First back to where his votes were, whatever the shares of the
+        // streams are now.
+        for (packer, count) in m.said.clone() {
+            while m.heads.get(&packer).copied().unwrap_or(0) < count {
+                if !m.cover_one(&packer, |_, _| true) {
+                    break;
+                }
+            }
         }
         // Echoed, and stopped before it was packed. Any member may pack
         // what he knows, so it does no harm if others have it too.
@@ -400,7 +433,7 @@ impl Member {
         let result = self.may_echo(records, &w);
         match result {
             Ok((epoch, echo)) => {
-                self.waiting.remove(&id);
+                self.drop_waiting(&id);
                 if echo == Echo::New {
                     self.enter(epoch, &w.slip);
                     self.log(LogEntry::Echo {
@@ -415,14 +448,40 @@ impl Member {
             }
             Err(why) => {
                 let dead = matches!(why, Refused::RanOut | Refused::TooLong) || self.is_retired();
-                if dead {
-                    self.waiting.remove(&id);
-                } else if self.waiting.contains_key(&id) || self.waiting.len() < MAX_WAITING {
-                    self.waiting.insert(id, w);
-                } else {
+                self.drop_waiting(&id);
+                if !dead && !self.keep_waiting(w) {
                     return Err(Refused::Full);
                 }
                 Err(why)
+            }
+        }
+    }
+    fn keep_waiting(&mut self, w: Waiting) -> bool {
+        let spends = &w.slip.payment().spends;
+        let full = |s: &Spend| {
+            let n = self.waiting_for.get(s).copied().unwrap_or(0);
+            n >= MAX_WAITING_PER_NOTE
+        };
+        if self.waiting.len() >= MAX_WAITING || spends.iter().any(full) {
+            return false;
+        }
+        for s in spends {
+            let n = self.waiting_for.entry(*s).or_default();
+            *n = n.saturating_add(1);
+        }
+        self.waiting.insert(w.slip.id(), w);
+        true
+    }
+    fn drop_waiting(&mut self, id: &PaymentId) {
+        let Some(w) = self.waiting.remove(id) else {
+            return;
+        };
+        for s in &w.slip.payment().spends {
+            if let Some(n) = self.waiting_for.get_mut(s) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.waiting_for.remove(s);
+                }
             }
         }
     }
@@ -547,30 +606,46 @@ impl Member {
             .open_in
             .values()
             .fold(0usize, |a, n| a.saturating_add(over(*n)));
-        for packer in self.streams.packers() {
-            let head = self.heads.entry(*packer).or_default();
-            let open_in = self.open_in.entry(*packer).or_default();
-            for p in self.streams.packets(packer).iter().skip(*head) {
-                let open: Vec<&PaymentId> = p
-                    .ids
-                    .iter()
-                    .filter(|id| !self.echoed.contains_key(id))
-                    .collect();
-                let sum = open_in.saturating_add(open.len());
-                let with = taken
-                    .saturating_sub(over(*open_in))
-                    .saturating_add(over(sum));
-                if sum > sure && (sum > more || with > half) {
-                    break;
+        let packers: Vec<OwnerCommit> = self.streams.packers().copied().collect();
+        for packer in packers {
+            while self.cover_one(&packer, |now, sum| {
+                let with = taken.saturating_sub(over(now)).saturating_add(over(sum));
+                let fits = sum <= sure || (sum <= more && with <= half);
+                if fits {
+                    taken = with;
                 }
-                taken = with;
-                *open_in = sum;
-                *head = head.saturating_add(1);
-                for id in open {
-                    self.open.entry(*id).or_default().insert(*packer);
-                }
-            }
+                fits
+            }) {}
         }
+    }
+    /// One packet more in a stream, if there is one and `fits` agrees to
+    /// the number of its exceptions, before and after.
+    fn cover_one(
+        &mut self,
+        packer: &OwnerCommit,
+        mut fits: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
+        let head = self.heads.get(packer).copied().unwrap_or(0);
+        let Some(p) = self.streams.packets(packer).get(head) else {
+            return false;
+        };
+        let open: Vec<PaymentId> = p
+            .ids
+            .iter()
+            .filter(|id| !self.echoed.contains_key(id))
+            .copied()
+            .collect();
+        let now = self.open_in.get(packer).copied().unwrap_or(0);
+        let sum = now.saturating_add(open.len());
+        if !fits(now, sum) {
+            return false;
+        }
+        self.open_in.insert(*packer, sum);
+        self.heads.insert(*packer, head.saturating_add(1));
+        for id in open {
+            self.open.entry(id).or_default().insert(*packer);
+        }
+        true
     }
     /// The node has seen a valid count of it: he does not pack it again
     /// in the next epoch.
@@ -605,6 +680,27 @@ impl Member {
         }
         self.pack(epoch);
         self.cover_more(records);
+        // The last guard: this vote may not take back an earlier one. It
+        // can only happen with a damaged log, and then the key is not
+        // safe any more.
+        let back = |(p, n): (&OwnerCommit, &usize)| self.heads.get(p).is_none_or(|h| h < n);
+        if self.said.iter().any(back) {
+            self.retire();
+            return false;
+        }
+        let further: Vec<(OwnerCommit, usize)> = self
+            .heads
+            .iter()
+            .filter(|(p, n)| self.said.get(p).copied().unwrap_or(0) < **n)
+            .map(|(p, n)| (*p, *n))
+            .collect();
+        for (packer, n) in further {
+            self.said.insert(packer, n);
+            self.log(LogEntry::Said {
+                packer,
+                count: u32::try_from(n).unwrap_or(u32::MAX),
+            });
+        }
         let heads: Vec<Head> = self
             .heads
             .iter()
@@ -698,7 +794,8 @@ impl Member {
                 parents_final: true,
                 pack: true,
             };
-            self.waiting.insert(w.slip.id(), w);
+            self.drop_waiting(&w.slip.id());
+            self.keep_waiting(w);
         }
         self.step.forget_before = epoch.saturating_sub(1);
     }
@@ -712,6 +809,7 @@ impl Member {
         self.streams_before = core::mem::replace(&mut self.streams, Streams::new(epoch));
         self.echoed.clear();
         self.heads.clear();
+        self.said.clear();
         self.open.clear();
         self.open_in.clear();
         self.to_pack.clear();
@@ -722,10 +820,12 @@ impl Member {
     #[cfg(test)]
     pub(crate) fn forget_waiting(&mut self) {
         self.waiting.clear();
+        self.waiting_for.clear();
     }
     /// Tries the kept slips again: after a new record, or in a new epoch.
     pub fn retry(&mut self, records: &Records) {
         let all = core::mem::take(&mut self.waiting);
+        self.waiting_for.clear();
         for w in all.into_values() {
             // The answer stands in `waiting` again if it is no.
             let _ = self.try_echo(records, w);

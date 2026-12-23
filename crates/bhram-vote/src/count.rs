@@ -6,7 +6,7 @@ use crate::types::{Epoch, PaymentId, Slip, MAX_MEMBERS};
 use crate::vote::{leaves_out, Cover, Fork, SignedVote, VoteMsg};
 use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use bhram_core::encoding::{put_list, put_option};
-use bhram_core::{CoreError, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
+use bhram_core::{CoreError, Decode, Encode, OwnerCommit, PublicKeys, Reader};
 
 /// As it travels. Nothing in it is checked yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -57,17 +57,31 @@ impl Opened {
 impl Count {
     /// Checks every signature and path. `slip` is the payment, checked
     /// by the rules. `keys` finds the public keys of a vote key; a vote
-    /// of an unknown key is an error, not skipped.
+    /// of an unknown key is an error, not skipped. Votes that could
+    /// never be enough are refused before the first signature.
     pub fn open<'k>(
         &self,
         slip: &Arc<Slip>,
-        genesis: &GenesisHash,
+        records: &Records,
         keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
     ) -> bhram_core::Result<Opened> {
+        let list = records
+            .list(self.epoch)
+            .ok_or(CoreError::Rule("no such epoch"))?;
+        let mut voters = BTreeSet::new();
+        for c in &self.covers {
+            let member = c.signed.vote.member;
+            if !records.may_vote(self.epoch, &member) || !voters.insert(member) {
+                return Err(CoreError::Rule("a vote without a seat, or twice"));
+            }
+        }
+        if !list.is_quorum(list.weigh(&voters)) {
+            return Err(CoreError::Rule("not enough votes"));
+        }
         self.open_with(slip, |c| {
             let member = &c.signed.vote.member;
-            c.signed
-                .check(genesis, keys(member).ok_or(CoreError::BadPublicKey)?)
+            let keys = keys(member).ok_or(CoreError::BadPublicKey)?;
+            c.signed.check(records.network(), keys)
         })
     }
     /// Everything but the signatures, which `check` looks at.
@@ -132,6 +146,8 @@ pub fn payee_accepts(records: &Records, count: &Opened, now: u64) -> Result<Rule
 /// S6: what costs a member his bond. Whoever keeps M1 to M3 can never be
 /// caught by it.
 #[derive(Clone, PartialEq, Eq, Debug)]
+// Rare and short-lived: a box would only add a step.
+#[allow(clippy::large_enum_variant)]
 pub enum Evidence {
     /// G1: votes of one epoch that echo rivals. One vote can do it alone.
     /// G2: a vote of epoch `e` for the first and one of `e+1` for the

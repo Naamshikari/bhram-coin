@@ -36,6 +36,8 @@ This is the only way out for a vote, so "write this before you send that" cannot
 - `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams(epoch).packets(..)`.
 - `vote(records, now)`: makes a ballot. How often is up to the node; there is no pause inside.
 - `turn(records, now, counter.front(records))`: with every new record and about once a second. Makes the report and goes to the next epoch. Send `report(records)` again now and then until its record is there: a lost report can hold up the record. After a crash `restore` hands it out again by itself.
+- What moves him on: his own ten minutes, `front`, or a record of his epoch or later. Nothing else. `front` needs votes with more than a third of the bonds, so crooks alone cannot push him.
+- A ballot never takes back an earlier one. How far each vote went is in the log, `restore` goes back to it, and a log with a hole makes him give up the key instead of voting.
 - `retry(records)` after `Records::book`, and when a parent becomes final send its child to `slip` again.
 - `hears_himself(vote)`: give him his own votes that come back from others. If they say more than his book, the disk was an old copy and he gives up the key.
 - Start: `Member::new` for a key that never signed, else `Member::restore(key, log, disk, records)`. `Disk::Newest` only if the node knows that it is so (it stopped here, or a chip counter agrees); otherwise `Disk::Restored`, which gives up the key (M4). A new key goes in with `NewKey::sign` / `NewKey::verify` -> `Change::Key`.
@@ -44,13 +46,14 @@ This is the only way out for a vote, so "write this before you send that" cannot
 
 **Counter.** `add(records, vote, packets)` returns the payments that just got a quorum. `is_final`, `count`, `weights`, `cover` through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
 
-**Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(&slip, genesis, keys)` -> `payee_accepts(records, &opened, now)` -> `purse.paid(..)`, write, send. Send `purse.again()` until `purse.settle(records)` drops it. **Whoever keeps a count of a quarrelled note to himself for the week loses the payment.**
+**Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(&slip, records, keys)` (weight first, then signatures) -> `payee_accepts(records, &opened, now)` -> `purse.paid(..)`, write, send. Send `purse.again()` until `purse.settle(records)` drops it. **Whoever keeps a count of a quarrelled note to himself for the week loses the payment.**
 
 **Block maker, once per epoch.** Reports from `counter.reports(epoch)`, each through `streams.resolve(vote)`. Counts of the open parents named in the ballots go along. Then `records.plan(reports, counts, judged, orders)`:
 - it changes nothing and gives a `Closing`; every voter runs the same `plan` and compares `closing.id()`;
 - an error names what to change: leave out a report (`Report`, `Rivals`), get data (`Missing`), add the count of a parent (`ParentOpen`), drop a count (`Count`);
 - when the block is final: `records.apply(closing)` -> `Record` (`marks`, `spent`, `freed`, `broken`). `Closing` has an encoding, for nodes that follow without the reports;
 - `judged(id)` is the rules' answer. It has to be a function of the chain: an input exists when a record up to this one made it, spent or not;
+- while the crooked are below a third, a quorum of honest reports with the counts of their open parents always gives a record: every other error names one report or one count to leave out. `ListError` comes from `orders`, which the ledger has to check before. `apply` fails only with `Stale`: the plan was made on other records, so plan again;
 - counts can go into any block: `records.book(&opened)`.
 - `orders`: member changes and rules (from epoch `number + 2`), and `Bars` (owners in recovery, emergency lock; they only forbid).
 - `broken` is not empty only if more than a third of the bonds is crooked.
@@ -64,7 +67,8 @@ This is the only way out for a vote, so "write this before you send that" cannot
 | Notes and parents per payment | 64 each |
 | Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576. A counter also keeps one second stream per voter and packer. **A crook with a seat can fill these with ids that mean nothing, about 100 MB each; the network layer has to slow him down** |
 | Exceptions per vote | 65,536. Half is divided by all seats and safe for each stream, half by the streams that exist. **Open:** owners who sign many notes twice fill honest packers' shares; at 16 streams about 2,000 such notes per packer stop his stream until the epoch ends |
-| Slips that wait at a member | 65,536 |
+| Slips that wait at a member | 65,536, at most 4 for one note, so filling it takes many real notes. A slip that can be echoed never needs this room |
+| Log of one epoch | echoes: payments that passed the rules, so their fees; packets: at most 1,048,576 ids (about 33 MB) per packer, and a stream whose exceptions are full takes no more packets. No bound in bytes of its own |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
 | Rivals held per note | one per reporter in each of two records; later ones are not held |
 | Life of a payment | 7 days (default 24 hours) |

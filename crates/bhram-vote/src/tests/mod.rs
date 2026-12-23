@@ -10,7 +10,7 @@ mod vectors;
 
 use crate::count::Opened;
 use crate::list::{Member as Seat, MemberList};
-use crate::records::{Closing, CloseError, Judged, Orders, Record, Records, Report};
+use crate::records::{CloseError, Closing, Judged, Orders, Record, Records, Report};
 use crate::sim;
 use crate::types::*;
 use crate::vote::{TrueVote, Vote};
@@ -131,7 +131,14 @@ impl Chain {
         self.r.plan(
             &reports,
             counts,
-            |id| Some(self.slips.get(id).cloned().map_or(Judged::Bad, Judged::Good)),
+            |id| {
+                Some(
+                    self.slips
+                        .get(id)
+                        .cloned()
+                        .map_or(Judged::Bad, Judged::Good),
+                )
+            },
             orders,
         )
     }
