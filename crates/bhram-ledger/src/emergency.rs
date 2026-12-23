@@ -451,7 +451,7 @@ mod tests {
         }];
         let fee = Amount::from_micro(MIN_FEE_MICRO).unwrap();
         let net = l.genesis_hash;
-        let mut normal = Tx::new(net, Payload::Transfer, input.clone(), pay.clone(), fee, 0);
+        let mut normal = Tx::new(net, Payload::Transfer, input.clone(), pay.clone(), fee, l.time_ms + 9_000);
         normal.sign(&w).unwrap();
         assert_eq!(
             l.clone().apply_tx(&normal),
@@ -459,7 +459,7 @@ mod tests {
         );
         let backup = BackupKeyPair::from_seed(&[2; 32], KeyRole::Wallet).unwrap();
         let normal_hash = w.public().normal_hash();
-        let tx = Tx::backup_transfer(net, normal_hash, &backup, input, pay, fee, 0).unwrap();
+        let tx = Tx::backup_transfer(net, normal_hash, &backup, input, pay, fee, l.time_ms + 9_000).unwrap();
         l.apply_tx(&tx).unwrap();
         l.check_supply().unwrap();
     }

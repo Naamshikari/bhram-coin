@@ -15,7 +15,7 @@ unsafe_code = "deny"
 simulator = []
 
 [dependencies]
-getrandom = "=0.4.4"
+bhram-random = { path = "../bhram-random" }
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

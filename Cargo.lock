@@ -636,7 +636,7 @@ name = "bhram-counter"
 version = "0.2.0"
 dependencies = [
  "bhram-counter",
- "getrandom 0.4.4",
+ "bhram-random",
  "hex",
  "serde",
  "serde_json",
@@ -718,11 +718,11 @@ dependencies = [
  "bhram-offline",
  "bhram-private",
  "bhram-programs",
+ "bhram-random",
  "bhram-rpc",
  "bhram-store",
  "chacha20poly1305 0.10.1",
  "clap",
- "getrandom 0.3.4",
  "hex",
  "keyring",
  "lru 0.16.4",
@@ -804,6 +804,13 @@ dependencies = [
  "bhram-ledger",
  "bhram-vm",
  "proptest",
+]
+
+[[package]]
+name = "bhram-random"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.4",
 ]
 
 [[package]]
@@ -901,11 +908,11 @@ dependencies = [
  "bhram-offline",
  "bhram-private",
  "bhram-programs",
+ "bhram-random",
  "bhram-script",
  "bhram-vm",
  "bip39",
  "chacha20poly1305 0.11.0",
- "getrandom 0.4.4",
  "hex",
  "pollster",
  "proptest",

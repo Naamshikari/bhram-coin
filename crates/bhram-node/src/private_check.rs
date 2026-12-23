@@ -3,7 +3,6 @@
 //! it without proof.
 use crate::bonding::{submit_and_wait, Wallet};
 use crate::client::Client;
-use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, Block, Commit, Decode, Encode, GenesisHash, KeyPair, Mnemonic, Tx,
     TxOut,
@@ -23,7 +22,7 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 fn random() -> Res<[u8; 32]> {
     let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(text)?;
+    bhram_random::fill(&mut b).map_err(text)?;
     Ok(b)
 }
 fn amount(micro: u64) -> Res<Amount> {
@@ -40,7 +39,7 @@ impl Secret {
     pub fn new() -> Res<Self> {
         let words = Mnemonic::from_entropy(&random()?).map_err(text)?;
         let key = SpendingKey::from_mnemonic(&words, "", 0);
-        let wallet = PoolWallet::new(key.viewing_key().clone());
+        let wallet = PoolWallet::for_new_keys(key.viewing_key().clone());
         Ok(Self { key, wallet })
     }
     pub fn balance(&self) -> Res<u64> {
@@ -63,7 +62,7 @@ impl Secret {
                     break;
                 }
             }
-            if w.agrees(&record(c)?) {
+            if w.settle(&record(c)?) {
                 self.wallet = w;
                 return Ok(());
             }
@@ -73,16 +72,21 @@ impl Secret {
         Err("the list of private payments does not match the chain's record".into())
     }
 
-    fn notes(&self, micro: u64) -> Res<Vec<[u8; 32]>> {
-        let n = self
-            .wallet
-            .choose(amount(micro)?, &BTreeSet::new())
-            .ok_or("no private notes worth that much")?;
-        Ok(n.iter().map(|n| n.nullifier).collect())
+    /// Notes worth that much. What just came in can be spent about a minute
+    /// later, and on a quiet network every block takes a minute.
+    fn notes(&mut self, c: &Client, micro: u64) -> Res<Vec<[u8; 32]>> {
+        for _ in 0..90 {
+            self.sync(c)?;
+            if let Some(n) = self.wallet.choose(amount(micro)?, &BTreeSet::new()) {
+                return Ok(n.iter().map(|n| n.nullifier).collect());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Err("no private notes worth that much".into())
     }
     /// Privately to someone else.
-    pub fn pay(&self, c: &Client, to: &Secret, micro: u64) -> Res {
-        let notes = self.notes(micro.saturating_add(FEE))?;
+    pub fn pay(&mut self, c: &Client, to: &Secret, micro: u64) -> Res {
+        let notes = self.notes(c, micro.saturating_add(FEE))?;
         let terms = terms(c)?;
         let to = to.key.address();
         let tx = self
@@ -95,8 +99,8 @@ impl Secret {
         send(c, &tx)
     }
     /// Out of the pool, to an ordinary address.
-    pub fn leave(&self, c: &Client, to: &KeyPair, micro: u64) -> Res {
-        let notes = self.notes(micro.saturating_add(FEE))?;
+    pub fn leave(&mut self, c: &Client, to: &KeyPair, micro: u64) -> Res {
+        let notes = self.notes(c, micro.saturating_add(FEE))?;
         let out = TxOut {
             value: amount(micro)?,
             owner: to.commit(),
@@ -144,12 +148,8 @@ pub fn enter(c: &Client, from: &KeyPair, by: &Secret, to: &Secret, micro: u64) -
 
 fn terms(c: &Client) -> Res<Terms> {
     let s: Status = c.get("/v1/status").map_err(text)?;
-    Ok(Terms {
-        network: GenesisHash::from_str(&s.genesis).map_err(text)?,
-        fee: amount(FEE.max(MIN_FEE_MICRO))?,
-        // Making the proof takes seconds, on a slow computer a minute.
-        valid_until: s.height.saturating_add(2_000),
-    })
+    let network = GenesisHash::from_str(&s.genesis).map_err(text)?;
+    Ok(Terms::at(network, amount(FEE)?, s.block_time_ms))
 }
 fn send(c: &Client, tx: &Tx) -> Res {
     let s = submit_and_wait(c, &tx.to_bytes(), Duration::from_secs(180))?;

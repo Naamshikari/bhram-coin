@@ -151,7 +151,7 @@ fn random3(n: usize) -> Answer<[usize; 3]> {
     for i in 0..3 {
         loop {
             let mut b = [0u8; 1];
-            getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+            bhram_random::fill(&mut b).map_err(|e| e.to_string())?;
             // 240 is a multiple of 24, so every position is equally likely.
             let pick = usize::from(b[0]);
             if pick < 240 && !out[..i].contains(&(pick % n)) {
@@ -433,8 +433,8 @@ impl<C: Chain> Desk<C> {
             Act::Hide { amount } => Action::PrivateIn { amount: Self::money(amount)? },
             Act::SendHidden { to, amount } => {
                 let to = to.trim();
-                if !to.starts_with("bhrp1") {
-                    return Err("This is not a private address. One starts with bhrp1 and is very long.".into());
+                if !to.starts_with("bhrp2") {
+                    return Err("This is not a private address. One starts with bhrp2 and is very long.".into());
                 }
                 Action::PrivateSend { to: to.into(), amount: Self::money(amount)?, note: None }
             }

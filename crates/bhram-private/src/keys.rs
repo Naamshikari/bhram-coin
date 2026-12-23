@@ -121,11 +121,12 @@ impl ViewingKey {
     }
 }
 
-const CHECKSUM: usize = 8;
+/// Bytes of the check number: nobody can find other keys with the same one.
+const CHECK: usize = 16;
 
 impl PoolAddress {
     pub const BYTES: usize = 32 + KEM_PUBLIC + 32;
-    const PREFIX: &'static str = "bhrp1";
+    const PREFIX: &'static str = "bhrp2";
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(Self::BYTES);
@@ -147,22 +148,32 @@ impl PoolAddress {
             x25519: rest.try_into().map_err(|_| PoolError::BadKey)?,
         })
     }
-    fn checksum(bytes: &[u8]) -> Vec<u8> {
-        tagged_hash("pool-address", &[bytes])
+    fn check(bytes: &[u8]) -> Vec<u8> {
+        tagged_hash("pool-address-2", &[bytes])
             .into_iter()
-            .take(CHECKSUM)
+            .take(CHECK)
             .collect()
+    }
+    /// The check number for two people to compare: eight groups of four. It
+    /// covers the owner and both encryption keys, and the text of an address
+    /// begins with it. Whoever could change an address on its way can also
+    /// make it whole again, so only comparing it by another way shows that.
+    pub fn check_number(&self) -> String {
+        let hex = bhram_core::hash::to_hex(&Self::check(&self.to_bytes()));
+        let groups: Vec<_> = hex.as_bytes().chunks(4).map(String::from_utf8_lossy).collect();
+        groups.join(" ")
     }
 }
 
-/// `bhrp1` and hex with a checksum, about 2,500 letters: a post-quantum
-/// key does not fit in less. Meant for links and copy-paste. The
-/// checksum covers the network id.
+/// `bhrp2`, the check number and all keys in hex, about 2,500 letters: a
+/// post-quantum key does not fit in less. Meant for links and copy-paste.
+/// The check number stands first, so comparing the first letters compares
+/// all of it; it covers the network id too.
 impl fmt::Display for PoolAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut bytes = self.to_bytes();
-        bytes.extend(Self::checksum(&bytes));
+        let bytes = self.to_bytes();
         f.write_str(Self::PREFIX)?;
+        f.write_str(&bhram_core::hash::to_hex(&Self::check(&bytes)))?;
         f.write_str(&bhram_core::hash::to_hex(&bytes))
     }
 }
@@ -179,12 +190,10 @@ impl core::str::FromStr for PoolAddress {
     type Err = PoolError;
     fn from_str(s: &str) -> Result<Self, PoolError> {
         let hex = s.strip_prefix(Self::PREFIX).ok_or(PoolError::BadKey)?;
-        let bytes = bhram_core::hash::from_hex(hex, Self::BYTES + CHECKSUM)
+        let bytes = bhram_core::hash::from_hex(hex, Self::BYTES + CHECK)
             .map_err(|_| PoolError::BadKey)?;
-        let (body, sum) = bytes
-            .split_at_checked(Self::BYTES)
-            .ok_or(PoolError::BadKey)?;
-        if sum != Self::checksum(body) {
+        let (sum, body) = bytes.split_at_checked(CHECK).ok_or(PoolError::BadKey)?;
+        if sum != Self::check(body) {
             return Err(PoolError::BadKey);
         }
         Self::from_bytes(body)

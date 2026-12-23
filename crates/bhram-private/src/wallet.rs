@@ -9,25 +9,52 @@ use crate::hash::{self, Digest};
 use crate::keys::{PoolAddress, SpendingKey, ViewingKey};
 use crate::proof;
 use crate::sealed::{NoteSecret, Scanner, Sealed};
-use crate::state::Meta;
+use crate::state::{Meta, END_MS};
 use crate::trace::{InputWitness, OutputWitness, Witness};
 use crate::tree::{empty, Frontier, Path, CAPACITY};
 use bhram_core::encoding::put_length;
 use bhram_core::hash::tagged_hash;
-use bhram_core::{Amount, CoreError, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut};
+use bhram_core::params::MAX_TX_LIFE_MS;
+use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-/// The parts of a transaction that do not depend on the pool.
+/// The parts of a transaction that do not depend on the pool. Its end is
+/// public, so it follows one rule for every wallet and is nobody's choice.
 #[derive(Debug, Clone, Copy)]
 pub struct Terms {
-    pub network: GenesisHash,
-    pub fee: Amount,
-    pub valid_until: u64,
+    network: GenesisHash,
+    fee: Amount,
+    chain_ms: u64,
 }
+impl Terms {
+    /// `chain_ms`: the time of the newest final block, never the device's
+    /// clock. `fee`: [`Meta::fee`], or a higher step to replace a waiting
+    /// payment of the same notes.
+    pub fn at(network: GenesisHash, fee: Amount, chain_ms: u64) -> Self {
+        Self {
+            network,
+            fee,
+            chain_ms,
+        }
+    }
+    /// The end: the next full hour and 22 more, within what the ledger
+    /// allows even if the wallet's newest block is an hour old.
+    pub fn valid_until_ms(&self) -> u64 {
+        self.chain_ms
+            .div_ceil(END_MS)
+            .saturating_add(MAX_TX_LIFE_MS / END_MS - 2)
+            .saturating_mul(END_MS)
+    }
+}
+
+/// After a restore from the words, the wallet waits for the chain's time.
+/// No new private payment is made before [`PoolWallet::restored_at`] has
+/// been told it.
+const HOLD_UNTIL_TOLD: u64 = u64::MAX;
 
 /// A note this wallet owns.
 #[derive(Clone)]
@@ -43,7 +70,7 @@ pub struct OwnedNote {
 /// wallet's notes, each with its path. Its size depends on the number of
 /// own notes, not on the pool. Rebuilt from the words alone by going
 /// through the chain again. Copying one is cheap enough to try a sync on
-/// the copy and keep it only if [`PoolWallet::agrees`].
+/// the copy and keep it only if [`PoolWallet::settle`] says so.
 #[derive(Clone)]
 pub struct PoolWallet {
     scanner: Arc<Scanner>,
@@ -53,14 +80,25 @@ pub struct PoolWallet {
     payments: u64,
     feed: Digest,
     unspent: BTreeMap<Digest, OwnedNote>,
+    /// The tree payments are made from, as the pool's record says.
+    anchor_tree: u32,
+    anchor: Frontier,
+    /// 0, or the block time (ms) up to which a payment sent before a
+    /// restore may still be taken; [`HOLD_UNTIL_TOLD`] until it is known.
+    hold: u64,
 }
 
-const SAVED_VERSION: u8 = 1;
+const SAVED_VERSION: u8 = 3;
 const SAVED_NOTE_BYTES: usize = 8 + 24 + 4 + 4 + 32 * DEPTH;
-/// A saved wallet with more is refused; it would take a gigabyte.
-const MAX_SAVED_NOTES: usize = 1 << 20;
 
 impl PoolWallet {
+    /// Restored from the words: begins at the pool's first payment, and
+    /// makes no new payment until [`Self::restored_at`] has been told the
+    /// chain's time and that payment could not be taken before every one
+    /// sent earlier from these words has ended. That wait is at most
+    /// [`MAX_TX_LIFE_MS`], 24 hours of block time. It is what keeps a payment
+    /// the lost wallet had already sent from being paid a second time
+    /// (notes/wallets/paying-once.md of note 000012: link or wait).
     pub fn new(view: ViewingKey) -> Self {
         Self {
             scanner: Arc::new(Scanner::new(&view)),
@@ -70,6 +108,41 @@ impl PoolWallet {
             payments: 0,
             feed: [0; 32],
             unspent: BTreeMap::new(),
+            anchor_tree: 0,
+            anchor: Frontier::default(),
+            hold: HOLD_UNTIL_TOLD,
+        }
+    }
+
+    /// `chain_ms`, the time of the newest final block, once a restore has
+    /// taken in every final payment up to it. Also for a wallet loaded from
+    /// a backup that may be older than its last payment: call it then, and
+    /// the same wait applies. Never shortens a wait already set.
+    pub fn restored_at(&mut self, chain_ms: u64) {
+        let until = chain_ms.saturating_add(MAX_TX_LIFE_MS);
+        if self.hold == HOLD_UNTIL_TOLD || until > self.hold {
+            self.hold = until;
+        }
+    }
+
+    /// The first block time (ms) at which a new private payment may be
+    /// taken, if the wallet is still waiting after a restore; `None` if it
+    /// is not waiting, or no longer at `chain_ms`.
+    pub fn waits_until(&self, chain_ms: u64) -> Option<u64> {
+        match self.hold {
+            0 => None,
+            HOLD_UNTIL_TOLD => Some(HOLD_UNTIL_TOLD),
+            h if chain_ms > h => None,
+            h => Some(h.saturating_add(1)),
+        }
+    }
+
+    /// For keys made just now, from the pool's first payment: such keys
+    /// cannot have sent anything, so there is nothing to wait for.
+    pub fn for_new_keys(view: ViewingKey) -> Self {
+        Self {
+            hold: 0,
+            ..Self::new(view)
         }
     }
 
@@ -82,6 +155,9 @@ impl PoolWallet {
             frontier: record.frontier.clone(),
             payments: record.payments,
             feed: record.feed,
+            anchor_tree: record.anchor_tree,
+            anchor: record.anchor.clone(),
+            hold: 0,
             ..Self::new(view)
         }
     }
@@ -92,7 +168,7 @@ impl PoolWallet {
     }
 
     /// The same, without the proof. Compare with the chain afterwards:
-    /// [`Self::agrees`].
+    /// [`Self::settle`].
     pub fn apply_compact(&mut self, payment: &Compact) {
         self.feed = payment.chain(&self.feed);
         self.payments = self.payments.saturating_add(1);
@@ -125,6 +201,20 @@ impl PoolWallet {
         }
     }
 
+    /// For tests: `n` more notes of 1 micro-BHRAM each.
+    #[cfg(test)]
+    pub(crate) fn with_dust(&self, n: u32) -> Self {
+        let mut w = self.clone();
+        let some = self.unspent.values().next().cloned();
+        for i in 0..n {
+            let Some(mut note) = some.clone() else { break };
+            note.secret.value = 1;
+            note.nullifier[..5].copy_from_slice(&[&i.to_le_bytes()[..], &[255]].concat());
+            w.unspent.insert(note.nullifier, note);
+        }
+        w
+    }
+
     fn keep(&mut self, secret: NoteSecret, commitment: Digest, tree: u32, path: Path) {
         let nullifier = hash::nullifier(&self.view.nullifier_key, &commitment, path.position, tree);
         self.unspent.insert(
@@ -139,38 +229,68 @@ impl PoolWallet {
         );
     }
 
+    pub fn viewing_key(&self) -> &ViewingKey {
+        &self.view
+    }
     /// Number of payments taken in; the next to ask a node for.
     pub fn payments(&self) -> u64 {
         self.payments
     }
     /// Whether this wallet has seen exactly the payments behind the
     /// pool's record: none missing, none added, moved or altered,
-    /// encrypted notes included.
-    pub fn agrees(&self, record: &Meta) -> bool {
-        self.payments == record.payments
+    /// encrypted notes included. If so, payments are made from the record's
+    /// anchor from now on; if not, nothing changes.
+    #[must_use]
+    pub fn settle(&mut self, record: &Meta) -> bool {
+        let same = self.payments == record.payments
             && self.feed == record.feed
             && self.tree == record.tree
-            && self.frontier == record.frontier
+            && self.frontier == record.frontier;
+        if same {
+            self.anchor_tree = record.anchor_tree;
+            self.anchor = record.anchor.clone();
+        }
+        same
     }
 
-    /// Everything but the key, about 1 KB plus 1 KB per unspent note.
+    /// The way of a note to the root it can be spent from now; `None` if it
+    /// came in after the anchor.
+    fn way(&self, note: &OwnedNote) -> Option<Path> {
+        if note.tree < self.tree || self.frontier.is_full() {
+            // Nothing is added to that tree any more. Its last root stays.
+            Some(note.path.clone())
+        } else if note.tree == self.anchor_tree {
+            note.path.back_to(&self.anchor)
+        } else {
+            None
+        }
+    }
+    /// Own notes that can be spent now. The others can in about a minute.
+    pub fn ready(&self) -> impl Iterator<Item = &OwnedNote> {
+        self.notes().filter(|n| {
+            n.tree < self.tree
+                || self.frontier.is_full()
+                || (n.tree == self.anchor_tree && n.path.position < self.anchor.count)
+        })
+    }
+
+    /// Everything but the key, about 2 KB plus 1 KB per unspent note.
     /// Secret: it holds amounts and what opens the notes.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         // Reserved whole, so no unwiped copy is left by growing.
         let mut o = Zeroizing::new(Vec::with_capacity(
-            2048 + self.unspent.len() * SAVED_NOTE_BYTES,
+            2560 + self.unspent.len() * SAVED_NOTE_BYTES,
         ));
         let out: &mut Vec<u8> = &mut o;
         out.push(SAVED_VERSION);
         out.extend_from_slice(&tagged_hash("pool-saved", &[self.view.owner()]));
         self.tree.encode(out);
-        self.frontier.count.encode(out);
-        for d in &self.frontier.left {
-            out.extend_from_slice(d);
-        }
-        out.extend_from_slice(&self.frontier.root);
+        self.frontier.encode(out);
         self.payments.encode(out);
         out.extend_from_slice(&self.feed);
+        self.anchor_tree.encode(out);
+        self.anchor.encode(out);
+        self.hold.encode(out);
         put_length(out, self.unspent.len());
         for n in self.unspent.values() {
             n.secret.value.encode(out);
@@ -185,7 +305,7 @@ impl PoolWallet {
     }
 
     /// Load what [`Self::to_bytes`] saved for the same key. Damaged bytes
-    /// are an error or give a wallet that fails [`Self::agrees`] or whose
+    /// are an error or give a wallet that fails [`Self::settle`] or whose
     /// payments are refused; they never panic.
     pub fn from_bytes(bytes: &[u8], view: ViewingKey) -> Result<Self, PoolError> {
         let mut r = Reader::new(bytes);
@@ -197,15 +317,17 @@ impl PoolWallet {
             return Err(PoolError::BadKey);
         }
         w.tree = r.u32()?;
-        w.frontier.count = r.u32()?;
-        for d in &mut w.frontier.left {
-            *d = r.array()?;
-        }
-        w.frontier.root = r.array()?;
+        w.frontier = Decode::decode(&mut r)?;
         w.payments = r.u64()?;
         w.feed = r.array()?;
+        w.anchor_tree = r.u32()?;
+        w.anchor = Decode::decode(&mut r)?;
+        w.hold = r.u64()?;
         let owner = *w.view.owner();
-        for _ in 0..r.length(MAX_SAVED_NOTES, "notes")? {
+        // However many: whoever sends dust must not make a wallet that
+        // cannot be loaded.
+        let most = r.remaining() / SAVED_NOTE_BYTES;
+        for _ in 0..r.length(most, "notes")? {
             let secret = NoteSecret {
                 value: r.u64()?,
                 blinding: r.array()?,
@@ -240,32 +362,44 @@ impl PoolWallet {
         (self.tree, self.frontier.root)
     }
 
-    /// One or two notes worth at least `amount`: the smallest single
-    /// note that is enough, else the smallest pair. If `None` but the
-    /// balance is enough, merge notes first by paying oneself.
+    /// One or two of the [`Self::ready`] notes worth at least `amount`: the
+    /// smallest single note that is enough, else the smallest pair. If
+    /// `None` but the balance is enough, wait a minute for new notes or
+    /// merge notes by paying oneself.
     ///
     /// Notes whose nullifier is in `skip` are left out: those a payment
     /// under way already spends.
     pub fn choose(&self, amount: Amount, skip: &BTreeSet<Digest>) -> Option<Vec<OwnedNote>> {
-        let mut notes: Vec<&OwnedNote> = self
-            .notes()
-            .filter(|n| !skip.contains(&n.nullifier))
-            .collect();
-        notes.sort_by_key(|n| (n.secret.value, n.nullifier));
+        let mut trees: BTreeMap<u32, Vec<&OwnedNote>> = BTreeMap::new();
+        for n in self.ready().filter(|n| !skip.contains(&n.nullifier)) {
+            trees.entry(n.tree).or_default().push(n);
+        }
         let need = amount.micro();
-        if let Some(one) = notes.iter().find(|n| n.secret.value >= need) {
+        let order = |n: &OwnedNote| (n.secret.value, n.nullifier);
+        let one = trees
+            .values()
+            .flatten()
+            .filter(|n| n.secret.value >= need)
+            .min_by_key(|n| order(n));
+        if let Some(one) = one {
             return Some(vec![(*one).clone()]);
         }
         let mut best: Option<(u64, [&OwnedNote; 2])> = None;
-        for (i, a) in notes.iter().enumerate() {
-            let partner = notes.iter().skip(i + 1).find(|b| {
-                b.tree == a.tree && a.secret.value.saturating_add(b.secret.value) >= need
-            });
-            if let Some(b) = partner {
+        for notes in trees.values_mut() {
+            notes.sort_by_key(|n| order(n));
+            // From both ends to the middle: each step leaves out a note that
+            // is in no better pair, so even a wallet full of dust is quick.
+            let mut rest = notes.as_slice();
+            while let [a, middle @ .., b] = rest {
                 let sum = a.secret.value.saturating_add(b.secret.value);
+                if sum < need {
+                    rest = rest.get(1..).unwrap_or_default();
+                    continue;
+                }
                 if best.as_ref().is_none_or(|(s, _)| sum < *s) {
                     best = Some((sum, [a, b]));
                 }
+                rest = rest.get(..middle.len().saturating_add(1)).unwrap_or_default();
             }
         }
         best.map(|(_, pair)| pair.into_iter().cloned().collect())
@@ -318,6 +452,13 @@ impl PoolWallet {
         chosen: &[Digest],
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
+        // Every payment sent before the restore ends by then, and no block
+        // before the newest can take this one.
+        if self.waits_until(terms.chain_ms).is_some() {
+            return Err(PoolError::Rule(
+                "restored wallet: no new private payment until every payment sent before the restore has expired",
+            ));
+        }
         let paid = pay.map_or(Amount::ZERO, |(_, a)| a);
         let public = Amount::sum(outputs.iter().map(|o| o.value))?.checked_add(terms.fee)?;
         let need = paid.checked_add(public)?;
@@ -343,16 +484,23 @@ impl PoolWallet {
         let change = have.checked_sub(need).map_err(|_| PoolError::NotEnough)?;
         let own = key.address();
         let first = notes.first().ok_or(PoolError::NotEnough)?;
-        let (tree, root) = (first.tree, first.path.root(&first.commitment));
+        let ways = notes
+            .iter()
+            .map(|n| self.way(n))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(PoolError::NotYet)?;
+        let start = ways.first().ok_or(PoolError::NotEnough)?;
+        let (tree, root) = (first.tree, start.root(&first.commitment));
         let spent = notes
             .iter()
-            .map(|n| InputWitness {
+            .zip(&ways)
+            .map(|(n, way)| InputWitness {
                 spend_key: key.spend,
                 nullifier_key: key.viewing_key().nullifier_key,
                 value: n.secret.value,
                 blinding: n.secret.blinding,
-                position: n.path.position,
-                path: n.path.siblings,
+                position: way.position,
+                path: way.siblings,
                 dummy: false,
             })
             .collect();
@@ -365,7 +513,7 @@ impl PoolWallet {
             Vec::new(),
             outputs,
             terms.fee,
-            terms.valid_until,
+            terms.valid_until_ms(),
         );
         let paid_to = pay.map(|(to, _)| to.to_bytes()).unwrap_or_default();
         let mut rng = rng(
@@ -415,7 +563,7 @@ pub fn shield(
         inputs,
         change,
         terms.fee,
-        terms.valid_until,
+        terms.valid_until_ms(),
     );
     let paid = [to.to_bytes(), amount.to_bytes()];
     let mut rng = rng(entropy, &payer.spend, &[&paid[0], &paid[1]], &tx);

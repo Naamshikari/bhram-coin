@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 type Res<T> = std::result::Result<T, String>;
-/// Blocks a transaction stays valid. After that it is certainly refused,
+/// How long a transaction stays valid. After that it is certainly refused,
 /// so "pending" always ends.
-const VALID_BLOCKS: u64 = 200;
+const LIFE_MS: u64 = 60 * 60 * 1_000;
 
 pub fn owner_key(words_file: Option<&Path>) -> Res<KeyPair> {
     let words = Zeroizing::new(match words_file {
@@ -145,7 +145,7 @@ impl Wallet<'_> {
             inputs,
             outputs,
             amount(MIN_FEE_MICRO)?,
-            status.height.saturating_add(VALID_BLOCKS),
+            status.block_time_ms.saturating_add(LIFE_MS),
         );
         for k in [Some(self.owner), also].into_iter().flatten() {
             tx.sign(k).map_err(|e| e.to_string())?;
@@ -168,7 +168,7 @@ fn notice(client: &Client, key: &KeyPair, vote: Payload) -> Res<Submitted> {
     let status: bhram_rpc::Status = client.get("/v1/status").map_err(|e| e.to_string())?;
     let genesis = GenesisHash::from_str(&status.genesis).map_err(|e| e.to_string())?;
     // Longer than the epoch it counts in helps nobody.
-    let until = status.height.saturating_add(VALID_BLOCKS);
+    let until = status.block_time_ms.saturating_add(LIFE_MS);
     let mut tx = Tx::new(genesis, vote, vec![], vec![], Amount::ZERO, until);
     tx.sign(key).map_err(|e| e.to_string())?;
     submit_and_wait(client, &tx.to_bytes(), Duration::from_secs(60))

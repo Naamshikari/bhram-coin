@@ -725,9 +725,10 @@ pub struct Tx {
     pub inputs: Vec<TxIn>,
     pub outputs: Vec<TxOut>,
     pub fee: Amount,
-    /// Last block height that may include it; 0 means no limit. After
-    /// that height a pending payment is certainly refused.
-    pub valid_until: u64,
+    /// Latest time of a block that may include it, unix milliseconds; see
+    /// [`Tx::check_expiry`]. Block times only grow, so once a final block
+    /// has a later one, a pending payment is certainly refused.
+    pub valid_until_ms: u64,
     /// Strictly ascending by commitment, one entry per key.
     pub signers: Vec<Signer>,
     /// Module kinds only. See [`ModuleProof`].
@@ -742,7 +743,7 @@ impl Tx {
         inputs: Vec<TxIn>,
         outputs: Vec<TxOut>,
         fee: Amount,
-        valid_until: u64,
+        valid_until_ms: u64,
     ) -> Self {
         Self {
             network,
@@ -750,7 +751,7 @@ impl Tx {
             inputs,
             outputs,
             fee,
-            valid_until,
+            valid_until_ms,
             signers: Vec::new(),
             proof: ModuleProof::None,
         }
@@ -767,7 +768,7 @@ impl Tx {
         inputs: Vec<TxIn>,
         returned: Amount,
         fee: Amount,
-        valid_until: u64,
+        valid_until_ms: u64,
     ) -> Result<Self> {
         let recovery = Recovery {
             normal,
@@ -782,7 +783,7 @@ impl Tx {
         };
         let payload = Payload::Recover(Box::new(recovery));
         let outputs = Vec::from([back]);
-        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until);
+        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until_ms);
         tx.check_shape(&network)?;
         let sig = backup.sign(&tx.recovery_digest())?;
         if let Payload::Recover(r) = &mut tx.payload {
@@ -799,7 +800,7 @@ impl Tx {
         inputs: Vec<TxIn>,
         outputs: Vec<TxOut>,
         fee: Amount,
-        valid_until: u64,
+        valid_until_ms: u64,
     ) -> Result<Self> {
         let auth = BackupAuth {
             normal,
@@ -807,7 +808,7 @@ impl Tx {
             sig: BackupSig::blank(),
         };
         let payload = Payload::BackupTransfer(Box::new(auth));
-        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until);
+        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until_ms);
         tx.check_shape(&network)?;
         let sig = backup.sign(&tx.recovery_digest())?;
         if let Payload::BackupTransfer(a) = &mut tx.payload {
@@ -818,6 +819,42 @@ impl Tx {
     pub fn kind(&self) -> TxKind {
         self.payload.kind()
     }
+    /// Everything somebody signed must end: `valid_until_ms` is set, is not
+    /// over at `time_ms`, the time of the block it would be in, and is at
+    /// most [`MAX_TX_LIFE_MS`] after it. Only a proof of a fault, of a break
+    /// or of a disagreement has no end, because nobody signs it and it stays
+    /// true.
+    ///
+    /// The ledger cannot know when something was signed. That nobody signs
+    /// for a day in the far future is up to the wallets, which ask this
+    /// before they add a signature.
+    pub fn check_expiry(&self, time_ms: u64) -> Result<()> {
+        let proof_only = match &self.payload {
+            Payload::Evidence(_) | Payload::CanaryClaim(_) => true,
+            Payload::Module { .. } => {
+                self.signers.is_empty()
+                    && self.inputs.is_empty()
+                    && self.outputs.is_empty()
+                    && self.fee.is_zero()
+            }
+            _ => false,
+        };
+        let end = self.valid_until_ms;
+        if end == 0 {
+            return if proof_only {
+                Ok(())
+            } else {
+                Err(CoreError::Rule("a signed transaction must name its end"))
+            };
+        }
+        if end < time_ms {
+            return Err(CoreError::Rule("too late: the transaction has ended"));
+        }
+        if end > time_ms.saturating_add(MAX_TX_LIFE_MS) {
+            return Err(CoreError::Rule("the end is more than 24 hours ahead"));
+        }
+        Ok(())
+    }
     fn encode_unsigned(&self, out: &mut Vec<u8>) {
         PROTOCOL_VERSION.encode(out);
         self.network.encode(out);
@@ -825,7 +862,7 @@ impl Tx {
         put_list(out, &self.inputs);
         put_list(out, &self.outputs);
         self.fee.encode(out);
-        self.valid_until.encode(out);
+        self.valid_until_ms.encode(out);
     }
     /// Transaction id: everything but the signatures.
     pub fn hash(&self) -> TxHash {
@@ -969,7 +1006,7 @@ impl Tx {
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
-                    && self.valid_until == 0
+                    && self.valid_until_ms == 0
                     && self.signers.is_empty(),
                 "evidence carries only its proof",
             )?;
@@ -1153,7 +1190,7 @@ impl Decode for Tx {
             inputs: r.list(MAX_TX_INPUTS, "inputs")?,
             outputs: r.list(MAX_TX_OUTPUTS, "outputs")?,
             fee: Decode::decode(r)?,
-            valid_until: r.u64()?,
+            valid_until_ms: r.u64()?,
             signers: r.list(MAX_TX_SIGNERS, "signers")?,
             proof: Decode::decode(r)?,
         };

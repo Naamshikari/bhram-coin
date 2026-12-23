@@ -8,8 +8,8 @@ use crate::error::{PoolError, DISAGREEMENT};
 use crate::second::{Dispute, DISPUTE};
 use crate::state;
 use crate::trap::Trap;
-use bhram_core::{Decode, GenesisHash, Hash32, OwnerCommit, Tx};
-use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
+use bhram_core::{Amount, CoreError, Decode, GenesisHash, Hash32, OwnerCommit, Tx};
+use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View, MAX_VERIFY_UNITS};
 use bhram_ledger::{Error, Result};
 
 // `second::verify` turns a panic of either verifier into a refusal. That
@@ -20,6 +20,7 @@ compile_error!("a node with the private pool must be built with panic = \"unwind
 /// What one proof costs against the block's budget: milliseconds on one
 /// core of an ordinary computer, measured and rounded up.
 pub const VERIFY_UNITS: u32 = 20;
+const _: () = assert!(MAX_VERIFY_UNITS as u64 / VERIFY_UNITS as u64 == state::PAYMENTS_PER_BLOCK);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PrivatePool;
@@ -46,6 +47,8 @@ impl From<PoolError> for Error {
     fn from(e: PoolError) -> Self {
         match e {
             PoolError::Encoding(e) => Error::Core(e),
+            // It depends on nothing but the transaction.
+            PoolError::BadProof => Error::Proof(e.to_string()),
             other => Error::Module(other.to_string()),
         }
     }
@@ -106,8 +109,18 @@ impl Module for PrivatePool {
         state::apply(cx.store_mut(), &proven)?;
         Ok(())
     }
+    /// A public payment from another module into a private note. `data`: the
+    /// owner part of a private address, then 24 bytes of blinding.
+    fn receive(&self, cx: &mut Cx<'_>, _: ModuleId, amount: Amount, data: &[u8]) -> Result<()> {
+        let bad = || CoreError::Invalid("payment into the pool");
+        let (owner, blinding) = data.split_first_chunk::<32>().ok_or_else(bad)?;
+        let blinding = blinding.try_into().map_err(|_| bad())?;
+        state::deposit_public(cx.store_mut(), owner, amount, blinding)?;
+        Ok(())
+    }
     fn on_block(&self, cx: &mut Cx<'_>) -> Result<()> {
-        state::on_block(cx.store_mut())?;
+        let (height, time_ms) = (cx.height(), cx.time_ms());
+        state::on_block(cx.store_mut(), height, time_ms)?;
         Ok(())
     }
     fn held(&self, store: &Store) -> Result<u128> {

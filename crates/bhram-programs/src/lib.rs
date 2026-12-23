@@ -289,6 +289,11 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
     if p.to_bytes() != bytes {
         return no("the package is not in its one encoding");
     }
+    // The verdict is kept for good: a published package runs without being
+    // checked again. It is found by the hash of all its bytes, and `verify`
+    // looks at nothing else. It does depend on the rules of `verify`: who
+    // changes them raises the module's version and has to go through the
+    // packages already published.
     bhram_vm::verify(&p).map_err(|e| Error::Module(format!("the package is refused: {e}")))?;
     let hash = Hash32(Package::hash(bytes));
     if cx.store().contains(&package_key(&hash)) {

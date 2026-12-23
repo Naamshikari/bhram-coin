@@ -17,6 +17,12 @@ pub const OWNER_WAIT_MS: u64 = 24 * HOUR_MS;
 pub const RECOVERY_WAIT_MS: u64 = 7 * 24 * HOUR_MS;
 pub const DISPUTE_WAIT_MS: u64 = 30 * 24 * HOUR_MS;
 
+/// What a recovery wallet should have for fees: dozens of a no, a fetch and
+/// a finish. Whoever steals its key can take this too, so it is little.
+pub const FEE_COINS: u64 = 100_000;
+/// With less it counts as empty; still enough for a few.
+pub const FEE_COINS_LOW: u64 = 10_000;
+
 /// The contract behind the vault, compiled from its source.
 pub fn code() -> Result<&'static Code> {
     static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
@@ -101,6 +107,8 @@ pub enum Move {
     Agree,
     /// Anyone: pay out what was asked for; its wait is over.
     Finish,
+    /// Owner: send the recovery wallet a few coins for fees.
+    Feed,
 }
 
 /// Something a person wants done with a vault.
@@ -123,13 +131,15 @@ pub enum Act {
     /// the other wallet: hand over `joint_text`.
     Agree { vault: Id, to: String },
     Finish { vault: Id },
+    /// Send `FEE_COINS` to the recovery wallet, as an ordinary payment.
+    Feed { vault: Id },
 }
 impl Act {
     pub fn vault(&self) -> Option<Id> {
         match self {
             Self::Rules {} | Self::Start { .. } => None,
             Self::PutIn { vault, .. } | Self::Ask { vault, .. } | Self::TakeBack { vault } | Self::Rescue { vault } | Self::RefuseFetch { vault }
-            | Self::Refuse { vault } | Self::Fetch { vault } | Self::Agree { vault, .. } | Self::Finish { vault } => Some(*vault),
+            | Self::Refuse { vault } | Self::Fetch { vault } | Self::Agree { vault, .. } | Self::Finish { vault } | Self::Feed { vault } => Some(*vault),
         }
     }
 }
@@ -165,6 +175,9 @@ pub struct VaultView {
     pub leaving: Option<Leaving>,
     /// SHOW THIS LOUDLY: coins are leaving and this wallet can say no.
     pub alarm: bool,
+    /// The recovery wallet has no coins for fees, says the node. Then it
+    /// can neither say no nor fetch. Show it until it is mended.
+    pub recovery_empty: bool,
     pub can: Vec<Move>,
 }
 
@@ -189,18 +202,20 @@ impl Record {
     }
 
     /// `mine`: addresses this wallet signs for. `now_ms`: the chain's time.
-    pub fn view(&self, vault: Id, mine: &[String], now_ms: u64, asked_here: bool) -> Option<VaultView> {
+    pub fn view(&self, vault: Id, mine: &[String], now_ms: u64, asked_here: bool, poor: bool) -> Option<VaultView> {
         let has = |a: &String| mine.contains(a);
         let (is_owner, is_recovery) = (has(&self.owner), has(&self.recovery));
         if !is_owner && !is_recovery { return None; }
         let amount = match self.stage { Stage::Owner => Some(self.sum), Stage::Recovery | Stage::Both => Some(self.amount), _ => None };
         let leaving = amount.map(|amount| Leaving { amount, to: self.target.clone(), to_me: has(&self.target), ready_ms: self.ready_ms,
             left_ms: self.ready_ms.saturating_sub(now_ms), asked_here });
-        let can = self.can(is_owner, is_recovery, leaving.as_ref().is_some_and(|l| l.left_ms == 0));
+        let mut can = self.can(is_owner, is_recovery, leaving.as_ref().is_some_and(|l| l.left_ms == 0));
+        let recovery_empty = poor && self.stage != Stage::Closed;
+        if recovery_empty && !is_recovery { can.push(Move::Feed); }
         let no = [Move::TakeBack, Move::RefuseFetch, Move::Refuse, Move::Rescue];
         Some(VaultView { vault, amount: self.amount, owner: self.owner.clone(), recovery: self.recovery.clone(), is_owner, is_recovery,
             inherited: [&self.owner, &self.recovery].into_iter().find(|a| has(a) && mine.first() != Some(*a)).cloned(),
-            stage: self.stage, alarm: leaving.is_some() && can.iter().any(|m| no.contains(m)), leaving, can })
+            stage: self.stage, alarm: leaving.is_some() && can.iter().any(|m| no.contains(m)), recovery_empty, leaving, can })
     }
 }
 
@@ -224,7 +239,7 @@ mod tests {
     #[test]
     fn a_vault_of_others_is_not_shown() {
         let r = Record { owner: "o".into(), recovery: "r".into(), amount: 9, stage: Stage::Owner, sum: 4, target: "t".into(), ready_ms: 100 };
-        let see = |mine: &[&str], now| r.view(Id([1; 32]), &mine.iter().map(|m| m.to_string()).collect::<Vec<_>>(), now, false);
+        let see = |mine: &[&str], now| r.view(Id([1; 32]), &mine.iter().map(|m| m.to_string()).collect::<Vec<_>>(), now, false, false);
         assert_eq!(see(&["x"], 0), None);
         let v = see(&["n", "o"], 40).unwrap();
         assert_eq!((v.is_owner, v.is_recovery, v.inherited.as_deref(), v.alarm), (true, false, Some("o"), true));
