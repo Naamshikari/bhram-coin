@@ -11,8 +11,13 @@ use std::time::Instant;
 
 const PW: &str = "correct horse";
 
+fn program() -> PathBuf {
+    PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"))
+}
 fn start(dir: &Path) -> Core {
-    let program = PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"));
+    start_with(dir, program())
+}
+fn start_with(dir: &Path, program: PathBuf) -> Core {
     Core::new(dir, Some(program), None, UpdateView::default(), Box::new(|_| {}), Live::new(Box::new(|_| {}))).unwrap()
 }
 fn wallet(c: &mut Core) -> String {
@@ -211,7 +216,16 @@ fn an_island() {
     use bhram_counter::simulator::Tpm;
     const ISLAND: fn(IslandAct) -> Act = |act| Act::Island { act };
     let d = tempfile::tempdir().unwrap();
-    let mut a = start(&d.path().join("a"));
+    // A validator may vote for the lock from the second epoch on: here
+    // after a minute, not after a day.
+    let quick = d.path().join("bhram");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let real = std::fs::canonicalize(program()).unwrap();
+        std::fs::write(&quick, format!("#!/bin/sh\n[ \"$1\" = genesis ] && exec '{0}' \"$@\" --epoch-seconds 60\nexec '{0}' \"$@\"\n", real.display())).unwrap();
+        std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut a = start_with(&d.path().join("a"), quick);
     let me = wallet(&mut a);
     a.found(PW).unwrap();
     until(&mut [&mut a], "the first blocks", |v| v[0].node.height > 0 && has(&v[0]).is_some());
@@ -237,10 +251,10 @@ fn an_island() {
         let end = Instant::now() + Duration::from_secs(300);
         loop {
             a.tick();
-            let done = all.iter_mut().zip(ids).filter(|(k, id)| {
+            let done = all.iter_mut().zip(ids).map(|(k, id)| {
                 let _ = k.sync();
-                k.payments().unwrap().iter().any(|p| p.id == **id && p.state == PaymentState::Final)
-            }).count();
+                usize::from(k.payments().unwrap().iter().any(|p| p.id == *id && p.state == PaymentState::Final))
+            }).sum::<usize>();
             if done == ids.len() { return; }
             assert!(Instant::now() < end, "{what}: only {done}");
             std::thread::sleep(Duration::from_millis(300));
@@ -306,7 +320,9 @@ fn an_island() {
     let mut copy = Desk::counting(&old, tpm.counter(old.join("keeper-counter.json")), HttpChain::new(line.clone(), genesis), Bhram::new(genesis));
     copy.unlock(PW).unwrap();
     let round = till.island_round(&sale.id).unwrap();
-    let no = copy.island_message(&round.message.text).unwrap_err();
+    let needs = copy.island_message(&round.message.text).unwrap().reply.unwrap();
+    let full = till.island_message(&needs.text).unwrap().reply.unwrap();
+    let no = copy.island_message(&full.text).unwrap_err();
     assert!(no.contains("older copy"), "{no}");
 
     // The only validator votes for the emergency lock. The app says so on
@@ -314,7 +330,8 @@ fn an_island() {
     let http = Http::default();
     http.point_at(&a.runner.as_ref().unwrap().base(), None);
     a.http.point_at(&a.runner.as_ref().unwrap().base(), None);
-    assert!(a.view().lock_warning.is_none());
+    let v = until(&mut [&mut a], "the second epoch", |v| v[0].network.as_ref().is_some_and(|n| n.epoch > 0));
+    assert!(v[0].lock_warning.is_none());
     let seed: [u8; 32] = {
         let hex = a.desk.voting_seed(PW).unwrap();
         std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
@@ -325,7 +342,8 @@ fn an_island() {
     tx.sign(&key).unwrap();
     let hex: String = tx.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let r = block_on(bhram_wallet::host::Node::post(&http, "/v1/tx", &format!("{{\"raw\":\"{hex}\"}}"))).unwrap();
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let r = String::from_utf8_lossy(&r.body).to_string();
+    assert!(r.contains("\"pending\"") || r.contains("\"final\""), "{r}");
     let v = until(&mut [&mut a], "the warning", |v| v[0].lock_warning.is_some());
     let w = v[0].lock_warning.clone().unwrap();
     assert_eq!((w.locks_ms, w.connected, w.unclaimed), (Some(at), true, Some(0)), "{w:?}");
