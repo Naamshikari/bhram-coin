@@ -10,3 +10,7 @@ Cost to look at: refresh each epoch needs the network; how long an epoch for not
 
 ## Continued, 12:18 to 12:20
 The owner: the number given by the chain vanishes before the note goes offline, and the note goes on calculating. Answer given: a copy runs along and stays equal; erasing helps only inside a chip (one-use key erased at the moment of signing). A living note differs from its copy only through something from outside: the history grows from what it meets (phones, shops, sound), so two copies get two histories, and the fork shows who made it as soon as anybody has seen both. A shop that sees one history alone learns nothing. Cost: the history tells of places and people, so it must be hidden. To discuss.
+
+## Note registry (via Bhram, 12:30)
+Idea: the birth of a note is known to the whole network (a commitment, the epoch, bond on record); the shop's phone checks offline against a list of the current epoch; a note dies at the end of its epoch.
+Compared with what is built: a note already proves a bond on record without naming it (self-naming, STARK under the bond root), and the phone needs only the root, no list. So a note that was never made is refused offline already. Wrong in the idea: "a copy lags behind and is refused". A copy carries the same proof of birth. Useful thought: a shorter life of a note gives a copier less time; today 6 h with a chip, 30 min without; the price is less time offline. Nothing new to build from this.
