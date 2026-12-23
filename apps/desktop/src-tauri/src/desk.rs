@@ -433,8 +433,8 @@ impl<C: Chain> Desk<C> {
             Act::Hide { amount } => Action::PrivateIn { amount: Self::money(amount)? },
             Act::SendHidden { to, amount } => {
                 let to = to.trim();
-                if !to.starts_with("bhrp1") {
-                    return Err("This is not a private address. One starts with bhrp1 and is very long.".into());
+                if !to.starts_with("bhrp2") {
+                    return Err("This is not a private address. One starts with bhrp2 and is very long.".into());
                 }
                 Action::PrivateSend { to: to.into(), amount: Self::money(amount)?, note: None }
             }
