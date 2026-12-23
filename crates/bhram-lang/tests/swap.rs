@@ -191,11 +191,8 @@ fn random_lives_end_as_computed_apart() {
             }
             let k = said.len();
             let (low, high) = (said[(k - 1) / 2], said[k / 2]);
-            // With an even number one liar can pull the middle; not
-            // further than halfway to the liar's word. See SWAP.md.
-            if k % 2 == 1 {
-                assert_eq!(low, end_price, "seed {seed}");
-            }
+            // Fewer than half of those who spoke lied: nothing moved.
+            assert_eq!((low, high), (end_price, end_price), "seed {seed}");
             low + (high - low) / 2
         } else {
             silent += 1;
@@ -218,11 +215,7 @@ fn random_lives_end_as_computed_apart() {
         } else {
             u128::from(fee) - earned
         };
-        assert_eq!(
-            u128::from(got(&v, steady)),
-            share + of_fee,
-            "seed {seed}"
-        );
+        assert_eq!(u128::from(got(&v, steady)), share + of_fee, "seed {seed}");
         let tips = u128::from(tip) * u128::from(n - speaking);
         assert_eq!(
             u128::from(got(&v, other)),
