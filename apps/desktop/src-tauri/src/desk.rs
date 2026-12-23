@@ -19,6 +19,8 @@ mod offline_side;
 mod island_side;
 #[path = "desk_joint.rs"]
 mod joint_side;
+#[path = "desk_zones.rs"]
+mod zone_side;
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -52,6 +54,14 @@ pub enum Act {
     StopRecovery,
     Program { act: ProgramAct },
     Island { act: IslandAct },
+    /// Between two places: `main` or a zone's number. `who` gets it; empty:
+    /// this wallet.
+    Zone { from: String, to: String, amount: String, who: String },
+    ZonePay { zone: String, to: String, amount: String },
+    /// Past the witnesses.
+    ZoneAsk { payment: String },
+    /// `validators`: with spaces between them.
+    ZoneOpen { validators: String, amount: String },
     /// Publish the vault's rules, once for the whole network.
     SafeRules,
     /// `vault`: its number; empty for a new one.
@@ -117,6 +127,7 @@ pub struct Desk<C> {
     offline: Option<OfflineView>,
     account: Option<bhram_wallet::offline::OfflineAccount>,
     islands: Vec<Island>,
+    zones: Vec<ZoneView>,
     islands_at: Option<u64>,
     island_notes: Vec<IslandNoteView>,
     island_sales: Vec<IslandSale>,
@@ -174,7 +185,7 @@ impl<C: Chain> Desk<C> {
     }
     fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
         Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault_rules: false,
-            islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
+            zones: Vec::new(), islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             opened: None }
     }
 
@@ -301,6 +312,7 @@ impl<C: Chain> Desk<C> {
         self.codes = Vec::new();
         self.vault_rules = false;
         self.islands = Vec::new();
+        self.zones = Vec::new();
         self.islands_at = None;
         self.island_notes = Vec::new();
         self.island_sales = Vec::new();
@@ -449,6 +461,7 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
+            Act::Zone { .. } | Act::ZonePay { .. } | Act::ZoneAsk { .. } | Act::ZoneOpen { .. } => self.zone_action(act)?,
             Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
@@ -470,7 +483,7 @@ impl<C: Chain> Desk<C> {
         let to = match &p.action {
             Action::Send { to, .. } => to.clone(),
             Action::Recover { from } | Action::Collect { from } => from.clone(),
-            Action::AssetSend { to, .. } => to.clone(),
+            Action::AssetSend { to, .. } | Action::ZonePay { to, .. } => to.clone(),
             _ => String::new(),
         };
         let free = self.wallet.balance().map_err(say)?.available;
@@ -489,7 +502,9 @@ impl<C: Chain> Desk<C> {
             amount: Micro(amount),
             fee: Micro(p.fee),
             total: Micro(p.total),
-            left: Micro(free.saturating_sub(p.total)),
+            // Coins of a zone are not among these.
+            left: Micro(if p.action.inside_zone().is_some() { free } else { free.saturating_sub(p.total) }),
+            tells: p.action.tells().iter().map(|t| t.to_string()).collect(),
             again: p.same_as_pending.is_some(),
             call: p.call.as_ref().map(programs_side::call_view),
         })
@@ -530,6 +545,7 @@ impl<C: Chain> Desk<C> {
         self.offline_sync();
         self.programs_sync(report.height);
         self.island_sync(report.height);
+        self.zones_sync();
         Ok(())
     }
 
@@ -700,6 +716,7 @@ impl<C: Chain> Desk<C> {
                 "program_called" if incoming => Kind::Payout,
                 "program_called" | "program_changed" => Kind::Contract,
                 "asset_sent" => Kind::Asset,
+                "zone_opened" | "zone_in" | "zone_asked" | "zone_step" => Kind::Zone,
                 _ => Kind::Other,
             };
             let amount = match kind {
@@ -718,7 +735,7 @@ impl<C: Chain> Desk<C> {
                 time_ms: Some(t.time_ms),
                 height: Some(t.height),
                 reason: None,
-                joint_until_ms: None,
+                joint_until_ms: None, zone: None,
             });
         }
         Ok(out)
@@ -759,6 +776,7 @@ impl<C: Chain> Desk<C> {
         v.budgets = self.budgets(&info.address);
         self.programs_show(v);
         v.island = Some(self.island_show());
+        v.zones = self.zones.clone();
         let now = SystemClock.now_ms();
         let positions = self.wallet.positions().unwrap_or_default();
         let of = |k: PositionKind| positions.iter().filter(move |p| p.kind == k);
@@ -842,6 +860,8 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::IslandLock { amount, .. } => (Kind::Note, *amount, String::new()),
         Action::IslandOpen { .. } | Action::IslandJoin { .. } => (Kind::Island, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
         Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandClaim { .. } | Action::IslandReport { .. } => (Kind::Island, 0, String::new()),
+        Action::ZoneIn { amount, .. } | Action::ZonePay { amount, .. } | Action::ZoneOut { amount, .. } | Action::ZoneOpen { amount, .. } => (Kind::Zone, *amount, String::new()),
+        Action::ZoneAsk { .. } => (Kind::Zone, 0, String::new()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {
@@ -862,7 +882,12 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
     };
     Payment {
         id: p.id.to_string(), kind, amount: Micro(amount), fee: Micro(p.fee), other, state,
-        time_ms: Some(time_ms), height, reason, joint_until_ms: p.joint.as_ref().filter(|j| j.waits && matches!(state, PaymentState::Pending)).map(|j| j.until_ms),
+        time_ms: Some(time_ms), height, reason, joint_until_ms: p.joint.as_ref().filter(|j| j.waits && j.until_ms < u64::MAX && matches!(state, PaymentState::Pending)).map(|j| j.until_ms),
+        zone: match p.action {
+            Action::ZoneOpen { .. } => Some("open"),
+            _ if p.action.inside_zone().is_some() => Some("inside"),
+            _ => None,
+        },
     }
 }
 

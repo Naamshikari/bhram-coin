@@ -176,6 +176,10 @@ impl<N: Node> HttpChain<N> {
                 TxKind::Module(bhram_programs::RUN) => if contracts.is_empty() { "asset_sent" } else { crate::programs::CALLED }.into(),
                 TxKind::Module(bhram_island::module::LOCK) => "island_locked".into(),
                 TxKind::Module(bhram_island::module::CLAIM) => "island_claimed".into(),
+                TxKind::Module(bhram_zones::OPEN) => "zone_opened".into(),
+                TxKind::Module(bhram_zones::ENTER) => "zone_in".into(),
+                TxKind::Module(bhram_zones::ASK) => "zone_asked".into(),
+                TxKind::Module(bhram_zones::STEP) => "zone_step".into(),
                 // The others name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
                 TxKind::Recover => match &tx.payload {

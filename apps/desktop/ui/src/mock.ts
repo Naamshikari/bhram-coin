@@ -13,7 +13,7 @@ const WORDS = ("abandon ability able about above absent absorb abstract absurd a
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
 const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
-  amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, ...p });
+  amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, zone: null, ...p });
 
 const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
@@ -96,8 +96,9 @@ const view: View = {
     { id: "g2", name: "Server costs", to: "bhr1z8yvc3hr6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4", limit: "200000000", left: "8500000", total: "608500000", periodMs: 30 * 1440 * min, renewsMs: now + 9000 * min, endsMs: null, ended: false, payees: 2 },
     { id: "g3", name: "", to: "bhr1h6nju4eflap2g7q9x7m2kd4w0s5tx5kd8w3mz9t4z8yvc3r", limit: "20000000", left: "0", total: "14000000", periodMs: 1440 * min, renewsMs: now, endsMs: now - 90 * min, ended: true, payees: 0 }] : [],
   zones: all ? [
-    { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
-    { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
+    { id: "z1", name: "7F3A-91C2", balance: "120000000", reserve: "90000000000", validators: 9, waiting: 0, late: false, used: true },
+    { id: "z2", name: "04BE-D710", balance: "35000000", reserve: "10000000000", validators: 4, waiting: 2, late: true, used: true },
+    { id: "z3", name: "C0C1-5E44", balance: "0", reserve: "800000000", validators: 7, waiting: 0, late: false, used: false }] : [],
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
@@ -157,10 +158,10 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "zone", zonepay: "zone", zoneask: "zone", zoneopen: "zone" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
-  if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+  if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && a.do !== "zonepay" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
   let n = 0n;
   if ("amount" in a) {
     n = a.amount === "max" ? have - fee : micro(a.amount);
@@ -171,7 +172,7 @@ const prepare = (a: Act): Preview => {
   const draft = crypto.randomUUID();
   drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: a.do === "safemove" && a.step === "agree" ? now + 1440 * min : null }));
   const out = "amount" in a ? n + fee : fee;
-  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
+  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, tells: a.do === "zone" && a.from === "main" ? ["Your coins are as safe as on the main network. The zone's validators cannot take them.", "They can keep you waiting, for up to two epochs. After that you can finish it yourself.", "Payments in a zone are public."] : [], call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
     changes: [{ gives: true, amount: "240.000000", symbol: "BHRAM", asset: null }, { gives: false, amount: "12", symbol: "Point", asset: "9b".repeat(32) }] } };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
@@ -225,11 +226,15 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   wallet_reveal: () => WORDS, wallet_password: () => null,
   wallet_split: (a) => Array.from({ length: a.total }, (_, i) => `${WORDS.slice(i, i + 20).join(" ")}`),
   wallet_backup: () => "/tmp/x", wallet_import: () => { open(); return true; },
+  zone_use: () => null, zone_finish: () => null, zone_validator: () => OTHER,
+  zone_open_text: () => ({ text: "BHRAM-JOINT:ZONE", parts: [], sent: null }),
+  zone_open_look: () => ({ reserve: "10000000", complete: false, validators: Array.from({ length: 7 }, (_, i) => ({ address: OTHER, signed: i < 3, mine: i === 3 })) }),
+  zone_open_sign: () => ({ text: "BHRAM-JOINT:ZONE", parts: [], sent: null }),
   recovery_prepare: (a) => {
     if (a.words.trim().split(/\s+/).length !== 24) throw new Error("There must be 24 words.");
     const draft = crypto.randomUUID();
     drafts.set(draft, pay({ kind: "recovery", amount: "0", state: "pending", height: null }));
-    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, call: null };
+    return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, tells: [], call: null };
   },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
   joint_text: () => ({ text: "BHRAM-JOINT:MZXW6YTBOI", parts: [{ size: 3, dark: "M0 0h1v1h-1z" }, { size: 3, dark: "M1 1h1v1h-1z" }], sent: null }),

@@ -69,7 +69,7 @@ impl Action {
     pub fn tells(&self) -> &'static [&'static str] {
         match self {
             Self::ZoneIn { .. } => &[
-                "Your coins are as safe as on the main network. The zone's witnesses cannot take them.",
+                "Your coins are as safe as on the main network. The zone's validators cannot take them.",
                 "They can keep you waiting, for up to two epochs. After that you can finish it yourself.",
                 "Payments in a zone are public.",
                 "0.001 BHRAM of it pays for the zone's next step.",
@@ -81,12 +81,12 @@ impl Action {
                 "0.001 BHRAM of it pays for that step.",
             ],
             Self::ZoneAsk { .. } => &[
-                "This puts your payment into the zone's queue on the main network, where the witnesses must take it in turn.",
+                "This puts your payment into the zone's queue on the main network, where the validators must take it in turn.",
                 "If they do not within two epochs, you can finish it yourself.",
             ],
             Self::ZoneOpen { .. } => &[
-                "Nothing is sent before every witness has signed.",
-                "The coins belong to you inside the zone. The witnesses cannot take them.",
+                "Nothing is sent before every validator has signed.",
+                "The coins belong to you inside the zone. The validators cannot take them.",
             ],
             _ => &[],
         }
@@ -152,7 +152,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 w.sort();
                 w.dedup();
                 if w.len() != witnesses.len() || !(bhram_zones::MIN_WITNESSES..=bhram_zones::MAX_WITNESSES).contains(&w.len()) {
-                    return no("a zone needs 7 to 15 different validators as witnesses");
+                    return no("a zone needs 7 to 15 different validators");
                 }
                 Some(*amount)
             }

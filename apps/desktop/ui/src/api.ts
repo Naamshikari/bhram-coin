@@ -11,7 +11,7 @@ export type PaymentKind =
   | "sent" | "received" | "faucet" | "staked" | "unstaked"
   | "bonded" | "unbonded" | "withdrawn" | "reward" | "payout" | "locked"
   | "hidden" | "senthidden" | "gothidden" | "recovery" | "recoverystopped" | "collected" | "revealed" | "deposit" | "note"
-  | "published" | "contract" | "asset" | "island" | "other";
+  | "published" | "contract" | "asset" | "island" | "zone" | "other";
 
 export interface Payment {
   id: string;
@@ -27,6 +27,9 @@ export interface Payment {
   reason: string | null;
   /** Not sent: another wallet has to sign it before this time. */
   jointUntilMs: number | null;
+  /** "open": a new zone that waits for its validators. "inside": waits for
+   * the zone's next step. */
+  zone: "open" | "inside" | null;
 }
 
 export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "stalled" | "alone" | "nonet" | "failed";
@@ -422,11 +425,22 @@ export interface BudgetView {
 export interface ZoneView {
   id: string;
   name: string;
+  /** Of this wallet. */
   balance: Micro;
   reserve: Micro;
-  issued: Micro;
+  /** Validators with a full bond. */
   validators: number;
-  open: boolean;
+  waiting: number;
+  /** Anybody may finish what waits. */
+  late: boolean;
+  /** Its coins are kept on this computer. */
+  used: boolean;
+}
+
+export interface ZoneOpening {
+  reserve: Micro;
+  validators: { address: string; signed: boolean; mine: boolean }[];
+  complete: boolean;
 }
 
 export interface UpdateView {
@@ -510,7 +524,11 @@ export type Act =
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
   | { do: "island"; act: IslandAct }
-  | { do: "zone"; from: string; to: string; amount: string };
+  /** Between "main" and zones. `who` empty: to oneself. */
+  | { do: "zone"; from: string; to: string; amount: string; who: string }
+  | { do: "zonepay"; zone: string; to: string; amount: string }
+  | { do: "zoneask"; payment: string }
+  | { do: "zoneopen"; validators: string; amount: string };
 
 export type IslandAct =
   | { do: "open"; keepers: string; bond: string; cap: string; fee: string }
@@ -547,6 +565,8 @@ export interface Preview {
   again: boolean;
   /** Only for contracts. */
   call: CallView | null;
+  /** To be read before confirming, in these words. */
+  tells: string[];
 }
 
 export interface Commands {
@@ -582,6 +602,14 @@ export interface Commands {
   offline_give: { args: Record<string, never>; result: Handover };
   offline_stop: { args: Record<string, never>; result: null };
   validator_key: { args: { password: string }; result: null };
+  zone_use: { args: { zone: string }; result: null };
+  zone_finish: { args: { zone: string }; result: null };
+  /** The name this computer's validator has for a new zone. */
+  zone_validator: { args: Record<string, never>; result: string };
+  zone_open_text: { args: { payment: string }; result: JointOut };
+  zone_open_look: { args: { text: string }; result: ZoneOpening };
+  /** Sign for a new zone; the last signature sends it. */
+  zone_open_sign: { args: { text: string }; result: JointOut };
   /** For the other device: a payment that waits for its signature. */
   joint_text: { args: { payment: string }; result: JointOut };
   joint_look: { args: { text: string }; result: JointView };

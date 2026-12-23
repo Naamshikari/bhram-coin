@@ -53,6 +53,8 @@ pub enum Kind {
     Asset,
     /// Opening, keeping or claiming on an island.
     Island,
+    /// Into, inside or out of a zone.
+    Zone,
     Other,
 }
 
@@ -70,6 +72,9 @@ pub struct Payment {
     pub reason: Option<String>,
     /// Not sent: another wallet has to sign it before this time.
     pub joint_until_ms: Option<u64>,
+    /// `open`: waits for its witnesses. `inside`: the main network does not
+    /// know it before the zone's step.
+    pub zone: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -302,7 +307,7 @@ pub const READY: Ready = Ready {
     private: true,
     offline: true,
     island: true,
-    zones: false,
+    zones: true,
     budgets: true,
     safe: true,
     programs: true,
@@ -672,6 +677,30 @@ pub struct JointView {
     pub refused: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneView {
+    pub id: String,
+    pub name: String,
+    /// Of this wallet.
+    pub balance: Micro,
+    pub reserve: Micro,
+    /// Witnesses with a full bond.
+    pub validators: u32,
+    pub waiting: u64,
+    /// Anybody may finish what waits.
+    pub late: bool,
+    /// Its coins are kept on this computer.
+    pub used: bool,
+}
+/// A new zone that goes round its witnesses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneOpening {
+    pub reserve: Micro,
+    pub validators: Vec<JointSigner>,
+    pub complete: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct JointSigner {
     pub address: String,
     pub signed: bool,
@@ -728,7 +757,7 @@ pub struct View {
     pub assets: Vec<AssetView>,
     pub recovery: Option<RecoveryView>,
     pub budgets: Vec<BudgetView>,
-    pub zones: [(); 0],
+    pub zones: Vec<ZoneView>,
     pub lock_warning: Option<LockWarning>,
     pub update: UpdateView,
     pub faucet: bool,
@@ -746,4 +775,6 @@ pub struct Preview {
     pub own: bool,
     pub again: bool,
     pub call: Option<CallView>,
+    /// To be read before confirming, in these words.
+    pub tells: Vec<String>,
 }

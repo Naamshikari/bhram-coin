@@ -21,8 +21,9 @@ A zone is a separate set of coins, locked in one reserve on the main network. Th
 ## 3. What the main network keeps
 | Record | Content | Bytes [D] |
 |---|---|---|
-| Zone | witnesses (names), root, steps, reserve, items come, items taken | 293 with 7 witnesses, 549 with 15 |
+| Zone | number, witnesses (names), root, block of its opening, steps, reserve, items come, items taken | 333 with 7 witnesses, 589 with 15 |
 | Item at the door | coins for somebody, or the digest of a brought payment; block it came in; epoch it is due | 50 to 58 |
+| Room | bytes zones may still use, and when that was | 17 |
 
 An item is deleted when it is taken. A zone is deleted when its last coin has left.
 **The reserve counts every coin of the zone, those at the door included.** The whole module's bucket is the sum of all reserves; the ledger checks that at every epoch.
@@ -32,20 +33,21 @@ An item is deleted when it is taken. A zone is deleted when its last coin has le
 ### On the main network
 - **OPEN** (48). 7 to 15 different bonded members sign with their voting keys. A first amount goes in, at least 0.1 BHRAM. The zone's name is the hash of this transaction. One member may serve in several zones.
 - **ENTER** (49). Lock coins for an owner in a zone; at least 0.1 BHRAM. They go to the end of the zone's queue.
-- **ASK** (50). Bring a finished, signed payment of the zone to its queue, past the witnesses. Its form and signatures are checked at once. At most 120 KB and 64 notes in and out, so that it always fits into one step. Anybody may bring anybody's payment.
-- **STEP** (51). Names zone, step number, how many items it takes, the fees, the new root and the hash of the data. The data (opened tree, brought payments, new payments) is the proof part of the transaction, at most 208 KB. A member accepts it only if all of this holds:
-  1. The number is the zone's next one.
+- **ASK** (50), with 0.001 BHRAM for the step. Bring a finished, signed payment of the zone to its queue, past the witnesses. Its form and signatures are checked at once. At most 120 KB and 64 notes in and out, so that it always fits into one step. Anybody may bring anybody's payment.
+- **STEP** (51). Names zone, step number, author, all fees, the new root and the hash of the data. The data is the proof part of the transaction, at most 208 KB: the opened tree, **the items it takes with what became of each** (coins entered, payment done, payment refused), and new payments. A member accepts it only if all of this holds:
+  1. The number is the zone's next one. The author has signed, and nobody else.
   2. **The author may.** A witness has the turn for 4 blocks (block height / 4, counted over those who still have a full bond). If the first item is overdue, or no witness is left, anybody may.
-  3. **The queue moves.** Items are taken in their order, only such that came in an earlier block, at most 64. While the first item is overdue, every step must take at least one.
+  3. **The queue moves.** The items are exactly the next ones at the door, only such that came in an earlier block, at most 64. While the first item is overdue, every step must take at least one.
   4. The opened tree hashes to the zone's root.
-  5. The items, then the payments, computed one after the other, are all possible. (A *brought* payment that is not possible, for example because its note is spent already, is noted as refused and the queue goes on. If the step hides the part of the tree that would show it, the whole step is wrong.)
+  5. The items, then the payments, computed one after the other, come out as stated. A good payment stated as refused makes the step wrong, and so does hiding the part of the tree that would decide it.
   6. The result has exactly the stated root and fees.
-  7. The author pays the main network at least 0.001 BHRAM for every payment in the step. He may keep the rest of the zone's fees.
+  7. **A step pays for itself.** Every item brings 0.001 BHRAM and every payment at least that; the main network gets 0.001 for each, the author the rest. So whoever steps needs no coins of his own.
+  8. **The common limit.** All zones together may use 250 KB a second, a tenth of 20 Mbit/s, saved up to 1 MB. The last 232 KB (one largest step) are only for zones that are late: busy zones cannot hold up anybody's way out.
 - **Due** means: two epochs after it came, so at least one whole epoch.
 
 ### Inside a zone
 - A payment is an ordinary BHRAM transaction, made out to the zone's own network number, so it is worth nothing anywhere else. Same keys, same locks (time, hash, several keys, allowance), same recovery: a wallet recovered on the main network is recovered in its zones.
-- Two kinds exist: **transfer**, and **LEAVE** (39), which names receiver, amount and either another zone or none. Everything else is refused.
+- Two kinds exist: **transfer**, and **LEAVE** (39), which names receiver, amount and either another zone or none. Everything else is refused. Into another zone at least 0.1 BHRAM.
 - The clock is the main block's height and time.
 - Coins that leave become a note on the main network, or an item at the other zone's door, **in the same block**. A zone that no longer exists counts as the main network.
 - A zone issues nothing. In every payment: in = out + fee + what leaves.
@@ -99,7 +101,9 @@ Speed: a zone payment is final with the main block that holds the step, not earl
 | Everybody left | The record goes |
 
 To make a step without witnesses one needs the zone's whole tree. `Book` builds it from the steps in the main network's blocks alone.
-**This needs the step data.** It is the proof part of a transaction, and a node is allowed to throw old proofs away. Today at least the archives keep all blocks. **Before old records are thrown away for good (eras), one rule must be added:** either steps are kept, or each step also shows a stretch of old notes in turn, so that the whole tree stands anew in every era. A million notes a week would cost about 0.2 KB a second [D]. Not built. Until then: **a zone's step data must not be dropped by every node.** Witnesses, and every wallet that has coins in a zone, should keep the zone's tree.
+**Step data is kept for good.** Agreed with the coded pieces (docs/PIECES.md, section 1, branch `pieces`): *A module says which of its proofs are history (`Module::keeps_proof(kind)`, false unless it says so, true for STEP). In the records lane such a transaction keeps its raw proof; the proofs lane leaves it out. All other raw proofs stay hashes.* Whoever writes code that drops proofs from a node's disk must ask the same function.
+To replay a zone, its steps are enough: no ledger, no clock, and every root is checked on the way. A copy of a book from a stranger is as good as an own one, because it either fits the root or not.
+Price, at the common limit all day long: 21 GB a day before cutting, about 0.7 GB a day for each of 1,000 equal members, for ever [D]. Only the fee holds that back: a day at the limit costs its users about 2,800 BHRAM.
 
 ## 9. Attacks
 | Attack | Result |
@@ -112,10 +116,12 @@ To make a step without witnesses one needs the zone's whole tree. `Book` builds 
 | Brought payment whose note is said to be missing | The tree must show it |
 | Step that leaves the tree in another form, so that others' books break | Not possible, see the tree rule; tested |
 | Same coins leave twice | The note is gone from the tree |
-| Queue filled with junk to delay others | Each item costs a main fee; 64 are taken per step, several steps fit into a block. Delays, does not stop |
+| Busy zones use up the common limit so that a late one cannot step | The last part of it is only for late ones. Late zones can still crowd each other; they pay for it |
+| Junk sent to the witnesses | Every node checks an offer against the zone's root before it passes it on, one payment for each note, 2,000 at a time |
+| Queue filled with junk to delay others | Each item costs two main fees; 64 are taken per step, several steps fit into a block. Delays, does not stop |
 | Witness takes only one overdue item each time | Then everybody else may step too |
 | Several people step at once in a late zone | One wins the block, the others make theirs again. Each one moves the queue |
-| Steps crowd out other things from blocks | They pay the same fee for each payment and share the same limits. **There is no separate limit for zones yet** |
+| Steps crowd out other things from blocks | The common limit, rule 8 |
 | Witness steps before others to gain from the order | Possible for one turn. No program in a zone gives anything for it today |
 | Crooked majority of a zone's witnesses with many zones | They can delay for up to two epochs, after which they are passed by |
 | One person is all seven witnesses | He gains nothing by it but the same delay |
@@ -133,16 +139,34 @@ To make a step without witnesses one needs the zone's whole tree. `Book` builds 
 | **Move out** | the same with `Go::Leave(Exit { to, amount, zone: None })` |
 | **Pay across**, zone to zone | the same with `zone: Some(other)`. One signature. It waits at the other door until that zone's next step |
 | Past the witnesses | main transaction with payload `past_the_witnesses(zone, signed)` |
-| Make a step oneself | `Book::make(view, take, payments)`, then sign and send its `payload` and `proof` with at least `least_fee` |
+| Make a step oneself | `Desk::make`, sign, send |
 
 ### Fees
-Inside: at least 0.001, more if the witness asks for it. ENTER and ASK: a main fee each. Leaving: the zone's fee only. Nothing else is taken on the way.
+Inside: at least 0.001. ENTER and coins from another zone: 0.001 of the amount goes to the step. ASK: a main fee and 0.001 for the step. Leaving: the zone's fee only.
+
+### In the node, apart from any voting engine
+`bhram_zones::Desk` thinks, `bhram-node/src/zones.rs` has disk, network and clock. It needs three things from a node, whatever engine runs: the stored final blocks, the present state, and a way to hand a transaction in. No voting code knows of it.
+- **The road to the witnesses:** a zone payment travels in the form of a main transaction of kind 47 that no block takes, with the opened tree as its proof. So the gossip, the quiet first leg, Tor and Nym carry it as they are, and **every node can check it before passing it on**, though it knows nothing of the zone but its root (the last 16 roots are good enough).
+- **The loop:** twice a second. A validator reads the zones it serves by itself, makes a step in its turn if anything waits, one at a time, and helps zones that are late after a wait of 0 to 7 blocks drawn for each helper.
+- Books are saved under `zones/`; a missing or wrong one is read again from the stored blocks. **A node that keeps only the newest blocks cannot do that**; fetching a zone from neighbours or from the pieces is not built.
+
+| Call | |
+|---|---|
+| `GET /v1/zones` | all zones |
+| `POST /v1/zones/{id}/keep` | keep its coins here; only the node's owner |
+| `POST /v1/zones/{id}/open` | the tree opened at an address and at given notes |
+| `POST /v1/zones/{id}/pay` | hand in a signed payment |
+| `GET /v1/zones/tx/{id}` | waiting, final, refused, unknown |
+| `POST /v1/zones/{id}/step` | the step it needs now, unsigned; only the node's owner |
+
+### In the wallet (`bhram-wallet`, `wallet_zones.rs`)
+Actions `ZoneOpen`, `ZoneIn`, `ZonePay`, `ZoneOut` (home or into another zone), `ZoneAsk` (past the witnesses) go through `prepare` and `confirm` like all others: signed once, saved, then sent, and sent again byte for byte. `zone_finish` makes a late zone's step; the wallet signs only if the step does nothing else. `Action::tells` holds the sentences to read before confirming. The wallet believes coins only when they hash to the proven root; a node can hide a coin, not invent one. Opening goes round as text: the opener signs first, each witness adds his signature, the last one sends.
 
 ### What the person sees
 Move in: *Locked* (main block), then *In the zone* (its next step). Move out or pay: *On its way* (a witness has it), then *Final* (the main block). After two epochs without a step: **"This zone's witnesses are late. Finish it yourself"**, one button (ASK, then a step).
 
-### Risks to show before the first move in, in these words
-- "Your coins are as safe as on the main network. The zone's witnesses cannot take them."
+### Risks to show before the first move in, in these words (the app says "validators" for witnesses)
+- "Your coins are as safe as on the main network. The zone's validators cannot take them."
 - "They can keep you waiting, for up to two epochs. After that you can finish it yourself."
 - "Payments in a zone are public."
 - "This device must know the zone's history to pay without the witnesses. Keep it, or load it again from a node that has it."
@@ -153,10 +177,9 @@ Never say that a zone is faster, more private, or carries more.
 `Rules::run` is a function of root, items and data. A STARK that this function was computed would replace the 9.5 KB for each payment by one proof for each step, and only then do zones carry more than the network. It would have to prove ML-DSA signatures; nobody here has built that. The step's body stays as it is.
 
 ## 12. Open
-1. Tested 23 Dec 2026: 11 tests of the crate (tree, theft, late zone, brought payments, zone to zone, full step, random use) and the ledger's pass. Not tested: a real network with nodes, very large zones, an outside review. The Lean proof (branch `lean`, 33de0d3) covers the rule for one fixed member list, not a changing one and not this program.
-2. Node: witnesses need a place where users send zone payments, and a loop that calls `make` in its turn.
-3. The rule for old step data (section 8), before eras.
-4. A separate limit for zones in a block, once there is traffic to measure.
-5. Changing a zone's witnesses during its life. Not needed for safety or for leaving.
-6. Bonds of witnesses now guard only against idle seats. Whether 7 to 15 bonded witnesses are still wanted at all is the owner's choice; the rule was kept.
-7. The verified numbers: time of one check, size of real steps.
+1. See the last report for what ran. Not tested so far: seven real computers with zones, very large zones, an outside review. The Lean proof (branch `lean`, 33de0d3) covers the rule for one fixed member list, not a changing one and not this program.
+2. A node that lacks old blocks cannot start to keep a zone (section 10).
+3. A zone payment first sent through Tor or Nym is not repeated by the node itself, only by the wallet.
+4. Changing a zone's witnesses during its life. Not needed for safety or for leaving.
+5. Bonds of witnesses now guard only against idle seats. Whether 7 to 15 bonded witnesses are still wanted at all is the owner's choice; the rule was kept.
+6. Time of one check: assumed, not measured. A step was measured at 23 payments in 175 KB.

@@ -1821,7 +1821,6 @@ fn zones_from_the_wallet() {
 
     // Its coins show once this wallet uses it, and after the first step.
     block_on(a.zone_use(id)).unwrap();
-    for w in &mut ws { let _ = w; }
     d.mine();
     assert_eq!(sync(&mut a).zone_error, None);
     let mine = |w: &W| block_on(w.zones()).unwrap()[0].mine;

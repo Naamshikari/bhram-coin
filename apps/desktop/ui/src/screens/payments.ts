@@ -101,6 +101,7 @@ export function review(title: string, d: Preview, verb: string, note?: string): 
   dialog(title, (close) => [
     ...(d.amount === "0" ? [] : [h("p", { class: "big" }, amount(d.amount), h("span", null, " BHRAM"))]),
     ...(note ? [h("p", null, note)] : []),
+    ...d.tells.map((t) => h("p", null, t)),
     ...(d.call ? effects(d.call) : []),
     h("dl", { class: "facts" }, line("Fee", `${amount(d.fee)} BHRAM`), line("Left to spend after", `${amount(d.left)} BHRAM`)),
     bad.el,

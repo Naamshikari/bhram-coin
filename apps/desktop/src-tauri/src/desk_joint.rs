@@ -4,7 +4,7 @@ use super::*;
 use bhram_wallet::joint;
 use bhram_wallet::programs::{format_units, Named};
 
-fn out(text: String, sent: Option<Payment>) -> Answer<JointOut> {
+pub(super) fn out(text: String, sent: Option<Payment>) -> Answer<JointOut> {
     let parts = joint::to_parts(&text).map_err(say)?.iter().map(|p| {
         let q = bhram_wallet::request::qr(p).map_err(say)?;
         Ok(Picture { size: q.len(), dark: dark_path(&q) })

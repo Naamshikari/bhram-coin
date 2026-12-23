@@ -271,6 +271,30 @@ pub fn validator_key(s: St<'_>, password: Typed) -> Answer<()> {
 }
 
 #[tauri::command(async)]
+pub fn zone_use(s: St<'_>, zone: String) -> Answer<()> {
+    on(&s, move |c| c.desk.zone_use(&zone))
+}
+#[tauri::command(async)]
+pub fn zone_finish(s: St<'_>, zone: String) -> Answer<()> {
+    on(&s, move |c| c.desk.zone_finish(&zone))
+}
+#[tauri::command(async)]
+pub fn zone_validator(s: St<'_>) -> Answer<String> {
+    on(&s, move |c| c.desk.zone_validator())
+}
+#[tauri::command(async)]
+pub fn zone_open_text(s: St<'_>, payment: String) -> Answer<JointOut> {
+    on(&s, move |c| c.desk.zone_open_text(&payment))
+}
+#[tauri::command(async)]
+pub fn zone_open_look(s: St<'_>, text: String) -> Answer<ZoneOpening> {
+    on(&s, move |c| c.desk.zone_open_look(&text))
+}
+#[tauri::command(async)]
+pub fn zone_open_sign(s: St<'_>, text: String) -> Answer<JointOut> {
+    on(&s, move |c| c.desk.zone_open_sign(&text))
+}
+#[tauri::command(async)]
 pub fn joint_text(s: St<'_>, payment: String) -> Answer<JointOut> {
     on(&s, move |c| c.desk.joint_text(&payment))
 }
