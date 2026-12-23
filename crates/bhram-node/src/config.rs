@@ -218,33 +218,9 @@ impl Config {
     }
 }
 
-/// The command line cuts its list of peers at every comma, but a comma also
-/// stands between the addresses of one peer, as the node itself prints them.
-/// Only an address has a colon and no `@`; it belongs to the peer before.
-pub fn whole_peers(parts: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for p in parts {
-        match out.last_mut() {
-            Some(peer) if p.contains(':') && !p.contains('@') => {
-                peer.push(',');
-                peer.push_str(p);
-            }
-            _ => out.push(p.clone()),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_peer_with_several_addresses_stays_whole() {
-        let cut = |s: &str| whole_peers(&s.split(',').map(str::to_owned).collect::<Vec<_>>());
-        assert_eq!(cut("k1@1.2.3.4:5,home:6,[::1]:7,k2@a:1,k3"), ["k1@1.2.3.4:5,home:6,[::1]:7", "k2@a:1", "k3"]);
-        assert_eq!(cut("1.2.3.4:5"), ["1.2.3.4:5"], "refused later, with its own message");
-    }
     fn load(text: &str) -> Result<Config, String> {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(FILE), text).unwrap();

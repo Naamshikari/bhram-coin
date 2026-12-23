@@ -25,18 +25,17 @@ pub struct Net {
 }
 
 pub fn free_base(n: u16) -> u16 {
-    // A run of free ports for the API and, 1000 higher, for peers. They are
-    // used only later, so other tests of this program must not get them.
-    static TAKEN: std::sync::Mutex<Vec<(u16, u16)>> = std::sync::Mutex::new(Vec::new());
-    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
-    for _ in 0..2_000 {
+    // A run of free ports for the API and, 1000 higher, for peers. Tests
+    // run side by side and start their nodes later, so what one was given
+    // no other gets. Below the ports systems give to outgoing connections.
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for _ in 0..200 {
         let p = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let base = 10_000 + p % 40_000;
-        // Both runs of this one against both runs of every earlier one.
-        let clash = |(b, m): &(u16, u16)| {
-            [base, base + 1000].iter().any(|x| [*b, *b + 1000].iter().any(|y| *x < *y + *m && *y < *x + n))
-        };
-        if taken.iter().any(clash) {
+        let base = 10_000 + p % 20_000;
+        // No test asks for more than 40.
+        let apart = |a: u16, b: u16| a.abs_diff(b) >= 40;
+        if given.iter().any(|b| [*b, b + 1000].iter().any(|b| !apart(base, *b) || !apart(base + 1000, *b))) {
             continue;
         }
         let ok = (0..n).all(|i| {
@@ -44,7 +43,7 @@ pub fn free_base(n: u16) -> u16 {
                 && std::net::UdpSocket::bind(("127.0.0.1", base + 1000 + i)).is_ok()
         });
         if ok {
-            taken.push((base, n));
+            given.push(base);
             return base;
         }
     }
@@ -246,6 +245,7 @@ fn end() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     (now / HOUR + 2) * HOUR
 }
+
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {
