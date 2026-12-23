@@ -270,7 +270,7 @@ fn bank(rate: u64) -> World {
         int(rate),
         int(M),
         int(2 * M),
-        Value::Time(w.now + 3_000 * 24 * HOUR),
+        Value::Time(w.now + 1_000 * 24 * HOUR),
         amt(1_000 * M),
         key(1),
     ];
@@ -970,4 +970,45 @@ fn an_invented_debt_is_worth_nothing() {
     assert_eq!((w.has(1, 0), w.has(2, 0)), (50, 50));
     // The book never had money at any moment.
     assert_eq!(w.hold(0), 0);
+}
+
+/// At the highest rate, all lent, somebody calling every day: over ten
+/// years the debt outgrew its number, and then nothing could run at all.
+#[test]
+fn no_debt_can_outgrow_its_number() {
+    let r = 1 << 62;
+    let all = bhram_core::params::SUPPLY_CAP_MICRO;
+    let mut w = World::new("lending", &[(9, 0, r), (2, 0, r), (2, 1, r)]);
+    let day = 24 * HOUR;
+    let args = |w: &World, days: u64| {
+        vec![
+            key(9),
+            key(9),
+            int(10_000),
+            int(M),
+            int(M),
+            Value::Time(w.now + days * day),
+            amt(all),
+            key(9),
+        ]
+    };
+    let far = args(&w, 1_101);
+    assert!(w.go("create", 9, &[], far).is_err());
+    let near = args(&w, 1_100);
+    w.go("create", 9, &[], near).unwrap();
+    w.go("deposit", 2, &[], vec![key(2), amt(2 * all)]).unwrap();
+    w.go("borrow", 2, &[], vec![key(2), amt(all)]).unwrap();
+    for _ in 0..1_200 {
+        w.now += day;
+        // Little more than the smallest payment that changes anything.
+        let least = 2 * (w.state(0) / w.state(1)) + 2;
+        w.go("repay", 2, &[], vec![key(2), amt(least), key(2)])
+            .unwrap();
+    }
+    assert!(w.state(0) > 100 * all, "{}", w.state(0) / all);
+    w.go("liquidate", 2, &[], vec![key(2), amt(1 << 61), key(2)])
+        .unwrap();
+    assert_eq!(w.state(0), 0);
+    w.go("withdraw", 9, &[], vec![amt(all / 2), amt(0), key(9)])
+        .unwrap();
 }

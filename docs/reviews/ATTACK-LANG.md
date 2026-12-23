@@ -31,6 +31,7 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
 | L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
 | L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |
+| L23 | repaired | Found while answering an outside reader: the new `lending` allowed ten years at up to 200 % a year. A debt left alone, with somebody calling often, would outgrow its number, and then no action could run at all, for ever. Now at most 1,100 days, and interest ends 30 days after the last one. Test `no_debt_can_outgrow_its_number` |
 | L14 to L16 | repaired | At most 366 days in `auction` and `escrow`; periods without money lapse; compounding is said |
 | L17, L20 | repaired | A function in a promise is marked as the contract's own rule; the conditions of an action are read back and shown |
 | L18, L19 | repaired | The shown fee counts one note for each other asset; the recount keeps only what it needs |
@@ -39,7 +40,14 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 
 **What this breaks.** Programs module version 2: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
 
-**Still open:** L9 against many keys; L8 is priced low. The new `lending` was written by its critic and needs another pair of eyes.
+**Still open:** L9 against many keys; L8 is priced low. 
+
+**The outside reader of `lending`** (Grok, 23 Dec; an opinion, each point checked against the code):
+- *A safe loan is closed right after the last day and its borrower loses 5 %.* True, repaired: 30 days to repay first. The reward stays, or nobody would close loans at a price that may be old.
+- *1,000 shares are locked for ever.* True and meant: 0.001 BHRAM at the start. The proposed cure, no locked shares, brings back a division by zero and the inflated first share. Now said in the file.
+- *An old price stops closing and taking back.* True and meant. The proposed cure, closing at any age of the price, lets somebody take deposits at a price from months ago. Paying a debt always works, and the keeper names a new price key.
+- *A partial payment should round the other way.* Wrong. The rest can always be cleared with at most one unit of rounding; rounded the proposed way a payment removes more debt than it pays, which is how zkLend lost its money.
+- Of his 20 tests the useful ones were taken over, three with corrections (two expected something the contract rightly refuses, one the wrong words).
 
 ---
 
