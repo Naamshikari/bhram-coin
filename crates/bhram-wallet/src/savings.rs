@@ -245,12 +245,13 @@ pub struct Leaving {
     pub to: String,
     /// `to` is this wallet, or one it has taken over.
     pub to_me: bool,
-    /// The safe of `to` they go into, if that one takes them.
+    /// The safe they go into, if it takes them; `to` is its recovery
+    /// address then.
     #[serde(skip_serializing_if = "Option::is_none")] pub into: Option<String>,
-    /// SHOW LOUDLY: that safe has been closed or stopped since, and the
-    /// coins would lie at the address `to`. Its owner may have fled from a
-    /// thief who has this key. Ask him before they go; `take_back` stops
-    /// them. The wallet does not finish such a request by itself.
+    /// SHOW LOUDLY: that safe has been closed or stopped since. The coins
+    /// would go to `to`, its recovery address, and that key may be the
+    /// stolen one. Ask the receiver before they go; `take_back` stops them.
+    /// The wallet does not finish such a request by itself.
     #[serde(default)] pub shut: bool,
     pub ready_ms: u64,
     /// 0: they can go in the next block. A no still counts until they do.

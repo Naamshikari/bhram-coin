@@ -11,6 +11,16 @@ contract Armed {
   holds { pot: Coin<BHRAM> }
 
   invariant value(pot) > 0.0 BHRAM;
+  invariant payer != shop;
+
+  // What the secrets shown are worth, in grains.
+  fn worth(shown: List<Bytes<32>, 24>) -> Int {
+    var grains = 0;
+    for i in 0..len(shown) max 24 {
+      if len(shown[i]) > 0 { grains += shl(1, i); }
+    }
+    return grains;
+  }
 
   create(payer: Key, shop: Key, grain: Amount<BHRAM>, marks: List<Hash, 24>, end: Time, pot: Coin<BHRAM>)
     needs payer != shop
@@ -26,16 +36,15 @@ contract Armed {
   action collect(shown: List<Bytes<32>, 24>)
     needs signed(shop) and before(end)
     needs len(shown) == len(marks)
+    ensures paid(shop) == grain * worth(shown)
     ensures paid(shop) + paid(payer) == old(value(pot))
   {
-    var grains = 0;
     for i in 0..len(marks) max 24 {
       if len(shown[i]) > 0 {
         check sha3(shown[i]) == marks[i], "this secret is not the payer's";
-        grains += shl(1, i);
       }
     }
-    let price = take(pot, grain * grains);
+    let price = take(pot, grain * worth(shown));
     pay(price, shop);
     pay(pot, payer);
     close;

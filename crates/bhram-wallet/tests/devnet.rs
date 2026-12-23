@@ -1895,7 +1895,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let noted = |n: u64, t: &str| Action::Send { to: to.clone(), amount: n, note: Some(t.into()) };
     let id = act(&mut other, &d, noted(7 * B, "rent"));
     let x = other.payment(id).unwrap();
-    assert!(matches!(&x.action, Action::ProgramCall { call, values, .. } if call == "spend" && values[1..] == [at(&a), door(Some(v))]));
+    assert!(matches!(&x.action, Action::ProgramCall { call, values, .. } if call == "spend" && values[1..] == [at(&cold), door(Some(v))]));
     let x = x.asked.unwrap();
     assert_eq!((x.to.as_str(), x.note.as_deref(), x.waits), (to.as_str(), Some("rent"), false));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 12 * B, outside));
@@ -1905,7 +1905,7 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let x = other.payment(id).unwrap().asked.unwrap();
     assert_eq!((x.waits, x.note.as_deref()), (true, Some("car")));
     let l = seen(&mut other, u).leaving.unwrap();
-    assert_eq!((l.to.as_str(), l.into.as_deref(), l.to_me, l.shut), (a.as_str(), Some(to.as_str()), false, false));
+    assert_eq!((l.to.as_str(), l.into.as_deref(), l.to_me, l.shut), (cold.as_str(), Some(to.as_str()), false, false));
     wait(&d, 24 * HOUR);
     sync(&mut other);
     let done = block_on(other.chores()).unwrap();
@@ -1920,14 +1920,14 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     sync(&mut shop);
     act(&mut shop, &d, call(u, "finish", vec![]));
     assert_eq!((seen(&mut me, v).amount, truth(&d, &a)), (inside + 63 * B, outside));
-    // The person beside a safe has to be its owner.
+    // The address beside a safe has to be its recovery address.
     sync(&mut other);
-    assert!(block_on(other.prepare(call(u, "spend", vec!["1.0 BHRAM".into(), at(&s), door(Some(v))]))).is_err());
-    // A safe that is closed takes nothing. What was asked for goes to its
-    // owner's address then.
+    for x in [&s, &a] { assert!(block_on(other.prepare(call(u, "spend", vec!["1.0 BHRAM".into(), at(x), door(Some(v))]))).is_err()); }
+    // A safe that is closed takes nothing. What was asked for goes where
+    // the rest of it went, and not to the key that may be stolen.
     act(&mut other, &d, noted(22 * B, "boat"));
     vault_act(&mut me, &d, Act::Rescue { vault: v });
-    let had = truth(&d, &a);
+    let had = (truth(&d, &a), truth(&d, &cold));
     sync(&mut shop);
     assert!(block_on(shop.prepare(send(&to, B))).is_err());
     wait(&d, 24 * HOUR);
@@ -1936,7 +1936,8 @@ fn the_network_holds_the_limit_and_payments_find_their_way() {
     let l = seen(&mut other, u).leaving.unwrap();
     assert!(l.shut && l.left_ms == 0 && l.asked_here);
     vault_act(&mut other, &d, Act::Finish { vault: u });
-    assert_eq!((truth(&d, &a), seen(&mut other, u).stage), (had + 22 * B, Stage::Quiet));
+    assert_eq!((truth(&d, &a), truth(&d, &cold)), (had.0, had.1 + 22 * B));
+    assert_eq!(seen(&mut other, u).stage, Stage::Quiet);
     d.0.borrow().ledger.audit().unwrap();
 }
 

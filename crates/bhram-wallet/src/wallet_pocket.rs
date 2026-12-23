@@ -39,14 +39,16 @@ fn names_safe(a: &str) -> bool { a.get(..5).is_some_and(|p| p.eq_ignore_ascii_ca
 fn safe_id(a: &str) -> Result<Id> { bhram_core::contract_from_text(a).map(Id).map_err(|e| WalletError::BadAddress(e.to_string())) }
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
-    /// The owner of the safe behind an address, if it takes coins now.
+    /// The recovery address of the safe behind an address, if it takes coins
+    /// now. What cannot go into the safe any more goes there, where `rescue`
+    /// sends the rest of it: the owner's daily key may be stolen by then.
     async fn open_safe(&self, id: Id) -> Result<String> {
         let mut trust = self.open_session()?.state.trust.clone();
         let gone = || WalletError::NotAllowed("this safe is closed or takes no coins now; ask for another address".into());
         let c = programs::contract(&self.chain.program_record(&mut trust, id).await?.ok_or_else(gone)?)?;
         if !savings::known(Id(c.package.0)) { return Err(WalletError::BadAddress("it names a contract that is not a safe".into())); }
         let r = savings::read(&c)?;
-        if r.takes_coins() { Ok(r.owner) } else { Err(gone()) }
+        if r.takes_coins() { Ok(r.recovery) } else { Err(gone()) }
     }
 
     /// A payment as the person asked for it, turned into the one to make:
@@ -60,13 +62,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 Action::ProgramCall { contract, call, .. } if call == "finish" => st.request_of(*contract).and_then(|p| p.asked.clone()),
                 _ => st.wait_of(&a, st.chain_ms.max(chain_ms)).and_then(|w| w.asked.clone()),
             };
-            // The person in it gets the coins if the safe takes none, so it
-            // has to be the owner of that safe.
+            // The address in it gets the coins if the safe takes none, so it
+            // has to be the one that safe names itself.
             if let Action::ProgramCall { contract, call, values, .. } = &a {
                 let door = values.get(2).and_then(|d| savings::door_of(d)).filter(|_| st.vaults.contains_key(contract) && (call == "spend" || call == "ask"));
                 if let Some(id) = door {
                     if values.get(1).map(|t| t.trim_start_matches('@')) != Some(self.open_safe(id).await?.as_str()) {
-                        return Err(WalletError::NotAllowed("that safe belongs to somebody else".into()));
+                        return Err(WalletError::NotAllowed("that safe has another recovery address".into()));
                     }
                 }
             }
@@ -76,7 +78,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if let Some(n) = note { crate::request::clean_note(n)?; }
         let safe = if names_safe(to) { Some(safe_id(to)?) } else { None };
         // Who gets the coins if that safe takes none any more.
-        let person = match safe { Some(id) => self.open_safe(id).await?, None => to.clone() };
+        let or_to = match safe { Some(id) => self.open_safe(id).await?, None => to.clone() };
         let asked = |from_safe, waits| Some(Asked { to: to.clone(), amount, note: note.clone(), from_safe, waits });
         let coins = format!("{} BHRAM", programs::format_units(amount, 6));
         let run = |contract, call: &str, values| Action::ProgramCall { contract, call: call.into(), values, budget: None, slip_bps: 0, with: Vec::new() };
@@ -87,7 +89,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if self.max_sendable()? >= amount || amount == 0 || safe == Some(own) || safe.is_none() && !self.protocol.valid_address(to) { return Ok(plain()); }
         let waits = r.left(self.chain_now()?) < amount;
         if waits && (r.stage != Stage::Quiet || r.amount < amount) { return Ok(plain()); }
-        let call = run(own, if waits { "ask" } else { "spend" }, vec![coins, format!("@{person}"), savings::door(safe)]);
+        let call = run(own, if waits { "ask" } else { "spend" }, vec![coins, format!("@{or_to}"), savings::door(safe)]);
         self.after_restore(&call)?;
         Ok((call, asked(true, waits)))
     }

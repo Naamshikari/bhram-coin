@@ -1220,7 +1220,7 @@ fn payment(p: &Payment) -> String {
 fn vault(v: &VaultView) -> String {
     let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", (_, true) => "recovery", _ => "heir" };
     let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours{}", amount::format(l.amount), l.into.as_ref().unwrap_or(&l.to), l.left_ms.div_ceil(3_600_000), if !l.shut { String::new() } else {
-        format!("\n  THAT SAFE IS CLOSED OR STOPPED: they would go to {} instead, where a thief may be. Ask the receiver. `vault take-back` stops them, `vault finish` lets them go.", l.to) })).unwrap_or_default();
+        format!("\n  THAT SAFE IS CLOSED OR STOPPED: they would go to its recovery address {} instead. Ask the receiver. `vault take-back` stops them, `vault finish` lets them go.", l.to) })).unwrap_or_default();
     let empty = if v.recovery_empty { "\n  THE RECOVERY WALLET HAS NO COINS: it cannot say no or fetch. `vault feed` sends it a few." } else { "" };
     let pocket = v.pocket.as_ref().map(|p| format!("\n  pocket {} in 24 hours, {} left now{}{}", amount::format(p.limit), amount::format(p.left),
         p.heir.as_ref().map(|h| format!("\n  heir {h}, from {} (ms since 1970)", p.heir_from_ms)).unwrap_or_default(),

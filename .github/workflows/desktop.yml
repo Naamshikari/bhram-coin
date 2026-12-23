@@ -103,6 +103,12 @@ jobs:
           cargo audit -f apps/desktop/src-tauri/Cargo.lock
           cargo audit -f crates/bhram-privnet/Cargo.lock
           npm --prefix apps/desktop audit
+      # A missing solver is a failure here, and a release needs this job.
+      - name: What the contracts promise is proven
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get install -y z3
+          cargo test --locked --release -p bhram-lang --test prove -- --ignored
       - name: Node program
         if: ${{ !cancelled() }}
         run: cargo build --locked --release -p bhram-node

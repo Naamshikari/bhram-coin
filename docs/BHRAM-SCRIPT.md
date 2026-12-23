@@ -101,7 +101,7 @@ An invariant speaks only about what the contract keeps: time, signatures and pay
 
 `ensures` and `invariant` are checked by the network on every call. A broken promise refuses the call; it never happens and is then reported.
 
-There is no caller. An action knows only its parameters, the keys that signed (`signed(k)`), the block time, its own state and the supply of its own assets. A key's signature counts only in the calls the signer lent it to. An action cannot call another contract, and paying somebody runs no code, so nothing can call back. Several calls can be put into one transaction; they run one after the other.
+There is no caller. An action knows only its parameters, the keys that signed (`signed(k)`), the block time, its own state and the supply of its own assets. A key's signature counts only in the calls the signer lent it to. An action cannot call another contract, and paying a person runs no code. Paying into a contract (section 4) runs that contract's `deposit`, after the paying action has ended and its record is written; a `deposit` that would pay on is refused. So nothing can call back. Several calls can be put into one transaction; they run one after the other.
 
 **Functions** see their parameters only. A function says in `uses` what else it touches, exactly: `time` (now, after, before), `signers` (signed), `supply`, `maps` (any map operation), `pay` (pay, settle, burn, paid). A function calls only functions above it, so recursion is impossible. A function never called is checked but left out of the package.
 

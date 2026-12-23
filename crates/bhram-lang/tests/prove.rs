@@ -1,5 +1,7 @@
-//! The symbolic checker against what really happens. Needs `z3`; without
-//! it the tests fail, because then nothing is checked.
+//! The symbolic checker against what really happens. Needs `z3`, so
+//! the tests are ignored unless asked for: `cargo test -p bhram-lang --test
+//! prove -- --ignored`. Then a missing z3 is a failure. Every release runs
+//! them (.github/workflows/desktop.yml).
 mod gen;
 use bhram_lang::prove::{judge, Verdict};
 use bhram_lang::{compile, Compiled, TEMPLATES};
@@ -37,20 +39,11 @@ fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Ver
 }
 
 #[test]
+#[ignore = "needs z3"]
 fn the_examples_keep_their_promises() {
     need_z3();
     let (mut proven, mut few, mut open) = (0, 0, vec![]);
-    // `create` demands two people, but the contract does not say so as an
-    // invariant, and the prover believes only those. For one person who is
-    // both, what is paid would be counted twice.
-    let pot = "  invariant value(pot) > 0.0 BHRAM;\n";
-    assert_eq!(ARMED.matches(pot).count(), 1);
-    assert!(ARMED.contains("    needs payer != shop\n"));
-    let armed = ARMED.replace(pot, &format!("{pot}  invariant payer != shop;\n"));
-    let as_it_is = verdicts(&compile(ARMED).unwrap(), 3, 20);
-    let odd = as_it_is.iter().filter(|v| v.2 == Verdict::Broken);
-    assert_eq!(odd.map(|v| v.0.as_str()).collect::<Vec<_>>(), ["collect"]);
-    for (name, source) in TEMPLATES.into_iter().chain([("armed", armed.as_str())]) {
+    for (name, source) in TEMPLATES.into_iter().chain([("armed", ARMED)]) {
         // Many ways through these; the others are quick.
         if matches!(name, "pool" | "lending" | "clearing" | "vault") {
             continue;
@@ -82,6 +75,7 @@ fn the_examples_keep_their_promises() {
 }
 
 #[test]
+#[ignore = "needs z3"]
 fn sloppy_contracts_are_caught() {
     need_z3();
     let find = |name: &str| match name {
@@ -98,6 +92,13 @@ fn sloppy_contracts_are_caught() {
             "cancel",
         ),
         // Paying the wrong person, too much, too little.
+        // The shop gets one grain more than was shown.
+        (
+            "armed",
+            "take(pot, grain * worth(shown))",
+            "take(pot, grain * (worth(shown) + 1))",
+            "collect",
+        ),
         (
             "armed",
             "needs signed(shop)\n    ensures paid(payer) == old(value(pot))\n  {\n    pay(pot, payer);",
@@ -168,6 +169,7 @@ fn sloppy_contracts_are_caught() {
 
 /// Same number, other type: another tag, for the solver too.
 #[test]
+#[ignore = "needs z3"]
 fn the_solver_keeps_tags_of_different_types_apart() {
     need_z3();
     let source = "language 1;
@@ -199,6 +201,7 @@ contract Kinds {
 
 /// A shift by a number that is only known when the program runs.
 #[test]
+#[ignore = "needs z3"]
 fn shifts_by_an_unknown_number_are_translated_exactly() {
     need_z3();
     let source = "language 1;
@@ -225,6 +228,7 @@ contract Shifts {
 /// On random programs with random promises: what is proven never fails
 /// when the program runs, and what fails when it runs is not "proven".
 #[test]
+#[ignore = "needs z3"]
 fn a_proof_is_never_contradicted_by_a_run() {
     need_z3();
     let n: u64 = std::env::var("ROUNDS")
