@@ -123,11 +123,17 @@ contract Swap {
     needs before(join_by) and join_by <= now() + JOIN_WITHIN
     needs planned > join_by + NOTICE and planned <= now() + LONGEST
   {
-    for i in 0..len(sources) max 5 {
-      check sources[i] != steady and sources[i] != swing, "a side cannot be a source";
-      for j in 0..i max 5 {
-        check sources[i] != sources[j], "a source is listed twice";
-      }
+    for x in sources {
+      check x != steady and x != swing, "a side cannot be a source";
+    }
+    // Written out: a loop in a loop is more than the solver can follow.
+    let s = sources;
+    check s[0] != s[1] and s[0] != s[2] and s[1] != s[2], "a source is listed twice";
+    said = [0, 0, 0];
+    if len(s) == 5 {
+      check s[3] != s[0] and s[3] != s[1] and s[3] != s[2], "a source is listed twice";
+      check s[4] != s[0] and s[4] != s[1] and s[4] != s[2] and s[4] != s[3], "a source is listed twice";
+      said = [0, 0, 0, 0, 0];
     }
     var due = steady_due(stake, charge, fee_to == swing);
     if not by_steady { due = swing_due(margin, charge, tip * len(sources), fee_to == steady); }
@@ -142,8 +148,6 @@ contract Swap {
     end = planned;
     bid = price;
     bid_until = now();
-    said = [];
-    for i in 0..len(sources) max 5 { push(said, 0); }
     keep;
   }
 

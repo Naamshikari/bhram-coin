@@ -133,7 +133,7 @@ No path needs both people, and no path leaves the money locked for ever, except 
 - **The fee between the two** is locked at the start, earned evenly over time, and the unearned part goes back. Either side may be the payer.
 - FRONTIER B says Bob is paid. **Theory says the opposite [D]:** Ann carries the risk below the safe price while Bob can never lose more than his margin. With a mean price that stays the same, Bob should pay *Ann* the "mean loss" of section 3: for the young coin at margin 1, 0.20 % a week or 3.39 % a month. Only when more people want safety than swing does Ann pay. The app must show who pays, as a yearly percentage.
 - **Tips** to sources: set by the pair, locked by Bob, unused ones go back to him.
-- **Network:** at least 0.001 BHRAM for each transaction, and a storage deposit of roughly 0.08 BHRAM that comes back (counted by hand; `bhram-script cost` gives the true number once compiled). An hourly offer is an hourly transaction, about 9 BHRAM a year at the least.
+- **Network:** at least 0.001 BHRAM for each transaction, and a storage deposit of about 0.08 BHRAM that comes back to whoever began the swap when it is paid out. An hourly offer is an hourly transaction, about 9 BHRAM a year at the least.
 
 ## 7. Who would be Bob, and why?
 
@@ -191,8 +191,7 @@ Margin of at least 1 and at most 30 days are in the contract. Still to build bef
 ## 10. What was tested, what was not
 
 - **Run:** `swap_model.py`: 100,000 random cases of the claim and the median as rewritten in Python agree with a second calculation; the tables above. z3 confirmed for all whole numbers, on the formula written out by hand and not on the contract itself, that the claim is whole to one unit, never more than owed, and never more than the pot.
-- **Written, not run:** the contract's own 8 tests; the proof of its promises (`its_promises_are_proven`); 400 random lives with liars, silence, payments and early ends, checked against a second calculation. `cargo check` was tried twice for 5 minutes on the crowded computer and did not reach these files, so even the types are unchecked. The contract was only read against the compiler's source by eye.
-- **Known gap in the proof:** the median has too many paths for the solver, so `fix` rests on the random tests.
-- **Not done:** no real price history was used, nothing ran on a network, nobody outside has read it. The cost of each action is not measured.
-
-To finish: `cargo test -p bhram-lang --test swap`, then `bhram-script cost crates/bhram-lang/tests/apart/swap.bhs`.
+- **Run, on the contract itself:** its own 9 tests; 400 random lives with liars, silence, payments and early ends, each end computed a second time apart; a wallet, five people and a real ledger from the offer to the payout, and an offer taken back (`swaps` in `crates/bhram-wallet/tests/devnet.rs`).
+- **Proven by the solver** for all values: every promise of every action, except two things. `least` in `spend` is a limit the payer sets; if it is missed the payment is refused. `fix` has too many ways through it for the solver, so the median rests on the random lives.
+- **The switch:** the window's and the app's tests run with it on and off.
+- **Not done:** no real price history was used, nothing ran on a network of many computers, no person has used the screen, nobody outside has read any of it.

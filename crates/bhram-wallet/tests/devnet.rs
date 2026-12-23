@@ -1755,9 +1755,16 @@ mod swaps {
         let v = one(&mut p[1].0);
         assert_eq!((v.stage, v.price, v.outcomes.len()), (Stage::Priced, B, 0));
         let (ann, bob) = (truth(&d, &p[0].1), truth(&d, &p[1].1));
+        // Ann began it, so the deposit for its storage comes back to her.
+        let kept = {
+            let n = d.0.borrow();
+            let store = n.ledger.module_store(bhram_ledger::ModuleId::Programs).unwrap();
+            bhram_programs::contract(store, &Hash32(id.0)).unwrap().deposit
+        };
+        assert!(kept > 0 && kept < B);
         // Bob pays the fee of the network and gets the rest and Ann's fee.
         go(&mut p[1].0, &d, Act::Finish { swap: id });
-        assert_eq!(truth(&d, &p[0].1) - ann, 32 * B);
+        assert_eq!(truth(&d, &p[0].1) - ann, 32 * B + kept);
         assert!(truth(&d, &p[1].1) - bob > 14 * B && truth(&d, &p[1].1) - bob <= 15 * B);
         assert!(all(&mut p[0].0).is_empty());
         d.0.borrow().ledger.audit().unwrap();
