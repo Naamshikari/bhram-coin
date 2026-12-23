@@ -119,7 +119,7 @@ struct Banknote: View {
                 var whole = c; whole.clip(to: keep); paper(whole, 1)
                 if left > 0, left < 1 { var burning = Path(); burning.addLines(line); c.stroke(burning, with: .color(C.ember), lineWidth: 1.4) }
             }
-            Text(amount).font(mona(amount.count > 6 ? 24 : 36, 800, 125, .title)).foregroundStyle(C.bone).lineLimit(1).minimumScaleFactor(0.5).padding(.leading, 26).frame(maxWidth: 190, alignment: .leading)
+            Text(amount).font(mona(amount.count > 6 ? 24 : 36, 800, 125, .title1)).foregroundStyle(C.bone).lineLimit(1).minimumScaleFactor(0.5).padding(.leading, 26).frame(maxWidth: 190, alignment: .leading)
         }.aspectRatio(320 / 132, contentMode: .fit).accessibilityElement(children: .combine)
     }
 }
