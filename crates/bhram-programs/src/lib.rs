@@ -24,7 +24,14 @@ use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 /// 2: a contract can end with map entries, loading is priced by cells,
 /// and what a package may contain is stricter.
-pub const MODULE_VERSION: u16 = 2;
+/// 3: the same, and a refused run pays its fee.
+pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
+
+/// THE OWNER'S DECISION, open since 23 Dec 2026. `false`: a call that the
+/// program refuses costs nothing, so somebody with many keys can keep
+/// proposers busy for nothing. `true`: it pays its fee and does nothing
+/// else. Changing this word is all there is to do in the code.
+pub const REFUSED_RUNS_PAY: bool = false;
 
 /// Work one transaction and one block may ask for. The ledger's limit
 /// for all modules is 300; programs leave half to the others.
@@ -137,6 +144,26 @@ fn reserve(store: &Store, height: u64, units: u32) -> Result<u32> {
     }
     Ok(sum)
 }
+/// Count work of this block.
+fn used_up(cx: &mut Cx<'_>, units: u32) -> Result<()> {
+    let height = cx.height();
+    let units = reserve(cx.store(), height, units)?;
+    cx.store_mut().write(
+        usage_key(),
+        &Usage {
+            tag: (),
+            height,
+            units,
+        },
+    )
+}
+/// Refused after the work. A fault of our own books is not the caller's.
+fn worked(e: Error) -> Error {
+    match e {
+        Error::Supply(_) => e,
+        e => Error::AfterWork(Box::new(e)),
+    }
+}
 fn publish_units(bytes: usize) -> u32 {
     units(fees::publish_cost(bytes)).saturating_add(1)
 }
@@ -181,19 +208,37 @@ impl Module for Programs {
         })
     }
 
+    fn refused_pays(&self, kind: u8) -> bool {
+        REFUSED_RUNS_PAY && kind != UPGRADE
+    }
+    fn refused(&self, cx: &mut Cx<'_>, _tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
+        let units = match kind {
+            RUN => price(cx.store(), &Run::from_bytes(body)?)?.units,
+            _ => publish_units(body.len()),
+        };
+        used_up(cx, units)
+    }
+
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         let units = match kind {
             PUBLISH => {
-                publish(cx, body)?;
+                // Two people publish the same: no fault of the second.
+                let hash = Hash32(Package::hash(body));
+                if cx.store().contains(&package_key(&hash)) {
+                    return no("this package is already published");
+                }
+                publish(cx, body).map_err(worked)?;
                 publish_units(body.len())
             }
             RUN => {
                 let run = Run::from_bytes(body)?;
                 let p = price(cx.store(), &run)?;
-                let made = Runner::new(cx, tx, &run)?.go(&run)?;
+                // Too late, not signed, a note that is gone: seen at once.
+                let ready = Runner::new(cx, tx, &run)?;
+                let made = ready.go(&run).map_err(worked)?;
                 let least = p.fee.saturating_add(notes_fee(made, run.notes.len()));
                 if tx.fee.micro() < least {
-                    return Err(Error::FeeTooSmall { least });
+                    return Err(worked(Error::FeeTooSmall { least }));
                 }
                 p.units
             }
@@ -203,16 +248,7 @@ impl Module for Programs {
             }
             _ => return no("unknown kind"),
         };
-        let height = cx.height();
-        let units = reserve(cx.store(), height, units)?;
-        cx.store_mut().write(
-            usage_key(),
-            &Usage {
-                tag: (),
-                height,
-                units,
-            },
-        )
+        used_up(cx, units)
     }
 
     /// Recount every record. Besides the bucket, every asset's supply
@@ -318,9 +354,6 @@ fn publish(cx: &mut Cx<'_>, bytes: &[u8]) -> Result<()> {
     }
     bhram_vm::verify(&p).map_err(|e| Error::Module(format!("the package is refused: {e}")))?;
     let hash = Hash32(Package::hash(bytes));
-    if cx.store().contains(&package_key(&hash)) {
-        return no("this package is already published");
-    }
     let info = Info {
         tag: (),
         bytes: u32::try_from(bytes.len()).map_err(|_| Error::Overflow)?,

@@ -72,7 +72,19 @@ impl Ledger {
         let (mut freed, mut kept) = (0u64, 0u64);
         let mut created = Vec::new();
         if let Payload::Module { .. } = &tx.payload {
-            (freed, kept, created) = self.module_tx(tx, &signers, &spent)?;
+            let before = self.refusal_pays(tx).then(|| self.clone());
+            match (self.module_tx(tx, &signers, &spent), before) {
+                (Ok(done), _) => (freed, kept, created) = done,
+                (Err(Error::AfterWork(why)), Some(before)) => {
+                    // The work still counts against the block.
+                    let units = self.verify_units;
+                    *self = before;
+                    self.verify_units = units;
+                    return self.refused_but_paid(tx, &signers, spent, *why);
+                }
+                (Err(Error::AfterWork(why)), None) => return Err(*why),
+                (Err(e), _) => return Err(e),
+            }
         } else {
             tx.check_signatures()?;
         }
@@ -133,6 +145,7 @@ impl Ledger {
                     hash,
                     spent,
                     created,
+                    failed: None,
                 });
             }
         }
@@ -157,6 +170,46 @@ impl Ledger {
             hash,
             spent,
             created,
+            failed: None,
+        })
+    }
+
+    /// Everything goes back to where it was, except the fee, which comes
+    /// out of the first notes without a lock. The inputs are gone already.
+    fn refused_but_paid(
+        &mut self,
+        tx: &Tx,
+        signers: &Signers,
+        spent: Vec<Note>,
+        why: Error,
+    ) -> Result<TxReceipt> {
+        let hash = tx.hash();
+        let mut fee = tx.fee.micro();
+        let mut created = Vec::new();
+        for (i, n) in spent.iter().enumerate() {
+            let part = match n.lock {
+                None => fee.min(n.value.micro()),
+                Some(_) => 0,
+            };
+            fee = sub(fee, part, "fee")?;
+            let rest = sub(n.value.micro(), part, "refund")?;
+            if rest != 0 {
+                let i = u32::try_from(i).map_err(|_| Error::Overflow)?;
+                let id = NoteId::from_tx(&hash, i);
+                let rest = Amount::from_micro(rest)?;
+                created.push(self.create_note(id, rest, n.owner, n.lock.clone())?);
+            }
+        }
+        if fee != 0 {
+            return Err(why);
+        }
+        created.extend(self.module_refused(tx, signers, &spent)?);
+        self.totals.fees = add(self.totals.fees, tx.fee.micro())?;
+        Ok(TxReceipt {
+            hash,
+            spent,
+            created,
+            failed: Some(why),
         })
     }
 

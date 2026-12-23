@@ -28,7 +28,10 @@ pub enum Error {
     BlockFull(&'static str),
     /// A module refused.
     Module(String),
-    /// The same, counted in time.
+    /// Refused after the work was done, for this reason. See
+    /// [`Module::refused_pays`](crate::module::Module::refused_pays).
+    AfterWork(Box<Error>),
+    /// The same as [`Error::NotYet`], counted in time.
     NotYetTime {
         at_ms: u64,
     },
@@ -100,6 +103,7 @@ impl fmt::Display for Error {
             Error::TooSmall => f.write_str("below the minimum amount"),
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
             Error::Module(w) => f.write_str(w),
+            Error::AfterWork(e) => write!(f, "{e}"),
             Error::TooMany(w) => write!(f, "too many {w}"),
             Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),

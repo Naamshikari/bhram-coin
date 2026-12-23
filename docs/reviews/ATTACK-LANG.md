@@ -15,7 +15,7 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 ## Where each finding stands (branch `langfix`, 23 Dec 2026)
 
-"Repaired" means written; the run that proves it (job 240-langfix) had not come back when this was written. An earlier run (job 105) passed the tests of L1 to L7 and L11.
+Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it.
 
 | # | State | What was done |
 |---|---|---|
@@ -27,7 +27,7 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 | L6, L13 | repaired | `flip`: the stake stays until the time for a guess is over, then anybody can send it back |
 | L7 | repaired | `lending`: a price starts at 1,000,000 or more, with a scale for each contract, and at 1,000 lending stops |
 | L8 | repaired in `ledgerfix` | Every note beyond four more than a run spends pays 1,050 micro. That is a tenth of the price of bytes for contracts, and it is a fee, not a deposit |
-| L9 | **partly**, in `ledgerfix` | Refused work holds back only its own signers and notes first. Somebody with many keys can still do it. The full cure, a refused run that pays its fee, needs the owner's yes |
+| L9 | **partly**, in `ledgerfix` | Refused work holds back only its own signers and notes first. Somebody with many keys can still do it. The full cure is written behind one word, `REFUSED_RUNS_PAY` in `bhram-programs`, with a test, and is off until the owner says yes. Then a call or publication refused after its work pays the stated fee, taken from the first notes without a lock, whoever's they are; all else goes back. Somebody who was only overtaken by another call pays too |
 | L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
 | L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
 | L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |

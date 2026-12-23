@@ -2,12 +2,15 @@
 //! succeeded on lang c165814.
 mod common;
 use bhram_core::*;
+use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::params::MIN_BLOCK_MS;
+use bhram_ledger::Error;
 use bhram_programs::*;
 use bhram_vm::verify::measure;
 use bhram_vm::{fees, run, verify, Asset, Block, Entry, Env, Field, Func, Instance, Instr, NoStorage};
-use bhram_vm::{Op, Package, StructDef, Type};
+use bhram_vm::{Op, Package, StructDef, Type, Value};
 use common::*;
+use std::result::Result;
 use std::time::Instant;
 
 const DAY: u64 = 86_400_000;
@@ -323,7 +326,7 @@ fn loading_a_contract_costs_what_it_says() {
         cost: 0,
     };
     let o = |op, regs: Vec<u16>| Instr::Op { op, imm: 0, regs };
-    let list = Type::List(Box::new(Type::Bool), 1_023);
+    let list = Type::List(Box::new(Type::Bool), 1_020);
     let state: Vec<Field> = (0..11)
         .map(|i| Field {
             name: format!("f{i}"),
@@ -332,7 +335,7 @@ fn loading_a_contract_costs_what_it_says() {
         .collect();
     let mut start: Block = vec![Instr::Const {
         d: 0,
-        raw: [&1_023u32.to_le_bytes()[..], &[1; 1_023]].concat(),
+        raw: [&1_020u32.to_le_bytes()[..], &[1; 1_020]].concat(),
     }];
     start.extend((1..11).map(|i| o(Op::Copy, vec![i, 0])));
     start.push(o(Op::Keep, vec![]));
@@ -409,6 +412,21 @@ fn loading_a_contract_costs_what_it_says() {
         supply: &[0],
         storage: &NoStorage,
     };
+    // This machine's speed: plain sums, whose price is measured in
+    // `bhram-lang/tests/cost.rs`. Taken again before each try, so that
+    // other work on the computer slows both.
+    let sums = compile(
+        "language 1;
+contract Sums { state { n: Int } create() { n = 0; keep; }
+ action go() { var a = 1; for i in 0..1000 { a = a + i; a = a + i; a = a + i; a = a + i; } n = a; keep; } }",
+    )
+    .unwrap()
+    .package;
+    let zero = Instance {
+        terms: vec![],
+        state: vec![Value::Int(0)],
+        holds: vec![],
+    };
     for (name, p) in [("many small values", &mut a), ("deep registers", &mut b)] {
         measure(p);
         verify(p).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -417,8 +435,11 @@ fn loading_a_contract_costs_what_it_says() {
         let kept = encode_args(&first.state);
         let cost = fees::call_cost(p, &p.actions[0])
             + fees::step_cost(bytes.len() as u64, fees::load_cost(p), 0);
-        let mut best = u128::MAX;
-        for _ in 0..10 {
+        let mut ratio = f64::MAX;
+        for _ in 0..30 {
+            let t = Instant::now();
+            let out = run(&sums, Entry::Action(0, &zero), vec![], &env).unwrap();
+            let plain = t.elapsed().as_nanos() as f64 / out.cost as f64;
             let t = Instant::now();
             let p = Package::from_bytes(&bytes).unwrap();
             let inst = Instance {
@@ -428,14 +449,94 @@ fn loading_a_contract_costs_what_it_says() {
             };
             let out = run(&p, Entry::Action(0, &inst), vec![], &env).unwrap();
             let _ = encode_args(&out.instance.unwrap().state);
-            best = best.min(t.elapsed().as_nanos());
+            ratio = ratio.min(t.elapsed().as_nanos() as f64 / cost as f64 / plain);
         }
-        let per = best as f64 / cost as f64;
-        println!("{name}: {per:.1} ns per unit, meant to be 10");
+        println!("{name}: a unit takes {ratio:.1} times as long as one of plain sums");
         if !cfg!(debug_assertions) {
-            assert!(per < 15.0, "{name}: {per:.1} ns per unit");
+            // It was about forty times when loading was not priced.
+            assert!(ratio < 6.0, "{name}: {ratio:.1}");
         }
     }
+}
+
+/// The programs as they would be if the owner says that refused runs pay.
+struct Paying;
+impl Module for Paying {
+    fn id(&self) -> ModuleId {
+        Programs.id()
+    }
+    fn version(&self) -> u16 {
+        3
+    }
+    fn kinds(&self) -> &[u8] {
+        Programs.kinds()
+    }
+    fn refused_pays(&self, kind: u8) -> bool {
+        kind != UPGRADE
+    }
+    fn refused(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<(), Error> {
+        Programs.refused(cx, tx, kind, body)
+    }
+    fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote, Error> {
+        Programs.quote(v, tx, kind, body)
+    }
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<(), Error> {
+        Programs.apply(cx, tx, kind, body)
+    }
+    fn held(&self, store: &Store) -> Result<u128, Error> {
+        Programs.held(store)
+    }
+}
+
+// L9, the full cure, not switched on: `REFUSED_RUNS_PAY`
+#[test]
+fn a_refused_run_can_pay_its_fee_and_do_nothing_else() {
+    let mut w = World::with(DAY, std::sync::Arc::new(Paying));
+    let (eve, ana) = (key(3, 0), key(3, 1));
+    w.c.fund(&eve, 3);
+    w.c.fund(&ana, 2);
+    let half = "language 1;
+contract Half { state { n: Int } holds { pot: Coin<BHRAM> }
+ create(pot: Coin<BHRAM>) { n = 0; keep; }
+ action take_all(to: Key) { n += 1; pay(take(pot, value(pot)), to); keep; }
+ action no() { for i in 0..1000 { n = rem(n * 31 + i, 1_003); } stop \"no\"; } }";
+    let p = w.publish(&eve, half);
+    let id = w.start(&[&eve], 2 * M, create(&p, vec![], &[], vec![coin(M)]));
+    let steps = vec![
+        call(&p, id, "take_all", &[], vec![k(&eve)]),
+        call(&p, id, "no", &[], vec![]),
+    ];
+    let mut bad = plan(5, steps);
+    bad.fee = Some(50_000);
+    let before = (w.c.balance(&eve), w.bucket(), contract(w.store(), &id));
+    let tx = w.run_tx(&[&eve], bad.clone());
+    w.go(tx.clone());
+    // Only the fee is gone, and the same transaction cannot come again.
+    let after = (w.c.balance(&eve), w.bucket(), contract(w.store(), &id));
+    assert_eq!(after, (before.0 - 50_000, before.1, before.2));
+    assert!(w.c.ledger.check_tx(&tx).is_err());
+
+    // What is seen at once is refused as before, for nothing.
+    bad.ahead = 0;
+    w.refused(&[&eve], bad.clone(), "Expired");
+    w.refused_tx(&w.publish_tx(&ana, &p.bytes), "already published");
+
+    // Many copies on one note: one pays, the rest cost no work, and an
+    // honest call goes in.
+    let mut txs = vec![];
+    for i in 0..12 {
+        bad.ahead = 60_000 + i;
+        txs.push(w.run_tx(&[&eve], bad.clone()));
+    }
+    let honest = w.publish_tx(&ana, &compile(&example("escrow")).unwrap().bytes);
+    txs.push(honest.clone());
+    let had = w.c.balance(&eve);
+    let (block, _) = w.c.build(MIN_BLOCK_MS, &txs);
+    let block = block.expect("a block");
+    assert_eq!(block.txs.len(), 2);
+    assert!(block.txs.iter().any(|t| t.hash() == honest.hash()));
+    w.c.block(MIN_BLOCK_MS, &block.txs);
+    assert_eq!(w.c.balance(&eve), had - 50_000);
 }
 
 // L11

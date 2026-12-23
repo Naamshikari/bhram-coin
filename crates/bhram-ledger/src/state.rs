@@ -302,6 +302,8 @@ pub struct TxReceipt {
     pub hash: TxHash,
     pub spent: Vec<Note>,
     pub created: Vec<Note>,
+    /// It did nothing but pay its fee, and why.
+    pub failed: Option<Error>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -119,6 +119,18 @@ pub trait Module: Send + Sync {
     /// out afterwards.
     fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()>;
 
+    /// Must a transaction of this kind pay its fee even if `apply` ends
+    /// with [`Error::AfterWork`]? Then it goes into the block, does
+    /// nothing else, and all its notes go back to their owners less the
+    /// fee. Otherwise it is refused like any other, for nothing.
+    fn refused_pays(&self, _kind: u8) -> bool {
+        false
+    }
+    /// After such a refusal, on the state without it: for counting work.
+    fn refused(&self, _cx: &mut Cx<'_>, _tx: &Tx, _kind: u8, _body: &[u8]) -> Result<()> {
+        Ok(())
+    }
+
     /// Money from another module, already in this one's bucket. `data`
     /// says what it is for; the sender has checked who may send it, and
     /// nobody has signed. An error sends everything back, and it is
@@ -577,6 +589,14 @@ impl Ledger {
         if value_in != add(tx.total_out()?.micro(), quote.deposit.micro())? {
             return Err(Error::Unbalanced);
         }
+        if module.refused_pays(*kind) {
+            // Asked before the work: a lock keeps its note whole.
+            let free = spent.iter().filter(|n| n.lock.is_none());
+            let free = free.try_fold(0u64, |s, n| add(s, n.value.micro()))?;
+            if free < tx.fee.micro() {
+                return Err(Error::Module("the fee needs notes without a lock".into()));
+            }
+        }
         let foreign = !(quote.import.is_zero() && quote.export.is_zero());
         if foreign && self.genesis.zone.is_none() {
             return Err(Error::Module("only a zone imports or exports".into()));
@@ -603,6 +623,31 @@ impl Ledger {
             Ok(())
         })?;
         Ok((quote.release.micro(), quote.deposit.micro(), created))
+    }
+
+    fn module_of(&self, tx: &Tx) -> Option<(std::sync::Arc<dyn Module>, u8)> {
+        let bhram_core::Payload::Module { kind, .. } = &tx.payload else {
+            return None;
+        };
+        let m = self.running.iter().find(|m| m.kinds().contains(kind))?;
+        Some((m.clone(), *kind))
+    }
+    pub(crate) fn refusal_pays(&self, tx: &Tx) -> bool {
+        self.module_of(tx).is_some_and(|(m, k)| m.refused_pays(k))
+    }
+    pub(crate) fn module_refused(
+        &mut self,
+        tx: &Tx,
+        signers: &Signers,
+        spent: &[Note],
+    ) -> Result<Vec<Note>> {
+        let (Some((m, kind)), bhram_core::Payload::Module { body, .. }) =
+            (self.module_of(tx), &tx.payload)
+        else {
+            return Ok(Vec::new());
+        };
+        let done = self.with_module(m.id(), signers, spent, |cx| m.refused(cx, tx, kind, body))?;
+        Ok(done.1)
     }
 
     /// Try something with a module on a copy of the ledger, as in the
