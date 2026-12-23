@@ -2,7 +2,7 @@
 
 The rules of `docs/CHRONOFOLD-VOTE.md` (root-cause 9bad9eb) as a step-by-step machine, and what follows from them: for any number of
 members, bonds, epochs, notes and payments, and every order of events. Then the pocket (`docs/BETTER.md`, C), zones (rules Z1 to Z4) and the
-money laws of `crates/bhram-law` (branch lawkernel, f498472). Only Lean 4.20.0, no Mathlib, no `sorry`, no axiom of our own.
+money laws of `crates/bhram-law` (branch lawkernel, 92e0e58). Only Lean 4.20.0, no Mathlib, no `sorry`, no axiom of our own.
 Check it: `./check.sh`, or on Windows `powershell -ExecutionPolicy Bypass -File check.ps1`.
 **A proof is only as good as its model.** To review, read `Model`, the first half of `Zone`, and `Lawful` in `Law`.
 
@@ -29,7 +29,11 @@ A1: crooked bonds below a third in every member list.
 | `Law.supply` | never above 369,000,000, and all places together are what was issued | the block check runs; the start is right |
 | `Law.nothing_from_nothing`, `none_within_an_epoch` | only the emission issues, and only when an epoch ends | the same |
 | `Law.note_stays`, `module_stays` | a note that no allowed transaction spends stays; no module disappears | the same |
-| `Law.day_rate` | in a day a module loses at most a tenth (or the floor) plus what its meter calls "sunk" | the same |
+| `Law.exit_stays` | an exit kind of a module is never taken away | the same |
+| `Law.bonds_have_a_cause` | all bonds and stakes together shrink only by what was withdrawn and what was burned for cheating; coins burned of fees or by modules do not count | the same |
+| `Law.sunk_is_named` | what a module calls "sunk" is named in the block as burned or insured by modules | the same |
+| `Law.day_rate` | in a day a module loses at most a tenth (or the floor) plus "sunk" | the same |
+| `Law.every_coin_has_a_source`, `bound_refuses_both` | every note made outside transactions comes from new coins, fees, rewards, bonds or waiting payments | **also `BucketsBound`, which `check_block` does not check yet** |
 | `Exec.play_sound` | every test vector is a run of the proved model | nothing |
 
 "Honest payment": the owner signed no rival, the payment has two epochs left before its last one, its inputs are final, and the awake honest members are
@@ -41,12 +45,14 @@ In the vote rules, all repaired in the text since: S6 punished only G1 (`s6_alon
 A4 allowed clocks to be a day wrong, the proof needs under twelve hours. In `bhram-vote`: M2 asked the newest record in place of record `e-1`,
 so an honest member could be caught by G2 (vector `record-e-not-the-newest`).
 
-**Open, in `check_block` of the law kernel**, each shown by a block that it lets pass:
-1. `sunk_is_not_checked`: the day's rate can be passed by. A module of 5,000,000 is emptied into notes in one block when its meter calls the money "sunk"
-   (burned or insured); nothing compares that with what was burned or insured. *Repair:* over all modules, new "sunk" must be at most the newly burned plus the coins newly put into insurance.
-2. `burned_counts_twice`: bonds may shrink by "what was burned", and that is ALL that was burned in the block. When 5 of a fee are burned, bonds may lose 5 too, and they
-   turn up elsewhere. *Repair:* the books name the coins burned for cheating apart, and every burned coin has one cause.
-Both need a fault in the ledger's own core first. The kernel is there for that case.
+**Law kernel.** Two gaps found in f498472 were closed in 92e0e58 ("sunk" is bound; every burned coin has one cause). **Still open in 92e0e58**, each shown by a block that it lets pass:
+1. `to_modules_is_not_checked`: the same theft under other names. The module's money is "insured" and the pool gives it "to modules", but no bucket gets it; it becomes a note.
+2. `deposit_need_not_arrive`: somebody pays into a module, the bucket stays as it was, and somebody else gets the note.
+*Repair for both, one line* (`BucketsBound`): over all modules, buckets after + burned + insured + given out by module transactions + waiting payments made =
+buckets before + taken in by module transactions + `to_modules`.
+
+Read in the code, not modelled: (3) bonds are only added up, so a block that moves one owner's bond to another passes; (4) a punishment needs only that ANY module
+transaction or evidence is in the block, not that it names the punished. All of these need a fault in the ledger's own core first. The kernel is there for that case.
 
 ## Assumptions, all of them
 - **Vote.** Signatures cannot be forged and ids do not collide; the proof system is sound (`sound`: an owner's slip or private proof exists); all see the same records

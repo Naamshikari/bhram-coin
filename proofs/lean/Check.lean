@@ -29,7 +29,12 @@ A hidden gap would show as `sorryAx`. -/
 #print axioms Vote.Law.note_stays
 #print axioms Vote.Law.module_stays
 #print axioms Vote.Law.day_rate
-#print axioms Vote.Law.sunk_is_not_checked
-#print axioms Vote.Law.burned_counts_twice
+#print axioms Vote.Law.exit_stays
+#print axioms Vote.Law.bonds_have_a_cause
+#print axioms Vote.Law.sunk_is_named
+#print axioms Vote.Law.every_coin_has_a_source
+#print axioms Vote.Law.to_modules_is_not_checked
+#print axioms Vote.Law.deposit_need_not_arrive
+#print axioms Vote.Law.bound_refuses_both
 #print axioms Vote.Exec.play_sound
 #print axioms Vote.Exec.play_no_double
