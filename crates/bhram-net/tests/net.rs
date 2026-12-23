@@ -1,6 +1,6 @@
 //! Real links on localhost, honest and hostile.
 use bhram_net::{
-    Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Seed, Status,
+    Answer, Bytes, Config, Handler, Message, NetError, Network, Offence, PeerId, Receivers, Seed, Status,
     MAX_CONSENSUS, MAX_TX,
 };
 use iroh::endpoint::{presets, Connection};
@@ -16,8 +16,12 @@ const GEN: [u8; 32] = [5; 32];
 
 struct Echo;
 impl Handler for Echo {
-    fn answer(&self, _: PeerId, q: &[u8]) -> Option<Vec<u8>> {
-        (q != b"nonsense").then(|| q.repeat(2))
+    fn answer(&self, _: PeerId, q: &[u8]) -> Answer {
+        match q {
+            b"nonsense" => Answer::Nonsense,
+            b"from a newer version" => Answer::Nothing,
+            q => Answer::Reply(q.repeat(2)),
+        }
     }
 }
 fn cfg(key: u8) -> Config {
@@ -317,6 +321,10 @@ async fn one_neighbourhood_cannot_take_all_slots() {
 #[tokio::test(flavor = "multi_thread")]
 async fn questions_that_make_no_sense_cost_score_and_big_ones_are_refused() {
     let ((a, _ra), (b, _rb)) = pair(1, 2).await;
+    for _ in 0..12 {
+        assert!(a.ask(b.id(), b"from a newer version").await.is_err());
+    }
+    assert_eq!(b.peers()[0].score, 0, "not knowing the answer is not the asker's fault");
     for _ in 0..3 {
         assert!(a.ask(b.id(), b"nonsense").await.is_err());
     }

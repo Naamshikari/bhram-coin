@@ -155,9 +155,18 @@ pub enum NetError {
 }
 
 /// Answers questions from peers. Runs on a blocking thread, so reading
-/// the disk is fine. `None` means the question made no sense.
+/// the disk is fine.
 pub trait Handler: Send + Sync + 'static {
-    fn answer(&self, from: PeerId, question: &[u8]) -> Option<Vec<u8>>;
+    fn answer(&self, from: PeerId, question: &[u8]) -> Answer;
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    Reply(Vec<u8>),
+    /// We cannot say, or do not know this kind of question; a newer peer
+    /// may ask it in good faith. Costs the peer nothing.
+    Nothing,
+    /// No honest software asks this.
+    Nonsense,
 }
 
 /// A message from a peer. While it is alive it counts against that
@@ -1220,7 +1229,7 @@ async fn answer(net: &Arc<Shared>, link: &dyn Link) -> LinkEnd {
         let handler = net.handler.clone();
         let a = tokio::task::spawn_blocking(move || handler.answer(from, &q)).await;
         match a {
-            Ok(Some(a)) if a.len() <= MAX_RESPONSE => {
+            Ok(Answer::Reply(a)) if a.len() <= MAX_RESPONSE => {
                 tokio::time::sleep(size.take(a.len())).await;
                 let len = u32::try_from(a.len()).unwrap_or(0).to_le_bytes();
                 if write(&mut tx, &len).await.is_err() || write(&mut tx, &a).await.is_err() {
@@ -1228,7 +1237,7 @@ async fn answer(net: &Arc<Shared>, link: &dyn Link) -> LinkEnd {
                 }
                 let _ = tx.shutdown().await;
             }
-            Ok(None) => {
+            Ok(Answer::Nonsense) => {
                 net.punish(from, Offence::Invalid);
             }
             // A stream that ends without a length means no answer.

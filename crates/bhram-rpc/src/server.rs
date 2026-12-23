@@ -1,3 +1,4 @@
+use crate::gate::{self, neighbourhood, ConnLimits};
 use crate::*;
 use axum::body::{Body, HttpBody};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -19,6 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tower_http::cors::{AllowOrigin, AllowPrivateNetwork, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::timeout::RequestBodyTimeoutLayer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -36,6 +38,9 @@ pub struct Limits {
     /// Requests being answered at the same time.
     pub concurrent: usize,
     pub timeout: Duration,
+    /// For the body of a request.
+    pub body: Duration,
+    pub connections: ConnLimits,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -44,6 +49,8 @@ impl Default for Limits {
             burst: 60.0,
             concurrent: 64,
             timeout: Duration::from_secs(15),
+            body: Duration::from_secs(20),
+            connections: ConnLimits::default(),
         }
     }
 }
@@ -488,15 +495,16 @@ async fn guard(State(c): Shared, mut req: Request<Body>, next: Next) -> Response
     r
 }
 impl Ctx {
+    /// The allowance of an address is a courtesy among honest callers, no
+    /// defence against someone with many addresses: 10,000 are remembered,
+    /// and who comes from more starts anew each time. What holds against
+    /// him are the slots (`concurrent`) and the connections.
+    ///
     /// Take `n` requests off this address's allowance. Seconds to wait, if
     /// it asked too often. More than fits at once needs a full allowance
     /// and leaves a debt.
     fn over_limit(&self, ip: IpAddr, n: f64) -> Option<u64> {
-        // One home or server usually holds a whole IPv6 /64.
-        let key = match ip {
-            IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
-            v4 => v4,
-        };
+        let key = neighbourhood(ip);
         let l = &self.opts.limits;
         let now = Instant::now();
         let mut b = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -540,6 +548,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .allow_headers([header::CONTENT_TYPE])
         .max_age(Duration::from_secs(3600));
     let own = opts.clone();
+    let body_time = opts.limits.body;
     // Public data, no cookies, no passwords: any site may read a public
     // node. Sending is only for the named sites and this computer's own.
     let anyone_reads = opts.access == Access::Public;
@@ -605,6 +614,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .method_not_allowed_fallback(wrong)
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(middleware::from_fn(too_large))
+        .layer(RequestBodyTimeoutLayer::new(body_time))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .layer(cors)
         .with_state(ctx);
@@ -637,7 +647,8 @@ pub async fn serve_visitors(
     };
     let opts = Options { access: Access::Public, ..Options::default() };
     let app = router(api, opts).layer(middleware::from_fn(circuit));
-    axum::serve(listener, app.into_make_service()).with_graceful_shutdown(stop).await
+    gate::run(listener, app, ConnLimits::default(), stop).await;
+    Ok(())
 }
 
 /// A body announced as too large is read and thrown away, up to a point,
@@ -670,6 +681,7 @@ pub async fn serve(
     opts: Options,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = router(api, opts).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app).with_graceful_shutdown(stop).await
+    let limits = opts.limits.connections;
+    gate::run(listener, router(api, opts), limits, stop).await;
+    Ok(())
 }

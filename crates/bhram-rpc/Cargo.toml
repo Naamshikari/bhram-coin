@@ -12,18 +12,20 @@ workspace = true
 [features]
 default = ["server"]
 # Off: only the types, for clients.
-server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:lru", "dep:tracing"]
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:lru", "dep:tracing", "dep:hyper", "dep:hyper-util"]
 
 [dependencies]
 bhram-core = { path = "../bhram-core" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"], optional = true }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["service", "tokio"], optional = true }
 lru = { version = "0.16", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha3 = "0.11"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
 tower = { version = "0.5", features = ["limit", "load-shed"], optional = true }
-tower-http = { version = "0.7", features = ["cors", "limit", "set-header"], optional = true }
+tower-http = { version = "0.7", features = ["cors", "limit", "set-header", "timeout"], optional = true }
 tracing = { version = "0.1", optional = true }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
 

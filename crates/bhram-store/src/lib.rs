@@ -358,13 +358,22 @@ impl Store {
     pub fn has_space(&self) -> bool {
         self.check_space().is_ok()
     }
+    /// The vote log may use up to three quarters of the reserve: it is
+    /// emptied with every block, and a vote must not wait for space.
+    pub fn has_space_for_votes(&self) -> bool {
+        self.free_above(self.opts.reserve_bytes / 4)
+    }
     fn check_space(&self) -> Result<()> {
-        let Some(dir) = &self.dir else { return Ok(()) };
-        // If the platform cannot tell, the write itself will.
-        match fs4::available_space(dir) {
-            Ok(free) if free < self.opts.reserve_bytes => Err(StoreError::DiskFull),
-            _ => Ok(()),
+        if self.free_above(self.opts.reserve_bytes) {
+            Ok(())
+        } else {
+            Err(StoreError::DiskFull)
         }
+    }
+    fn free_above(&self, bytes: u64) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        // If the platform cannot tell, the write itself will.
+        fs4::available_space(dir).map_or(true, |free| free >= bytes)
     }
 
     /// Store the next final block. On success it has reached the disk.
