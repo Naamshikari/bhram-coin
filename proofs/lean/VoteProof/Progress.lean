@@ -53,26 +53,26 @@ theorem never_frozen (i : Inv s) {x : N.Pay} (ha : Alone x) (hf : ¬ Final s x) 
     have p := ih (by have : j + 1 ≤ s.closed := hj; omega) (by omega)
     exact alone_permitted i ha hf hj (permitted_not_freed i.chain hj p (Nat.lt_succ_self j) hl)
 
-/-- `t` differs from `s` only in echoes of `x` by members of `up`, and in how far members of `up` have gone on. -/
+/-- `t` differs from `s` only in echoes of `x` and reports by members of `up`, and in how far members of `up` have gone on. -/
 structure Only (up : N.Member → Prop) (x : N.Pay) (s t : State N) : Prop where
   steps : Steps s t
   now : t.now = s.now
   closed : t.closed = s.closed
   rcd : t.rcd = s.rcd
-  report : t.report = s.report
+  report : ∀ e m c a r, t.report e m c a r → s.report e m c a r ∨ up m
   accepted : t.accepted = s.accepted
   vote : ∀ e m p a, t.vote e m p a → s.vote e m p a ∨ (up m ∧ p = x)
   cur : ∀ m, ¬ up m → t.cur m = s.cur m
 
 theorem Only.refl {up : N.Member → Prop} {x} (s : State N) : Only up x s s :=
-  ⟨.refl s, rfl, rfl, rfl, rfl, rfl, fun _ _ _ _ h => Or.inl h, fun _ _ => rfl⟩
+  ⟨.refl s, rfl, rfl, rfl, fun _ _ _ _ _ h => Or.inl h, rfl, fun _ _ _ _ h => Or.inl h, fun _ _ => rfl⟩
 
 theorem Only.trans {up : N.Member → Prop} {x} {a b c : State N} (h : Only up x a b) (g : Only up x b c) : Only up x a c where
   steps := h.steps.trans g.steps
   now := g.now.trans h.now
   closed := g.closed.trans h.closed
   rcd := g.rcd.trans h.rcd
-  report := g.report.trans h.report
+  report := fun e m c a r v => (g.report e m c a r v).elim (h.report e m c a r) Or.inr
   accepted := g.accepted.trans h.accepted
   vote := fun e m p a v => (g.vote e m p a v).elim (h.vote e m p a) Or.inr
   cur := fun m u => (g.cur m u).trans (h.cur m u)
@@ -86,12 +86,17 @@ theorem go_on {m : N.Member} (um : up m) (hb : ¬ N.bad m) : ∀ d (s : State N)
   | zero => intro s e h _; exact ⟨s, .refl s, h, rfl, fun _ _ => rfl⟩
   | succ d ih =>
     intro s e h h'
-    obtain ⟨t, o, c, v, w⟩ := ih { s with cur := bump s m } e (by simp [bump]; omega) h'
-    refine ⟨t, Only.trans ⟨.step (.refl s) (.skip s m hb (by omega)), rfl, rfl, rfl, rfl, rfl, fun _ _ _ _ h => Or.inl h, ?_⟩ o, c, v, ?_⟩
-    · intro m' u
+    have cu : ∀ m', ¬ up m' → bump s m m' = s.cur m' := fun m' u => by
       have : m' ≠ m := fun e => u (e ▸ um)
       simp [bump, this]
-    · intro m' u; rw [w m' u]; simp [bump, u]
+    by_cases hk : s.cur m ≤ s.closed
+    · obtain ⟨t, o, c, v, w⟩ := ih { s with cur := bump s m } e (by simp [bump]; omega) h'
+      refine ⟨t, Only.trans ⟨.step (.refl s) (.skip s m hb hk), rfl, rfl, rfl, fun _ _ _ _ _ h => Or.inl h, rfl, fun _ _ _ _ h => Or.inl h, cu⟩ o, c, v, ?_⟩
+      intro m' u; rw [w m' u]; simp [bump, u]
+    · have st := Step.report s m s.now hb (by omega) ⟨Nat.le_add_right _ _, Nat.le_add_right _ _⟩
+      obtain ⟨t, o, c, v, w⟩ := ih { s with report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨ (e' = s.cur m ∧ m' = m ∧ c' = (fun p => Voted s (s.cur m) m p) ∧ t' = s.now ∧ r' = s.now), cur := bump s m } e (by show bump s m m + d = e; simp only [bump, if_true]; omega) h'
+      refine ⟨t, Only.trans ⟨.step (.refl s) st, rfl, rfl, rfl, fun _ _ _ _ _ h => h.elim Or.inl (fun h => Or.inr (h.2.1 ▸ um)), rfl, fun _ _ _ _ h => Or.inl h, cu⟩ o, c, v, ?_⟩
+      intro m' u; rw [w m' u]; simp [bump, u]
 
 /-- All members of a list who are awake echo `x` in epoch `e`. -/
 theorem all_echo (hup : ∀ m, up m → ¬ N.bad m) (ha : Alone x) {e : Nat} (hl : e ≤ N.last x) :
@@ -120,7 +125,7 @@ theorem all_echo (hup : ∀ m, up m → ¬ N.bad m) (ha : Alone x) {e : Nat} (hl
             rcases h with h | h
             · exact Or.inl (h.ext (steps_ext o.steps))
             · rw [o.closed, o.rcd]; exact Or.inr h)
-      have o2 : Only up x t u := ⟨.step (.refl t) st, rfl, rfl, rfl, rfl, rfl,
+      have o2 : Only up x t u := ⟨.step (.refl t) st, rfl, rfl, rfl, fun _ _ _ _ _ h => Or.inl h, rfl,
         fun _ _ _ _ h => h.elim Or.inl (fun h => Or.inr ⟨h.2.1 ▸ um, h.2.2.1⟩), fun _ _ => rfl⟩
       have o3 := o.trans o2
       have cu : ∀ m', up m' → u.cur m' ≤ e := by
@@ -153,6 +158,7 @@ theorem honest_payment_gets_final (r : Reach s) (hup : ∀ m, up m → ¬ N.bad 
     (q1 : Quorum (N.L (s.closed + 1)) up) (q2 : Quorum (N.L (s.closed + 2)) up)
     (ha : Alone x) (hl : s.closed + 2 ≤ N.last x)
     {k : Nat} (hk : k ≤ s.closed) (hm : Matches (s.rcd k) x)
+    (hfit : N.fit s.closed x)
     (hin : ∀ n, N.uses x n → N.born n ∨ ∃ q, N.outs q n ∧ (Final s q ∨ ∃ j, j ≤ s.closed ∧ (s.rcd j).spent q)) :
     Final s x ∨ ∃ t u e, Only up x s t ∧ Step t u ∧ FinalIn t e x ∧ u.accepted x e s.now := by
   by_cases hf : Final s x
@@ -176,9 +182,9 @@ theorem honest_payment_gets_final (r : Reach s) (hup : ∀ m, up m → ¬ N.bad 
         rcases Nat.lt_or_eq_of_le h2 with h | h
         · have : e = s.closed + 1 := by omega
           subst this
-          exact ⟨ha.1, by omega, w1, Or.inl ⟨s.closed, rfl, by rw [o.closed]; exact Nat.le_refl _, by rw [o.rcd]; exact hp⟩⟩
+          exact ⟨ha.1, by omega, w1, Or.inl ⟨s.closed, rfl, by rw [o.closed]; exact Nat.le_refl _, by rw [o.rcd]; exact hp, hfit⟩⟩
         · subst h
-          exact ⟨ha.1, hl, w2, Or.inr ⟨s.closed, rfl, by rw [o.closed]; exact Nat.le_refl _, by rw [o.rcd]; exact hp, w1⟩⟩
+          exact ⟨ha.1, hl, w2, Or.inr ⟨s.closed, rfl, by rw [o.closed]; exact Nat.le_refl _, by rw [o.rcd]; exact hp, hfit, w1⟩⟩
       refine ⟨t, _, o, .accept t x e s.now (by rw [o.now]; exact ⟨Nat.le_add_right _ _, Nat.le_add_right _ _⟩) cnt, ?_, Or.inr ⟨rfl, rfl, o.now.symm⟩⟩
       exact Count.ext (Ext.refl t) (fun m h => by obtain ⟨a, h, _⟩ := h; exact Or.inl ⟨a, h⟩) cnt
     by_cases h : ∀ m, up m → s.cur m ≤ s.closed + 1

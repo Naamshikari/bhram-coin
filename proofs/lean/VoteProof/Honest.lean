@@ -68,9 +68,9 @@ theorem Count.ext {s t : State N} (h : Ext s t) {V V' : N.Member → Prop} (hv :
     (c : Count s V e p) : Count t V' e p := by
   obtain ⟨z, a, b, c⟩ := c
   refine ⟨z, a, b.mono hv, ?_⟩
-  rcases c with ⟨k, e1, k1, p1⟩ | ⟨k, e1, k1, p1, q1⟩
-  · exact Or.inl ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1⟩
-  · exact Or.inr ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1, q1.mono hv⟩
+  rcases c with ⟨k, e1, k1, p1, f1⟩ | ⟨k, e1, k1, p1, f1, q1⟩
+  · exact Or.inl ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1, f1⟩
+  · exact Or.inr ⟨k, e1, Nat.le_trans k1 h.closed, by rw [h.rcd k k1]; exact p1, f1, q1.mono hv⟩
 
 /-- A count that exists goes on to exist, whatever happens later. -/
 theorem FinalIn.ext {s t : State N} (h : Ext s t) {e p} (f : FinalIn s e p) : FinalIn t e p :=

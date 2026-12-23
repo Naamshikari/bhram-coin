@@ -114,7 +114,7 @@ theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d
             by_cases h4 : j' ≤ k
             · exact absurd hp (quarrel_not_permitted hfr q un h1 h4 h3 hf.2.1)
             · rw [hp.1 n un]; exact ver_grows hc n j' (by omega) h2
-          rcases hf.2.2.2 with ⟨j', e1, e2, e3⟩ | ⟨j', e1, e2, e3, _⟩
+          rcases hf.2.2.2 with ⟨j', e1, e2, e3, _⟩ | ⟨j', e1, e2, e3, _⟩
           · exact key j' (by omega) e2 (by omega) e3
           · exact key j' (by omega) e2 (by omega) e3
     · rw [(hv n).2 q]; exact ih

@@ -10,3 +10,6 @@ import VoteProof.Pocket
 import VoteProof.Zone
 import VoteProof.LawHonest
 import VoteProof.Exec
+import VoteProof.Records
+import VoteProof.Eras
+import VoteProof.Bits

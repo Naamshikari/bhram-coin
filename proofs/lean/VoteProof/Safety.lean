@@ -135,7 +135,7 @@ theorem no_two_step (hg : Covers s U G) {k e : Nat} {x y : N.Pay} (hku : k ≤ s
   obtain ⟨_, _, qx, _⟩ := hx
   obtain ⟨_, _, qy, hy⟩ := hy
   rcases Nat.lt_or_eq_of_le hke with hlt | heq
-  · rcases hy with ⟨i, rfl, hi, hp⟩ | ⟨i, rfl, hi, hp, qy'⟩
+  · rcases hy with ⟨i, rfl, hi, hp, _⟩ | ⟨i, rfl, hi, hp, _, qy'⟩
     · exact names_blocks (hb i (by omega) hi (by omega)) hr hp
     · by_cases h : k ≤ i
       · exact names_blocks (hb i (by omega) hi h) hr hp
@@ -210,12 +210,12 @@ theorem named (hc : Chain s) (hg : Covers s U G) :
           obtain ⟨hsound, hl, qx, hx⟩ := hx
           have hch : Chance s i x := by
             refine ⟨hsound, hl, ?_⟩
-            rcases hx with ⟨k, h, _, hp⟩ | ⟨k, h, _, hp, _⟩
+            rcases hx with ⟨k, h, _, hp, hft⟩ | ⟨k, h, _, hp, hft, _⟩
             · have : k = i := by omega
-              subst this; exact Or.inl hp
-            · exact Or.inr ⟨k, by omega, hp⟩
+              subst this; exact Or.inl ⟨hp, hft⟩
+            · exact Or.inr ⟨k, by omega, hp, hft⟩
           have hm : Matches (s.rcd i) x := by
-            rcases hx with ⟨k, h, _, hp⟩ | ⟨k, h, hk, hp, _⟩
+            rcases hx with ⟨k, h, _, hp, _⟩ | ⟨k, h, hk, hp, _⟩
             · have : k = i := by omega
               subst this; exact hp.1
             · have : i = k + 1 := by omega

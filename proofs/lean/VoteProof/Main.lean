@@ -83,7 +83,7 @@ theorem one_note_one_payee (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) (hw : N.S
   have fy := (i.acc y e' b' hy).1
   have at_ : ∀ {z : N.Pay} {k : Nat}, FinalIn s k z → N.uses z n → ∃ j, j ≤ s.closed ∧ N.ver z n = (s.rcd j).ver n := by
     intro z k f u
-    rcases f.2.2.2 with ⟨j, _, h, p⟩ | ⟨j, _, h, p, _⟩ <;> exact ⟨j, h, p.1 n u⟩
+    rcases f.2.2.2 with ⟨j, _, h, p, _⟩ | ⟨j, _, h, p, _⟩ <;> exact ⟨j, h, p.1 n u⟩
   obtain ⟨j, hj, vx⟩ := at_ fx ux
   obtain ⟨j', hj', vy⟩ := at_ fy uy
   have h1 := (week_is_safe a r hl hw hy hj).1 n uy

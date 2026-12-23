@@ -38,3 +38,17 @@ A hidden gap would show as `sorryAx`. -/
 #print axioms Vote.Law.caught_in_the_same_block
 #print axioms Vote.Exec.play_sound
 #print axioms Vote.Exec.play_no_double
+#print axioms Vote.time_to_show
+#print axioms Vote.silence_costs_nothing
+#print axioms Vote.Exec.offline_payee_loses
+#print axioms Vote.s1_order
+#print axioms Vote.record_never_blocked
+#print axioms Vote.stuck_for_ever
+#print axioms Vote.late_starters_stop_everything
+#print axioms Vote.Bits.bits_say_all
+#print axioms Vote.Bits.bits_only_fall
+#print axioms Vote.Bits.three_packers_fill_a_vote
+#print axioms Vote.Eras.newest_entry_is_right
+#print axioms Vote.Eras.same_answer
+#print axioms Vote.Eras.nothing_old_comes_back
+#print axioms Vote.Eras.next_record_may_refuse

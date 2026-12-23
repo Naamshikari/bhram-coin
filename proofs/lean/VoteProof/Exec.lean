@@ -30,6 +30,7 @@ abbrev net (C : Cfg) : Net where
   outs := fun _ _ => False
   born := fun _ => True
   sound := fun p => p < C.pays.length
+  fit := fun _ _ => True
   c := 0
   D := 0
   S := 0
@@ -176,10 +177,10 @@ theorem judge_final {x : XS} {e p : Nat} (h : judge C x e p ≠ 0) : FinalIn (ab
     refine ⟨h1.1, h1.2.1, q e, ?_⟩
     split at h
     · rename_i h2
-      exact Or.inl ⟨e - 1, by omega, h2.2.1, permitsB_iff.1 h2.2.2⟩
+      exact Or.inl ⟨e - 1, by omega, h2.2.1, permitsB_iff.1 h2.2.2, trivial⟩
     · split at h
       · rename_i h2
-        exact Or.inr ⟨e - 2, by omega, h2.2.1, permitsB_iff.1 h2.2.2, q _⟩
+        exact Or.inr ⟨e - 2, by omega, h2.2.1, permitsB_iff.1 h2.2.2, trivial, q _⟩
       · exact absurd rfl h
   · exact absurd rfl h
 
@@ -318,9 +319,9 @@ theorem chanceB_iff {x : XS} {p : Nat} : chanceB C x p = true ↔ Chance (abs C 
   simp only [chanceB, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, permitsB_iff, Chance]
   constructor
   · rintro ⟨⟨a, b⟩, c | ⟨c, d⟩⟩
-    · exact ⟨a, b, Or.inl c⟩
-    · exact ⟨a, b, Or.inr ⟨x.closed - 1, by omega, d⟩⟩
-  · rintro ⟨a, b, c | ⟨i, c, d⟩⟩
+    · exact ⟨a, b, Or.inl ⟨c, trivial⟩⟩
+    · exact ⟨a, b, Or.inr ⟨x.closed - 1, by omega, d, trivial⟩⟩
+  · rintro ⟨a, b, ⟨c, _⟩ | ⟨i, c, d, _⟩⟩
     · exact ⟨⟨a, b⟩, Or.inl c⟩
     · refine ⟨⟨a, b⟩, Or.inr ⟨by omega, ?_⟩⟩
       have : x.closed - 1 = i := by omega
@@ -534,7 +535,7 @@ theorem do_sound {x y : XS} {ev : Ev} (h : do_ C x ev = some y) : Step (abs C x)
     simp only [do_] at h; split at h
     · rename_i g; cases h
       simp only [Bool.and_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, List.contains_iff_mem, decide_eq_true_eq] at g
-      refine of_eq (.skip (abs C x) m g.1 (Nat.le_succ_of_le g.2)) ?_
+      refine of_eq (.skip (abs C x) m g.1 g.2) ?_
       unfold abs; congr 1
       funext m'; simp only [bump]
     · cases h

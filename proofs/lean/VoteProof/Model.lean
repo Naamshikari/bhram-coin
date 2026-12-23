@@ -17,6 +17,7 @@ structure Net where
   outs : Pay → Note → Prop           -- the notes a payment makes
   born : Note → Prop                 -- notes made by blocks (first coins, emission), not by payments
   sound : Pay → Prop                 -- what a member can check alone (M1): owner's slip or private proof, sums, network id
+  fit : Nat → Pay → Prop             -- eras, E4: the claims of the payment reach far enough back for record `r`. With all marks kept: always true (see Eras)
   c : Nat                            -- greatest error of the clock of an honest member or payee
   D : Nat                            -- payee's day (P3)
   S : Nat                            -- time within which a paid payee gets his count into a block (A4)
@@ -74,8 +75,8 @@ def Voted (s : State N) (e : Nat) (m : N.Member) (p : N.Pay) : Prop :=
 First case C1, second case C3. A payment without a good slip is none, with whatever votes. (A payee may also refuse more than this; that only removes counts.) -/
 def Count (s : State N) (V : N.Member → Prop) (e : Nat) (p : N.Pay) : Prop :=
   N.sound p ∧ e ≤ N.last p ∧ Quorum (N.L e) V ∧
-  ((∃ k, e = k + 1 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p) ∨
-   (∃ k, e = k + 2 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p ∧ Quorum (N.L (k + 1)) V))
+  ((∃ k, e = k + 1 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p ∧ N.fit k p) ∨
+   (∃ k, e = k + 2 ∧ k ≤ s.closed ∧ Permits (s.rcd k) p ∧ N.fit k p ∧ Quorum (N.L (k + 1)) V))
 
 /-- Final in epoch `e`: a valid count EXISTS among all votes ever signed, whether anybody saw it or not. -/
 def FinalIn (s : State N) (e : Nat) (p : N.Pay) : Prop := Count s (fun m => Voted s e m p) e p
@@ -95,9 +96,9 @@ def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → 
   (∀ p, Touches Q p → (held' p ↔ (s.rcd k).held p)) ∧                         -- and nothing new now
   s.clock (h + N.lag) + N.W ≤ T                                               -- a week by the times in the records
 
-/-- S2: may a payment that stands in a report of epoch `k + 1` be held? Only if its slip is good and it could have a count from that epoch. -/
+/-- S2: may a payment that stands in a report of epoch `k + 1` be held? `fit` is asked of the record that gives the chance, never again of a later one. Only if its slip is good and it could have a count from that epoch. -/
 def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
-  N.sound p ∧ k + 1 ≤ N.last p ∧ (Permits (s.rcd k) p ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p)
+  N.sound p ∧ k + 1 ≤ N.last p ∧ ((Permits (s.rcd k) p ∧ N.fit k p) ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p ∧ N.fit i p)
 
 /-- Record `j` shows a quarrel with a note of `p`. -/
 def Quarrelled (s : State N) (j : Nat) (p : N.Pay) : Prop := ∃ n, N.uses p n ∧ Tied (s.rcd j) j n
@@ -146,8 +147,8 @@ inductive Step : State N → State N → Prop
         report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨
           (e' = s.cur m ∧ m' = m ∧ c' = (fun p => Voted s (s.cur m) m p) ∧ t' = t ∧ r' = s.now)
         cur := bump s m }
-  /-- An honest member that was away goes on without a report, at most to the epoch after the newest record and one more (S1). -/
-  | skip (s : State N) (m) : ¬ N.bad m → s.cur m ≤ s.closed + 1 → Step s { s with cur := bump s m }
+  /-- An honest member that was away goes on without a report, but only past epochs whose record is made (S1). -/
+  | skip (s : State N) (m) : ¬ N.bad m → s.cur m ≤ s.closed → Step s { s with cur := bump s m }
   /-- A crooked member signs any vote, for any epoch, with any time. -/
   | badVote (s : State N) (m e p t) : N.bad m →
       Step s { s with vote := fun e' m' p' t' => s.vote e' m' p' t' ∨ (e' = e ∧ m' = m ∧ p' = p ∧ t' = t) }
