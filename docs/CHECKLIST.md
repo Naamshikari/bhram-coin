@@ -82,3 +82,10 @@ New rows: 86 law kernel and upgrades · 87 balance swap · 88 safe by default (p
 Queue, as workers get free (six at a time): law kernel + traps + checking duty in the ledger; vote and zones after the check; safe by default in wallet and app; phones and web on the new network; Lean proof of the vote rules; balance swap; then long tests and the six attack teams.
 
 Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, checked by randomness, so a fake shows." Forged coins are already refused (every node checks proof and supply). Use it for row 90 with storage: old records and proofs are cut into coded pieces spread over all nodes (any third restores all), and the paid checking duty asks random nodes for random pieces. Pieces must tell nothing about owners. Design with the checking duty.
+
+## Evening of 22 Dec: decisions and state (20:20)
+- Owner: full build of proof compression, two checkers, raw proofs kept (20:00). GitHub runner on his PC dropped; heavy tests run there through claude-work\queue (pcjob.sh writes the jobs).
+- Attack reviews of our own code: ATTACK-APP (24, branch appfix), ATTACK-NETWORK (7, netfix), ATTACK-PRIVATE (12, privfix), ATTACK-LEDGER (12, ledgerfix), ATTACK-LANG (waits). Every finding is closed with a test before the installers.
+- Windows PC, main 9bf45c7: chain, private, offline and wallet tests pass; node tests network and trouble do not compile on Windows (Node::stop), fix with the integration engineer.
+- Balance swap: designed, verdict "not now" (no market price, thin market at the end, probably a regulated derivative). Owner decides.
+- Outside review (Grok), second round: hand/GROK-ROUND2.md; no break of vote, pocket, tap proof.
