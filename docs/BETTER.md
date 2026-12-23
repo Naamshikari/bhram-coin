@@ -18,7 +18,7 @@ The owner asked for new, unheard-of technology. This is what a hard search gave,
 2. The slip is `t`, payment id, one-time hash signature: about 1.4 KB for two notes. A member checks it with hashes alone and echoes. Nobody else can sign for `t`, so nobody can lock a stranger's note with rubbish.
 3. The payer sends the 293 KB to the payee and to **one** packer. The payee's phone checks it while the votes come in. No count or no good proof: not paid.
 4. In the background, groups of members fold the proofs. When a folded proof is signed by a quorum, the outputs enter the anchor and may be used by everybody.
-5. Before that, the payee can already pay on: he hands his own proof along with the new one. The chain is as long as the number of hops since the last anchor.
+5. Before that, the payee could pay on by handing his own proof along. **That shows the earlier payment to the next payee** (found by branch `fold`, FOLD-CHOICE 7.3). So the first version does not offer it: new money waits for the anchor. Later: a fresh proof over the old one (about 0.6 s).
 6. Bonds, zones and unshielding accept only outputs from an anchor.
 
 **What it gives [D].**
@@ -30,7 +30,7 @@ The owner asked for new, unheard-of technology. This is what a hard search gave,
 | 100 Mbit/s | 28 | 6,000 |
 
 And a private payment gets as fast as a public one: about 0.66 s instead of 0.92 s, because the big proof no longer travels to everybody.
-**The new limit is folding:** 4.4 core-seconds per payment. 100 members with two cores each keep up with 45 a second, 1,000 with 450, 10,000 with one core each with 2,300. So more members now do mean more payments. If folding falls behind, payments stay final and the chains of proofs grow.
+**The new limit is folding:** 4.4 core-seconds per payment. 100 members with two cores each keep up with 45 a second, 1,000 with 450, 10,000 with one core each with 2,300. So more members now do mean more payments. If folding falls behind, payments stay final, but new money waits longer before it can be spent on.
 
 **Attacks.**
 - *False payment, partner in crime as payee:* two crooks can make a "final" payment without value. It never gets a proof, never enters an anchor, and no honest payee takes it. No money is made.
@@ -38,9 +38,9 @@ And a private payment gets as fast as a public one: about 0.66 s instead of 0.92
 - *Payee offline, or paying to an old fixed address:* nobody can make `T` for him. Such money goes the slow way (all members read the proof) or waits for folding. Phones that meet exchange `T` anyway.
 - *Signing twice with one one-time key* leaks that key: only the cheater's own note is at risk. A freed note uses the next of the four keys.
 - *Payee's check and folded check disagree:* the note would be stuck. Both must check the same statement; until then a block can take the raw proof.
-- *A mistake in the proof system* makes false money, exactly as today.
+- *A forged fold makes false money.* Today it would only spoil a record, because every member also reads the raw proof. So A comes in halves: first the light vote with every raw proof still read by all, later; then the fold, with a second belt (BUILD-PLAN.md, stage 8). The first half gives the speed, only the second gives the volume.
 
-**Known relatives.** Shielded CSV [S] already lets only the receiver check proofs, with a public key as the note number, on a chain with total order. Unicity [S] folds proofs of insertions. Different here: no chain on the payment path, hash signatures, folding by the members themselves, and use of unfolded money by handing proofs on.
+**Known relatives.** Shielded CSV [S] already lets only the receiver check proofs, with a public key as the note number, on a chain with total order. Unicity [S] folds proofs of insertions. Different here: no chain on the payment path, hash signatures, folding by the members themselves, and folding only behind a second belt.
 **Price:** a changed note and circuit (the two extra hashes are small, the fold tree is not finished), and a new review. **This is the one to build** [O]; it can be added at stages 5 and 8 without touching the vote.
 
 ## B. Armed money: finished at the tap
@@ -74,6 +74,7 @@ And a private payment gets as fast as a public one: about 0.66 s instead of 0.92
 - *Check a slice and shout.* A cut network does not hear the shout. Dead for payments.
 - *One round and free quarrelled notes at once.* Forbidden for crooks up to a third (ROOT-CAUSE.md, Theorem 3); needs below one fifth.
 - *More than one third crooked.* Two quorums may then share only crooks. No door for whole notes. The pocket formula shows what is left: with `b = 0.4` and `w = 0.7`, half of the cover.
+- *Quantum physics.* A quantum state cannot be copied, so a true quantum note could not be spent twice, with no vote at all. It needs a memory that keeps such states for days in a phone, and a network that carries them. Neither exists. A quantum source of random numbers does not help: no draw decides anything here. The slot for quantum notes stays open.
 - *A clock for everybody* would allow up to one half crooked, but then a late message makes false money. Not acceptable for phones and home lines [O].
 
 ## What I recommend [O]

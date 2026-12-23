@@ -337,13 +337,14 @@ fn deep64(c: &Case, r: &Rules, limit: usize) -> Seen {
 
 fn pay(name: &'static str, notes: u8, ver: u8, parent: u8) -> Pay { Pay { name, notes, ver, parent } }
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Fork, Multi, Child, Honest, Chain, Joint }
+enum Kind { Fork, Multi, Child, Honest, Chain, Joint, Pair }
 fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
     let h = lists[0].len(); let mut w = [[0; MH]; ME]; let mut b = [0; ME];
     for k in 0..e { let l = lists[k.min(lists.len() - 1)]; w[k][..h].copy_from_slice(l); b[k] = bad[k.min(bad.len() - 1)]; }
     let (notes, pays, swap, week, live) = match kind {
         Kind::Fork => (1, vec![pay("x", 1, 0, 0), pay("y", 1, 0, 0), pay("z(new)", 1, 1, 0)], Some((0, 1)), true, vec![]),
         Kind::Multi => (2, vec![pay("P(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0), pay("R(b)", 2, 0, 0)], None, true, vec![]),
+        Kind::Pair => (2, vec![pay("P(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0)], None, true, vec![]),
         Kind::Child => (2, vec![pay("x", 1, 0, 0), pay("y", 1, 0, 0), pay("d(on x)", 2, 0, 1)], None, true, vec![]),
         Kind::Honest => (1, vec![pay("x", 1, 0, 0)], None, false, vec![0]),
         Kind::Chain => (2, vec![pay("x", 1, 0, 0), pay("d(on x)", 2, 0, 1)], None, false, vec![0]),
@@ -351,7 +352,7 @@ fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
         Kind::Joint => (2, vec![pay("J(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0)], None, false, vec![0]),
     };
     let label = format!("{} | weights {} | crooked {}", match kind { Kind::Fork => "one note signed twice, freed after the week", Kind::Multi => "one owner, two notes, three payments", Kind::Child => "payment on a payment, first one signed twice",
-        Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment" },
+        Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment", Kind::Pair => "one owner, two notes, two payments, freed after the week" },
         (0..e).map(|k| w[k][..h].iter().map(|x| x.to_string()).collect::<String>()).collect::<Vec<_>>().join(","), b[..e].iter().map(|x| x.to_string()).collect::<String>());
     let week = week && e >= 4; // a note can be free again in record 2 at the earliest, so shorter runs need no week
     Case { label, e, h, w, bad: b, notes, pays, swap, week, live, total: std::array::from_fn(|k| w[k].iter().map(|&x| x as u32).sum::<u32>() + b[k] as u32) }
@@ -372,8 +373,8 @@ fn main() {
     match a.get(1).map(String::as_str).unwrap_or("rules") {
         "rules" => { let cap = num(2, 58_000_000);
             // cases with a changing list that are too large here stand in "big"
-            for (kind, e) in [(Kind::Honest, 4), (Kind::Fork, 3), (Kind::Child, 3), (Kind::Multi, 3), (Kind::Chain, 3), (Kind::Fork, 4), (Kind::Honest, 5), (Kind::Multi, 4), (Kind::Child, 4)] {
-                for (l, b) in [(SAME, 1), (ONE, 1), (WAVE, 1), (TURN, 1)] { if (l == TURN && kind != Kind::Honest && (kind != Kind::Fork || e > 3)) || (l == ONE && ([Kind::Child, Kind::Multi].contains(&kind) || (kind == Kind::Fork && e > 3))) { continue; } let c = case(kind, e, l, &[b]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
+            for (kind, e) in [(Kind::Honest, 4), (Kind::Fork, 3), (Kind::Child, 3), (Kind::Multi, 3), (Kind::Chain, 3), (Kind::Fork, 4), (Kind::Honest, 5), (Kind::Pair, 4)] {
+                for (l, b) in [(SAME, 1), (ONE, 1), (WAVE, 1), (TURN, 1)] { if (l == TURN && kind != Kind::Honest && (kind != Kind::Fork || e > 3)) || (l == ONE && ([Kind::Child, Kind::Multi, Kind::Pair].contains(&kind) || (kind == Kind::Fork && e > 3))) { continue; } let c = case(kind, e, l, &[b]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
             let r = Rules { loss: Some(2), ..ALL };
             for l in [SAME, ONE] { let c = case(Kind::Fork, 4, l, &[1]); good &= tell("disk restored, silent for two epochs | ", &c, &deep(&c, &r, cap), false); }
         }
@@ -420,7 +421,7 @@ fn main() {
             const S7: &[&[u8]] = &[&[1, 1, 1, 1, 1]]; const T7: &[&[u8]] = &[&[1, 1, 1, 1, 1, 0], &[0, 1, 1, 1, 1, 1]];
             for (k, e, l) in [(Kind::Honest, 4, S7), (Kind::Honest, 4, T7), (Kind::Fork, 2, S7), (Kind::Fork, 2, T7), (Kind::Fork, 3, S7), (Kind::Fork, 3, T7)] { if l == T7 && e == 3 && a.get(3).is_none() { continue; } let c = case(k, e, l, &[2]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
         "big" => { let cap = num(2, 230_000_000); const FIVE: &[&[u8]] = &[&[1, 1, 1, 1, 1]];
-            for (k, e, l, b) in [(Kind::Child, 3, ONE, 1), (Kind::Multi, 3, ONE, 1), (Kind::Fork, 3, FIVE, 2), (Kind::Fork, 4, ONE, 1)] { let c = case(k, e, l, &[b]); good &= tell("", &c, &deep64(&c, &ALL, cap), false); } }
+            for (k, e, l, b) in [(Kind::Child, 3, ONE, 1), (Kind::Multi, 3, ONE, 1), (Kind::Fork, 3, FIVE, 2), (Kind::Fork, 4, ONE, 1), (Kind::Pair, 4, ONE, 1), (Kind::Multi, 4, SAME, 1), (Kind::Child, 4, SAME, 1)] { let c = case(k, e, l, &[b]); good &= tell("", &c, &deep64(&c, &ALL, cap), false); } }
         "zones" => good = zones(),
         other => panic!("unknown: {}", other),
     }

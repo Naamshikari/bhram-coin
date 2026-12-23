@@ -21,7 +21,9 @@ For Krish. One page, 22 Dec 2026. Nothing here is in the program yet; it waits f
 1. **The shop checks the proof, the network only the number.** About 200 times more private payments on the same home internet: from 3 to some 600 a second, if enough computers do the heavy work later.
 2. **Armed money.** Your phone sets money aside for the shop when you walk in. At the till it takes a few hundredths of a second, even if the internet just died.
 3. **The pocket.** Small payments go on even if up to 60% of the network is silent, because you set aside more than you spend.
-None of the three is built. They stand on the new vote, so that comes first.
+None of the three is built. They stand on the new vote, so that comes first; the first half of number 1 is part of the first version.
+
+**Could quantum physics replace the vote?** In theory yes: a quantum note cannot be copied. But no phone can keep one, not for a second. The place for it stays open.
 
 **What it costs**
 - If a third of all bonds is off or against us, large payments wait. No network in the world can avoid that.
