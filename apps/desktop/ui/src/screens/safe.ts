@@ -108,7 +108,8 @@ export function safe(ctx: Ctx): Screen {
         "Start the day", "Both wallets of this vault show that coins are leaving.", (a, w) => ({ do: "safeout", vault: s.id, amount: a, to: w }))) : null,
       can("fetch") ? step(s, "fetch", "I lost my main wallet", `Everything goes to this wallet in ${s.stage === "dispute" ? "30" : "7"} days, unless the owner's key says no.`) : null,
       can("agree") ? agree(s) : null,
-      can("rescue") ? rescue(s) : null,
+      // Never as the answer to a fetch: it would give that key everything now.
+      can("rescue") && s.stage !== "recovery" ? rescue(s) : null,
     ];
   };
   const wheel = door();

@@ -280,6 +280,8 @@ test("a fetch by the recovery key is refused, never answered by sending everythi
     await press(p, "Open vault");
     const b = p.locator(".hero .actions").first().getByRole("button");
     assert.equal(await b.first().textContent(), "No, this was not me");
+    await sees(p, ["Move with both keys"], [RESCUE]);
+    await p.locator(".door-time", { hasText: /days, \d+ h$/ }).waitFor();
   });
 });
 
