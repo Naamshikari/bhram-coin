@@ -504,6 +504,7 @@ dependencies = [
  "bhram-programs",
  "bhram-script",
  "bhram-vm",
+ "bhram-zones",
  "bip39",
  "chacha20poly1305",
  "getrandom 0.4.4",
@@ -517,6 +518,15 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
  "zeroize",
+]
+
+[[package]]
+name = "bhram-zones"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+ "bhram-script",
 ]
 
 [[package]]

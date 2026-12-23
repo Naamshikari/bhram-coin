@@ -58,7 +58,7 @@ pub enum Act {
     /// this wallet.
     Zone { from: String, to: String, amount: String, who: String },
     ZonePay { zone: String, to: String, amount: String },
-    /// Past the witnesses.
+    /// Past the zone's validators.
     ZoneAsk { payment: String },
     /// `validators`: with spaces between them.
     ZoneOpen { validators: String, amount: String },

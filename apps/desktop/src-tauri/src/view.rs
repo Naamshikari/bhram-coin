@@ -72,7 +72,7 @@ pub struct Payment {
     pub reason: Option<String>,
     /// Not sent: another wallet has to sign it before this time.
     pub joint_until_ms: Option<u64>,
-    /// `open`: waits for its witnesses. `inside`: the main network does not
+    /// `open`: waits for its validators. `inside`: the main network does not
     /// know it before the zone's step.
     pub zone: Option<&'static str>,
 }
@@ -684,7 +684,7 @@ pub struct ZoneView {
     /// Of this wallet.
     pub balance: Micro,
     pub reserve: Micro,
-    /// Witnesses with a full bond.
+    /// Its validators with a full bond.
     pub validators: u32,
     pub waiting: u64,
     /// Anybody may finish what waits.
@@ -692,7 +692,7 @@ pub struct ZoneView {
     /// Its coins are kept on this computer.
     pub used: bool,
 }
-/// A new zone that goes round its witnesses.
+/// A new zone that goes round its validators.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoneOpening {
