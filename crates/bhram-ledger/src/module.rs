@@ -92,6 +92,14 @@ pub trait Module: Send + Sync {
     }
     /// Transaction kinds it handles, within `MODULE_KINDS`.
     fn kinds(&self) -> &[u8];
+    /// Numbers of the private notes this transaction spends (nullifiers),
+    /// in the order of [`Tx::versions`]; empty if it spends none. `None`:
+    /// the body makes no sense. Such a payment is voted on like one with
+    /// public notes, so these numbers must be unique to the note and
+    /// fixed by its proof.
+    fn spends(&self, _kind: u8, _body: &[u8]) -> Option<Vec<Hash32>> {
+        Some(Vec::new())
+    }
     /// Must a transaction of this kind carry a proof beside its signers
     /// (`Tx::proof`), which `apply` verifies? The proof is outside the
     /// transaction id, so with `false` the ledger refuses any: whoever

@@ -14,8 +14,12 @@ use bhram_script::{check_spends, BlockContext};
 impl Ledger {
     /// Caller works on a copy: an error may leave this one half done.
     pub(crate) fn apply_tx(&mut self, tx: &Tx) -> Result<TxReceipt> {
+        self.apply_by(tx, By::Block)
+    }
+
+    pub(crate) fn apply_by(&mut self, tx: &Tx, by: By) -> Result<TxReceipt> {
         tx.check_shape(&self.genesis_hash)?;
-        if tx.valid_until != 0 && self.height > tx.valid_until {
+        if by == By::Block && tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
         }
         if self.genesis.zone.is_some()
@@ -34,9 +38,11 @@ impl Ledger {
         {
             return Err(Error::NotInAZone);
         }
-        self.check_lock(tx)?;
+        if by == By::Block {
+            self.check_lock(tx)?;
+        }
         let signers = tx.signer_commits();
-        let spent = self.consume(tx)?;
+        let spent = self.consume(tx, by)?;
         if let Payload::Evidence(pair) = &tx.payload {
             // Everything cheap first: this kind may be free to send.
             self.precheck_evidence(&pair.0)?;
@@ -148,7 +154,7 @@ impl Ledger {
     /// function that removes a note, whatever the transaction kind, and
     /// the script gate decides for all of them, locked or not. (The
     /// caller verifies the signatures before anything is kept.)
-    fn consume(&mut self, tx: &Tx) -> Result<Vec<Note>> {
+    pub(crate) fn consume(&mut self, tx: &Tx, by: By) -> Result<Vec<Note>> {
         let spent: Vec<Note> = tx
             .inputs
             .iter()
@@ -158,7 +164,11 @@ impl Ledger {
             height: self.height,
             time_ms: self.time_ms,
         };
-        check_spends(tx, &spent, &now, |who| self.heir(who))?;
+        check_spends(tx, &spent, &now, |who| match by {
+            By::Block => self.heir(who),
+            // Its owner signed before any recovery could take it.
+            By::Votes => *who,
+        })?;
         for note in &spent {
             self.notes.remove(&note.id);
             self.totals.notes = sub(self.totals.notes, note.value.micro(), "notes")?;

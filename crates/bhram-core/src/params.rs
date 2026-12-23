@@ -2,7 +2,7 @@
 
 /// Bound into every hash and signature through the domain separator.
 pub const NETWORK_ID: &str = "bhram-testnet-4";
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 pub const DECIMALS: u32 = 6;
 pub const MICRO_PER_BHRAM: u64 = 1_000_000;

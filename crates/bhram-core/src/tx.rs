@@ -651,9 +651,16 @@ pub struct Tx {
     pub inputs: Vec<TxIn>,
     pub outputs: Vec<TxOut>,
     pub fee: Amount,
-    /// Last block height that may include it; 0 means no limit. After
-    /// that height a pending payment is certainly refused.
+    /// Last vote epoch in which it can become final; once the record of
+    /// that epoch is written it never can. A payment that is voted on
+    /// always names one; 0 (no limit) is for block matters only.
     pub valid_until: u64,
+    /// How often each spent note was freed before (docs/VOTE-NODE.md):
+    /// the notes of `inputs` in order, then those the module payload
+    /// spends. Zeros at the end are left out, so it is usually empty.
+    pub versions: Vec<u32>,
+    /// The rules it was made under; zero for those of the genesis file.
+    pub rules: Hash32,
     /// Strictly ascending by commitment, one entry per key.
     pub signers: Vec<Signer>,
     /// Module kinds only. See [`ModuleProof`].
@@ -677,6 +684,8 @@ impl Tx {
             outputs,
             fee,
             valid_until,
+            versions: Vec::new(),
+            rules: Hash32::default(),
             signers: Vec::new(),
             proof: ModuleProof::None,
         }
@@ -752,6 +761,19 @@ impl Tx {
         put_list(out, &self.outputs);
         self.fee.encode(out);
         self.valid_until.encode(out);
+        put_list(out, &self.versions);
+        self.rules.encode(out);
+    }
+    /// Version of the spent note number `index`, see [`Tx::versions`].
+    pub fn version(&self, index: usize) -> u32 {
+        self.versions.get(index).copied().unwrap_or(0)
+    }
+    /// Name the version of each spent note. Before signing.
+    pub fn set_versions(&mut self, mut versions: Vec<u32>) {
+        while versions.last() == Some(&0) {
+            versions.pop();
+        }
+        self.versions = versions;
     }
     /// Transaction id: everything but the signatures.
     pub fn hash(&self) -> TxHash {
@@ -873,6 +895,10 @@ impl Tx {
             }
         }
         self.total_out()?;
+        rule(
+            self.versions.last() != Some(&0) && self.versions.len() <= MAX_TX_INPUTS,
+            "the versions are not in their shortest form",
+        )?;
 
         let module = matches!(self.payload, Payload::Module { .. });
         match &self.proof {
@@ -893,6 +919,7 @@ impl Tx {
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
                     && self.valid_until == 0
+                    && self.versions.is_empty()
                     && self.signers.is_empty(),
                 "evidence carries only its proof",
             )?;
@@ -1051,6 +1078,8 @@ impl Decode for Tx {
             outputs: r.list(MAX_TX_OUTPUTS, "outputs")?,
             fee: Decode::decode(r)?,
             valid_until: r.u64()?,
+            versions: r.list(MAX_TX_INPUTS, "versions")?,
+            rules: Decode::decode(r)?,
             signers: r.list(MAX_TX_SIGNERS, "signers")?,
             proof: Decode::decode(r)?,
         };

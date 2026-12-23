@@ -19,6 +19,7 @@ pub mod genesis;
 pub mod light;
 pub mod module;
 mod outlook;
+mod paid;
 pub mod outside;
 pub mod params;
 pub mod recovery;
@@ -34,6 +35,7 @@ pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
+pub use paid::{only_pays, Booked, Voted, RETURNED};
 pub use outlook::{BondOutlook, NextMinimum};
 pub use recovery::{RecoveryProof, RecoveryRecord};
 pub use state::{
