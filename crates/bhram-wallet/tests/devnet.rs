@@ -1644,7 +1644,8 @@ fn a_joint_transaction_is_bound_and_ends() {
     assert!(block_on(cold.joint_sign(&forged(&|_, _| ()))).is_ok(), "the way of forging works");
     let theirs = d.0.borrow().ledger.notes_of(&c.parse::<Address>().unwrap().commit())[0].clone();
     let who = c.parse::<Address>().unwrap().commit();
-    let bad: [&dyn Fn(&mut Tx, &mut bhram_programs::Run); 4] = [
+    type Forge<'a> = &'a dyn Fn(&mut Tx, &mut bhram_programs::Run);
+    let bad: [Forge<'_>; 4] = [
         &|n, _| n.inputs.push(TxIn { note: theirs.id, unlock: Unlock::Key }),
         &|_, r| r.guarantees.push(bhram_programs::Guarantee { account: who, gives: vec![bhram_programs::Limit { asset: bhram_programs::NATIVE, units: 9 }], gets: vec![] }),
         &|_, r| { let s = r.steps[0].clone(); r.steps.push(s); },
