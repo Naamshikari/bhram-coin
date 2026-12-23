@@ -41,10 +41,13 @@ consensus rule; it can stand beside ours in tests.
 - Bytes are laid row by row: column `j` has every 32nd byte. Each item starts
   with its length, so 32 columns restore an epoch without any index.
 - Cost: each byte is touched for 64 added columns, by adding and doubling only,
-  and about 3 bytes are hashed per byte. **The time for a full 4 MB block is
-  not measured.** It lies on the path of every block and must be, before this
-  is switched on. If it is too slow, a fast transform replaces `combine`; the
-  columns stay the same.
+  and about 3 bytes are hashed per byte. Measured on the owner's PC, one thread, a full
+  4 MB block: 66 ms to cut, 109 ms to seal, 191 ms both; a block of 2 KB 0.4 ms;
+  back from the last 32 columns 186 ms. **A small computer is not measured.** It
+  lies on the path of every block (proposing, checking, applying), so full blocks
+  one after another would cost a third of the time between blocks on that PC.
+  Most of it is SHA3 over three times the bytes. The way out, if needed: each block
+  seals the block before it, which a node can cut while it waits.
 
 ## 3. The commitment
 
@@ -298,7 +301,7 @@ derives its own from its own secret and sends the answers by itself, free of cha
 
 1. Starting a node from a proven state, so that not even a few must keep all blocks.
 2. Time to cut and seal a full block on a small computer:
-   `cargo run --release -p bhram-pieces --example measure`. Figures: see below.
+   `cargo run --release -p bhram-pieces --example measure` (section 2 has the PC's).
 3. Paid checking sleeps until the private pool names its statements and calls
    the trace of `bhram-verify2`. Before that: a test that no single bit of a proof
    is free (`no_bit_of_a_proof_is_free`), or a planted fault raises a false alarm.
