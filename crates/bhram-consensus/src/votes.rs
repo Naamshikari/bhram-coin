@@ -671,7 +671,8 @@ impl Votes {
         }
         // A lost report would hold up the record.
         let again = now.saturating_sub(self.reported_ms) >= AGAIN_MS;
-        if let (true, Some(b), Some(key)) = (again, m.report(r), &self.key) {
+        let report = self.member.as_ref().and_then(|m| m.report(r));
+        if let (true, Some(b), Some(key)) = (again, report, &self.key) {
             if let Ok(vote) = b.sign(&self.genesis, key) {
                 let (vote, packets) = (Box::new(vote), b.packets.clone());
                 self.out.send.push((None, Gossip::Vote { vote, packets }));
@@ -898,23 +899,20 @@ impl Votes {
                     todo.extend(k.slip.payment().parents.iter().copied());
                 }
             }
-            let parent = match l.plan_record(&b) {
+            let why = match l.plan_record(&b) {
                 Ok(_) => return Ok(b),
-                Err(
-                    ref e @ (CloseError::ParentOpen { parent, .. }
-                    | CloseError::Count(_, BookError::ParentOpen(parent))),
-                ) => {
-                    let had = b.parents.iter().any(|c| c.slip().id() == parent);
-                    match self.opened(l, &parent) {
-                        Some(c) if !had => {
-                            b.parents.insert(0, c);
-                            parent
-                        }
-                        _ => return Err(e.clone()),
-                    }
-                }
-                Err(e) => return Err(e),
+                Err(e) => e,
             };
+            let parent = match &why {
+                CloseError::ParentOpen { parent, .. }
+                | CloseError::Count(_, BookError::ParentOpen(parent)) => *parent,
+                _ => return Err(why),
+            };
+            let had = b.parents.iter().any(|c| c.slip().id() == parent);
+            match self.opened(l, &parent) {
+                Some(c) if !had => b.parents.insert(0, c),
+                _ => return Err(why),
+            }
             todo.push(parent);
         }
     }
