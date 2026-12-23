@@ -60,9 +60,11 @@ pub struct Voted {
 /// What travels beside a block and is not in it.
 #[derive(Clone, Default)]
 pub struct Beside {
-    /// Counts of the voted transactions in the block, and of payments
-    /// that reports build on.
+    /// Counts of the voted transactions in the block.
     pub counts: Vec<Opened>,
+    /// For a record: counts of payments that reports build on, parents
+    /// first. Not those above: a payment is booked once.
+    pub parents: Vec<Opened>,
     /// For a record: the reports, by vote key.
     pub reports: Vec<Report>,
     /// For a record: every payment named in the reports or the counts.
@@ -407,7 +409,7 @@ impl Ledger {
             })
         };
         let orders = self.orders().map_err(|_| CloseError::Stale)?;
-        let closing = self.records.plan(&b.reports, &b.counts, judged, &orders)?;
+        let closing = self.records.plan(&b.reports, &b.parents, judged, &orders)?;
 
         let mut after = self.records.as_ref().clone();
         let record = after.apply(closing.clone())?;

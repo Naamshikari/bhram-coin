@@ -20,6 +20,6 @@ pub mod votes;
 pub mod wal;
 pub mod wire;
 
-pub use app::{App, BlockStore, KeySigner, LedgerApp, MemStore, Signer, Tip, TxSource};
+pub use app::{App, BlockStore, KeySigner, LedgerApp, MemStore, Signer, Stored, Tip, TxSource};
 pub use engine::{Config, Engine, Fatal, Now, Output, PeerId, Status};
 pub use wire::Msg;

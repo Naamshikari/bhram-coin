@@ -4,10 +4,10 @@ use crate::wire::Sealed;
 use bhram_core::{Amount, CoreError};
 use bhram_core::{
     Block, BlockHash, ChainSecret, Commit, GenesisHash, Hash32, HybridSig, KeyPair, LeaderChain,
-    OutsideValue, OwnerCommit, Payload, SigPurpose, Tx, TxHash, Vote, VoteKind,
+    OwnerCommit, Payload, SigPurpose, Tx, TxHash, Vote, VoteKind,
 };
-use bhram_ledger::outside::Source;
-use bhram_ledger::{Genesis, Ledger, Parent, Receipt, ValidatorSet};
+use bhram_ledger::{Beside, Genesis, Ledger, Parent, Receipt, RecordBody, ValidatorSet};
+use crate::votes::Votes;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -135,6 +135,15 @@ pub struct Tip {
     pub time_ms: u64,
 }
 
+/// A final block as it is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub block: Arc<Block>,
+    /// What its record booked, if it has one.
+    pub body: Option<Arc<RecordBody>>,
+    pub commit: Option<Commit>,
+}
+
 /// The ledger as the engine sees it.
 pub trait App {
     fn genesis_hash(&self) -> GenesisHash;
@@ -152,8 +161,12 @@ pub trait App {
     ) -> Result<Option<Sealed>, String>;
     /// The chain this validator reveals from if it leads the next block.
     fn leader_chain(&self, who: &OwnerCommit) -> Option<LeaderChain>;
-    /// Is this a valid next block? Runs it completely.
-    fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool;
+    /// Is this a valid next block? Runs it completely. `body` comes with
+    /// a final block, or from our own log of what we checked before;
+    /// without it everything the block rests on has to be here.
+    fn check(&mut self, block: &Block, parent: Parent<'_>, body: Option<Arc<RecordBody>>) -> bool;
+    /// What followed from the record of a block that was checked.
+    fn body(&self, block: &BlockHash) -> Option<Arc<RecordBody>>;
     /// Store block and commit durably, as one write, then move to the
     /// state after it. An error means the node must stop. No commit: it
     /// came from a peer that had dropped it, and a later one is proof.
@@ -163,7 +176,7 @@ pub trait App {
     /// [`crate::wire::MAX_SYNC_BLOCKS`] blocks and half of
     /// `MAX_BLOCK_BYTES`, and the last commit of every validator set
     /// stays. Otherwise peers cannot sync from here.
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
+    fn stored(&self, height: u64) -> Option<Stored>;
     fn evidence(&mut self, a: Vote, b: Vote);
 }
 
@@ -172,18 +185,13 @@ pub trait App {
 /// these and the genesis file.
 pub trait BlockStore {
     fn height(&self) -> u64;
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)>;
-    fn save(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String>;
+    fn load(&self, height: u64) -> Option<Stored>;
+    fn save(&mut self, block: &Stored) -> Result<(), String>;
 }
 
 /// Waiting transactions.
 pub trait TxSource {
     fn has_any(&self) -> bool;
-    /// The value of an outside beacon, fetched and checked earlier; must
-    /// answer at once. Asked only if the genesis file names that source.
-    fn outside(&self, _source: Source, _round: u64) -> Option<Hash32> {
-        None
-    }
     /// Best first, about this many bytes.
     fn candidates(&self, max_bytes: usize) -> Vec<Tx>;
     fn add(&mut self, tx: Tx);
@@ -197,6 +205,8 @@ pub struct LedgerApp<B, T> {
     pub ledger: Ledger,
     pub store: B,
     pub txs: T,
+    /// Payments by votes.
+    pub votes: Votes,
     /// States after blocks already run at this height, so a block is
     /// executed once however often it is proposed.
     ready: BTreeMap<BlockHash, (Ledger, Receipt)>,
@@ -213,15 +223,20 @@ impl<B: BlockStore, T: TxSource> LedgerApp<B, T> {
     /// Same, starting from a verified snapshot (`Ledger::restore`).
     pub fn resume(mut ledger: Ledger, store: B, txs: T) -> Result<Self, String> {
         for h in ledger.height() + 1..=store.height() {
-            let (b, _) = store.load(h).ok_or("a stored block is missing")?;
+            let s = store.load(h).ok_or("a stored block is missing")?;
+            let beside = Beside {
+                body: s.body,
+                ..Beside::default()
+            };
             ledger
-                .apply_block(&b, Parent::Proven)
+                .apply_block(&s.block, Parent::Proven, &beside)
                 .map_err(|e| format!("stored block {h}: {e}"))?;
         }
         if store.height() < ledger.height() {
             return Err("the snapshot is ahead of the stored blocks".into());
         }
         Ok(Self {
+            votes: Votes::follow(&ledger),
             ledger,
             store,
             txs,
@@ -245,7 +260,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
         self.ledger.validators_at(height)
     }
     fn has_work(&self) -> bool {
-        self.txs.has_any()
+        self.txs.has_any() || self.votes.has_work(&self.ledger)
     }
     fn leader_chain(&self, who: &OwnerCommit) -> Option<LeaderChain> {
         self.ledger.leader_chain(who)
@@ -258,7 +273,7 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
     ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => match self.store.load(h).ok_or("the last block is missing")?.1 {
+            h => match self.store.load(h).ok_or("the last block is missing")?.commit {
                 Some(c) => Some(c),
                 // Stopped in the middle of a run. The next block from
                 // the others brings the commit; until then it cannot lead.
@@ -266,33 +281,34 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
             },
         };
         let (kept, sigs) = last.map(|c| c.split()).unzip();
-        let outside = self
-            .ledger
-            .outside_round(time_ms)
-            .and_then(|(s, round, _)| {
-                let value = self.txs.outside(s, round)?;
-                Some(OutsideValue {
-                    source: s as u8,
-                    round,
-                    value,
-                })
-            });
-        let candidates = self.txs.candidates(bhram_core::params::MAX_BLOCK_BYTES);
+        let (beside, candidates) = self.votes.for_leader(
+            &self.ledger,
+            time_ms,
+            self.txs.candidates(bhram_core::params::MAX_BLOCK_BYTES),
+        );
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, reveal, outside, kept, &candidates)
+            .build_block(time_ms, proposer, reveal, kept, &candidates, &beside)
             .map_err(|e| e.to_string())?;
         for (hash, _) in refused {
             self.txs.refused(&hash);
         }
         Ok(block.map(|block| Sealed { block, sigs }))
     }
-    fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
+    fn check(&mut self, block: &Block, parent: Parent<'_>, body: Option<Arc<RecordBody>>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
             return true;
         }
-        match self.ledger.after_block(block, parent) {
+        let known = match parent {
+            Parent::Signed(_) => self.votes.beside(&self.ledger, block),
+            Parent::Proven => Some(Beside {
+                body,
+                ..Beside::default()
+            }),
+        };
+        let Some(beside) = known else { return false };
+        match self.ledger.after_block(block, parent, &beside) {
             Ok(next) => {
                 // At most a few blocks compete at one height; a flood of
                 // proposals must not fill memory.
@@ -306,20 +322,25 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
         }
     }
     fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
-        let (next, receipt) = match self.ready.remove(&block.hash()) {
-            Some(r) => r,
-            None => self
-                .ledger
-                .after_block(block, Parent::Proven)
-                .map_err(|e| format!("a final block does not apply: {e}"))?,
-        };
-        self.store.save(block, commit)?;
+        let (next, receipt) = self
+            .ready
+            .remove(&block.hash())
+            .ok_or("a final block that was not checked")?;
+        self.store.save(&Stored {
+            block: Arc::new(block.clone()),
+            body: receipt.body.clone(),
+            commit: commit.cloned(),
+        })?;
         self.ledger = next;
         self.ready.clear();
+        self.votes.on_block(&self.ledger, block.record.is_some());
         self.txs.on_final(block, &receipt, &self.ledger);
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
+    fn body(&self, block: &BlockHash) -> Option<Arc<RecordBody>> {
+        self.ready.get(block)?.1.body.clone()
+    }
+    fn stored(&self, height: u64) -> Option<Stored> {
         self.store.load(height)
     }
     fn evidence(&mut self, a: Vote, b: Vote) {
@@ -343,19 +364,19 @@ impl<B: BlockStore, T: TxSource> App for LedgerApp<B, T> {
 
 /// Blocks in memory, for tests and the simulator.
 #[derive(Default, Clone)]
-pub struct MemStore(pub Vec<(Arc<Block>, Option<Commit>)>);
+pub struct MemStore(pub Vec<Stored>);
 impl BlockStore for MemStore {
     fn height(&self) -> u64 {
         self.0.len() as u64
     }
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
+    fn load(&self, height: u64) -> Option<Stored> {
         self.0.get(height.checked_sub(1)? as usize).cloned()
     }
-    fn save(&mut self, b: &Block, c: Option<&Commit>) -> Result<(), String> {
-        if b.header.height != self.height() + 1 {
+    fn save(&mut self, b: &Stored) -> Result<(), String> {
+        if b.block.header.height != self.height() + 1 {
             return Err("not the next block".into());
         }
-        self.0.push((Arc::new(b.clone()), c.cloned()));
+        self.0.push(b.clone());
         Ok(())
     }
 }

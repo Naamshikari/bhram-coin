@@ -8,6 +8,9 @@ use bhram_core::{
     Block, BlockHash, Commit, CommitSigs, CoreError, Decode, Encode, GenesisHash, HybridSig,
     ModuleProof, OwnerCommit, Reader, Vote,
 };
+use bhram_ledger::{RecordBody, MAX_RECORD_BYTES};
+use crate::app::Stored;
+use crate::votes::Gossip;
 use std::sync::Arc;
 
 /// Most blocks in one sync answer; the byte limit usually comes first.
@@ -36,7 +39,7 @@ pub enum Msg {
     /// the next that has one; the last always has.
     Blocks {
         tip: u64,
-        blocks: Vec<(Arc<Block>, Option<Commit>)>,
+        blocks: Vec<Stored>,
     },
     /// A validator that just started asks what others know of it.
     Probe {
@@ -49,6 +52,8 @@ pub enum Msg {
     /// To a validator that asks: a vote of its own, from a node that has
     /// no voice itself. The signature in it is proof enough.
     Yours(Vote),
+    /// About payments; [`crate::votes::Votes`] takes these, not the engine.
+    Pay(Gossip),
 }
 
 /// A validator that must not vote yet says where it stands, so the
@@ -184,15 +189,18 @@ impl ProbeReply {
     }
 }
 
-struct Final(Arc<Block>, Option<Commit>);
-impl Encode for Final {
+impl Encode for Stored {
     fn encode(&self, o: &mut Vec<u8>) {
-        self.0.encode(o);
-        put_option(o, &self.1);
+        self.block.encode(o);
+        put_option(o, &self.commit);
+        o.push(u8::from(self.body.is_some()));
+        if let Some(b) = &self.body {
+            b.encode(o);
+        }
     }
 }
-impl Decode for Final {
-    const MAX_BYTES: usize = MAX_BLOCK_BYTES + 1 + Commit::MAX_BYTES;
+impl Decode for Stored {
+    const MAX_BYTES: usize = MAX_BLOCK_BYTES + 2 + Commit::MAX_BYTES + MAX_RECORD_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let (b, c) = (Block::decode(r)?, r.option::<Commit>()?);
         complete(&b)?;
@@ -200,7 +208,15 @@ impl Decode for Final {
         if !c.as_ref().is_none_or(fits) {
             return Err(CoreError::Rule("commit is for another block"));
         }
-        Ok(Self(Arc::new(b), c))
+        let body = r.option::<RecordBody>()?.map(Arc::new);
+        if body.is_some() != b.record.is_some() {
+            return Err(CoreError::Rule("a record and its body belong together"));
+        }
+        Ok(Self {
+            block: Arc::new(b),
+            body,
+            commit: c,
+        })
     }
 }
 
@@ -288,11 +304,7 @@ impl Encode for Msg {
             Msg::Blocks { tip, blocks } => {
                 o.push(5);
                 tip.encode(o);
-                let list: Vec<Final> = blocks
-                    .iter()
-                    .map(|(b, c)| Final(b.clone(), c.clone()))
-                    .collect();
-                put_list(o, &list);
+                put_list(o, blocks);
             }
             Msg::Probe { validator, nonce } => {
                 o.push(6);
@@ -317,13 +329,17 @@ impl Encode for Msg {
                 o.push(9);
                 v.encode(o);
             }
+            Msg::Pay(g) => {
+                o.push(10);
+                g.encode(o);
+            }
         }
     }
 }
 impl Decode for Msg {
     /// One block over the limit fits a sync answer: the first block is
     /// always sent, however large.
-    const MAX_BYTES: usize = 64 + 2 * Final::MAX_BYTES;
+    const MAX_BYTES: usize = 64 + 2 * Stored::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
             0 => {
@@ -350,10 +366,7 @@ impl Decode for Msg {
             5 => Msg::Blocks {
                 tip: r.u64()?,
                 blocks: r
-                    .list::<Final>(MAX_SYNC_BLOCKS, "blocks")?
-                    .into_iter()
-                    .map(|f| (f.0, f.1))
-                    .collect(),
+                    .list(MAX_SYNC_BLOCKS, "blocks")?,
             },
             6 => Msg::Probe {
                 validator: Decode::decode(r)?,
@@ -370,6 +383,7 @@ impl Decode for Msg {
             }),
             8 => Msg::Here(Decode::decode(r)?),
             9 => Msg::Yours(Decode::decode(r)?),
+            10 => Msg::Pay(Decode::decode(r)?),
             _ => return Err(CoreError::Invalid("message kind")),
         })
     }

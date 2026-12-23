@@ -307,6 +307,8 @@ pub struct Receipt {
     pub block: BlockHash,
     pub state_root: Hash32,
     pub txs: Vec<TxReceipt>,
+    /// What followed from the reports, for whoever only follows.
+    pub body: Option<Arc<RecordBody>>,
     /// Payments the record of this block booked.
     pub paid: Vec<TxReceipt>,
     pub epoch: Option<EpochSummary>,
@@ -771,8 +773,7 @@ impl Ledger {
         self.check_time(h.time_ms, block.txs.is_empty() && block.record.is_none())?;
         self.check_parent(block, parent)?;
         let mut l = self.clone();
-        let planned;
-        let record = match &block.record {
+        let body = match &block.record {
             None => None,
             Some(note) if proposed => {
                 let (own, body) = self
@@ -781,14 +782,16 @@ impl Ledger {
                 if own != *note {
                     return Err(Error::Block("another record follows from the reports"));
                 }
-                planned = body;
-                Some((note, &planned))
+                Some(Arc::new(body))
             }
-            Some(note) => {
-                let body = beside.body.as_deref();
-                Some((note, body.ok_or(Error::Block("the body of the record is missing"))?))
-            }
+            Some(_) => Some(
+                beside
+                    .body
+                    .clone()
+                    .ok_or(Error::Block("the body of the record is missing"))?,
+            ),
         };
+        let record = block.record.as_ref().zip(body.as_deref());
         l.mix_in(&h.proposer, &h.reveal)?;
         let (paid, epoch, module_notes) = l.open_block(h.time_ms, record)?;
         let mut txs = Vec::with_capacity(block.txs.len());
@@ -808,6 +811,7 @@ impl Ledger {
             block: l.tip,
             state_root: l.root,
             txs,
+            body,
             paid,
             epoch,
             module_notes,

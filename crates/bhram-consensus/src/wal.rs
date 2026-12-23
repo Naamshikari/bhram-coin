@@ -29,7 +29,7 @@ pub trait WalStore {
 }
 
 const FRAME: usize = 12;
-const MAX_RECORD: usize = 8 * 1024 * 1024;
+const MAX_RECORD: usize = 8 * 1024 * 1024 + bhram_ledger::MAX_RECORD_BYTES;
 
 fn checksum(genesis: &GenesisHash, height: u64, index: u64, payload: &[u8]) -> [u8; 8] {
     let h = tagged_hash(

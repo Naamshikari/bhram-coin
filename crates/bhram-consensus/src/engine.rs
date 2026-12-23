@@ -299,7 +299,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             }
         }
         for h in tip.height.saturating_sub(1)..=tip.height {
-            if let Some((_, Some(c))) = e.app.stored(h) {
+            if let Some(c) = e.app.stored(h).and_then(|s| s.commit) {
                 e.remember_commit(&c);
             }
         }
@@ -1033,17 +1033,17 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         let mut size = 0;
         let mut blocks = Vec::new();
         for h in have + 1..=tip.height {
-            let Some((b, c)) = self.app.stored(h) else {
+            let Some(b) = self.app.stored(h) else {
                 break;
             };
-            size += b.to_bytes().len() + c.as_ref().map_or(0, |c| c.to_bytes().len());
+            size += b.to_bytes().len();
             if !blocks.is_empty() && (size > MAX_BLOCK_BYTES || blocks.len() >= MAX_SYNC_BLOCKS) {
                 break;
             }
-            blocks.push((b, c));
+            blocks.push(b);
         }
         // What nothing here proves is of no use to the other side.
-        while blocks.last().is_some_and(|(_, c)| c.is_none()) {
+        while blocks.last().is_some_and(|b| b.commit.is_none()) {
             blocks.pop();
         }
         if !blocks.is_empty() {
@@ -1059,7 +1059,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
 
     /// Blocks somebody claims are final. Believed only for the commit of
     /// the last one, and all or none of them.
-    fn on_final_run(&mut self, mut run: Vec<Arc<Block>>, c: &Commit) -> Res {
+    fn on_final_run(&mut self, mut run: Vec<Stored>, c: &Commit) -> Res {
         let tip = self.app.tip();
         if c.height == tip.height && c.block != tip.hash {
             let set = self.app.validators_at(tip.height);
@@ -1068,8 +1068,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             }
         }
         // Another peer, or our own vote, may have brought the first ones.
-        run.retain(|b| b.header.height > tip.height);
-        let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
+        run.retain(|b| b.block.header.height > tip.height);
+        let headers: Vec<_> = run.iter().map(|b| b.block.header.clone()).collect();
         let Some(first) = headers.first() else {
             return Ok(());
         };
@@ -1083,7 +1083,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
         // Our own signatures among them, those named inside the run too.
         let me = self.me;
-        let named = run.iter().filter_map(|b| b.parent_commit.as_ref());
+        let named = run.iter().filter_map(|b| b.block.parent_commit.as_ref());
         let own: Vec<_> = named
             .filter(|p| p.signers.contains(&me))
             .map(|p| (p.height, p.round, p.block))
@@ -1097,13 +1097,13 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         for (height, round, block) in own {
             self.own_step_seen(height, round, VoteKind::Precommit, Some(block));
         }
-        for b in &run {
+        for Stored { block: b, body, .. } in &run {
             let h = b.header.height;
             // Going on from the block before may have decided this one.
             if h <= self.app.tip().height {
                 continue;
             }
-            if !self.app.check(b, Parent::Proven) {
+            if !self.app.check(b, Parent::Proven, body.clone()) {
                 // Final for the others, impossible for us: our rules or
                 // our state differ. Continuing would mean guessing.
                 return Err(Fatal::Engine(format!(
@@ -1250,7 +1250,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.proposals_seen.insert((round, id));
         let fresh = v.pol_round.is_none();
         let body = &block.block;
-        let valid = self.app.check(body, Parent::Signed(block.sigs.as_ref()))
+        let valid = self.app.check(body, Parent::Signed(block.sigs.as_ref()), None)
             && (!fresh || (body.header.proposer == v.validator && self.timely(body, round)));
         self.blocks.insert(id, block.clone());
         let Some(p) = vote_to_proposal(&v, block.clone()) else {
@@ -1320,7 +1320,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         };
         self.want_proposal = None;
         let parent = Parent::Signed(block.sigs.as_ref());
-        if !self.app.check(&block.block, parent) {
+        if !self.app.check(&block.block, parent, None) {
             return Err(Fatal::Engine("built a block that does not apply".into()));
         }
         let block = Arc::new(block);
@@ -1683,6 +1683,12 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 put_option(&mut o, &p.valid_round.as_u32());
                 p.proposer.0.encode(&mut o);
                 o.push(u8::from(p.validity.is_valid()));
+                // The reports it was checked with are gone after a restart.
+                let body = self.app.body(&p.value.id);
+                o.push(u8::from(body.is_some()));
+                if let Some(b) = body {
+                    b.encode(&mut o);
+                }
                 out.push(o);
             }
             Input::PolkaCertificate(c) => {
@@ -1739,8 +1745,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 let valid = r.bool().ok()?;
                 // The block was valid before the crash and the state is
                 // the same, so it is valid now; run it to have its state.
-                let parent = Parent::Signed(block.sigs.as_ref());
-                if valid && !self.app.check(&block.block, parent) {
+                let known = r.option::<RecordBody>().ok()?.map(Arc::new);
+                if valid && !self.app.check(&block.block, Parent::Proven, known) {
                     return None;
                 }
                 Input::ProposedValue(

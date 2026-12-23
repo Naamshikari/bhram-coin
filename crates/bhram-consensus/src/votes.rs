@@ -273,6 +273,37 @@ impl Votes {
         }
         v
     }
+    /// Somebody without a vote.
+    pub fn follow(ledger: &Ledger) -> Self {
+        Self::new(None, Vec::new(), Disk::Newest, ledger)
+    }
+    /// Is there something for a block: a record that is due, or a payment
+    /// that needs one?
+    pub fn has_work(&self, l: &Ledger) -> bool {
+        let e = l.vote_epoch();
+        let due = l.records().list(e).is_some_and(|list| {
+            let who = self.counter.reports(e).map(|v| &v.vote().member);
+            list.is_quorum(list.weigh(who))
+        });
+        due || !self.for_block(l).is_empty()
+    }
+    /// For a leader: what goes into his block, voted payments first, and
+    /// what it rests on. `others` need no votes.
+    pub fn for_leader(&mut self, l: &Ledger, now: u64, others: Vec<Tx>) -> (Beside, Vec<Tx>) {
+        let mut beside = self.record(l, now).unwrap_or_default();
+        // A record books by itself what is covered by its reports.
+        let named = |id: &PaymentId| beside.payments.contains_key(id);
+        let mut txs: Vec<Tx> = self
+            .for_block(l)
+            .into_iter()
+            .filter(|t| !named(&t.hash().into()))
+            .map(|t| t.as_ref().clone())
+            .collect();
+        txs.retain(|t| self.opened(l, &t.hash().into()).is_some());
+        beside.counts = self.counts(l, &txs).unwrap_or_default();
+        txs.extend(others);
+        (beside, txs)
+    }
     pub fn retired(&self) -> bool {
         self.member.as_ref().is_some_and(Member::is_retired)
     }
@@ -859,10 +890,10 @@ impl Votes {
                     ref e @ (CloseError::ParentOpen { parent, .. }
                     | CloseError::Count(_, BookError::ParentOpen(parent))),
                 ) => {
-                    let had = b.counts.iter().any(|c| c.slip().id() == parent);
+                    let had = b.parents.iter().any(|c| c.slip().id() == parent);
                     match self.opened(l, &parent) {
                         Some(c) if !had => {
-                            b.counts.insert(0, c);
+                            b.parents.insert(0, c);
                             parent
                         }
                         _ => return Err(e.clone()),
@@ -880,9 +911,7 @@ impl Votes {
             None => Beside::default(),
             Some(note) => self.named(l, note)?,
         };
-        let own = std::mem::take(&mut b.counts);
         b.counts = self.counts(l, &block.txs)?;
-        b.counts.extend(own);
         Some(b)
     }
     fn named(&mut self, l: &Ledger, note: &RecordNote) -> Option<Beside> {
