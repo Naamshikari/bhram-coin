@@ -70,10 +70,10 @@ Somebody without the records gets `records.prove(record, note)`: with the record
 | What | Bound |
 |---|---|
 | Notes and parents per payment | 64 each |
-| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576. A counter also keeps one second stream per voter and packer. **A crook with a seat can fill these with ids that mean nothing, about 100 MB each; the network layer has to slow him down** |
+| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576, of which 4,096 without a slip. A counter also keeps one second stream per voter and packer, with room for 256 |
 | Exceptions | one bit per place in a stream, never full. A stream nobody can echo is one run |
 | Slips that wait at a member | 65,536, at most 4 for one note, so filling it takes many real notes. A slip that can be echoed never needs this room |
-| Log of one epoch | echoes: payments that passed the rules, so their fees; packets: at most 1,048,576 ids (about 33 MB) per packer, so the network layer has to slow down a packer whose ids have no slips |
+| Log of one epoch | echoes: payments that passed the rules, so their fees; packets: ids of these payments, and at most 4,096 ids per packer without a slip (S7.5) |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
 | Rivals held per note | one per reporter in each of two records; later ones are not held |
 | Life of a payment | 7 days (default 24 hours) |
@@ -84,6 +84,28 @@ The number of payments that pass the rules is bounded by their fees, not here.
 
 `cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), byte fuzzing of every decoder, `vectors` (runs of the model proved in Lean, replayed on this code; file crates/bhram-vote/vectors/lean.txt).
 
+## Eras: how marks of spent notes leave memory
+
+Era `j` is the records `j*N .. (j+1)*N - 1`, with `N` = 1,008 (seven days). Each era has its own tree of marks.
+- **E1.** A mark that record `r` changes is written into the tree of era(`r`). At the first record of an era every *held* note is copied into the new tree. When an era ends, its tree never changes again and its root is kept for ever (32 bytes a week).
+- **E2.** Record `r` looks into the trees of era(`r`) and era(`r`)-1, the newer one first. It says nothing about any other note: *not known*, not *new*.
+- **E3.** Each spent note in a payment carries a number `until`, covered by the payment's id. It claims: *in the eras before `until` the newest mark of this note is (nothing, this version), or there is none and the version is 0.* For a note made in era `b` the claim `until <= b` with version 0 needs no proof. Any other claim needs a path in the closed tree of each era from `until`-1 down to the one that has the mark, or down to `b` (era 0 if `b` is not to be told). Closed roots never change, so a true claim stays true and a false one never gets a proof.
+- **E4.** Record `r` *permits* the spending of a note it does not know only if `until >= era(r) - 1`, so that claim and trees together cover every era; it then counts as (nothing, version). If it knows the note, the claim does not matter. The same holds when a count is booked: it is judged by the newest record too.
+
+**Why nothing old becomes valid again.** Let a note be spent, or freed to a higher version, by record `s` in era `k`, and let `P` be another slip or count for it in the old version. *(1)* For records `r >= s` in era `k` or `k+1` the mark is in one of the two trees (E2), and *spent* never changes, a version never falls; so `P` is not permitted. *(2)* For `r` in era `k+2` or later, E4 needs `until > k`. The newest mark in the eras before `until` is then the one of era `k` or a later one, and it is *spent* or has a higher version: the claim of `P` is false, no proof exists (A2), and no honest member lets `P` in. *(3)* A held note is never forgotten (E1), so the week runs across eras. Nothing here uses clocks.
+
+**The cost.** A wallet that is opened once in two weeks gets the paths of its own notes from any member while the tree is still in memory; later only an archive has them. About 0.8 kB per note and era. Losing all archives strands sleeping notes and lets nobody steal. A wallet that pays itself starts again at zero.
+
+## Proofs that come after the vote (S7) and ids without slips
+
+- **S7.1** A payment whose kind has a proof that members do not wait for is *open* from the record that first names it until a block books its proof, or until it is struck or freed. For an open payment one bond answers: of all packers in whose streams the reports of that record show it, the one with the lowest place (then the lowest key).
+- **S7.2** An honest packer packs such a payment only with the proof in hand. Then he can always end it by handing the proof in, whoever is named.
+- **S7.3** A bond may have `floor(room * bond / all bonds)` open payments. Above it members take no more packets from him.
+- **S7.4** A report can say of an open payment that is due (`grace` records old): *asked for, no proof here*. Saying nothing means nothing. If the reports in the record that say so are a quorum of `L_e`, the record names bond and payment as **late**, once. The ledger takes the fixed price. The payment stays open.
+- **S7.5** A packer may have at most 4,096 ids at a member for which no valid slip has come. Whoever has more than 256 of them when the epoch ends has room for only 256 in the next one. Each member decides that for himself; it changes only whose packets he takes, never what he echoes. A stream that a voter brings has room for 256.
+
+S7.3 and S7.5 are not needed for safety. **Exact number for the network layer:** what a crooked packer can make a member keep for nothing is 4,096 ids (131,072 bytes) in the first epoch and 256 ids (8,192 bytes) in each later one, until an epoch in which he delivered.
+
 ## Cost
 
 `Records` is cheap to copy: copies share all marks that did not change. A record changes one path per mark. `root()` reads no marks. The id of a record is a hash over the root of all marks and the rest.
@@ -91,7 +113,6 @@ The number of payments that pass the rules is bounded by their fees, not here.
 ## What is not here
 
 - **Clocks:** the week is safe for clocks less than 12 hours wrong (A4). Nothing here checks a clock.
-- **Counting by sample** for more than about 1,000 members (section 4). Counts carry the votes one by one.
+- **Lists of more than 100 members.** They need counting by sample (section 4). `MemberList::new` refuses them with `TooMany`.
 - Fetching data, choosing packers, sending to counters: the node.
-- Eras (old marks leave memory after two eras): the marks of spent notes stay for ever for now.
 - The feature `sim` gives votes without signatures, for the simulator. A node must never turn it on.
