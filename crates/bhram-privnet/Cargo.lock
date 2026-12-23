@@ -668,9 +668,9 @@ dependencies = [
  "arti-client",
  "async-trait",
  "axum",
+ "bhram-random",
  "bytes",
  "futures",
- "getrandom 0.3.4",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -698,6 +698,13 @@ dependencies = [
  "tower-service",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bhram-random"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.4",
 ]
 
 [[package]]
