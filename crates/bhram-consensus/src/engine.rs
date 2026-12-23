@@ -10,7 +10,7 @@
 //! Final blocks from peers are checked against their commit and applied
 //! in every phase.
 
-use crate::app::{App, Signer, Tip};
+use crate::app::{App, Signer, Stored, Tip};
 use crate::ctx::*;
 use crate::sync::{follows, verify_run};
 use crate::wal::{decode, tagged, Read, Wal, WalStore};
@@ -27,7 +27,7 @@ use bhram_core::{
     SigPurpose, Vote, VoteKind,
 };
 use bhram_ledger::params::MIN_BLOCK_MS;
-use bhram_ledger::{Parent, ValidatorSet};
+use bhram_ledger::{Parent, RecordBody, ValidatorSet};
 use mc::{LinearTimeouts, NilOrVal, Round, Timeout, TimeoutKind, Validity, ValueOrigin, VoteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -913,7 +913,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
                 // The list is short and the message bounded (`wire.rs`),
                 // so what is collected here is too.
                 let mut run = Vec::new();
-                for (b, c) in blocks {
+                for b in blocks {
+                    let c = b.commit.clone();
                     run.push(b);
                     if let Some(c) = c {
                         self.on_final_run(std::mem::take(&mut run), &c)?;

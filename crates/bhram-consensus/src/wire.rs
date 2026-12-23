@@ -209,7 +209,9 @@ impl Decode for Stored {
             return Err(CoreError::Rule("commit is for another block"));
         }
         let body = r.option::<RecordBody>()?.map(Arc::new);
-        if body.is_some() != b.record.is_some() {
+        // Checked at the door: a true block with a false body would else
+        // look like a final block that cannot be applied, and stop us.
+        if body.as_ref().map(|b| b.hash()) != b.record.as_ref().map(|r| r.body) {
             return Err(CoreError::Rule("a record and its body belong together"));
         }
         Ok(Self {
