@@ -4,7 +4,7 @@ mod common;
 use bhram_core::*;
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
-use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Parent, Result};
+use bhram_ledger::{Error, Genesis, Ledger, ModuleProof, Parent, Result, Why};
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -305,28 +305,22 @@ fn a_faulty_module_cannot_create_a_coin() {
     v.fault.store(PAY_TWICE, Ordering::Relaxed);
     let tx = take(&c, &a, id, 4_000_000, 1_000);
     assert!(c.ledger.check_tx(&tx).is_err());
+    assert_eq!(c.ledger.snapshot(), before, "nothing half done");
+    // It fails at its own work: it stops, and everybody else goes on.
     v.fault.store(FAIL_IN_BLOCK, Ordering::Relaxed);
     let good = c.pay(&a, &key(3, 1), 5);
-    let p = c
+    let (b, refused) = c.build(MIN_BLOCK_MS, &[good]);
+    assert!(refused.is_empty());
+    let parent = c.sigs();
+    let (after, _) = c
         .ledger
-        .validators_at(c.ledger.height() + 1)
-        .unwrap()
-        .members()[0]
-        .id;
-    assert!(c
-        .ledger
-        .build_block(
-            c.ledger.time_ms() + MIN_BLOCK_MS,
-            p,
-            c.reveal(&p),
-            None,
-            c.parent(),
-            &[good]
-        )
-        .is_err());
-    assert_eq!(c.ledger.snapshot(), before, "nothing half done");
+        .after_block(&b.unwrap(), Parent::Signed(parent.as_ref()))
+        .unwrap();
+    assert_eq!(after.stop_of(ModuleId::Offline).unwrap().why, Why::Failed);
+    assert_eq!(after.module(ModuleId::Offline).unwrap().0, 4_000_000);
+    after.audit().unwrap();
 
-    // Losing track of its own records stops the chain at the audit.
+    // Losing track of its own records is found by the audit.
     v.fault.store(FORGET, Ordering::Relaxed);
     let tx = deposit(&c, &a, 1_000_000);
     let (b, _) = c.build(MIN_BLOCK_MS, &[tx]);
