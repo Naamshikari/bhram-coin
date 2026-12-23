@@ -43,6 +43,11 @@ active: boolean,
  */
 silent_because: string | null, 
 /**
+ * The time it voted for in this epoch, for the emergency lock; 0
+ * if it took that vote back.
+ */
+lock_vote: number | null, 
+/**
  * What its bond needs. Missing if it was never bonded or is banned.
  */
 need: BondNeed | null, };
@@ -350,7 +355,15 @@ export type WaitingRecovery = { new_owner: string,
  * From this block time on it is in force.
  */
 at_ms: number, };
-export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, insurance: Micro, 
+export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, 
+/**
+ * Held by contracts, storage deposits included.
+ */
+in_programs: Micro, 
+/**
+ * Island notes and keepers' bonds.
+ */
+in_islands: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */

@@ -258,7 +258,14 @@ fn five_of_seven_validators_lock_the_network() {
     let (ok, said) = vote(0, &["lock-vote", "--confirm", "lock"]);
     assert!(!ok && said.contains("nothing was sent") && said.contains("STOPS ORDINARY PAYMENTS"), "{said}");
     let epoch = || net.nodes[1].status().unwrap().epoch;
-    let next = |e: u64| until("the next epoch", 150, || (epoch() > e).then_some(()));
+    // Without payments there is a block a minute; an epoch ends in one.
+    let (busy, turn) = (Person::new(9), std::cell::Cell::new(0));
+    let next = |e: u64| until("the next epoch", 150, || {
+        if epoch() > e { return Some(()); }
+        finalise(&net.nodes[1], &busy.faucet(&g, turn.replace(turn.get() + 1)), 60);
+        std::thread::sleep(Duration::from_secs(5));
+        None
+    });
     let notice = |i: usize| net.nodes[i].status().unwrap().lock_notice;
     // All votes have to be in one epoch of a minute here.
     let all_vote = |n: usize| loop {
@@ -275,6 +282,7 @@ fn five_of_seven_validators_lock_the_network() {
             assert!(rest.iter().all(|r| r.0), "{rest:?}");
             return;
         }
+        eprintln!("the epoch ended meanwhile; again");
     };
     all_vote(4);
     let four = notice(6).unwrap();
