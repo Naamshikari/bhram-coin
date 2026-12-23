@@ -14,10 +14,12 @@ Pure: no clock, disk, network, randomness, threads or floats, no dependency but 
 | `streams::Streams` | inside the two above | packets of one epoch |
 | `count::payee_accepts` | payee | P1 to P3 |
 | `wallet::Purse` | wallet | W1 and P4 |
+| `keeper::Keeper` | every member | P4: stores counts of payees who are offline |
+| `eras` | inside `Records` | marks by week, E1 to E4 |
 
 ## What the node does
 
-**Before anything reaches the vote.** The node checks a payment by the rules in force: signature or proof, inputs exist, inputs = outputs + fee, fee for state. Then `Slip::checked(id, Payment { rules, last, spends, parents }, owners, by_backup)`. `id` is the id the owner signed. `parents` are the payments whose outputs are spent and that `Records::is_spent_by` does not know. A voted payment cannot be refused later, so everything that could refuse it belongs here.
+**Before anything reaches the vote.** The node checks a payment by the rules in force: signature or proof, inputs exist, inputs = outputs + fee, fee for state. Then `Slip::checked(id, Payment { rules, last, spends, until, proof_later, parents }, owners, by_backup)`. `until` has one claim for each note (E3 below), and the id covers it; the node checks each with `records.claim_holds(spend, until, born, proof)`. 0 claims nothing and is enough in eras 0 and 1. `proof_later` is set by the rules for the whole kind of payment (S7). `id` is the id the owner signed. `parents` are the payments whose outputs are spent and that `Records::is_spent_by` does not know. A voted payment cannot be refused later, so everything that could refuse it belongs here.
 
 **Member.** Every call changes only memory. After one or more calls:
 
@@ -37,6 +39,7 @@ This is the only way out for a vote, so "write this before you send that" cannot
 - `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams(epoch).packets(..)`.
 - `vote(records, now)`: makes a ballot. How often is up to the node; there is no pause inside.
 - `turn(records, now, counter.front(records))`: with every new record and about once a second. Makes the report and goes to the next epoch. Send `report(records)` again now and then until its record is there: a lost report can hold up the record. After a crash `restore` hands it out again by itself.
+- Who starts new and has a seat in the running epoch opens that one first, however far the others are. Else late starters could keep its record from ever being made.
 - What moves him on: his own ten minutes, `front`, or a record of his epoch or later. Nothing else. `front` needs votes with more than a third of the bonds, so crooks alone cannot push him.
 - A ballot never takes back an earlier one. How far each vote went is in the log, `restore` goes back to it, and a log with a hole makes him give up the key instead of voting.
 - `retry(records)` after `Records::book`, and when a parent becomes final send its child to `slip` again.
@@ -45,11 +48,18 @@ This is the only way out for a vote, so "write this before you send that" cannot
 - Log entries of epochs before `step.forget_before()` may be deleted.
 - A vote key must exist in one place. It is never in a backup.
 
-**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per place, 1 = not echoed (docs/TRAFFIC.md). `VoteMsg` carries the bits as runs, whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0.
+**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per place, 1 = not echoed (docs/TRAFFIC.md). `VoteMsg` carries the bits as pieces (runs, or a raw chunk of 256 bytes where many runs would be longer), whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0. The longest whole vote a member can be forced into is `VoteMsg::MAX_BYTES`, about 206 MB with 200 streams that are all full of gaps; the network layer has to pass a whole vote of an honest member in parts, not refuse it.
 
-**Counter.** It works from votes that jump far ahead. `add(records, vote, packets)` returns the payments that just got a quorum. `is_final`, `count`, `weights`, openings through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
+**Counter.** It works from votes that jump far ahead. `add(records, vote, packets, has_slip)` returns the payments that just got a quorum. `has_slip(id)`: does the node have a valid slip of it? Tell slips that come later with `delivered(id)` (S7.5). `StreamError::NoRoom` is no fault of the vote: get the slips, then add it again. `is_final`, `count`, `weights`, openings through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
 
-**Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(slip_lookup, records, keys)` (weight and paths first, then signatures) -> `payee_accepts(records, &opened, now)` -> `purse.paid(slip, epoch, bytes)`, write. One count can carry many payments and has each vote once: `counter.count(records, &slips, epoch)`. After accepting, send only the payment's id to several members. With every record: `purse.settle(records)`, then put what `purse.to_show(records)` names into a block: normally nothing, because the reports are the count. **Whoever is told by a record that his payment is in a quarrel and does not show his count within four days can lose it.**
+**Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(slip_lookup, records, keys)` (weight and paths first, then signatures) -> `payee_accepts(records, &opened, now)` -> `purse.paid(slip, epoch, bytes)`, write. One count can carry many payments and has each vote once: `counter.count(records, &slips, epoch)`. After accepting, hand the count to at least three members who keep it, see below. With every record: `purse.settle(records)`, then put what `purse.to_show(records)` names into a block: normally nothing, because the reports are the count. **Whoever is told by a record that his payment is in a quarrel and does not show his count within four days can lose it.**
+
+**Keepers (P4).** A payee may be offline for the week only when others hold his count. `purse.to_keep()` names each count that fewer than three members have stored, and who has. Send the payment's id first; a member who lacks votes asks for the count. The payee picks the members himself and never takes a hint from the payer.
+- Member: `keeper.keep(records, sender, &count, &opened)` -> write `KeepStep` -> answer "kept" for `written()`. Payee: `purse.kept(id, member)`. `NothingNew` for a payment that is here already is also "kept"; `Full`: ask another member.
+- A keeper sends a count to nobody. With every record: `keeper.settle(records)`, then put `keeper.to_show(records)` into a block. That is the same rule as for the payee: a quarrel, or three records without *spent*.
+- He forgets a count when the payment is booked, or its note is spent or free again, or its last epoch is over and no record names it.
+- Limits: 8 MB for each sender, 512 MB in all, and only valid counts, so filling it takes final payments with their fees, and the room is free again with the next record.
+- **What it does not give:** one honest keeper is enough, but three can all be crooked. If a third of the members are crooks and he picks at random, that is one time in 27. For large sums or a long absence the wallet should ask more than three. Keepers can only help; none of them can take the money.
 
 Somebody without the records gets `records.prove(record, note)`: with the record's id it shows what one of the last three records says about a note, also that it says nothing.
 
@@ -74,6 +84,8 @@ Somebody without the records gets `records.prove(record, note)`: with the record
 | Exceptions | one bit per place in a stream, never full. A stream nobody can echo is one run |
 | Slips that wait at a member | 65,536, at most 4 for one note, so filling it takes many real notes. A slip that can be echoed never needs this room |
 | Log of one epoch | echoes: payments that passed the rules, so their fees; packets: ids of these payments, and at most 4,096 ids per packer without a slip (S7.5) |
+| Packets in one stream | 30,000 (one every 20 ms for ten minutes) |
+| Counts at a keeper | 8 MB per sender, 512 MB in all |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
 | Rivals held per note | one per reporter in each of two records; later ones are not held |
 | Life of a payment | 7 days (default 24 hours) |
@@ -82,15 +94,15 @@ The number of payments that pass the rules is bounded by their fees, not here.
 
 ## Tests
 
-`cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), byte fuzzing of every decoder, `vectors` (runs of the model proved in Lean, replayed on this code; file crates/bhram-vote/vectors/lean.txt).
+`cargo test -p bhram-vote`: `rules` (one or more per rule), `planted` (the checker's planted faults as stories on this code), `random` (whole networks of real members, counters and records in random order with crooks, crashes, lost disks and member changes, also over many eras of five records; a judge looks after every step, and the same judge has to find the fault when an assumption is broken), `signed` (real keys), `eras`, `proofs` (S7), byte fuzzing of every decoder, `vectors` (runs of the model proved in Lean, replayed on this code; file crates/bhram-vote/vectors/lean.txt).
 
 ## Eras: how marks of spent notes leave memory
 
 Era `j` is the records `j*N .. (j+1)*N - 1`, with `N` = 1,008 (seven days). Each era has its own tree of marks.
 - **E1.** A mark that record `r` changes is written into the tree of era(`r`). At the first record of an era every *held* note is copied into the new tree. When an era ends, its tree never changes again and its root is kept for ever (32 bytes a week).
-- **E2.** Record `r` looks into the trees of era(`r`) and era(`r`)-1, the newer one first. It says nothing about any other note: *not known*, not *new*.
+- **E2.** Record `r` looks into the trees of era(`r`) and era(`r`)-1, the newer one first. (Memory has one tree more, for what was begun at the end of an era.) It says nothing about any other note: *not known*, not *new*.
 - **E3.** Each spent note in a payment carries a number `until`, covered by the payment's id. It claims: *in the eras before `until` the newest mark of this note is (nothing, this version), or there is none and the version is 0.* For a note made in era `b` the claim `until <= b` with version 0 needs no proof. Any other claim needs a path in the closed tree of each era from `until`-1 down to the one that has the mark, or down to `b` (era 0 if `b` is not to be told). Closed roots never change, so a true claim stays true and a false one never gets a proof.
-- **E4.** Record `r` *permits* the spending of a note it does not know only if `until >= era(r) - 1`, so that claim and trees together cover every era; it then counts as (nothing, version). If it knows the note, the claim does not matter. The same holds when a count is booked: it is judged by the newest record too.
+- **E4.** Record `r` *permits* the spending of a note it does not know only if `until >= era(r) - 1`, so that claim and trees together cover every era; it then counts as (nothing, version). If it knows the note, the claim does not matter. Whether a payment is held or booked is decided by the record that permitted it, never by the newest one: at the turn of an era the newest may ask for a longer claim, and a payment that is final already would be lost (found by the Lean worker, `Eras.next_record_may_refuse`). For that the block looks into all three trees and asks for `until >= era - 2`: every mark of these three eras is known, and the claim covers the older ones.
 
 **Why nothing old becomes valid again.** Let a note be spent, or freed to a higher version, by record `s` in era `k`, and let `P` be another slip or count for it in the old version. *(1)* For records `r >= s` in era `k` or `k+1` the mark is in one of the two trees (E2), and *spent* never changes, a version never falls; so `P` is not permitted. *(2)* For `r` in era `k+2` or later, E4 needs `until > k`. The newest mark in the eras before `until` is then the one of era `k` or a later one, and it is *spent* or has a higher version: the claim of `P` is false, no proof exists (A2), and no honest member lets `P` in. *(3)* A held note is never forgotten (E1), so the week runs across eras. Nothing here uses clocks.
 
