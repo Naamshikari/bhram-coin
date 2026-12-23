@@ -25,6 +25,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 bhram-core = { path = "../../../crates/bhram-core" }
+bhram-ledger = { path = "../../../crates/bhram-ledger" }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 bhram-offline = { path = "../../../crates/bhram-offline" }
 bhram-programs = { path = "../../../crates/bhram-programs" }

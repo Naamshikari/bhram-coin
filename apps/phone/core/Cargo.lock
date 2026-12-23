@@ -509,6 +509,7 @@ dependencies = [
  "base64 0.22.1",
  "bhram-core",
  "bhram-lang",
+ "bhram-ledger",
  "bhram-offline",
  "bhram-privnet",
  "bhram-programs",

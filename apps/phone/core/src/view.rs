@@ -141,6 +141,9 @@ fn title(kind: &str, gained: bool) -> &'static str {
     }
 }
 
+/// Lines in one step of the ledger.
+const PAGE: u32 = 50;
+
 /// Unfinished payments first, then what is in blocks, newest first.
 pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) -> Vec<PaymentLine> {
     let own: BTreeMap<String, WalletPayment> = payments.iter().map(|p| (p.id.clone(), p.clone())).collect();
@@ -181,7 +184,7 @@ impl PhoneWallet {
         let (seen_ms, me) = (info.synced_ms, info.address.clone());
         Ok(Overview {
             info: info.into(), balance: w.balance()?.into(),
-            lines: lines(all(w.payments()?), all(w.history(0, 200)?)),
+            lines: lines(all(w.payments()?), all(w.history(0, 4 * PAGE as usize)?)),
             positions: all(w.positions()?),
             budgets: locks.iter().cloned().filter_map(BudgetView::of).collect(),
             locks: locks.into_iter().filter_map(|n| LockItem::of(n, seen_ms, &me)).collect(),
@@ -189,6 +192,14 @@ impl PhoneWallet {
             contracts: w.contracts()?.iter().map(ToString::to_string).collect(), codes: crate::contracts::published(&w.payments()?),
             recoveries: all(w.recoveries()?),
         })
+    }
+    /// Lines from further back than `overview` goes. `skip`: how many lines
+    /// that stand in a block are shown already. Fewer than fifty: the end.
+    pub fn older_lines(&self, skip: u32) -> Result<Vec<PaymentLine>> {
+        let w = self.w()?;
+        // What is unfinished stands in the overview.
+        let done: Vec<_> = w.payments()?.into_iter().filter(|p| matches!(p.status, bhram_wallet::Status::Final { .. })).collect();
+        Ok(lines(all(done), all(w.history(skip as usize, PAGE as usize)?)))
     }
     /// This phone's offline notes. Works without the network.
     pub fn offline(&self) -> Result<OfflineView> {
@@ -276,5 +287,9 @@ mod tests {
         for bad in ["", "http://node.example", "https://a:b@node.example", "https://node.example/x", "ftp://node.example", "http://192.168.1.4.evil.example", "https://a.b:0", "https://a b.c", "intranet"] {
             assert!(n(bad).is_err(), "{bad}");
         }
+        use crate::proxy_address as p;
+        assert_eq!(p(" socks5://LocalHost:9050 ").unwrap(), "localhost:9050");
+        assert_eq!(p("127.0.0.1:1080").unwrap(), "127.0.0.1:1080");
+        for bad in ["", "127.0.0.1", "127.0.0.1:0", "http://127.0.0.1:8", "a b:1", "me:secret@host.example:1"] { assert!(p(bad).is_err(), "{bad}"); }
     }
 }

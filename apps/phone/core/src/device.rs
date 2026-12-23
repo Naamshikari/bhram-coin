@@ -60,10 +60,8 @@ pub fn node_address(text: &str) -> Result<String> {
         Some((h, p)) => match p.parse::<u16>() { Ok(p) if p > 0 => (h, format!(":{p}")), _ => return no("This is not a web address.") },
         None => (rest, String::new()),
     };
-    let label = |l: &str| !l.is_empty() && l.len() < 64 && !l.starts_with('-') && !l.ends_with('-')
-        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let host = host.to_ascii_lowercase();
-    if host.len() > 253 || !host.split('.').all(label) { return no("This is not a web address."); }
+    if !host_name(&host) { return no("This is not a web address."); }
     let ip = host.parse::<std::net::Ipv4Addr>().ok();
     let near = host == "localhost" || ip.is_some_and(|i| i.is_loopback() || i.is_private());
     if ip.is_none() && host != "localhost" && !host.contains('.') { return no("This is not a web address."); }
@@ -71,6 +69,23 @@ pub fn node_address(text: &str) -> Result<String> {
         "https" => Ok(format!("https://{host}{port}")),
         "http" if near => Ok(format!("http://{host}{port}")),
         _ => no("The address must start with https://"),
+    }
+}
+
+fn host_name(host: &str) -> bool {
+    let label = |l: &str| !l.is_empty() && l.len() < 64 && !l.starts_with('-') && !l.ends_with('-')
+        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    host.len() <= 253 && host.split('.').all(label)
+}
+
+/// "127.0.0.1:1080": a SOCKS5 proxy, for example another app on this phone.
+#[uniffi::export]
+pub fn proxy_address(text: &str) -> Result<String> {
+    let t = text.trim().to_ascii_lowercase();
+    let t = t.strip_prefix("socks5://").unwrap_or(&t);
+    match t.rsplit_once(':') {
+        Some((h, p)) if host_name(h) && p.parse::<u16>().is_ok_and(|p| p > 0) => Ok(t.into()),
+        _ => Err(PhoneError::Transfer { text: "This is not the address of a proxy. It looks like 127.0.0.1:1080.".into() }),
     }
 }
 

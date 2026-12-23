@@ -75,6 +75,8 @@ pub enum WalletAction {
     Unstake { position: String },
     /// Take out a stake whose waiting time is over.
     Withdraw { position: String },
+    /// Stop being a validator: `amount` is the whole bond of this wallet.
+    Unbond { amount: u64 },
     SetBudget { budget: Budget, amount: u64 },
     TakeBack { note: String },
     DrawBudget { note: String, amount: u64, to: Option<String> },
@@ -129,6 +131,7 @@ impl TryFrom<WalletAction> for Action {
             WalletAction::Stake { amount } => Self::Stake { amount },
             WalletAction::Unstake { position } => Self::Unstake { position: id(&position)? },
             WalletAction::Withdraw { position } => Self::Withdraw { position: id(&position)? },
+            WalletAction::Unbond { amount } => Self::Unbond { amount, position: None },
             WalletAction::SetBudget { budget: b, amount } => Self::LockUp { amount, note: None, template: Template::Allowance {
                 to: b.to, limit: b.limit, period_ms: b.period_ms, revocable: b.revocable, expires_at_ms: b.expires_at_ms, payees: b.payees } },
             WalletAction::TakeBack { note } => Self::Release { note: id(&note)?, how: Unlock::Key, to: None },
