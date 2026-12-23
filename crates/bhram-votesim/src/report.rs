@@ -11,15 +11,18 @@ pub const LABEL: &str = "SIMULATION. The real vote engine of BHRAM on a made-up 
     one computer. No real network of this size exists yet.";
 
 /// What is taken as given, for whoever shows the numbers.
-pub const GIVEN: [&str; 8] = [
+pub const GIVEN: [&str; 11] = [
     "Distances: rounded one-way times between nine world regions, plus the last mile. An assumption, not a measurement of ours.",
-    "The vote rules (echo, count, record, the week) run in the real engine, bhram-vote.",
+    "The vote rules (echo, streams, votes, count, record) run in the real engine, bhram-vote. Every note is new; payments on payments are not in these runs.",
     "Signatures have their real size and cost simulated time, but are not computed: the engine takes them as checked.",
-    "The agreement on blocks is not simulated. A record appears a fixed time after reports of more than two thirds of the bonds have arrived.",
-    "Packets reach all members through neighbours; the program for that in the real node is still being written and may behave differently.",
-    "Above 1,000 members the payee opens a random sample of the votes. The engine has no sampling yet: here only the sampled bytes are counted, and the engine checks the full count.",
-    "Private payments: only their size and checking time are simulated, no proofs are made.",
-    "Processor times are assumptions for an ordinary home computer and a middle phone.",
+    "The agreement on blocks is not simulated: one machine on an unlimited line makes the record a fixed time after the reports of more than two thirds of the bonds have arrived, and sends it to everybody.",
+    "Packets reach all members through about ten neighbours each. The real node may do it differently.",
+    "Up to 1,000 members every payee asks every member for his vote. Above that he asks one counter for each group, throws dice and opens a sample. The engine has no sampling: the simulator throws the dice, the engine checks each opened vote and the record.",
+    "The second packer of a payment waits 0.4 s for the first one, so that it does not travel twice.",
+    "Payees do not send their whole count to members afterwards (rule P4), because it is up to 3 MB for each payment.",
+    "Private payments: only their size (293 KB) and checking time are simulated, no proofs are made. The time for making the proof on the payer's phone is not in the numbers.",
+    "Computing times are assumptions for an ordinary home computer and a middle phone.",
+    "All members have the same bond, except where the list changes. Silent members are known to be silent by their closed lines.",
 ];
 
 /// Sorted waiting times.
@@ -56,8 +59,11 @@ pub struct Outcome {
     pub doubles_one: u64,
     /// The fault that must never happen.
     pub doubles_both: u64,
-    /// All payments that a quorum covered at the end, watched or not.
-    pub covered: u64,
+    /// Honest payments that became final.
+    pub finals: u64,
+    /// The waiting times of the second half alone: if these are longer,
+    /// the load is too much.
+    pub late: Times,
     /// Average for one honest member, bytes a second.
     pub up: u64,
     pub down: u64,
@@ -72,8 +78,10 @@ pub struct Outcome {
     pub cpu: u64,
     pub dropped: u64,
     pub records: u64,
-    /// Evidence of double votes found by honest members.
-    pub evidence: u64,
+    /// Rivals that the chain saw with a quorum each.
+    pub broken: u64,
+    /// Reports that no block could take.
+    pub left_out: u64,
     /// Peak memory of the simulator, all members together.
     pub memory: u64,
     pub wall_ms: u64,
@@ -94,7 +102,7 @@ pub fn row(p: &Plan, o: &Outcome) -> Row {
     [
         p.title.clone(),
         p.members.to_string(),
-        format!("{:.1}", o.covered as f64 / p.seconds.max(1) as f64),
+        format!("{:.1}", o.finals as f64 / p.seconds.max(1) as f64),
         seconds(o.to_final.at(50)),
         seconds(o.to_final.at(95)),
         seconds(o.to_final.at(99)),
@@ -188,13 +196,15 @@ pub fn json(p: &Plan, o: &Outcome) -> String {
         ("home_line_mbit", p.home_mbit.to_string()),
         ("vote_every_ms", p.vote_ms.to_string()),
         ("streams", p.streams.to_string()),
+        ("sampled", p.sampled.to_string()),
         ("counter_group", p.group.to_string()),
         ("private_payments", p.private.to_string()),
         ("offered_per_second", p.rate.to_string()),
-        ("final_total", o.covered.to_string()),
+        ("final_total", o.finals.to_string()),
         ("final_ms_50", millis(o.to_final.at(50))),
         ("final_ms_95", millis(o.to_final.at(95))),
         ("final_ms_99", millis(o.to_final.at(99))),
+        ("final_ms_50_second_half", millis(o.late.at(50))),
         ("final_ms_most", millis(o.to_final.at(100))),
         ("payments_timed", o.to_final.len().to_string()),
         ("honest_payments", o.honest.to_string()),
@@ -212,7 +222,8 @@ pub fn json(p: &Plan, o: &Outcome) -> String {
         ("member_core_per_thousand", o.cpu.to_string()),
         ("messages_dropped", o.dropped.to_string()),
         ("records", o.records.to_string()),
-        ("double_votes_proven", o.evidence.to_string()),
+        ("rivals_both_with_quorum", o.broken.to_string()),
+        ("reports_left_out", o.left_out.to_string()),
         ("simulator_memory_bytes", o.memory.to_string()),
         ("simulator_wall_ms", o.wall_ms.to_string()),
     ])

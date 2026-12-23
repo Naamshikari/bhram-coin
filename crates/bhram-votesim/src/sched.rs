@@ -31,11 +31,16 @@ pub struct Cx<'a, M> {
     pub me: u32,
     pub now: Us,
     pub rng: &'a mut Rng,
+    machines: u32,
     work: Us,
     sends: Vec<(u32, usize, M)>,
     timers: Vec<(Us, u64)>,
 }
 impl<M> Cx<'_, M> {
+    /// How many machines there are.
+    pub fn machines(&self) -> u32 {
+        self.machines
+    }
     /// `bytes` is the size on the wire.
     pub fn send(&mut self, to: u32, bytes: usize, msg: M) {
         self.sends.push((to, bytes, msg));
@@ -294,6 +299,7 @@ impl<N: Node> World<N> {
                 me: e.to,
                 now: begin,
                 rng: &mut m.rng,
+                machines: self.lines.len() as u32,
                 work: 0,
                 sends: Vec::new(),
                 timers: Vec::new(),

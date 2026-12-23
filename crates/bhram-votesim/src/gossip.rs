@@ -85,6 +85,10 @@ impl<T> Gossip<T> {
         }
     }
 
+    pub fn get(&self, key: &Key) -> Option<&Arc<Bundle<T>>> {
+        self.have.get(key)
+    }
+
     /// One of our own, or a new one from outside: pass it on.
     pub fn publish<M: From<Talk<T>>>(&mut self, cx: &mut Cx<'_, M>, b: &Arc<Bundle<T>>) {
         self.take(b);

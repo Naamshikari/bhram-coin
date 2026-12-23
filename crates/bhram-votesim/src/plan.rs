@@ -20,15 +20,17 @@ pub struct Plan {
     pub loss: u32,
     /// Members that collect payments into streams.
     pub streams: usize,
+    /// Shortest time between two votes, and between two packets.
     pub vote_ms: u64,
+    pub pack_ms: u64,
+    /// The payee asks counters and opens a sample, instead of every vote.
+    pub sampled: bool,
     /// So many members send their votes to the same counters.
     pub group: usize,
     /// Counters for each group; any of its members can be one.
     pub counters: usize,
-    /// Payments a second, all together.
+    /// Payments a second, all together, each with its two phones.
     pub rate: f64,
-    /// Payments a second whose payee is simulated too, with his phone.
-    pub timed: f64,
     pub private: bool,
     pub epoch_ms: u64,
     /// From the reports of a quorum to the record.
@@ -40,7 +42,7 @@ pub struct Plan {
     pub doubles: f64,
     /// Junk slips a second, all together, thrown at the packers.
     pub flood: f64,
-    /// Percent of the timed payers on a very bad line.
+    /// Percent of the phones on a very bad line.
     pub slow: usize,
     pub cut: Option<Cut>,
     /// Members whose disk is set back to an old copy, one after another.
@@ -52,13 +54,6 @@ pub struct Plan {
 impl Plan {
     /// Everybody honest, ordinary home lines.
     pub fn calm(name: &str, members: usize) -> Self {
-        // Votes a counter can take on a 20 Mbit/s line, with room left:
-        // about 200 a second.
-        let (group, vote_ms) = match members {
-            0..=30 => (members.max(1), 150),
-            31..=1_500 => (25, 125),
-            _ => (50, 250),
-        };
         Self {
             name: name.into(),
             title: format!("All honest, {members} members"),
@@ -68,11 +63,12 @@ impl Plan {
             home_mbit: 20,
             loss: 1_000,
             streams: if members < 16 { members.max(1) } else { 16 },
-            vote_ms,
-            group,
+            vote_ms: if members > 1_000 { 250 } else { 50 },
+            pack_ms: 200,
+            sampled: members > 1_000,
+            group: 50,
             counters: 2,
             rate: 20.0,
-            timed: 5.0,
             private: false,
             epoch_ms: 600_000,
             block_ms: match members {
@@ -110,14 +106,12 @@ pub fn all() -> Vec<Plan> {
         let short = if n == 10_000 { 15 } else { 30 };
         out.push(Plan {
             seconds: short,
-            timed: if n == 10_000 { 2.0 } else { 5.0 },
             ..Plan::calm(&format!("calm-{n}"), n)
         });
         out.push(
             Plan {
                 seconds: short,
                 silent: 33,
-                timed: if n == 10_000 { 2.0 } else { 5.0 },
                 ..Plan::calm(&format!("silent-{n}"), n)
             }
             .titled("A third silent"),
@@ -127,18 +121,32 @@ pub fn all() -> Vec<Plan> {
                 seconds: short,
                 lying: 33,
                 doubles: 2.0,
-                timed: if n == 10_000 { 2.0 } else { 5.0 },
                 ..Plan::calm(&format!("lying-{n}"), n)
             }
             .titled("A third lying, with double payers"),
         );
     }
+    out.push(
+        Plan {
+            sampled: true,
+            vote_ms: 200,
+            ..Plan::calm("sampled-1000", 1_000)
+        }
+        .titled("All honest, payee opens a sample"),
+    );
+    out.push(
+        Plan {
+            silent: 25,
+            seconds: 15,
+            ..Plan::calm("quarter-10000", 10_000)
+        }
+        .titled("A quarter silent"),
+    );
     for n in [100, 1_000] {
         for rate in [50, 100, 150, 200, 250, 300] {
             out.push(
                 Plan {
                     rate: f64::from(rate),
-                    timed: 3.0,
                     ..Plan::calm(&format!("rate-{n}-{rate}"), n)
                 }
                 .titled(&format!("{rate} public payments a second")),
@@ -148,7 +156,6 @@ pub fn all() -> Vec<Plan> {
             out.push(
                 Plan {
                     rate: f64::from(rate),
-                    timed: 1.0,
                     private: true,
                     ..Plan::calm(&format!("private-{n}-{rate}"), n)
                 }
@@ -202,11 +209,9 @@ pub fn all() -> Vec<Plan> {
                 from: 600 * SEC,
                 to: 4_200 * SEC,
             }),
-            rate: 1.0,
-            timed: 0.5,
-            doubles: 0.1,
+            rate: 0.2,
+            doubles: 0.05,
             vote_ms: 1_000,
-            group: 100,
             seconds: 5_400,
             ..Plan::calm("cut-100", 100)
         }
