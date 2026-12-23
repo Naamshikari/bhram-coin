@@ -329,3 +329,30 @@ fn two_owners_in_one_payment() {
     );
     assert!(Slip::checked(pid(1), p, &[a, a], false).is_ok());
 }
+
+/// Found with the Lean proof: an honest member who has record `e`
+/// already while he is still in epoch `e` must ask record `e-1`, or his
+/// two votes are evidence against him (G2).
+#[test]
+fn a_member_ahead_with_the_records_stays_innocent() {
+    let x = slip(10, &[1, 2], 0, 100, &[]);
+    let (y, z) = (slip(11, &[1], 0, 100, &[]), slip(12, &[2], 0, 100, &[]));
+    let mut c = Chain::new(4, &[x.clone(), y.clone(), z.clone()]);
+    let mut m = Member::new(key(0));
+    m.turn(&c.r, T0, 0);
+    m.slip(&c.r, x, true, false).unwrap();
+    m.turn(&c.r, T0 + 10 * MIN, 0);
+    c.close(&[(0, &[10]), (1, &[]), (3, &[])], &[]);
+    // z was echoed by 1, 2 and the crook in epoch 1.
+    c.close(ALL, &[count(&z, 1, &[1, 2, 3], T0)]);
+    assert!(c.r.permits(2, &y) && !c.r.permits(1, &y));
+    assert_eq!(m.epoch(), Some(2));
+    assert_eq!(
+        m.slip(&c.r, y.clone(), true, false),
+        Err(Refused::RivalBefore(pid(10)))
+    );
+    // In epoch 3 nothing is in the way any more.
+    m.turn(&c.r, c.now, 0);
+    assert_eq!(m.epoch(), Some(3));
+    m.slip(&c.r, y, true, false).unwrap();
+}

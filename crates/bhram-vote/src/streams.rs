@@ -177,6 +177,7 @@ impl Streams {
         } else {
             self.packets(&packer).iter().take(first).cloned().collect()
         };
+        let epoch = self.epoch;
         let stream = self.of(packer, by);
         let known = stream.packets.len();
         let mut new = Vec::new();
@@ -192,7 +193,7 @@ impl Streams {
             if at > stream.packets.len() {
                 break;
             }
-            bad = p.epoch != self.epoch || !stream.push(p.clone());
+            bad = p.epoch != epoch || !stream.push(p.clone());
             new.push(p.clone());
         }
         let have = stream.packets.len();
