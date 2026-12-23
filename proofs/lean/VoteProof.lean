@@ -5,3 +5,7 @@ import VoteProof.Honest
 import VoteProof.Week
 import VoteProof.Main
 import VoteProof.Examples
+import VoteProof.Progress
+import VoteProof.Pocket
+import VoteProof.Zone
+import VoteProof.Law
