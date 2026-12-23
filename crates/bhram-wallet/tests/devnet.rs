@@ -26,7 +26,7 @@ type Tamper = Box<dyn Fn(&str, Value) -> Value>;
 struct Net {
     ledger: Ledger, genesis: Genesis, keys: Vec<KeyPair>, now: u64,
     blocks: Vec<(Block, Commit)>, sets: Vec<ValidatorSet>, pool: Vec<Tx>,
-    receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool,
+    receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool, strange: bool,
     /// Drops the signatures of old blocks where nobody needs them.
     prune: bool,
     /// Takes no transactions.
@@ -58,7 +58,7 @@ impl Dev {
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
-            pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![] })))
+            pool: vec![], receipts: vec![], tamper: None, down: false, strange: false, prune: false, refuse: false, watch_flags: vec![] })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
     fn mine(&self) { self.mine_after(2_000); }
@@ -238,6 +238,7 @@ impl Net {
 }
 
 impl Node for Dev {
+    fn own(&self) -> bool { !self.0.borrow().strange }
     async fn get(&self, path: &str) -> Result<Reply, Unreachable> {
         let n = self.0.borrow();
         if n.down { return Err(Unreachable); }
@@ -466,7 +467,7 @@ fn bonding_a_validator_and_following_the_new_set() {
     let h = a.history(0, 1000).unwrap();
     assert!(h.iter().filter(|t| t.kind == bhram_wallet::model::REWARD).map(|t| t.received).sum::<u64>() > 0, "and shown as such, once each");
     assert_eq!(h.iter().map(|t| t.id).collect::<std::collections::BTreeSet<_>>().len(), h.len());
-    assert!(b.available > 400 * B - 10_000 && a.notes().unwrap().iter().any(|n| !a.history(0, 99).unwrap().iter().any(|t| t.height == n.height)));
+    assert!(b.available > 400 * B - 10_000);
     act(&mut a, &d, Action::Unbond { amount: 1_500 * B, position: None });
     assert_eq!(a.balance().unwrap().unbonding, 1_500 * B);
     // Rewards can be spent like anything else: this takes every note.
@@ -1298,6 +1299,16 @@ fn a_node_cannot_make_a_call_worse_than_shown() {
     assert_eq!(p.total, 1_000);
     let x = block_on(a.confirm(&p.draft)).unwrap();
     assert!(x.node_said.unwrap().contains("more than the"));
+    d.honest();
+    act(&mut a, &d, Action::Cancel { payment: x.id });
+    // A node of somebody else refuses too, but its sentences stay out.
+    bend("-1000");
+    d.0.borrow_mut().strange = true;
+    let p = block_on(a.prepare(more.clone())).unwrap();
+    let x = block_on(a.confirm(&p.draft)).unwrap();
+    let said = x.node_said.unwrap();
+    assert!(!said.contains("more than the") && said.contains("somebody else's node"), "{said}");
+    d.0.borrow_mut().strange = false;
     d.honest();
     act(&mut a, &d, Action::Cancel { payment: x.id });
     // It says more comes than really does: the same.

@@ -140,9 +140,9 @@ fn real_network() {
     }
 
     // Clean end: nothing of ours keeps running.
-    let at = c.runner.as_ref().unwrap().base().trim_start_matches("http://").to_string();
-    assert!(std::net::TcpStream::connect(&at).is_ok());
+    let at = c.runner.as_ref().unwrap().door().unwrap().at.lock().unwrap().unwrap();
+    assert!(std::net::TcpStream::connect(at).is_ok());
     c.close();
-    assert!(std::net::TcpStream::connect(&at).is_err());
+    assert!(std::net::TcpStream::connect(at).is_err());
     drop(running);
 }

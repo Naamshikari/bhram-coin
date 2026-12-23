@@ -4,20 +4,26 @@ use std::time::{Duration, Instant};
 const PW: &str = "tulip arcade 58 mill";
 
 fn core(dir: &Path) -> Core {
-    Core::new(dir, None, None, UpdateView::default(), Box::new(|_| ()), Arc::default()).unwrap()
+    Core::new(dir, None, None, UpdateView::default(), Box::new(|_| ()), Live::new(Box::new(|_| ()))).unwrap()
 }
 
 #[test]
 fn a_node_that_never_answers_does_not_keep_the_wallet_open() {
     let d = tempfile::tempdir().unwrap();
-    let mut c = core(d.path());
-    let (words, ask_for) = c.desk.words().unwrap();
-    c.desk.check_words(&ask_for.map(|i| words[i].clone())).unwrap();
-    c.desk.create(PW).unwrap();
-    c.http.point_at(&crate::node::tests::silent(), None);
-    let signals = c.signals();
     let (tx, rx) = std::sync::mpsc::channel::<Job>();
-    let worker = std::thread::spawn(move || work(c, rx));
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    let dir = d.path().to_path_buf();
+    // The core never leaves its thread, as in the app.
+    let worker = std::thread::spawn(move || {
+        let mut c = core(&dir);
+        let (words, ask_for) = c.desk.words().unwrap();
+        c.desk.check_words(&ask_for.map(|i| words[i].clone())).unwrap();
+        c.desk.create(PW).unwrap();
+        c.http.point_at(&crate::node::tests::silent(), None);
+        ready.send(c.signals()).unwrap();
+        work(c, rx);
+    });
+    let signals = is_ready.recv().unwrap();
     // The worker waits for the node; whoever presses Lock does not.
     tx.send(Box::new(|c| assert!(c.http.read::<bhram_rpc::Status>("/v1/status").is_none()))).unwrap();
     std::thread::sleep(Duration::from_millis(300));
