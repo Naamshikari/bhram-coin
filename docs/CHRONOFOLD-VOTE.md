@@ -11,7 +11,7 @@ Every member keeps a book of spent notes and signs the first payment he sees for
 - **A1** In every member list the crooked hold less than one third of the bonds.
 - **A2** Hashes do not collide, signatures cannot be forged, the proof system is sound.
 - **A3** An honest member writes to disk before he signs. After a lost or restored disk he follows rule M4.
-- **A4** Only for the freed note (section 6): clocks of honest members and of the payee are wrong by less than a day, and whoever was paid can get his count into a block within four days.
+- **A4** Only for the freed note (section 6): clocks of honest members and of the payee are wrong by **less than twelve hours**, and whoever was paid can get his count into a block within four days. (Four days, the payee's day and four clock errors must fit into the week. Wallet and node warn much earlier.)
 - **A5** Only for progress: messages between honest members arrive at some time; blocks need a network that settles.
 
 Without A4 no payment of a note signed once is in danger; only quarrelled notes are.
@@ -76,15 +76,19 @@ Any member can be a counter, by region. Votes every 50 ms, every 200 ms above 1,
 - S3. **Strike.** A payment that lost one of its notes to another payment can never finish. It is struck from all its other notes at once.
 - S4. The record also carries the time (weighted middle of the report times), bond changes for list `e+2`, new vote keys, and the root of all marks.
 - S5. Books older than one epoch are deleted, except held notes.
-- S6. A member who signed two votes for the same epoch that echo rivals loses his bond. The two votes are the evidence, valid for ever.
+- S6. **Evidence that costs the bond**, open to anybody and valid as long as the bond is held:
+  - **G1** two votes of one member for the same epoch that echo rivals;
+  - **G2** a vote of epoch `e` for `x` and a vote of epoch `e+1` for a rival `y` of the same version, by one member, while record `e` does not permit `y`. (Shown together with record `e`; before that record is made there is no such evidence.)
+  - **G3** a vote of epoch `e` that echoes `x` and a report of the same member for `e` that does not (among its exceptions, or its stream heads end before `x`).
+  Whoever keeps M1 to M3 can never be caught by these. If two rivals are ever both final, more than a third of some member list is guilty by G1, G2 or G3. Both are proved in Lean.
 
 ## 6. The note signed twice: free after a week
 - A **quarrel** is a note held for two or more payments, or for a payment whose last epoch is over (it ran out unfinished), together with all notes that hang on any of these payments. They all have one owner (W3), so no stranger is caught in it.
 - Nothing in a quarrel gets a valid count any more, except from votes already under way in the next epoch (C3).
-- **The week starts with the record after the first one that shows the quarrel unchanged.** If the quarrel changes, it starts again.
+- Let `h` be the first record that shows the quarrel as it now stands. **The week is counted from the time written in record `h+2`.** If the quarrel changes, `h` is new. (Not `h+1`: a record can be made days after the time written in it, when the last reports come late. Who reports for `h+2` had record `h+1` in hand.)
 - During the week anybody can show a valid count in a block; then that payment is *spent*, and the others are struck.
-- For a payment that ran out the week may start with the record of its last epoch.
-- The first record at least seven days and 900 records later frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
+- For a payment that ran out, `h` is the record of its last epoch or the first later one that holds it.
+- The first record whose time is at least seven days after that of record `h+2`, and whose number is at least `h + 2 + 900`, frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
 
 Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it at once.
 
@@ -103,8 +107,8 @@ Price, said plainly: **a payee who was paid from such a note and then keeps his 
 
 **Bonds: start, pay, exit** (three requirements from the attack on the present ledger, docs/reviews/ATTACK-LEDGER.md on branch `audit`, L2, L5, L8)
 - *Exit.* A member who asks to leave in epoch `r` is last in list `L_{r+1}`; his weight can be used once more in epoch `r+2` (M6, C3). His money stays punishable until record `r+2` is made **and** seven days have passed after that record, however long those epochs last. The wait is never counted from the request. There is no draw and no frozen day any more, so no other use of the weight exists.
-- *Pay.* What a member earns for an epoch depends only on his own bond and on whether his report was seen. A report left out of record `e` can be added in any block until record `e+3`. What nobody claims is not issued and not shared among the others. So leaving somebody out earns nothing, and one honest block maker in that time is enough. **Not issuing the rest touches the owner's emission rule; it needs his yes.**
-- *Start.* **Not solved by the vote.** Whoever holds a third of the weight stops everything by silence, and no rule repairs that without a block: a takeover without the silent third can make two histories (Theorem B in INVENTION-ONLINE.md). So in the start the weights must be right: starters together more than twice the newcomers, each `max(floor(2 * others / n) + 1, 100, largest bond)`. This takes from newcomers any say in the start and makes the starters alone answer for safety; with exactly this weight one silent starter together with silent newcomers still stops the network. If two of seven starters may be off, they need together more than 14 times the newcomers' weight. **The owner decides.**
+- *Pay.* What a member earns for an epoch depends only on his own bond and on whether his report was seen. A report left out of record `e` can be added in any block until record `e+3`. What nobody claims is not issued and not shared among the others. So leaving somebody out earns nothing, and one honest block maker in that time is enough. Decided by the owner, 22 Dec.
+- *Start.* **The starters alone hold a quorum** (decided by the owner, 22 Dec): each weighs `max(floor(2 * others / n) + 1, 100, largest bond)`, with `n` starters and `others` the weight of all newcomers together. So silent newcomers cannot stop the network. Two limits, said openly: during the start the starters alone answer for safety; and with exactly this weight one silent starter together with silent newcomers still stops it. No rule repairs silence of a third without a block (Theorem B in INVENTION-ONLINE.md).
 
 ## 7b. The law kernel
 The owner chose a fixed core that checks the money laws on every block, with new rules arriving as data (docs/research/FRONTIER.md, invention A). It meets this design in seven places.
@@ -130,11 +134,11 @@ M4 keeps this true: a member who forgot is one who takes no more steps; his new 
 **Lemma 2 (fresh votes).** If a payee accepts under P3 a count of epoch `e`, record `e` is not yet made or is younger than a day plus the clock errors.
 *Proof.* Let `W` be all bonds, `b < W/3` crooked. Honest echoers and honest reporters in record `e` each weigh more than `2W/3 - b`; together more than `4W/3 - 2b`, and all honest are `W - b`. They overlap in more than `W/3 - b > 0`. A member in the overlap signed a fresh vote before his report (M3), and the record came after the report. ∎
 
-**Theorem 3 (freeing is safe, with A4).** Whoever accepted a payment of a quarrelled note is never robbed by the freeing. Let the quarrel stand since record `h`. A valid count from epoch `h+2` on is impossible (C1 and C3 both look at a record that shows the quarrel). So the count is from epoch `h+1` or before, and by Lemma 2 it was accepted at most one day plus two clock errors (three days) after record `h+1`. The week starts at record `h+1`; at least four days remain to show it. ∎
+**Theorem 3 (freeing is safe, with A4).** Whoever accepted a payment of a quarrelled note never sees that note freed. Let the quarrel stand since record `h`. A valid count from epoch `h+2` on is impossible (C1 and C3 both look at a record that shows the quarrel). So the count is from epoch `h+1` or before, and by Lemma 2 it was accepted at most a day and two clock errors after record `h+1` was made. Every honest reporter for `h+2` had record `h+1` before he reported, so the time in record `h+2` is not earlier than that, but for one clock error. The freeing comes seven days later by record time, again with one error. With errors under twelve hours more than four days remain to show the count. ∎
 
-**Why not faster or without the week:** with one round and crooks up to a third, no rule can always free such a note (ROOT-CAUSE.md, Theorem 3).
+**Proved in Lean** (branch `lean`, a24f97f): Theorem 1, Lemma 2, Theorem 3, and that an accepted payment never shares a note with another, for any number of members, epochs, notes and payments. Not in Lean: Theorem 2 (progress), sampling, streams, zones, recovery, blocks, bonds. The proof found three faults in the earlier text: S6 punished too little, the week was counted from `h+1`, and A4 allowed a day.
 
-**A payment that ran out.** No echo and no count exists after its last epoch `u`, so every count is from `u` or before; by Lemma 2 it was accepted at most three days after record `u`. Theorem 3 holds with `u` in place of `h+1`. ∎
+**A payment that ran out.** No echo and no count exists after its last epoch `u`, so every count is from `u` or before; by Lemma 2 it was accepted at most three days after record `u`. Theorem 3 holds with `u` in place of `h`. ∎
 
 ## 9. What the machine checked
 `docs/models/joined.rs`. It tries **every order** of echoes, reports, records, crooked lies and hidden counts, inside small bounds. Results in the table below; method and limits after it.
@@ -172,14 +176,14 @@ The good ends really occur in the search (a freed note is paid again, a payment 
 ## 10. What changed against the earlier papers, and why
 1. **C2 is gone.** It let a quarrelled note finish in the next epoch. With the week chosen, it only served people who sign twice, and it was the hardest rule to argue.
 2. **The payee's day (P3).** Without it a crook can hide a count for a week and then use it after the freeing. Found by thinking, confirmed by the checker.
-3. **The week starts one record later.** Otherwise votes of the next epoch can still make a count that is accepted after the freeing.
+3. **The week starts two records after the quarrel.** At once is wrong (checker: votes of the next epoch still count). One record later is wrong too (Lean: a record's time can be old).
 4. **Notes are freed together, and dead payments are struck (S3).** The earlier rules left the second note of a two-note payment waiting for ever. The checker showed both.
 5. **A lost disk means a new key.** "Silent for the running epoch and the next one" (old B3) is also safe in the checker, but the member must know the true epoch; a new key does not need that. Silent for the running epoch only is **not** enough: double payment.
 6. **Members need not read records** for safety (M7).
 7. **Versions**, so that old slips cannot be thrown at a freed note.
 
 ## 11. Constants
-Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h by record time and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
+Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h from the time in record `h+2`, and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
 
 ## 12. Before code
 The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next, and only after the owner's yes to replacing the lottery: stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.

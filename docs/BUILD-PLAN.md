@@ -59,7 +59,7 @@ What remains: false money *inside* the pool would not be seen from outside until
    - `close(record_before, reports, shown_counts, time) -> Record` (hold, spend, strike, free)
    - `rejoin(bond_key, new_vote_key)`
 3. Types first: `Epoch(u64)`, `NoteRef { number: [u8;32], version: u32 }`, `Vote`, `Report`, `Record`; canonical encoding as in `bhram-core/src/encoding.rs`; integer weights, quorum as `3*w > 2*total` in `u128`.
-4. Set by the rules, not free: epoch 10 minutes, day 24 h, week 7 days and at least 900 records, vote ML-DSA-65 with Ed25519.
+4. Set by the rules, not free: epoch 10 minutes, day 24 h, week 7 days and at least 900 records from record `h+2`, vote ML-DSA-65 with Ed25519.
 5. **Kernel code** (CHRONOFOLD-VOTE.md, 7b): this crate decides what is final and will never change by vote. No dependencies beyond hashing, signatures and encoding; what a correct payment is comes in through one trait, `Rules::check(slip) -> Notes, Outputs, Fee`. A held payment keeps the rules it was made under.
 6. Every payment has a last epoch; `close` frees one that ran out like a quarrelled one.
 7. Base: `main`. Branch `vote`. The only other owner of these files is the chain worker.

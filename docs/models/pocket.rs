@@ -82,12 +82,12 @@ fn main() {
     let mut good = true;
     // a cheating owner: he signs more than he has cover for and shows each member what he likes
     for n in [net(&[1; 5], 2, 4, 6, &[2, 2, 2, 2], true), net(&[1; 5], 2, 4, 6, &[1, 1, 2, 2], true), net(&[1; 5], 2, 4, 9, &[3, 3, 3, 2], true), net(&[2, 2, 1], 2, 4, 6, &[2, 2, 2, 2], true),
-              net(&[3, 1, 1], 2, 4, 6, &[2, 2, 2, 2], true), net(&[1; 7], 3, 5, 8, &[2, 2, 2, 2, 2], true), net(&[2, 2, 2, 1], 3, 5, 8, &[2, 2, 2, 2, 2], true), net(&[1; 7], 3, 6, 5, &[2, 2, 2, 2], true), net(&[1; 3], 1, 2, 8, &[2, 2, 2, 2, 2], true)] { good &= run("cheating owner", &n, ALL, false); }
+              net(&[3, 1, 1], 2, 4, 6, &[2, 2, 2, 2], true), net(&[1; 7], 3, 5, 8, &[2, 2, 2, 2, 2], true), net(&[2, 2, 2, 1], 3, 5, 8, &[2, 2, 2, 2, 2], true), net(&[1; 7], 3, 6, 5, &[2, 2, 2, 2], true), net(&[3, 1, 1], 2, 4, 14, &[5, 5, 5], true), net(&[1; 3], 1, 2, 8, &[2, 2, 2, 2, 2], true)] { good &= run("cheating owner", &n, ALL, false); }
     good &= run("honest owner", &net(&[1; 5], 2, 4, 9, &[1, 1, 1], false), Rules { lost: None, ..ALL }, false);
     let n = net(&[1; 5], 2, 4, 6, &[2, 2, 2, 2], true);
     for (what, r) in [("members sign up to the whole cover", Rules { cap: false, ..ALL }), ("a member signs after his report", Rules { stop: false, ..ALL }), ("quick closing with two thirds only", Rules { quick: false, ..ALL }),
                       ("quick closing pays only what was shown", Rules { all_seen: false, ..ALL }), ("no last hour", Rules { end: false, ..ALL }), ("paid but silent for the week", Rules { shows: false, ..ALL })] { good &= run(what, &n, r, true); }
-    good &= run("lost disk, signs on", &net(&[2, 2, 1], 2, 4, 6, &[2, 2, 2, 2], true), Rules { lost: Some(true), ..ALL }, true);
+    good &= run("lost disk, signs on", &net(&[3, 1, 1], 2, 4, 14, &[5, 5, 5], true), Rules { lost: Some(true), ..ALL }, true);
     good &= run("crooked weight above a third", &net(&[1; 4], 3, 4, 6, &[2, 2, 2, 2], true), ALL, true);
     println!("{}", if good { "RESULT: as expected" } else { "RESULT: NOT as expected" });
     std::process::exit(!good as i32);
