@@ -35,6 +35,9 @@ pub fn min_bond(minted: u64) -> u64 {
 }
 
 pub const MIN_STAKE: u64 = 10 * MICRO_PER_BHRAM;
+/// Raw module proofs are kept in pieces, and asked for, this long: enough
+/// to check any recent one again. The records are kept for good.
+pub const PROOFS_KEPT_MS: u64 = 30 * DAY_MS;
 /// Evidence is accepted for votes of the last seven days, and at least of
 /// the current epoch and this many before it: a network that stood still
 /// for a week still punishes what happened just before.

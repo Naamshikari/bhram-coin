@@ -757,6 +757,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-pieces"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+]
+
+[[package]]
 name = "bhram-private"
 version = "0.2.0"
 dependencies = [

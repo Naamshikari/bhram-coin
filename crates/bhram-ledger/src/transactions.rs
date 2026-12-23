@@ -557,11 +557,8 @@ impl Ledger {
         if self.answered.contains(id) {
             return Err(Error::Duty("already answered"));
         }
-        // In the block that opens an epoch the question does not exist
-        // yet: it depends on that block's own hash.
         let c = self
-            .seed
-            .and_then(|_| self.challenge(id))
+            .challenge(id)
             .ok_or(Error::Duty("no challenge for this stake now"))?;
         c.check(answer)?;
         self.answered.insert(*id, s.amount);

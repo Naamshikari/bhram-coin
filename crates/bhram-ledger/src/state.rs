@@ -1,6 +1,6 @@
 //! The state and the block transition.
 
-use crate::duty::{Challenge, EpochRecord};
+use crate::duty::{proofs_item, Challenge, EpochRecord, Lane, Record};
 use crate::emergency::Emergency;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
@@ -20,6 +20,7 @@ use bhram_core::{
     GenesisHash, Hash32, LeaderChain, Lock, Note, NoteId, OutsideValue, OwnerCommit, ParentCommit,
     PublicKeys, Reader, Tx, TxHash,
 };
+use bhram_pieces::{cut, load, Sealer};
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -205,6 +206,9 @@ pub struct Ledger {
     pub(crate) genesis_hash: GenesisHash,
     pub(crate) height: u64,
     pub(crate) tip: BlockHash,
+    /// Header of the last block, for the next record. Like `tip` not part
+    /// of the state root, which it contains.
+    pub(crate) tip_header: Option<BlockHeader>,
     pub(crate) time_ms: u64,
     /// Counts epochs that really had blocks: a network that stood still
     /// for a week resumes in the next epoch, so waiting periods are
@@ -218,9 +222,15 @@ pub struct Ledger {
     pub(crate) min_bond: u64,
     pub(crate) old_min_bond: u64,
     pub(crate) raised_ms: u64,
-    /// Challenge seed: the id of the block that opened this epoch.
-    /// Unknown inside that block itself.
-    pub(crate) seed: Option<BlockHash>,
+    /// Where this epoch's duty questions come from; none in the first.
+    pub(crate) seed: Option<Hash32>,
+    /// Stake on duty when this epoch opened, and when the one before did.
+    /// The first one divides the pay. The second says how many columns a
+    /// stake must keep, so everybody has an epoch to fetch more.
+    pub(crate) duty_stake: u64,
+    pub(crate) duty_stake_before: u64,
+    /// First height of the oldest epoch whose raw proofs are still kept.
+    pub(crate) proofs_from: u64,
     pub(crate) totals: Totals,
     pub(crate) notes: Table<NoteId, NoteRec>,
     /// Named by the commitment of their first key, for good.
@@ -250,7 +260,9 @@ pub struct Ledger {
     /// Set that decided the last block, and the set for the next one.
     pub(crate) last_set: Arc<ValidatorSet>,
     pub(crate) next_set: Arc<ValidatorSet>,
-    pub(crate) epoch_bodies: Arc<Vec<Hash32>>,
+    /// The running epoch in columns, see [`crate::duty`].
+    pub(crate) records: Arc<Sealer>,
+    pub(crate) proofs: Arc<Sealer>,
     /// Hashes of the epoch's blocks. The last block is missing: its hash
     /// contains the state root.
     pub(crate) epoch_hashes: Arc<Vec<Hash32>>,
@@ -412,6 +424,7 @@ impl Ledger {
             genesis_hash,
             height: 0,
             tip: BlockHash(genesis_hash.0),
+            tip_header: None,
             time_ms: g.time_ms,
             epoch: 0,
             epoch_ends_ms: add(g.time_ms, g.epoch_ms)?,
@@ -421,6 +434,9 @@ impl Ledger {
             old_min_bond: 0,
             raised_ms: 0,
             seed: None,
+            duty_stake: 0,
+            duty_stake_before: 0,
+            proofs_from: 1,
             totals: Totals::default(),
             notes: Table::new(),
             validators,
@@ -443,7 +459,8 @@ impl Ledger {
             tally: Tally::default(),
             last_set: set.clone(),
             next_set: set,
-            epoch_bodies: Arc::new(Vec::new()),
+            records: Arc::default(),
+            proofs: Arc::default(),
             epoch_hashes: Arc::new(Vec::new()),
             epochs: Map::new_sync(),
             epoch_table: Table::new(),
@@ -577,12 +594,45 @@ impl Ledger {
         if s.from_epoch > self.epoch || s.ready.is_some() {
             return None;
         }
-        // Between blocks the seed may still be the current tip.
-        let seed = self.seed.unwrap_or(self.tip);
-        let closed = self.epoch_first.checked_sub(1)?;
-        Challenge::draw(seed, *stake, self.epoch, closed, |h| {
-            self.epochs.range(..=h).next_back().map(|(_, r)| *r)
+        let (_, last) = self.epochs.iter().next_back()?;
+        let oldest = self.record_at(self.proofs_from)?;
+        let spans = [
+            (Lane::Records, 0, last.records.after()),
+            (Lane::Proofs, oldest.proofs.before, last.proofs.after()),
+        ];
+        let count = self.duty_load(stake)?;
+        Challenge::draw(&self.seed?, *stake, self.epoch, count, spans, |lane, at| {
+            self.record_with(lane, at)
         })
+    }
+
+    /// Columns of every epoch a stake must keep now: which ones,
+    /// [`EpochRecord::columns_of`] says. `None` for an unknown stake.
+    pub fn duty_load(&self, stake: &Hash32) -> Option<usize> {
+        let s = self.stakes.get(stake)?;
+        Some(load(s.amount, self.duty_stake_before))
+    }
+    /// The first height whose raw proofs members still keep.
+    pub fn proofs_kept_from(&self) -> u64 {
+        self.proofs_from
+    }
+    pub(crate) fn record_at(&self, height: u64) -> Option<EpochRecord> {
+        self.epochs.range(..=height).next_back().map(|(_, r)| *r)
+    }
+    /// The closed epoch in which a lane's cell number `at` lies: the last
+    /// one with no more than `at` cells before it.
+    fn record_with(&self, lane: Lane, at: u64) -> Option<EpochRecord> {
+        let (mut low, mut high) = (1, self.epoch_first.checked_sub(1)?);
+        while low < high {
+            let middle = high.checked_sub((high - low) / 2)?;
+            let r = self.record_at(middle)?;
+            if r.lane(lane).before <= at {
+                low = middle;
+            } else {
+                high = r.first_height.checked_sub(1)?;
+            }
+        }
+        self.record_at(low)
     }
 
     // ---- blocks ----
@@ -590,7 +640,6 @@ impl Ledger {
     /// Would this transaction be valid in a block right after the tip?
     pub fn check_tx(&self, tx: &Tx) -> Result<()> {
         let mut l = self.clone();
-        l.seed.get_or_insert(l.tip);
         l.height = add(l.height, 1)?;
         l.new_block_limits();
         l.apply_tx(tx).map(|_| ())
@@ -708,7 +757,6 @@ impl Ledger {
             let n = self.signed.entry(*id).or_insert(0);
             *n = add(*n, 1)?;
         }
-        self.seed.get_or_insert(self.tip);
         if self.height > 0 {
             Arc::make_mut(&mut self.epoch_hashes).push(Hash32(self.tip.0));
         }
@@ -740,8 +788,12 @@ impl Ledger {
     }
 
     /// Everything after its transactions, up to the state root.
-    fn close_block(&mut self, body: Hash32) -> Result<()> {
-        Arc::make_mut(&mut self.epoch_bodies).push(body);
+    fn close_block(&mut self, parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Result<()> {
+        let record = Record::new(self.tip_header.clone(), parent_commit, txs);
+        Arc::make_mut(&mut self.records).push(&cut(&record.to_bytes()))?;
+        if let Some(proofs) = proofs_item(self.height, txs) {
+            Arc::make_mut(&mut self.proofs).push(&cut(&proofs))?;
+        }
         self.check_supply()?;
         self.root = self.compute_root();
         Ok(())
@@ -777,7 +829,7 @@ impl Ledger {
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
         }
-        l.close_block(h.body)?;
+        l.close_block(&block.parent_commit, &block.txs)?;
         if l.root != h.state_root {
             return Err(Error::StateRootMismatch);
         }
@@ -785,6 +837,7 @@ impl Ledger {
             return Err(Error::Block("next validator set"));
         }
         l.tip = block.hash();
+        l.tip_header = Some(h.clone());
         let receipt = Receipt {
             height: l.height,
             block: l.tip,
@@ -859,7 +912,7 @@ impl Ledger {
             return Ok((None, refused));
         }
         let body = Block::body_hash(&parent_commit, &txs);
-        l.close_block(body)?;
+        l.close_block(&parent_commit, &txs)?;
         let header = BlockHeader {
             genesis: self.genesis_hash,
             height: l.height,
@@ -935,7 +988,8 @@ impl Ledger {
         self.check_supply()
     }
 
-    /// Commitment to every field except `tip`, which contains it.
+    /// Commitment to every field except the last block's hash and header,
+    /// which contain it.
     pub(crate) fn compute_root(&mut self) -> Hash32 {
         merkle_root(STATE_TREE, &self.sections())
     }
@@ -945,9 +999,10 @@ impl Ledger {
     fn sections(&mut self) -> Vec<[u8; 32]> {
         let mut head = Vec::new();
         self.encode_head(&mut head);
-        let mut bodies = Vec::new();
-        put_list(&mut bodies, &self.epoch_bodies);
-        put_list(&mut bodies, &self.epoch_hashes);
+        let mut running = Vec::new();
+        self.records.encode(&mut running);
+        self.proofs.encode(&mut running);
+        put_list(&mut running, &self.epoch_hashes);
         vec![
             self.notes.root().0,
             merkle_root(MODULES_TREE, &self.module_leaves()).0,
@@ -960,7 +1015,7 @@ impl Ledger {
             self.faucet.root().0,
             self.last_set.hash().0,
             self.next_set.hash().0,
-            tagged_hash("state-bodies", &[&bodies]),
+            tagged_hash("state-running", &[&running]),
             self.epoch_table.root().0,
             self.recoveries.root().0,
             self.heir_depth.root().0,
@@ -1112,6 +1167,9 @@ impl Ledger {
         self.old_min_bond.encode(o);
         self.raised_ms.encode(o);
         put_option(o, &self.seed);
+        self.duty_stake.encode(o);
+        self.duty_stake_before.encode(o);
+        self.proofs_from.encode(o);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);
         self.module_notes.encode(o);

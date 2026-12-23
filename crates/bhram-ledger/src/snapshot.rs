@@ -17,7 +17,7 @@ use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const MAGIC: u32 = 0x4248_5231;
+const MAGIC: u32 = 0x4248_5232;
 
 impl Ledger {
     pub fn snapshot(&self) -> Vec<u8> {
@@ -36,7 +36,8 @@ impl Ledger {
         self.heir_depth.encode(&mut o);
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
-        put_list(&mut o, &self.epoch_bodies);
+        self.records.encode(&mut o);
+        self.proofs.encode(&mut o);
         put_list(&mut o, &self.epoch_hashes);
         let epochs: Vec<EpochRecord> = self.epochs.values().copied().collect();
         put_list(&mut o, &epochs);
@@ -71,6 +72,7 @@ impl Ledger {
         let (epoch_opened_ms, min_bond) = (r.u64()?, r.u64()?);
         let (old_min_bond, raised_ms) = (r.u64()?, r.u64()?);
         let seed = r.option()?;
+        let (duty_stake, duty_stake_before, proofs_from) = (r.u64()?, r.u64()?, r.u64()?);
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
         let totals = Totals::decode(r)?;
@@ -93,6 +95,7 @@ impl Ledger {
             genesis_hash: genesis.hash(),
             height,
             tip: header.hash(),
+            tip_header: Some(header.clone()),
             time_ms,
             epoch,
             epoch_ends_ms,
@@ -102,6 +105,9 @@ impl Ledger {
             old_min_bond,
             raised_ms,
             seed,
+            duty_stake,
+            duty_stake_before,
+            proofs_from,
             totals,
             notes: Table::read(r)?,
             validators: Table::read(r)?,
@@ -124,7 +130,8 @@ impl Ledger {
             tally,
             last_set: Arc::new(ValidatorSet::decode(r)?),
             next_set: Arc::new(ValidatorSet::decode(r)?),
-            epoch_bodies: Arc::new(r.list(1 << 20, "blocks")?),
+            records: Arc::new(Decode::decode(r)?),
+            proofs: Arc::new(Decode::decode(r)?),
             epoch_hashes: Arc::new(r.list(1 << 20, "blocks")?),
             epochs: Map::new_sync(),
             epoch_table: Table::new(),

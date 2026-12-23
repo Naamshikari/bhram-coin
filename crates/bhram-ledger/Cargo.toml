@@ -17,6 +17,7 @@ testnet = ["bhram-core/testnet"]
 
 [dependencies]
 bhram-core = { path = "../bhram-core", default-features = false }
+bhram-pieces = { path = "../bhram-pieces" }
 bhram-script = { path = "../bhram-script" }
 # Persistent ordered maps (MIT). Copying a state costs nothing, so a
 # refused block cannot leave half its effects behind; iteration is in

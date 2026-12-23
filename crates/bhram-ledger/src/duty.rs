@@ -1,29 +1,60 @@
-//! The duty challenge: once per epoch a staker shows one kilobyte of
-//! one old block.
+//! The storage duty: history is cut into 96 coded columns an epoch, every
+//! staker keeps some of them, and once an epoch it shows the cells it is
+//! asked for. Design and limits: docs/PIECES.md.
 //!
-//! - Which kilobyte depends on the hash of the block that opened the
-//!   epoch, so it cannot be known or answered earlier.
-//! - The answer carries a tag over that hash, the stake and the piece,
-//!   so the bytes in one staker's transaction are never valid for
-//!   another stake.
-//! - The proof is checked against state alone, so replay stays pure and
+//! - What is cut and its seal are worked out by every node from the
+//!   blocks, so a false seal is a false state root.
+//! - Which cells are asked for comes from the beacon after the opening
+//!   block's leader has added its value: nobody can pick a block to suit
+//!   its own question.
+//! - An answer is checked against state alone, so replay stays pure and
 //!   nobody has to read old blocks to apply a new one.
 //!
-//! What it proves: the staker had access to that piece of history during
-//! the epoch. It does not prove a separate stored copy: the piece may
-//! have been fetched from another node, and one disk can serve many
-//! stakes.
+//! What it proves: the staker had access to those cells during the epoch.
+//! It does not prove a separate stored copy: a cell may have been fetched
+//! from another node, and one disk can serve many stakes.
 
 use crate::error::{Error, Result};
-use bhram_core::encoding::put_list;
+use bhram_core::encoding::{put_bytes, put_list, put_option};
 use bhram_core::hash::tagged_hash;
-use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path};
-use bhram_core::{BlockHash, BodyProof, CoreError, Decode, Encode, Hash32, Reader};
+use bhram_core::params::MAX_BLOCK_TXS;
+use bhram_core::{
+    Block, BlockHeader, CoreError, Decode, Encode, Hash32, ModuleProof, ParentCommit, Reader, Tx,
+};
+use bhram_pieces::ask::Ask;
+use bhram_pieces::{column_roots, columns_of, cut, CellProof, Seal, COLUMNS};
 
-const EPOCH_TREE: &str = "epoch-bodies";
-/// Enough for 2^20 blocks in one epoch; the shortest block gap and the
-/// longest epoch allow 86,400.
-const MAX_EPOCH_PATH: usize = 20;
+/// Two histories, cut apart because one is kept for good and the other
+/// only for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// Headers, parent commits and transactions, raw proofs as hashes.
+    Records,
+    /// The raw module proofs, for [`crate::params::PROOFS_KEPT_MS`].
+    Proofs,
+}
+impl Lane {
+    pub const ALL: [Self; 2] = [Self::Records, Self::Proofs];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Records => "records",
+            Self::Proofs => "proofs",
+        }
+    }
+}
+
+/// One epoch of one lane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sealed {
+    pub seal: Seal,
+    /// Cells of a column in all epochs before.
+    pub before: u64,
+}
+impl Sealed {
+    pub fn after(&self) -> u64 {
+        self.before.saturating_add(self.seal.cells())
+    }
+}
 
 /// The sealed blocks of one closed epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,109 +64,41 @@ pub struct EpochRecord {
     /// Time of its first block.
     pub opened_ms: u64,
     pub blocks: u64,
-    /// Merkle root over `BlockHeader::body` of the epoch's blocks.
-    pub root: Hash32,
+    pub records: Sealed,
+    pub proofs: Sealed,
     /// Merkle root over the blocks' own hashes, see [`crate::BlockProof`].
     pub hashes: Hash32,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Challenge {
-    pub stake: Hash32,
-    pub epoch: u64,
-    /// Block to answer from, and the closed epoch it lies in.
-    pub height: u64,
-    pub record: EpochRecord,
-    seed: BlockHash,
-    piece: u64,
-}
-
-impl Challenge {
-    /// `record_of` finds the closed epoch a height lies in.
-    pub(crate) fn draw(
-        seed: BlockHash,
-        stake: Hash32,
-        epoch: u64,
-        closed_blocks: u64,
-        record_of: impl Fn(u64) -> Option<EpochRecord>,
-    ) -> Option<Self> {
-        let h = tagged_hash("duty-draw", &[&seed.0, &stake.0]);
-        let (a, rest) = h.split_first_chunk::<8>()?;
-        let (b, _) = rest.split_first_chunk::<8>()?;
-        let height = u64::from_le_bytes(*a)
-            .checked_rem(closed_blocks)?
-            .checked_add(1)?;
-        Some(Self {
-            stake,
-            epoch,
-            height,
-            record: record_of(height)?,
-            seed,
-            piece: u64::from_le_bytes(*b),
-        })
-    }
-
-    fn tag(&self, chunk: &[u8]) -> Hash32 {
-        Hash32(tagged_hash(
-            "duty-tag",
-            &[&self.seed.0, &self.stake.0, chunk],
-        ))
-    }
-
-    /// Build the answer from stored history: `Block::body_bytes` of the
-    /// challenged block and `BlockHeader::body` of every block of
-    /// `record`, in order.
-    pub fn answer(&self, body: &[u8], epoch_bodies: &[Hash32]) -> Option<Vec<u8>> {
-        let count = BodyProof::chunk_count(body.len() as u64);
-        let proof = BodyProof::build(body, self.piece.checked_rem(count)?).ok()?;
-        let at = usize::try_from(self.height.checked_sub(self.record.first_height)?).ok()?;
-        let mut out = Vec::new();
-        self.tag(&proof.chunk).encode(&mut out);
-        epoch_bodies.get(at)?.encode(&mut out);
-        proof.encode(&mut out);
-        put_list(&mut out, &merkle_path(&raw(epoch_bodies), at).ok()?);
-        self.check(&out).ok()?;
-        Some(out)
-    }
-
-    pub fn check(&self, answer: &[u8]) -> Result<()> {
-        let bad = || Error::Duty("answer does not match history");
-        let r = &mut Reader::new(answer);
-        let tag = Hash32::decode(r)?;
-        let body = Hash32::decode(r)?;
-        let proof = BodyProof::decode(r)?;
-        let path: Vec<Hash32> = r.list(MAX_EPOCH_PATH, "epoch path")?;
-        let asked = self
-            .piece
-            .checked_rem(BodyProof::chunk_count(proof.body_len));
-        if r.remaining() != 0 || asked != Some(proof.index) || tag != self.tag(&proof.chunk) {
-            return Err(bad());
-        }
-        proof.verify(&body)?;
-        let at = self
-            .height
-            .checked_sub(self.record.first_height)
-            .ok_or_else(bad)?;
-        let root = merkle_root_from_path(EPOCH_TREE, self.record.blocks, at, &body.0, &path)?;
-        if root == self.record.root {
-            Ok(())
-        } else {
-            Err(bad())
-        }
-    }
-}
-
-fn raw(h: &[Hash32]) -> Vec<[u8; 32]> {
-    h.iter().map(|h| h.0).collect()
-}
-pub(crate) fn epoch_root(bodies: &[Hash32]) -> Hash32 {
-    merkle_root(EPOCH_TREE, &raw(bodies))
-}
-
 impl EpochRecord {
     /// Its key in the ledger's table of epochs.
     pub(crate) fn key(&self) -> Hash32 {
         Hash32(tagged_hash("epoch-record", &[&self.epoch.to_le_bytes()]))
+    }
+    pub fn lane(&self, lane: Lane) -> &Sealed {
+        match lane {
+            Lane::Records => &self.records,
+            Lane::Proofs => &self.proofs,
+        }
+    }
+    /// The columns of this epoch a stake keeps, when it keeps `count` of
+    /// each. The same ones in both lanes.
+    pub fn columns_of(&self, stake: &Hash32, count: usize) -> Vec<u8> {
+        columns_of(stake, &self.hashes, count)
+    }
+}
+impl Encode for Sealed {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.seal.encode(o);
+        self.before.encode(o);
+    }
+}
+impl Decode for Sealed {
+    const MAX_BYTES: usize = Seal::MAX_BYTES + 8;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            seal: Seal::decode(r)?,
+            before: r.u64()?,
+        })
     }
 }
 impl Encode for EpochRecord {
@@ -144,20 +107,228 @@ impl Encode for EpochRecord {
         self.first_height.encode(o);
         self.opened_ms.encode(o);
         self.blocks.encode(o);
-        self.root.encode(o);
+        self.records.encode(o);
+        self.proofs.encode(o);
         self.hashes.encode(o);
     }
 }
 impl Decode for EpochRecord {
-    const MAX_BYTES: usize = 96;
-    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+    const MAX_BYTES: usize = 64 + 2 * Sealed::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             epoch: r.u64()?,
             first_height: r.u64()?,
             opened_ms: r.u64()?,
             blocks: r.u64()?,
-            root: Hash32::decode(r)?,
+            records: Decode::decode(r)?,
+            proofs: Decode::decode(r)?,
             hashes: Hash32::decode(r)?,
         })
+    }
+}
+
+// ---- what is cut ----
+
+/// One block of the lane of records.
+///
+/// A block's own header holds the state root, and that the seal, so each
+/// block brings the header of the one before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub header_before: Option<BlockHeader>,
+    pub parent_commit: Option<ParentCommit>,
+    /// Raw proofs replaced by their hashes.
+    pub txs: Vec<Tx>,
+}
+impl Record {
+    pub(crate) fn new(
+        header_before: Option<BlockHeader>,
+        parent_commit: &Option<ParentCommit>,
+        txs: &[Tx],
+    ) -> Self {
+        let bare = |tx: &Tx| {
+            let mut tx = tx.clone();
+            tx.proof = tx.proof.pruned();
+            tx
+        };
+        Self {
+            header_before,
+            parent_commit: parent_commit.clone(),
+            txs: txs.iter().map(bare).collect(),
+        }
+    }
+    /// The block itself, with its header from the record after it.
+    pub fn block(self, header: BlockHeader) -> Result<Block> {
+        let block = Block {
+            header,
+            parent_commit: self.parent_commit,
+            txs: self.txs,
+        };
+        block.check_shape()?;
+        Ok(block)
+    }
+}
+impl Encode for Record {
+    fn encode(&self, o: &mut Vec<u8>) {
+        put_option(o, &self.header_before);
+        put_option(o, &self.parent_commit);
+        put_list(o, &self.txs);
+    }
+}
+impl Decode for Record {
+    /// A whole block and one more header.
+    const MAX_BYTES: usize = BlockHeader::MAX_BYTES + Block::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            header_before: r.option()?,
+            parent_commit: r.option()?,
+            txs: r.list(MAX_BLOCK_TXS, "transactions")?,
+        })
+    }
+}
+
+/// A block's raw proofs behind its height; `None` if it has none.
+pub(crate) fn proofs_item(height: u64, txs: &[Tx]) -> Option<Vec<u8>> {
+    let mut out = height.to_bytes();
+    let start = out.len();
+    for tx in txs {
+        if let ModuleProof::Raw(proof) = &tx.proof {
+            put_bytes(&mut out, proof);
+        }
+    }
+    (out.len() > start).then_some(out)
+}
+
+/// All 96 columns of an epoch and their roots, from its blocks. What a
+/// node that still has the blocks builds to answer or to hand out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochColumns {
+    pub columns: Vec<Vec<u8>>,
+    pub roots: Vec<Hash32>,
+}
+impl EpochColumns {
+    /// `before` is the header of the block before the first of `blocks`.
+    pub fn build<'a>(
+        lane: Lane,
+        mut before: Option<BlockHeader>,
+        blocks: impl IntoIterator<Item = &'a Block>,
+    ) -> Self {
+        let mut columns = vec![Vec::new(); COLUMNS];
+        for b in blocks {
+            let item = match lane {
+                Lane::Records => {
+                    let header = before.replace(b.header.clone());
+                    Some(Record::new(header, &b.parent_commit, &b.txs).to_bytes())
+                }
+                Lane::Proofs => proofs_item(b.header.height, &b.txs),
+            };
+            for strips in item.iter().map(|i| cut(i)) {
+                for (column, strip) in columns.iter_mut().zip(strips) {
+                    column.extend(strip);
+                }
+            }
+        }
+        let roots = column_roots(&columns);
+        Self { columns, roots }
+    }
+    /// One column and the hashes beside it.
+    pub fn column(&self, at: u8) -> Option<(&[u8], Vec<Hash32>)> {
+        let column = self.columns.get(usize::from(at))?;
+        Some((column, Seal::beside(&self.roots, at).ok()?))
+    }
+}
+
+// ---- questions ----
+
+/// One cell to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Question {
+    pub lane: Lane,
+    /// The closed epoch the cell lies in.
+    pub record: EpochRecord,
+    pub column: u8,
+    pub cell: u64,
+}
+
+/// What a stake must show in this epoch: one cell of each lane that has
+/// any history. All of it, or nothing is paid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    pub stake: Hash32,
+    pub epoch: u64,
+    pub questions: Vec<Question>,
+}
+
+impl Challenge {
+    /// `spans` are the cells asked about in each lane, `record_at` finds
+    /// the epoch a cell lies in.
+    pub(crate) fn draw(
+        seed: &Hash32,
+        stake: Hash32,
+        epoch: u64,
+        count: usize,
+        spans: [(Lane, u64, u64); 2],
+        record_at: impl Fn(Lane, u64) -> Option<EpochRecord>,
+    ) -> Option<Self> {
+        let mut questions = Vec::new();
+        for (lane, from, to) in spans {
+            let Some(ask) = Ask::draw(seed, &stake, lane.name(), from, to) else {
+                continue;
+            };
+            let record = record_at(lane, ask.cell)?;
+            questions.push(Question {
+                lane,
+                record,
+                column: ask.column(&record.columns_of(&stake, count))?,
+                cell: ask.cell.checked_sub(record.lane(lane).before)?,
+            });
+        }
+        (!questions.is_empty()).then_some(Self {
+            stake,
+            epoch,
+            questions,
+        })
+    }
+
+    /// The answer, from the columns this stake keeps: `kept` gives for a
+    /// question the whole column and the hashes beside it.
+    pub fn answer(
+        &self,
+        mut kept: impl FnMut(&Question) -> Option<(Vec<u8>, Vec<Hash32>)>,
+    ) -> Option<Vec<u8>> {
+        let mut proofs = Vec::new();
+        for q in &self.questions {
+            let (column, beside) = kept(q)?;
+            proofs.push(CellProof::build(&column, &beside, q.cell).ok()?);
+        }
+        let mut out = Vec::new();
+        put_list(&mut out, &proofs);
+        self.check(&out).ok()?;
+        Some(out)
+    }
+
+    pub fn check(&self, answer: &[u8]) -> Result<()> {
+        let r = &mut Reader::new(answer);
+        let proofs: Vec<CellProof> = r.list(Lane::ALL.len(), "duty answers")?;
+        if r.remaining() != 0 || proofs.len() != self.questions.len() {
+            return Err(Error::Duty("answer does not match the questions"));
+        }
+        for (q, p) in self.questions.iter().zip(&proofs) {
+            p.verify(&q.record.lane(q.lane).seal, q.column, q.cell)
+                .map_err(|_| Error::Duty("answer does not match history"))?;
+        }
+        Ok(())
+    }
+}
+const _: () = assert!(
+    4 + Lane::ALL.len() * CellProof::MAX_BYTES <= bhram_core::params::MAX_DUTY_ANSWER_BYTES
+);
+
+impl From<bhram_pieces::Error> for Error {
+    fn from(e: bhram_pieces::Error) -> Self {
+        match e {
+            bhram_pieces::Error::Core(e) => Self::Core(e),
+            _ => Self::Core(CoreError::Rule("pieces of history")),
+        }
     }
 }
