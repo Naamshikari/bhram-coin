@@ -3,7 +3,7 @@
 //! here the question is only: is money ever paid twice, lost or misreported?
 use bhram_wallet::host::*;
 use bhram_wallet::model::*;
-use bhram_wallet::{Id, Presence, Result, Secret, Wallet, WalletError};
+use bhram_wallet::{Id, Presence, Preview, Result, Secret, Wallet, WalletError};
 use pollster::block_on;
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
