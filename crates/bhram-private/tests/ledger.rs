@@ -10,13 +10,20 @@ use bhram_ledger::params::*;
 use bhram_ledger::{Error, Ledger, Parent};
 use bhram_private::body::{self, MIN_POOL_FEE_MICRO};
 use bhram_private::module::PrivatePool;
-use bhram_private::{shield, PoolWallet, SpendingKey, Terms};
+use bhram_private::{state, shield, PoolWallet, SpendingKey, Terms};
 use common::*;
 use std::sync::Arc;
 
 fn pick(w: &PoolWallet, need: u64) -> Vec<[u8; 32]> {
     let notes = w.choose(amt(need), &Default::default()).unwrap();
     notes.iter().map(|n| n.nullifier).collect()
+}
+/// An empty block, a minute later: what came in can be spent.
+fn settle(c: &mut Chain, wallets: &mut [PoolWallet]) {
+    c.block(HEARTBEAT_MS, &[]);
+    let meta = state::meta(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap();
+    assert!(wallets.iter_mut().all(|w| w.settle(&meta)));
+    assert!(wallets.iter().all(|w| w.ready().count() == w.notes().count()));
 }
 fn pool(c: &Chain) -> u64 {
     c.ledger.module(ModuleId::PrivatePool).unwrap().0
@@ -32,11 +39,7 @@ fn shield_pay_unshield_in_blocks() {
     let (alice, bob, carol) = (person(1), person(2), key(3, 9));
     let public = key(3, 0);
     c.fund(&public, 1);
-    let terms = Terms {
-        network: c.net(),
-        fee: amt(MIN_POOL_FEE_MICRO),
-        valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
-    };
+    let terms = |c: &Chain| Terms::at(c.net(), amt(MIN_POOL_FEE_MICRO), c.ledger.time_ms());
     let mut wallets = [
         PoolWallet::for_new_keys(alice.viewing_key().clone()),
         PoolWallet::for_new_keys(bob.viewing_key().clone()),
@@ -51,7 +54,7 @@ fn shield_pay_unshield_in_blocks() {
     let change = note.value.micro() - 60_000_000 - MIN_POOL_FEE_MICRO;
     let mut tx = shield(
         &alice,
-        &terms,
+        &terms(&c),
         vec![TxIn {
             note: note.id,
             unlock: Unlock::Key,
@@ -72,12 +75,12 @@ fn shield_pay_unshield_in_blocks() {
     follow(&tx, &mut wallets);
     assert_eq!((pool(&c), c.balance(&public)), (60_000_000, change));
 
-    // Private payment, right on the newest state: no public trace but
-    // the fee, which the pool pays.
+    // Private payment: no public trace but the fee, which the pool pays.
+    settle(&mut c, &mut wallets);
     let pay = wallets[0]
         .transfer(
             &alice,
-            &terms,
+            &terms(&c),
             &bob.address(),
             amt(25_000_000),
             &pick(&wallets[0], 25_010_000),
@@ -85,10 +88,10 @@ fn shield_pay_unshield_in_blocks() {
         )
         .unwrap();
     let mut cheaper = pay.clone();
-    cheaper.fee = amt(MIN_POOL_FEE_MICRO + 1);
+    cheaper.fee = amt(body::FEE_STEPS[1]);
     assert_eq!(
         c.why(&cheaper),
-        Error::Module("the private proof does not verify".into())
+        Error::Proof("the private proof does not verify".into())
     );
     // A pool transaction must end, within 24 hours of block time: the
     // ledger's rule, before the module looks at it.
@@ -103,6 +106,9 @@ fn shield_pay_unshield_in_blocks() {
         c.why(&never),
         Error::Core(bhram_core::CoreError::Rule("the end is more than 24 hours ahead"))
     );
+    let mut half = pay.clone();
+    half.valid_until_ms -= 60_000;
+    assert_eq!(c.why(&half), Error::Module("a private payment ends at a full hour".into()));
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&pay));
     follow(&pay, &mut wallets);
     assert_eq!(pool(&c), 60_000_000 - MIN_POOL_FEE_MICRO);
@@ -115,6 +121,7 @@ fn shield_pay_unshield_in_blocks() {
     // Out again, after an epoch with its audits, to someone else.
     let epoch = c.ledger.epoch();
     c.until_epoch(epoch + 2);
+    settle(&mut c, &mut wallets);
     let out = TxOut {
         value: amt(24_000_000),
         owner: carol.commit(),
@@ -123,7 +130,7 @@ fn shield_pay_unshield_in_blocks() {
     let take = wallets[1]
         .unshield(
             &bob,
-            &terms,
+            &terms(&c),
             vec![out],
             &pick(&wallets[1], 24_010_000),
             &[3; 32],
@@ -133,7 +140,7 @@ fn shield_pay_unshield_in_blocks() {
     stolen.outputs[0].owner = public.commit();
     assert_eq!(
         c.why(&stolen),
-        Error::Module("the private proof does not verify".into())
+        Error::Proof("the private proof does not verify".into())
     );
     // Pool and ordinary payments share a block.
     let plain = c.pay(&public, &carol, 1_000_000);
@@ -145,11 +152,12 @@ fn shield_pay_unshield_in_blocks() {
     assert_eq!(pool(&c), held);
 
     // A block that spends one note twice is refused whole.
+    settle(&mut c, &mut wallets);
     let root = c.ledger.state_root();
     let a = wallets[0]
         .transfer(
             &alice,
-            &terms,
+            &terms(&c),
             &bob.address(),
             amt(1),
             &pick(&wallets[0], 10_001),
@@ -159,7 +167,7 @@ fn shield_pay_unshield_in_blocks() {
     let b = wallets[0]
         .transfer(
             &alice,
-            &terms,
+            &terms(&c),
             &bob.address(),
             amt(2),
             &pick(&wallets[0], 10_002),

@@ -1,20 +1,21 @@
 // MADE UP. Values for the tests and pictures of parts that are not joined to
 // the app yet. ui/src/mock.ts takes them with ?new=1; the app itself never
 // contains this file (tests/contract.test.ts builds it and looks).
-import type { DutyView, SafeView, StopView, View } from "../ui/src/api.ts";
-import type { ArmedView, Coming, HeirView, Notice, RuleChange } from "../ui/src/coming.ts";
+import type { ArmedView, DutyView, HeirView, Notice, PocketView, SafeView, StopView, View } from "../ui/src/api.ts";
+import type { Coming, RuleChange } from "../ui/src/coming.ts";
 import type { Step } from "../ui/src/live.ts";
 
 export const MARK = "made-up-fixture";
 const MIN = 60_000, DAY = 1440 * MIN;
 export const STRANGER = "bhr1n3wpa7ee5x0qk2vz8l4sjy6mr9tcfgh2ud5kwx3q7ze0v4pt8sjn6hly2ra";
+export const SAFE = "bhrv1t7e5k2w9q4mx8z0nv6cy3hr5dj2apgfls7uqk4wx9z3e0r8hv5mt2n6sly";
 export const HEIR = "bhr1h3e7rk9q2mx5z0vw8n4slt6cyjf2apgdu7qkw3zx5e0r9hv4mt8n2sly6jc";
 
-type Now = NonNullable<Coming["View"]["pocket"]>;
-export function pocket(kind: string, now: number): Now {
+/** `vault`: the safe with the pocket, if the picture has one. */
+export function pocket(kind: string, now: number, vault: string | null): PocketView {
   const rules = { limit: "50000000", large: "10000000", waitMs: 30 * MIN };
   return { rules, next: kind === "raise" ? { ...rules, limit: "900000000", fromMs: now + 20 * 60 * MIN } : null, left: "31500000", reach: "46500000", offline: "15000000",
-    spare: kind === "spare" ? "120000000" : null,
+    spare: kind === "spare" ? "120000000" : null, vault, address: vault && SAFE, first: vault ? "0" : kind === "poor" ? "0" : "2479506250",
     waits: kind === "over" ? [{ id: "w1", to: STRANGER, amount: "40000000", why: "stranger", sinceMs: now - 31 * MIN, untilMs: now - MIN, over: true }] : [] };
 }
 /** What the wallet says before a payment, by amount: small, large, too much. */
@@ -54,10 +55,10 @@ export const duty = (kind: string, now: number): DutyView => ({ asked: 1, answer
 export const ARMED_SAYS = ["Everyone can see this: who pays, which shop, how much you lock, what you spend, and when. For a private payment, pay the normal way.",
   "Until the shop finishes or the time runs out, you cannot use this money for anything else."];
 export function armed(kind: string, now: number): ArmedView[] {
-  const a: ArmedView = { id: "3c".repeat(32), role: "payer", other: STRANGER, amount: "50000000", grain: "10000", endMs: now + 120 * MIN, takeUntilMs: now + 60 * MIN, state: "ready", price: null, forgotten: false, can: ["pay"] };
+  const a: ArmedView = { id: "3c".repeat(32), shop: false, other: STRANGER, amount: "50000000", grain: "10000", endMs: now + 120 * MIN, takeUntilMs: now + 60 * MIN, state: "ready", price: null, forgotten: false, can: ["pay"] };
   switch (kind) {
-    case "shop": return [{ ...a, role: "shop", can: ["take", "release"] }];
-    case "late": return [{ ...a, role: "shop", endMs: now + 40 * MIN, takeUntilMs: now - 20 * MIN, can: ["release"] }];
+    case "shop": return [{ ...a, shop: true, can: ["take", "release"] }];
+    case "late": return [{ ...a, shop: true, endMs: now + 40 * MIN, takeUntilMs: now - 20 * MIN, can: ["release"] }];
     case "forgotten": return [{ ...a, forgotten: true, can: [] }];
     case "over": return [{ ...a, endMs: now - MIN, takeUntilMs: now - 61 * MIN, state: "over", can: ["back"] }];
     default: return [a];
@@ -75,15 +76,11 @@ export const SLIP: Step[] = [
 ];
 
 export const NOTES = "Contracts may hold more kinds of coins.\nFixes the text size on small windows.";
-/** Everything of the new parts at once, by the address of the picture. */
+/** What only parts not joined yet show. */
 export function add(v: View, q: URLSearchParams, now: number): void {
   document.documentElement.dataset["values"] = MARK;
-  Object.assign(v.ready, { pocket: true, rules: true, pieces: true, slips: true, armed: true });
-  v.armed = armed(q.get("armed") ?? "", now);
-  v.pocket = pocket(q.get("pocket") ?? "", now);
+  Object.assign(v.ready, { rules: true, pieces: true, slips: true });
   v.rules = rules(q.get("rule") ?? "", now);
   v.duty = duty(q.get("duty") ?? "", now);
   if (q.get("trap")) v.stops = [trapped(48_190)];
-  const h = heir(q.get("heir") ?? "", now);
-  v.safes = v.safes.map((s) => ({ ...(h.mine ? asHeir(s) : s), heir: h }));
 }

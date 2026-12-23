@@ -58,7 +58,7 @@ impl State {
         match a {
             Action::Send { to, .. } | Action::AssetSend { to, .. } => to != me,
             Action::Release { how: Unlock::Draw { .. }, to, .. } => to.as_ref().is_some_and(|t| t != me),
-            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. }
+            Action::LockUp { .. } | Action::PrivateSend { .. } | Action::PrivateOut { .. } | Action::PrivateCombine {} | Action::ProgramStart { .. } | Action::SafeToSafe { .. }
             // (The pool itself moves no private money before the wait is over.)
             // What pays without internet has to be made first.
             | Action::OfflineMake { .. } | Action::IslandLock { .. } => true,
@@ -68,7 +68,7 @@ impl State {
             // elsewhere, with a rule of its own.
             Action::ProgramCall { contract, .. } if self.is_lock(contract) => false,
             Action::ProgramCall { contract, call, .. } => self.vaults.get(contract)
-                .is_none_or(|v| call == "deposit" && !self.signs_for(me).contains(&v.owner)),
+                .is_none_or(|v| call == "spend" || call == "deposit" && !self.signs_for(me).contains(&v.owner)),
             _ => false,
         }
     }
@@ -78,9 +78,9 @@ impl State {
             else { return Vec::new() };
         let to = if let Action::Send { to, .. } = a { Some(to) } else { None };
         let gone = |t: &TxFact| t.sent.saturating_sub(t.received).saturating_sub(t.fee);
-        let private = |t: &TxFact| t.private_sent.saturating_sub(t.private_received).saturating_sub(crate::pool::FEE);
+        let private = |t: &TxFact| bhram_private::FEE_STEPS.iter().any(|f| amount.checked_add(*f) == Some(t.private_sent.saturating_sub(t.private_received)));
         let mut out: Vec<PaidBefore> = self.history.iter().filter(|t| gone(t) == *amount && to.is_none_or(|to| t.with.contains(to)))
-            .map(|t| (t, false)).chain(self.pool.history.iter().filter(|t| private(t) == *amount).map(|t| (t, true)))
+            .map(|t| (t, false)).chain(self.pool.history.iter().filter(|t| private(t)).map(|t| (t, true)))
             .filter(|(t, _)| t.time_ms <= r.until_ms && !self.payments.iter().any(|p| p.id == t.id))
             .map(|(t, private)| PaidBefore { id: t.id, time_ms: t.time_ms, private }).collect();
         out.sort_by_key(|p| core::cmp::Reverse(p.time_ms));
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn only_what_could_pay_twice_waits() {
         let st = State { vaults: BTreeMap::from([(Id([1; 32]), crate::savings::Record { owner: "me".into(), recovery: "r".into(), amount: 1,
-            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), ready_ms: 1 })]), ..State::default() };
+            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), ready_ms: 1, pocket: None })]), ..State::default() };
         let call = |n: u8| Action::ProgramCall { contract: Id([n; 32]), call: "refuse".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         let send = |to: &str| Action::Send { to: to.into(), amount: 1, note: None };
         let out = |to: Option<&str>| Action::PrivateOut { amount: 1, to: to.map(Into::into) };

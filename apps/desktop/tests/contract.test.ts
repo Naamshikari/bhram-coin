@@ -33,7 +33,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview", "OtherWallet", "NetworkLook", "StopView", "DutyView"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview", "OtherWallet", "NetworkLook", "StopView", "DutyView", "PocketView", "PocketRules", "WaitView", "HeirView", "Notice", "ArmedView"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
@@ -55,7 +55,7 @@ test("fixed words are the same on both sides", () => {
 
 /** Parts of the window that the app cannot feed yet. Whoever joins one moves
  * its shape to api.ts and view.rs and takes its name out here. */
-const COMING = { pocket: ["pocket", "heir", "notices"], rules: ["rules", "room"], pieces: ["pieces"], slips: [] as string[], armed: ["armed"] };
+const COMING = { rules: ["rules", "room"], pieces: ["pieces"], slips: [] as string[] };
 test("a part that is not joined is switched off, and no half of it is in the app", () => {
   const ready = /pub const READY: Ready = Ready \{([\s\S]*?)\n\};/.exec(rust("view"))?.[1] ?? "", coming = read("../ui/src/coming.ts");
   for (const [part, names] of Object.entries(COMING)) {
@@ -66,7 +66,7 @@ test("a part that is not joined is switched off, and no half of it is in the app
     }
   }
   const asked = [...(/  Commands: \{([\s\S]*?)\n  \};/.exec(coming)?.[1] ?? "").matchAll(/^ {4}(\w+): \{/gm)].map((m) => m[1] as string);
-  assert.equal(asked.length, 7);
+  assert.equal(asked.length, 1);
   for (const c of asked) assert.doesNotMatch(rust("commands"), new RegExp(`fn ${c}\\b`), c);
 });
 
@@ -75,8 +75,8 @@ test("made-up values are only in the tests: the built app has none", async () =>
   const out = await build({ entryPoints: [fileURLToPath(new URL("../ui/src/main.ts", import.meta.url))], bundle: true, write: false, format: "esm", logLevel: "silent" });
   const text = out.outputFiles[0]?.text ?? "";
   assert.ok(text.length > 100_000);
-  const { HEIR, MARK, STRANGER } = await import("./fixtures.ts");
-  for (const made of [MARK, HEIR, STRANGER, "a7\".repeat", "7f7fa7d6"]) assert.ok(!text.includes(made), made);
+  const { HEIR, MARK, SAFE, STRANGER } = await import("./fixtures.ts");
+  for (const made of [MARK, HEIR, SAFE, STRANGER, "a7\".repeat", "7f7fa7d6"]) assert.ok(!text.includes(made), made);
 });
 
 test("what the window draws of a payment is what the app tells", () => {

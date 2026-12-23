@@ -316,6 +316,7 @@ impl Ready {
             zones: self.zones && has(M::Zones),
             programs: self.programs && has(M::Programs),
             safe: self.safe && has(M::Programs),
+            armed: self.armed && has(M::Programs),
             ..self
         }
     }
@@ -330,11 +331,11 @@ pub const READY: Ready = Ready {
     programs: true,
     recovery: true,
     nym: true,
-    pocket: false,
+    pocket: true,
     rules: false,
     pieces: false,
     slips: false,
-    armed: false,
+    armed: true,
 };
 
 /// A part of the network that holds money of its own.
@@ -666,6 +667,108 @@ pub struct SafeView {
     pub can: Vec<SafeMove>,
     /// How long the running wait is in all.
     pub wait_ms: u64,
+    /// The one with a daily pocket, which every wallet starts with.
+    pub daily: bool,
+    /// Only that one can have an heir.
+    pub heir: Option<HeirView>,
+    /// The recovery wallet has no coins for fees and can do nothing.
+    pub recovery_empty: bool,
+}
+
+/// What can leave at once and what waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PocketView {
+    pub rules: PocketRules,
+    /// A looser setting that is still waiting.
+    pub next: Option<PocketNext>,
+    pub left: Micro,
+    /// The most that somebody with this device and its key can take now.
+    pub reach: Micro,
+    pub offline: Micro,
+    pub spare: Option<Micro>,
+    /// Of the safe, `bhrv1...`: to be paid straight into it.
+    pub address: Option<String>,
+    /// The safe that holds the limit.
+    pub vault: Option<String>,
+    /// What would go into a first safe now. 0: not worth one yet.
+    pub first: Micro,
+    pub waits: Vec<WaitView>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PocketRules {
+    pub limit: Micro,
+    pub large: Micro,
+    pub wait_ms: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PocketNext {
+    #[serde(flatten)]
+    pub rules: PocketRules,
+    pub from_ms: u64,
+}
+/// A payment that is not signed yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitView {
+    pub id: String,
+    pub to: String,
+    pub amount: Micro,
+    /// `stranger`, `over_pocket` or `new_vault`.
+    pub why: String,
+    pub since_ms: u64,
+    pub until_ms: u64,
+    pub over: bool,
+}
+/// Who gets a safe if both its keys fall silent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeirView {
+    /// Empty: nobody.
+    pub address: String,
+    pub mine: bool,
+    pub seen_ms: u64,
+    pub asks_from_ms: u64,
+    pub ready_ms: Option<u64>,
+    pub can: Vec<HeirMove>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeirMove {
+    Name,
+    Alive,
+    Inherit,
+    FinishInherit,
+}
+/// What the wallet's rules say before a payment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub code: String,
+    /// `info`, `confirm`, `wait` or `block`.
+    pub level: bhram_wallet::policy::Level,
+    pub text: String,
+    pub until_ms: Option<u64>,
+}
+
+/// Money locked for one shop, at either side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmedView {
+    pub id: String,
+    /// This wallet is the shop.
+    pub shop: bool,
+    pub other: String,
+    pub amount: Micro,
+    pub grain: Micro,
+    pub end_ms: u64,
+    pub take_until_ms: u64,
+    pub state: bhram_wallet::armed::Stage,
+    pub price: Option<Micro>,
+    pub forgotten: bool,
+    pub can: Vec<bhram_wallet::armed::Move>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -761,8 +864,6 @@ pub struct View {
     // Filled by the crates that provide them; see `READY`.
     pub island: Option<IslandSide>,
     pub safes: Vec<SafeView>,
-    /// The vault's rules are on this network.
-    pub safe_rules: bool,
     pub programs: Vec<ProgramView>,
     /// Published by this wallet: number and name.
     pub codes: Vec<(String, String)>,
@@ -771,6 +872,8 @@ pub struct View {
     pub budgets: Vec<BudgetView>,
     pub zones: [(); 0],
     pub lock_warning: Option<LockWarning>,
+    pub pocket: Option<PocketView>,
+    pub armed: Vec<ArmedView>,
     pub stops: Vec<StopView>,
     pub duty: Option<DutyView>,
     pub update: UpdateView,
@@ -803,4 +906,6 @@ pub struct Preview {
     pub left: Micro,
     /// The wallet's own words. The window prints all of them and adds none.
     pub says: Says,
+    /// The most serious first. With `wait` or `block` nothing is signed.
+    pub notices: Vec<Notice>,
 }

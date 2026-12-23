@@ -19,6 +19,8 @@ mod offline_side;
 mod island_side;
 #[path = "desk_joint.rs"]
 mod joint_side;
+#[path = "desk_pocket.rs"]
+mod pocket_side;
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -52,13 +54,21 @@ pub enum Act {
     StopRecovery,
     Program { act: ProgramAct },
     Island { act: IslandAct },
-    /// Publish the vault's rules, once for the whole network.
-    SafeRules,
     /// `vault`: its number; empty for a new one.
     SafeIn { vault: String, amount: String, recovery: String },
     SafeOut { vault: String, amount: String, to: String },
     /// Everything else about a vault. `to` only for `agree`.
     SafeMove { vault: String, step: SafeStep, to: String },
+    /// The safe with a pocket: everything here but the fees goes in.
+    /// `heir`: empty for nobody.
+    SafeStart { recovery: String, limit: String, heir: String },
+    Heir { vault: String, heir: String },
+    HeirMove { vault: String, step: HeirStep },
+    /// Fees for a recovery wallet that has none.
+    SafeFeed { vault: String },
+    Arm { to: String, amount: String, lasts_ms: u64 },
+    ArmedRelease { id: String },
+    ArmedBack { id: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -71,6 +81,13 @@ pub enum SafeStep {
     Fetch,
     Agree,
     Finish,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeirStep {
+    Alive,
+    Inherit,
+    FinishInherit,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -125,7 +142,8 @@ pub struct Desk<C> {
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
-    vault_rules: bool,
+    /// Which of the second words are asked for.
+    second_ask: [usize; 3],
     /// Code from a file, not published yet.
     opened: Option<bhram_wallet::programs::Code>,
 }
@@ -176,9 +194,9 @@ impl<C: Chain> Desk<C> {
         Self::with(dir, Files::new(dir), chain, rules)
     }
     fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault_rules: false,
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(),
             islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
-            opened: None }
+            second_ask: [0; 3], opened: None }
     }
 
     /// With another counter for its keeper.
@@ -354,7 +372,6 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
-        self.vault_rules = false;
         self.islands = Vec::new();
         self.islands_at = None;
         self.island_notes = Vec::new();
@@ -405,7 +422,11 @@ impl<C: Chain> Desk<C> {
 
     /// Text typed or pasted as recipient: an address or a payment link.
     fn recipient(&self, text: &str) -> Answer<PaymentRequest> {
-        let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a);
+        self.receiver(text, false)
+    }
+    /// `safe`: also the address of somebody's safe, `bhrv1...`.
+    fn receiver(&self, text: &str, safe: bool) -> Answer<PaymentRequest> {
+        let ok = |a: &str| bhram_wallet::model::Protocol::valid_address(self.wallet.protocol(), a) || safe && bhram_core::contract_from_text(a).is_ok();
         let network = self.link_network();
         let text = text.trim();
         if text.starts_with("bhram:") {
@@ -431,7 +452,7 @@ impl<C: Chain> Desk<C> {
     fn action(&self, act: &Act) -> Answer<Action> {
         Ok(match act {
             Act::Send { to, amount } => {
-                let r = self.recipient(to)?;
+                let r = self.receiver(to, true)?;
                 let typed = amount.trim();
                 // Two sums for one payment: which one is meant is for the
                 // person to say.
@@ -500,8 +521,8 @@ impl<C: Chain> Desk<C> {
             Act::Hide { amount } => Action::PrivateIn { amount: Self::money(amount)? },
             Act::SendHidden { to, amount } => {
                 let to = to.trim();
-                if !to.starts_with("bhrp1") {
-                    return Err("This is not a private address. One starts with bhrp1 and is very long.".into());
+                if !to.starts_with("bhrp2") {
+                    return Err("This is not a private address. One starts with bhrp2 and is very long.".into());
                 }
                 Action::PrivateSend { to: to.into(), amount: Self::money(amount)?, note: None }
             }
@@ -516,12 +537,17 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
-            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
+            Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
+            Act::SafeStart { .. } | Act::Heir { .. } | Act::HeirMove { .. } | Act::SafeFeed { .. } | Act::Arm { .. } | Act::ArmedRelease { .. } | Act::ArmedBack { .. } =>
+                return Err("This is about the safe.".into()),
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
 
     pub fn prepare(&mut self, act: &Act) -> Answer<Preview> {
+        if let Some(p) = self.pocket_action(act)? {
+            return self.preview(p);
+        }
         let action = self.action(act)?;
         let p = block_on(self.wallet.prepare(action)).map_err(say)?;
         self.preview(p)
@@ -541,7 +567,7 @@ impl<C: Chain> Desk<C> {
             (_, 0) => p.amount,
             (_, got) => got,
         };
-        Ok(Preview { draft: p.draft, amount: Micro(amount), total: Micro(p.total), left: Micro(p.left), says: p.says })
+        Ok(Preview { draft: p.draft, amount: Micro(amount), total: Micro(p.total), left: Micro(p.left), says: p.says, notices: p.notices.into_iter().map(pocket_side::notice).collect() })
     }
 
     pub fn confirm(&mut self, draft: &str) -> Answer<Payment> {
@@ -579,6 +605,7 @@ impl<C: Chain> Desk<C> {
         self.offline_sync();
         self.programs_sync(report.height);
         self.island_sync(report.height);
+        self.pocket_sync();
         Ok(())
     }
 
@@ -599,7 +626,9 @@ impl<C: Chain> Desk<C> {
     pub fn receive_code(&self, typed: &str) -> Answer<(String, usize, String)> {
         let amount = if typed.trim().is_empty() { None } else { Some(Self::money(typed)?) };
         let r = PaymentRequest {
-            address: self.address()?,
+            // Straight into the safe, if there is one: what lies outside waits
+            // there for a thief.
+            address: self.wallet.pocket().ok().and_then(|p| p.address).map_or_else(|| self.address(), Ok)?,
             network: self.link_network(),
             amount,
             note: None,
@@ -813,6 +842,7 @@ impl<C: Chain> Desk<C> {
         v.locks = self.locks(&info.address);
         v.budgets = self.budgets(&info.address);
         self.programs_show(v);
+        self.pocket_show(v);
         v.island = Some(self.island_show());
         let now = SystemClock.now_ms();
         let positions = self.wallet.positions().unwrap_or_default();
@@ -891,6 +921,7 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::Recover { from } => (Kind::Recovery, 0, from.clone()),
         Action::CancelRecovery {} => (Kind::RecoveryStopped, 0, String::new()),
         Action::Collect { from } => (Kind::Collected, p.input_total.saturating_sub(p.fee), from.clone()),
+        Action::SafeToSafe { to, amount, .. } => (Kind::Sent, *amount, bhram_core::contract_text(&to.0).unwrap_or_default()),
         Action::ProgramPublish { .. } => (Kind::Published, 0, String::new()),
         Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } =>
             (Kind::Contract, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),

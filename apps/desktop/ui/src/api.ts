@@ -2,7 +2,7 @@
 // All money logic lives in Rust. Amounts arrive as decimal strings of
 // micro units and are only ever formatted here, never added up.
 
-import type { Coming, ComingAct } from "./coming.ts";
+import type { Coming } from "./coming.ts";
 import type { Pulse, Step } from "./live.ts";
 
 export type Micro = string;
@@ -311,7 +311,7 @@ export interface IslandStep {
 }
 
 /** A vault as the owner's or the recovery wallet sees it. */
-export interface SafeView extends Partial<Coming["SafeView"]> {
+export interface SafeView {
   id: string;
   amount: Micro;
   owner: string;
@@ -330,7 +330,99 @@ export interface SafeView extends Partial<Coming["SafeView"]> {
   can: SafeMove[];
   /** How long the running wait is in all. */
   waitMs: number;
+  /** The one with a daily pocket, which every wallet starts with. */
+  daily: boolean;
+  /** Only that one can have an heir. */
+  heir: HeirView | null;
+  /** The recovery wallet has no coins for fees and can do nothing. */
+  recoveryEmpty: boolean;
 }
+/** As `Notice` in bhram-wallet/src/policy.rs. */
+export interface Notice {
+  code: string;
+  /** "confirm": a yes to this very text. "wait": nothing is signed before
+   * `untilMs`. "block": not possible. */
+  level: "info" | "confirm" | "wait" | "block";
+  text: string;
+  untilMs: number | null;
+}
+export interface PocketRules {
+  /** Leaves in any 24 hours without a wait. */
+  limit: Micro;
+  /** More than this to somebody never paid before is large. */
+  large: Micro;
+  waitMs: number;
+}
+export interface PocketView {
+  rules: PocketRules;
+  /** A looser setting that is still waiting. */
+  next: (PocketRules & { fromMs: number }) | null;
+  /** Left of the pocket in these 24 hours. */
+  left: Micro;
+  /** The most that somebody with this device and its key can take now. */
+  reach: Micro;
+  /** For paying without internet. It counts as pocket. */
+  offline: Micro;
+  /** Ordinary money above the pocket that belongs in the vault. */
+  spare: Micro | null;
+  /** Of the safe, `bhrv1…`: to be paid straight into it. */
+  address: string | null;
+  /** The safe that holds the limit. null: only this app holds the rules. */
+  vault: string | null;
+  /** What would go into a first safe now. 0: not worth one yet. */
+  first: Micro;
+  waits: WaitView[];
+}
+/** A payment that is not signed yet. */
+export interface WaitView {
+  id: string;
+  to: string;
+  amount: Micro;
+  why: "stranger" | "over_pocket" | "new_vault";
+  sinceMs: number;
+  untilMs: number;
+  /** By the network's clock. */
+  over: boolean;
+}
+
+/** Money locked for one shop (bhram-slip/src/armed.rs), at either side. */
+export interface ArmedView {
+  id: string;
+  /** This wallet is the shop. */
+  shop: boolean;
+  /** The address of the other side. */
+  other: string;
+  /** In the pot. */
+  amount: Micro;
+  /** Smallest step of a price. */
+  grain: Micro;
+  endMs: number;
+  /** An hour before the end: the shop still has to reach a block. */
+  takeUntilMs: number;
+  state: "arming" | "ready" | "promised" | "over";
+  /** What was shown. Fixed with the first message. */
+  price: Micro | null;
+  /** Found on the chain after a restore: never sign on it. */
+  forgotten: boolean;
+  can: ("pay" | "show" | "take" | "release" | "back")[];
+}
+
+export type HeirMove = "alive" | "inherit" | "finishinherit";
+export interface HeirView {
+  /** Empty: nobody. */
+  address: string;
+  /** This wallet is the heir. */
+  mine: boolean;
+  /** Last signature of either key at this vault. */
+  seenMs: number;
+  /** From then on the heir may ask, if nobody signs before. */
+  asksFromMs: number;
+  /** The heir has asked, and gets everything then. */
+  readyMs: number | null;
+  /** Only what is here is offered. */
+  can: ("name" | HeirMove)[];
+}
+
 export interface SafeLeaving {
   amount: Micro;
   to: string;
@@ -492,8 +584,6 @@ export interface View extends Partial<Coming["View"]> {
   offline: OfflineView | null;
   island: IslandSide | null;
   safes: SafeView[];
-  /** The vault's rules are on this network. */
-  safeRules: boolean;
   programs: ProgramView[];
   /** Code published by this wallet: number and name. */
   codes: [string, string][];
@@ -502,6 +592,8 @@ export interface View extends Partial<Coming["View"]> {
   budgets: BudgetView[];
   zones: ZoneView[];
   lockWarning: LockWarning | null;
+  pocket: PocketView | null;
+  armed: ArmedView[];
   stops: StopView[];
   duty: DutyView | null;
   update: UpdateView;
@@ -548,7 +640,7 @@ export type Act =
   | { do: "register" }
   | { do: "note"; amount: string }
   | { do: "settle"; id: string }
-  | { do: "saferules" } | { do: "safein"; vault: string; amount: string; recovery: string }
+  | { do: "safein"; vault: string; amount: string; recovery: string }
   | { do: "safeout"; vault: string; amount: string; to: string }
   | { do: "safemove"; vault: string; step: SafeStep; to: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
@@ -557,7 +649,16 @@ export type Act =
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
   | { do: "island"; act: IslandAct }
-  | ComingAct
+  /** The safe: everything here but the fees goes in. `heir` empty: nobody. */
+  | { do: "safestart"; recovery: string; limit: string; heir: string }
+  | { do: "safefeed"; vault: string }
+  | { do: "heir"; vault: string; heir: string }
+  | { do: "heirmove"; vault: string; step: HeirMove }
+  | { do: "arm"; to: string; amount: string; lastsMs: number }
+  /** The shop gives all of it back. */
+  | { do: "armedrelease"; id: string }
+  /** After the end. */
+  | { do: "armedback"; id: string }
   | { do: "zone"; from: string; to: string; amount: string };
 
 export type IslandAct =
@@ -588,12 +689,14 @@ export interface Says {
   warnings: string[];
 }
 /** Nothing is signed until this draft is confirmed. */
-export interface Preview extends Partial<Coming["Preview"]> {
+export interface Preview {
   draft: string;
   amount: Micro;
   total: Micro;
   left: Micro;
   says: Says;
+  /** The most serious first. With "wait" or "block" nothing is signed. */
+  notices: Notice[];
 }
 
 type ComingCommands = Coming["Commands"];
@@ -676,6 +779,28 @@ export interface Commands extends ComingCommands {
   /** The person is here: do not lock yet. */
   touch: { args: Record<string, never>; result: null };
   open_data_dir: { args: Record<string, never>; result: null };
+  /** The rules change at once where they get stricter, else after 24 hours. A
+   * limit that a safe holds has to be signed: the preview for it, else null. */
+  pocket_set: { args: { limit: string; large: string; waitMs: number }; result: Preview | null };
+  /** Begin the wait of this draft. Nothing is signed. */
+  wait_start: { args: { draft: string }; result: null };
+  wait_stop: { args: { id: string }; result: null };
+  /** The wait is over: the same payment, to be confirmed. */
+  wait_send: { args: { id: string }; result: Preview };
+  /** 24 new words for the recovery wallet, never saved, and which three of
+   * them are asked for. */
+  safe_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };
+  /** The recovery address, once those three are right. */
+  safe_words_check: { args: { answers: string[] }; result: string };
+  /** Watch the safe that this wallet is the heir of. */
+  safe_follow: { args: { address: string }; result: null };
+  /** What the payer reads before the price is signed. */
+  armed_ask: { args: { id: string; price: string }; result: Says };
+  /** Sign the price: written down first, then the message for the shop. */
+  armed_promise: { args: { id: string; price: string }; result: Handover };
+  armed_show: { args: { id: string }; result: Handover };
+  /** The shop's whole check, without a network. */
+  armed_check: { args: { id: string; price: string; text: string }; result: Says };
   update_check: { args: Record<string, never>; result: UpdateView };
   update_install: { args: Record<string, never>; result: null };
 }

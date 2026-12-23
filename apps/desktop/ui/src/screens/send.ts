@@ -47,7 +47,7 @@ export function send(ctx: Ctx): Screen {
   const blank = h("div", { class: "blank", "aria-hidden": "true" });
   let drawn = "";
   const sketch = (): void => {
-    const who = to.input.value.trim().replace(/^bhram:/, "").split("?")[0] ?? "", whole = /^bhr1[02-9ac-hj-np-z]{40,}$/.test(who) ? who : "";
+    const who = to.input.value.trim().replace(/^bhram:/, "").split("?")[0] ?? "", whole = /^bhrv?1[02-9ac-hj-np-z]{40,}$/.test(who) ? who : "";
     const n = sum.input.value.trim(), typed = /^\d{1,12}([.,]\d{0,6})?$/.test(n) ? n : "";
     if (drawn === `${whole}|${typed}`) return;
     const fresh = !drawn.startsWith(`${whole}|`);

@@ -406,6 +406,40 @@ Then each fold tree r: depth 14 - 3r, leaves at the reduced indices i of that ro
 
 Evaluate the 823 constraints C_1..C_823 of section 4 with [cur] = field 4, [next] = field 5 and the selectors at zeta, and combine `C = C_1 alpha^822 + C_2 alpha^821 + ... + C_823`. Require `C = Q * (zeta^2048 - 1)`, else `CONSTRAINTS`. Otherwise `ACCEPT`.
 
+**7.7 Trace (for paid checking).** `trace(key, statement, proof) -> (accepted, digest)`, in `bhram-verify2` only, runs 7.1 to 7.6 and records the values it computes. Two programs that follow this section must give the same digest for every input, accepted or not. It is used to pay members who re-check old proofs: a member who did not really run the check cannot know the digest. It only shows that the work was done; whether a proof is accepted is still decided by both verifiers (PRIVATE-POOL.md, Two verifiers).
+
+The digest is SHA3-256 of the concatenation, in this order:
+
+1. the 20 bytes `"BHRAM2 pool trace v1"`, `key` (32 bytes), the length of `statement` (u32 LE), `statement` (for a pool payment, the 212 bytes of section 1a);
+2. the *items* below, as far as the checks got;
+3. one byte, the *check number*: the first check that failed, or 255 if the proof is accepted.
+
+| check number | failure |
+|---|---|
+| 0 | any failure of 7.1 (`SIZE`, `VALUE_RANGE`, `ENCODING`, `SHAPE`, `HEIGHT`) |
+| 1 | `BAD_CHALLENGE`, at zeta (7.2) or at a denominator (7.5) |
+| 2 | `SHAPE` of 7.4, a wrong number of `hashes`, in any tree |
+| 3 | `INPUT_TREE` |
+| 4 | `FINAL_POLYNOMIAL` |
+| 5 | `FOLD_TREE` |
+| 6 | `CONSTRAINTS` |
+| 7 | `GRINDING`, a `work` step of 7.2 |
+| 255 | `ACCEPT` |
+
+With check number 0 there are no items: the digest is SHA3-256 of part 1 and the byte 0. That is so for every input that fails 7.1, whatever the reason.
+
+Items, in the order in which 7.2 to 7.6 compute them. Elements of E are their byte forms (20 bytes, section 2), digests are 32 bytes, indices are u32 LE:
+
+- **I1 (7.2):** alpha, zeta. Then, unless zeta fails, each challenge as soon as it is drawn: gamma, beta_0, beta_1, beta_2, and the 36 query indices q_0..q_35. A `work` step that refuses stops with check 7 before the challenge it guards.
+- **I2 (7.4, input trees, in the order of 7.4: mask, trace, quotient).** For each tree: the 36 leaf digests, computed from the opened rows and salts, in query order (repeats included). If equal indices have unequal rows or salts, stop with check 3. Otherwise the number of `hashes` the tree needs and is given is compared (check 2). Then the root computed from the leaves and `hashes`, and its comparison with the stated root (check 3).
+- **I3 (7.5, low degree).** For each query j in order: f before round 0, then f after each of rounds 0, 1, 2. A zero denominator stops with check 1 after the values of the queries before it. After all 36 queries come the comparisons with the final polynomial; the first failing query stops with check 4 (nothing more is written for it).
+- **I4 (7.5, fold trees, r = 0, 1, 2).** As I2: the 36 leaf digests of round r (`BLAKE3(y_0..y_7 || 5 salts)`), then the count (check 2), then the computed root and its comparison (check 5).
+- **I5 (7.6).** C, then `Q * (zeta^2048 - 1)`. Unequal: check 6.
+
+A check that fails writes nothing of its own; its number ends the digest. `accepted` is true exactly when the check number is 255.
+
+Vectors (made by the second verifier's side, checked against this text): `private-vectors/trace.json` gives, for key `00 01 .. 1f` and each proof of `vectors.json` with its statement, the digest and the check number.
+
 ## 8. What the prover adds for secrecy
 
 Not checkable by a verifier, listed so that nobody mistakes it for noise. Every committed column carries as many random rows as real ones (hence degree 2^12). Every tree has 5 extra random columns per matrix and 5 random salts per leaf. The mask tree is one random polynomial over E that joins the batch in 7.5. The quotient chunks are masked by random multiples of their vanishing polynomials that cancel in Q. Plonky3 follows ePrint 2024/1037.
@@ -438,12 +472,12 @@ Nothing follows the module proof. Where another number or byte than the ones abo
 
 The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee. `shield.tx` is a complete example.
 
-**Rules of the ledger**, in this order: `valid_until_ms` is not 0, not before the time of the block that takes the transaction and at most 24 hours after it (`MAX_TX_LIFE_MS`, the ledger's rule for every signed or paid transaction); a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
+**Rules of the ledger**, in this order: `valid_until_ms` is not 0, not before the time of the block that takes the transaction and at most 24 hours after it (`MAX_TX_LIFE_MS`, the ledger's rule for every signed or paid transaction); a raw proof beside the signers; the fee is 10,000, 40,000, 160,000 or 640,000; `valid_until_ms` is a multiple of 3,600,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number (the empty tree 0; the last root of a full tree; or the root at the start of the first block of a minute of block time, for the last 1,536 such minutes in which it changed); neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
 **Rule of the tree.** A commitment enters the tree in two ways only:
 
 1. as `commitments[0..2]` of a transaction whose proof was accepted; or
-2. by `deposit_public(owner, value, blinding)`, for other modules of the ledger: value above 0, the commitment `Note(owner, value, blinding)` is computed there, and exactly `value` is added to the balance in the same step. The second leaf is 32 zero bytes.
+2. by `deposit_public(owner, value, blinding)`, for other modules of the ledger: value above 0, the commitment `Note(owner, value, blinding)` is computed there, and exactly `value` is added to the balance in the same step. The second leaf is 32 zero bytes. The pool keeps owner, value and blinding under the payment's number, because no transaction of the pool shows them and a wallet must see every payment in order.
 
 No interface takes a ready-made commitment. Whoever could append one could put a note of any value behind a smaller payment, and only its maker would know. In the program the type system enforces it: only the function that checks the proof makes the value that the writing function takes (tests: two examples in `state.rs` that must not compile, and `a_public_deposit_is_worth_what_was_paid`).
 

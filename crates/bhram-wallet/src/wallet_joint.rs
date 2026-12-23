@@ -145,7 +145,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         };
         let f = match r.contract { None => &code.package.create, Some(_) => code.package.actions.get(usize::from(r.action)).ok_or_else(|| odd("the contract has no such action"))? };
         let v = c.as_ref().zip(r.contract).map(|(c, i)| code.contract(i, c)).transpose()?;
-        let vault = match &c { Some(c) if crate::savings::code()?.id == code.id => Some(crate::savings::read(c)?), _ => None };
+        let vault = match &c { Some(c) if crate::savings::known(code.id) => Some(crate::savings::read(c)?), _ => None };
         let refused_now = match self.chain.try_call(&r.tx.to_bytes(), &keys).await {
             Ok(_) => None,
             Err(WalletError::Node { message, .. }) => Some(message),
@@ -211,7 +211,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             // The payer's notes; they say when it has happened.
             let inputs = r.tx.inputs.iter().map(|i| Id(i.note.0)).chain(r.run.notes.iter().map(|n| Id(n.0))).collect();
             st.payments.push(Payment { id, draft: format!("joint-{id}"), action, inputs, input_total: 0, change: 0, fee: v.fee, raw,
-                created_ms: now, base_height: st.synced_height, valid_until_ms: r.tx.valid_until_ms, private: false, joint: Some(joint), status: Status::Pending,
+                created_ms: now, base_height: st.synced_height, valid_until_ms: r.tx.valid_until_ms, private: false, asked: None, joint: Some(joint), status: Status::Pending,
                 sends: 0, last_send_ms: 0, node_said: None });
         }
         if let Err(e) = self.save().await {

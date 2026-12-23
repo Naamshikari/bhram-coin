@@ -12,9 +12,26 @@ pub const MAX_CODE: usize = 1024 * 1024;
 
 /// A vault as the wallet has proven it, for the screen.
 fn safe(v: savings::VaultView) -> SafeView {
+    let heir = v.pocket.as_ref().filter(|_| v.stage != savings::Stage::Closed).map(|p| HeirView {
+        address: p.heir.clone().unwrap_or_default(),
+        mine: v.is_heir,
+        seen_ms: p.seen_ms,
+        asks_from_ms: p.heir_from_ms,
+        ready_ms: p.heir_ready_ms,
+        can: v.can.iter().filter_map(|m| Some(match m {
+            savings::Move::SetHeir => HeirMove::Name,
+            savings::Move::Alive => HeirMove::Alive,
+            savings::Move::Inherit => HeirMove::Inherit,
+            savings::Move::FinishInherit => HeirMove::FinishInherit,
+            _ => return None,
+        })).collect(),
+    });
     use savings::{Move as M, Stage as S};
     let left = v.leaving.as_ref().map_or(0, |l| l.left_ms);
     SafeView {
+        daily: v.pocket.is_some(),
+        heir,
+        recovery_empty: v.recovery_empty,
         id: v.vault.to_string(),
         amount: Micro(v.amount),
         owner: v.owner,
@@ -31,7 +48,9 @@ fn safe(v: savings::VaultView) -> SafeView {
             S::Closed => SafeStage::Closed,
         },
         alarm: v.alarm,
-        can: v.can.into_iter().map(|m| match m {
+        can: v.can.into_iter().filter_map(|m| Some(match m {
+            // These have buttons of their own, or are done by themselves.
+            M::Feed | M::Spend | M::SetLimit | M::SetHeir | M::Alive | M::Inherit | M::FinishInherit => return None,
             M::PutIn => SafeMove::PutIn,
             M::Ask => SafeMove::Ask,
             M::TakeBack => SafeMove::TakeBack,
@@ -41,7 +60,7 @@ fn safe(v: savings::VaultView) -> SafeView {
             M::Fetch => SafeMove::Fetch,
             M::Agree => SafeMove::Agree,
             M::Finish => SafeMove::Finish,
-        }).collect(),
+        })).collect(),
         wait_ms: match v.stage {
             S::Recovery if left > savings::RECOVERY_WAIT_MS => savings::DISPUTE_WAIT_MS,
             S::Recovery => savings::RECOVERY_WAIT_MS,
@@ -124,9 +143,6 @@ impl<C: Chain> Desk<C> {
             }
         }
         self.programs = now;
-        if !self.vault_rules {
-            self.vault_rules = block_on(self.wallet.vault_rules()).unwrap_or(false);
-        }
         self.codes = self.published();
         self.programs_at = whole.then_some(height);
     }
@@ -134,7 +150,6 @@ impl<C: Chain> Desk<C> {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
         v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(safe).collect();
-        v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }
 
@@ -144,7 +159,6 @@ impl<C: Chain> Desk<C> {
     }
     pub(super) fn safe_action(&self, act: &Act) -> Answer<Action> {
         let act = match act {
-            Act::SafeRules => savings::Act::Rules {},
             Act::SafeIn { vault, amount, .. } if !vault.is_empty() => savings::Act::PutIn { vault: number_of(vault)?, amount: Self::money(amount)? },
             Act::SafeIn { amount, recovery, .. } => savings::Act::Start { amount: Self::money(amount)?, recovery: self.recipient(recovery)?.address },
             Act::SafeOut { vault, amount, to } => {

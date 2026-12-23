@@ -192,6 +192,38 @@ impl JsWallet {
     }
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn confirm(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.confirm(&draft).await)?) }
+    /// Begin the wait of a draft whose notices ask for one. Nothing is signed.
+    #[wasm_bindgen(unchecked_return_type = "WaitView")]
+    pub async fn wait_start(&self, draft: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.wait_start(&draft).await)?) }
+    /// The same for `shared_start`.
+    #[wasm_bindgen(unchecked_return_type = "WaitView")]
+    pub async fn shared_wait(&self, note: String, to: String) -> Result<JsValue, JsValue> {
+        let n = id(&note).map_err(fail)?;
+        out(&run!(self, |w| w.shared_wait(n, &to).await)?)
+    }
+    /// The stop button.
+    pub async fn wait_stop(&self, wait: String) -> Result<(), JsValue> {
+        let i = id(&wait).map_err(fail)?;
+        run!(self, |w| w.wait_stop(i).await)
+    }
+    /// After the wait: the same payment, for `confirm`.
+    #[wasm_bindgen(unchecked_return_type = "Preview")]
+    pub async fn wait_send(&self, wait: String) -> Result<JsValue, JsValue> {
+        let i = id(&wait).map_err(fail)?;
+        out(&run!(self, |w| w.wait_send(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "Pocket")]
+    pub fn pocket(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.pocket())?) }
+    /// Stricter at once, looser after 24 hours.
+    #[wasm_bindgen(unchecked_return_type = "Pocket")]
+    pub async fn set_pocket(&self, #[wasm_bindgen(unchecked_param_type = "PocketRules")] rules: JsValue) -> Result<JsValue, JsValue> {
+        let v: bhram_wallet::policy::Values = read(&rules).map_err(fail)?;
+        out(&run!(self, |w| w.set_pocket(v).await)?)
+    }
+    /// What the clipboard held, first and now, while the page was in front.
+    pub async fn saw_clipboard(&self, first: String, now: String) -> Result<(), JsValue> {
+        run!(self, |w| { w.saw_clipboard(Some(bhram_wallet::policy::Clip { first, now })); Ok(()) })
+    }
     pub fn max_sendable(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_sendable())?.to_string()) }
     /// The most one private payment can carry.
     pub fn max_private(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.max_private())?.to_string()) }
@@ -251,10 +283,25 @@ impl JsWallet {
     /// As of the last `sync`, alarms first. As owner and as recovery wallet.
     #[wasm_bindgen(unchecked_return_type = "VaultView[]")]
     pub fn vaults(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.vaults())?) }
-    /// Whether the vault's code is on this network; if not, `{ act: "rules" }`.
-    pub async fn vault_rules(&self) -> Result<bool, JsValue> { run!(self, |w| w.vault_rules().await) }
     /// Whether a recovery wallet lacks coins for fees. Ask before `start`.
     pub async fn vault_recovery_poor(&self, recovery: String) -> Result<bool, JsValue> { run!(self, |w| w.vault_recovery_poor(&recovery).await) }
+    /// What a new safe should start with: everything but the fees.
+    pub fn first_amount(&self) -> Result<String, JsValue> { Ok(self.now(|w| w.first_amount())?.to_string()) }
+    /// The heir: look at the safe with this bhrv1... address.
+    pub async fn follow_safe(&self, address: String) -> Result<(), JsValue> { run!(self, |w| w.follow_safe(&address).await) }
+    /// 24 new words for recovery, to be written down. Never saved.
+    pub async fn second_words(&self) -> Result<String, JsValue> { run!(self, |w| w.second_words().map(|s| s.to_string())) }
+    /// `answers`: [[number from 1, word], ...], three or more. Gives the
+    /// recovery address and forgets the words.
+    pub async fn second_words_written(&self, #[wasm_bindgen(unchecked_param_type = "[number, string][]")] answers: JsValue) -> Result<String, JsValue> {
+        let a: Vec<(usize, String)> = read(&answers).map_err(fail)?;
+        let a: Vec<(usize, &str)> = a.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        run!(self, |w| w.second_words_written(&a))
+    }
+    /// After a refresh, once the owner has opened the wallet: coins into the
+    /// safe, what was asked for out of it, a sign of life.
+    #[wasm_bindgen(unchecked_return_type = "Payment[]")]
+    pub async fn chores(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.chores().await)?) }
     /// Then `confirm`, as for any payment.
     #[wasm_bindgen(unchecked_return_type = "Preview")]
     pub async fn prepare_vault(&self, #[wasm_bindgen(unchecked_param_type = "VaultAct")] act: JsValue) -> Result<JsValue, JsValue> {
@@ -378,6 +425,8 @@ impl JsWallet {
     // ---- texts ----
     pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }
     pub fn valid_address(&self, text: &str) -> bool { Bhram::new(GenesisHash([0; 32])).valid_address(text) }
+    /// Compare it on both screens before a large private payment.
+    pub fn check_number(&self, private_address: &str) -> Result<String, JsValue> { bhram_wallet::pool::check_number(private_address).map_err(fail) }
     pub fn valid_private_address(&self, text: &str) -> bool { bhram_wallet::pool::valid_address(text) }
     pub fn write_request(&self, #[wasm_bindgen(unchecked_param_type = "Request")] r: JsValue) -> Result<String, JsValue> {
         let r: JsRequest = read(&r).map_err(fail)?;

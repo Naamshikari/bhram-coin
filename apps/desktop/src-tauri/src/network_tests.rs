@@ -192,9 +192,6 @@ fn every_part_works() {
     };
     let step = |vault: &str, step: SafeStep| Act::SafeMove { vault: vault.into(), step, to: String::new() };
     let fill = |amount: &str, to: &str| Act::SafeIn { vault: String::new(), amount: amount.into(), recovery: to.into() };
-    assert!(!a.view().safe_rules);
-    act(&mut a, "the vault's rules", Act::SafeRules);
-    until(&mut [&mut a], "the vault's rules on the network", |v| v[0].safe_rules);
     assert!(a.prepare(&fill("4", &me)).unwrap_err().contains("another wallet"));
     act(&mut a, "filling the vault", fill("4", &cold));
     let v = until(&mut [&mut a], "the vault", |v| !v[0].safes.is_empty());

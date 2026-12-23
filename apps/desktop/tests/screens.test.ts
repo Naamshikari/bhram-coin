@@ -1,9 +1,10 @@
 // The real window in a real browser, with the stand-in app behind it.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
 import { preview } from "../scripts/browser.ts";
-import { ARMED_SAYS, HEIR, STRANGER } from "./fixtures.ts";
+import { ARMED_SAYS, HEIR, SAFE, STRANGER } from "./fixtures.ts";
 
 let s: Awaited<ReturnType<typeof preview>>;
 before(async () => { s = await preview(20_000 + process.pid % 20_000); });
@@ -271,6 +272,16 @@ test("on an island nothing is paid without a look at the amount, and strange kee
   await p.getByText("One person can hold all seven seats").waitFor();
 }));
 
+test("both sides can compare the check number of a private address", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Shielded");
+  await p.getByText("Check number: 5c1e 0d7a b93f 4286 8e14 70cb fd26 a953").waitFor();
+  await press(p, "Send privately");
+  const to = p.getByLabel("To");
+  await to.fill("bhrp2" + "00112233445566778899aabbccddeeff".repeat(3));
+  await p.getByText("Check number: 0011 2233 4455 6677 8899 aabb ccdd eeff").waitFor();
+  await to.fill("bhr1");
+  assert.equal(await p.getByText("Check number: 0011").count(), 0);
+}));
 test("a stopped private pool says so and offers no private payment", () => open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
   await go(p, "Shielded");
   await p.getByText("The private pool is stopped.").waitFor();
@@ -435,6 +446,7 @@ test("a validator is told early that the smallest bond rises, and can add to its
 
 // Parts that the app cannot feed yet, with the made-up values of fixtures.ts.
 const NEW = "wallet=open&pays=1&all=1&new=1";
+const ALL = "wallet=open&pays=1&all=1";
 const pay = async (p: Page, to: string, n: string): Promise<void> => {
   await go(p, "Send");
   await p.getByLabel("To", { exact: true }).fill(to);
@@ -444,10 +456,6 @@ const pay = async (p: Page, to: string, n: string): Promise<void> => {
 };
 
 test("parts that are not joined to the app are not there at all", () => open("wallet=open&pays=1&all=1", async (p) => {
-  await go(p, "Limits");
-  assert.equal(await p.getByText("Left in your pocket").isVisible(), false);
-  await go(p, "Vault");
-  assert.equal(await p.getByText("Your heir").count(), 0);
   await go(p, "Nodes");
   for (const t of ["New rules", "Parts of the network"]) assert.equal(await p.getByRole("heading", { name: t }).isVisible(), false, t);
   await go(p, "Staking");
@@ -501,9 +509,24 @@ test("the pocket says what is left, what a thief could take, and when a looser s
     assert.equal(await d.getByLabel("Can leave in 24 hours").inputValue(), "50");
     assert.equal(await d.getByLabel("It then waits").inputValue(), "1800000");
     await d.getByLabel("It then waits").selectOption({ label: "24 hours" });
-    await d.getByRole("button", { name: "Review" }).click();
-    await p.getByRole("dialog").getByRole("button", { name: "Change", exact: true }).click();
+    await d.getByRole("button", { name: "Change", exact: true }).click();
+    // The safe holds the limit, so its change is signed.
+    await d.getByText("Can leave in 24 hours at once").waitFor();
+    await d.getByRole("button", { name: "Change", exact: true }).click();
     await p.getByText("Waiting for approval").first().waitFor();
+  });
+  await open(`${ALL}&pocket=raise`, async (p) => {
+    await go(p, "Limits");
+    await press(p, "Keep it as it is");
+    await p.getByRole("dialog").getByRole("button", { name: "Keep it" }).click();
+    await p.getByText("your pocket is 900 BHRAM").waitFor({ state: "hidden" });
+  });
+  await open(`${ALL}&safe=none`, async (p) => {
+    await go(p, "Limits");
+    await press(p, "Change");
+    await p.getByRole("dialog").getByLabel("Can leave in 24 hours").fill("20");
+    await p.getByRole("dialog").getByRole("button", { name: "Change", exact: true }).click();
+    await p.getByText("of 20 in any 24 hours.").waitFor();
   });
   await open(`${NEW}&pocket=spare`, async (p) => {
     await go(p, "Limits");
@@ -665,17 +688,192 @@ test("a shop checks without a network, not too late, and a restored wallet signs
     await d.getByLabel("The customer's message").fill("hello");
     await d.getByRole("button", { name: "Check it" }).click();
     await d.getByText("This is not a payment for this shop.").waitFor();
-    await d.getByLabel("The customer's message").fill("bhram-armed:AAAA");
+    await d.getByLabel("The customer's message").fill("BHRAM-ARMED:AAAA");
     await d.getByRole("button", { name: "Check it" }).click();
-    await d.getByText("Good. The money is yours.").waitFor();
+    await d.getByText("The customer showed").waitFor();
     await d.getByRole("button", { name: "Done" }).click();
     await p.getByText("5 BHRAM are yours. BHRAM collects them when it is connected").waitFor();
   });
   await open(`${NEW}&armed=late`, async (p) => { await go(p, "Send"); await p.getByText("Take no payment on it.").waitFor(); await sees(p, ["Let it go"], ["Take a payment"]); });
   await open(`${NEW}&armed=forgotten`, async (p) => { await go(p, "Send"); await p.getByText("so it signs nothing here").waitFor(); await sees(p, [], ["Pay at the till", "Take it back"]); });
   await open(`${NEW}&armed=over`, async (p) => { await go(p, "Send"); await press(p, "Take it back"); await p.getByRole("dialog").getByRole("button", { name: "Take it back" }).click(); });
-  await open("wallet=open&pays=1&all=1", async (p) => { await go(p, "Send"); assert.equal(await p.getByText("Ready for a shop").isVisible(), false); });
 });
+
+test("the first safe: a day's money, a second set of words that is checked, an heir if wanted", async () => {
+  await open(`${ALL}&safe=none`, async (p) => {
+    await p.getByText("Your safe is not started.").waitFor();
+    await press(p, "Start your safe");
+    const d = p.getByRole("dialog");
+    assert.equal(await d.getByLabel("Your pocket").inputValue(), "50");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByRole("button", { name: "Make the words" }).click();
+    const words = await d.locator(".words li").allTextContents();
+    assert.equal(words.length, 24);
+    await d.getByText("They are not the words of this wallet.").waitFor();
+    await d.getByRole("button", { name: "I have written them down" }).click();
+    assert.equal(await d.locator(".words").count(), 0);
+    for (const n of [4, 12, 20]) await d.getByLabel(`Word ${n}`).fill("wrong");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByText("does not match").waitFor();
+    for (const n of [4, 12, 20]) await d.getByLabel(`Word ${n}`).fill(words[n - 1] ?? "");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByLabel(OTHER).waitFor();
+    await d.getByRole("button", { name: "Review" }).click();
+    await d.getByRole("button", { name: "Start the safe" }).click();
+    await p.getByRole("heading", { name: "Vault", exact: true }).waitFor();
+    await p.getByRole("heading", { name: "Its own address" }).waitFor();
+    await p.getByText("Nobody is named.").waitFor();
+    await go(p, "Receive");
+    await p.getByText("Your safe's address").waitFor();
+    await go(p, "Core");
+    await p.getByText("left in your pocket today").waitFor();
+    await p.getByText("Somebody with this computer and its key can take at most").waitFor();
+  });
+  await open(`${ALL}&safe=none&pocket=poor`, async (p) => {
+    assert.equal(await p.getByRole("button", { name: "Start your safe" }).isVisible(), false);
+    await go(p, "Vault");
+    await p.getByText("A safe starts as soon as some coins are here.").waitFor();
+  });
+});
+
+test("a recovery wallet without coins is mended, and an heir finds his safe by its address", async () => {
+  await open(`${ALL}&empty=1`, async (p) => {
+    await go(p, "Vault");
+    await p.getByText("it could neither say no nor fetch anything").waitFor();
+    await press(p, "Send it some");
+    await p.getByRole("dialog").getByRole("button", { name: "Send", exact: true }).click();
+    await p.getByText("it could neither say no nor fetch anything").waitFor({ state: "hidden" });
+  });
+  await open(`${ALL}&safe=none`, async (p) => {
+    await go(p, "Vault");
+    await press(p, "I am somebody's heir");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("Address of the safe").fill(OTHER);
+    await d.getByRole("button", { name: "Watch it" }).click();
+    await d.getByText("One starts with bhrv1").waitFor();
+    await d.getByLabel("Address of the safe").fill(SAFE);
+    await d.getByRole("button", { name: "Watch it" }).click();
+    await p.getByText("You are the heir. The owner is").waitFor();
+  });
+});
+
+test("a payment may go to somebody's safe", () => open(ALL, async (p) => {
+  await pay(p, SAFE, "5");
+  await p.getByRole("button", { name: "Send 5 BHRAM" }).waitFor();
+}));
+
+test("older payments follow until there are none", () => open(ALL, async (p) => {
+  await go(p, "Ledger");
+  const rows = p.locator(".pay"), first = await rows.count(), more = p.getByRole("button", { name: "Show older" });
+  await more.click();
+  await p.waitForFunction((n) => document.querySelectorAll(".pay").length > n, first);
+  const second = await rows.count();
+  await more.click();
+  await p.waitForFunction((n) => document.querySelectorAll(".pay").length > n, second);
+  await more.waitFor({ state: "hidden" });
+}));
+
+test("staking and taking it back go through to the end", () => open(ALL, async (p) => {
+  await go(p, "Staking");
+  await press(p, "Stake");
+  const d = p.getByRole("dialog");
+  await d.getByLabel("Amount").fill("250");
+  await d.getByRole("button", { name: "Review" }).click();
+  await d.getByRole("button", { name: "Stake", exact: true }).click();
+  await d.waitFor({ state: "detached" });
+  await p.getByText("1,250", { exact: true }).waitFor();
+  const before = await p.getByRole("button", { name: "Unstake" }).count();
+  await p.getByRole("button", { name: "Unstake" }).last().click();
+  await d.getByRole("heading", { name: "Unstake" }).waitFor();
+  await d.getByRole("button", { name: "Unstake", exact: true }).click();
+  await d.waitFor({ state: "detached" });
+  await p.waitForFunction((n) => [...document.querySelectorAll("main button")].filter((b) => b.textContent === "Unstake").length === n - 1, before);
+  await p.getByText("1,000", { exact: true }).waitFor();
+}));
+
+test("a stopped limit and a stopped takeover are gone afterwards", async () => {
+  await open(ALL, async (p) => {
+    await go(p, "Limits");
+    const n = await p.getByRole("button", { name: "Stop", exact: true }).count();
+    await p.getByRole("button", { name: "Stop", exact: true }).first().click();
+    const d = p.getByRole("dialog");
+    await d.getByRole("heading", { name: "Stop a spending limit" }).waitFor();
+    await d.getByRole("button", { name: "Stop", exact: true }).click();
+    await p.waitForFunction((k) => [...document.querySelectorAll("main button")].filter((b) => b.textContent === "Stop").length === k - 1, n);
+  });
+  await open(`${ALL}&taken=waiting`, async (p) => {
+    await press(p, "Open recovery");
+    await press(p, "Stop it");
+    await p.getByRole("dialog").getByRole("heading", { name: "Stop the recovery of this wallet" }).waitFor();
+    await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
+    await p.getByText("Someone is taking this wallet over.").waitFor({ state: "hidden" });
+  });
+});
+
+// Everything that can be pressed, on every page and in every window it opens.
+const PAGES: [string, string[]][] = [...["Core", "Send", "Receive", "Ledger", "Shielded", "Offline", "Zones", "Limits", "Vault", "Contracts", "Staking", "Nodes", "Settings"].map((n): [string, string[]] => [n, []]),
+  ["Offline", ["Island"]], ["Staking", ["Learn more"]], ["Settings", ["Open"]]];
+/** Names used between the window and the app that are no words of a person. */
+const INSIDE = ((): RegExp => {
+  const api = readFileSync(new URL("../ui/src/api.ts", import.meta.url), "utf8");
+  const plain = new Set(["send", "stake", "unstake", "withdraw", "bond", "unbond", "lock", "claim", "cancel", "hide", "reveal", "deposit", "register", "note", "settle", "budget", "collect", "program", "island", "zone", "heir", "arm", "open", "join", "leave", "report", "publish", "start", "call", "announce", "activate"]);
+  const names = new Set([...api.matchAll(/\bdo: "(\w+)"/g)].map((m) => m[1] as string).filter((n) => !plain.has(n)));
+  assert.ok(names.has("stopbudget") && names.has("stoprecovery"));
+  return new RegExp(`\\b(${[...names].join("|")}|undefined|null|NaN|\\w+_\\w+)\\b|\\[object`);
+})();
+/** What is on the screen, without pictures that move by themselves. */
+const look = (p: Page): Promise<string> => p.evaluate(() => {
+  const c = document.body.cloneNode(true) as HTMLElement;
+  c.querySelectorAll("svg,script").forEach((x) => x.remove());
+  return c.innerHTML + [...document.querySelectorAll("input")].map((x) => `${x.checked}${x.value}`).join() + (document.activeElement?.id ?? "") + (document.querySelector("main")?.scrollTop ?? 0);
+});
+const words = async (p: Page, at: string): Promise<void> => {
+  const said = await p.evaluate(() => document.body.innerText);
+  assert.doesNotMatch(said, INSIDE, at);
+  const names = await p.evaluate(() => [...document.querySelectorAll("h1,h2,h3,main button,dialog button,label")].filter((x) => (x as HTMLElement).offsetParent !== null).map((x) => (x.textContent ?? "").trim()).filter(Boolean));
+  for (const n of names) assert.doesNotMatch(n, /^[a-z]{2,}$/, `${at}: "${n}" is not worded`);
+};
+/** Presses number `i` of the buttons under `box`. false: there is none. */
+async function presses(p: Page, box: string, i: number, at: string): Promise<boolean> {
+  const all = p.locator(`${box} button:visible:not([aria-current]):not([aria-label="Close"])`);
+  if (i >= await all.count()) return false;
+  const b = all.nth(i), name = `${at} > ${(await b.innerText()).split("\n")[0]}`;
+  const before = await look(p);
+  await b.click();
+  const end = Date.now() + 2500;
+  while (await look(p) === before) { assert.ok(Date.now() < end, `${name}: nothing happened`); await p.waitForTimeout(40); }
+  await p.waitForTimeout(80);
+  await words(p, name);
+  return true;
+}
+for (const [page, way] of PAGES)
+  test(`every button of ${[page, ...way].join(", ")} does something and says it in words`, async () => {
+    const there = async (p: Page): Promise<void> => { await p.context().grantPermissions(["clipboard-read", "clipboard-write"]); await go(p, page); for (const w of way) await p.locator("main").getByRole("button", { name: w, exact: true }).first().click(); await p.waitForTimeout(60); };
+    const query = `${ALL}&steps=0&here=1&validator=active`, at = [page, ...way].join(", ");
+    let more = true, opened: number[] = [];
+    for (let i = 0; more; i++) await open(query, async (p) => {
+      await there(p);
+      if (i === 0) {
+        await words(p, at);
+        // Every list opens inside the window and closes again.
+        for (const s of await p.locator("main select:visible").all()) {
+          await s.click();
+          assert.ok(await s.evaluate((x) => x.matches(":open")), `${at}: a list does not open`);
+          await p.keyboard.press("Escape");
+        }
+      }
+      more = await presses(p, "main", i, at);
+      if (more && await p.locator("dialog[open]").count()) opened.push(i);
+    });
+    for (const i of opened) {
+      let inner = true;
+      for (let k = 0; inner; k++) await open(query, async (p) => {
+        await there(p);
+        await presses(p, "main", i, at);
+        inner = await presses(p, "dialog[open]", k, `${at}, window ${i}`);
+      });
+    }
+  });
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");

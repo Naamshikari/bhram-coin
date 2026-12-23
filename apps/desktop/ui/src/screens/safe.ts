@@ -4,10 +4,11 @@
 import { type Act, type SafeLeaving, type SafeMove, type SafeStep, type SafeView, type View, call } from "../api.ts";
 import { h, put, show, text } from "../dom.ts";
 import { amount, fullDate, short, span, split } from "../format.ts";
-import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnter, problem, say, terms, unconnected } from "../ui.ts";
+import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnter, problem, say, terms, unconnected, copy } from "../ui.ts";
 import { door } from "../door.ts";
 import { handOver, takeOver } from "./joint.ts";
 import { addressBlock, ask, review } from "./payments.ts";
+import { startSafe } from "./firstsafe.ts";
 import { heirPart } from "./pocket.ts";
 
 const left = (l: SafeLeaving): string => span(Math.max(60_000, l.readyMs - Date.now()));
@@ -51,12 +52,19 @@ export function safe(ctx: Ctx): Screen {
       onEnter(f, () => go);
       return [f];
     });
-  const fresh = button("Fill a new vault", "primary", () => form("Fill a new vault", [
+  const fresh = button("Two keys, no pocket", "quiet", () => form("A plain vault with two keys", [
     h("p", null, "The coins stay yours. From now on they leave only after a day, and you can say no until then."),
     h("p", { class: "note" }, "Keep the recovery words away from this device. Nobody can take everything at once with one key, but each key can block the vault."),
     h("p", { class: "note" }, "Put a little BHRAM into the recovery wallet too. Without it that wallet cannot pay the small fee for saying no.")], ["Recovery address", "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later."], "Put in", (a, w) => ({ do: "safein", vault: "", amount: a, recovery: w })));
-  const rules = h("div", null, h("p", { class: "note" }, "The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."),
-    h("div", { class: "actions" }, ask("Publish the vault", () => ({ do: "saferules" }), "Publish", bad)));
+  const begin = button("Start your safe", "primary", () => startSafe(() => ctx.go("safe"))), early = h("p", { class: "note" }, "A safe starts as soon as some coins are here.");
+  const follow = button("I am somebody's heir", "quiet", () => dialog("The safe you are the heir of", (close) => {
+    const oops = problem(), at = field("Address of the safe", { placeholder: "bhrv1…", class: "address-in" }, "The owner has it. It starts with bhrv1.");
+    const go = button("Watch it", "primary", async () => { await call("safe_follow", { address: at.input.value }); close(); say("BHRAM watches this safe now"); }, oops);
+    onEnter(at.el, () => go);
+    return [h("p", null, "The network does not tell you by itself that somebody named you."), at.el, oops.el, h("div", { class: "actions" }, go)];
+  }));
+  const doorText = h("div"), poorOther = h("div", { class: "notice" }, h("p", { class: "problem free" }, "The recovery wallet has no coins for fees. In need it could neither say no nor fetch anything."),
+    button("Send it some", "plain", async () => { const s = chosen(); if (s) review(await call("prepare", { act: { do: "safefeed", vault: s.id } }), "Send"); }, bad));
   const sign = button("Sign with this key", "quiet", () => takeOver());
 
   const step = (s: SafeView, m: SafeStep, label: string): HTMLButtonElement =>
@@ -90,7 +98,7 @@ export function safe(ctx: Ctx): Screen {
     return [
       can("takeback") ? step(s, "takeback", l?.askedHere ? "Keep them in" : "No, keep them in") : null,
       can("refusefetch") ? step(s, "refusefetch", "No, this was not me") : null,
-      can("refuse") ? step(s, "refuse", "No, this was not the owner") : null,
+      can("refuse") ? step(s, "refuse", s.stage === "quiet" ? "The owner's key is stolen: close it" : "No, this was not the owner") : null,
       can("finish") ? step(s, "finish", l?.toMe ? "Take them now" : "Let them go") : null,
       can("putin") ? button("Put coins in", s.stage === "quiet" ? "primary" : "plain", () => form("Put coins in", [h("p", null, "They join the coins in the vault.")], null, "Put in", (a) => ({ do: "safein", vault: s.id, amount: a, recovery: "" }))) : null,
       can("ask") ? button("Take coins out", "plain", () => form("Take coins out", [h("p", null, "They arrive after 24 hours. You can say no at any time before.")], ["To", "Leave empty for your own balance."], "Start the day", (a, w) => ({ do: "safeout", vault: s.id, amount: a, to: w }))) : null,
@@ -106,7 +114,7 @@ export function safe(ctx: Ctx): Screen {
     el: h("section", { class: "wide", "aria-label": "Vault" },
       head("Vault", "For savings. They leave only after 24 hours, and until then you can say no, even if a thief has this computer.", "safe"),
       ...(ctx.view().ready.safe ? [h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "In the vault"), pick, h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), back, poor,
-        body, rules, bad.el, h("div", { class: "actions" }, fresh, sign)), wheel.el), heir.el] : [unconnected()]),
+        body, poorOther, early, bad.el, h("div", { class: "actions" }, begin, sign, follow, fresh)), wheel.el), doorText, heir.el] : [unconnected()]),
       h("h2", null, "How it protects you"), terms(
         ["Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once."],
         ["The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving."],
@@ -127,8 +135,14 @@ export function safe(ctx: Ctx): Screen {
       text(back, !s ? "" : `${s.isOwner ? `Recovery wallet ${short(s.recovery)}` : s.isRecovery ? `You hold the recovery key. The owner is ${short(s.owner)}` : `You are the heir. The owner is ${short(s.owner)}`}${s.inherited ? `. Through the wallet ${short(s.inherited)} that you recovered` : ""}`);
       const broke = s !== null && s.stage !== "closed" && v.balance?.spendable === "0";
       text(poor, broke ? "This wallet has no BHRAM to spend, so it could not pay the small fee for saying no. Send it a little." : ""); show(poor, broke);
-      show(rules, !v.safeRules);
-      show(fresh, v.safeRules && !v.safes.some((x) => x.isOwner && x.stage !== "closed"));
+      const none = !v.safes.some((x) => x.isOwner && x.stage !== "closed"), soon = v.pocket === null || v.pocket.first === "0";
+      show(fresh, none); show(begin, none && v.ready.pocket && !soon); show(early, none && v.ready.pocket && soon);
+      show(poorOther, s?.isOwner === true && s.recoveryEmpty && s.stage !== "closed");
+      const door = s?.isOwner && s.id === v.pocket?.vault ? v.pocket.address : null;
+      if (doorText.dataset["is"] !== (door ?? "")) {
+        doorText.dataset["is"] = door ?? "";
+        put(doorText, door ? h("div", null, h("h2", null, "Its own address"), h("p", { class: "quiet" }, "Give this one to people who pay you: their coins go straight into the safe."), addressBlock(door), h("div", { class: "actions" }, button("Copy", "plain", () => copy(door, "Address copied")))) : null);
+      }
       const key = JSON.stringify([s, Math.floor(Date.now() / 60_000)]);
       if (key === last) return;
       last = key;

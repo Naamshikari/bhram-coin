@@ -56,7 +56,7 @@ pub enum Action {
     Combine {},
     /// Move money into the private pool, to your own private address.
     PrivateIn { #[serde(with = "crate::amount::micro")] amount: u64 },
-    /// Pay a private address (bhrp1...) out of private money.
+    /// Pay a private address (bhrp2...) out of private money.
     PrivateSend { to: String, #[serde(with = "crate::amount::micro")] amount: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     /// Take private money out, to yourself or straight to `to`.
@@ -118,6 +118,10 @@ pub enum Action {
     ProgramCall { contract: Id, call: String, values: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
         #[serde(default)] slip_bps: u16, #[serde(default, skip_serializing_if = "Vec::is_empty")] with: Vec<String> },
+    /// Coins out of this wallet's own safe straight into somebody else's.
+    /// `finish`: the own request there whose wait is over; else the pocket
+    /// pays it.
+    SafeToSafe { from: Id, to: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default)] finish: bool },
     /// Change the code of a contract that allows it.
     ProgramUpgrade { contract: Id, change: CodeChange },
     /// Pay an asset that a contract created. `units`: its smallest units.
@@ -306,6 +310,8 @@ pub struct Plan<'a> {
     pub heir_of: &'a [String],
     /// Latest time of a block that may contain it.
     pub valid_until_ms: u64,
+    /// Time of the newest block when it was made.
+    pub base_ms: u64,
     /// Newest block when it was prepared.
     pub base: u64,
     /// A module call, and this device's key if it has to sign too.
@@ -450,6 +456,9 @@ pub struct Payment {
     /// may contain it.
     pub base_height: u64,
     pub valid_until_ms: u64,
+    /// What the person asked for, if the payment had to take another form.
+    /// Stays on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub asked: Option<crate::wallet::Asked>,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
     /// Set if another wallet signs it too.
@@ -529,6 +538,9 @@ pub struct State {
     #[serde(default)] pub no_vaults: BTreeSet<Id>,
     /// Money locked for a shop, at either side.
     #[serde(default)] pub locks: crate::armed::Locks,
+    /// Vaults to look at although their terms do not name this wallet: it
+    /// is their heir.
+    #[serde(default)] pub followed: BTreeSet<Id>,
 }
 
 impl State {
@@ -559,6 +571,7 @@ impl State {
         self.backed_up |= other.backed_up;
         let height = self.synced_height;
         self.watched.extend(other.watched);
+        self.followed.extend(other.followed);
         for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
         // Only the wait of this very device counts; the longer one.
         if let (Some(a), Some(b)) = (&mut self.restored, other.restored) { if b.until_ms > a.until_ms || b.over { *a = b; } }

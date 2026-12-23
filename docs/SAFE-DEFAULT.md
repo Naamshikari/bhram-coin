@@ -25,7 +25,7 @@ Owner's yes of 22 Dec 2026 to invention C in `docs/research/FRONTIER.md` (failur
 
 An app rule does not stop somebody who has the key: he uses another app. A rule of the network does.
 
-| Rule | Network (contract) | App | Holds against a stolen key |
+| Rule | Network (contract `pocket`) | App | Holds against a stolen key |
 |---|---|---|---|
 | Limit for money in the vault | `spend`: sum of the last 24 h, at most 16 payments | the same limit | yes |
 | 24 h for the rest | `ask`, `finish` | shows it on every device | yes, if somebody says no in time |
@@ -37,8 +37,10 @@ An app rule does not stop somebody who has the key: he uses another app. A rule 
 | Heir | `inherit`, `finish_inherit` | life sign, warning | yes |
 
 Consequences, said plainly:
-- Incoming money lands as ordinary money, outside the vault. The app moves what is above the pocket into it at every refresh (`to_vault`). A thief with the key who is faster gets that payment.
-- With the key, somebody can take at once what is in the pocket now **plus** what is left of today's limit in the vault: up to two limits, not one. The app shows this number (`within_reach`), not the limit. With the unlocked phone alone and this app, it is one limit in 24 hours.
+- **The safe has an address of its own** (`bhrv1...`, the contract's number). Money sent there never lies outside. Ordinary addresses keep working; what lands on them goes into the safe at the next refresh, all but 2 BHRAM for fees, and a thief with the key who is faster gets that payment. A payer whose own coins are in a safe pays straight from safe to safe, see section 3.
+- With the key, somebody can take at once what is left of today's limit, plus the ordinary coins (about 2 BHRAM). The app shows this number (`within_reach`).
+- Payments go out of the safe by themselves: within the limit at once (`spend`), above it as a request that leaves after 24 hours (`ask`). The preview says so (`asked`: receiver, amount and note as they were typed). The note stays on this device with the payment, on every way through a safe.
+- Coins the owner takes out for himself (staking, private money, offline money) stay outside for 24 hours before the wallet puts them back.
 - The app's clock is the time of the newest certified block. A thief can set a phone's clock forward, not that.
 - During the 30 minutes nothing is signed. Stopping deletes the plan; there is nothing that could still happen.
 - Everybody can read a contract: how much is in the vault, the limit, the recovery address and the heir's address. That is the price of a rule everybody can check. Use an address for the heir that is used for nothing else. Private money cannot be in the vault today.
@@ -63,7 +65,10 @@ Terms: `owner`, `recovery`. The owner's key is the one in daily use; the recover
 
 It is `savings.bhs` (reviewed move by move on branch `lang`) with a pocket and an heir. With it in the app, `savings` and `safe` have no use there any more; whether they stay as examples is the coordinator's decision. An unfinished request does not close the pocket, but the pocket cannot take money that is already promised to it.
 
-Cost: about 0.0019 BHRAM a call at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code, published once for everybody.
+Cost: about 0.0019 BHRAM a call at the smallest fee, and a storage deposit when it starts, which comes back when it ends. 7,763 bytes of code. Every network has it from its first block, and that of the plain vault too: the compiled packages lie in `crates/bhram-programs/packages`, their hashes are part of the genesis, and a test compares them with the source. Nobody publishes them.
+
+**From safe to safe.** One transaction with two calls (`Action::SafeToSafe`): `spend` of the own safe to its owner, then `deposit` into the other with the coins that came out. If one fails, neither happens, and the limit of the own safe counts as for any payment. Above the limit it is `ask` to the owner himself, and after 24 hours `finish` and `deposit` in one transaction, made by the device that asked. The wallet makes that second step only for the receiver and the amount that were asked for.
+Left open there: `finish` may be called by anyone. If somebody else does it first, or the wallet is not opened again, the payment to the other safe is not made: the coins lie at the owner's ordinary address or in his safe. Nothing is lost, but the receiver has nothing yet; the contract cannot hold a contract as receiver of a request. If the other safe closes during the wait, the request stays until the owner takes it back.
 
 **The recovery key of somebody new.** The vault needs a second key, and a newcomer has none. The app offers, in this order: *paper* (the app makes a second set of 24 words, shows it once, keeps only the address), *my other device*, *a person I trust*. It must not be derived from the first 24 words, because those are stored on the device and a thief who breaks it would hold both keys. The recovery wallet needs a little BHRAM for fees, or it can say nothing in the hour it is needed: the app sends 1 BHRAM there when the vault starts. Until this step is done there is no vault, only the app's rules, and the start screen says so in one line.
 
@@ -105,6 +110,10 @@ Left open: a patient scam of weeks. After the first day the address is known, an
 
 *Ways around the 30 minutes, looked for on purpose* (outside review, 22 Dec). Adding the address to the address book changes nothing: `Facts` does not contain the book, and only a final payment that is a day old makes somebody known. Paying through a lock, a group, a contract, the private pool or out of the vault meets the same check. `home`, the owner's own addresses, is worked out from keys and never typed in; an app that let people add to it would open the door. One way is left: offline money handed over in person does not wait, because it cannot; it is never more than the pocket. A stop never waits.
 
+*The false vault.* A swindler has the victim make a vault with his address for recovery and then press "Stop it", which never waits. So a first sum above 10 BHRAM into a new vault waits 30 minutes too (`new_vault`), unless the recovery address was paid before or the vault is a day old. Not caught: somebody talked into filling it over days.
+
+*Groups.* Who starts a payment out of a shared note is held by the rules, who approves it is not: several owners are the protection there. Such payments do not count against the pocket.
+
 **A thief with the unlocked phone.** In the app he has one limit in 24 hours, and only 10 BHRAM of it to his own address without the 30 minutes. Showing the words needs the password. The clock of the phone does not help him.
 Left open: the owner must notice within 24 hours. A phone that is broken open is a stolen key: two limits at worst, then one a day until `rescue` or `refuse`.
 
@@ -124,29 +133,27 @@ Notice { code, level: info | confirm | wait | block, text, until_ms }
 ```
 `Facts`: `now_ms` = `State.chain_ms`; `home` = own addresses (public and private, wallets taken over), the numbers of the vaults it **owns** and of their code; `vaults` = every vault it has a key of, so that a no is never delayed (those with only the recovery key are not in `home`: anybody can name you there and ask for a deposit); `paid` = `policy::paid(&state, &vaults)`; `offline` = free deposit + what backs own notes + notes held; `clip` from the screen; `waiting_since_ms` = the chain's time when this very action was put aside.
 
+**Built** (`wallet_policy.rs`; Rust, browser and command line have the same names): `Preview.notices`; `confirm` asks the rules again and throws `WAITS` or `AGAINST_RULES`; `wait_start(draft)`, `wait_stop(id)`, `wait_send(id)` (gives a preview for `confirm`), `waits()`, `pocket()`, `set_pocket(values)`, `shared_wait(note, to)` before `shared_start`, `saw_clipboard(first, now)`. Command line: `pocket`, `waits`, `wait-stop`, `wait-send`; `send` begins the wait by itself. A wait is good for one payment and ends seven days after its time. The first setting of a wallet that never had coins counts at once. A payment that waited does not use up the limit it waited for.
+
 `confirm` refuses a draft with `wait` or `block`. For `wait` the wallet keeps `{ action, since_ms }` unsigned in `State` and prepares it again after `until_ms`; the check then finds it has waited. Fees and coins are worked out new. Merging two copies of the state must not bring a stopped one back.
 
 `State` gets `rules: Rules` (serde default: the values above). `Rules::change(values, chain_ms)`; the screen shows `at(now)` and `waiting(now)`. **One press on the limit does both**: `Rules::change` and the contract's `set_limit`.
 
-At every refresh: `to_vault(...)` gives what to `deposit`; `Vault::needs_life_sign` at unlock gives `alive`. If the vault does not exist and there is something for it, show the step "Start your vault".
+**The safe** (`wallet_pocket.rs`, `savings.rs`; same names in the browser, `vault ...` in the command line):
+1. `second_words()` shows 24 new words, `second_words_written(answers)` asks for three and gives the recovery address. Never saved.
+2. `prepare_vault(Act::StartPocket { amount: first_amount(), recovery, limit, heir })`, then `confirm`.
+3. After every refresh, once the owner has opened the wallet: `chores()`. It pays out due requests of this device, puts coins into the safe, gives the recovery wallet its fees, and a sign of life after 180 days.
+4. `pocket()` gives `contract` and `address` (show this one to be paid), the limit, what is left, `reach`. The limit is changed with `Act::SetLimit`; `set_pocket` keeps only the rules for strangers then.
+5. `vaults()`: `VaultView.pocket` and `is_heir`. An heir calls `follow_safe(address)` once; the network's list does not lead there, because the heir can change.
 
-The desk (`desk_programs.rs`) reads the contract by its field names: `stage` (`Quiet`, `Owner`, `Recovery`, `Both`, `Dispute`), `sum`, `target`, `ready`, `limit`, `raising`, `higher`, `higher_from`, `outs`, `heir`, `seen`, `heir_asked`, `heir_ready`. Note for that branch: `safe_view` still asks for a field `asked`, which `savings` no longer has since `lang` c165814, so today it would find no vault. For the screen:
-```ts
-interface PocketView {
-  id: string; money: Micro; limit: Micro; leftToday: Micro; reach: Micro;
-  recovery: string; heir: string | null; closed: boolean;           // closed: stage Dispute
-  raise: { limit: Micro; fromMs: number } | null;
-  leaving: { by: "owner" | "recovery" | "both" | "heir"; amount: Micro; to: string; readyMs: number }[];
-}
-type PocketAct =
-  | { do: "pocketstart"; recovery: string; heir: string; limit: string; amount: string }
-  | { do: "pocketlimit"; limit: string } | { do: "pocketheir"; heir: string }
-  | { do: "pocketout"; amount: string; to: string } | { do: "pocketfinish" | "pocketstop" | "pocketback" | "pocketalive" };
-```
-A payment uses ordinary money first, then `spend` for the rest of the limit; above that it is an `ask`. Phones and the web wallet use the same calls through their existing bridges.
+The plain vault with two keys (`Act::Start`) stays for those who want it.
 
-## 7. State of the work, 22 Dec 2026
+## 7. State of the work, 23 Dec 2026
 
-Run and seen: the contract compiles; its 12 own tests pass; random lives with about 75,000 presses of any key at any time, checked against a separate description of the rules, gave no difference (through the language module of the playground, built earlier; seven deliberate faults put into the contract were used to see whether the checks notice). Not run: the Rust version of that walk (`tests/economy.rs`), the tests of `policy.rs`, `prove` on the contract, and the contract on a real ledger.
-Not built: the call in `wallet.rs` (branch `money`), the waiting list, the desk and the screens, the second set of words, the notice to a phone that is asleep. Nobody outside has reviewed this, and nobody has tried the texts on ordinary people: how many keep the defaults, and how often a stop is pressed by mistake, is unknown.
-Questions for the owner: the two starting numbers; and whether a payer's app should be able to pay straight into a vault, which would close the gap for incoming money.
+Run and seen: the 12 tests of the contract; the random walk against a separate description, in Rust and through the playground module; seven deliberate faults in the contract, each noticed; the unit tests of the wallet (55); four tests of the wallet on a toy chain (`confirm` refuses during the wait, a stop in another window holds, two drafts or two windows do not get two pockets, looser only after a day).
+Three tests of the safe on the test ledger: the network refuses more than the limit also for a copy of the wallet without rules, and payments find their way; the heir after a year; the second words bring everything back.
+Also run and seen (debug build, test ledger): the contract's own ledger tests, the built-in contracts on a fresh network, notes through a safe, safe to safe within and above the limit, a wrong or closed receiver.
+Written, compiled, not run yet: the live test `a_safe_on_a_real_network` with four nodes and the command line.
+Written, compiled, not seen running yet: the older payment and network tests with the rules switched on, the command line and the browser in use.
+Not built: the screens of the desktop app, the notice to a phone that is asleep, private money inside a safe. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
+The owner keeps 50 and 10 BHRAM as starting numbers; everybody can change them.

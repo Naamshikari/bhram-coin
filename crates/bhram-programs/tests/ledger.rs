@@ -825,3 +825,54 @@ fn a_pocket_holds_its_limit_against_whoever_has_the_key() {
     assert_eq!(w.c.balance(&cold), had + 6 * M);
     assert!(contract(w.store(), &id).is_none());
 }
+
+#[test]
+fn a_fresh_network_has_the_contracts_of_every_wallet() {
+    for (name, bytes) in [("pocket", POCKET), ("savings", SAVINGS)] {
+        let c = compile(&example(name)).unwrap_or_else(|_| panic!("{name}"));
+        assert!(c.bytes == bytes, "packages/{name}.core is not its source");
+        assert!(bhram_ledger::ModuleVersion::of(&Programs).params.windows(32).any(|w| w == c.hash));
+    }
+    // Nobody publishes anything.
+    let mut w = World::new(DAY);
+    let (me, cold, _) = people();
+    w.c.fund(&me, 2);
+    let p = compile(&example("pocket")).ok().unwrap();
+    let args = vec![k(&me), k(&cold), k(&me), Value::Amount(M), coin(9 * M)];
+    let id = instance_id(&w.run(&[&me], plan(10 * M, vec![create(&p, vec![], &[&me], args)])), 0);
+    assert_eq!(contract(w.store(), &id).unwrap().holds, vec![9 * M]);
+    // And nobody can publish it again.
+    let again = w.publish_tx(&me, POCKET);
+    w.refused_tx(&again, "already published");
+}
+
+/// Two calls in one transaction, as wallets pay from safe to safe: out of
+/// one pocket into the purse, out of the purse into the other. The limit
+/// counts as for any payment.
+#[test]
+fn from_safe_to_safe_in_one_step() {
+    let mut w = World::new(DAY);
+    let (me, cold, shop) = people();
+    for p in [&me, &shop] { w.c.fund(p, 2); }
+    let p = w.publish(&me, &example("pocket"));
+    let safe = |w: &mut World, by: &KeyPair| {
+        let args = vec![k(by), k(&cold), k(by), Value::Amount(3 * M), coin(9 * M)];
+        instance_id(&w.run(&[by], plan(10 * M, vec![create(&p, vec![], &[by], args)])), 0)
+    };
+    let (mine, theirs) = (safe(&mut w, &me), safe(&mut w, &shop));
+    let pay = |out: u64, into: u64| plan(0, vec![
+        call(&p, mine, "spend", &[&me], vec![Value::Amount(out), k(&me)]),
+        call(&p, theirs, "deposit", &[], vec![coin(into)]),
+    ]);
+    let had = w.c.balance(&me);
+    w.run(&[&me], pay(2 * M, 2 * M));
+    let holds = |w: &World, i| contract(w.store(), &i).unwrap().holds[0];
+    assert_eq!((holds(&w, mine), holds(&w, theirs)), (7 * M, 11 * M));
+    assert!(had - w.c.balance(&me) < 10_000, "only the fee");
+    w.refused(&[&me], pay(M + 1, M + 1), "pocket");
+    w.refused(&[&shop], pay(M, M), "NotOwner");
+    // If the second half fails, the first never happened.
+    w.run(&[&shop], plan(0, vec![call(&p, theirs, "rescue", &[&shop], vec![])]));
+    w.refused(&[&me], pay(M, M), "");
+    assert_eq!(holds(&w, mine), 7 * M);
+}

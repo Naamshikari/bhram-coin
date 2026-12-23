@@ -4,7 +4,7 @@
 import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Says, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
-import { ARMED_SAYS, NOTES, SLIP, add, notices } from "../../tests/fixtures.ts";
+import { ARMED_SAYS, NOTES, SAFE, SLIP, add, armed, asHeir, heir, notices, pocket } from "../../tests/fixtures.ts";
 
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
@@ -23,7 +23,7 @@ const KEYS = Array.from({ length: 7 }, (_, i) => `${"0123456"[i]}f`.repeat(32));
 const ISLAND: Island = { id: "15".repeat(32), bond: "500000000", cap: "1500000000", locked: "212000000", feePpm: 1000, open: true, approved: true, seats: KEYS.map((keeper, seat) => ({ seat, keeper, taken: true })) };
 const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false, digits: "481 906" };
 /** A vault in one of its stages, as its owner or as the recovery wallet ("r-" in front). */
-function vault(name: string): SafeView {
+function vault(name: string, daily = false): SafeView {
   const rec = name.startsWith("r-"), at = name.replace("r-", ""), day = 1440 * min;
   const go = (amount: string, to: string, ms: number): SafeLeaving => ({ amount, to, toMe: to === ADDRESS, readyMs: now + ms, over: ms <= 0, askedHere: false });
   const [stage, leaving, own, other]: [SafeView["stage"], SafeLeaving | null, SafeMove[], SafeMove[]] =
@@ -33,7 +33,7 @@ function vault(name: string): SafeView {
     : at === "dispute" ? ["dispute", null, ["agree", "rescue"], ["fetch", "agree"]]
     : ["quiet", null, ["putin", "ask", "agree", "rescue"], ["putin", "fetch", "agree"]];
   return { id: "5a".repeat(32), amount: "18400000000", owner: rec ? SHOP : ADDRESS, recovery: rec ? ADDRESS : OTHER, isOwner: !rec, isRecovery: rec, inherited: null,
-    stage, leaving, alarm: leaving !== null && !(rec && at === "fetch"), can: rec ? other : own, waitMs: at === "fetch" ? 7 * day : day };
+    stage, leaving, alarm: leaving !== null && !(rec && at === "fetch"), can: rec ? other : own, waitMs: at === "fetch" ? 7 * day : day, daily, heir: daily && !rec ? heir(q.get("heir") ?? "", now) : null, recoveryEmpty: q.get("empty") !== null };
 }
 const view: View = {
   wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS,
@@ -69,8 +69,8 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
-  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all, pocket: false, rules: false, pieces: false, slips: false, armed: false },
-  hidden: all ? { balance: "812250000", address: "bhrp1" + "x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u".repeat(42), problem: null, stopped: q.get("stopped") !== null } : null,
+  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all, pocket: all, rules: false, pieces: false, slips: false, armed: all },
+  hidden: all ? { balance: "812250000", address: "bhrp2" + "5c1e0d7ab93f42868e1470cbfd26a95338b6e7f2d10c4a9b57ee03d1c8f64a27".repeat(40), problem: null, stopped: q.get("stopped") !== null } : null,
   offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
     { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
     { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 520 * min, settlesMs: null, contested: false },
@@ -80,8 +80,9 @@ const view: View = {
     notes: [{ id: "6c".repeat(32), island: ISLAND.id, amount: "25000000", bond: "125000000", state: "ready", bondedUntilMs: now + 30 * min, usableUntilMs: now + 700 * min, backMs: now + 3 * 1440 * min },
       { id: "6d".repeat(32), island: ISLAND.id, amount: "10000000", bond: "0", state: "given", bondedUntilMs: 0, usableUntilMs: now + 100 * min, backMs: now + 2 * 1440 * min }],
     sales: [SALE, { ...SALE, id: "8b".repeat(32), amount: "4500000", state: "final", votes: 5, bondUntilMs: null }, { ...SALE, id: "8c".repeat(32), amount: "90000000", state: "unknown", votes: 5, bondUntilMs: null }] } : null,
-  safeRules: q.get("rules") !== "0",
-  safes: all && q.get("rules") !== "0" && q.get("safe") !== "none" ? [...(q.get("vaults") ? [{ ...vault("ask"), id: "5b".repeat(32), inherited: SHOP, amount: "3000000000" }] : []), vault(q.get("safe") ?? "quiet")] : [],
+  safes: all && q.get("safe") !== "none" ? [...(q.get("vaults") ? [{ ...vault("ask"), id: "5b".repeat(32), inherited: SHOP, amount: "3000000000" }] : []), q.get("heir") === "mine" ? asHeir(vault("quiet", true)) : vault(q.get("safe") ?? "quiet", true)] : [],
+  pocket: all ? pocket(q.get("pocket") ?? "", now, q.get("safe") === "none" || q.get("heir") === "mine" || q.get("safe")?.startsWith("r-") ? null : "5a".repeat(32)) : null,
+  armed: all ? armed(q.get("armed") ?? "", now) : [],
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
@@ -148,12 +149,13 @@ const run = (): void => {
     if (x.ms <= lead) go(); else setTimeout(go, x.ms - lead);
   }
 };
-const track = (p: Payment): Payment => {
+const track = (p: Payment, done?: () => void): Payment => {
   view.payments = [p, ...view.payments];
   const end = q.get("end") ?? "final", known = q.get("steps") !== "0" && end !== "refused", upTo = Number(q.get("upto") ?? (end === "pending" ? 1500 : Infinity));
   if (known) play(p.id, upTo);
   if (end !== "pending") setTimeout(() => {
     p.state = end as Payment["state"]; p.timeMs = Date.now();
+    if (end === "final") done?.();
     if (end === "refused") p.reason = "The network refused it because these coins were already spent from another computer.";
     push();
   }, known ? (fresh ? 660 : 2147) : 900);
@@ -162,31 +164,74 @@ const track = (p: Payment): Payment => {
 };
 const drafts = new Map<string, Payment>();
 /** In the shape of the wallet's own words, without their exactness. */
+const TITLE: Record<Act["do"], string> = { send: "Send", stake: "Stake", unstake: "Unstake", withdraw: "Take out", bond: "Post a bond", unbond: "Take the bond back", lock: "Lock until a date", claim: "Take coins out of a lock",
+  cancel: "Take coins back", hide: "Make coins private", sendhidden: "Send privately", reveal: "Make coins public", deposit: "Add to the offline deposit", undeposit: "Take out of the offline deposit", register: "Allow offline notes on this device",
+  note: "Prepare an offline note", settle: "Settle an offline note", safein: "Put coins into the vault", safeout: "Take coins out of the vault", safemove: "Move the vault", safestart: "Start your safe", safefeed: "Send", heir: "Name an heir", heirmove: "Say that you are here",
+  arm: "Lock money for a shop", armedrelease: "Let a customer's money go", armedback: "Take locked money back", budget: "Set a spending limit", stopbudget: "Stop a spending limit", collect: "Bring coins here", stoprecovery: "Stop the recovery of this wallet",
+  program: "Ask a contract", island: "Island", zone: "Move coins between zones" };
 const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
   const sum = (x: bigint): string => `${Number(x) / 1e6} BHRAM`;
   return { title, warnings: ["This cannot be taken back once it is approved."], lines: [
     { label: "Amount", value: sum(n), kind: "amount" }, ...(to ? [{ label: "To", value: to, kind: "address" as const }] : []),
     { label: "Fee", value: sum(fee), kind: "amount" }, { label: "Left to spend after", value: sum(left), kind: "amount" }] };
 };
+/** What an action has done once it is final, as far as these pictures go. */
+const effects = new Map<string, () => void>();
+const day = 1440 * min;
+const spendable = (by: bigint): void => { if (view.balance) view.balance.spendable = String(BigInt(view.balance.spendable) + by); };
+const act = (a: Act, n: bigint): void => {
+  const e = view.earn, stakes = (): void => { if (e) e.staked = String(e.stakes.reduce((x, k) => x + BigInt(k.amount), 0n)); };
+  spendable(["send", "stake", "bond", "lock", "arm", "safein", "safestart", "budget", "deposit", "hide"].includes(a.do) ? -n - 1000n : -1000n);
+  switch (a.do) {
+    case "stake": e?.stakes.push({ id: crypto.randomUUID(), amount: String(n) }); stakes(); break;
+    case "unstake": if (e) { e.stakes = e.stakes.filter((k) => k.id !== a.position); e.leaving.push({ id: a.position, amount: String(n), readyMs: Date.now() + 2 * day, ready: false }); } stakes(); break;
+    case "withdraw": if (e) e.leaving = e.leaving.filter((k) => k.id !== a.position); spendable(n); break;
+    case "stopbudget": spendable(BigInt(view.budgets.find((b) => b.id === a.id)?.total ?? "0")); view.budgets = view.budgets.filter((b) => b.id !== a.id); break;
+    case "budget": view.budgets.push({ id: crypto.randomUUID(), name: a.name, to: a.to, limit: String(micro(a.limit)), left: String(micro(a.limit)), total: String(micro(a.total)), periodMs: a.periodMs, renewsMs: Date.now() + a.periodMs, endsMs: a.endsMs, ended: false, payees: 0 }); break;
+    case "stoprecovery": if (view.recovery) view.recovery.against = null; break;
+    case "claim": view.locks = view.locks.filter((l) => l.id !== a.id); break;
+    case "safestart": view.safes.push({ ...vault("quiet", true), amount: String(n), recovery: a.recovery, heir: heir(a.heir ? "" : "none", Date.now()) });
+      if (view.pocket) Object.assign(view.pocket, { vault: "5a".repeat(32), address: SAFE, first: "0", rules: { ...view.pocket.rules, limit: String(micro(a.limit)) } }); break;
+    case "safefeed": view.safes.forEach((x) => { x.recoveryEmpty = false; }); break;
+    case "safeout": case "safemove": case "safein": {
+      const x = view.safes.find((y) => y.id === a.vault), step = a.do === "safemove" ? a.step : a.do;
+      if (!x) break;
+      const next = step === "takeback" ? "quiet" : step === "safeout" ? "ask" : step === "fetch" ? "fetch" : step === "refuse" || step === "refusefetch" ? "dispute" : null;
+      if (step === "safein") x.amount = String(BigInt(x.amount) + n);
+      else if (next) Object.assign(x, { ...vault((x.isOwner ? "" : "r-") + next, x.daily), amount: x.amount, heir: x.heir, id: x.id });
+      else if (step === "rescue") Object.assign(x, { stage: "closed", leaving: null, alarm: false, can: [], amount: "0" });
+      else if (step === "finish") Object.assign(x, { ...vault("quiet", x.daily), amount: String(BigInt(x.amount) - BigInt(x.leaving?.amount ?? "0")), id: x.id });
+      break;
+    }
+    case "heir": view.safes.forEach((x) => { if (x.id === a.vault) x.heir = a.heir ? { ...heir("", Date.now()), address: a.heir } : heir("none", Date.now()); }); break;
+    case "heirmove": view.safes.forEach((x) => { if (x.id === a.vault && x.heir) x.heir = a.step === "alive" ? { ...heir("", Date.now()), address: x.heir.address, seenMs: Date.now() } : { ...x.heir, readyMs: Date.now() + 30 * day, can: [] }; }); break;
+    case "arm": view.armed.push({ ...(armed("", Date.now())[0] as View["armed"][number]), id: crypto.randomUUID(), other: a.to, amount: String(n), endMs: Date.now() + a.lastsMs, takeUntilMs: Date.now() + a.lastsMs - 60 * min }); break;
+    case "armedrelease": case "armedback": view.armed = view.armed.filter((x) => x.id !== a.id); break;
+    default: break;
+  }
+};
 const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", arm: "locked", armedpay: "contract", armedrelease: "contract", armedback: "contract", pocket: "contract", heir: "contract", heirmove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", safestart: "contract", safefeed: "sent", arm: "locked", armedrelease: "contract", armedback: "contract", heir: "contract", heirmove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
-  if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
+  if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !(a.do === "send" ? /^bhrv?1[02-9ac-hj-np-z]{40,}$/ : /^bhr1[02-9ac-hj-np-z]{40,}$/).test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
   let n = 0n;
   if ("amount" in a) {
     n = a.amount === "max" ? have - fee : micro(a.amount);
     if (n <= 0n) throw new Error("Type an amount above zero.");
     if (n + fee > have) throw new Error("That is more than you have, including the fee of 0.001.");
   } else if (a.do === "unstake") n = BigInt(view.earn?.stakes.find((x) => x.id === a.position)?.amount ?? "0");
+  else if (a.do === "withdraw") n = BigInt(view.earn?.leaving.find((x) => x.id === a.position)?.amount ?? "0");
+  else if (a.do === "safestart") n = BigInt(view.pocket?.first ?? "0");
   else if (a.do === "claim") n = BigInt(view.locks.find((x) => x.id === a.id)?.amount ?? "0");
   const draft = crypto.randomUUID();
   drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: a.do === "safemove" && a.step === "agree" ? now + 1440 * min : null }));
-  const out = "amount" in a ? n + fee : fee;
-  return { draft, ...(fresh ? { notices: a.do === "send" ? notices(n, to, Date.now()) : [] } : {}), amount: String(n), total: String(out), left: String(have - out), says: a.do === "arm" ? { ...words("Lock money for a shop", to, n, fee, have - out), warnings: ARMED_SAYS } : words(a.do, to, n, fee, have - out) };
+  effects.set(draft, () => act(a, n));
+  const out = "amount" in a || a.do === "safestart" ? n + fee : fee;
+  return { draft, notices: a.do === "send" ? notices(n, to, Date.now()) : [], amount: String(n), total: String(out), left: String(have - out), says: a.do === "arm" ? { ...words(TITLE.arm, to, n, fee, have - out), warnings: ARMED_SAYS }   : words(TITLE[a.do], to, n, fee, have - out) };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
@@ -216,6 +261,8 @@ if (all && state === "synced" && q.get("steps") !== "0") run();
 const CODE: CodeView = { id: "c0".repeat(32), name: "Escrow", bytes: 1840, promises: ["paid(seller) == old(value(money))"], canChange: false,
   create: { name: "create", needs: [["buyer", "Key"], ["seller", "Key"], ["until", "Time"], ["money", "Coin<BHRAM>"]], fee: "5200" },
   actions: [{ name: "release", needs: [], fee: "2100" }, { name: "refund", needs: [], fee: "2100" }], openAssets: [], publishFee: "184000" };
+/** Older than what the view holds. */
+const OLD: Payment[] = q.get("pays") ? Array.from({ length: 14 }, (_, i) => pay({ kind: i % 3 === 2 ? "received" : "sent", other: i % 2 ? OTHER : SHOP, amount: String((i * 7 + 3) * 1_250_000), timeMs: now - (12 + i * 5) * day, height: 40_000 - i * 1300 })) : [];
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
   settings_save: (a) => {
@@ -243,9 +290,9 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     if (a.words.trim().split(/\s+/).length !== 24) throw new Error("There must be 24 words.");
     const draft = crypto.randomUUID();
     drafts.set(draft, pay({ kind: "recovery", amount: "0", state: "pending", height: null }));
-    return { draft, amount: "0", total: "0", left: view.balance?.spendable ?? "0", says: words("Recover a wallet", OTHER, 0n, 1000n, 0n) };
+    return { draft, amount: "0", total: "0", left: view.balance?.spendable ?? "0", notices: [], says: words("Recover a wallet", OTHER, 0n, 1000n, 0n) };
   },
-  prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
+  prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment, effects.get(a.draft)),
   joint_text: () => ({ text: "BHRAM-JOINT:MZXW6YTBOI", parts: [{ size: 3, dark: "M0 0h1v1h-1z" }, { size: 3, dark: "M1 1h1v1h-1z" }], sent: null }),
   joint_look: (a) => {
     if (!a.text.startsWith("BHRAM-JOINT:")) throw new Error("The transaction is damaged; copy all of it again.");
@@ -268,7 +315,10 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     const { size, dark } = square();
     return { uri: `bhram:${ADDRESS}`, size, dark };
   },
-  history: () => ({ items: [], more: false }),
+  history: (a) => {
+    const from = a.before === null ? 0 : OLD.findIndex((p) => p.id === a.before) + 1;
+    return { items: OLD.slice(from, from + 8), more: from + 8 < OLD.length };
+  },
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   live_steps: (a) => steps.get(a.payment) ?? [], live_pulse: () => network,
   island_look: () => ({ ...ISLAND, approved: false }), island_approve: () => null, island_key: () => KEYS[2] as string, island_admit: () => "approval",
@@ -291,17 +341,34 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   },
   wait_stop: (a) => { if (view.pocket) view.pocket.waits = view.pocket.waits.filter((w) => w.id !== a.id); push(); return null; },
   wait_send: (a) => { const w = view.pocket?.waits.find((x) => x.id === a.id); if (!w) throw new Error("This payment was stopped."); return { ...prepare({ do: "send", to: w.to, amount: String(Number(w.amount) / 1e6) }), notices: [] }; },
-  armed_promise: (a) => {
-    const x = view.armed?.find((y) => y.can.includes("pay")), p = drafts.get(a.draft) as Payment;
-    if (x) Object.assign(x, { state: "promised", price: p.amount, can: ["show"] });
-    push(); return { text: "bhram-armed:AAAA", ...square() };
+  pocket_set: (a) => {
+    const p = view.pocket;
+    if (!p) return null;
+    const to = { limit: String(micro(a.limit)), large: String(micro(a.large)), waitMs: a.waitMs }, looser = BigInt(to.limit) > BigInt(p.rules.limit) || BigInt(to.large) > BigInt(p.rules.large) || to.waitMs < p.rules.waitMs;
+    const same = to.limit === p.rules.limit && p.next === null, set = (): void => { if (looser) p.next = { ...to, fromMs: Date.now() + day }; else { p.rules = to; p.next = null; } push(); };
+    if (!p.vault || same) { set(); return null; }
+    const d = prepare({ do: "heirmove", vault: "", step: "alive" });
+    effects.set(d.draft, set);
+    return { ...d, says: { title: "Change your pocket", lines: [{ label: "Can leave in 24 hours at once", value: `${a.limit} BHRAM`, kind: "amount" }, { label: "Counts", value: looser ? "after 24 hours; you can put it back until then" : "at once", kind: "text" }], warnings: [] } };
   },
-  armed_show: () => ({ text: "bhram-armed:AAAA", ...square() }),
+  safe_words: () => ({ words: [...WORDS].reverse(), ask: [3, 11, 19] }),
+  safe_words_check: (a) => {
+    [3, 11, 19].forEach((i, n) => { if (a.answers[n]?.trim().toLowerCase() !== [...WORDS].reverse()[i]) throw new Error("One of these words does not match. Look at your paper again."); });
+    return OTHER;
+  },
+  safe_follow: (a) => { if (!a.address.startsWith("bhrv1")) throw new Error("This is not the address of a safe. One starts with bhrv1."); view.safes.push(asHeir({ ...vault("quiet", true), id: "5c".repeat(32), owner: SHOP, heir: heir("mine", now) })); push(); return null; },
+  armed_ask: (a) => ({ title: "Pay from locked money", lines: [{ label: "Price", value: `${Number(micro(a.price)) / 1e6} BHRAM`, kind: "amount" }, { label: "To", value: OTHER, kind: "address" }], warnings: ["You can sign one price only."] }),
+  armed_promise: (a) => {
+    const x = view.armed.find((y) => y.id === a.id);
+    if (x) Object.assign(x, { state: "promised", price: String(micro(a.price)), can: ["show"] });
+    push(); return { text: "BHRAM-ARMED:AAAA", ...square() };
+  },
+  armed_show: () => ({ text: "BHRAM-ARMED:AAAA", ...square() }),
   armed_check: (a) => {
-    if (!a.text.startsWith("bhram-armed:")) throw new Error("This is not a payment for this shop. Ask the customer to show it again.");
-    const x = view.armed?.find((y) => y.id === a.id), n = String(micro(a.price));
-    if (x) Object.assign(x, { state: "promised", price: n, can: ["release"] });
-    push(); return { says: { title: "Good. The money is yours.", lines: [{ label: "Amount", value: `${Number(n) / 1e6} BHRAM`, kind: "amount" }], warnings: ["Connect this computer before the time runs out."] } };
+    if (!a.text.startsWith("BHRAM-ARMED:")) throw new Error("This is not a payment for this shop. Ask the customer to show it again.");
+    const x = view.armed.find((y) => y.id === a.id), n = String(micro(a.price));
+    if (x) Object.assign(x, { state: "promised", price: n, can: [] });
+    push(); return { title: "Paid", lines: [{ label: "The customer showed", value: `${Number(n) / 1e6} BHRAM`, kind: "amount" }], warnings: ["It is yours only when it is collected."] };
   },
   rules_vote: (a) => {
     if (a.password !== "correct horse") throw new Error("That password is not right.");

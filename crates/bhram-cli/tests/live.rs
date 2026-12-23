@@ -125,6 +125,56 @@ impl Person<'_> {
     fn has(&self, what: &str) -> u64 { self.run(&["balance"])[what].as_str().unwrap().parse().unwrap() }
 }
 
+/// For tests about something else: nothing waits. It counts at once, for
+/// this wallet never had anything.
+fn open_pocket(p: &Person) { p.run(&["pocket", "--limit", "1000000", "--large", "1000000", "--minutes", "0"]); }
+
+/// The first day of an ordinary wallet, with the rules as they come: nobody
+/// publishes a contract, the coins go into the safe, and payments find
+/// their way out of it and into another one.
+#[test]
+#[ignore = "needs the node's program and several processes; some minutes"]
+fn a_safe_on_a_real_network() {
+    let _one = ONE.lock();
+    let d = tempfile::tempdir().unwrap();
+    let (_net, genesis) = network(d.path(), None);
+    let who = |name: &'static str| {
+        let p = Person { dir: d.path(), name, genesis: genesis.clone(), clock: None };
+        let a = p.run(&["create"])["address"].as_str().unwrap().to_string();
+        (p, a)
+    };
+    let ((a, _), (_, cold), (b, bb), (_, stranger)) = (who("a"), who("cold"), who("b"), who("stranger"));
+    // Large to a stranger, before there is a safe: the program begins the wait.
+    for p in [&a, &b] { p.pay(&["faucet", "100"]); }
+    let (c, x) = a.raw(PORT, &["send", &stranger, "15", "--yes"]);
+    assert!(c != Some(0) && x.to_string().contains("Nothing was paid"), "{x}");
+    let w = a.run(&["waits"]);
+    assert_eq!((w[0]["to"].as_str(), w[0]["over"].as_bool()), (Some(stranger.as_str()), Some(false)));
+    let id = w[0]["id"].as_str().unwrap().to_string();
+    assert!(a.raw(PORT, &["wait-send", &id, "--yes"]).0 != Some(0));
+    a.run(&["wait-stop", &id]);
+    assert_eq!(a.run(&["waits"]).as_array().unwrap().len(), 0);
+
+    // A large first sum waits half an hour, so this one starts small.
+    let safe = |p: &Person| {
+        p.pay(&["vault", "pocket", "6", &cold, "--amount", "8"]);
+        p.run(&["pocket"])["address"].as_str().unwrap().to_string()
+    };
+    let (sa, sb) = (safe(&a), safe(&b));
+    assert!(sa.starts_with("bhrv1") && sa != sb);
+    let inside = |p: &Person| p.run(&["vault", "list"])[0]["amount"].as_str().unwrap().parse::<u64>().unwrap();
+    a.pay(&["send", &sb, "3", "--note", "bread"]);
+    assert_eq!((inside(&a), inside(&b)), (8_000_000, 11_000_000));
+    let sent = a.run(&["payments"]).to_string();
+    assert!(sent.contains("bread") && sent.contains(&sb), "{sent}");
+    // Chores bring in the rest once the safe is a day old; now they only
+    // feed the recovery wallet.
+    a.run(&["chores"]);
+    b.pay(&["vault", "spend", b.run(&["vault", "list"])[0]["vault"].as_str().unwrap(), "6", &bb]);
+    assert_eq!(inside(&b), 5_000_000);
+    assert_eq!(b.run(&["pocket"])["left"].as_str(), Some("0"));
+}
+
 #[test]
 #[ignore = "needs BHRAM_BIN, several processes and about five minutes"]
 fn two_people_on_a_real_network() {
@@ -133,7 +183,9 @@ fn two_people_on_a_real_network() {
     let (_net, genesis) = network(d.path(), None);
     let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: None }, Person { dir: d.path(), name: "b", genesis, clock: None });
     a.run(&["create"]);
+    open_pocket(&a);
     let to = b.run(&["create"])["address"].as_str().unwrap().to_string();
+    open_pocket(&b);
 
     a.pay(&["faucet", "100"]);
     assert_eq!(a.has("available"), 100_000_000);
@@ -191,11 +243,15 @@ fn two_people_on_a_real_network() {
     let p = a.pay(&["private", "in", "10"]);
     let pool_fee: u64 = p["fee"].as_str().unwrap().parse().unwrap();
     assert_eq!(a.has("private"), 10_000_000);
+    // What just came in can be spent in the minute after.
+    let minute = || std::thread::sleep(Duration::from_secs(130));
+    minute();
     a.pay(&["private", "send", &format!("@{}", private.display()), "4"]);
     assert_eq!(a.has("private"), 6_000_000 - pool_fee);
     let (c, r) = b.raw(PORT + 3, &["sync"]);
     assert_eq!((c, &r["private_error"]), (Some(0), &Value::Null));
     assert_eq!(b.has("private"), 4_000_000);
+    minute();
     b.pay(&["private", "out", "1"]);
     assert_eq!((b.has("private"), b.has("available")), (3_000_000 - pool_fee, 17_500_000 - fee));
 
@@ -228,7 +284,9 @@ fn an_offline_note_on_a_real_network() {
     let (_net, genesis) = network(d.path(), Some(&k));
     let (a, b) = (Person { dir: d.path(), name: "a", genesis: genesis.clone(), clock: Some(&k) }, Person { dir: d.path(), name: "b", genesis, clock: Some(&k) });
     a.run(&["create"]);
+    open_pocket(&a);
     b.run(&["create"]);
+    open_pocket(&b);
     a.pay(&["faucet", "100"]);
     b.pay(&["faucet", "1"]);
 
@@ -303,6 +361,7 @@ fn an_island_payment_on_a_real_network() {
     let mut open = vec!["island".to_string(), "open".into()];
     for k in &keepers {
         k.run(&["create"]);
+        open_pocket(k);
         for _ in 0..2 { k.pay(&["faucet", "100"]); }
         open.push(k.run(&["island", "keeper-key"]).as_str().unwrap().into());
     }
@@ -311,7 +370,9 @@ fn an_island_payment_on_a_real_network() {
     let island = keepers[0].run(&["island", "list"])[0].as_str().unwrap().to_string();
     for (n, k) in keepers.iter().enumerate() { k.pay(&["island", "join", &island, &n.to_string()]); }
     a.run(&["create"]);
+    open_pocket(&a);
     b.run(&["create"]);
+    open_pocket(&b);
     a.pay(&["faucet", "100"]);
     a.pay(&["island", "lock", &island, "10", "--minutes", "600"]);
     let n = a.run(&["island", "notes"])[0].clone();
@@ -362,6 +423,7 @@ fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
     let who = |name: &'static str| {
         let p = Person { dir: d.path(), name, genesis: genesis.clone(), clock: Some(&k) };
         let a = p.run(&["create"])["address"].as_str().unwrap().to_string();
+        open_pocket(&p);
         (p, a)
     };
     // The same words on somebody else's device.
@@ -405,10 +467,9 @@ fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
 
     let names: [[&'static str; 2]; 7] = [["a1", "a2"], ["b1", "b2"], ["c1", "c2"], ["d1", "d2"], ["e1", "e2"], ["f1", "f2"], ["g1", "g2"]];
     let mut pairs = Vec::new();
-    for (i, [one, two]) in names.into_iter().enumerate() {
+    for [one, two] in names {
         let ((o, oa), (r, ra)) = (who(one), who(two));
         for p in [&o, &r] { p.pay(&["faucet", "100"]); }
-        if i == 0 { act(&o, &["rules"]); }
         act(&o, &["start", "50", &ra]);
         let v = vault(&o);
         assert_eq!((v["stage"].as_str(), v["is_owner"].as_bool(), v["amount"].as_str()), (Some("quiet"), Some(true), Some("50000000")), "{v}");

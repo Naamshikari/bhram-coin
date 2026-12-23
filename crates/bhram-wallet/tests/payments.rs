@@ -3,7 +3,7 @@
 //! here the question is only: is money ever paid twice, lost or misreported?
 use bhram_wallet::host::*;
 use bhram_wallet::model::*;
-use bhram_wallet::{Id, Presence, Result, Secret, Wallet, WalletError};
+use bhram_wallet::{Id, Presence, Preview, Result, Secret, Wallet, WalletError};
 use pollster::block_on;
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -79,13 +79,13 @@ enum Net { Good, LoseRequest, LoseReply, Refuse, HideSpends }
 
 /// Shared by everything in one test: the chain, the disk, and a countdown
 /// after which the "computer" loses power.
-struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, now: Rc<Cell<u64>>, fake: RefCell<BTreeMap<Id, Coin>> }
+struct World { ledger: RefCell<Ledger>, net: Cell<Net>, fuse: Cell<i64>, dead: Cell<bool>, /** This device's clock is ahead by so much. */ ahead: Cell<u64>, now: Rc<Cell<u64>>, fake: RefCell<BTreeMap<Id, Coin>> }
 impl World {
     fn new() -> Rc<Self> {
         let now = Rc::new(Cell::new(1_000_000));
         let ledger = RefCell::new(Ledger { now: now.clone(), ..Default::default() });
         Rc::new(Self { ledger, net: Cell::new(Net::Good), fuse: Cell::new(-1),
-            dead: Cell::new(false), now, fake: Default::default() })
+            dead: Cell::new(false), ahead: Cell::new(0), now, fake: Default::default() })
     }
     /// Counts one step. True: power goes out at this step.
     fn step(&self) -> bool {
@@ -187,7 +187,7 @@ impl Protocol for Toy {
 }
 
 struct Time(Rc<World>);
-impl Clock for Time { fn now_ms(&self) -> u64 { self.0.now.get() } }
+impl Clock for Time { fn now_ms(&self) -> u64 { self.0.now.get() + self.0.ahead.get() } }
 
 type W = Wallet<Disk, ToyChain, Toy, Time>;
 fn device(w: &Rc<World>, files: &Files) -> W {
@@ -306,6 +306,10 @@ fn two_devices_with_the_same_words() {
     let i = block_on(b.restore(PW, Secret::from_words(&words).unwrap())).unwrap();
     assert!(i.address == me && i.backed_up && !a.info().unwrap().backed_up);
     block_on(b.sync()).unwrap();
+    assert!(matches!(block_on(b.prepare(send("acarol", 50))), Err(WalletError::RestoredWait(_))));
+    w.now.set(w.now.get() + 86_400_001);
+    w.ledger.borrow_mut().mine();
+    for x in [&mut a, &mut b] { block_on(x.sync()).unwrap(); }
     let pa = block_on(a.prepare(send("abob", 30))).unwrap();
     let pb = block_on(b.prepare(send("acarol", 50))).unwrap();
     let xa = block_on(a.confirm(&pa.draft)).unwrap();
@@ -677,18 +681,17 @@ fn confirm_refuses_a_large_first_payment_until_it_has_waited() {
     assert_eq!(block_on(a.wait_start(&p.draft)).unwrap().id, x.id, "one wait for one payment");
     assert_eq!((x.to.as_str(), x.over, x.until_ms - x.since_ms), ("astranger", false, 30 * MINUTE));
     // The device's clock set forward does not help: the chain's counts.
-    let now = w.now.get();
-    w.now.set(now + 60 * MINUTE);
+    w.ahead.set(60 * MINUTE);
     let p = block_on(a.wait_send(x.id)).unwrap();
     waits(block_on(a.confirm(&p.draft)));
-    w.now.set(now);
+    w.ahead.set(0);
     pass(&w, &mut a, 29 * MINUTE);
     let p = block_on(a.wait_send(x.id)).unwrap();
     waits(block_on(a.confirm(&p.draft)));
 
     // The wait is in the file, not only in this program.
     let mut a = device(&w, &files);
-    block_on(a.unlock(PW)).unwrap();
+    block_on(a.open(PW)).unwrap();
     pass(&w, &mut a, MINUTE);
     assert!(a.waits().unwrap()[0].over);
     let p = block_on(a.wait_send(x.id)).unwrap();
@@ -708,7 +711,7 @@ fn a_stopped_payment_stays_stopped() {
     let mut b = device(&w, &files);
     let p = block_on(a.prepare(send("astranger", 20 * B))).unwrap();
     let x = block_on(a.wait_start(&p.draft)).unwrap();
-    block_on(b.unlock(PW)).unwrap();
+    block_on(b.open(PW)).unwrap();
     pass(&w, &mut a, 31 * MINUTE);
     // Ready to go in one window; the other one says stop.
     let p = block_on(a.wait_send(x.id)).unwrap();
@@ -722,21 +725,20 @@ fn a_stopped_payment_stays_stopped() {
 #[test]
 fn two_drafts_or_two_windows_do_not_get_two_pockets() {
     let w = World::new();
-    let (mut a, files, _) = fresh(&w, &[9 * B; 12]);
-    let small = |i: usize| send(&format!("ashop{i}"), 5 * B);
-    let p = block_on(a.prepare(small(0))).unwrap();
-    let q = block_on(a.prepare(small(1))).unwrap();
-    let r = block_on(a.prepare(small(2))).unwrap();
+    let (mut a, files, _) = fresh(&w, &[9 * B; 6]);
+    let small = |to: &str| send(to, 6 * B);
+    let p = block_on(a.prepare(small("ashop"))).unwrap();
+    let q = block_on(a.prepare(small("aother"))).unwrap();
+    let mut b = device(&w, &files);
+    block_on(b.open(PW)).unwrap();
+    let r = block_on(b.prepare(small("athird"))).unwrap();
     for p in [&p, &q, &r] { assert_eq!(codes(p), ["new_payee"]); }
     block_on(a.confirm(&p.draft)).unwrap();
-    let mut b = device(&w, &files);
-    block_on(b.unlock(PW)).unwrap();
-    let s = block_on(b.prepare(small(3))).unwrap();
-    block_on(a.confirm(&q.draft)).unwrap();
-    // Ten to strangers today; the third draft was made before that.
-    waits(block_on(a.confirm(&r.draft)));
-    waits(block_on(b.confirm(&s.draft)));
-    assert_eq!(a.pocket().unwrap().left, 40 * B);
+    // Twelve to strangers would be too many for a day.
+    waits(block_on(a.confirm(&q.draft)));
+    waits(block_on(b.confirm(&r.draft)));
+    assert_eq!((b.payments().unwrap().len(), w.ledger.borrow().seen.len()), (1, 1));
+    assert_eq!(a.pocket().unwrap().left, 44 * B);
 }
 
 #[test]

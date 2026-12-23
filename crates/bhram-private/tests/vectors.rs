@@ -3,7 +3,6 @@
 //!
 //! `cargo test --release -p bhram-private --test vectors -- --ignored`
 //! writes them again (only after a change of format).
-#![cfg(not(debug_assertions))]
 mod common;
 use bhram_core::*;
 use bhram_private::circuit::*;
@@ -781,11 +780,7 @@ fn write_vectors() {
     // A whole transaction, as it travels.
     let me = SpendingKey::from_mnemonic(&Mnemonic::from_entropy(&[1; 32]).unwrap(), "", 0);
     let amount = |v| Amount::from_micro(v).unwrap();
-    let terms = Terms {
-        network: GenesisHash([5; 32]),
-        fee: amount(10_000),
-        valid_until_ms: 500,
-    };
+    let terms = Terms::at(GenesisHash([5; 32]), amount(10_000), 1);
     let input = TxIn {
         note: NoteId([1; 32]),
         unlock: Unlock::Key,

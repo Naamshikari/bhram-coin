@@ -1,8 +1,7 @@
 // Safe by default: a pocket for each day, a wait before a large first payment
 // or one above the pocket, and an heir. The wallet and the vault's contract
 // decide all of it; this words it and offers what they allow.
-import { type Preview, type SafeView, type View, call } from "../api.ts";
-import type { HeirMove, HeirView, PocketRules, WaitView } from "../coming.ts";
+import { type HeirMove, type HeirView, type PocketRules, type Preview, type SafeView, type View, type WaitView, call } from "../api.ts";
 import { edge, h, put, show, text } from "../dom.ts";
 import { amount, fullDate, short, span, split } from "../format.ts";
 import { ticker } from "../live.ts";
@@ -18,7 +17,7 @@ const long = (ms: number): string => (ms === 0 ? "no time" : ms < 90 * 60_000 ? 
 /** The last step before a payment, with what the wallet has to say about it:
  * boxes to tick, a wait to begin in place of a signature, or no button. */
 export function gate(d: Preview, label: string, busy: string, run: () => Promise<void>, bad: Problem, waiting: () => void): { el: HTMLElement; button: HTMLButtonElement | null } {
-  const list = d.notices ?? [], wait = list.find((n) => n.level === "wait"), ticks: HTMLInputElement[] = [];
+  const list = d.notices, wait = list.find((n) => n.level === "wait"), ticks: HTMLInputElement[] = [];
   const el = h("div", { class: "notices" }, ...list.map((n, i) => {
     if (n.level !== "confirm") return h("p", { class: n.level === "block" ? "problem free" : n.level === "wait" ? "note warn" : "note" }, n.text);
     const box = h("input", { type: "checkbox", id: `yes-${i}` });
@@ -35,7 +34,7 @@ export function gate(d: Preview, label: string, busy: string, run: () => Promise
 }
 
 const WHY: Record<WaitView["why"], string> = {
-  stranger: "A large first payment to somebody new", over_pocket: "More than your pocket of these 24 hours",
+  stranger: "A large first payment to somebody new", over_pocket: "More than your pocket of these 24 hours", new_vault: "A large first sum into a new safe",
 };
 /** Payments that are not signed yet, each with its stop. */
 export function waits(): { el: HTMLElement; set(v: View): void; stop(): void } {
@@ -74,9 +73,9 @@ function change(now: PocketRules): void {
     limit.input.value = amount(now.limit).replaceAll(",", ""); large.input.value = amount(now.large).replaceAll(",", "");
     const wait = h("select", { id: "stranger-wait" }, ...[...new Set([30, 120, 1440, 4320, Math.round(now.waitMs / 60_000)])].sort((a, b) => a - b).map((m) => h("option", { value: String(m * 60_000) }, long(m * 60_000))));
     wait.value = String(Math.round(now.waitMs / 60_000) * 60_000);
-    const go = button("Review", "primary", async () => {
-      const d = await call("prepare", { act: { do: "pocket", limit: limit.input.value, large: large.input.value, waitMs: Number(wait.value) } });
-      close(); review(d, "Change");
+    const go = button("Change", "primary", async () => {
+      const d = await call("pocket_set", { limit: limit.input.value, large: large.input.value, waitMs: Number(wait.value) });
+      close(); if (d) review(d, "Change"); else say("Changed");
     }, bad);
     const f = h("div", null, limit.el, h("div", { class: "pair" }, large.el, h("div", { class: "field" }, h("label", { for: "stranger-wait" }, "It then waits"), wait)), h("p", { class: "note" }, "What is stricter counts at once. What is looser counts after 24 hours, and you can put it back until then."), bad.el, h("div", { class: "actions" }, go));
     onEnter(f, () => go);
@@ -86,18 +85,23 @@ function change(now: PocketRules): void {
 
 /** On Limits: how much can leave today, and what somebody else could take. */
 export function pocketPart(view: () => View): { el: HTMLElement; set(v: View): void; stop(): void } {
-  const whole = h("span"), part = h("span", { class: "part" }), of = h("p", { class: "under" }), next = h("p", { class: "note" });
+  const whole = h("span"), part = h("span", { class: "part" }), of = h("p", { class: "under" }), nextText = h("p"), next = h("div", { class: "notice" }, nextText, button("Keep it as it is", "plain", async () => {
+    const r = p()?.rules;
+    if (!r) return;
+    const plain = (m: string): string => amount(m).replaceAll(",", ""), d = await call("pocket_set", { limit: plain(r.limit), large: plain(r.large), waitMs: r.waitMs });
+    if (d) review(d, "Keep it"); else say("Your pocket stays as it is");
+  }));
   const dial = edge(250, 96, "How much of the pocket is left"), bad = problem(), waiting = waits();
   bad.el.classList.add("free");
-  const p = (): NonNullable<View["pocket"]> | null => view().pocket ?? null;
+  const p = (): View["pocket"] => view().pocket;
   const f = facts([
     ["Someone with this computer and its key can take at most", () => (p() ? `${amount(p()?.reach ?? "")} BHRAM` : "—")],
     ["Of it, ready for paying without internet", () => (p() ? `${amount(p()?.offline ?? "")} BHRAM` : "—")],
     ["A first payment to somebody new waits", () => { const x = p()?.rules; return x ? `${long(x.waitMs)}, above ${amount(x.large)} BHRAM` : "—"; }],
   ]);
   const spareText = h("p"), spare = h("div", { class: "notice" }, spareText, button("Put it in the vault", "plain", async () => {
-    const s = view().safes.find((x) => x.isOwner && x.stage !== "closed"), n = p()?.spare;
-    if (!s || !n) throw new Error("Fill a vault first. Its page is Vault.");
+    const s = view().safes.find((x) => x.isOwner && x.can.includes("putin")), n = p()?.spare;
+    if (!s || !n) throw new Error("Start your safe first. Its page is Vault.");
     review(await call("prepare", { act: { do: "safein", vault: s.id, amount: amount(n).replaceAll(",", ""), recovery: "" } }), "Put in");
   }, bad));
   const el = h("div", null, h("div", { class: "hero vault pocket" }, h("div", null, h("h2", { class: "small" }, "Left in your pocket"),
@@ -107,12 +111,12 @@ export function pocketPart(view: () => View): { el: HTMLElement; set(v: View): v
   return {
     el, stop: waiting.stop,
     set(v) {
-      const x = v.pocket ?? null, b = x ? split(x.left) : null;
+      const x = v.pocket, b = x ? split(x.left) : null;
       show(el, v.ready.pocket);
       text(whole, b ? b.whole : "—"); text(part, b?.part ? `.${b.part}` : "");
       text(of, x ? `of ${amount(x.rules.limit)} in any 24 hours. More than that waits a day, and you can stop it.` : "");
       dial.set(x ? share(x.left, x.rules.limit) : null);
-      text(next, x?.next ? `From ${fullDate(x.next.fromMs)} your pocket is ${amount(x.next.limit)} BHRAM, and a first payment above ${amount(x.next.large)} waits ${long(x.next.waitMs)}. Not you? Change it back now.` : ""); show(next, x?.next != null);
+      text(nextText, x?.next ? `From ${fullDate(x.next.fromMs)} your pocket is ${amount(x.next.limit)} BHRAM, and a first payment above ${amount(x.next.large)} waits ${long(x.next.waitMs)}. Not you? Keep it as it is.` : ""); show(next, x?.next != null);
       text(spareText, x?.spare ? `${amount(x.spare)} BHRAM lie outside the vault and above your pocket. In the vault a thief could not take them at once.` : ""); show(spare, x?.spare != null);
       f.update(); waiting.set(v);
     },
@@ -122,7 +126,7 @@ export function pocketPart(view: () => View): { el: HTMLElement; set(v: View): v
 const ago = (x: HeirView): string => `The last sign of life was on ${fullDate(x.seenMs)}.`;
 /** For every screen: an heir has asked although somebody is still here. */
 export function heirSign(v: View): string {
-  const s = v.safes.find((x) => x.heir != null && !x.heir.mine && x.heir.readyMs !== null), at = s?.heir?.readyMs;
+  const s = v.safes.find((x) => x.heir !== null && !x.heir.mine && x.heir.readyMs !== null), at = s?.heir?.readyMs;
   return s && at ? `Your heir has asked for everything in your vault, ${amount(s.amount)} BHRAM. It goes to them ${at > Date.now() ? `on ${fullDate(at)}` : "at any moment"}. You are here? Say so now.` : "";
 }
 

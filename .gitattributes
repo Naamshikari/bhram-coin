@@ -2,3 +2,4 @@
 # with other line ends, and tests that read them fail.
 * text=auto eol=lf
 *.bhram binary
+*.core binary

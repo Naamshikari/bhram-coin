@@ -5,7 +5,8 @@ import { type Ctx, type Screen, amountField, button, copy, head, problem } from 
 import { addressBlock } from "./payments.ts";
 
 export function receive(ctx: Ctx): Screen {
-  const address = ctx.view().wallet.address ?? "";
+  // Into the safe, if there is one: a thief finds nothing outside of it.
+  const safe = ctx.view().pocket?.address ?? null, address = safe ?? ctx.view().wallet.address ?? "";
   const code = h("div", { class: "qr" });
   const bad = problem();
   const want = amountField("Ask for an amount (optional)");
@@ -28,7 +29,7 @@ export function receive(ctx: Ctx): Screen {
   return {
     el: h("section", { "aria-label": "Receive" }, head("Receive", "Anyone can pay this address. It is safe to share, but every payment to it is public.", "receive"),
       h("div", { class: "receive" }, code,
-        h("div", null, h("div", { class: "own" }, h("div", null, h("h2", { class: "small" }, "Your address"), addressBlock(address)), h("div", { class: "own-seal" }, seal(address))),
+        h("div", null, h("div", { class: "own" }, h("div", null, h("h2", { class: "small" }, safe ? "Your safe's address" : "Your address"), addressBlock(address)), h("div", { class: "own-seal" }, seal(address))),
           h("div", { class: "actions" }, button("Copy address", "primary", () => copy(address, "Address copied"))),
           ctx.view().official === false ? h("p", { class: "problem" }, "This copy is NOT on the official BHRAM network. Coins you receive here are worth nothing there.") : null,
           h("p", { class: "hint" }, `On the network ${ctx.view().networkNumber ?? ""}`), want.el, bad.el,

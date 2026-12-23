@@ -70,6 +70,21 @@ impl Secret {
         Ok(Zeroizing::new(m.to_string()))
     }
 
+    /// Whether these words, counted from 1, were written down right.
+    pub fn check_answers(&self, answers: &[(usize, &str)]) -> Result<()> {
+        let words = self.words()?;
+        let list: Vec<&str> = words.split(' ').collect();
+        let asked: std::collections::BTreeSet<usize> = answers.iter().map(|a| a.0).collect();
+        if asked.len() < 3 { return Err(WalletError::BadWords("three words are needed".into())); }
+        for (pos, word) in answers {
+            let right = pos.checked_sub(1).and_then(|i| list.get(i));
+            if right.copied() != Some(word.trim().to_lowercase().as_str()) {
+                return Err(WalletError::BadWords(format!("word {pos} is not right")));
+            }
+        }
+        Ok(())
+    }
+
     /// Split into `total` shares, any `needed` of which restore the wallet.
     pub fn split(&self, needed: u8, total: u8) -> Result<Vec<Zeroizing<String>>> {
         if needed < 2 || total < needed || total > 16 {

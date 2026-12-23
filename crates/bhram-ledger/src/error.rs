@@ -24,6 +24,8 @@ pub enum Error {
     BlockFull(&'static str),
     /// A module refused.
     Module(String),
+    /// A proof that is false in every state, not only in this one.
+    Proof(String),
     /// The same, counted in time.
     NotYetTime {
         at_ms: u64,
@@ -92,7 +94,7 @@ impl fmt::Display for Error {
             Error::KeyInUse => f.write_str("a validator already used this key"),
             Error::TooSmall => f.write_str("below the minimum amount"),
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
-            Error::Module(w) => f.write_str(w),
+            Error::Module(w) | Error::Proof(w) => f.write_str(w),
             Error::TooMany(w) => write!(f, "too many {w}"),
             Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),

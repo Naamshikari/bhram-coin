@@ -479,3 +479,49 @@ mod tests {
         assert_eq!(super::key_line("not base64"), None);
     }
 }
+
+#[tauri::command(async)]
+pub fn pocket_set(s: St<'_>, limit: String, large: String, wait_ms: u64) -> Answer<Option<Preview>> {
+    on(&s, move |c| c.desk.pocket_set(&limit, &large, wait_ms))
+}
+/// Begin the wait of this draft. Nothing is signed.
+#[tauri::command(async)]
+pub fn wait_start(s: St<'_>, draft: String) -> Answer<()> {
+    on(&s, move |c| c.desk.wait_start(&draft))
+}
+#[tauri::command(async)]
+pub fn wait_stop(s: St<'_>, id: String) -> Answer<()> {
+    on(&s, move |c| c.desk.wait_stop(&id))
+}
+#[tauri::command(async)]
+pub fn wait_send(s: St<'_>, id: String) -> Answer<Preview> {
+    on(&s, move |c| c.desk.wait_send(&id))
+}
+#[tauri::command(async)]
+pub fn safe_words(s: St<'_>) -> Answer<Words> {
+    on(&s, |c| c.desk.safe_words()).map(|(words, ask)| Words { words, ask })
+}
+#[tauri::command(async)]
+pub fn safe_words_check(s: St<'_>, answers: Vec<String>) -> Answer<String> {
+    on(&s, move |c| c.desk.safe_words_check(&answers))
+}
+#[tauri::command(async)]
+pub fn safe_follow(s: St<'_>, address: String) -> Answer<()> {
+    on(&s, move |c| c.desk.safe_follow(&address))
+}
+#[tauri::command(async)]
+pub fn armed_ask(s: St<'_>, id: String, price: String) -> Answer<bhram_wallet::Says> {
+    on(&s, move |c| c.desk.armed_ask(&id, &price))
+}
+#[tauri::command(async)]
+pub fn armed_promise(s: St<'_>, id: String, price: String) -> Answer<Handover> {
+    on(&s, move |c| c.desk.armed_promise(&id, &price))
+}
+#[tauri::command(async)]
+pub fn armed_show(s: St<'_>, id: String) -> Answer<Handover> {
+    on(&s, move |c| c.desk.armed_show(&id))
+}
+#[tauri::command(async)]
+pub fn armed_check(s: St<'_>, id: String, price: String, text: String) -> Answer<bhram_wallet::Says> {
+    on(&s, move |c| c.desk.armed_check(&id, &price, &text))
+}

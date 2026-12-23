@@ -19,7 +19,7 @@ const RULE = "Four or more words that have nothing to do with each other are goo
 
 /** While words are on the screen: no picture of the window, and an end after
  * two minutes. The returned function takes the guard away again. */
-function guardWords(end: () => void): () => void {
+export function guardWords(end: () => void): () => void {
   void call("words_shown", { on: true }).catch(() => undefined);
   const timer = window.setTimeout(end, 120_000);
   return () => { window.clearTimeout(timer); void call("words_shown", { on: false }).catch(() => undefined); };

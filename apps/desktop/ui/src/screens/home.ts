@@ -4,6 +4,7 @@ import { amount, split } from "../format.ts";
 import { dial } from "../dial.ts";
 import { type Ctx, type Screen, button, problem } from "../ui.ts";
 import { list } from "./payments.ts";
+import { purse } from "./firstsafe.ts";
 import { waits } from "./pocket.ts";
 import { stopped } from "./rules.ts";
 
@@ -19,12 +20,12 @@ export function home(ctx: Ctx): Screen {
   const nothing = h("div", { class: "empty" },
     h("p", null, "Nothing here yet. Share your address to be paid."), h("div", { class: "actions" }, test), bad.el);
   const pays = list(nothing);
-  const halted = stopped(() => ctx.go("node")), waiting = waits();
+  const halted = stopped(() => ctx.go("node")), waiting = waits(), kept = purse(ctx);
   const all = button("See all", "quiet", () => ctx.go("history"));
 
   const el = h("section", { class: "wide", "aria-label": "Core" },
     h("div", { class: "hero" },
-      h("div", { class: "home-money" }, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held,
+      h("div", { class: "home-money" }, h("h1", { class: "small", tabindex: "-1" }, "Balance"), sum, held, kept.el,
         h("div", { class: "actions" },
           button("Send", "primary", () => ctx.go("send")),
           button("Receive", "plain", () => ctx.go("receive")))),
@@ -65,7 +66,7 @@ export function home(ctx: Ctx): Screen {
       text(part, b?.part ? `.${b.part}` : "");
       text(held, v.balance && v.balance.held !== "0" ? `${amount(v.balance.held)} held by payments waiting for approval` : "");
       face.set(v.node);
-      setNotice(v); halted.set(v); waiting.set(v);
+      setNotice(v); halted.set(v); waiting.set(v); kept.set(v);
       show(test, v.faucet && v.node.phase === "synced");
       pays.set(v.payments.slice(0, 6));
       show(all, v.payments.length > 0);

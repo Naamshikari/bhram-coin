@@ -1,8 +1,7 @@
 // Ready for a shop: money locked for one shop before the tap. At the till a
 // few secrets are shown, and the shop needs no internet to check them. What it
 // costs in privacy is said by the wallet before anything is locked.
-import { type View, call } from "../api.ts";
-import type { ArmedView } from "../coming.ts";
+import { type ArmedView, type Handover, type View, call } from "../api.ts";
 import { h, put, show } from "../dom.ts";
 import { amount, fullDate, short, span } from "../format.ts";
 import { type Ctx, type Problem, amountField, button, dialog, field, onEnter, problem } from "../ui.ts";
@@ -33,18 +32,18 @@ function pay(a: ArmedView): void {
   dialog("Pay at the till", (close) => {
     const bad = problem(), sum = amountField("The price", `In steps of ${amount(a.grain)}. At most ${amount(a.amount)}.`);
     const go = button("Review", "primary", async () => {
-      const d = await call("prepare", { act: { do: "armedpay", id: a.id, amount: sum.input.value } });
+      const price = sum.input.value, d = await call("armed_ask", { id: a.id, price });
       close();
-      dialog(d.says.title, (shut) => {
+      dialog(d.title, (shut) => {
         const oops = problem();
-        return [...said(d.says), oops.el, h("div", { class: "actions" }, button("Pay", "primary", async () => { const m = await call("armed_promise", { draft: d.draft }); shut(); give(m); }, oops, "Signing"), button("Cancel", "quiet", shut))];
+        return [...said(d), oops.el, h("div", { class: "actions" }, button("Pay", "primary", async () => { const m = await call("armed_promise", { id: a.id, price }); shut(); give(m); }, oops, "Signing"), button("Cancel", "quiet", shut))];
       });
     }, bad);
     onEnter(sum.el, () => go);
     return [sum.el, bad.el, h("div", { class: "actions" }, go)];
   });
 }
-const give = (m: Awaited<ReturnType<typeof call<"armed_promise">>>): void => dialog("Show this to the shop", (close) => [
+const give = (m: Handover): void => dialog("Show this to the shop", (close) => [
   h("p", { class: "lead" }, "This is the payment. Only this shop can use it."), message(m), h("div", { class: "actions" }, button("Done", "primary", close))]);
 
 function take(a: ArmedView): void {
@@ -54,14 +53,14 @@ function take(a: ArmedView): void {
       const d = await call("armed_check", { id: a.id, price: sum.input.value, text: area.value });
       close();
       // Checked and kept on this device: it is collected as soon as there is a network.
-      dialog(d.says.title, (shut) => [...said(d.says), h("div", { class: "actions" }, button("Done", "primary", shut))]);
+      dialog(d.title, (shut) => [...said(d), h("div", { class: "actions" }, button("Done", "primary", shut))]);
     }, bad, "Checking");
     return [sum.el, h("div", { class: "field" }, h("label", { for: id }, "The customer's message"), area), bad.el, h("div", { class: "actions" }, go)];
   });
 }
 
 const STATE = (a: ArmedView): string => {
-  const shop = a.role === "shop", price = a.price === null ? "" : `${amount(a.price)} BHRAM`;
+  const shop = a.shop, price = a.price === null ? "" : `${amount(a.price)} BHRAM`;
   switch (a.state) {
     case "arming": return "Waiting for approval. The shop cannot count on it yet.";
     case "ready": return shop ? (a.takeUntilMs > Date.now() ? `Ready for ${left(a.takeUntilMs)}. Take no payment after that.` : "Too close to its end. Take no payment on it.")
@@ -79,12 +78,12 @@ export function armedPart(ctx: Ctx): { el: HTMLElement; set(v: View): void } {
   let last = "?";
   return { el, set(v) {
     show(el, v.ready.armed);
-    const all = v.armed ?? [], key = JSON.stringify([all, Math.floor(Date.now() / 60_000)]);
+    const all = v.armed, key = JSON.stringify([all, Math.floor(Date.now() / 60_000)]);
     if (key === last) return;
     last = key;
     put(list, ...all.map((a) => {
       const can = (c: ArmedView["can"][number]): boolean => a.can.includes(c);
-      return h("li", null, h("div", null, h("strong", { title: a.other }, a.role === "shop" ? `From a customer, ${short(a.other)}` : `For the shop ${short(a.other)}`), h("p", { class: a.state === "promised" && a.role === "shop" && ctx.view().node.phase !== "synced" ? "bad" : "" }, STATE(a))),
+      return h("li", null, h("div", null, h("strong", { title: a.other }, a.shop ? `From a customer, ${short(a.other)}` : `For the shop ${short(a.other)}`), h("p", { class: a.state === "promised" && a.shop && ctx.view().node.phase !== "synced" ? "bad" : "" }, STATE(a))),
         h("span", { class: "sum" }, amount(a.amount), h("small", null, " locked")),
         h("div", { class: "actions" }, can("pay") ? button("Pay at the till", "primary", () => pay(a), bad) : null,
           can("show") ? button("Show it again", "plain", async () => give(await call("armed_show", { id: a.id })), bad) : null,

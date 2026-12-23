@@ -127,10 +127,13 @@ impl World {
             &[by],
         )
     }
+    /// Built-in contracts are there already.
     pub fn publish(&mut self, by: &KeyPair, source: &str) -> Compiled {
         let c = compile(source).unwrap_or_else(|e| panic!("{}", e.show(source)));
-        let tx = self.publish_tx(by, &c.bytes);
-        self.go(tx);
+        if !BUILT_IN.contains(&c.bytes.as_slice()) {
+            let tx = self.publish_tx(by, &c.bytes);
+            self.go(tx);
+        }
         c
     }
     pub fn run_tx(&self, by: &[&KeyPair], p: Plan) -> Tx {

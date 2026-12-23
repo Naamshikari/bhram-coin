@@ -79,9 +79,44 @@ enum Place {
 /// target, so a changed setting reaches the wallet's copy at once.
 #[derive(Clone, Default)]
 pub struct Http {
-    /// The last one: what answers there comes from somebody else's node.
-    to: Arc<RwLock<Option<(Place, ureq::Agent, bool)>>>,
+    to: Arc<RwLock<Option<Target>>>,
     pub signals: Arc<Signals>,
+}
+#[derive(Clone)]
+struct Target {
+    place: Place,
+    /// What answers there comes from somebody else's node.
+    far: bool,
+    /// For everything but payments.
+    agent: ureq::Agent,
+    way: Way,
+}
+#[derive(Clone)]
+struct Way {
+    socks: Option<String>,
+    connect: Duration,
+    whole: Duration,
+}
+impl Way {
+    /// Connections of their own. A proxy gets `name` as the user: Tor builds
+    /// separate circuits for separate users.
+    fn agent(&self, name: &str) -> Option<ureq::Agent> {
+        let mut c = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(self.connect))
+            .timeout_global(Some(self.whole));
+        if let Some(at) = &self.socks {
+            c = c.proxy(Some(ureq::Proxy::new(&format!("socks5://{name}:bhram@{at}")).ok()?));
+        }
+        Some(c.build().into())
+    }
+}
+/// Handing in a payment, or asking about one. Never on the connection that
+/// asks about the wallet's own address: the node could tie the two together.
+fn about_a_payment(path: &str) -> bool {
+    path == "/v1/tx" || path.starts_with("/v1/tx/")
 }
 
 impl Http {
@@ -119,32 +154,36 @@ impl Http {
 
     fn point(&self, place: Place, socks: Option<&str>, connect: u64, whole: u64, far: bool) {
         self.disconnect();
-        let mut c = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .timeout_connect(Some(Duration::from_secs(connect)))
-            .timeout_global(Some(Duration::from_secs(whole)));
-        if let Some(at) = socks {
-            let Ok(p) = ureq::Proxy::new(&format!("socks5://{at}")) else { return };
-            c = c.proxy(Some(p));
-        }
+        let way = Way {
+            socks: socks.map(Into::into),
+            connect: Duration::from_secs(connect),
+            whole: Duration::from_secs(whole),
+        };
+        let Some(agent) = way.agent("wallet") else { return };
         if let Ok(mut t) = self.to.write() {
-            *t = Some((place, c.build().into(), far));
+            *t = Some(Target { place, far, agent, way });
         }
     }
 
     /// Waits for the answer, but not once somebody wants the wallet locked or
     /// something done. The question then ends by itself and is forgotten.
     fn ask(&self, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
-        let to = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        let Target { place, mut agent, way, .. } = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        if self.signals.cut() {
+            return Err(Unreachable);
+        }
+        if about_a_payment(path) {
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).map_err(|_| Unreachable)?;
+            agent = way.agent(&format!("{:016x}", u64::from_le_bytes(b))).ok_or(Unreachable)?;
+        }
         if self.signals.cut() {
             return Err(Unreachable);
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let (path, body) = (path.to_string(), body.map(str::to_owned));
         let made = std::thread::Builder::new().name("bhram-ask".into()).spawn(move || {
-            let _ = tx.send(ask_now(&to.0, &to.1, &path, body.as_deref()));
+            let _ = tx.send(ask_now(&place, &agent, &path, body.as_deref()));
         });
         made.map_err(|_| Unreachable)?;
         loop {
@@ -202,7 +241,7 @@ impl Node for Http {
         self.ask(path, Some(json))
     }
     fn own(&self) -> bool {
-        self.to.read().is_ok_and(|t| matches!(&*t, Some((Place::Own(_), _, false))))
+        self.to.read().is_ok_and(|t| matches!(&*t, Some(Target { place: Place::Own(_), far: false, .. })))
     }
 }
 
@@ -361,6 +400,34 @@ pub mod tests {
             }
         });
         at
+    }
+    /// A proxy that notes who asked for a connection, and refuses it.
+    #[test]
+    fn a_payment_has_a_connection_of_its_own() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap().to_string();
+        let (told, users) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut b = [0u8; 256];
+                let _ = c.read(&mut b).unwrap();
+                c.write_all(&[5, 2]).unwrap();
+                let _ = c.read(&mut b).unwrap();
+                let n = usize::from(b[1]);
+                told.send(String::from_utf8_lossy(&b[2..2 + n]).to_string()).unwrap();
+            }
+        });
+        let h = Http::new("http://node.example", Some(&at));
+        let mut seen = vec![];
+        for (path, body) in [("/v1/address/bhr1me/history", None), ("/v1/private/feed?after=0", None),
+            ("/v1/tx", Some("{}")), ("/v1/tx", Some("{}")), ("/v1/tx/ab", None)] {
+            assert!(h.ask(path, body).is_err());
+            seen.push(users.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        assert_eq!((seen[0].as_str(), seen[1].as_str()), ("wallet", "wallet"));
+        let own: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(own.len(), 4, "{seen:?}");
     }
     fn status(network: &str, health: rpc::Health) -> rpc::Status {
         rpc::Status {

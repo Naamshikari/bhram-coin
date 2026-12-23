@@ -70,3 +70,49 @@ impl FromStr for Address {
         Ok(address)
     }
 }
+
+/// Prefix of the text that names a contract people pay into, as `bhr` names
+/// an owner. A program that knows only owners refuses it.
+pub const CONTRACT_HRP: &str = "bhrv";
+
+/// Bech32m text of a contract's number.
+pub fn contract_text(id: &[u8; 32]) -> Result<String> {
+    let hrp = Hrp::parse(CONTRACT_HRP).map_err(|_| CoreError::BadAddress("prefix"))?;
+    let mut data = [VERSION; 33];
+    for (slot, b) in data.iter_mut().skip(1).zip(id) {
+        *slot = *b;
+    }
+    bech32::encode::<Bech32m>(hrp, &data).map_err(|_| CoreError::BadAddress("length"))
+}
+pub fn contract_from_text(s: &str) -> Result<[u8; 32]> {
+    if s.len() > 100 {
+        return Err(CoreError::BadAddress("length"));
+    }
+    let parsed =
+        CheckedHrpstring::new::<Bech32m>(s).map_err(|_| CoreError::BadAddress("checksum"))?;
+    let mut id = [0u8; 32];
+    for (slot, b) in id.iter_mut().zip(parsed.byte_iter().skip(1)) {
+        *slot = b;
+    }
+    // One text form: this refuses another prefix, version or length too.
+    if !contract_text(&id)?.eq_ignore_ascii_case(s) {
+        return Err(CoreError::BadAddress("not the address of a contract"));
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contract_and_an_owner_are_never_mixed_up() {
+        let id = [7u8; 32];
+        let (c, o) = (contract_text(&id).unwrap(), Address(OwnerCommit(id)).text().unwrap());
+        assert!(c.starts_with("bhrv1") && o.starts_with("bhr1"));
+        assert_eq!(contract_from_text(&c).unwrap(), id);
+        assert_eq!(contract_from_text(&c.to_ascii_uppercase()).unwrap(), id);
+        assert!(contract_from_text(&o).is_err() && c.parse::<Address>().is_err());
+        assert!(contract_from_text(&c[..c.len() - 1]).is_err());
+    }
+}
