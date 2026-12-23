@@ -1,0 +1,34 @@
+keyed hashes equal to the pool's vectors
+relation: 68 compressions, 4 adders
+circuits laid out: 21.3 s, peak 432 MB
+-- round 0
+payment (leaf): 0.53 s processor, 2.23 s wall, 269728 bytes, peak so far 552 MB
+payment (leaf): 0.49 s processor, 2.09 s wall, 269728 bytes, peak so far 552 MB
+merge of two: 0.58 s processor, 2.50 s wall, 269728 bytes, peak so far 552 MB
+merge of two merges: 0.55 s processor, 2.40 s wall, 269728 bytes, peak so far 552 MB
+move: 0.52 s processor, 2.26 s wall, 269728 bytes, peak so far 552 MB
+block proof (seal): 0.34 s processor, 1.44 s wall, 212096 bytes, peak so far 554 MB
+three checks: 110.0 ms wall
+-- round 1
+payment (leaf): 0.50 s processor, 2.03 s wall, 269728 bytes, peak so far 554 MB
+payment (leaf): 0.47 s processor, 1.75 s wall, 269728 bytes, peak so far 554 MB
+merge of two: 0.55 s processor, 1.98 s wall, 269728 bytes, peak so far 554 MB
+merge of two merges: 0.54 s processor, 1.97 s wall, 269728 bytes, peak so far 554 MB
+move: 0.52 s processor, 1.91 s wall, 269728 bytes, peak so far 554 MB
+block proof (seal): 0.33 s processor, 1.25 s wall, 212096 bytes, peak so far 554 MB
+three checks: 76.0 ms wall
+-- round 2
+payment (leaf): 0.53 s processor, 2.02 s wall, 269728 bytes, peak so far 554 MB
+payment (leaf): 0.42 s processor, 1.54 s wall, 269728 bytes, peak so far 554 MB
+merge of two: 0.50 s processor, 1.85 s wall, 269728 bytes, peak so far 554 MB
+merge of two merges: 0.48 s processor, 1.73 s wall, 269728 bytes, peak so far 554 MB
+move: 0.45 s processor, 1.82 s wall, 269728 bytes, peak so far 554 MB
+block proof (seal): 0.31 s processor, 1.21 s wall, 212096 bytes, peak so far 554 MB
+three checks: 62.6 ms wall
+peak 554 MB
+
+real	0m55.716s
+user	0m13.390s
+sys	0m0.258s
+
+[exited with code 0]
