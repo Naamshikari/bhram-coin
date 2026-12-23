@@ -8,7 +8,7 @@ hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$at" >/dev/null
 cp -R "$at/BHRAM.app" "$put/"
 hdiutil detach "$at" >/dev/null
 bin="$put/BHRAM.app/Contents/MacOS"
-for f in bhram-desktop bhram; do
+for f in bhram-desktop bhram bhram-route; do
   archs=$(lipo -archs "$bin/$f"); echo "$f: $archs"
   [[ $archs == *arm64* && $archs == *x86_64* ]]
 done
@@ -21,5 +21,5 @@ kill -0 $app
 screencapture -x packaging/started.png || true
 kill -TERM $app
 for _ in $(seq 40); do kill -0 $app 2>/dev/null || break; sleep 0.5; done
-! pgrep -x bhram-desktop && ! pgrep -x bhram
+! pgrep -x bhram-desktop && ! pgrep -x bhram && ! pgrep -x bhram-route
 echo "opened, both processors, ended cleanly"

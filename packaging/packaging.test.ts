@@ -9,7 +9,7 @@ import { latest } from "./latest.ts";
 import { overlay } from "./overlay.ts";
 
 test("without keys: no updates, no signing, and it still builds", () => {
-  const plain = { bundle: { externalBin: ["binaries/bhram"], macOS: { signingIdentity: "-" } } };
+  const plain = { bundle: { externalBin: ["binaries/bhram", "binaries/bhram-route"], macOS: { signingIdentity: "-" } } };
   assert.deepEqual(overlay({}), plain);
   assert.deepEqual(overlay({ BHRAM_UPDATE_URL: " " }), plain);
 });

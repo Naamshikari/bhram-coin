@@ -5,7 +5,7 @@ use bhram_island::module::Islands;
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
-use bhram_programs::Programs;
+use bhram_programs::{Programs, Run, Step};
 use bhram_private::state::{meta_key, public_deposits, stopped, Meta, Stop};
 use bhram_selfname::SelfName;
 use bhram_private::Compact;
@@ -65,6 +65,11 @@ pub fn lot_prefix(owner: &[u8; 32]) -> Vec<u8> {
 /// Followed by the ledger's record key; the value is who is flagged.
 pub const FLAG_PREFIX: &[u8] = b"offline/flag/";
 
+/// Contracts by a key in their terms; the contract's id follows.
+pub fn party_prefix(who: &[u8; 32]) -> Vec<u8> {
+    [b"programs/party/", who.as_slice()].concat()
+}
+
 fn record_of(l: &Ledger, id: ModuleId, key: &Hash32) -> Option<Vec<u8>> {
     l.prove_module(id, key).map(|p| p.value)
 }
@@ -116,6 +121,17 @@ pub fn index(
         if offline::KINDS.contains(kind) {
             if let Ok(call) = Call::parse(*kind, body) {
                 offline_facts(store, &call, after, &mut out)?;
+            }
+        }
+        if *kind == bhram_programs::RUN {
+            if let (Ok(run), Some(all)) = (Run::from_bytes(body), after.module_store(ModuleId::Programs)) {
+                for (i, step) in (0u32..).zip(&run.steps) {
+                    let Step::Create { .. } = step else { continue };
+                    let id = bhram_programs::instance_id(&tx.hash().0, i);
+                    for who in bhram_programs::parties(all, &id) {
+                        out.push(([party_prefix(&who.0).as_slice(), &id.0].concat(), vec![]));
+                    }
+                }
             }
         }
     }

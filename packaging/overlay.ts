@@ -11,7 +11,7 @@ export function overlay(env: Env, genesis = false): Record<string, unknown> {
     if (missing.length) throw new Error(`${what}: ${missing.join(", ")} missing`);
     return true;
   };
-  const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram"] };
+  const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram", "binaries/bhram-route"] };
   const out: Record<string, unknown> = { bundle };
   // The network's first block, if the owner has made one already.
   if (genesis) bundle["resources"] = { "../../../packaging/genesis.bhram": "genesis.bhram" };

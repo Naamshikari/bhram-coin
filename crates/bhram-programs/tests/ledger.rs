@@ -729,7 +729,20 @@ fn savings_wait_a_day_and_nobody_opens_them_in_another_name() {
     assert!(w.c.balance(&thief) > had + 3 * M);
     assert_eq!(contract(w.store(), &id).unwrap().holds, vec![5 * M]);
 
+    // The recovery key alone: a no, but no money before its own wait.
+    w.c.fund(&cold, 2);
     w.run(&[&me], ask(5 * M));
+    w.refused(&[&cold], press("rescue", &cold, vec![]), "signed(owner)");
+    w.run(&[&cold], press("refuse", &cold, vec![]));
+    w.refused(&[&me], ask(M), "stage == Stage.Quiet");
+    w.run(&[&cold], press("fetch", &cold, vec![]));
+    w.wait(7 * DAY);
+    w.refused(&[&cold], press("finish_all", &cold, vec![]), "after(ready)");
+    // Both keys in one transaction end it, and only the owner can stop that.
+    let both = |lend: &[&KeyPair]| plan(0, vec![call(&p, id, "agree", lend, vec![k(&thief)])]);
+    w.refused(&[&me], both(&[&me]), "signed(recovery)");
+    w.run(&[&me, &cold], both(&[&me, &cold]));
+    w.refused(&[&cold], press("refuse", &cold, vec![]), "Stage.Owner");
     w.refused(&[&thief], press("rescue", &thief, vec![]), "signed");
     let had = w.c.balance(&cold);
     w.run(&[&me], press("rescue", &me, vec![]));

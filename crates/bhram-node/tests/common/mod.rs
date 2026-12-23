@@ -110,10 +110,10 @@ impl Node {
         let log = std::fs::OpenOptions::new().create(true).append(true)
             .open(self.dir.join("node.log")).unwrap();
         self.child = Some(
-            Command::new(BIN).arg("run").arg("--dir").arg(&self.dir)
+            Command::new(BIN).args(["run", "--stop-with-stdin", "--dir"]).arg(&self.dir)
                 .arg("--passphrase-file").arg(self.dir.join("passphrase"))
                 .envs(self.env.iter().cloned())
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(log)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log)
                 .spawn().unwrap(),
         );
     }
@@ -127,11 +127,24 @@ impl Node {
             c.wait().unwrap();
         }
     }
-    /// Asked to stop. Returns whether it ended by itself, cleanly.
-    #[cfg(unix)]
+    /// Asked to stop, as the desktop app asks it on every system: its input
+    /// closes. Returns whether it ended by itself, cleanly.
     pub fn stop(&mut self) -> bool {
+        if let Some(c) = &mut self.child {
+            drop(c.stdin.take());
+        }
+        self.ended()
+    }
+    /// Asked by the signal a service manager on Unix sends.
+    #[cfg(unix)]
+    pub fn terminate(&mut self) -> bool {
+        if let Some(c) = &self.child {
+            Command::new("kill").args(["-TERM", &c.id().to_string()]).status().unwrap();
+        }
+        self.ended()
+    }
+    fn ended(&mut self) -> bool {
         let Some(mut c) = self.child.take() else { return false };
-        Command::new("kill").args(["-TERM", &c.id().to_string()]).status().unwrap();
         let end = Instant::now() + Duration::from_secs(40);
         while Instant::now() < end {
             if let Some(s) = c.try_wait().unwrap() {
