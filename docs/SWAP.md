@@ -185,7 +185,7 @@ If it is built then: margin at least 1, terms of at most 30 days, `leave_early` 
 ## 10. What was tested, what was not
 
 - **Run:** `swap_model.py`: 100,000 random cases of the claim and the median as rewritten in Python agree with a second calculation; the tables above. z3 confirmed for all whole numbers, on the formula written out by hand and not on the contract itself, that the claim is whole to one unit, never more than owed, and never more than the pot.
-- **Written, not run:** the contract's own 8 tests; the proof of its promises (`its_promises_are_proven`); 400 random lives with liars, silence, payments and early ends, checked against a second calculation. CHECK_LINE
+- **Written, not run:** the contract's own 8 tests; the proof of its promises (`its_promises_are_proven`); 400 random lives with liars, silence, payments and early ends, checked against a second calculation. `cargo check` was tried twice for 5 minutes on the crowded computer and did not reach these files, so even the types are unchecked. The contract was only read against the compiler's source by eye.
 - **Known gap in the proof:** the median has too many paths for the solver, so `fix` rests on the random tests.
 - **Not done:** no real price history was used, nothing ran on a network, nobody outside has read it. The cost of each action is not measured.
 
