@@ -416,8 +416,8 @@ pub(crate) fn compression<T: Ring>(
     };
 
     // A. Ranges.
-    for i in 0..256 {
-        out.push(cur[i].mul(cur[i].sub(one)));
+    for x in &cur[..256] {
+        out.push(x.mul(x.sub(one)));
     }
     for i in flags {
         out.push(cur[*i].mul(cur[*i].sub(one)));
@@ -572,8 +572,8 @@ pub fn constraints<T: Ring>(
     }
 
     // H. Values.
-    for i in 49..64 {
-        out.push(s.note_r1.mul(cur[i]));
+    for x in &cur[49..64] {
+        out.push(s.note_r1.mul(*x));
     }
     let v_lo = (0..25).fold(k_(0), |acc, i| acc.add(k_(1 << i).mul(cur[i])));
     let v_hi = (25..49).fold(k_(0), |acc, i| acc.add(k_(1 << (i - 25)).mul(cur[i])));

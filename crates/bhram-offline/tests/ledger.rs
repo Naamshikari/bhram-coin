@@ -10,7 +10,7 @@ use bhram_offline::ledger::{Certificate, Handover, KnownValidators};
 use bhram_offline::module::{self, Call, Offline};
 use bhram_offline::testbed::{claim_sign, ladder_of, steal_sign};
 use bhram_offline::*;
-use common::{amt, bhram, key, Chain, T0};
+use common::{amt, bhram, key, Chain, LIFE, T0};
 use std::sync::Arc;
 
 const HOUR: u64 = 3_600_000;

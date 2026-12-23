@@ -1,7 +1,7 @@
 //! Making and checking the arming proof. Configuration as in
 //! bhram-private: Plonky3 0.8, hiding FRI over BabyBear with its degree-5
-//! extension, BLAKE3 commitments and challenges, rate 1/16, 41 queries,
-//! grinding as there. Circuit, rate, queries and the start tag differ.
+//! extension, BLAKE3 commitments and challenges, rate 1/16, 44 queries.
+//! Circuit, rate, queries, grinding and the start tag differ.
 
 use crate::circuit::*;
 use crate::error::Error;
@@ -33,14 +33,15 @@ pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 pub type RawProof = p3_uni_stark::Proof<Config>;
 
 pub const QUERY_GRINDING: usize = 20;
-/// As in the private pool after design check P1: work against the batching
-/// step, the weakest one under the older proofs.
-pub const BATCH_GRINDING: usize = 12;
-pub const FOLD_GRINDING: usize = 4;
+/// Work before the batching and the folding challenges. It costs the prover
+/// a few hundredths of a second and carries the proof over 101 bits by the
+/// bound of 2020 with fewer queries, see [`security_2020`].
+pub const BATCH_GRINDING: usize = 16;
+pub const FOLD_GRINDING: usize = 12;
 const RANDOM_CODEWORDS: usize = 5;
 /// Hard limit, checked before anything is parsed. The largest proof of
-/// the right shape, with all queries far apart, is below 206,000 bytes.
-pub const MAX_PROOF_BYTES: usize = 205 * 1024;
+/// the right shape, with all queries far apart, is below 220,000 bytes.
+pub const MAX_PROOF_BYTES: usize = 220 * 1024;
 /// It travels behind a proof of the pool, whose length takes four bytes.
 const _: () = assert!(
     4 + bhram_private::proof::MAX_PROOF_BYTES + MAX_PROOF_BYTES
@@ -115,7 +116,12 @@ pub fn prove(
     h.update(&context);
     let seed = Zeroizing::new(*h.finalize().as_bytes());
     let proof = prove_trace(shape, &statement, trace, *seed)?;
-    verify(shape, &statement, &proof)?;
+    if shape == Shape::V1 {
+        // Never hand out what the ledger would refuse.
+        crate::second::verify(&statement, &proof)?;
+    } else {
+        verify(shape, &statement, &proof)?;
+    }
     Ok((statement, proof))
 }
 
@@ -165,7 +171,8 @@ pub fn verify(shape: Shape, statement: &Statement, proof: &Proof) -> Result<(), 
     explain(shape, statement, proof).map_err(|_| Error::BadProof)
 }
 
-/// As [`verify`], with the reason. The order of the first checks is the
+/// This verifier's answer alone, with the reason; an arming needs
+/// [`crate::second::verify`]. The order of the first checks is the
 /// one of bhram-private, for the reasons given there: one proof has one
 /// encoding, the library never looks at a second root, and the height is
 /// only the prover's claim.
@@ -325,4 +332,31 @@ pub fn security(shape: Shape) -> (usize, usize, usize) {
         proven.list_decoding_bits,
         conjectured.security_bits,
     )
+}
+
+/// The same by the oldest bound for this regime, BCIKS20 (ePrint 2020/654,
+/// Theorem 8.3), as in bhram-private: bits of the batching round, of each
+/// folding round, of the queries, and of all of them together. The bound
+/// holds for every slack `m` of at least 3; this takes the best.
+#[doc(hidden)]
+pub fn security_2020(shape: Shape) -> [f64; 4] {
+    let bits = |m: f64| {
+        let field = 5.0 * f64::from(<BabyBear as p3_field::PrimeField32>::ORDER_U32).log2();
+        let rate = -(shape.log_blowup as f64);
+        let degree = shape.log_rows() + 1;
+        let domain = (degree + shape.log_blowup) as f64;
+        let folds = (degree - LOG_FINAL).div_ceil(LOG_ARITY) as f64;
+        // Mask 10, trace at two points, quotient chunks 8 of 10.
+        let opened = 10 + 2 * (col::WIDTH + RANDOM_CODEWORDS) + 80;
+        let gap = field - (7.0 * (m + 0.5).log2() - 3f64.log2() - 1.5 * rate + 2.0 * domain);
+        let batch = gap - ((opened - 1) as f64).log2() + BATCH_GRINDING as f64;
+        let fold = gap - 7f64.log2() + FOLD_GRINDING as f64;
+        let agree = (1.0 + 1.0 / (2.0 * m)).log2() + rate / 2.0;
+        let query = shape.queries as f64 * -agree + QUERY_GRINDING as f64;
+        let sum = -(2f64.powf(-batch) + folds * 2f64.powf(-fold) + 2f64.powf(-query)).log2();
+        [batch, fold, query, sum]
+    };
+    (3..30)
+        .map(|m| bits(f64::from(m)))
+        .fold([0.0; 4], |best, b| if b[3] > best[3] { b } else { best })
 }

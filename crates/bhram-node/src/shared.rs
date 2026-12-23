@@ -11,7 +11,8 @@ use bhram_consensus::sync::verify_run;
 use bhram_ledger::Module;
 use bhram_net::Network;
 use bhram_private::error::PoolError;
-use bhram_private::module::{is_disagreement, PrivatePool};
+use crate::modules::is_disagreement;
+use bhram_private::module::PrivatePool;
 use bhram_private::state::is_spent;
 use bhram_private::Dispute;
 use bhram_store::{Store, StoreError};
@@ -361,12 +362,15 @@ impl Shared {
         })
     }
 
-    /// The two verifiers of the private pool disagree about this
-    /// payment. The proof of that goes to everyone; once it is in a
-    /// block, the pool stops at every node alike.
+    /// The two verifiers of the private pool, or of the self-naming note,
+    /// disagree about this payment. The proof of that goes to everyone;
+    /// once it is in a block, the pool, or the arming of notes, stops at
+    /// every node alike.
     pub fn dispute(&self, payment: &Tx) {
-        tracing::error!(payment = %payment.hash(), "the two verifiers of the private pool disagree");
-        let Some(tx) = Dispute::about(payment) else {
+        tracing::error!(payment = %payment.hash(), "the two verifiers of a private proof disagree");
+        let about = Dispute::about(payment)
+            .or_else(|| bhram_selfname::second::Dispute::about(payment, &bhram_selfname::state::RealProofs));
+        let Some(tx) = about else {
             return;
         };
         if let Err(e) = self.ledger().check_tx(&tx) {

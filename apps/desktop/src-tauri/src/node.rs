@@ -307,7 +307,7 @@ mod tests {
         rpc::Status {
             network: network.into(), genesis: String::new(), version: "0.2.0".into(), health,
             message: "There is no disk space left.".into(), height: 90, block: String::new(), block_time_ms: 5,
-            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None, private_pool_stopped: None, lock_notice: None,
+            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None, private_pool_stopped: None, self_names_stopped: None, lock_notice: None,
         }
     }
     fn json<T: serde::Serialize>(v: &T) -> String { serde_json::to_string(v).unwrap() }

@@ -352,6 +352,9 @@ fn production_shape_proves_and_has_100_proven_bits() {
     let (unique, johnson, conjectured) = proof::security(Shape::V1);
     println!("bits: {unique} unique decoding, {johnson} Johnson, {conjectured} conjectured");
     assert!(johnson >= 100);
+    let old = proof::security_2020(Shape::V1);
+    println!("by the bound of 2020: batch, fold, queries, all: {old:.1?}");
+    assert!(old[3] >= 101.0);
     let w = witness(Shape::V1);
     let (st, p) = proof::prove(Shape::V1, &w, [3; 32], &[1; 32]).unwrap();
     proof::verify(Shape::V1, &st, &p).unwrap();

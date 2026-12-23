@@ -154,18 +154,18 @@ SEED_STARK = seed(b"p3-uni-stark", [
 ], [14, 13, 377, 0, 31, 8, 1, 0])
 SEED_PCS = seed(b"p3-fri-pcs",
     [step(A, "Message", "claimed_evaluations", f"Fixed({w})", EXT) for w in (10, 382, 382, *[10] * 8)] + [
-    step(A, "Pow", "batch_pow", "Fixed(12)", BASE),
+    step(A, "Pow", "batch_pow", "Fixed(16)", BASE),
     step(A, "Challenge", "alpha", "Scalar", EXT),
     step("Begin", "Protocol", "low_degree_test", "None", "Marker"),
     step("End", "Protocol", "low_degree_test", "None", "Marker"),
 ], [3, 1, 1, 1, 2, 8, *[1] * 8])
 SEED_FRI = seed(b"p3-fri", [
     step(A, "Message", "commit_phase_commitment", "Scalar", "Opaque"),
-    step(A, "Pow", "commit_pow", "Fixed(4)", BASE),
+    step(A, "Pow", "commit_pow", "Fixed(12)", BASE),
     step(A, "Challenge", "fold_challenge", "Scalar", EXT)] * 4 + [
     step(A, "Message", "final_poly", "Fixed(8)", EXT),
     step(A, "Pow", "query_pow", "Fixed(20)", BASE),
-    step(A, "Challenge", "query_indices", "Fixed(41)", "Bits(18)"),
+    step(A, "Challenge", "query_indices", "Fixed(44)", "Bits(18)"),
 ], [4, 3, 3, 3, 3, 2])
 
 
@@ -243,7 +243,7 @@ def lens(v, *n):
         for x in v: lens(x, *n[1:])
 
 WIDTHS = [[10], [382], [10] * 8]
-Q = 41
+Q = 44
 BITS = [3, 3, 3, 2]      # how much each round folds
 DEPTH = [15, 12, 9, 7]   # of its tree
 def check_shape(p):
@@ -291,7 +291,7 @@ def rev(i, n): return int(format(i, f"0{n}b")[::-1], 2)
 
 
 def verify(st, raw):
-    if len(raw) > 209920: raise Refuse("SIZE")
+    if len(raw) > 225280: raise Refuse("SIZE")
     pub = publics(st)
     p = parse(raw)
     check_shape(p)
@@ -314,12 +314,12 @@ def verify(st, raw):
     for tree in claims:
         for m in tree:
             for _, vals in m: t.exts(vals)
-    t.work(p["batch_pow"], 12)
+    t.work(p["batch_pow"], 16)
     batch = t.ext()
     t.seed(SEED_FRI)
     betas = []
     for c, w in zip(p["folds"], p["fold_pow"]):
-        t.absorb(c[0]); t.work(w, 4); betas.append(t.ext())
+        t.absorb(c[0]); t.work(w, 12); betas.append(t.ext())
     t.exts(p["final"])
     t.work(p["query_pow"], 20)
     idx = [t.bits(18) for _ in range(Q)]

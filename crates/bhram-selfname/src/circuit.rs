@@ -82,7 +82,7 @@ impl Shape {
         depth: 20,
         slot_bits: 1,
         log_blowup: 4,
-        queries: 41,
+        queries: 44,
     };
     pub const fn used_slots(&self) -> usize {
         3 * self.pairs + self.depth + 2

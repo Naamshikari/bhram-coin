@@ -26,11 +26,11 @@
 //! many bonds come and go in it. (Under the emergency lock a withdrawal
 //! changes it too; the next block records that root.)
 
-use crate::circuit::{Shape, Statement};
+use crate::circuit::Statement;
 use crate::error::{Error, Result};
 use crate::hash::{self, Digest};
 use crate::note::{extract, Opening, Request, Tap};
-use crate::proof::{self, Proof};
+use crate::proof::Proof;
 use crate::records::*;
 use crate::rules::{self, Params};
 use crate::tree::{BondTree, EMPTY};
@@ -66,7 +66,7 @@ pub trait ProofCheck: Send + Sync {
 pub struct RealProofs;
 impl ProofCheck for RealProofs {
     fn check(&self, statement: &Statement, proof: &Proof) -> Result<()> {
-        proof::verify(Shape::V1, statement, proof)
+        crate::second::verify(statement, proof)
     }
 }
 
@@ -99,6 +99,12 @@ pub fn cuts_from(r: &impl Records, n: u64, most: usize) -> Result<Vec<Cut>> {
     (n..end)
         .map(|n| read(r, &cut_key(n))?.ok_or(Error::Storage))
         .collect()
+}
+/// The record that stops arming, if any (`crate::second`). It holds for
+/// the version of the module that caused it and all before.
+pub fn stopped(r: &impl Records) -> Result<Option<Stop>> {
+    let stop = read::<Stop>(r, &stop_key())?;
+    Ok(stop.filter(|s| s.version >= crate::module::VERSION))
 }
 /// Bond roots still on record.
 pub fn roots_kept(r: &impl Records) -> Result<u64> {
@@ -412,6 +418,9 @@ impl<P: ProofCheck> Rules<P> {
     /// Arm a note: its value has come from the private pool; the proof is
     /// under a bond root that is current or was until recently.
     pub fn arm(&self, h: &mut impl Host, a: &Arming, now: u64) -> Result<Digest> {
+        if stopped(h)?.is_some() {
+            return Err(Error::Stopped);
+        }
         let record = &a.record;
         if !rules::DENOMINATIONS.contains(&record.value) {
             return Err(Error::Rule("not a denomination"));

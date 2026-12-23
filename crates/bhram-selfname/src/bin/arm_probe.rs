@@ -66,9 +66,9 @@ fn main() {
         }
     }
     println!(
-        "rate 1/{} queries {} pairs {} depth {} slots {}/{} rows {}: prove+check {} ms cpu, {:.1} s wall; verify {} ms cpu, {:.0} ms wall; proof {} bytes; peak {} MB; bits {:?}",
+        "rate 1/{} queries {} pairs {} depth {} slots {}/{} rows {}: prove+check {} ms cpu, {:.1} s wall; verify {} ms cpu, {:.0} ms wall; proof {} bytes; peak {} MB; bits {:?}, by the bound of 2020 {:.1?}",
         1 << shape.log_blowup, shape.queries, shape.pairs, shape.depth, shape.used_slots(), shape.slots(), shape.rows(),
         cpu, wall.as_secs_f64(), (cpu_ms() - c) / 10, t.elapsed().as_secs_f64() * 100.0,
-        p.0.len(), proc_line("/proc/self/status", "VmHWM:") / 1024, proof::security(shape)
+        p.0.len(), proc_line("/proc/self/status", "VmHWM:") / 1024, proof::security(shape), proof::security_2020(shape)
     );
 }

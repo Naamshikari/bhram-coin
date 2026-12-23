@@ -78,6 +78,9 @@ api! {
         pub validator: Option<OwnValidator>,
         /// Set while the private pool is stopped, at every node alike.
         pub private_pool_stopped: Option<PoolStop>,
+        /// The same for self-naming notes: none can be armed; those that are
+        /// go on.
+        pub self_names_stopped: Option<PoolStop>,
         /// Set as soon as one validator votes for the emergency lock or
         /// somebody opens a canary. Offline and island money that is not
         /// claimed when the lock comes is lost: go online and claim.

@@ -858,6 +858,7 @@ dependencies = [
  "bhram-ledger",
  "bhram-offline",
  "bhram-private",
+ "bhram-verify2",
  "blake3",
  "p3-air",
  "p3-baby-bear",

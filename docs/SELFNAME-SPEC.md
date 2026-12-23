@@ -6,6 +6,8 @@ Not to be read before you are done: `crates/bhram-selfname/src/{circuit,trace,pr
 
 The proof system is the private pool's (PRIVATE-SPEC.md, `bhram-verify2`), with another statement, other sizes and other constants. Whoever wrote the second verifier of the pool can use its field, transcript, tree and folding code. This text stands alone all the same; what differs is listed in section 9. [P3] marks the format of **Plonky3 0.8.0**, all crates exactly 0.8.0. The circuit has had no outside review.
 
+**Ranges.** `a..b` means a, a+1, ..., b-1 everywhere in this text: b is not in it.
+
 ## 1. Task
 
     verify(statement, proof bytes) -> ACCEPT or a reason
@@ -36,7 +38,7 @@ Not part of the proof, checked by the ledger: that the root is known and not too
     parent(l, r)     = BK(K_node, l || r)
     Tag(s, e, j)     = BK(K_tag,  s || u32 e || u32 j || 24 zero bytes)
 
-x is `leaf`, `chain`, `bond`, `node` or `tag`; the network name is part of the string. At level i of the tree the node is the left child if bit i of the bond's position is 0. `selfname-vectors/vectors.json` lists the five keys and one hash for each.
+x is `leaf`, `chain`, `bond`, `node` or `tag`; the network name is part of the string. At level i of the tree the node is the left child if bit i of the bond's position is 0. The position is known to the prover alone; it is in no field of the statement, and its bits are the 20 path bits of 4.1. `selfname-vectors/vectors.json` lists the five keys and one hash for each.
 
 `tagged(tag, parts...)` = SHA3-256 of `"BHRAM2"` followed by, for each of `"bhram-testnet-4"`, tag, parts: length as u64 LE, then the bytes.
 
@@ -49,7 +51,7 @@ r, tag and epoch of the statement are those of the record; bond_root stands besi
 ## 2. Fields
 
 - `p = 2^31 - 2^27 + 1 = 0x78000001`.
-- `E = F_p[X]/(X^5 - 2)`. An element is `(c0..c4)`, `c0` the constant.
+- `E = F_p[X]/(X^5 - 2)`. An element is `(c0, c1, c2, c3, c4)`, `c0` the constant.
 - [P3] **Byte form of a field element**, everywhere (proof, tree leaves, transcript): the 4 bytes LE of `v * 2^32 mod p`. Reading: the u32 must be `< p`, then multiply by `2^-32 mod p`. An element of E is its five coefficients in order, 20 bytes.
 - `g(k) = 0x1A427A41 ^ (2^(27-k))`, of order `2^k`. `rev(i, k)` reverses the k low bits of i. The coset shift is 31.
 
@@ -79,10 +81,10 @@ A table of 8192 rows and 377 columns over F_p. 256 slots of 32 rows; a slot comp
 | 128 + 32l + i | d[l][i] | bits |
 | 256 + 2l + h, h<2 | a[l][h] | 16-bit limbs (h=0 low) |
 | 264 + 2l + h | c[l][h] | limbs |
-| 272 + 2l + h | k[l][h] | carries, 0..2 |
+| 272 + 2l + h | k[l][h] | carries: 0, 1 or 2 |
 | 280 + 2w + h, w<16 | m[w][h] | message words, limbs |
 | 312 + j, j<16 | nk[j] | chain value, the key of the next CHAIN slot |
-| 328 | dir | path bit |
+| 328 | dir | path bit: on row 0 of the NODE slot of level l, bit l of the bond's position (1: the digest below goes into words 8..16) |
 | 329 + j, j<16 | s[j] | the secret, the same in all rows |
 | 345 + j, j<16 | hold[j] | L[i][0], kept while L[i][1] is computed |
 | 361 + j, j<16 | xc[j] | carries of x[i][0] + s |
@@ -99,7 +101,7 @@ A table of 8192 rows and 377 columns over F_p. 256 slots of 32 rows; a slot comp
 | 252 | TAG |
 | 253, 254, 255 | not used: a BK with key K_leaf of any message |
 
-In a slot: row 0 holds the bits of message words 0..7 (word w in columns 32w..32w+31), row 1 of words 8..15 (word w in 32(w-8)..). Row 2 is BLAKE3's starting state, rows 3..30 the state after each of 28 half-rounds, row 31 the digest: words 0..3 as limbs in a, 4..7 in c, bits of words 0..3 in d, and in b the bits of state words v0..v3 before the final xor.
+In a slot: row 0 holds the bits of message words 0..8 (word w in columns 32w..32w+32), row 1 of words 8..16 (word w in the 32 columns from 32(w-8) on). Row 2 is BLAKE3's starting state, rows 3..31 the state after each of 28 half-rounds, row 31 the digest: words 0..3 as limbs in a, 4..7 in c, bits of words 0..3 in d, and in b the bits of state words v0..v3 before the final xor.
 
 A half-round does half of four G functions side by side: `a' = a+b+m; d' = (d^a') >>> r1; c' = c+d'; b' = (b^c') >>> r2`, (r1,r2) = (16,12) in half-rounds 0 and 2 of a round, (8,7) in 1 and 3. Half-rounds 0, 1 are the column step, 2, 3 the diagonal step. Lane l stores the outputs of the l-th G. So after a column step lane l holds v[l], v[4+l], v[8+l], v[12+l]; after a diagonal step v[l], v[4+(l+1)%4], v[8+(l+2)%4], v[12+(l+3)%4]. Row 2 is stored the second way.
 
@@ -112,13 +114,13 @@ The message is permuted after each of the 7 rounds, the last included. `AFTER[w]
 
 ### 4.3 Selectors
 
-Fixed columns known to both sides, 1 at the listed rows, else 0. The first nine have period 32, the others 8192. `(s, r)` is row `32s + r`; i runs over 0..76, l over the levels.
+Fixed columns known to both sides, 1 at the listed rows, else 0. The first nine have period 32, the others 8192. `(s, r)` is row `32s + r`; i runs over 0..77, l over the 20 levels 0..20.
 
 | name | rows |
 |---|---|
 | R0, R1, R2 | 0; 1; 2 |
-| H0..H3 | Hj: r in 2..29 with (r-2) mod 4 = j |
-| KEEP_M | 0..30 except those of H3 |
+| H0, H1, H2, H3 | Hj: r in 2..30 with (r-2) mod 4 = j |
+| KEEP_M | 0..31 except those of H3 |
 | FIN | 30 |
 | K_LEAF | (3i, 2), (3i+1, 2), (253, 2), (254, 2), (255, 2) |
 | K_CHAIN | (3i+2, 2) |
@@ -127,7 +129,7 @@ Fixed columns known to both sides, 1 at the listed rows, else 0. The first nine 
 | LEAF_I | value i at (3i, 1) and (3i+1, 1) |
 | LEAF_B | value 1 at (3i+1, 1) |
 | LEAF0_END, LEAF1_END | (3i, 31); (3i+1, 31) |
-| KEEP_HOLD | (3i+1, r), r in 0..30 |
+| KEEP_HOLD | (3i+1, r), r in 0..31 |
 | CHAIN_END | (3i+2, 31) |
 | LAST_CHAIN | (230, 31) |
 | KEEP_NK | all except (3i+2, 31) and 8191 |
@@ -148,28 +150,28 @@ The value of a selector with period n at a point z in E is that of the polynomia
 
 **A. Ranges.**
 
-1. (256) for i in 0..255: `col_i (col_i - 1)`
-2. (17) `dir (dir - 1)`; then for j in 0..15: `xc[j] (xc[j] - 1)`
-3. (8) for i in 0..7: `K (K-1)(K-2)`, K = column 272+i
+1. (256) for i in 0..256: `col_i (col_i - 1)`
+2. (17) `dir (dir - 1)`; then for j in 0..16: `xc[j] (xc[j] - 1)`
+3. (8) for i in 0..8: `K (K-1)(K-2)`, K = column 272+i
 
 *Every bit is a bit and every carry 0, 1 or 2, on all rows, so later sums cannot wrap.*
 
 **B. Message.**
 
-4. (32) for w in 0..15, h: `R * (m[w][h] - pack_h(bits))`, R = R0 and bits = columns 32w.. for w < 8; R1 and columns 32(w-8).. for w >= 8
+4. (32) for w in 0..16, h: `R * (m[w][h] - pack_h(bits))`, R = R0 and bits = the 32 columns from 32w on for w < 8; R1 and the 32 columns from 32(w-8) on for w >= 8
 5. (64) for w, h: `KEEP_M (m'[w][h] - m[w][h])`, then `H3 (m'[w][h] - m[PERM[w]][h])`
 
 *Words are true 32-bit numbers, and the same message is used in all rounds.*
 
-**C. Starting state.** For l in 0..3, h (12 each, 96 in all), with q = 4 + (l+1)%4:
+**C. Starting state.** For l in 0..4, h (12 each, 96 in all), with q = 4 + (l+1)%4:
 
-6. for the pairs (K_LEAF, K_leaf), (K_BOND, K_bond), (K_NODE, K_node), (K_TAG, K_tag), key words W_0..W_7 read LE: `sel (a[l][h] - limb_h(W_l))`, then `sel (pack_h(b[l]) - limb_h(W_q))`
+6. for the pairs (K_LEAF, K_leaf), (K_BOND, K_bond), (K_NODE, K_node), (K_TAG, K_tag), key words W_0, ..., W_7 read LE: `sel (a[l][h] - limb_h(W_l))`, then `sel (pack_h(b[l]) - limb_h(W_q))`
 7. `K_CHAIN (a[l][h] - nk[2l+h])`; `K_CHAIN (pack_h(b[l]) - nk[2q+h])`
 8. `R2 (c[l][h] - limb_h(IV[(l+2)%4]))`; `R2 (pack_h(d[l]) - limb_h(TAIL[(l+3)%4]))`
 
 *The key says what is hashed; for the chain it is the value before.*
 
-**D. Half-rounds.** For j in 0..3, l in 0..3; H = Hj. Inputs come from lanes B=l+3, C=l+2, D=l+1 (mod 4) if j=0; B=l+1, C=l+2, D=l+3 if j=2; B=C=D=l otherwise. `w = TAKES[j][l]`. For each of h = 0, 1 three constraints:
+**D. Half-rounds.** For j in 0..4, l in 0..4; H = Hj. Inputs come from lanes B=l+3, C=l+2, D=l+1 (mod 4) if j=0; B=l+1, C=l+2, D=l+3 if j=2; B=C=D=l otherwise. `w = TAKES[j][l]`. For each of h = 0, 1 three constraints:
 
 9. `H (a'[l][h] - pack_h(A))`, `A[i] = d[D][i] xor d'[l][(i - r1) mod 32]`
 10. `H (c'[l][h] - pack_h(C*))`, `C*[i] = b[B][i] xor b'[l][(i - r2) mod 32]`
@@ -181,7 +183,7 @@ then, with `u_h = c[C][h] + pack_h(d'[l]) - c'[l][h]` and `t = 2^16 u_1 + u_0`:
 
 *9 and 10 recover a' and c' bit by bit from the two xors, which also proves them 16-bit. 11 is addition with carries. 12 says the low half carries 0 or 1 and the whole sum is off by 0 or 2^32; as all limbs are below 2^16, no other solution exists mod p.*
 
-**E. Digest.** For j in 0..3, h:
+**E. Digest.** For j in 0..4, h:
 
 13. `FIN (a[j][h] - pack_h(b'[j]))`
 14. `FIN (c[(j+2)%4][h] - pack_h(b'[j] xor d'[j]))`
@@ -190,7 +192,7 @@ then, with `u_h = c[C][h] + pack_h(d'[l]) - c'[l][h]` and `t = 2^16 u_1 + u_0`:
 
 *Digest word i is v[i] xor v[i+8].*
 
-**F. Links.** For x in 0..15 (17 each, 272 in all). `dig = column 256+x`. `was(y) = m[AFTER[y div 2]][y mod 2]`. `M(y) = column 280+y` of [cur], `M'(y)` of [next]. `side = (1 - dir')(M'(x) - dig) + dir' (M'(16+x) - dig)`.
+**F. Links.** For x in 0..16 (17 each, 272 in all): x is the outer loop, and for each x come all 17 in the order written here, in a line with two the left one first. `dig = column 256+x`. `was(y) = m[AFTER[y div 2]][y mod 2]`. `M(y) = column 280+y` of [cur], `M'(y)` of [next]. `side = (1 - dir')(M'(x) - dig) + dir' (M'(16+x) - dig)`.
 
 17. `KEEP_S (s'[x] - s[x])` *one secret in the whole table*
 18. `FIRST (nk[x] - limb_{x mod 2}(word x div 2 of K_chain))`
@@ -209,10 +211,10 @@ then, with `u_h = c[C][h] + pack_h(d'[l]) - c'[l][h]` and `t = 2^16 u_1 + u_0`:
 **G. Rest of the messages.**
 
 30. `LEAF_R1 (M(16) - LEAF_I)`; `LEAF_R1 (M(18) - LEAF_B)`; `LEAF_R1 M(17)`
-31. (13) for y in 19..31: `LEAF_R1 M(y)`
+31. (13) for y in 19..32: `LEAF_R1 M(y)`
 32. (2) for h: `TAG_R1 (M(16+h) - pub[48+h])` *epoch*
-33. (31) for i in 1..31: `TAG_R1 b[1][i]` *row 1 has the bits of words 8 and up; word 9 is the slot, so j < 2*
-34. (12) for y in 20..31: `TAG_R1 M(y)`
+33. (31) for i in 1..32: `TAG_R1 b[1][i]` *row 1 has the bits of words 8 and up; word 9 is the slot, so j < 2*
+34. (12) for y in 20..32: `TAG_R1 M(y)`
 
 Count: 256+17+8+32+64+96+128+32+272+3+13+2+31+12 = 966.
 
@@ -222,8 +224,8 @@ No constraint but the ranges of 4.4 A reads them. A second verifier does nothing
 
 | column | free in | where it is read |
 |---|---|---|
-| a, c (all 16 limbs) | rows 0, 1 of every slot | rows 2..31 |
-| k (0, 1 or 2) | rows 0, 1, 2, 31 of every slot | rows 3..30, as k' of the half-round before (11) |
+| a, c (all 16 limbs) | rows 0, 1 of every slot | rows 2..32 |
+| k (0, 1 or 2) | rows 0, 1, 2, 31 of every slot | rows 3..31, as k' of the half-round before (11) |
 | dir (0 or 1) | every row except row 0 of a NODE slot | row 0 of a NODE slot, as dir' of the row before (28) |
 | xc (0 or 1) | every row except row 0 of a LEAF1 slot | row 0 of a LEAF1 slot, as xc' (22) |
 | hold | every slot but the LEAF1 slots | LEAF1 slots (23 to 25) |
@@ -255,7 +257,7 @@ Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number foll
 | 18 | height | LEB128 | 14 |
 | 19 | (unused witness) | F | 0 |
 
-Trees are always in the order mask, trace, quotient. For 14: `rows` is list(41 queries) of list(matrix) of list of F with row widths mask [10], trace [382], quotient [10 x 8]; `salts` is list(41) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(41) of list of E, 7 of them in rounds 0, 1, 2 and 3 in round 3; `salts` is list(41) of list(1) of list of 5 F; `hashes` as before.
+Trees are always in the order mask, trace, quotient. For 14: `rows` is list(44 queries) of list(matrix) of list of F with row widths mask [10], trace [382], quotient [10 x 8]; `salts` is list(44) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(44) of list of E, 7 of them in rounds 0, 1, 2 and 3 in round 3; `salts` is list(44) of list(1) of list of 5 F; `hashes` as before.
 
 Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, and each inner list of 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
 
@@ -290,14 +292,14 @@ Three constant seeds describe the protocol. They are derived in Plonky3 from the
       0000000080
     PCS (269 bytes)
       0170332d6672692d70637300000000000000000000000000000000000000000000000000000000000000000000000000
-      0000000000000000000000000000000af14dae0dab1cacf305396b6bd16800244959f72d06ddc9b7a8b6e2475cb055b0
+      0000000000000000000000000000000aff91a5babc0fe5d5b140f073e0b4dc2f97b51d8b3617ccef1d1ffb1280bcfeef
       000000a80000000800000000000000030000000800000000000000010000000800000000000000010000000800000000
       000000010000000800000000000000020000000800000000000000080000000800000000000000010000000800000000
       000000010000000800000000000000010000000800000000000000010000000800000000000000010000000800000000
       0000000100000008000000000000000100000008000000000000000180
     FRI (173 bytes)
       0170332d6672690000000000000000000000000000000000000000000000000000000000000000000000000000000000
-      0000000000000000000000000000000664d985a87dba9097969a97ff7a74d1ed0d6882aabd93f23651218623af031caf
+      0000000000000000000000000000000680581a87dd7f3176992fa5aa83f015e8e63e9af90b8c37dd2b24d8914982d4b0
       000000480000000800000000000000040000000800000000000000030000000800000000000000030000000800000000
       0000000300000008000000000000000300000008000000000000000280
 
@@ -308,7 +310,7 @@ Three constant seeds describe the protocol. They are derived in Plonky3 from the
 In this order; stop at the first failure.
 
 **7.1 Form.**
-1. more than 209,920 bytes: `SIZE`. 2. Parse: `ENCODING`. 3. More than one root in any of fields 1, 2, 3, 12: `SHAPE`. 4. Height is not 14: `HEIGHT`. 5. Anything else in section 5 with another shape, or field 19 not 0: `SHAPE`. (Only the number of `hashes` in 14 and 15 is not known yet; a wrong count is `SHAPE` in 7.4.)
+1. more than 225,280 bytes: `SIZE`. 2. Parse: `ENCODING`. 3. More than one root in any of fields 1, 2, 3, 12: `SHAPE`. 4. Height is not 14: `HEIGHT`. 5. Anything else in section 5 with another shape, or field 19 not 0: `SHAPE`. (Only the number of `hashes` in 14 and 15 is not known yet; a wrong count is `SHAPE` in 7.4.)
 
 *Height: the prover states it, but the selectors describe exactly 2^13 rows. 14 = 13 + 1 for the masking rows. Roots: Plonky3 0.8.0 accepts further roots and never looks at them; BHRAM refuses them.*
 
@@ -321,14 +323,14 @@ In this order; stop at the first failure.
     absorb seed PCS; absorb the claimed values, in this order:
         mask at zeta (field 9) then its 5 extra values
         trace at zeta (4) then extra; trace at zeta*g(13) (5) then extra
-        quotient chunk i at zeta (8) then extra, i = 0..7
-    work(batch witness, 12)
+        quotient chunk i at zeta (8) then extra, i in 0..8
+    work(batch witness, 16)
     gamma = challenge E
     absorb seed FRI
-    for r in 0..3: absorb fold root r; work(fold witness r, 4); beta_r = challenge E
+    for r in 0..4: absorb fold root r; work(fold witness r, 12); beta_r = challenge E
     absorb the final polynomial (8 elements)
     work(query witness, 20)
-    q_0 .. q_40 = 18 bits each
+    q_0, ..., q_43 = 18 bits each
 
 If `zeta^8192 = 1`: `BAD_CHALLENGE`, before anything after zeta (no way to cause it is known).
 
@@ -361,19 +363,19 @@ Check the three input trees with D = 18, I = the q_j. Failure is `INPUT_TREE`.
 | 2 | 3 | 8 | 9 |
 | 3 | 2 | 4 | 7 |
 
-    put f at place (i mod n) among the n-1 siblings of this query, the others in order: y_0..y_{n-1}
+    put f at place (i mod n) among the n-1 siblings of this query, the others in order: y_0, ..., y_{n-1}
     i = floor(i / n)
     f = value at beta_r of the polynomial of degree < n that is y_j at  g(h+e)^rev(i, h) * g(e)^rev(j, e)
 
-After the four rounds: `f` must equal the final polynomial at `g(18)^rev(i, 18)` (i is now below 2^7), else `FINAL_POLYNOMIAL`. All 41 queries are checked before going on.
+After the four rounds: `f` must equal the final polynomial at `g(18)^rev(i, 18)` (g(18) and 18 as at the start, although i is now below 2^7), else `FINAL_POLYNOMIAL`. All 44 queries are checked before going on.
 
-Then each fold tree r: depth h, leaves at the reduced indices i of that round, leaf = BLAKE3(y_0..y_{n-1} as byte forms || 5 salts); equal indices must have equal y and salt. Failure is `FOLD_TREE`.
+Then each fold tree r: depth h, leaves at the reduced indices i of that round, leaf = BLAKE3(y_0, ..., y_{n-1} as byte forms || 5 salts), 180 bytes for n = 8 and 100 for n = 4 (round 3); equal indices must have equal y and salt. Failure is `FOLD_TREE`.
 
 **7.6 Constraints.** Quotient chunk j lives on the coset `s_j * <g(13)>`, `s_j = 31 * g(16)^j`, with vanishing polynomial `Z_j(X) = (X/s_j)^8192 - 1`. With `Q_j = sum_{n<5} (chunk j)[n] * X^n` (X the generator of E, chunk entries themselves in E):
 
     Q = sum_j Q_j * prod_{k != j} Z_k(zeta) / Z_k(s_j)
 
-Evaluate the 966 constraints C_1..C_966 of section 4 with [cur] = field 4, [next] = field 5 and the selectors at zeta, and combine `C = C_1 alpha^965 + C_2 alpha^964 + ... + C_966`. Require `C = Q * (zeta^8192 - 1)`, else `CONSTRAINTS`. Otherwise `ACCEPT`.
+Evaluate the 966 constraints C_1, ..., C_966 of section 4 with [cur] = field 4, [next] = field 5 and the selectors at zeta, and combine `C = C_1 alpha^965 + C_2 alpha^964 + ... + C_966`. Require `C = Q * (zeta^8192 - 1)`, else `CONSTRAINTS`. Otherwise `ACCEPT`.
 
 ## 8. What the prover adds for secrecy
 
@@ -387,10 +389,10 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 | constraints, public values | 823, 102 | 966, 66 |
 | start of the transcript, three seeds | | other constants |
 | rate, points | 1/32, 2^17 | 1/16, 2^18 |
-| queries | 36 | 41 |
-| work: batch, folds, queries | 14, 8, 20 | 12, 4, 20 bits |
+| queries | 36 | 44 |
+| work: batch, folds, queries | 14, 8, 20 | 16, 12, 20 bits |
 | folding | 3 rounds by 8 | 3 by 8, one by 4 |
-| most bytes | 174,080 | 209,920 |
+| most bytes | 174,080 | 225,280 |
 | a refusal for the statement | VALUE_RANGE | none |
 
 ## 10. Vectors

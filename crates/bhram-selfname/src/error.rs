@@ -24,11 +24,20 @@ pub enum Error {
     Prover,
     Unknown,
     Flagged,
+    /// One verifier accepts the arming proof, the other does not. See
+    /// [`crate::second::Dispute`].
+    Disagreement(bhram_private::second::Accepted),
+    /// Arming has been stopped after such a proof.
+    Stopped,
     /// The evidence about the hardware was refused.
     Hardware(bhram_offline::Error),
     /// The ledger refused to do something.
     Ledger(bhram_ledger::Error),
 }
+/// What a node sees of [`Error::Disagreement`] through the ledger.
+pub const DISAGREEMENT: &str =
+    "ALARM: the two verifiers of the self-naming note disagree about this proof";
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -45,6 +54,8 @@ impl fmt::Display for Error {
             Self::Unknown => write!(f, "unknown record"),
             Self::Hardware(e) => write!(f, "needs a device with a hardware lock: {e}"),
             Self::Ledger(e) => write!(f, "{e}"),
+            Self::Disagreement(_) => f.write_str(DISAGREEMENT),
+            Self::Stopped => f.write_str("no note is armed any more: the two verifiers disagreed about a proof"),
             Self::Flagged => write!(f, "the payer's bond is flagged"),
         }
     }

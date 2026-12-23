@@ -6,6 +6,7 @@
 use crate::error::{Error, Result};
 use crate::hash::Digest;
 use crate::note::{NoteRecord, PAIRS};
+pub use bhram_private::state::Stop;
 use bhram_core::encoding::{put_length, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{CoreError, Decode, Encode, Hash32, OwnerCommit, Reader};
@@ -27,6 +28,7 @@ pub trait Mark: Encode + Decode {
 }
 impl Mark for Hash32 {}
 impl Mark for u64 {}
+impl Mark for Stop {}
 /// A record from its bytes, as the ledger or a proof about it shows them.
 pub fn decode<T: Mark>(bytes: &[u8]) -> Result<T> {
     match bytes.split_first() {
@@ -65,6 +67,10 @@ pub fn open_key(note: &Digest) -> Hash32 {
 /// the secrets.
 pub fn cut_key(n: u64) -> Hash32 {
     key("cut", &[&n.to_le_bytes()])
+}
+/// The one [`Stop`]; none while notes can be armed.
+pub fn stop_key() -> Hash32 {
+    key("stop", &[])
 }
 /// The one [`Meta`].
 pub fn meta_key() -> Hash32 {

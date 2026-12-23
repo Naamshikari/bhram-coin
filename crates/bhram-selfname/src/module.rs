@@ -13,9 +13,12 @@ use crate::error::{Error, Result};
 use crate::hardware::{Evidence, Hardware, Locks, Subject};
 use crate::hash::Digest;
 use crate::note::{NoteRecord, Request, Tap};
-use crate::records::{decode, held, note_key, Issued, Records, RecordsMut};
+use crate::records::{
+    decode, held, note_key, stop_key, write, Issued, Records, RecordsMut, Stop,
+};
 use crate::rules::{self, Params};
-use crate::state::{bond, Host, ProofCheck, RealProofs, Rules};
+use crate::second::Dispute;
+use crate::state::{bond, stopped, Host, ProofCheck, RealProofs, Rules};
 use crate::wallet::{Anchor, Arming};
 use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, OwnerCommit, Reader};
@@ -25,12 +28,15 @@ use bhram_ledger::Error as LedgerError;
 use bhram_offline::ledger::KnownValidators;
 
 /// Raise with every change of behaviour.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const BOND: u8 = 72;
 pub const UNBOND: u8 = 73;
 pub const WITHDRAW: u8 = 74;
 pub const CLAIM: u8 = 75;
-pub const KINDS: [u8; 4] = [BOND, UNBOND, WITHDRAW, CLAIM];
+pub const DISPUTE: u8 = 76;
+pub const KINDS: [u8; 5] = [BOND, UNBOND, WITHDRAW, CLAIM, DISPUTE];
+/// What both verifiers of an arming proof cost, in milliseconds.
+const VERIFY_UNITS: u32 = 25;
 
 /// Transaction bodies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +63,9 @@ pub enum Call {
         req: Request,
         tap: Box<Tap>,
     },
+    /// The two verifiers differ about the proof beside this transaction.
+    /// Free and unsigned; from here on no note is armed.
+    Dispute(Dispute),
 }
 impl Call {
     pub fn kind(&self) -> u8 {
@@ -65,6 +74,7 @@ impl Call {
             Self::Unbond { .. } => UNBOND,
             Self::Withdraw { .. } => WITHDRAW,
             Self::Claim { .. } => CLAIM,
+            Self::Dispute(_) => DISPUTE,
         }
     }
     pub fn payload(&self) -> Payload {
@@ -79,6 +89,7 @@ impl Call {
                 owner.encode(&mut body);
                 evidence.encode(&mut body);
             }
+            Self::Dispute(d) => d.encode(&mut body),
             Self::Unbond { id } | Self::Withdraw { id } => body.extend_from_slice(id),
             Self::Claim {
                 note,
@@ -110,6 +121,7 @@ impl Call {
                 req: Decode::decode(r)?,
                 tap: Box::new(Decode::decode(r)?),
             },
+            DISPUTE => Self::Dispute(Decode::decode(r)?),
             k => return Err(CoreError::UnknownTxKind(k).into()),
         };
         if r.remaining() != 0 {
@@ -156,6 +168,12 @@ impl<P: ProofCheck> SelfName<P> {
             settings: Vec::new(),
         }
     }
+}
+
+/// Did the ledger refuse an arming because the verifiers disagree? A node
+/// then reports it loudly and sends [`Dispute::about`] it.
+pub fn is_disagreement(e: &LedgerError) -> bool {
+    matches!(e, LedgerError::Module(why) if why == crate::error::DISAGREEMENT)
 }
 
 fn up(e: Error) -> LedgerError {
@@ -244,6 +262,17 @@ impl<P: ProofCheck> SelfName<P> {
                 ..zero
             },
             Call::Unbond { .. } => zero,
+            Call::Dispute(_) => {
+                if stopped(view.store())?.is_some() {
+                    return Err(Error::Stopped);
+                }
+                Dispute::is_bare(tx)?;
+                Quote {
+                    evidence: true,
+                    verify_units: VERIFY_UNITS,
+                    ..zero
+                }
+            }
             Call::Withdraw { id } => Quote {
                 release: micro(bond(view.store(), id)?.ok_or(Error::Unknown)?.amount)?,
                 ..zero
@@ -279,6 +308,15 @@ impl<P: ProofCheck> SelfName<P> {
                 };
                 self.locks.check(&about, &evidence)?;
                 self.rules.deposit(&mut CxHost(cx), id, owner, now)
+            }
+            Call::Dispute(d) => {
+                let stop = Stop {
+                    version: VERSION,
+                    height: cx.height(),
+                    dispute: tx.hash(),
+                    accepted: d.settle(tx, &self.rules.proofs)?,
+                };
+                write(&mut CxHost(cx), stop_key(), &stop)
             }
             Call::Unbond { id } => self.rules.unbond(&mut CxHost(cx), &id, now),
             Call::Withdraw { id } => {
@@ -333,6 +371,9 @@ impl<P: ProofCheck> Module for SelfName<P> {
     }
     fn kinds(&self) -> &[u8] {
         &KINDS
+    }
+    fn takes_proof(&self, kind: u8) -> bool {
+        kind == DISPUTE
     }
     fn survives_lock(&self, kind: u8) -> bool {
         kind == WITHDRAW || kind == CLAIM

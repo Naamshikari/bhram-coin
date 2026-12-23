@@ -1,6 +1,6 @@
 //! The arming proof of the self-naming note, from docs/SELFNAME-SPEC.md
 //! alone. Same proof system as the pool's; another table (8192 x 377,
-//! 966 constraints), rate 1/16, 41 queries, four folds (8, 8, 8, 4).
+//! 966 constraints), rate 1/16, 44 queries, four folds (8, 8, 8, 4).
 
 use crate::air::{compression, key_words, short_at, Lagrange, Ring, Short};
 use crate::field::{g, E, F};
@@ -12,7 +12,7 @@ pub const CONSTRAINTS: usize = 966;
 pub const WIDTH: usize = 377;
 pub const ROWS: usize = 8192;
 pub const PUBLICS: usize = 66;
-pub const MAX_PROOF_BYTES: usize = 209_920;
+pub const MAX_PROOF_BYTES: usize = 225_280;
 /// Pairs (x[i][0], x[i][1]).
 pub const PAIRS: usize = 77;
 
@@ -24,10 +24,10 @@ pub const DIMS: Dims = Dims {
     log_blowup: 4,
     folds: &[3, 3, 3, 2],
     final_len: 8,
-    queries: 41,
+    queries: 44,
     query_work: 20,
-    batch_work: 12,
-    fold_work: 4,
+    batch_work: 16,
+    fold_work: 12,
     seeds: [SEED_STARK, SEED_PCS, SEED_FRI],
 };
 
@@ -319,7 +319,7 @@ const SEED_STARK: &str = concat!(
 );
 const SEED_PCS: &str = concat!(
     "0170332d6672692d70637300000000000000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000af14dae0dab1cacf305396b6bd16800244959f72d06ddc9b7a8b6e2475cb055b0",
+    "0000000000000000000000000000000aff91a5babc0fe5d5b140f073e0b4dc2f97b51d8b3617ccef1d1ffb1280bcfeef",
     "000000a80000000800000000000000030000000800000000000000010000000800000000000000010000000800000000",
     "000000010000000800000000000000020000000800000000000000080000000800000000000000010000000800000000",
     "000000010000000800000000000000010000000800000000000000010000000800000000000000010000000800000000",
@@ -327,7 +327,7 @@ const SEED_PCS: &str = concat!(
 );
 const SEED_FRI: &str = concat!(
     "0170332d6672690000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000664d985a87dba9097969a97ff7a74d1ed0d6882aabd93f23651218623af031caf",
+    "0000000000000000000000000000000680581a87dd7f3176992fa5aa83f015e8e63e9af90b8c37dd2b24d8914982d4b0",
     "000000480000000800000000000000040000000800000000000000030000000800000000000000030000000800000000",
     "0000000300000008000000000000000300000008000000000000000280"
 );

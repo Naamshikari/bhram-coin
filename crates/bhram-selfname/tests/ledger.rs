@@ -17,14 +17,18 @@ use bhram_offline::Params;
 use bhram_private::body::{self, Forward, MIN_FORWARD_FEE_MICRO, MIN_POOL_FEE_MICRO};
 use bhram_private::module::PrivatePool;
 use bhram_private::state::{meta, public_deposit};
+use bhram_private::second::Accepted;
 use bhram_private::{shield, PoolWallet, SpendingKey, Terms, FORWARD};
 use bhram_selfname::hardware::{Evidence, Locks, Subject};
-use bhram_selfname::module::{Call, SelfName};
+use bhram_selfname::module::{is_disagreement, Call, SelfName};
 use bhram_selfname::note::{NoteRecord, Request, Tap};
 use bhram_selfname::records::note_key;
-use bhram_selfname::state::{bond, cuts_from, RealProofs, Rules};
+use bhram_selfname::circuit::Statement;
+use bhram_selfname::proof::Proof;
+use bhram_selfname::second::Dispute;
+use bhram_selfname::state::{bond, cuts_from, stopped, ProofCheck, RealProofs, Rules};
 use bhram_selfname::wallet::*;
-use bhram_selfname::{hash, rules};
+use bhram_selfname::{hash, rules, Error};
 use chain::{amt, bhram, key, Chain};
 use std::sync::Arc;
 
@@ -54,6 +58,29 @@ fn waived() -> Evidence {
     Evidence::Apple {
         attestation: vec![],
     }
+}
+
+/// Both real verifiers; while [`lying`] runs, as if the second one said the
+/// opposite. No proof is known on which they differ.
+struct SometimesFalse;
+thread_local!(static LIE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+impl ProofCheck for SometimesFalse {
+    fn check(&self, s: &Statement, p: &Proof) -> bhram_selfname::Result<()> {
+        let honest = RealProofs.check(s, p);
+        if !LIE.get() {
+            return honest;
+        }
+        Err(Error::Disagreement(match honest {
+            Ok(()) => Accepted::First,
+            Err(_) => Accepted::Second,
+        }))
+    }
+}
+fn lying<R>(f: impl FnOnce() -> R) -> R {
+    LIE.set(true);
+    let r = f();
+    LIE.set(false);
+    r
 }
 
 /// Bytes nobody has seen, for a test.
@@ -107,7 +134,7 @@ struct World {
     people: Vec<Person>,
 }
 fn modules() -> Vec<Arc<dyn Module>> {
-    let rules = Rules::new(Params::V1, RealProofs);
+    let rules = Rules::new(Params::V1, SometimesFalse);
     vec![
         Arc::new(PrivatePool),
         Arc::new(SelfName::with(rules, Box::new(AnyHardware))),
@@ -632,4 +659,71 @@ fn a_tap_from_before_the_lock_is_paid_after_it() {
     w.pass(20);
     assert_eq!(w.people[1].balance(), 25 * COIN);
     assert_eq!(w.held(ModuleId::SelfName), bonded);
+}
+
+/// The two verifiers of the arming proof differ. The arming is refused,
+/// the proof goes on the chain by itself, and from there on nobody arms a
+/// note. One armed before is claimed and paid; the pool goes on.
+#[test]
+fn a_disagreement_stops_arming_and_nothing_else() {
+    let (mut w, mut payer, _) = start(3);
+    let a = w.arming(&mut payer, 5 * COIN, 0, &Person::new(1, 7));
+    let note = a.record.clone();
+    let arm = w.fund(a);
+    w.block(2_000, &[arm]);
+    let a = w.arming(&mut payer, 25 * COIN, 1, &Person::new(1, 8));
+    let arm = w.fund(a);
+    // While they agree there is nothing to show, good proof or bad.
+    let ModuleProof::Raw(both) = &arm.proof else {
+        panic!()
+    };
+    let mut broken = arm.clone();
+    let mut bytes = both.clone();
+    *bytes.last_mut().unwrap() ^= 1;
+    broken.proof = ModuleProof::Raw(bytes);
+    assert_eq!(w.c.ledger.check_tx(&arm), Ok(()));
+    assert!(matches!(w.c.why(&broken), bhram_ledger::Error::Proof(_)));
+    for tx in [&arm, &broken] {
+        assert_eq!(Dispute::about(tx, &SometimesFalse), None);
+        assert_eq!(Dispute::about(tx, &RealProofs), None);
+    }
+    // One errs, in either direction.
+    for (tx, which) in [(&arm, Accepted::First), (&broken, Accepted::Second)] {
+        let why = lying(|| w.c.why(tx));
+        assert!(is_disagreement(&why), "{why}");
+        let d = lying(|| Dispute::about(tx, &SometimesFalse)).unwrap();
+        assert!(w.c.ledger.check_tx(&d).is_err(), "not true for the others");
+        assert_eq!(lying(|| w.c.ledger.check_tx(&d)), Ok(()));
+        let Payload::Module { body, .. } = &d.payload else {
+            panic!()
+        };
+        let said = <Dispute as bhram_core::Decode>::from_bytes(body).unwrap();
+        assert_eq!(lying(|| said.settle(&d, &SometimesFalse)), Ok(which));
+        let mut paid = d.clone();
+        paid.fee = amt(MIN_FEE_MICRO);
+        paid.valid_until_ms = arm.valid_until_ms;
+        assert!(lying(|| w.c.ledger.check_tx(&paid)).is_err());
+        let mut empty = d.clone();
+        empty.proof = ModuleProof::None;
+        assert!(lying(|| w.c.ledger.check_tx(&empty)).is_err());
+    }
+    let d = lying(|| Dispute::about(&arm, &SometimesFalse)).unwrap();
+    lying(|| w.block(2_000, std::slice::from_ref(&d)));
+    let stop = stopped(w.store()).unwrap().unwrap();
+    assert_eq!((stop.dispute, stop.accepted), (d.hash(), Accepted::First));
+    // Every node has the record, so even one whose verifiers agree refuses.
+    assert!(w.c.why(&arm).to_string().contains("no note is armed any more"));
+    assert!(lying(|| w.c.ledger.check_tx(&d)).is_err(), "once");
+    let (_, claim, _) = w.tap(&mut payer, &note, 1);
+    w.block(2_000, &[claim]);
+    w.pass(7);
+    assert_eq!(w.people[1].balance(), 5 * COIN - MIN_FEE_MICRO);
+    let shop = &w.people[1];
+    let notes = shop.pick(COIN + MIN_POOL_FEE_MICRO);
+    let (terms, to) = (w.terms(MIN_POOL_FEE_MICRO), w.people[2].key.address());
+    let on = shop
+        .pool
+        .transfer(&shop.key, &terms, &to, bhram(1), &notes, &[8; 32]);
+    w.block(2_000, &[on.unwrap()]);
+    assert_eq!(w.people[2].balance(), COIN);
 }

@@ -90,6 +90,17 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn told(s: bhram_private::state::Stop) -> PoolStop {
+    PoolStop {
+        height: s.height,
+        dispute: s.dispute.to_string(),
+        accepted: match s.accepted {
+            Accepted::First => Checker::First,
+            Accepted::Second => Checker::Second,
+        },
+    }
+}
+
 impl NodeApi {
     fn block_at(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
         let b = self
@@ -213,14 +224,8 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
-            private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
-                height: s.height,
-                dispute: s.dispute.to_string(),
-                accepted: match s.accepted {
-                    Accepted::First => Checker::First,
-                    Accepted::Second => Checker::Second,
-                },
-            }),
+            private_pool_stopped: modules::pool_stop(&l).map(told),
+            self_names_stopped: modules::arming_stop(&l).map(told),
             lock_notice: warnings::lock(&l),
         })
     }

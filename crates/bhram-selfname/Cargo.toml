@@ -18,6 +18,8 @@ bhram-core = { path = "../bhram-core", default-features = false }
 bhram-ledger = { path = "../bhram-ledger", default-features = false }
 # Where the money comes from and goes to.
 bhram-private = { path = "../bhram-private", default-features = false, features = ["ledger"] }
+# The second verifier of the arming proof.
+bhram-verify2 = { path = "../bhram-verify2" }
 # Bond, freshness, life, one hop and settlement rules.
 bhram-offline = { path = "../bhram-offline", default-features = false }
 # Proof system: the same exact versions as bhram-private (branch private).

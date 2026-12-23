@@ -146,4 +146,7 @@ The 32 bytes to be signed are `hardware::Subject::challenge()`. `Durable` is the
 
 **Where a node learns too much.** Asking a stranger's node for one bond's path just before arming tells it who arms. Use an own node, or load the whole tree. The path is not served by an API call of its own yet.
 
-**One verifier.** The pool's proof in an arming is checked by both of the pool's verifiers. The note's own proof has one (Plonky3) until the second is written. If that one is wrong, somebody could arm a note under no bond and copy it without being named; the harm is to those who take such notes offline, up to 100 BHRAM each. No coin can be made that way: the value of every note comes from the pool's bucket. [SELFNAME-SPEC.md](SELFNAME-SPEC.md) with `docs/selfname-vectors` is written for somebody who has not seen this code.
+## 11. Two verifiers
+Every arming proof is checked by two programs, in the ledger and in the wallet that makes it (`second.rs`): Plonky3's verifier behind `proof.rs`, and `bhram_verify2::selfname`, written from [SELFNAME-SPEC.md](SELFNAME-SPEC.md) alone by someone who had seen neither the circuit nor this crate. They give the same answer, reason included, on all vectors and on 1,834 proofs with one changed byte.
+
+If they ever differ, one is wrong. The arming is refused, and the node puts the proof on the chain by itself (kind 76, free, unsigned, valid only if they really differ). From that block on no note is armed, at every node alike, until a corrected version comes. Notes that are armed are claimed, paid and refunded as before, bonds leave as before, and the pool goes on. No coin could have been made in either case: the value of every note comes from the pool's bucket.

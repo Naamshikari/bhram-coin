@@ -28,6 +28,11 @@ first_block: number, pending_txs: number, validator: OwnValidator | null,
  */
 private_pool_stopped: PoolStop | null, 
 /**
+ * The same for self-naming notes: none can be armed; those that are
+ * go on.
+ */
+self_names_stopped: PoolStop | null, 
+/**
  * Set as soon as one validator votes for the emergency lock or
  * somebody opens a canary. Offline and island money that is not
  * claimed when the lock comes is lost: go online and claim.

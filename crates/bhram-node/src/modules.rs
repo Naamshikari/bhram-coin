@@ -35,6 +35,20 @@ pub fn new_ledger(g: &Genesis) -> bhram_ledger::Result<Ledger> {
     Ledger::genesis_with(g, all())
 }
 
+/// Did the ledger refuse a payment because the two verifiers of its proof
+/// disagree?
+pub fn is_disagreement(e: &bhram_ledger::Error) -> bool {
+    bhram_private::module::is_disagreement(e) || bhram_selfname::module::is_disagreement(e)
+}
+
+/// The record that stops the arming of self-naming notes, if there is one.
+pub fn arming_stop(l: &Ledger) -> Option<Stop> {
+    let store = l.module_store(ModuleId::SelfName)?;
+    bhram_selfname::state::stopped(store)
+        .inspect_err(|e| tracing::error!(error = %e, "the stop record of self-naming notes is damaged"))
+        .ok()
+        .flatten()
+}
 /// The record that stops the private pool, if there is one. Only the
 /// chain can stop it, so all nodes do so in the same block.
 pub fn pool_stop(l: &Ledger) -> Option<Stop> {
