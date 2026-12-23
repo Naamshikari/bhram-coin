@@ -101,6 +101,10 @@ impl Play {
                 let records = self.begin().clone();
                 let member = self.member(m);
                 let yes = member.slip(&records, slip, true, true).is_ok();
+                // The model echoes only when it is asked: nothing is tried
+                // again, and nothing goes on into the next epoch.
+                member.forget_waiting();
+                member.finished(&pid(p));
                 let e = member.epoch().unwrap();
                 if yes {
                     self.vote(m, e, &[p]);
@@ -130,6 +134,15 @@ impl Play {
                 own.echoed = want;
                 self.reports.insert((e, m), own);
                 return same;
+            }
+            // The record of his epoch was made without him.
+            ["miss", m, e] => {
+                let records = self.begin().clone();
+                let member = self.member(number(m));
+                let _ = member.take();
+                member.turn(&records, 0, 0);
+                let silent = member.take().written().is_empty();
+                return silent && member.epoch() == Some(number(e) as u64);
             }
             ["lie", m, e, t, ids] => {
                 self.begin();

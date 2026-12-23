@@ -701,6 +701,10 @@ impl Member {
         self.finished.clear();
         self.unsent.clear();
     }
+    #[cfg(test)]
+    pub(crate) fn forget_waiting(&mut self) {
+        self.waiting.clear();
+    }
     /// Tries the kept slips again: after a new record, or in a new epoch.
     pub fn retry(&mut self, records: &Records) {
         let all = core::mem::take(&mut self.waiting);
