@@ -166,7 +166,7 @@ dependencies = [
 name = "bhram-counter"
 version = "0.2.0"
 dependencies = [
- "getrandom",
+ "bhram-random",
  "hex",
  "serde",
  "serde_json",
@@ -279,6 +279,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-random"
+version = "0.2.0"
+dependencies = [
+ "getrandom",
+]
+
+[[package]]
 name = "bhram-script"
 version = "0.2.0"
 dependencies = [
@@ -313,11 +320,11 @@ dependencies = [
  "bhram-offline",
  "bhram-private",
  "bhram-programs",
+ "bhram-random",
  "bhram-script",
  "bhram-vm",
  "bip39",
  "chacha20poly1305",
- "getrandom",
  "hex",
  "qrcode",
  "serde",

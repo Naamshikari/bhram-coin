@@ -67,9 +67,8 @@ class Proof(unittest.TestCase):
         self.assertEqual(wallet(s).unlock(CODE).address, address)
 
     def test_weak_codes_are_refused(self):
-        for bad in ("123456", "99999", "1234567890", "9876543210", "1111111111", "1212121212", "123123123123"):
+        for bad in ("123456", "99999", "1234567890", "9876543210", "1111111111", "1212121212", "123123123123", "abc", "password2026"):
             with self.assertRaises(b.PhoneError.WeakPasscode, msg=bad): wallet(Store()).create(bad)
-        self.code("PASSWORD_TOO_SHORT", wallet(Store()).create, "abc")
         s = Store(); w = wallet(s); w.create(CODE)
         with self.assertRaises(b.PhoneError.WeakPasscode): w.change_passcode(CODE, "123456")
         w.change_passcode(CODE, "river lamp tuesday")
@@ -115,6 +114,8 @@ class Proof(unittest.TestCase):
         self.assertGreater(len(p), 2000)
         # The pictures themselves are read by a real decoder in test_pictures.
         self.assertTrue(w.read_request(p).private)
+        n = b.private_check_number(p); self.assertEqual(len(n.split()), 8); self.assertIn(n.replace(' ', ''), p)
+        self.assertIsNone(b.private_check_number(p[:-1]))
         m = b.MovingCode(p)
         sizes = {m.next().size for _ in range(20)}
         self.assertLessEqual(max(sizes), 97)
