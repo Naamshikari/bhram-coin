@@ -2,6 +2,7 @@
 //! locks. Nothing here talks to a node or a disk.
 use crate::error::{Result, WalletError};
 use crate::model::*;
+use crate::programs::Order;
 use crate::words::Secret;
 use bhram_core::hash::{sha3_256, tagged_hash};
 use bhram_core::{Address, Allowance, Amount, BackupKeyPair, CoreError, Decode, Encode, GenesisHash, Hash32, KeyPair, KeyRole,
@@ -165,7 +166,11 @@ impl Bhram {
             Action::Combine {} | Action::Collect { .. } | Action::Cancel { .. } | Action::PrivateIn { .. } | Action::PrivateSend { .. }
             | Action::PrivateOut { .. } | Action::PrivateCombine {} => Payload::Transfer,
             Action::OfflineDeposit { .. } | Action::OfflineWithdraw { .. } | Action::OfflineRegister { .. }
-            | Action::OfflineMake { .. } | Action::OfflineClaim { .. } => return Err(WalletError::Internal("no offline call")),
+            | Action::OfflineMake { .. } | Action::OfflineClaim { .. } | Action::IslandOpen { .. } | Action::IslandJoin { .. }
+            | Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandLock { .. } | Action::IslandClaim { .. }
+            | Action::IslandReport { .. } => return Err(WalletError::Internal("no module call")),
+            Action::ProgramPublish { .. } | Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. }
+            | Action::AssetSend { .. } => return Err(WalletError::Internal("no contract call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
@@ -216,6 +221,12 @@ impl Bhram {
     // ---- multi-key payments ----
 
     /// Start spending a shared note: everything goes to `to`, minus the fee.
+    fn ordered(&self, me: OwnerCommit, notes: &[NoteFact], change: u64, o: &Order, valid_until: u64) -> Result<Tx> {
+        let inputs = notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
+        let out = if change > 0 { vec![TxOut { value: amount(change)?, owner: me, lock: None }] } else { Vec::new() };
+        Ok(Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, valid_until))
+    }
+
     pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str) -> Result<String> {
         let Some(Lock::MultiKey { .. }) = lock_of(note)? else {
             return Err(WalletError::NotAllowed("this note is not shared".into()));
@@ -289,6 +300,9 @@ impl Protocol for Bhram {
             pool: SpendingKey::from_mnemonic(&mnemonic(secret)?, "", 0) })
     }
     fn offline(&self) -> Option<GenesisHash> { Some(self.genesis) }
+    fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, valid_until: u64) -> Result<Vec<u8>> {
+        Ok(self.ordered(owner(me)?, notes, change, order, valid_until)?.to_bytes())
+    }
     fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState) -> Option<crate::pool::Pool> {
         Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved))
     }
@@ -400,14 +414,16 @@ impl Protocol for Bhram {
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
             crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until)?
         } else if let Some(call) = p.call {
-            let (deposit, release, _) = call.quote();
-            (into_pool, freed) = (deposit.micro(), release.micro());
+            (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
-            for v in [freed, p.change] {
+            for v in [if call.pays_fee { 0 } else { freed }, p.change] {
                 if v > 0 { out.push(TxOut { value: amount(v)?, owner: k.commit(), lock: None }); }
             }
             let inputs = p.notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
-            Tx::new(self.genesis, Payload::Module { kind: call.kind(), body: call.body() }, inputs, out, amount(p.fee)?, p.valid_until)
+            Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, p.valid_until)
+        } else if let Some(o) = p.order {
+            into_pool = o.deposit;
+            self.ordered(k.commit(), p.notes, p.change, o, p.valid_until)?
         } else { self.build(k.commit(), &keys.validator, p)? };
         tx.sign(k).map_err(core)?;
         if matches!(p.action, Action::Bond { .. }) { tx.sign(&keys.validator).map_err(core)?; }
@@ -448,7 +464,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]

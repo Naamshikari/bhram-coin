@@ -228,6 +228,27 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Payment")]
     pub async fn shared_send(&self, text: String) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.shared_send(&text).await)?) }
 
+    // ---- contracts ----
+    #[wasm_bindgen(unchecked_return_type = "ContractView")]
+    pub async fn contract(&self, contract: String) -> Result<JsValue, JsValue> {
+        let i = id(&contract).map_err(fail)?;
+        out(&run!(self, |w| w.contract(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "PackageView")]
+    pub async fn package(&self, package: String) -> Result<JsValue, JsValue> {
+        let i = id(&package).map_err(fail)?;
+        out(&run!(self, |w| w.package(i).await)?)
+    }
+    #[wasm_bindgen(unchecked_return_type = "PackageView")]
+    pub fn read_package(&self, bytes: Vec<u8>) -> Result<JsValue, JsValue> { out(&bhram_wallet::wallet::read_package(bytes).map_err(fail)?) }
+    #[wasm_bindgen(unchecked_return_type = "Id[]")]
+    pub fn contracts(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.contracts())?) }
+    #[wasm_bindgen(unchecked_return_type = "AssetBalance[]")]
+    pub fn assets(&self) -> Result<JsValue, JsValue> { out(&self.now(|w| w.assets())?) }
+    pub fn parse_units(&self, text: &str, decimals: u8) -> Result<String, JsValue> {
+        Ok(bhram_wallet::programs::parse_units(text, decimals).map_err(fail)?.to_string())
+    }
+
     // ---- offline cash ----
     // Messages are bytes for the other device, over whatever connects them.
     // Those that sign something return only after this device saved it.
@@ -260,6 +281,64 @@ impl JsWallet {
     #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
     pub async fn offline_give(&self) -> Result<JsValue, JsValue> { Ok(bytes(&run!(self, |w| w.offline_give().await)?)) }
     pub async fn offline_stop(&self) -> Result<(), JsValue> { run!(self, |w| { w.offline_stop(); Ok(()) }) }
+
+    // ---- island notes ----
+    // Seven keepers instead of the internet. Messages are bytes for another
+    // device; those that sign return only after this device saved it.
+    /// Asks the chain, like all calls up to `island_admit`.
+    #[wasm_bindgen(unchecked_return_type = "IslandView")]
+    pub async fn island(&self, island: &str) -> Result<JsValue, JsValue> { let i = id(island).map_err(fail)?; out(&run!(self, |w| w.island(i).await)?) }
+    /// This device's keeper, or null.
+    #[wasm_bindgen(unchecked_return_type = "KeeperView | null")]
+    pub async fn island_keeper(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.island_keeper().await)?) }
+    /// The key to be named for a seat. Fails with NOT_ALLOWED where the
+    /// host has no `mark`.
+    pub async fn island_keeper_key(&self, new: bool) -> Result<String, JsValue> { run!(self, |w| w.island_keeper_key(new).await) }
+    /// As a keeper: the text a newcomer needs for an empty seat.
+    pub async fn island_admit(&self, seat: u8, key: String, owner: String) -> Result<String, JsValue> { run!(self, |w| w.island_admit(seat, &key, &owner).await) }
+    #[wasm_bindgen(unchecked_return_type = "Id[]")]
+    pub async fn islands(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.islands().await)?) }
+    /// The person knows these seven. Only then is a payment there final.
+    pub async fn island_approve(&self, island: String, yes: bool) -> Result<(), JsValue> { let i = id(&island).map_err(fail)?; run!(self, |w| w.island_approve(i, yes).await) }
+    #[wasm_bindgen(unchecked_return_type = "IslandNote[]")]
+    pub async fn island_notes(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.island_notes().await)?) }
+    #[wasm_bindgen(unchecked_return_type = "IslandSale[]")]
+    pub async fn island_sales(&self) -> Result<JsValue, JsValue> { out(&run!(self, |w| w.island_sales().await)?) }
+    /// Till: ask for exactly this amount (micro units). `send` goes to the payer.
+    #[wasm_bindgen(unchecked_return_type = "IslandSale & { send: Uint8Array[] }")]
+    pub async fn island_sell(&self, amount: String) -> Result<JsValue, JsValue> {
+        let v = amount.parse::<u64>().map_err(|_| fail(WalletError::BadAmount("micro units expected")))?;
+        let (s, m) = run!(self, |w| w.island_sell(v).await)?;
+        with_send(out(&s)?, vec![m])
+    }
+    /// Payer: the amount a sale asks for, before saying yes.
+    pub async fn island_look(&self, sale: Vec<u8>) -> Result<String, JsValue> { Ok(run!(self, |w| w.island_look(&sale).await)?.to_string()) }
+    /// Payer: SIGNING IS PAYING. `send` goes to the seller.
+    #[wasm_bindgen(unchecked_return_type = "{ note: Id; amount: Micro; send: Uint8Array[] }")]
+    pub async fn island_pay(&self, sale: Vec<u8>, note: Option<String>) -> Result<JsValue, JsValue> {
+        let n = note.as_deref().map(id).transpose().map_err(fail)?;
+        let (v, m) = run!(self, |w| w.island_pay(&sale, n).await)?;
+        with_send(out(&v)?, vec![m])
+    }
+    /// Payer: for the keepers, beforehand; later payments are then short.
+    #[wasm_bindgen(unchecked_return_type = "Uint8Array")]
+    pub async fn island_meet(&self, note: String) -> Result<JsValue, JsValue> { let n = id(&note).map_err(fail)?; Ok(bytes(&run!(self, |w| w.island_meet(n).await)?)) }
+    /// Till: keepers who have not voted yet, and what to send them.
+    #[wasm_bindgen(unchecked_return_type = "{ seats: SeatView[]; send: Uint8Array[] }")]
+    pub async fn island_round(&self, sale: String) -> Result<JsValue, JsValue> {
+        let i = id(&sale).map_err(fail)?;
+        let r = run!(self, |w| w.island_round(i).await)?;
+        with_send(out(&r)?, vec![r.short])
+    }
+    /// Till: take the payer's bond instead of five keepers.
+    #[wasm_bindgen(unchecked_return_type = "IslandSale")]
+    pub async fn island_accept(&self, sale: String) -> Result<JsValue, JsValue> { let i = id(&sale).map_err(fail)?; out(&run!(self, |w| w.island_accept(i).await)?) }
+    /// Any device: a message arrived. `send`: the reply to whoever sent it.
+    #[wasm_bindgen(unchecked_return_type = "IslandStep & { send: Uint8Array[] }")]
+    pub async fn island_receive(&self, message: Vec<u8>) -> Result<JsValue, JsValue> {
+        let (s, m) = run!(self, |w| w.island_receive(&message).await)?;
+        with_send(out(&s)?, m.into_iter().collect())
+    }
 
     // ---- texts ----
     pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }

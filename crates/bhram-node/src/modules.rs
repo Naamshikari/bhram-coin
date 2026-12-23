@@ -1,10 +1,12 @@
 //! The parts that plug into the ledger, and what this node remembers
 //! about them for its API.
 use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
+use bhram_island::module::Islands;
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
-use bhram_private::state::{meta_key, public_deposits, Meta};
+use bhram_programs::Programs;
+use bhram_private::state::{meta_key, public_deposits, stopped, Meta, Stop};
 use bhram_selfname::SelfName;
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
@@ -18,6 +20,8 @@ pub fn all() -> Vec<Arc<dyn Module>> {
     vec![
         Arc::new(PrivatePool),
         Arc::new(Offline::default()),
+        Arc::new(Programs),
+        Arc::new(Islands::new(bhram_island::Params::V1)),
         Arc::new(SelfName::default()),
     ]
 }
@@ -29,6 +33,24 @@ pub fn versions() -> Vec<ModuleVersion> {
 }
 pub fn new_ledger(g: &Genesis) -> bhram_ledger::Result<Ledger> {
     Ledger::genesis_with(g, all())
+}
+
+/// The record that stops the private pool, if there is one. Only the
+/// chain can stop it, so all nodes do so in the same block.
+pub fn pool_stop(l: &Ledger) -> Option<Stop> {
+    let store = l.module_store(ModuleId::PrivatePool)?;
+    stopped(store)
+        .inspect_err(|e| tracing::error!(error = %e, "the private pool's stop record is damaged"))
+        .ok()
+        .flatten()
+}
+pub fn tell_pool_stop(s: &Stop) {
+    tracing::error!(
+        height = s.height,
+        dispute = %s.dispute,
+        accepted = ?s.accepted,
+        "the private pool is stopped: its two verifiers disagree about a proof"
+    );
 }
 
 /// Index of what belongs to an offline account. The ledger's own keys

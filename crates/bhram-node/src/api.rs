@@ -2,9 +2,11 @@
 use crate::app::{Detail, Source};
 use crate::modules;
 use crate::shared::{Shared, Taken, Trouble};
+use crate::warnings;
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 use bhram_ledger::{Ledger, ModuleId, PayoutReason};
+use bhram_private::second::Accepted;
 use bhram_rpc::*;
 use bhram_rpc::{ModuleProof, Recovery};
 use std::future::Future;
@@ -188,6 +190,8 @@ impl Api for NodeApi {
                 key: v.to_string(),
                 active,
                 silent_because,
+                lock_vote: own_vote(&l, &v),
+                need: own_need(&l, &v),
             }
         });
         Ok(Status {
@@ -206,6 +210,15 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
+            private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
+                height: s.height,
+                dispute: s.dispute.to_string(),
+                accepted: match s.accepted {
+                    Accepted::First => Checker::First,
+                    Accepted::Second => Checker::Second,
+                },
+            }),
+            lock_notice: warnings::lock(&l),
         })
     }
 
@@ -541,6 +554,61 @@ impl Api for NodeApi {
         Ok(OfflineFlags { flags, next })
     }
 
+    fn asset_notes(&self, address_: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
+        let owner = address(address_)?.commit();
+        let l = self.0.ledger();
+        let store = l.module_store(ModuleId::Programs).ok_or(ApiError::NotFound("contracts"))?;
+        let mut rows: Vec<_> = bhram_programs::notes_after(store, &owner, after.map(Hash32))
+            .take(limit.saturating_add(1))
+            .collect();
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok(AssetNotes {
+            next: rows.last().filter(|_| more).map(|(id, _)| id.to_string()),
+            notes: rows
+                .iter()
+                .map(|(id, n)| AssetNote {
+                    id: id.to_string(),
+                    asset: n.asset.to_string(),
+                    units: n.units.to_string(),
+                })
+                .collect(),
+        })
+    }
+
+    fn preview_work(&self, raw: &[u8]) -> ApiResult<u32> {
+        let bad = |e: &dyn std::fmt::Display| ApiError::Bad(e.to_string());
+        let tx = bhram_core::Tx::from_bytes(raw).map_err(|e| bad(&e))?;
+        let Payload::Module { kind: bhram_programs::RUN, body } = &tx.payload else {
+            return Err(ApiError::Bad("not a contract call".into()));
+        };
+        let run = bhram_programs::Run::from_bytes(body).map_err(|e| bad(&e))?;
+        let l = self.0.ledger();
+        let store = l.module_store(ModuleId::Programs).ok_or(ApiError::NotFound("contracts"))?;
+        let units = bhram_programs::price(store, &run).map_err(|e| bad(&e))?.units;
+        // Above the limit it is refused before it runs.
+        Ok(if units > bhram_programs::MAX_UNITS_PER_TX { 1 } else { units.max(1) })
+    }
+
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
+        let tx = bhram_core::Tx::from_bytes(&raw).map_err(|e| ApiError::Bad(e.to_string()))?;
+        let signers = signers.iter().map(|s| Ok(address(s)?.commit())).collect::<ApiResult<Vec<_>>>()?;
+        let p = bhram_programs::preview::preview(&self.0.ledger(), &tx, &signers, now_ms())
+            .map_err(|e| ApiError::Bad(e.to_string()))?;
+        Ok(Tried {
+            fee: Micro(p.price.fee),
+            changes: p
+                .changes
+                .iter()
+                .map(|c| AssetChange {
+                    account: addr(&c.account),
+                    asset: c.asset.to_string(),
+                    units: c.units.to_string(),
+                })
+                .collect(),
+        })
+    }
+
     fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
         let s = &self.0.store;
         let prefix = modules::FEED_PREFIX;
@@ -588,47 +656,7 @@ impl Api for NodeApi {
 
     fn supply(&self) -> ApiResult<Supply> {
         let l = self.0.ledger();
-        let s = l.supply();
-        let module = |id| {
-            s.modules
-                .iter()
-                .find(|(m, _)| *m == id)
-                .map_or(0, |(_, held)| *held)
-        };
-        let private_pool = module(ModuleId::PrivatePool);
-        let (offline, zones) = (module(ModuleId::Offline), module(ModuleId::Zones));
-        let modules: u64 = s.modules.iter().map(|(_, held)| *held).sum();
-        let others = modules.saturating_sub(private_pool + offline + zones);
-        let held = [
-            s.in_notes,
-            s.bonded,
-            s.staked,
-            private_pool,
-            offline,
-            zones,
-            others,
-            s.insurance,
-            s.fees_this_epoch,
-            s.burned,
-        ];
-        let total: u128 = held.iter().map(|v| u128::from(*v)).sum();
-        Ok(Supply {
-            height: l.height(),
-            cap: Micro(s.cap),
-            issued: Micro(s.issued),
-            burned: Micro(s.burned),
-            remaining: Micro(s.remaining),
-            in_notes: Micro(s.in_notes),
-            in_bonds: Micro(s.bonded),
-            in_stakes: Micro(s.staked),
-            in_private_pool: Micro(private_pool),
-            in_offline: Micro(offline),
-            in_zones: Micro(zones),
-            in_other_modules: Micro(others),
-            insurance: Micro(s.insurance),
-            fees: Micro(s.fees_this_epoch),
-            balanced: total == u128::from(s.issued),
-        })
+        Ok(supply_of(l.height(), &l.supply()))
     }
 
     fn epoch(&self) -> ApiResult<Epoch> {
@@ -761,10 +789,50 @@ impl NodeApi {
     }
 }
 
+fn supply_of(height: u64, s: &bhram_ledger::Supply) -> Supply {
+    let module = |id| s.modules.iter().filter(|(m, _)| *m == id).map(|(_, held)| *held).sum();
+    // Every module counts, also one that has no line of its own below.
+    let modules = s.modules.iter().map(|(_, held)| *held);
+    let other = [s.in_notes, s.bonded, s.staked, s.insurance, s.fees_this_epoch, s.burned];
+    let total: u128 = modules.chain(other).map(u128::from).sum();
+    Supply {
+        height,
+        cap: Micro(s.cap),
+        issued: Micro(s.issued),
+        burned: Micro(s.burned),
+        remaining: Micro(s.remaining),
+        in_notes: Micro(s.in_notes),
+        in_bonds: Micro(s.bonded),
+        in_stakes: Micro(s.staked),
+        in_private_pool: Micro(module(ModuleId::PrivatePool)),
+        in_offline: Micro(module(ModuleId::Offline)),
+        in_zones: Micro(module(ModuleId::Zones)),
+        in_programs: Micro(module(ModuleId::Programs)),
+        in_islands: Micro(module(ModuleId::Island)),
+        in_self_names: Micro(module(ModuleId::SelfName)),
+        insurance: Micro(s.insurance),
+        fees: Micro(s.fees_this_epoch),
+        balanced: total == u128::from(s.issued),
+    }
+}
+
+/// What this validator voted for in this epoch about the emergency lock.
+fn own_vote(l: &Ledger, key: &OwnerCommit) -> Option<u64> {
+    let id = l.validator_info().into_iter().find(|v| v.key == *key)?.id;
+    l.emergency().votes.get(&id).copied()
+}
+
+/// What the bond behind this voting key needs.
+pub fn own_need(l: &Ledger, key: &OwnerCommit) -> Option<BondNeed> {
+    let id = l.validator_info().into_iter().find(|v| v.key == *key)?.id;
+    warnings::bonds(l).remove(&id)
+}
+
 fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> Validators {
     let mut list = Vec::new();
     match now {
         Some(l) => {
+            let mut needs = warnings::bonds(l);
             for v in l.validator_info() {
                 list.push(Validator {
                     id: v.id.to_string(),
@@ -777,6 +845,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                         number: v.chain.number,
                         first_height: v.chain.first_height,
                     }),
+                    need: needs.remove(&v.id),
                 });
             }
         }
@@ -790,6 +859,7 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
                     weight: Micro(m.weight),
                     banned: false,
                     chain: None,
+                    need: None,
                 });
             }
         }
@@ -800,5 +870,28 @@ fn sets(height: u64, set: &bhram_ledger::ValidatorSet, now: Option<&Ledger>) -> 
         quorum: Micro(set.quorum()),
         validators: list,
         raw: hex::encode(set.to_bytes()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_supply_counts_the_money_of_every_module() {
+        let ids: Vec<ModuleId> = (0..=u8::MAX).filter_map(ModuleId::from_u8).collect();
+        assert!(ids.contains(&ModuleId::Programs) && ids.contains(&ModuleId::Island));
+        let modules: Vec<_> = ids.iter().zip(1..).map(|(id, n)| (*id, 1u64 << n)).collect();
+        let held: u64 = modules.iter().map(|m| m.1).sum();
+        let mut s = bhram_ledger::Supply {
+            cap: u64::MAX, issued: held + 1000 + 7, minted: 0, burned: 7, remaining: 0, in_notes: 1000,
+            bonded: 0, staked: 0, modules, insurance: 0, fees_this_epoch: 0,
+        };
+        let got = supply_of(3, &s);
+        assert!(got.balanced, "{got:?}");
+        let shown = [got.in_private_pool, got.in_offline, got.in_zones, got.in_programs, got.in_islands, got.in_self_names];
+        assert_eq!(shown.iter().map(|m| m.0).sum::<u64>(), held, "each has its own line");
+        s.issued += 1;
+        assert!(!supply_of(3, &s).balanced);
     }
 }

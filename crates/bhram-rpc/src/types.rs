@@ -76,13 +76,55 @@ api! {
         pub first_block: u64,
         pub pending_txs: u32,
         pub validator: Option<OwnValidator>,
+        /// Set while the private pool is stopped, at every node alike.
+        pub private_pool_stopped: Option<PoolStop>,
+        /// Set as soon as one validator votes for the emergency lock or
+        /// somebody opens a canary. Offline and island money that is not
+        /// claimed when the lock comes is lost: go online and claim.
+        pub lock_notice: Option<LockNotice>,
     }
+    /// The emergency lock: from its time on only backup keys count.
+    pub struct LockNotice {
+        /// Decided. It cannot be put off or taken back.
+        pub locks_at_ms: Option<u64>,
+        /// What validators voted for in this epoch, the heaviest first.
+        /// Votes lapse with the epoch.
+        pub asks: Vec<LockAsk>,
+        /// Weight of all validators. More than two thirds, for one time,
+        /// decide.
+        pub total: Micro,
+        /// Test keys that nobody should be able to sign with, and somebody
+        /// did. An Ed25519 one and an MlDsa87 one lock at once.
+        pub opened: Vec<String>,
+    }
+    pub struct LockAsk {
+        pub at_ms: u64,
+        pub votes: u32,
+        pub weight: Micro,
+    }
+    /// The two independent checkers of private proofs disagreed about
+    /// one. Nothing goes in or out of the pool until that is settled;
+    /// the money in it stays where it is.
+    pub struct PoolStop {
+        pub height: u64,
+        /// The transaction with the disputed proof.
+        pub dispute: String,
+        /// The checker that accepted it, while the other refused.
+        pub accepted: Checker,
+    }
+    #[derive(Copy)]
+    pub enum Checker { First, Second }
     pub struct OwnValidator {
         pub key: String,
         /// In the set that decides the next block.
         pub active: bool,
         /// Why this node is not voting, if it is not.
         pub silent_because: Option<String>,
+        /// The time it voted for in this epoch, for the emergency lock; 0
+        /// if it took that vote back.
+        pub lock_vote: Option<u64>,
+        /// What its bond needs. Missing if it was never bonded or is banned.
+        pub need: Option<BondNeed>,
     }
 
     pub struct Genesis {
@@ -202,6 +244,38 @@ api! {
         /// Its leader chain. More bond has to name the same one. Missing
         /// for a past height.
         pub chain: Option<BondChain>,
+        /// Missing for a past height and for a banned one.
+        pub need: Option<BondNeed>,
+    }
+    /// One bond against the minimum, now and at its next rise. The dates
+    /// of the rise are forecasts.
+    pub struct BondNeed {
+        /// 0 for a starter while the start lasts.
+        pub minimum: Micro,
+        /// Missing now.
+        pub short: Micro,
+        /// The minimum rose and this bond met only the old one: it counts
+        /// until then.
+        pub counts_until_ms: Option<u64>,
+        pub next: Option<NextMinimum>,
+        /// Whether its owner should act.
+        pub due: Option<Due>,
+    }
+    pub struct NextMinimum {
+        pub minimum: Micro,
+        /// Missing then, with today's bond.
+        pub short: Micro,
+        pub earliest_ms: u64,
+        /// If as many validators as now go on voting. Missing if that is
+        /// more than a hundred years away.
+        pub about_ms: Option<u64>,
+    }
+    #[derive(Copy)]
+    pub enum Due {
+        /// Too small already.
+        Now,
+        /// Too small at the next rise, expected within six months.
+        Soon,
     }
 
     #[derive(Copy)]
@@ -265,6 +339,34 @@ api! {
         pub raw: String,
     }
 
+    /// An unspent note of an asset that a contract made.
+    pub struct AssetNote {
+        pub id: String,
+        pub asset: String,
+        /// The asset's smallest units, as a decimal string.
+        pub units: String,
+    }
+    /// In the order of their ids.
+    pub struct AssetNotes {
+        pub notes: Vec<AssetNote>,
+        /// Give this as `after` for the rest.
+        pub next: Option<String>,
+    }
+    /// `raw` is a transaction with a contract call, signed or not;
+    /// `signers` are the addresses that will sign it.
+    pub struct TryRun { pub raw: String, pub signers: Vec<String> }
+    pub struct AssetChange {
+        pub account: String,
+        /// All zeros: BHRAM.
+        pub asset: String,
+        /// Smallest units as a decimal string, below zero if it gives.
+        pub units: String,
+    }
+    /// What a call would do now. Nothing is kept or sent on.
+    pub struct Tried {
+        pub fee: Micro,
+        pub changes: Vec<AssetChange>,
+    }
     /// Payments of the private pool in chain order, for wallets that
     /// look for their own. A wallet asks for all of them, so a node
     /// learns nothing from the question. The pool's record on the chain
@@ -350,8 +452,12 @@ api! {
         pub in_private_pool: Micro,
         pub in_offline: Micro,
         pub in_zones: Micro,
-        /// In every other module: self-naming notes, contracts, islands.
-        pub in_other_modules: Micro,
+        /// Held by contracts, storage deposits included.
+        pub in_programs: Micro,
+        /// Island notes and keepers' bonds.
+        pub in_islands: Micro,
+        /// Notes and bonds of the self-naming kind.
+        pub in_self_names: Micro,
         pub insurance: Micro,
         /// Fees collected in the present epoch.
         pub fees: Micro,
@@ -487,10 +593,11 @@ pub fn typescript() -> String {
         out.push('\n');
     )* } }
     emit!(
-        TxState, Health, Status, OwnValidator, Genesis, GenesisValidator, Block, TxSummary, Tx,
+        TxState, Health, Status, OwnValidator, PoolStop, Checker, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
-        OfflineAccount, OfflineFlag, OfflineFlags, PrivateFeed, PrivatePayment, Recovery,
+        OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, TryRun, AssetChange, Tried,
+        PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,
     );

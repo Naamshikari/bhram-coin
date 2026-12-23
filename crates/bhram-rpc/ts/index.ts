@@ -22,7 +22,17 @@ claimed_height: number,
 /**
  * First block whose contents are still stored.
  */
-first_block: number, pending_txs: number, validator: OwnValidator | null, };
+first_block: number, pending_txs: number, validator: OwnValidator | null, 
+/**
+ * Set while the private pool is stopped, at every node alike.
+ */
+private_pool_stopped: PoolStop | null, 
+/**
+ * Set as soon as one validator votes for the emergency lock or
+ * somebody opens a canary. Offline and island money that is not
+ * claimed when the lock comes is lost: go online and claim.
+ */
+lock_notice: LockNotice | null, };
 export type OwnValidator = { key: string, 
 /**
  * In the set that decides the next block.
@@ -31,7 +41,32 @@ active: boolean,
 /**
  * Why this node is not voting, if it is not.
  */
-silent_because: string | null, };
+silent_because: string | null, 
+/**
+ * The time it voted for in this epoch, for the emergency lock; 0
+ * if it took that vote back.
+ */
+lock_vote: number | null, 
+/**
+ * What its bond needs. Missing if it was never bonded or is banned.
+ */
+need: BondNeed | null, };
+
+/**
+ * The two independent checkers of private proofs disagreed about
+ * one. Nothing goes in or out of the pool until that is settled;
+ * the money in it stays where it is.
+ */
+export type PoolStop = { height: number, 
+/**
+ * The transaction with the disputed proof.
+ */
+dispute: string, 
+/**
+ * The checker that accepted it, while the other refused.
+ */
+accepted: Checker, };
+export type Checker = "first" | "second";
 export type Genesis = { network: string, hash: string, time_ms: number, epoch_ms: number, validators: Array<GenesisValidator>, 
 /**
  * The exact file, as hex.
@@ -124,7 +159,11 @@ weight: Micro, banned: boolean,
  * Its leader chain. More bond has to name the same one. Missing
  * for a past height.
  */
-chain: BondChain | null, };
+chain: BondChain | null, 
+/**
+ * Missing for a past height and for a banned one.
+ */
+need: BondNeed | null, };
 export type PositionKind = "stake" | "bond" | "unbonding";
 export type Position = { kind: PositionKind, 
 /**
@@ -229,6 +268,44 @@ export type OfflineFlags = { flags: Array<OfflineFlag>,
 next: string | null, };
 
 /**
+ * An unspent note of an asset that a contract made.
+ */
+export type AssetNote = { id: string, asset: string, 
+/**
+ * The asset's smallest units, as a decimal string.
+ */
+units: string, };
+
+/**
+ * In the order of their ids.
+ */
+export type AssetNotes = { notes: Array<AssetNote>, 
+/**
+ * Give this as `after` for the rest.
+ */
+next: string | null, };
+
+/**
+ * `raw` is a transaction with a contract call, signed or not;
+ * `signers` are the addresses that will sign it.
+ */
+export type TryRun = { raw: string, signers: Array<string>, };
+export type AssetChange = { account: string, 
+/**
+ * All zeros: BHRAM.
+ */
+asset: string, 
+/**
+ * Smallest units as a decimal string, below zero if it gives.
+ */
+units: string, };
+
+/**
+ * What a call would do now. Nothing is kept or sent on.
+ */
+export type Tried = { fee: Micro, changes: Array<AssetChange>, };
+
+/**
  * Payments of the private pool in chain order, for wallets that
  * look for their own. A wallet asks for all of them, so a node
  * learns nothing from the question. The pool's record on the chain
@@ -281,9 +358,17 @@ export type WaitingRecovery = { new_owner: string,
 at_ms: number, };
 export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, 
 /**
- * In every other module: self-naming notes, contracts, islands.
+ * Held by contracts, storage deposits included.
  */
-in_other_modules: Micro, insurance: Micro, 
+in_programs: Micro, 
+/**
+ * Island notes and keepers' bonds.
+ */
+in_islands: Micro, 
+/**
+ * Notes and bonds of the self-naming kind.
+ */
+in_self_names: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */

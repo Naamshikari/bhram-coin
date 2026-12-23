@@ -19,13 +19,17 @@ const MAX_LAG: u64 = 5;
 const MAX_ITEMS: usize = 200_000;
 const MAX_BODY: usize = 24 * 1024 * 1024;
 
-pub struct HttpChain<N> { node: N, genesis: GenesisHash }
+pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::OnceLock<Vec<ModuleId>> }
 
+#[derive(Deserialize)] struct AssetNotesJ { notes: Vec<AssetNoteJ>, next: Option<Id> }
+#[derive(Deserialize)] struct AssetNoteJ { id: Id }
+#[derive(Deserialize)] struct TriedJ { changes: Vec<ChangeJ> }
+#[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
 #[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64 }
 #[derive(Deserialize)] struct RawJ { raw: String }
-#[derive(Deserialize)] struct BlockJ { raw: String, commit: String }
+#[derive(Deserialize)] struct BlockJ { raw: String, #[serde(default)] commit: Option<String> }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
 #[derive(Deserialize)] struct OfflineAccountJ { lots: Vec<Id> }
 #[derive(Deserialize)] struct FlagsJ { flags: Vec<FlagJ> }
@@ -56,7 +60,7 @@ fn clean(s: &str) -> String { s.chars().filter(|c| !c.is_control()).take(300).co
 fn unhex(s: &str) -> Result<Vec<u8>> { hex::decode(s).map_err(|_| bad("unreadable bytes")) }
 
 impl<N: Node> HttpChain<N> {
-    pub fn new(node: N, genesis: GenesisHash) -> Self { Self { node, genesis } }
+    pub fn new(node: N, genesis: GenesisHash) -> Self { Self { node, genesis, modules: std::sync::OnceLock::new() } }
     pub fn node(&self) -> &N { &self.node }
 
     fn read<T: DeserializeOwned>(r: core::result::Result<Reply, crate::host::Unreachable>) -> Result<T> {
@@ -86,11 +90,50 @@ impl<N: Node> HttpChain<N> {
         Ok(Some((p.height, proof)))
     }
 
+    /// Notes a module paid by itself in this block, such as a settled
+    /// offline note. The note's id proves module and height, the state
+    /// proves owner and amount; one that is spent already is left out.
+    async fn payouts(&self, trust: &mut String, address: &str, height: u64, ids: &[Id]) -> Result<Vec<TxFact>> {
+        const MOST_IN_BLOCK: u32 = 4_096;
+        let mut open: BTreeMap<Id, Option<ModuleId>> = ids.iter().map(|i| (*i, None)).collect();
+        let modules: Vec<ModuleId> = (0..=u8::MAX).filter_map(ModuleId::from_u8).collect();
+        for n in 1..=MOST_IN_BLOCK {
+            if open.values().all(Option::is_some) { break; }
+            for m in &modules {
+                let id = Id(bhram_core::hash::tagged_hash("module-note", &[&self.genesis.0, &[*m as u8], &height.to_le_bytes(), &n.to_le_bytes()]));
+                if let Some(x) = open.get_mut(&id) { *x = Some(*m); }
+            }
+        }
+        if open.values().any(Option::is_none) { return Err(bad("a payout that no module made in that block")); }
+        let mut l = Light::load(self.genesis, trust);
+        let time_ms = l.block(self, height).await?.header.time_ms;
+        *trust = l.save();
+        let notes = self.prove_notes(trust, address, ids).await?;
+        Ok(notes.into_iter().map(|n| TxFact { id: n.id, height, time_ms,
+            kind: match open.get(&n.id).copied().flatten() {
+                Some(ModuleId::Offline) => "offline_paid",
+                Some(ModuleId::Island) => "island_paid",
+                _ => crate::model::PAYOUT,
+            }.into(),
+            created: vec![NoteFact { height, ..n }], spent: vec![], received: 0, sent: 0, fee: 0,
+            private_received: 0, private_sent: 0, contracts: vec![], with: vec![] }).collect())
+    }
+
+    /// The modules of the network, by its genesis file.
+    async fn has(&self, module: ModuleId) -> Result<bool> {
+        if let Some(m) = self.modules.get() { return Ok(m.contains(&module)); }
+        let g = Genesis::from_bytes(&Blocks::genesis(self).await?).map_err(|_| bad("a genesis file that cannot be read"))?;
+        if g.hash() != self.genesis { return Err(WalletError::WrongNetwork(g.hash().to_string())); }
+        Ok(self.modules.get_or_init(|| g.modules.iter().map(|m| m.id).collect()).contains(&module))
+    }
+
     async fn positions_raw(&self, a: &str) -> Result<PositionsJ> { self.get(&format!("/v1/address/{a}/positions")).await }
 
     fn facts(&self, tx: &Tx, me: OwnerCommit, height: u64, time_ms: u64) -> TxFact {
         let hash = tx.hash();
         let mut spent: Vec<Id> = tx.inputs.iter().map(|i| Id(i.note.0)).collect();
+        let (used, contracts) = crate::programs::traces(tx);
+        spent.extend(used);
         let mut created: Vec<NoteFact> = tx.output_notes().into_iter().filter(|n| n.owner == me)
             .map(|n| NoteFact { id: Id(n.id.0), value: n.value.micro(), height, owner: None, proven: true,
                 lock: n.lock.map(|l| hex::encode(l.to_bytes())) }).collect();
@@ -116,22 +159,31 @@ impl<N: Node> HttpChain<N> {
         TxFact { id: Id(hash.0), height, time_ms, kind: match tx.kind() {
                 TxKind::Module(bhram_private::SHIELD) => "private_in".into(),
                 TxKind::Module(bhram_private::UNSHIELD) => "private_out".into(),
-                // Offline cash and zones name themselves by number.
+                TxKind::Module(bhram_programs::PUBLISH) => "program_published".into(),
+                TxKind::Module(bhram_programs::UPGRADE) => "program_changed".into(),
+                TxKind::Module(bhram_programs::RUN) => if contracts.is_empty() { "asset_sent" } else { crate::programs::CALLED }.into(),
+                TxKind::Module(bhram_island::module::LOCK) => "island_locked".into(),
+                TxKind::Module(bhram_island::module::CLAIM) => "island_claimed".into(),
+                // The others name themselves by number.
                 TxKind::Module(n) => format!("module_{n}"),
                 TxKind::Recover => match &tx.payload {
                     Payload::Recover(r) if r.new_owner == me => TAKES,
                     _ => "recovery_of_this_wallet",
                 }.into(),
                 k => format!("{k:?}").to_lowercase(),
-            }, spent, created,
+            }, spent, created, contracts,
             received: 0, sent: 0, private_received: 0, private_sent: 0, fee: tx.fee.micro(), with: with.into_iter().map(|c| Address(c).to_string()).collect() }
     }
 }
 
 impl<N: Node> Blocks for HttpChain<N> {
-    async fn block(&self, height: u64) -> Result<(Vec<u8>, Vec<u8>)> {
+    async fn block(&self, height: u64) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
         let b: BlockJ = self.get(&format!("/v1/block/{height}")).await?;
-        Ok((unhex(&b.raw)?, unhex(&b.commit)?))
+        Ok((unhex(&b.raw)?, b.commit.as_deref().map(unhex).transpose()?))
+    }
+    async fn block_proof(&self, height: u64) -> Result<(u64, Vec<u8>)> {
+        let p: ProofJ = self.get(&format!("/v1/block/{height}/proof")).await?;
+        Ok((p.height, unhex(&p.raw)?))
     }
     async fn validators(&self, height: u64) -> Result<Vec<u8>> {
         unhex(&self.get::<RawJ>(&format!("/v1/validators?height={height}")).await?.raw)
@@ -154,13 +206,19 @@ impl<N: Node> Chain for HttpChain<N> {
         let me = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
         // The node only tells us where to look.
         let mut at: BTreeMap<u64, Vec<Id>> = BTreeMap::new();
+        let mut payouts: BTreeMap<u64, Vec<Id>> = BTreeMap::new();
         let (mut before, mut count) = (None::<String>, 0usize);
         'pages: loop {
             let q = before.as_deref().map(|b| format!("&before={b}")).unwrap_or_default();
             let h: HistoryJ = self.get(&format!("/v1/address/{address}/history?limit={PAGE}{q}")).await?;
             for i in &h.items {
                 if i.height <= after { break 'pages; }
-                if i.kind == "tx" { at.entry(i.height).or_default().push(i.id); }
+                match i.kind.as_str() {
+                    "tx" => at.entry(i.height).or_default().push(i.id),
+                    crate::model::PAYOUT => payouts.entry(i.height).or_default().push(i.id),
+                    // Rewards reach the wallet as proven notes.
+                    _ => {}
+                }
                 count = count.saturating_add(1);
                 if count > MAX_ITEMS { return Err(bad("an endless history")); }
             }
@@ -170,8 +228,9 @@ impl<N: Node> Chain for HttpChain<N> {
                 None => break,
             }
         }
-        let mut l = Light::load(self.genesis, trust);
         let mut out = Vec::new();
+        for (height, ids) in payouts { out.extend(self.payouts(trust, address, height, &ids).await?); }
+        let mut l = Light::load(self.genesis, trust);
         for (height, ids) in at {
             let b = l.block(self, height).await?;
             let mut found = 0usize;
@@ -187,6 +246,8 @@ impl<N: Node> Chain for HttpChain<N> {
             if found < ids.len() { return Err(bad("a transaction that is not in its block")); }
         }
         *trust = l.save();
+        // Stable: in a block, modules pay before the transactions.
+        out.sort_by_key(|t| t.height);
         Ok(out)
     }
 
@@ -265,6 +326,9 @@ impl<N: Node> Chain for HttpChain<N> {
         let who = address.parse::<Address>().map_err(|e| WalletError::BadAddress(e.to_string()))?.commit();
         let p: ProofJ = self.get(&format!("/v1/address/{address}/recovery")).await?;
         let proof = RecoveryProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+        // Before the first block nobody can have started one. Only believed
+        // while this wallet has never seen a block.
+        if p.height == 0 && Light::load(self.genesis, trust).is_new() { return Ok(None); }
         // An old block would hide a recovery that started since.
         if p.height < self.tip(trust).await?.0.saturating_sub(MAX_LAG) { return Err(bad("an old proof about a recovery")); }
         let mut l = Light::load(self.genesis, trust);
@@ -276,9 +340,7 @@ impl<N: Node> Chain for HttpChain<N> {
     }
 
     async fn pool_record(&self, trust: &mut String) -> Result<Option<Record>> {
-        let g = Genesis::from_bytes(&Blocks::genesis(self).await?).map_err(|_| bad("a genesis file that cannot be read"))?;
-        if g.hash() != self.genesis { return Err(WalletError::WrongNetwork(g.hash().to_string())); }
-        if !g.modules.iter().any(|m| m.id == ModuleId::PrivatePool) { return Ok(None); }
+        if !self.has(ModuleId::PrivatePool).await? { return Ok(None); }
         let key = bhram_private::state::meta_key();
         match self.module_proof(trust, ModuleId::PrivatePool, key).await? {
             Some((height, p)) => pool::record(height, &p.value).map(Some),
@@ -311,10 +373,53 @@ impl<N: Node> Chain for HttpChain<N> {
         let certificate = bhram_offline::ledger::Certificate { header: block.header, commit, record }.to_bytes();
         Ok(Some(OfflineRecord { value, certificate }))
     }
+    async fn island_record(&self, trust: &mut String, key: Id) -> Result<Option<Vec<u8>>> {
+        Ok(self.module_proof(trust, ModuleId::Island, Hash32(key.0)).await?.map(|(_, p)| p.value))
+    }
+    async fn island_proof(&self, trust: &mut String, lock: Id) -> Result<Option<Vec<u8>>> {
+        use bhram_island::{ledger::LockProof, module, Lock};
+        let id = Hash32(lock.0);
+        // Both records have to come from one block; the chain moves on
+        // between the two questions.
+        for _ in 0..8 {
+            let Some((height, lock)) = self.module_proof(trust, ModuleId::Island, module::lock_key(&id)).await? else { return Ok(None) };
+            let l = Lock::from_bytes(&lock.value).map_err(|_| bad("a record that cannot be read"))?;
+            let Some((h, roster)) = self.module_proof(trust, ModuleId::Island, module::roster_key(&l.island, l.roster)).await? else { return Ok(None) };
+            if h != height { continue; }
+            let mut light = Light::load(self.genesis, trust);
+            let (block, commit) = light.certified(self, height).await?;
+            return Ok(Some(LockProof { header: block.header, commit, lock, roster }.to_bytes()));
+        }
+        Err(WalletError::Offline)
+    }
     async fn offline_flags(&self, after: Option<Id>) -> Result<Vec<(Id, String)>> {
         let q = after.map(|a| format!("&after={a}")).unwrap_or_default();
         let f: FlagsJ = self.get(&format!("/v1/offline/flags?limit={PAGE}{q}")).await?;
         Ok(f.flags.into_iter().map(|f| (f.key, f.who)).collect())
+    }
+    async fn program_record(&self, trust: &mut String, key: Id) -> Result<Option<Vec<u8>>> {
+        Ok(self.module_proof(trust, ModuleId::Programs, Hash32(key.0)).await?.map(|(_, p)| p.value))
+    }
+    async fn asset_notes(&self, address: &str) -> Result<Option<Vec<Id>>> {
+        if !self.has(ModuleId::Programs).await? { return Ok(None); }
+        let (mut out, mut after) = (Vec::new(), None::<Id>);
+        loop {
+            let q = after.map(|a| format!("&after={a}")).unwrap_or_default();
+            let n: AssetNotesJ = self.get(&format!("/v1/programs/address/{address}/notes?limit={PAGE}{q}")).await?;
+            out.extend(n.notes.into_iter().map(|x| x.id));
+            if out.len() > MAX_ITEMS { return Err(bad("an endless list of asset notes")); }
+            match n.next {
+                None => return Ok(Some(out)),
+                Some(x) if Some(x) <= after => return Err(bad("an unreadable list of asset notes")),
+                next => after = next,
+            }
+        }
+    }
+    async fn try_call(&self, unsigned: &[u8], address: &str) -> Result<Vec<(Id, i128)>> {
+        let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": [address] }).to_string();
+        let t: TriedJ = Self::read(self.node.post("/v1/programs/preview", &body).await)?;
+        t.changes.into_iter().filter(|c| c.account == address)
+            .map(|c| Ok((c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
     }
     async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {
         let (height, _) = self.tip(trust).await?;

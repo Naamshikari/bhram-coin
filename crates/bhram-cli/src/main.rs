@@ -6,11 +6,13 @@ mod http;
 use bhram_core::hash::from_hex;
 use bhram_core::GenesisHash;
 use bhram_wallet::bhram::{secret_hash, Bhram, FAUCET_MICRO};
-use bhram_wallet::host::files::{Files, SystemClock};
+use bhram_wallet::host::files::{Files, MarkFile, SystemClock};
 use bhram_wallet::host::Node;
 use bhram_wallet::model::{PositionKind, Protocol, TxFact};
 use bhram_wallet::node::HttpChain;
+use bhram_wallet::island::{Sale, SaleState, Step as IslandStep};
 use bhram_wallet::offline::Step;
+use bhram_wallet::programs::{format_units, parse_units, ActionView, CallPreview, CodeChange};
 use bhram_wallet::request::{qr, PaymentRequest};
 use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
@@ -41,6 +43,12 @@ struct Args {
     /// Read passwords from this file, one per line in the order asked.
     #[arg(long, global = true)]
     password_file: Option<PathBuf>,
+    /// Island keepers only: count what the keeper has signed in this file and
+    /// not in the computer's security chip (TPM). It must be in a place that
+    /// no backup, sync or system restore touches, or this keeper can be made
+    /// to sign twice and lose its bond.
+    #[arg(long, global = true, env = "BHRAM_COUNTER_FILE")]
+    counter_file: Option<PathBuf>,
     /// Answer in JSON.
     #[arg(long, global = true)]
     json: bool,
@@ -112,10 +120,18 @@ enum Cmd {
     Release { note: Id2, #[command(subcommand)] how: ReleaseCmd },
     /// Payments out of a group's money.
     Shared { #[command(subcommand)] what: SharedCmd },
+    /// Contracts: `publish`, `code`, `start`, `call`, `show`, `list`.
+    Contract { #[command(subcommand)] what: ContractCmd },
+    /// Assets made by contracts. Names can be copied: compare the ids.
+    Assets,
+    /// Pay an asset; `asset` is its id.
+    AssetSend { asset: Id2, amount: String, to: String, #[command(flatten)] go: Go },
     /// Private money: `in`, `send`, `out`, `combine`, `address`.
     Private { #[command(subcommand)] what: PrivateCmd },
     /// Cash without internet, from device to device.
     Offline { #[command(subcommand)] what: OfflineCmd },
+    /// Payments without internet that seven neighbours (keepers) witness.
+    Island { #[command(subcommand)] what: IslandCmd },
     /// Also look at the locked notes of this address.
     Watch { address: String },
     /// Make a payment request, as text and QR code.
@@ -170,6 +186,28 @@ enum SharedCmd {
 }
 
 #[derive(Subcommand)]
+enum ContractCmd {
+    /// Publish code for good: a package, or a `.bhs` source file.
+    Publish { file: PathBuf, #[command(flatten)] go: Go },
+    /// What published code promises, needs and costs.
+    Code { package: Id2 },
+    /// Start a contract. One value for each parameter, as in the language:
+    /// `10.0 BHRAM`, `@bhr1...`, `5`.
+    Start { package: Id2, values: Vec<String>, /** For each asset the code leaves open. */ #[arg(long)] asset: Vec<Id2>,
+        /** BHRAM the call may touch; the rest comes back. */ #[arg(long)] budget: Option<String>, #[command(flatten)] go: Go },
+    Call { contract: Id2, action: String, values: Vec<String>, #[arg(long)] budget: Option<String>,
+        /** Hundredths of a percent it may turn out worse than shown. */ #[arg(long, default_value_t = 0)] slip: u16, #[command(flatten)] go: Go },
+    Show { contract: Id2 },
+    /// Contracts this wallet started or called.
+    List,
+    /// Announce new code for a contract that allows it.
+    Announce { contract: Id2, package: Id2, #[command(flatten)] go: Go },
+    /// Take the announcement back.
+    Withdraw { contract: Id2, #[command(flatten)] go: Go },
+    /// Switch to the announced code after its waiting time.
+    Activate { contract: Id2, #[command(flatten)] go: Go },
+}
+#[derive(Subcommand)]
 enum PrivateCmd {
     /// Your private address. Long: send it as a file or a link.
     Address,
@@ -179,6 +217,55 @@ enum PrivateCmd {
     Out { amount: String, #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
     /// Join the two smallest private notes.
     Combine { #[command(flatten)] go: Go },
+}
+#[derive(Subcommand)]
+enum IslandCmd {
+    /// An island as the chain has it.
+    Show { island: Id2 },
+    /// Islands you approved.
+    List,
+    /// Say that you know these seven people. Payments there count as final
+    /// for you only after that.
+    Approve { island: Id2, /** Take it back. */ #[arg(long)] no: bool },
+    /// Open an island with seven named keeper keys.
+    Open { keepers: Vec<String>, /** Each keeper puts this up. */ #[arg(long)] bond: String,
+        /** All its notes together, at most three bonds. */ #[arg(long)] cap: String,
+        /** For the keepers, millionths of each note. */ #[arg(long, default_value_t = 0)] fee_ppm: u32, #[command(flatten)] go: Go },
+    /// This device's keeper key.
+    KeeperKey { /** Replace a key that is done. */ #[arg(long)] new: bool },
+    /// This device's keeper.
+    Keeper,
+    /// Take a seat with this device's keeper key.
+    Join { island: Id2, seat: u8, /** Of a sitting keeper; five after the first seven. */ #[arg(long)] approval: Vec<String>, #[command(flatten)] go: Go },
+    /// As a keeper, say yes to a newcomer for an empty seat.
+    Admit { seat: u8, key: String, owner: String },
+    /// Give the seat up. Default: this device's.
+    Leave { keeper: Option<String>, #[command(flatten)] go: Go },
+    /// Take out earnings, and the bond when it is free.
+    Collect { keeper: Option<String>, #[command(flatten)] go: Go },
+    /// Lock a note to an island, to be paid later with this device.
+    Lock { island: Id2, amount: String, /** How long it can be paid. */ #[arg(long)] minutes: u32,
+        /** Put up five times the value, so that fewer than five keepers can do for half an hour. */ #[arg(long)] fallback: bool, #[command(flatten)] go: Go },
+    /// Notes this device can pay with.
+    Notes,
+    /// Sales on this device.
+    Sales,
+    /// Ask to be paid exactly this amount; the hex goes to the payer.
+    Sell { amount: String },
+    /// Pay a sale. SIGNING IS PAYING; the hex goes to the seller.
+    Pay { /** Hex, or `-` for a line on standard input. */ sale: String, #[arg(long)] note: Option<Id2>, #[arg(long)] yes: bool },
+    /// Hex for the keepers, so that a later payment with this note is short.
+    Meet { note: Id2 },
+    /// Whom to ask about a sale, and the hex to send them.
+    Round { sale: Id2 },
+    /// Take the payer's bond instead of five keepers.
+    Accept { sale: Id2 },
+    /// Read a message from another device; prints the reply, if any.
+    Receive { /** Hex, or `-` for a line on standard input. */ message: String },
+    /// Show a received payment to the chain.
+    Claim { sale: Id2, #[command(flatten)] go: Go },
+    /// Show the chain that a payer signed a note away twice.
+    Report { sale: Id2, #[command(flatten)] go: Go },
 }
 #[derive(Subcommand)]
 enum OfflineCmd {
@@ -384,6 +471,78 @@ impl App {
         self.follow(x.id, go)
     }
 
+    fn island(&mut self, what: IslandCmd) -> Res<()> {
+        let message = |t: &str| if t == "-" { hear() } else { from_hex(t, 2 * 1024 * 1024).map_err(|_| Fail::Other("not hex".into())) };
+        match what {
+            IslandCmd::Open { keepers, bond, cap, fee_ppm, go } => return self.pay(Action::IslandOpen { keepers, bond: coins(&bond)?, cap: coins(&cap)?, fee_ppm }, go),
+            IslandCmd::Join { island, seat, approval, go } => return self.pay(Action::IslandJoin { island: island.0, seat, approvals: approval }, go),
+            IslandCmd::Lock { island, amount, minutes, fallback, go } => return self.pay(Action::IslandLock { island: island.0, amount: coins(&amount)?, fallback, minutes }, go),
+            IslandCmd::Claim { sale, go } => return self.pay(Action::IslandClaim { sale: sale.0 }, go),
+            IslandCmd::Report { sale, go } => return self.pay(Action::IslandReport { sale: sale.0 }, go),
+            _ => {}
+        }
+        self.open()?;
+        let hex = |b: &[u8]| bhram_core::hash::to_hex(b);
+        match what {
+            IslandCmd::Leave { keeper, go } => { let keeper = self.own_keeper(keeper)?; self.pay(Action::IslandLeave { keeper }, go) }
+            IslandCmd::Collect { keeper, go } => { let keeper = self.own_keeper(keeper)?; self.pay(Action::IslandCollect { keeper }, go) }
+            IslandCmd::Show { island } => {
+                let v = block_on(self.w.island(island.0))?;
+                self.show(&v, |v| format!("Bond of each keeper: {}\nNotes: {} of {}\nOpen for notes: {}\nApproved by you: {}\n{}", amount::format(v.bond),
+                    amount::format(v.locked), amount::format(v.cap), v.open, v.approved,
+                    lines(v.seats.iter().map(|s| format!("Seat {}: {}{}", s.seat, s.keeper, if s.taken { "" } else { " (empty)" })))))
+            }
+            IslandCmd::List => { let v = block_on(self.w.islands())?; self.show(&v, |v| lines(v.iter().map(Id::to_string))) }
+            IslandCmd::Approve { island, no } => {
+                block_on(self.w.island_approve(island.0, !no))?;
+                self.show(&!no, |y| if *y { "Approved." } else { "No longer approved." }.into())
+            }
+            IslandCmd::KeeperKey { new } => { let k = block_on(self.w.island_keeper_key(new))?; self.show(&k, String::clone) }
+            IslandCmd::Keeper => {
+                let v = block_on(self.w.island_keeper())?;
+                self.show(&v, |v| v.as_ref().map_or("This device is not a keeper.".into(), |v| format!("Key: {}\nSeat: {}\nPayments signed: {}\nJournal used: {} of 1000\n{}",
+                    v.key, v.seat.map_or("none yet".into(), |s| s.to_string()), v.notes, v.used_permille,
+                    v.office.as_ref().map_or("Not on the chain, or no node.".into(), |o| format!("Bond: {}\nEarned: {}\nCaught cheating: {}\nBond free at: {}",
+                        amount::format(o.bond), amount::format(o.earned), o.slashed, o.free_ms)))))
+            }
+            IslandCmd::Admit { seat, key, owner } => { let t = block_on(self.w.island_admit(seat, &key, &owner))?; self.show(&t, String::clone) }
+            IslandCmd::Notes => {
+                let v = block_on(self.w.island_notes())?;
+                self.show(&v, |v| lines(v.iter().map(|n| format!("{} {} {:?}, until {}", n.id, amount::format(n.value), n.state, n.usable_until_ms))))
+            }
+            IslandCmd::Sales => { let v = block_on(self.w.island_sales())?; self.show(&v, |v| lines(v.iter().map(sale))) }
+            IslandCmd::Sell { amount: a } => {
+                let (s, m) = block_on(self.w.island_sell(coins(&a)?))?;
+                self.show(&serde_json::json!({ "sale": s, "send": hex(&m) }), |_| format!("{}\n{}", sale(&s), hex(&m)))
+            }
+            IslandCmd::Pay { sale, note, yes } => {
+                let m = message(&sale)?;
+                let v = block_on(self.w.island_look(&m))?;
+                if !yes && !ask_terminal(&format!("Pay {}? Signing is paying and cannot be undone.", amount::format(v)))? { return other("nothing was paid"); }
+                let (p, send) = block_on(self.w.island_pay(&m, note.map(|n| n.0)))?;
+                self.show(&serde_json::json!({ "note": p.note, "amount": v.to_string(), "send": hex(&send) }), |_| hex(&send))
+            }
+            IslandCmd::Meet { note } => { let m = block_on(self.w.island_meet(note.0))?; self.show(&hex(&m), String::clone) }
+            IslandCmd::Round { sale } => {
+                let r = block_on(self.w.island_round(sale.0))?;
+                self.show(&serde_json::json!({ "seats": r.seats, "send": hex(&r.short) }), |_| format!("{}\n{}", lines(r.seats.iter().map(|s| format!("Seat {}: {}", s.seat, s.keeper))), hex(&r.short)))
+            }
+            IslandCmd::Accept { sale: s } => { let s = block_on(self.w.island_accept(s.0))?; self.show(&s, sale) }
+            IslandCmd::Receive { message: m } => {
+                let (step, reply) = block_on(self.w.island_receive(&message(&m)?))?;
+                self.show(&serde_json::json!({ "step": step, "send": reply.as_deref().map(hex) }), |_| {
+                    let what = if let IslandStep::Sale(s) = &step { sale(s) } else { format!("{step:?}") };
+                    match &reply { Some(r) => format!("{what}\n{}", hex(r)), None => what }
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+    fn own_keeper(&mut self, named: Option<String>) -> Res<String> {
+        if let Some(k) = named { return Ok(k); }
+        block_on(self.w.island_keeper())?.map(|k| k.key).ok_or_else(|| Fail::Other("this device is not a keeper; name the key".into()))
+    }
+
     fn give(&mut self, yes: bool) -> Res<()> {
         self.open()?;
         let (v, send) = block_on(self.w.offline_join(&hear()?))?;
@@ -463,7 +622,11 @@ fn run(a: Args) -> Res<()> {
     let g = genesis(&a)?;
     let rules = Bhram::new(g);
     let network = rules.network().to_string();
-    let w = Wallet::new(Files::new(&a.dir), HttpChain::new(Http::new(&a.node, a.socks.as_deref()), g), rules, SystemClock);
+    let files = match &a.counter_file {
+        Some(f) => Files::new(&a.dir).with_mark(Box::new(MarkFile(f.clone()))),
+        None => Files::new(&a.dir),
+    };
+    let w = Wallet::new(files, HttpChain::new(Http::new(&a.node, a.socks.as_deref()), g), rules, SystemClock);
     let mut app = App { json: a.json, passwords, w, network };
     app.run(a.cmd)
 }
@@ -658,6 +821,52 @@ impl App {
                     SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
                 }
             }
+            Cmd::Contract { what } => {
+                let budget = |b: Option<String>| b.as_deref().map(coins).transpose();
+                let list = |v: Vec<Id2>| v.into_iter().map(|i| i.0).collect::<Vec<Id>>();
+                match what {
+                    ContractCmd::Publish { file, go } => {
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&file)?.take(1024 * 1024).read_to_end(&mut bytes)?;
+                        if file.extension().is_some_and(|e| e == "bhs") {
+                            let s = String::from_utf8(bytes).map_err(|_| Fail::Other("the source is not text".into()))?;
+                            bytes = bhram_lang::compile(&s).map_err(|e| Fail::Other(e.show(&s)))?.bytes;
+                        }
+                        self.pay(Action::ProgramPublish { package: bhram_core::hash::to_hex(&bytes) }, go)?;
+                    }
+                    ContractCmd::Start { package, values, asset, budget: b, go } =>
+                        self.pay(Action::ProgramStart { package: package.0, assets: list(asset), values, budget: budget(b)? }, go)?,
+                    ContractCmd::Call { contract, action, values, budget: b, slip, go } =>
+                        self.pay(Action::ProgramCall { contract: contract.0, call: action, values, budget: budget(b)?, slip_bps: slip }, go)?,
+                    ContractCmd::Code { package } => {
+                        self.open()?;
+                        let v = block_on(self.w.package(package.0))?;
+                        self.show(&v, |v| format!("{} ({} bytes){}\n{}\nstarts with {}", v.name, v.bytes, change(v.can_change), actions(&v.promises, &v.actions), action(&v.create)))?;
+                    }
+                    ContractCmd::Show { contract } => {
+                        self.open()?;
+                        let v = block_on(self.w.contract(contract.0))?;
+                        self.show(&v, |v| format!("{}{}\n{}\n{}", v.name, change(v.can_change),
+                            lines(v.terms.iter().chain(&v.state).chain(&v.holds).map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?")))), actions(&v.promises, &v.actions)))?;
+                    }
+                    ContractCmd::List => { self.open()?; let v = self.w.contracts()?; self.show(&v, |v| lines(v.iter().map(Id::to_string)))?; }
+                    ContractCmd::Announce { contract, package, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Announce { package: package.0 } }, go)?,
+                    ContractCmd::Withdraw { contract, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Withdraw }, go)?,
+                    ContractCmd::Activate { contract, go } => self.pay(Action::ProgramUpgrade { contract: contract.0, change: CodeChange::Activate }, go)?,
+                }
+            }
+            Cmd::Assets => {
+                self.open()?;
+                let a = self.w.assets()?;
+                self.show(&a, |a| lines(a.iter().map(|a| format!("{} {} {}", format_units(a.units, a.decimals), a.symbol, a.asset))))?;
+            }
+            Cmd::AssetSend { asset, amount, to, go } => {
+                self.open()?;
+                self.news()?;
+                let a = self.w.assets()?.into_iter().find(|a| a.asset == asset.0).ok_or_else(|| Fail::Other("this wallet has none of that asset".into()))?;
+                let p = block_on(self.w.prepare(Action::AssetSend { asset: a.asset, units: parse_units(&amount, a.decimals)?, to }))?;
+                self.agree(p, go)?;
+            }
             Cmd::Private { what } => match what {
                 PrivateCmd::Address => {
                     self.open()?;
@@ -693,6 +902,7 @@ impl App {
                 OfflineCmd::Give { yes } => self.give(yes)?,
                 OfflineCmd::Take { amount, yes } => { let v = coins(&amount)?; self.take(v, yes)? }
             },
+            Cmd::Island { what } => self.island(what)?,
             Cmd::Watch { address } => {
                 self.open()?;
                 block_on(self.w.watch(&address))?;
@@ -745,13 +955,47 @@ fn numbered(words: &str) -> String {
     let w: Vec<String> = words.split(' ').enumerate().map(|(i, w)| format!("{:>2} {w:<9}", i.saturating_add(1))).collect();
     w.chunks(4).map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
 }
+fn change(can: bool) -> &'static str { if can { ". Its code can be replaced after a public waiting time" } else { ". Its code can never change" } }
+fn action(a: &ActionView) -> String {
+    format!("{}({}), fee at most {}", a.name, a.params.iter().map(|p| format!("{}: {}", p.name, p.kind)).collect::<Vec<_>>().join(", "), amount::format(a.fee))
+}
+fn actions(promises: &[String], a: &[ActionView]) -> String {
+    format!("Promises, checked at every call:\n{}\nActions:\n{}", lines(promises.iter().map(|p| format!("  {p}"))), lines(a.iter().map(|a| format!("  {}", action(a)))))
+}
+fn call_preview(c: &CallPreview) -> String {
+    let mut s = format!("Contract code: {} {}\n", c.name, c.package);
+    for x in &c.changes {
+        s.push_str(&format!("{} {} {}{}\n", if x.gives { "You give at most" } else { "You receive at least" }, format_units(x.units, x.decimals), x.symbol,
+            x.asset.map(|a| format!(" (asset {a})")).unwrap_or_default()));
+    }
+    if c.signs_inside { s.push_str("The contract gets your signature for this one call.\n"); }
+    s
+}
 fn preview(p: &Preview) -> String {
     let to = match &p.action { Action::Send { to, .. } => format!("To: {to}\n"),
         Action::Recover { from } => format!("Take over {from}\nIt can be stopped from there for seven days. That wallet pays the fee.\n"),
-        _ => String::new() };
+        Action::AssetSend { asset, units, to } => format!("{units} smallest units of the asset {asset}\nTo: {to}\n"),
+        Action::IslandLock { amount: a, fallback, .. } => format!("Island note of {}{}\nThe amount below also has the keepers' fee.\n", amount::format(*a),
+            if *fallback { ", with five times its value as bond until it is settled" } else { "" }),
+        _ => p.call.as_ref().map(call_preview).unwrap_or_default() };
     let again = if p.same_as_pending.is_some() { "\nA payment like this one is still unfinished. This would be a second one." } else { "" };
     if p.receives > 0 { return format!("{to}You receive: {} (fee {}){again}", amount::format(p.receives), amount::format(p.fee)); }
     format!("{to}Amount: {}\nFee: {}\nTotal: {}{again}", amount::format(p.amount), amount::format(p.fee), amount::format(p.total))
+}
+fn sale(s: &Sale) -> String {
+    let what = match &s.state {
+        SaleState::Open => "nobody has paid yet".into(),
+        SaleState::Waiting => format!("NOT PAID YET: {} of 5 keepers answered", s.votes),
+        SaleState::IslandFinal => "island-final: be online and claim in time".into(),
+        SaleState::Bonded => "backed by the payer's bond, not final".into(),
+        SaleState::UnknownIsland => "NOT SAFE: five keepers signed, but you never approved this island".into(),
+        SaleState::Copied => "THE PAYER COPIED THIS NOTE. Hand nothing over; report it".into(),
+        SaleState::Settling { until_ms } => format!("shown to the chain, decided at {until_ms} (ms since 1970)"),
+        SaleState::Paid => "paid".into(),
+        SaleState::Closed => "closed by the chain; look at the balance".into(),
+    };
+    let until = s.claim_before_ms.map(|t| format!(", claim before {t}")).unwrap_or_default();
+    format!("{} {}: {what}{until}", s.id, amount::format(s.amount))
 }
 fn recovery(r: &RecoveryView) -> String {
     let what = match r.state { RecoveryState::None => "nothing on chain (not yet, or it was cancelled)".into(),

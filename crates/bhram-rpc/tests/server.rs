@@ -32,7 +32,11 @@ impl Api for Fake {
                 key: "SECRETISH".into(),
                 active: true,
                 silent_because: None,
+                lock_vote: None,
+                need: None,
             }),
+            private_pool_stopped: None,
+            lock_notice: None,
         })
     }
     fn genesis(&self) -> ApiResult<Genesis> {
@@ -90,6 +94,15 @@ impl Api for Fake {
     }
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
         Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
+    fn asset_notes(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
+        Ok(AssetNotes { notes: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
+    /// The first byte says how much.
+    fn preview_work(&self, raw: &[u8]) -> ApiResult<u32> { Ok(raw[0].into()) }
+    fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
+        let units = format!("-{}", raw.len());
+        Ok(Tried { fee: Micro(5), changes: signers.into_iter().map(|account| AssetChange { account, asset: "00".into(), units: units.clone() }).collect() })
     }
     fn private_feed(&self, after: u64, limit: usize) -> ApiResult<PrivateFeed> {
         Ok(PrivateFeed { count: after + limit as u64, items: vec![] })
@@ -225,6 +238,9 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?after=1", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/notes?limit=201", 400, "BAD_REQUEST"),
+        ("/v1/programs/preview", 405, "WRONG_METHOD"),
         ("/v1/private/feed?after=x", 400, "BAD_REQUEST"),
         ("/v1/private/feed?after=-1", 400, "BAD_REQUEST"),
         ("/v1/private/feed?limit=201", 400, "BAD_REQUEST"),
@@ -253,6 +269,14 @@ async fn answers_and_errors_have_the_documented_shape() {
     assert!(r.contains(r#""waiting":{"new_owner":"n","at_ms":5},"heir":"bhr1q""#), "{r}");
     let r = send(at, "/v1/tx", r#"{"raw":"00ff"}"#).await;
     assert!(r.contains(r#""state":"pending""#), "{r}");
+    let r = send(at, "/v1/programs/preview", r#"{"raw":"00ff","signers":["bhr1q"]}"#).await;
+    assert!(r.ends_with(r#"{"fee":"5","changes":[{"account":"bhr1q","asset":"00","units":"-2"}]}"#), "{r}");
+    let many = format!(r#"{{"raw":"00","signers":[{}"a"]}}"#, r#""a","#.repeat(64));
+    for wrong in [r#"{"raw":"","signers":[]}"#, r#"{"raw":"0g","signers":[]}"#, r#"{"raw":"00"}"#, many.as_str()] {
+        assert_eq!(code(&send(at, "/v1/programs/preview", wrong).await), 400, "{wrong}");
+    }
+    let r = get(at, "/v1/programs/address/bhr1q/notes", "").await;
+    assert!(r.contains("None50"), "{r}");
     let r = send(at, "/v1/fee", "{}").await;
     assert!(r.contains(r#""fee":"1000""#), "{r}");
 }
@@ -376,6 +400,36 @@ async fn a_public_node_limits_each_caller_and_hides_addresses() {
         }
     }
     assert!((4..=5).contains(&slow), "{slow}");
+}
+
+#[tokio::test]
+async fn a_public_node_counts_the_work_of_a_try_and_not_the_calls() {
+    let public = |per_sec, burst| Options {
+        access: Access::Public,
+        limits: Limits { per_sec, burst, ..Limits::default() },
+        ..Options::default()
+    };
+    let ask = |at, work: u8| async move {
+        let body = format!("{{\"raw\":\"{work:02x}\",\"signers\":[]}}");
+        let head = format!("POST /v1/programs/preview HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        raw(at, head.as_bytes()).await
+    };
+    let count = |at, work, times| async move {
+        let mut done = 0;
+        for _ in 0..times { if code(&ask(at, work).await) == 200 { done += 1; } }
+        done
+    };
+    assert_eq!(count(start(public(0.01, 60.0)).await, 1, 70).await, 60);
+    assert_eq!(count(start(public(0.01, 60.0)).await, 20, 10).await, 3);
+    // More than the whole allowance is possible, but only with a full one,
+    // and has to be paid back.
+    let at = start(public(0.01, 60.0)).await;
+    assert_eq!(count(at, 200, 3).await, 1);
+    let r = get(at, "/v1/status", "").await;
+    assert_eq!(code(&r), 429);
+    assert!(r.contains("retry-after: 14"), "about 140 requests at one in 100 s: {r}");
+    // This computer's own programs are not counted.
+    assert_eq!(count(start(Options::default()).await, 200, 5).await, 5);
 }
 
 #[tokio::test]
