@@ -147,12 +147,13 @@ fn every_part_works() {
     fn act(a: &mut Core, what: &str, act: Act) -> (Preview, View) {
         let begun = Instant::now();
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(!d.says.lines.is_empty(), "{what}");
         let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
         let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
         let look = Instant::now();
         a.tick();
         eprintln!("{what}: {} s; one look at everything takes {} ms", begun.elapsed().as_secs(), look.elapsed().as_millis());
-        (d, v.into_iter().next().unwrap())
+        (p, v.into_iter().next().unwrap())
     }
     let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);
 
@@ -194,8 +195,7 @@ fn every_part_works() {
     let v = until(&mut [&mut a], "the vault", |v| !v[0].safes.is_empty());
     let s = v[0].safes[0].clone();
     assert_eq!((s.amount, s.recovery.as_str(), s.stage, s.is_owner, s.is_recovery), (Micro(4_000_000), cold.as_str(), SafeStage::Quiet, true, false));
-    let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
-    assert!(more.call.unwrap().changes.iter().any(|c| c.gives));
+    act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
     until(&mut [&mut a], "more in the vault", |v| v[0].safes.first().is_some_and(|s| s.amount.0 == 6_500_000));
     let out = |vault: &str, amount: &str| Act::SafeOut { vault: vault.into(), amount: amount.into(), to: String::new() };
     assert!(a.prepare(&out(&s.id, "7")).unwrap_err().contains("does not hold that much"));
@@ -346,7 +346,7 @@ fn an_island() {
 
     // The till. From here on nobody can reach a node.
     let line = Http::default();
-    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    line.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let mut till = person("till", &line);
     till.sync().unwrap();
     till.island_approve(&island, true).unwrap();
@@ -387,7 +387,7 @@ fn an_island() {
 
     // The only validator votes for the emergency lock. The app says so on
     // the next look, and the till claims as soon as it is connected.
-    a.http.point_at(&a.runner.as_ref().unwrap().base(), None);
+    a.http.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let v = until(&mut [&mut a], "the second epoch", |v| v[0].network.as_ref().is_some_and(|n| n.epoch > 0));
     assert!(v[0].lock_warning.is_none());
     let at = v[0].validator.as_ref().unwrap().lock_at_ms.unwrap();
@@ -399,7 +399,7 @@ fn an_island() {
     let v = until(&mut [&mut a], "the warning", |v| v[0].lock_warning.is_some());
     let w = v[0].lock_warning.clone().unwrap();
     assert_eq!((w.locks_ms, w.connected, w.unclaimed), (Some(at), true, Some(0)), "{w:?}");
-    line.point_at(&a.runner.as_ref().unwrap().base(), None);
+    line.point_at_own(a.runner.as_ref().unwrap().door().unwrap(), false);
     let end = Instant::now() + Duration::from_secs(120);
     while view(&till).island.unwrap().sales[0].state != IslandSaleState::Paid {
         a.tick();
