@@ -89,7 +89,7 @@ fn a_wrong_witness_is_refused() {
     let t = table(b.entries.clone());
     let base = s.base();
     // a message word, a carry, the output, the swap bit's word, the last hash block (empty), a glue word
-    for (at, bit) in [(0usize, 5u32), (30, 9), (250, 0), (3 * 256 + 21, 63), (base - 256 + 40, 1), (base + 5, 3), (base, 0), (base + 2, 1)] {
+    for (at, bit) in [(0usize, 5u32), (30, 9), (250, 0), (2 * 256 + 21, 63), (base - 256 + 40, 1), (base + 5, 3), (base, 0), (base + 2, 1)] {
         let mut z = b.z.clone();
         z[at].0 ^= 1 << bit;
         assert!(!satisfied(&s, block::triple(), &b.entries, &z), "word {at}");
@@ -149,7 +149,8 @@ fn the_verifier_as_a_circuit_agrees_and_does_not_depend_on_values() {
         d[40] ^= 1;
         let mut c2 = Circuit::new(&d);
         let f2 = id_factors(&mut c2, 1);
-        assert!(verify(&mut c2, &s, &id, f2, &h).is_err());
+        let h2: [Lc; 4] = std::array::from_fn(|i| lc(c2.b.alloc(K(p[i]))));
+        assert!(verify(&mut c2, &s, &id, f2, &h2).is_err());
         let mut b = c.b;
         h.iter().for_each(|h| b.public(h));
         println!("verifier of 2^12 words: {:?}", b.size());
