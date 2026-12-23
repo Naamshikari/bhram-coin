@@ -2,7 +2,7 @@
 
 use crate::error::{ensure, Error, Result};
 use crate::params::*;
-use bhram_core::encoding::{put_bytes, put_list, put_option};
+use bhram_core::encoding::{put_bytes, put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::keys::{HybridSig, KeyPair, KeyRole, PublicKeys, SigPurpose, ML65_PUB, ML65_SIG};
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
@@ -218,6 +218,67 @@ impl Decode for Lot {
     }
 }
 
+/// "Only if that online payment does not come true": what a note says that
+/// is given after a slip was signed whose answer did not come back
+/// (docs/NEIGHBOUR.md, section 4). Part of what the giver signs. The bytes
+/// are those of `Instead` in bhram-neighbour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promise {
+    /// Id of the payment.
+    pub payment: Hash32,
+    /// Its last epoch.
+    pub last: u64,
+    /// The notes it spends, with their versions, in ascending order.
+    pub spends: Vec<(Hash32, u32)>,
+}
+impl Promise {
+    pub(crate) fn check(&self) -> Result<()> {
+        ensure(
+            (1..=MAX_INSTEAD_NOTES).contains(&self.spends.len())
+                && self.spends.is_sorted_by(|a, b| a.0 < b.0),
+            "the payment this note stands in for is not named well",
+        )
+    }
+}
+impl Encode for Promise {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.payment.encode(o);
+        self.last.encode(o);
+        put_length(o, self.spends.len());
+        for (note, version) in &self.spends {
+            note.encode(o);
+            version.encode(o);
+        }
+    }
+}
+impl Decode for Promise {
+    const MAX_BYTES: usize = 44 + MAX_INSTEAD_NOTES * 36;
+    fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
+        let (payment, last) = (Decode::decode(r)?, r.u64()?);
+        let n = r.length(MAX_INSTEAD_NOTES, "spent notes")?;
+        let mut spends = Vec::with_capacity(n);
+        for _ in 0..n {
+            spends.push((Decode::decode(r)?, r.u32()?));
+        }
+        Ok(Self {
+            payment,
+            last,
+            spends,
+        })
+    }
+}
+/// What the vote says about the payment in a [`Promise`]. Only `Waits`
+/// ever changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Nobody knows yet.
+    Waits,
+    /// It came true, so the note is void.
+    Final,
+    /// It can never come true, so the note is good.
+    Dead,
+}
+
 /// Where a hop goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -233,19 +294,34 @@ pub enum Target {
         lot: Hash32,
         slot: u16,
         rung: [u8; 32],
+        /// Good only if this payment does not come true.
+        instead: Option<Promise>,
     },
     /// To the chain. The holder says: I have not passed this on.
     Redeem { payout: OwnerCommit },
 }
 impl Target {
-    /// Who receives. Claiming a note on chain counts as giving it to the
-    /// chain, so claiming and also spending it is a copy like any other.
-    /// Everything else about a hop may differ between two signatures
-    /// without meaning anything.
+    /// Who receives, and under which condition. Claiming a note on chain
+    /// counts as giving it to the chain, so claiming and also spending it is
+    /// a copy like any other. So is giving it to one phone with two
+    /// conditions: else the giver could name a payment that came true long
+    /// ago and make his own note void. Everything else about a hop may
+    /// differ between two signatures without meaning anything.
     pub fn receiver(&self) -> OwnerCommit {
         match self {
+            Self::Pay {
+                receiver,
+                instead: Some(p),
+                ..
+            } => OwnerCommit(tagged_hash("offline/instead", &[&receiver.0, &p.to_bytes()])),
             Self::Pay { receiver, .. } => *receiver,
             Self::Redeem { .. } => OwnerCommit(tagged_hash("offline/the-chain", &[])),
+        }
+    }
+    pub fn instead(&self) -> Option<&Promise> {
+        match self {
+            Self::Pay { instead, .. } => instead.as_ref(),
+            Self::Redeem { .. } => None,
         }
     }
     /// The bond that answers for this hop.
@@ -281,6 +357,7 @@ impl Encode for Hop {
                 lot,
                 slot,
                 rung,
+                instead,
             } => {
                 o.push(0);
                 receiver.encode(o);
@@ -291,6 +368,7 @@ impl Encode for Hop {
                 lot.encode(o);
                 slot.encode(o);
                 o.extend_from_slice(rung);
+                put_option(o, instead);
             }
             Target::Redeem { payout } => {
                 o.push(1);
@@ -300,7 +378,7 @@ impl Encode for Hop {
     }
 }
 impl Decode for Hop {
-    const MAX_BYTES: usize = 65 + 1 + 32 * 5 + 18;
+    const MAX_BYTES: usize = 65 + 1 + 32 * 5 + 18 + 1 + Promise::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> CoreResult<Self> {
         Ok(Self {
             note: Decode::decode(r)?,
@@ -316,6 +394,7 @@ impl Decode for Hop {
                     lot: Decode::decode(r)?,
                     slot: r.u16()?,
                     rung: r.array()?,
+                    instead: r.option()?,
                 },
                 1 => Target::Redeem {
                     payout: Decode::decode(r)?,

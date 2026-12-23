@@ -211,6 +211,11 @@ pub const CLOCK_TOLERANCE_MS: u64 = 2 * MINUTE;
 pub const MAX_WINDOW_MS: u64 = 10 * MINUTE;
 /// Most hops any encoding can carry, whatever [`Params::max_hops`] says.
 pub const MAX_HOPS: usize = 4;
+/// Most notes the payment named in an "instead" note may spend. A wallet
+/// that signs a slip with more cannot give such a note for it.
+pub const MAX_INSTEAD_NOTES: usize = 16;
+/// How often a claim is looked at again whose payment is not decided.
+pub const RELOOK_MS: u64 = HOUR;
 /// Most claims one note can collect, so state stays bounded even if a
 /// note is copied without end.
 pub const MAX_LEAVES: u32 = 1_024;

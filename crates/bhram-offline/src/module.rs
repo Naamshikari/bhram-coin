@@ -15,6 +15,16 @@
 //! is paid, and coming online first gains nothing. Each gets the same,
 //! by [`Params::share`]; what is left goes to insurance and fire as well.
 //!
+//! Notes that stand in for an online payment. A hop can say "only if that
+//! payment does not come true" ([`Promise`]). It is shown and claimed in
+//! the usual time. When it would be paid, the vote is asked. The payment
+//! came true: the claim is void, and an undisputed note goes back to the
+//! issuer. It can never come true: the claim is paid like any other.
+//! Undecided: the money of this claim and the bond stay, however long that
+//! takes, and the vote is asked again every hour. No clock decides here: a
+//! payment that some members echoed is held for a week or longer, and the
+//! note is over after hours. Other claims on the same note do not wait.
+//!
 //! Under the emergency lock. Signatures may be forged then, but a hop
 //! also shows a rung of the issuer's ladder, a secret that only he and
 //! whoever he paid know. So a note can still be shown until its claim time
@@ -50,7 +60,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, GenesisHash, Hash32, OwnerCommit};
 
 /// Raise with every change of behaviour.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 pub const DEPOSIT: u8 = 40;
 pub const DEVICE: u8 = 41;
 pub const ISSUE: u8 = 42;
@@ -80,6 +90,10 @@ pub trait Host {
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
     /// Does the emergency lock hold (docs/KEYS.md)?
     fn locked(&self) -> bool;
+    /// What became of this payment. `None` if this network does not decide
+    /// payments by votes, or not in any near time; then no claim that
+    /// depends on it is taken.
+    fn fate(&self, p: &Promise) -> Option<Fate>;
 }
 /// Did the person who holds the rights of this wallet sign?
 fn agrees(h: &impl Host, wallet: &OwnerCommit) -> bool {
@@ -296,6 +310,9 @@ pub struct LotState {
     /// Two receivers were shown under the lock. Nothing goes back.
     pub doubt: bool,
     hops: u32,
+    /// Share of the claims that wait for a payment, once the others of a
+    /// copied note were paid.
+    kept: Option<Amount>,
     /// While paying: share of each and next claim to look at.
     paying: Option<Paying>,
     /// While cleaning up: next record to delete.
@@ -305,6 +322,9 @@ pub struct LotState {
 struct Paying {
     share: Amount,
     next: u32,
+    /// Claims so far whose payment is not decided, and whether one was void.
+    waiting: u32,
+    void: bool,
 }
 /// The first hop shown of one giver at one place of the history. Encoded
 /// with the lot first: `to` is any 32 bytes the giver likes, and must not
@@ -314,7 +334,7 @@ struct Seen {
     lot: Option<Hash32>,
     to: OwnerCommit,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Leaf {
     /// First, for the same reason as in [`Seen`].
     index: u8,
@@ -326,6 +346,8 @@ struct Leaf {
     paid: bool,
     /// Shown under the emergency lock.
     late: bool,
+    /// Good only if this payment does not come true.
+    instead: Option<Promise>,
 }
 
 macro_rules! record {
@@ -397,10 +419,16 @@ record!(LotState {
     late,
     doubt,
     hops,
+    kept,
     paying,
     cleaned
 });
-record!(Paying { share, next });
+record!(Paying {
+    share,
+    next,
+    waiting,
+    void
+});
 record!(Seen { lot, to });
 record!(Leaf {
     index,
@@ -409,7 +437,8 @@ record!(Leaf {
     claimed,
     live,
     paid,
-    late
+    late,
+    instead
 });
 
 fn key(what: &str, parts: &[&[u8]]) -> Hash32 {
@@ -804,6 +833,11 @@ impl Offline {
 
         // 1. The history is valid.
         let chain = self.history(h, &note, hops)?;
+        let instead = hops.last().and_then(|s| s.hop.to.instead());
+        ensure(
+            instead.is_none_or(|p| h.fate(p).is_some()),
+            "this network cannot tell what became of that payment",
+        )?;
         let mut payout = chain.holder;
         if late {
             // A phone key opens nothing under the lock, the backup key of
@@ -867,6 +901,17 @@ impl Offline {
         match read::<u32>(h, &k)? {
             Some(n) => {
                 let mut l: Leaf = read(h, &leaf_key(id, n))?.ok_or(GONE)?;
+                if !late && l.instead.is_some() && l.instead.as_ref() != instead {
+                    // The giver signed two conditions, which convicts him
+                    // below. His receiver does not suffer from it.
+                    l.instead = None;
+                    if !l.live && !l.paid {
+                        l.live = true;
+                        state.live += 1;
+                    }
+                    write(h, leaf_key(id, n), &l)?;
+                    news = true;
+                }
                 if claim.is_some() && !l.claimed && l.live && !passed_on {
                     (l.claimed, l.payout) = (true, payout);
                     write(h, leaf_key(id, n), &l)?;
@@ -884,6 +929,7 @@ impl Offline {
                     live: true,
                     paid: false,
                     late,
+                    instead: instead.cloned(),
                 };
                 write(h, leaf_key(id, state.leaves), &l)?;
                 write(h, k, &state.leaves)?;
@@ -1127,6 +1173,7 @@ impl Offline {
             let all = live.saturating_add(s.paid);
             let share = match live {
                 0 => Amount::ZERO,
+                _ if s.kept.is_some() => s.kept.unwrap_or(Amount::ZERO),
                 n => total
                     .mul_div(1, u64::from(n))?
                     .min(Amount::from_micro(self.params.share(
@@ -1135,7 +1182,12 @@ impl Offline {
                         all,
                     ))?),
             };
-            s.paying = Some(Paying { share, next: 0 });
+            s.paying = Some(Paying {
+                share,
+                next: 0,
+                waiting: 0,
+                void: false,
+            });
         }
         if let Some(mut p) = s.paying {
             // An undisputed note has at most one claim per hop. It is paid
@@ -1148,6 +1200,20 @@ impl Offline {
                 let Some(mut leaf) = read::<Leaf>(h, &k)?.filter(mine) else {
                     continue;
                 };
+                match leaf.instead.as_ref().map(|x| h.fate(x)) {
+                    // A claim that could be shown is never refused here;
+                    // no answer is no decision.
+                    Some(None | Some(Fate::Waits)) => {
+                        p.waiting = p.waiting.saturating_add(1);
+                        continue;
+                    }
+                    Some(Some(Fate::Final)) => {
+                        (leaf.live, p.void) = (false, true);
+                        write(h, k, &leaf)?;
+                        continue;
+                    }
+                    Some(Some(Fate::Dead)) | None => {}
+                }
                 leaf.live = false;
                 // A flagged wallet is never harmed. Its share is not
                 // spread to the others: that would only move the
@@ -1171,11 +1237,29 @@ impl Offline {
                 return Ok(false);
             }
             s.paying = None;
-            (s.settle_ms, s.live, s.late) = (0, 0, 0);
             s.closed = s.contested || s.doubt;
-            if !s.doubt {
-                let left = s.value.checked_add(s.pool)?;
-                (s.value, s.pool) = (Amount::ZERO, Amount::ZERO);
+            let keep = p.share.mul_div(u64::from(p.waiting), 1)?;
+            if p.waiting > 0 {
+                s.live = p.waiting.saturating_add(if s.doubt { s.late } else { 0 });
+                s.settle_ms = now.saturating_add(RELOOK_MS);
+                s.kept = s.closed.then_some(p.share);
+                schedule(h, s.settle_ms, id)?;
+            } else {
+                (s.settle_ms, s.live, s.late) = (0, 0, 0);
+            }
+            // The payment came true, so the note was never given. It goes
+            // back at the end of the claim time, below.
+            let unused = p.void && !s.contested && p.waiting == 0;
+            if !s.doubt && !unused {
+                let from_value = s.value.checked_add(s.pool)?.checked_sub(keep)?.min(s.value);
+                let from_pool = s
+                    .value
+                    .checked_add(s.pool)?
+                    .checked_sub(keep)?
+                    .checked_sub(from_value)?;
+                s.value = s.value.checked_sub(from_value)?;
+                s.pool = s.pool.checked_sub(from_pool)?;
+                let left = from_value.checked_add(from_pool)?;
                 if !left.is_zero() {
                     self.sink(h, left)?;
                 }
@@ -1189,7 +1273,8 @@ impl Offline {
             && !s.value.is_zero()
             && now >= self.params.deadline(l.tier, l.issued_ms)
         {
-            // Nobody ever showed it: back to the issuer.
+            // Nobody ever showed it, or the payment it stood in for came
+            // true: back to the issuer.
             self.credit(h, &l.owner, s.value)?;
             s.value = Amount::ZERO;
             s.paid = s.paid.saturating_add(1);

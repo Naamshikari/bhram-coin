@@ -49,10 +49,16 @@ pub struct MemHost {
     pub heirs: BTreeMap<OwnerCommit, OwnerCommit>,
     /// The emergency lock holds.
     pub locked: bool,
+    /// Answers for the vote; without it the network has none.
+    pub votes: Option<Votes>,
 }
+pub type Votes = std::sync::Arc<dyn Fn(&Promise) -> Option<Fate> + Send + Sync>;
 impl Host for MemHost {
     fn locked(&self) -> bool {
         self.locked
+    }
+    fn fate(&self, p: &Promise) -> Option<Fate> {
+        self.votes.as_ref().and_then(|v| v(p))
     }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         let mut at = *who;
@@ -249,6 +255,7 @@ impl World {
                 wallets: BTreeMap::new(),
                 heirs: BTreeMap::new(),
                 locked: false,
+                votes: None,
             },
             rules: Offline {
                 params,
@@ -407,6 +414,21 @@ pub fn steal_sign(
     nonce: u64,
     now_ms: u64,
 ) -> SignedHop {
+    steal_instead(from, at, note, lot, secret, to, nonce, now_ms, None)
+}
+/// The same with a condition.
+#[allow(clippy::too_many_arguments)]
+pub fn steal_instead(
+    from: &Phone,
+    at: &Chain,
+    note: &Lot,
+    lot: &Lot,
+    secret: u64,
+    to: OwnerCommit,
+    nonce: u64,
+    now_ms: u64,
+    instead: Option<Promise>,
+) -> SignedHop {
     let slot = slot_at(lot.issued_ms, now_ms).unwrap();
     let hop = Hop {
         note: note.id,
@@ -421,6 +443,7 @@ pub fn steal_sign(
             lot: lot.id,
             slot,
             rung: ladder_of(secret).rung(slot).unwrap(),
+            instead,
         },
     };
     SignedHop::sign_unchecked(&GENESIS, hop, &from.key, from.signer()).unwrap()

@@ -3,7 +3,7 @@
 
 use crate::error::{ensure, Error, Result};
 use crate::module::{held, lot_key, Call, Host, Offline, KINDS, REDEEM, VERSION, WITHDRAW};
-use crate::types::{Anchor, ProvenLot};
+use crate::types::{Anchor, Fate, Promise, ProvenLot};
 use bhram_core::params::MIN_FEE_MICRO;
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -70,6 +70,11 @@ impl Host for CxHost<'_, '_> {
     }
     fn locked(&self) -> bool {
         self.0.view().locked_since().is_some()
+    }
+    /// The blocks of this branch know no payments by votes. On the base of
+    /// `votenode` this is `Records::fate` of bhram-vote.
+    fn fate(&self, _: &Promise) -> Option<Fate> {
+        None
     }
 }
 

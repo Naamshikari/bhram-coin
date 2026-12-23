@@ -255,7 +255,8 @@ fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
         lock: None,
     };
     let normal = wallet.public().normal_hash();
-    let tx = Tx::backup_transfer(net, normal, &words, inputs, vec![to], amt(least), 0).unwrap();
+    let end = c.ledger.time_ms() + HOUR;
+    let tx = Tx::backup_transfer(net, normal, &words, inputs, vec![to], amt(least), end).unwrap();
     c.block(2_000, &[tx]);
     assert_eq!(sum_of(&c, &me), 0);
 }

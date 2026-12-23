@@ -324,6 +324,7 @@ fn raw(
             lot: lot.id,
             slot,
             rung: ladder_of(secret).rung(slot).unwrap(),
+            instead: None,
         },
     };
     SignedHop::sign_unchecked(&GENESIS, hop, &p.key, p.signer()).unwrap()

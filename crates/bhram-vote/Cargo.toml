@@ -1,0 +1,31 @@
+[package]
+name = "bhram-vote"
+description = "BHRAM's vote on online payments: the rules of docs/CHRONOFOLD-VOTE.md as a pure state machine without input or output."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+float_arithmetic = "deny"
+
+[features]
+default = ["testnet"]
+testnet = ["bhram-core/testnet"]
+# Votes without signatures, for the simulator. Never in a node.
+sim = []
+
+# Kernel code: hashes and signatures of bhram-core, nothing else.
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+
+[dev-dependencies]
+proptest = "=1.12.0"

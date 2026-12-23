@@ -46,6 +46,7 @@ pub fn verify_chain<'a>(
             lot,
             slot,
             rung,
+            instead,
             ..
         } = &s.hop.to
         else {
@@ -57,6 +58,13 @@ pub fn verify_chain<'a>(
         )?;
         ensure(s.signer() == at.holder, "signed by someone else")?;
         ensure(*receiver != at.holder, "paid to itself")?;
+        if let Some(p) = instead {
+            p.check()?;
+            ensure(
+                usize::from(at.next).saturating_add(1) == hops.len(),
+                "a note that waits for a payment cannot be passed on",
+            )?;
+        }
         let mine = if at.next == 0 {
             ensure(*lot == note.id, "wrong lot")?;
             note

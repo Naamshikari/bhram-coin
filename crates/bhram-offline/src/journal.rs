@@ -120,8 +120,35 @@ impl Journal {
         chip: Option<&dyn ChipSigner>,
         store: &mut dyn Persist,
     ) -> Result<SignedHop> {
+        self.pay_instead(
+            genesis, chain, note, lot, ladder, to, None, now_ms, key, chip, store,
+        )
+    }
+
+    /// The same for a note that is good only if an online payment does not
+    /// come true. Once a slip is signed, no other note may be given for it.
+    /// Another condition for the same receiver is refused like another
+    /// receiver.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pay_instead(
+        &mut self,
+        genesis: &GenesisHash,
+        chain: &Chain,
+        note: &Hash32,
+        lot: &Lot,
+        ladder: &Ladder,
+        to: &Invitation,
+        instead: Option<&Promise>,
+        now_ms: u64,
+        key: &KeyPair,
+        chip: Option<&dyn ChipSigner>,
+        store: &mut dyn Persist,
+    ) -> Result<SignedHop> {
         ensure(chain.holder == self.device, "this phone does not hold it")?;
         ensure(to.receiver != self.device, "paid to itself")?;
+        if let Some(p) = instead {
+            p.check()?;
+        }
         ensure(ladder.top() == lot.ladder, "wrong ladder secret")?;
         let used = self.signed.iter().any(|(at, s)| {
             matches!(&s.hop.to, Target::Pay { lot: l, .. } if *l == lot.id)
@@ -142,6 +169,7 @@ impl Journal {
                 lot: lot.id,
                 slot,
                 rung: ladder.rung(slot)?,
+                instead: instead.cloned(),
             },
         };
         self.sign(genesis, hop, key, chip, store)
@@ -257,6 +285,25 @@ impl Journal {
         flags: &FlagStore,
         store: &mut dyn Persist,
     ) -> Result<Accepted> {
+        self.accept_instead(p, genesis, clock, held, mine, None, anchor, flags, store)
+    }
+
+    /// The same for a note that stands in for a payment. `slip` is made by
+    /// the caller from the slip this phone holds itself, never from what the
+    /// giver says: a note that names any other payment may be void already.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_instead(
+        &mut self,
+        p: &Params,
+        genesis: &GenesisHash,
+        clock: &ReceiverClock,
+        held: &HeldNote,
+        mine: &Invitation,
+        slip: Option<&Promise>,
+        anchor: &dyn Anchor,
+        flags: &FlagStore,
+        store: &mut dyn Persist,
+    ) -> Result<Accepted> {
         clock.check_fresh(p)?;
         let last = held.hops.last().ok_or(Error::Rule("nothing was signed"))?;
         let Target::Pay {
@@ -267,6 +314,7 @@ impl Journal {
             session,
             lot,
             slot,
+            instead,
             ..
         } = &last.hop.to
         else {
@@ -282,6 +330,10 @@ impl Journal {
         ensure(
             got == *mine && *receiver == self.device,
             "signed for another transfer",
+        )?;
+        ensure(
+            instead.as_ref() == slip,
+            "the note names another payment, or one where none was agreed",
         )?;
         let chain = verify_held(p, genesis, held, anchor)?;
         self.check_known(p, clock, held, &chain, flags)?;
