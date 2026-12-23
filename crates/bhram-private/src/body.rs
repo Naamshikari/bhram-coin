@@ -4,9 +4,9 @@ use crate::circuit::Statement;
 use crate::error::PoolError;
 use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
-use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
 use crate::state::END_MS;
+use bhram_core::ModuleProof;
 use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs

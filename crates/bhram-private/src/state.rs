@@ -402,7 +402,10 @@ pub fn on_block(store: &mut impl Store, height: u64, time_ms: u64) -> Result<(),
     let room = height
         .saturating_sub(m.since_height)
         .saturating_mul(PAYMENTS_PER_BLOCK);
-    let taken = m.payments.saturating_sub(m.since_payments).saturating_mul(4);
+    let taken = m
+        .payments
+        .saturating_sub(m.since_payments)
+        .saturating_mul(4);
     if taken >= room.saturating_mul(3) {
         m.fee_step = m.fee_step.saturating_add(1).min(FEE_STEPS.len() as u8 - 1);
     } else if taken < room {

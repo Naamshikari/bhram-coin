@@ -501,7 +501,10 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
             pubs[public::VALUE_IN + i].clone() - pubs[public::VALUE_OUT + i].clone() + cur[col]
         };
         let mut on = builder.when(sel(Sel::Last));
-        on.assert_eq(total(SUM_LO, 0), carry.clone() * AB::Expr::from(F::from_u32(1 << LOW_BITS)));
+        on.assert_eq(
+            total(SUM_LO, 0),
+            carry.clone() * AB::Expr::from(F::from_u32(1 << LOW_BITS)),
+        );
         on.assert_zero(total(SUM_HI, 1) + carry);
     }
 }
@@ -619,8 +622,7 @@ pub(crate) fn compression<AB: AirBuilder<F = F>>(
                 on.assert_eq(at(next, A, lane, half), pack(half, a_new));
                 on.assert_eq(at(next, C, lane, half), pack(half, c_new));
                 let b_limb: AB::Expr = pack(half, |i| b(cur, lb, i).into());
-                let mut sum: AB::Expr =
-                    at(cur, A, lane, half) + b_limb + at(cur, M, word, half);
+                let mut sum: AB::Expr = at(cur, A, lane, half) + b_limb + at(cur, M, word, half);
                 if half == 1 {
                     sum += next[CARRY + 2 * lane].into();
                 }

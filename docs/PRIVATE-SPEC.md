@@ -63,10 +63,10 @@ One text for every proof of a pool payment: today's Plonky3 proof (its public va
 
 A proof that merges carries one digest of it: `S1 = BLAKE3 keyed_hash(K_stmt, 212 bytes)` with `K_stmt = BLAKE3 derive_key(context = "BHRAM2 bhram-testnet-4 private pool v1 statement", empty input)`. This is the standard keyed hash of a 212-byte message (four blocks in one chunk), not the one-compression `BK`.
 
-**Kind 2 (BETTER.md A, one-time keys; design, not built).** Same 212 bytes and positions, with these differences:
+**Kind 2 (BETTER.md A, one-time keys; circuit in section 12, no ledger rule yet).** Same 212 bytes and positions, with these differences:
 - the digest uses `K_stmt2 = derive_key("BHRAM2 bhram-testnet-4 private pool v2 statement")`, so a proof of one kind never passes as the other;
 - bytes 36..100 hold `t_0, t_1`, for each spent note the root of the payee's one-time keys (public);
-- each spent note opens as `T_i = BK(K_tag, t_i || b_i)` with secret `b_i` (32 bytes), `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")`, and `cm_i = Note(T_i, v_i, r_i)` with today's `K_note`. There is no ask, nk or pos in any hash, and `T_i` is never public;
+- each spent note opens as `T_i = BK(K_tag, t_i || b)`, with **the same secret `b`** (32 bytes, one for the whole account) **for both spent notes**, `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")`, and `cm_i = Note(T_i, v_i, r_i)` with today's `K_note`. There is no ask, nk or pos in any hash, and `T_i` is never public;
 - made notes: `Note(x, v', r')` where x is the receiver's tag `T'` or an owner of kind 1; the proof does not tell which;
 - rules 3, 4 and 5 are unchanged (membership under `K_node`, values below 2^49, balance). For a slip payment, value_in = 0 and value_out = fee;
 - context = `tagged("pool-context", payment id)`; the payment id covers root, tree, `t_0`, `t_1`, the tap commitments, outputs, hashes of the sealed notes, fee and rules.
@@ -75,7 +75,7 @@ Both kinds share `K_note` and `K_node`, so their notes sit in one tree and hide 
 
 What a proof of either kind does not say:
 1. *Who may spend.* Under kind 2, anyone who has seen `t` can prove a dummy of value 0 with it. A payment of kind 2 is taken only with a valid count for its slip.
-2. *That both spent notes have one owner.* Each input has its own keys, in kind 1 as in kind 2. Kind 1 could force one owner with four equality constraints on `ask` and `nk`. That would be a rule change of its own, and is not made.
+2. *That both spent notes have one owner,* under kind 1: each input has its own keys. Four equality constraints on `ask` and `nk` could force it; that would be a rule change of its own, and is not made. Kind 2 forces it through the one `b`.
 
 ## 2. Fields
 

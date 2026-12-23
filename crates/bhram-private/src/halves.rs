@@ -640,11 +640,7 @@ pub fn prove_spend(
 }
 
 /// The second half, at the tap.
-pub fn prove_tap(
-    s: &Statement2,
-    w: &TapWitness,
-    entropy: &[u8; 32],
-) -> Result<Proof, PoolError> {
+pub fn prove_tap(s: &Statement2, w: &TapWitness, entropy: &[u8; 32]) -> Result<Proof, PoolError> {
     let public = s.tap_half().ok_or(PoolError::ValueRange)?;
     let trace = tap_trace(w, s.value_in, s.value_out);
     let seed = proof::mask_seed(entropy, &trace.values, &s.context);

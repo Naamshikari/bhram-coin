@@ -15,7 +15,9 @@ use crate::tree::{empty, Frontier, Path, CAPACITY};
 use bhram_core::encoding::put_length;
 use bhram_core::hash::tagged_hash;
 use bhram_core::params::MAX_TX_LIFE_MS;
-use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut};
+use bhram_core::{
+    Amount, CoreError, Decode, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut,
+};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
@@ -399,7 +401,9 @@ impl PoolWallet {
                 if best.as_ref().is_none_or(|(s, _)| sum < *s) {
                     best = Some((sum, [a, b]));
                 }
-                rest = rest.get(..middle.len().saturating_add(1)).unwrap_or_default();
+                rest = rest
+                    .get(..middle.len().saturating_add(1))
+                    .unwrap_or_default();
             }
         }
         best.map(|(_, pair)| pair.into_iter().cloned().collect())

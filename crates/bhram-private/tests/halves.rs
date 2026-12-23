@@ -167,7 +167,12 @@ fn unbalanced_by_one_or_by_a_limb() {
 
 /// Change every cell of a valid table once. Each change is noticed
 /// except in the cells `free` names, and every constraint notices one.
-fn every_cell<A: Circuit>(c: &Checker<A>, t: &mut [F], bit: &[usize], free: impl Fn(usize, usize) -> bool) {
+fn every_cell<A: Circuit>(
+    c: &Checker<A>,
+    t: &mut [F],
+    bit: &[usize],
+    free: impl Fn(usize, usize) -> bool,
+) {
     let (rows, width) = (1 << A::PARAMS.log_rows, A::PARAMS.width);
     assert!(c.all(t).is_empty());
     let mut hit = BTreeSet::new();
@@ -185,7 +190,11 @@ fn every_cell<A: Circuit>(c: &Checker<A>, t: &mut [F], bit: &[usize], free: impl
             };
             let mut fails = c.row(t, row);
             fails.extend(c.row(t, (row + rows - 1) % rows));
-            assert_eq!(fails.is_empty(), free(row, column), "row {row} column {column}");
+            assert_eq!(
+                fails.is_empty(),
+                free(row, column),
+                "row {row} column {column}"
+            );
             hit.extend(fails);
             if is_bit || is_carry {
                 t[at] = F::from_u32(3);
@@ -222,19 +231,29 @@ fn free_in_compression(row: usize, column: usize) -> bool {
 fn every_cell_and_constraint_of_the_spend_half() {
     let c = case(2, [SUPPLY_CAP_MICRO, 12_345_678_901, 1, 1], 0, 0);
     let mut t = spend_trace(&c.spend).values;
-    every_cell(&spend_checker(&c.s), &mut t, &[spend::DIR, spend::REAL], |row, column| {
-        let slot = row / ROWS_PER_SLOT;
-        let node = slot < 2 * spend::INPUT_SLOTS && slot % spend::INPUT_SLOTS >= 3;
-        match column {
-            spend::DIR => !(node && row % ROWS_PER_SLOT == 0),
-            _ => free_in_compression(row, column),
-        }
-    });
+    every_cell(
+        &spend_checker(&c.s),
+        &mut t,
+        &[spend::DIR, spend::REAL],
+        |row, column| {
+            let slot = row / ROWS_PER_SLOT;
+            let node = slot < 2 * spend::INPUT_SLOTS && slot % spend::INPUT_SLOTS >= 3;
+            match column {
+                spend::DIR => !(node && row % ROWS_PER_SLOT == 0),
+                _ => free_in_compression(row, column),
+            }
+        },
+    );
 }
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs --release")]
 fn every_cell_and_constraint_of_the_tap_half() {
-    let c = case(3, [SUPPLY_CAP_MICRO, 77, SUPPLY_CAP_MICRO - 900, 77], 0, 900);
+    let c = case(
+        3,
+        [SUPPLY_CAP_MICRO, 77, SUPPLY_CAP_MICRO - 900, 77],
+        0,
+        900,
+    );
     let mut t = tap_trace(&c.tap, 0, 900).values;
     every_cell(&tap_checker(&c.s), &mut t, &[], |row, column| {
         let balance = row == tap::ROWS - 1 && (col::CARRY..col::CARRY + 2).contains(&column);
@@ -347,9 +366,21 @@ fn numbers_and_values_cannot_be_exchanged() {
 #[test]
 fn values_out_of_range() {
     const P: u64 = 0x7800_0001;
-    for huge in [1 << 49, (1 << 49) + 5, 1 << 63, u64::MAX, P << 25, P + (1 << 60)] {
+    for huge in [
+        1 << 49,
+        (1 << 49) + 5,
+        1 << 63,
+        u64::MAX,
+        P << 25,
+        P + (1 << 60),
+    ] {
         let low = huge & ((1 << 49) - 1);
-        let c = case(7, [500, 0, huge, 500u64.wrapping_sub(huge) & ((1 << 49) - 1)], 0, 0);
+        let c = case(
+            7,
+            [500, 0, huge, 500u64.wrapping_sub(huge) & ((1 << 49) - 1)],
+            0,
+            0,
+        );
         assert!(!tap_ok(&c.s, &c.tap), "{huge:x}");
         let c = case(7, [huge, 0, low, 0], 0, 0);
         assert!(!tap_ok(&c.s, &c.tap), "{huge:x}");
@@ -389,9 +420,18 @@ fn slips_and_circuit_hash_alike() {
     let (t, b, r) = ([1; 32], [2; 32], [3; 24]);
     let tag = note::tag(&NoteNumber(t), &b);
     let block = hash::note_block(&tag.0, 77, &r);
-    assert_eq!(note::commitment(&tag, 77, &r), hash::hash(Role::Note, &block));
+    assert_eq!(
+        note::commitment(&tag, 77, &r),
+        hash::hash(Role::Note, &block)
+    );
     let (tag_key, tap_key) = note::circuit_keys();
-    let keys = [tag_key, tap_key, Role::Owner.key(), Role::Note.key(), Role::Node.key()];
+    let keys = [
+        tag_key,
+        tap_key,
+        Role::Owner.key(),
+        Role::Note.key(),
+        Role::Node.key(),
+    ];
     assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 5);
 }
 
@@ -428,10 +468,18 @@ mod proofs {
         let c = &sample().0;
         let t = Instant::now();
         let a = prove_spend(&c.s.spend_half(), &c.spend, &[3; 32]).unwrap();
-        println!("spend half: {:?} with its check, {} bytes", t.elapsed(), a.0.len());
+        println!(
+            "spend half: {:?} with its check, {} bytes",
+            t.elapsed(),
+            a.0.len()
+        );
         let t = Instant::now();
         let b = prove_tap(&c.s, &c.tap, &[4; 32]).unwrap();
-        println!("tap half: {:?} with its check, {} bytes", t.elapsed(), b.0.len());
+        println!(
+            "tap half: {:?} with its check, {} bytes",
+            t.elapsed(),
+            b.0.len()
+        );
         let t = Instant::now();
         explain(&c.s, &a, &b).unwrap();
         println!("check of both: {:?}", t.elapsed());
@@ -502,7 +550,11 @@ mod proofs {
                 .input_openings
                 .iter()
                 .map(|o| o.opening_proof.1.sibling_hashes.len())
-                .chain(fri.commit_phase_openings.iter().map(|o| o.opening_proof.1.sibling_hashes.len()))
+                .chain(
+                    fri.commit_phase_openings
+                        .iter()
+                        .map(|o| o.opening_proof.1.sibling_hashes.len()),
+                )
                 .sum();
             // A level of 2^l nodes, of which at most `queries` are met.
             let most = |depth: usize| -> usize {
@@ -512,9 +564,15 @@ mod proofs {
             };
             let depth = A::PARAMS.log_rows + 1 + bhram_private::proof::LOG_BLOWUP;
             let all = 3 * most(depth)
-                + (1..=A::PARAMS.folds).map(|i| most(depth - 3 * i)).sum::<usize>();
+                + (1..=A::PARAMS.folds)
+                    .map(|i| most(depth - 3 * i))
+                    .sum::<usize>();
             let size = p.0.len() + 32 * (all - have);
-            println!("{}: at most about {size} of {}", A::PARAMS.tag, A::PARAMS.max_bytes);
+            println!(
+                "{}: at most about {size} of {}",
+                A::PARAMS.tag,
+                A::PARAMS.max_bytes
+            );
             assert!(size + 1_000 < A::PARAMS.max_bytes);
         }
         let (_, a, b) = sample();
@@ -622,7 +680,12 @@ mod proofs {
         std::fs::create_dir_all(dir()).unwrap();
         let mut proofs = vec![];
         let mut damage = json!({ "spend": [], "tap": [] });
-        let mut save = |file: &str, half: &str, s: &Statement2, p: Proof, expect: &str, about: &str| {
+        let mut save = |file: &str,
+                        half: &str,
+                        s: &Statement2,
+                        p: Proof,
+                        expect: &str,
+                        about: &str| {
             assert_eq!(answer(half, s, &p.0), expect, "{file}");
             std::fs::write(dir().join(file), &p.0).unwrap();
             proofs.push(json!({ "file": file, "half": half, "statement": show(s), "expect": expect, "about": about }));
@@ -648,22 +711,69 @@ mod proofs {
             let t = tap_trace(&c.tap, c.s.value_in, c.s.value_out);
             prove_circuit::<TapHalf>(&public, t, [seed; 32]).unwrap()
         };
-        let c = case(90, [SUPPLY_CAP_MICRO, 12_345, SUPPLY_CAP_MICRO - 1_000, 12_345], 0, 1_000);
-        save("spend-1.proof", "spend", &c.s, spend(&c, 1), "ACCEPT", "two notes in the tree");
-        save("tap-1.proof", "tap", &c.s, tap(&c, 2), "ACCEPT", "the payment for spend-1, fee 1000");
+        let c = case(
+            90,
+            [SUPPLY_CAP_MICRO, 12_345, SUPPLY_CAP_MICRO - 1_000, 12_345],
+            0,
+            1_000,
+        );
+        save(
+            "spend-1.proof",
+            "spend",
+            &c.s,
+            spend(&c, 1),
+            "ACCEPT",
+            "two notes in the tree",
+        );
+        save(
+            "tap-1.proof",
+            "tap",
+            &c.s,
+            tap(&c, 2),
+            "ACCEPT",
+            "the payment for spend-1, fee 1000",
+        );
         let mut d = case(91, [0, 0, 5, 0], 5, 0);
         for n in &mut d.spend.notes {
             n.dummy = true;
             n.path[3] = [1; 32];
         }
         d.s.root = [0xab; 32];
-        save("spend-2.proof", "spend", &d.s, spend(&d, 3), "ACCEPT", "two dummies; the root plays no part");
-        save("tap-2.proof", "tap", &d.s, tap(&d, 4), "ACCEPT", "5 comes in from outside");
+        save(
+            "spend-2.proof",
+            "spend",
+            &d.s,
+            spend(&d, 3),
+            "ACCEPT",
+            "two dummies; the root plays no part",
+        );
+        save(
+            "tap-2.proof",
+            "tap",
+            &d.s,
+            tap(&d, 4),
+            "ACCEPT",
+            "5 comes in from outside",
+        );
         let e = case(92, [500, 0, 501, 0], 0, 0);
-        save("tap-balance.proof", "tap", &e.s, tap(&e, 5), "CONSTRAINTS", "one unit more made than spent");
+        save(
+            "tap-balance.proof",
+            "tap",
+            &e.s,
+            tap(&e, 5),
+            "CONSTRAINTS",
+            "one unit more made than spent",
+        );
         let mut e = case(93, [500, 0, 500, 0], 0, 0);
         e.spend.notes[0].path[27] = [1; 32];
-        save("spend-membership.proof", "spend", &e.s, spend(&e, 6), "CONSTRAINTS", "a note worth 500 that is not in the tree");
+        save(
+            "spend-membership.proof",
+            "spend",
+            &e.s,
+            spend(&e, 6),
+            "CONSTRAINTS",
+            "a note worth 500 that is not in the tree",
+        );
         let e = case(94, [500, 300, 700, 100], 0, 0);
         let mut other = e.clone();
         other.spend.blind = [8; 32];
@@ -673,13 +783,27 @@ mod proofs {
         let mut s = e.s.clone();
         s.taps[1] = other.spend.tap(1);
         let p = prove_circuit::<SpendHalf>(&public_values(&s).unwrap().0, t, [7; 32]).unwrap();
-        save("spend-owners.proof", "spend", &s, p, "CONSTRAINTS", "the second note has another owner");
+        save(
+            "spend-owners.proof",
+            "spend",
+            &s,
+            p,
+            "CONSTRAINTS",
+            "the second note has another owner",
+        );
         let mut s = c.s.clone();
         s.context[31] ^= 1;
         let moved = tap(&c, 2);
         assert_ne!(answer("tap", &s, &moved.0), "ACCEPT");
         let expect = answer("tap", &s, &moved.0);
-        save("tap-moved.proof", "tap", &s, moved, &expect, "tap-1 beside another payment");
+        save(
+            "tap-moved.proof",
+            "tap",
+            &s,
+            moved,
+            &expect,
+            "tap-1 beside another payment",
+        );
         let (tag, tap) = note::circuit_keys();
         let index = json!({
             "keys": { "tag": hex(tag), "tap": hex(tap) },

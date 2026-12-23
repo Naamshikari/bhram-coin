@@ -31,6 +31,6 @@ pub mod wallet;
 
 pub use body::{Body, Compact, FEE_STEPS, KINDS, SHIELD, TRANSFER, UNSHIELD};
 pub use error::PoolError;
-pub use second::{Dispute, DISPUTE};
 pub use keys::{PoolAddress, SpendingKey, ViewingKey};
+pub use second::{Dispute, DISPUTE};
 pub use wallet::{shield, PoolWallet, Terms};

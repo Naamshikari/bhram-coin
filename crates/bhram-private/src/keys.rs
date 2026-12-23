@@ -160,7 +160,11 @@ impl PoolAddress {
     /// make it whole again, so only comparing it by another way shows that.
     pub fn check_number(&self) -> String {
         let hex = bhram_core::hash::to_hex(&Self::check(&self.to_bytes()));
-        let groups: Vec<_> = hex.as_bytes().chunks(4).map(String::from_utf8_lossy).collect();
+        let groups: Vec<_> = hex
+            .as_bytes()
+            .chunks(4)
+            .map(String::from_utf8_lossy)
+            .collect();
         groups.join(" ")
     }
 }
@@ -190,8 +194,8 @@ impl core::str::FromStr for PoolAddress {
     type Err = PoolError;
     fn from_str(s: &str) -> Result<Self, PoolError> {
         let hex = s.strip_prefix(Self::PREFIX).ok_or(PoolError::BadKey)?;
-        let bytes = bhram_core::hash::from_hex(hex, Self::BYTES + CHECK)
-            .map_err(|_| PoolError::BadKey)?;
+        let bytes =
+            bhram_core::hash::from_hex(hex, Self::BYTES + CHECK).map_err(|_| PoolError::BadKey)?;
         let (sum, body) = bytes.split_at_checked(CHECK).ok_or(PoolError::BadKey)?;
         if sum != Self::check(body) {
             return Err(PoolError::BadKey);
