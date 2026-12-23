@@ -5,7 +5,9 @@
 in the node (`pool.rs`, `shared.rs`, `node.rs`) it was followed to its end there.
 Not read: the inside of the private, offline, zones and island modules.
 
-**Reading, not running.** No test below was run. What was measured is said to be
+**Reading, not running.** No test below was run. All of them pass the type
+check (`cargo check --tests`) in a copy of the tree, except the node test of L3
+and the test of L12, for which the shared build directory never came free. What was measured is said to be
 measured; all other times and costs are calculated from the code.
 
 ## Result
