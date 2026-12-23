@@ -297,14 +297,16 @@ then, on a remote node: "the node you chose says", no opened window, and no orde
 
 ## 10. Another program becomes "your own node". Medium
 
-`api_port()` binds 8655, **lets it go**, and only then starts the node, on the first start after two more programs have
-run. The node's answers carry nothing that proves they come from the child. If the child cannot bind, it ends, and
-`tick()` still asks the port. The same gap opens each time the node stops, for up to 60 s.
+`api_port()` finds a free port, **lets it go**, and only then starts the node, on the first start after one or two more
+programs have run. The node's answers carry nothing that proves they come from the child. If the child cannot bind, it
+ends, and `tick()` still asks the old port until the next start, which then takes another port. The same gap opens each
+time the node stops: 1 s at first, up to 60 s when it stops often.
 
 Steps. A second account on the same computer, or a program in a sandbox that may use the network but not the owner's
-files: bind 127.0.0.1:8655 in a loop. Win once and `look()` sees "synced", `remote: false`. Now findings 8 and 9 work
-with the voice of one's **own** node. With Tor chosen it is worse: it is `bhram-route` that is replaced, so the
-wallet's addresses and its payments go to that program in the clear, and the screen says "through Tor".
+files, binds 127.0.0.1:8655 in a loop. It has to win a race, and it wins for seconds, not for good; after two failed
+starts the window says that the node keeps stopping. In those seconds `look()` sees `remote: false`, so 8 and 9 speak
+with the voice of one's **own** node, and the lock notice is kept afterwards. With Tor chosen, seconds are enough: it is
+`bhram-route` that is replaced, so the wallet's address and its waiting payments go to that program in the clear.
 
 ```rust
 // runner.rs: another program sits on the port, as after a lost race
