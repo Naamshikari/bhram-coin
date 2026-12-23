@@ -45,10 +45,10 @@ private fun changing(can: Boolean) = if (can) "Its rules can be replaced after a
         for (l in v.locks) { val w = l.what
             Line(when (w) { is LockKind.Until -> "Not before a date"; is LockKind.Secret -> "Against a secret"; is LockKind.Several -> "Several approvals" },
                 when (w) { is LockKind.Until -> if (l.claimable) "Yours now. Touch to take them" else "For ${shortAddress(w.to)}, from ${date(w.atMs)}"; is LockKind.Secret -> "For ${shortAddress(w.to)}, back after ${date(w.backMs)}"; is LockKind.Several -> "${w.needed} of ${w.members} must agree" }, money(l.value),
-                onClick = if (l.claimable) ({ nav.open(Over.Confirm("Claim", WalletAction.Claim(l.note), emptyList(), "The coins move to your balance.", "Claim")) }) else null) }
+                onClick = if (l.claimable) ({ nav.open(Over.Confirm(WalletAction.Claim(l.note), "Claim")) }) else null) }
         if (form == "lock") { Field("To", to, { to = it }, "Leave empty to lock coins for yourself.", lines = 2); Amount(amount, { amount = it }); Field("Days from now", days, { days = it.filter(Char::isDigit) }, keyboard = androidx.compose.ui.text.input.KeyboardType.Number); Problem(problem)
             Buttons { Primary("Review") { ask({ w -> Triple(if (to.isBlank()) null else w.readRequest(to).also { if (it.`private`) throw Told("Coins can be locked only for a public address.") }.to, parseAmount(amount), days.toULongOrNull()?.takeIf { it in 1uL..36500uL } ?: throw Told("Choose 1 to 36500 days.")) }) { (who, sum, d) ->
-                val at = now() + d * 86_400_000uL; nav.open(Over.Confirm("Lock until a date", WalletAction.LockUntil(who, sum, at), listOf("For" to (who?.let(::shortAddress) ?: "yourself"), "Until" to date(at)), "Nobody can move these coins before ${date(at)}, not even you.", "Lock")) } }; Quiet("Close") { form = null } } }
+                val at = now() + d * 86_400_000uL; nav.open(Over.Confirm(WalletAction.LockUntil(who, sum, at), "Lock")) } }; Quiet("Close") { form = null } } }
         else Buttons { Plain("Lock until a date") { toggle("lock") } }
         Section("Coins locked for you"); Watch(activity, "Their address", "Coins they locked or set aside for you then appear in the list.", watch) { watch = it }
         Section("What a contract can do")
@@ -72,10 +72,10 @@ private fun changing(can: Boolean) = if (can) "Its rules can be replaced after a
             if (more) {
                 Buttons { Plain("Copy contract number") { copy(activity, x.id) }; Plain("Copy code number") { copy(activity, x.code) } }
                 if (x.canChange) { Section("Change its rules"); Soft("Only whoever may change the contract can do this.")
-                    fun change(title: String, a: ContractChange, note: String) = nav.open(Over.Confirm(title, WalletAction.ChangeContract(x.id, a), emptyList(), note, title))
+                    fun change(verb: String, a: ContractChange) = nav.open(Over.Confirm(WalletAction.ChangeContract(x.id, a), verb))
                     val at = x.nextFromMs
-                    if (at == null) { Field("Number of the new code", next, { next = it }); Buttons { Plain("Announce new rules", next.isNotBlank()) { change("Announce new rules", ContractChange.Announce(next.trim()), "The waiting time begins once it is final.") } } }
-                    else Buttons { if (at <= now()) Plain("Use the new rules") { change("Use the new rules", ContractChange.Activate, "Everyone who uses this contract gets the new rules.") }; Plain("Take the announcement back") { change("Take the announcement back", ContractChange.Withdraw, "The rules stay as they are.") } } }
+                    if (at == null) { Field("Number of the new code", next, { next = it }); Buttons { Plain("Announce new rules", next.isNotBlank()) { change("Announce new rules", ContractChange.Announce(next.trim())) } } }
+                    else Buttons { if (at <= now()) Plain("Use the new rules") { change("Use the new rules", ContractChange.Activate) }; Plain("Take the announcement back") { change("Take the announcement back", ContractChange.Withdraw) } } }
             } else Buttons { Quiet("More") { more = true } }
         }
         Buttons { Quiet("Back", onClick = nav.back) }
@@ -109,14 +109,14 @@ private fun blank(all: List<NamedValue>) = all.map { if (it.kind == "Bool") "fal
             Head("Publish ${c.name}", "programs", "This contract is not on the network yet. Publish it once; then you and everyone else can start it. It cannot be taken back.")
             Fact("Size", "${c.bytes} bytes"); Fact("Fee for publishing", money(c.publishFee)); Fact("Actions", c.actions.joinToString(", ") { plainName(it.name) }); Fact("Code number", shortAddress(c.id))
             Promises(c.promises); Soft(changing(c.canChange))
-            Buttons { Primary("Review") { nav.open(Over.Confirm("Publish ${c.name}", WalletAction.PublishCode(c.`package`), listOf("Code" to shortAddress(c.id)), "Once it is final, it appears under your published code, ready to start.", "Publish")) }; Plain("Copy code number") { copy(activity, c.id) }; Quiet("Back", onClick = nav.back) }
+            Buttons { Primary("Review") { nav.open(Over.Confirm(WalletAction.PublishCode(c.`package`), "Publish")) }; Plain("Copy code number") { copy(activity, c.id) }; Quiet("Back", onClick = nav.back) }
         } else {
             Head("Start ${c.name}", "programs", changing(c.canChange))
             c.openAssets.forEachIndexed { i, n -> Field("Asset $n", assets[i], { assets[i] = it }, "Empty for BHRAM, or the number of an asset.") }
             Needs(c.create.needs, given); Amount(budget, { budget = it }, "BHRAM it may use at most", "Leave empty to let BHRAM work it out. What is not used comes straight back.")
             Promises(c.promises); Problem(problem)
             Buttons { Primary(if (busy) "Trying it out" else "Review", !busy) { busy = true; problem = null
-                app.model.run({ it.writeStart(c.id, assets.toList(), filled(c.create.needs, given), budget) }, app.onMain { r -> busy = false; r.fold({ nav.open(Over.Confirm("Start ${c.name}", it, emptyList(), changing(c.canChange), "Start")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
+                app.model.run({ it.writeStart(c.id, assets.toList(), filled(c.create.needs, given), budget) }, app.onMain { r -> busy = false; r.fold({ nav.open(Over.Confirm(it, "Start")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
         }
     }
 }
@@ -131,7 +131,7 @@ private fun blank(all: List<NamedValue>) = all.map { if (it.kind == "Bool") "fal
             Choice("It may turn out worse than shown by", listOf(0 to "Not at all", 50 to "0.5%", 100 to "1%", 300 to "3%"), slip) { slip = it } } else Quiet("More") { more = true }
         Problem(problem)
         Buttons { Primary(if (busy) "Trying it out" else "Review", !busy) { busy = true; problem = null
-            app.model.run({ it.writeCall(c.id, a.name, filled(a.needs, given), budget, slip.toUShort()) }, app.onMain { r -> busy = false; r.fold({ nav.open(Over.Confirm(plainName(a.name), it, listOf("Contract" to c.name), null, "Confirm")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
+            app.model.run({ it.writeCall(c.id, a.name, filled(a.needs, given), budget, slip.toUShort()) }, app.onMain { r -> busy = false; r.fold({ nav.open(Over.Confirm(it, "Confirm")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
     }
 }
 
@@ -140,14 +140,7 @@ private fun blank(all: List<NamedValue>) = all.map { if (it.kind == "Bool") "fal
     Page {
         Head("Send $name", "send", "Number ${shortAddress(a.id)}. Names can be copied, numbers cannot.")
         Field("To", to, { to = it }, lines = 2); Amount(amount, { amount = it }, hint = "You have ${a.amount}"); Problem(problem)
-        Buttons { Primary("Review") { app.model.run({ it.writeAssetSend(a.id, amount, to) }, app.onMain { r -> r.fold({ nav.open(Over.Confirm("Send $name", it, listOf("To" to shortAddress(to.trim()), "Amount" to "${amount.trim()} $name"), "This cannot be taken back.", "Send")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
+        Buttons { Primary("Review") { app.model.run({ it.writeAssetSend(a.id, amount, to) }, app.onMain { r -> r.fold({ nav.open(Over.Confirm(it, "Send")) }, { problem = words(it) }) }) }; Quiet("Back", onClick = nav.back) }
     }
 }
 
-/** What a call changes, at worst. The network refuses it if it would be worse. */
-@Composable fun CallFacts(c: CallView) {
-    if (c.changes.isNotEmpty()) Section("What it changes for you")
-    for (x in c.changes) Fact(if (x.gives) "Leaves at most" else "Comes at least", "${x.amount} ${x.symbol.ifEmpty { "asset" }}${x.asset?.let { " (${shortAddress(it)})" } ?: ""}")
-    if (c.signsInside) Problem("The contract sees your signature and may act on it, as its rules say.")
-    if (c.with.isNotEmpty()) Small("Also has to sign: ${c.with.joinToString(", ") { shortAddress(it) }}${c.untilMs?.let { ", before ${date(it)}" } ?: ""}")
-}

@@ -45,7 +45,7 @@ struct OfflineTab: View {
             if w > 0 { Plain(w == 1 ? "One received note waits to be settled." : "\(w) received notes wait to be settled."); Problem(problem); Press("Settle now", .primary) { model.settleNow { r in if case .failure(let e) = r { problem = words(e) } } } }
             if o.notes.isEmpty { Soft("None.") }
             VStack(spacing: 0) { ForEach(o.notes, id: \.id) { n in Banknote(amount: money(n.value), seed: n.id, left: left(n), bad: n.contested).padding(.top, 12); Row(title: name(n), under: under(n), bad: n.contested, go: n.role == .ready && n.state == .draft ? {
-                nav.open(.confirm(Ask(title: "Take the note back", what: .act(.offlineClaim(note: n.id)), note: "The coins return after the six hours every note waits.", verb: "Take back"))) } : nil) } }
+                nav.open(.confirm(Ask(what: .act(.offlineClaim(note: n.id)), verb: "Take back"))) } : nil) } }
             Section_("To give"); give
             Section_("How safe it is")
             Term("The promise", "Every note is backed by a bond of several times its amount. If someone hands the same note to two people, the bond pays them and that wallet is marked for good.")
@@ -59,7 +59,7 @@ struct OfflineTab: View {
             if a.flagged { Problem("This wallet handed out a copy of a note. It cannot make offline notes any more.") }
             else if !a.opened {
                 Soft("First put down a deposit. It backs your notes, stays yours, and you can take it out. A new wallet waits seven days after that. Accepting works without a deposit.")
-                if form == .deposit { sum("Review", nil) { .confirm(Ask(title: "Put down a deposit", what: .act(.offlineDeposit(amount: $0)), note: "Your seven days start when this is final.", verb: "Put down")) } } else { Press("Put down a deposit") { open(.deposit) } }
+                if form == .deposit { sum("Review", nil) { .confirm(Ask(what: .act(.offlineDeposit(amount: $0)), verb: "Put down")) } } else { Press("Put down a deposit") { open(.deposit) } }
             } else if !a.deviceRegistered {
                 Soft("Your deposit is in place. Allow this phone to make notes from it. If its security chip can prove itself, larger notes and a longer life are possible."); Problem(problem)
                 Press(busy ? "One moment" : "Allow this phone") { busy = true; problem = nil
@@ -69,9 +69,9 @@ struct OfflineTab: View {
                 Fact("Deposit not in use", money(a.free)); Fact("Largest note", money(a.noteLimit)); Fact("A note lives for", span(a.noteLifeMs)); Fact("Security chip", a.chip ? "proven to the network" : "not used")
                 if early { Small("You can prepare notes from \(date(a.canMakeFromMs)). New deposits wait seven days.") }
                 switch form {
-                case .make: sum("Review", "Up to \(money(a.noteLimit)). \(a.bondTimes) times as much of your deposit backs it until it is settled.") { .confirm(Ask(title: "Prepare a note", what: .act(.offlineMake(amount: $0)), note: "The note lives for \(span(a.noteLifeMs)) from now.", verb: "Prepare")) }
-                case .deposit: sum("Review", nil) { .confirm(Ask(title: "Add to the deposit", what: .act(.offlineDeposit(amount: $0)), note: "It stays yours and can be taken out when it backs nothing.", verb: "Add")) }
-                case .out: sum("Review", "Only what backs no note can leave.") { .confirm(Ask(title: "Take out deposit", what: .act(.offlineWithdraw(amount: $0)), verb: "Take out")) }
+                case .make: sum("Review", "Up to \(money(a.noteLimit)). \(a.bondTimes) times as much of your deposit backs it until it is settled.") { .confirm(Ask(what: .act(.offlineMake(amount: $0)), verb: "Prepare")) }
+                case .deposit: sum("Review", nil) { .confirm(Ask(what: .act(.offlineDeposit(amount: $0)), verb: "Add")) }
+                case .out: sum("Review", "Only what backs no note can leave.") { .confirm(Ask(what: .act(.offlineWithdraw(amount: $0)), verb: "Take out")) }
                 default: Buttons { Press("Prepare a note") { open(.make) }.disabled(early); Press("Add to deposit", .quiet) { open(.deposit) }; Press("Take out", .quiet) { open(.out) } }
                 }
             }

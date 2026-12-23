@@ -15,9 +15,11 @@ impl From<Stage> for VaultStage {
     fn from(s: Stage) -> Self { match s { Stage::Quiet => Self::Quiet, Stage::Owner => Self::Owner, Stage::Recovery => Self::Recovery, Stage::Both => Self::Both, Stage::Dispute => Self::Dispute, Stage::Closed => Self::Closed } }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum VaultMove { PutIn, Ask, TakeBack, Rescue, RefuseFetch, Refuse, Fetch, Agree, Finish }
+pub enum VaultMove { PutIn, Ask, TakeBack, Rescue, RefuseFetch, Refuse, Fetch, Agree, Finish,
+    /// A few coins for the recovery wallet, which cannot pay a fee.
+    Feed }
 impl From<Move> for VaultMove {
-    fn from(m: Move) -> Self { match m { Move::PutIn => Self::PutIn, Move::Ask => Self::Ask, Move::TakeBack => Self::TakeBack, Move::Rescue => Self::Rescue, Move::RefuseFetch => Self::RefuseFetch, Move::Refuse => Self::Refuse, Move::Fetch => Self::Fetch, Move::Agree => Self::Agree, Move::Finish => Self::Finish } }
+    fn from(m: Move) -> Self { match m { Move::PutIn => Self::PutIn, Move::Ask => Self::Ask, Move::TakeBack => Self::TakeBack, Move::Rescue => Self::Rescue, Move::RefuseFetch => Self::RefuseFetch, Move::Refuse => Self::Refuse, Move::Fetch => Self::Fetch, Move::Agree => Self::Agree, Move::Finish => Self::Finish, Move::Feed => Self::Feed } }
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct VaultLeaving {
@@ -35,12 +37,14 @@ pub struct VaultItem {
     pub stage: VaultStage, pub leaving: Option<VaultLeaving>,
     /// Coins are leaving and this wallet can say no. Above every page.
     pub alarm: bool,
+    /// The recovery wallet can neither say no nor fetch, for want of a fee.
+    pub recovery_empty: bool,
     pub can: Vec<VaultMove>,
 }
 impl From<bhram_wallet::savings::VaultView> for VaultItem {
     fn from(v: bhram_wallet::savings::VaultView) -> Self {
         let recovery = v.stage == Stage::Recovery;
-        Self { vault: v.vault.to_string(), amount: v.amount, owner: v.owner, recovery: v.recovery, is_owner: v.is_owner, is_recovery: v.is_recovery, inherited: v.inherited, stage: v.stage.into(), alarm: v.alarm,
+        Self { vault: v.vault.to_string(), amount: v.amount, owner: v.owner, recovery: v.recovery, is_owner: v.is_owner, is_recovery: v.is_recovery, inherited: v.inherited, stage: v.stage.into(), alarm: v.alarm, recovery_empty: v.recovery_empty,
             leaving: v.leaving.map(|l| VaultLeaving { amount: l.amount, to: l.to, to_me: l.to_me, ready_ms: l.ready_ms, left_ms: l.left_ms, asked_here: l.asked_here }),
             // Never as the answer to a fetch: it would give that key everything now.
             can: v.can.into_iter().filter(|m| !(recovery && *m == Move::Rescue)).map(Into::into).collect() }
@@ -56,7 +60,7 @@ pub enum VaultAct {
     PutIn { vault: String, amount: u64 },
     /// `to`: this wallet if missing.
     Ask { vault: String, amount: u64, to: Option<String> },
-    TakeBack { vault: String }, Rescue { vault: String }, RefuseFetch { vault: String }, Refuse { vault: String }, Fetch { vault: String }, Finish { vault: String },
+    TakeBack { vault: String }, Rescue { vault: String }, RefuseFetch { vault: String }, Refuse { vault: String }, Fetch { vault: String }, Finish { vault: String }, Feed { vault: String },
     /// Everything to any address. The other key signs too: see `joint_text`.
     Agree { vault: String, to: String },
 }
@@ -72,6 +76,7 @@ fn act(a: VaultAct) -> Result<Act> {
         VaultAct::Refuse { vault } => Act::Refuse { vault: id(&vault)? },
         VaultAct::Fetch { vault } => Act::Fetch { vault: id(&vault)? },
         VaultAct::Finish { vault } => Act::Finish { vault: id(&vault)? },
+        VaultAct::Feed { vault } => Act::Feed { vault: id(&vault)? },
         VaultAct::Agree { vault, to } => Act::Agree { vault: id(&vault)?, to },
     })
 }
@@ -85,25 +90,18 @@ pub struct JointSignature { pub address: String, pub signed: bool, pub mine: boo
 /// the proven contract, never from the sender's word.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct JointItem {
-    pub name: String, pub call: String, pub values: Vec<crate::NamedValue>,
-    /// It empties a vault: this much, to this address.
-    pub vault: Option<u64>, pub to: Option<String>,
-    pub to_me: bool,
-    pub gets: Vec<crate::ChangeView>,
-    /// For this wallet; 0 if the other one pays.
-    pub fee: u64,
+    /// Show all of it before signing.
+    pub says: crate::Says,
     pub signers: Vec<JointSignature>,
     /// This wallet's signature is missing, or only the sending.
     pub to_sign: bool,
-    pub until_ms: u64, pub expired: bool,
+    pub expired: bool,
     pub refused_now: Option<String>,
 }
 impl JointItem {
-    fn of(j: wallet::JointView, me: &str) -> Self {
-        let to = j.vault.as_ref().and_then(|_| j.values.iter().find_map(|v| v.value.as_deref()?.strip_prefix('@').map(String::from)));
-        Self { to_me: to.as_deref() == Some(me), to, vault: j.vault.map(|v| v.amount), name: j.name, call: j.call, values: j.values.into_iter().map(Into::into).collect(),
-            gets: j.gets.into_iter().map(Into::into).collect(), fee: j.fee, to_sign: !j.expired && (j.complete || j.signers.iter().any(|s| s.mine && !s.signed)),
-            signers: j.signers.into_iter().map(|s| JointSignature { address: s.address, signed: s.signed, mine: s.mine }).collect(), until_ms: j.until_ms, expired: j.expired, refused_now: j.refused_now }
+    fn of(j: wallet::JointView) -> Self {
+        Self { says: j.says.into(), to_sign: !j.expired && (j.complete || j.signers.iter().any(|s| s.mine && !s.signed)),
+            signers: j.signers.into_iter().map(|s| JointSignature { address: s.address, signed: s.signed, mine: s.mine }).collect(), expired: j.expired, refused_now: j.refused_now }
     }
 }
 #[derive(Clone, Debug, uniffi::Enum)]
@@ -125,7 +123,7 @@ impl PhoneWallet {
     pub fn joint_look(&self, text: &str) -> Result<JointItem> {
         let w = self.w()?;
         let j = block_on(w.joint_view(text.trim()))?;
-        Ok(JointItem::of(j, &w.info()?.address))
+        Ok(JointItem::of(j))
     }
     /// Signs, and sends it if no signature is missing any more.
     pub fn joint_sign(&self, text: &str) -> Result<JointSigned> {
@@ -165,7 +163,7 @@ fn span(ms: u64) -> String {
 mod tests {
     use super::*;
     fn item(stage: VaultStage, is_owner: bool, left_ms: u64) -> VaultItem {
-        VaultItem { vault: "00".repeat(32), amount: 9_000_000, owner: "o".into(), recovery: "r".into(), is_owner, is_recovery: !is_owner, inherited: None, stage, alarm: true, can: vec![],
+        VaultItem { vault: "00".repeat(32), amount: 9_000_000, owner: "o".into(), recovery: "r".into(), is_owner, is_recovery: !is_owner, inherited: None, stage, alarm: true, recovery_empty: false, can: vec![],
             leaving: Some(VaultLeaving { amount: 2_500_000, to: "bhr1zzzz".into(), to_me: false, ready_ms: 1, left_ms, asked_here: false }) }
     }
     #[test]
@@ -181,7 +179,7 @@ mod tests {
     fn rescue_is_not_offered_while_the_recovery_key_fetches() {
         use bhram_wallet::savings::Record;
         let r = |stage| Record { owner: "o".into(), recovery: "r".into(), amount: 9, stage, sum: 4, target: "r".into(), ready_ms: 100 };
-        let see = |stage| VaultItem::from(r(stage).view(bhram_wallet::Id([1; 32]), &["o".into()], 0, false).unwrap());
+        let see = |stage| VaultItem::from(r(stage).view(bhram_wallet::Id([1; 32]), &["o".into()], 0, false, false).unwrap());
         assert!(see(Stage::Quiet).can.contains(&VaultMove::Rescue));
         let v = see(Stage::Recovery);
         assert!(!v.can.contains(&VaultMove::Rescue) && v.can.contains(&VaultMove::RefuseFetch) && v.alarm);

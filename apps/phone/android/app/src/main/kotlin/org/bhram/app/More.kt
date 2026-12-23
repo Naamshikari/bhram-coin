@@ -16,7 +16,7 @@ import org.bhram.logic.words
         Section("This phone")
         Fact("Wallet file", if (app.vault.asksForOwner) "opens only for you" else "not bound to a screen lock"); Fact("Security chip", if (app.model.chip != null) "signs offline cash" else "not used yet")
         Section("Network")
-        Line("Coins from the network", "A small amount for everyone, limited per wallet") { nav.open(Over.Confirm("Coins from the network", WalletAction.Faucet(100_000_000uL), emptyList(), null, "Take them")) }
+        Line("Coins from the network", "A small amount for everyone, limited per wallet") { nav.open(Over.Confirm(WalletAction.Faucet(100_000_000uL), "Take them")) }
         Section("About"); Line("BHRAM ${BuildConfig.VERSION_NAME}", "What protects your coins, and what does not") { nav.open(Over.About) }
         Buttons { Plain("Lock now") { app.model.lock() }; Quiet("Back", onClick = nav.back) }
     }
@@ -76,7 +76,7 @@ private enum class Step { Menu, Words, Check, Parts }
     Page {
         Head("Recovery", "recovery", "Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")
         for (r in v.recoveries) Line(shortAddress(r.address), when (r.state) { TakeoverState.NOTHING -> "Not on the network yet, or stopped"; TakeoverState.WAITING -> "Yours on ${r.atMs?.let(::date)}"; TakeoverState.IN_FORCE -> if (r.mine && r.left > 0uL) "Yours. Touch to bring the coins here" else "Yours" }, if (r.left > 0uL) money(r.left) else "",
-            onClick = if (r.mine && r.left > 0uL) ({ nav.open(Over.Confirm("Bring the coins here", WalletAction.Collect(r.address), listOf("From" to shortAddress(r.address)), null, "Bring them here")) }) else null)
+            onClick = if (r.mine && r.left > 0uL) ({ nav.open(Over.Confirm(WalletAction.Collect(r.address), "Bring them here")) }) else null)
         Section("Take a wallet over")
         val d = p
         if (d == null) {
@@ -84,7 +84,7 @@ private enum class Step { Menu, Words, Check, Parts }
             Buttons { Primary(if (busy) "One moment" else "Review", !busy) { busy = true; problem = null; val t = phrase.trim().lowercase().split(Regex("\\s+")).joinToString(" ")
                 app.model.run({ it.prepareRecovery(t) }, app.onMain { r -> busy = false; r.fold({ phrase = ""; p = it }, { problem = words(it) }) }) } }
         } else {
-            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, limits and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
+            Said(d.says); Problem(problem)
             Buttons { Primary(if (busy) "One moment" else "Start the recovery", !busy) { busy = true; app.model.run({ it.confirm(d.draft) }, app.onMain { r -> busy = false; r.fold({ app.model.refreshSoon(); nav.done("The seven days start when it is final.") }, { problem = words(it); p = null }) }) }; Quiet("Not now") { p = null } }
         }
         Section("Started somewhere else"); Field("Address of the other wallet", from, { from = it }, lines = 2)

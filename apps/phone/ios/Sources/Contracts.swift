@@ -70,7 +70,7 @@ struct ContractsView: View {
             guard let d = UInt64(n), (1...36500).contains(d) else { throw Told("Choose 1 to 36500 days.") }
             return (who, try parseAmount(text: a), nowMs() + d * 86_400_000)
         }) { who, sum, at in
-            nav.open(.confirm(Ask(title: "Lock until a date", what: .act(.lockUntil(to: who, amount: sum, untilMs: at)), facts: [["For", who.map(short) ?? "yourself"], ["Until", date(at)]], note: "Nobody can move these coins before \(date(at)), not even you.", verb: "Lock")))
+            nav.open(.confirm(Ask(what: .act(.lockUntil(to: who, amount: sum, untilMs: at)), verb: "Lock")))
         }
     }
     @ViewBuilder private func mine(_ v: Overview) -> some View {
@@ -86,7 +86,7 @@ struct ContractsView: View {
         case .secret(let to, let back): name = "Against a secret"; under = "For \(short(to)), back after \(date(back))"
         case .several(let n, let m): name = "Several approvals"; under = "\(n) of \(m) must agree"
         }
-        return Row(title: name, under: under, figure: money(l.value), go: l.claimable ? { nav.open(.confirm(Ask(title: "Claim", what: .act(.claim(note: l.note)), note: "The coins move to your balance.", verb: "Claim"))) } : nil)
+        return Row(title: name, under: under, figure: money(l.value), go: l.claimable ? { nav.open(.confirm(Ask(what: .act(.claim(note: l.note)), verb: "Claim"))) } : nil)
     }
 }
 
@@ -108,11 +108,11 @@ struct ContractPage: View {
         Buttons { Press("Copy contract number") { UIPasteboard.general.string = x.id }; Press("Copy code number") { UIPasteboard.general.string = x.code } }
         if x.canChange {
             Section_("Change its rules"); Soft("Only whoever may change the contract can do this.")
-            if let at = x.nextFromMs { Buttons { if at <= nowMs() { Press("Use the new rules") { change("Use the new rules", .activate, "Everyone who uses this contract gets the new rules.") } }; Press("Take the announcement back") { change("Take the announcement back", .withdraw, "The rules stay as they are.") } } }
-            else { Field("Number of the new code", $next); Press("Announce new rules") { change("Announce new rules", .announce(code: next.trimmingCharacters(in: .whitespacesAndNewlines)), "The waiting time begins once it is final.") }.disabled(next.isEmpty) }
+            if let at = x.nextFromMs { Buttons { if at <= nowMs() { Press("Use the new rules") { change("Use the new rules", .activate) } }; Press("Take the announcement back") { change("Take the announcement back", .withdraw) } } }
+            else { Field("Number of the new code", $next); Press("Announce new rules") { change("Announce new rules", .announce(code: next.trimmingCharacters(in: .whitespacesAndNewlines))) }.disabled(next.isEmpty) }
         }
     }
-    private func change(_ title: String, _ to: ContractChange, _ note: String) { nav.open(.confirm(Ask(title: title, what: .act(.changeContract(contract: id, change: to)), note: note, verb: title))) }
+    private func change(_ verb: String, _ to: ContractChange) { nav.open(.confirm(Ask(what: .act(.changeContract(contract: id, change: to)), verb: verb))) }
 }
 
 /// One entry for each value the code asks for. Times are kept as BHRAM Script
@@ -143,14 +143,14 @@ struct NewContractView: View {
             Head("Publish \(c.name)", "programs", "This contract is not on the network yet. Publish it once; then you and everyone else can start it. It cannot be taken back.")
             Fact("Size", "\(c.bytes) bytes"); Fact("Fee for publishing", money(c.publishFee)); Fact("Actions", c.actions.map { plainName(name: $0.name) }.joined(separator: ", ")); Fact("Code number", short(c.id))
             Promises(list: c.promises); Soft(changing(c.canChange))
-            Buttons { Press("Review", .primary) { nav.open(.confirm(Ask(title: "Publish \(c.name)", what: .act(.publishCode(package: c.package)), facts: [["Code", short(c.id)]], note: "Once it is final, it appears under your published code, ready to start.", verb: "Publish"))) }; Press("Copy code number") { UIPasteboard.general.string = c.id } }
+            Buttons { Press("Review", .primary) { nav.open(.confirm(Ask(what: .act(.publishCode(package: c.package)), verb: "Publish"))) }; Press("Copy code number") { UIPasteboard.general.string = c.id } }
         } else {
             Head("Start \(c.name)", "programs", changing(c.canChange))
             ForEach(Array(c.openAssets.enumerated()), id: \.offset) { i, n in Field("Asset \(n)", $assets[i], hint: "Empty for BHRAM, or the number of an asset.") }
             Needs(all: c.create.needs, given: $given); Amount(value: $budget, label: "BHRAM it may use at most", hint: "Leave empty to let BHRAM work it out. What is not used comes straight back.")
             Promises(list: c.promises); Problem(problem)
             Press(busy ? "Trying it out" : "Review", .primary) { busy = true; problem = nil; let (g, a, b) = (given, assets, budget)
-                model.run({ try $0.writeStart(code: c.id, assets: a, values: Needs.filled(c.create.needs, g), budget: b) }) { r in busy = false; switch r { case .success(let x): nav.open(.confirm(Ask(title: "Start \(c.name)", what: .act(x), note: changing(c.canChange), verb: "Start"))); case .failure(let e): problem = words(e) } } }.disabled(busy)
+                model.run({ try $0.writeStart(code: c.id, assets: a, values: Needs.filled(c.create.needs, g), budget: b) }) { r in busy = false; switch r { case .success(let x): nav.open(.confirm(Ask(what: .act(x), verb: "Start"))); case .failure(let e): problem = words(e) } } }.disabled(busy)
         }
     } }
 }
@@ -167,7 +167,7 @@ struct CallPage: View {
         else { Press("More", .quiet) { more = true } }
         Problem(problem)
         Press(busy ? "Trying it out" : "Review", .primary) { busy = true; problem = nil; let (g, b, s) = (given, budget, slip)
-            model.run({ try $0.writeCall(contract: c.id, call: a.name, values: Needs.filled(a.needs, g), budget: b, slipBps: s) }) { r in busy = false; switch r { case .success(let x): nav.open(.confirm(Ask(title: plainName(name: a.name), what: .act(x), facts: [["Contract", c.name]], verb: "Confirm"))); case .failure(let e): problem = words(e) } } }.disabled(busy)
+            model.run({ try $0.writeCall(contract: c.id, call: a.name, values: Needs.filled(a.needs, g), budget: b, slipBps: s) }) { r in busy = false; switch r { case .success(let x): nav.open(.confirm(Ask(what: .act(x), verb: "Confirm"))); case .failure(let e): problem = words(e) } } }.disabled(busy)
     } }
 }
 
@@ -179,17 +179,7 @@ struct SendAssetView: View {
         Head("Send \(name)", "send", "Number \(short(a.id)). Names can be copied, numbers cannot.")
         Field("To", $to, lines: 2); Amount(value: $amount, hint: "You have \(a.amount)"); Problem(problem)
         Press("Review", .primary) { let (t, n) = (to.trimmingCharacters(in: .whitespacesAndNewlines), amount.trimmingCharacters(in: .whitespaces))
-            model.run({ try $0.writeAssetSend(asset: a.id, amount: n, to: t) }) { r in switch r { case .success(let x): nav.open(.confirm(Ask(title: "Send \(name)", what: .act(x), facts: [["To", short(t)], ["Amount", "\(n) \(name)"]], note: "This cannot be taken back.", verb: "Send"))); case .failure(let e): problem = words(e) } } }
+            model.run({ try $0.writeAssetSend(asset: a.id, amount: n, to: t) }) { r in switch r { case .success(let x): nav.open(.confirm(Ask(what: .act(x), verb: "Send"))); case .failure(let e): problem = words(e) } } }
     } }
 }
 
-/// What a call changes, at worst. The network refuses it if it would be worse.
-struct CallFacts: View {
-    let c: CallView
-    var body: some View {
-        if !c.changes.isEmpty { Section_("What it changes for you") }
-        ForEach(c.changes, id: \.self) { x in Fact(x.gives ? "Leaves at most" : "Comes at least", "\(x.amount) \(x.symbol.isEmpty ? "asset" : x.symbol)\(x.asset.map { " (\(short($0)))" } ?? "")") }
-        if c.signsInside { Problem("The contract sees your signature and may act on it, as its rules say.") }
-        if !c.with.isEmpty { Small("Also has to sign: \(c.with.map(short).joined(separator: ", "))\(c.untilMs.map { ", before " + date($0) } ?? "")") }
-    }
-}

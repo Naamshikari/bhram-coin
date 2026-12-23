@@ -58,14 +58,8 @@ import org.bhram.logic.words
             Buttons { Primary(if (busy) "Checking" else "Look at it", !busy && text.isNotBlank()) { look(text) }; Quiet("Back", onClick = nav.back) }
             return@Page
         }
-        val empties = x.vault
-        if (empties != null) {
-            Text("This empties a vault: all ${money(empties)} BHRAM leave it after 24 hours for"); Address(x.to ?: "")
-            if (x.toMe) Soft("That is this wallet.") else Problem("Compare this address letter by letter with the one you expect. Sign only if you asked for this yourself on the other device.")
-        } else { Text("${x.name}: ${plainName(x.call)}"); x.values.forEach { Fact(plainName(it.name), readable(it.value ?: "")) } }
-        if (x.gets.isNotEmpty()) { Section("You get at least"); x.gets.forEach { Fact(it.symbol.ifEmpty { "Asset" }, it.amount) } }
+        Section(x.says.title); Said(x.says)
         Section("Signatures"); x.signers.forEach { Fact(if (it.mine) "This wallet" else "Other wallet", if (it.signed) "has signed" else "has not signed") }
-        Fact("Fee", if (x.fee > 0uL) money(x.fee) else "paid by the other wallet"); Fact("Void after", date(x.untilMs))
         x.refusedNow?.let { Small("The network would refuse it at this moment: $it") }
         if (x.expired) Problem("It is void. Make a new one.") else if (!x.toSign) Problem("This wallet has nothing to sign here.")
         Problem(problem)

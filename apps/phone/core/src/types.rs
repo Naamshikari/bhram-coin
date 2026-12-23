@@ -3,7 +3,7 @@ use crate::{PhoneError, Result};
 use bhram_wallet::bhram::LockView;
 use bhram_wallet::model::{self, Action, PositionKind, Status, Template, Unlock};
 use bhram_wallet::programs::CodeChange;
-use bhram_wallet::{wallet, Id, Presence, WalletError};
+use bhram_wallet::{wallet, Id, LineKind, Presence, WalletError};
 
 pub(crate) fn id(s: &str) -> Result<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an id").into()) }
 
@@ -20,9 +20,11 @@ pub struct WalletInfo { pub address: String,
     pub network: String, pub created_ms: u64, pub backed_up: bool, pub synced_height: u64, pub synced_ms: u64,
     /// Somebody uses the backup key to take this wallet over. Show it on
     /// every screen.
-    pub taken_over: Option<Takeover> }
+    pub taken_over: Option<Takeover>,
+    pub restore_wait: Option<RestoredWait> }
 impl From<wallet::Info> for WalletInfo {
-    fn from(i: wallet::Info) -> Self { Self { address: i.address, private_address: i.private_address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms, taken_over: i.taken_over.map(Into::into) } }
+    fn from(i: wallet::Info) -> Self { Self { address: i.address, private_address: i.private_address, network: i.network, created_ms: i.created_ms, backed_up: i.backed_up, synced_height: i.synced_height, synced_ms: i.synced_ms, taken_over: i.taken_over.map(Into::into),
+        restore_wait: i.restore_wait.map(|w| RestoredWait { until_ms: w.until_ms, why: w.why }) } }
 }
 
 /// `Nothing`: not on chain yet, or cancelled. `Waiting`: the seven days are
@@ -154,13 +156,37 @@ impl TryFrom<WalletAction> for Action {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PaymentPreview {
     pub draft: String, pub amount: u64, pub fee: u64, pub total: u64, pub receives: u64, pub change: u64,
-    /// An unfinished payment to the same place with the same amount.
-    pub same_as_pending: Option<String>,
-    /// Only for contracts: show all of it.
-    pub call: Option<crate::CallView>,
+    /// Show all of it before asking for a yes, and nothing of the app's own.
+    pub says: Says,
+    /// Payments of the same amount before this wallet was restored. Ask "was
+    /// it one of these?".
+    pub paid_before: Vec<EarlierPayment>,
 }
+/// How a value is to be shown. `Date`: milliseconds since 1970.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SaysKind { Text, Amount, Address, Number, Date }
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SaysLine { pub label: String, pub value: String, pub kind: SaysKind }
+/// The wallet's own words about what is to be signed. Desktop, command line,
+/// web and phones show the same.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Says { pub title: String, pub lines: Vec<SaysLine>, pub warnings: Vec<String> }
+impl From<bhram_wallet::Says> for Says {
+    fn from(s: bhram_wallet::Says) -> Self {
+        let kind = |k| match k { LineKind::Text => SaysKind::Text, LineKind::Amount => SaysKind::Amount, LineKind::Address => SaysKind::Address, LineKind::Number => SaysKind::Number, LineKind::Date => SaysKind::Date };
+        Self { title: s.title, warnings: s.warnings, lines: s.lines.into_iter().map(|l| SaysLine { label: l.label, value: l.value, kind: kind(l.kind) }).collect() }
+    }
+}
+/// `private`: whom it paid is not known any more.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EarlierPayment { pub id: String, pub time_ms: u64, pub private: bool }
+/// Restored from the words or a backup: it pays nobody yet, because the lost
+/// device may have signed something nobody knows of. Show `why`.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct RestoredWait { pub until_ms: Option<u64>, pub why: String }
 impl From<wallet::Preview> for PaymentPreview {
-    fn from(p: wallet::Preview) -> Self { Self { draft: p.draft, amount: p.amount, fee: p.fee, total: p.total, receives: p.receives, change: p.change, same_as_pending: p.same_as_pending.map(|i| i.to_string()), call: p.call.map(Into::into) } }
+    fn from(p: wallet::Preview) -> Self { Self { draft: p.draft, amount: p.amount, fee: p.fee, total: p.total, receives: p.receives, change: p.change, says: p.says.into(),
+        paid_before: p.paid_before.into_iter().map(|b| EarlierPayment { id: b.id.to_string(), time_ms: b.time_ms, private: b.private }).collect() } }
 }
 
 /// `Pending`: not decided, also after a timeout or a node's complaint.
@@ -292,7 +318,7 @@ impl LockItem {
     }
 }
 
-/// `private`: `to` is a private address (bhrp1...).
+/// `private`: `to` is a private address (bhrp2...).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct MoneyRequest { pub to: String, pub private: bool, pub amount: Option<u64>, pub note: Option<String> }
 

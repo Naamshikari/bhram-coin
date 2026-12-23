@@ -44,7 +44,7 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
             val left = life?.let { (end, whole) -> if (whole == 0uL || end <= now()) 0f else ((end - now()).toDouble() / whole.toDouble()).toFloat().coerceAtMost(1f) } ?: 1f
             Gap(12.dp); Banknote(money(n.value), n.id, left, n.contested)
             Line(name(n), under(n), "", n.contested, onClick = if (n.role == NoteRole.READY && n.state == PaymentState.DRAFT) ({
-                nav.open(Over.Confirm("Take the note back", WalletAction.OfflineClaim(n.id), emptyList(), "The coins return after the six hours every note waits.", "Take back")) }) else null)
+                nav.open(Over.Confirm(WalletAction.OfflineClaim(n.id), "Take back")) }) else null)
         }
 
         Section("To give")
@@ -52,7 +52,7 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
             a == null -> Soft("Go online once to prepare notes.")
             a.flagged -> Problem("This wallet handed out a copy of a note. It cannot make offline notes any more.")
             !a.opened -> { Soft("First put down a deposit. It backs your notes, stays yours, and you can take it out. A new wallet waits seven days after that. Accepting works without a deposit.")
-                if (ask == "deposit") sum("Review", null) { Over.Confirm("Put down a deposit", WalletAction.OfflineDeposit(it), emptyList(), "Your seven days start when this is final.", "Put down") } else Buttons { Plain("Put down a deposit") { ask = "deposit"; problem = null } } }
+                if (ask == "deposit") sum("Review", null) { Over.Confirm(WalletAction.OfflineDeposit(it), "Put down") } else Buttons { Plain("Put down a deposit") { ask = "deposit"; problem = null } } }
             !a.deviceRegistered -> { Soft("Your deposit is in place. Allow this phone to make notes from it. If its security chip can prove itself, larger notes and a longer life are possible.")
                 Problem(problem); Buttons { Plain(if (busy) "One moment" else "Allow this phone", !busy) { busy = true; problem = null
                     app.model.registerPhone(if (app.vault.phoneIsLocked()) ChipKey.Companion::make else null, app.onMain { r -> busy = false; r.onFailure { problem = words(it) } }) } } }
@@ -61,9 +61,9 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
                 Fact("Deposit not in use", money(a.free)); Fact("Largest note", money(a.noteLimit)); Fact("A note lives for", span(a.noteLifeMs)); Fact("Security chip", if (a.chip) "proven to the network" else "not used")
                 if (early) Small("You can prepare notes from ${date(a.canMakeFromMs)}. New deposits wait seven days.")
                 when (ask) {
-                    "make" -> sum("Review", "Up to ${money(a.noteLimit)}. ${a.bondTimes} times as much of your deposit backs it until it is settled.") { Over.Confirm("Prepare a note", WalletAction.OfflineMake(it), emptyList(), "The note lives for ${span(a.noteLifeMs)} from now.", "Prepare") }
-                    "deposit" -> sum("Review", null) { Over.Confirm("Add to the deposit", WalletAction.OfflineDeposit(it), emptyList(), "It stays yours and can be taken out when it backs nothing.", "Add") }
-                    "out" -> sum("Review", "Only what backs no note can leave.") { Over.Confirm("Take out deposit", WalletAction.OfflineWithdraw(it), emptyList(), null, "Take out") }
+                    "make" -> sum("Review", "Up to ${money(a.noteLimit)}. ${a.bondTimes} times as much of your deposit backs it until it is settled.") { Over.Confirm(WalletAction.OfflineMake(it), "Prepare") }
+                    "deposit" -> sum("Review", null) { Over.Confirm(WalletAction.OfflineDeposit(it), "Add") }
+                    "out" -> sum("Review", "Only what backs no note can leave.") { Over.Confirm(WalletAction.OfflineWithdraw(it), "Take out") }
                     else -> Buttons { Plain("Prepare a note", !early) { ask = "make"; problem = null }; Quiet("Add to deposit") { ask = "deposit"; problem = null }; Quiet("Take out") { ask = "out"; problem = null } }
                 }
             }

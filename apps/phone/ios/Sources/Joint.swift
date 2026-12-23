@@ -48,14 +48,9 @@ struct SignJointView: View {
         switch s { case .joint(let x): scanning = false; look(x); case .part(let p): part = Int(p); default: problem = "This is not something to sign." }
     }
     @ViewBuilder private func seen(_ x: JointItem) -> some View {
-        if let sum = x.vault {
-            Plain("This empties a vault: all \(money(sum)) BHRAM leave it after 24 hours for"); AddressText(x.to ?? "")
-            if x.toMe { Soft("That is this wallet.") } else { Problem("Compare this address letter by letter with the one you expect. Sign only if you asked for this yourself on the other device.") }
-        } else { Plain("\(x.name): \(plainName(name: x.call))"); ForEach(x.values, id: \.self) { Fact(plainName(name: $0.name), readable($0.value ?? "")) } }
-        if !x.gets.isEmpty { Section_("You get at least"); ForEach(x.gets, id: \.self) { Fact($0.symbol.isEmpty ? "Asset" : $0.symbol, $0.amount) } }
+        Section_(x.says.title); Said(s: x.says)
         Section_("Signatures"); ForEach(x.signers, id: \.self) { Fact($0.mine ? "This wallet" : "Other wallet", $0.signed ? "has signed" : "has not signed") }
         VStack(alignment: .leading, spacing: 0) {
-            Fact("Fee", x.fee > 0 ? money(x.fee) : "paid by the other wallet"); Fact("Void after", date(x.untilMs))
             if let t = x.refusedNow { Small("The network would refuse it at this moment: \(t)") }
             if x.expired { Problem("It is void. Make a new one.") } else if !x.toSign { Problem("This wallet has nothing to sign here.") }
             Problem(problem)

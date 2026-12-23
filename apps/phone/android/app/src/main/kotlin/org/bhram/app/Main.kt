@@ -30,9 +30,9 @@ sealed interface Over {
     data class Send(val request: MoneyRequest? = null, val private: Boolean = false) : Over
     data class Receive(val private: Boolean = false) : Over
     data class Entry(val id: String) : Over
-    /** Something to be signed, with what the person should know before. */
-    data class Confirm(val title: String, val what: What, val facts: List<Pair<String, String>>, val note: String?, val verb: String, val danger: Boolean = false) : Over {
-        constructor(title: String, action: WalletAction, facts: List<Pair<String, String>>, note: String?, verb: String) : this(title, What.Act(action), facts, note, verb)
+    /** Something to be signed. What it does, the wallet itself says there. */
+    data class Confirm(val what: What, val verb: String) : Over {
+        constructor(action: WalletAction, verb: String) : this(What.Act(action), verb)
     }
     /** A payment on its way. */
     data class Way(val id: String, val to: String, val amount: ULong) : Over
@@ -80,7 +80,7 @@ private fun Wallet(activity: MainActivity) {
     Column(Modifier.fillMaxSize()) {
         VaultAlarm(app.state.view?.vaults.orEmpty(), top is Over.Vault || top is Over.Confirm) { over.clear(); over.add(Over.Vault) }
         LockAlarm(app.state.network)
-        Alarm(app.state.view?.info?.takenOver) { over.clear(); over.add(Over.Confirm("Stop the recovery", WalletAction.CancelRecovery, emptyList(), "The recovery ends at once. Whoever started it has your 24 words and can start again, so move your coins to a new wallet afterwards.", "Stop it now")) }
+        Alarm(app.state.view?.info?.takenOver) { over.clear(); over.add(Over.Confirm(WalletAction.CancelRecovery, "Stop it now")) }
         Box(Modifier.weight(1f)) {
             key(top ?: tab) {
                 when (top) {

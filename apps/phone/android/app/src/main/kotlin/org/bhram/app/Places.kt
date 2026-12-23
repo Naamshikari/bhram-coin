@@ -77,8 +77,7 @@ private const val DAY = 86_400_000uL
                 val l = parseAmount(limit); val t = parseAmount(total); if (l > t) throw Told("The limit is larger than what you set aside.")
                 Budget(q.to, l, period, true, days?.let { now() + it * DAY }, payees) to t
             }, app.onMain { r -> r.fold({ (b, t) -> problem = null
-                nav.open(Over.Confirm("New limit", WalletAction.SetBudget(b, t), listOfNotNull("For" to shortAddress(b.to), "Limit" to "${money(b.limit)}, renews every ${span(b.periodMs)}", b.expiresAtMs?.let { "Until" to date(it) }, b.payees.size.takeIf { it > 0 }?.let { "Pays only" to if (it == 1) "one address" else "$it addresses" }),
-                    "This amount leaves your balance now. Stop it at any time to get back what is left. The program finds it by your address.", "Set limit"))
+                nav.open(Over.Confirm(WalletAction.SetBudget(b, t), "Set limit"))
             }, { problem = words(it) }) }) }; Quiet("Close") { making = false } }
         }
         val given = v.budgets.filter { it.from == me }; val got = v.budgets.filter { it.to == me }
@@ -86,10 +85,10 @@ private const val DAY = 86_400_000uL
         if (given.isEmpty()) Soft("None yet.")
         for (b in given) { val ended = b.expiresAtMs?.let { it <= now() } == true
             Line(shortAddress(b.to), if (ended) "Ended. Take back what is left." else "${money(b.availableNow)} of ${money(b.limit)} left, renews every ${span(b.periodMs)}${b.expiresAtMs?.let { ", until ${date(it)}" } ?: ""}", money(b.left), sign = { SmallSeal(b.to) },
-                onClick = if (b.revocable || ended) ({ nav.open(Over.Confirm(if (ended) "Take back" else "Stop this limit", WalletAction.TakeBack(b.note), listOf("For" to shortAddress(b.to)), "It can no longer pay anyone. What is left comes back to your balance.", if (ended) "Take back" else "Stop")) }) else null)
+                onClick = if (b.revocable || ended) ({ nav.open(Over.Confirm(WalletAction.TakeBack(b.note), if (ended) "Take back" else "Stop")) }) else null)
             Meter(if (ended || b.limit == 0uL) 0f else (b.availableNow.toDouble() / b.limit.toDouble()).toFloat()) }
         if (got.isNotEmpty()) { Section("You may take"); for (b in got) Line("From ${shortAddress(b.from)}", if (b.availableNow > 0uL) "Available now" else "Next in ${until(b.nextPeriodMs)}", money(b.availableNow), sign = { SmallSeal(b.from) },
-            onClick = if (b.availableNow > 0uL) ({ nav.open(Over.Confirm("Take from a limit", WalletAction.DrawBudget(b.note, b.availableNow, null), listOf("From" to shortAddress(b.from)), null, "Take")) }) else null) }
+            onClick = if (b.availableNow > 0uL) ({ nav.open(Over.Confirm(WalletAction.DrawBudget(b.note, b.availableNow, null), "Take")) }) else null) }
         Section("A limit for you"); Watch(activity, "Address of the giver", "Limits they set for you then appear here.", watch) { watch = it }
         Section("What a program can do")
         Term("It needs", "Its own BHRAM wallet, and your address to find the limit. Never give it your words or code.")
@@ -114,7 +113,7 @@ private const val DAY = 86_400_000uL
     Column(Modifier.alarm()) { Problem(t); Primary("Open the vault", onClick = open) }
 }
 
-private class Asking(val title: String, val lead: String, val who: Pair<String, String>?, val verb: String, val note: String, val act: (ULong, String) -> VaultAct)
+private class Asking(val title: String, val lead: String, val who: Pair<String, String>?, val verb: String, val act: (ULong, String) -> VaultAct)
 
 @Composable fun VaultPage(activity: MainActivity, nav: Nav) {
     val app = activity.app; val v = app.state.view ?: return
@@ -123,7 +122,7 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
     var amount by remember { mutableStateOf("") }; var who by remember { mutableStateOf("") }; var problem by remember { mutableStateOf<String?>(null) }; var sure by remember { mutableStateOf(false) }; var rescuing by remember { mutableStateOf(false) }; var agreeing by remember { mutableStateOf(false) }
     LaunchedEffect(app.state.height == null) { if (rules != true) app.model.run({ it.vaultRules() }, app.onMain { r -> r.onSuccess { rules = it } }) }
     fun start(a: Asking) { ask = a; amount = ""; who = ""; problem = null; rescuing = false; agreeing = false }
-    fun move(title: String, a: VaultAct, note: String, danger: Boolean = false) = nav.open(Over.Confirm(title, What.Safe(a), emptyList(), note, title, danger))
+    fun move(verb: String, a: VaultAct) = nav.open(Over.Confirm(What.Safe(a), verb))
     Page {
         Head("Vault", "safe", "For savings. They leave only after 24 hours, and until then you can say no, even if a thief has this phone.")
         if (v.vaults.size > 1) for (x in v.vaults) Line("${money(x.amount)} BHRAM${if (x.isOwner) "" else ", as recovery"}", if (x.leaving != null) "Leaving" else when (x.stage) { VaultStage.QUIET -> "At rest"; VaultStage.CLOSED -> "Closed"; else -> "In dispute" }, if (x == s) "Open" else "", x.alarm) { at = x.vault; ask = null; rescuing = false; agreeing = false }
@@ -133,34 +132,36 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
         if (s != null) {
             Small((if (s.isOwner) "Recovery wallet ${shortAddress(s.recovery)}" else "You hold the recovery key. The owner is ${shortAddress(s.owner)}") + (s.inherited?.let { ". Through the wallet ${shortAddress(it)} that you recovered" } ?: ""))
             if (s.stage != VaultStage.CLOSED && v.balance.available == 0uL) Problem("This wallet has no BHRAM to spend, so it could not pay the small fee for saying no. Send it a little.")
+            if (s.recoveryEmpty) Problem("The recovery wallet has no coins for a fee, so it can neither say no nor fetch.")
             vaultAlarm(s)?.let { if (s.alarm) Problem(it) else Text(it) }
             if (l != null) { if (!(s.stage == VaultStage.RECOVERY && s.isOwner)) { Small("They go to"); Address(l.to) }; Small("${date(l.readyMs)}. ${if (l.askedHere) "Asked for on this phone" else "Not asked for on this phone"}") }
             if (s.stage == VaultStage.DISPUTE) Text("The two keys disagree. The coins are safe, but only both keys together can move them.")
             if (s.stage == VaultStage.CLOSED) Soft("The network knows this vault no more: it has paid everything out.")
             Buttons { for (m in s.can) when (m) {
-                VaultMove.TAKE_BACK -> Primary(if (l?.askedHere == true) "Keep them in" else "No, keep them in") { move("Keep them in", VaultAct.TakeBack(s.vault), "The request ends and the coins stay in the vault.") }
-                VaultMove.REFUSE_FETCH -> Primary("No, this was not me") { move("Say no", VaultAct.RefuseFetch(s.vault), "The coins stay. After this the two keys count as in disagreement: you alone cannot take coins out any more, only both keys together can. If the recovery key was stolen, move the coins with both keys next.") }
-                VaultMove.REFUSE -> Primary("No, this was not the owner") { move("Say no", VaultAct.Refuse(s.vault), "The coins stay. After this the owner's key alone cannot take coins out any more, only both keys together can.") }
-                VaultMove.FINISH -> Plain(if (l?.toMe == true) "Take them now" else "Let them go") { move("Let them go", VaultAct.Finish(s.vault), "They leave the vault for ${shortAddress(l?.to ?: "")}.") }
-                VaultMove.PUT_IN -> Plain("Put coins in") { start(Asking("Put coins in", "They join the coins in the vault.", null, "Put in", "From now on they leave only after a day.") { a, _ -> VaultAct.PutIn(s.vault, a) }) }
-                VaultMove.ASK -> Plain("Take coins out") { start(Asking("Take coins out", "They arrive after 24 hours. You can say no at any time before.", "To" to "Leave empty for your own balance.", "Start the day", "Both wallets of this vault show that coins are leaving.") { a, w -> VaultAct.Ask(s.vault, a, w.ifEmpty { null }) }) }
-                VaultMove.FETCH -> Plain("I lost my main wallet") { move("Fetch everything", VaultAct.Fetch(s.vault), "Everything goes to this wallet in ${if (s.stage == VaultStage.DISPUTE) "30" else "7"} days, unless the owner's key says no.") }
+                VaultMove.TAKE_BACK -> Primary(if (l?.askedHere == true) "Keep them in" else "No, keep them in") { move("Keep them in", VaultAct.TakeBack(s.vault)) }
+                VaultMove.REFUSE_FETCH -> Primary("No, this was not me") { move("Say no", VaultAct.RefuseFetch(s.vault)) }
+                VaultMove.REFUSE -> Primary("No, this was not the owner") { move("Say no", VaultAct.Refuse(s.vault)) }
+                VaultMove.FINISH -> Plain(if (l?.toMe == true) "Take them now" else "Let them go") { move("Let them go", VaultAct.Finish(s.vault)) }
+                VaultMove.PUT_IN -> Plain("Put coins in") { start(Asking("Put coins in", "They join the coins in the vault.", null, "Put in") { a, _ -> VaultAct.PutIn(s.vault, a) }) }
+                VaultMove.ASK -> Plain("Take coins out") { start(Asking("Take coins out", "They arrive after 24 hours. You can say no at any time before.", "To" to "Leave empty for your own balance.", "Start the day") { a, w -> VaultAct.Ask(s.vault, a, w.ifEmpty { null }) }) }
+                VaultMove.FETCH -> Plain("I lost my main wallet") { move("Fetch everything", VaultAct.Fetch(s.vault)) }
                 VaultMove.AGREE -> Quiet("Move with both keys") { ask = null; rescuing = false; agreeing = true; who = ""; problem = null }
+                VaultMove.FEED -> Primary("Send it a few coins") { move("Send", VaultAct.Feed(s.vault)) }
                 VaultMove.RESCUE -> Quiet("Send everything to the recovery wallet") { ask = null; agreeing = false; rescuing = true; sure = false }
             } }
             if (rescuing) { Section("Do you still have the recovery wallet, and only you?"); Soft("If its words were stolen or lost, do not do this: the coins would be gone. Say no instead."); Address(s.recovery)
                 Tick("I can open that wallet, and nobody else can.", sure) { sure = it }
-                Buttons { Plain("Review", sure) { move("Send everything", VaultAct.Rescue(s.vault), "All ${money(s.amount)} BHRAM go to the recovery wallet at once and the vault closes.", true) }; Quiet("Cancel") { rescuing = false } } }
+                Buttons { Plain("Review", sure) { move("Send everything", VaultAct.Rescue(s.vault)) }; Quiet("Cancel") { rescuing = false } } }
             if (agreeing) { Section("Move with both keys"); Soft("One key alone cannot do this. It is the way to a new vault, and out of a dispute. The other wallet of this vault has to sign as well, on its own device, within 24 hours."); Field("To", who, { who = it }, "Everything in the vault goes there after 24 hours.", lines = 2); Problem(problem)
-                Buttons { Primary("Review") { app.model.run({ it.readRequest(who) }, app.onMain { r -> r.fold({ q -> if (q.`private`) problem = "A vault pays only public addresses." else nav.open(Over.Confirm("Move with both keys", What.Safe(VaultAct.Agree(s.vault, q.to)), listOf("To" to shortAddress(q.to)), "All ${money(s.amount)} BHRAM go there once the other key has signed too.", "Sign")) }, { problem = words(it) }) }) }; Quiet("Cancel") { agreeing = false } } }
+                Buttons { Primary("Review") { app.model.run({ it.readRequest(who) }, app.onMain { r -> r.fold({ q -> if (q.`private`) problem = "A vault pays only public addresses." else nav.open(Over.Confirm(What.Safe(VaultAct.Agree(s.vault, q.to)), "Sign")) }, { problem = words(it) }) }) }; Quiet("Cancel") { agreeing = false } } }
         }
         ask?.let { a -> Section(a.title); Soft(a.lead); Amount(amount, { amount = it }); a.who?.let { (label, hint) -> Field(label, who, { who = it }, hint, lines = 2) }; Problem(problem)
             Buttons { Primary("Review") { app.model.run({ w -> parseAmount(amount) to (if (a.who == null || (who.isBlank() && a.title == "Take coins out")) "" else w.readRequest(who).also { if (it.`private`) throw Told("A vault needs a public address.") }.to) },
-                app.onMain { r -> r.fold({ (sum, to) -> nav.open(Over.Confirm(a.title, What.Safe(a.act(sum, to)), if (to.isEmpty()) emptyList() else listOf(a.who!!.first to shortAddress(to)), a.note, a.verb)) }, { problem = words(it) }) }) }; Quiet("Close") { ask = null } } }
+                app.onMain { r -> r.fold({ (sum, to) -> nav.open(Over.Confirm(What.Safe(a.act(sum, to)), a.verb)) }, { problem = words(it) }) }) }; Quiet("Close") { ask = null } } }
         when {
-            rules == false -> { Soft("The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."); Buttons { Plain("Publish the vault") { move("Publish", VaultAct.Rules, "Once this is final you can put coins in.") } } }
+            rules == false -> { Soft("The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."); Buttons { Plain("Publish the vault") { move("Publish", VaultAct.Rules) } } }
             rules == true && ask == null && v.vaults.none { it.isOwner && it.stage != VaultStage.CLOSED } -> Buttons { Primary("Fill a new vault") { start(Asking("Fill a new vault", "The coins stay yours. From now on they leave only after a day, and you can say no until then. Keep the recovery words away from this phone, and put a little BHRAM into the recovery wallet too: without it that wallet cannot pay the small fee for saying no.",
-                "Recovery address" to "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later.", "Put in", "The recovery address cannot be changed later. Be sure you can open that wallet.") { a, w -> VaultAct.Start(a, w) }) } }
+                "Recovery address" to "A second wallet with its own 24 words, kept somewhere else. It cannot be changed later.", "Put in") { a, w -> VaultAct.Start(a, w) }) } }
         }
         Buttons { Quiet("Sign with this key") { nav.open(Over.SignJoint()) } }
         Section("How it protects you")
@@ -194,14 +195,14 @@ private class Asking(val title: String, val lead: String, val who: Pair<String, 
         Small("Staked"); Sum(v.balance.staked)
         Notice("A phone cannot do that part: it keeps no history. Coins staked here earn only while a node on your own computer runs with this wallet.")
         if (asking) { Amount(amount, { amount = it }, hint = "You have ${money(v.balance.available)}"); Problem(problem)
-            Buttons { Primary("Review") { try { nav.open(Over.Confirm("Stake", WalletAction.Stake(parseAmount(amount)), emptyList(), "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake")) } catch (e: PhoneException) { problem = words(e) } }; Quiet("Close") { asking = false } } }
+            Buttons { Primary("Review") { try { nav.open(Over.Confirm(WalletAction.Stake(parseAmount(amount)), "Stake")) } catch (e: PhoneException) { problem = words(e) } }; Quiet("Close") { asking = false } } }
         else Buttons { Primary("Stake") { asking = true; problem = null } }
         if (own.isNotEmpty()) Section("Yours")
         for (p in own) { val ready = p.readyMs?.let { it <= now() } == true
             when (p.kind) {
-                "stake" -> Line("Staked", "Touch to unstake", money(p.amount), sign = { Emblem("earn") }) { nav.open(Over.Confirm("Unstake", WalletAction.Unstake(p.id), emptyList(), "The coins come back after the network's waiting time and earn nothing until then.", "Unstake")) }
+                "stake" -> Line("Staked", "Touch to unstake", money(p.amount), sign = { Emblem("earn") }) { nav.open(Over.Confirm(WalletAction.Unstake(p.id), "Unstake")) }
                 "bond" -> Line("Validator bond", "Managed on the computer that validates", money(p.amount), sign = { Emblem("validator") })
-                else -> Line("Coming back", if (ready) "Ready. Touch to take it" else p.readyMs?.let { "Ready ${date(it)}" } ?: "Waiting", money(p.amount), sign = { Emblem("earn") }, onClick = if (ready) ({ nav.open(Over.Confirm("Return to balance", WalletAction.Withdraw(p.id), emptyList(), "The coins become spendable again.", "Return")) }) else null)
+                else -> Line("Coming back", if (ready) "Ready. Touch to take it" else p.readyMs?.let { "Ready ${date(it)}" } ?: "Waiting", money(p.amount), sign = { Emblem("earn") }, onClick = if (ready) ({ nav.open(Over.Confirm(WalletAction.Withdraw(p.id), "Return")) }) else null)
             } }
         Section("The present round"); Fact("Ends", n?.roundEndsMs?.let(::date) ?: "unknown"); Fact("Staked by everyone", n?.staked?.let(::money) ?: "unknown")
         Section("Run a validator"); Soft("Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk. Set it up in BHRAM on that computer.")

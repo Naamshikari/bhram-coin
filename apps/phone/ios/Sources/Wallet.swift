@@ -8,10 +8,10 @@ enum Over: Hashable {
     case handOver(String, JointHandover?), signJoint(String?), contract(String), newContract(ContractCode), call(ContractInfo, ContractAction), sendAsset(AssetItem)
     case ledger, zones, limits, vault, contracts, staking, nodes, settings, backup, code, recovery, about
 }
-/// Something to be signed, with what the person should know before.
+/// Something to be signed. What it does, the wallet itself says there.
 struct Ask: Hashable {
     enum What: Hashable { case act(WalletAction), safe(VaultAct) }
-    let title: String, what: What; var facts: [[String]] = []; var note: String?; let verb: String; var danger = false
+    let what: What, verb: String
 }
 final class Nav: ObservableObject {
     @Published var path: [Over] = []
@@ -63,7 +63,7 @@ struct WalletView: View {
         .safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) {
             if !inVault { VaultAlarm(all: model.shown.view?.vaults ?? []) { nav.instead(.vault) } }
             LockAlarm(n: model.shown.network)
-            Alarm(t: model.shown.view?.info.takenOver) { nav.instead(.confirm(Ask(title: "Stop the recovery", what: .act(.cancelRecovery), note: "The recovery ends at once. Whoever started it has your 24 words and can start again, so move your coins to a new wallet afterwards.", verb: "Stop it now"))) }
+            Alarm(t: model.shown.view?.info.takenOver) { nav.instead(.confirm(Ask(what: .act(.cancelRecovery), verb: "Stop it now"))) }
         } }
         .overlay(alignment: .bottom) { if let t = nav.said { Plain(t).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(C.field).padding(.bottom, 50).task(id: t) { try? await Task.sleep(for: .seconds(5)); nav.said = nil } } }
         .simultaneousGesture(TapGesture().onEnded { model.touch() })
@@ -99,7 +99,7 @@ struct MoneyTab: View {
             let staked = b.staked + b.bonded + b.unbonding
             let rest = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in limits and locks" : nil].compactMap { $0 }
             if !rest.isEmpty { Small("Besides that: " + rest.joined(separator: ", ")) }
-            Problem(model.shown.trouble)
+            Problem(model.shown.trouble); if let w = v.info.restoreWait { Notice(w.why) }
             if !v.info.backedUp { Row(title: "Your 24 words are not checked yet", under: "Without them a lost phone is lost money") { nav.open(.backup) } }
             Buttons { Press("Send", .primary) { nav.open(.send(nil, hidden: false)) }; Press("Receive") { nav.open(.receive(hidden: false)) } }
             Section_("Recent payments")
@@ -124,7 +124,7 @@ struct EntryView: View {
                 Press("See where it is", .primary) { nav.open(.way(l.id, to: l.with ?? model.shown.view?.info.address ?? "", amount: (try? parseAmount(text: l.amount)) ?? 0)) }
                 Soft("The same payment is sent again and again until the network decides. It can never be paid twice.")
                 if let t = l.nodeSaid { Small("The node said: \(t)") }
-                Press("Cancel it") { nav.open(.confirm(Ask(title: "Cancel this payment", what: .act(.cancel(payment: l.id)), note: "The same coins are sent back to yourself. Only one of the two can become final, so it may be too late.", verb: "Cancel payment"))) }
+                Press("Cancel it") { nav.open(.confirm(Ask(what: .act(.cancel(payment: l.id)), verb: "Cancel payment"))) }
             }
             if let w = l.with { Press("Copy address") { UIPasteboard.general.string = w } }
         } }
@@ -136,7 +136,7 @@ struct SendView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     @State private var to = "", amount = "", note = ""; @State private var scanning = false; @State private var problem: String?; @State private var part = 0
     @State private var scanner: CodeScanner?
-    private var isPrivate: Bool { hidden || to.trimmingCharacters(in: .whitespaces).hasPrefix("bhrp1") }
+    private var isPrivate: Bool { hidden || to.trimmingCharacters(in: .whitespaces).hasPrefix("bhrp2") }
     var body: some View {
         Page {
             if scanning {
@@ -145,6 +145,7 @@ struct SendView: View {
             } else {
                 Head(isPrivate ? "Send privately" : "Send", isPrivate ? "private" : "send")
                 Field(isPrivate ? "Private address" : "To", $to, lines: 2); Press("Scan a code", .quiet) { problem = nil; scanner = CodeScanner(wallet: model.wallet); scanning = true }
+                if let n = privateCheckNumber(address: to) { Small("Check number: \(n). Compare it with the one on the receiver's screen, by phone or in person. If they differ, someone changed the address.") }
                 Amount(value: $amount, hint: model.shown.view.map { "You have \(money(isPrivate ? $0.balance.private : $0.balance.available))" })
                 Press("Everything", .quiet) { let p = isPrivate; model.run({ try p ? $0.maxPrivate() : $0.maxSendable() }) { r in switch r { case .success(let v): amount = formatAmount(micro: v); case .failure(let e): problem = words(e) } } }
                 Field("Note for yourself", $note, hint: "Stays on this phone.")
@@ -173,30 +174,42 @@ struct SendView: View {
             case .success(let (q, sum)):
                 if hidden && !q.private { problem = "This is a public address. To pay it from private money, make the amount public first."; return }
                 let n = note.trimmingCharacters(in: .whitespaces).isEmpty ? nil : note
-                nav.open(.confirm(Ask(title: q.private ? "Send privately" : "Send", what: .act(q.private ? .privateSend(to: q.to, amount: sum, note: n) : .send(to: q.to, amount: sum, note: n)), facts: [["To", short(q.to)]],
-                    note: q.private ? "This phone makes the proof when you confirm. Keep the app open until it is done." : nil, verb: "Send")))
+                nav.open(.confirm(Ask(what: .act(q.private ? .privateSend(to: q.to, amount: sum, note: n) : .send(to: q.to, amount: sum, note: n)), verb: "Send")))
             }
         }
     }
 }
+
+/// The wallet's own words about what is to be signed: all of them, whole, and
+/// none of the app's.
+struct Said: View {
+    let s: Says
+    var body: some View {
+        ForEach(Array(s.lines.enumerated()), id: \.offset) { _, l in
+            switch l.kind {
+            case .address: Small(l.label); AddressText(l.value)
+            case .number: Small(l.label); Plain(l.value)
+            case .date: Fact(l.label, UInt64(l.value).map(date) ?? l.value)
+            case .text, .amount: Fact(l.label, l.value)
+            }
+        }
+        ForEach(Array(s.warnings.enumerated()), id: \.offset) { _, w in Problem(w) }
+    }
+}
+/// After a restore: was it one of these?
+private struct Before: View { let all: [EarlierPayment]
+    var body: some View { if !all.isEmpty { Problem("Before this wallet was restored it already made a payment of this amount. Was it one of these?"); ForEach(all, id: \.id) { Fact(date($0.timeMs), $0.private ? "private, to whom is not known" : short($0.id)) } } } }
 
 /// The one place where anything is signed: exact cost first, then a yes.
 struct ConfirmView: View {
     let ask: Ask
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     @State private var p: PaymentPreview?; @State private var problem: String?; @State private var busy = false
+    private var proof: Bool { if case .act(let a) = ask.what { switch a { case .privateSend, .privateOut, .privateCombine: return true; default: return false } }; return false }
     var body: some View {
         Page {
-            Title(ask.title)
-            if let d = p {
-                if d.amount > 0 { Sum(micro: d.amount, size: 44) }
-                ForEach(ask.facts, id: \.self) { Fact($0[0], $0[1]) }
-                Fact("Network fee", money(d.fee)); if d.total > 0 { Fact("Leaves your balance", money(d.total)) }; if d.receives > 0 { Fact("You receive", money(d.receives)) }
-                if d.sameAsPending != nil { Problem("You already have an unfinished payment of the same amount to the same place. This would pay a second time.") }
-                if let c = d.call { CallFacts(c: c) }
-                if let n = ask.note { Soft(n) }
-            }
-            Problem(problem ?? (ask.danger ? "This cannot be taken back." : nil))
+            if let d = p { Title(d.says.title); Said(s: d.says); Before(all: d.paidBefore); if proof { Small("This phone makes the proof when you confirm. Keep the app open until it is done.") } } else { Title("One moment") }
+            Problem(problem)
             Buttons { Press(busy ? "One moment" : ask.verb, .primary) {
                 guard let d = p?.draft else { return }; busy = true; problem = nil
                 model.run({ try $0.confirm(draft: d) }) { r in busy = false; switch r { case .success(let x): model.refreshSoon(); nav.instead(x.otherSignsUntilMs != nil ? .handOver(x.id, nil) : .way(x.id, to: x.to ?? model.shown.view?.info.address ?? "", amount: x.amount)); case .failure(let e): problem = words(e); p = nil } }
@@ -217,6 +230,7 @@ struct ReceiveView: View {
             if hidden {
                 // Too long for one picture: a moving one.
                 Code(q: picture, about: "Moving code of your private address").onReceive(beat) { _ in if moving == nil { moving = try? MovingCode(text: address) }; picture = try? moving?.next() }
+                if let n = privateCheckNumber(address: address) { Fact("Check number", n); Small("Tell it to the payer another way than the address, so nobody can swap the address unseen.") }
                 Small("The picture moves because the address is long: it carries a key built to withstand quantum computers. The other person holds the camera still for a few seconds.")
             } else { Code(q: try? makeQr(text: text), about: "Code of your address"); HStack(spacing: 12) { AddressText(address); SealOf(address: address, size: 84) }; Amount(value: $amount, label: "Ask for an amount") }
             Buttons { ShareLink(item: text) { Text("Share").font(mona(16, 600)).padding(.horizontal, 22).frame(minHeight: 52).foregroundStyle(C.void).background(C.bone) }; Press("Copy") { UIPasteboard.general.string = text } }
@@ -239,8 +253,8 @@ struct PrivateTab: View {
                 if let into {
                     Amount(value: $amount); Problem(problem)
                     Buttons { Press("Review", .primary) { do { let sum = try parseAmount(text: amount)
-                        nav.open(.confirm(into ? Ask(title: "Make coins private", what: .act(.privateIn(amount: sum)), note: "The amount you move in is visible to everyone. What happens to it afterwards is not.", verb: "Make private")
-                            : Ask(title: "Make public", what: .act(.privateOut(amount: sum, to: nil)), note: "The amount becomes visible to everyone. This phone makes the proof when you confirm.", verb: "Make public"))) } catch { problem = words(error) } } }
+                        nav.open(.confirm(into ? Ask(what: .act(.privateIn(amount: sum)), verb: "Make private")
+                            : Ask(what: .act(.privateOut(amount: sum, to: nil)), verb: "Make public"))) } catch { problem = words(error) } } }
                 }
                 Section_("What it hides")
                 Term("Hidden", "Sender, receiver and amount of every payment inside.")

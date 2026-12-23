@@ -49,7 +49,7 @@ struct LimitsView: View {
             Section_("Your limits"); if given.isEmpty { Soft("None yet.") }
             ForEach(given, id: \.note) { mine($0) }
             if !got.isEmpty { Section_("You may take"); ForEach(got, id: \.note) { b in Row(title: "From \(short(b.from))", under: b.availableNow > 0 ? "Available now" : "Next in \(until(b.nextPeriodMs))", figure: money(b.availableNow), sign: AnyView(SmallSeal(address: b.from)), go: b.availableNow > 0 ? {
-                nav.open(.confirm(Ask(title: "Take from a limit", what: .act(.drawBudget(note: b.note, amount: b.availableNow, to: nil)), facts: [["From", short(b.from)]], verb: "Take"))) } : nil) } }
+                nav.open(.confirm(Ask(what: .act(.drawBudget(note: b.note, amount: b.availableNow, to: nil)), verb: "Take"))) } : nil) } }
             Section_("A limit for you"); Watch(label: "Address of the giver", hint: "Limits they set for you then appear here.")
             VStack(alignment: .leading, spacing: 8) {
                 Section_("What a program can do")
@@ -62,7 +62,7 @@ struct LimitsView: View {
     @ViewBuilder private func mine(_ b: BudgetView) -> some View {
         let ended = b.expiresAtMs.map { $0 <= nowMs() } ?? false, verb = ended ? "Take back" : "Stop"
         Row(title: short(b.to), under: ended ? "Ended. Take back what is left." : "\(money(b.availableNow)) of \(money(b.limit)) left, renews every \(span(b.periodMs))\(b.expiresAtMs.map { ", until " + date($0) } ?? "")", figure: money(b.left), sign: AnyView(SmallSeal(address: b.to)), go: b.revocable || ended ? {
-            nav.open(.confirm(Ask(title: ended ? "Take back" : "Stop this limit", what: .act(.takeBack(note: b.note)), facts: [["For", short(b.to)]], note: "It can no longer pay anyone. What is left comes back to your balance.", verb: verb))) } : nil)
+            nav.open(.confirm(Ask(what: .act(.takeBack(note: b.note)), verb: verb))) } : nil)
         Meter(part: ended || b.limit == 0 ? 0 : Double(b.availableNow) / Double(b.limit))
     }
     @ViewBuilder private var form: some View {
@@ -84,9 +84,7 @@ struct LimitsView: View {
             switch r {
             case .failure(let e): problem = words(e)
             case .success(let (b, all)): problem = nil
-                var facts = [["For", short(b.to)], ["Limit", "\(money(b.limit)), renews every \(span(b.periodMs))"]]
-                if let e = b.expiresAtMs { facts.append(["Until", date(e)]) }; if !b.payees.isEmpty { facts.append(["Pays only", b.payees.count == 1 ? "one address" : "\(b.payees.count) addresses"]) }
-                nav.open(.confirm(Ask(title: "New limit", what: .act(.setBudget(budget: b, amount: all)), facts: facts, note: "This amount leaves your balance now. Stop it at any time to get back what is left. The program finds it by your address.", verb: "Set limit")))
+                nav.open(.confirm(Ask(what: .act(.setBudget(budget: b, amount: all)), verb: "Set limit")))
             }
         }
     }
@@ -115,7 +113,7 @@ struct VaultView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Form { case start, putIn, take, both, rescue }
     @State private var at: String?; @State private var form: Form?; @State private var rules: Bool?; @State private var amount = "", who = ""; @State private var sure = false; @State private var problem: String?
-    private func move(_ title: String, _ a: VaultAct, _ note: String, danger: Bool = false) { nav.open(.confirm(Ask(title: title, what: .safe(a), note: note, verb: title, danger: danger))) }
+    private func move(_ verb: String, _ a: VaultAct) { nav.open(.confirm(Ask(what: .safe(a), verb: verb))) }
     private func start(_ f: Form) { form = f; amount = ""; who = ""; sure = false; problem = nil }
     var body: some View {
         if let v = model.shown.view { let s = v.vaults.first { $0.vault == at } ?? v.vaults.first; Page {
@@ -125,7 +123,7 @@ struct VaultView: View {
             Small("In the vault"); Sum(micro: s?.amount ?? 0)
             if let s { about(s, v.balance.available == 0); buttons(s) }
             if let form { filling(form, s) }
-            if rules == false && v.vaults.isEmpty { Soft("The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."); Press("Publish the vault") { move("Publish", .rules, "Once this is final you can put coins in.") } }
+            if rules == false && v.vaults.isEmpty { Soft("The vault is a contract, and it is not on this network yet. One person publishes it once, for everyone."); Press("Publish the vault") { move("Publish", .rules) } }
             else if form == nil && (rules == true || !v.vaults.isEmpty) && !v.vaults.contains(where: { $0.isOwner && $0.stage != .closed }) { Press("Fill a new vault", .primary) { start(.start) } }
             Press("Sign with this key", .quiet) { nav.open(.signJoint(nil)) }
             VStack(alignment: .leading, spacing: 8) {
@@ -141,6 +139,7 @@ struct VaultView: View {
     @ViewBuilder private func about(_ s: VaultItem, _ poor: Bool) -> some View {
         Small((s.isOwner ? "Recovery wallet \(short(s.recovery))" : "You hold the recovery key. The owner is \(short(s.owner))") + (s.inherited.map { ". Through the wallet \(short($0)) that you recovered" } ?? ""))
         if s.stage != .closed && poor { Problem("This wallet has no BHRAM to spend, so it could not pay the small fee for saying no. Send it a little.") }
+        if s.recoveryEmpty { Problem("The recovery wallet has no coins for a fee, so it can neither say no nor fetch.") }
         if let t = vaultAlarm(v: s) { if s.alarm { Problem(t) } else { Plain(t) } }
         if let l = s.leaving {
             if !(s.stage == .recovery && s.isOwner) { Small("They go to"); AddressText(l.to) }
@@ -152,14 +151,15 @@ struct VaultView: View {
     private func buttons(_ s: VaultItem) -> some View { VStack(alignment: .leading, spacing: 10) { ForEach(s.can, id: \.self) { button($0, s) } }.padding(.top, 10) }
     @ViewBuilder private func button(_ m: VaultMove, _ s: VaultItem) -> some View {
         switch m {
-        case .takeBack: Press(s.leaving?.askedHere == true ? "Keep them in" : "No, keep them in", .primary) { move("Keep them in", .takeBack(vault: s.vault), "The request ends and the coins stay in the vault.") }
-        case .refuseFetch: Press("No, this was not me", .primary) { move("Say no", .refuseFetch(vault: s.vault), "The coins stay. After this the two keys count as in disagreement: you alone cannot take coins out any more, only both keys together can. If the recovery key was stolen, move the coins with both keys next.") }
-        case .refuse: Press("No, this was not the owner", .primary) { move("Say no", .refuse(vault: s.vault), "The coins stay. After this the owner's key alone cannot take coins out any more, only both keys together can.") }
-        case .finish: Press(s.leaving?.toMe == true ? "Take them now" : "Let them go") { move("Let them go", .finish(vault: s.vault), "They leave the vault for \(short(s.leaving?.to ?? "")).") }
+        case .takeBack: Press(s.leaving?.askedHere == true ? "Keep them in" : "No, keep them in", .primary) { move("Keep them in", .takeBack(vault: s.vault)) }
+        case .refuseFetch: Press("No, this was not me", .primary) { move("Say no", .refuseFetch(vault: s.vault)) }
+        case .refuse: Press("No, this was not the owner", .primary) { move("Say no", .refuse(vault: s.vault)) }
+        case .finish: Press(s.leaving?.toMe == true ? "Take them now" : "Let them go") { move("Let them go", .finish(vault: s.vault)) }
         case .putIn: Press("Put coins in") { start(.putIn) }
         case .ask: Press("Take coins out") { start(.take) }
-        case .fetch: Press("I lost my main wallet") { move("Fetch everything", .fetch(vault: s.vault), "Everything goes to this wallet in \(s.stage == .dispute ? "30" : "7") days, unless the owner's key says no.") }
+        case .fetch: Press("I lost my main wallet") { move("Fetch everything", .fetch(vault: s.vault)) }
         case .agree: Press("Move with both keys", .quiet) { start(.both) }
+        case .feed: Press("Send it a few coins", .primary) { move("Send", .feed(vault: s.vault)) }
         case .rescue: Press("Send everything to the recovery wallet", .quiet) { start(.rescue) }
         }
     }
@@ -177,16 +177,16 @@ struct VaultView: View {
         Buttons { Press("Review", .primary) { review(f, s) }.disabled(f == .rescue && !sure); Press("Close", .quiet) { form = nil } }
     }
     private func review(_ f: Form, _ s: VaultItem?) {
-        let (a, w) = (amount, who.trimmingCharacters(in: .whitespacesAndNewlines)), id = s?.vault ?? "", all = money(s?.amount ?? 0)
+        let (a, w) = (amount, who.trimmingCharacters(in: .whitespacesAndNewlines)), id = s?.vault ?? ""
         model.run({ p -> Ask in
             func sum() throws -> UInt64 { try parseAmount(text: a) }
             func to() throws -> String { let q = try p.readRequest(text: w); if q.private { throw Told("A vault needs a public address.") }; return q.to }
             switch f {
-            case .start: let r = try to(); return Ask(title: "Fill a new vault", what: .safe(.start(amount: try sum(), recovery: r)), facts: [["Recovery address", short(r)]], note: "The recovery address cannot be changed later. Be sure you can open that wallet.", verb: "Put in")
-            case .putIn: return Ask(title: "Put coins in", what: .safe(.putIn(vault: id, amount: try sum())), note: "From now on they leave only after a day.", verb: "Put in")
-            case .take: let r = w.isEmpty ? nil : try to(); return Ask(title: "Take coins out", what: .safe(.ask(vault: id, amount: try sum(), to: r)), facts: r.map { [["To", short($0)]] } ?? [], note: "Both wallets of this vault show that coins are leaving.", verb: "Start the day")
-            case .both: let r = try to(); return Ask(title: "Move with both keys", what: .safe(.agree(vault: id, to: r)), facts: [["To", short(r)]], note: "All \(all) BHRAM go there once the other key has signed too.", verb: "Sign")
-            case .rescue: return Ask(title: "Send everything", what: .safe(.rescue(vault: id)), note: "All \(all) BHRAM go to the recovery wallet at once and the vault closes.", verb: "Send everything", danger: true)
+            case .start: let r = try to(); return Ask(what: .safe(.start(amount: try sum(), recovery: r)), verb: "Put in")
+            case .putIn: return Ask(what: .safe(.putIn(vault: id, amount: try sum())), verb: "Put in")
+            case .take: let r = w.isEmpty ? nil : try to(); return Ask(what: .safe(.ask(vault: id, amount: try sum(), to: r)), verb: "Start the day")
+            case .both: let r = try to(); return Ask(what: .safe(.agree(vault: id, to: r)), verb: "Sign")
+            case .rescue: return Ask(what: .safe(.rescue(vault: id)), verb: "Send everything")
             }
         }) { r in switch r { case .success(let q): problem = nil; nav.open(.confirm(q)); case .failure(let e): problem = words(e) } }
     }
@@ -213,7 +213,7 @@ struct StakingView: View {
             Small("Staked"); Sum(micro: v.balance.staked)
             Notice("A phone cannot do that part: it keeps no history. Coins staked here earn only while a node on your own computer runs with this wallet.")
             if asking { Amount(value: $amount, hint: "You have \(money(v.balance.available))"); Problem(problem)
-                Buttons { Press("Review", .primary) { do { nav.open(.confirm(Ask(title: "Stake", what: .act(.stake(amount: try parseAmount(text: amount))), note: "Staked coins cannot be sent until you unstake them. They are never taken away.", verb: "Stake"))) } catch { problem = words(error) } }; Press("Close", .quiet) { asking = false } }
+                Buttons { Press("Review", .primary) { do { nav.open(.confirm(Ask(what: .act(.stake(amount: try parseAmount(text: amount))), verb: "Stake"))) } catch { problem = words(error) } }; Press("Close", .quiet) { asking = false } }
             } else { Buttons { Press("Stake", .primary) { asking = true; problem = nil } } }
             if !own.isEmpty { Section_("Yours"); ForEach(own, id: \.id) { one($0) } }
             VStack(alignment: .leading, spacing: 8) {
@@ -225,9 +225,9 @@ struct StakingView: View {
     @ViewBuilder private func one(_ p: StakePosition) -> some View {
         let ready = p.readyMs.map { $0 <= nowMs() } ?? false
         switch p.kind {
-        case "stake": Row(title: "Staked", under: "Touch to unstake", figure: money(p.amount), sign: AnyView(Emblem(name: "earn"))) { nav.open(.confirm(Ask(title: "Unstake", what: .act(.unstake(position: p.id)), note: "The coins come back after the network's waiting time and earn nothing until then.", verb: "Unstake"))) }
+        case "stake": Row(title: "Staked", under: "Touch to unstake", figure: money(p.amount), sign: AnyView(Emblem(name: "earn"))) { nav.open(.confirm(Ask(what: .act(.unstake(position: p.id)), verb: "Unstake"))) }
         case "bond": Row(title: "Validator bond", under: "Managed on the computer that validates", figure: money(p.amount), sign: AnyView(Emblem(name: "validator")))
-        default: Row(title: "Coming back", under: ready ? "Ready. Touch to take it" : p.readyMs.map { "Ready " + date($0) } ?? "Waiting", figure: money(p.amount), sign: AnyView(Emblem(name: "earn")), go: ready ? { nav.open(.confirm(Ask(title: "Return to balance", what: .act(.withdraw(position: p.id)), note: "The coins become spendable again.", verb: "Return"))) } : nil)
+        default: Row(title: "Coming back", under: ready ? "Ready. Touch to take it" : p.readyMs.map { "Ready " + date($0) } ?? "Waiting", figure: money(p.amount), sign: AnyView(Emblem(name: "earn")), go: ready ? { nav.open(.confirm(Ask(what: .act(.withdraw(position: p.id)), verb: "Return"))) } : nil)
         }
     }
 }

@@ -18,7 +18,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Section_("This phone"); Fact("Passcode of the phone", Vault.phoneIsLocked ? "set" : "not set"); Fact("Security chip", model.chip != nil ? "signs offline cash" : "not used yet")
                 Section_("Network")
-                Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(title: "Coins from the network", what: .act(.faucet(amount: 100_000_000)), verb: "Take them"))) }
+                Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(what: .act(.faucet(amount: 100_000_000)), verb: "Take them"))) }
                 Section_("About"); Row(title: "BHRAM \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", under: "What protects your coins, and what does not") { nav.open(.about) }
             }
             Buttons { Press("Lock now") { model.lock() } }
@@ -97,10 +97,10 @@ struct RecoveryPage: View {
     var body: some View { Page {
         Head("Recovery", "recovery", "Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")
         ForEach(model.shown.view?.recoveries ?? [], id: \.address) { r in Row(title: short(r.address), under: under(r), figure: r.left > 0 ? money(r.left) : "", go: r.mine && r.left > 0 ? {
-            nav.open(.confirm(Ask(title: "Bring the coins here", what: .act(.collect(from: r.address)), facts: [["From", short(r.address)]], verb: "Bring them here"))) } : nil) }
+            nav.open(.confirm(Ask(what: .act(.collect(from: r.address)), verb: "Bring them here"))) } : nil) }
         Section_("Take a wallet over")
         if let d = p {
-            Soft("In seven days every right of that wallet passes to this one: its coins, stakes, limits and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)
+            Said(s: d.says); Problem(problem)
             Buttons { Press(busy ? "One moment" : "Start the recovery", .primary) { busy = true; model.run({ try $0.confirm(draft: d.draft) }) { r in busy = false; switch r { case .success: model.refreshSoon(); nav.done("The seven days start when it is final."); case .failure(let e): problem = words(e); p = nil } } }.disabled(busy); Press("Not now", .quiet) { p = nil } }
         } else {
             Field("The 24 words of the other wallet", $phrase, hint: "They are never stored here. That wallet needs a little public money for the fee.", lines: 4); Problem(problem)

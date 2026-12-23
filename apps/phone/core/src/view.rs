@@ -262,6 +262,13 @@ mod tests {
         assert_eq!((l[1].amount.as_str(), l[1].private, l[1].title.as_str()), ("9", true, "Made private"));
     }
     #[test]
+    fn codes_and_check_numbers() {
+        use crate::{check_passcode as c, private_check_number as n};
+        for good in ["4071958263", "river lamp tuesday"] { assert!(c(good).is_ok(), "{good}"); }
+        for bad in ["", "123456", "1234567890", "1111111111", "password2026"] { assert!(matches!(c(bad), Err(crate::PhoneError::WeakPasscode { .. })), "{bad}"); }
+        assert_eq!((n("bhr1x"), n("")), (None, None));
+    }
+    #[test]
     fn node_addresses() {
         use crate::node_address as n;
         assert_eq!(n(" Node.Example/ ").unwrap(), "https://node.example");

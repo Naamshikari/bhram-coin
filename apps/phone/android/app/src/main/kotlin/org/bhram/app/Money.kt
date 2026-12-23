@@ -34,7 +34,7 @@ fun lineUnder(l: PaymentLine): String = when (l.state) {
         if (v.balance.pending > 0uL) Small("${money(v.balance.pending)} more is in payments that are not final yet")
         val rest = listOfNotNull(v.balance.`private`.takeIf { it > 0uL }?.let { "${money(it)} private" }, (v.balance.staked + v.balance.bonded + v.balance.unbonding).takeIf { it > 0uL }?.let { "${money(it)} staked" }, v.balance.locked.takeIf { it > 0uL }?.let { "${money(it)} in limits and locks" })
         if (rest.isNotEmpty()) Small("Besides that: ${rest.joinToString(", ")}")
-        Problem(s.trouble)
+        Problem(s.trouble); v.info.restoreWait?.let { Notice(it.why) }
         if (!v.info.backedUp) Line("Your 24 words are not checked yet", "Without them a lost phone is lost money", onClick = { nav.open(Over.Backup) })
         Buttons { Primary("Send") { nav.open(Over.Send()) }; Plain("Receive") { nav.open(Over.Receive()) } }
         Section("Recent payments")
@@ -57,7 +57,7 @@ fun lineUnder(l: PaymentLine): String = when (l.state) {
         else if (l.state == PaymentState.PENDING) {
             Gap(); Soft("The same payment is sent again and again until the network decides. It can never be paid twice.")
             l.nodeSaid?.let { Small("The node said: $it") }
-            Buttons { Primary("See where it is") { nav.open(Over.Way(l.id, l.with ?: activity.app.state.view!!.info.address, try { parseAmount(l.amount) } catch (_: PhoneException) { 0uL })) }; Plain("Cancel it") { nav.open(Over.Confirm("Cancel this payment", WalletAction.Cancel(l.id), emptyList(), "The same coins are sent back to yourself. Only one of the two can become final, so it may be too late.", "Cancel payment")) } }
+            Buttons { Primary("See where it is") { nav.open(Over.Way(l.id, l.with ?: activity.app.state.view!!.info.address, try { parseAmount(l.amount) } catch (_: PhoneException) { 0uL })) }; Plain("Cancel it") { nav.open(Over.Confirm(WalletAction.Cancel(l.id), "Cancel payment")) } }
         }
         Buttons { l.with?.let { a -> Plain("Copy address") { copy(activity, a) } }; Quiet("Back", onClick = nav.back) }
     }
@@ -86,10 +86,11 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
         }
         return
     }
-    val hidden = start.`private` || to.trim().startsWith("bhrp1")
+    val hidden = start.`private` || to.trim().startsWith("bhrp2")
     Page {
         Head(if (hidden) "Send privately" else "Send", if (hidden) "private" else "send")
         Field(if (hidden) "Private address" else "To", to, { to = it }, lines = 2, tag = "to"); Quiet("Scan a code") { problem = null; scanning = true }
+        remember(to) { privateCheckNumber(to) }?.let { Small("Check number: $it. Compare it with the one on the receiver's screen, by phone or in person. If they differ, someone changed the address.") }
         Amount(amount, { amount = it }, hint = app.state.view?.balance?.let { "You have ${money(if (hidden) it.`private` else it.available)}" })
         Quiet("Everything") { app.model.run({ if (hidden) it.maxPrivate() else it.maxSendable() }, app.onMain { r -> r.fold({ amount = formatAmount(it) }, { problem = words(it) }) }) }
         Field("Note for yourself", note, { note = it }, "Stays on this phone.")
@@ -101,13 +102,24 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
                 app.model.run({ w -> val r = w.readRequest(to); r to parseAmount(amount) }, app.onMain { r -> r.fold({ (q, sum) ->
                     val n = note.trim().ifEmpty { null }
                     if (start.`private` && !q.`private`) problem = "This is a public address. To pay it from private money, make the amount public first."
-                    else nav.open(Over.Confirm(if (q.`private`) "Send privately" else "Send", if (q.`private`) WalletAction.PrivateSend(q.to, sum, n) else WalletAction.Send(q.to, sum, n), listOf("To" to shortAddress(q.to)),
-                        if (q.`private`) "This phone makes the proof when you confirm. Keep the app open until it is done." else null, "Send"))
+                    else nav.open(Over.Confirm(if (q.`private`) WalletAction.PrivateSend(q.to, sum, n) else WalletAction.Send(q.to, sum, n), "Send"))
                 }, { problem = words(it) }) })
             }
             Quiet("Back", onClick = nav.back)
         }
     }
+}
+
+/** The wallet's own words about what is to be signed: all of them, whole, and
+ * none of the app's. */
+@Composable fun Said(s: Says) {
+    for (l in s.lines) when (l.kind) {
+        SaysKind.ADDRESS -> { Small(l.label); Address(l.value) }
+        SaysKind.NUMBER -> { Small(l.label); Text(l.value) }
+        SaysKind.DATE -> Fact(l.label, l.value.toULongOrNull()?.let(::date) ?: l.value)
+        SaysKind.TEXT, SaysKind.AMOUNT -> Fact(l.label, l.value)
+    }
+    for (w in s.warnings) Problem(w)
 }
 
 /** The one place where anything is signed: exact cost first, then a yes. */
@@ -116,18 +128,15 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
     var p by remember { mutableStateOf<PaymentPreview?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     LaunchedEffect(c) { app.model.run({ when (val a = c.what) { is What.Act -> it.prepare(a.action); is What.Safe -> it.prepareVault(a.act) } }, app.onMain { r -> r.fold({ p = it }, { problem = words(it) }) }) }
     Page {
-        Title(c.title)
-        p?.let { d ->
-            if (d.amount > 0uL) { Sum(d.amount, androidx.compose.ui.unit.TextUnit(44f, androidx.compose.ui.unit.TextUnitType.Sp)); Gap() }
-            c.facts.forEach { Fact(it.first, it.second) }
-            Fact("Network fee", money(d.fee)); if (d.total > 0uL) Fact("Leaves your balance", money(d.total)); if (d.receives > 0uL) Fact("You receive", money(d.receives))
-            if (d.sameAsPending != null) Problem("You already have an unfinished payment of the same amount to the same place. This would pay a second time.")
-            d.call?.let { CallFacts(it) }
-            c.note?.let { Gap(8.dp); Soft(it) }
+        val d = p
+        if (d == null) Title("One moment") else {
+            Title(d.says.title); Said(d.says)
+            if (d.paidBefore.isNotEmpty()) { Problem("Before this wallet was restored it already made a payment of this amount. Was it one of these?"); d.paidBefore.forEach { Fact(date(it.timeMs), if (it.`private`) "private, to whom is not known" else shortAddress(it.id)) } }
+            val a = (c.what as? What.Act)?.action
+            if (a is WalletAction.PrivateSend || a is WalletAction.PrivateOut || a is WalletAction.PrivateCombine) Small("This phone makes the proof when you confirm. Keep the app open until it is done.")
         }
         Problem(problem)
         Buttons {
-            if (c.danger) Problem("This cannot be taken back.")
             Primary(if (busy) "One moment" else c.verb, p != null && !busy) {
                 busy = true; problem = null
                 app.model.run({ it.confirm(p!!.draft) }, app.onMain { r -> busy = false; r.fold({ x -> app.model.refreshSoon()
@@ -153,6 +162,7 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
             val moving = remember { MovingCode(address) }; var q by remember { mutableStateOf(moving.next()) }
             LaunchedEffect(Unit) { while (true) { delay(125); q = moving.next() } }
             Code(q, "Moving code of your private address")
+            privateCheckNumber(address)?.let { Fact("Check number", it); Small("Tell it to the payer another way than the address, so nobody can swap the address unseen.") }
             Small("The picture moves because the address is long: it carries a key built to withstand quantum computers. The other person holds the camera still for a few seconds.")
         } else { Code(remember(text) { makeQr(text) }, "Code of your address"); Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { Address(address) }; SealOf(address, 84.dp, Modifier.padding(start = 12.dp)) }; Amount(amount, { amount = it }, "Ask for an amount") }
         Buttons {
@@ -177,8 +187,8 @@ fun copy(a: MainActivity, text: String) { a.getSystemService(ClipboardManager::c
         asking?.let { into ->
             Amount(amount, { amount = it }); Problem(problem)
             Buttons { Primary("Review") {
-                try { val sum = parseAmount(amount); nav.open(if (into) Over.Confirm("Make coins private", WalletAction.PrivateIn(sum), emptyList(), "The amount you move in is visible to everyone. What happens to it afterwards is not.", "Make private")
-                    else Over.Confirm("Make public", WalletAction.PrivateOut(sum, null), emptyList(), "The amount becomes visible to everyone. This phone makes the proof when you confirm.", "Make public")) } catch (e: PhoneException) { problem = words(e) }
+                try { val sum = parseAmount(amount); nav.open(if (into) Over.Confirm(WalletAction.PrivateIn(sum), "Make private")
+                    else Over.Confirm(WalletAction.PrivateOut(sum, null), "Make public")) } catch (e: PhoneException) { problem = words(e) }
             } }
         }
         Section("What it hides")

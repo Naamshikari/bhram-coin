@@ -65,25 +65,6 @@ pub struct AssetItem { pub id: String, pub symbol: String, pub decimals: u8, pub
 impl From<programs::AssetBalance> for AssetItem {
     fn from(a: programs::AssetBalance) -> Self { Self { id: a.asset.to_string(), symbol: a.symbol, decimals: a.decimals, units: a.units, amount: trimmed(&format_units(a.units, a.decimals)) } }
 }
-/// `gives`: at most this leaves. Otherwise at least this comes. The network
-/// refuses the call if it would be worse.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct ChangeView { pub asset: Option<String>, pub symbol: String, pub gives: bool, pub amount: String }
-impl From<programs::AssetChange> for ChangeView {
-    fn from(c: programs::AssetChange) -> Self { Self { amount: trimmed(&format_units(c.units, c.decimals)), asset: c.asset.map(|a| a.to_string()), symbol: c.symbol, gives: c.gives } }
-}
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct CallView {
-    pub name: String, pub changes: Vec<ChangeView>,
-    /// The contract sees this wallet's signature and may act on it.
-    pub signs_inside: bool,
-    pub promises: Vec<String>, pub can_change: bool,
-    /// Other wallets that have to sign, and until when.
-    pub with: Vec<String>, pub until_ms: Option<u64>,
-}
-impl From<programs::CallPreview> for CallView {
-    fn from(c: programs::CallPreview) -> Self { Self { name: c.name, changes: c.changes.into_iter().map(Into::into).collect(), signs_inside: c.signs_inside, promises: c.promises, can_change: c.can_change, with: c.with, until_ms: c.until_ms } }
-}
 /// "12.500000" is 12.5.
 fn trimmed(t: &str) -> String { if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').into() } else { t.into() } }
 

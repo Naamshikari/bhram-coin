@@ -5,29 +5,30 @@ use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::model::Protocol;
 use bhram_wallet::node::HttpChain;
+use bhram_wallet::password::{check, MIN_CHARS};
 use bhram_wallet::request::PaymentRequest;
 use bhram_wallet::{amount, Secret, Wallet, WalletError};
 use pollster::block_on;
 use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
-pub const MIN_DIGITS: usize = 10;
-
-/// Digits only: at least 10, and not a row like 1234567890 or few different
-/// digits. With letters: the wallet's own minimum applies.
+/// The wallet's own rule for passwords, and a plainer word for a short PIN.
 #[uniffi::export]
 pub fn check_passcode(passcode: &str) -> Result<()> {
-    let weak = |t: &str| Err(PhoneError::WeakPasscode { text: t.into() });
-    if passcode.is_empty() || !passcode.chars().all(char::is_numeric) { return Ok(()); }
-    if passcode.chars().count() < MIN_DIGITS {
-        return weak("A code of digits only needs at least 10 digits. A few unrelated words are better.");
+    let weak = |t: String| Err(PhoneError::WeakPasscode { text: t });
+    if passcode.chars().all(char::is_numeric) && passcode.chars().count() < MIN_CHARS {
+        return weak("A code of digits only needs at least 10 digits. A few unrelated words are better.".into());
     }
-    let d: Vec<i64> = passcode.chars().map(|c| i64::from(u32::from(c))).collect();
-    let steps: Vec<i64> = d.iter().zip(d.iter().skip(1)).map(|(a, b)| (b - a).rem_euclid(10)).collect();
-    if steps.iter().all(|s| Some(s) == steps.first()) { return weak("This code is a simple row of digits. Choose another."); }
-    let mut kinds = d; kinds.sort_unstable(); kinds.dedup();
-    if kinds.len() < 4 { return weak("This code uses too few different digits. Choose another."); }
-    Ok(())
+    check(passcode).or_else(|e| weak(e.to_string()))
+}
+
+/// The number a private address begins with, in groups of four. It covers
+/// every key in the address, so both people compare it. None: not one.
+#[uniffi::export]
+pub fn private_check_number(address: &str) -> Option<String> {
+    let n = bhram_wallet::pool::check_number(address.trim()).ok()?;
+    let c: Vec<char> = n.chars().filter(|c| !c.is_whitespace()).collect();
+    Some(c.chunks(4).map(|g| g.iter().collect::<String>()).collect::<Vec<_>>().join(" "))
 }
 
 /// "12.5" from micro units, and back.
