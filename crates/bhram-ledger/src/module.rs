@@ -26,6 +26,7 @@
 use crate::error::{Error, Result};
 use crate::state::{add, sub, Ledger};
 use crate::table::Table;
+use bhram_pieces::check::Trace;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
@@ -98,6 +99,18 @@ pub trait Module: Send + Sync {
     /// passes a payment on could otherwise attach waste to it.
     fn takes_proof(&self, _kind: u8) -> bool {
         false
+    }
+
+    /// What the proof beside this transaction proves, as bytes from the
+    /// transaction alone, if members are paid to check it again later. With
+    /// `Some` here, [`Module::trace`] must work. See docs/PIECES.md.
+    fn statement(&self, _tx: &Tx) -> Option<Vec<u8>> {
+        None
+    }
+    /// Check a proof again, whole and without a cache, and say what was
+    /// computed on the way. Decides nothing about money.
+    fn trace(&self, _key: &Hash32, _statement: &[u8], _proof: &[u8]) -> Option<Trace> {
+        None
     }
 
     /// May a transaction of this kind, without inputs and signers, still

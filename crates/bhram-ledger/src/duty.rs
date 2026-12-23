@@ -14,6 +14,7 @@
 //! It does not prove a separate stored copy: a cell may have been fetched
 //! from another node, and one disk can serve many stakes.
 
+use crate::checking::{CheckTask, Proofs};
 use crate::error::{Error, Result};
 use bhram_core::encoding::{put_bytes, put_list, put_option};
 use bhram_core::hash::tagged_hash;
@@ -66,6 +67,8 @@ pub struct EpochRecord {
     pub blocks: u64,
     pub records: Sealed,
     pub proofs: Sealed,
+    /// The same proofs, one by one, for paid checking.
+    pub proofs_checked: Proofs,
     /// Merkle root over the blocks' own hashes, see [`crate::BlockProof`].
     pub hashes: Hash32,
 }
@@ -109,11 +112,12 @@ impl Encode for EpochRecord {
         self.blocks.encode(o);
         self.records.encode(o);
         self.proofs.encode(o);
+        self.proofs_checked.encode(o);
         self.hashes.encode(o);
     }
 }
 impl Decode for EpochRecord {
-    const MAX_BYTES: usize = 64 + 2 * Sealed::MAX_BYTES;
+    const MAX_BYTES: usize = 64 + 2 * Sealed::MAX_BYTES + Proofs::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             epoch: r.u64()?,
@@ -122,6 +126,7 @@ impl Decode for EpochRecord {
             blocks: r.u64()?,
             records: Decode::decode(r)?,
             proofs: Decode::decode(r)?,
+            proofs_checked: Decode::decode(r)?,
             hashes: Hash32::decode(r)?,
         })
     }
@@ -259,6 +264,8 @@ pub struct Challenge {
     pub stake: Hash32,
     pub epoch: u64,
     pub questions: Vec<Question>,
+    /// An old proof to check again, while any module takes part.
+    pub check: Option<CheckTask>,
 }
 
 impl Challenge {
@@ -289,21 +296,33 @@ impl Challenge {
             stake,
             epoch,
             questions,
+            check: None,
         })
     }
 
-    /// The answer; `show` proves the cell a question asks for.
-    pub fn answer(&self, show: impl FnMut(&Question) -> Option<CellProof>) -> Option<Vec<u8>> {
+    /// The answer; `show` proves the cell a question asks for, `claim` is
+    /// [`CheckTask::claim`] of the check that was really made.
+    pub fn answer(
+        &self,
+        show: impl FnMut(&Question) -> Option<CellProof>,
+        claim: Option<Hash32>,
+    ) -> Option<Vec<u8>> {
         let proofs: Vec<CellProof> = self.questions.iter().map(show).collect::<Option<_>>()?;
         let mut out = Vec::new();
         put_list(&mut out, &proofs);
+        put_option(&mut out, &claim);
         self.check(&out).ok()?;
         Some(out)
     }
 
-    pub fn check(&self, answer: &[u8]) -> Result<()> {
+    /// Gives the claim, which nobody can judge yet.
+    pub fn check(&self, answer: &[u8]) -> Result<Option<Hash32>> {
         let r = &mut Reader::new(answer);
         let proofs: Vec<CellProof> = r.list(Lane::ALL.len(), "duty answers")?;
+        let claim: Option<Hash32> = r.option()?;
+        if claim.is_some() != self.check.is_some() {
+            return Err(Error::Duty("a check is missing or not wanted"));
+        }
         if r.remaining() != 0 || proofs.len() != self.questions.len() {
             return Err(Error::Duty("answer does not match the questions"));
         }
@@ -311,11 +330,11 @@ impl Challenge {
             p.verify(&q.record.lane(q.lane).seal, q.column, q.cell)
                 .map_err(|_| Error::Duty("answer does not match history"))?;
         }
-        Ok(())
+        Ok(claim)
     }
 }
 const _: () = assert!(
-    4 + Lane::ALL.len() * CellProof::MAX_BYTES <= bhram_core::params::MAX_DUTY_ANSWER_BYTES
+    4 + 33 + Lane::ALL.len() * CellProof::MAX_BYTES <= bhram_core::params::MAX_DUTY_ANSWER_BYTES
 );
 
 impl From<bhram_pieces::Error> for Error {

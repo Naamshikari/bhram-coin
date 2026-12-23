@@ -124,7 +124,7 @@ fn only_the_asked_column_answers() {
             let all = c.columns(q.lane, &q.record);
             let (column, beside) = all.column((q.column + shift) % 96)?;
             bhram_pieces::CellProof::build(column, &beside, q.cell).ok()
-        })
+        }, None)
     };
     assert!(with(0).is_some());
     assert!((1..96).all(|s| with(s).is_none()));

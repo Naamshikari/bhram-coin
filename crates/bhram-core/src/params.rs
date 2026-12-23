@@ -64,6 +64,8 @@ pub const MAX_TX_BYTES: usize = 232 * 1024;
 /// A private pool proof is about 159 KB, the proof that arms a self-naming
 /// note about 198 KB.
 pub const MAX_MODULE_PROOF_BYTES: usize = 208 * 1024;
+/// Largest statement of a module proof that paid checking can show.
+pub const MAX_STATEMENT_BYTES: usize = 1024;
 /// Transaction kinds that belong to ledger modules: 32 to 37 private pool,
 /// 38, 39 and 47 to 55 zones, 40 to 46 offline cash, 56 to 63 programs,
 /// 64 to 71 islands. The rest is free.

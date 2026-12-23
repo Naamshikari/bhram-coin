@@ -100,6 +100,7 @@ impl Ledger {
                 epoch,
                 answer,
             } => self.duty_answer(&signers, stake, *epoch, answer)?,
+            Payload::ShowProof { .. } => self.show_proof(tx)?,
             Payload::DutyKey { stake, key } => self.duty_key(&signers, stake, *key)?,
             Payload::Evidence(pair) => self.evidence(&pair.0, &pair.1)?,
             Payload::Recover(r) => self.recover(r.owner(), r.new_owner)?,
@@ -526,6 +527,7 @@ impl Ledger {
                 from_epoch: add(self.epoch, 1)?,
                 ready: None,
                 duty: OwnerCommit::ZERO,
+                unpaid_until: 0,
             },
         );
         self.totals.staked = add(self.totals.staked, amount)?;
@@ -582,7 +584,9 @@ impl Ledger {
         let c = self
             .challenge(id)
             .ok_or(Error::Duty("no challenge for this stake now"))?;
-        c.check(answer)?;
+        if let Some(claim) = c.check(answer)? {
+            self.checking.claims.insert(*id, claim);
+        }
         self.answered.insert(*id, s.amount);
         Ok(())
     }

@@ -114,6 +114,7 @@ pub enum TxKind {
     BackupTransfer,
     ChainCatchUp,
     DutyKey,
+    ShowProof,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -140,6 +141,7 @@ impl TxKind {
             Self::ChainCatchUp => 16,
             // 17 to 21 belong to the law kernel and the joined vote.
             Self::DutyKey => 22,
+            Self::ShowProof => 23,
             Self::Module(kind) => kind,
         }
     }
@@ -259,6 +261,17 @@ pub enum Payload {
         stake: Hash32,
         key: OwnerCommit,
     },
+    /// An old raw proof that paid checking has picked, beside the
+    /// transaction as [`Tx::proof`], so that every node can repeat the
+    /// checks of it. Carries nothing else and needs no signer: whoever
+    /// builds it builds the same bytes.
+    ShowProof {
+        paper: u16,
+        module: u8,
+        statement: Vec<u8>,
+        /// To the root of its epoch's proofs.
+        path: Vec<Hash32>,
+    },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
     /// and the module defines what `body` means.
@@ -372,6 +385,7 @@ impl Payload {
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
             Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
             Self::DutyKey { .. } => TxKind::DutyKey,
+            Self::ShowProof { .. } => TxKind::ShowProof,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -496,6 +510,17 @@ impl Encode for Payload {
                 stake.encode(out);
                 key.encode(out);
             }
+            Self::ShowProof {
+                paper,
+                module,
+                statement,
+                path,
+            } => {
+                paper.encode(out);
+                out.push(*module);
+                put_bytes(out, statement);
+                put_list(out, path);
+            }
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -565,6 +590,12 @@ impl Decode for Payload {
             22 => Self::DutyKey {
                 stake: Decode::decode(r)?,
                 key: Decode::decode(r)?,
+            },
+            23 => Self::ShowProof {
+                paper: r.u16()?,
+                module: r.u8()?,
+                statement: r.bytes(MAX_STATEMENT_BYTES, "statement")?,
+                path: r.list(64, "path")?,
             },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
@@ -896,7 +927,10 @@ impl Tx {
         let module = matches!(self.payload, Payload::Module { .. });
         match &self.proof {
             ModuleProof::None => {}
-            ModuleProof::Raw(_) => rule(module, "only a module transaction carries a proof")?,
+            ModuleProof::Raw(_) => rule(
+                module || self.kind() == TxKind::ShowProof,
+                "only a module transaction carries a proof",
+            )?,
             ModuleProof::Pruned(_) => {
                 return Err(CoreError::Rule("a pruned proof cannot be checked"))
             }
@@ -906,7 +940,10 @@ impl Tx {
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
                 "a faucet claim carries no notes and no fee",
             )?;
-        } else if matches!(self.kind(), TxKind::Evidence | TxKind::CanaryClaim) {
+        } else if matches!(
+            self.kind(),
+            TxKind::Evidence | TxKind::CanaryClaim | TxKind::ShowProof
+        ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
@@ -979,6 +1016,14 @@ impl Tx {
             | Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
             | Payload::ChainCatchUp { .. } => Ok(()),
+            Payload::ShowProof {
+                statement, path, ..
+            } => rule(
+                matches!(self.proof, ModuleProof::Raw(_))
+                    && statement.len() <= MAX_STATEMENT_BYTES
+                    && path.len() <= 64,
+                "a shown proof has its proof beside it",
+            ),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
             }

@@ -3,6 +3,7 @@
 //! the header of the block it was taken after, and that header is
 //! covered by a commit.
 
+use crate::checking::Checking;
 use crate::duty::EpochRecord;
 use crate::error::{Error, Result};
 use crate::genesis::Genesis;
@@ -34,6 +35,8 @@ impl Ledger {
         self.faucet.encode(&mut o);
         self.recoveries.encode(&mut o);
         self.heir_depth.encode(&mut o);
+        self.checking.claims.encode(&mut o);
+        self.checking.old.encode(&mut o);
         self.last_set.encode(&mut o);
         self.next_set.encode(&mut o);
         self.records.encode(&mut o);
@@ -91,6 +94,7 @@ impl Ledger {
         for _ in 0..r.length(MAX_VALIDATORS, "seats")? {
             drawn.insert(OwnerCommit::decode(r)?, r.u64()?);
         }
+        let mut checking = Checking::read_head(r)?;
         let mut l = Self {
             genesis: Arc::new(genesis.clone()),
             genesis_hash: genesis.hash(),
@@ -120,6 +124,11 @@ impl Ledger {
             faucet: Table::read(r)?,
             recoveries: Table::read(r)?,
             heir_depth: Table::read(r)?,
+            checking: {
+                checking.claims = Table::read(r)?;
+                checking.old = Table::read(r)?;
+                checking
+            },
             faucet_block,
             evidence_block,
             signed,

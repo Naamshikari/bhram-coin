@@ -1,26 +1,56 @@
 //! Paid checking of old proofs, with planted faults.
 //!
-//! A drawn member takes one old proof, plants the fault its own draw names
-//! (or none), runs the whole check on it without any cache and claims a
-//! hash over everything the check computed until it accepted or refused.
+//! Every epoch draws some old proofs, the papers. Each member gets one of
+//! them, plants the fault its own draw names (or none), runs the whole
+//! check on it without any cache and claims a hash over everything the
+//! check computed until it accepted or refused.
 //!
 //! Why a hash and not a yes or no: the draw is public, so anybody can work
 //! out whether a fault is planted, and a lazy member would know the right
 //! verdict without checking. The values behind the verdict it can know
 //! only by computing them, and they differ for every member and epoch.
 //!
-//! A later draw picks one claim in sixteen. Its maker must then show the
-//! proof, every node repeats the check, and a false claim costs
-//! [`PENALTY_EPOCHS`] of pay.
+//! The next epoch picks one paper in 32. It is shown once, every node
+//! repeats the check of each member that had it, and a false claim costs
+//! [`PENALTY_EPOCHS`] of pay. Members share papers so that showing them
+//! stays small however many members there are.
 
 use bhram_core::hash::tagged_hash;
 use bhram_core::Hash32;
 
-/// One claim in this many is repeated by everybody.
-pub const REPEAT_ONE_IN: u64 = 16;
-/// Pay lost for a claim that was false or, once picked, not shown. A lie
-/// costs 48/16 = 3 epochs of pay on average and saves less than one.
-pub const PENALTY_EPOCHS: u64 = 48;
+/// Members for each paper, while there are few enough papers.
+pub const MEMBERS_PER_PAPER: u64 = 64;
+/// At most this many papers an epoch, so at most 8 are shown.
+pub const MAX_PAPERS: u64 = 256;
+/// One paper in this many is picked.
+pub const PICK_ONE_IN: u64 = 32;
+/// Pay lost for a false claim: three epochs for each on average, and a lie
+/// saves less than one. Leaving and coming back takes longer than this
+/// with epochs of an hour.
+pub const PENALTY_EPOCHS: u64 = 3 * PICK_ONE_IN;
+
+/// How many papers an epoch with this many members has.
+pub fn papers(members: u64) -> u16 {
+    let n = members.div_ceil(MEMBERS_PER_PAPER);
+    n.clamp(1, MAX_PAPERS) as u16
+}
+fn number(tag: &str, parts: &[&[u8]]) -> u64 {
+    let h = tagged_hash(tag, parts);
+    h.first_chunk::<8>().map_or(0, |b| u64::from_le_bytes(*b))
+}
+/// Which of `count` old proofs paper number `paper` is.
+pub fn proof_of(seed: &Hash32, paper: u16, count: u64) -> Option<u64> {
+    number("check-paper", &[&seed.0, &paper.to_le_bytes()]).checked_rem(count)
+}
+/// The papers that `next_seed` picks: different ones, at least one.
+pub fn picked(next_seed: &Hash32, papers: u16) -> Vec<u16> {
+    let mut all: Vec<(u64, u16)> = (0..papers)
+        .map(|p| (number("check-pick", &[&next_seed.0, &p.to_le_bytes()]), p))
+        .collect();
+    all.sort_unstable();
+    all.truncate(u64::from(papers).div_ceil(PICK_ONE_IN) as usize);
+    all.into_iter().map(|(_, p)| p).collect()
+}
 
 /// One byte of a proof, changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,19 +61,17 @@ pub struct Fault {
 /// What one member checks in one epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Task {
-    /// Which of the proofs still kept, counted in the order of the chain.
-    pub proof: u64,
+    pub paper: u16,
     pub fault: Option<Fault>,
 }
 impl Task {
-    /// `None` while no proof is kept.
-    pub fn draw(seed: &Hash32, member: &Hash32, proofs: u64) -> Option<Self> {
+    pub fn draw(seed: &Hash32, member: &Hash32, papers: u16) -> Option<Self> {
         let h = tagged_hash("check-draw", &[&seed.0, &member.0]);
         let ([a, b, [plant, flip, ..], _], _) = h.as_chunks::<8>() else {
             return None;
         };
         Some(Self {
-            proof: u64::from_le_bytes(*a).checked_rem(proofs)?,
+            paper: u64::from_le_bytes(*a).checked_rem(u64::from(papers))? as u16,
             // Half of all, so both answers of a checker are exercised.
             fault: (plant & 1 == 1).then_some(Fault {
                 at: u64::from_le_bytes(*b),
@@ -75,10 +103,6 @@ pub struct Trace {
     /// could hand it to all others or keep it from the day of the payment.
     pub values: Hash32,
 }
-/// A proof verifier that says what it computed. It must not use a cache.
-pub trait Examiner {
-    fn examine(&self, key: &Hash32, statement: &[u8], proof: &[u8]) -> Trace;
-}
 /// What this member's trace begins with.
 pub fn key(seed: &Hash32, member: &Hash32) -> Hash32 {
     Hash32(tagged_hash("check-key", &[&seed.0, &member.0]))
@@ -96,14 +120,6 @@ pub fn claim(seed: &Hash32, member: &Hash32, trace: &Trace) -> Hash32 {
         ],
     ))
 }
-/// Is this member's last claim repeated? `next_seed` is the seed of the
-/// epoch after the one it was made in.
-pub fn repeated(next_seed: &Hash32, member: &Hash32) -> bool {
-    let h = tagged_hash("check-repeat", &[&next_seed.0, &member.0]);
-    h.first_chunk::<8>()
-        .is_some_and(|n| u64::from_le_bytes(*n) % REPEAT_ONE_IN == 0)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judged {
     pub honest: bool,
@@ -111,20 +127,20 @@ pub struct Judged {
     /// member's doing but a fault in the verifier or the proof system.
     pub alarm: bool,
 }
-/// Repeat a check. The caller has shown that `statement` and `proof` are
-/// those the task names.
+/// Repeat a check with `trace`, which must not use a cache. The caller has
+/// shown that `proof` is the paper the task names.
 pub fn judge(
-    by: &dyn Examiner,
+    trace: impl FnOnce(&Hash32, &[u8]) -> Trace,
     seed: &Hash32,
     member: &Hash32,
     task: &Task,
-    (statement, proof): (&[u8], &[u8]),
+    proof: &[u8],
     claimed: &Hash32,
 ) -> Judged {
-    let trace = by.examine(&key(seed, member), statement, &task.plant(proof));
+    let t = trace(&key(seed, member), &task.plant(proof));
     Judged {
-        honest: claim(seed, member, &trace) == *claimed,
-        alarm: trace.accepted == task.fault.is_some(),
+        honest: claim(seed, member, &t) == *claimed,
+        alarm: t.accepted == task.fault.is_some(),
     }
 }
 
@@ -147,7 +163,7 @@ mod tests {
         }
         out
     }
-    impl Examiner for Toy {
+    impl Toy {
         fn examine(&self, key: &Hash32, statement: &[u8], proof: &[u8]) -> Trace {
             let mut want = tagged_hash("toy", &[statement]);
             let mut values = tagged_hash("toy-trace", &[&key.0, &want]);
@@ -182,8 +198,10 @@ mod tests {
             planted += u32::from(t.fault.is_some());
             assert_eq!(t.fault.is_some(), t.plant(&proof) != proof);
             let c = claim(&seed, &m, &toy.examine(&key(&seed, &m), &statement, &t.plant(&proof)));
-            let work = (&statement[..], &proof[..]);
-            let j = judge(&toy, &seed, &m, &t, work, &c);
+            let again = |t: &Task, m: &Hash32, c: &Hash32| {
+                judge(|k, p| toy.examine(k, &statement, p), &seed, m, t, &proof, c)
+            };
+            let j = again(&t, &m, &c);
             assert_eq!(
                 j,
                 Judged {
@@ -196,9 +214,9 @@ mod tests {
                 accepted: t.fault.is_none(),
                 values: Hash32::ZERO,
             };
-            assert!(!judge(&toy, &seed, &m, &t, work, &claim(&seed, &m, &lazy)).honest);
+            assert!(!again(&t, &m, &claim(&seed, &m, &lazy)).honest);
             // Nor does somebody else's claim help.
-            assert!(!judge(&toy, &seed, &id(n + 1_000), &t, work, &c).honest);
+            assert!(!again(&t, &id(n + 1_000), &c).honest);
         }
         assert!((200..300).contains(&planted), "{planted}");
         assert!(Task::draw(&seed, &id(1), 0).is_none());
@@ -225,7 +243,7 @@ mod tests {
             let proof = prove(&statement);
             let t = Task::draw(&seed, &m, 1).unwrap();
             let c = claim(&seed, &m, &blind.examine(&key(&seed, &m), &statement, &t.plant(&proof)));
-            let j = judge(&blind, &seed, &m, &t, (&statement[..], &proof[..]), &c);
+            let j = judge(|k, p| blind.examine(k, &statement, p), &seed, &m, &t, &proof, &c);
             assert_eq!((j.honest, j.alarm), (true, t.fault.is_some()));
             alarms += u32::from(j.alarm);
         }
@@ -233,9 +251,24 @@ mod tests {
     }
 
     #[test]
-    fn about_one_claim_in_sixteen_is_repeated_and_lying_does_not_pay() {
-        let hits = (0..16_000).filter(|n| repeated(&id(1 << 42), &id(*n))).count();
-        assert!((850..1150).contains(&hits), "{hits}");
-        const { assert!(PENALTY_EPOCHS >= 2 * REPEAT_ONE_IN) };
+    fn papers_are_shared_and_one_in_32_is_picked() {
+        assert_eq!([0, 1, 64, 65].map(papers), [1, 1, 1, 2]);
+        assert_eq!(papers(10_000), 157);
+        assert_eq!(papers(u64::MAX), 256);
+        for (n, picks) in [(1, 1), (32, 1), (33, 2), (157, 5), (256, 8)] {
+            let mut p = picked(&id(n), n as u16);
+            assert_eq!(p.len(), picks);
+            p.sort_unstable();
+            p.dedup();
+            assert!(p.len() == picks && p.iter().all(|x| u64::from(*x) < n));
+        }
+        let mut had = [0u32; 10];
+        for m in 0..10_000 {
+            had[usize::from(Task::draw(&id(1 << 44), &id(m), 10).unwrap().paper)] += 1;
+        }
+        assert!(had.iter().all(|n| (850..1150).contains(n)), "{had:?}");
+        assert!(proof_of(&id(1), 0, 0).is_none());
+        assert!(proof_of(&id(1), 3, 7).unwrap() < 7);
+        const { assert!(PENALTY_EPOCHS >= 2 * PICK_ONE_IN) };
     }
 }

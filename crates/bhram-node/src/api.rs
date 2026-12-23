@@ -61,6 +61,7 @@ fn kind(k: TxKind) -> String {
         TxKind::Evidence => "evidence",
         TxKind::DutyAnswer => "duty_answer",
         TxKind::DutyKey => "duty_key",
+        TxKind::ShowProof => "show_proof",
         TxKind::Stake => "stake",
         TxKind::Unstake => "unstake",
         TxKind::Recover => "recover",

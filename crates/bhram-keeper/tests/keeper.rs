@@ -206,7 +206,7 @@ fn a_new_node_fetches_or_rebuilds_its_share_and_does_its_duty() {
     assert_eq!(r.missing, 0);
     let s = Seen(&w, 40);
     let ask = w.chain.ledger.challenge(&stake).unwrap();
-    let answer = ask.answer(|q| new.keeper.prove(q, &s, &s)).unwrap();
+    let answer = ask.answer(|q| new.keeper.prove(q, &s, &s), None).unwrap();
     let p = Payload::DutyAnswer {
         stake,
         epoch: w.chain.ledger.epoch(),

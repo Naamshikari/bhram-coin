@@ -25,6 +25,7 @@ impl Ledger {
         // Seal the epoch's blocks for later duty challenges. This block
         // already belongs to the new epoch.
         let last = self.epochs.iter().next_back().map(|(_, r)| *r);
+        let proofs_checked = self.close_proofs(last.map_or(0, |r| r.proofs_checked.after()));
         let record = EpochRecord {
             epoch: closed,
             first_height: self.epoch_first,
@@ -38,6 +39,7 @@ impl Ledger {
                 seal: self.proofs.seal(),
                 before: last.map_or(0, |r| r.proofs.after()),
             },
+            proofs_checked,
             hashes: hashes_root(&self.epoch_hashes),
         };
         if record.blocks > 0 {
@@ -69,17 +71,20 @@ impl Ledger {
     fn open_duty(&mut self) {
         // The leader of this block has added its value to the beacon. It
         // could only withhold the block, not choose among many.
-        self.seed = Some(Hash32(tagged_hash(
+        let seed = Hash32(tagged_hash(
             "duty-seed",
             &[&self.mix.0, &self.epoch.to_le_bytes()],
-        )));
+        ));
+        self.seed = Some(seed);
         let on_duty = self
             .stakes
             .iter()
             .filter(|(_, s)| s.from_epoch <= self.epoch && s.ready.is_none())
             .map(|(_, s)| s.amount);
         let base = bhram_pieces::base(on_duty.clone());
+        let members = on_duty.clone().count() as u64;
         self.duty_stake = on_duty.fold(0, u64::saturating_add);
+        self.open_checking(&seed, members);
         self.load_base = std::mem::replace(&mut self.load_base_next, base);
         // An epoch's proofs go once all of them are old enough, that is
         // when the next one opened long enough ago.
@@ -135,7 +140,7 @@ impl Ledger {
         let vote_pay = split(sub(budget, duty_budget, "pool")?, &votes);
         let mut duty: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, weight) in self.answered.iter() {
-            if let Some(s) = self.stakes.get(id) {
+            if let Some(s) = self.stakes.get(id).filter(|s| s.unpaid_until <= closed) {
                 duty.push((self.heir(&s.owner), *weight));
             }
         }

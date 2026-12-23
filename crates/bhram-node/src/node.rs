@@ -326,18 +326,18 @@ async fn duty(shared: Arc<Shared>, net: Network, mut stop: watch::Receiver<bool>
         }
         let (shared, net) = (shared.clone(), net.clone());
         let done = tokio::task::spawn_blocking(move || {
-            let due = shared.pieces().map(|p| p.answers(&shared));
-            for tx in due.into_iter().flatten() {
+            let Some(p) = shared.pieces() else { return };
+            for tx in p.answers(&shared).into_iter().chain(p.shows(&shared)) {
                 let raw = tx.to_bytes();
                 match shared.take(&raw, false).1 {
                     Taken::Pending { new } => {
                         if new {
-                            tracing::info!("answered for a stake");
+                            tracing::info!(kind = ?tx.kind(), "sent for the duty");
                         }
                         let _ = net.repeat_tx(&raw);
                     }
                     Taken::Final { .. } => {}
-                    why => tracing::warn!(?why, "a stake's answer was not taken"),
+                    why => tracing::warn!(?why, "a duty message was not taken"),
                 }
             }
         });

@@ -10,6 +10,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod checking;
 mod closing;
 pub mod duty;
 pub mod emergency;

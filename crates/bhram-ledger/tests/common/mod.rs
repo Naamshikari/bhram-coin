@@ -1,9 +1,11 @@
 //! A small chain driven by hand: real keys, real signatures, real blocks.
 #![allow(dead_code)]
 use bhram_core::*;
+use bhram_ledger::checking::{CheckItem, CheckTask};
 use bhram_ledger::duty::{EpochColumns, EpochRecord, Lane};
 use bhram_ledger::params::*;
 use bhram_ledger::*;
+use bhram_core::ModuleProof;
 use std::sync::Arc;
 
 pub const T0: u64 = 1_800_000_000_000;
@@ -372,12 +374,38 @@ impl Chain {
     }
     /// Answer this epoch's duty challenge from the stored blocks.
     pub fn duty(&self, by: &KeyPair, stake: Hash32) -> Option<Tx> {
+        self.duty_claiming(by, stake, |task, item| {
+            let ModuleProof::Raw(proof) = &item.proof else {
+                return None;
+            };
+            let t = self.ledger.trace(item, &task.key(), &task.plant(proof))?;
+            Some(task.claim(&t))
+        })
+    }
+    /// The proofs of a closed epoch that members check again.
+    pub fn check_items(&self, e: &EpochRecord) -> Vec<CheckItem> {
+        let first = e.first_height as usize - 1;
+        let blocks = &self.blocks[first..first + e.blocks as usize];
+        let txs = blocks.iter().flat_map(|b| &b.0.txs);
+        txs.filter_map(|tx| self.ledger.check_item(tx)).collect()
+    }
+    /// The same with a claim of the caller's making.
+    pub fn duty_claiming(
+        &self,
+        by: &KeyPair,
+        stake: Hash32,
+        claim: impl Fn(&CheckTask, &CheckItem) -> Option<Hash32>,
+    ) -> Option<Tx> {
         let c = self.ledger.challenge(&stake)?;
+        let claim = match &c.check {
+            None => None,
+            Some(t) => Some(claim(t, &self.check_items(&t.record)[t.at as usize])?),
+        };
         let answer = c.answer(|q| {
             let columns = self.columns(q.lane, &q.record);
             let (column, beside) = columns.column(q.column)?;
             bhram_pieces::CellProof::build(column, &beside, q.cell).ok()
-        })?;
+        }, claim)?;
         let p = Payload::DutyAnswer {
             stake,
             epoch: self.ledger.epoch(),

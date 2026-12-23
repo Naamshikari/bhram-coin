@@ -1,5 +1,6 @@
 //! The state and the block transition.
 
+use crate::checking::Checking;
 use crate::duty::{proofs_item, Challenge, EpochRecord, Lane, Record};
 use crate::emergency::Emergency;
 use crate::error::{Error, Result};
@@ -158,6 +159,8 @@ pub(crate) struct Stake {
     pub ready: Option<(u64, u64)>,
     /// The key that answers for it; zero for none.
     pub duty: OwnerCommit,
+    /// No pay before this epoch: it claimed a check it had not made.
+    pub unpaid_until: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -266,6 +269,7 @@ pub struct Ledger {
     /// The running epoch in columns, see [`crate::duty`].
     pub(crate) records: Arc<Sealer>,
     pub(crate) proofs: Arc<Sealer>,
+    pub(crate) checking: Checking,
     /// Hashes of the epoch's blocks. The last block is missing: its hash
     /// contains the state root.
     pub(crate) epoch_hashes: Arc<Vec<Hash32>>,
@@ -378,6 +382,9 @@ pub struct StakeInfo {
     pub answered: bool,
     /// The key that answers for it, if one was named.
     pub duty: Option<OwnerCommit>,
+    /// First epoch it is paid for again, after a false claim; 0 for never
+    /// caught.
+    pub unpaid_until: u64,
 }
 
 pub(crate) fn add(a: u64, b: u64) -> Result<u64> {
@@ -467,6 +474,7 @@ impl Ledger {
             next_set: set,
             records: Arc::default(),
             proofs: Arc::default(),
+            checking: Checking::new(),
             epoch_hashes: Arc::new(Vec::new()),
             epochs: Map::new_sync(),
             epoch_table: Table::new(),
@@ -587,6 +595,7 @@ impl Ledger {
                 ready: s.ready,
                 answered: self.answered.contains(id),
                 duty: (!s.duty.is_zero()).then_some(s.duty),
+                unpaid_until: s.unpaid_until,
             })
             .collect()
     }
@@ -608,9 +617,11 @@ impl Ledger {
             (Lane::Proofs, oldest.proofs.before, last.proofs.after()),
         ];
         let count = self.duty_load(stake)?;
-        Challenge::draw(&self.seed?, *stake, self.epoch, count, spans, |lane, at| {
-            self.record_with(lane, at)
-        })
+        let mut c = Challenge::draw(&self.seed?, *stake, self.epoch, count, spans, |lane, at| {
+            self.record_where(|r| r.lane(lane).before, at)
+        })?;
+        c.check = self.check_task(stake);
+        Some(c)
     }
 
     /// Columns of every epoch a stake must keep now: which ones,
@@ -626,14 +637,18 @@ impl Ledger {
     pub(crate) fn record_at(&self, height: u64) -> Option<EpochRecord> {
         self.epochs.range(..=height).next_back().map(|(_, r)| *r)
     }
-    /// The closed epoch in which a lane's cell number `at` lies: the last
-    /// one with no more than `at` cells before it.
-    fn record_with(&self, lane: Lane, at: u64) -> Option<EpochRecord> {
+    /// The closed epoch in which number `at` of something counted over all
+    /// epochs lies: the last one with no more than `at` `before` it.
+    pub(crate) fn record_where(
+        &self,
+        before: impl Fn(&EpochRecord) -> u64,
+        at: u64,
+    ) -> Option<EpochRecord> {
         let (mut low, mut high) = (1, self.epoch_first.checked_sub(1)?);
         while low < high {
             let middle = high.checked_sub((high - low) / 2)?;
             let r = self.record_at(middle)?;
-            if r.lane(lane).before <= at {
+            if before(&r) <= at {
                 low = middle;
             } else {
                 high = r.first_height.checked_sub(1)?;
@@ -789,8 +804,10 @@ impl Ledger {
             let summary = self.close_epoch()?;
             let mut notes = self.modules_on_epoch()?;
             notes.extend(self.modules_on_block()?);
+            self.repeat_checks()?;
             return Ok((Some(summary), notes));
         }
+        self.repeat_checks()?;
         Ok((None, self.modules_on_block()?))
     }
 
@@ -801,6 +818,7 @@ impl Ledger {
         if let Some(proofs) = proofs_item(self.height, txs) {
             Arc::make_mut(&mut self.proofs).push(&cut(&proofs))?;
         }
+        self.note_proofs(txs);
         self.check_supply()?;
         self.root = self.compute_root();
         Ok(())
@@ -1027,6 +1045,8 @@ impl Ledger {
             self.recoveries.root().0,
             self.heir_depth.root().0,
             self.emergency.lock.leaf(),
+            self.checking.claims.root().0,
+            self.checking.old.root().0,
         ]
     }
 
@@ -1200,6 +1220,7 @@ impl Ledger {
             id.encode(o);
             n.encode(o);
         }
+        self.checking.encode_head(o);
     }
 }
 
@@ -1292,10 +1313,11 @@ impl Encode for Stake {
         put_option(o, &self.ready.map(|x| x.0));
         put_option(o, &self.ready.map(|x| x.1));
         self.duty.encode(o);
+        self.unpaid_until.encode(o);
     }
 }
 impl Decode for Stake {
-    const MAX_BYTES: usize = 104;
+    const MAX_BYTES: usize = 112;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             owner: Decode::decode(r)?,
@@ -1307,6 +1329,7 @@ impl Decode for Stake {
                 _ => return Err(CoreError::Invalid("release")),
             },
             duty: Decode::decode(r)?,
+            unpaid_until: r.u64()?,
         })
     }
 }

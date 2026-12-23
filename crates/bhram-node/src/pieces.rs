@@ -4,6 +4,8 @@ use crate::shared::Shared;
 use bhram_core::hash::tagged_hash;
 use bhram_core::*;
 use bhram_keeper::{Blocks, Keeper, Peer, Peers, Report, Shelf, ShelfError};
+use bhram_ledger::checking::{self, CheckItem, CheckTask};
+use bhram_ledger::duty::EpochRecord;
 use bhram_ledger::Ledger;
 use bhram_net::{Handler, Network, Offence, PeerId};
 use bhram_store::Store;
@@ -128,7 +130,13 @@ impl Pieces {
                 continue;
             };
             let own = Own(&s.store);
-            let Some(answer) = c.answer(|q| self.keeper.prove(q, &own, &near)) else {
+            let claim = c.check.map(|t| check_again(&l, &own, &t));
+            if claim == Some(None) {
+                tracing::warn!(stake = %i.id, "the proof to check again is not here");
+                continue;
+            }
+            let show = |q: &_| self.keeper.prove(q, &own, &near);
+            let Some(answer) = c.answer(show, claim.flatten()) else {
                 tracing::warn!(stake = %i.id, "a piece asked for is not here yet");
                 continue;
             };
@@ -143,6 +151,17 @@ impl Pieces {
             }
         }
         out
+    }
+    /// Old proofs every node must see now, to repeat what others claimed.
+    pub fn shows(&self, s: &Shared) -> Vec<Tx> {
+        let l = s.ledger();
+        let show = |d: checking::DueShow| {
+            let (payload, proof) = d.payload(&items(&l, &Own(&s.store), &d.record)?)?;
+            let mut tx = Tx::new(l.genesis_hash(), payload, vec![], vec![], Amount::ZERO, 0);
+            tx.proof = proof;
+            l.check_tx(&tx).is_ok().then_some(tx)
+        };
+        l.due_shows().into_iter().filter_map(show).collect()
     }
     /// A block this node dropped, put together again from pieces, without
     /// its raw proofs.
@@ -159,6 +178,24 @@ impl Pieces {
         *seen = Some((e.first_height, blocks));
         b
     }
+}
+
+/// The proofs of an epoch that members check again.
+fn items(l: &Ledger, own: &Own<'_>, e: &EpochRecord) -> Option<Vec<CheckItem>> {
+    let mut out = Vec::new();
+    for h in e.first_height..e.first_height.checked_add(e.blocks)? {
+        out.extend(own.block(h)?.txs.iter().filter_map(|tx| l.check_item(tx)));
+    }
+    Some(out)
+}
+/// Really check it, whole, and claim what was computed.
+fn check_again(l: &Ledger, own: &Own<'_>, t: &CheckTask) -> Option<Hash32> {
+    let all = items(l, own, &t.record)?;
+    let i = all.get(usize::try_from(t.at).ok()?)?;
+    let ModuleProof::Raw(proof) = &i.proof else {
+        return None;
+    };
+    Some(t.claim(&l.trace(i, &t.key(), &t.plant(proof))?))
 }
 
 /// Answers what neighbours ask about pieces.
