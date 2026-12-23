@@ -90,6 +90,8 @@ impl Net {
                 })
                 .collect(),
             parents: vec![],
+            until: vec![0; notes.len()],
+            proof_later: false,
         };
         let owners = vec![self.giver.owner; notes.len()];
         let id = PaymentId(Hash32([id; 32]));
