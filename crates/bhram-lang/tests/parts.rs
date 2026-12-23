@@ -294,6 +294,28 @@ fn the_rules_speak_of_calls_that_happen() {
     }
 }
 
+type Fault = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+const FAULTS: &[Fault] = &[
+    ("vault", "spend", &[NO_COUNT[0], ("pay(take(money, amount1), to);", "pay(take(money, amount1), owners[0]);")]),
+    ("vault", "deposit", &[("put(money, more);", "pay(more, owners[0]);")]),
+    ("clearing", "settle_debt", &[("pay(money, d.to);", "pay(money, d.from);")]),
+    ("clearing", "settle_debt", &[("d.left -= value(money);", "d.left -= 0.000001 BHRAM;")]),
+    ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("e.left -= n;", "if e.left > 5.0 BHRAM { e.left -= n; }")]),
+    ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("for id in circle {", "remove(debts, next);\n    for id in circle {")]),
+    ("lending", "lend", &[("pay(mint(right, n), to);", "pay(mint(right, n + 1.0 LoanShare), to);")]),
+    ("lending", "withdraw", &[("mul_div_down(value(cash) + debt", "mul_div_up(value(cash) + debt")]),
+    ("lending", "deposit", &[("p.deposit += value(more);", "p.deposit += value(more) + value(more);")]),
+    ("lending", "borrow", &[("parts += new;\n    loans[who].parts += new;", "parts += new;\n    loans[who].parts += new - 1;")]),
+    ("lending", "borrow", &[("mul_div_up(parts, n, debt)", "mul_div_down(parts, n, debt)")]),
+    ("lending", "repay", &[("mul_div_down(parts, value(money), debt)", "mul_div_up(parts, value(money), debt)")]),
+    ("lending", "repay", &[("pay(money, change);", "pay(money, who);")]),
+    ("lending", "take_back", &[("p.deposit -= n;", "p.deposit -= n - amount<C>(1);")]),
+    ("lending", "liquidate", &[("p.deposit -= gets;", "p.deposit = amount<C>(0);")]),
+    ("lending", "liquidate", &[("pay(take(deposits, gets), to);", "pay(take(deposits, gets), who);")]),
+    ("pool", "add", &[("pay(da, to);", "put(a, da);"), ("pay(db, to);", "burn(db);")]),
+    ("pool", "buy_b", &[("pay(take(b, out), to);", "burn(take(b, out));")]),
+];
+
 /// And it would mean little if faults were not found: each of these is
 /// put into the contract, and a rule of that action must break.
 #[test]
@@ -301,28 +323,7 @@ fn faults_put_in_on_purpose_break_a_rule() {
     if !there() {
         return;
     }
-    type Fault = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
-    let faults: &[Fault] = &[
-        ("vault", "spend", &[NO_COUNT[0], ("pay(take(money, amount1), to);", "pay(take(money, amount1), owners[0]);")]),
-        ("vault", "deposit", &[("put(money, more);", "pay(more, owners[0]);")]),
-        ("clearing", "settle_debt", &[("pay(money, d.to);", "pay(money, d.from);")]),
-        ("clearing", "settle_debt", &[("d.left -= value(money);", "d.left -= 0.000001 BHRAM;")]),
-        ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("e.left -= n;", "if e.left > 5.0 BHRAM { e.left -= n; }")]),
-        ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("for id in circle {", "remove(debts, next);\n    for id in circle {")]),
-        ("lending", "lend", &[("pay(mint(right, n), to);", "pay(mint(right, n + 1.0 LoanShare), to);")]),
-        ("lending", "withdraw", &[("mul_div_down(value(cash) + debt", "mul_div_up(value(cash) + debt")]),
-        ("lending", "deposit", &[("p.deposit += value(more);", "p.deposit += value(more) + value(more);")]),
-        ("lending", "borrow", &[("parts += new;\n    loans[who].parts += new;", "parts += new;\n    loans[who].parts += new - 1;")]),
-        ("lending", "borrow", &[("mul_div_up(parts, n, debt)", "mul_div_down(parts, n, debt)")]),
-        ("lending", "repay", &[("mul_div_down(parts, value(money), debt)", "mul_div_up(parts, value(money), debt)")]),
-        ("lending", "repay", &[("pay(money, change);", "pay(money, who);")]),
-        ("lending", "take_back", &[("p.deposit -= n;", "p.deposit -= n - amount<C>(1);")]),
-        ("lending", "liquidate", &[("p.deposit -= gets;", "p.deposit = amount<C>(0);")]),
-        ("lending", "liquidate", &[("pay(take(deposits, gets), to);", "pay(take(deposits, gets), who);")]),
-        ("pool", "add", &[("pay(da, to);", "put(a, da);"), ("pay(db, to);", "burn(db);")]),
-        ("pool", "buy_b", &[("pay(take(b, out), to);", "burn(take(b, out));")]),
-    ];
-    for (of, action, wider) in faults {
+    for (of, action, wider) in FAULTS {
         let found = RULES
             .iter()
             .filter(|r| (r.of, r.action) == (*of, *action))
