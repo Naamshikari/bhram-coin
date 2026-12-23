@@ -1,0 +1,24 @@
+[package]
+name = "bhram-neighbour"
+description = "A phone with internet carries the payment of phones without: sealed envelope, the payee's own check, the helper's bounds, and a melody as a hint of nearness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["testnet"]
+testnet = ["bhram-core/testnet", "bhram-vote/testnet"]
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }
+bhram-vote = { path = "../bhram-vote", default-features = false }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+ml-kem = { version = "=0.3.8", default-features = false, features = ["alloc", "zeroize", "hazmat"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
+hkdf = "=0.13.0"
+sha2 = { version = "=0.11.3", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }

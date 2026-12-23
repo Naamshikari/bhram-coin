@@ -786,7 +786,7 @@ impl Records {
         self.fresh.get(note).cloned().or_else(old)
     }
     /// Bars in force in a record. Kept as long as the lists.
-    fn bars(&self, record: Epoch) -> Option<&Arc<Bars>> {
+    pub fn bars(&self, record: Epoch) -> Option<&Arc<Bars>> {
         self.bars.range(..=record).next_back().map(|(_, b)| &b.0)
     }
     /// "Spent by P". Known by P's id for twice the longest life of a
