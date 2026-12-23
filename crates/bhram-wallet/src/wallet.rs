@@ -91,6 +91,9 @@ mod offline_side;
 pub use offline_side::NoteText;
 #[path = "wallet_island.rs"]
 mod island_side;
+#[path = "wallet_watch.rs"]
+mod watch_side;
+pub use watch_side::{News, Watch};
 #[path = "wallet_programs.rs"]
 mod program_side;
 pub use program_side::read_package;

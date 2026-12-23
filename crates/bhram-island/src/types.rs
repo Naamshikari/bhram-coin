@@ -25,7 +25,7 @@ impl Check for Real {
         keys.verify(SigPurpose::Offline, digest, sig).is_ok()
     }
 }
-pub trait Sign {
+pub trait Sign: Send {
     fn keys(&self) -> &PublicKeys;
     /// The same digest must always give the same bytes.
     fn sign_digest(&self, digest: &[u8; 32]) -> Result<HybridSig>;

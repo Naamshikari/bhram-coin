@@ -1,0 +1,10 @@
+Generated/
+*.xcodeproj/
+build/
+DerivedData/
+devnet.out
+xcode.log
+device.log
+BHRAM-unsigned.ipa
+Payload/
+Tests.xcresult

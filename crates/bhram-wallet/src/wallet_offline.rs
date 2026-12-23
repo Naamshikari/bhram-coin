@@ -257,5 +257,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let now = self.clock.now_ms();
         self.phone.as_ref().map_or(bhram_offline::proximity::Distance::NotChecked, |p| p.how_far(report, now))
     }
+    /// The question whether another phone near here holds the same note:
+    /// what the receiver asks, what any phone answers, what an answer
+    /// means. It only ever warns; silence proves nothing.
+    pub fn offline_nearby_question(&self) -> Option<Vec<u8>> { self.phone.as_ref()?.nearby_question() }
+    pub fn offline_nearby_reply(&self, question: &[u8]) -> Result<Option<Vec<u8>>> { self.phone.as_ref().map_or(Ok(None), |p| p.nearby_reply(question)) }
+    pub fn offline_nearby_is_copy(&self, answer: &[u8]) -> bool { self.phone.as_ref().is_some_and(|p| p.nearby_is_copy(answer)) }
     pub fn offline_stop(&mut self) { if let Some(p) = &mut self.phone { p.hang_up(); } }
 }

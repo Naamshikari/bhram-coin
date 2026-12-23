@@ -1,0 +1,38 @@
+import { mkdirSync } from "node:fs";
+import { chromium } from "playwright";
+import { serve } from "../mock/serve.ts";
+import { mockAddress } from "../mock/node.ts";
+const out = process.argv[2] ?? "shots";
+mkdirSync(out, { recursive: true });
+const site = await serve("dist-demo"), browser = await chromium.launch();
+for (const [size, viewport] of [["desk", { width: 1400, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: size === "phone" ? 2 : 1, serviceWorkers: "block" });
+  const page = await ctx.newPage();
+  page.on("console", (m) => { if (m.type() === "error") console.log(size, m.text()); });
+  page.on("pageerror", (e) => console.log(size, e.message));
+  await page.addInitScript((u) => localStorage.setItem("bhram-node", u), site.nodeUrl);
+  const shot = async (n: string, full = false): Promise<void> => { await page.waitForTimeout(250); const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (wide > 0) console.log(n, size, "wide", wide); await page.screenshot({ path: `${out}/w-${n}-${size}.png`, fullPage: full }); };
+  const btn = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto(site.url + "/wallet/"); await btn("Create a wallet").waitFor(); await page.waitForTimeout(1600); await shot("enter");
+  await btn("Create a wallet").click(); await page.getByLabel("Password for this browser").fill("correct horse"); await page.getByLabel("Password again").fill("correct horse"); await shot("create");
+  await btn("Create wallet").click(); await page.getByText("Your 24 words").waitFor(); await shot("words", true);
+  await page.getByRole("checkbox").check(); await btn("Check my copy").click(); await page.getByText("Check your paper").waitFor(); await shot("quiz");
+  await btn("Show the words again").click(); await btn("Do this later").click(); await btn("Get coins").click();
+  await page.getByText("+", { exact: false }).first().waitFor({ timeout: 100 }).catch(() => {}); await page.locator(".total", { hasText: "100" }).waitFor(); await shot("home", true);
+  await btn("Receive").first().click(); await page.locator(".qr svg").waitFor(); await shot("receive");
+  await btn("Send").first().click(); await page.getByLabel("To").fill(mockAddress("person-1")); await page.getByLabel("Amount").fill("12.5"); await shot("send");
+  await btn("Review payment").click(); await btn("Send now").waitFor(); await shot("review");
+  site.node.fault = "drop-reply"; await btn("Send now").click(); await page.getByRole("heading", { name: "Pending" }).waitFor(); await shot("pending");
+  site.node.fault = "none"; await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 }); await shot("final");
+  await btn("Back").click(); await shot("home-after");
+  await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "Stake" }).click(); await shot("stake");
+  await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); await shot("more", true);
+  await page.getByRole("button", { name: /^Budgets/ }).click(); await page.getByLabel("Who may spend").fill(mockAddress("agent")); await page.getByLabel("Coins to set aside").fill("20"); await page.getByLabel("At most").fill("2"); await shot("budget-new", true);
+  await btn("Review budget").click(); await btn("Set this budget").waitFor(); await shot("budget-review"); await btn("Set this budget").click(); await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 });
+  const more = async (): Promise<void> => { await page.getByRole("navigation", { name: "Wallet" }).getByRole("button", { name: "More" }).click(); };
+  await more(); await page.getByRole("button", { name: /^Budgets/ }).click(); await btn("Take back").waitFor(); await shot("budgets", true);
+  await more(); await page.getByRole("button", { name: /^Private coins/ }).click(); await page.getByLabel("Amount to move").fill("30"); await btn("Make private").click(); await page.getByText("Everyone can see that you move").waitFor(); await shot("private-review"); await btn("Make private").click(); await page.getByRole("heading", { name: "Final" }).waitFor({ timeout: 20000 });
+  await more(); await page.getByRole("button", { name: /^Private coins/ }).click(); await page.locator(".total", { hasText: "30" }).waitFor(); await shot("private", true);
+  await ctx.close();
+}
+await browser.close(); site.close();
