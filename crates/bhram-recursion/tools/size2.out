@@ -1,0 +1,5 @@
+inverse rate 8.0, grinding 22: words 2^22 (blocks 2^14, the last part glue); compressions 13348 (per child 6562), glue words 139782
+  level: fold 6, row 2^16, 128 strata of 2^12 (n 524288), column 64 words, 128.3 bits
+  level: fold 4, row 2^12, 128 strata of 2^8 (n 32768), column 48 words, 128.3 bits
+  level: fold 3, row 2^9, 128 strata of 2^5 (n 4096), column 24 words, 128.3 bits
+  merged proof about 276 kB; encoded elements 35.2 M

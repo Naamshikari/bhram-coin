@@ -36,6 +36,32 @@ These numbers count bits per round, the usual measure (round-by-round soundness)
 8. **Classical attackers.** No quantum bound for the whole is known.
 9. **Zero knowledge** of payment and merge proofs: by masks and salted leaves (the note's Result 2, for any hash), given true randomness. The trapdoor constant for simulation must be drawn, not derived; we will draw it publicly and publish how.
 
+## Where the factor to the note's prototype comes from (23 Dec)
+
+Stage 1 measured the note's own code at unique decoding: 270 kB and about 0.5 s per merge on one core. Our first design counted at 409 kB and 5 to 15 s (`tools/size.py`). The causes, from the note's code (`circuits-unique.out`: room for 12,831 calls, a merge uses 12,719, so about 6,400 per child) and its format page:
+
+| cause | ours, first design | the note | effect |
+|---|---|---|---|
+| queries | anywhere in the code, full Merkle path in the circuit (D = 21 compressions) | one per stratum of 2^d points; the path inside the stratum (d = 11, 9, 5) plus one tree over the strata | about 30% of all compressions |
+| left/right in a Merkle path | glue products (4 per node) | a control bit inside the block selects the order | about 30,000 glue words per child |
+| opened columns | copied into glue words | they are the message words of the leaf's hash blocks | about 23,000 words per child |
+| glue | one word per product | also sums of eight products in one constraint | dot products 8 times cheaper |
+| levels | 3 to 4, folding 6, 5, 5 | 3, folding 6, 4, 3 | about 15% of compressions, and smaller columns |
+| glue words | a separate region, which made the table 2^24 | inside the 2^14 blocks | table 4 times larger, so encoding 4 to 7 times more work |
+| codes | lengths a power of two (rate 1/8) | t 2^d points, any t | about 1.4 times more encoding |
+| prover | carry-less multiply per element, one thread | AVX-512 with GFNI tables for the univariate skip and the FFT | several times per operation |
+
+So the factor is in our design, not in the bound.
+
+**New count (`tools/size2.py`, output `size2.out`).** With strata, control-bit swaps, columns in the leaf blocks, sums of eight products, folds 6, 4, 3, and the table's last part (one sixteenth or less) holding the glue words, while the hash region is the rest (a product-form indicator, so the bit lane's weights stay terms), a merge of two closes at:
+- **2^22 words** (2^14 blocks), 13,348 compressions in all (6,562 per child), about 140,000 glue words;
+- rate 1/8, grinding 22 bits, 3 levels of 128 strata (2^12, 2^7, 2^3 points each), at least 128.3 bits per round by unique decoding;
+- **merged proof about 276 kB**; 35 million encoded field elements for the prover.
+
+Time estimate, not measured: encoding about 0.7 billion carry-less products and the univariate skip over 2^22 constraint words. That makes about 1.5 s on one core with the hardware multiply, and about 0.5 s on four. Getting there needs the univariate skip by byte tables (as now) spread over threads; if it is still over 1 s, the next step is the note's approach to that round.
+
+Johnson sizing (BCGM 2025) would cut the queries about 2.5 times. It is noted here only, not built, because the rule is unique decoding.
+
 ## State
 
 | part | state |
