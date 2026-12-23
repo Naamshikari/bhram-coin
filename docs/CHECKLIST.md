@@ -102,3 +102,7 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 - Second verifier for the self-naming note: text ready (docs/SELFNAME-SPEC.md on selfname, 65 vectors); author must be the one of `verify-halves` or new, and must not read crates/bhram-selfname/src/{circuit,trace,proof}.rs or tools/spec_check.py.
 - The app must tell receivers of self-naming notes to keep their proofs until the release that ends an emergency lock (claims of doubled notes are not stored).
 - Open to the owner: emergency-lock rule for unclaimed offline money (one receiver is paid; with two nothing goes back to the payer); claim time 3 days; penalty of one note; fee of a refused call.
+
+## 23 Dec, 07:00: two ideas of the owner, he said yes to both
+- [ ] **Neighbour phones carry a payment.** A payer or payee without internet sends a sealed envelope by near radio (BLE, Wi-Fi Direct/Aware) to BHRAM phones around that are online; one of them takes it to the network and brings back the members' count, which it cannot forge. With a count the payment is final on the spot; without one it stays the bonded offline note as before. Own choice of the helper, small fee, bounds on battery, data and floods.
+- [ ] **Random melody.** A fresh random sound pattern and an answer in the same pattern as an additional nearness check, above all where there is no UWB. A hint only: a missing or odd sound warns, never blocks. No fingerprint of a phone's speaker leaves the phone.
