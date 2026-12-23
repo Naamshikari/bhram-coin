@@ -113,6 +113,9 @@ pub enum TxKind {
     EmergencyVote,
     BackupTransfer,
     ChainCatchUp,
+    PublishRules,
+    RulesVote,
+    TrapClaim,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -137,6 +140,9 @@ impl TxKind {
             Self::EmergencyVote => 14,
             Self::BackupTransfer => 15,
             Self::ChainCatchUp => 16,
+            Self::PublishRules => 17,
+            Self::RulesVote => 18,
+            Self::TrapClaim => 19,
             Self::Module(kind) => kind,
         }
     }
@@ -249,6 +255,22 @@ pub enum Payload {
         height: u64,
         value: Hash32,
     },
+    /// New rules, as data: an encoded `bhram_law::RuleChange`. Anybody may
+    /// publish; nothing happens until validators vote for its hash. See
+    /// docs/LAW-KERNEL.md.
+    PublishRules(Vec<u8>),
+    /// `validator`, signing alone, wants the published change `rules`, or
+    /// none with [`Hash32::default`]. It replaces its earlier vote. No
+    /// notes, no fee.
+    RulesVote {
+        validator: OwnerCommit,
+        rules: Hash32,
+        /// Its program has these rules and its owner said yes to them.
+        ready: bool,
+    },
+    /// Proof that a module can be broken. Carries nothing else and needs
+    /// no signer: the proof names who is paid.
+    TrapClaim(Box<TrapClaim>),
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
     /// and the module defines what `body` means.
@@ -261,6 +283,34 @@ pub enum Payload {
         kind: u8,
         body: Vec<u8>,
     },
+}
+
+/// See [`Payload::TrapClaim`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrapClaim {
+    /// Number of the module that is broken.
+    pub module: u8,
+    pub claimant: OwnerCommit,
+    /// Of something that module's rules make impossible, made for this
+    /// claimant.
+    pub proof: Vec<u8>,
+}
+impl Encode for TrapClaim {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.push(self.module);
+        self.claimant.encode(out);
+        put_bytes(out, &self.proof);
+    }
+}
+impl Decode for TrapClaim {
+    const MAX_BYTES: usize = 37 + MAX_MODULE_PROOF_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            module: r.u8()?,
+            claimant: Decode::decode(r)?,
+            proof: r.bytes(MAX_MODULE_PROOF_BYTES, "trap proof")?,
+        })
+    }
 }
 
 /// See [`Payload::BackupTransfer`].
@@ -361,6 +411,9 @@ impl Payload {
             Self::EmergencyVote { .. } => TxKind::EmergencyVote,
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
             Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
+            Self::PublishRules(_) => TxKind::PublishRules,
+            Self::RulesVote { .. } => TxKind::RulesVote,
+            Self::TrapClaim(_) => TxKind::TrapClaim,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -385,6 +438,7 @@ impl Payload {
             Self::Recover(r) => Vec::from([r.new_owner]),
             Self::RegisterChain { validator, .. }
             | Self::EmergencyVote { validator, .. }
+            | Self::RulesVote { validator, .. }
             | Self::ChainCatchUp { validator, .. } => Vec::from([*validator]),
             _ => Vec::new(),
         }
@@ -395,6 +449,7 @@ impl Payload {
             Self::Bond { validator, .. }
             | Self::RegisterChain { validator, .. }
             | Self::EmergencyVote { validator, .. }
+            | Self::RulesVote { validator, .. }
             | Self::ChainCatchUp { validator, .. } => Some(validator),
             Self::RotateKey { new_validator, .. } => Some(new_validator),
             _ => None,
@@ -481,6 +536,17 @@ impl Encode for Payload {
                 height.encode(out);
                 value.encode(out);
             }
+            Self::PublishRules(bytes) => put_bytes(out, bytes),
+            Self::RulesVote {
+                validator,
+                rules,
+                ready,
+            } => {
+                validator.encode(out);
+                rules.encode(out);
+                out.push(u8::from(*ready));
+            }
+            Self::TrapClaim(c) => c.encode(out),
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -547,6 +613,13 @@ impl Decode for Payload {
                 height: r.u64()?,
                 value: Decode::decode(r)?,
             },
+            17 => Self::PublishRules(r.bytes(MAX_RULES_BYTES, "rules")?),
+            18 => Self::RulesVote {
+                validator: Decode::decode(r)?,
+                rules: Decode::decode(r)?,
+                ready: r.bool()?,
+            },
+            19 => Self::TrapClaim(Box::new(Decode::decode(r)?)),
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
                 body: r.bytes(MAX_TX_BYTES, "module body")?,
@@ -887,7 +960,10 @@ impl Tx {
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
                 "a faucet claim carries no notes and no fee",
             )?;
-        } else if matches!(self.kind(), TxKind::Evidence | TxKind::CanaryClaim) {
+        } else if matches!(
+            self.kind(),
+            TxKind::Evidence | TxKind::CanaryClaim | TxKind::TrapClaim
+        ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
@@ -898,7 +974,10 @@ impl Tx {
             )?;
         } else if matches!(
             self.kind(),
-            TxKind::RegisterChain | TxKind::EmergencyVote | TxKind::ChainCatchUp
+            TxKind::RegisterChain
+                | TxKind::EmergencyVote
+                | TxKind::RulesVote
+                | TxKind::ChainCatchUp
         ) {
             rule(
                 self.inputs.is_empty()
@@ -956,6 +1035,25 @@ impl Tx {
             | Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
             | Payload::ChainCatchUp { .. } => Ok(()),
+            Payload::RulesVote { rules, ready, .. } => rule(
+                !*ready || *rules != Hash32::default(),
+                "nobody is ready for no rules",
+            ),
+            Payload::PublishRules(bytes) => {
+                rule(
+                    self.fee.micro() >= RULES_FEE_MICRO,
+                    "publishing rules costs 1 BHRAM",
+                )?;
+                // A longer one would not decode at anyone else's node.
+                rule(
+                    (1..=MAX_RULES_BYTES).contains(&bytes.len()),
+                    "the rules are too long",
+                )
+            }
+            Payload::TrapClaim(c) => rule(
+                !c.claimant.is_zero() && (1..=MAX_MODULE_PROOF_BYTES).contains(&c.proof.len()),
+                "a trap claim names somebody and carries a proof",
+            ),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
             }
@@ -1004,7 +1102,11 @@ impl Tx {
         }
         let optional = matches!(
             self.kind(),
-            TxKind::Evidence | TxKind::Module(_) | TxKind::CanaryClaim | TxKind::BackupTransfer
+            TxKind::Evidence
+                | TxKind::Module(_)
+                | TxKind::CanaryClaim
+                | TxKind::TrapClaim
+                | TxKind::BackupTransfer
         );
         if optional && commits.is_empty() {
             return Ok(());

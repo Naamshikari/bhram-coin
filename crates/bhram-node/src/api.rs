@@ -69,6 +69,9 @@ fn kind(k: TxKind) -> String {
         TxKind::EmergencyVote => "emergency_vote",
         TxKind::BackupTransfer => "backup_transfer",
         TxKind::ChainCatchUp => "chain_catch_up",
+        TxKind::PublishRules => "publish_rules",
+        TxKind::RulesVote => "rules_vote",
+        TxKind::TrapClaim => "trap_claim",
         // Of a module: the pool, offline cash, zones, programs.
         TxKind::Module(n) => return format!("module_{n}"),
         #[allow(unreachable_patterns)]

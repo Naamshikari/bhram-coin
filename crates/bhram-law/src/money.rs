@@ -98,7 +98,7 @@ pub fn check_block(c: &Change<'_>) -> Checked {
     let (burned, minted) = sums(c)?;
     let withdrawn = notes(c)?;
     locked_up(c, burned, minted, withdrawn)?;
-    modules(c, burned)
+    modules(c)
 }
 
 fn or(ok: bool, breach: Breach) -> Checked {
@@ -317,46 +317,36 @@ fn locked_up(c: &Change<'_>, burned: u64, minted: u64, withdrawn: u64) -> Checke
     )
 }
 
-/// No module falls faster than its rate, except by what is burned or
-/// insured.
-fn modules(c: &Change<'_>, burned: u64) -> Checked {
-    let mut fell = 0u128;
-    let mut left = 0u128;
+/// Every bucket is what it was, plus what came in, less what left at its
+/// rate or was burned or insured. No module disappears.
+fn modules(c: &Change<'_>) -> Checked {
+    let today = c.after.time_ms / DAY_MS;
     for a in &c.after.modules {
+        let old = c.before.modules.iter().find(|m| m.id == a.id);
+        let b = old.copied().unwrap_or_default();
         or(
             a.waiting <= a.bucket,
             Breach::Exit("more is waiting than is there"),
         )?;
-        let old = c.before.modules.iter().find(|m| m.id == a.id);
-        let b = old.copied().unwrap_or_default();
-        fell += u128::from(b.bucket.saturating_sub(a.bucket));
-        if c.zone {
-            continue;
-        }
         or(
-            a.meter.left <= allowance(a.meter.had),
+            a.meter.day == today && a.meter.rest() == Some(a.bucket),
+            Breach::Exit("the bucket is not what the day's meter says"),
+        )?;
+        // The meter itself goes on from the one before.
+        let start = b.meter.at(c.after.time_ms, b.bucket);
+        or(
+            a.meter.had >= start.had && a.meter.left >= start.left && a.meter.sunk >= start.sunk,
+            Breach::Exit("the meter ran back"),
+        )?;
+        or(
+            c.zone || a.meter.left <= allowance(a.meter.had),
             Breach::Exit("above the day's rate"),
         )?;
-        let same_day = b.meter.day == a.meter.day;
-        or(
-            a.meter.day == c.after.time_ms / DAY_MS || a.meter == b.meter,
-            Breach::Exit("the meter's day"),
-        )?;
-        let was = if same_day { b.meter.left } else { 0 };
-        let more = a
-            .meter
-            .left
-            .checked_sub(was)
-            .ok_or(Breach::Exit("the meter ran back"))?;
-        left += u128::from(more);
     }
-    let kept = c.before.modules.iter().all(|b| {
-        c.after.modules.iter().any(|a| a.id == b.id)
-    });
-    or(kept, Breach::Exit("a module is gone"))?;
-    let insured = c.after.insurance.saturating_sub(c.before.insurance);
-    or(
-        c.zone || fell <= left + u128::from(burned) + u128::from(insured),
-        Breach::Exit("a bucket fell and nobody was paid"),
-    )
+    let kept = c
+        .before
+        .modules
+        .iter()
+        .all(|b| c.after.modules.iter().any(|a| a.id == b.id));
+    or(kept, Breach::Exit("a module is gone"))
 }

@@ -25,6 +25,9 @@ pub struct Meter {
     /// In the bucket when the day began, and what came in since.
     pub had: u64,
     pub left: u64,
+    /// Burned or given to the insurance pool: nobody gets that, so it is
+    /// not held to the rate.
+    pub sunk: u64,
 }
 impl Meter {
     /// Today's meter of a module that holds `bucket` now.
@@ -37,6 +40,7 @@ impl Meter {
             day,
             had: bucket,
             left: 0,
+            sunk: 0,
         }
     }
     pub fn room(&self) -> u64 {
@@ -51,8 +55,19 @@ impl Meter {
         if amount > self.room() {
             return false;
         }
-        self.left = self.left.saturating_add(amount);
+        self.passed(amount);
         true
+    }
+    /// Left without a limit: in a zone, whose modules only pass coins on.
+    pub fn passed(&mut self, amount: u64) {
+        self.left = self.left.saturating_add(amount);
+    }
+    pub fn sank(&mut self, amount: u64) {
+        self.sunk = self.sunk.saturating_add(amount);
+    }
+    /// What the bucket must hold now.
+    pub fn rest(&self) -> Option<u64> {
+        self.had.checked_sub(self.left)?.checked_sub(self.sunk)
     }
 }
 impl Encode for Meter {
@@ -60,15 +75,17 @@ impl Encode for Meter {
         self.day.encode(o);
         self.had.encode(o);
         self.left.encode(o);
+        self.sunk.encode(o);
     }
 }
 impl Decode for Meter {
-    const MAX_BYTES: usize = 24;
+    const MAX_BYTES: usize = 32;
     fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             day: r.u64()?,
             had: r.u64()?,
             left: r.u64()?,
+            sunk: r.u64()?,
         })
     }
 }
