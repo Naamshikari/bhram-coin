@@ -58,7 +58,7 @@ impl FromStr for Target {
             k.len() == 56 && k.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
         });
         // Arti checks the key and its checksum before it connects.
-        ok.then(|| Target::Onion(host, port)).ok_or_else(bad)
+        ok.then_some(Target::Onion(host, port)).ok_or_else(bad)
     }
 }
 fn nym_shape(s: &str) -> bool {

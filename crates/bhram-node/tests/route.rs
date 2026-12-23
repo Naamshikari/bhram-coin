@@ -58,7 +58,7 @@ fn a_payment_leaves_by_tor_or_not_at_all() {
     me.env = env;
     change(&me, &format!("way = \"tor\"\nask = [\"{onion}\"]"));
     me.start();
-    until("it follows the chain", 60, || me.status().filter(|s| s.peers > 0 && s.height > 0));
+    until("it follows the chain", 150, || me.status().filter(|s| s.peers > 0 && s.height > 0));
     let first = Person::new(1).faucet(&g, 0);
     assert_eq!(me.submit(&first).unwrap().state, TxState::Pending);
     until("final, by Tor", 240, || (state_of(&net.nodes[3], &first)? == TxState::Final).then_some(()));

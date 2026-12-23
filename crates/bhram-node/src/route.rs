@@ -162,7 +162,7 @@ impl Line {
     fn run(&self, program: &Path, folder: &Path) -> std::io::Result<()> {
         let mut c = Command::new(program);
         // It ends when its input closes, also if this node is killed.
-        c.args(["run", "--stop-with-stdin", "--dir"]).arg(folder).stdin(Stdio::piped()).stdout(Stdio::piped());
+        c.args(["run", "--dir"]).arg(folder).arg("--stop-with-stdin").stdin(Stdio::piped()).stdout(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -253,7 +253,7 @@ impl Sender {
                 lock(&me.busy).remove(&hash);
             });
             if made.is_err() {
-                busy.remove(hash);
+                busy.remove(&hash);
                 return;
             }
         }
