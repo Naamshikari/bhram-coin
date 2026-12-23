@@ -1,19 +1,32 @@
 //! The packets of one epoch, by packer.
+//!
+//! A crooked packer can make two streams and send each to half of the
+//! members. Their votes then name different roots for him, and a report
+//! that nobody else can read would stop the record. So a second stream
+//! is kept as well, for the voter who named it: one per voter, so that
+//! crooks fill only their own share.
 
 use crate::records::Report;
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId};
-use crate::vote::{stream_root, Cover, Head, Packet, TrueVote, MAX_PACKET, MAX_PACKETS};
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
-use bhram_core::OwnerCommit;
+use crate::vote::{
+    stream_path, stream_root, Cover, Fork, Head, Packet, TrueVote, MAX_PACKET, MAX_STREAM,
+};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec::Vec,
+};
+use bhram_core::{Hash32, OwnerCommit};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamError {
     Epoch,
-    /// Packets of this stream are missing from number `have` on.
+    /// Get the packets of this stream from number `have` on, from the
+    /// packer or from the voter, and try again with them.
     Missing { packer: OwnerCommit, have: u32 },
-    /// Not the packets of the stream we know: the packer made two
-    /// streams. The first one stays.
+    /// This voter named another stream of this packer before. No honest
+    /// member does that.
     Fork { packer: OwnerCommit },
     /// Empty, too long, or a payment twice in one stream.
     Shape { packer: OwnerCommit },
@@ -29,10 +42,10 @@ struct Stream {
 impl Stream {
     fn push(&mut self, packet: Arc<Packet>) -> bool {
         let number = self.packets.len();
-        let fits = number < MAX_PACKETS
-            && usize::try_from(packet.number).is_ok_and(|n| n == number)
+        let fits = wide(packet.number) == number
             && !packet.ids.is_empty()
-            && packet.ids.len() <= MAX_PACKET;
+            && packet.ids.len() <= MAX_PACKET
+            && self.at.len().saturating_add(packet.ids.len()) <= MAX_STREAM;
         if !fits {
             return false;
         }
@@ -57,12 +70,24 @@ impl Stream {
         }
         self.tree.truncate(count);
     }
+    fn is(&self, head: &Head) -> bool {
+        stream_root(&self.tree, wide(head.count)) == Some(head.root)
+    }
+}
+
+fn wide(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+fn narrow(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 #[derive(Clone, Debug)]
 pub struct Streams {
     epoch: Epoch,
-    streams: BTreeMap<OwnerCommit, Stream>,
+    /// By packer, then by whose votes may make it longer: the packer
+    /// himself, or a voter who named another stream of his.
+    streams: BTreeMap<OwnerCommit, BTreeMap<OwnerCommit, Stream>>,
 }
 
 impl Streams {
@@ -78,112 +103,148 @@ impl Streams {
     pub fn packers(&self) -> impl Iterator<Item = &OwnerCommit> {
         self.streams.keys()
     }
-    /// Packets known of a stream, also for whoever asks for missing ones.
-    pub fn packets(&self, packer: &OwnerCommit) -> &[Arc<Packet>] {
-        self.streams.get(packer).map_or(&[], |s| &s.packets)
+    fn stream(&self, packer: &OwnerCommit, by: &OwnerCommit) -> Option<&Stream> {
+        self.streams.get(packer)?.get(by)
     }
-    fn len(&self, packer: &OwnerCommit) -> usize {
-        self.packets(packer).len()
+    /// The stream a head stands for.
+    fn find(&self, head: &Head) -> Option<&Stream> {
+        let all = self.streams.get(&head.packer)?;
+        // Nearly always the packer's own.
+        all.get(&head.packer)
+            .filter(|s| s.is(head))
+            .or_else(|| all.values().find(|s| s.is(head)))
+    }
+    /// A packer's stream as he signed it, for whoever asks for packets.
+    pub fn packets(&self, packer: &OwnerCommit) -> &[Arc<Packet>] {
+        self.stream(packer, packer).map_or(&[], |s| &s.packets)
+    }
+    /// The packets a head stands for, also those of a second stream.
+    pub fn packets_of(&self, head: &Head) -> Option<&[Arc<Packet>]> {
+        self.find(head)?.packets.get(..wide(head.count))
+    }
+    fn of(&mut self, packer: OwnerCommit, by: OwnerCommit) -> &mut Stream {
+        self.streams
+            .entry(packer)
+            .or_default()
+            .entry(by)
+            .or_default()
     }
     /// The next packet of a stream that needs no proof: our own, or one
     /// from our own log.
     pub(crate) fn push(&mut self, packet: Arc<Packet>) -> bool {
-        packet.epoch == self.epoch
-            && self
-                .streams
-                .entry(packet.packer)
-                .or_default()
-                .push(packet)
+        packet.epoch == self.epoch && self.of(packet.packer, packet.packer).push(packet)
     }
-    /// Takes the next packets of `by`'s own stream. His vote names the
-    /// root of the stream, so it is the signature of the packets. All or
-    /// nothing. Packets known already are passed over. Returns the new
-    /// ones. The caller has looked whether `by` has a seat.
-    pub fn extend(
+
+    /// Makes sure that the stream of `head`, a head of `vote`, is known;
+    /// `packets` may bring what is missing. The vote names the root, so
+    /// it stands in for a signature of the packets. All or nothing.
+    /// Returns the packets that are new. The caller has looked whether
+    /// voter and packer have a seat.
+    pub fn learn(
         &mut self,
-        by: &TrueVote,
+        vote: &TrueVote,
+        head: &Head,
         packets: &[Arc<Packet>],
     ) -> Result<Vec<Arc<Packet>>, StreamError> {
-        let packer = by.vote().member;
-        if by.vote().epoch != self.epoch {
+        let (packer, by) = (head.packer, vote.vote().member);
+        if vote.vote().epoch != self.epoch {
             return Err(StreamError::Epoch);
         }
-        let Some(head) = by.head(&packer) else {
+        if self.find(head).is_some() {
             return Ok(Vec::new());
-        };
-        let count = usize::try_from(head.count).unwrap_or(usize::MAX);
-        let known = self.len(&packer);
-        let mut new = Vec::new();
-        if known < count {
-            let stream = self.streams.entry(packer).or_default();
-            for p in packets {
-                let at = usize::try_from(p.number).unwrap_or(usize::MAX);
-                if at < stream.packets.len() || at >= count {
-                    continue;
-                }
-                if at > stream.packets.len() {
-                    break;
-                }
-                if p.packer != packer || p.epoch != self.epoch || !stream.push(p.clone()) {
-                    stream.truncate(known);
-                    return Err(StreamError::Shape { packer });
-                }
-                new.push(p.clone());
-            }
-            let have = stream.packets.len();
-            if have < count {
-                stream.truncate(known);
-                return Err(StreamError::Missing {
-                    packer,
-                    have: u32::try_from(known).unwrap_or(u32::MAX),
-                });
-            }
         }
-        if self.root(&packer, count) != Some(head.root) {
-            if let Some(stream) = self.streams.get_mut(&packer) {
-                stream.truncate(known);
-            }
+        let count = wide(head.count);
+        let own = self.stream(&packer, &by).map(|s| s.packets.len());
+        if own.is_some_and(|n| n >= count) {
             return Err(StreamError::Fork { packer });
         }
-        Ok(new)
-    }
-    fn root(&self, packer: &OwnerCommit, count: usize) -> Option<bhram_core::Hash32> {
-        stream_root(&self.streams.get(packer)?.tree, count)
+        let mut given: Vec<&Arc<Packet>> = packets
+            .iter()
+            .filter(|p| p.packer == packer && wide(p.number) < count)
+            .collect();
+        given.sort_by_key(|p| p.number);
+        let Some(first) = given.first().map(|p| wide(p.number)) else {
+            let have = own.unwrap_or_else(|| self.packets(&packer).len().min(count));
+            return Err(StreamError::Missing {
+                packer,
+                have: narrow(have),
+            });
+        };
+        // A voter's own stream starts as a copy of what the packer sent
+        // us, up to where the given packets begin.
+        let base: Vec<Arc<Packet>> = if own.is_some() || by == packer {
+            Vec::new()
+        } else {
+            self.packets(&packer).iter().take(first).cloned().collect()
+        };
+        let epoch = self.epoch;
+        let stream = self.of(packer, by);
+        let known = stream.packets.len();
+        let mut new = Vec::new();
+        let mut bad = false;
+        for p in base {
+            bad |= !stream.push(p);
+        }
+        for p in given {
+            let at = wide(p.number);
+            if bad || at < stream.packets.len() {
+                continue;
+            }
+            if at > stream.packets.len() {
+                break;
+            }
+            bad = p.epoch != epoch || !stream.push(p.clone());
+            new.push(p.clone());
+        }
+        let have = stream.packets.len();
+        if !bad && have == count && stream.is(head) {
+            return Ok(new);
+        }
+        stream.truncate(known);
+        if known == 0 {
+            if let Some(all) = self.streams.get_mut(&packer) {
+                all.remove(&by);
+                if all.is_empty() {
+                    self.streams.remove(&packer);
+                }
+            }
+        }
+        Err(if bad {
+            StreamError::Shape { packer }
+        } else if have < count {
+            let have = narrow(have);
+            StreamError::Missing { packer, have }
+        } else if known > 0 || first == 0 {
+            StreamError::Fork { packer }
+        } else {
+            // Our copy of the beginning is not his.
+            StreamError::Missing { packer, have: 0 }
+        })
     }
     pub(crate) fn head(&self, packer: &OwnerCommit, count: usize) -> Option<Head> {
         Some(Head {
             packer: *packer,
             count: u32::try_from(count).ok()?,
-            root: self.root(packer, count)?,
+            root: stream_root(&self.stream(packer, packer)?.tree, count)?,
         })
     }
-    /// Packets this head stands for, if it is of the stream we know.
-    pub(crate) fn matches(&self, head: &Head) -> Result<usize, StreamError> {
-        let packer = head.packer;
-        let count = usize::try_from(head.count).unwrap_or(usize::MAX);
-        let have = self.len(&packer);
-        if have < count {
-            return Err(StreamError::Missing {
-                packer,
-                have: u32::try_from(have).unwrap_or(u32::MAX),
-            });
-        }
-        if self.root(&packer, count) == Some(head.root) {
-            Ok(count)
-        } else {
-            Err(StreamError::Fork { packer })
-        }
+    /// Is `old` the beginning of `new`?
+    pub(crate) fn goes_on(&self, old: &Head, new: &Head) -> bool {
+        old.count <= new.count && self.find(new).is_some_and(|s| s.is(old))
     }
-    /// The payments a report echoes. Every node that takes the block
+    /// The payments a report echoes. Every node that votes for the block
     /// does this for itself.
     pub fn resolve(&self, vote: Arc<TrueVote>) -> Result<Report, StreamError> {
         if vote.vote().epoch != self.epoch {
             return Err(StreamError::Epoch);
         }
-        let mut echoed = alloc::collections::BTreeSet::new();
+        let mut echoed = BTreeSet::new();
         for head in vote.heads() {
-            let count = self.matches(head)?;
-            for p in self.packets(&head.packer).iter().take(count) {
+            let packets = self.packets_of(head).ok_or(StreamError::Missing {
+                packer: head.packer,
+                have: 0,
+            })?;
+            for p in packets {
                 echoed.extend(p.ids.iter().filter(|id| !vote.excepts(id)));
             }
         }
@@ -194,9 +255,13 @@ impl Streams {
             return None;
         }
         vote.heads().iter().find_map(|h| {
-            let s = self.streams.get(&h.packer)?;
+            let any = self.streams.get(&h.packer)?;
+            if !any.values().any(|s| s.at.contains_key(id)) {
+                return None;
+            }
+            let s = self.find(h)?;
             let (number, index) = *s.at.get(id)?;
-            if number >= usize::try_from(h.count).ok()? || self.matches(h).is_err() {
+            if number >= wide(h.count) {
                 return None;
             }
             Some((s, s.packets.get(number)?, index))
@@ -210,5 +275,38 @@ impl Streams {
     pub fn cover(&self, vote: &TrueVote, id: &PaymentId) -> Option<Cover> {
         let (stream, packet, index) = self.place(vote, id)?;
         Cover::build(vote, &stream.tree, packet, index)
+    }
+    /// G3: a payment that `vote` echoes and `report` does not, at the
+    /// place where the vote has it.
+    pub(crate) fn left_out(
+        &self,
+        vote: &TrueVote,
+        report: &TrueVote,
+    ) -> Option<(PaymentId, Cover, Option<Fork>)> {
+        for head in vote.heads() {
+            let (Some(stream), Some(packets)) = (self.find(head), self.packets_of(head)) else {
+                continue;
+            };
+            let theirs = report.head(&head.packer);
+            for (n, p) in packets.iter().enumerate() {
+                let short = theirs.is_none_or(|h| wide(h.count) <= n);
+                let fork = theirs.filter(|_| !short).and_then(|h| {
+                    let s = self.find(h)?;
+                    let q = s.packets.get(n).filter(|q| *q != p)?;
+                    Some(Fork {
+                        leaf: Hash32(q.leaf()),
+                        path: stream_path(&s.tree, wide(h.count), n)?,
+                    })
+                });
+                let missing = |id: &PaymentId| {
+                    !vote.excepts(id) && (short || fork.is_some() || report.excepts(id))
+                };
+                if let Some(index) = p.ids.iter().position(missing) {
+                    let cover = Cover::build(vote, &stream.tree, p, index)?;
+                    return Some((*p.ids.get(index)?, cover, fork));
+                }
+            }
+        }
+        None
     }
 }

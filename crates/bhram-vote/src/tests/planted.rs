@@ -193,10 +193,10 @@ fn votes_of_any_age() {
 }
 
 #[test]
-fn the_week_starts_one_record_later() {
+fn the_week_starts_two_records_later() {
     let (mut c, ..) = quarrel();
-    // Record 2 starts it: 7 days after record 2, not after record 1.
-    let start = c.now + 10 * MIN;
+    // h = 1, so the week is counted from record 3.
+    let start = c.now + 20 * MIN;
     let week = c.r.times().week_ms;
     loop {
         let r = c.idle();
@@ -214,7 +214,7 @@ fn the_week_starts_one_record_later() {
 #[test]
 fn notes_of_a_quarrel_are_freed_together() {
     // P(1, 2) and Q(1): note 2 hangs on P.
-    let (p, q) = (slip(10, &[1, 2], 0, 9_000, &[]), slip(11, &[1], 0, 9_000, &[]));
+    let (p, q) = (slip(10, &[1, 2], 0, 1_000, &[]), slip(11, &[1], 0, 1_000, &[]));
     let mut c = Chain::new(4, &[p.clone(), q]);
     c.close(&[(0, &[10]), (1, &[11]), (3, &[])], &[]);
     assert_eq!(c.state(2), held(&[10]));
@@ -328,4 +328,31 @@ fn two_owners_in_one_payment() {
         Err(SlipError::Owners)
     );
     assert!(Slip::checked(pid(1), p, &[a, a], false).is_ok());
+}
+
+/// Found with the Lean proof: an honest member who has record `e`
+/// already while he is still in epoch `e` must ask record `e-1`, or his
+/// two votes are evidence against him (G2).
+#[test]
+fn a_member_ahead_with_the_records_stays_innocent() {
+    let x = slip(10, &[1, 2], 0, 100, &[]);
+    let (y, z) = (slip(11, &[1], 0, 100, &[]), slip(12, &[2], 0, 100, &[]));
+    let mut c = Chain::new(4, &[x.clone(), y.clone(), z.clone()]);
+    let mut m = Member::new(key(0));
+    m.turn(&c.r, T0, 0);
+    m.slip(&c.r, x, true, false).unwrap();
+    m.turn(&c.r, T0 + 10 * MIN, 0);
+    c.close(&[(0, &[10]), (1, &[]), (3, &[])], &[]);
+    // z was echoed by 1, 2 and the crook in epoch 1.
+    c.close(ALL, &[count(&z, 1, &[1, 2, 3], T0)]);
+    assert!(c.r.permits(2, &y) && !c.r.permits(1, &y));
+    assert_eq!(m.epoch(), Some(2));
+    assert_eq!(
+        m.slip(&c.r, y.clone(), true, false),
+        Err(Refused::RivalBefore(pid(10)))
+    );
+    // In epoch 3 nothing is in the way any more.
+    m.turn(&c.r, c.now, 0);
+    assert_eq!(m.epoch(), Some(3));
+    m.slip(&c.r, y, true, false).unwrap();
 }

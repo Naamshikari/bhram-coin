@@ -19,14 +19,15 @@ pub fn no_signature() -> bhram_core::Result<HybridSig> {
 }
 /// The lists are checked, the signature is not.
 pub fn unsigned(ballot: &Ballot) -> bhram_core::Result<TrueVote> {
-    TrueVote::without_signature(VoteMsg {
+    let msg = VoteMsg {
         signed: SignedVote {
             vote: ballot.vote.clone(),
             sig: no_signature()?,
         },
         heads: ballot.heads.clone(),
         exceptions: ballot.exceptions.clone(),
-    })
+    };
+    msg.verify_with(|_| Ok(()))
 }
 /// The paths are checked, the signatures are not.
 pub fn open_unsigned(count: &Count, slip: &Arc<Slip>) -> bhram_core::Result<Opened> {

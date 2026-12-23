@@ -12,7 +12,7 @@ use bhram_core::{
     RecordNote, Tx,
 };
 use bhram_ledger::{evidence_bytes, only_pays, Beside, Error as LedgerError, Ledger};
-use bhram_vote::count::{payee_accepts, Count, Opened};
+use bhram_vote::count::{payee_accepts, Count, Evidence, Opened};
 use bhram_vote::counter::{AddError, Counter};
 use bhram_vote::list::MemberList;
 use bhram_vote::member::{Disk, LogEntry, Member};
@@ -228,6 +228,7 @@ pub struct Votes {
     /// When a quorum of reports was here first, and for which epoch.
     reports_since: Option<(Epoch, u64)>,
     voted_ms: u64,
+    reported_ms: u64,
     dirty: bool,
     out: Out,
 }
@@ -264,6 +265,7 @@ impl Votes {
             parked: BTreeMap::new(),
             reports_since: None,
             voted_ms: 0,
+            reported_ms: 0,
             dirty: true,
             out: Out::default(),
         };
@@ -522,7 +524,7 @@ impl Votes {
                 if let (Some(v), Some(s)) = (vote, self.counter.streams(epoch)) {
                     let at = usize::try_from(at).unwrap_or(usize::MAX);
                     let packets = s.packets(&packer).get(at..).unwrap_or_default().to_vec();
-                    let vote = Box::new(v.message().clone());
+                    let vote = Box::new(v.msg().clone());
                     self.out.send.push((Some(from), Gossip::Vote { vote, packets }));
                 }
                 Ok(false)
@@ -606,7 +608,7 @@ impl Votes {
                 return Some((packer, have));
             }
             Err(AddError::Backwards { before }) => {
-                self.accuse(&before, &vote);
+                self.accuse(l, &before, &vote);
                 return None;
             }
             Err(_) => return None,
@@ -621,15 +623,18 @@ impl Votes {
         }
         None
     }
-    fn accuse(&mut self, a: &TrueVote, b: &TrueVote) {
+    fn accuse(&mut self, l: &Ledger, a: &TrueVote, b: &TrueVote) {
         let slips = self.known.values().map(|k| &k.slip);
-        let Some(e) = self.counter.evidence(a, b, slips) else {
+        let Some(e) = self.counter.evidence(l.records(), a, b, slips) else {
             return;
         };
-        let (x, y) = (self.known.get(&e.first.0), self.known.get(&e.second.0));
-        if let (Some(x), Some(y)) = (x, y) {
-            self.out.evidence.push(evidence_bytes(&e, &x.tx, &y.tx));
-        }
+        let ids = match &e {
+            Evidence::Rivals { first, second } => vec![first.0, second.0],
+            Evidence::LeftOut { payment, .. } => vec![*payment],
+        };
+        let txs = ids.iter().filter_map(|id| Some(self.known.get(id)?.tx.as_ref().clone()));
+        let bytes = evidence_bytes(&e, &txs.collect::<Vec<_>>());
+        self.out.evidence.push(bytes);
     }
     fn on_count(
         &mut self,
@@ -663,6 +668,15 @@ impl Votes {
         if m.turn(r, now, front) {
             self.dirty = true;
             self.feed(l);
+        }
+        // A lost report would hold up the record.
+        let again = now.saturating_sub(self.reported_ms) >= AGAIN_MS;
+        if let (true, Some(b), Some(key)) = (again, m.report(r), &self.key) {
+            if let Ok(vote) = b.sign(&self.genesis, key) {
+                let (vote, packets) = (Box::new(vote), b.packets.clone());
+                self.out.send.push((None, Gossip::Vote { vote, packets }));
+            }
+            self.reported_ms = now;
         }
         let seats = r.list(l.vote_epoch()).map_or(1, |m| m.members().len()) as u64;
         let pause = (seats.saturating_mul(VOTE_BYTES).saturating_mul(1_000) / VOTE_LINE)

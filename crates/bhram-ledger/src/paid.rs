@@ -592,11 +592,11 @@ impl Ledger {
         }
         self.evidence_block = self.evidence_block.saturating_add(1);
         let r = &mut Reader::new(bytes);
-        let (e, x, y) = (Evidence::decode(r)?, Tx::decode(r)?, Tx::decode(r)?);
+        let (e, txs) = (Evidence::decode(r)?, r.list::<Tx>(2, "payments")?);
         if r.remaining() != 0 {
             return Err(Error::Evidence("bytes left over"));
         }
-        let key = e.first.1.signed.vote.member;
+        let key = e.member();
         let name = *self.key_owner.get(&key).ok_or(Error::UnknownValidator)?;
         let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
         if v.banned {
@@ -627,7 +627,12 @@ impl Ledger {
             };
             self.slip(tx, &v, Vec::new())
         };
-        e.verify(plain(&x)?.as_ref(), plain(&y)?.as_ref(), &self.genesis_hash, &keys)?;
+        let mut slips = BTreeMap::new();
+        for tx in &txs {
+            let s = plain(tx)?;
+            slips.insert(s.id(), s);
+        }
+        e.verify(&self.records, |id| slips.get(id).cloned(), &keys)?;
         self.slash(&name)
     }
 
@@ -665,11 +670,10 @@ impl Ledger {
     }
 }
 
-/// Bytes of [`Payload::EchoEvidence`].
-pub fn evidence_bytes(e: &Evidence, first: &Tx, second: &Tx) -> Vec<u8> {
+/// Bytes of [`Payload::EchoEvidence`], with the payments it names.
+pub fn evidence_bytes(e: &Evidence, payments: &[Tx]) -> Vec<u8> {
     let mut o = e.to_bytes();
-    first.encode(&mut o);
-    second.encode(&mut o);
+    put_list(&mut o, payments);
     o
 }
 

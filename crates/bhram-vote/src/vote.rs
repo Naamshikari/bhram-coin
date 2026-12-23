@@ -13,9 +13,8 @@ use bhram_core::{
 
 /// Payments in one packet.
 pub const MAX_PACKET: usize = 256;
-/// Packets in one stream. At one per 20 ms this is close to six hours,
-/// far more than the longest epoch that a late record makes.
-pub const MAX_PACKETS: usize = 1 << 20;
+/// Payments in one stream, that is, by one packer in one epoch.
+pub const MAX_STREAM: usize = 1 << 20;
 /// Exceptions in one vote. Each stream has an equal share of them, see
 /// [`crate::member`].
 pub const MAX_EXCEPTIONS: usize = 65_536;
@@ -43,7 +42,7 @@ fn size(n: usize) -> bhram_core::Result<u32> {
 /// streams: whoever wants an unfinished payment in the next one packs it
 /// again. A packet has
 /// no signature of its own: the packer's next vote names the root of his
-/// stream, see [`crate::streams::Streams::extend`].
+/// stream, see [`crate::streams::Streams::learn`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Packet {
     pub epoch: Epoch,
@@ -271,7 +270,14 @@ pub struct VoteMsg {
 }
 impl VoteMsg {
     pub fn verify(self, genesis: &GenesisHash, keys: &PublicKeys) -> bhram_core::Result<TrueVote> {
-        self.signed.check(genesis, keys)?;
+        self.verify_with(|v| v.check(genesis, keys))
+    }
+    pub(crate) fn verify_with(
+        self,
+        check: impl Fn(&SignedVote) -> bhram_core::Result<()>,
+    ) -> bhram_core::Result<TrueVote> {
+        self.signed.vote.check_shape()?;
+        check(&self.signed)?;
         self.check_lists()?;
         Ok(TrueVote(self))
     }
@@ -284,7 +290,7 @@ impl VoteMsg {
             && self
                 .heads
                 .iter()
-                .all(|h| usize::try_from(h.count).is_ok_and(|n| n > 0 && n <= MAX_PACKETS));
+                .all(|h| usize::try_from(h.count).is_ok_and(|n| n > 0 && n <= MAX_STREAM));
         let exceptions = self
             .exceptions
             .windows(2)
@@ -321,17 +327,10 @@ impl Decode for VoteMsg {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TrueVote(VoteMsg);
 impl TrueVote {
-    #[cfg(any(test, feature = "sim"))]
-    pub(crate) fn without_signature(msg: VoteMsg) -> bhram_core::Result<Self> {
-        msg.signed.vote.check_shape()?;
-        msg.check_lists()?;
-        Ok(Self(msg))
-    }
     pub fn vote(&self) -> &Vote {
         &self.0.signed.vote
     }
-    /// As it travels, for passing it on.
-    pub fn message(&self) -> &VoteMsg {
+    pub fn msg(&self) -> &VoteMsg {
         &self.0
     }
     pub fn signed(&self) -> &SignedVote {
@@ -491,6 +490,18 @@ impl Cover {
             gap: Gap::build(vote.exceptions(), id)?,
         })
     }
+    /// Leaf of the packet with the payment.
+    fn leaf(&self, id: &PaymentId) -> bhram_core::Result<[u8; 32]> {
+        let ids = merkle_root_from_path(
+            IDS,
+            self.count.into(),
+            self.index.into(),
+            &id.0 .0,
+            &self.in_packet,
+        )?;
+        let (epoch, packer) = (self.signed.vote.epoch, &self.head.packer);
+        Ok(Packet::leaf_of(epoch, packer, self.number, &ids))
+    }
     /// The paths only; the signature is checked by [`SignedVote::check`].
     pub fn check_paths(&self, id: &PaymentId) -> bhram_core::Result<()> {
         let v = &self.signed.vote;
@@ -501,14 +512,7 @@ impl Cover {
             &self.head.leaf(),
             &self.head_path,
         )?;
-        let ids = merkle_root_from_path(
-            IDS,
-            self.count.into(),
-            self.index.into(),
-            &id.0 .0,
-            &self.in_packet,
-        )?;
-        let leaf = Packet::leaf_of(v.epoch, &self.head.packer, self.number, &ids);
+        let leaf = self.leaf(id)?;
         let root = merkle_root_from_path(
             STREAM,
             self.head.count.into(),
@@ -558,4 +562,55 @@ impl Decode for Cover {
 /// Root of a stream's first `count` packets.
 pub(crate) fn stream_root(packets: &Tree, count: usize) -> Option<Hash32> {
     packets.root(STREAM, count)
+}
+pub(crate) fn stream_path(packets: &Tree, count: usize, number: usize) -> Option<Vec<Hash32>> {
+    packets.path(count, number)
+}
+
+/// G3, last case: at the place of the packet the report has another one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Fork {
+    pub(crate) leaf: Hash32,
+    pub(crate) path: Vec<Hash32>,
+}
+impl Encode for Fork {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.leaf.encode(out);
+        put_list(out, &self.path);
+    }
+}
+impl Decode for Fork {
+    const MAX_BYTES: usize = 36 + 32 * MAX_PATH;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            leaf: Decode::decode(r)?,
+            path: r.list(MAX_PATH, "merkle path")?,
+        })
+    }
+}
+/// G3: the report does not echo payment `id`, which `cover` shows in
+/// another vote. An honest member's streams only grow, so it is enough
+/// to look at the place where that vote has it.
+pub(crate) fn leaves_out(
+    report: &TrueVote,
+    id: &PaymentId,
+    cover: &Cover,
+    fork: &Option<Fork>,
+) -> bool {
+    if report.excepts(id) {
+        return true;
+    }
+    let Some(head) = report.head(&cover.head.packer) else {
+        return true;
+    };
+    if head.count <= cover.number {
+        return true;
+    }
+    let (Some(fork), Ok(leaf)) = (fork, cover.leaf(id)) else {
+        return false;
+    };
+    let (count, at) = (head.count.into(), cover.number.into());
+    fork.leaf.0 != leaf
+        && merkle_root_from_path(STREAM, count, at, &fork.leaf.0, &fork.path)
+            .is_ok_and(|r| r == head.root)
 }

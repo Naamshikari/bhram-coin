@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::count::payee_accepts;
-use crate::counter::Counter;
+use crate::counter::{AddError, Counter};
+use crate::streams::StreamError;
 use crate::list::Change;
 use crate::member::{Ballot, Disk, LogEntry, Member};
 use crate::vote::Head;
@@ -140,22 +141,40 @@ impl World {
             let bytes = bhram_core::Encode::to_bytes(e);
             let back: LogEntry = bhram_core::Decode::from_bytes(&bytes).unwrap();
             assert_eq!(&back, e);
-            if let LogEntry::Echo { epoch, slip } = e {
+            node.log.push(back);
+        }
+        // Now and then the power goes between the disk and the wire.
+        if self.dice.one_in(40) && !node.m.is_retired() {
+            drop(step.written());
+            let records = &self.history[node.view];
+            node.m = Member::restore(key(i), node.log.clone(), Disk::Newest, records);
+            return self.flush(i);
+        }
+        for b in step.written() {
+            // What a vote says is what others can count.
+            let v = Arc::new(sim::unsigned(&b).unwrap());
+            let streams = self.nodes[&i].m.streams(b.vote.epoch).unwrap();
+            for id in streams.resolve(v).unwrap().echoed() {
                 self.echoes
-                    .entry((*epoch, slip.id()))
+                    .entry((b.vote.epoch, *id))
                     .or_default()
                     .insert(key(i));
             }
-            node.log.push(back);
-        }
-        for b in step.written() {
             self.send(&b);
         }
     }
     fn send(&mut self, b: &Ballot) {
         let vote = Arc::new(sim::unsigned(b).unwrap());
         let (epoch, member) = (vote.vote().epoch, vote.vote().member);
-        let _ = self.counter.add(&self.head, vote.clone(), &b.packets);
+        let mut packets = b.packets.clone();
+        while let Err(AddError::Stream(StreamError::Missing { packer, have })) =
+            self.counter.add(&self.head, vote.clone(), &packets)
+        {
+            let i = packer.0[0] as usize - 1;
+            let all = self.nodes[&i].m.streams(epoch).unwrap().packets(&packer);
+            assert!(packets.len() < all.len());
+            packets = all[have as usize..].to_vec();
+        }
         if vote.vote().report {
             self.reports.entry(epoch).or_default().insert(member, vote);
         }
@@ -286,8 +305,14 @@ impl World {
         let list = self.head.list(e).unwrap().clone();
         let mut votes: Vec<Arc<TrueVote>> = Vec::new();
         for (m, v) in self.reports.get(&e).into_iter().flatten() {
-            if list.has(m) {
-                votes.push(v.clone());
+            if !list.has(m) {
+                continue;
+            }
+            // A member with an old disk makes a second stream. Every
+            // other report can be read.
+            match self.counter.streams(e).unwrap().resolve(v.clone()) {
+                Ok(_) => votes.push(v.clone()),
+                Err(why) => assert!(self.s.deny_loss, "{why:?}"),
             }
         }
         let weigh = |v: &[Arc<TrueVote>]| list.weigh(v.iter().map(|v| &v.vote().member));
@@ -423,7 +448,7 @@ impl World {
             let m = Member::restore(key(i), node.log.clone(), Disk::Newest, records);
             assert_eq!(m.epoch(), node.m.epoch());
             node.m = m;
-            return;
+            return self.flush(i);
         }
         let keep = self.dice.roll(node.log.len() + 1);
         node.log.truncate(keep);
@@ -519,6 +544,13 @@ impl World {
             let node = self.nodes.get_mut(&i).unwrap();
             let _ = node.m.slip(&self.history[newest], x.clone(), true, true);
             self.flush(i);
+            // More than once: the power may go.
+            for _ in 0..5 {
+                let now = self.now;
+                let node = self.nodes.get_mut(&i).unwrap();
+                node.m.vote(&self.history[newest], now);
+                self.flush(i);
+            }
         }
         let honest = self.echoes.get(&(top, x.id())).cloned().unwrap_or_default();
         if let Err(why) = self.history[newest].judge(&x, top, &honest) {

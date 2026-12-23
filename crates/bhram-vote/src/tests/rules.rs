@@ -1,9 +1,10 @@
 //! The rules one by one, where `planted` does not have them already.
 
 use super::*;
+use crate::count::Evidence;
 use crate::counter::{AddError, Counter};
 use crate::list::{Change, ListError};
-use crate::member::{Ballot, Echo, Member, Refused};
+use crate::member::{Ballot, Disk, Echo, LogEntry, Member, Refused};
 use crate::records::{BookError, Refusal, Rule};
 use crate::streams::StreamError;
 use crate::vote::{Head, Packet, MAX_EXCEPTIONS};
@@ -188,8 +189,8 @@ fn a_payment_that_ran_out_comes_back() {
             assert_eq!(r.time, last + c.r.times().week_ms);
             break;
         }
-        // The week starts with record 4: after the last epoch, 3.
-        if r.number == 4 {
+        // h is the record of the last epoch, 3.
+        if r.number == 5 {
             last = r.time;
         }
     }
@@ -365,8 +366,18 @@ fn stream(who: usize, epoch: Epoch, packets: &[&[usize]]) -> Vec<Arc<Packet>> {
         })
         .collect()
 }
-/// A vote for the whole of the given streams.
+/// A vote in epoch 1 for the whole of the given streams.
 fn vote_for(who: usize, time: u64, streams: &[Vec<Arc<Packet>>], except: &[usize]) -> Arc<TrueVote> {
+    vote(&ballot_for(who, 1, time, false, streams, except))
+}
+fn ballot_for(
+    who: usize,
+    epoch: Epoch,
+    time: u64,
+    report: bool,
+    streams: &[Vec<Arc<Packet>>],
+    except: &[usize],
+) -> Ballot {
     let mut heads: Vec<Head> = streams
         .iter()
         .map(|s| {
@@ -380,13 +391,72 @@ fn vote_for(who: usize, time: u64, streams: &[Vec<Arc<Packet>>], except: &[usize
         .collect();
     heads.sort_by_key(|h| h.packer);
     let exceptions: Vec<PaymentId> = except.iter().map(|i| pid(*i)).collect();
-    vote(&Ballot {
-        vote: Vote::new(1, key(who), time, false, &heads, &exceptions),
+    Ballot {
+        vote: Vote::new(epoch, key(who), time, report, &heads, &exceptions),
         heads,
         exceptions,
         packets: Vec::new(),
         parents: Vec::new(),
-    })
+    }
+}
+
+#[test]
+fn s6_g2_rivals_in_two_epochs() {
+    let (x, y) = (slip(10, &[1], 0, 100, &[]), slip(11, &[1], 0, 100, &[]));
+    let mut c = Chain::new(4, &[x.clone(), y.clone()]);
+    let mut counter = Counter::new();
+    let one = stream(3, 1, &[&[10]]);
+    let two = stream(3, 2, &[&[11]]);
+    let a = vote(&ballot_for(3, 1, T0, false, &[one.clone()], &[]));
+    let b = vote(&ballot_for(3, 2, T0, false, &[two.clone()], &[]));
+    counter.add(&c.r, a.clone(), &one).unwrap();
+    counter.add(&c.r, b.clone(), &two).unwrap();
+    // Before record 1 nobody can say that he did wrong.
+    assert!(counter.evidence(&c.r, &a, &b, [&x, &y]).is_none());
+    let mut free = c.r.clone();
+    let none = c.plan(ALL, &[], &Orders::default()).unwrap();
+    free.apply(none).unwrap();
+    // Record 1 permits y: all is well. It holds x: it costs his bond.
+    assert!(counter.evidence(&free, &a, &b, [&x, &y]).is_none());
+    c.close(&[(0, &[10]), (1, &[]), (2, &[])], &[]);
+    let e = counter.evidence(&c.r, &a, &b, [&x, &y]).unwrap();
+    let find = |id: &PaymentId| [&x, &y].into_iter().find(|s| s.id() == *id).cloned();
+    assert_eq!(e.verify_with(&c.r, find, |_| Ok(())), Ok((key(3), 2)));
+    assert!(e.verify_with(&free, find, |_| Ok(())).is_err());
+}
+
+#[test]
+fn a_report_is_not_lost_in_a_crash() {
+    let mut c = Chain::new(4, &[]);
+    let mut m = Member::new(key(0));
+    m.turn(&c.r, T0, 0);
+    m.slip(&c.r, slip(10, &[1], 0, 100, &[]), true, true).unwrap();
+    m.turn(&c.r, T0 + 10 * MIN, 0);
+    // Written, and the power goes before it is sent.
+    let step = m.take();
+    let log: Vec<LogEntry> = step
+        .write()
+        .iter()
+        .map(|e| LogEntry::from_bytes(&e.to_bytes()).unwrap())
+        .collect();
+    let sent = step.written();
+    let mut back = Member::restore(key(0), log.clone(), Disk::Newest, &c.r);
+    assert_eq!(back.take().written(), sent);
+    assert_eq!(back.streams(1).unwrap().packets(&key(0)).len(), 1);
+    c.idle();
+    let mut back = Member::restore(key(0), log, Disk::Newest, &c.r);
+    assert!(back.take().is_empty());
+}
+
+#[test]
+fn echoed_and_stopped_before_it_was_packed() {
+    let c = Chain::new(4, &[]);
+    let mut m = Member::new(key(0));
+    m.turn(&c.r, T0, 0);
+    m.slip(&c.r, slip(10, &[1], 0, 100, &[]), true, true).unwrap();
+    let log = m.take().write().to_vec();
+    let mut back = Member::restore(key(0), log, Disk::Newest, &c.r);
+    assert_eq!(ballot(&mut back, &c, T0).packets.len(), 1);
 }
 
 #[test]
@@ -397,10 +467,24 @@ fn a_forked_stream_hurts_only_its_packer() {
     let good = stream(0, 1, &[&[20]]);
     counter.add(&c.r, vote_for(3, T0, &[a.clone()], &[]), &a).unwrap();
     counter.add(&c.r, vote_for(0, T0, &[good.clone()], &[]), &good).unwrap();
-    // Member 1 saw the other fork: his vote counts for the good stream.
-    counter.add(&c.r, vote_for(1, T0, &[b, good], &[]), &[]).unwrap();
+    // Member 1 saw the other stream: his vote and his report can be read
+    // all the same, once he has given its packets.
+    let v = vote_for(1, T0, &[b.clone(), good.clone()], &[]);
+    let first = StreamError::Missing { packer: key(3), have: 1 };
+    assert_eq!(counter.add(&c.r, v.clone(), &[]), Err(AddError::Stream(first)));
+    counter.add(&c.r, v.clone(), &b).unwrap();
+    for id in [10, 11] {
+        assert_eq!(counter.weights(1, &pid(id)).0, 1);
+    }
     assert_eq!(counter.weights(1, &pid(20)).0, 2);
-    assert_eq!(counter.weights(1, &pid(11)).0, 0);
+    let r = counter.streams(1).unwrap().resolve(v).unwrap();
+    assert_eq!(r.echoed(), &BTreeSet::from([pid(11), pid(20)]));
+    // Only one second stream per voter and packer.
+    let third = stream(3, 1, &[&[12], &[13]]);
+    assert!(matches!(
+        counter.add(&c.r, vote_for(1, T0 + 1, &[third.clone(), good], &[]), &third),
+        Err(AddError::Stream(StreamError::Missing { .. } | StreamError::Fork { .. }))
+    ));
     // And bad packets are refused whole.
     let twice = stream(2, 1, &[&[30], &[30]]);
     assert_eq!(
@@ -424,12 +508,30 @@ fn s6_votes_that_go_back_and_evidence() {
         counter.add(&c.r, two.clone(), &[]),
         Err(AddError::Backwards { before: one.clone() })
     );
-    let e = counter.evidence(&one, &two, [&x, &y]).unwrap();
-    assert_eq!((e.first.0, e.second.0), (pid(10), pid(11)));
+    let find = |id: &PaymentId| [&x, &y].into_iter().find(|s| s.id() == *id).cloned();
+    let judge = |e: &Evidence, r: &Records| {
+        assert_eq!(&Evidence::from_bytes(&e.to_bytes()).unwrap(), e);
+        e.verify_with(r, find, |_| Ok(()))
+    };
+    // G1.
+    let e = counter.evidence(&c.r, &one, &two, [&x, &y]).unwrap();
+    assert_eq!(judge(&e, &c.r), Ok((key(3), 1)));
     // One vote can do it alone. An honest pair of votes never does.
-    let both = vote_for(3, T0, &[s], &[]);
-    assert!(counter.evidence(&both, &both, [&x, &y]).is_some());
-    assert!(counter.evidence(&one, &one, [&x, &y]).is_none());
+    let both = vote_for(3, T0, &[s.clone()], &[]);
+    assert!(counter.evidence(&c.r, &both, &both, [&x, &y]).is_some());
+    assert!(counter.evidence(&c.r, &one, &one, [&x, &y]).is_none());
+    // G3: exception, short head, no head.
+    let left = [
+        ballot_for(3, 1, T0 + 2, true, &[s.clone()], &[10, 11]),
+        ballot_for(3, 1, T0 + 2, true, &[], &[]),
+    ];
+    for r in left {
+        let e = counter.evidence(&c.r, &one, &vote(&r), []).unwrap();
+        assert!(matches!(e, Evidence::LeftOut { .. }));
+        assert_eq!(judge(&e, &c.r), Ok((key(3), 1)));
+    }
+    let good = vote(&ballot_for(3, 1, T0 + 2, true, &[s], &[11]));
+    assert!(counter.evidence(&c.r, &one, &good, []).is_none());
     // An older vote is no crime.
     let old = vote_for(3, T0 - 1, &[], &[]);
     assert_eq!(counter.add(&c.r, old, &[]), Err(AddError::Stale));
