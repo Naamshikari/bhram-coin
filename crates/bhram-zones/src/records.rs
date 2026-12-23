@@ -30,7 +30,7 @@ record!(
     /// The zone's next step. The payments and the opened tree are the
     /// proof of the same transaction, see [`StepData`]; its hash is here,
     /// so the author's signature covers them.
-    Step, 92, {
+    Step, 116, {
         zone: Hash32,
         /// Counts from 0 without gaps.
         number: u64,

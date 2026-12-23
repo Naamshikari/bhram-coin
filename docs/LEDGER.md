@@ -135,22 +135,11 @@ Waiting recoveries hold at once. No transaction ends the lock.
 
 ## Zones
 
-A zone is a chain of its own with 7 to 15 witnesses bonded here. It issues
-nothing. Coins are locked in its reserve here and appear there when a quorum
-of its witnesses says so; they are burned there and paid here on proof.
-
-- The reserve is at most a third of its witnesses' bonds.
-- A payout waits 2 epochs. Two contradicting histories shown in that time
-  stop it; after 24 epochs everybody is paid from the last good state.
-- A zone that stands still is closed the same way, by showing its last
-  header. Somebody has to show it: a watcher is needed.
-- **If more than two thirds of a zone's witnesses sign one false history,
-  that zone's reserve is lost and they keep their bonds.** Only two
-  contradicting histories, or two votes, can be shown and punished; a false
-  block cannot. Nothing outside the zone is touched. Zones are therefore not
-  secured by the main network's stake yet (design check, C1).
-- Only notes without a script can be claimed from a closed zone.
-- Seven witnesses can be one person with seven bonds.
+A zone is a separate set of coins, locked in one reserve here. This network
+keeps the root of its tree, a step counter and what waits at its door. Every
+validator computes every step itself before it votes for the block with it,
+so a zone's 7 to 15 witnesses can delay and never take. A late zone can be
+stepped by anybody. Rules, costs and attacks: docs/ZONES2.md.
 
 ## For light clients and nodes
 

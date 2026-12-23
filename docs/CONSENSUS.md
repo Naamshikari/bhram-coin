@@ -116,40 +116,19 @@ signature forgery, long runs of days.
 
 Sweep results: see the end of this file.
 
-## Two open problems
+## Two problems from the design check
 
 Nothing below is built except where it says so. Costs are design estimates.
 On 22 Dec 2026 the owner turned down a stop of hours as an answer to C4 and
 asked for a real solution to C1 as well. The requirement now, with the online
 invention (branch `beyond`): nobody below a third of all bonds can stop
-payments, and small groups inherit the security of all. Until there is a
-design, only step A of C1 may be built. The options are kept for their numbers.
+payments, and small groups inherit the security of all.
 
 ### C1: what stands behind a zone's reserve
 
-Today 5 of 7 witnesses of a zone can sign one false zone block, take the
-reserve and keep their bonds: only a contradiction can be shown, not a lie.
-
-- **A. Bonds stay.** Witnesses cannot take their bonds out while their zone
-  holds a reserve, and a payout waits 24 hours, counted in time. Cheap, and
-  needed in every variant; the coordinator allowed it on 22 Dec. The theft
-  above still works.
-- **B. A plus a court.** Anyone can challenge a zone block, with a deposit.
-  The witnesses must hand over that block and the state before it. Main
-  validators run it again and vote: above two thirds of the main stake, the
-  signers lose their bonds and the payout is void. Withheld data counts as
-  guilty; without a verdict nothing is paid. Costs nothing in normal
-  operation. Needs a limit on a zone's state, network work in the node, and
-  one watcher per zone.
-- **C. The main chain runs the block itself**, from Merkle proofs. One
-  honest watcher is enough. Needs a second, stateless ledger: much code and
-  much to review.
-- **D. A STARK proof for every period of a zone.** The strongest, no court.
-  It would have to prove ML-DSA signatures inside the circuit; research, no
-  estimate.
-
-Recommended: B, with A as its first step, D later. B is the smallest one
-that meets decision 10a.
+Solved by variant C of the old list, in its smallest form: the main chain
+computes every step of a zone from the opened parts of its tree. Zones have
+no chain and no certificate any more. See docs/ZONES2.md.
 
 ### C4: a stopped draw above 100 validators
 

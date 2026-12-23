@@ -434,7 +434,7 @@ fn who_may_open_and_who_may_step() {
     let rich = w.rich.clone();
     let mut m = w.made(z, 0, &[w.pay(z, &rich, &rich, 1_000_000)]);
     m.least_fee = FEE - 1;
-    says(w.main.why(&w.sent(&m, &w.turn(z))), "minimum");
+    says(w.main.why(&w.sent(&m, &w.turn(z))), "least fee");
 }
 
 /// The witnesses do nothing. A user goes on without them.
@@ -511,8 +511,6 @@ fn brought_payments_are_taken_or_shown_to_be_impossible() {
     assert_eq!(w.zone(z).came, w.zone(z).taken);
 }
 
-/// What comes to the door in a block waits for the next one, so that a
-/// book can always be kept from the state before each block.
 #[test]
 fn from_zone_to_zone() {
     let mut w = World::new(8);
@@ -616,6 +614,5 @@ fn random_use_keeps_the_books_right() {
             }
         }
     }
-    // Somebody who comes later gets the same from the blocks alone.
     assert!(w.zone(z).steps > 5);
 }
