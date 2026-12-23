@@ -15,7 +15,7 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 ## Where each finding stands (branch `langfix`, 23 Dec 2026)
 
-Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it.
+Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, and so do those of the machine and the language. L10's test was built wrongly (a literal too long) and is changed; job 241 runs it. The tests of the prover (`bhram-lang/tests/prove.rs`) report "ok" there without checking anything, because that PC has no z3: for the changed contracts they are still to be run.
 
 | # | State | What was done |
 |---|---|---|
