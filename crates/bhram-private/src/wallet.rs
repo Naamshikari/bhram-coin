@@ -229,6 +229,9 @@ impl PoolWallet {
         );
     }
 
+    pub fn viewing_key(&self) -> &ViewingKey {
+        &self.view
+    }
     /// Number of payments taken in; the next to ask a node for.
     pub fn payments(&self) -> u64 {
         self.payments
