@@ -18,6 +18,7 @@ $out = (lake env lean Check.lean) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'CHECK FAILED' }
 $out
 $found = [regex]::Matches($out, 'depends on axioms:\s*\[([^\]]*)\]')
-if ($found.Count -ne 11) { throw 'a result is missing' }
+$free = [regex]::Matches($out, 'does not depend on any axioms').Count
+if (($found.Count + $free) -ne 32) { throw 'a result is missing' }
 foreach ($m in $found) { foreach ($a in $m.Groups[1].Value -split ',\s*') { if ($a.Trim() -notin 'propext','Classical.choice','Quot.sound') { throw "GAP OR FOREIGN AXIOM: $a" } } }
 'ALL PROOFS CHECKED'
