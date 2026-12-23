@@ -1,0 +1,5 @@
+92808cf3b3ebd0c6c48665c9894f7b7ca827d2a7
+cargo test --release -p bhram-offline --no-fail-fast
+cargo test --release -p bhram-wallet --test devnet --no-fail-fast
+cargo test --release -p bhram-vote --no-fail-fast
+cargo clippy --release -p bhram-offline -p bhram-vote --all-targets
