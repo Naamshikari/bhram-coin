@@ -16,8 +16,9 @@ const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
-// Compiling runs code of hundreds of packages. Only the bundler, which runs
-// none of it, gets to see the signing keys.
+// Compiling runs code of hundreds of packages, and the Linux and Windows
+// bundlers run tools they fetch at that moment, without a checksum. None of
+// them gets to see the update key. Apple's keys the bundler has to have.
 const run = (cmd: string, args: string[], cwd = root, env: NodeJS.ProcessEnv = withoutSecrets(process.env)): void => {
   console.log(`> ${cmd} ${args.join(" ")}`);
   execFileSync(cmd, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
@@ -58,7 +59,7 @@ if (!exe) chmodSync(join(bin, `bhram-${target}`), 0o755);
 const settings = join(shell, "tauri.release.json");
 const genesis = existsSync(join(root, "packaging/genesis.bhram"));
 if (!genesis) console.log("! packaging/genesis.bhram is missing: people will have to choose a network file themselves");
-writeFileSync(settings, JSON.stringify(overlay(process.env, genesis), null, 2));
+writeFileSync(settings, JSON.stringify(overlay(process.env, genesis, target.includes("apple")), null, 2));
 
 // ---- 3. installers ----
 if (!existsSync(join(app, "node_modules"))) run("npm", ["ci", "--no-audit", "--no-fund"], app);
@@ -68,7 +69,10 @@ const folder = join(shellOut, ...(target === host ? [] : [target]), profile, "bu
 rmSync(folder, { recursive: true, force: true });
 const how = ["--ci", "--config", settings, ...(profile === "debug" ? ["--debug"] : []), ...(target === host ? [] : ["--target", target])];
 run("npx", ["tauri", "build", "--no-bundle", ...how, "--", "--locked"], app);
-run("npx", ["tauri", "bundle", ...how, ...(bundles ? ["--bundles", bundles] : [])], app, process.env);
+const mac = target.includes("apple");
+const make = ["tauri", "bundle", ...how, ...(bundles ? ["--bundles", bundles] : [])];
+if (mac) run("npx", make, app, process.env);
+else run("npx", make, app);
 
 // ---- 4. results and sums ----
 const dist = join(root, "packaging/out");
@@ -79,6 +83,8 @@ const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
   const p = join(d, n);
   return statSync(p).isDirectory() ? (n.endsWith(".app") || n.endsWith(".AppDir") ? [] : walk(p)) : [p];
 });
+if (!mac && process.env["TAURI_SIGNING_PRIVATE_KEY"]?.trim())
+  for (const p of walk(folder).filter((p) => /(-setup\.exe|\.AppImage)$/.test(p))) run("npx", ["tauri", "signer", "sign", p], app, process.env);
 const files = walk(folder).filter((p) => wanted.test(p));
 if (!files.length) throw new Error("the bundler made no installer");
 const sums = files.map((p) => {

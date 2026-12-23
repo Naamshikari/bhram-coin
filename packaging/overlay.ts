@@ -3,12 +3,12 @@
 // for updates. Half a set of keys is an error, never a silent downgrade.
 export type Env = Record<string, string | undefined>;
 
-// What only the bundler may see.
+// What no compiler and no fetched tool may see.
 export const SECRETS = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "APPLE_CERTIFICATE",
   "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD", "WINDOWS_CERTIFICATE", "WINDOWS_CERTIFICATE_PASSWORD", "GH_TOKEN", "GITHUB_TOKEN"];
 export const withoutSecrets = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !SECRETS.includes(k)));
 
-export function overlay(env: Env, genesis = false): Record<string, unknown> {
+export function overlay(env: Env, genesis = false, bundlerSigns = true): Record<string, unknown> {
   const has = (k: string): boolean => Boolean(env[k]?.trim());
   const all = (what: string, keys: string[]): boolean => {
     const missing = keys.filter((k) => !has(k));
@@ -24,7 +24,8 @@ export function overlay(env: Env, genesis = false): Record<string, unknown> {
   if (all("updates", ["BHRAM_UPDATE_PUBKEY", "BHRAM_UPDATE_URL", "TAURI_SIGNING_PRIVATE_KEY"])) {
     const url = env["BHRAM_UPDATE_URL"] ?? "";
     if (!url.startsWith("https://")) throw new Error("updates: BHRAM_UPDATE_URL must start with https://");
-    bundle["createUpdaterArtifacts"] = true;
+    // Elsewhere build.ts signs when the bundler is done.
+    bundle["createUpdaterArtifacts"] = bundlerSigns;
     out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], windows: { installMode: "passive" } } };
   }
   if (has("BHRAM_WINDOWS_THUMBPRINT")) {

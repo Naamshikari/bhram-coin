@@ -50,14 +50,15 @@ test("secrets exist for version tags only and inside one step", () => {
   }
 });
 
-test("compilers and package scripts never see a key", () => {
+test("compilers, package scripts and fetched tools never see a key", () => {
   const env = Object.fromEntries([...SECRETS, "PATH"].map((k) => [k, "x"]));
   assert.deepEqual(withoutSecrets(env), { PATH: "x" });
   const build = readFileSync(`${root}/packaging/build.ts`, "utf8");
-  // One call gets the full environment, and it is the bundler's.
-  const full = build.split("\n").filter((l) => /^\s*run\(.*process\.env\)/.test(l));
-  assert.equal(full.length, 1);
-  assert.match(full[0]!, /"tauri", "bundle"/);
+  // Two calls get the full environment: Apple's bundler and the signer.
+  const full = build.split("\n").filter((l) => /\brun\(.*process\.env\)/.test(l)).map((l) => l.trim());
+  assert.equal(full.length, 2);
+  assert.equal(full[0], 'if (mac) run("npx", make, app, process.env);');
+  assert.match(full[1]!, /run\("npx", \["tauri", "signer", "sign", p\], app, process\.env\);$/);
 });
 
 test("every package comes from the public registry with a checksum", () => {
