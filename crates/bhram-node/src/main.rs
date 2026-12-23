@@ -189,6 +189,9 @@ enum Cmd {
         /// them back, let a new node join. Ends with PASSED or FAILED.
         #[arg(long, conflicts_with_all = ["prepare", "nodes"])]
         check: bool,
+        /// Stop the whole network cleanly when standard input is closed.
+        #[arg(long)]
+        stop_with_stdin: bool,
     },
     /// Print a service file that starts the node with the computer.
     Service { kind: ServiceKind },
@@ -410,7 +413,8 @@ fn run(cli: Cli) -> Res {
             port,
             prepare,
             check: false,
-        } => devnet::run(&dir, nodes, epoch, port, prepare),
+            stop_with_stdin,
+        } => devnet::run(&dir, nodes, epoch, port, prepare, stop_with_stdin),
         Cmd::Service { kind } => service(&dir, kind),
     }
 }
@@ -520,6 +524,16 @@ async fn asked_to_stop() {
     ctrl_c.await;
 }
 
+/// Asked by the system or the keyboard or, if wanted, by the end of its
+/// input.
+async fn told_to_stop(with_stdin: bool) {
+    if with_stdin {
+        tokio::select! { _ = asked_to_stop() => {}, _ = stdin_closed() => {} }
+    } else {
+        asked_to_stop().await;
+    }
+}
+
 /// Resolves when standard input is closed. Anything still in it is
 /// dropped.
 async fn stdin_closed() {
@@ -552,13 +566,7 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
         .build()
         .map_err(text)?;
     rt.block_on(async {
-        let stop = async {
-            if only.stop_with_stdin {
-                tokio::select! { _ = asked_to_stop() => {}, _ = stdin_closed() => {} }
-            } else {
-                asked_to_stop().await;
-            }
-        };
+        let stop = told_to_stop(only.stop_with_stdin);
         tokio::pin!(stop);
         loop {
             let node = node::start(node::Start {
