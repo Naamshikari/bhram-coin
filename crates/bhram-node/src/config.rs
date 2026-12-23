@@ -15,6 +15,7 @@ pub const API_PORT: u16 = 8645;
 pub struct Config {
     pub network: Net,
     pub api: Api,
+    pub route: Route,
     pub storage: Storage,
     pub log: Log,
 }
@@ -78,6 +79,29 @@ impl Default for Api {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    #[default]
+    Normal,
+    Tor,
+    Nym,
+}
+/// Tor and Nym (see docs/PRIVNET.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Route {
+    /// How payments handed to this node leave it. "tor" and "nym" hide its
+    /// internet address from everyone; if that way is down they wait.
+    pub way: Way,
+    /// Nodes that take them, by onion or Nym address; one at random.
+    pub ask: Vec<String>,
+    /// Let others reach this node's public API by "tor", "nym" or both.
+    pub visitors: Vec<Way>,
+    /// Back on the normal way: also send those openly that were given to
+    /// Tor or Nym and are not final yet.
+    pub open_waiting: bool,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Storage {
@@ -125,6 +149,13 @@ impl Config {
     pub fn check(&self) -> Result<(), String> {
         self.seeds()?;
         self.relays()?;
+        let r = &self.route;
+        if r.way != Way::Normal && r.ask.is_empty() {
+            return Err("route.way needs a node in route.ask".into());
+        }
+        if r.visitors.contains(&Way::Normal) {
+            return Err("route.visitors takes \"tor\" and \"nym\"; api.public is the normal way".into());
+        }
         let n = &self.network;
         if n.max_inbound > 200 || !(1..=50).contains(&n.max_outbound) {
             return Err("max_inbound is at most 200, max_outbound 1 to 50".into());
@@ -217,6 +248,9 @@ mod tests {
             ("[api]\norigins = [\"*\"]", "exactly"),
             ("[api]\norigins = [\"https://*.example\"]", "exactly"),
             ("[api]\norigins = [\"https://wallet.example/\"]", "exactly"),
+            ("[route]\nway = \"tor\"", "route.ask"),
+            ("[route]\nway = \"tro\"\nask = [\"x\"]", "tro"),
+            ("[route]\nvisitors = [\"normal\"]", "route.visitors"),
             ("[api", "expected"),
         ] {
             let e = load(text).unwrap_err();

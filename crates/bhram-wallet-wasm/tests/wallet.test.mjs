@@ -77,6 +77,22 @@ test("texts", async () => {
   assert.match(q.dark, /^1111111/);
 });
 
+test("vaults and texts for a second device", async () => {
+  const w = await open(new Page()), me = (await w.create(PW)).address;
+  assert.deepEqual(w.vaults(), []);
+  const vault = "11".repeat(32);
+  await assert.rejects(w.prepare_vault({ act: "refuse", vault }), code("NOT_ALLOWED"));
+  await assert.rejects(w.prepare_vault({ act: "start", amount: "5000000", recovery: me }), code("NOT_ALLOWED"));
+  await assert.rejects(w.prepare_vault({ act: "ask", vault, amount: "1", more: 1 }), code("BAD_REQUEST"));
+  assert.throws(() => w.joint_text(vault), code("UNKNOWN_PAYMENT"));
+  for (const t of ["", "BHRAM-JOINT:", "BHRAM-JOINT:ABC", "x".repeat(600_000)]) await assert.rejects(w.joint_view(t), code("BAD_REQUEST"));
+  const text = "BHRAM-JOINT:" + "ABCDEFG2".repeat(300), parts = w.to_parts(text);
+  assert.ok(parts.length > 1 && parts.every((p) => w.qr(p).size > 20));
+  assert.deepEqual(w.from_parts(parts.slice(1)), { have: parts.length - 1, of: parts.length, text: null });
+  assert.equal(w.from_parts(parts.reverse()).text, text);
+  assert.throws(() => w.from_parts(["hello"]), code("BAD_REQUEST"));
+});
+
 test("nothing the page or a node can send breaks it", async () => {
   const p = new Page(), w = await open(p);
   await w.create(PW);

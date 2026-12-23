@@ -3,45 +3,60 @@
 //! author's.
 use super::*;
 use bhram_wallet::programs::{format_units, parse_units, ActionView, AssetBalance, CallPreview, Code, CodeChange, ContractView, Named, PackageView};
+use bhram_wallet::savings;
 
 /// Contracts followed on the Contracts screen; the newest ones.
 const SHOWN: usize = 30;
 /// Largest file read as a contract.
 pub const MAX_CODE: usize = 1024 * 1024;
 
-/// The contract behind the Vault screen.
-fn savings() -> Answer<&'static Code> {
-    static CODE: std::sync::OnceLock<Option<Code>> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| {
-        let (_, source) = bhram_lang::TEMPLATES.iter().find(|t| t.0 == "savings")?;
-        Code::read(bhram_lang::compile(source).ok()?.bytes).ok()
-    }).as_ref().ok_or_else(|| "The vault's rules are missing from this build.".into())
+/// A vault as the wallet has proven it, for the screen.
+fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
+    use savings::{Move as M, Stage as S};
+    let left = v.leaving.as_ref().map_or(0, |l| l.ready_ms.saturating_sub(now_ms));
+    SafeView {
+        id: v.vault.to_string(),
+        amount: Micro(v.amount),
+        owner: v.owner,
+        recovery: v.recovery,
+        is_owner: v.is_owner,
+        is_recovery: v.is_recovery,
+        inherited: v.inherited,
+        stage: match v.stage {
+            S::Quiet => SafeStage::Quiet,
+            S::Owner => SafeStage::Owner,
+            S::Recovery => SafeStage::Recovery,
+            S::Both => SafeStage::Both,
+            S::Dispute => SafeStage::Dispute,
+            S::Closed => SafeStage::Closed,
+        },
+        alarm: v.alarm,
+        can: v.can.into_iter().map(|m| match m {
+            M::PutIn => SafeMove::PutIn,
+            M::Ask => SafeMove::Ask,
+            M::TakeBack => SafeMove::TakeBack,
+            M::Rescue => SafeMove::Rescue,
+            M::RefuseFetch => SafeMove::RefuseFetch,
+            M::Refuse => SafeMove::Refuse,
+            M::Fetch => SafeMove::Fetch,
+            M::Agree => SafeMove::Agree,
+            M::Finish => SafeMove::Finish,
+        }).collect(),
+        wait_ms: match v.stage {
+            S::Recovery if left > savings::RECOVERY_WAIT_MS => savings::DISPUTE_WAIT_MS,
+            S::Recovery => savings::RECOVERY_WAIT_MS,
+            _ => savings::OWNER_WAIT_MS,
+        },
+        leaving: v.leaving.map(|l| SafeLeaving {
+            amount: Micro(l.amount),
+            to: l.to,
+            to_me: l.to_me,
+            ready_ms: l.ready_ms,
+            over: l.left_ms == 0,
+            asked_here: l.asked_here,
+        }),
+    }
 }
-/// A vault as its contract says it, if one of `mine` owns it: this wallet
-/// or one it has taken over.
-fn safe_view(c: &ContractView, mine: &[String]) -> Option<SafeView> {
-    if savings().ok()?.id != c.package {
-        return None;
-    }
-    let get = |list: &[Named], n: &str| list.iter().find(|x| x.name == n).and_then(|x| x.value.clone());
-    let address = |list: &[Named], n: &str| get(list, n).and_then(|v| v.strip_prefix('@').map(str::to_owned));
-    let sum = |list: &[Named], n: &str| get(list, n).and_then(|v| amount::parse(v.strip_suffix(" BHRAM")?).ok()).map(Micro);
-    let owner = address(&c.terms, "owner")?;
-    if !mine.contains(&owner) {
-        return None;
-    }
-    let mut leaving = Vec::new();
-    if get(&c.state, "asked")? == "true" {
-        leaving.push(SafeLeaving {
-            amount: sum(&c.state, "sum")?,
-            to: address(&c.state, "target")?,
-            ready_ms: get(&c.state, "ready")?.strip_suffix(" ms")?.parse().ok()?,
-        });
-    }
-    Some(SafeView { id: c.contract.to_string(), inherited: Some(owner).filter(|o| mine.first() != Some(o)), amount: sum(&c.holds, "money")?, recovery: address(&c.terms, "recovery")?, wait_ms: DAY_MS, leaving })
-}
-/// As written in savings.bhs; a test compares them.
-const DAY_MS: u64 = 24 * 3_600_000;
 
 fn action(a: &ActionView) -> ProgramAction {
     ProgramAction { name: a.name.clone(), needs: a.params.iter().map(|p| (p.name.clone(), p.kind.clone())).collect(), fee: Micro(a.fee) }
@@ -105,45 +120,27 @@ impl<C: Chain> Desk<C> {
         if self.programs_at == Some(height) {
             return;
         }
-        let ids = self.wallet.contracts().unwrap_or_default();
-        let mine = self.wallet.signs_for().unwrap_or_default();
-        let rules = savings().map(|c| c.id).ok();
+        // Vaults have a screen of their own.
+        let vaults: BTreeSet<Id> = self.wallet.vaults().unwrap_or_default().into_iter().map(|v| v.vault).collect();
+        let rules = savings::code().map(|c| c.id).ok();
+        let ids = self.wallet.contracts().unwrap_or_default().into_iter().filter(|i| !vaults.contains(i));
         let mut whole = true;
         let mut now = Vec::new();
-        let mut vaults: Vec<SafeView> = Vec::new();
-        for (n, id) in ids.into_iter().enumerate() {
-            // Old vaults are still found, every one; what else is old is
-            // not asked again.
-            if n >= SHOWN && self.no_vault.contains(&id) {
-                continue;
-            }
+        for id in ids.take(SHOWN) {
             match block_on(self.wallet.contract(id)) {
-                Ok(c) => {
-                    let safe = safe_view(&c, &mine);
-                    // Whose a vault is can change by a recovery.
-                    if Some(c.package) != rules {
-                        self.no_vault.insert(id);
-                    }
-                    if n < SHOWN && safe.is_none() {
-                        now.push(view(&c));
-                    }
-                    vaults.extend(safe);
-                }
+                Ok(c) if Some(c.package) == rules => {}
+                Ok(c) => now.push(view(&c)),
                 // It ended: the network has no record of it any more.
-                Err(WalletError::NotAllowed(_)) => {
-                    self.no_vault.insert(id);
-                }
+                Err(WalletError::NotAllowed(_)) => {}
                 Err(_) => {
                     whole = false;
-                    vaults.extend(self.vaults.iter().find(|v| v.id == id.to_string()).cloned());
                     now.extend(self.programs.iter().find(|p| p.id == id.to_string()).cloned());
                 }
             }
         }
         self.programs = now;
-        self.vaults = vaults;
         if !self.vault_rules {
-            self.vault_rules = savings().is_ok_and(|c| block_on(self.wallet.package(c.id)).is_ok());
+            self.vault_rules = block_on(self.wallet.vault_rules()).unwrap_or(false);
         }
         self.codes = self.published();
         self.programs_at = whole.then_some(height);
@@ -151,7 +148,7 @@ impl<C: Chain> Desk<C> {
     pub(super) fn programs_show(&self, v: &mut View) {
         v.programs = self.programs.clone();
         v.codes = self.codes.clone();
-        v.safes = self.vaults.clone();
+        v.safes = self.wallet.vaults().unwrap_or_default().into_iter().map(|x| safe(x, SystemClock.now_ms())).collect();
         v.safe_rules = self.vault_rules;
         v.assets = self.wallet.assets().unwrap_or_default().iter().map(asset).collect();
     }
@@ -161,36 +158,29 @@ impl<C: Chain> Desk<C> {
         block_on(self.wallet.contract(number_of(number)?)).map(|c| view(&c)).map_err(say)
     }
     pub(super) fn safe_action(&self, act: &Act) -> Answer<Action> {
-        let code = savings()?;
-        let coins = |t: &str| Self::money(t).map(|n| format!("{} BHRAM", format_units(n, 6)));
-        let find = |id: &str| self.vaults.iter().find(|v| v.id == id).ok_or("This vault is closed.");
-        let ask = |vault: &str, call: &str, values: Vec<String>| -> Answer<Action> {
-            Ok(Action::ProgramCall { contract: number_of(&find(vault)?.id)?, call: call.into(), values, budget: None, slip_bps: 0 })
-        };
-        match act {
-            Act::SafeRules => Ok(Action::ProgramPublish { package: bhram_core::hash::to_hex(&code.bytes) }),
-            Act::SafeIn { vault, amount, .. } if !vault.is_empty() => ask(vault, "deposit", vec![coins(amount)?]),
-            Act::SafeIn { amount, recovery, .. } => {
-                let (me, back) = (self.address()?, self.recipient(recovery)?.address);
-                if me == back {
-                    return Err("The recovery address has to belong to another wallet, kept somewhere else.".into());
-                }
-                Ok(Action::ProgramStart { package: code.id, assets: Vec::new(), values: vec![format!("@{me}"), format!("@{back}"), coins(amount)?], budget: None })
-            }
+        let act = match act {
+            Act::SafeRules => savings::Act::Rules {},
+            Act::SafeIn { vault, amount, .. } if !vault.is_empty() => savings::Act::PutIn { vault: number_of(vault)?, amount: Self::money(amount)? },
+            Act::SafeIn { amount, recovery, .. } => savings::Act::Start { amount: Self::money(amount)?, recovery: self.recipient(recovery)?.address },
             Act::SafeOut { vault, amount, to } => {
-                let v = find(vault)?;
-                let n = Self::money(amount)?;
-                if n > v.amount.0 {
-                    return Err(format!("The vault holds {}.", amount::format(v.amount.0)));
-                }
-                let to = if to.trim().is_empty() { self.address()? } else { self.recipient(to)?.address };
-                ask(vault, "ask", vec![format!("{} BHRAM", format_units(n, 6)), format!("@{to}")])
+                let to = if to.trim().is_empty() { None } else { Some(self.recipient(to)?.address) };
+                savings::Act::Ask { vault: number_of(vault)?, amount: Self::money(amount)?, to }
             }
-            Act::SafeFinish { vault } => ask(vault, "finish", Vec::new()),
-            Act::SafeKeep { vault } => ask(vault, "take_request_back", Vec::new()),
-            Act::SafeStop { vault } => ask(vault, "rescue", Vec::new()),
-            _ => Err("This is not about a vault.".into()),
-        }
+            Act::SafeMove { vault, step, to } => {
+                let vault = number_of(vault)?;
+                match step {
+                    SafeStep::TakeBack => savings::Act::TakeBack { vault },
+                    SafeStep::Rescue => savings::Act::Rescue { vault },
+                    SafeStep::RefuseFetch => savings::Act::RefuseFetch { vault },
+                    SafeStep::Refuse => savings::Act::Refuse { vault },
+                    SafeStep::Fetch => savings::Act::Fetch { vault },
+                    SafeStep::Agree => savings::Act::Agree { vault, to: self.recipient(to)?.address },
+                    SafeStep::Finish => savings::Act::Finish { vault },
+                }
+            }
+            _ => return Err("This is not about a vault.".into()),
+        };
+        self.wallet.vault_action(&act).map_err(say)
     }
 
     /// Published code, by its number.
@@ -229,7 +219,7 @@ impl<C: Chain> Desk<C> {
                 let c = block_on(self.wallet.package(package)).map_err(say)?;
                 let assets = assets.iter().map(|a| asset_of(a)).collect::<Answer<Vec<_>>>()?;
                 let given: Vec<(String, Id)> = c.open_assets.into_iter().zip(assets.iter().copied()).collect();
-                Action::ProgramStart { package, assets, values: self.written(&c.create, values, &given), budget: budget(b)? }
+                Action::ProgramStart { package, assets, values: self.written(&c.create, values, &given), budget: budget(b)?, with: Vec::new() }
             }
             ProgramAct::Call { program, name, values, budget: b, slip_bps } => {
                 let contract = number_of(program)?;
@@ -238,7 +228,7 @@ impl<C: Chain> Desk<C> {
                 let code = block_on(self.wallet.package(c.package)).map_err(say)?;
                 let given: Vec<(String, Id)> = c.assets.iter().filter(|(n, _)| code.open_assets.contains(n))
                     .map(|(n, i)| (n.clone(), i.unwrap_or(Id(bhram_programs::NATIVE.0)))).collect();
-                Action::ProgramCall { contract, call: name.clone(), values: self.written(a, values, &given), budget: budget(b)?, slip_bps: *slip_bps }
+                Action::ProgramCall { contract, call: name.clone(), values: self.written(a, values, &given), budget: budget(b)?, slip_bps: *slip_bps, with: Vec::new() }
             }
             ProgramAct::Announce { program, code } =>
                 Action::ProgramUpgrade { contract: number_of(program)?, change: CodeChange::Announce { package: number_of(code)? } },
@@ -323,30 +313,6 @@ mod tests {
             let got = write_value(kind, typed, open);
             assert!(if want == "@" { got == format!("@{to}") } else { got == want }, "{kind} {typed}: {got}");
         }
-    }
-
-    #[test]
-    fn the_vault_is_read_from_its_contract() {
-        let c = savings().unwrap();
-        let source = bhram_lang::TEMPLATES.iter().find(|t| t.0 == "savings").unwrap().1;
-        assert!(source.contains("const WAIT: Int = 24 hours;"));
-        assert!(bhram_lang::compile(source).unwrap().test().iter().all(|r| r.failed.is_none()));
-        let named = |n: &str, v: &str| Named { name: n.into(), kind: String::new(), value: Some(v.into()) };
-        let mut v = ContractView {
-            contract: Id([1; 32]), package: c.id, name: "Savings".into(), promises: vec![], terms: vec![named("owner", "@me"), named("recovery", "@cold")],
-            state: vec![named("asked", "false"), named("sum", "0.000000 BHRAM"), named("target", "@cold"), named("ready", "5 ms")],
-            holds: vec![named("money", "90.500000 BHRAM")], assets: vec![], actions: vec![], changes_so_far: 0, can_change: false, pending: None,
-        };
-        let who = |a: &[&str]| a.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        let s = safe_view(&v, &who(&["me"])).unwrap();
-        assert_eq!(s.inherited, None);
-        assert_eq!(safe_view(&v, &who(&["new", "me"])).unwrap().inherited.as_deref(), Some("me"));
-        assert_eq!((s.amount, s.recovery.as_str(), s.leaving.len()), (Micro(90_500_000), "cold", 0));
-        assert_eq!(safe_view(&v, &who(&["cold"])), None);
-        v.state = vec![named("asked", "true"), named("sum", "1.000000 BHRAM"), named("target", "@shop"), named("ready", "99 ms")];
-        assert_eq!(safe_view(&v, &who(&["me"])).unwrap().leaving, [SafeLeaving { amount: Micro(1_000_000), to: "shop".into(), ready_ms: 99 }]);
-        v.package = Id([2; 32]);
-        assert_eq!(safe_view(&v, &who(&["me"])), None);
     }
 
     /// The language itself takes what is written here, with the ready

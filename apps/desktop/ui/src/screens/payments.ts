@@ -4,6 +4,7 @@ import { h, icon, put } from "../dom.ts";
 import { seal } from "../engrave.ts";
 import { amount, count, fullDate, groups, incoming, paymentTitle, short, split, when } from "../format.ts";
 import { type Problem, button, copy, dialog, problem, say } from "../ui.ts";
+import { handOver } from "./joint.ts";
 
 const STATE: Record<Payment["state"], string> = {
   draft: "Not sent yet", pending: "Waiting for approval", final: "Final", refused: "Refused",
@@ -69,8 +70,9 @@ function details(p: Payment): void {
     p.state === "pending" && outgoing.has(p.kind)
       ? h("p", { class: "note" }, "BHRAM keeps asking until there is an answer. If it takes too long you can take the coins back; only one of the two can happen.") : h("span"),
     bad.el,
-    h("div", { class: "actions" }, button("Copy payment number", "plain", () => copy(p.id, "Payment number copied")),
-      p.state === "pending" && outgoing.has(p.kind)
+    p.jointUntilMs !== null ? h("p", { class: "note" }, `Not sent: another wallet has to sign it before ${fullDate(p.jointUntilMs)}. Until then its coins are set aside.`) : h("span"),
+    h("div", { class: "actions" }, p.jointUntilMs !== null ? button("Show it for the other device", "primary", async () => { close(); await handOver(p.id); }, bad) : null, button("Copy payment number", "plain", () => copy(p.id, "Payment number copied")),
+      p.state === "pending" && (outgoing.has(p.kind) || p.jointUntilMs !== null)
         ? button("Take coins back", "quiet", async () => {
           const d = await call("prepare", { act: { do: "cancel", payment: p.id } });
           close();
