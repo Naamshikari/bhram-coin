@@ -591,7 +591,7 @@ impl Ledger {
         }
         if module.refused_pays(*kind) {
             // Asked before the work: a lock keeps its note whole.
-            let free = spent.iter().filter(|n| n.lock.is_none());
+            let mut free = spent.iter().filter(|n| n.lock.is_none());
             let free = free.try_fold(0u64, |s, n| add(s, n.value.micro()))?;
             if free < tx.fee.micro() {
                 return Err(Error::Module("the fee needs notes without a lock".into()));
