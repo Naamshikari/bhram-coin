@@ -29,7 +29,7 @@ Accepting means, except with negligible chance: the prover knows two spent notes
 
 A note of value 0 has no single nullifier: a dummy proves its keys, its commitment and its nullifier, but `pos` is any number below 2^28 of the prover's choice. Section 9 says why that is harmless.
 
-Not part of the proof, checked elsewhere (section 9): that the transaction expires within 1,440 blocks, that the root is known, that nullifiers are new and different from each other, and the balance of the pool.
+Not part of the proof, checked elsewhere (section 9): that the transaction ends within 24 hours of block time, that the root is known, that nullifiers are new and different from each other, and the balance of the pool.
 
 **Hashes.** `BK(key, m)` is BLAKE3 in keyed mode, 32 bytes out. `m` is always 64 bytes, so each is one compression.
 
@@ -415,7 +415,7 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 **Context of a transaction.** Integers LE; a list is a u32 count then items; an option is one byte, 0 (nothing) or 1 and then the value.
 
     unsigned(tx) = version (u16, now 2) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield)
-                   | body length (u32) | body | inputs | outputs | fee (u64) | valid_until (u64)
+                   | body length (u32) | body | inputs | outputs | fee (u64) | valid_until_ms (u64)
     body         = root | tree (u32) | nullifier 0 | nullifier 1 | commitment 0 | commitment 1
                    | sealed note 0 | sealed note 1 (1,169 bytes each) | deposit (u64)
     id           = tagged("tx", unsigned(tx))
@@ -438,7 +438,7 @@ Nothing follows the module proof. Where another number or byte than the ones abo
 
 The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee. `shield.tx` is a complete example.
 
-**Rules of the ledger**, in this order: `valid_until` is not 0 and at most 1,440 above the height of the block that takes the transaction (the ledger itself refuses it once the height is above `valid_until`); a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
+**Rules of the ledger**, in this order: `valid_until_ms` is not 0, not before the time of the block that takes the transaction and at most 24 hours after it (`MAX_TX_LIFE_MS`, the ledger's rule for every signed or paid transaction); a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
 **Rule of the tree.** A commitment enters the tree in two ways only:
 

@@ -5,6 +5,7 @@ use crate::modules;
 use crate::warnings;
 use bhram_core::*;
 use std::result::Result;
+use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_ledger::{Error as LedgerError, Genesis, Ledger, ModuleId, Parent, ValidatorSet};
 use bhram_consensus::sync::verify_run;
 use bhram_ledger::Module;
@@ -54,6 +55,11 @@ pub struct Shared {
     /// Cheap to clone: the maps inside are shared.
     ledger: RwLock<Ledger>,
     pool: Mutex<Pool>,
+    /// Why a payment that had been checked and waited here cannot happen.
+    /// The id leaves out signatures and proof, so a copy with bad ones must
+    /// never get in here: it would block the good one. Only payments that
+    /// passed `Ledger::check_tx` do. An entry only refuses; every payment is
+    /// checked in full, again, by each block that takes it.
     refused: Mutex<LruCache<TxHash, String>>,
     net: OnceLock<Network>,
     pub feed: crate::events::Feed,
@@ -414,7 +420,7 @@ impl Shared {
             }
             // Waiting payments that can no longer happen.
             for e in pool.all() {
-                let late = e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height();
+                let late = e.tx.valid_until_ms != 0 && e.tx.valid_until_ms < ledger.time_ms().saturating_add(MIN_BLOCK_MS);
                 let spent = e.used.iter().any(|u| match u {
                     Used::Note(n) => ledger.note(n).is_none(),
                     Used::Private(n) => private.is_some_and(|s| is_spent(s, n)),

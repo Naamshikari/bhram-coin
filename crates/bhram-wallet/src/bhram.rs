@@ -15,6 +15,10 @@ use zeroize::Zeroizing;
 /// What one faucet request may take at most.
 pub const FAUCET_MICRO: u64 = 100 * crate::amount::MICRO;
 
+/// A first bond that is not in a block after this many is refused, because
+/// its leader chain would start too soon.
+const BOND_BLOCKS: u64 = 240;
+
 pub struct Bhram { genesis: GenesisHash }
 
 /// A multi-key payment on its way around the members.
@@ -27,6 +31,8 @@ pub struct SharedView {
     pub fee: u64,
     pub note: Id,
     pub needed: usize,
+    /// No block later than this may contain it.
+    pub until_ms: u64,
     pub signed_by: Vec<String>,
     pub complete: bool,
 }
@@ -174,9 +180,9 @@ impl Bhram {
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
-                // A new validator's chain starts after the last block that
-                // may still contain this transaction, plus the ledger's wait.
-                let (number, first) = p.leads.unwrap_or((0, p.valid_until
+                // A new validator's chain starts the ledger's wait after the
+                // last block that may contain this transaction.
+                let (number, first) = p.leads.unwrap_or((0, p.base.saturating_add(BOND_BLOCKS)
                     .saturating_add(bhram_ledger::params::CHAIN_LEAD_HEIGHTS).saturating_add(1)));
                 Payload::Bond { validator: validator.commit(), owner: me, amount: amount(*a)?,
                     chain: *validator.leader_chain(number, first).public() }
@@ -202,7 +208,7 @@ impl Bhram {
             }
         };
         if p.change > 0 { outputs.push(plain(p.change, me)?); }
-        Ok(Tx::new(self.genesis, payload, inputs, outputs, amount(p.fee)?, p.valid_until))
+        Ok(Tx::new(self.genesis, payload, inputs, outputs, amount(p.fee)?, p.valid_until_ms))
     }
 
     /// The unlock for the input, and what stays locked.
@@ -221,24 +227,22 @@ impl Bhram {
     // ---- multi-key payments ----
 
     /// Start spending a shared note: everything goes to `to`, minus the fee.
-    fn ordered(&self, me: OwnerCommit, notes: &[NoteFact], change: u64, o: &Order, valid_until: u64) -> Result<Tx> {
+    fn ordered(&self, me: OwnerCommit, notes: &[NoteFact], change: u64, o: &Order, valid_until_ms: u64) -> Result<Tx> {
         let inputs = notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
         let out = if change > 0 { vec![TxOut { value: amount(change)?, owner: me, lock: None }] } else { Vec::new() };
-        Ok(Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, valid_until))
+        Ok(Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, valid_until_ms))
     }
 
-    pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str) -> Result<String> {
+    pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str, valid_until_ms: u64) -> Result<String> {
         let Some(Lock::MultiKey { .. }) = lock_of(note)? else {
             return Err(WalletError::NotAllowed("this note is not shared".into()));
         };
         let fee = params::MIN_FEE_MICRO;
         let v = note.value.checked_sub(fee).filter(|v| *v > 0)
             .ok_or(WalletError::NotAllowed("the fee is more than the money in it".into()))?;
-        // No last block: collecting signatures takes people's time. The
-        // note itself can still be spent only once.
         let tx = Tx::new(self.genesis, Payload::Transfer,
             vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }],
-            vec![TxOut { value: amount(v)?, owner: owner(to)?, lock: None }], amount(fee)?, 0);
+            vec![TxOut { value: amount(v)?, owner: owner(to)?, lock: None }], amount(fee)?, valid_until_ms);
         self.shared_sign_tx(keys, note, tx)
     }
 
@@ -260,7 +264,7 @@ impl Bhram {
         }
         let signed: BTreeSet<OwnerCommit> = tx.signer_commits().into_iter().collect();
         Ok(SharedView { to: text(o.owner), receives: o.value.micro(), fee: tx.fee.micro(), note: note.id,
-            needed: threshold.into(), complete: signed.len() >= usize::from(threshold),
+            needed: threshold.into(), until_ms: tx.valid_until_ms, complete: signed.len() >= usize::from(threshold),
             signed_by: signed.into_iter().map(text).collect() })
     }
 
@@ -307,8 +311,8 @@ impl Protocol for Bhram {
             pool: SpendingKey::from_mnemonic(&mnemonic(secret)?, "", 0) })
     }
     fn offline(&self) -> Option<GenesisHash> { Some(self.genesis) }
-    fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, valid_until: u64) -> Result<Vec<u8>> {
-        Ok(self.ordered(owner(me)?, notes, change, order, valid_until)?.to_bytes())
+    fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, valid_until_ms: u64) -> Result<Vec<u8>> {
+        Ok(self.ordered(owner(me)?, notes, change, order, valid_until_ms)?.to_bytes())
     }
     fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState) -> Option<crate::pool::Pool> {
         Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved))
@@ -390,14 +394,14 @@ impl Protocol for Bhram {
         }
     }
 
-    fn recover(&self, keys: &Keys, lost: &Secret, note: &NoteFact, fee: u64, valid_until: u64) -> Result<Signed> {
+    fn recover(&self, keys: &Keys, lost: &Secret, note: &NoteFact, fee: u64, valid_until_ms: u64) -> Result<Signed> {
         let words = mnemonic(lost)?;
         let bad = |_| WalletError::Internal("keys");
         let normal = KeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?.public().normal_hash();
         let backup = BackupKeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?;
         let back = note.value.checked_sub(fee).filter(|v| *v > 0).ok_or(WalletError::Internal("fee over note"))?;
         let mut tx = Tx::recover(self.genesis, normal, &backup, keys.wallet.commit(),
-            vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }], amount(back)?, amount(fee)?, valid_until).map_err(core)?;
+            vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }], amount(back)?, amount(fee)?, valid_until_ms).map_err(core)?;
         tx.sign(&keys.wallet).map_err(core)?;
         tx.check(&self.genesis).map_err(core)?;
         Ok(Signed { id: Id(tx.hash().0), bytes: tx.to_bytes() })
@@ -419,7 +423,7 @@ impl Protocol for Bhram {
             into_pool = *v;
             // An ordinary payment of the change alone has the right inputs.
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
-            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until)?
+            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until_ms)?
         } else if let Some(call) = p.call {
             (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
@@ -427,10 +431,10 @@ impl Protocol for Bhram {
                 if v > 0 { out.push(TxOut { value: amount(v)?, owner: k.commit(), lock: None }); }
             }
             let inputs = p.notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
-            Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, p.valid_until)
+            Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, p.valid_until_ms)
         } else if let Some(o) = p.order {
             into_pool = o.deposit;
-            self.ordered(k.commit(), p.notes, p.change, o, p.valid_until)?
+            self.ordered(k.commit(), p.notes, p.change, o, p.valid_until_ms)?
         } else { self.build(k.commit(), &keys.validator, p)? };
         tx.sign(k).map_err(core)?;
         if matches!(p.action, Action::Bond { .. }) { tx.sign(&keys.validator).map_err(core)?; }
@@ -471,7 +475,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until_ms: 99, base: 9, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]
@@ -491,7 +495,7 @@ mod tests {
         ] {
             let x = b.sign(&s, &plan(&a, &notes, 110_000 - 1_000 - out)).unwrap();
             let tx = Tx::from_bytes(&x.bytes).unwrap();
-            assert_eq!((tx.hash().0, tx.valid_until), (x.id.0, 99), "{a:?}");
+            assert_eq!((tx.hash().0, tx.valid_until_ms), (x.id.0, 99), "{a:?}");
             // Wrong change is caught before anything leaves the wallet.
             assert!(b.sign(&s, &plan(&a, &notes, 110_000 - 1_001 - out)).is_err());
         }
@@ -560,7 +564,7 @@ mod tests {
         let n = locked(&b, &me, &t, &me, 50_000);
         assert_eq!(b.watch_after(&me, &t).unwrap(), n.owner);
         assert!(b.concerns(&[me.clone()], &n) && b.release(&[me.clone()], &n, &Unlock::Key, None, NOW).is_err());
-        let one = b.shared_start(&s, &n, &t3).unwrap();
+        let one = b.shared_start(&s, &n, &t3, 99).unwrap();
         let v = b.shared_view(&n, &shared_parse(&one).unwrap()).unwrap();
         assert_eq!((v.to.as_str(), v.receives, v.complete, v.signed_by.len()), (t3.as_str(), 49_000, false, 1));
         // Signing twice does not count twice.

@@ -413,15 +413,3 @@ fn a_stop_holds_for_its_version_only() {
     store.put(stop_key(), vec![1]).unwrap();
     assert_eq!(check(&store, &tx).unwrap_err(), PoolError::State);
 }
-
-#[test]
-fn a_pool_transaction_must_expire_within_a_day_of_blocks() {
-    let mut tx = Tx::new(GenesisHash([0; 32]), Payload::Transfer, vec![], vec![], Amount::ZERO, 0);
-    assert!(check_expiry(10, &tx).is_err());
-    tx.valid_until = 10 + MAX_VALIDITY;
-    assert!(check_expiry(10, &tx).is_ok());
-    tx.valid_until += 1;
-    assert!(check_expiry(10, &tx).is_err());
-    tx.valid_until = 1;
-    assert!(check_expiry(10, &tx).is_ok(), "the ledger refuses what has expired");
-}

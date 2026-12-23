@@ -31,4 +31,4 @@ pub use body::{Body, Compact, KINDS, SHIELD, TRANSFER, UNSHIELD};
 pub use error::PoolError;
 pub use second::{Dispute, DISPUTE};
 pub use keys::{PoolAddress, SpendingKey, ViewingKey};
-pub use wallet::{shield, OwnSpend, PoolWallet, Terms};
+pub use wallet::{shield, PoolWallet, Terms};

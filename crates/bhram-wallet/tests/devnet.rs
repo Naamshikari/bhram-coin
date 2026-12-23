@@ -419,7 +419,16 @@ fn the_four_locks_on_the_real_ledger() {
     block_on(c.sync()).unwrap();
     let text = block_on(a.shared_start(shared.id, &bb)).unwrap();
     assert!(matches!(block_on(a.shared_send(&text)), Err(WalletError::NotAllowed(_))), "one signature is not enough");
+    // A signature without an end is not asked for and not given.
+    for until in [0, u64::MAX] {
+        let mut t = shared_parse(&text).unwrap();
+        t.valid_until_ms = until;
+        t.signers.clear();
+        let t = format!("bhram-shared:{}", hex::encode(bhram_core::Encode::to_bytes(&t)));
+        assert!(c.shared_view(&t).is_err() && block_on(c.shared_approve(&t)).is_err());
+    }
     let v = c.shared_view(&text).unwrap();
+    assert!(v.until_ms > 0);
     assert_eq!((v.to.as_str(), v.receives, v.needed, v.signed_by.len()), (bb.as_str(), 6 * B - 1_000, 2, 1));
     let full = block_on(c.shared_approve(&text)).unwrap();
     assert!(shared_parse(&full).unwrap().signers.len() == 2);
@@ -1567,7 +1576,8 @@ fn one_transaction_two_devices() {
     assert_eq!((q.with, q.signs_inside, p.total), (vec![c.clone()], true, p.fee));
     let x = block_on(me.confirm(&p.draft)).unwrap();
     let j = x.joint.clone().unwrap();
-    assert_eq!((x.sends, j.waits, j.payer.as_str(), Some(j.until_ms), x.valid_until), (0, true, a.as_str(), q.until_ms, 0));
+    assert_eq!((x.sends, j.waits, j.payer.as_str(), Some(j.until_ms)), (0, true, a.as_str(), q.until_ms));
+    assert!(x.valid_until_ms > 0, "the signature ends in any case");
     // Its note is kept for it, and nothing is ever sent by itself.
     assert_eq!(me.balance().unwrap().pending, x.input_total);
     assert_eq!(sync(&mut me).resent, 0);

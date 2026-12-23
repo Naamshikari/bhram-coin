@@ -12,13 +12,14 @@
 # release needs both.
 #
 # It works without any secret: the installers are then unsigned. Signing,
-# notarising and updates switch on when the owner adds the secrets listed
-# in packaging/README.md. Only official actions are used.
+# notarising and updates switch on for version tags when the owner adds the
+# secrets listed in packaging/README.md; every other build stays unsigned.
+# Only official actions are used, each named by the hash of its content.
 name: Desktop
 
 on:
   push:
-    branches: [main, installers, installers-all]
+    branches: [installers, installers-all]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -34,7 +35,7 @@ env:
   RUST: "1.97.0"
   # Stronger than rust-toolchain.toml, which only says "stable".
   RUSTUP_TOOLCHAIN: "1.97.0"
-  NODE: "22"
+  NODE: "22.24.0"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # Windows runners have no assembler for one of the TLS parts.
@@ -145,12 +146,6 @@ jobs:
           || '[{"name": "linux-x64", "os": "ubuntu-22.04", "args": "--bundles deb,rpm,appimage"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    env:
-      # Never reachable from pull requests of forks: GitHub leaves them empty.
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      BHRAM_UPDATE_PUBKEY: ${{ vars.BHRAM_UPDATE_PUBKEY }}
-      BHRAM_UPDATE_URL: ${{ vars.BHRAM_UPDATE_URL }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
@@ -172,23 +167,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev rpm xvfb patchelf file
 
-      - name: Apple signing keys
-        if: runner.os == 'macOS'
-        env:
-          CERT: ${{ secrets.APPLE_CERTIFICATE }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          ID: ${{ secrets.APPLE_ID }}
-          PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          TEAM: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          # The bundler treats an empty value as a key, so set only real ones.
-          put() { [ -z "$2" ] || { echo "$1<<BHRAM_END"; echo "$2"; echo "BHRAM_END"; } >> "$GITHUB_ENV"; }
-          put APPLE_CERTIFICATE "$CERT"; put APPLE_CERTIFICATE_PASSWORD "$CERT_PASSWORD"; put APPLE_SIGNING_IDENTITY "$IDENTITY"
-          put APPLE_ID "$ID"; put APPLE_PASSWORD "$PASSWORD"; put APPLE_TEAM_ID "$TEAM"
-          [ -n "$CERT" ] || echo "::warning::macOS build is not signed or notarised (no certificate added yet)"
+      # Keys are used for a version tag only, and only in the step that needs
+      # them. An "installers" build is a test build and never gets one.
       - name: Windows signing key
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           PFX: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -204,11 +186,27 @@ jobs:
 
       - name: Build
         id: build
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          BHRAM_UPDATE_PUBKEY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.BHRAM_UPDATE_PUBKEY || '' }}
+          BHRAM_UPDATE_URL: ${{ startsWith(github.ref, 'refs/tags/v') && vars.BHRAM_UPDATE_URL || '' }}
+          APPLE_CERTIFICATE: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          # Empty values mean "not set up yet".
-          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL; do [ -n "${!v}" ] || unset "$v"; done
+          # The bundler treats an empty value as a key: leave out what is not
+          # set up yet.
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD BHRAM_UPDATE_PUBKEY BHRAM_UPDATE_URL \
+            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do [ -n "${!v}" ] || unset "$v"; done
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then echo "APPLE_SIGNED=1" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = macOS ]; then echo "::warning::macOS build is not signed or notarised"; fi
           # Only a version tag makes a release; everything else is a test build.
-          case "$GITHUB_REF" in refs/tags/v*) kind= ;; *) kind=--unfinished ;; esac
+          if [ "$TAG" = true ]; then kind=; else kind=--unfinished; fi
           node packaging/build.ts ${{ matrix.args }} $kind
 
       - name: Start the installed Linux app
@@ -232,7 +230,7 @@ jobs:
             packaging/out/started.png
           if-no-files-found: ignore
       - name: Check the signatures
-        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        if: runner.os == 'macOS' && env.APPLE_SIGNED != ''
         run: |
           for f in packaging/out/*.dmg; do spctl --assess --type open --context context:primary-signature -v "$f"; xcrun stapler validate "$f"; done
       - name: Check the Windows signature
@@ -258,7 +256,6 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
       UPDATES: ${{ vars.BHRAM_UPDATE_PUBKEY }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -275,4 +272,6 @@ jobs:
           fi
           cd files && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Draft release, published by the owner by hand
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Compare your download with SHA256SUMS.txt."

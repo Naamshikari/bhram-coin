@@ -138,7 +138,7 @@ fn a_backup_payment_is_bound_to_its_backup_key() {
         |t| t.outputs[0].value = amt(5_001),
         |t| t.fee = amt(MIN_FEE_MICRO + 1),
         |t| t.inputs[0].note = NoteId([2; 32]),
-        |t| t.valid_until = 9,
+        |t| t.valid_until_ms = 9,
     ];
     for (i, e) in edits.iter().enumerate() {
         let mut bad = tx.clone();

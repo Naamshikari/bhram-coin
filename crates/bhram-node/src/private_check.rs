@@ -23,7 +23,7 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 fn random() -> Res<[u8; 32]> {
     let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(text)?;
+    bhram_random::fill(&mut b).map_err(text)?;
     Ok(b)
 }
 fn amount(micro: u64) -> Res<Amount> {
@@ -148,7 +148,7 @@ fn terms(c: &Client) -> Res<Terms> {
         network: GenesisHash::from_str(&s.genesis).map_err(text)?,
         fee: amount(FEE.max(MIN_FEE_MICRO))?,
         // Making the proof takes seconds, on a slow computer a minute.
-        valid_until: s.height.saturating_add(2_000),
+        valid_until: s.block_time_ms.saturating_add(60 * 60 * 1_000),
     })
 }
 fn send(c: &Client, tx: &Tx) -> Res {

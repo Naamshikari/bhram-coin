@@ -37,7 +37,7 @@ fn by_backup(c: &Chain, of: &KeyPair, by: (&KeyPair, &BackupKeyPair), to: &KeyPa
     };
     let (net, normal) = (c.net(), by.0.public().normal_hash());
     let (ins, outs) = (inputs.collect(), vec![out]);
-    Tx::backup_transfer(net, normal, by.1, ins, outs, amt(MIN_FEE_MICRO), 0).unwrap()
+    Tx::backup_transfer(net, normal, by.1, ins, outs, amt(MIN_FEE_MICRO), c.ledger.time_ms() + LIFE).unwrap()
 }
 fn recover(c: &Chain, old: &KeyPair, key: &BackupKeyPair, new: &KeyPair) -> Tx {
     let n = c.ledger.notes_of(&old.commit())[0].clone();
@@ -49,7 +49,7 @@ fn recover(c: &Chain, old: &KeyPair, key: &BackupKeyPair, new: &KeyPair) -> Tx {
     let back = amt(n.value.micro() - MIN_FEE_MICRO);
     let normal = old.public().normal_hash();
     let to = new.commit();
-    let mut tx = Tx::recover(c.net(), normal, key, to, vec![input], back, fee, 0).unwrap();
+    let mut tx = Tx::recover(c.net(), normal, key, to, vec![input], back, fee, c.ledger.time_ms() + LIFE).unwrap();
     tx.sign(new).unwrap();
     tx
 }
