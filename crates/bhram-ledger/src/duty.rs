@@ -29,9 +29,10 @@ use bhram_pieces::{column_roots, columns_of, cut, CellProof, Seal, COLUMNS};
 /// only for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
-    /// Headers, parent commits and transactions, raw proofs as hashes.
+    /// Headers, parent commits and transactions. Raw proofs are hashes here,
+    /// but for those a module keeps for good (`Module::keeps_proof`).
     Records,
-    /// The raw module proofs, for [`crate::params::PROOFS_KEPT_MS`].
+    /// All other raw proofs, for [`crate::params::PROOFS_KEPT_MS`].
     Proofs,
 }
 impl Lane {
@@ -142,7 +143,7 @@ impl Decode for EpochRecord {
 pub struct Record {
     pub header_before: Option<BlockHeader>,
     pub parent_commit: Option<ParentCommit>,
-    /// Raw proofs replaced by their hashes.
+    /// Raw proofs replaced by their hashes, but for those kept for good.
     pub txs: Vec<Tx>,
 }
 impl Record {
@@ -150,10 +151,13 @@ impl Record {
         header_before: Option<BlockHeader>,
         parent_commit: &Option<ParentCommit>,
         txs: &[Tx],
+        keeps: impl Fn(&Tx) -> bool,
     ) -> Self {
         let bare = |tx: &Tx| {
             let mut tx = tx.clone();
-            tx.proof = tx.proof.pruned();
+            if !keeps(&tx) {
+                tx.proof = tx.proof.pruned();
+            }
             tx
         };
         Self {
@@ -192,11 +196,16 @@ impl Decode for Record {
     }
 }
 
-/// A block's raw proofs behind its height; `None` if it has none.
-pub(crate) fn proofs_item(height: u64, txs: &[Tx]) -> Option<Vec<u8>> {
+/// A block's raw proofs behind its height, less those in its record; `None`
+/// if none are left.
+pub(crate) fn proofs_item(
+    height: u64,
+    txs: &[Tx],
+    keeps: impl Fn(&Tx) -> bool,
+) -> Option<Vec<u8>> {
     let mut out = height.to_bytes();
     let start = out.len();
-    for tx in txs {
+    for tx in txs.iter().filter(|tx| !keeps(tx)) {
         if let ModuleProof::Raw(proof) = &tx.proof {
             put_bytes(&mut out, proof);
         }
@@ -205,11 +214,17 @@ pub(crate) fn proofs_item(height: u64, txs: &[Tx]) -> Option<Vec<u8>> {
 }
 
 /// What one block adds to a lane, and nothing if it has no raw proof.
-/// `before` is the header of the block before.
-pub fn item(lane: Lane, before: Option<BlockHeader>, b: &Block) -> Option<Vec<u8>> {
+/// `before` is the header of the block before, `keeps` is
+/// [`crate::Ledger::keeps_proof`].
+pub fn item(
+    lane: Lane,
+    before: Option<BlockHeader>,
+    b: &Block,
+    keeps: impl Fn(&Tx) -> bool,
+) -> Option<Vec<u8>> {
     match lane {
-        Lane::Records => Some(Record::new(before, &b.parent_commit, &b.txs).to_bytes()),
-        Lane::Proofs => proofs_item(b.header.height, &b.txs),
+        Lane::Records => Some(Record::new(before, &b.parent_commit, &b.txs, keeps).to_bytes()),
+        Lane::Proofs => proofs_item(b.header.height, &b.txs, keeps),
     }
 }
 
@@ -225,11 +240,12 @@ impl EpochColumns {
         lane: Lane,
         mut before: Option<BlockHeader>,
         blocks: impl IntoIterator<Item = &'a Block>,
+        keeps: impl Fn(&Tx) -> bool,
     ) -> Self {
         let mut columns = vec![Vec::new(); COLUMNS];
         for b in blocks {
             let header = before.replace(b.header.clone());
-            for strips in item(lane, header, b).iter().map(|i| cut(i)) {
+            for strips in item(lane, header, b, &keeps).iter().map(|i| cut(i)) {
                 for (column, strip) in columns.iter_mut().zip(strips) {
                     column.extend(strip);
                 }

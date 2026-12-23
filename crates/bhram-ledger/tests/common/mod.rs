@@ -364,7 +364,9 @@ impl Chain {
         let first = e.first_height as usize - 1;
         let before = first.checked_sub(1).map(|i| self.blocks[i].0.header.clone());
         let blocks = &self.blocks[first..first + e.blocks as usize];
-        EpochColumns::build(lane, before, blocks.iter().map(|b| &b.0))
+        EpochColumns::build(lane, before, blocks.iter().map(|b| &b.0), |tx| {
+            self.ledger.keeps_proof(tx)
+        })
     }
     /// Let `by` answer for this stake of `owner`.
     pub fn bind(&mut self, owner: &KeyPair, stake: Hash32, by: &KeyPair) {

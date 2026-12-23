@@ -4,7 +4,7 @@ use crate::press::Press;
 use crate::shelf::{bit, columns_in, Head, Place, Result, Shelf};
 use crate::talk::{Kept, Part, Peer, Question, Shown};
 use bhram_core::hash::tagged_hash;
-use bhram_core::{Block, BlockHeader, Decode, Encode, Hash32};
+use bhram_core::{Block, BlockHeader, Decode, Encode, Hash32, Tx};
 use bhram_ledger::duty::{self, EpochRecord, Lane, Record};
 use bhram_ledger::Ledger;
 use bhram_pieces::code::{combine, weights};
@@ -36,6 +36,8 @@ const MAX_IN_MEMORY: u64 = 256 << 20;
 /// The node's own blocks.
 pub trait Blocks: Sync {
     fn block(&self, height: u64) -> Option<Block>;
+    /// [`Ledger::keeps_proof`].
+    fn keeps_proof(&self, tx: &Tx) -> bool;
 }
 /// The node's neighbours. `ask` may block.
 pub trait Peers: Sync {
@@ -308,7 +310,7 @@ impl Keeper {
                 return Ok(false);
             };
             let header = before.replace(b.header.clone());
-            if let Some(item) = duty::item(run.lane, header, &b) {
+            if let Some(item) = duty::item(run.lane, header, &b, |tx| own.keeps_proof(tx)) {
                 press.push(&cut(&item))?;
             }
         }

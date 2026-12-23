@@ -813,9 +813,11 @@ impl Ledger {
 
     /// Everything after its transactions, up to the state root.
     fn close_block(&mut self, parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Result<()> {
-        let record = Record::new(self.tip_header.clone(), parent_commit, txs);
+        let record = Record::new(self.tip_header.clone(), parent_commit, txs, |tx| {
+            self.keeps_proof(tx)
+        });
         Arc::make_mut(&mut self.records).push(&cut(&record.to_bytes()))?;
-        if let Some(proofs) = proofs_item(self.height, txs) {
+        if let Some(proofs) = proofs_item(self.height, txs, |tx| self.keeps_proof(tx)) {
             Arc::make_mut(&mut self.proofs).push(&cut(&proofs))?;
         }
         self.note_proofs(txs);

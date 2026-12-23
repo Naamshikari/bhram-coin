@@ -20,6 +20,14 @@ Two lanes, each cut by itself, one run per epoch:
 | records | per block: the header of the block before it, the parent commit, all transactions with raw proofs replaced by their hashes | for good |
 | proofs | per block with any: its raw module proofs behind the block's height | 30 days (`PROOFS_KEPT_MS`) |
 
+- **A module says which of its proofs are history** (`Module::keeps_proof(kind)`,
+  default no, yes for a zone's step, kind 51). Such a transaction keeps its raw
+  proof in the records, for good, and the proofs lane leaves it out: the main network
+  holds only a zone's root, so the step is all a zone can be rebuilt from.
+  Zones may send 250 KB a second together: at worst 21 GB a day before cutting and at
+  least 24 times that over all members [C]. The fee per payment is what limits it;
+  with 1,000 equal members it is about 0.7 GB a day for each.
+
 - A header holds the state root and the state root covers the pieces, so a
   block cannot bring its own header. It brings the one before.
 - Not cut: the state (every node has it, and a snapshot proves itself) and the

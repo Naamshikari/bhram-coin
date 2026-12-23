@@ -6,6 +6,7 @@ mod common;
 use bhram_core::hash::tagged_hash;
 use bhram_core::*;
 use bhram_ledger::checking::{CheckTask, PENALTY_EPOCHS};
+use bhram_ledger::duty::{Lane, Record};
 use bhram_ledger::module::*;
 use bhram_ledger::params::*;
 use bhram_ledger::{Error, Genesis, Ledger, Parent, PayoutReason, Result};
@@ -21,6 +22,7 @@ const LINKS: usize = 8;
 #[derive(Default)]
 struct Toy {
     blind: AtomicBool,
+    history: bool,
 }
 fn prove(statement: &[u8]) -> Vec<u8> {
     let mut h = tagged_hash("toy", &[statement]);
@@ -43,6 +45,9 @@ impl Module for Toy {
     }
     fn takes_proof(&self, _: u8) -> bool {
         true
+    }
+    fn keeps_proof(&self, _: u8) -> bool {
+        self.history
     }
     fn quote(&self, _: &View<'_>, _: &Tx, _: u8, _: &[u8]) -> Result<Quote> {
         Ok(Quote::default())
@@ -84,7 +89,10 @@ impl Module for Toy {
 /// `n` stakes with duty keys, some proofs in the chain, and epochs until
 /// there is something to check.
 fn world(n: u8) -> (Chain, Arc<Toy>, Vec<Hash32>) {
-    let toy = Arc::new(Toy::default());
+    world_with(n, Toy::default())
+}
+fn world_with(n: u8, toy: Toy) -> (Chain, Arc<Toy>, Vec<Hash32>) {
+    let toy = Arc::new(toy);
     let mut c = Chain::new(4, EPOCH);
     let genesis = Genesis {
         modules: vec![ModuleVersion::of(toy.as_ref())],
@@ -275,4 +283,32 @@ fn a_snapshot_carries_open_checks() {
     assert_eq!(again.state_root(), c.ledger.state_root());
     let info = again.stake_info();
     assert!(info.iter().find(|s| s.id == ids[5]).unwrap().unpaid_until > 0);
+}
+
+/// A proof that is history stays whole in the record and leaves the other
+/// lane alone; the blocks come back with it.
+#[test]
+fn a_kept_proof_is_in_the_records_for_good() {
+    for history in [false, true] {
+        let toy = Toy {
+            history,
+            ..Toy::default()
+        };
+        let (c, _, _) = world_with(1, toy);
+        let (mut raw, mut in_proofs, mut h) = (0, 0, 1);
+        while let Some(e) = c.ledger.epoch_of(h) {
+            h = e.first_height + e.blocks;
+            in_proofs += e.proofs.seal.len;
+            let all = c.columns(Lane::Records, &e);
+            let held: Vec<(u8, &[u8])> = (50..82u8)
+                .map(|n| (n, all.columns[usize::from(n)].as_slice()))
+                .collect();
+            let back = bhram_pieces::restore(&e.records.seal, &held).unwrap();
+            for i in back.items {
+                let txs = Record::from_bytes(&i).unwrap().txs;
+                raw += txs.iter().filter(|t| matches!(t.proof, ModuleProof::Raw(_))).count();
+            }
+        }
+        assert_eq!((raw, in_proofs > 0), if history { (5, false) } else { (0, true) });
+    }
 }

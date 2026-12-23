@@ -27,11 +27,14 @@ pub struct Pieces {
     /// The last old epoch looked at.
     seen: Mutex<Option<(u64, Arc<Vec<Block>>)>>,
 }
-struct Own<'a>(&'a Store);
+struct Own<'a>(&'a Store, &'a Ledger);
 impl Blocks for Own<'_> {
     fn block(&self, h: u64) -> Option<Block> {
         let b = self.0.block(h).ok()??;
         Block::from_bytes(&b.block).ok()
+    }
+    fn keeps_proof(&self, tx: &Tx) -> bool {
+        self.1.keeps_proof(tx)
     }
 }
 struct Near<'a>(Option<&'a Network>, &'a Handle);
@@ -93,7 +96,7 @@ impl Pieces {
         let near = Near(s.net(), &self.rt);
         let stakes = self.stakes(&l);
         loop {
-            match self.keeper.step(&l, &stakes, &Own(&s.store), &near, below) {
+            match self.keeper.step(&l, &stakes, &Own(&s.store, &l), &near, below) {
                 Ok(r) => {
                     *self.last.lock().unwrap_or_else(PoisonError::into_inner) = r;
                     if r.gained > 0 || r.missing > 0 {
@@ -129,7 +132,7 @@ impl Pieces {
             let Some(c) = l.challenge(&i.id) else {
                 continue;
             };
-            let own = Own(&s.store);
+            let own = Own(&s.store, &l);
             let claim = c.check.map(|t| check_again(&l, &own, &t));
             if claim == Some(None) {
                 tracing::warn!(stake = %i.id, "the proof to check again is not here");
@@ -156,7 +159,7 @@ impl Pieces {
     pub fn shows(&self, s: &Shared) -> Vec<Tx> {
         let l = s.ledger();
         let show = |d: checking::DueShow| {
-            let (payload, proof) = d.payload(&items(&l, &Own(&s.store), &d.record)?)?;
+            let (payload, proof) = d.payload(&items(&l, &Own(&s.store, &l), &d.record)?)?;
             let mut tx = Tx::new(l.genesis_hash(), payload, vec![], vec![], Amount::ZERO, 0);
             tx.proof = proof;
             l.check_tx(&tx).is_ok().then_some(tx)

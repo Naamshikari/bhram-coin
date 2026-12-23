@@ -38,6 +38,9 @@ impl Blocks for Seen<'_> {
         let at = h.checked_sub(1).filter(|_| known)?;
         self.0.chain.blocks.get(at as usize).map(|b| b.0.clone())
     }
+    fn keeps_proof(&self, tx: &Tx) -> bool {
+        self.0.chain.ledger.keeps_proof(tx)
+    }
 }
 impl Peers for Seen<'_> {
     fn list(&self) -> Vec<Peer> {
