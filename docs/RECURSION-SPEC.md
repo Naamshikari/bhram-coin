@@ -1,0 +1,70 @@
+# Merging proofs: specification (draft, growing with the code)
+
+Written so that someone who has not seen `crates/bhram-recursion` can write a second verifier that gives the same answer to every byte string. Sections marked *draft* may still change; each change is listed at the end. Byte forms and vectors follow once the encoding of proofs is fixed (section 8).
+
+Labels: integers little-endian; `||` concatenation.
+
+## 1. Fields
+
+- `K = F_2[x]/(x^64 + x^4 + x^3 + x + 1)`. A word (u64) is an element, bit i at x^i. Addition is XOR.
+- `F = K[y]/(y^3 + y + 1)`, element `(c0, c1, c2)` = c0 + c1 y + c2 y^2, three words. Challenges lie in F.
+
+## 2. Basis and points
+
+- Cantor basis: `beta_0 = 1`; `beta_i` is the root of `X^2 + X = beta_{i-1}` with bit 0 clear (unique).
+- Point number a: `omega(a) = sum of beta_i over the set bits i of a`.
+- `sigma_0(X) = X`, `sigma_{j+1} = sigma_j^2 + sigma_j`. Then `sigma_j(omega(a)) = omega(a >> j)`.
+- Basis polynomials: `X_p = product of sigma_j over the set bits j of p`. A row f of length 2^m is the polynomial `f^(X) = sum_p f[p] X_p`.
+- Encoding at rate 2^-r: the values `f^(omega(x))` for `x < 2^(m+r)`.
+
+## 3. Trees and transcript
+
+- `leaf(salt, words) = BLAKE3(0x00 || salt (32 bytes) || words, 8 bytes each)`; `node(l, r) = BLAKE3(0x01 || l || r)`. Plain BLAKE3, 32-byte output.
+- An opening of a tree of depth D at distinct ascending indices I comes with siblings. Checking goes level by level from the leaves: walk the present nodes in ascending order; if the node's sibling is the next present node, pair them; otherwise take the next unused sibling digest. Parents go up as the next level's present nodes. Every sibling must be used exactly once, and the last node must equal the root.
+- Transcript: a running BLAKE3 hash (plain, unkeyed). `absorb(label, bytes)` = update with `label (1 byte) || len (u64) || bytes`. Start: `absorb('D', domain)`, `absorb('S', statement)`.
+- A challenge reads n bytes from the extendable output of the hash so far and then `absorb('C', those n bytes)`. An element of F takes 24 bytes (three words). An index below 2^b takes 8 bytes as a u64, masked to its low b bits.
+- Grinding by g bits: the nonce is valid if the first 8 bytes of `BLAKE3(state so far || 'W' || nonce u64)` (a copy of the running hash, updated with these 9 bytes) read as a u64 have at least g trailing zero bits. Then `absorb('W', nonce)`. A prover takes the smallest such nonce; a verifier accepts any valid one.
+- Elements of F are absorbed as their words; a vector of them as one absorb of all words.
+
+## 4. Commitment and linear claims (draft)
+
+A *shape* is `log_len` m and levels `(kappa_l, r_l, t_l, g_l)`. `m_l = m - sum_{i<=l} kappa_i`.
+
+Weights are given as *terms*: a coefficient and one factor `(a_b, c_b)` per variable b (bit b of the index), meaning the vector `coef * prod_b (a_b + c_b p_b)`. Folding the top variable at th multiplies coef by `a + c th` and removes that factor. `eq(r)` has factors `(1 + r_b, 1)`; the basis vector at point x over m variables has factors `(1, 1 + omega(x >> b))`.
+
+A *sum round* on vectors w, f over the top variable: the prover sends `(e0, e2)` of the quadratic `g(X) = sum_i (w_lo + X(w_lo + w_hi))(f_lo + X(f_lo + f_hi))`; then `e1 = claim + e2`; draw th; `claim = e0 + e1 th + e2 th^2`; both vectors become `lo + th (lo + hi)`.
+
+Proof of `<W, T> = claim`:
+1. Level 0 table: row i holds `T[i 2^{m_0} + j]`. Each row is encoded at rate 2^-r_0; column x holds the rows' values at x (one word each); its leaf has a 32-byte salt. Absorb the root `('R', root)`.
+2. For each level l:
+   1. kappa_l sum rounds (absorb `('r', e0 || e2)`, then th).
+   2. If l is not the last: the folded row f is cut into 2^{kappa_{l+1}} rows; each is encoded per word of F (component e of row i is K row 3i + e), committed, and the root absorbed `('R', root)`. If l is last: absorb `('f', f)` (the row in the clear).
+   3. Grind g_l bits.
+   4. t_l indices below 2^{m_l + r_l} (duplicates allowed). Open the distinct ones, ascending.
+   5. For each query x, in query order, the folded column `V = sum_i eq(th, i) U_i(x)`, with eq over this level's challenges (the first fixed the top bit of i).
+   6. If l is not the last: draw gamma; for the j-th query (j from 1): `claim += gamma^j V_j` and add the basis term at x_j over m_l variables with coefficient gamma^j. If l is last: refuse unless every `V_j = f^(omega(x_j))`.
+3. m_J sum rounds on the last row.
+4. Accept iff `claim = W~(pt) * f~(pt)`, where pt holds all challenges (bit b at pt[b]) and `W~(pt)` is the sum of all terms at pt, plus the extension of any deferred weights.
+
+## 5. Product constraints (draft)
+
+A circuit: witness of 2^m words z, z[0] = 1, z[1..=P] public; 2^c constraints `(Az)_g (Bz)_g = (Cz)_g` with sparse A, B, C over K.
+
+1. Commit z (section 4, step 1), absorb root.
+2. Draw tau in F^c (tau[b] for bit b, drawn in order b = 0, 1, ...).
+3. c cubic rounds on `sum_g eq(tau, g)(a_g b_g + c_g)`, starting from claim 0: send `(e0, e2, e3)`, `e1 = claim + e2 + e3`, absorb `('z', ...)`, draw th, `claim = g(th)`.
+4. Send `(a', b', c')`; refuse unless `claim = eq(tau, rho)(a' b' + c')`, rho the round challenges in bit order (the first round fixed the top bit). Absorb `('o', ...)`.
+5. Draw alpha, then mu. The linear claim: `a' + alpha b' + alpha^2 c' + sum_{i<=P} mu^(i+1) z[i]`, with z[0] read as 1 and the public words given.
+6. Section 4 from step 2 on, with terms `mu^(i+1) eq(bits of i)` and the deferred weights `Gamma = eq(rho,.)^T (A + alpha B + alpha^2 C)`, whose extension at pt the verifier computes from the matrices.
+
+## 6. Soundness
+
+`crates/bhram-recursion/tools/bits.py` and `Shape::rounds()` compute the error of each round, by unique decoding (BCIKS20, Theorem 4.1), as in docs/FOLD-STAGE2.md.
+
+## 7. To come
+
+Bit constraints for BLAKE3 blocks; the verifier as a circuit; accumulation of the deferred matrix claims; leaf (PRIVATE-SPEC.md 1a); merge, many-child merge, block proof; masks for zero knowledge; byte forms of proofs; vectors.
+
+## Changes
+
+- 23 Dec 2026: first draft (sections 1 to 6).
