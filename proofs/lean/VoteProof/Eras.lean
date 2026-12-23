@@ -89,6 +89,29 @@ theorem nothing_old_comes_back {r : Nat} {p : Slip H} (hc : ∀ n, p.uses n → 
 /-- **An owner who proves the newest closed era is never refused** for the reason that marks were forgotten. -/
 theorem fresh_claim_reaches {r : Nat} {p : Slip H} (h : ∀ n, p.uses n → era H r ≤ p.until_ n + 1) : Reaches r p := fun n u _ => h n u
 
+/-- What the block looks at when it decides to HOLD (S2, `Draft::view` in records.rs at c79cb68): the marks of record `k` in three trees, with the
+claim that the NEXT record's era less two asks for. -/
+def KnownThree (H : Hist) (k : Nat) (n : H.Note) : Prop := ∃ i, 0 < i ∧ i ≤ k ∧ era H k ≤ era H i + 2 ∧ H.wrote i n
+
+/-- **Three trees tell the truth:** a note that is in none of them, with a true claim that long, has the claimed mark. -/
+theorem hold_sees_right {k u : Nat} {n : H.Note} {m : H.Mark} (hk : ¬ KnownThree H k n) (h1 : era H (k + 1) ≤ u + 2) (h2 : u ≤ era H k) (hc : Claim H n u m) :
+    H.mark k n = m := by
+  rw [← hc]
+  have low : u * H.len ≤ k := Nat.le_trans (Nat.mul_le_mul_right _ h2) (Nat.div_mul_le_self k H.len)
+  have mono : era H k ≤ era H (k + 1) := Nat.div_le_div_right (Nat.le_succ k)
+  refine newest_entry_is_right (by omega) fun j a b w => hk ⟨j, by omega, b, ?_, w⟩
+  have : u ≤ era H j := (Nat.le_div_iff_mul_le H.pos).2 (by omega)
+  omega
+
+/-- **And they never ask more** than the record that gave the chance did, be it `k` or the one before: nothing that can be final is dropped at the turn of
+an era. Eras need at least two records (the code takes three). -/
+theorem hold_asks_no_more (h2 : 2 ≤ H.len) {k u : Nat} (h : era H k ≤ u + 1 ∨ era H (k - 1) ≤ u + 1) : era H (k + 1) ≤ u + 2 := by
+  have step : era H (k + 1) ≤ era H (k - 1) + 1 := by
+    have : (k + 1) / H.len ≤ (k - 1 + H.len) / H.len := Nat.div_le_div_right (by omega)
+    rwa [Nat.add_div_right _ H.pos] at this
+  have : era H (k - 1) ≤ era H k := Nat.div_le_div_right (Nat.sub_le k 1)
+  omega
+
 /-- The trap: the reason for a count can be record `r`, while the NEXT record, the first of a new era, no longer permits the payment, although
 nothing at all has happened to its note. If holding were decided by the newest record alone, a final payment would be lost. Eras of two records;
 record 3 permits, record 4 does not. -/

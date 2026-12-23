@@ -1,6 +1,6 @@
 # The voting rules, the pocket, zones and the money laws, proved in Lean 4
 
-The rules of `docs/CHRONOFOLD-VOTE.md` (root-cause 96ba24f; eras and bits: branch vote, d25ec61 and b38467a) as a step-by-step machine, and what follows from them: for any number of
+The rules of `docs/CHRONOFOLD-VOTE.md` (root-cause 96ba24f; eras, keepers and bits: branch vote, c79cb68) as a step-by-step machine, and what follows from them: for any number of
 members, bonds, epochs, notes and payments, and every order of events. Then the pocket (`docs/BETTER.md`, C), zones (rules Z1 to Z4) and the
 money laws of `crates/bhram-law` (branch lawkernel, 1ffde87 and the look-up of new keys after it). Only Lean 4.20.0, no Mathlib, no `sorry`, no axiom of our own.
 Check it: `./check.sh`, or on Windows `powershell -ExecutionPolicy Bypass -File check.ps1`.
@@ -16,15 +16,16 @@ A1: crooked bonds below a third in every member list.
 | `s6_just`, `no_framing` | who keeps M1 to M3 is never caught by it | nothing about bonds |
 | `final_stays` | final stays final through all later records and any change of lists; records name it until its notes are freed | A1 |
 | `spent_for_ever` | *spent* never changes and its notes are never freed | nothing about bonds |
-| `week_is_safe` | who accepted a payment never sees one of its notes freed | A1, clocks, A4 |
-| `one_note_one_payee` | two accepted payments never share a note, also across freeings | the same |
+| `week_is_safe` | who accepted a payment never sees one of its notes freed, if ONE honest keeper had the count (he himself, or a member) at most `H` after he accepted. After that he may be offline for the whole week | A1, clocks, A4 for that keeper |
+| `one_note_one_payee` | two accepted payments, each with an honest keeper, never share a note, also across freeings | the same |
 | `no_payment_from_nothing` | every input of a final payment goes back to coins made by blocks | A1 |
 | `honest_payment_gets_final` | from every state the awake honest members alone can finish an honest payment, at once, with the records that are there | below |
 | `time_to_show` | before a note of an accepted payment is freed, a record showed the quarrel at least a week less two clock errors earlier (acceptance: a week less the payee's day and four errors) | A1 |
 | `silence_costs_nothing` | until a record shows a quarrel, every record from his epoch on names the payment; the payee may keep silent | A1 |
 | `record_never_blocked` | from every state the awake honest members alone can report and a correct record follows, whatever crooks signed or hid | awake honest members are a quorum of the running list; below |
 | `Bits.bits_say_all`, `bits_only_fall` | bits can say every set of echoes in every stream; more echoes never take one back | nothing |
-| `Eras.same_answer`, `nothing_old_comes_back` | a record with two trees (E1 to E4) permits exactly what one with all marks permits, if the claims reach far enough; else it says no. Nothing old comes back | claims are true (paths in closed trees) |
+| `Eras.same_answer`, `nothing_old_comes_back`, `hold_sees_right`, `hold_asks_no_more` | a record with two trees (E1 to E4) permits exactly what one with all marks permits, if the claims reach far enough; else it says no. Nothing old comes back. Holding with three trees sees the true mark and drops nothing that can be final | claims are true (paths in closed trees); eras of two records or more |
+| `Bits.packets_enough`, `one_packet_per_vote` | an honest packer needs one packet a vote and one more for every 256 payments | he packs once per vote |
 | `never_frozen` | a note signed once stays payable by that payment until it runs out | the owner signed no rival |
 | `Pocket.pocket_bound` | all small payments together are at most `c (W-b)/(w-b)` | each honest member keeps his own sum at `c` |
 | `Pocket.cover_is_enough`, `..._third` | the cover is never overdrawn; the members need not know how many are crooked | the same, `w` above the crooked weight (a third) |
@@ -49,12 +50,20 @@ In the vote rules, all repaired in the text since: S6 punished only G1 (`s6_alon
 A4 allowed clocks to be a day wrong, the proof needs under twelve hours. In `bhram-vote`: M2 asked the newest record in place of record `e-1`,
 so an honest member could be caught by G2 (vector `record-e-not-the-newest`).
 
-**In `bhram-vote` b38467a, found here, by reading and by the theorems named; not run as tests:**
-1. *Late starters stop the network for ever* (`late_starters_stop_everything`). A member that starts new and sees votes of epoch `n+2` opens it and never reports for `n+1`. Four members, one crooked: one
-   honest member on time, his vote and the crook's for epoch 2 are enough to pull the two late ones over; record 1 never has more than two reports. *Repair:* who has a seat in epoch `n+1` and never signed opens that one.
-2. *Bits do fill a message* (`Bits.three_packers_fill_a_vote`). Packets with one junk id each make one run of 8 bytes each. Three packers with 2^20 of them make every honest whole vote longer than
-   `VoteMsg::MAX_BYTES`. Who has all earlier votes can follow by changes; who missed one cannot read a report again. *Repair:* runs that jump the gaps, raw chunks when shorter, and the packet limit checked in the streams.
-3. *A trap in E4* (`Eras.next_record_may_refuse`), before the code: S2 must hold what the record that gave the chance permitted, and not ask the newest record again. Else a final payment is lost at the turn of an era.
+**In `bhram-vote` b38467a, repaired in c79cb68:** late starters stopped the network for ever (`late_starters_stop_everything`); bits filled a message
+(`Bits.three_packers_fill_a_vote`); a trap at the turn of an era (`Eras.next_record_may_refuse`), avoided.
+
+**Open in c79cb68.** Found by reading it beside the proofs; not run as tests.
+1. *Records can be stopped again* (S7.5; `counter.rs` add, `streams.rs` learn; what follows is `stuck_for_ever`). A member takes up to 4,096 ids without a slip from a packer, every other node only 256 when a voter brings the stream.
+   One crooked packer sends each member a different stream of 257 junk ids. All name it in their reports; nobody can take the others' reports in. No quorum of readable reports, no record.
+   *Repair:* the same room for a voter's stream; better, do not count ids whose bit is 1 in his vote.
+2. *The room can be passed by* (`member.rs` slip). One note signed 100,000 times gives valid slips that all count as delivered, are never echoed and cost no fee. *Repair:* only what is echoed or waits counts as delivered.
+3. *Backup key* (`records.rs` quarrels). A held payment signed with the backup key counts as a quarrel while its owner is being recovered, but it is not barred, so it can still get a new count in the last days of its week.
+   The model asks that what makes a quarrel is really barred (`barsFit`); the code does not keep that. *Repair:* leave payments by the backup key out of `over`.
+4. *Small.* `Keeper::keep` answers "here already" before the entry is on the disk. `Member::pack` loses ids when its stream is full. A spent parent is forgotten after 2,016 records, a payment that ran out can be freed up to about 2,018 records after it.
+
+**Where code and proof differ without harm:** the code does not ask for the rules and the longest life when it judges a count, but records and honest members do (a count needs an honest vote as long as crooks have at most two thirds);
+the week needs 900 records; M7; a count by reports only with C1. The model lets a record refuse less and free later, so the safety theorems cover all of these.
 
 **Law kernel.** All repaired in 1ffde87: "sunk" was bound to nothing; burned coins counted twice; money "from the insurance pool to modules" and money paid into
 a module need not arrive; bonds were compared only as one sum; any module transaction allowed a punishment.
@@ -64,10 +73,11 @@ The other way round, 1ffde87 refused an honest block (`caught_in_the_same_block`
 - **Vote.** Signatures cannot be forged and ids do not collide; the proof system is sound (`sound`: an owner's slip or private proof exists); all see the same records
   (the agreement on blocks is taken as given); a disk is written before signing. M4: a member with a lost disk stops, his new key is a new member. A key stolen later
   counts as crooked from the start. Records hold only payments whose slip is good.
-- **Clocks and A4**, for the freed note only: honest clocks wrong by at most `c`, payee's day `D`. Who was paid has his count in every record made more than `S` after
-  he accepted AND after the first record, of his epoch or later, that shows a quarrel with his payment. So he may do nothing at all until he sees a quarrel. `S + D + 4c < W`.
-- **P4 needs the payee back.** He may be silent, but not absent: his wallet must read a record within the time `S` after the first one that shows a quarrel, and show the count. `offline_payee_loses` is the shortest story
-  (one crook of four, exact clocks): accepted, then offline for the week, money gone. The old P4, which showed the count at once, did not need this. Three records without booking are not needed for safety.
+- **Clocks and A4**, for the freed note only: honest clocks wrong by at most `c`, payee's day `D`; the rest under P4 below.
+- **P4 and keepers, exactly.** At most `H` after the payee accepted, at least one keeper (a) is honest, (b) has a VALID count of the payment, of any epoch, on a disk he does not lose, (c) keeps it until a record says *spent*,
+  (d) reads the records and has the count in every record made more than `S` after both the first record that shows a quarrel (of the count's epoch or later) and the moment he got it; and `S + H + D + 4c < W`. With 4 days, 1 day, 7 days and
+  clocks 6 hours wrong, `H` may be just under a day; with clocks an hour wrong, one day and 20 hours. Nobody can see which keeper is honest: three at random out of 100 with 33 crooks are all crooked once in 30 times (3.4 %).
+  `offline_payee_loses`: without any keeper the money can be gone (one crook of four, exact clocks). Three records without booking are not needed for safety.
 - **The next record** also needs, outside the model: blocks are made and a maker who is honest gets his turn; reports, packets and slips named by honest members reach him; the count of an open parent that an
   honest report rests on can still be booked. "Less than a third crooked" alone is not enough: honest members who are off count with the crooks.
 - **"Final" means that a count exists.** A payment that is final but shown to nobody for the week IS freed. The theorem protects whoever accepted it.
@@ -84,5 +94,5 @@ of the rules (a report with two rivals, 900 records, M7) only take runs away, so
 
 ## Test vectors
 `lake env lean --run Vectors.lean 300 > ../../crates/bhram-vote/vectors/lean.txt`: 8 written and 300 random runs. `Exec.lean` is the machine as a program, with the proof that each
-of its steps is a step of the model. The crate replays them. They cover the echo rule, counts by C1 and C3, records, and the week; not parents, changing lists or signatures.
+of its steps is a step of the model. The crate replays them. They cover the echo rule, counts by C1 and C3, records, and the week; not parents, changing lists, eras or signatures (the crate's own random test over eras compares with an archive of all trees).
 That ties program and proof together on these runs; it does not prove the program.

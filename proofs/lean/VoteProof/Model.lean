@@ -18,6 +18,8 @@ structure Net where
   born : Note → Prop                 -- notes made by blocks (first coins, emission), not by payments
   sound : Pay → Prop                 -- what a member can check alone (M1): owner's slip or private proof, sums, network id
   fit : Nat → Pay → Prop             -- eras, E4: the claims of the payment reach far enough back for record `r`. With all marks kept: always true (see Eras)
+  bars : Nat → Pay → Prop            -- record `r` bars the payment: its owner is being recovered and the everyday key signed it
+  barsFit : ∀ r p, bars r p → ¬ fit r p
   c : Nat                            -- greatest error of the clock of an honest member or payee
   D : Nat                            -- payee's day (P3)
   S : Nat                            -- time within which a paid payee gets his count into a block (A4)
@@ -49,11 +51,12 @@ def Permits (r : Rec N) (p : N.Pay) : Prop :=
 /-- The payment spends a note of the set `Q`. -/
 def Touches (Q : N.Note → Prop) (p : N.Pay) : Prop := ∃ n, Q n ∧ N.uses p n
 
-/-- Notes of a quarrel in record `h` (section 6): a note held for two payments, or for one that ran out,
+/-- Notes of a quarrel in record `h` (section 6): a note held for two payments, or for one that ran out or is barred,
 and every note that hangs on a payment of such a note. -/
 inductive Tied (r : Rec N) (h : Nat) : N.Note → Prop
   | two {n p q} : r.held p → r.held q → p ≠ q → N.uses p n → N.uses q n → Tied r h n
   | over {n p} : r.held p → N.uses p n → N.last p ≤ h → Tied r h n
+  | barred {n p} : r.held p → N.uses p n → N.bars h p → Tied r h n
   | hangs {n n' p} : Tied r h n → r.held p → N.uses p n → N.uses p n' → Tied r h n'
 
 structure State (N : Net) where
@@ -66,6 +69,7 @@ structure State (N : Net) where
   made : Nat → Nat                                        -- true time at which a record was made
   clock : Nat → Nat                                       -- time written in a record (S4)
   accepted : N.Pay → Nat → Nat → Prop                     -- a payee took a count: payment, epoch, true time
+  kept : N.Pay → Nat → Nat → Prop                         -- an honest keeper, or the payee's own wallet while it is online, has a valid count on his disk: payment, epoch, since when
 
 /-- The member signed that he echoes `p` in epoch `e`: in a vote or in his report, which is his last vote. -/
 def Voted (s : State N) (e : Nat) (m : N.Member) (p : N.Pay) : Prop :=
@@ -94,7 +98,8 @@ def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → 
   (∀ j, h ≤ j → j ≤ k → (∀ n, Q n → (s.rcd j).ver n = (s.rcd h).ver n) ∧
       ∀ p, Touches Q p → ((s.rcd j).held p ↔ (s.rcd h).held p)) ∧             -- unchanged since h
   (∀ p, Touches Q p → (held' p ↔ (s.rcd k).held p)) ∧                         -- and nothing new now
-  s.clock (h + N.lag) + N.W ≤ T                                               -- a week by the times in the records
+  s.clock (h + N.lag) + N.W ≤ T ∧                                             -- a week by the times in the records
+  ∀ j, h ≤ j → j ≤ k → ∀ p, Touches Q p → N.bars h p → N.bars j p              -- and who was barred is so still
 
 /-- S2: may a payment that stands in a report of epoch `k + 1` be held? `fit` is asked of the record that gives the chance, never again of a later one. Only if its slip is good and it could have a count from that epoch. -/
 def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
@@ -113,9 +118,9 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
     wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ tm m ≤ T) ∧  -- T is the weighted middle of the report times
     (wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ T ≤ tm m) ∨ T = s.clock k) ∧  -- (or the time of the record before, if that is later)
     (∀ p, shown p → ∃ e, e ≤ k + 1 ∧ FinalIn s e p) ∧                          -- only real counts, of epochs up to this one
-    -- A4 with P4: who was paid puts his count into a block, but only once a record from his epoch on shows a quarrel with his payment;
-    -- it is in every record made more than S after that and after he accepted
-    (∀ p e a, s.accepted p e a → a + N.S < F → (∃ j, e ≤ j ∧ j ≤ k ∧ Quarrelled s j p ∧ s.made j + N.S < F) → shown p) ∧
+    -- A4 with P4: an honest keeper puts the count into a block once a record from its epoch on shows a quarrel with the payment;
+    -- it is in every record made more than S after that and after he got it
+    (∀ p e a, s.kept p e a → a + N.S < F → (∃ j, e ≤ j ∧ j ≤ k ∧ Quarrelled s j p ∧ s.made j + N.S < F) → shown p) ∧
     (∀ p, r.spent p ↔ (s.rcd k).spent p ∨ (shown p ∧ Matches (s.rcd k) p)) ∧
     (∀ p, held' p ↔ ((s.rcd k).held p ∨ (Chance s k p ∧ ∃ m, inc m ∧ cont m p)) ∧ Matches (s.rcd k) p ∧ ¬ r.spent p ∧
         ∀ q, r.spent q → ¬ Rival q p) ∧                                        -- S3: beaten payments are struck
@@ -167,11 +172,14 @@ inductive Step : State N → State N → Prop
   | accept (s : State N) (p e u) : Near u s.now N.c →
       Count s (fun m => ∃ t, s.vote e m p t ∧ Near t u N.D) e p →
       Step s { s with accepted := fun p' e' a' => s.accepted p' e' a' ∨ (p' = p ∧ e' = e ∧ a' = s.now) }
+  /-- An honest member stores a valid count that somebody handed to him (or a wallet its own). He asks nothing about its age. -/
+  | keep (s : State N) (p e) : FinalIn s e p → Step s { s with kept := fun p' e' a' => s.kept p' e' a' ∨ (p' = p ∧ e' = e ∧ a' = s.now) }
 
 /-- The beginning. -/
 def start (N : Net) : State N :=
   { now := 0, vote := fun _ _ _ _ => False, report := fun _ _ _ _ _ => False, cur := fun _ => 1, closed := 0,
-    rcd := fun _ => Rec.empty N, made := fun _ => 0, clock := fun _ => 0, accepted := fun _ _ _ => False }
+    rcd := fun _ => Rec.empty N, made := fun _ => 0, clock := fun _ => 0, accepted := fun _ _ _ => False,
+    kept := fun _ _ _ => False }
 
 inductive Steps : State N → State N → Prop
   | refl (s) : Steps s s

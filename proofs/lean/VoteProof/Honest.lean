@@ -14,7 +14,7 @@ structure Ext (s t : State N) : Prop where
   rcd : ∀ j, j ≤ s.closed → t.rcd j = s.rcd j
   made : ∀ j, j ≤ s.closed → t.made j = s.made j
   clock : ∀ j, j ≤ s.closed → t.clock j = s.clock j
-  accepted : ∀ p e a, t.accepted p e a → s.accepted p e a ∨ s.now ≤ a
+  kept : ∀ p e a, t.kept p e a → s.kept p e a ∨ s.now ≤ a
 
 theorem Ext.refl (s : State N) : Ext s s :=
   ⟨Nat.le_refl _, fun _ _ _ _ h => h, fun _ _ _ _ _ h => h, Nat.le_refl _, fun _ _ => rfl, fun _ _ => rfl,
@@ -28,9 +28,9 @@ theorem Ext.trans {a b c : State N} (h : Ext a b) (g : Ext b c) : Ext a c where
   rcd := fun j x => (g.rcd j (Nat.le_trans x h.closed)).trans (h.rcd j x)
   made := fun j x => (g.made j (Nat.le_trans x h.closed)).trans (h.made j x)
   clock := fun j x => (g.clock j (Nat.le_trans x h.closed)).trans (h.clock j x)
-  accepted := fun p e a x => by
-    rcases g.accepted p e a x with y | y
-    · exact h.accepted p e a y
+  kept := fun p e a x => by
+    rcases g.kept p e a x with y | y
+    · exact h.kept p e a y
     · exact Or.inr (Nat.le_trans h.now y)
 
 theorem step_ext {s t : State N} (h : Step s t) : Ext s t := by
@@ -47,9 +47,10 @@ theorem step_ext {s t : State N} (h : Step s t) : Ext s t := by
       rcd := fun j h => if_neg (by omega)
       made := fun j h => if_neg (by omega)
       clock := fun j h => if_neg (by omega) }
-  | accept p e u =>
+  | accept p e u => exact { Ext.refl s with }
+  | keep p e =>
     exact { Ext.refl s with
-      accepted := fun p e a h => by
+      kept := fun p e a h => by
         rcases h with h | ⟨_, _, h⟩
         · exact Or.inl h
         · exact Or.inr (Nat.le_of_eq h.symm) }
@@ -81,8 +82,8 @@ theorem Final.ext {s t : State N} (h : Ext s t) {p} (f : Final s p) : Final t p 
 
 theorem FreeOK.ext {s t : State N} (h : Ext s t) {i k T Q held'} (hk : k ≤ s.closed)
     (f : FreeOK s i k T Q held') : FreeOK t i k T Q held' := by
-  obtain ⟨a, b, c, d, e, g, w⟩ := f
-  refine ⟨a, b, ?_, ?_, ?_, ?_, ?_⟩
+  obtain ⟨a, b, c, d, e, g, w, z⟩ := f
+  refine ⟨a, b, ?_, ?_, ?_, ?_, ?_, z⟩
   · rw [h.rcd i (by omega)]; exact c
   · rw [h.rcd i (by omega)]; exact d
   · intro j h1 h2; rw [h.rcd i (by omega), h.rcd j (by omega)]; exact e j h1 h2
@@ -112,7 +113,7 @@ theorem Made.ext {s t : State N} (h : Ext s t) {k r T F} (hk : k ≤ s.closed) (
       obtain ⟨j, j1, j2, j3, j4⟩ := z
       refine ⟨j, j1, j2, ?_, by rw [← h.made j (by omega)]; exact j4⟩
       unfold Quarrelled at j3 ⊢; rw [← h.rcd j (by omega)]; exact j3
-    rcases h.accepted p e a x with x | x
+    rcases h.kept p e a x with x | x
     · exact m6 p e a x y z
     · omega
   · rw [h.rcd k hk]; exact m7
@@ -147,6 +148,7 @@ structure Inv (s : State N) : Prop where
     ∀ j, j + 1 = e → j ≤ s.closed ∧ s.made j ≤ r
   one : ∀ e m x y, ¬ N.bad m → Voted s e m x → Voted s e m y → ¬ Rival x y
   next : ∀ e m x y, ¬ N.bad m → Voted s e m x → Voted s (e + 1) m y → Rival x y → e ≤ s.closed ∧ Permits (s.rcd e) y
+  keep : ∀ p e a, s.kept p e a → FinalIn s e p
   acc : ∀ p e a, s.accepted p e a → FinalIn s e p ∧ ∃ V u, Near u a N.c ∧ Quorum (N.L e) V ∧
     ∀ m, V m → ∃ b, s.vote e m p b ∧ Near b u N.D
 
@@ -167,6 +169,7 @@ theorem inv_start : Inv (start N) where
   repCur := fun _ _ _ _ _ _ h => h.elim
   one := fun e m x y _ h => by rcases h with ⟨_, h⟩ | ⟨_, _, _, h, _⟩ <;> exact h.elim
   next := fun e m x y _ h => by rcases h with ⟨_, h⟩ | ⟨_, _, _, h, _⟩ <;> exact h.elim
+  keep := fun _ _ _ h => h.elim
   acc := fun _ _ _ h => h.elim
 
 theorem Chain.ext {s t : State N} (h : Ext s t) (hm : ∀ j, j ≤ s.closed → s.made j ≤ s.now) (c : Chain s)
@@ -195,6 +198,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       voteCur := fun e m p a hb hv => by
         obtain ⟨a1, a2, a3⟩ := i.voteCur e m p a hb hv
         exact ⟨a1, by show a ≤ t + N.c; omega, a3⟩
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | vote m p t hb hs hl ht m1 m2 _ =>
     -- what the honest member had signed before, seen from the new state
@@ -239,6 +243,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
         · subst w2; subst w3; exact m2 y e w1.symm v' hr
         · subst v2; have := cur _ _ w'; omega
         · omega
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | report m t hb hc ht =>
     have back : ∀ e m' q, ¬ N.bad m' → Voted { s with report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨ (e' = s.cur m ∧ m' = m ∧ c' = (fun p => Voted s (s.cur m) m p) ∧ t' = t ∧ r' = s.now) } e m' q → Voted s e m' q := by
@@ -278,6 +283,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
           exact ⟨this, i.madeNow j this⟩
       one := fun e m' y z hb' v w => i.one e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       next := fun e m' y z hb' v w => i.next e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | skip m hb hc =>
     have grow : ∀ m', s.cur m' ≤ bump s m m' := by
@@ -298,6 +304,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       repCur := fun e m' c a r hb' hr => by
         obtain ⟨a1, a2⟩ := i.repCur e m' c a r hb' hr
         exact ⟨Nat.lt_of_lt_of_le a1 (grow m'), a2⟩
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | badVote m e p t hb =>
     have back : ∀ e' m' q, ¬ N.bad m' → Voted { s with vote := fun e' m' p' t' => s.vote e' m' p' t' ∨ (e' = e ∧ m' = m ∧ p' = p ∧ t' = t) } e' m' q → Voted s e' m' q := by
@@ -327,6 +334,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
         exact ⟨b, Or.inl h⟩
       one := fun e m' y z hb' v w => i.one e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       next := fun e m' y z hb' v w => i.next e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | badReport m e c t hb =>
     have back : ∀ e' m' q, ¬ N.bad m' → Voted { s with report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨ (e' = e ∧ m' = m ∧ c' = c ∧ t' = t ∧ r' = s.now) } e' m' q → Voted s e' m' q := by
@@ -353,6 +361,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
         · subst a2; exact absurd hb hb'
       one := fun e m' y z hb' v w => i.one e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       next := fun e m' y z hb' v w => i.next e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | close r T hm =>
     exact {
@@ -398,6 +407,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       next := fun e m y z hb v w hr => by
         obtain ⟨b1, b2⟩ := i.next e m y z hb v w hr
         exact ⟨Nat.le_succ_of_le b1, by rw [x.rcd e b1]; exact b2⟩
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := accx }
   | accept p e u hu hc =>
     exact { i with
@@ -405,10 +415,19 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       clock0 := i.clock0
       curTop := i.curTop
       heldSound := i.heldSound
+      keep := fun p e a h => (i.keep p e a h).ext x
       acc := fun p' e' a h => by
         rcases h with h | ⟨rfl, rfl, rfl⟩
         · exact accx p' e' a h
         · exact ⟨hc.ext x (fun m v => by obtain ⟨b, v, _⟩ := v; exact Or.inl ⟨b, v⟩), _, u, hu, hc.2.2.1, fun m v => v⟩ }
+  | keep p e hf =>
+    exact { i with
+      chain := i.chain.ext x i.madeNow rfl
+      acc := accx
+      keep := fun p' e' a h => by
+        rcases h with h | ⟨rfl, rfl, _⟩
+        · exact (i.keep p' e' a h).ext x
+        · exact hf.ext x }
 
 theorem inv {s : State N} (h : Reach s) : Inv s := by
   have : ∀ a b : State N, Steps a b → Inv a → Inv b := by

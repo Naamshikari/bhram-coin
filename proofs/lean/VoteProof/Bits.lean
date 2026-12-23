@@ -60,4 +60,39 @@ theorem lonely_packets (n k : Nat) : runs ((List.range' k n).map (· * 256)) = n
 theorem three_packers_fill_a_vote : 20000 * 100 + 16 * 1048576 + 100000 < 3 * (8 * runs ((List.range' 0 1048576).map (· * 256))) := by
   rw [lonely_packets]; decide
 
+
+/-! ### After the repair (c79cb68): how long can a vote get, and how many packets does an honest packer need?
+
+A chunk covers 8 packets and costs at most 261 bytes. 200 streams (two lists of 100). -/
+
+/-- Bytes of all bits of a whole vote when a stream may have `limit` packets. -/
+def longest (limit : Nat) : Nat := 200 * ((limit + 7) / 8 * 261)
+
+example : longest 30000 = 195750000 := by decide
+example : longest 4096 = 26726400 := by decide
+example : longest 3000 = 19575000 := by decide
+
+/-- Packets for what came between one vote and the next, 256 payments in each at most. -/
+def packetsFor : List Nat → Nat
+  | [] => 0
+  | n :: l => (n + 255) / 256 + packetsFor l
+
+/-- **An honest packer who packs once per vote** needs at most one packet per vote, and one more for every 256 payments. -/
+theorem packets_enough (l : List Nat) : packetsFor l ≤ l.length + l.sum / 256 := by
+  induction l with
+  | nil => simp [packetsFor]
+  | cons n l ih =>
+    simp only [packetsFor, List.length_cons, List.sum_cons]
+    omega
+
+/-- If never more than 256 payments come between two votes, one packet per vote is enough: 3,000 in ten minutes at five votes a second. -/
+theorem one_packet_per_vote {l : List Nat} (h : ∀ n, n ∈ l → n ≤ 256) : packetsFor l ≤ l.length := by
+  induction l with
+  | nil => simp [packetsFor]
+  | cons n l ih =>
+    have h1 := h n (List.mem_cons_self)
+    have h2 := ih fun m hm => h m (List.mem_cons_of_mem _ hm)
+    simp only [packetsFor, List.length_cons]
+    omega
+
 end Vote.Bits

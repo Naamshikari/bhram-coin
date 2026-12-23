@@ -54,29 +54,31 @@ theorem spent_for_ever (r : Reach s) {x : N.Pay} {i j : Nat} (h : (s.rcd i).spen
   have g := spent_stays (inv r).chain h j h1 h2
   exact ⟨g, fun n u => ((good (inv r).chain j h2).spent x g n u).symm⟩
 
-/-- **The week never frees a paid note** (rule as repaired: the week is counted from the time in record `h + 2`).
-Whoever accepted a payment by the rules finds it in every later record as spent or held, and no note of it is ever freed. -/
-theorem week_is_safe (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) (hw : N.S + N.D + 4 * N.c < N.W)
-    {x : N.Pay} {e b : Nat} (hx : s.accepted x e b) {j : Nat} (hj : j ≤ s.closed) :
+/-- **The week never frees a paid note, and one honest keeper is enough.** Somebody accepted a payment by the rules at time `b`. At most `H` later ONE
+honest keeper had a valid count of it on his disk (the payee himself, if he stays online: `H = 0`). Then every later record has the payment as spent or held,
+and none of its notes is ever freed; what the payee does after that, and what all other keepers do, does not matter. -/
+theorem week_is_safe (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) {H : Nat} (hw : N.S + H + N.D + 4 * N.c < N.W)
+    {x : N.Pay} {e b e' b' : Nat} (hx : s.accepted x e b) (hk : s.kept x e' b') (hb : b' ≤ b + H) {j : Nat} (hj : j ≤ s.closed) :
     (∀ n, N.uses x n → (s.rcd j).ver n ≤ N.ver x n) ∧
     ((∃ n, N.uses x n) → e ≤ j → (s.rcd j).spent x ∨ (s.rcd j).held x) := by
-  have g := accepted_not_freed a r (long_week a (inv r) hl (d := N.S + N.D + 2 * N.c) (by omega)) (Nat.le_refl _) hx j hj
+  have g := accepted_not_freed a r (long_week a (inv r) hl (d := N.S + H + N.D + 2 * N.c) (by omega)) (Nat.le_refl _) hx hk hb j hj
   refine ⟨g, fun ⟨n, u⟩ he => ?_⟩
   rcases named (inv r).chain (few_guilty a r) j hj x e he ((inv r).acc x e b hx).1 with z | z | z
   · exact Or.inl z
   · exact Or.inr z
   · have := z n u; have := g n u; omega
 
-/-- **The rule as it stands in the paper** (counted from record `h + 1`) is safe IF records really take more than
+/-- **The older rule** (the week counted from record `h + 1`) is safe IF records really take more than
 `S + D + 2c` of true time from record `h + 1` to the freeing. This is an extra assumption, for example on the pace of records. -/
-theorem week_is_safe_by_pace (a : A1 N) (r : Reach s) (hw : LongWeek s (N.S + N.D + 2 * N.c))
-    {x : N.Pay} {e b : Nat} (hx : s.accepted x e b) {j : Nat} (hj : j ≤ s.closed) :
+theorem week_is_safe_by_pace (a : A1 N) (r : Reach s) {H : Nat} (hw : LongWeek s (N.S + H + N.D + 2 * N.c))
+    {x : N.Pay} {e b e' b' : Nat} (hx : s.accepted x e b) (hk : s.kept x e' b') (hb : b' ≤ b + H) {j : Nat} (hj : j ≤ s.closed) :
     ∀ n, N.uses x n → (s.rcd j).ver n ≤ N.ver x n :=
-  accepted_not_freed a r hw (Nat.le_refl _) hx j hj
+  accepted_not_freed a r hw (Nat.le_refl _) hx hk hb j hj
 
-/-- **One note pays one payee, also across freeings:** two accepted payments never share a note, in whatever versions. -/
-theorem one_note_one_payee (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) (hw : N.S + N.D + 4 * N.c < N.W)
-    {x y : N.Pay} {e b e' b' : Nat} (hx : s.accepted x e b) (hy : s.accepted y e' b') {n : N.Note}
+/-- **One note pays one payee, also across freeings:** two accepted payments, each with an honest keeper, never share a note, in whatever versions. -/
+theorem one_note_one_payee (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) {H : Nat} (hw : N.S + H + N.D + 4 * N.c < N.W)
+    {x y : N.Pay} {e b e' b' f g f' g' : Nat} (hx : s.accepted x e b) (kx : s.kept x f g) (hg : g ≤ b + H)
+    (hy : s.accepted y e' b') (ky : s.kept y f' g') (hg' : g' ≤ b' + H) {n : N.Note}
     (ux : N.uses x n) (uy : N.uses y n) : x = y := by
   have i := inv r
   have fx := (i.acc x e b hx).1
@@ -86,8 +88,8 @@ theorem one_note_one_payee (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) (hw : N.S
     rcases f.2.2.2 with ⟨j, _, h, p, _⟩ | ⟨j, _, h, p, _⟩ <;> exact ⟨j, h, p.1 n u⟩
   obtain ⟨j, hj, vx⟩ := at_ fx ux
   obtain ⟨j', hj', vy⟩ := at_ fy uy
-  have h1 := (week_is_safe a r hl hw hy hj).1 n uy
-  have h2 := (week_is_safe a r hl hw hx hj').1 n ux
+  have h1 := (week_is_safe a r hl hw hy ky hg' hj).1 n uy
+  have h2 := (week_is_safe a r hl hw hx kx hg hj').1 n ux
   apply Classical.byContradiction
   intro ne
   exact no_double_payment a r ⟨e, fx⟩ ⟨e', fy⟩ ⟨ne, n, ux, uy, by omega⟩
@@ -132,6 +134,7 @@ theorem signed_real (a : A1 N) (r : Reach s) :
       | badReport => exact old (Or.inl ⟨t, v⟩)
       | close => exact old (Or.inl ⟨t, v⟩)
       | accept => exact old (Or.inl ⟨t, v⟩)
+      | keep => exact old (Or.inl ⟨t, v⟩)
   exact key _ _ r rfl
 
 /-- **No payment from a note that does not exist, and none without the owner.** Every input of a final payment was made by a block or by

@@ -27,14 +27,14 @@ theorem time_to_show (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) {x : N.Pay} {e 
     have hle : e ≤ h + 1 := by
       apply Classical.byContradiction
       intro hgt
-      have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x → False := by
+      have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x ∧ N.fit j' x → False := by
         intro j' h1 h2 h3 hp
         by_cases h4 : j' ≤ k
         · exact quarrel_not_permitted hfr q ux h1 h4 h3 hf.2.1 hp
-        · have := hp.1 n ux; have := ver_grows hc n (i := k + 1) j' (by omega) h2; omega
-      rcases hf.2.2.2 with ⟨j', e1, e2, e3, _⟩ | ⟨j', e1, e2, e3, _⟩
-      · exact key j' (by omega) e2 (by omega) e3
-      · exact key j' (by omega) e2 (by omega) e3
+        · have := hp.1.1 n ux; have := ver_grows hc n (i := k + 1) j' (by omega) h2; omega
+      rcases hf.2.2.2 with ⟨j', e1, e2, e3, e4⟩ | ⟨j', e1, e2, e3, e4, _⟩
+      · exact key j' (by omega) e2 (by omega) ⟨e3, e4⟩
+      · exact key j' (by omega) e2 (by omega) ⟨e3, e4⟩
     have lw : s.made (h + 1) + N.W ≤ s.made (k + 1) + 2 * N.c := by
       by_cases w : 2 * N.c < N.W
       · have := long_week a i hl (d := N.W - 2 * N.c - 1) (by omega) h k Q held' hk hfr; omega
@@ -64,14 +64,14 @@ theorem silence_costs_nothing (a : A1 N) (r : Reach s) {x : N.Pay} {e t : Nat} (
           by_cases hle : e ≤ k
           · exact absurd ⟨n, un, stays_tied hfr (by omega) (Nat.le_refl _) q⟩ (hq k hle (by omega))
           · -- the count is of a later epoch than k: it looks at a record after k, which is after the freeing, or it does not exist
-            have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x → (s.rcd (k + 1)).ver n ≤ N.ver x n := by
+            have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x ∧ N.fit j' x → (s.rcd (k + 1)).ver n ≤ N.ver x n := by
               intro j' g1 g2 g3 hp
               by_cases h4 : j' ≤ k
               · exact absurd hp (quarrel_not_permitted hfr q un g1 h4 g3 hf.2.1)
-              · rw [hp.1 n un]; exact ver_grows i.chain n j' (by omega) g2
-            rcases hf.2.2.2 with ⟨j', e1, e2, e3, _⟩ | ⟨j', e1, e2, e3, _⟩
-            · exact key j' (by omega) e2 (by omega) e3
-            · exact key j' (by omega) e2 (by omega) e3
+              · rw [hp.1.1 n un]; exact ver_grows i.chain n j' (by omega) g2
+            rcases hf.2.2.2 with ⟨j', e1, e2, e3, e4⟩ | ⟨j', e1, e2, e3, e4, _⟩
+            · exact key j' (by omega) e2 (by omega) ⟨e3, e4⟩
+            · exact key j' (by omega) e2 (by omega) ⟨e3, e4⟩
       · rw [(ver n).2 q]; exact ih
   obtain ⟨n, un⟩ := hn
   rcases named i.chain (few_guilty a r) j h2 x e h1 hf with z | z | z
@@ -113,6 +113,7 @@ theorem s1_order (r : Reach s) : ∀ m, ¬ N.bad m → s.cur m ≤ s.closed + 1 
       | vote => exact old
       | badVote => exact old
       | accept => exact old
+      | keep => exact old
   exact key _ _ r rfl
 
 /-- A weighted middle always exists. -/
@@ -156,7 +157,7 @@ theorem middle_exists {M : Type} (l : List (M × Nat)) (P : M → Prop) (tm : M 
   obtain ⟨T, h⟩ := big
   exact key T (by have := wt_mono_on (l := l) (P := P) (Q := fun m => P m ∧ tm m ≤ T) (fun m hm p => ⟨p, h m hm⟩); omega)
 
-/-- From any quorum of reports there is a correct record, whatever stands in them and whatever payees must show. -/
+/-- From any quorum of reports there is a correct record, whatever stands in them and whatever keepers must show. -/
 theorem record_exists (i : Inv s) {inc : N.Member → Prop} (q : Quorum (N.L (s.closed + 1)) inc)
     (h : ∀ m, inc m → ∃ c a b, s.report (s.closed + 1) m c a b) : ∃ r T, Made s s.closed r T s.now := by
   have pick : ∀ m, ∃ p : (N.Pay → Prop) × Nat × Nat, inc m → s.report (s.closed + 1) m p.1 p.2.1 p.2.2 := by
@@ -166,13 +167,13 @@ theorem record_exists (i : Inv s) {inc : N.Member → Prop} (q : Quorum (N.L (s.
     · exact ⟨(fun _ => False, 0, 0), fun g' => absurd g' g⟩
   obtain ⟨rep, hr⟩ := Classical.axiomOfChoice pick
   obtain ⟨T, t1, t2⟩ := middle_exists (N.L (s.closed + 1)) inc fun m => (rep m).2.1
-  let shown : N.Pay → Prop := fun p => ∃ e a, s.accepted p e a ∧ e ≤ s.closed
+  let shown : N.Pay → Prop := fun p => ∃ e a, s.kept p e a ∧ e ≤ s.closed
   let spent : N.Pay → Prop := fun p => (s.rcd s.closed).spent p ∨ (shown p ∧ Matches (s.rcd s.closed) p)
   let held : N.Pay → Prop := fun p => ((s.rcd s.closed).held p ∨ (Chance s s.closed p ∧ ∃ m, inc m ∧ (rep m).1 p)) ∧ Matches (s.rcd s.closed) p ∧
     ¬ spent p ∧ ∀ q, spent q → ¬ Rival q p
   refine ⟨⟨(s.rcd s.closed).ver, held, spent⟩, T, inc, fun m => (rep m).1, fun m => (rep m).2.1, fun m => (rep m).2.2, shown, fun _ => False, held,
     fun m g => ⟨hr m g, i.repNow _ _ _ _ _ (hr m g)⟩, q, t1, Or.inl t2, ?_, ?_, fun _ => Iff.rfl, fun _ => Iff.rfl, ?_, ?_, ?_, Or.inl fun _ h => h⟩
-  · rintro p ⟨e, a, g, l⟩; exact ⟨e, by omega, (i.acc p e a g).1⟩
+  · rintro p ⟨e, a, g, l⟩; exact ⟨e, by omega, i.keep p e a g⟩
   · rintro p e a g _ ⟨j, j1, j2, _⟩; exact ⟨e, a, g, by omega⟩
   · intro p; exact ⟨fun h => ⟨h, fun ⟨_, h, _⟩ => h⟩, fun h => h.1⟩
   · intro n; exact ⟨fun h => h.elim, fun _ => rfl⟩
@@ -241,6 +242,7 @@ theorem stuck_for_ever {R : N.Member → Prop} (hR : ∀ m, ¬ R m → ¬ N.bad 
       | vote => exact ⟨ec, ih⟩
       | badVote => exact ⟨ec, ih⟩
       | accept => exact ⟨ec, ih⟩
+      | keep => exact ⟨ec, ih⟩
       | report m₀ t _ hc _ =>
         refine ⟨ec, fun m g => ?_⟩
         obtain ⟨a1, a2, a3⟩ := ih m g
@@ -294,7 +296,7 @@ def shopRun : List Ev := [.echo 0 0, .echo 1 0, .forge 3 1 0, .echo 2 1, .report
   .tick 168, .report 0, .report 1, .report 2, .close [0, 1, 2] []]
 
 /-- The shortest story: payment 0 has a valid count in epoch 1 (three of four voted for it) and is accepted; the payee goes offline.
-Record 1 shows the quarrel. Nobody shows the count for the week, and record 4 frees the note, with one crook of four and exact clocks. -/
+Record 1 shows the quarrel. He had given the count to nobody, so nobody shows it for the week, and record 4 frees the note, with one crook of four and exact clocks. -/
 theorem offline_payee_loses : ∃ y, play shop begin_ shopRun = some y ∧ judge shop y 1 0 = 1 ∧ y.closed = 4 ∧
     (y.recs 1).held = [0, 1] ∧ (y.recs 4).vers = [1] ∧ (y.recs 4).spent = [] := by
   have h : (play shop begin_ shopRun).any (fun y => judge shop y 1 0 == 1 && y.closed == 4 && (y.recs 1).held == [0, 1] &&

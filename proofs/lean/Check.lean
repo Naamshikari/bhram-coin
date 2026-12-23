@@ -52,3 +52,7 @@ A hidden gap would show as `sorryAx`. -/
 #print axioms Vote.Eras.same_answer
 #print axioms Vote.Eras.nothing_old_comes_back
 #print axioms Vote.Eras.next_record_may_refuse
+#print axioms Vote.Eras.hold_sees_right
+#print axioms Vote.Eras.hold_asks_no_more
+#print axioms Vote.Bits.packets_enough
+#print axioms Vote.Bits.one_packet_per_vote

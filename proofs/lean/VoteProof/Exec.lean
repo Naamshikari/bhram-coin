@@ -31,6 +31,8 @@ abbrev net (C : Cfg) : Net where
   born := fun _ => True
   sound := fun p => p < C.pays.length
   fit := fun _ _ => True
+  bars := fun _ _ => False
+  barsFit := fun _ _ h => h.elim
   c := 0
   D := 0
   S := 0
@@ -69,6 +71,7 @@ def abs (C : Cfg) (x : XS) : State (net C) where
   made := x.made
   clock := x.clock
   accepted := fun _ _ _ => False
+  kept := fun _ _ _ => False
 
 /-! ### Questions with yes or no -/
 
@@ -238,7 +241,7 @@ theorem freeB_sound {x : XS} {h T : Nat} {Q held' : List Nat} (g : freeB C x h T
     FreeOK (abs C x) h x.closed T (fun n => n ∈ Q) (fun p => p ∈ held') := by
   simp only [freeB, Bool.and_eq_true, decide_eq_true_eq] at g
   obtain ⟨⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩, w⟩ := g
-  refine ⟨a, b, fun n hn => tiedB_sound (List.all_eq_true.1 c n hn), ?_, ?_, sameHeld_iff f, w⟩
+  refine ⟨a, b, fun n hn => tiedB_sound (List.all_eq_true.1 c n hn), ?_, ?_, sameHeld_iff f, w, fun _ _ _ _ _ h => h.elim⟩
   · intro p n n' hp u q u'
     have := List.all_eq_true.1 d p hp
     simp only [Bool.or_eq_true, Bool.not_eq_true'] at this

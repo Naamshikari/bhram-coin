@@ -29,32 +29,38 @@ theorem names_blocks {r : Rec N} {x y : N.Pay} (h : Names r x) (hr : Rival x y) 
 theorem tied_blocks {r : Rec N} {h : Nat} {Q : N.Note → Prop}
     (hc : ∀ p n n', r.held p → N.uses p n → Q n → N.uses p n' → Q n')
     {n : N.Note} (ht : Tied r h n) : Q n → ∀ x, N.uses x n →
-      N.last x ≤ h ∨ ∃ n' q, Q n' ∧ N.uses x n' ∧ N.uses q n' ∧ r.held q ∧ q ≠ x := by
+      N.last x ≤ h ∨ N.bars h x ∨ ∃ n' q, Q n' ∧ N.uses x n' ∧ N.uses q n' ∧ r.held q ∧ q ≠ x := by
   induction ht with
   | @two n p q hp hq hne up uq =>
     intro hQ x ux
     by_cases e : p = x
-    · exact Or.inr ⟨n, q, hQ, ux, uq, hq, fun e' => hne (e.trans e'.symm)⟩
-    · exact Or.inr ⟨n, p, hQ, ux, up, hp, e⟩
+    · exact Or.inr (Or.inr ⟨n, q, hQ, ux, uq, hq, fun e' => hne (e.trans e'.symm)⟩)
+    · exact Or.inr (Or.inr ⟨n, p, hQ, ux, up, hp, e⟩)
   | @over n p hp up hl =>
     intro hQ x ux
     by_cases e : p = x
     · subst e; exact Or.inl hl
-    · exact Or.inr ⟨n, p, hQ, ux, up, hp, e⟩
+    · exact Or.inr (Or.inr ⟨n, p, hQ, ux, up, hp, e⟩)
+  | @barred n p hp up hb =>
+    intro hQ x ux
+    by_cases e : p = x
+    · subst e; exact Or.inr (Or.inl hb)
+    · exact Or.inr (Or.inr ⟨n, p, hQ, ux, up, hp, e⟩)
   | @hangs n n' p _ hp un un' ih =>
     intro hQ x ux
     by_cases e : p = x
     · subst e; exact ih (hc p n' n hp un' hQ un) p un
-    · exact Or.inr ⟨n', p, hQ, ux, un', hp, e⟩
+    · exact Or.inr (Or.inr ⟨n', p, hQ, ux, un', hp, e⟩)
 
 /-- While a quarrel stands, no record permits a payment that touches it, in any later epoch. -/
 theorem quarrel_not_permitted {h k T : Nat} {Q : N.Note → Prop} {held' : N.Pay → Prop}
     (hf : FreeOK s h k T Q held') {x : N.Pay} {n : N.Note} (hQ : Q n) (ux : N.uses x n)
-    {j e : Nat} (h1 : h ≤ j) (h2 : j ≤ k) (h3 : j < e) (hl : e ≤ N.last x) : ¬ Permits (s.rcd j) x := by
-  obtain ⟨_, _, ht, hc, hsame, _, _⟩ := hf
-  intro ⟨_, hp⟩
-  rcases tied_blocks hc (ht n hQ) hQ x ux with h' | ⟨n', q, hQ', ux', uq, hq, hne⟩
+    {j e : Nat} (h1 : h ≤ j) (h2 : j ≤ k) (h3 : j < e) (hl : e ≤ N.last x) : ¬ (Permits (s.rcd j) x ∧ N.fit j x) := by
+  obtain ⟨_, _, ht, hc, hsame, _, _, hbar⟩ := hf
+  intro ⟨⟨_, hp⟩, hft⟩
+  rcases tied_blocks hc (ht n hQ) hQ x ux with h' | hb | ⟨n', q, hQ', ux', uq, hq, hne⟩
   · omega
+  · exact N.barsFit j x (hbar j h1 h2 x ⟨n, hQ, ux⟩ hb) hft
   · exact hne ((hp q n' ux' uq).1 (((hsame j h1 h2).2 q ⟨n', hQ', uq⟩).2 hq))
 
 /-- What holds in every record. -/
@@ -151,7 +157,7 @@ theorem no_two_step (hg : Covers s U G) {k e : Nat} {x y : N.Pay} (hku : k ≤ s
 
 /-- A payment that a record permits is not touched by a freeing in the very next record. -/
 theorem permitted_not_freed (hc : Chain s) {i e : Nat} {x : N.Pay} (hi : i + 1 ≤ s.closed)
-    (hp : Permits (s.rcd i) x) (he : i < e) (hl : e ≤ N.last x) : Matches (s.rcd (i + 1)) x := by
+    (hp : Permits (s.rcd i) x) (hft : N.fit i x) (he : i < e) (hl : e ≤ N.last x) : Matches (s.rcd (i + 1)) x := by
   obtain ⟨_, _, _, _, _, Q, _, _, _, _, _, _, _, _, _, _, hv, _, hf⟩ := hc.2 i hi
   intro n un
   have nq : ¬ Q n := by
@@ -159,7 +165,7 @@ theorem permitted_not_freed (hc : Chain s) {i e : Nat} {x : N.Pay} (hi : i + 1 �
     rcases hf with hf | ⟨h, hf⟩
     · exact hf n q
     · have hle : h ≤ i := by have := hf.1; omega
-      exact quarrel_not_permitted hf q un hle (Nat.le_refl _) he hl hp
+      exact quarrel_not_permitted hf q un hle (Nat.le_refl _) he hl ⟨hp, hft⟩
   rw [(hv n).2 nq]; exact hp.1 n un
 
 /-- Theorem 1 (b): every record from the epoch on names a final payment, until its notes are freed. -/
@@ -215,11 +221,11 @@ theorem named (hc : Chain s) (hg : Covers s U G) :
               subst this; exact Or.inl ⟨hp, hft⟩
             · exact Or.inr ⟨k, by omega, hp, hft⟩
           have hm : Matches (s.rcd i) x := by
-            rcases hx with ⟨k, h, _, hp, _⟩ | ⟨k, h, hk, hp, _⟩
+            rcases hx with ⟨k, h, _, hp, _⟩ | ⟨k, h, hk, hp, hft, _⟩
             · have : k = i := by omega
               subst this; exact hp.1
             · have : i = k + 1 := by omega
-              subst this; exact permitted_not_freed hc (by omega) hp (by omega) hl
+              subst this; exact permitted_not_freed hc (by omega) hp hft (by omega) hl
           obtain ⟨m, v, im, ng⟩ := overlap (hg.few (i + 1)) qx qi
           have hcm : cont m x := Classical.byContradiction fun h =>
             ng (hg.g3 (i + 1) m (cont m) (tm m) (rl m) x (hin m im).1 v h)
