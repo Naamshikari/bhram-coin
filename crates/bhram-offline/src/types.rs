@@ -267,8 +267,8 @@ impl Decode for Promise {
         })
     }
 }
-/// What the vote says about the payment in a [`Promise`]. Only `Waits`
-/// ever changes.
+/// What the vote says about the payment in a [`Promise`], if it knows it.
+/// Only `Waits` ever changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     /// Nobody knows yet.

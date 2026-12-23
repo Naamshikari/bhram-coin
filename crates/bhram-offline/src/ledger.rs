@@ -72,7 +72,11 @@ impl Host for CxHost<'_, '_> {
         self.0.view().locked_since().is_some()
     }
     /// The blocks of this branch know no payments by votes. On the base of
-    /// `votenode` this is `Records::fate` of bhram-vote.
+    /// `votenode`: true, and [`Host::fate`] is `Records::fate` of bhram-vote,
+    /// whose `None` is passed on as it is.
+    fn votes(&self) -> bool {
+        false
+    }
     fn fate(&self, _: &Promise) -> Option<Fate> {
         None
     }

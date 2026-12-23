@@ -44,12 +44,13 @@ A payment can go to the network through a neighbour's phone (NEIGHBOUR.md). If n
 - **Shown and claimed like any note**, within the normal three days. Nothing has to be proved by the receiver: when the claim would be paid, the ledger asks the records of the vote (`Records::fate`).
 - **The payment is booked:** the claim is void for ever; value and bond go back to the giver.
 - **It can never become final** (a note went to a rival; or was freed after the week; or the record of the last epoch is made and names it nowhere): the claim is paid.
-- **Undecided:** value and bond stay and the ledger asks again every hour. *No clock of the note ends this wait.*
+- **Undecided, or not known to the records:** value and bond stay and the ledger asks again every hour. *No clock of the note ends this wait.*
 - To give one phone two notes with different conditions, or one without, is a copy. Otherwise a giver could name a payment that came true long ago.
 - Of a copied note only the claim that waits is held back, with its share; the others are paid.
 
 **The times.** A slip through a neighbour lives six epochs, one hour; the vote knows about 70 minutes later at most, long before the 6 h of a claim. If a member has echoed the slip and nobody shows a count, it is *held*: from the record two epochs later at least seven days and 900 records. Then the claim is decided about 7 days and 8 hours after the note was made, if the records come in time. The normal end of a note (78 or 84 h) is far shorter, so its times do not fit; that is why the ledger waits for the decision and not for a time. An honest giver whose slip got stuck has his bond locked for that week.
-**Not closed, a fault of the vote rules:** a giver with one bad member can lengthen a quarrel for ever by a chain of new payments on fresh notes (`open_fault_a_chain_of_new_notes_stretches_a_quarrel` in bhram-vote). His own money and bond stay locked as long, so he gains nothing, but the receiver waits. This must be repaired in the vote.
+**Not known.** The records answer from 1,008 records before the last epoch until 1,008 after it, and for a note that still has a mark also later. A claim is asked about within its three days and then every hour, so the answer comes in this time. If a claim names a payment they do not know, nothing is paid and nothing goes back; the ledger asks once a day. Only a giver and a receiver who work together, or a receiver whose phone did not compare the note with his slip, can get there.
+A giver could lengthen a quarrel for ever by a chain of new payments; the vote closed this on 23 Dec (each note has its own week).
 **State:** the ledger of this branch has no votes yet and refuses such notes. On the base of `votenode` one function has to be connected (`fate` in `ledger.rs`). At most 16 notes may be spent by the named payment.
 **Island and self-naming notes** do not have this rule, so an app must not give one for a payment whose slip is signed. They do not need it: the bonded note is enough as a way out, and to name a payment's notes in a self-naming note would link it.
 

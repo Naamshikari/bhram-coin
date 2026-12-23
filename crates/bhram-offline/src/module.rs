@@ -21,7 +21,9 @@
 //! came true: the claim is void, and an undisputed note goes back to the
 //! issuer. It can never come true: the claim is paid like any other.
 //! Undecided: the money of this claim and the bond stay, however long that
-//! takes, and the vote is asked again every hour. No clock decides here: a
+//! takes, and the vote is asked again every hour. *Not known* is no
+//! decision either: records forget old payments, and one that came true
+//! long ago must never look dead. No clock decides here: a
 //! payment that some members echoed is held for a week or longer, and the
 //! note is over after hours. Other claims on the same note do not wait.
 //!
@@ -90,9 +92,11 @@ pub trait Host {
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
     /// Does the emergency lock hold (docs/KEYS.md)?
     fn locked(&self) -> bool;
-    /// What became of this payment. `None` if this network does not decide
-    /// payments by votes, or not in any near time; then no claim that
-    /// depends on it is taken.
+    /// Does this network decide payments by votes? If not, no claim that
+    /// depends on one is taken.
+    fn votes(&self) -> bool;
+    /// What became of this payment. `None`: not known, because its last
+    /// epoch is too far ahead or too long ago. That decides nothing.
     fn fate(&self, p: &Promise) -> Option<Fate>;
 }
 /// Did the person who holds the rights of this wallet sign?
@@ -322,8 +326,10 @@ pub struct LotState {
 struct Paying {
     share: Amount,
     next: u32,
-    /// Claims so far whose payment is not decided, and whether one was void.
+    /// Claims so far whose payment is not decided, whether the vote knows
+    /// one of these payments, and whether a claim was void.
     waiting: u32,
+    known: bool,
     void: bool,
 }
 /// The first hop shown of one giver at one place of the history. Encoded
@@ -427,6 +433,7 @@ record!(Paying {
     share,
     next,
     waiting,
+    known,
     void
 });
 record!(Seen { lot, to });
@@ -835,7 +842,7 @@ impl Offline {
         let chain = self.history(h, &note, hops)?;
         let instead = hops.last().and_then(|s| s.hop.to.instead());
         ensure(
-            instead.is_none_or(|p| h.fate(p).is_some()),
+            instead.is_none() || h.votes(),
             "this network cannot tell what became of that payment",
         )?;
         let mut payout = chain.holder;
@@ -1186,6 +1193,7 @@ impl Offline {
                 share,
                 next: 0,
                 waiting: 0,
+                known: false,
                 void: false,
             });
         }
@@ -1201,10 +1209,9 @@ impl Offline {
                     continue;
                 };
                 match leaf.instead.as_ref().map(|x| h.fate(x)) {
-                    // A claim that could be shown is never refused here;
-                    // no answer is no decision.
-                    Some(None | Some(Fate::Waits)) => {
+                    Some(undecided @ (None | Some(Fate::Waits))) => {
                         p.waiting = p.waiting.saturating_add(1);
+                        p.known |= undecided.is_some();
                         continue;
                     }
                     Some(Some(Fate::Final)) => {
@@ -1241,7 +1248,12 @@ impl Offline {
             let keep = p.share.mul_div(u64::from(p.waiting), 1)?;
             if p.waiting > 0 {
                 s.live = p.waiting.saturating_add(if s.doubt { s.late } else { 0 });
-                s.settle_ms = now.saturating_add(RELOOK_MS);
+                let again = if p.known {
+                    RELOOK_MS
+                } else {
+                    RELOOK_UNKNOWN_MS
+                };
+                s.settle_ms = now.saturating_add(again);
                 s.kept = s.closed.then_some(p.share);
                 schedule(h, s.settle_ms, id)?;
             } else {

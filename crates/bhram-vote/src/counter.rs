@@ -1,12 +1,11 @@
 //! Adds up votes: for the payee, for whoever makes the record, and for
 //! a member who builds on a payment (M5). No member needs it to vote.
 
-use crate::bits::split;
 use crate::count::{Count, Counted, Evidence};
 use crate::records::{Records, Refusal, Rule};
-use crate::streams::{StreamError, Streams};
+use crate::streams::{payment_at, StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Cover, Head, Opening, Packet, TrueVote};
+use crate::vote::{Cover, Head, Opening, Packet, TrueVote, ROOM, SMALL_ROOM};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -105,7 +104,9 @@ impl Counter {
     }
 
     /// Adds a vote. `packets`: the new ones of the voter's own stream,
-    /// and those that an earlier try asked for.
+    /// and those that an earlier try asked for. `has_slip`: does the node
+    /// have a valid slip of this payment? Tell the ones that come later
+    /// with [`Counter::delivered`].
     /// Returns the payments that now have a quorum of `L_e` and did not
     /// have one before.
     pub fn add(
@@ -113,6 +114,7 @@ impl Counter {
         records: &Records,
         vote: Arc<TrueVote>,
         packets: &[Arc<Packet>],
+        has_slip: impl Fn(&PaymentId) -> bool,
     ) -> Result<Vec<PaymentId>, AddError> {
         let v = vote.vote();
         let (epoch, member) = (v.epoch, v.member);
@@ -142,8 +144,13 @@ impl Counter {
             return Err(AddError::NotMember);
         }
         for h in vote.heads() {
+            let room = if h.packer == member { ROOM } else { SMALL_ROOM };
+            // What the voter has not echoed is his affair: all have to be
+            // able to read his vote. How much of it there can be was
+            // checked with the vote ([`ROOM`]).
+            let has = |p: &Packet, i: usize, id: &PaymentId| !vote.echoes(p, i) || has_slip(id);
             page.streams
-                .learn(&vote, h, packets)
+                .learn(&vote, h, packets, room, has)
                 .map_err(AddError::Stream)?;
         }
 
@@ -162,13 +169,12 @@ impl Counter {
                 };
                 let packets = page.streams.packets_of(old).unwrap_or(&[]);
                 for p in is.changed(was) {
-                    let (n, i) = split(p);
-                    let Some(packet) = packets.get(n) else {
+                    let Some(id) = payment_at(packets, p) else {
                         break;
                     };
                     takes_back |= is.has(p);
                     // What he had not echoed and has now.
-                    new.extend(packet.ids.get(i));
+                    new.push(*id);
                 }
             }
             if !goes_on || takes_back {
@@ -183,9 +189,9 @@ impl Counter {
                 .and_then(|b| b.vote.head(&h.packer))
                 .map_or(0, |h| usize::try_from(h.count).unwrap_or(usize::MAX));
             let packets = page.streams.packets_of(h).unwrap_or(&[]);
-            for (n, p) in packets.iter().enumerate().skip(old) {
+            for p in packets.iter().skip(old) {
                 let ids = p.ids.iter().enumerate();
-                let ids = ids.filter(|(i, _)| vote.echoes(&h.packer, n, *i));
+                let ids = ids.filter(|(i, _)| vote.echoes(p, *i));
                 new.extend(ids.map(|(_, id)| *id));
             }
         }
@@ -211,6 +217,12 @@ impl Counter {
         Ok(full)
     }
 
+    /// A valid slip has come (S7.5).
+    pub fn delivered(&mut self, id: &PaymentId) {
+        for p in self.pages.values_mut() {
+            p.streams.delivered(id);
+        }
+    }
     /// Weight of the echoes in `L_e` and in `L_{e-1}`.
     pub fn weights(&self, epoch: Epoch, id: &PaymentId) -> (u128, u128) {
         self.pages

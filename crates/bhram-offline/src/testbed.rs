@@ -57,6 +57,9 @@ impl Host for MemHost {
     fn locked(&self) -> bool {
         self.locked
     }
+    fn votes(&self) -> bool {
+        self.votes.is_some()
+    }
     fn fate(&self, p: &Promise) -> Option<Fate> {
         self.votes.as_ref().and_then(|v| v(p))
     }

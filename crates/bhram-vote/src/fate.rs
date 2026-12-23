@@ -3,6 +3,7 @@
 
 use crate::records::Records;
 use crate::types::{Epoch, PaymentId, Spend, State};
+use alloc::vec::Vec;
 
 /// The answer to "is this payment final, or can it never be?". Only
 /// `Waits` ever changes.
@@ -19,8 +20,10 @@ pub enum Fate {
 
 impl Records {
     /// `last` and `spends` are those of payment `id`; the caller has them
-    /// from the slip. `None`: the last epoch is so far away that no member
-    /// would vote for it in weeks.
+    /// from the slip. `None`: too early, no member votes on it yet
+    /// ([`crate::types::Times::max_life_epochs`]), or so late that the
+    /// records have forgotten it. Ask within one longest life after `last`
+    /// and keep the answer.
     ///
     /// *Final* is what a record or a count in a block says, and never
     /// changes. *Dead*, one of:
@@ -34,22 +37,25 @@ impl Records {
     ///   counts.
     #[must_use]
     pub fn fate(&self, id: &PaymentId, last: Epoch, spends: &[Spend]) -> Option<Fate> {
-        let ahead = self.times().max_life_epochs.saturating_mul(4);
-        if last > self.newest().saturating_add(ahead) {
+        let life = self.times().max_life_epochs;
+        if last > self.newest().saturating_add(life) {
             return None;
         }
-        let marks = || spends.iter().map(|s| (s.version, self.current(&s.note)));
-        if self.is_spent_by(id) || marks().any(|(_, m)| m.state == State::Spent(*id)) {
+        let marks: Vec<_> = spends
+            .iter()
+            .map(|s| (s.version, self.current(&s.note)))
+            .collect();
+        let known = || marks.iter().filter_map(|(v, m)| Some((*v, m.as_ref()?)));
+        if self.is_spent_by(id) || known().any(|(_, m)| m.state == State::Spent(*id)) {
             return Some(Fate::Final);
         }
-        if marks().any(|(v, m)| m.version > v || matches!(m.state, State::Spent(_))) {
+        if known().any(|(v, m)| m.version > v || matches!(m.state, State::Spent(_))) {
             return Some(Fate::Dead);
         }
-        let named = marks().any(|(_, m)| m.names(id));
-        Some(if self.newest() >= last && !named {
-            Fate::Dead
-        } else {
-            Fate::Waits
-        })
+        if known().any(|(_, m)| m.names(id)) || self.newest() < last {
+            return Some(Fate::Waits);
+        }
+        // Until then the records know every payment that was booked.
+        (self.newest() <= last.saturating_add(life)).then_some(Fate::Dead)
     }
 }

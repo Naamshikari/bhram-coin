@@ -329,10 +329,6 @@ fn what_no_ledger_takes() {
         let hop = n.hop(&note, 1, &shop, Some(p));
         n.w.redeem(&note.id, &[hop], None).is_err()
     };
-    let far = Promise {
-        last: 1_000_000,
-        ..promise.clone()
-    };
     let none = Promise {
         spends: vec![],
         ..promise.clone()
@@ -341,7 +337,7 @@ fn what_no_ledger_takes() {
         spends: vec![(Hash32([1; 32]), 0), (Hash32([1; 32]), 0)],
         ..promise.clone()
     };
-    for bad in [far, none, twice] {
+    for bad in [none, twice] {
         assert!(refused(&mut n, &bad));
     }
     // A network that does not vote on payments.
@@ -410,4 +406,65 @@ fn the_phones_hold_to_one_condition() {
     };
     assert!(take(None).is_err() && take(Some(&other)).is_err());
     assert!(matches!(take(Some(&promise)).unwrap(), Accepted::New(_)));
+}
+
+/// A payment that came true long ago, so long that the records may have
+/// forgotten its id. A note that names it never pays, and if the vote does
+/// not know the payment, nothing goes back to the giver either. The first
+/// form of the rule called such a payment dead and paid twice.
+#[test]
+fn an_old_final_payment_is_never_paid_and_the_unknown_moves_nothing() {
+    let mut n = Net::new();
+    let shop = Phone::new(2, false);
+    let (old, promise) = n.slip(10, &[1]);
+    let p = old.id();
+    n.epoch(&[(0, p), (1, p), (2, p)], &[]);
+    // The id is remembered for two longest lives of a payment.
+    n.wait(3 * 7 * DAY);
+    assert!(!n.votes.lock().unwrap().is_spent_by(&p));
+    // The same payment, but with notes it did not spend.
+    let wrong = Promise {
+        spends: vec![(Hash32([77; 32]), 0)],
+        ..promise.clone()
+    };
+    let note = n.note(1);
+    let hop = n.hop(&note, 1, &shop, Some(&wrong));
+    n.show(&note, &hop, Some(&shop)).unwrap();
+    for _ in 0..12 {
+        n.wait(DAY);
+        assert_eq!((n.got(&shop), n.free()), (0, 0));
+        assert_eq!(n.w.host.bucket, 6 * V, "value and bond wait");
+    }
+    // With its true note the record still says who has it: void, and the
+    // giver, who has paid online, gets his note back.
+    let mut n = Net::new();
+    let (old, promise) = n.slip(10, &[1]);
+    let p = old.id();
+    n.epoch(&[(0, p), (1, p), (2, p)], &[]);
+    n.wait(3 * 7 * DAY);
+    let note = n.note(1);
+    let hop = n.hop(&note, 1, &shop, Some(&promise));
+    n.show(&note, &hop, Some(&shop)).unwrap();
+    n.wait(85 * HOUR);
+    assert_eq!((n.got(&shop), n.free()), (0, 6 * V));
+}
+
+/// Too far ahead is not known either. The claim is taken and waits; once
+/// the time has come the vote decides as always.
+#[test]
+fn a_far_end_waits_and_is_decided_in_time() {
+    let mut n = Net::new();
+    let shop = Phone::new(2, false);
+    let (_, promise) = n.slip(10, &[1]);
+    let far = Promise {
+        last: 1_100,
+        ..promise
+    };
+    let note = n.note(1);
+    let hop = n.hop(&note, 1, &shop, Some(&far));
+    n.show(&note, &hop, Some(&shop)).unwrap();
+    n.wait(7 * DAY);
+    assert_eq!((n.got(&shop), n.free()), (0, 0));
+    n.wait(2 * DAY);
+    assert_eq!((n.got(&shop), n.free()), (V, 5 * V));
 }

@@ -42,7 +42,7 @@ fn from_vote_to_record_with_real_signatures() {
         assert!(b.sign(&g, &keys[3]).is_err());
         let msg = VoteMsg::from_bytes(&b.sign(&g, k).unwrap().msg().to_bytes()).unwrap();
         let v = Arc::new(msg.clone().verify(&g, &public[&k.commit()], None).unwrap());
-        counter.add(&r, v, &b.packets).unwrap();
+        counter.add(&r, v, &b.packets, |_| true).unwrap();
         msgs.push(msg);
     }
     // Another network, another member, another time: no.
