@@ -9,6 +9,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The balance swap among the templates. Off; see docs/SWAP.md, section 9.
+swap = []
+
 [dependencies]
 bhram-core = { path = "../bhram-core", default-features = false }
 bhram-vm = { path = "../bhram-vm" }

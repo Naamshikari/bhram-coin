@@ -2,17 +2,22 @@ language 1;
 use std.math;
 
 // The balance swap: one side keeps a value in a currency, the other
-// takes the swing. docs/SWAP.md explains it and says why it does not
-// ship.
+// takes the swing. docs/SWAP.md explains it and lists what must be true
+// before an app offers it.
 //
 // NOT A PROMISE OF PRICE. The steady side is whole only while the price
 // stays above owed * 1_000_000 / pot. Below that it gets the whole pot,
 // and that is worth less than what it is owed.
 //
+// One side writes the terms and puts its coins in, the other named side
+// joins with its own. The margin is at least as large as what it covers:
+// so the steady side is whole down to a fall of half at least, and
+// nobody can bet with more than twice their coins.
+//
 // Prices and `owed` are in millionths of the currency, a price for one
 // whole BHRAM. The contract cannot know whether a price is true.
 contract Swap {
-  enum Phase { Open, Fixed }
+  enum Phase { Waiting, Open, Fixed }
 
   const SCALE: Int = 1_000_000;
   // The steady side may end early, but only at a price nobody knows yet.
@@ -21,21 +26,29 @@ contract Swap {
   const WINDOW: Int = 1 days;
   // With no majority by then, the price of the start counts.
   const PATIENCE: Int = 14 days;
-  const LONGEST: Int = 90 days;
+  const LONGEST: Int = 30 days;
+  // An offer to swap is a price that waits; prices do not.
+  const JOIN_WITHIN: Int = 1 days;
 
   terms {
     steady: Key,
     swing: Key,
+    by_steady: Bool,
     fee_to: Key,
+    currency: Bytes<3>,
     sources: List<Key, 5>,
+    stake: Amount<BHRAM>,
+    margin: Amount<BHRAM>,
+    charge: Amount<BHRAM>,
     tip: Amount<BHRAM>,
-    start: Time,
     planned: Time,
+    join_by: Time,
   }
   state {
     phase: Phase,
     owed: Int,
     price: Int,
+    start: Time,
     end: Time,
     bid: Int,
     bid_until: Time,
@@ -47,6 +60,7 @@ contract Swap {
   invariant fee_to == steady or fee_to == swing;
   invariant price > 0 and bid > 0;
   invariant end <= planned;
+  invariant phase != Phase.Waiting or (value(fee) == 0.0 BHRAM and value(tips) == 0.0 BHRAM);
 
   // What the steady side gets of the pot: its value at this price, or
   // everything. Never stops: a stop here would lock the money for ever.
@@ -85,18 +99,29 @@ contract Swap {
     return low + div_down(high - low, 2);
   }
 
-  // `pot` is the steady side's money, `margin` the other side's. Both
-  // sign the start price; no source is asked for it.
-  create(steady: Key, swing: Key, fee_to: Key, sources: List<Key, 5>, price: Int, planned: Time, tip: Amount<BHRAM>, pot: Coin<BHRAM>, margin: Coin<BHRAM>, fee: Coin<BHRAM>, tips: Coin<BHRAM>)
-    needs signed(steady) and signed(swing)
+  // What the steady side brings: its stake, and the fee if it pays it.
+  fn steady_due(stake1: Amount<BHRAM>, charge1: Amount<BHRAM>, pays: Bool) -> Amount<BHRAM> {
+    if pays { return stake1 + charge1; }
+    return stake1;
+  }
+  // The other side brings the margin, the tips, and the fee if it pays it.
+  fn swing_due(margin1: Amount<BHRAM>, charge1: Amount<BHRAM>, tips1: Amount<BHRAM>, pays: Bool) -> Amount<BHRAM> {
+    if pays { return margin1 + tips1 + charge1; }
+    return margin1 + tips1;
+  }
+
+  // One side writes the terms and names the other. The start price is its
+  // word; whoever joins agrees to it, and no source is asked.
+  create(steady: Key, swing: Key, by_steady: Bool, fee_to: Key, currency: Bytes<3>, sources: List<Key, 5>, price: Int, stake: Amount<BHRAM>, margin: Amount<BHRAM>, charge: Amount<BHRAM>, tip: Amount<BHRAM>, planned: Time, join_by: Time, money: Coin<BHRAM>)
+    needs (by_steady and signed(steady)) or (not by_steady and signed(swing))
     needs steady != swing
     needs fee_to == steady or fee_to == swing
+    needs len(currency) == 3
     needs price > 0
-    needs value(pot) > 0.0 BHRAM and value(margin) > 0.0 BHRAM
+    needs stake > 0.0 BHRAM and margin >= stake
     needs len(sources) == 3 or len(sources) == 5
-    needs value(tips) == tip * len(sources)
-    needs planned > now() + NOTICE and planned <= now() + LONGEST
-    ensures value(pot) == old(value(pot)) + old(value(margin))
+    needs before(join_by) and join_by <= now() + JOIN_WITHIN
+    needs planned > join_by + NOTICE and planned <= now() + LONGEST
   {
     for i in 0..len(sources) max 5 {
       check sources[i] != steady and sources[i] != swing, "a side cannot be a source";
@@ -104,10 +129,15 @@ contract Swap {
         check sources[i] != sources[j], "a source is listed twice";
       }
     }
-    owed = mul_div_down(units(value(pot)), price, SCALE);
+    var due = steady_due(stake, charge, fee_to == swing);
+    if not by_steady { due = swing_due(margin, charge, tip * len(sources), fee_to == steady); }
+    check value(money) == due, "not exactly what this side brings";
+    owed = mul_div_down(units(stake), price, SCALE);
     check owed > 0, "too small to have a value";
-    put(pot, margin);
-    phase = Phase.Open;
+    pot = money;
+    fee = zero<BHRAM>();
+    tips = zero<BHRAM>();
+    phase = Phase.Waiting;
     start = now();
     end = planned;
     bid = price;
@@ -115,6 +145,34 @@ contract Swap {
     said = [];
     for i in 0..len(sources) max 5 { push(said, 0); }
     keep;
+  }
+
+  // The other side agrees to every term by bringing its coins.
+  action join(money: Coin<BHRAM>)
+    needs phase == Phase.Waiting and before(join_by)
+    needs (by_steady and signed(swing)) or (not by_steady and signed(steady))
+    ensures value(pot) == stake + margin
+    ensures value(fee) == charge and value(tips) == tip * len(sources)
+  {
+    put(pot, money);
+    put(fee, take(pot, charge));
+    put(tips, take(pot, tip * len(sources)));
+    check value(pot) == stake + margin, "not exactly what this side brings";
+    phase = Phase.Open;
+    start = now();
+    keep;
+  }
+
+  // Nobody joined, or the first side thinks again: all of it goes back.
+  action cancel()
+    needs phase == Phase.Waiting
+    needs after(join_by) or (by_steady and signed(steady)) or (not by_steady and signed(swing))
+    ensures paid(steady) + paid(swing) == old(value(pot))
+  {
+    if by_steady { pay(pot, steady); } else { pay(pot, swing); }
+    pay(fee, swing);
+    pay(tips, swing);
+    close;
   }
 
   // More margin, from anyone. It widens the fall the pot can take.
@@ -163,6 +221,7 @@ contract Swap {
 
   // Both sides agree: any division, at any time, and no price is asked.
   action agree(to_steady: Amount<BHRAM>)
+    needs phase != Phase.Waiting
     needs signed(steady) and signed(swing)
     ensures paid(steady) == to_steady
     ensures paid(steady) + paid(swing) == old(value(pot) + value(fee) + value(tips))
@@ -224,7 +283,7 @@ contract Swap {
   // Anyone may finish. The fee counts up to the end; what is left of it
   // goes back to the side that paid it.
   action finish()
-    needs phase == Phase.Fixed or owed == 0
+    needs phase == Phase.Fixed or (phase == Phase.Open and owed == 0)
     ensures paid(steady) + paid(swing) == old(value(pot) + value(fee) + value(tips))
     ensures paid(steady) >= old(claim(owed, price, value(pot)))
     ensures paid(steady) <= old(claim(owed, price, value(pot)) + value(fee))
@@ -249,15 +308,24 @@ contract Swap {
   }
 }
 
-// 100 BHRAM at 2.00, margin 50: safe down to 1.333333, a fall of 33.3 %.
+// 100 BHRAM at 2.00, margin 100: safe down to 1.00, a fall of 50 %.
 test "a fall of 20 %: the steady side is whole" {
   let ana = key("ana");
   let bob = key("bob");
   let a = key("a");
   let b = key("b");
   let c = key("c");
-  create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.1 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.3 BHRAM) by ana, bob;
-  expect owed == 200_000_000 and value(pot) == 150.0 BHRAM;
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.1 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  expect owed == 200_000_000 and value(pot) == 101.0 BHRAM;
+  fails call add(1.0 BHRAM);
+  fails call agree(1.0 BHRAM) by ana, bob;
+  fails call join(100.3 BHRAM) by ana;
+  fails call join(100.2 BHRAM) by bob;
+  fails call join(100.4 BHRAM) by bob;
+  call join(100.3 BHRAM) by bob;
+  expect value(pot) == 200.0 BHRAM and value(fee) == 1.0 BHRAM and value(tips) == 0.3 BHRAM;
+  fails call join(100.3 BHRAM) by bob;
+  fails call cancel() by ana;
   fails call say(0, 1_600_000) by a: "after(end)";
   fails call finish();
   wait 7 days;
@@ -273,33 +341,38 @@ test "a fall of 20 %: the steady side is whole" {
   expect price == 1_600_000;
   call finish();
   expect paid(ana) == 125.0 BHRAM;
-  expect paid(bob) == 26.0 BHRAM;
+  expect paid(bob) == 76.0 BHRAM;
   expect close;
 }
 
-test "a fall of 50 %: the steady side gets everything and is not whole" {
+test "a fall of 80 %: the steady side gets everything and is not whole" {
   let ana = key("ana");
   let bob = key("bob");
   let a = key("a");
   let b = key("b");
-  create(ana, bob, bob, [a, b, key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  let c = key("c");
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  call join(100.0 BHRAM) by bob;
   wait 7 days;
-  call say(0, 1_000_000) by a;
-  call say(1, 1_000_000) by b;
+  call say(0, 400_000) by a;
+  call say(1, 400_000) by b;
   wait 1 days;
   call fix();
   call finish();
-  // 150 BHRAM are worth 150, and 200 were owed.
-  expect paid(ana) == 150.0 BHRAM;
+  // 200 BHRAM are worth 80, and 200 were owed.
+  expect paid(ana) == 200.0 BHRAM;
   expect paid(bob) == 1.0 BHRAM;
 }
 
-test "a rise of 100 %: the swing side takes it" {
+test "a rise of 100 %: the swing side takes it, and it pays the fee here" {
   let ana = key("ana");
   let bob = key("bob");
   let a = key("a");
   let b = key("b");
-  create(ana, bob, ana, [a, b, key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  let c = key("c");
+  create(ana, bob, false, ana, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by bob;
+  fails call join(100.0 BHRAM) by bob;
+  call join(100.0 BHRAM) by ana;
   wait 8 days;
   call say(0, 4_000_000) by a;
   call say(1, 4_000_002) by b;
@@ -308,14 +381,33 @@ test "a rise of 100 %: the swing side takes it" {
   expect price == 4_000_001;
   call finish();
   expect paid(ana) == 50.999987 BHRAM;
-  expect paid(bob) == 100.000013 BHRAM;
+  expect paid(bob) == 150.000013 BHRAM;
+}
+
+test "nobody joins" {
+  let ana = key("ana");
+  let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails call cancel() by bob;
+  wait 1 hours;
+  fails call join(100.0 BHRAM) by bob;
+  call cancel();
+  expect paid(ana) == 101.0 BHRAM;
+  expect close;
 }
 
 test "a payment at the offered price" {
   let ana = key("ana");
   let bob = key("bob");
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
   let shop = key("shop");
-  create(ana, bob, bob, [key("a"), key("b"), key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 100.0 BHRAM) by ana;
+  call join(100.0 BHRAM) by bob;
   fails call spend(20_000_000, 0.0 BHRAM, shop) by ana: "before(bid_until)";
   fails call offer(1_600_000, now() + 1 hours) by ana;
   fails call offer(1_600_000, now() + 2 days) by bob;
@@ -324,13 +416,13 @@ test "a payment at the offered price" {
   fails call spend(20_000_000, 12.6 BHRAM, shop) by ana: "least";
   call spend(20_000_000, 12.5 BHRAM, shop) by ana;
   expect paid(shop) == 12.5 BHRAM;
-  expect owed == 180_000_000 and value(pot) == 137.5 BHRAM;
+  expect owed == 180_000_000 and value(pot) == 187.5 BHRAM;
   fails call finish();
   fails call spend(180_000_001, 0.0 BHRAM, ana) by ana;
   // All of it out: the swing side need not wait for the end.
   call spend(180_000_000, 112.5 BHRAM, ana) by ana;
   call finish();
-  expect paid(bob) == 25.0 BHRAM;
+  expect paid(bob) == 75.0 BHRAM;
 }
 
 test "ending early pays part of the fee, at a price not known yet" {
@@ -338,7 +430,10 @@ test "ending early pays part of the fee, at a price not known yet" {
   let bob = key("bob");
   let a = key("a");
   let b = key("b");
-  create(ana, bob, bob, [a, b, key("c")], 2_000_000, now() + 100 hours, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  let c = key("c");
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 100 hours, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails call leave_early() by ana;
+  call join(100.0 BHRAM) by bob;
   wait 24 hours;
   fails call leave_early() by bob;
   call leave_early() by ana;
@@ -351,14 +446,17 @@ test "ending early pays part of the fee, at a price not known yet" {
   call fix();
   call finish();
   expect paid(ana) == 100.75 BHRAM;
-  expect paid(bob) == 50.25 BHRAM;
+  expect paid(bob) == 100.25 BHRAM;
 }
 
 test "no majority of sources: 14 days, then the start price" {
   let ana = key("ana");
   let bob = key("bob");
   let a = key("a");
-  create(ana, bob, bob, [a, key("b"), key("c")], 2_000_000, now() + 7 days, 0.1 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 0.0 BHRAM, 0.3 BHRAM) by ana, bob;
+  let b = key("b");
+  let c = key("c");
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 0.0 BHRAM, 0.1 BHRAM, now() + 7 days, now() + 1 hours, 100.0 BHRAM) by ana;
+  call join(100.3 BHRAM) by bob;
   wait 7 days;
   call say(0, 5_000_000) by a;
   wait 13 days;
@@ -368,19 +466,23 @@ test "no majority of sources: 14 days, then the start price" {
   call no_price();
   call finish();
   expect paid(ana) == 100.0 BHRAM;
-  expect paid(bob) == 50.2 BHRAM;
+  expect paid(bob) == 100.2 BHRAM;
 }
 
 test "both agree and no price is asked; more margin" {
   let ana = key("ana");
   let bob = key("bob");
-  create(ana, bob, bob, [key("a"), key("b"), key("c")], 2_000_000, now() + 7 days, 0.0 BHRAM, 100.0 BHRAM, 50.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM) by ana, bob;
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  call join(100.0 BHRAM) by bob;
   call add(50.0 BHRAM);
-  expect value(pot) == 200.0 BHRAM;
+  expect value(pot) == 250.0 BHRAM;
   fails call agree(80.0 BHRAM) by ana;
   fails call agree(80.0 BHRAM) by bob;
   call agree(80.0 BHRAM) by ana, bob;
-  expect paid(ana) == 80.0 BHRAM and paid(bob) == 121.0 BHRAM;
+  expect paid(ana) == 80.0 BHRAM and paid(bob) == 171.0 BHRAM;
   expect close;
 }
 
@@ -390,11 +492,14 @@ test "bad beginnings are refused" {
   let a = key("a");
   let b = key("b");
   let c = key("c");
-  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana;
-  fails create(ana, bob, a, [a, b, c], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
-  fails create(ana, bob, bob, [a, b, a], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob: "twice";
-  fails create(ana, bob, bob, [a, b, bob], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob: "source";
-  fails create(ana, bob, bob, [a, b], 2_000_000, now() + 7 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
-  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 91 days, 0.0 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.0 BHRAM) by ana, bob;
-  fails create(ana, bob, bob, [a, b, c], 2_000_000, now() + 7 days, 0.1 BHRAM, 1.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, 0.2 BHRAM) by ana, bob;
+  fails create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by bob;
+  fails create(ana, bob, true, a, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 99.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana: "margin >= stake";
+  fails create(ana, bob, true, bob, "USD", [a, b, a], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana: "twice";
+  fails create(ana, bob, true, bob, "USD", [a, b, bob], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana: "source";
+  fails create(ana, bob, true, bob, "USD", [a, b], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 31 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 25 hours, 101.0 BHRAM) by ana;
+  fails create(ana, bob, true, bob, "EU", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 101.0 BHRAM) by ana;
+  fails create(ana, bob, true, bob, "USD", [a, b, c], 2_000_000, 100.0 BHRAM, 100.0 BHRAM, 1.0 BHRAM, 0.0 BHRAM, now() + 7 days, now() + 1 hours, 100.0 BHRAM) by ana: "exactly";
 }

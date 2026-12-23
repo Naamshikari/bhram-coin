@@ -1,5 +1,6 @@
-//! The balance swap of docs/SWAP.md. It is tested here and is not among
-//! the examples or templates: the decision not to ship it stands there.
+//! The balance swap of docs/SWAP.md: its promises, and whole lives. It is
+//! tested with the feature `swap` on and off; the switch only decides
+//! whether it is among the templates.
 mod gen;
 use bhram_lang::prove::{judge, Verdict};
 use bhram_lang::{compile, Compiled};
@@ -8,7 +9,7 @@ use gen::Rng;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const SOURCE: &str = include_str!("apart/swap.bhs");
+const SOURCE: &str = include_str!("../examples/swap.bhs");
 const HOUR: u64 = 3_600_000;
 const UNIT: u128 = 1_000_000;
 
@@ -17,17 +18,9 @@ fn swap() -> Compiled {
 }
 
 #[test]
-fn it_compiles_and_passes_its_own_tests() {
-    assert_eq!(bhram_lang::format(SOURCE).unwrap(), SOURCE, "not formatted");
-    let bad: Vec<String> = swap()
-        .test()
-        .into_iter()
-        .filter_map(|r| {
-            r.failed
-                .map(|(pos, why)| format!("{}: {}: {why}", pos.line, r.name))
-        })
-        .collect();
-    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+fn the_switch_decides_whether_it_is_offered() {
+    let there = bhram_lang::TEMPLATES.iter().any(|t| t.0 == "swap");
+    assert_eq!(there, cfg!(feature = "swap"));
 }
 
 #[test]
@@ -109,12 +102,13 @@ fn random_lives_end_as_computed_apart() {
     for seed in 0..400u64 {
         let mut r = Rng(seed ^ 0x57AB);
         let mut size = |bits: u64| 1 + r.next() % (1 << (4 + r.below(bits)));
-        let (mine, margin, fee) = (size(36) + 1_000, size(36), size(20));
+        let (mine, more, fee) = (size(36) + 1_000, size(36), size(20));
+        let margin = mine + more;
         let (price, end_price) = (size(30) + 1_000, size(34));
         let (worth_part, bid) = (size(16), size(30) + 1_000);
         let n = if r.chance(50) { 3u8 } else { 5 };
         let tip = r.below(1_000);
-        let hours = 2 + r.below(24 * 89);
+        let hours = 4 + r.below(24 * 29);
         let mut life = Life {
             c: swap(),
             inst: None,
@@ -123,21 +117,42 @@ fn random_lives_end_as_computed_apart() {
         let begin = life.now;
         let fee_to = if r.chance(50) { steady } else { other };
         let sources = (0..n).map(|i| Value::Key(who(10 + i))).collect();
+        let tips = tip * u64::from(n);
+        let by_steady = r.chance(50);
+        let (pays, joins) = if by_steady {
+            (steady, other)
+        } else {
+            (other, steady)
+        };
+        let steady_due = mine + if fee_to == other { fee } else { 0 };
+        let other_due = margin + tips + if fee_to == steady { fee } else { 0 };
+        let dues = if by_steady {
+            [steady_due, other_due]
+        } else {
+            [other_due, steady_due]
+        };
         let args = vec![
             Value::Key(who(steady)),
             Value::Key(who(other)),
+            Value::Bool(by_steady),
             Value::Key(who(fee_to)),
+            Value::Bytes(b"EUR".to_vec()),
             Value::List(sources),
             Value::Int(price),
-            Value::Time(begin + hours * HOUR),
+            Value::Amount(mine),
+            Value::Amount(margin),
+            Value::Amount(fee),
             Value::Amount(tip),
-            coin(mine),
-            coin(margin),
-            coin(fee),
-            coin(tip * u64::from(n)),
+            Value::Time(begin + hours * HOUR),
+            Value::Time(begin + HOUR),
+            coin(dues[0]),
         ];
         let mut owed = u128::from(mine) * u128::from(price) / UNIT;
-        life.go("create", &[steady, other], args).unwrap();
+        life.go("create", &[pays], args).unwrap();
+        // One unit too much or too little, and it does not begin.
+        assert!(life.go("join", &[joins], vec![coin(dues[1] + 1)]).is_err());
+        assert!(life.go("join", &[joins], vec![coin(dues[1] - 1)]).is_err());
+        life.go("join", &[joins], vec![coin(dues[1])]).unwrap();
         let mut pot = u128::from(mine) + u128::from(margin);
 
         // Perhaps a payment on the way.
@@ -161,7 +176,7 @@ fn random_lives_end_as_computed_apart() {
 
         // The end: some sources lie, some are silent.
         let mut end = begin + hours * HOUR;
-        if hours > 2 && r.chance(30) {
+        if r.chance(30) {
             life.now += HOUR / 2;
             life.go("leave_early", &[steady], vec![]).unwrap();
             end = life.now + HOUR;
@@ -216,10 +231,10 @@ fn random_lives_end_as_computed_apart() {
             u128::from(fee) - earned
         };
         assert_eq!(u128::from(got(&v, steady)), share + of_fee, "seed {seed}");
-        let tips = u128::from(tip) * u128::from(n - speaking);
+        let left = u128::from(tip) * u128::from(n - speaking);
         assert_eq!(
             u128::from(got(&v, other)),
-            pot - share + u128::from(fee) - of_fee + tips,
+            pot - share + u128::from(fee) - of_fee + left,
             "seed {seed}"
         );
     }

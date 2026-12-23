@@ -36,7 +36,10 @@ pub const LIBRARY: [(&str, &str); 3] = [
 ];
 
 /// Contracts to start from.
-pub const TEMPLATES: [(&str, &str); 11] = [
+///
+/// The balance swap is there only with the feature `swap`, which is off:
+/// docs/SWAP.md, section 9.
+pub const TEMPLATES: [(&str, &str); 11 + cfg!(feature = "swap") as usize] = [
     ("escrow", include_str!("../examples/escrow.bhs")),
     ("loyalty", include_str!("../examples/loyalty.bhs")),
     ("subscription", include_str!("../examples/subscription.bhs")),
@@ -48,6 +51,8 @@ pub const TEMPLATES: [(&str, &str); 11] = [
     ("pool", include_str!("../examples/pool.bhs")),
     ("lending", include_str!("../examples/lending.bhs")),
     ("flip", include_str!("../examples/flip.bhs")),
+    #[cfg(feature = "swap")]
+    ("swap", include_str!("../examples/swap.bhs")),
 ];
 
 /// A compiled source file.
