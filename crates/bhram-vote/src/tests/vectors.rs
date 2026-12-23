@@ -135,7 +135,7 @@ impl Play {
                 let ballot = member.take().written().pop().unwrap();
                 let streams = member.streams(e).unwrap();
                 let vote = Arc::new(sim::unsigned(&ballot).unwrap());
-                let mut own = streams.resolve(vote).unwrap();
+                let mut own = streams.resolve(vote, &|_, _| Vec::new()).unwrap();
                 let want: BTreeSet<PaymentId> = numbers(ids).into_iter().map(pid).collect();
                 let same = own.echoed().eq(want.iter());
                 own.echoed = want.into_iter().map(|id| (id, (0, key(m)))).collect();

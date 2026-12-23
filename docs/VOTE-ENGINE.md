@@ -11,7 +11,7 @@ Pure: no clock, disk, network, randomness, threads or floats, no dependency but 
 | `records::Records` | every node, equal everywhere | records, marks, member lists, rules, the week. Changed by blocks only |
 | `member::Member` | one per vote key | his book: echoes, streams, reports |
 | `counter::Counter` | whoever counts: members, wallets, block makers | adds up votes, makes counts and evidence |
-| `streams::Streams` | inside the two above | packets of one epoch |
+| `streams::Streams` | inside the two above | packets of one epoch: the first stream of each packer; of another one only count and root |
 | `count::payee_accepts` | payee | P1 to P3 |
 | `wallet::Purse` | wallet | W1 and P4 |
 | `keeper::Keeper` | every member | P4: stores counts of payees who are offline |
@@ -37,7 +37,7 @@ for ballot in step.written() {
 This is the only way out for a vote, so "write this before you send that" cannot be forgotten.
 
 - `slip(records, slip, parents_final, pack)`: a payment came. `parents_final` is true when he holds a valid count of every open parent (`Counter::is_final`). `pack` is true when it came from a wallet. A refused slip that may become good is kept and tried again by itself.
-- `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams(epoch).packets(..)`.
+- `packets(records, vote, packets)`: new packets of the member who signed `vote`; his vote names the root of his stream and so stands in for a packet signature. Returns ids whose slips are missing. `StreamError::Missing` says from which packet on to ask; others answer from `streams(epoch).packets(..)`. `NoRoom`: get the slips of `unknown(&packets)`, give them to `slip`, then the packets again. `Fork`: the packer signed two streams; `caught(packer)` tells it a member who hears it from others. What he has echoed for a second and cannot cover with a packer's stream, he packs into his own by himself.
 - `vote(records, now)`: makes a ballot. How often is up to the node; there is no pause inside.
 - `turn(records, now, counter.front(records))`: with every new record and about once a second. Makes the report and goes to the next epoch. Send `report(records)` again now and then until its record is there: a lost report can hold up the record. After a crash `restore` hands it out again by itself.
 - Who starts new and has a seat in the running epoch opens that one first, however far the others are. Else late starters could keep its record from ever being made.
@@ -49,9 +49,21 @@ This is the only way out for a vote, so "write this before you send that" cannot
 - Log entries of epochs before `step.forget_before()` may be deleted.
 - A vote key must exist in one place. It is never in a backup.
 
-**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per payment, 1 = not echoed (docs/TRAFFIC.md). The place of a payment is its number in the stream; a packet carries the place of its first one, and the root covers it. (Before, a place was packet x 256 + position, and thin packets left gaps.) `VoteMsg` carries the bits as pieces (runs, or a raw chunk of 256 bytes where many runs would be longer), whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0. A stream has at most 4,096 payments that an honest member has not echoed (S7.5), so a vote with more ones is refused. **The longest whole vote** has 200 streams with 4,096 single ones each, 9 bytes for each: about 7.4 MB, and a report up to 2 MB more for missing proofs. Changes since the last vote are at most twice the bits, about 15 MB. `VoteMsg::MAX_BYTES` covers all of it. (Counted; a test builds the longest vote of three streams and multiplies.)
+**Votes on the wire.** A vote does not list what it leaves out: each stream has one bit per payment, 1 = not echoed (docs/TRAFFIC.md). The place of a payment is its number in the stream; a packet carries the place of its first one, and the root covers it. (Before, a place was packet x 256 + position, and thin packets left gaps.) `VoteMsg` carries the bits as pieces (runs, or a raw chunk of 256 bytes where many runs would be longer), whole or as changes since an earlier vote of the same member. `msg.verify(genesis, keys, before)` needs that earlier vote; if it is not there, ask for the whole one. Bits only go from 1 to 0. A stream has at most 2,048 payments that an honest member has not echoed (S7.5), so a vote with more ones is refused. **The longest whole vote** has 200 streams with 2,048 single ones each, 9 bytes for each: about 3.7 MB, and a report up to 2 MB more for missing proofs. Changes since the last vote are at most twice the bits, about 7.4 MB. `VoteMsg::MAX_BYTES` covers all of it. (Counted; a test builds the longest vote of three streams and multiplies.)
 
-**Counter.** It works from votes that jump far ahead. `add(records, vote, packets, has_slip)` returns the payments that just got a quorum. `has_slip(id)`: does the node have a valid slip of it? Tell slips that come later with `delivered(id)` (S7.5). `StreamError::NoRoom` is no fault of the vote: the voter has echoed payments whose slips you lack. He has them; get them from him and add the vote again. What he has *not* echoed never stops you from reading his vote. `is_final`, `count`, `weights`, openings through `streams(epoch)`. `AddError::Stream(Missing)`: ask the packer or the voter for the packets and add the vote again with them (a crooked packer may have sent two different streams; both stay readable). `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
+**Counter.** It works from votes that jump far ahead. `add(records, vote, Got { packets, proofs, shelf }, has_slip)` returns the payments that just got a quorum. It takes the whole vote or nothing; **a vote or report is never counted without one of its streams**, for what is final in that stream would be forgotten. What an error asks for, the voter alone can give, so an honest one is never refused for ever:
+
+| `AddError::Stream(..)` | Get from the voter |
+|---|---|
+| `Missing { packer, have }` | the packets of that stream from number `have` on |
+| `NoProof { packer }` | `streams(epoch).proof(packer)`, about 5 kB; `proof.verify(genesis, keys)` gives the `SignedHead` for `proofs` |
+| `NoRoom { packer }` | the slips of `vote.echoed_in(&packets)` that you lack |
+
+`has_slip(id)`: does the node have a valid slip of it? Say yes to a few slips for one note only: more of them cost their maker nothing. Tell slips that come later with `delivered(id)`.
+
+**Second streams.** A crooked packer can sign another stream for each member. The first one a node sees stays in memory. Another one needs the packer's signature, is read once up to its root, and is forgotten but for count and root. If `streams(epoch).is_second(packer, voter)` after `add`, the node writes these packets to disk under (epoch, voter, packer). `shelf(voter, packer)` gives them back, for `add` when the stream goes on, for `streams.resolve(vote, shelf)` and for `evidence(.., shelf)`; they are checked against the root each time. Delete them when the record of the epoch is final. No byte limit may refuse a stream that passed `add`: it would make an honest report unreadable. It is limited by what is in it: payments with a slip, and at most 2,048 others.
+
+`is_final`, `count`, `weights`. `count` *makes* a count from first streams only; `NoQuorum` although `is_final` says yes means: wait a second, until the members have these payments in their own streams. *Reading* a count needs no stream at all: `Count::open` goes from each opening to the signed vote, so a count that is handed over is good everywhere. `AddError::Backwards` means that the vote takes back an earlier echo: try `evidence`, which finds G1 to G3 of S6. `Evidence::two_streams` makes **G4**: a packer signed two streams of one epoch that do not go on from each other. An honest packer cannot be caught by it: his packets are on disk before he signs (A3), a lost disk means a new key (M4). `Evidence::verify` is for the block that takes the bond. After each record `forget(records)`. A member needs no counter to vote; it is needed for `front` and for parents.
 
 **Payee.** `Count::from_bytes` (cap the message size in the network layer) -> `count.open(slip_lookup, records, keys)` (weight and paths first, then signatures) -> `payee_accepts(records, &opened, now)` -> `purse.paid(slip, epoch, bytes)`, write. One count can carry many payments and has each vote once: `counter.count(records, &slips, epoch)`. After accepting, hand the count to at least three members who keep it, see below. With every record: `purse.settle(records)`, then put what `purse.to_show(records)` names into a block: normally nothing, because the reports are the count. **Whoever is told by a record that his payment is in a quarrel and does not show his count within four days can lose it.**
 
@@ -92,10 +104,10 @@ Somebody without the records gets `records.prove(record, note)`: with the record
 | What | Bound |
 |---|---|
 | Notes and parents per payment | 64 each |
-| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576, of which 4,096 without an echo of the member. A counter also keeps one second stream per voter and packer |
+| Payments per packet / per stream (one packer, one epoch) | 256 / 1,048,576, of which 2,048 without an echo of the member |
 | Exceptions | one bit per place in a stream, never full. A stream nobody can echo is one run |
 | Slips that wait at a member | 65,536, at most 4 for one note, so filling it takes many real notes. A slip that can be echoed never needs this room |
-| Log of one epoch | echoes: payments that passed the rules, so their fees; packets: ids of these payments, and at most 4,096 ids per packer without a slip (S7.5) |
+| Log of one epoch | echoes: payments that passed the rules, so their fees; packets: ids of these payments, and at most 2,048 ids per packer without an echo (S7.5), and one signature of each packer, renewed as his stream grows |
 | Packets in one stream | 4,096. The packer paces himself: 64 at once, 3,072 in the first ten minutes (one in 200 ms), then ever fewer of the last 1,024, so an epoch may last as long as it likes; the report may use the rest. Payments that find no packet wait for the next vote or the next epoch |
 | Counts at a keeper | 8 MB per sender, 512 MB in all |
 | Epochs a counter keeps | newest record to newest + 2, only votes of seats |
@@ -142,11 +154,23 @@ Era `j` is the records `j*N .. (j+1)*N - 1`, with `N` = 1,008 (seven days). Each
 - **S7.2** An honest packer packs such a payment only with the proof in hand. Then he can always end it by handing the proof in, whoever is named.
 - **S7.3** A bond may have `floor(room * bond / all bonds)` open payments. Above it members take no more packets from him.
 - **S7.4** A report can say of an open payment that is due (`grace` records old): *asked for, no proof here*. Saying nothing means nothing. If the reports in the record that say so are a quorum of `L_e`, the record names bond and payment as **late**, once. The ledger takes the fixed price. The payment stays open.
-- **S7.5** A member has at most 4,096 payments in one stream that he has not echoed, for whatever reason: no slip yet, a rival, a parent that is missing. He takes no packets beyond that. So a vote that leaves out more is nobody's honest vote and is refused, and every other honest vote can be read by everybody: what its voter left out needs no room and no slip. Whoever has more than 256 ids at a member for which no slip came that he echoed or kept has room for only 256 of these in the next epoch. A rival of a payment that is echoed already costs its maker nothing, so it is no delivery.
+- **S7.5** A member has at most 2,048 payments in one stream that he has not echoed, for whatever reason: no slip yet, a rival, a parent that is missing. He takes no packets beyond that. So a vote that leaves out more is nobody's honest vote and is refused, and every other honest vote can be read by everybody: what its voter left out needs no room and no slip. Whoever has more than 256 ids at a member for which no slip came that he echoed or kept has room for only 256 of these in the next epoch. A rival of a payment that is echoed already costs its maker nothing, so it is no delivery.
 
 S7.3 and S7.5 are not needed for safety, but the first form of S7.5 stopped the records: a voter's stream had less room at others than at himself (found by the Lean worker, test `a_stream_for_each_member_does_not_stop_the_records`).
 
-**What crooks can fill (counted, open).** One crooked voter can name a second stream of every packer and leave 4,096 junk ids in each, about 150 bytes for each in memory: 0.6 MB for each pair of voter and packer, 60 MB for one voter with 100 packers, about 2 GB for one epoch if 33 of 100 members do it. Crooked packers who send every member a different stream of *real* payments cost more, up to the traffic of the epoch for each member. Both need a cure at the root: a second stream should count only with the packer's own signed vote for it, and whoever signed two is caught and gets no more packets taken. That is not built. A node needs a watch on its memory until then.
+**Rivals that are real.** An owner of 2,049 notes can sign, for every member, another payment of each. Then every honest packer's stream has more payments than others may leave out, and nobody takes it any more in this epoch. Payments go on all the same, because each member packs himself what he echoed and cannot cover (test `real_rivals_in_honest_streams_do_not_stop_a_payment`). The price is more ids on the wire while it lasts.
+
+**Memory at the worst, for one epoch, list of 100 (counted, not measured).** It holds however many are crooked; payments that pass the rules come on top and are bounded by their fees.
+
+| What | How much |
+|---|---|
+| Junk in the first streams: 100 packers x 2,048 ids x about 150 bytes | 31 MB |
+| What votes leave out: 100 voters x 100 streams x 2,048 x 4 bytes | 82 MB |
+| Echoes of junk by its own packers: 100 x 2,048 x about 100 bytes | 20 MB |
+| Heads, count and root of second streams, signatures | 3 MB |
+| **Together** | **about 136 MB** |
+
+A counter has at most three epochs open, and only crooks vote in the third. While one second stream is read it takes room for its ids once more. If a whole list changes between two epochs, there can be twice as many voters and streams, so four times the second row. On disk and on the wire crooked packers can still cost more: another order of all real payments of the epoch for each honest member. It is once, it is on the disk, and G4 takes their bonds.
 
 ## Cost
 

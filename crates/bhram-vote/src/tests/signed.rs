@@ -6,6 +6,7 @@ use crate::count::payee_accepts;
 use crate::counter::Counter;
 use crate::list::NewKey;
 use crate::member::Member;
+use crate::streams::Got;
 use crate::vote::VoteMsg;
 use bhram_core::{Decode, Encode, KeyPair, KeyRole, PublicKeys};
 
@@ -42,7 +43,12 @@ fn from_vote_to_record_with_real_signatures() {
         assert!(b.sign(&g, &keys[3]).is_err());
         let msg = VoteMsg::from_bytes(&b.sign(&g, k).unwrap().msg().to_bytes()).unwrap();
         let v = Arc::new(msg.clone().verify(&g, &public[&k.commit()], None).unwrap());
-        counter.add(&r, v, &b.packets, |_| true).unwrap();
+        let got = Got {
+            packets: &b.packets,
+            proofs: &[],
+            shelf: &|_, _| Vec::new(),
+        };
+        counter.add(&r, v, got, |_| true).unwrap();
         msgs.push(msg);
     }
     // Another network, another member, another time: no.
@@ -73,7 +79,7 @@ fn from_vote_to_record_with_real_signatures() {
     let streams = counter.streams(1).unwrap();
     let reports: Vec<Report> = counter
         .reports(1)
-        .map(|v| streams.resolve(v.clone()).unwrap())
+        .map(|v| streams.resolve(v.clone(), &|_, _| Vec::new()).unwrap())
         .collect();
     let good = |_: &PaymentId| Some(Judged::Good(x.clone()));
     let c = r.plan(&reports, &[], good, &Orders::default()).unwrap();

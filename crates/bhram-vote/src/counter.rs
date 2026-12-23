@@ -3,9 +3,9 @@
 
 use crate::count::{Count, Counted, Evidence};
 use crate::records::{Records, Refusal, Rule};
-use crate::streams::{payment_at, StreamError, Streams};
+use crate::streams::{payment_at, Cache, Got, Reading, Shelf, StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Cover, Head, Opening, Packet, TrueVote, ROOM, SMALL_ROOM};
+use crate::vote::{Cover, Head, Opening, TrueVote};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -103,17 +103,22 @@ impl Counter {
             .filter(|v| v.vote().report)
     }
 
-    /// Adds a vote. `packets`: the new ones of the voter's own stream,
-    /// and those that an earlier try asked for. `has_slip`: does the node
-    /// have a valid slip of this payment? Tell the ones that come later
-    /// with [`Counter::delivered`].
+    /// Adds a vote. `has_slip`: does the node have a valid slip of this
+    /// payment? It should say yes for a few slips of one note only, since
+    /// more of them cost their maker nothing. Tell the ones that come later
+    /// with [`Counter::delivered`]. Afterwards put `got.packets` of streams
+    /// that are [`Streams::is_second`] for this voter on the shelf.
+    ///
     /// Returns the payments that now have a quorum of `L_e` and did not
-    /// have one before.
+    /// have one before. An error changes nothing that matters: get what it
+    /// names, from the voter, and add the vote again. **Never count a vote
+    /// or a report without one of its streams:** what is final in that
+    /// stream would be forgotten.
     pub fn add(
         &mut self,
         records: &Records,
         vote: Arc<TrueVote>,
-        packets: &[Arc<Packet>],
+        got: Got<'_>,
         has_slip: impl Fn(&PaymentId) -> bool,
     ) -> Result<Vec<PaymentId>, AddError> {
         let v = vote.vote();
@@ -143,26 +148,28 @@ impl Counter {
         if vote.heads().iter().any(strangers) {
             return Err(AddError::NotMember);
         }
+        let old = before.as_ref().map(|b| &*b.vote);
+        let mut read: BTreeMap<OwnerCommit, Reading> = BTreeMap::new();
         for h in vote.heads() {
-            let room = if h.packer == member { ROOM } else { SMALL_ROOM };
-            // What the voter has not echoed is his affair: all have to be
-            // able to read his vote. How much of it there can be was
-            // checked with the vote ([`ROOM`]).
-            let has = |p: &Packet, i: usize, id: &PaymentId| !vote.echoes(p, i) || has_slip(id);
-            page.streams
-                .learn(&vote, h, packets, room, has)
-                .map_err(AddError::Stream)?;
+            let r = page.streams.learn(&vote, h, old, &got, &has_slip);
+            if let Some(r) = r.map_err(AddError::Stream)? {
+                read.insert(h.packer, r);
+            }
         }
 
         let mut new: Vec<PaymentId> = Vec::new();
         if let Some(b) = &before {
             let goes_on = b.vote.heads().iter().all(|old| {
                 vote.head(&old.packer)
-                    .is_some_and(|h| page.streams.goes_on(old, h))
+                    .is_some_and(|h| match read.get(&old.packer) {
+                        Some(r) => r.goes_on,
+                        None => page.streams.goes_on(old, h),
+                    })
             });
             // Below his old heads a bit may only go from 1 to 0.
             let mut takes_back = false;
-            for old in b.vote.heads().iter().filter(|_| goes_on) {
+            let first = |h: &&Head| goes_on && !read.contains_key(&h.packer);
+            for old in b.vote.heads().iter().filter(first) {
                 let bits = (b.vote.bits_of(&old.packer), vote.bits_of(&old.packer));
                 let (Some(was), Some(is)) = bits else {
                     continue;
@@ -183,7 +190,11 @@ impl Counter {
                 });
             }
         }
-        for h in vote.heads() {
+        for h in vote
+            .heads()
+            .iter()
+            .filter(|h| !read.contains_key(&h.packer))
+        {
             let old = before
                 .as_ref()
                 .and_then(|b| b.vote.head(&h.packer))
@@ -195,6 +206,8 @@ impl Counter {
                 new.extend(ids.map(|(_, id)| *id));
             }
         }
+
+        new.extend(read.into_values().flat_map(|r| r.echoed));
 
         let last = epoch.checked_sub(1).and_then(|e| records.list(e));
         let voter = Voter {
@@ -251,7 +264,9 @@ impl Counter {
     /// The votes as a proof for others, for all these payments at once,
     /// heaviest votes first and no more than needed. It carries both
     /// quorums where they are there: it then stays good for somebody
-    /// without the last record.
+    /// without the last record. `NoQuorum` although
+    /// [`Counter::is_final`] says yes: some echoes stand in second streams.
+    /// Wait a second, their members pack these payments themselves.
     pub fn count(
         &self,
         records: &Records,
@@ -264,6 +279,7 @@ impl Counter {
         let mut voters: Vec<&Voter> = page.voters.values().collect();
         voters.sort_by_key(|v| core::cmp::Reverse(v.weight.0.saturating_add(v.weight.1)));
         let mut votes = Vec::new();
+        let mut cache = Cache::default();
         let mut number: BTreeMap<usize, u32> = BTreeMap::new();
         let mut payments = Vec::new();
         for slip in slips {
@@ -277,7 +293,7 @@ impl Counter {
                 if list.is_quorum(now) && both.is_none_or(|l| l.is_quorum(old)) {
                     break;
                 }
-                let Some(o) = page.streams.open(&v.vote, &id) else {
+                let Some(o) = page.streams.open(&v.vote, &id, &mut cache) else {
                     continue;
                 };
                 now = now.saturating_add(v.weight.0);
@@ -287,6 +303,9 @@ impl Counter {
                     u32::try_from(votes.len().saturating_sub(1)).unwrap_or(u32::MAX)
                 });
                 openings.push((at, o));
+            }
+            if !list.is_quorum(now) {
+                return Err(Refusal::NoQuorum);
             }
             openings.sort_by_key(|(at, _)| *at);
             payments.push(Counted {
@@ -327,6 +346,7 @@ impl Counter {
         a: &TrueVote,
         b: &TrueVote,
         slips: impl IntoIterator<Item = &'s Arc<Slip>>,
+        shelf: &Shelf<'_>,
     ) -> Option<Evidence> {
         let order = |v: &TrueVote| (v.vote().epoch, v.vote().report);
         let (a, b) = if order(a) <= order(b) { (a, b) } else { (b, a) };
@@ -336,7 +356,7 @@ impl Counter {
         }
         let (old, new) = (self.streams(e)?, self.streams(f)?);
         if e == f && b.vote().report {
-            if let Some((payment, echo, fork)) = old.left_out(a, b) {
+            if let Some((payment, echo, fork)) = old.left_out(a, b, shelf) {
                 return Some(Evidence::LeftOut {
                     payment,
                     echo: Cover {
@@ -360,14 +380,14 @@ impl Counter {
         }
         for group in notes.values().filter(|g| g.len() > 1) {
             for x in group {
-                let Some(first) = old.open(a, &x.id()) else {
+                let Some(first) = old.open_any(a, &x.id(), shelf) else {
                     continue;
                 };
                 for y in group.iter().filter(|y| y.id() != x.id()) {
                     if e != f && (!records.knows(e) || records.permits(e, y)) {
                         continue;
                     }
-                    if let Some(second) = new.open(b, &y.id()) {
+                    if let Some(second) = new.open_any(b, &y.id(), shelf) {
                         return Some(Evidence::Rivals {
                             first: (x.id(), cover(a, first)),
                             second: (y.id(), cover(b, second)),

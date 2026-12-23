@@ -4,8 +4,8 @@
 use crate::count::{Count, Opened};
 use crate::member::Ballot;
 use crate::records::Records;
-use crate::types::{PaymentId, Slip};
-use crate::vote::{SignedVote, TrueVote, VoteMsg};
+use crate::types::{Epoch, PaymentId, Slip};
+use crate::vote::{Head, SignedHead, SignedVote, StreamProof, TrueVote, VoteMsg};
 use alloc::{sync::Arc, vec::Vec};
 use bhram_core::encoding::Decode;
 use bhram_core::HybridSig;
@@ -27,6 +27,14 @@ pub fn unsigned(ballot: &Ballot) -> bhram_core::Result<TrueVote> {
 /// Heads and bits are checked, the signature is not.
 pub fn verify_unsigned(msg: VoteMsg, before: Option<&TrueVote>) -> bhram_core::Result<TrueVote> {
     msg.verify_with(before, |_| Ok(()))
+}
+/// As if the packer had signed it.
+pub fn signed_head(epoch: Epoch, head: &Head) -> SignedHead {
+    SignedHead::of(epoch, head)
+}
+/// The path is checked, the signature is not.
+pub fn verify_proof(proof: &StreamProof) -> bhram_core::Result<SignedHead> {
+    proof.verify_with(|_| Ok(()))
 }
 /// The paths and the weight are checked, the signatures are not.
 pub fn open_unsigned(

@@ -8,8 +8,8 @@ use crate::keeper::{KeepError, Keeper, KeeperEntry};
 use crate::list::{Change, ListError};
 use crate::member::{Ballot, Disk, Echo, LogEntry, Member, Refused};
 use crate::records::{BookError, Refusal, Rule};
-use crate::streams::StreamError;
-use crate::vote::{Head, Packet, VoteMsg, MAX_PACKETS, ROOM};
+use crate::streams::{Got, StreamError};
+use crate::vote::{Head, Packet, SignedHead, VoteMsg, MAX_PACKETS, ROOM};
 use crate::wallet::{Purse, PurseEntry, PurseError};
 use bhram_core::{Decode, Encode};
 use proptest::prelude::*;
@@ -25,6 +25,26 @@ fn open(c: &Chain, i: usize) -> Member {
 fn ballot(m: &mut Member, c: &Chain, now: u64) -> Ballot {
     assert!(m.vote(&c.r, now));
     m.take().written().pop().unwrap()
+}
+fn no_shelf(_: &OwnerCommit, _: &OwnerCommit) -> Vec<Arc<Packet>> {
+    Vec::new()
+}
+/// Adds a vote; every packer has signed what it names.
+fn add(
+    counter: &mut Counter,
+    r: &Records,
+    v: Arc<TrueVote>,
+    packets: &[Arc<Packet>],
+    has_slip: impl Fn(&PaymentId) -> bool,
+) -> Result<Vec<PaymentId>, AddError> {
+    let e = v.vote().epoch;
+    let proofs: Vec<SignedHead> = v.heads().iter().map(|h| sim::signed_head(e, h)).collect();
+    let got = Got {
+        packets,
+        proofs: &proofs,
+        shelf: &no_shelf,
+    };
+    counter.add(r, v, got, has_slip)
 }
 fn vote(b: &Ballot) -> Arc<TrueVote> {
     Arc::new(sim::unsigned(b).unwrap())
@@ -98,7 +118,7 @@ fn packets_of(who: usize, ids: &[PaymentId], size: usize) -> Vec<Arc<Packet>> {
 /// junk. All name it, and everybody has to be able to read all reports.
 #[test]
 fn a_stream_for_each_member_does_not_stop_the_records() {
-    for junk in [257, 4_096] {
+    for junk in [257, ROOM as u32] {
         let mut c = Chain::new(4, &[]);
         let mut counter = Counter::new();
         let mut reports = Vec::new();
@@ -113,8 +133,14 @@ fn a_stream_for_each_member_does_not_stop_the_records() {
             assert!(b.vote.report);
             let v = VoteMsg::from_bytes(&vote(&b).msg().to_bytes()).unwrap();
             let v = Arc::new(sim::verify_unsigned(v, None).unwrap());
-            counter.add(&c.r, v.clone(), &s, |_| false).unwrap();
-            reports.push(counter.streams(1).unwrap().resolve(v).unwrap());
+            add(&mut counter, &c.r, v.clone(), &s, |_| false).unwrap();
+            reports.push(
+                counter
+                    .streams(1)
+                    .unwrap()
+                    .resolve(v, &|_: &OwnerCommit, _: &OwnerCommit| s.clone())
+                    .unwrap(),
+            );
         }
         let p = c.r.plan(&reports, &[], |_| None, &Orders::default());
         c.r.apply(p.unwrap()).unwrap();
@@ -122,52 +148,343 @@ fn a_stream_for_each_member_does_not_stop_the_records() {
     }
 }
 
-/// One crooked voter of a hundred names a second stream of junk for each
-/// packer. With 33 of them that filled 2 GB. Streams of honest packers
-/// cannot be made up, and of a crooked one there is a small rest.
+/// Crooked voters name other streams of junk for each packer. With 33 of
+/// them that filled 2 GB. Without the packer's signature nobody takes
+/// them, and with it they are read once and forgotten.
 #[test]
 fn second_streams_do_not_fill_the_memory() {
     const PACKERS: usize = 10;
     let c = Chain::new(100, &[]);
     let mut counter = Counter::new();
-    let ids = |of: usize| -> Vec<PaymentId> {
-        let first = (of as u32) << 16;
-        (first..first + ROOM as u32).map(long_id).collect()
+    for voter in 96..100 {
+        let mut junk: Vec<Vec<Arc<Packet>>> = Vec::new();
+        for p in 0..PACKERS {
+            let first = (voter * PACKERS + p) as u32 * ROOM as u32;
+            let ids: Vec<PaymentId> = (first..first + ROOM as u32).map(long_id).collect();
+            junk.push(packets_of(p, &ids, 256));
+        }
+        let mut b = ballot_for(voter, 1, T0, false, &junk, &[]);
+        for (h, bits) in b.heads.iter_mut().zip(&mut b.bits) {
+            bits.set(0..ROOM as u32, |_| true);
+            h.open = bits.root();
+        }
+        b.vote = Vote::new(1, key(voter), T0, false, &b.heads, &[]);
+        let v = VoteMsg::from_bytes(&vote(&b).msg().to_bytes()).unwrap();
+        let v = Arc::new(sim::verify_unsigned(v, None).unwrap());
+        let packets = junk.concat();
+        let got = Got {
+            packets: &packets,
+            proofs: &[],
+            shelf: &no_shelf,
+        };
+        let no = AddError::Stream(StreamError::NoProof { packer: key(0) });
+        assert_eq!(counter.add(&c.r, v.clone(), got, |_| false), Err(no));
+        add(&mut counter, &c.r, v.clone(), &packets, |_| false).unwrap();
+        // Only the first stream of each packer stays.
+        let s = counter.streams(1).unwrap();
+        assert_eq!(s.held(), PACKERS * ROOM);
+        assert_eq!(s.is_second(&key(0), &key(voter)), voter > 96);
+        // Whoever has the packets can read his report again.
+        let shelf = |_: &OwnerCommit, p: &OwnerCommit| {
+            let own = packets.iter().filter(|q| q.packer == *p);
+            own.cloned().collect::<Vec<_>>()
+        };
+        assert!(s.resolve(v, &shelf).unwrap().echoed().next().is_none());
+    }
+}
+
+/// Members 0 and 1 each get another stream of the crooked packer 3; the
+/// first `n` ids are the same.
+fn two_streams(c: &Chain, n: usize) -> [(Member, Vec<Arc<Packet>>, Arc<TrueVote>); 2] {
+    [0, 1].map(|i| {
+        let mut ids: Vec<usize> = (100..100 + n).collect();
+        ids.push(20 + i);
+        let ids: Vec<PaymentId> = ids.iter().map(|i| pid(*i)).collect();
+        let s = packets_of(3, &ids, 1);
+        let v = vote_for(3, T0, std::slice::from_ref(&s), &[]);
+        let mut m = open(c, i);
+        m.packets(&c.r, &v, &s).unwrap();
+        for id in &ids {
+            let n = id.0 .0[0] as usize;
+            m.slip(&c.r, slip(n, &[n], 0, 100, &[]), true, false)
+                .unwrap();
+        }
+        (m, s, v)
+    })
+}
+
+#[test]
+fn a_second_stream_is_read_and_goes_on() {
+    let c = Chain::new(4, &[]);
+    let mut counter = Counter::new();
+    let [(mut a, s, _), (mut b, t, _)] = two_streams(&c, 2);
+    let one = vote(&ballot(&mut a, &c, T0));
+    assert!(add(&mut counter, &c.r, one, &s, |_| true)
+        .unwrap()
+        .is_empty());
+    let two = vote(&ballot(&mut b, &c, T0));
+    // Two of four have the common beginning; the voter shows the proof.
+    let proof = b.streams(1).unwrap().proof(&key(3)).unwrap();
+    let proof = crate::vote::StreamProof::from_bytes(&proof.to_bytes()).unwrap();
+    let proofs = [sim::verify_proof(&proof).unwrap()];
+    let shelf = |_: &OwnerCommit, _: &OwnerCommit| t.clone();
+    let got = Got {
+        packets: &t,
+        proofs: &proofs,
+        shelf: &no_shelf,
     };
-    let mut junk: Vec<Vec<Arc<Packet>>> = Vec::new();
-    for p in 0..PACKERS {
-        junk.push(packets_of(p, &ids(p + 1), 256));
+    // He echoes payments whose slips we lack: he has them.
+    let no = AddError::Stream(StreamError::NoRoom { packer: key(3) });
+    let lacks = |id: &PaymentId| *id != pid(21);
+    assert_eq!(counter.add(&c.r, two.clone(), got, lacks), Err(no));
+    counter.add(&c.r, two.clone(), got, |_| true).unwrap();
+    assert_eq!(counter.weights(1, &pid(100)), (2, 0));
+    assert_eq!(counter.weights(1, &pid(21)), (1, 0));
+    let r = counter.streams(1).unwrap().resolve(two.clone(), &shelf);
+    assert_eq!(r.unwrap().echoed().count(), 3);
+    assert!(counter.streams(1).unwrap().resolve(two, &no_shelf).is_err());
+    // The packer goes on with that stream: old packets from the shelf.
+    let more = packets_of(3, &[pid(100), pid(101), pid(21), pid(22)], 1);
+    let v = vote_for(3, T0, std::slice::from_ref(&more), &[]);
+    b.packets(&c.r, &v, &more).unwrap();
+    let next = ballot(&mut b, &c, T0 + 1);
+    let proofs = [sim::signed_head(1, &next.heads[0])];
+    let got = |packets| Got {
+        packets,
+        proofs: &proofs,
+        shelf: &shelf,
+    };
+    assert!(counter
+        .add(&c.r, vote(&next), got(&more[3..]), |_| true)
+        .is_ok());
+    // Taking back an echo is seen in a second stream too.
+    let mut back = next.clone();
+    back.bits[0].set([0], |_| true);
+    back.heads[0].open = back.bits[0].root();
+    back.vote = Vote::new(1, key(1), T0 + 2, false, &back.heads, &[]);
+    assert!(matches!(
+        counter.add(&c.r, vote(&back), got(&more), |_| true),
+        Err(AddError::Backwards { .. })
+    ));
+}
+
+/// A count that is handed over is read by everybody, whatever stream of
+/// the crooked packer he saw first: each opening goes up to the signed
+/// vote. Otherwise a payee could be paid from the first stream, and every
+/// maker of a block who knows the second would refuse to book it.
+#[test]
+fn a_count_does_not_depend_on_the_stream_we_saw_first() {
+    let mut c = Chain::new(4, &[]);
+    let x = slip(10, &[1], 0, 100, &[]);
+    let (s, t) = (stream(3, 1, &[&[10]]), stream(3, 1, &[&[11]]));
+    let mut payee = Counter::new();
+    for i in [0, 1, 3] {
+        let v = vote_for(i, T0, std::slice::from_ref(&s), &[]);
+        add(&mut payee, &c.r, v, &s, |_| true).unwrap();
     }
-    let mut b = ballot_for(99, 1, T0, false, &junk, &[]);
-    let all: Vec<u32> = (0..ROOM as u32).collect();
-    for (h, bits) in b.heads.iter_mut().zip(&mut b.bits) {
-        bits.set(all.iter().copied(), |_| true);
-        h.open = bits.root();
+    let n = payee.count(&c.r, std::slice::from_ref(&x), 1).unwrap();
+    // The maker saw the other one, and has it from member 2.
+    let mut maker = Counter::new();
+    let v = vote_for(2, T0, std::slice::from_ref(&t), &[]);
+    add(&mut maker, &c.r, v, &t, |_| true).unwrap();
+    let opened = sim::open_unsigned(&n, |_| Some(x.clone()), &c.r).unwrap();
+    c.r.book(&opened[0]).unwrap();
+    assert_eq!(c.state(1), State::Spent(pid(10)));
+}
+
+/// G4, and what an honest member does then: his echoes also stand in his
+/// own stream, which everybody can read.
+#[test]
+fn who_signs_two_streams_is_caught() {
+    let c = Chain::new(4, &[]);
+    let [(mut a, s, v), (b, t, w)] = two_streams(&c, 2);
+    let (p, q) = (v.stream_proof().unwrap(), w.stream_proof().unwrap());
+    let e = Evidence::two_streams((&p, &s), (&q, &t)).unwrap();
+    let e = Evidence::from_bytes(&e.to_bytes()).unwrap();
+    assert_eq!(e.member(), key(3));
+    let ok = |_: &crate::vote::SignedVote| Ok(());
+    assert_eq!(e.verify_with(&c.r, |_| None, ok), Ok((key(3), 1)));
+    // Nobody is caught by going on.
+    let part = vote_for(3, T0, &[s[..2].to_vec()], &[])
+        .stream_proof()
+        .unwrap();
+    assert!(Evidence::two_streams((&part, &s[..2]), (&p, &s)).is_none());
+    // A member who sees it finds out by himself.
+    let fork = StreamError::Fork { packer: key(3) };
+    assert_eq!(a.packets(&c.r, &w, &t), Err(fork));
+    let more = packets_of(3, &[pid(100), pid(101), pid(20), pid(22)], 1);
+    let v = vote_for(3, T0, std::slice::from_ref(&more), &[]);
+    assert_eq!(a.packets(&c.r, &v, &more), Err(fork));
+    let x = ballot(&mut a, &c, T0);
+    assert_eq!(x.heads.len(), 2);
+    let mine: Vec<PaymentId> = x.packets.iter().flat_map(|p| p.ids.clone()).collect();
+    assert_eq!(mine.len(), 3);
+    drop(b);
+}
+
+/// The packer's signature is on the disk before a vote names his stream.
+#[test]
+fn after_a_stop_a_member_still_shows_the_signature() {
+    let c = Chain::new(4, &[]);
+    let mut m = Member::new(key(0));
+    m.turn(&c.r, T0, 0);
+    let s = stream(3, 1, &[&[10], &[11]]);
+    let v = vote_for(3, T0, std::slice::from_ref(&s), &[]);
+    m.packets(&c.r, &v, &s).unwrap();
+    let log: Vec<LogEntry> = m.take().write().to_vec();
+    let at = |e: &LogEntry| matches!(e, LogEntry::Proof(_));
+    assert!(at(log.last().unwrap()));
+    for whole in [true, false] {
+        // Without the last entry the packets are not proved: gone.
+        let n = log.len() - usize::from(!whole);
+        let log = log[..n]
+            .iter()
+            .map(|e| LogEntry::from_bytes(&e.to_bytes()).unwrap());
+        let mut m = Member::restore(key(0), log, Disk::Newest, &c.r);
+        let b = ballot(&mut m, &c, T0 + 1);
+        assert_eq!(b.heads.len(), usize::from(whole));
+        let p = m.streams(1).unwrap().proof(&key(3));
+        assert_eq!(p.is_some(), whole);
+        if !whole {
+            assert_eq!(m.packets(&c.r, &v, &s).unwrap().len(), 2);
+        }
     }
-    b.vote = Vote::new(1, key(99), T0, false, &b.heads, &[]);
-    let v = VoteMsg::from_bytes(&vote(&b).msg().to_bytes()).unwrap();
-    let v = Arc::new(sim::verify_unsigned(v, None).unwrap());
-    let _ = counter.add(&c.r, v, &junk.concat(), |_| false);
-    let held = counter.streams(1).map_or(0, |s| s.held());
-    assert!(held <= PACKERS * 1_024, "{held} ids for one voter");
+}
+
+/// Found by the author of the vote rules: an owner signs another payment
+/// of each of many notes for every member. Then the streams of all honest
+/// packers are full of what others cannot echo, and nobody takes them any
+/// more. An honest payment has to get through all the same.
+#[test]
+fn real_rivals_in_honest_streams_do_not_stop_a_payment() {
+    let c = Chain::new(4, &[]);
+    let mut counter = Counter::new();
+    let all = ROOM as u32 + 1;
+    let paying = |id: PaymentId, note: u32| {
+        let mut p = payment(&[1], 0, 100, &[]);
+        p.spends[0].note = NoteKey(long_id(note).0);
+        Arc::new(Slip::checked(id, p, &[key(0)], false).unwrap())
+    };
+    let good = slip(10, &[1], 0, 100, &[]);
+    let mut members: Vec<Member> = (0..3).map(|i| open(&c, i)).collect();
+    let mut sent = Vec::new();
+    for (i, m) in members.iter_mut().enumerate() {
+        for n in 0..all {
+            let mine = paying(long_id(n + ((i as u32 + 1) << 20)), n);
+            m.slip(&c.r, mine, true, true).unwrap();
+        }
+        // The honest payment reaches one packer only, after the others.
+        if i == 0 {
+            m.slip(&c.r, good.clone(), true, true).unwrap();
+        }
+        let b = ballot(m, &c, T0);
+        sent.push((vote(&b), b.packets));
+    }
+    for i in 0..3 {
+        for (j, (v, packets)) in sent.iter().enumerate().filter(|(j, _)| *j != i) {
+            let no = StreamError::NoRoom { packer: key(j) };
+            assert_eq!(members[i].packets(&c.r, v, packets), Err(no));
+            // He gets the slips: only one of them is any good to him.
+            let ids = members[i].unknown(packets);
+            assert_eq!(ids.contains(&pid(10)), j == 0);
+            if j == 0 {
+                members[i].slip(&c.r, good.clone(), true, false).unwrap();
+            }
+        }
+    }
+    let mut full = Vec::new();
+    for t in [0, crate::member::PACK_AFTER_MS] {
+        for m in &mut members {
+            let b = ballot(m, &c, T0 + 1 + t);
+            let mut packets = b.packets.clone();
+            packets.extend(m.streams(1).unwrap().packets(m.key()).iter().cloned());
+            full.extend(add(&mut counter, &c.r, vote(&b), &packets, |_| true).unwrap());
+        }
+    }
+    assert_eq!(full, vec![pid(10)]);
+    assert!(counter.count(&c.r, &[good], 1).is_ok());
 }
 
 /// Found by the Lean worker: one note signed again and again gives valid
-/// slips for nothing. They are no delivery.
+/// slips for nothing. They are no delivery: his packer has little room in
+/// the next epoch.
 #[test]
 fn rivals_of_one_note_do_not_make_room() {
     let c = Chain::new(4, &[]);
     let mut m = open(&c, 0);
-    let ids: Vec<PaymentId> = (0..17 * 256).map(long_id).collect();
+    let ids: Vec<PaymentId> = (0..9 * 256).map(long_id).collect();
     let s = packets_of(3, &ids, 256);
     let part = |n: usize| vote_for(3, T0, &[s[..n].to_vec()], &[]);
-    assert_eq!(m.packets(&c.r, &part(16), &s[..16]).unwrap().len(), 4_096);
-    for id in &ids[..4_096] {
+    let new = m.packets(&c.r, &part(8), &s[..8]).unwrap();
+    assert_eq!(new.len(), ROOM);
+    for id in &ids[..ROOM] {
         let slip = Slip::checked(*id, payment(&[1], 0, 100, &[]), &[key(0)], false).unwrap();
         let _ = m.slip(&c.r, Arc::new(slip), true, false);
     }
     let no = StreamError::NoRoom { packer: key(3) };
-    assert_eq!(m.packets(&c.r, &part(17), &s), Err(no));
+    assert_eq!(m.packets(&c.r, &part(9), &s), Err(no));
+    m.turn(&c.r, T0 + 10 * MIN, 0);
+    let next: Vec<Arc<Packet>> = s[..2]
+        .iter()
+        .map(|p| {
+            Arc::new(Packet {
+                epoch: 2,
+                ..(**p).clone()
+            })
+        })
+        .collect();
+    let v = vote(&ballot_for(
+        3,
+        2,
+        T0,
+        false,
+        std::slice::from_ref(&next),
+        &[],
+    ));
+    assert_eq!(m.packets(&c.r, &v, &next), Err(no));
+}
+
+/// Slips he keeps are no junk, but he has not echoed them either: together
+/// they stay below the number that others accept in his vote.
+#[test]
+fn what_waits_counts_for_the_limit_of_a_vote() {
+    let c = Chain::new(4, &[]);
+    let mut m = open(&c, 0);
+    let ids: Vec<PaymentId> = (0..ROOM as u32 + 4).map(long_id).collect();
+    let s = packets_of(3, &ids, 4);
+    let part = |n: usize| vote_for(3, T0, &[s[..n].to_vec()], &[]);
+    m.packets(&c.r, &part(ROOM / 4), &s[..ROOM / 4]).unwrap();
+    // Built on a payment that nobody has seen.
+    for (n, id) in ids[..8].iter().enumerate() {
+        let p = payment(&[n + 1], 0, 100, &[99]);
+        let slip = Slip::checked(*id, p, &[key(0)], false).unwrap();
+        let no = Err(Refused::Parent(pid(99)));
+        assert_eq!(m.slip(&c.r, Arc::new(slip), false, false), no);
+    }
+    let no = StreamError::NoRoom { packer: key(3) };
+    assert_eq!(m.packets(&c.r, &part(ROOM / 4 + 1), &s), Err(no));
+    let v = vote(&ballot(&mut m, &c, T0));
+    let v = VoteMsg::from_bytes(&v.msg().to_bytes()).unwrap();
+    assert!(sim::verify_unsigned(v, None).is_ok());
+}
+
+/// A held payment can be booked as long as it is held, and so its parent
+/// has to stay known.
+#[test]
+fn the_parent_of_a_held_payment_is_not_forgotten() {
+    let (x, y) = (slip(10, &[1], 0, 100, &[]), slip(11, &[2], 0, 2_000, &[10]));
+    let mut c = Chain::new(4, &[x, y.clone()]);
+    c.close(&[(0, &[10]), (1, &[10]), (2, &[10])], &[]);
+    while c.r.newest() < 999 {
+        c.idle();
+    }
+    c.close(&[(0, &[11]), (1, &[]), (3, &[])], &[]);
+    while c.r.newest() < 2_500 {
+        c.idle();
+    }
+    assert_eq!(c.state(2), held(&[11]));
+    c.r.book(&count(&y, 1_000, &[0, 1, 2], T0)).unwrap();
+    assert_eq!(c.state(2), State::Spent(pid(11)));
 }
 
 /// Found by the Lean worker: the backup key pays also while its owner is
@@ -256,7 +573,7 @@ fn p4_a_keeper_shows_the_count_of_a_sleeping_payee() {
     let mut counter = Counter::new();
     for i in 0..3 {
         let v = vote_for(i, T0, std::slice::from_ref(&s), &[11]);
-        counter.add(&c0.r, v, &s, |_| true).unwrap();
+        add(&mut counter, &c0.r, v, &s, |_| true).unwrap();
     }
     let n = counter.count(&c0.r, std::slice::from_ref(&x), 1).unwrap();
     let find = |_: &PaymentId| Some(x.clone());
@@ -390,7 +707,7 @@ fn m1_first_payment_wins_and_is_logged_first() {
     assert_eq!(step.write().len(), 3);
     let b = step.written().pop().unwrap();
     let mut counter = Counter::new();
-    counter.add(&c.r, vote(&b), &b.packets, |_| true).unwrap();
+    add(&mut counter, &c.r, vote(&b), &b.packets, |_| true).unwrap();
     assert_eq!(counter.weights(1, &pid(10)), (1, 0));
     assert_eq!(counter.weights(1, &pid(11)), (0, 0));
 }
@@ -454,9 +771,9 @@ fn late_starters_do_not_stop_the_network() {
     let mut reports = early.take().written();
     // The early one and the crook vote in epoch 2 already.
     let b = ballot(&mut early, &c, T0 + 10 * MIN);
-    counter.add(&c.r, vote(&b), &[], |_| true).unwrap();
+    add(&mut counter, &c.r, vote(&b), &[], |_| true).unwrap();
     let b = ballot_for(3, 2, T0, false, &[], &[]);
-    counter.add(&c.r, vote(&b), &[], |_| true).unwrap();
+    add(&mut counter, &c.r, vote(&b), &[], |_| true).unwrap();
     let front = counter.front(&c.r);
     assert_eq!(front, 2);
     for i in 1..3 {
@@ -833,7 +1150,7 @@ fn counter_front_needs_more_than_a_third() {
         m.turn(&c.r, T0 + 10 * MIN, 0);
         let _ = m.take();
         let b = ballot(&mut m, &c, T0 + 10 * MIN);
-        counter.add(&c.r, vote(&b), &b.packets, |_| true).unwrap();
+        add(&mut counter, &c.r, vote(&b), &b.packets, |_| true).unwrap();
         assert_eq!(counter.front(&c.r), front);
     }
 }
@@ -850,14 +1167,14 @@ fn packets_votes_and_count_together() {
     let v = vote(&first);
     // Without the packets the counter asks for them.
     assert_eq!(
-        counter.add(&c.r, v.clone(), &[], |_| true),
+        add(&mut counter, &c.r, v.clone(), &[], |_| true),
         Err(AddError::Stream(StreamError::Missing {
             packer: key(0),
             have: 0
         }))
     );
     assert_eq!(
-        counter.add(&c.r, v.clone(), &first.packets, |_| true),
+        add(&mut counter, &c.r, v.clone(), &first.packets, |_| true),
         Ok(vec![])
     );
     let mut full = 0;
@@ -867,14 +1184,13 @@ fn packets_votes_and_count_together() {
         let b = ballot(m, &c, T0 + 1);
         assert_eq!(b.bits[0].runs(), vec![Run { from: 0, ones: 1 }]);
         assert_eq!(
-            counter.add(&c.r, vote(&b), &b.packets, |_| true),
+            add(&mut counter, &c.r, vote(&b), &b.packets, |_| true),
             Ok(vec![])
         );
         m.slip(&c.r, x.clone(), true, false).unwrap();
         let b = ballot(m, &c, T0 + 2);
         assert!(b.bits[0].runs().is_empty());
-        full += counter
-            .add(&c.r, vote(&b), &b.packets, |_| true)
+        full += add(&mut counter, &c.r, vote(&b), &b.packets, |_| true)
             .unwrap()
             .len();
         assert_eq!(counter.weights(1, &pid(10)).0, i as u128 + 1);
@@ -910,7 +1226,7 @@ fn one_count_for_many_payments() {
     for i in 0..4 {
         // Member i has not echoed payment 10 + i.
         let v = vote_for(i, T0, std::slice::from_ref(&s), &[10 + i]);
-        counter.add(&c.r, v, &s, |_| true).unwrap();
+        add(&mut counter, &c.r, v, &s, |_| true).unwrap();
     }
     let n = counter.count(&c.r, &slips, 1).unwrap();
     assert!(n.votes.len() <= 4);
@@ -1017,17 +1333,21 @@ fn s6_g2_rivals_in_two_epochs() {
     let two = stream(3, 2, &[&[11]]);
     let a = vote(&ballot_for(3, 1, T0, false, &[one.clone()], &[]));
     let b = vote(&ballot_for(3, 2, T0, false, &[two.clone()], &[]));
-    counter.add(&c.r, a.clone(), &one, |_| true).unwrap();
-    counter.add(&c.r, b.clone(), &two, |_| true).unwrap();
+    add(&mut counter, &c.r, a.clone(), &one, |_| true).unwrap();
+    add(&mut counter, &c.r, b.clone(), &two, |_| true).unwrap();
     // Before record 1 nobody can say that he did wrong.
-    assert!(counter.evidence(&c.r, &a, &b, [&x, &y]).is_none());
+    assert!(counter
+        .evidence(&c.r, &a, &b, [&x, &y], &no_shelf)
+        .is_none());
     let mut free = c.r.clone();
     let none = c.plan(ALL, &[], &Orders::default()).unwrap();
     free.apply(none).unwrap();
     // Record 1 permits y: all is well. It holds x: it costs his bond.
-    assert!(counter.evidence(&free, &a, &b, [&x, &y]).is_none());
+    assert!(counter
+        .evidence(&free, &a, &b, [&x, &y], &no_shelf)
+        .is_none());
     c.close(&[(0, &[10]), (1, &[]), (2, &[])], &[]);
-    let e = counter.evidence(&c.r, &a, &b, [&x, &y]).unwrap();
+    let e = counter.evidence(&c.r, &a, &b, [&x, &y], &no_shelf).unwrap();
     let find = |id: &PaymentId| [&x, &y].into_iter().find(|s| s.id() == *id).cloned();
     assert_eq!(e.verify_with(&c.r, find, |_| Ok(())), Ok((key(3), 2)));
     assert!(e.verify_with(&free, find, |_| Ok(())).is_err());
@@ -1145,12 +1465,22 @@ fn a_forked_stream_hurts_only_its_packer() {
     let mut counter = Counter::new();
     let (a, b) = (stream(3, 1, &[&[10]]), stream(3, 1, &[&[11]]));
     let good = stream(0, 1, &[&[20]]);
-    counter
-        .add(&c.r, vote_for(3, T0, &[a.clone()], &[]), &a, |_| true)
-        .unwrap();
-    counter
-        .add(&c.r, vote_for(0, T0, &[good.clone()], &[]), &good, |_| true)
-        .unwrap();
+    add(
+        &mut counter,
+        &c.r,
+        vote_for(3, T0, &[a.clone()], &[]),
+        &a,
+        |_| true,
+    )
+    .unwrap();
+    add(
+        &mut counter,
+        &c.r,
+        vote_for(0, T0, &[good.clone()], &[]),
+        &good,
+        |_| true,
+    )
+    .unwrap();
     // Member 1 saw the other stream: his vote and his report can be read
     // all the same, once he has given its packets.
     let v = vote_for(1, T0, &[b.clone(), good.clone()], &[]);
@@ -1159,20 +1489,21 @@ fn a_forked_stream_hurts_only_its_packer() {
         have: 1,
     };
     assert_eq!(
-        counter.add(&c.r, v.clone(), &[], |_| true),
+        add(&mut counter, &c.r, v.clone(), &[], |_| true),
         Err(AddError::Stream(first))
     );
-    counter.add(&c.r, v.clone(), &b, |_| true).unwrap();
+    add(&mut counter, &c.r, v.clone(), &b, |_| true).unwrap();
     for id in [10, 11] {
         assert_eq!(counter.weights(1, &pid(id)).0, 1);
     }
     assert_eq!(counter.weights(1, &pid(20)).0, 2);
-    let r = counter.streams(1).unwrap().resolve(v).unwrap();
+    let r = counter.streams(1).unwrap().resolve(v, &no_shelf).unwrap();
     assert!(r.echoed().eq([pid(11), pid(20)].iter()));
     // Only one second stream per voter and packer.
     let third = stream(3, 1, &[&[12], &[13]]);
     assert!(matches!(
-        counter.add(
+        add(
+            &mut counter,
             &c.r,
             vote_for(1, T0 + 1, &[third.clone(), good], &[]),
             &third,
@@ -1185,9 +1516,13 @@ fn a_forked_stream_hurts_only_its_packer() {
     // And bad packets are refused whole.
     let twice = stream(2, 1, &[&[30], &[30]]);
     assert_eq!(
-        counter.add(&c.r, vote_for(2, T0, &[twice.clone()], &[]), &twice, |_| {
-            true
-        }),
+        add(
+            &mut counter,
+            &c.r,
+            vote_for(2, T0, &[twice.clone()], &[]),
+            &twice,
+            |_| { true }
+        ),
         Err(AddError::Stream(StreamError::Shape { packer: key(2) }))
     );
     assert!(counter.streams(1).unwrap().packets(&key(2)).is_empty());
@@ -1199,14 +1534,19 @@ fn s6_votes_that_go_back_and_evidence() {
     let c = Chain::new(4, &[]);
     let mut counter = Counter::new();
     let s = stream(0, 1, &[&[10, 11]]);
-    counter
-        .add(&c.r, vote_for(0, T0, &[s.clone()], &[11]), &s, |_| true)
-        .unwrap();
+    add(
+        &mut counter,
+        &c.r,
+        vote_for(0, T0, &[s.clone()], &[11]),
+        &s,
+        |_| true,
+    )
+    .unwrap();
     let one = vote_for(3, T0, &[s.clone()], &[11]);
     let two = vote_for(3, T0 + 1, &[s.clone()], &[10]);
-    counter.add(&c.r, one.clone(), &[], |_| true).unwrap();
+    add(&mut counter, &c.r, one.clone(), &[], |_| true).unwrap();
     assert_eq!(
-        counter.add(&c.r, two.clone(), &[], |_| true),
+        add(&mut counter, &c.r, two.clone(), &[], |_| true),
         Err(AddError::Backwards {
             before: one.clone()
         })
@@ -1217,27 +1557,38 @@ fn s6_votes_that_go_back_and_evidence() {
         e.verify_with(r, find, |_| Ok(()))
     };
     // G1.
-    let e = counter.evidence(&c.r, &one, &two, [&x, &y]).unwrap();
+    let e = counter
+        .evidence(&c.r, &one, &two, [&x, &y], &no_shelf)
+        .unwrap();
     assert_eq!(judge(&e, &c.r), Ok((key(3), 1)));
     // One vote can do it alone. An honest pair of votes never does.
     let both = vote_for(3, T0, &[s.clone()], &[]);
-    assert!(counter.evidence(&c.r, &both, &both, [&x, &y]).is_some());
-    assert!(counter.evidence(&c.r, &one, &one, [&x, &y]).is_none());
+    assert!(counter
+        .evidence(&c.r, &both, &both, [&x, &y], &no_shelf)
+        .is_some());
+    assert!(counter
+        .evidence(&c.r, &one, &one, [&x, &y], &no_shelf)
+        .is_none());
     // G3: exception, short head, no head.
     let left = [
         ballot_for(3, 1, T0 + 2, true, &[s.clone()], &[10, 11]),
         ballot_for(3, 1, T0 + 2, true, &[], &[]),
     ];
     for r in left {
-        let e = counter.evidence(&c.r, &one, &vote(&r), []).unwrap();
+        let e = counter
+            .evidence(&c.r, &one, &vote(&r), [], &no_shelf)
+            .unwrap();
         assert!(matches!(e, Evidence::LeftOut { .. }));
         assert_eq!(judge(&e, &c.r), Ok((key(3), 1)));
     }
     let good = vote(&ballot_for(3, 1, T0 + 2, true, &[s], &[11]));
-    assert!(counter.evidence(&c.r, &one, &good, []).is_none());
+    assert!(counter.evidence(&c.r, &one, &good, [], &no_shelf).is_none());
     // An older vote is no crime.
     let old = vote_for(3, T0 - 1, &[], &[]);
-    assert_eq!(counter.add(&c.r, old, &[], |_| true), Err(AddError::Stale));
+    assert_eq!(
+        add(&mut counter, &c.r, old, &[], |_| true),
+        Err(AddError::Stale)
+    );
 }
 
 #[test]
@@ -1246,29 +1597,29 @@ fn floods_are_bounded() {
     let mut counter = Counter::new();
     // Strangers leave nothing behind.
     assert_eq!(
-        counter.add(&c.r, vote_for(9, T0, &[], &[]), &[], |_| true),
+        add(&mut counter, &c.r, vote_for(9, T0, &[], &[]), &[], |_| true),
         Err(AddError::NotMember)
     );
     // A stream of payments that nobody can echo is a run of ones, and
     // stops nothing.
     let mut m = open(&c, 0);
-    let ids: Vec<PaymentId> = (0..17 * 256).map(long_id).collect();
+    let ids: Vec<PaymentId> = (0..9 * 256).map(long_id).collect();
     let mut junk = packets_of(3, &ids, 256);
-    // S7.5: 4,096 ids without a slip, and not one more.
+    // S7.5: 2,048 ids without a slip, and not one more.
     let no = StreamError::NoRoom { packer: key(3) };
     let v = vote_for(3, T0, std::slice::from_ref(&junk), &[]);
     assert_eq!(m.packets(&c.r, &v, &junk), Err(no));
-    let too_much = Counter::add(&mut counter, &c.r, v, &junk, |_| false);
+    let too_much = add(&mut counter, &c.r, v, &junk, |_| false);
     assert_eq!(too_much, Err(AddError::Stream(no)));
     junk.pop();
     let v = vote_for(3, T0, std::slice::from_ref(&junk), &[]);
-    assert_eq!(m.packets(&c.r, &v, &junk).unwrap().len(), 4_096);
+    assert_eq!(m.packets(&c.r, &v, &junk).unwrap().len(), ROOM);
     let b = ballot(&mut m, &c, T0);
     assert_eq!(
         b.bits[0].runs(),
         vec![Run {
             from: 0,
-            ones: 4_096
+            ones: ROOM as u32
         }]
     );
     let good = stream(2, 1, &[&[10]]);
@@ -1278,7 +1629,7 @@ fn floods_are_bounded() {
         .unwrap();
     let b = ballot(&mut m, &c, T0);
     let v = vote(&b);
-    let r = m.streams(1).unwrap().resolve(v).unwrap();
+    let r = m.streams(1).unwrap().resolve(v, &no_shelf).unwrap();
     assert!(r.echoed().eq([pid(10)].iter()));
     // He did not deliver: one packet in the next epoch.
     m.turn(&c.r, T0 + 10 * MIN, 0);
@@ -1358,7 +1709,7 @@ proptest! {
         let mut counter = Counter::new();
         for i in 0..3 {
             let p = if i == 0 { &s[..] } else { &[] };
-            counter.add(&c.r, vote_for(i, T0, &[s.clone()], &[20, 23]), p, |_| true).unwrap();
+            add(&mut counter, &c.r, vote_for(i, T0, &[s.clone()], &[20, 23]), p, |_| true).unwrap();
         }
         let mut bytes = counter.count(&c.r, std::slice::from_ref(&x), 1).unwrap().to_bytes();
         let at = at.index(bytes.len());

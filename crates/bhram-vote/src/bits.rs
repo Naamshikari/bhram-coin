@@ -3,7 +3,7 @@
 //! it came in. So a place is never empty.
 
 use crate::map::{Map, MapKey, MapProof};
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use bhram_core::{CoreError, Decode, Encode, Hash32, Reader};
 
 /// Places in one chunk, the piece that is shown to others.
@@ -220,9 +220,6 @@ impl Bits {
     pub fn pieces(&self) -> Vec<Piece> {
         pieces(&self.ones())
     }
-    pub fn pieces_since(&self, old: &Self) -> Vec<Piece> {
-        pieces(&self.changed(old))
-    }
     /// Turns over the places of these pieces. They have to be in order,
     /// below `end`, and at most `most` places.
     pub(crate) fn turn(&self, pieces: &[Piece], end: u32, most: usize) -> bhram_core::Result<Self> {
@@ -264,6 +261,68 @@ impl Bits {
             chunk: self.0.get(&key).cloned(),
             path: self.0.prove(&key),
         }
+    }
+}
+
+/// The same as a plain list, as votes keep them: 4 bytes for each one,
+/// where [`Bits`] can take hundreds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Left {
+    root: Hash32,
+    /// Ascending.
+    ones: Arc<Vec<u32>>,
+}
+impl Default for Left {
+    fn default() -> Self {
+        Self::from(&Bits::default())
+    }
+}
+impl From<&Bits> for Left {
+    fn from(b: &Bits) -> Self {
+        Self {
+            root: b.root(),
+            ones: Arc::new(b.ones()),
+        }
+    }
+}
+impl Left {
+    pub fn root(&self) -> Hash32 {
+        self.root
+    }
+    pub fn has(&self, place: u32) -> bool {
+        self.ones.binary_search(&place).is_ok()
+    }
+    pub fn count(&self) -> usize {
+        self.ones.len()
+    }
+    pub(crate) fn bits(&self) -> Bits {
+        let mut b = Bits::default();
+        b.set(self.ones.iter().copied(), |_| true);
+        b
+    }
+    /// Places where the two differ, in order.
+    pub(crate) fn changed(&self, old: &Self) -> Vec<u32> {
+        if self.root == old.root {
+            return Vec::new();
+        }
+        let mine = self.ones.iter().filter(|p| !old.has(**p));
+        let theirs = old.ones.iter().filter(|p| !self.has(**p));
+        let mut out: Vec<u32> = mine.chain(theirs).copied().collect();
+        out.sort_unstable();
+        out
+    }
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        pieces(&self.ones)
+    }
+    pub(crate) fn pieces_since(&self, old: &Self) -> Vec<Piece> {
+        pieces(&self.changed(old))
+    }
+    /// See [`Bits::turn`].
+    pub(crate) fn turn(&self, pieces: &[Piece], end: u32, most: usize) -> bhram_core::Result<Self> {
+        if pieces.is_empty() {
+            return Ok(self.clone());
+        }
+        Ok(Self::from(&self.bits().turn(pieces, end, most)?))
     }
 }
 
@@ -318,7 +377,10 @@ mod tests {
             let (x, y) = (make(&a), make(&b));
             prop_assert_eq!(x.ones(), a.iter().copied().collect::<Vec<_>>());
             prop_assert_eq!(&Bits::default().turn(&x.pieces(), 9_000, 9_000).unwrap(), &x);
-            prop_assert_eq!(&x.turn(&y.pieces_since(&x), 9_000, 9_000).unwrap(), &y);
+            let (p, q) = (Left::from(&x), Left::from(&y));
+            prop_assert_eq!(&p.turn(&q.pieces_since(&p), 9_000, 9_000).unwrap(), &q);
+            prop_assert_eq!(q.changed(&p), y.changed(&x));
+            prop_assert_eq!((&q.bits(), q.count()), (&y, y.count()));
             for p in (0..9_000).step_by(97).chain(a.iter().copied()) {
                 prop_assert_eq!(x.show(p).is_zero(&x.root(), p), !a.contains(&p));
                 prop_assert_eq!(x.has(p), a.contains(&p));

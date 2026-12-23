@@ -10,8 +10,8 @@ use crate::records::Records;
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
 use crate::vote::{
-    packets_until, Head, Packet, SignedVote, TrueVote, Vote, MAX_HEADS, MAX_MISSING, MAX_PACKET,
-    MAX_PACKETS, MAX_STREAM, ROOM, SMALL_ROOM,
+    packets_until, Head, Packet, SignedVote, StreamProof, TrueVote, Vote, MAX_HEADS, MAX_MISSING,
+    MAX_PACKET, MAX_PACKETS, MAX_STREAM, ROOM, SMALL_ROOM,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +21,8 @@ use alloc::{
 use bhram_core::encoding::{put_length, put_list};
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, KeyPair, OwnerCommit, Reader};
 
+/// He packs himself what he echoed so long ago and cannot cover.
+pub const PACK_AFTER_MS: u64 = 1_000;
 /// Slips he keeps although he may not echo them yet.
 pub const MAX_WAITING: usize = 65_536;
 /// And of these for one note. One note costs a fee, signatures on it
@@ -36,6 +38,9 @@ pub enum LogEntry {
     Echo { epoch: Epoch, slip: Arc<Slip> },
     /// Next packet of a stream that his votes may cover.
     Packet(Arc<Packet>),
+    /// The packer's signature for the stream up to here. Written before a
+    /// vote of his names it: nobody else could read that vote without it.
+    Proof(Arc<StreamProof>),
     /// S1. If he stops before it is sent, it is sent when he is back:
     /// without his report the record may have to wait for ever.
     Report(Arc<Ballot>),
@@ -67,6 +72,10 @@ impl Encode for LogEntry {
                 packer.encode(out);
                 count.encode(out);
             }
+            Self::Proof(p) => {
+                out.push(6);
+                p.encode(out);
+            }
             Self::Report(b) => {
                 out.push(4);
                 b.encode(out);
@@ -93,6 +102,7 @@ impl Decode for LogEntry {
                 count: r.u32()?,
             },
             4 => Self::Report(Arc::new(Decode::decode(r)?)),
+            6 => Self::Proof(Arc::new(Decode::decode(r)?)),
             _ => return Err(CoreError::Invalid("log entry")),
         })
     }
@@ -265,6 +275,11 @@ pub struct Member {
     /// The same by payment: where each one stands that he has not echoed.
     open: BTreeMap<PaymentId, Vec<(OwnerCommit, u32)>>,
     to_pack: Vec<PaymentId>,
+    /// Echoed, and in no stream that his votes name; and since when his
+    /// votes had to leave it out.
+    uncovered: BTreeMap<PaymentId, Option<u64>>,
+    /// Packers who signed two streams.
+    caught: BTreeSet<OwnerCommit>,
     /// Payments he packed in this epoch.
     mine: BTreeSet<PaymentId>,
     /// Payments known to be final: not packed again.
@@ -297,6 +312,8 @@ impl Member {
             said: BTreeMap::new(),
             open: BTreeMap::new(),
             to_pack: Vec::new(),
+            uncovered: BTreeMap::new(),
+            caught: BTreeSet::new(),
             mine: BTreeSet::new(),
             finished: BTreeSet::new(),
             unsent: Vec::new(),
@@ -330,6 +347,7 @@ impl Member {
                     }
                     m.streams.push(p);
                 }
+                LogEntry::Proof(p) => m.streams.proved(p),
                 LogEntry::Report(b) => m.report = Some(b),
                 LogEntry::Said { packer, count } => {
                     let count = usize::try_from(count).unwrap_or(usize::MAX);
@@ -341,6 +359,7 @@ impl Member {
         if disk == Disk::Restored {
             m.retire();
         }
+        m.streams.only_proved(&key);
         // Echoed, and stopped before it was packed. Any member may pack
         // what he knows, so it does no harm if others have it too.
         let packed: BTreeSet<PaymentId> = m
@@ -479,6 +498,7 @@ impl Member {
                 // S7.2: only with the proof in hand.
                 let ready = !later || self.proofs.contains(&id);
                 if w.pack && ready && self.mine.insert(id) {
+                    self.uncovered.remove(&id);
                     self.to_pack.push(id);
                 }
                 Ok(echo)
@@ -577,7 +597,11 @@ impl Member {
         }
         self.echoed.insert(slip.id(), slip.clone());
         self.streams.delivered(&slip.id());
-        for (packer, p) in self.open.remove(&slip.id()).unwrap_or_default() {
+        let open = self.open.remove(&slip.id()).unwrap_or_default();
+        if open.is_empty() {
+            self.uncovered.insert(slip.id(), None);
+        }
+        for (packer, p) in open {
             if let Some((_, bits)) = self.seen.get_mut(&packer) {
                 bits.set([p], |_| false);
             }
@@ -603,6 +627,9 @@ impl Member {
         let Some(head) = by.head(&packer) else {
             return Ok(Vec::new());
         };
+        if self.caught.contains(&packer) {
+            return Err(StreamError::Fork { packer });
+        }
         if self.owes_too_much(records, &packer) {
             return Err(StreamError::NoRoom { packer });
         }
@@ -624,10 +651,16 @@ impl Member {
         if open.saturating_add(more) > ROOM {
             return Err(StreamError::NoRoom { packer });
         }
-        let has = |_: &Packet, _: usize, id: &PaymentId| {
-            self.echoed.contains_key(id) || self.waiting.contains_key(id)
+        let has = |id: &PaymentId| self.echoed.contains_key(id) || self.waiting.contains_key(id);
+        let new = match self.streams.extend(head, packets, room, has) {
+            Ok(new) => new,
+            Err(why) => {
+                if why == (StreamError::Fork { packer }) {
+                    self.caught(packer);
+                }
+                return Err(why);
+            }
         };
-        let new = self.streams.learn(by, head, packets, room, has)?;
         let mut missing = Vec::new();
         for p in new {
             missing.extend(
@@ -637,8 +670,57 @@ impl Member {
             );
             self.log(LogEntry::Packet(p));
         }
+        if let Some(p) = by.stream_proof() {
+            if self
+                .streams
+                .proof(&packer)
+                .is_none_or(|old| old.head.count < p.head.count)
+            {
+                let p = Arc::new(p);
+                self.streams.proved(p.clone());
+                self.log(LogEntry::Proof(p));
+            }
+        }
         self.look();
         Ok(missing)
+    }
+    /// The payments in these packets that he has neither echoed nor kept.
+    /// After [`StreamError::NoRoom`]: get their slips, give them to
+    /// [`Member::slip`], and then the packets again. What he can echo and
+    /// still not cover with the packer's stream he packs himself.
+    pub fn unknown(&self, packets: &[Arc<Packet>]) -> Vec<PaymentId> {
+        let ids = packets.iter().flat_map(|p| &p.ids);
+        ids.filter(|id| !self.echoed.contains_key(id) && !self.waiting.contains_key(id))
+            .copied()
+            .collect()
+    }
+    /// This packer signed two streams ([`crate::count::Evidence`], G4). He
+    /// takes no more packets of him in this epoch. What he has named of
+    /// his stream he goes on naming, and packs it himself as well: others
+    /// may have the other stream.
+    pub fn caught(&mut self, packer: OwnerCommit) {
+        if packer == self.key || !self.caught.insert(packer) {
+            return;
+        }
+        let ids = self.streams.packets(&packer).iter().flat_map(|p| &p.ids);
+        let mine: Vec<PaymentId> = ids
+            .filter(|id| self.echoed.contains_key(id))
+            .copied()
+            .collect();
+        for id in mine {
+            self.pack_himself(id);
+        }
+    }
+    fn pack_himself(&mut self, id: PaymentId) {
+        // S7.2: only with the proof in hand.
+        let later = |s: &Arc<Slip>| s.payment().proof_later && !self.proofs.contains(&id);
+        if self.echoed.get(&id).is_none_or(later) {
+            return;
+        }
+        self.uncovered.remove(&id);
+        if self.mine.insert(id) {
+            self.to_pack.push(id);
+        }
     }
     /// S7.3. Open payments in the records, and those of this epoch that
     /// no record knows yet.
@@ -679,6 +761,7 @@ impl Member {
             for p in self.streams.packets(packer).iter().skip(*head) {
                 for (i, id) in p.ids.iter().enumerate() {
                     if self.echoed.contains_key(id) {
+                        self.uncovered.remove(id);
                         continue;
                     }
                     if let Some(at) = p.place(i) {
@@ -738,6 +821,18 @@ impl Member {
         } else {
             packets_until(now.saturating_sub(since), records.times().epoch_ms)
         };
+        // Echoed for a second, and no packer has it, or he cannot take
+        // that packer's stream: his own can be read by everybody.
+        let mut old = Vec::new();
+        for (id, since) in &mut self.uncovered {
+            let since = *since.get_or_insert(now);
+            if report || now.saturating_sub(since) >= PACK_AFTER_MS {
+                old.push(*id);
+            }
+        }
+        for id in old {
+            self.pack_himself(id);
+        }
         self.pack(epoch, most);
         self.look();
         // The last guard: this vote may not take back an earlier one. It
@@ -890,6 +985,8 @@ impl Member {
         self.said.clear();
         self.open.clear();
         self.to_pack.clear();
+        self.uncovered.clear();
+        self.caught.clear();
         self.mine.clear();
         self.finished.clear();
         self.unsent.clear();

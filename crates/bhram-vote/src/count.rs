@@ -3,8 +3,11 @@
 //! (M5).
 
 use crate::records::{Records, Refusal, Rule};
+use crate::streams::difference;
 use crate::types::{Epoch, PaymentId, Slip, MAX_MEMBERS};
-use crate::vote::{leaves_out, Cover, Fork, Opening, SignedVote, VoteMsg};
+use crate::vote::{
+    leaves_out, stands, Cover, Fork, Opening, Packet, SignedVote, StreamProof, VoteMsg,
+};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -212,6 +215,15 @@ pub enum Evidence {
         report: VoteMsg,
         fork: Option<Fork>,
     },
+    /// G4: a packer signed two streams of one epoch that differ in the
+    /// packet of this number.
+    TwoStreams {
+        first: StreamProof,
+        second: StreamProof,
+        number: u32,
+        /// What stands there in each.
+        packets: (Fork, Fork),
+    },
 }
 impl Encode for Evidence {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -235,6 +247,19 @@ impl Encode for Evidence {
                 report.encode(out);
                 put_option(out, fork);
             }
+            Self::TwoStreams {
+                first,
+                second,
+                number,
+                packets,
+            } => {
+                out.push(2);
+                first.encode(out);
+                second.encode(out);
+                number.encode(out);
+                packets.0.encode(out);
+                packets.1.encode(out);
+            }
         }
     }
 }
@@ -252,16 +277,37 @@ impl Decode for Evidence {
                 report: Decode::decode(r)?,
                 fork: r.option()?,
             },
+            2 => Self::TwoStreams {
+                first: Decode::decode(r)?,
+                second: Decode::decode(r)?,
+                number: r.u32()?,
+                packets: (Decode::decode(r)?, Decode::decode(r)?),
+            },
             _ => return Err(CoreError::Invalid("evidence")),
         })
     }
 }
 impl Evidence {
+    /// G4 from two signatures of one packer and the packets of each.
+    pub fn two_streams(
+        first: (&StreamProof, &[Arc<Packet>]),
+        second: (&StreamProof, &[Arc<Packet>]),
+    ) -> Option<Self> {
+        let same = first.0.packer() == second.0.packer() && first.0.epoch() == second.0.epoch();
+        let (number, a, b) = difference(first, second).filter(|_| same)?;
+        Some(Self::TwoStreams {
+            first: first.0.clone(),
+            second: second.0.clone(),
+            number,
+            packets: (a, b),
+        })
+    }
     /// The vote key that voted.
     pub fn member(&self) -> OwnerCommit {
         match self {
             Self::Rivals { first, .. } => first.1.signed.vote.member,
             Self::LeftOut { echo, .. } => echo.signed.vote.member,
+            Self::TwoStreams { first, .. } => *first.packer(),
         }
     }
     /// The member who loses his bond, and the epoch of the offence.
@@ -319,6 +365,21 @@ impl Evidence {
                     return Err(NO);
                 }
                 Ok((a.member, a.epoch))
+            }
+            Self::TwoStreams {
+                first,
+                second,
+                number,
+                packets: (a, b),
+            } => {
+                let same = first.packer() == second.packer() && first.epoch() == second.epoch();
+                let there = stands(a, &first.head, *number) && stands(b, &second.head, *number);
+                if !same || !there || a.leaf == b.leaf {
+                    return Err(NO);
+                }
+                first.verify_with(&check)?;
+                second.verify_with(&check)?;
+                Ok((*first.packer(), first.epoch()))
             }
         }
     }

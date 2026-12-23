@@ -1,9 +1,9 @@
 //! Packets, votes, and the proof that one vote covers one payment.
 
-use crate::bits::{Bits, Piece, Run, Shown};
+use crate::bits::{Bits, Left, Piece, Run, Shown};
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId, MAX_MEMBERS};
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path};
@@ -25,9 +25,9 @@ pub const MAX_HEADS: usize = 20_000;
 /// S7.5: payments of one stream that an honest member may have without an
 /// echo. He takes no packets beyond that, so no vote that says more is
 /// taken from anybody.
-pub const ROOM: usize = 4_096;
+pub const ROOM: usize = 2_048;
 /// S7.5: ids without a valid slip after an epoch in which the packer did
-/// not deliver, and in a stream that a voter brings.
+/// not deliver.
 pub const SMALL_ROOM: usize = MAX_PACKET;
 /// S7.4: open payments one report can speak of.
 pub const MAX_MISSING: usize = 65_536;
@@ -452,7 +452,7 @@ pub struct TrueVote {
     signed: SignedVote,
     heads: Vec<Head>,
     /// For each head.
-    bits: Vec<Bits>,
+    bits: Vec<Left>,
     missing: Vec<PaymentId>,
 }
 impl TrueVote {
@@ -465,7 +465,7 @@ impl TrueVote {
         Self {
             signed,
             heads,
-            bits,
+            bits: bits.iter().map(Left::from).collect(),
             missing,
         }
     }
@@ -485,7 +485,7 @@ impl TrueVote {
             signed: self.signed.clone(),
             heads: self.heads.clone(),
             since: None,
-            runs: self.bits.iter().map(Bits::pieces).collect(),
+            runs: self.bits.iter().map(Left::pieces).collect(),
             missing: self.missing.clone(),
         }
     }
@@ -496,7 +496,7 @@ impl TrueVote {
         if a.member != b.member || a.epoch != b.epoch {
             return self.msg();
         }
-        let none = Bits::default();
+        let none = Left::default();
         VoteMsg {
             signed: self.signed.clone(),
             heads: self.heads.clone(),
@@ -510,6 +510,27 @@ impl TrueVote {
             missing: self.missing.clone(),
         }
     }
+    /// What he echoes of these packets: whose slips a reader needs.
+    pub fn echoed_in<'a>(
+        &'a self,
+        packets: &'a [Arc<Packet>],
+    ) -> impl Iterator<Item = &'a PaymentId> {
+        packets.iter().flat_map(move |p| {
+            let ids = p.ids.iter().enumerate();
+            ids.filter(move |(i, _)| self.echoes(p, *i))
+                .map(|(_, id)| id)
+        })
+    }
+    /// The packer's own word for his stream, to be shown to others.
+    pub fn stream_proof(&self) -> Option<StreamProof> {
+        let at = self.head_at(&self.vote().member)?;
+        Some(StreamProof {
+            signed: self.signed.clone(),
+            head: *self.heads.get(at)?,
+            at: u32::try_from(at).ok()?,
+            path: merkle_path(&head_leaves(&self.heads), at).ok()?,
+        })
+    }
     pub fn heads(&self) -> &[Head] {
         &self.heads
     }
@@ -520,7 +541,7 @@ impl TrueVote {
         self.heads.binary_search_by(|h| h.packer.cmp(packer)).ok()
     }
     /// What he has not echoed of this packer's stream.
-    pub fn bits_of(&self, packer: &OwnerCommit) -> Option<&Bits> {
+    pub fn bits_of(&self, packer: &OwnerCommit) -> Option<&Left> {
         self.bits.get(self.head_at(packer)?)
     }
     /// Does he echo what stands at this place, below his head?
@@ -532,6 +553,91 @@ impl TrueVote {
             (Some(b), Some(p)) => !b.has(p),
             _ => false,
         }
+    }
+}
+
+/// "These are the first `count` packets of my stream", signed by the
+/// packer with his vote. It stands alone: what else that vote says is not
+/// looked at, for that would be the packer's fault and not the fault of
+/// whoever shows this.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StreamProof {
+    pub(crate) signed: SignedVote,
+    pub(crate) head: Head,
+    at: u32,
+    path: Vec<Hash32>,
+}
+/// The same with everything checked but the seat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SignedHead {
+    epoch: Epoch,
+    packer: OwnerCommit,
+    count: u32,
+    root: Hash32,
+}
+impl SignedHead {
+    pub(crate) fn is(&self, epoch: Epoch, head: &Head) -> bool {
+        self.epoch == epoch
+            && self.packer == head.packer
+            && self.count == head.count
+            && self.root == head.root
+    }
+    pub(crate) fn of(epoch: Epoch, head: &Head) -> Self {
+        Self {
+            epoch,
+            packer: head.packer,
+            count: head.count,
+            root: head.root,
+        }
+    }
+}
+impl StreamProof {
+    /// `keys` of the packer.
+    pub fn verify(
+        &self,
+        genesis: &GenesisHash,
+        keys: &PublicKeys,
+    ) -> bhram_core::Result<SignedHead> {
+        self.verify_with(|v| v.check(genesis, keys))
+    }
+    pub(crate) fn verify_with(
+        &self,
+        check: impl Fn(&SignedVote) -> bhram_core::Result<()>,
+    ) -> bhram_core::Result<SignedHead> {
+        let v = &self.signed.vote;
+        v.check_shape()?;
+        let (n, at) = (v.heads.into(), self.at.into());
+        let root = merkle_root_from_path(HEADS, n, at, &self.head.leaf(), &self.path)?;
+        if root != v.heads_root || self.head.packer != v.member {
+            return Err(CoreError::Rule("not the packer's word for this stream"));
+        }
+        check(&self.signed)?;
+        Ok(SignedHead::of(v.epoch, &self.head))
+    }
+    pub fn packer(&self) -> &OwnerCommit {
+        &self.head.packer
+    }
+    pub fn epoch(&self) -> Epoch {
+        self.signed.vote.epoch
+    }
+}
+impl Encode for StreamProof {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.signed.encode(out);
+        self.head.encode(out);
+        self.at.encode(out);
+        put_list(out, &self.path);
+    }
+}
+impl Decode for StreamProof {
+    const MAX_BYTES: usize = SignedVote::MAX_BYTES + Head::MAX_BYTES + 8 + 32 * MAX_PATH;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            signed: Decode::decode(r)?,
+            head: Decode::decode(r)?,
+            at: r.u32()?,
+            path: r.list(MAX_PATH, "merkle path")?,
+        })
     }
 }
 
@@ -555,6 +661,7 @@ impl Opening {
     /// one with the payment at place `index`.
     pub(crate) fn build(
         vote: &TrueVote,
+        bits: &Bits,
         packets: &Tree,
         packet: &Packet,
         index: usize,
@@ -573,7 +680,7 @@ impl Opening {
             count: u32::try_from(packet.ids.len()).ok()?,
             in_packet: merkle_path(&leaves(&packet.ids), index).ok()?,
             in_stream: packets.path(count, number)?,
-            bit: vote.bits.get(head_at)?.show(packet.place(index)?),
+            bit: bits.show(packet.place(index)?),
         })
     }
     fn place(&self) -> Option<u32> {
@@ -704,6 +811,17 @@ impl Decode for Fork {
             path: r.list(MAX_PATH, "merkle path")?,
         })
     }
+}
+/// Does the fork's leaf stand at this place of the stream?
+pub(crate) fn stands(fork: &Fork, head: &Head, number: u32) -> bool {
+    merkle_root_from_path(
+        STREAM,
+        head.count.into(),
+        number.into(),
+        &fork.leaf.0,
+        &fork.path,
+    )
+    .is_ok_and(|r| r == head.root)
 }
 /// G3: the report does not echo payment `id`, which `echo` shows in
 /// another vote. An honest member's streams only grow and his bits only

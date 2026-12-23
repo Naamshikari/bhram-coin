@@ -10,7 +10,8 @@ use crate::count::payee_accepts;
 use crate::counter::{AddError, Counter};
 use crate::list::Change;
 use crate::member::{Ballot, Disk, LogEntry, Member};
-use crate::streams::StreamError;
+use crate::streams::{Got, StreamError};
+use crate::vote::Packet;
 use std::format;
 use std::string::String;
 
@@ -60,6 +61,19 @@ struct Node {
     /// The newest record he has.
     view: usize,
     log: Vec<LogEntry>,
+}
+/// The packets as this voter has them.
+fn on_shelf(
+    nodes: &BTreeMap<usize, Node>,
+    epoch: Epoch,
+    voter: &OwnerCommit,
+    packer: &OwnerCommit,
+) -> Vec<Arc<Packet>> {
+    let who = [voter, packer].into_iter().find_map(|k| {
+        let node = nodes.get(&(k.0[0] as usize - 1))?;
+        node.m.streams(epoch)
+    });
+    who.map_or(Vec::new(), |s| s.packets(packer).to_vec())
 }
 struct World {
     s: Setup,
@@ -197,7 +211,7 @@ impl World {
             // What a vote says is what others can count.
             let v = Arc::new(sim::unsigned(&b).unwrap());
             let streams = self.nodes[&i].m.streams(b.vote.epoch).unwrap();
-            for id in streams.resolve(v).unwrap().echoed() {
+            for id in streams.resolve(v, &|_, _| Vec::new()).unwrap().echoed() {
                 self.echoes
                     .entry((b.vote.epoch, *id))
                     .or_default()
@@ -210,14 +224,31 @@ impl World {
         let vote = Arc::new(sim::unsigned(b).unwrap());
         let (epoch, member) = (vote.vote().epoch, vote.vote().member);
         let mut packets = b.packets.clone();
-        while let Err(AddError::Stream(StreamError::Missing { packer, have })) =
-            self.counter
-                .add(&self.head, vote.clone(), &packets, |_| true)
-        {
-            let i = packer.0[0] as usize - 1;
-            let all = self.nodes[&i].m.streams(epoch).unwrap().packets(&packer);
-            assert!(packets.len() < all.len());
-            packets = all[have as usize..].to_vec();
+        let mut proofs = Vec::new();
+        for _ in 0..200 {
+            let shelf = |v: &OwnerCommit, p: &OwnerCommit| on_shelf(&self.nodes, epoch, v, p);
+            let got = Got {
+                packets: &packets,
+                proofs: &proofs,
+                shelf: &shelf,
+            };
+            let why = match self.counter.add(&self.head, vote.clone(), got, |_| true) {
+                Err(AddError::Stream(why)) => why,
+                _ => break,
+            };
+            match why {
+                // Everything comes from the voter himself.
+                StreamError::Missing { packer, .. } => {
+                    packets.retain(|p| p.packer != packer);
+                    packets.extend(on_shelf(&self.nodes, epoch, &member, &packer));
+                }
+                StreamError::NoProof { packer } => {
+                    let i = member.0[0] as usize - 1;
+                    let streams = self.nodes[&i].m.streams(epoch).unwrap();
+                    proofs.push(sim::verify_proof(streams.proof(&packer).unwrap()).unwrap());
+                }
+                _ => break,
+            }
         }
         if vote.vote().report {
             self.reports.entry(epoch).or_default().insert(member, vote);
@@ -393,7 +424,12 @@ impl World {
             }
             // A member with an old disk makes a second stream. Every
             // other report can be read.
-            match self.counter.streams(e).unwrap().resolve(v.clone()) {
+            match self
+                .counter
+                .streams(e)
+                .unwrap()
+                .resolve(v.clone(), &|v, p| on_shelf(&self.nodes, e, v, p))
+            {
                 Ok(_) => votes.push(v.clone()),
                 Err(why) => assert!(self.s.deny_loss, "{why:?}"),
             }
@@ -413,7 +449,11 @@ impl World {
         let streams = self.counter.streams(e).unwrap();
         let mut reports: Vec<Report> = Vec::new();
         for v in votes {
-            reports.push(streams.resolve(v).unwrap());
+            reports.push(
+                streams
+                    .resolve(v, &|v, p| on_shelf(&self.nodes, e, v, p))
+                    .unwrap(),
+            );
         }
         // P4: whoever was paid shows it, within four days.
         let mut counts: Vec<Opened> = Vec::new();
