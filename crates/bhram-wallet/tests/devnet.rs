@@ -1326,6 +1326,7 @@ const DAY: u64 = 24 * HOUR;
 /// Final for this wallet.
 #[track_caller]
 fn vault_act(w: &mut W, d: &Dev, a: Act) {
+    sync(w);
     let p = block_on(w.prepare_vault(&a)).unwrap_or_else(|e| panic!("{a:?}: {e}"));
     let x = block_on(w.confirm(&p.draft)).unwrap();
     assert_eq!(x.node_said, None, "{a:?}");
@@ -1335,7 +1336,7 @@ fn vault_act(w: &mut W, d: &Dev, a: Act) {
 }
 /// The second device sees what it signs, signs and sends.
 #[track_caller]
-fn agree(first: &mut W, second: &mut W, d: &Dev, vault: Id, to: &str) {
+fn both_sign(first: &mut W, second: &mut W, d: &Dev, vault: Id, to: &str) {
     let p = block_on(first.prepare_vault(&Act::Agree { vault, to: to.into() })).unwrap();
     let x = block_on(first.confirm(&p.draft)).unwrap();
     let t = block_on(second.joint_sign(&first.joint_text(x.id).unwrap())).unwrap();
@@ -1468,7 +1469,7 @@ fn every_solved_case_of_stolen_and_lost_keys() {
     sync(&mut thief);
     vault_act(&mut thief, &d, Act::Fetch { vault: v });
     sync(&mut me);
-    agree(&mut me, &mut cold, &d, v, &new);
+    both_sign(&mut me, &mut cold, &d, v, &new);
     let x = seen(&mut thief, v);
     assert_eq!((x.stage, x.alarm, x.can), (Stage::Both, false, vec![Move::Agree]), "he can do nothing more");
     wait(&d, DAY);
@@ -1519,9 +1520,9 @@ fn the_words_of_a_stolen_key_against_the_vault() {
     let d = Dev::new(1);
     let ((mut me, _), (cold, _), v) = two(&d);
     let ((mut new, n), (_, safe)) = (wallet(&d), wallet(&d));
+    act(&mut new, &d, Action::Faucet { amount: 100 * B });
     let mut thief = stolen(&d, &cold);
     vault_act(&mut thief, &d, Act::Fetch { vault: v });
-    sync(&mut me);
     vault_act(&mut me, &d, Act::RefuseFetch { vault: v });
     recover(&mut new, &d, words(&cold));
     // The thief sees it and can stop it, as often as he looks.
@@ -1537,7 +1538,7 @@ fn the_words_of_a_stolen_key_against_the_vault() {
     assert!(block_on(thief.prepare(call(v, "fetch", vec![]))).is_err());
     // The contract still knows the old name; the new wallet signs for it.
     sync(&mut me);
-    agree(&mut me, &mut new, &d, v, &safe);
+    both_sign(&mut me, &mut new, &d, v, &safe);
     // Taken over on both sides: one wallet has both keys and needs nobody.
     recover(&mut new, &d, words(&me));
     wait(&d, 7 * DAY);
