@@ -460,7 +460,7 @@ mod tests {
     }
     /// Keys that share long beginnings as well as random ones.
     fn odd_key(n: u64) -> Hash32 {
-        let mut k = if n % 3 == 0 { [0; 32] } else { key(n % 7).0 };
+        let mut k = if n.is_multiple_of(3) { [0; 32] } else { key(n % 7).0 };
         k[31] = n as u8;
         k[(n % 32) as usize] ^= (n >> 8) as u8;
         Hash32(k)

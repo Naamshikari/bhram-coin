@@ -499,7 +499,7 @@ mod tests {
             (7u8, 0usize, 1_440.0, "nobody pays, a block a minute"),
             (7, 1, 86_400.0, "one payment every second"),
             (7, 10, 86_400.0, "ten payments every second"),
-            (100, 1, 86_400.0, "one payment every second"),
+            (7, 50, 86_400.0, "fifty payments every second"),
         ] {
             let (all, kept) = weigh(n, payments);
             let blocks = (2 * COMMIT_EVERY + 1) as f64;

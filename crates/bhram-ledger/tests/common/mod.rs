@@ -293,10 +293,13 @@ impl Chain {
             .collect();
         let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
         let out: u64 = pay.iter().map(|p| p.1).sum();
+        let plain = note_bytes(&None);
+        let left = plain * (pay.len() as u64 + 1);
+        let fee = state_fee(left, plain * notes.len() as u64);
         let change = total
             .saturating_sub(out)
             .saturating_sub(p.absorbs().micro())
-            .saturating_sub(MIN_FEE_MICRO);
+            .saturating_sub(fee);
         let mut outputs = pay.to_vec();
         if change > 0 {
             outputs.push((from.commit(), change));
@@ -307,7 +310,7 @@ impl Chain {
             p,
             notes.iter().map(|n| n.id).collect(),
             outputs,
-            MIN_FEE_MICRO,
+            fee,
             &by,
         )
     }

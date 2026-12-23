@@ -59,8 +59,8 @@ struct Only {
     /// Listen for other nodes here; may be given several times.
     #[arg(long, env = "BHRAM_LISTEN", value_delimiter = ',', value_name = "ADDRESS:PORT")]
     listen: Vec<SocketAddr>,
-    /// A peer to start from; may be given several times. In the
-    /// environment they are separated by commas.
+    /// A peer to start from; may be given several times, or separated by
+    /// commas. More places of one peer follow it, as a node shows itself.
     #[arg(long, env = "BHRAM_SEEDS", value_delimiter = ',', value_name = "KEY@HOST:PORT")]
     seed: Vec<String>,
     /// A web site that may use this node, like https://wallet.example;
@@ -81,7 +81,7 @@ impl Only {
             c.network.listen = self.listen.clone();
         }
         if !self.seed.is_empty() {
-            c.network.seeds = whole_peers(&self.seed);
+            c.network.seeds = config::whole(&self.seed);
         }
         if !self.origin.is_empty() {
             c.api.origins = self.origin.clone();
@@ -423,23 +423,6 @@ fn run(cli: Cli) -> Res {
         } => devnet::run(&dir, nodes, epoch, port, prepare, stop_with_stdin),
         Cmd::Service { kind } => service(&dir, kind),
     }
-}
-
-/// One peer may have several places: KEY@HOST:PORT,HOST:PORT. The commas
-/// between peers were cut the same way, so a piece without a key belongs
-/// to the peer before it.
-fn whole_peers(pieces: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for p in pieces {
-        match out.last_mut().filter(|_| !p.contains('@') && p.contains(':')) {
-            Some(last) => {
-                last.push(',');
-                last.push_str(p);
-            }
-            None => out.push(p.clone()),
-        }
-    }
-    out
 }
 
 fn voting_key(dir: &Path, pass: &Pass) -> Res<bhram_core::KeyPair> {
@@ -946,7 +929,7 @@ fn service(dir: &Path, kind: ServiceKind) -> Res {
 mod tests {
     #[test]
     fn a_peer_with_several_places_stays_one_peer() {
-        let cut = |t: &str| super::whole_peers(&t.split(',').map(String::from).collect::<Vec<_>>());
+        let cut = |t: &str| crate::config::whole(&t.split(',').map(String::from).collect::<Vec<_>>());
         assert_eq!(cut("k@10.0.0.1:1,192.168.1.70:1,[::1]:1,m@h:2"), ["k@10.0.0.1:1,192.168.1.70:1,[::1]:1", "m@h:2"]);
         assert_eq!(cut("k@h:1"), ["k@h:1"]);
         assert_eq!(cut("h:1"), ["h:1"], "refused later, by its own text");

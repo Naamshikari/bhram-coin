@@ -182,7 +182,7 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
         "a private payment costs 0.01, 0.04, 0.16 or 0.64 BHRAM",
     )?;
     rule(
-        tx.valid_until_ms != 0 && tx.valid_until_ms % END_MS == 0,
+        tx.valid_until_ms != 0 && tx.valid_until_ms.is_multiple_of(END_MS),
         "a private payment ends at a full hour",
     )?;
     let moves = match *kind {

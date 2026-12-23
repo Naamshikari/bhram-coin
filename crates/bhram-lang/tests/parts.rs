@@ -21,13 +21,14 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+type Changes = &'static [(&'static str, &'static str)];
 struct Rule {
     of: &'static str,
     action: &'static str,
     /// Rounds that are followed.
     rounds: u32,
     /// Changes that allow more. Applied to the text of the action.
-    wider: &'static [(&'static str, &'static str)],
+    wider: Changes,
     says: &'static str,
 }
 const fn rule(of: &'static str, action: &'static str, says: &'static str) -> Rule {
@@ -121,9 +122,13 @@ const RULES: &[Rule] = &[
     rule("lending", "withdraw", WORTH),
     rule("lending", "borrow", WORTH),
     rule("lending", "repay", WORTH),
+    // ---- lending: nobody else's debt grows by a loan or a payment ----
+    Rule { wider: COUNTED, ..rule("lending", "borrow", PART) },
     // ---- pool: money ----
     rule("pool", "create", "value(a) == old(value(a)) and value(b) == old(value(b)) and paid<PoolShare>(to) + value(locked) == supply(PoolShare)"),
-    rule("pool", "add", "value(a) + paid<A>(to) == old(value(a)) + old(value(da)) and value(b) + paid<B>(to) == old(value(b)) + old(value(db))"),
+    // In wide numbers: `the_sum_that_was_too_large_moves_right` says why.
+    rule("pool", "add", "wide(units(value(a))) + wide(units(paid<A>(to))) == wide(units(old(value(a)))) + wide(units(old(value(da))))"),
+    rule("pool", "add", "wide(units(value(b))) + wide(units(paid<B>(to))) == wide(units(old(value(b)))) + wide(units(old(value(db))))"),
     rule("pool", "add", "supply(PoolShare) == old(supply(PoolShare)) + paid<PoolShare>(to)"),
     rule("pool", "leave", "value(a) + paid<A>(to) == old(value(a)) and value(b) + paid<B>(to) == old(value(b)) and supply(PoolShare) + old(value(shares)) == old(supply(PoolShare))"),
     rule("pool", "buy_b", "value(a) == old(value(a)) + old(value(x)) and value(b) + paid<B>(to) == old(value(b)) and supply(PoolShare) == old(supply(PoolShare))"),
@@ -140,7 +145,6 @@ const OPEN: &[(&str, &str, &str, &str)] = &[
     ("pool", "buy_b", "least", LIMIT),
     ("lending", "lend", "least", LIMIT),
     ("lending", "withdraw", "least", LIMIT),
-    ("pool", "leave", "value(a) > ", "a product of unknown numbers; z3 gives up. By hand: `n` is at most the supply less the 1,000 locked shares, so a * n / all is below a"),
 ];
 const LIMIT: &str = "a limit the caller sets: it can be missed, and then the call is refused";
 /// What no question here asks.
@@ -150,15 +154,20 @@ const NOT_ASKED: &[&str] = &[
     "clearing: that each debt shrinks by the same sum in circles of more than three; economy.rs runs those",
     "clearing: that the first loop finds the smallest debt; a larger sum is refused, a smaller one is still fair",
     "lending: that the deposits and parts of ALL loans add up to the totals. Proven is each step: the total changes as the one loan does, and no other loan changes. The sum over all steps is an argument by hand; economy.rs counts it in runs",
+    "lending: that a payment never makes the debt of the others grow; z3 gives up on it. By hand: `gone` <= parts * m / debt, so (debt - m) * parts <= debt * (parts - gone); paid whole, `owed` >= debt * p.parts / parts gives the same. For `borrow` it is proven",
     "lending: that `liquidate` keeps the worth of a share; a loan that is not covered costs the lenders, as the file says",
     "lending: that the price is true",
 ];
+/// Begins after the interest is counted: `debt` can be any number there.
+const COUNTED: &[(&str, &str)] = &[("    debt += interest(debt, value(cash), rate_bps, counted, last + GRACE);\n", "")];
+/// The debt each part stands for is no more than before.
+const PART: &str = "wide(units(debt)) * wide(old(parts)) <= wide(units(old(debt))) * wide(parts)";
 /// Cash and debts for each share are no less than before.
 const WORTH: &str = "(wide(units(value(cash))) + wide(units(debt))) * wide(units(old(supply(LoanShare)))) >= (wide(units(old(value(cash)))) + wide(units(old(debt)))) * wide(units(supply(LoanShare)))";
 
 /// The rule is written into the one action, and `other` and `id2` become
 /// parameters where they are used.
-fn copy(r: &Rule) -> String {
+fn copy(r: &Rule, fault: Changes) -> String {
     let source = TEMPLATES.iter().find(|t| t.0 == r.of).unwrap().1;
     let source = &source[..source.find("\ntest \"").unwrap()];
     let head = match r.action {
@@ -168,7 +177,7 @@ fn copy(r: &Rule) -> String {
     let from = source.find(&head).expect("the action") + 1;
     let to = source[from..].find("\n  }\n").unwrap() + from + 4;
     let mut a = source[from..to].to_string();
-    for (x, y) in r.wider {
+    for (x, y) in r.wider.iter().chain(fault) {
         assert_eq!(a.matches(x).count(), 1, "{}.{}: {x}", r.of, r.action);
         a = a.replacen(x, y, 1);
     }
@@ -198,8 +207,8 @@ fn z3(q: &str, seconds: u32) -> std::io::Result<String> {
     assert!(!first.contains("error"), "{first}\n{q}");
     Ok(first)
 }
-fn proven(r: &Rule) -> Verdict {
-    let source = copy(r);
+fn proven(r: &Rule, fault: Changes) -> Verdict {
+    let source = copy(r, fault);
     let c = compile(&source).unwrap_or_else(|e| panic!("{}\n{source}", e.show(&source)));
     let all: Vec<_> = c
         .questions(r.rounds)
@@ -227,7 +236,7 @@ fn money_goes_only_where_the_rules_say() {
     let mut bad = vec![];
     let mut limited = vec![];
     for r in RULES {
-        match proven(r) {
+        match proven(r, &[]) {
             Verdict::Proven { bounded: false } => {}
             Verdict::Proven { bounded: true } => {
                 limited.push(format!("{}.{} up to {} rounds: {}", r.of, r.action, r.rounds, r.says));
@@ -283,23 +292,33 @@ fn what_is_stated_is_proven_or_listed_as_open() {
 fn the_rules_speak_of_calls_that_happen() {
     need_z3();
     let mut seen = BTreeSet::new();
+    let mut never = vec![];
     for r in RULES {
         if !seen.insert((r.of, r.action, r.rounds, r.wider.len())) {
             continue;
         }
-        let never = Rule { says: "1 == 2", rounds: r.rounds, wider: r.wider, ..rule(r.of, r.action, "") };
-        assert_eq!(proven(&never), Verdict::Broken, "{}.{}", r.of, r.action);
+        // Products of unknown numbers are hard to choose; with these the
+        // solver only has to check them.
+        let says = match (r.of, r.action) {
+            ("pool", "create") => "value(a) != amount<A>(1_000_000) or value(b) != amount<B>(4_000_000)",
+            _ => "1 == 2",
+        };
+        let v = proven(&Rule { says, rounds: r.rounds, wider: r.wider, ..rule(r.of, r.action, "") }, &[]);
+        if v != Verdict::Broken {
+            never.push(format!("{}.{}: {v:?}", r.of, r.action));
+        }
     }
+    assert!(never.is_empty(), "no call found that ends: {never:#?}");
 }
 
-type Fault = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+type Fault = (&'static str, &'static str, Changes);
 const FAULTS: &[Fault] = &[
-    ("vault", "spend", &[NO_COUNT[0], ("pay(take(money, amount1), to);", "pay(take(money, amount1), owners[0]);")]),
+    ("vault", "spend", &[("pay(take(money, amount1), to);", "pay(take(money, amount1), owners[0]);")]),
     ("vault", "deposit", &[("put(money, more);", "pay(more, owners[0]);")]),
     ("clearing", "settle_debt", &[("pay(money, d.to);", "pay(money, d.from);")]),
     ("clearing", "settle_debt", &[("d.left -= value(money);", "d.left -= 0.000001 BHRAM;")]),
-    ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("e.left -= n;", "if e.left > 5.0 BHRAM { e.left -= n; }")]),
-    ("clearing", "clear", &[ANY_SUM[0], ANY_SUM[1], ANY_SUM[2], ("for id in circle {", "remove(debts, next);\n    for id in circle {")]),
+    ("clearing", "clear", &[("e.left -= n;", "if e.left > 5.0 BHRAM { e.left -= n; }")]),
+    ("clearing", "clear", &[("for id in circle {", "remove(debts, next);\n    for id in circle {")]),
     ("lending", "lend", &[("pay(mint(right, n), to);", "pay(mint(right, n + 1.0 LoanShare), to);")]),
     ("lending", "withdraw", &[("mul_div_down(value(cash) + debt", "mul_div_up(value(cash) + debt")]),
     ("lending", "deposit", &[("p.deposit += value(more);", "p.deposit += value(more) + value(more);")]),
@@ -314,19 +333,136 @@ const FAULTS: &[Fault] = &[
     ("pool", "buy_b", &[("pay(take(b, out), to);", "burn(take(b, out));")]),
 ];
 
+/// Where ways meet again, a slip in the prover could forget one side: both
+/// sides of every `if`, and every loop running and ending, must be things
+/// that calls do. Found missing on 23 Dec 2026: the condition of an `if`
+/// was taken for true on both sides.
+#[test]
+#[ignore = "needs z3"]
+fn no_side_is_lost_where_ways_meet() {
+    need_z3();
+    let mut looked = 0;
+    let mut dead = vec![];
+    let mut ask = |name: &str, all: Vec<bhram_lang::prove::Question>| {
+        let mut sides: std::collections::BTreeMap<_, bool> = Default::default();
+        for q in all {
+            for (at, side, smt) in q.turns {
+                let found = sides.entry((q.action.clone(), at, side)).or_default();
+                if !*found {
+                    *found = z3(&smt, 20).unwrap() == "sat";
+                }
+            }
+        }
+        looked += sides.len();
+        dead.extend(sides.into_iter().filter(|s| !s.1).map(|s| format!("{name}: {:?}", s.0)));
+    };
+    // Every contract with every `if` met, whether it needs it or not.
+    for (name, source) in TEMPLATES {
+        ask(name, compile(source).unwrap().questions_meeting(3));
+    }
+    // And the copies, where it was needed.
+    for r in RULES.iter().filter(|r| !r.wider.is_empty() || r.rounds != 3) {
+        let q = compile(&copy(r, &[])).unwrap().questions(r.rounds);
+        ask(r.says, q.into_iter().filter(|q| q.action == r.action).collect());
+    }
+    println!("{looked} sides looked at");
+    assert!(looked > 60, "{looked}");
+    assert!(dead.is_empty(), "{dead:#?}");
+}
+
+/// The one fact about products the prover is told instead of finding it.
+#[test]
+#[ignore = "needs z3"]
+fn the_helping_fact_is_true() {
+    need_z3();
+    use bhram_lang::prove::part_of;
+    for (up, way) in [
+        (false, "(and (<= (* q c) (* x p)) (< (- (* x p) (* q c)) c))"),
+        (true, "(and (>= (* q c) (* x p)) (< (- (* q c) (* x p)) c))"),
+    ] {
+        let fact = part_of("q", "x", "p", "c", up);
+        let q = format!("(declare-const q Int)(declare-const x Int)(declare-const p Int)(declare-const c Int)
+(assert (and (<= 0 q) (<= 0 x) (<= 0 p) (< 0 c) {way}))
+(assert (not {fact}))(check-sat)");
+        let said = z3(&q, 60).unwrap();
+        println!("helping fact, up {up}: {said}");
+        assert_ne!(said, "sat");
+    }
+    // By hand: q * c <= x * p < x * c, so q < x. And for all small ones:
+    for x in 0u64..40 {
+        for c in 1..40 {
+            for p in 0..=c {
+                assert!((x * p).div_ceil(c) <= x && x * p / c <= x);
+                assert!(p == c || x == 0 || x * p / c < x);
+            }
+        }
+    }
+}
+
+/// What z3 says breaks a rule, done by the real machine.
+#[test]
+#[ignore = "for looking into a broken rule: RULE=n"]
+fn look_at_the_counterexample() {
+    // The release runs every ignored test; without a number there is
+    // nothing to look at.
+    let Ok(n) = std::env::var("RULE") else { return };
+    let n: usize = n.parse().unwrap();
+    let r = &RULES[n];
+    let c = compile(&copy(r, &[])).unwrap();
+    for q in c.questions(r.rounds).into_iter().filter(|q| q.action == r.action) {
+        println!("{}\n{}(get-model)\nEND", q.promise, q.smt);
+    }
+}
+
+/// The rule of `pool.add` was first written with plain sums, and z3 broke
+/// it with these numbers: pool and deposit of B are 2^64 together, too
+/// large for the sum in the RULE. The machine moves the money right. (On
+/// the chain an asset has at most 2^62 units, so this cannot come up.)
+#[test]
+fn the_sum_that_was_too_large_moves_right() {
+    let c = compile(TEMPLATES.iter().find(|t| t.0 == "pool").unwrap().1).unwrap();
+    let p = &c.package;
+    let (a, b, da, db) = (1_001, 9_209_557_700_304_319_330, 1_003, 9_237_186_373_405_232_286);
+    assert_eq!(b as u128 + db as u128, 1 << 64);
+    let inst = Instance { terms: vec![], state: vec![], holds: vec![a, b, 1_000, 0] };
+    let to = [7; 32];
+    let supply = [u64::MAX, u64::MAX, 1_000];
+    let env = Env { now_ms: 1, id: [0; 32], signers: &[], supply: &supply, storage: &NoStorage };
+    let args = vec![Value::Coin { asset: 0, amount: da }, Value::Coin { asset: 1, amount: db }, Value::Amount(1), Value::Key(to)];
+    let out = run(p, Entry::Action(p.action("add").unwrap(), &inst), args, &env).unwrap();
+    let kept = out.instance.unwrap().holds;
+    let paid = |asset: usize| -> u128 {
+        let ours = out.payments.iter().filter(|x| usize::from(x.asset) == asset);
+        ours.map(|x| {
+            assert_eq!(x.to, to);
+            u128::from(x.amount)
+        })
+        .sum()
+    };
+    assert_eq!(kept[0] as u128 + paid(0), a as u128 + da as u128);
+    assert_eq!(kept[1] as u128 + paid(1), 1 << 64);
+    // By hand: 1,001 new shares, for 1,001/1,000 of each side, rounded up.
+    assert_eq!((kept[0], kept[1]), (a + 1_003, b + 9_218_767_258_004_623_650));
+    assert_eq!((paid(2), out.minted[2]), (1_001, 1_001));
+}
+
 /// And it would mean little if faults were not found: each of these is
 /// put into the contract, and a rule of that action must break.
 #[test]
 #[ignore = "needs z3"]
 fn faults_put_in_on_purpose_break_a_rule() {
     need_z3();
-    for (of, action, wider) in FAULTS {
+    let mut missed = vec![];
+    for (of, action, fault) in FAULTS {
         let found = RULES
             .iter()
             .filter(|r| (r.of, r.action) == (*of, *action))
-            .any(|r| proven(&Rule { wider, says: r.says, rounds: r.rounds, ..rule(of, action, "") }) == Verdict::Broken);
-        assert!(found, "{of}.{action}: nobody noticed {:?}", wider.last());
+            .any(|r| proven(r, fault) == Verdict::Broken);
+        if !found {
+            missed.push(format!("{of}.{action}: {fault:?}"));
+        }
     }
+    assert!(missed.is_empty(), "nobody noticed {missed:#?}");
 }
 
 /// The one thing about the vault that no proof here covers: every set of

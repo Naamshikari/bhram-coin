@@ -141,12 +141,6 @@ impl Ledger {
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
                 created.push(self.create_note(NoteId::from_tx(&hash, 0), *amount, *to, None)?);
-                return Ok(TxReceipt {
-                    hash,
-                    spent,
-                    created,
-                    failed: None,
-                });
             }
         }
         if !signers.all_asked() {

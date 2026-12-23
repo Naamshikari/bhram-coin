@@ -37,7 +37,7 @@ test("no release without the proofs of the contracts", () => {
   assert.ok(tests.length >= 5);
   for (const t of tests) assert.match(t, /^\n#\[ignore = "needs z3"\]\nfn [\s\S]*need_z3\(\);/);
   const parts = readFileSync(`${root}/crates/bhram-lang/tests/parts.rs`, "utf8");
-  assert.equal(parts.match(/#\[ignore = "needs z3"\]\nfn \w+\(\) \{\n {4}need_z3\(\);/g)?.length, 4);
+  assert.equal(parts.match(/#\[ignore = "needs z3"\]\nfn \w+\(\) \{\n {4}need_z3\(\);/g)?.length, 6);
 });
 
 test("no workflow runs code of strangers with rights, or keeps the token", () => {

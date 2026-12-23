@@ -264,26 +264,33 @@ fn refused_work_cannot_stall_a_proposer() {
     let (a, b) = (key(3, 0), key(3, 1));
     c.fund(&a, 9);
     c.fund(&b, 1);
+    let many: Vec<_> = (10..18).map(|i| key(3, i)).collect();
+    let gifts: Vec<Tx> = many.iter().map(|k| c.faucet(k, bhram(1))).collect();
+    c.block(MIN_BLOCK_MS, &gifts);
     let val = key(1, 3);
     // Two different blocks of one height, signed by validator 3.
     let double = c.double(&val, c.ledger.height());
-    let mut txs: Vec<Tx> = c.ledger.notes_of(&a.commit())[..8]
-        .iter()
-        .map(|n| {
-            let left = n.value.micro() - 10_000 - MIN_FEE_MICRO;
-            c.signed(
-                module(40, amt(10_000).to_bytes()),
-                vec![n.id],
-                vec![(a.commit(), left)],
-                MIN_FEE_MICRO,
-                &[&a],
-            )
-        })
-        .collect();
+    let ask = |k: &KeyPair, n: &Note| {
+        let left = n.value.micro() - 10_000 - MIN_FEE_MICRO;
+        c.signed(
+            module(40, amt(10_000).to_bytes()),
+            vec![n.id],
+            vec![(k.commit(), left)],
+            MIN_FEE_MICRO,
+            &[k],
+        )
+    };
+    let notes = |k: &KeyPair| c.ledger.notes_of(&k.commit());
+    let one: Vec<Tx> = notes(&a)[..8].iter().map(|n| ask(&a, n)).collect();
+    let mut txs: Vec<Tx> = many.iter().map(|k| ask(k, &notes(k)[0])).collect();
     let payment = c.pay(&b, &a, 5);
     txs.extend([payment.clone(), double.clone()]);
     v.fault.store(REFUSE, Ordering::Relaxed);
     let done = v.proofs.load(Ordering::Relaxed);
+    // One sender is held back after its first refusal, others are not.
+    let (_, refused) = c.build(MIN_BLOCK_MS, &one);
+    assert_eq!(v.proofs.swap(done, Ordering::Relaxed) - done, 1);
+    assert_eq!(refused.len(), 1);
     let (block, refused) = c.build(MIN_BLOCK_MS, &txs);
     // 100 units each: the fourth passes the limit of 300, the other
     // four are not tried and stay in the pool.

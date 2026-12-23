@@ -303,7 +303,7 @@ contract Busy { state { n: Int } holds { c: Coin<BHRAM> }
         println!("{} refused: {:?}", refused.len(), refused.first().map(|r| r.1.to_string()));
         block.is_some_and(|b| b.txs.iter().any(|t| t.hash() == honest.hash()))
     };
-    assert!(inside(&[honest.clone()]), "alone it goes in");
+    assert!(inside(std::slice::from_ref(&honest)), "alone it goes in");
     assert!(
         inside(&txs),
         "ten refusals shut every module out of the block"
@@ -481,7 +481,7 @@ contract Half { state { n: Int } holds { pot: Coin<BHRAM> }
     // An honest node does not pass it on, so it costs nothing there. Only
     // in a block, where something came between, or by an own proposer.
     w.refused_tx(&tx, "refused: no");
-    let done = w.c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    let done = w.c.block(MIN_BLOCK_MS, std::slice::from_ref(&tx));
     let t = &done.txs[0];
     assert!(t.failed.as_ref().unwrap().to_string().contains("refused: no"));
     let hash = tx.hash();
