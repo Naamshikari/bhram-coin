@@ -8,8 +8,13 @@
 //! at worst lose track of its own bucket, never create a coin.
 //!
 //! Everything runs on the working copy of the block. An error refuses
-//! the whole transaction (or, from `on_block` and `on_epoch`, the whole
-//! block) and leaves no trace.
+//! the whole transaction and leaves no trace. An error from `on_block` or
+//! `on_epoch` leaves no trace either and stops the module, not the network
+//! (`rules.rs`).
+//!
+//! Money leaves a bucket at most at the day's rate (`bhram_law::exit`).
+//! What is above it waits in [`Due`] and is paid by the ledger on a later
+//! day, first come first served. A module need not know.
 //!
 //! A module transaction may come without any signature, paid from the
 //! bucket. Nothing then ties its contents to its author except the
@@ -19,9 +24,9 @@
 //! ledger cannot check this for a module. Notes spent as inputs are the
 //! exception: they need their owners' signatures here as everywhere.
 //!
-//! The list of modules with their versions is part of the genesis file:
-//! a node that lacks one, or has another version, is on another chain
-//! and refuses to start.
+//! The list of modules with their versions is part of the genesis file: a
+//! node that lacks one, or has another version, is on another chain and
+//! refuses to start. Later versions come by vote.
 
 use crate::error::{Error, Result};
 use crate::state::{add, sub, Ledger};
@@ -30,6 +35,7 @@ use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
 use bhram_core::{OwnerCommit, PublicKeys, Reader, Tx};
+use bhram_law::exit::Meter;
 use std::fmt;
 
 /// Work units for expensive proofs one block may ask for. One unit is
@@ -38,6 +44,8 @@ use std::fmt;
 pub const MAX_VERIFY_UNITS: u32 = 300;
 /// Module transactions that carry evidence are free, so few per block.
 pub const MAX_FREE_MODULE_TXS: u32 = 4;
+/// Waiting payments one module makes in one block.
+const MAX_DUE_PER_BLOCK: usize = 64;
 /// Largest value in a module's table.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
@@ -146,6 +154,44 @@ pub trait Module: Send + Sync {
         Ok(())
     }
 
+    /// Kinds by which money that is inside can leave. They work while the
+    /// module stands still and when nothing may go in any more, as long as
+    /// they pay nothing in, and no later version may drop one.
+    fn exits(&self) -> &[u8] {
+        &[]
+    }
+
+    /// The same version with other settings, for new rules that change
+    /// nothing else. `None`: its settings cannot change.
+    fn tuned(&self, _settings: &[u8]) -> Option<std::sync::Arc<dyn Module>> {
+        None
+    }
+    /// Read the records that version `from` left, higher or, on the way
+    /// back, lower than this one. Must move no money. An error means it
+    /// cannot: the new rules are then thrown out, or the module stops.
+    fn take_over(&self, _cx: &mut Cx<'_>, from: u16) -> Result<()> {
+        if from == self.version() {
+            Ok(())
+        } else {
+            Err(Error::Module(format!(
+                "{} {} does not read the records of version {from}",
+                self.id(),
+                self.version()
+            )))
+        }
+    }
+
+    /// Work to check a claim on this module's trap; `None`: it has none.
+    fn trap_units(&self) -> Option<u32> {
+        None
+    }
+    /// Does `proof` show something this module's rules make impossible, and
+    /// is it made for `claimant` on this network, so that a copy is worth
+    /// nothing to anybody else? Whoever can do that can also steal here.
+    fn trap(&self, _: &GenesisHash, _claimant: &OwnerCommit, _proof: &[u8]) -> Result<()> {
+        Err(Error::Module(format!("{} has no trap", self.id())))
+    }
+
     /// Recount from its own records. Must equal the bucket; checked at
     /// every epoch and by `Ledger::audit`.
     fn held(&self, store: &Store) -> Result<u128>;
@@ -217,17 +263,131 @@ impl Store {
     }
 }
 
+/// One waiting payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Payable {
+    pub to: OwnerCommit,
+    pub amount: u64,
+}
+impl Encode for Payable {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.to.encode(o);
+        self.amount.encode(o);
+    }
+}
+impl Decode for Payable {
+    const MAX_BYTES: usize = 40;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            to: Decode::decode(r)?,
+            amount: r.u64()?,
+        })
+    }
+}
+
+/// Payments above the day's rate, in the order they came. The money is
+/// still in the bucket, but the module can no longer use it.
+#[derive(Clone)]
+pub(crate) struct Due {
+    pub sum: u64,
+    /// Numbers of the next one to pay and the next one to come.
+    pub first: u64,
+    pub next: u64,
+    pub list: Table<Hash32, Payable>,
+}
+impl Due {
+    fn new() -> Self {
+        Self {
+            sum: 0,
+            first: 0,
+            next: 0,
+            list: Table::new(),
+        }
+    }
+    fn key(n: u64) -> Hash32 {
+        Hash32(tagged_hash("module-due", &[&n.to_le_bytes()]))
+    }
+    fn add(&mut self, to: OwnerCommit, amount: u64) -> Result<()> {
+        self.sum = add(self.sum, amount)?;
+        self.list.insert(Self::key(self.next), Payable { to, amount });
+        self.next = add(self.next, 1)?;
+        Ok(())
+    }
+    pub fn iter(&self) -> impl Iterator<Item = Payable> + '_ {
+        (self.first..self.next).filter_map(|n| self.list.get(&Self::key(n)).copied())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ModuleState {
     pub bucket: u64,
     pub store: Store,
+    pub meter: Meter,
+    pub due: Due,
+}
+/// What the module's own records say, and what it already paid out.
+pub(crate) fn held_and_waiting(m: &dyn Module, s: &ModuleState) -> Result<u128> {
+    let waiting: u128 = s.due.iter().map(|p| u128::from(p.amount)).sum();
+    if waiting != u128::from(s.due.sum) {
+        return Err(Error::Supply("recount of waiting payments"));
+    }
+    m.held(&s.store)?
+        .checked_add(waiting)
+        .ok_or(Error::Overflow)
 }
 impl ModuleState {
     pub fn new() -> Self {
         Self {
             bucket: 0,
             store: Store(Table::new()),
+            meter: Meter::default(),
+            due: Due::new(),
         }
+    }
+    /// What the module still has at its own disposal.
+    pub fn free(&self) -> u64 {
+        self.bucket.saturating_sub(self.due.sum)
+    }
+    fn came(&mut self, amount: u64) -> Result<()> {
+        self.bucket = add(self.bucket, amount)?;
+        self.meter.came(amount);
+        Ok(())
+    }
+    fn take(&mut self, amount: u64) -> Result<()> {
+        if amount > self.free() {
+            return Err(Error::Module("not enough in the module's bucket".into()));
+        }
+        self.bucket = sub(self.bucket, amount, "module bucket")?;
+        Ok(())
+    }
+    /// Money for somebody, at the day's rate. In a zone coins only pass
+    /// through; the rate holds on the main network, where they lie.
+    fn leave(&mut self, amount: u64, zone: bool) -> Result<()> {
+        if zone {
+            self.meter.passed(amount);
+        } else if !self.meter.leave(amount) {
+            return Err(Error::ExitRate);
+        }
+        self.take(amount)
+    }
+    fn sink(&mut self, amount: u64) -> Result<()> {
+        self.take(amount)?;
+        self.meter.sank(amount);
+        Ok(())
+    }
+    /// For the state root, beside the table.
+    pub fn guard(&mut self, id: ModuleId) -> [u8; 32] {
+        tagged_hash(
+            "module-guard",
+            &[
+                &[id as u8],
+                &self.meter.to_bytes(),
+                &self.due.sum.to_le_bytes(),
+                &self.due.first.to_le_bytes(),
+                &self.due.next.to_le_bytes(),
+                &self.due.list.root().0,
+            ],
+        )
     }
 }
 
@@ -240,8 +400,9 @@ impl View<'_> {
     pub fn store(&self) -> &Store {
         &self.mine.store
     }
+    /// Without payments that wait for a later day.
     pub fn bucket(&self) -> u64 {
-        self.mine.bucket
+        self.mine.free()
     }
     pub fn height(&self) -> u64 {
         self.ledger.height
@@ -346,8 +507,9 @@ impl Cx<'_> {
     pub fn spent(&self) -> &[Note] {
         &self.spent
     }
+    /// See [`View::bucket`].
     pub fn bucket(&self) -> u64 {
-        self.mine.bucket
+        self.mine.free()
     }
     pub fn store(&self) -> &Store {
         &self.mine.store
@@ -356,44 +518,42 @@ impl Cx<'_> {
         &mut self.mine.store
     }
 
-    fn take(&mut self, amount: Amount) -> Result<()> {
-        self.mine.bucket = self
-            .mine
-            .bucket
-            .checked_sub(amount.micro())
-            .ok_or_else(|| Error::Module("not enough in the module's bucket".into()))?;
-        Ok(())
+    /// Stand still from the next transaction on: nothing in, and only
+    /// exits. For a module that finds itself broken. New rules or a repair
+    /// end it.
+    pub fn stop(&mut self) {
+        self.ledger.stop_module(self.id, crate::rules::Why::Itself);
     }
-    /// From the bucket to a new note.
-    pub fn pay(&mut self, owner: OwnerCommit, amount: Amount) -> Result<Note> {
+    /// From the bucket to a new note, or, above the day's rate, on a later
+    /// day (`None`).
+    pub fn pay(&mut self, owner: OwnerCommit, amount: Amount) -> Result<Option<Note>> {
         if amount.is_zero() || owner.is_zero() {
             return Err(Error::Module("empty payment".into()));
         }
-        self.take(amount)?;
-        let l = &mut *self.ledger;
-        l.module_notes = l.module_notes.checked_add(1).ok_or(Error::Overflow)?;
-        let id = NoteId(tagged_hash(
-            "module-note",
-            &[
-                &l.genesis_hash.0,
-                &[self.id as u8],
-                &l.height.to_le_bytes(),
-                &l.module_notes.to_le_bytes(),
-            ],
-        ));
-        let note = l.create_note(id, amount, owner, None)?;
+        let zone = self.ledger.genesis.zone.is_some();
+        let n = amount.micro();
+        if n > self.mine.free() {
+            return Err(Error::Module("not enough in the module's bucket".into()));
+        }
+        // First come, first served.
+        if !zone && (self.mine.due.sum > 0 || n > self.mine.meter.room()) {
+            self.mine.due.add(owner, n)?;
+            return Ok(None);
+        }
+        self.mine.leave(n, zone)?;
+        let note = self.ledger.module_note(self.id, owner, amount)?;
         self.created.push(note.clone());
-        Ok(note)
+        Ok(Some(note))
     }
     /// From the bucket out of existence.
     pub fn burn(&mut self, amount: Amount) -> Result<()> {
-        self.take(amount)?;
+        self.mine.sink(amount.micro())?;
         let t = &mut self.ledger.totals;
         t.burned = add(t.burned, amount.micro())?;
         Ok(())
     }
     pub fn to_insurance(&mut self, amount: Amount) -> Result<()> {
-        self.take(amount)?;
+        self.mine.sink(amount.micro())?;
         let t = &mut self.ledger.totals;
         t.insurance = add(t.insurance, amount.micro())?;
         Ok(())
@@ -406,8 +566,7 @@ impl Cx<'_> {
             .insurance
             .checked_sub(amount.micro())
             .ok_or_else(|| Error::Module("not enough insurance".into()))?;
-        self.mine.bucket = add(self.mine.bucket, amount.micro())?;
-        Ok(())
+        self.mine.came(amount.micro())
     }
     /// From this bucket into another module's, which records it or
     /// refuses. Refused, nothing at all has changed. A module still at
@@ -422,11 +581,17 @@ impl Cx<'_> {
         if !self.ledger.modules.contains_key(&to) {
             return Err(Error::Module(format!("{to} is still at work")));
         }
+        if !self.ledger.takes_money(to) {
+            return Err(Error::Module(format!("{to} takes nothing in now")));
+        }
         let from = self.id;
-        let before = self.ledger.clone();
-        self.take(amount)?;
+        let (before, mine) = (self.ledger.clone(), self.mine.clone());
+        // It leaves this module for good, so it counts like a payment. It
+        // cannot wait: the other module acts on it now.
+        let zone = self.ledger.genesis.zone.is_some();
+        self.mine.leave(amount.micro(), zone)?;
         let done = self.ledger.with_module(to, Vec::new(), &[], |cx| {
-            cx.mine.bucket = add(cx.mine.bucket, amount.micro())?;
+            cx.mine.came(amount.micro())?;
             module.receive(cx, from, amount, data)
         });
         match done {
@@ -436,7 +601,7 @@ impl Cx<'_> {
             }
             Err(e) => {
                 *self.ledger = before;
-                self.mine.bucket = add(self.mine.bucket, amount.micro())?;
+                self.mine = mine;
                 Err(e)
             }
         }
@@ -471,6 +636,15 @@ impl ModuleVersion {
             params: m.params(),
         }
     }
+    /// The same as a rule: what the network begins with.
+    pub fn rule(&self) -> bhram_law::ModuleRule {
+        bhram_law::ModuleRule {
+            id: self.id as u8,
+            version: self.version,
+            open: true,
+            settings: self.params.clone(),
+        }
+    }
 }
 impl Encode for ModuleVersion {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -501,10 +675,23 @@ impl fmt::Display for ModuleId {
     }
 }
 
+/// What a module transaction moved.
+pub(crate) struct Moved {
+    /// To the outputs and the fee; only the fee if `later`.
+    pub released: u64,
+    pub kept: u64,
+    pub created: Vec<Note>,
+    /// The outputs wait for a later day.
+    pub later: bool,
+}
+fn add_one(n: u32) -> Result<u32> {
+    n.checked_add(1).ok_or(Error::Overflow)
+}
+
 impl Ledger {
     /// Run `f` with the module's own state taken out, so the module and
     /// the rest of the ledger can be changed at the same time.
-    fn with_module<R>(
+    pub(crate) fn with_module<R>(
         &mut self,
         id: ModuleId,
         signers: Vec<OwnerCommit>,
@@ -529,9 +716,47 @@ impl Ledger {
         Ok((r, created))
     }
 
-    /// A module transaction, up to but without the outputs. Returns what
-    /// it released to them, what it kept, and the notes the module made.
-    pub(crate) fn module_tx(&mut self, tx: &Tx, spent: &[Note]) -> Result<(u64, u64, Vec<Note>)> {
+    fn module_note(&mut self, from: ModuleId, owner: OwnerCommit, amount: Amount) -> Result<Note> {
+        self.module_notes = add_one(self.module_notes)?;
+        let id = NoteId(tagged_hash(
+            "module-note",
+            &[
+                &self.genesis_hash.0,
+                &[from as u8],
+                &self.height.to_le_bytes(),
+                &self.module_notes.to_le_bytes(),
+            ],
+        ));
+        self.create_note(id, amount, owner, None)
+    }
+    /// Room in the block for work nobody pays for.
+    pub(crate) fn free_work(&mut self, units: u32) -> Result<()> {
+        self.free_module_txs = self.free_module_txs.saturating_add(1);
+        if self.free_module_txs > MAX_FREE_MODULE_TXS {
+            return Err(Error::BlockFull("evidence"));
+        }
+        self.work(units)
+    }
+    fn work(&mut self, units: u32) -> Result<()> {
+        self.verify_units = self.verify_units.saturating_add(units);
+        if self.verify_units > MAX_VERIFY_UNITS {
+            return Err(Error::BlockFull("proof work"));
+        }
+        Ok(())
+    }
+    /// May money go into this module now?
+    fn takes_money(&self, id: ModuleId) -> bool {
+        self.stop_of(id).is_none()
+            && self
+                .rules
+                .record
+                .now
+                .get(&(id as u8))
+                .is_some_and(|r| r.open)
+    }
+
+    /// A module transaction, up to but without the outputs.
+    pub(crate) fn module_tx(&mut self, tx: &Tx, spent: &[Note]) -> Result<Moved> {
         let bhram_core::Payload::Module { kind, body } = &tx.payload else {
             return Err(Error::Module("not a module transaction".into()));
         };
@@ -550,17 +775,29 @@ impl Ledger {
             .get(&id)
             .ok_or_else(|| Error::Module(format!("{id} is not part of this network")))?;
         let quote = module.quote(&View { ledger: self, mine }, tx, *kind, body)?;
+        let free = mine.free();
+
+        // Standing still or closed: out, never in.
+        let stays = quote
+            .deposit
+            .micro()
+            .saturating_add(quote.import.micro())
+            .saturating_sub(quote.export.micro());
+        if stays > 0 && !self.takes_money(id) {
+            return Err(Error::Module(format!("{id} takes nothing in now")));
+        }
+        if self.stop_of(id).is_some() && !quote.evidence && !module.exits().contains(kind) {
+            return Err(Error::Module(format!("{id} stands still: only exits work")));
+        }
 
         // No work for those who do not pay, balance or fit.
+        let mut units = quote.verify_units;
         if quote.evidence && tx.fee.is_zero() {
             let bare = tx.inputs.is_empty() && tx.outputs.is_empty() && tx.signers.is_empty();
             if !bare || !quote.deposit.is_zero() || !quote.release.is_zero() {
                 return Err(Error::Module("free evidence carries nothing else".into()));
             }
-            self.free_module_txs = self.free_module_txs.saturating_add(1);
-            if self.free_module_txs > MAX_FREE_MODULE_TXS {
-                return Err(Error::BlockFull("evidence"));
-            }
+            self.free_work(std::mem::take(&mut units))?;
         } else if tx.fee.micro() < bhram_core::params::MIN_FEE_MICRO {
             return Err(Error::Core(CoreError::Rule("fee is below the minimum")));
         }
@@ -574,28 +811,53 @@ impl Ledger {
         if foreign && self.genesis.zone.is_none() {
             return Err(Error::Module("only a zone imports or exports".into()));
         }
-        if quote.release.micro() > add(mine.bucket, quote.import.micro())? {
+        if quote.release.micro() > add(free, quote.import.micro())? {
             return Err(Error::Module("not enough in the module's bucket".into()));
         }
-        self.verify_units = self.verify_units.saturating_add(quote.verify_units);
-        if self.verify_units > MAX_VERIFY_UNITS {
-            return Err(Error::BlockFull("proof work"));
-        }
+        self.work(units)?;
         tx.check_signatures()?;
 
-        let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
+        let zone = self.genesis.zone.is_some();
+        // Above the day's rate an exit is still taken, and paid later.
+        let can_wait = tx.inputs.is_empty()
+            && quote.deposit.is_zero()
+            && tx.outputs.iter().all(|o| o.lock.is_none());
+        let (later, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
             let come = add(quote.deposit.micro(), quote.import.micro())?;
-            cx.mine.bucket = add(cx.mine.bucket, come)?;
+            cx.mine.came(come)?;
             let t = &mut cx.ledger.totals;
             t.issued = add(t.issued, quote.import.micro())?;
             module.apply(cx, tx, *kind, body)?;
-            cx.mine.bucket = sub(cx.mine.bucket, quote.export.micro(), "module export")?;
-            let t = &mut cx.ledger.totals;
-            t.issued = sub(t.issued, quote.export.micro(), "export")?;
-            cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
-            Ok(())
+            if !quote.export.is_zero() {
+                cx.mine.leave(quote.export.micro(), zone)?;
+                let t = &mut cx.ledger.totals;
+                t.issued = sub(t.issued, quote.export.micro(), "export")?;
+            }
+            let release = quote.release.micro();
+            let now = zone || (cx.mine.due.sum == 0 && release <= cx.mine.meter.room());
+            if now || tx.outputs.is_empty() {
+                cx.mine.leave(release, zone)?;
+                return Ok(false);
+            }
+            if !can_wait || release > cx.mine.free() {
+                return Err(Error::ExitRate);
+            }
+            cx.mine.leave(tx.fee.micro(), zone)?;
+            for o in &tx.outputs {
+                cx.mine.due.add(o.owner, o.value.micro())?;
+            }
+            Ok(true)
         })?;
-        Ok((quote.release.micro(), quote.deposit.micro(), created))
+        Ok(Moved {
+            released: if later {
+                tx.fee.micro()
+            } else {
+                quote.release.micro()
+            },
+            kept: quote.deposit.micro(),
+            created,
+            later,
+        })
     }
 
     /// Try something with a module on a copy of the ledger, as in the
@@ -615,40 +877,107 @@ impl Ledger {
         l.height = add(l.height, 1)?;
         l.time_ms = l.time_ms.max(time_ms);
         l.new_block_limits();
+        l.roll_meters();
         let (r, _) = l.with_module(id, signers, spent, |cx| {
-            cx.mine.bucket = add(cx.mine.bucket, deposit.micro())?;
+            cx.mine.came(deposit.micro())?;
             f(cx)
         })?;
         Ok(r)
     }
 
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
-        let mut notes = Vec::new();
-        for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_block(cx))?;
-            notes.extend(made);
-        }
-        Ok(notes)
+        self.each_module(|m, cx| m.on_block(cx))
     }
     pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
+        self.each_module(|m, cx| m.on_epoch(cx))
+    }
+    /// A module that fails here leaves no trace and stands still, and the
+    /// block goes on.
+    fn each_module(
+        &mut self,
+        work: impl Fn(&dyn Module, &mut Cx<'_>) -> Result<()>,
+    ) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_epoch(cx))?;
-            notes.extend(made);
+            let id = m.id();
+            if !self.works(id) {
+                continue;
+            }
+            let mut trial = self.clone();
+            match trial.with_module(id, Vec::new(), &[], |cx| work(m.as_ref(), cx)) {
+                Ok((_, made)) => {
+                    *self = trial;
+                    notes.extend(made);
+                }
+                Err(_) => self.module_failed(id, crate::rules::Why::Failed)?,
+            }
         }
         Ok(notes)
     }
+    /// A new day begins for the exits of every module.
+    pub(crate) fn roll_meters(&mut self) {
+        let now = self.time_ms;
+        for m in self.modules.values_mut() {
+            m.meter = m.meter.at(now, m.bucket);
+        }
+    }
+    /// Pay what waits, as far as today's rate goes. A payment larger than
+    /// that is paid in parts, so every one comes to an end.
+    pub(crate) fn pay_due(&mut self) -> Result<Vec<Note>> {
+        let mut notes = Vec::new();
+        let ids: Vec<ModuleId> = self.modules.keys().copied().collect();
+        for id in ids {
+            for _ in 0..MAX_DUE_PER_BLOCK {
+                let Some(m) = self.modules.get_mut(&id) else {
+                    break;
+                };
+                let key = Due::key(m.due.first);
+                let Some(p) = m.due.list.get(&key).copied() else {
+                    break;
+                };
+                let part = p.amount.min(m.meter.room());
+                if part == 0 {
+                    break;
+                }
+                m.due.sum = sub(m.due.sum, part, "waiting payments")?;
+                m.leave(part, false)?;
+                if part == p.amount {
+                    m.due.list.remove(&key);
+                    m.due.first = add(m.due.first, 1)?;
+                } else {
+                    let amount = sub(p.amount, part, "waiting payments")?;
+                    m.due.list.insert(key, Payable { amount, ..p });
+                }
+                notes.push(self.module_note(id, p.to, Amount::from_micro(part)?)?);
+            }
+        }
+        Ok(notes)
+    }
+    /// A module that stands still is left out: its records may be what is
+    /// wrong with it. Its bucket still counts in the supply.
     pub(crate) fn audit_modules(&self) -> Result<()> {
         for m in self.running.iter() {
             let s = self
                 .modules
                 .get(&m.id())
                 .ok_or(Error::Supply("module state missing"))?;
-            if m.held(&s.store)? != u128::from(s.bucket) {
+            if self.stop_of(m.id()).is_none()
+                && held_and_waiting(m.as_ref(), s)? != u128::from(s.bucket)
+            {
                 return Err(Error::Supply("a module's records do not match its bucket"));
             }
         }
         Ok(())
+    }
+    /// Payments of a module that wait for a later day, in their order.
+    pub fn waiting(&self, id: ModuleId) -> Vec<Payable> {
+        self.modules
+            .get(&id)
+            .map_or(Vec::new(), |m| m.due.iter().collect())
+    }
+    /// The module's day: what it had, what left, and so what still can.
+    pub fn exit_meter(&self, id: ModuleId) -> Option<Meter> {
+        self.modules.get(&id).map(|m| m.meter)
     }
     pub fn module_store(&self, id: ModuleId) -> Option<&Store> {
         self.modules.get(&id).map(|m| &m.store)

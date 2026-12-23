@@ -9,6 +9,7 @@ use crate::module::{Module, ModuleId, ModuleState};
 use crate::outside::{outside_day, Source, Tally};
 use crate::params::*;
 use crate::recovery::RecoveryRecord;
+use crate::rules::{Rules, RulesRecord};
 use crate::table::Table;
 use crate::validators::ValidatorSet;
 use bhram_core::chain::{CHAIN_LEN, CHAIN_MAX_GAP};
@@ -21,7 +22,7 @@ use bhram_core::{
     PublicKeys, Reader, Tx, TxHash,
 };
 use rpds::RedBlackTreeMapSync as Map;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(crate) const STATE_TREE: &str = "state";
@@ -30,6 +31,7 @@ pub(crate) const MODULES_SECTION: usize = 1;
 pub(crate) const EPOCHS_SECTION: usize = 12;
 pub(crate) const RECOVERIES_SECTION: usize = 13;
 pub(crate) const LOCK_SECTION: usize = 15;
+pub(crate) const RULES_SECTION: usize = 16;
 pub(crate) const MODULES_TREE: &str = "state-modules";
 pub(crate) fn module_leaf(id: ModuleId, bucket: u64, table: &Hash32) -> [u8; 32] {
     tagged_hash(
@@ -213,11 +215,11 @@ pub struct Ledger {
     pub(crate) epoch_ends_ms: u64,
     pub(crate) epoch_first: u64,
     pub(crate) epoch_opened_ms: u64,
-    /// The minimum bond of this epoch, the one before it was raised, and
-    /// when that was.
+    /// The minimum bond of this epoch, the one that still counts for those
+    /// who had it before a rise, and since when enough have the new one.
     pub(crate) min_bond: u64,
     pub(crate) old_min_bond: u64,
-    pub(crate) raised_ms: u64,
+    pub(crate) reached_ms: Option<u64>,
     /// Challenge seed: the id of the block that opened this epoch.
     /// Unknown inside that block itself.
     pub(crate) seed: Option<BlockHash>,
@@ -259,6 +261,13 @@ pub struct Ledger {
     pub(crate) epoch_table: Table<Hash32, EpochRecord>,
     pub(crate) modules: BTreeMap<ModuleId, ModuleState>,
     pub(crate) running: Arc<Vec<Arc<dyn Module>>>,
+    /// Everything this program can run, the running ones included.
+    pub(crate) library: Arc<Vec<Arc<dyn Module>>>,
+    pub(crate) rules: Rules,
+    /// Of this block only, for the law kernel: notes the rules made
+    /// themselves, and transactions whose outputs are paid later.
+    pub(crate) made: Vec<Note>,
+    pub(crate) later: BTreeSet<TxHash>,
     pub(crate) module_notes: u32,
     pub(crate) free_module_txs: u32,
     pub(crate) verify_units: u32,
@@ -376,10 +385,12 @@ impl Ledger {
         Self::genesis_with(g, Vec::new())
     }
 
-    /// `modules` must be exactly those the genesis file lists.
+    /// `modules` must have those the genesis file lists, and may have other
+    /// versions of them for later.
     pub fn genesis_with(g: &Genesis, modules: Vec<Arc<dyn Module>>) -> Result<Self> {
         g.validate()?;
-        let running = check_modules(g, modules)?;
+        let library = Arc::new(modules);
+        let running = check_modules(g, &library)?;
         let mut validators = Table::new();
         let mut key_owner = Table::new();
         for v in &g.validators {
@@ -419,7 +430,7 @@ impl Ledger {
             epoch_opened_ms: g.time_ms,
             min_bond: min_bond(0),
             old_min_bond: 0,
-            raised_ms: 0,
+            reached_ms: None,
             seed: None,
             totals: Totals::default(),
             notes: Table::new(),
@@ -451,7 +462,17 @@ impl Ledger {
                 .iter()
                 .map(|m| (m.id(), ModuleState::new()))
                 .collect(),
+            rules: Rules {
+                record: RulesRecord {
+                    now: g.modules.iter().map(|m| (m.id as u8, m.rule())).collect(),
+                    ..RulesRecord::default()
+                },
+                ..Rules::default()
+            },
             running,
+            library,
+            made: Vec::new(),
+            later: BTreeSet::new(),
             module_notes: 0,
             free_module_txs: 0,
             verify_units: 0,
@@ -604,6 +625,8 @@ impl Ledger {
         self.verify_units = 0;
         self.chains_block = 0;
         self.emergency_block = 0;
+        self.made.clear();
+        self.later.clear();
     }
 
     fn check_time(&self, time_ms: u64, empty: bool) -> Result<()> {
@@ -732,17 +755,26 @@ impl Ledger {
                 .and_then(|n| n.checked_add(g.time_ms))
                 .ok_or(Error::Overflow)?;
             let summary = self.close_epoch()?;
+            self.turn_rules()?;
+            self.roll_meters();
             let mut notes = self.modules_on_epoch()?;
+            notes.extend(self.pay_due()?);
             notes.extend(self.modules_on_block()?);
             return Ok((Some(summary), notes));
         }
-        Ok((None, self.modules_on_block()?))
+        self.roll_meters();
+        let mut notes = self.pay_due()?;
+        notes.extend(self.modules_on_block()?);
+        Ok((None, notes))
     }
 
-    /// Everything after its transactions, up to the state root.
-    fn close_block(&mut self, body: Hash32) -> Result<()> {
+    /// Everything after its transactions, up to the state root. The last
+    /// word is the law kernel's, for whoever builds a block and for whoever
+    /// checks one.
+    fn close_block(&mut self, body: Hash32, before: &Ledger, parent: BlockHash, txs: &[Tx]) -> Result<()> {
         Arc::make_mut(&mut self.epoch_bodies).push(body);
         self.check_supply()?;
+        self.check_law(before, parent, txs)?;
         self.root = self.compute_root();
         Ok(())
     }
@@ -770,6 +802,7 @@ impl Ledger {
         self.check_time(h.time_ms, block.txs.is_empty())?;
         self.check_parent(block, parent)?;
         let mut l = self.clone();
+        l.back_after_stall(h.time_ms)?;
         l.mix_in(h.time_ms, &h.proposer, &h.reveal, &h.outside)?;
         let signers = block.parent_commit.as_ref().map(|c| c.signers.as_slice());
         let (epoch, module_notes) = l.open_block(h.time_ms, signers.unwrap_or_default())?;
@@ -777,7 +810,7 @@ impl Ledger {
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
         }
-        l.close_block(h.body)?;
+        l.close_block(h.body, self, h.parent, &block.txs)?;
         if l.root != h.state_root {
             return Err(Error::StateRootMismatch);
         }
@@ -813,6 +846,7 @@ impl Ledger {
         let mut l = self.clone();
         let mut refused = Vec::new();
         self.check_time(time_ms, false)?;
+        l.back_after_stall(time_ms)?;
         l.mix_in(time_ms, &proposer, &reveal, &outside)?;
         let signers = parent_commit.as_ref().map(|c| c.signers.as_slice());
         l.open_block(time_ms, signers.unwrap_or_default())?;
@@ -859,7 +893,7 @@ impl Ledger {
             return Ok((None, refused));
         }
         let body = Block::body_hash(&parent_commit, &txs);
-        l.close_block(body)?;
+        l.close_block(body, self, self.tip, &txs)?;
         let header = BlockHeader {
             genesis: self.genesis_hash,
             height: l.height,
@@ -885,7 +919,20 @@ impl Ledger {
 
     // ---- money ----
 
+    /// A note the rules make themselves: pay, a reward, a module's payment.
     pub(crate) fn create_note(
+        &mut self,
+        id: NoteId,
+        value: Amount,
+        owner: OwnerCommit,
+        lock: Option<Lock>,
+    ) -> Result<Note> {
+        let note = self.put_note(id, value, owner, lock)?;
+        self.made.push(note.clone());
+        Ok(note)
+    }
+    /// Any note, outputs of transactions included.
+    pub(crate) fn put_note(
         &mut self,
         id: NoteId,
         value: Amount,
@@ -965,7 +1012,20 @@ impl Ledger {
             self.recoveries.root().0,
             self.heir_depth.root().0,
             self.emergency.lock.leaf(),
+            self.rules.record.leaf(),
+            self.guards_leaf(),
         ]
+    }
+
+    /// Votes on rules, and each module's day and waiting payments.
+    fn guards_leaf(&mut self) -> [u8; 32] {
+        let mut open = Vec::new();
+        self.rules.encode_open(&mut open);
+        let guards: Vec<[u8; 32]> = self.modules.iter_mut().map(|(id, m)| m.guard(*id)).collect();
+        tagged_hash(
+            "state-guards",
+            &[&open, &merkle_root("module-guards", &guards).0],
+        )
     }
 
     fn module_leaves(&mut self) -> Vec<[u8; 32]> {
@@ -1110,7 +1170,7 @@ impl Ledger {
         self.epoch_opened_ms.encode(o);
         self.min_bond.encode(o);
         self.old_min_bond.encode(o);
-        self.raised_ms.encode(o);
+        put_option(o, &self.reached_ms);
         put_option(o, &self.seed);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);
@@ -1139,19 +1199,28 @@ impl Ledger {
 
 pub(crate) fn check_modules(
     g: &Genesis,
-    mut modules: Vec<Arc<dyn Module>>,
+    library: &[Arc<dyn Module>],
 ) -> Result<Arc<Vec<Arc<dyn Module>>>> {
-    modules.sort_by_key(|m| m.id());
-    let same = modules.len() == g.modules.len()
-        && modules
-            .iter()
-            .zip(&g.modules)
-            .all(|(m, v)| crate::module::ModuleVersion::of(m.as_ref()) == *v);
-    if !same {
-        return Err(Error::Genesis(
-            "this program has other modules, versions or settings",
-        ));
+    let other = Error::Genesis("this program has other modules, versions or settings");
+    let known = |m: &Arc<dyn Module>| g.modules.iter().any(|v| v.id == m.id());
+    let running: Vec<_> = g
+        .modules
+        .iter()
+        .filter_map(|v| {
+            library
+                .iter()
+                .find(|m| crate::module::ModuleVersion::of(m.as_ref()) == *v)
+                .cloned()
+        })
+        .collect();
+    if running.len() != g.modules.len() || !library.iter().all(known) {
+        return Err(other);
     }
+    check_kinds(&running)?;
+    Ok(Arc::new(running))
+}
+/// No transaction kind belongs to two modules, or to the ledger.
+pub(crate) fn check_kinds(modules: &[Arc<dyn Module>]) -> Result<()> {
     let mut kinds: Vec<u8> = modules.iter().flat_map(|m| m.kinds().to_vec()).collect();
     let count = kinds.len();
     kinds.sort_unstable();
@@ -1163,10 +1232,10 @@ pub(crate) fn check_modules(
     {
         return Err(Error::Genesis("module transaction kinds"));
     }
-    Ok(Arc::new(modules))
+    Ok(())
 }
 
-fn to_note(id: &NoteId, n: &NoteRec) -> Note {
+pub(crate) fn to_note(id: &NoteId, n: &NoteRec) -> Note {
     Note {
         id: *id,
         value: n.value,

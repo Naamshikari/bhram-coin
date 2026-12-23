@@ -1,4 +1,4 @@
-use bhram_core::{CoreError, NoteId};
+use bhram_core::{CoreError, Hash32, NoteId};
 use bhram_script::GateError;
 use std::fmt;
 
@@ -42,6 +42,16 @@ pub enum Error {
     Recovery(&'static str),
     /// The emergency lock, see docs/KEYS.md.
     Emergency(&'static str),
+    /// New rules, see docs/LAW-KERNEL.md.
+    Rules(&'static str),
+    /// The network goes on under rules this program does not have: a change
+    /// or, on the way back, a module rule, by hash. The node must stop here
+    /// and say so. Its coins are unchanged.
+    OtherRules(Hash32),
+    /// A module's exits are used up for today, and this one cannot wait.
+    ExitRate,
+    /// A law of money is broken. No rule can allow the block.
+    Law(bhram_law::Breach),
     /// This kind belongs on the main network.
     NotInAZone,
     Block(&'static str),
@@ -62,6 +72,7 @@ impl Error {
                 | Error::NotYet { .. }
                 | Error::NotYetTime { .. }
                 | Error::EarlierClaimMissing
+                | Error::ExitRate
                 | Error::Spend(GateError::TooEarly)
         )
     }
@@ -102,6 +113,14 @@ impl fmt::Display for Error {
             Error::LeaderChain(w) => write!(f, "leader chain refused: {w}"),
             Error::Recovery(w) => write!(f, "recovery refused: {w}"),
             Error::Emergency(w) => write!(f, "emergency lock: {w}"),
+            Error::Rules(w) => write!(f, "new rules: {w}"),
+            Error::OtherRules(h) => write!(
+                f,
+                "the network goes on under rules this program does not have ({h}); \
+                 your coins are unchanged, install a version that has them"
+            ),
+            Error::ExitRate => f.write_str("this module's exits are used up for today"),
+            Error::Law(b) => write!(f, "A LAW OF MONEY IS BROKEN: {b}"),
             Error::NotInAZone => write!(f, "this belongs on the main network, not in a zone"),
             Error::EarlierClaimMissing => f.write_str("an earlier faucet claim is not final yet"),
             Error::Faucet(w) => write!(f, "faucet: {w}"),

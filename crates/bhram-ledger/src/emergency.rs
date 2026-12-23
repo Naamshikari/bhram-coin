@@ -207,6 +207,8 @@ impl Ledger {
         }
         let ok = match &tx.payload {
             Payload::Recover(_) | Payload::CanaryClaim(_) | Payload::BackupTransfer(_) => true,
+            // Proof of a broken module needs nobody's signature.
+            Payload::TrapClaim(_) => true,
             // Validators keep their keys: there is nothing else to vote
             // with, and without leader chains the network would stop.
             Payload::RegisterChain { .. } | Payload::ChainCatchUp { .. } => true,
@@ -227,7 +229,7 @@ impl Ledger {
         }
     }
 
-    fn room_for_emergency(&self) -> Result<()> {
+    pub(crate) fn room_for_emergency(&self) -> Result<()> {
         if self.emergency_block >= MAX_EMERGENCY_PER_BLOCK {
             return Err(Error::BlockFull("emergency notices"));
         }

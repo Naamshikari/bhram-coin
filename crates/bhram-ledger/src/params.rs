@@ -23,8 +23,8 @@ pub const START_ENDS: u64 = 1_000_000 * MICRO_PER_BHRAM;
 /// while the minimum is 0: seats for nothing would let one person take
 /// as many as it likes.
 pub const START_BOND: u64 = 100 * MICRO_PER_BHRAM;
-/// After the minimum rises, those who met the old one keep their seat
-/// this long.
+/// The minimum rose and enough have reached it: those who met only the old
+/// one keep their seat this long.
 pub const RAISE_GRACE_MS: u64 = 7 * DAY_MS;
 pub const DAY_MS: u64 = 24 * 3600 * 1000;
 

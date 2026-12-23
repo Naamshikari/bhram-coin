@@ -4,7 +4,7 @@ use crate::exit::{allowance, DAY_MS};
 use crate::spend::{allowed, Who};
 use crate::{Breach, CAP};
 use bhram_core::params::RECOVERY_WAIT_MS;
-use bhram_core::{BlockHash, Hash32, Note, NoteId, OwnerCommit, Payload, Tx};
+use bhram_core::{BlockHash, Hash32, Note, NoteId, OwnerCommit, Payload, Tx, TxHash};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Checked = Result<(), Breach>;
@@ -84,6 +84,9 @@ pub struct Change<'a> {
     /// Notes made outside transactions' outputs: pay, module payments,
     /// rewards. The ledger names them; the sums decide.
     pub made: &'a [Note],
+    /// Module transactions whose outputs are paid on a later day, because
+    /// the module's rate was used up. Their money is still in its bucket.
+    pub later: &'a BTreeSet<TxHash>,
     /// When only backup keys count, as the state before knew it.
     pub locks_at_ms: Option<u64>,
     pub epoch_ms: u64,
@@ -259,6 +262,13 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
                 money_in == out,
                 Breach::FromNothing("a transaction gives more than it takes"),
             )?,
+        }
+        if c.later.contains(&tx.hash()) {
+            or(
+                matches!(tx.payload, Payload::Module { .. }) && tx.inputs.is_empty(),
+                Breach::Exit("only a module pays later"),
+            )?;
+            continue;
         }
         for n in tx.output_notes() {
             or(

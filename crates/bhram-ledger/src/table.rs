@@ -77,6 +77,26 @@ impl<K: Key, V: Encode + Decode + Clone> Table<K, V> {
         self.dirty.insert(bucket(k));
         self.map.remove_mut(k);
     }
+    /// What `before` has and this one lacks or has changed, and the other
+    /// way round, by comparing every part that was touched since the last
+    /// `root`. `before` must be the table as it was then.
+    #[allow(clippy::type_complexity)]
+    pub fn changes(&self, before: &Self) -> (Vec<(K, V)>, Vec<(K, V)>)
+    where
+        V: PartialEq,
+    {
+        let only = |a: &Map<K, V>, b: &Map<K, V>| -> Vec<(K, V)> {
+            let touched = self.dirty.iter().flat_map(|at| {
+                a.range(first_key::<K>(*at)..)
+                    .take_while(|(k, _)| bucket(*k) == *at)
+            });
+            touched
+                .filter(|(k, v)| b.get(*k) != Some(*v))
+                .map(|(k, v)| (*k, v.clone()))
+                .collect()
+        };
+        (only(&before.map, &self.map), only(&self.map, &before.map))
+    }
     pub fn len(&self) -> usize {
         self.map.size()
     }

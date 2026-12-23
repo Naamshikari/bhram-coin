@@ -22,6 +22,7 @@ mod outlook;
 pub mod outside;
 pub mod params;
 pub mod recovery;
+pub mod rules;
 pub mod seats;
 mod snapshot;
 mod state;
@@ -36,6 +37,7 @@ pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
 pub use outlook::{BondOutlook, NextMinimum};
 pub use recovery::{RecoveryProof, RecoveryRecord};
+pub use rules::{Rules, RulesProof, RulesRecord, Stop, Why};
 pub use state::{
     EpochSummary, Ledger, Parent, Payout, PayoutReason, Receipt, ReleaseInfo, StakeInfo, Supply,
     TxReceipt, ValidatorInfo,
