@@ -250,7 +250,8 @@ mod tests {
         };
         let payload = Payload::Module { kind: bhram_private::TRANSFER, body: body.to_bytes() };
         let fee = Amount::from_micro(fee).unwrap();
-        let mut t = Tx::new(GenesisHash::ZERO, payload, vec![], vec![], fee, 0);
+        let end = bhram_private::state::END_MS;
+        let mut t = Tx::new(GenesisHash::ZERO, payload, vec![], vec![], fee, end);
         t.proof = ModuleProof::Raw(vec![1; proof]);
         t
     }

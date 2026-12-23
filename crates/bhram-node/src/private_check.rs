@@ -39,7 +39,7 @@ impl Secret {
     pub fn new() -> Res<Self> {
         let words = Mnemonic::from_entropy(&random()?).map_err(text)?;
         let key = SpendingKey::from_mnemonic(&words, "", 0);
-        let wallet = PoolWallet::new(key.viewing_key().clone());
+        let wallet = PoolWallet::for_new_keys(key.viewing_key().clone());
         Ok(Self { key, wallet })
     }
     pub fn balance(&self) -> Res<u64> {
@@ -72,16 +72,21 @@ impl Secret {
         Err("the list of private payments does not match the chain's record".into())
     }
 
-    fn notes(&self, micro: u64) -> Res<Vec<[u8; 32]>> {
-        let n = self
-            .wallet
-            .choose(amount(micro)?, &BTreeSet::new())
-            .ok_or("no private notes worth that much")?;
-        Ok(n.iter().map(|n| n.nullifier).collect())
+    /// Notes worth that much. What just came in can be spent about a minute
+    /// later, and on a quiet network every block takes a minute.
+    fn notes(&mut self, c: &Client, micro: u64) -> Res<Vec<[u8; 32]>> {
+        for _ in 0..90 {
+            self.sync(c)?;
+            if let Some(n) = self.wallet.choose(amount(micro)?, &BTreeSet::new()) {
+                return Ok(n.iter().map(|n| n.nullifier).collect());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Err("no private notes worth that much".into())
     }
     /// Privately to someone else.
-    pub fn pay(&self, c: &Client, to: &Secret, micro: u64) -> Res {
-        let notes = self.notes(micro.saturating_add(FEE))?;
+    pub fn pay(&mut self, c: &Client, to: &Secret, micro: u64) -> Res {
+        let notes = self.notes(c, micro.saturating_add(FEE))?;
         let terms = terms(c)?;
         let to = to.key.address();
         let tx = self
@@ -94,8 +99,8 @@ impl Secret {
         send(c, &tx)
     }
     /// Out of the pool, to an ordinary address.
-    pub fn leave(&self, c: &Client, to: &KeyPair, micro: u64) -> Res {
-        let notes = self.notes(micro.saturating_add(FEE))?;
+    pub fn leave(&mut self, c: &Client, to: &KeyPair, micro: u64) -> Res {
+        let notes = self.notes(c, micro.saturating_add(FEE))?;
         let out = TxOut {
             value: amount(micro)?,
             owner: to.commit(),

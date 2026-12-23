@@ -6,7 +6,7 @@ use crate::keys::Secrets;
 use crate::route::{self, Out};
 use crate::shared::{Shared, Taken};
 use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
-use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
+use bhram_core::{Decode, Encode, KeyPair};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
