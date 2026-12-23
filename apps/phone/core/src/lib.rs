@@ -7,19 +7,29 @@
 //! to a few seconds, so an app makes them away from its screen thread.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+mod art;
 mod chip;
 mod codes;
+mod contracts;
 mod device;
+mod live;
+mod net;
 mod talk;
 mod types;
+mod vaults;
 mod view;
 mod wallet;
 
+pub use art::*;
 pub use chip::*;
 pub use codes::*;
+pub use contracts::*;
 pub use device::*;
+pub use live::*;
+pub use net::*;
 pub use talk::*;
 pub use types::*;
+pub use vaults::*;
 pub use view::*;
 pub use wallet::*;
 

@@ -23,6 +23,8 @@ pub struct PaymentLine {
     pub height: Option<u64>,
     /// The node's last complaint about an unfinished payment.
     pub node_said: Option<String>,
+    /// Nothing was sent: the other key has to sign before this time.
+    pub other_signs_until_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -76,6 +78,15 @@ pub struct Overview {
     pub lines: Vec<PaymentLine>,
     pub positions: Vec<StakePosition>,
     pub budgets: Vec<BudgetView>,
+    /// Coins with a condition, limits left out.
+    pub locks: Vec<LockItem>,
+    /// The ones that need a look first.
+    pub vaults: Vec<crate::VaultItem>,
+    pub assets: Vec<crate::AssetItem>,
+    /// Contracts this wallet started or used, by number.
+    pub contracts: Vec<String>,
+    /// Code this wallet published.
+    pub codes: Vec<crate::NamedNumber>,
     /// Wallets this one takes over or has taken over.
     pub recoveries: Vec<Takeover>,
 }
@@ -114,6 +125,12 @@ fn title(kind: &str, gained: bool) -> &'static str {
         "faucet" => "Coins from the network",
         "duty_answer" | "dutyanswer" => "Node check",
         "lock_up" => "Locked",
+        "program_publish" => "Contract published",
+        "program_start" => "Contract started",
+        "program_call" => "Contract used",
+        "program_upgrade" => "Contract changed",
+        "asset_send" => "Asset sent",
+        "island" => "Island",
         "offline_deposit" => "Offline deposit",
         "offline_withdraw" => "Deposit taken out",
         "offline_register" => "Phone allowed to pay offline",
@@ -129,7 +146,7 @@ pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) ->
     let own: BTreeMap<String, WalletPayment> = payments.iter().map(|p| (p.id.clone(), p.clone())).collect();
     let mut open: Vec<PaymentLine> = payments.into_iter().filter(|p| p.state != PaymentState::Final).map(|p| PaymentLine {
         title: title(&p.kind, false).into(), amount: if p.amount > 0 { amount::format(p.amount) } else { String::new() },
-        state: p.state, time_ms: p.time_ms, with: p.to, private: p.kind.starts_with("private_"), fee: Some(p.fee), height: None, node_said: p.node_said, id: p.id,
+        state: p.state, time_ms: p.time_ms, with: p.to, private: p.kind.starts_with("private_"), fee: Some(p.fee), height: None, node_said: p.node_said, other_signs_until_ms: p.other_signs_until_ms, id: p.id,
     }).collect();
     open.sort_by_key(|l| std::cmp::Reverse(l.time_ms));
     open.extend(history.into_iter().map(|h| {
@@ -149,7 +166,7 @@ pub(crate) fn lines(payments: Vec<WalletPayment>, history: Vec<HistoryEntry>) ->
         let sign = if !plain { "" } else if gained > 0 { "+" } else { "−" };
         PaymentLine { title: title(kind, gained > 0).into(), amount: if sum == 0 { String::new() } else { format!("{sign}{}", amount::format(sum)) },
             state: PaymentState::Final, time_ms: h.time_ms, with: p.and_then(|p| p.to.clone()).or_else(|| h.with.first().cloned()),
-            private: hidden || moved, fee: p.map(|p| p.fee), height: Some(h.height), node_said: None, id: h.id }
+            private: hidden || moved, fee: p.map(|p| p.fee), height: Some(h.height), node_said: None, other_signs_until_ms: None, id: h.id }
     }));
     open
 }
@@ -159,11 +176,17 @@ impl PhoneWallet {
     /// Answers from memory, without the network.
     pub fn overview(&self) -> Result<Overview> {
         let w = self.w()?;
+        let (info, locks) = (w.info()?, w.locks()?);
+        // This phone's clock when it last looked. The network decides by its own.
+        let (seen_ms, me) = (info.synced_ms, info.address.clone());
         Ok(Overview {
-            info: w.info()?.into(), balance: w.balance()?.into(),
+            info: info.into(), balance: w.balance()?.into(),
             lines: lines(all(w.payments()?), all(w.history(0, 200)?)),
             positions: all(w.positions()?),
-            budgets: w.locks()?.into_iter().filter_map(BudgetView::of).collect(),
+            budgets: locks.iter().cloned().filter_map(BudgetView::of).collect(),
+            locks: locks.into_iter().filter_map(|n| LockItem::of(n, seen_ms, &me)).collect(),
+            vaults: all(w.vaults()?), assets: all(w.assets()?),
+            contracts: w.contracts()?.iter().map(ToString::to_string).collect(), codes: crate::contracts::published(&w.payments()?),
             recoveries: all(w.recoveries()?),
         })
     }
@@ -219,7 +242,7 @@ pub struct Settled { pub sent: u32, pub waiting: u32 }
 mod tests {
     use super::*;
     fn payment(id: &str, kind: &str, amount: u64, state: PaymentState) -> WalletPayment {
-        WalletPayment { id: id.into(), kind: kind.into(), to: Some("bhr1x".into()), amount, fee: 1000, state, height: None, time_ms: 5, sends: 2, node_said: Some("busy".into()) }
+        WalletPayment { id: id.into(), kind: kind.into(), to: Some("bhr1x".into()), amount, fee: 1000, state, height: None, time_ms: 5, sends: 2, node_said: Some("busy".into()), other_signs_until_ms: None }
     }
     fn entry(id: &str, kind: &str, gained: u64, lost: u64) -> HistoryEntry {
         HistoryEntry { id: id.into(), kind: kind.into(), height: 3, time_ms: 4, gained, lost, private_gained: 0, private_lost: 0, fee: 1000, with: vec!["bhr1y".into()] }

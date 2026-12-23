@@ -137,14 +137,21 @@ impl PhoneWallet {
     // ---- network ----
     pub fn sync(&self) -> Result<SyncResult> {
         let r = block_on(self.w()?.sync())?;
-        Ok(SyncResult { height: r.height, private_error: r.private_error, offline_error: r.offline_error, recovery_error: r.recovery_error })
+        Ok(SyncResult { height: r.height, private_error: r.private_error, offline_error: r.offline_error, contract_error: r.program_error, recovery_error: r.recovery_error })
     }
     /// Forget what was read from the chain and read it again.
     pub fn resync(&self) -> Result<u64> { Ok(block_on(self.w()?.resync())?.height) }
     pub fn resend(&self, all: bool) -> Result<u32> { Ok(u32::try_from(block_on(self.w()?.resend(all))?).unwrap_or(u32::MAX)) }
 
     // ---- paying ----
-    pub fn prepare(&self, action: WalletAction) -> Result<PaymentPreview> { let a = action.try_into()?; Ok(block_on(self.w()?.prepare(a))?.into()) }
+    pub fn prepare(&self, action: WalletAction) -> Result<PaymentPreview> {
+        let mut w = self.w()?;
+        let action = match action {
+            WalletAction::LockUntil { to: None, amount, until_ms } => WalletAction::LockUntil { to: Some(w.info()?.address), amount, until_ms },
+            a => a,
+        };
+        Ok(block_on(w.prepare(action.try_into()?))?.into())
+    }
     pub fn confirm(&self, draft: &str) -> Result<WalletPayment> { Ok(block_on(self.w()?.confirm(draft))?.into()) }
     pub fn max_sendable(&self) -> Result<u64> { Ok(self.w()?.max_sendable()?) }
     /// The most one private payment can carry.

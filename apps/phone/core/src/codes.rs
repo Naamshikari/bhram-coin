@@ -6,6 +6,7 @@ use crate::types::{MoneyRequest, QrCode};
 use crate::{broken, PhoneWallet, Result};
 use bhram_core::hash::tagged_hash;
 use bhram_offline::frames::{Receiver, Sender};
+use bhram_wallet::joint;
 use std::sync::{Arc, Mutex};
 
 /// Packets of an offline payment, and of a long text.
@@ -80,17 +81,19 @@ pub enum Scan {
     Pay { request: MoneyRequest },
     /// Give to `Talk::packet`: the other phone is paying offline.
     Offline { packet: Vec<u8> },
+    /// Something the other key of a vault has to sign: for `joint_look`.
+    Joint { text: String },
     /// A code that has nothing to do with BHRAM, or a damaged one.
     Other { why: String },
 }
 
 /// Reads whatever the camera sees, one text after another.
 #[derive(uniffi::Object)]
-pub struct CodeScanner { wallet: Arc<PhoneWallet>, long: Mutex<Option<(u64, Receiver)>> }
+pub struct CodeScanner { wallet: Arc<PhoneWallet>, long: Mutex<Option<(u64, Receiver)>>, joint: Mutex<Vec<String>> }
 #[uniffi::export]
 impl CodeScanner {
     #[uniffi::constructor]
-    pub fn new(wallet: Arc<PhoneWallet>) -> Self { Self { wallet, long: Mutex::new(None) } }
+    pub fn new(wallet: Arc<PhoneWallet>) -> Self { Self { wallet, long: Mutex::new(None), joint: Mutex::new(Vec::new()) } }
 
     pub fn read(&self, text: &str) -> Result<Scan> {
         if let Some(p) = text.strip_prefix(TALK) {
@@ -104,11 +107,24 @@ impl CodeScanner {
                 Some(Ok(t)) => self.pay(&t),
             });
         }
+        if joint::from_text(text).is_ok() { return Ok(Scan::Joint { text: text.into() }); }
+        if let Some(s) = self.joint_part(text)? { return Ok(s); }
         Ok(self.pay(text))
     }
 }
 fn damaged() -> Scan { Scan::Other { why: "This code could not be read. Hold still.".into() } }
 impl CodeScanner {
+    /// The desktop shows a joint transaction as pictures in turn. None: this
+    /// is not one of them.
+    fn joint_part(&self, text: &str) -> Result<Option<Scan>> {
+        if joint::from_parts(&[text.into()]).is_err() { return Ok(None); }
+        let mut have = self.joint.lock().map_err(broken)?;
+        if !have.iter().any(|p| p == text) { have.push(text.into()); }
+        // Parts of another transaction: begin again with this one.
+        let now = joint::from_parts(&have).or_else(|_| { *have = vec![text.into()]; joint::from_parts(&have) })?;
+        if let Some(text) = now.text { have.clear(); return Ok(Some(Scan::Joint { text })); }
+        Ok(Some(Scan::Part { percent: u8::try_from(now.have.saturating_mul(100).checked_div(now.of).unwrap_or(0)).unwrap_or(99).min(99) }))
+    }
     fn pay(&self, text: &str) -> Scan {
         match self.wallet.read_request(text) { Ok(request) => Scan::Pay { request }, Err(e) => Scan::Other { why: e.to_string() } }
     }

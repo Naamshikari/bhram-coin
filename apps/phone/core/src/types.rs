@@ -2,9 +2,10 @@
 use crate::{PhoneError, Result};
 use bhram_wallet::bhram::LockView;
 use bhram_wallet::model::{self, Action, PositionKind, Status, Template, Unlock};
+use bhram_wallet::programs::CodeChange;
 use bhram_wallet::{wallet, Id, Presence, WalletError};
 
-fn id(s: &str) -> Result<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an id").into()) }
+pub(crate) fn id(s: &str) -> Result<Id> { s.parse().map_err(|()| WalletError::BadRequest("not an id").into()) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PhonePresence { None, Locked, Open }
@@ -70,10 +71,15 @@ pub enum WalletAction {
     Send { to: String, amount: u64, note: Option<String> },
     Stake { amount: u64 },
     Unstake { position: String },
+    /// Take out a stake whose waiting time is over.
     Withdraw { position: String },
     SetBudget { budget: Budget, amount: u64 },
     TakeBack { note: String },
     DrawBudget { note: String, amount: u64, to: Option<String> },
+    /// Coins nobody can move before this time. `to`: this wallet if empty.
+    LockUntil { to: Option<String>, amount: u64, until_ms: u64 },
+    /// Coins somebody locked for this wallet whose time has come.
+    Claim { note: String },
     Combine,
     /// Into the private pool, to this wallet's own private address.
     PrivateIn { amount: u64 },
@@ -95,7 +101,18 @@ pub enum WalletAction {
     Collect { from: String },
     Cancel { payment: String },
     Faucet { amount: u64 },
+    /// `package`: the bytes of `ContractCode`. It can never be removed.
+    PublishCode { package: Vec<u8> },
+    /// Made by `write_start` and `write_call`, which put what a person typed
+    /// into the words of BHRAM Script.
+    StartContract { code: String, assets: Vec<String>, values: Vec<String>, budget: Option<u64> },
+    CallContract { contract: String, call: String, values: Vec<String>, budget: Option<u64>, slip_bps: u16 },
+    ChangeContract { contract: String, change: ContractChange },
+    /// `units`: the asset's smallest units.
+    SendAsset { asset: String, units: u64, to: String },
 }
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum ContractChange { Announce { code: String }, Withdraw, Activate }
 impl TryFrom<WalletAction> for Action {
     type Error = PhoneError;
     fn try_from(a: WalletAction) -> Result<Self> {
@@ -108,6 +125,8 @@ impl TryFrom<WalletAction> for Action {
                 to: b.to, limit: b.limit, period_ms: b.period_ms, revocable: b.revocable, expires_at_ms: b.expires_at_ms, payees: b.payees } },
             WalletAction::TakeBack { note } => Self::Release { note: id(&note)?, how: Unlock::Key, to: None },
             WalletAction::DrawBudget { note, amount, to } => Self::Release { note: id(&note)?, how: Unlock::Draw { amount }, to },
+            WalletAction::LockUntil { to, amount, until_ms } => Self::LockUp { amount, note: None, template: Template::Timelock { to: to.unwrap_or_default(), unlock_at_ms: until_ms } },
+            WalletAction::Claim { note } => Self::Release { note: id(&note)?, how: Unlock::Key, to: None },
             WalletAction::Combine => Self::Combine {},
             WalletAction::PrivateIn { amount } => Self::PrivateIn { amount },
             WalletAction::PrivateSend { to, amount, note } => Self::PrivateSend { to, amount, note },
@@ -122,6 +141,12 @@ impl TryFrom<WalletAction> for Action {
             WalletAction::Collect { from } => Self::Collect { from },
             WalletAction::Cancel { payment } => Self::Cancel { payment: id(&payment)? },
             WalletAction::Faucet { amount } => Self::Faucet { amount },
+            WalletAction::PublishCode { package } => Self::ProgramPublish { package: bhram_core::hash::to_hex(&package) },
+            WalletAction::StartContract { code, assets, values, budget } => Self::ProgramStart { package: id(&code)?, assets: assets.iter().map(|a| crate::contracts::asset(a)).collect::<Result<_>>()?, values, budget, with: Vec::new() },
+            WalletAction::CallContract { contract, call, values, budget, slip_bps } => Self::ProgramCall { contract: id(&contract)?, call, values, budget, slip_bps, with: Vec::new() },
+            WalletAction::ChangeContract { contract, change } => Self::ProgramUpgrade { contract: id(&contract)?, change: match change {
+                ContractChange::Announce { code } => CodeChange::Announce { package: id(&code)? }, ContractChange::Withdraw => CodeChange::Withdraw, ContractChange::Activate => CodeChange::Activate } },
+            WalletAction::SendAsset { asset, units, to } => Self::AssetSend { asset: id(&asset)?, units, to },
         })
     }
 }
@@ -131,9 +156,11 @@ pub struct PaymentPreview {
     pub draft: String, pub amount: u64, pub fee: u64, pub total: u64, pub receives: u64, pub change: u64,
     /// An unfinished payment to the same place with the same amount.
     pub same_as_pending: Option<String>,
+    /// Only for contracts: show all of it.
+    pub call: Option<crate::CallView>,
 }
 impl From<wallet::Preview> for PaymentPreview {
-    fn from(p: wallet::Preview) -> Self { Self { draft: p.draft, amount: p.amount, fee: p.fee, total: p.total, receives: p.receives, change: p.change, same_as_pending: p.same_as_pending.map(|i| i.to_string()) } }
+    fn from(p: wallet::Preview) -> Self { Self { draft: p.draft, amount: p.amount, fee: p.fee, total: p.total, receives: p.receives, change: p.change, same_as_pending: p.same_as_pending.map(|i| i.to_string()), call: p.call.map(Into::into) } }
 }
 
 /// `Pending`: not decided, also after a timeout or a node's complaint.
@@ -157,6 +184,8 @@ pub struct WalletPayment {
     pub kind: String,
     pub to: Option<String>, pub amount: u64, pub fee: u64, pub state: PaymentState,
     pub height: Option<u64>, pub time_ms: u64, pub sends: u32, pub node_said: Option<String>,
+    /// Nothing was sent yet: another wallet has to sign it before this time.
+    pub other_signs_until_ms: Option<u64>,
 }
 impl From<model::Payment> for WalletPayment {
     fn from(p: model::Payment) -> Self {
@@ -169,6 +198,7 @@ impl From<model::Payment> for WalletPayment {
             Action::Withdraw { .. } => ("withdraw", None),
             Action::Faucet { .. } => ("faucet", None),
             Action::LockUp { template: Template::Allowance { to, .. }, .. } => ("budget", Some(to.clone())),
+            Action::LockUp { template: Template::Timelock { to, .. }, .. } => ("lock_up", Some(to.clone())),
             Action::LockUp { .. } => ("lock_up", None),
             Action::Release { .. } => ("release", None),
             Action::Combine {} => ("combine", None),
@@ -185,11 +215,18 @@ impl From<model::Payment> for WalletPayment {
             Action::Collect { from } => ("collect", Some(from.clone())),
             Action::Recover { from } => ("recover", Some(from.clone())),
             Action::Cancel { .. } => ("cancel", None),
+            Action::IslandOpen { .. } | Action::IslandJoin { .. } | Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandLock { .. } | Action::IslandClaim { .. } | Action::IslandReport { .. } => ("island", None),
+            Action::ProgramPublish { .. } => ("program_publish", None),
+            Action::ProgramStart { .. } => ("program_start", None),
+            Action::ProgramCall { .. } => ("program_call", None),
+            Action::ProgramUpgrade { .. } => ("program_upgrade", None),
+            Action::AssetSend { to, .. } => ("asset_send", Some(to.clone())),
         };
         let amount = match &p.action { Action::Faucet { amount } | Action::Unbond { amount, .. } | Action::OfflineWithdraw { amount } => *amount, a => a.amount() };
         let state = PaymentState::from(&p.status);
         let (height, time_ms) = match p.status { Status::Final { height, time_ms } => (Some(height), time_ms), _ => (None, p.created_ms) };
-        Self { id: p.id.to_string(), kind: kind.into(), to, amount, fee: p.fee, state, height, time_ms, sends: p.sends, node_said: p.node_said }
+        Self { id: p.id.to_string(), kind: kind.into(), to, amount, fee: p.fee, state, height, time_ms, sends: p.sends, node_said: p.node_said,
+            other_signs_until_ms: p.joint.filter(|j| j.waits).map(|j| j.until_ms) }
     }
 }
 
@@ -208,11 +245,13 @@ impl From<model::TxFact> for HistoryEntry {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct StakePosition { pub id: String, pub kind: String, pub amount: u64, pub ready_ms: Option<u64> }
+pub struct StakePosition { pub id: String, pub kind: String, pub amount: u64, pub ready_ms: Option<u64>,
+    /// Of a wallet taken over; its address.
+    pub of: Option<String> }
 impl From<model::Position> for StakePosition {
     fn from(p: model::Position) -> Self {
         let kind = match p.kind { PositionKind::Stake => "stake", PositionKind::Bond => "bond", PositionKind::Unbonding => "unbonding" };
-        Self { id: p.id.to_string(), kind: kind.into(), amount: p.amount, ready_ms: p.ready_ms }
+        Self { id: p.id.to_string(), kind: kind.into(), amount: p.amount, ready_ms: p.ready_ms, of: p.owner }
     }
 }
 
@@ -228,6 +267,31 @@ impl BudgetView {
     }
 }
 
+/// Coins that wait for a time or for somebody. Limits have a list of their own.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct LockItem { pub note: String, pub value: u64, pub what: LockKind, /** Touching it brings the coins into the balance. */ pub claimable: bool }
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum LockKind {
+    /// Not before a date.
+    Until { to: String, at_ms: u64 },
+    /// Against a secret; from then on back to whoever locked them.
+    Secret { to: String, back_ms: u64 },
+    /// Several approvals.
+    Several { needed: u8, members: u32 },
+}
+impl LockItem {
+    pub(crate) fn of(n: wallet::LockedNote, now_ms: u64, me: &str) -> Option<Self> {
+        let what = match n.lock {
+            LockView::Timelock { to, unlock_at_ms } => LockKind::Until { to, at_ms: unlock_at_ms },
+            LockView::Hashlock { to, refund_at_ms, .. } => LockKind::Secret { to, back_ms: refund_at_ms },
+            LockView::MultiKey { needed, members } => LockKind::Several { needed, members: u32::try_from(members.len()).unwrap_or(u32::MAX) },
+            LockView::Allowance { .. } => return None,
+        };
+        let claimable = matches!(&what, LockKind::Until { to, at_ms } if to == me && *at_ms <= now_ms);
+        Some(Self { note: n.id.to_string(), value: n.value, what, claimable })
+    }
+}
+
 /// `private`: `to` is a private address (bhrp1...).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct MoneyRequest { pub to: String, pub private: bool, pub amount: Option<u64>, pub note: Option<String> }
@@ -237,6 +301,8 @@ pub struct MoneyRequest { pub to: String, pub private: bool, pub amount: Option<
 pub struct SyncResult { pub height: u64,
     /// Why private or offline money could not be refreshed. The rest was.
     pub private_error: Option<String>, pub offline_error: Option<String>,
+    /// The same for the assets and contracts of this wallet.
+    pub contract_error: Option<String>,
     /// Why nobody could say whether a recovery is running.
     pub recovery_error: Option<String> }
 

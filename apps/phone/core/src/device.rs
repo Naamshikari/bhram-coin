@@ -13,11 +13,11 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self { Self::Failed { reason: e.reason } }
 }
 
-/// `Phone`: this phone's offline cash and its own signing key. It must never
-/// be in a backup or on a second phone: two phones with one key could sign
+/// `Phone`, `Island`, `Keeper`: this phone's offline cash, island payments and
+/// its own signing keys. They must never be in a backup or on a second phone: two phones with one key could sign
 /// two payments for one note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StoreSlot { Wallet, Guard, Phone }
+pub enum StoreSlot { Wallet, Guard, Phone, Island, Keeper }
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum StoreExpect { Anything, Nothing, Digest { sha3_256: Vec<u8> } }
 
@@ -75,7 +75,7 @@ pub fn node_address(text: &str) -> Result<String> {
 }
 
 pub(crate) struct Store(pub Arc<dyn DeviceStore>);
-fn slot_of(s: Slot) -> StoreSlot { match s { Slot::Wallet => StoreSlot::Wallet, Slot::Guard => StoreSlot::Guard, Slot::Phone => StoreSlot::Phone } }
+fn slot_of(s: Slot) -> StoreSlot { match s { Slot::Wallet => StoreSlot::Wallet, Slot::Guard => StoreSlot::Guard, Slot::Phone => StoreSlot::Phone, Slot::Island => StoreSlot::Island, Slot::Keeper => StoreSlot::Keeper } }
 impl Storage for Store {
     async fn load(&self, slot: Slot) -> core::result::Result<Option<Vec<u8>>, StorageError> {
         self.0.load(slot_of(slot)).map_err(|e| StorageError(e.to_string()))

@@ -25,6 +25,8 @@ bindgen = ["uniffi/cli"]
 bhram-core = { path = "../../../crates/bhram-core" }
 bhram-wallet = { path = "../../../crates/bhram-wallet" }
 bhram-offline = { path = "../../../crates/bhram-offline" }
+bhram-programs = { path = "../../../crates/bhram-programs" }
+bhram-lang = { path = "../../../crates/bhram-lang" }
 getrandom = "=0.4.4"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 pollster = "0.4"
