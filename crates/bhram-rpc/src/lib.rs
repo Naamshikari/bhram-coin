@@ -14,7 +14,7 @@ pub use types::*;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
-pub use server::{router, serve, Access, Limits, Options};
+pub use server::{router, serve, serve_visitors, Access, Limits, Options};
 
 /// Largest transaction accepted, in bytes (hex doubles it).
 pub use bhram_core::params::MAX_TX_BYTES;
@@ -75,6 +75,7 @@ pub trait Api: Send + Sync + 'static {
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags>;
     /// Asset notes that contracts made. `after` is an id from an earlier
     /// answer.
+    fn contracts_of(&self, address: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<Contracts>;
     fn asset_notes(&self, address: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes>;
     /// How much of a caller's allowance trying this call takes, in
     /// requests. Cheap to find out.

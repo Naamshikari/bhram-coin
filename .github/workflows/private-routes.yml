@@ -1,0 +1,73 @@
+# Tor and Nym in the apps: tests on networks of our own, and a build for
+# every desktop system. Start it by hand, or push to a branch ci/something
+# that changes crates/bhram-privnet.
+#
+# "real" also tries the real Tor and Nym networks from GitHub's computer.
+name: Private routes
+
+on:
+  push:
+    branches: ["ci/**"]
+    paths: ["crates/bhram-privnet/**", "crates/bhram-node/**", "apps/desktop/src-tauri/**", ".github/workflows/private-routes.yml"]
+  workflow_dispatch:
+    inputs:
+      real:
+        description: Also try the real Tor and Nym networks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-routes-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: "1.97.0"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - name: Tor's own program, and leave to make a network of one's own
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends tor
+          sudo systemctl disable --now tor || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: The program on a Tor network and a mixnet of our own
+        run: cargo test --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network,own-mixnet
+      - name: A node that pays by Tor and is visited by Tor
+        run: |
+          cargo build --locked --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target --features own-network --bin bhram-route --example own-tor
+          cargo test --locked -p bhram-node --test route --no-run
+          sh crates/bhram-node/tests/route.sh
+      - name: The app behind Tor
+        run: |
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --no-run
+          cargo build --locked -p bhram-node
+          export BHRAM_PROGRAM="$PWD/target/debug/bhram" BHRAM_OWN_TOR="$PWD/target/debug/examples/own-tor"
+          sh apps/desktop/src-tauri/tests/tor.sh
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - run: cargo build --locked --release --manifest-path crates/bhram-privnet/Cargo.toml --target-dir target
+      - if: inputs.real
+        run: target/release/bhram-route check

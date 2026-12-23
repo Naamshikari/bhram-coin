@@ -5,8 +5,8 @@ use bhram_island::module::Islands;
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
-use bhram_programs::Programs;
-use bhram_private::state::{meta_key, stopped, Meta, Stop};
+use bhram_programs::{Programs, Run, Step};
+use bhram_private::state::{meta_key, public_deposit, stopped, Meta, Stop};
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
 use bhram_ledger::{Genesis, Ledger, Module, ModuleId, ModuleVersion};
@@ -63,6 +63,11 @@ pub fn lot_prefix(owner: &[u8; 32]) -> Vec<u8> {
 /// Followed by the ledger's record key; the value is who is flagged.
 pub const FLAG_PREFIX: &[u8] = b"offline/flag/";
 
+/// Contracts by a key in their terms; the contract's id follows.
+pub fn party_prefix(who: &[u8; 32]) -> Vec<u8> {
+    [b"programs/party/", who.as_slice()].concat()
+}
+
 fn record_of(l: &Ledger, id: ModuleId, key: &Hash32) -> Option<Vec<u8>> {
     l.prove_module(id, key).map(|p| p.value)
 }
@@ -76,6 +81,20 @@ pub fn index(
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut feed = Feed::open(store)?;
+    let entry = |tx: [u8; 32], c: &Compact| FeedEntry {
+        height: block.header.height,
+        time_ms: block.header.time_ms,
+        tx,
+        raw: c.to_bytes(),
+    };
+    // What other modules paid in stands between the pool's own payments, in
+    // the order in which it happened; no transaction of the pool shows it.
+    let deposits = |feed: &mut Feed, out: &mut Vec<_>| {
+        let pool = after.module_store(ModuleId::PrivatePool);
+        while let Some(c) = pool.and_then(|p| public_deposit(p, feed.count)) {
+            out.push(feed.next(&entry([0; 32], &c)));
+        }
+    };
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
             continue;
@@ -83,13 +102,8 @@ pub fn index(
         if bhram_private::KINDS.contains(kind) {
             // It is final, so it parses.
             if let Ok((body, _)) = bhram_private::body::parse(tx) {
-                let e = FeedEntry {
-                    height: block.header.height,
-                    time_ms: block.header.time_ms,
-                    tx: tx.hash().0,
-                    raw: Compact::of(&body).to_bytes(),
-                };
-                out.push(feed.next(&e));
+                deposits(&mut feed, &mut out);
+                out.push(feed.next(&entry(tx.hash().0, &Compact::of(&body))));
             }
         }
         if offline::KINDS.contains(kind) {
@@ -97,7 +111,19 @@ pub fn index(
                 offline_facts(store, &call, after, &mut out)?;
             }
         }
+        if *kind == bhram_programs::RUN {
+            if let (Ok(run), Some(all)) = (Run::from_bytes(body), after.module_store(ModuleId::Programs)) {
+                for (i, step) in (0u32..).zip(&run.steps) {
+                    let Step::Create { .. } = step else { continue };
+                    let id = bhram_programs::instance_id(&tx.hash().0, i);
+                    for who in bhram_programs::parties(all, &id) {
+                        out.push(([party_prefix(&who.0).as_slice(), &id.0].concat(), vec![]));
+                    }
+                }
+            }
+        }
     }
+    deposits(&mut feed, &mut out);
     if feed.grew {
         let counted = record_of(after, ModuleId::PrivatePool, &meta_key())
             .and_then(|b| Meta::from_bytes(&b).ok())

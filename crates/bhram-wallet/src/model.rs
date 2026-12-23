@@ -108,13 +108,16 @@ pub enum Action {
     /// Start a contract from published code. `assets`: one for each asset
     /// the code leaves open. `values`: one text for each parameter.
     /// `budget`: BHRAM the call may touch; the rest comes straight back.
+    /// `with`: other wallets that have to sign too, by their name in the
+    /// contract. Then nothing is sent before they did.
     ProgramStart { package: Id, #[serde(default, skip_serializing_if = "Vec::is_empty")] assets: Vec<Id>, values: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64> },
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] with: Vec<String> },
     /// Call an action of a contract. `slip_bps`: how much worse than shown
     /// it may turn out, in hundredths of a percent.
     ProgramCall { contract: Id, call: String, values: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] budget: Option<u64>,
-        #[serde(default)] slip_bps: u16 },
+        #[serde(default)] slip_bps: u16, #[serde(default, skip_serializing_if = "Vec::is_empty")] with: Vec<String> },
     /// Change the code of a contract that allows it.
     ProgramUpgrade { contract: Id, change: CodeChange },
     /// Pay an asset that a contract created. `units`: its smallest units.
@@ -299,8 +302,10 @@ pub struct Plan<'a> {
     pub leads: Option<(u32, u64)>,
     /// Addresses whose rights this wallet holds after a recovery.
     pub heir_of: &'a [String],
-    /// Last block that may contain it.
-    pub valid_until: u64,
+    /// Latest time of a block that may contain it.
+    pub valid_until_ms: u64,
+    /// Newest block when it was prepared.
+    pub base: u64,
     /// A module call, and this device's key if it has to sign too.
     pub call: Option<&'a ModuleCall>,
     pub device: Option<&'a bhram_core::KeyPair>,
@@ -351,9 +356,10 @@ pub trait Chain {
     async fn positions(&self, address: &str) -> Result<Vec<Position>>;
     /// How often this address has used the faucet.
     async fn faucet_turn(&self, address: &str) -> Result<u64>;
-    /// Read every block after `from` up to `to`. True only if all of them
-    /// were checked and none contains the transaction.
-    async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
+    /// Read every block after `from` up to the first one later than
+    /// `until_ms`. True only if all of them were checked and none contains
+    /// the transaction. Block times only grow, so no later one can.
+    async fn absent(&self, trust: &mut String, id: Id, from: u64, until_ms: u64) -> Result<bool>;
     async fn submit(&self, bytes: &[u8]) -> Submitted;
     /// Is this address passing to another one? Proven either way, also
     /// that it is not. An error means: nobody knows.
@@ -381,9 +387,12 @@ pub trait Chain {
     async fn program_record(&self, _trust: &mut String, _key: Id) -> Result<Option<Vec<u8>>> { Ok(None) }
     /// Asset notes of an address. Only a hint. None: no contracts here.
     async fn asset_notes(&self, _address: &str) -> Result<Option<Vec<Id>>> { Ok(None) }
-    /// What an unsigned call would change for `address`: (asset, units,
-    /// below zero if it gives). The node's word, never a fact.
-    async fn try_call(&self, _unsigned: &[u8], _address: &str) -> Result<Vec<(Id, i128)>> {
+    /// Open contracts whose terms name an address, whoever started them.
+    /// Only a hint. None: no contracts here.
+    async fn contracts_of(&self, _address: &str) -> Result<Option<Vec<Id>>> { Ok(None) }
+    /// What an unsigned call would change if these sign it: (who, asset,
+    /// units, below zero if it gives). The node's word, never a fact.
+    async fn try_call(&self, _unsigned: &[u8], _signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
         Err(WalletError::NotAllowed("this node cannot try out contracts".into()))
     }
     /// The validators of the newest certified block.
@@ -431,17 +440,30 @@ pub struct Payment {
     /// The one and only signed transaction, hex. Resent, never rebuilt.
     pub raw: String,
     pub created_ms: u64,
-    /// Newest block when it was made, and the last one that may contain it
-    /// (0: no limit).
+    /// Newest block when it was made, and the latest time of a block that
+    /// may contain it.
     pub base_height: u64,
-    pub valid_until: u64,
+    pub valid_until_ms: u64,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
+    /// Set if another wallet signs it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub joint: Option<Joint>,
     #[serde(flatten)] pub status: Status,
     pub sends: u32,
     pub last_send_ms: u64,
     /// The node's last complaint. Information for the person, not a state.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub node_said: Option<String>,
+}
+
+/// A transaction that wallets on different devices sign one after the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Joint {
+    /// Whose notes pay for it.
+    pub payer: String,
+    /// No block from then on may contain it.
+    pub until_ms: u64,
+    /// Signatures are missing, so it was never sent from here.
+    pub waits: bool,
 }
 
 /// Kind of the transaction with which this wallet takes another one over.
@@ -483,6 +505,11 @@ pub struct State {
     /// Contracts of wallets taken over, oldest first, and how far their
     /// history was read.
     #[serde(default)] pub theirs: BTreeMap<String, (u64, Vec<Id>)>,
+    /// Contracts whose terms name this wallet, says the node.
+    #[serde(default)] pub named: Vec<Id>,
+    /// Vaults as last proven, and contracts known to be none.
+    #[serde(default)] pub vaults: BTreeMap<Id, crate::savings::Record>,
+    #[serde(default)] pub no_vaults: BTreeSet<Id>,
 }
 
 impl State {
@@ -526,6 +553,9 @@ impl State {
             self.chain_ms = other.chain_ms;
             self.taken = other.taken;
             self.theirs = other.theirs;
+            self.named = other.named;
+            self.vaults = other.vaults;
+            self.no_vaults = other.no_vaults;
         }
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
@@ -535,6 +565,11 @@ impl State {
         match self.payments.iter_mut().find(|m| m.id == p.id) {
             Some(m) => {
                 if p.status.rank() > m.status.rank() { m.status = p.status; }
+                // The copy with more signatures.
+                if m.joint.as_ref().is_some_and(|j| j.waits) && p.joint.as_ref().is_some_and(|j| !j.waits) {
+                    m.raw = p.raw;
+                    m.joint = p.joint;
+                }
                 m.sends = m.sends.max(p.sends);
                 m.last_send_ms = m.last_send_ms.max(p.last_send_ms);
             }

@@ -14,7 +14,41 @@ const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 /// target, so a changed setting reaches the wallet's copy at once.
 #[derive(Clone, Default)]
 pub struct Http {
-    to: Arc<RwLock<Option<(String, ureq::Agent)>>>,
+    to: Arc<RwLock<Option<Target>>>,
+}
+#[derive(Clone)]
+struct Target {
+    base: String,
+    /// For everything but payments.
+    agent: ureq::Agent,
+    way: Way,
+}
+#[derive(Clone)]
+struct Way {
+    socks: Option<String>,
+    connect: Duration,
+    whole: Duration,
+}
+impl Way {
+    /// Connections of their own. A proxy gets `name` as the user: Tor builds
+    /// separate circuits for separate users.
+    fn agent(&self, name: &str) -> Option<ureq::Agent> {
+        let mut c = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(self.connect))
+            .timeout_global(Some(self.whole));
+        if let Some(at) = &self.socks {
+            c = c.proxy(Some(ureq::Proxy::new(&format!("socks5://{name}:bhram@{at}")).ok()?));
+        }
+        Some(c.build().into())
+    }
+}
+/// Handing in a payment, or asking about one. Never on the connection that
+/// asks about the wallet's own address: the node could tie the two together.
+fn about_a_payment(path: &str) -> bool {
+    path == "/v1/tx" || path.starts_with("/v1/tx/")
 }
 
 impl Http {
@@ -35,24 +69,35 @@ impl Http {
     /// the proxy cannot be set up nothing is reachable; there is no direct
     /// way around it.
     pub fn point_at(&self, base: &str, socks: Option<&str>) {
+        let (connect, whole) = if socks.is_some() { (30, 60) } else { (5, 15) };
+        self.point(base, socks, connect, whole);
+    }
+    /// `base` is `bhram-route` on this computer. What it asks comes from
+    /// far away; it gives up by itself a little earlier than this.
+    pub fn point_at_route(&self, base: &str) {
+        self.point(base, None, 5, 100);
+    }
+
+    fn point(&self, base: &str, socks: Option<&str>, connect: u64, whole: u64) {
         self.disconnect();
-        let mut c = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .timeout_connect(Some(Duration::from_secs(if socks.is_some() { 30 } else { 5 })))
-            .timeout_global(Some(Duration::from_secs(if socks.is_some() { 60 } else { 15 })));
-        if let Some(at) = socks {
-            let Ok(p) = ureq::Proxy::new(&format!("socks5://{at}")) else { return };
-            c = c.proxy(Some(p));
-        }
+        let way = Way {
+            socks: socks.map(Into::into),
+            connect: Duration::from_secs(connect),
+            whole: Duration::from_secs(whole),
+        };
+        let Some(agent) = way.agent("wallet") else { return };
         if let Ok(mut t) = self.to.write() {
-            *t = Some((base.trim_end_matches('/').to_string(), c.build().into()));
+            *t = Some(Target { base: base.trim_end_matches('/').to_string(), agent, way });
         }
     }
 
     fn ask(&self, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
-        let (base, agent) = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        let Target { base, mut agent, way } = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
+        if about_a_payment(path) {
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).map_err(|_| Unreachable)?;
+            agent = way.agent(&format!("{:016x}", u64::from_le_bytes(b))).ok_or(Unreachable)?;
+        }
         let url = format!("{base}{path}");
         let r = match body {
             None => agent.get(&url).call(),
@@ -99,10 +144,32 @@ pub struct Seen {
     pub lock: Option<rpc::LockNotice>,
 }
 
+/// What `bhram-route` says about Tor or Nym.
+#[derive(serde::Deserialize)]
+struct Shown {
+    way: String,
+    state: String,
+    percent: u8,
+    message: String,
+}
+/// The connection by Tor or Nym while the node does not answer.
+fn hidden_view(http: &Http) -> Option<NodeView> {
+    let r = http.read::<Shown>("/route")?;
+    let way = if r.way == "nym" { "Nym" } else { "Tor" };
+    let why: String = r.message.chars().filter(|c| !c.is_control()).take(200).collect();
+    let (phase, text) = match r.state.as_str() {
+        "connecting" => (Phase::Looking, format!("Connecting to {way}, {}%. {why}", r.percent.min(99))),
+        "ready" => (Phase::Alone, format!("{way} is connected, but the node you chose does not answer.")),
+        _ => (Phase::Alone, format!("{way} cannot be reached: {why}")),
+    };
+    Some(NodeView { phase, message: Some(format!("{}. Nothing is sent another way.", text.trim_end_matches(['.', ' ']))), remote: true, ..Default::default() })
+}
+
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
     let Some(s) = http.read::<rpc::Status>("/v1/status") else {
         return Seen {
-            node: NodeView { phase: if remote { Phase::Alone } else { Phase::Starting }, remote, ..Default::default() },
+            node: if remote { hidden_view(http).unwrap_or(NodeView { phase: Phase::Alone, remote, ..Default::default() }) }
+                else { NodeView { phase: Phase::Starting, ..Default::default() } },
             ..Default::default()
         };
     };
@@ -208,6 +275,34 @@ mod tests {
         });
         at
     }
+    /// A proxy that notes who asked for a connection, and refuses it.
+    #[test]
+    fn a_payment_has_a_connection_of_its_own() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap().to_string();
+        let (told, users) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut b = [0u8; 256];
+                let _ = c.read(&mut b).unwrap();
+                c.write_all(&[5, 2]).unwrap();
+                let _ = c.read(&mut b).unwrap();
+                let n = usize::from(b[1]);
+                told.send(String::from_utf8_lossy(&b[2..2 + n]).to_string()).unwrap();
+            }
+        });
+        let h = Http::new("http://node.example", Some(&at));
+        let mut seen = vec![];
+        for (path, body) in [("/v1/address/bhr1me/history", None), ("/v1/private/feed?after=0", None),
+            ("/v1/tx", Some("{}")), ("/v1/tx", Some("{}")), ("/v1/tx/ab", None)] {
+            assert!(h.ask(path, body).is_err());
+            seen.push(users.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        assert_eq!((seen[0].as_str(), seen[1].as_str()), ("wallet", "wallet"));
+        let own: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(own.len(), 4, "{seen:?}");
+    }
     fn status(network: &str, health: rpc::Health) -> rpc::Status {
         rpc::Status {
             network: network.into(), genesis: String::new(), version: "0.2.0".into(), health,
@@ -245,6 +340,18 @@ mod tests {
         let s = look(&Http::new("http://127.0.0.1:9", None), "n", false);
         assert_eq!(s.node.phase, Phase::Starting);
         assert!(!s.usable && s.network.is_none() && s.node.target.is_none());
+    }
+
+    #[test]
+    fn tor_that_is_not_up_is_shown_and_not_called_a_node() {
+        for (state, phase, word) in [("connecting", Phase::Looking, "40%"), ("failed", Phase::Alone, "blocked"), ("ready", Phase::Alone, "does not answer")] {
+            let at = serve(vec![("/route", format!("{{\"way\":\"tor\",\"state\":\"{state}\",\"percent\":40,\"message\":\"blocked\"}}"))]);
+            let h = Http::default();
+            h.point_at_route(&at);
+            let s = look(&h, "n", true);
+            let said = s.node.message.unwrap();
+            assert!(!s.usable && s.node.remote && s.node.phase == phase && said.contains(word) && said.contains("Tor"), "{said}");
+        }
     }
 
     #[test]

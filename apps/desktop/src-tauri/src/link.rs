@@ -123,9 +123,35 @@ pub fn node_config(s: &Settings, api: u16) -> String {
     format!(
         "# Written by the BHRAM app at every start.\n\
          [network]\nlisten = [{listen}]\nseeds = [{}]\nmax_inbound = {inbound}\n\
-         [api]\nlisten = \"127.0.0.1:{api}\"\n",
-        seeds.join(", ")
+         [api]\nlisten = \"127.0.0.1:{api}\"\n\
+         [route]\nopen_waiting = {}\nvisitors = {}\n",
+        seeds.join(", "),
+        s.open_waiting,
+        // Written as TOML writes them too: ["tor","nym"].
+        serde_json::json!(s.visitors)
     )
+}
+
+/// Where the node keeps what belongs to Tor and Nym; the same folder with
+/// the node and without it, so that neither forgets what was private.
+fn route_dir(dir: &Path) -> PathBuf {
+    dir.join("route")
+}
+/// Options and settings to run `bhram-route` in the node's place.
+pub fn prepare_route(dir: &Path, s: &Settings, api: u16) -> Result<Vec<String>, String> {
+    let c = serde_json::json!({ "ask": { "way": s.route, "nodes": [s.remote], "api": format!("127.0.0.1:{api}") } });
+    let at = route_dir(dir);
+    write_atomic(&at.join("config.json"), c.to_string().as_bytes()).map_err(|e| format!("The settings for Tor and Nym could not be saved: {e}"))?;
+    Ok(vec!["run".into(), "--dir".into(), at.display().to_string(), "--stop-with-stdin".into()])
+}
+
+/// Where others reach this node by the ways that are on; the same for as
+/// long as the node's folder lasts. Empty until Tor or Nym is ready.
+pub fn hidden_addresses(dir: &Path, s: &Settings) -> Vec<(String, String)> {
+    let read = |way: &str| std::fs::read_to_string(route_dir(dir).join(format!("{way}-address"))).ok().map(|t| t.trim().to_string());
+    [(crate::settings::Route::Tor, "tor"), (crate::settings::Route::Nym, "nym")].into_iter()
+        .filter(|(r, _)| s.visitors.contains(r) && !s.away())
+        .filter_map(|(_, way)| Some((way.to_string(), read(way).filter(|t| !t.is_empty() && t.len() < 300)?))).collect()
 }
 
 fn unlock_file(dir: &Path) -> Option<PathBuf> {
@@ -160,7 +186,7 @@ pub fn prepare(program: &Path, dir: &Path, s: &Settings, api: u16) -> Result<(),
     }
     // No key store here, as on many small Linux systems.
     let mut b = [0u8; 24];
-    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    bhram_random::fill(&mut b).map_err(|e| e.to_string())?;
     let word: String = b.iter().map(|x| format!("{x:02x}")).collect();
     let file = dir.join(UNLOCK);
     write_private(&file, word.as_bytes()).map_err(|e| format!("The node's keys could not be made: {e}"))?;
@@ -258,6 +284,9 @@ mod tests {
         assert!(off.contains("max_inbound = 4") && off.contains("0.0.0.0:0"));
         assert!(off.contains(r#"seeds = ["ab@h.example:1", "cd@[::1]:2"]"#));
         assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
+        assert!(off.contains("visitors = []"));
+        s.visitors = vec![crate::settings::Route::Tor, crate::settings::Route::Nym];
+        assert!(node_config(&s, 1).contains("visitors = [\"tor\",\"nym\"]"));
         s.helping = true;
         assert!(node_config(&s, 1).contains("max_inbound = 32"));
         let six = std::net::UdpSocket::bind("[::]:0").is_ok();

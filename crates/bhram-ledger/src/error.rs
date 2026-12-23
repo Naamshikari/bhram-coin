@@ -24,6 +24,8 @@ pub enum Error {
     BlockFull(&'static str),
     /// A module refused.
     Module(String),
+    /// A proof that is false in every state, not only in this one.
+    Proof(String),
     /// The same, counted in time.
     NotYetTime {
         at_ms: u64,
@@ -84,7 +86,7 @@ impl fmt::Display for Error {
             Error::UnknownNote(_) => f.write_str("a note does not exist or was already spent"),
             Error::NotOwner => f.write_str("the owner did not sign"),
             Error::Unbalanced => f.write_str("the money in does not equal the money out"),
-            Error::Expired => f.write_str("too late: the last allowed block has passed"),
+            Error::Expired => f.write_str("too late: the time to take it has passed"),
             Error::Spend(e) => write!(f, "{e}"),
             Error::UnknownValidator => f.write_str("unknown validator"),
             Error::UnknownRecord => f.write_str("no such stake or release"),
@@ -92,7 +94,7 @@ impl fmt::Display for Error {
             Error::KeyInUse => f.write_str("a validator already used this key"),
             Error::TooSmall => f.write_str("below the minimum amount"),
             Error::BlockFull(w) => write!(f, "this block has no room for more {w}"),
-            Error::Module(w) => f.write_str(w),
+            Error::Module(w) | Error::Proof(w) => f.write_str(w),
             Error::TooMany(w) => write!(f, "too many {w}"),
             Error::NotYetTime { at_ms } => write!(f, "locked until {at_ms} ms after 1970"),
             Error::NotYet { epoch } => write!(f, "locked until epoch {epoch}"),

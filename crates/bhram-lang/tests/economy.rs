@@ -401,23 +401,16 @@ fn an_old_or_jumping_price_is_refused() {
 
 // ---- dormant safe: holds money; state asked, sum, target, ready ----
 
-#[test]
-fn money_leaves_a_safe_only_after_a_day_or_to_recovery() {
-    waits_a_day("safe", 3, vec![key(1), key(2), key(3), amt(500)], [1, 2]);
-}
-/// The same without a guard: there the recovery key itself may fetch.
-#[test]
-fn savings_leave_only_after_a_day_or_to_recovery() {
-    waits_a_day("savings", 1, vec![key(1), key(3), amt(500)], [1, 3]);
-}
 /// Owner's key 1, guard's 2, recovery 3, thief's address 4. Anybody
 /// presses any button, with any key, at any time.
-fn waits_a_day(name: &str, starts: u8, terms: Vec<Value>, rescuers: [u8; 2]) {
+#[test]
+fn money_leaves_a_safe_only_after_a_day_or_to_recovery() {
     let (mut paid, mut rescued) = (0, 0);
     for seed in 0..rounds(300) {
         let mut r = Rng(seed ^ 0x5AFE);
-        let mut w = World::new(name, &[(1, 0, 1_000), (3, 0, 0), (4, 0, 1_000)]);
-        w.go("create", 1, &[starts], terms.clone()).unwrap();
+        let mut w = World::new("safe", &[(1, 0, 1_000), (3, 0, 0), (4, 0, 1_000)]);
+        w.go("create", 1, &[3], vec![key(1), key(2), key(3), amt(500)])
+            .unwrap();
         // The open request, kept here and not read from the contract.
         let mut asked: Option<(u64, u8, u64)> = None;
         for _ in 0..40 {
@@ -458,7 +451,7 @@ fn waits_a_day(name: &str, starts: u8, terms: Vec<Value>, rescuers: [u8; 2]) {
                 }
                 10 => assert!(w.last.is_empty()),
                 _ => {
-                    assert!(rescuers.contains(&by));
+                    assert!(by == 1 || by == 2);
                     assert_eq!((w.last[0].to, w.last[0].amount), (who(3), before));
                     rescued += 1;
                     break;
@@ -481,6 +474,331 @@ fn cancelling_cannot_be_repeated() {
     w.go("rescue", 2, &[], vec![]).unwrap();
     assert!(w.inst.is_none());
     assert_eq!(w.has(3, 0), 500);
+}
+
+// ---- savings: every order of moves, in steps of half a day ----
+
+/// Owner's key 1, recovery key 3, a thief's address 4, a new one 5.
+const OWNER: u8 = 1;
+const COLD: u8 = 3;
+const THIEF: u8 = 4;
+const NEW: u8 = 5;
+const STEP: u64 = 12 * HOUR;
+const QUIET: u8 = 0;
+const ASKED: u8 = 1;
+const FETCHED: u8 = 2;
+const AGREED: u8 = 3;
+const DISPUTE: u8 = 4;
+
+type Move = (&'static str, Vec<u8>, Vec<Value>);
+/// The contract as it is, without the clock's absolute time.
+struct Vault(World);
+type Place = Option<(Vec<Value>, u64)>;
+impl Vault {
+    fn new() -> Self {
+        let mut w = World::new("savings", &[(OWNER, 0, 500)]);
+        w.go("create", OWNER, &[], vec![key(OWNER), key(COLD), amt(500)])
+            .unwrap();
+        Self(w)
+    }
+    fn place(&self) -> Place {
+        let i = self.0.inst.as_ref()?;
+        let mut s = i.state.clone();
+        let Value::Time(ready) = s[3] else { panic!() };
+        s[3] = Value::Time(ready.saturating_sub(self.0.now));
+        Some((s, i.holds[0]))
+    }
+    fn stage(&self) -> u8 {
+        match self.0.inst.as_ref().unwrap().state[0] {
+            Value::Enum(n) => n,
+            _ => panic!(),
+        }
+    }
+    fn set(&mut self, p: &(Vec<Value>, u64)) {
+        let i = self.0.inst.get_or_insert_with(|| Instance {
+            terms: vec![key(OWNER), key(COLD)],
+            state: vec![],
+            holds: vec![0],
+        });
+        i.state = p.0.clone();
+        let Value::Time(left) = i.state[3] else {
+            panic!()
+        };
+        i.state[3] = Value::Time(left + self.0.now);
+        i.holds = vec![p.1];
+    }
+    /// Who was paid how much, or nothing if it is refused.
+    fn play(&mut self, m: &Move) -> Option<Vec<(u8, u64)>> {
+        self.0.money = BTreeMap::from([((m.1[0], 0), 100)]);
+        self.0.go(m.0, m.1[0], &m.1[1..], m.2.clone()).ok()?;
+        Some(self.0.last.iter().map(|p| (p.to[0], p.amount)).collect())
+    }
+}
+/// Everything somebody with these keys can press.
+fn moves(keys: &[u8], holds: u64) -> Vec<Move> {
+    let mut all: Vec<Move> = vec![];
+    let mut signers: Vec<Vec<u8>> = vec![vec![THIEF]];
+    signers.extend(keys.iter().map(|k| vec![*k]));
+    if keys.len() == 2 {
+        signers.push(keys.to_vec());
+    }
+    for by in signers {
+        for a in ["take_request_back", "refuse", "fetch", "refuse_fetch"] {
+            all.push((a, by.clone(), vec![]));
+        }
+        for a in ["finish", "finish_all", "rescue"] {
+            all.push((a, by.clone(), vec![]));
+        }
+        for to in [COLD, THIEF, NEW] {
+            all.push(("agree", by.clone(), vec![key(to)]));
+            for n in [200, holds] {
+                all.push(("ask", by.clone(), vec![amt(n), key(to)]));
+            }
+        }
+        if holds <= 500 {
+            all.push(("deposit", by, vec![amt(100)]));
+        }
+    }
+    all
+}
+
+/// Everybody presses everything in every order. What leaves is what was
+/// asked for, by those who may, after their wait; written down here and
+/// not read from the contract. And from every such place the recovery key
+/// alone gets the money out in 31 days if nobody says no.
+#[test]
+fn savings_leave_only_as_promised_in_every_order_of_moves() {
+    #[derive(Clone, PartialEq)]
+    struct Asked {
+        stage: u8,
+        to: u8,
+        n: u64,
+        left: u64,
+    }
+    let mut v = Vault::new();
+    let first = v.place().unwrap();
+    let nothing = |stage| Asked {
+        stage,
+        to: 0,
+        n: 0,
+        left: 0,
+    };
+    let mut seen = vec![(first, nothing(QUIET))];
+    let (mut at, mut paid) = (0, [0; 3]);
+    while at < seen.len() {
+        let (p, asked) = seen[at].clone();
+        at += 1;
+        let mut next = vec![];
+        // Half a day passes.
+        v.set(&p);
+        v.0.now += STEP;
+        let left = asked.left.saturating_sub(1);
+        next.push((
+            v.place().unwrap(),
+            Asked {
+                left,
+                ..asked.clone()
+            },
+        ));
+        for m in moves(&[OWNER, COLD], p.1) {
+            v.set(&p);
+            let Some(got) = v.play(&m) else { continue };
+            let by = |k| m.1.contains(&k);
+            let held = v.0.inst.as_ref().map_or(0, |i| i.holds[0]);
+            // Nothing is paid out of an empty vault.
+            let all = |to: u8| if p.1 > 0 { vec![(to, p.1)] } else { vec![] };
+            let to = |i: usize| match &m.2[i] {
+                Value::Key(k) => k[0],
+                _ => panic!(),
+            };
+            let now = match m.0 {
+                "deposit" => {
+                    assert!(asked.stage <= ASKED && held == p.1 + 100);
+                    asked.clone()
+                }
+                "ask" => {
+                    assert!(by(OWNER) && asked.stage == QUIET);
+                    let Value::Amount(n) = m.2[0] else { panic!() };
+                    Asked {
+                        stage: ASKED,
+                        to: to(1),
+                        n,
+                        left: 2,
+                    }
+                }
+                "take_request_back" => {
+                    assert!(by(OWNER) && asked.stage == ASKED);
+                    nothing(QUIET)
+                }
+                "refuse" => {
+                    assert!(by(COLD) && asked.stage == ASKED);
+                    nothing(DISPUTE)
+                }
+                "refuse_fetch" => {
+                    assert!(by(OWNER) && asked.stage == FETCHED);
+                    nothing(DISPUTE)
+                }
+                "fetch" => {
+                    assert!(by(COLD) && [QUIET, DISPUTE].contains(&asked.stage));
+                    let left = if asked.stage == QUIET { 14 } else { 60 };
+                    Asked {
+                        stage: FETCHED,
+                        to: COLD,
+                        n: 0,
+                        left,
+                    }
+                }
+                "agree" => {
+                    assert!(by(COLD) && by(OWNER));
+                    Asked {
+                        stage: AGREED,
+                        to: to(0),
+                        n: 0,
+                        left: 2,
+                    }
+                }
+                "finish" => {
+                    assert!(asked.stage == ASKED && asked.left == 0);
+                    assert_eq!(got, [(asked.to, asked.n)]);
+                    assert_eq!(held, p.1 - asked.n);
+                    paid[0] += 1;
+                    nothing(QUIET)
+                }
+                "finish_all" => {
+                    assert!([FETCHED, AGREED].contains(&asked.stage) && asked.left == 0);
+                    assert_eq!(got, all(asked.to));
+                    paid[1] += 1;
+                    nothing(QUIET)
+                }
+                _ => {
+                    assert!(by(OWNER));
+                    assert_eq!(got, all(COLD));
+                    paid[2] += 1;
+                    nothing(QUIET)
+                }
+            };
+            assert!(m.0.starts_with("finish") || m.0 == "rescue" || got.is_empty());
+            if let Some(p) = v.place() {
+                assert_eq!(v.stage(), now.stage);
+                next.push((p, now));
+            }
+        }
+        for n in next {
+            if !seen.contains(&n) {
+                seen.push(n);
+            }
+        }
+    }
+    println!("{} places, {paid:?} payments", seen.len());
+    assert!(seen.len() > 300 && paid.iter().all(|n| *n > 5));
+
+    // The owner's key is lost, whatever happened before.
+    for (p, asked) in &seen {
+        v.set(p);
+        let mut left = 62 + 2;
+        while v.0.inst.is_some() {
+            let press = match v.stage() {
+                QUIET | DISPUTE => "fetch",
+                ASKED => "refuse",
+                _ => "finish_all",
+            };
+            if v.play(&(press, vec![COLD], vec![])).is_none() {
+                left -= 1;
+                v.0.now += STEP;
+                assert!(left > 0, "stuck");
+            }
+        }
+        let to = if asked.stage == AGREED {
+            asked.to
+        } else {
+            COLD
+        };
+        let got: Vec<_> = v.0.last.iter().map(|x| (x.to[0], x.amount)).collect();
+        assert!(got == [(to, p.1)] || p.1 == 0 && got.is_empty());
+    }
+}
+
+/// One key is stolen. The thief does anything, in any order; the honest
+/// one looks at least every `gap` steps and then does what the app says.
+/// Every way it can go is walked. Returns who was paid.
+fn one_key_stolen(stolen: u8, gap: u64, answer: impl Fn(u8) -> Option<Move>) -> Vec<(u8, u64)> {
+    let mut v = Vault::new();
+    let mut seen = vec![(v.place().unwrap(), 0)];
+    let (mut at, mut paid) = (0, vec![]);
+    while at < seen.len() {
+        let (p, since) = seen[at].clone();
+        at += 1;
+        let mut tries: Vec<(Move, u64)> = moves(&[stolen], p.1)
+            .into_iter()
+            .map(|m| (m, since))
+            .collect();
+        let mut next = vec![];
+        v.set(&p);
+        match answer(v.stage()) {
+            Some(m) => tries.push((m, 0)),
+            None => next.push((p.clone(), 0)),
+        }
+        for (m, since) in tries {
+            v.set(&p);
+            let Some(got) = v.play(&m) else {
+                assert!(m.1 == [stolen] || m.1 == [THIEF], "{m:?} was refused");
+                continue;
+            };
+            paid.extend(got);
+            next.extend(v.place().map(|p| (p, since)));
+        }
+        if since < gap {
+            v.set(&p);
+            v.0.now += STEP;
+            next.push((v.place().unwrap(), since + 1));
+        }
+        for n in next {
+            if !seen.contains(&n) {
+                seen.push(n);
+            }
+        }
+    }
+    println!("{} places", seen.len());
+    paid.sort_unstable();
+    paid.dedup();
+    paid
+}
+#[test]
+fn one_stolen_key_never_gets_the_savings_if_someone_looks() {
+    let to = |paid: &[(u8, u64)]| {
+        let mut who: Vec<u8> = paid.iter().map(|p| p.0).collect();
+        who.dedup();
+        who
+    };
+    let press = |a: &'static str, by: u8| Some((a, vec![by], vec![]));
+    // Owner key stolen, both keys at hand, a look every half day.
+    let paid = one_key_stolen(OWNER, 1, |s| match s {
+        ASKED => press("rescue", OWNER),
+        _ => None,
+    });
+    assert_eq!(to(&paid), [COLD]);
+    // The same with only the recovery key left. The thief can still press
+    // `rescue`, which pays the right one.
+    let no = |s| match s {
+        ASKED => press("refuse", COLD),
+        _ => None,
+    };
+    assert_eq!(to(&one_key_stolen(OWNER, 1, no)), [COLD]);
+    // Whoever looks too late does lose: the test can see a theft.
+    assert!(to(&one_key_stolen(OWNER, 2, no)).contains(&THIEF));
+    // Recovery key stolen, both keys at hand, a look every six days.
+    let paid = one_key_stolen(COLD, 12, |s| match s {
+        FETCHED | DISPUTE => Some(("agree", vec![OWNER, COLD], vec![key(NEW)])),
+        _ => None,
+    });
+    assert_eq!(to(&paid), [NEW]);
+    // The same with only the owner's key left: nobody gets anything.
+    let no = |s| match s {
+        FETCHED => press("refuse_fetch", OWNER),
+        _ => None,
+    };
+    assert_eq!(one_key_stolen(COLD, 12, no), []);
+    assert!(to(&one_key_stolen(COLD, 14, no)).contains(&COLD));
 }
 
 // ---- cycle clearing ----

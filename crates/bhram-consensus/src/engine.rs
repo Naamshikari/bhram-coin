@@ -217,6 +217,8 @@ pub struct Engine<A, S, W> {
     steps: (u64, u32),
     served: BTreeMap<PeerId, (u64, u64)>,
     status_at: u64,
+    /// Random, new at every start; never sent.
+    secret: [u8; 32],
     out: Vec<Output>,
 }
 
@@ -263,6 +265,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             signed: BTreeMap::new(),
             early: Vec::new(),
             later: BTreeMap::new(),
+            secret: bhram_core::hash::tagged_hash("probe-secret", &[&entropy]),
             proposals_seen: BTreeSet::new(),
             last_votes: BTreeMap::new(),
             traces: BTreeMap::new(),
@@ -425,10 +428,12 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             if self.core.is_none() {
                 if self.active() && !self.probed {
                     // Joined the set while running: same questions as
-                    // after a start. The nonce only has to be new.
+                    // after a start. Nobody may know the nonce before: an
+                    // answer collected earlier would pass for a new one.
                     let nonce = bhram_core::hash::tagged_hash(
                         "probe-nonce",
                         &[
+                            &self.secret,
                             &self.me.0,
                             &self.now.mono_ms.to_le_bytes(),
                             &self.now.wall_ms.to_le_bytes(),

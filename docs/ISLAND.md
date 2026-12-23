@@ -30,7 +30,7 @@ Parts are separate so that one can change without the other: `keeper` and `Certi
 5. Two votes of one keeper for different `c`: bond gone, seat empty. Half is lost, half waits for people his signature harmed. Evidence counts for 17 days after a keeper leaves (longest note life 10 + 7 days), in time, not epochs.
 6. A certificate is checked against the roster in the lock, never today's.
 7. The deadline clock stands still when the chain does (a gap over 10 minutes between blocks does not count).
-8. A new keeper for an empty seat needs five approvals from the last full roster. While a seat is empty no new note can be locked; old notes keep their seven.
+8. A new keeper for an empty seat needs five approvals from the last full roster. Each counts for at most seven days (`APPROVAL_MS`). While a seat is empty no new note can be locked; old notes keep their seven.
 
 **Lost or restored devices never sign twice.** A keeper's key is random, lives only inside its journal and is never backed up: no journal, no key. An older copy of the journal is refused because the number of records is also kept where backups do not reach: on computers in the memory of the security chip (TPM 2.0, `crates/bhram-counter`), on phones in the secure element. A computer without such a chip, a Mac and a virtual machine cannot be keepers: their key stores are files that a backup brings back. The same holds for the payer's journal. Rolling back both together (snapshot of a whole virtual machine) is not detected: such machines must not be keepers.
 

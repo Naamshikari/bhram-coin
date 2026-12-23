@@ -110,10 +110,10 @@ impl Node {
         let log = std::fs::OpenOptions::new().create(true).append(true)
             .open(self.dir.join("node.log")).unwrap();
         self.child = Some(
-            Command::new(BIN).arg("run").arg("--dir").arg(&self.dir)
+            Command::new(BIN).args(["run", "--stop-with-stdin", "--dir"]).arg(&self.dir)
                 .arg("--passphrase-file").arg(self.dir.join("passphrase"))
                 .envs(self.env.iter().cloned())
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(log)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log)
                 .spawn().unwrap(),
         );
     }
@@ -127,11 +127,24 @@ impl Node {
             c.wait().unwrap();
         }
     }
-    /// Asked to stop. Returns whether it ended by itself, cleanly.
-    #[cfg(unix)]
+    /// Asked to stop, as the desktop app asks it on every system: its input
+    /// closes. Returns whether it ended by itself, cleanly.
     pub fn stop(&mut self) -> bool {
+        if let Some(c) = &mut self.child {
+            drop(c.stdin.take());
+        }
+        self.ended()
+    }
+    /// Asked by the signal a service manager on Unix sends.
+    #[cfg(unix)]
+    pub fn terminate(&mut self) -> bool {
+        if let Some(c) = &self.child {
+            Command::new("kill").args(["-TERM", &c.id().to_string()]).status().unwrap();
+        }
+        self.ended()
+    }
+    fn ended(&mut self) -> bool {
         let Some(mut c) = self.child.take() else { return false };
-        Command::new("kill").args(["-TERM", &c.id().to_string()]).status().unwrap();
         let end = Instant::now() + Duration::from_secs(40);
         while Instant::now() < end {
             if let Some(s) = c.try_wait().unwrap() {
@@ -215,6 +228,13 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// An hour from now. In steps of an hour, so that the same payment made
+/// again is the same transaction.
+fn end() -> u64 {
+    const HOUR: u64 = 3_600_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    (now / HOUR + 2) * HOUR
+}
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {
@@ -227,7 +247,7 @@ impl Person {
     pub fn faucet(&self, net: &GenesisHash, nonce: u64) -> Tx {
         let amount = Amount::from_micro(100_000_000).unwrap();
         let p = Payload::Faucet { to: self.0.commit(), amount, nonce };
-        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, 0);
+        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, end());
         tx.sign(&self.0).unwrap();
         tx
     }
@@ -237,7 +257,7 @@ impl Person {
         let out = |value, owner: &Person| TxOut { value: a(value), owner: owner.0.commit(), lock: None };
         let input = TxIn { note: NoteId::from_str(&from.id).unwrap(), unlock: Unlock::Key };
         let mut tx = Tx::new(*net, Payload::Transfer, vec![input],
-            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), 0);
+            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), end());
         tx.sign(&self.0).unwrap();
         tx
     }

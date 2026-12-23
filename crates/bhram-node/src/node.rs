@@ -3,9 +3,10 @@ use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
 use crate::core::Core;
 use crate::keys::Secrets;
+use crate::route::{self, Out};
 use crate::shared::{Shared, Taken};
 use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
-use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
+use bhram_core::{Decode, Encode, KeyPair};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
 use bhram_net::{Handler, Message, Network, Offence, PeerId};
@@ -60,6 +61,7 @@ pub struct Running {
     pub shared: Arc<Shared>,
     stop: watch::Sender<bool>,
     voting: Option<std::thread::JoinHandle<()>>,
+    route: Option<route::Route>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -97,6 +99,16 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .await
         .map_err(|e| format!("cannot use {} for the API: {e}", s.config.api.listen))?;
     let api = listener.local_addr().map_err(|e| e.to_string())?;
+    // Before anything can leave: how it may.
+    let visitors = if s.config.route.visitors.is_empty() {
+        None
+    } else {
+        let l = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+        let at = l.local_addr().map_err(|e| e.to_string())?;
+        Some((l, at))
+    };
+    let (out, route) = route::start(&s.dir, &s.config, visitors.as_ref().map(|v| v.1))?;
+    let out = Arc::new(out);
     let net_cfg = s.config.net(id.0, *s.secrets.node, s.dir.join(PEERS))?;
     let (net, rx) = Network::start(net_cfg, Arc::new(NoQuestions))
         .await
@@ -147,6 +159,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         shared.clone(),
         net.clone(),
         s.config.storage.keep_blocks,
+        out.clone(),
         stopped.clone(),
     ));
     let opts = ApiOptions {
@@ -158,7 +171,18 @@ pub async fn start(s: Start) -> Result<Running, String> {
         origins: s.config.api.origins.clone(),
         ..ApiOptions::default()
     };
-    let backend = Arc::new(NodeApi(shared.clone()));
+    if let Some((l, _)) = visitors {
+        let (api, mut until) = (Arc::new(NodeApi(shared.clone(), None)), stopped.clone());
+        tokio::spawn(async move {
+            let end = async move {
+                let _ = until.wait_for(|s| *s).await;
+            };
+            if let Err(e) = bhram_rpc::serve_visitors(l, api, end).await {
+                tracing::error!(error = %e, "the API for visitors stopped");
+            }
+        });
+    }
+    let backend = Arc::new(NodeApi(shared.clone(), Some(out)));
     let mut until = stopped;
     let serving = tokio::spawn(async move {
         let end = async move {
@@ -174,6 +198,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         shared,
         stop,
         voting: Some(voting),
+        route,
         serving,
     })
 }
@@ -184,6 +209,9 @@ impl Running {
         tracing::info!("stopping");
         self.stop.send_replace(true);
         self.shared.feed.close();
+        if let Some(r) = self.route.take() {
+            let _ = tokio::task::spawn_blocking(move || drop(r)).await;
+        }
         if let Some(t) = self.voting.take() {
             let _ = tokio::task::spawn_blocking(move || t.join()).await;
         }
@@ -224,10 +252,6 @@ async fn watch_peers(shared: Arc<Shared>, net: Network, mut stop: watch::Receive
     }
 }
 
-fn carries_proof(raw: &[u8]) -> bool {
-    Tx::from_bytes(raw).is_ok_and(|t| matches!(t.kind(), TxKind::Module(_)))
-}
-
 /// Check payments from peers, two at a time, and pass good ones on.
 async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Message>) {
     let slots = Arc::new(Semaphore::new(2));
@@ -251,9 +275,11 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                 Taken::Pending { new: true } if !ours => net.relay_tx(&m),
                 // Went round in a circle: the network layer decides.
                 Taken::Pending { new: false } if m.quiet && !ours => net.relay_tx(&m),
-                // Only for what no honest node would pass on. Two nodes
-                // may well disagree about which of two payments that
-                // spend the same coins came first.
+                // Only for what no honest node would pass on, a false proof
+                // included. What depends on the state costs nothing: a node
+                // that is behind refuses much that is good, and two nodes
+                // may well disagree about which of two payments that spend
+                // the same coins came first.
                 Taken::Broken(why) if !ours => {
                     tracing::debug!(%why, "bad payment from a peer");
                     let bad = if hash.is_none() {
@@ -262,12 +288,6 @@ async fn payments(shared: Arc<Shared>, net: Network, mut rx: mpsc::Receiver<Mess
                         Offence::Invalid
                     };
                     net.report(m.from, bad);
-                }
-                // An honest node passes on only what it checked itself,
-                // so this is a race, and rare. A proof costs far more to
-                // check than to invent: who sends many is dropped.
-                Taken::Refused(_) if !ours && carries_proof(&m.bytes) => {
-                    net.report(m.from, Offence::Unhelpful);
                 }
                 _ => {}
             }
@@ -325,6 +345,7 @@ async fn housekeeping(
     shared: Arc<Shared>,
     net: Network,
     keep: u64,
+    out: Arc<Out>,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut tick = 0u64;
@@ -339,6 +360,10 @@ async fn housekeeping(
             if let Ok(n) = net.repeat_tx(&e.raw) {
                 shared.feed.handed_again(e.hash, n);
             }
+        }
+        if let Out::Private(p) = &*out {
+            let (p, shared) = (p.clone(), shared.clone());
+            let _ = tokio::task::spawn_blocking(move || p.go_on(&shared)).await;
         }
         // Every minute brings a block, payments or not. If none comes,
         // the peers we have may be hiding it.
