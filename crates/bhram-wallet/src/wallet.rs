@@ -78,6 +78,7 @@ pub struct Wallet<S, C, P: Protocol, K> {
     /// The same for island payments and this device's island keeper.
     desk: Option<Desk>,
     seat: Option<Seat>,
+    zone_drafts: BTreeMap<String, zone_side::ZoneDraft>,
 }
 
 #[path = "wallet_offline.rs"]
@@ -93,6 +94,9 @@ mod joint_side;
 pub use joint_side::{JointSigner, JointView};
 #[path = "wallet_vaults.rs"]
 mod vault_side;
+#[path = "wallet_zones.rs"]
+mod zone_side;
+pub use zone_side::{zone_name, ZoneHeld, ZoneOpening, ZoneRow};
 #[path = "wallet_recovery.rs"]
 mod recovery_side;
 pub use recovery_side::{RecoveryState, RecoveryView};
@@ -174,6 +178,8 @@ pub struct SyncReport { pub height: u64, pub new_transactions: usize, pub finish
     pub offline_error: Option<String>,
     /// The same for island notes.
     pub island_error: Option<String>,
+    /// Why the coins in zones could not be read, if so.
+    pub zone_error: Option<String>,
     /// Why the assets of contracts could not be refreshed.
     pub program_error: Option<String>,
     /// The same warning as in `Info`.
@@ -220,7 +226,7 @@ impl<Keys> Session<Keys> {
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
-        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None }
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None, zone_drafts: BTreeMap::new() }
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn storage(&self) -> &S { &self.storage }
@@ -311,7 +317,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Forget the key, the words and all previews.
-    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.drafts.clear(); }
+    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.drafts.clear(); self.zone_drafts.clear(); }
 
     pub fn info(&self) -> Result<Info> {
         let s = self.open_session()?;
@@ -450,7 +456,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         for n in self.open_session()?.pool.iter().flat_map(Pool::notes) {
             if !reserved.contains(&n.id) { add(&mut b.private, n.value); }
         }
-        for p in st.payments.iter().filter(|p| p.status == Status::Pending) {
+        for p in st.payments.iter().filter(|p| p.status == Status::Pending && p.action.inside_zone().is_none()) {
             // Two payments can share notes (a payment and its cancellation).
             if !st.payments.iter().take_while(|q| q.id != p.id)
                 .any(|q| q.status == Status::Pending && q.inputs.iter().any(|i| p.inputs.contains(i))) {
@@ -553,7 +559,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // proof. Read those blocks.
         let mut over = Vec::new();
         for p in &s.state.payments {
-            if p.private || p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
+            if p.private || p.action.inside_zone().is_some() || p.status != Status::Pending || p.valid_until == 0 || p.valid_until >= height
                 || s.state.history.iter().any(|t| t.id == p.id) { continue; }
             match self.chain.absent(&mut trust, p.id, p.base_height, p.valid_until).await {
                 Ok(true) => over.push(p.id),
@@ -641,6 +647,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             if self.session.is_none() { return Err(e); }
             r.island_error = Some(e.to_string());
         }
+        if let Err(e) = self.sync_zones().await {
+            if self.session.is_none() { return Err(e); }
+            r.zone_error = Some(e.to_string());
+        }
         r.resent = self.resend(false).await?;
         Ok(r)
     }
@@ -704,7 +714,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     async fn send(&mut self, id: Id) -> Result<()> {
         let raw = hex::decode(self.payment(id)?.raw).map_err(|_| WalletError::Internal("stored bytes"))?;
-        let said = self.chain.submit(&raw).await;
+        let said = match self.payment(id)?.action.inside_zone() {
+            Some(zone) => self.chain.zone_pay(zone, &raw).await,
+            None => self.chain.submit(&raw).await,
+        };
         let now = self.clock.now_ms();
         let s = self.session_mut()?;
         if let Some(p) = s.state.payments.iter_mut().find(|p| p.id == id) {
@@ -752,6 +765,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
 
     /// Work out exactly what an action costs. Nothing is signed or saved.
     pub async fn prepare(&mut self, action: Action) -> Result<Preview> {
+        if action.inside_zone().is_some() { return self.zone_prepare(action).await; }
         let now = self.clock.now_ms();
         let base = self.current_height().await?;
         let me = self.info()?.address;
@@ -761,7 +775,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             self.chain.positions(&me).await?.into_iter().find(|p| p.kind == PositionKind::Bond).and_then(|p| p.leads)
         } else { None };
         self.offline_allowed(&action).await?;
-        let terms = self.island_terms(&action).await?;
+        let mut terms = self.island_terms(&action).await?;
+        if let Some(d) = self.zone_terms(&action).await? { terms.deposit = Some(d); }
         let mut order = self.order(&action, now).await?;
         let st = &self.open_session()?.state;
         let holders = st.signs_for(&me);
@@ -985,6 +1000,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if let Some(p) = self.open_session()?.state.payments.iter().find(|p| p.draft == draft) {
             return Ok(p.clone());
         }
+        if let Some(d) = self.zone_drafts.remove(draft) { return self.zone_confirm(draft, d).await; }
         let d = self.drafts.remove(draft).ok_or(WalletError::StaleDraft("make a new one"))?;
         if now.saturating_sub(d.at) >= DRAFT_LIFE_MS { return Err(WalletError::StaleDraft("it is too old; make a new one")); }
         let s = self.open_session()?;
@@ -1004,11 +1020,13 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
             .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
         let valid_until = if joint.is_some() { 0 } else { d.base.saturating_add(LIFE_BLOCKS) };
+        let (joint, valid_until) = match self.open_joint(&d.action, d.base)? { Some((j, until)) => (Some(j), until), None => (joint, valid_until) };
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
             some => some,
         };
+        let call = match call { None => self.zone_call(&d.action)?, some => some };
         let s = self.open_session()?;
         let heir_of: Vec<String> = s.state.signs_for(s.vault.address()).into_iter().skip(1).collect();
         let signed = if let Some(lost) = &d.lost {

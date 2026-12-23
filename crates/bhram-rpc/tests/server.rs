@@ -18,11 +18,11 @@ impl Api for Fake {
     fn zone_keep(&self, _: [u8; 32]) -> ApiResult<Zone> {
         Err(ApiError::NotFound("zone"))
     }
-    fn zone_notes(&self, _: [u8; 32], _: &str) -> ApiResult<ZoneNotes> {
+    fn zone_open(&self, _: [u8; 32], _: &str, _: &[[u8; 32]]) -> ApiResult<ZoneNotes> {
         Err(ApiError::NotFound("zone"))
     }
     fn zone_tx(&self, _: [u8; 32]) -> ApiResult<ZoneTx> {
-        Ok(ZoneTx { state: "unknown".into(), height: None })
+        Ok(ZoneTx { state: "unknown".into(), height: None, time_ms: 0 })
     }
     fn zone_pay(&self, _: [u8; 32], _: Vec<u8>) -> ApiResult<ZoneTx> {
         Err(ApiError::NotFound("zone"))

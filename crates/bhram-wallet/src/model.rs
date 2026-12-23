@@ -122,6 +122,20 @@ pub enum Action {
     ProgramUpgrade { contract: Id, change: CodeChange },
     /// Pay an asset that a contract created. `units`: its smallest units.
     AssetSend { asset: Id, #[serde(with = "crate::amount::micro")] units: u64, to: String },
+    /// Lock coins for a zone, for this wallet or straight for `to` there.
+    ZoneIn { zone: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String> },
+    /// Pay inside a zone with coins that are there.
+    ZonePay { zone: Id, to: String, #[serde(with = "crate::amount::micro")] amount: u64 },
+    /// Out of a zone: to the main network or `into` another zone, for this
+    /// wallet or straight for `to`.
+    ZoneOut { zone: Id, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] into: Option<Id> },
+    /// Bring an unfinished payment of a zone to its door on the main
+    /// network, past the witnesses.
+    ZoneAsk { payment: Id },
+    /// Open a zone. `witnesses`: 7 to 15 validators; each has to sign, see
+    /// `zone_open_sign`.
+    ZoneOpen { witnesses: Vec<String>, #[serde(with = "crate::amount::micro")] amount: u64 },
     /// Give up on an unfinished payment by spending the same money back to
     /// yourself. Only one of the two can ever become final.
     Cancel { payment: Id },
@@ -163,7 +177,8 @@ impl Action {
             Self::Send { amount, .. } | Self::Stake { amount } | Self::Bond { amount }
             | Self::LockUp { amount, .. } | Self::PrivateIn { amount } | Self::PrivateSend { amount, .. }
             | Self::PrivateOut { amount, .. } | Self::OfflineDeposit { amount } | Self::OfflineMake { amount }
-            | Self::IslandLock { amount, .. } => *amount,
+            | Self::IslandLock { amount, .. } | Self::ZoneIn { amount, .. } | Self::ZonePay { amount, .. }
+            | Self::ZoneOut { amount, .. } | Self::ZoneOpen { amount, .. } => *amount,
             _ => 0,
         }
     }
@@ -283,6 +298,11 @@ pub trait Protocol {
     }
     /// Start handing over the wallet of `lost` to this one. `note`: a plain
     /// note of that wallet; it pays the fee, the rest goes back to it.
+    fn main_network(&self) -> bhram_core::GenesisHash { bhram_core::GenesisHash::ZERO }
+    /// Sign a payment inside a zone; it is made out to the zone's network.
+    fn sign_inside(&self, _keys: &Self::Keys, _tx: &mut bhram_core::Tx) -> Result<()> { Err(WalletError::Internal("no zones")) }
+    /// Sign a zone's step. The caller has checked what it is.
+    fn sign_step(&self, _keys: &Self::Keys, _tx: &mut bhram_core::Tx) -> Result<()> { Err(WalletError::Internal("no zones")) }
     fn recover(&self, _keys: &Self::Keys, _lost: &Secret, _note: &NoteFact, _fee: u64, _valid_until: u64) -> Result<Signed> {
         Err(WalletError::NotAllowed("this network has no recovery".into()))
     }
@@ -393,6 +413,17 @@ pub trait Chain {
         Err(WalletError::NotAllowed("this node cannot try out contracts".into()))
     }
     /// The validators of the newest certified block.
+    async fn zones(&self) -> Result<Vec<crate::wallet::ZoneRow>> { Ok(Vec::new()) }
+    /// Ask the node to keep a zone's coins from now on.
+    async fn zone_keep(&self, _zone: Id) -> Result<()> { Err(WalletError::NotAllowed("this network has no zones".into())) }
+    /// The zone's tree opened at the coins of `address` and at `ids`, proven
+    /// against the zone's record. None: there is no such zone any more.
+    async fn zone_tree(&self, _trust: &mut String, _zone: Id, _address: &str, _ids: &[Id]) -> Result<Option<(u64, bhram_zones::Tree)>> { Ok(None) }
+    /// Height and time of the block that carried a zone's payment out.
+    async fn zone_paid(&self, _id: Id) -> Result<Option<(u64, u64)>> { Ok(None) }
+    async fn zone_pay(&self, _zone: Id, _raw: &[u8]) -> Submitted { Submitted::NoAnswer }
+    /// The unsigned step a zone needs now.
+    async fn zone_step(&self, _zone: Id, _author: &str) -> Result<Vec<u8>> { Err(WalletError::NotAllowed("this network has no zones".into())) }
     async fn validators_now(&self, _trust: &mut String) -> Result<Option<bhram_ledger::ValidatorSet>> { Ok(None) }
 }
 
@@ -507,6 +538,8 @@ pub struct State {
     /// Vaults as last proven, and contracts known to be none.
     #[serde(default)] pub vaults: BTreeMap<Id, crate::savings::Record>,
     #[serde(default)] pub no_vaults: BTreeSet<Id>,
+    /// Zones this wallet uses, and its coins there.
+    #[serde(default)] pub zones: BTreeMap<Id, crate::wallet::ZoneHeld>,
 }
 
 impl State {
@@ -554,6 +587,7 @@ impl State {
             self.vaults = other.vaults;
             self.no_vaults = other.no_vaults;
         }
+        self.merge_zones(other.zones);
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();
     }

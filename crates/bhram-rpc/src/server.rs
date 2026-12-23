@@ -300,9 +300,14 @@ async fn zone_keep(State(c): Shared, Path(id): Path<String>) -> Reply<Zone> {
     let id = hash(&id, "zone")?;
     call(&c, move |a| a.zone_keep(id)).await.map(Json)
 }
-async fn zone_notes(State(c): Shared, Path((id, addr)): Path<(String, String)>) -> Reply<ZoneNotes> {
+async fn zone_open(State(c): Shared, Path(id): Path<String>, b: Result<Json<ZoneAskTree>, JsonRejection>) -> Reply<ZoneNotes> {
     let id = hash(&id, "zone")?;
-    call(&c, move |a| a.zone_notes(id, &addr)).await.map(Json)
+    let ask = body(b)?;
+    if ask.ids.len() > MAX_ZONE_IDS {
+        return Err(bad("too many note ids"));
+    }
+    let ids = ask.ids.iter().map(|i| hash(i, "note id")).collect::<Result<Vec<_>, _>>()?;
+    call(&c, move |a| a.zone_open(id, &ask.address, &ids)).await.map(Json)
 }
 async fn zone_tx(State(c): Shared, Path(id): Path<String>) -> Reply<ZoneTx> {
     let id = hash(&id, "payment")?;
@@ -592,7 +597,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/programs/address/{addr}/contracts", get(contracts_of))
         .route("/v1/zones", simple!(zones))
         .route("/v1/zones/{id}/keep", post(zone_keep))
-        .route("/v1/zones/{id}/address/{addr}", get(zone_notes))
+        .route("/v1/zones/{id}/open", post(zone_open))
         .route("/v1/zones/{id}/pay", post(zone_pay))
         .route("/v1/zones/{id}/step", post(zone_step))
         .route("/v1/zones/tx/{hash}", get(zone_tx))
@@ -614,6 +619,8 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .with_state(ctx)
 }
 
+/// Note ids in one question about a zone.
+const MAX_ZONE_IDS: usize = 2_000;
 /// By which circuit a visitor came. Set by `bhram-route`.
 const CIRCUIT: HeaderName = HeaderName::from_static("x-bhram-circuit");
 

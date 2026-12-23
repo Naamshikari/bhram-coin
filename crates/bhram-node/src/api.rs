@@ -639,10 +639,11 @@ impl Api for NodeApi {
         let z = bhram_zones::MainSide::zone(store, &id).map_err(|_| ApiError::NotFound("zone"))?;
         self.zone_view(&l, &id, &z)
     }
-    fn zone_notes(&self, zone: [u8; 32], address_: &str) -> ApiResult<bhram_rpc::ZoneNotes> {
+    fn zone_open(&self, zone: [u8; 32], address_: &str, ids: &[[u8; 32]]) -> ApiResult<bhram_rpc::ZoneNotes> {
         let owner = address(address_)?.commit();
         let part = |b: &bhram_zones::Book| {
-            let keys = b.notes_of(&owner).iter().map(|n| n.id).collect();
+            let mine = b.notes_of(&owner).into_iter().map(|n| n.id);
+            let keys = mine.chain(ids.iter().map(|i| NoteId(*i))).collect();
             (b.tree().root(), hex::encode(b.tree().opened(&keys).to_bytes()))
         };
         let (root, tree) = self.0.zones.with_book(&Hash32(zone), part).ok_or_else(not_kept)?;
@@ -656,7 +657,8 @@ impl Api for NodeApi {
             None if self.0.zones.waits(&TxHash(hash)) => ("waiting", None),
             None => ("unknown", None),
         };
-        Ok(bhram_rpc::ZoneTx { state: state.into(), height })
+        let time_ms = height.map(|h| self.block_at(h).map(|(b, _)| b.header.time_ms)).transpose()?.unwrap_or(0);
+        Ok(bhram_rpc::ZoneTx { state: state.into(), height, time_ms })
     }
     fn zone_pay(&self, zone: [u8; 32], raw: Vec<u8>) -> ApiResult<bhram_rpc::ZoneTx> {
         let tx = bhram_core::Tx::from_bytes(&raw).map_err(|e| ApiError::Bad(e.to_string()))?;

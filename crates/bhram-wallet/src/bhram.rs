@@ -169,6 +169,8 @@ impl Bhram {
             | Action::OfflineMake { .. } | Action::OfflineClaim { .. } | Action::IslandOpen { .. } | Action::IslandJoin { .. }
             | Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandLock { .. } | Action::IslandClaim { .. }
             | Action::IslandReport { .. } => return Err(WalletError::Internal("no module call")),
+            Action::ZoneIn { .. } | Action::ZonePay { .. } | Action::ZoneOut { .. } | Action::ZoneAsk { .. } | Action::ZoneOpen { .. } =>
+                return Err(WalletError::Internal("no call for a zone")),
             Action::ProgramPublish { .. } | Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. }
             | Action::AssetSend { .. } => return Err(WalletError::Internal("no contract call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
@@ -403,6 +405,17 @@ impl Protocol for Bhram {
         Ok(Signed { id: Id(tx.hash().0), bytes: tx.to_bytes() })
     }
 
+    fn main_network(&self) -> GenesisHash { self.genesis }
+    fn sign_inside(&self, keys: &Keys, tx: &mut Tx) -> Result<()> {
+        if tx.network == self.genesis { return Err(WalletError::Internal("not inside a zone")); }
+        tx.sign(&keys.wallet).map_err(core)?;
+        let network = tx.network;
+        tx.check(&network).map_err(core)
+    }
+    fn sign_step(&self, keys: &Keys, tx: &mut Tx) -> Result<()> {
+        tx.sign(&keys.wallet).map_err(core)?;
+        tx.check(&self.genesis).map_err(core)
+    }
     fn fee(&self, action: &Action, _: usize, _: bool) -> Result<u64> {
         Ok(match action {
             Action::Faucet { .. } => 0,

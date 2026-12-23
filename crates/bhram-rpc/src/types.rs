@@ -378,13 +378,15 @@ api! {
         pub kept: bool,
     }
     pub struct Zones { pub zones: Vec<Zone> }
-    /// `tree` is the zone's hash tree with the places of this address
-    /// opened; it hashes to the root in the zone's record, which
+    /// Which places of the zone's hash tree to open: the coins of this
+    /// address, and these note ids whether they are there or not.
+    pub struct ZoneAskTree { pub address: String, pub ids: Vec<String> }
+    /// `tree` is the zone's hash tree with those places opened; it hashes to the root in the zone's record, which
     /// `/v1/module/3/record/{key}/proof` proves.
     pub struct ZoneNotes { pub zone: String, pub root: String, pub tree: String }
     /// A payment inside a zone. `state`: `waiting`, `final`, `refused`,
     /// `unknown`.
-    pub struct ZoneTx { pub state: String, pub height: Option<u64> }
+    pub struct ZoneTx { pub state: String, pub height: Option<u64>, pub time_ms: u64 }
     /// Who signs the step and who gets what is left of its fees.
     pub struct ZoneAuthor { pub author: String, pub payee: String }
     /// A main transaction to be signed by the author, and sent.
@@ -631,7 +633,7 @@ pub fn typescript() -> String {
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
         PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, Contracts, TryRun, AssetChange, Tried,
-        Zone, Zones, ZoneNotes, ZoneTx, ZoneAuthor, ZoneStep,
+        Zone, Zones, ZoneAskTree, ZoneNotes, ZoneTx, ZoneAuthor, ZoneStep,
         PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
         Epoch, Peers, Peer, SubmitTx, Submitted, FeeRequest, Fee, Events, Event, EventKind, ErrorBody, ErrorInfo,

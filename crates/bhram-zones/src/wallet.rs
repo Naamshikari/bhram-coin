@@ -3,7 +3,7 @@
 use crate::*;
 use bhram_core::params::MAX_TX_INPUTS;
 use bhram_core::{
-    Amount, Encode, GenesisHash, Hash32, OwnerCommit, Payload, Tx, TxIn, TxOut, Unlock,
+    Amount, Encode, GenesisHash, Hash32, Note, OwnerCommit, Payload, Tx, TxIn, TxOut, Unlock,
 };
 use bhram_ledger::{Error, Result};
 
@@ -39,9 +39,8 @@ impl Book {
         let mine = self.notes_of(who).into_iter().filter(|n| n.lock.is_none());
         Ok(Amount::sum(mine.map(|n| n.value))?)
     }
-    /// An unsigned payment of `from`'s plain notes, the largest first,
-    /// the rest back to `from`. Sign it, try it with [`Book::check`],
-    /// then send it to the witness who has the turn.
+    /// See [`draft`]; from all of `from`'s notes. Try it with
+    /// [`Book::check`], then send it to the witness who has the turn.
     pub fn draft(
         &self,
         main: &GenesisHash,
@@ -50,6 +49,22 @@ impl Book {
         fee: Amount,
         valid_until: u64,
     ) -> Result<Tx> {
+        let notes = self.notes_of(&from);
+        draft(&notes, main, &self.zone, from, go, fee, valid_until)
+    }
+}
+
+/// An unsigned payment out of `from`'s plain notes, the largest first, the
+/// rest back to `from`.
+pub fn draft(
+    notes: &[Note],
+    main: &GenesisHash,
+    zone: &Hash32,
+    from: OwnerCommit,
+    go: &Go,
+    fee: Amount,
+    valid_until: u64,
+) -> Result<Tx> {
         let (payload, mut outputs, amount) = match go {
             Go::Pay { to, amount } => {
                 let out = TxOut {
@@ -65,7 +80,7 @@ impl Book {
             }
         };
         let need = Amount::sum([amount, fee])?;
-        let mut notes = self.notes_of(&from);
+        let mut notes: Vec<&Note> = notes.iter().collect();
         notes.retain(|n| n.lock.is_none());
         notes.sort_by_key(|n| std::cmp::Reverse((n.value, n.id)));
         let mut inputs = Vec::new();
@@ -91,7 +106,6 @@ impl Book {
             });
         }
         inputs.sort_by_key(|i| i.note);
-        let net = network_of(main, &self.zone);
+        let net = network_of(main, zone);
         Ok(Tx::new(net, payload, inputs, outputs, fee, valid_until))
     }
-}

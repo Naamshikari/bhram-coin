@@ -27,6 +27,11 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 
 #[derive(Deserialize)] struct AssetNotesJ { notes: Vec<AssetNoteJ>, next: Option<Id> }
 #[derive(Deserialize)] struct AssetNoteJ { id: Id }
+#[derive(Deserialize)] struct ZonesJ { zones: Vec<ZoneJ> }
+#[derive(Deserialize)] struct ZoneJ { id: Id, reserve: String, waiting: u64, witnesses: u32, open_to_all: bool, kept: bool }
+#[derive(Deserialize)] struct ZoneTreeJ { tree: String }
+#[derive(Deserialize)] struct ZoneTxJ { state: String, height: Option<u64>, #[serde(default)] time_ms: u64 }
+#[derive(Deserialize)] struct ZoneStepJ { raw: String }
 #[derive(Deserialize)] struct ContractsJ { contracts: Vec<Id>, next: Option<Id> }
 #[derive(Deserialize)] struct TriedJ { changes: Vec<ChangeJ> }
 #[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
@@ -444,6 +449,47 @@ impl<N: Node> Chain for HttpChain<N> {
         let t: TriedJ = Self::read(self.node.post("/v1/programs/preview", &body).await)?;
         t.changes.into_iter().filter(|c| signers.contains(&c.account))
             .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
+    }
+    async fn zones(&self) -> Result<Vec<crate::wallet::ZoneRow>> {
+        if !self.has(ModuleId::Zones).await? { return Ok(Vec::new()); }
+        let z: ZonesJ = self.get("/v1/zones").await?;
+        if z.zones.len() > MAX_ITEMS { return Err(bad("an endless list of zones")); }
+        z.zones.into_iter().map(|z| Ok(crate::wallet::ZoneRow { id: z.id, reserve: z.reserve.parse().map_err(|_| bad("an unreadable zone"))?, mine: 0,
+            waiting: z.waiting, witnesses: z.witnesses, late: z.open_to_all, kept: z.kept })).collect()
+    }
+    async fn zone_keep(&self, zone: Id) -> Result<()> {
+        let _: ZoneJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/keep"), "").await)?;
+        Ok(())
+    }
+    async fn zone_tree(&self, trust: &mut String, zone: Id, address: &str, ids: &[Id]) -> Result<Option<(u64, bhram_zones::Tree)>> {
+        // A step can come between the two answers.
+        for _ in 0..4 {
+            let key = bhram_zones::keys::zone(&Hash32(zone.0));
+            let Some((height, p)) = self.module_proof(trust, ModuleId::Zones, key).await? else { return Ok(None) };
+            let Ok(bhram_zones::Record::Zone(z)) = bhram_zones::Record::from_bytes(&p.value) else { return Err(bad("an unreadable zone")) };
+            let body = serde_json::json!({ "address": address, "ids": ids }).to_string();
+            let t: ZoneTreeJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/open"), &body).await)?;
+            let tree = bhram_zones::Tree::from_bytes(&unhex(&t.tree)?).map_err(|_| bad("an unreadable zone"))?;
+            if tree.root() == z.root { return Ok(Some((height, tree))); }
+        }
+        Err(bad("coins of a zone that are not the ones the network has"))
+    }
+    async fn zone_paid(&self, id: Id) -> Result<Option<(u64, u64)>> {
+        let t: ZoneTxJ = self.get(&format!("/v1/zones/tx/{id}")).await?;
+        Ok(t.height.filter(|_| t.state == "final").map(|h| (h, t.time_ms)))
+    }
+    async fn zone_pay(&self, zone: Id, raw: &[u8]) -> Submitted {
+        let body = serde_json::json!({ "raw": hex::encode(raw) }).to_string();
+        match Self::read::<ZoneTxJ>(self.node.post(&format!("/v1/zones/{zone}/pay"), &body).await) {
+            Ok(_) => Submitted::Taken,
+            Err(WalletError::Node { code, message }) => Submitted::Rejected { code, message },
+            Err(_) => Submitted::NoAnswer,
+        }
+    }
+    async fn zone_step(&self, zone: Id, author: &str) -> Result<Vec<u8>> {
+        let body = serde_json::json!({ "author": author, "payee": author }).to_string();
+        let s: ZoneStepJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/step"), &body).await)?;
+        unhex(&s.raw)
     }
     async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {
         let (height, _) = self.tip(trust).await?;

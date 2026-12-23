@@ -80,7 +80,7 @@ pub trait Api: Send + Sync + 'static {
     fn zones(&self) -> ApiResult<Zones>;
     /// Keep a zone's coins from now on. Only for the node's owner.
     fn zone_keep(&self, zone: [u8; 32]) -> ApiResult<Zone>;
-    fn zone_notes(&self, zone: [u8; 32], address: &str) -> ApiResult<ZoneNotes>;
+    fn zone_open(&self, zone: [u8; 32], address: &str, ids: &[[u8; 32]]) -> ApiResult<ZoneNotes>;
     fn zone_tx(&self, hash: [u8; 32]) -> ApiResult<ZoneTx>;
     /// Send a signed payment of the zone on to its witnesses.
     fn zone_pay(&self, zone: [u8; 32], raw: Vec<u8>) -> ApiResult<ZoneTx>;

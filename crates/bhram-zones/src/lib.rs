@@ -27,7 +27,7 @@ pub use main_side::{keys, MainSide, Status};
 pub use records::*;
 pub use rules::{entry_note, full_digest, network_of, Outcome, Rules};
 pub use tree::{Tree, TreeError};
-pub use wallet::{move_in, past_the_witnesses, Go};
+pub use wallet::{draft, move_in, past_the_witnesses, Go};
 
 /// Fewest and most witnesses. The upper limit is what fits, with the
 /// opener, into the signatures of one transaction.
