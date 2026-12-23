@@ -2,17 +2,18 @@
 # Open the disk image, copy the app, check it runs on both kinds of Mac,
 # starts, and leaves nothing running.
 set -euo pipefail
+name="BHRAM Chronofold.app"
 dmg=$(ls packaging/out/*.dmg)
 at=$(mktemp -d); put=$(mktemp -d)
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$at" >/dev/null
-cp -R "$at/BHRAM.app" "$put/"
+cp -R "$at/$name" "$put/"
 hdiutil detach "$at" >/dev/null
-bin="$put/BHRAM.app/Contents/MacOS"
+bin="$put/$name/Contents/MacOS"
 for f in bhram-desktop bhram bhram-route; do
   archs=$(lipo -archs "$bin/$f"); echo "$f: $archs"
   [[ $archs == *arm64* && $archs == *x86_64* ]]
 done
-codesign --verify --deep --strict "$put/BHRAM.app"
+codesign --verify --deep --strict "$put/$name"
 "$bin/bhram" --version
 arch -x86_64 "$bin/bhram" --version || echo "no Rosetta here: the Intel half was not started"
 "$bin/bhram-desktop" & app=$!

@@ -50,7 +50,10 @@ test("only what was built is signed", () => {
 
 test("the Windows installer asks for no administrator and never deletes a wallet", () => {
   const read = (p: string): string => readFileSync(new URL(p, import.meta.url), "utf8");
-  const c = JSON.parse(read("../apps/desktop/src-tauri/tauri.conf.json")) as { bundle: { windows: { nsis: Record<string, string> } } };
+  const c = JSON.parse(read("../apps/desktop/src-tauri/tauri.conf.json")) as { productName: string; bundle: { windows: { nsis: Record<string, string> } } };
+  // Folder, shortcuts and registry follow this name, and Windows does not
+  // tell BHRAM from Bhram.
+  assert.notEqual(c.productName.toLowerCase(), "bhram");
   assert.equal(c.bundle.windows.nsis["installMode"], "currentUser");
   const hooks = read("windows/hooks.nsh").split("\n").filter((l) => !l.trim().startsWith(";"));
   const gone = hooks.filter((l) => /RmDir|Delete /i.test(l)).map((l) => l.trim());
@@ -60,6 +63,12 @@ test("the Windows installer asks for no administrator and never deletes a wallet
   // validator's list of votes keeps it from signing twice.
   assert.ok(!gone.some((l) => /\\node"$/.test(l) || /votes|keys\.json|genesis|route/.test(l)));
   assert.ok(hooks.findIndex((l) => l.includes("votes-for")) < hooks.findIndex((l) => l.includes("node\\blocks")), "a validator keeps everything");
+  // Nothing at all is deleted where the program is: Tauri's part does that,
+  // file by file.
+  assert.ok(gone.every((l) => l.includes("$LOCALAPPDATA\\${BUNDLEID}")), gone.join("\n"));
+  const at = (s: string): number => hooks.findIndex((l) => l.includes(s));
+  assert.ok(at("!insertmacro BHRAM_OUR_FOLDER") > 0 && at("!insertmacro BHRAM_OUR_FOLDER") < hooks.lastIndexOf("  !insertmacro BHRAM_STOP"), "refused before anything is stopped");
+  assert.match(hooks.join("\n"), /SetErrorLevel 2\n\s*Quit/);
   // The whole folder is only removed when it is empty.
   assert.ok(gone.includes('RmDir "$LOCALAPPDATA\\${BUNDLEID}"'));
   assert.ok(!gone.includes('RmDir /r "$LOCALAPPDATA\\${BUNDLEID}"'));

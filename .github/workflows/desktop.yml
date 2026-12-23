@@ -232,4 +232,5 @@ jobs:
           echo "Hash of SHA256SUMS.txt, to be compared before signing:"
           sha256sum SHA256SUMS.txt
       - name: Draft release, signed and published by the owner by hand
-        run: gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Check SHA256SUMS.txt with SHA256SUMS.txt.minisig, then your download with SHA256SUMS.txt. How: READ-ME-FIRST."
+        run: |
+          gh release create "$TAG" files/* --draft --verify-tag --title "BHRAM $TAG" --notes "Check SHA256SUMS.txt with SHA256SUMS.txt.minisig, then your download with SHA256SUMS.txt. How: READ-ME-FIRST."

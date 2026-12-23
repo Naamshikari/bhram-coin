@@ -81,14 +81,18 @@ const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
   return statSync(p).isDirectory() ? (n.endsWith(".app") || n.endsWith(".AppDir") ? [] : walk(p)) : [p];
 });
 // The Mac app as an update takes it. Links and rights inside it matter.
-if (existsSync(join(folder, "macos/BHRAM.app"))) run("tar", ["-czf", join(folder, "macos/BHRAM.app.tar.gz"), "-C", join(folder, "macos"), "BHRAM.app"]);
+const { productName } = JSON.parse(readFileSync(join(shell, "tauri.conf.json"), "utf8")) as { productName: string };
+const mac = `${productName}.app`;
+if (existsSync(join(folder, "macos", mac))) run("tar", ["-czf", join(folder, "macos", `${mac}.tar.gz`), "-C", join(folder, "macos"), mac]);
 const files = walk(folder).filter((p) => INSTALLERS.test(p));
 if (!files.length) throw new Error("the bundler made no installer");
 const sums = files.map((p) => {
-  copyFileSync(p, join(dist, basename(p)));
+  // A web page of downloads would change the spaces in a name.
+  const name = basename(p).replaceAll(" ", "-");
+  copyFileSync(p, join(dist, name));
   const hash = createHash("sha256").update(readFileSync(p)).digest("hex");
-  console.log(`${hash}  ${basename(p)}  ${(statSync(p).size / 1e6).toFixed(1)} MB`);
-  return `${hash}  ${basename(p)}\n`;
+  console.log(`${hash}  ${name}  ${(statSync(p).size / 1e6).toFixed(1)} MB`);
+  return `${hash}  ${name}\n`;
 });
 // What the system will say about it, and what to do then.
 const note = { win32: "windows", darwin: "macos" }[process.platform as string] ?? "linux";
