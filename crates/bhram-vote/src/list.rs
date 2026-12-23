@@ -173,16 +173,15 @@ impl MemberList {
         weight.saturating_mul(3) > self.total
     }
     pub fn root(&self) -> Hash32 {
-        let mut bytes = Vec::new();
-        put_list(&mut bytes, &self.members);
-        Hash32(tagged_hash("vote-members", &[&bytes]))
+        Hash32(tagged_hash("vote-members", &[&self.to_bytes()]))
     }
-    /// The list after `changes`. `used` holds every vote key ever seen
-    /// and grows by the new ones.
+    /// The list after `changes`. `used` holds every vote key ever seen;
+    /// `new` gets the ones that come in.
     pub(crate) fn changed(
         &self,
         changes: &[Change],
-        used: &mut BTreeSet<OwnerCommit>,
+        used: &BTreeSet<OwnerCommit>,
+        new: &mut BTreeSet<OwnerCommit>,
     ) -> Result<Self, ListError> {
         let mut members = self.members.clone();
         let find = |members: &[Member], bond: &OwnerCommit| {
@@ -194,7 +193,7 @@ impl MemberList {
         for c in changes {
             match c {
                 Change::Join(m) => {
-                    if !used.insert(m.vote_key) {
+                    if used.contains(&m.vote_key) || !new.insert(m.vote_key) {
                         return Err(ListError::OldKey);
                     }
                     members.push(*m);
@@ -211,7 +210,7 @@ impl MemberList {
                 }
                 Change::Key(NewKeyOk(k)) => {
                     let at = find(&members, &k.bond)?;
-                    if !used.insert(k.new) {
+                    if used.contains(&k.new) || !new.insert(k.new) {
                         return Err(ListError::OldKey);
                     }
                     match members.get_mut(at) {
@@ -222,6 +221,23 @@ impl MemberList {
             }
         }
         Self::new(members)
+    }
+}
+
+impl Encode for MemberList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_list(out, &self.members);
+    }
+}
+impl Decode for MemberList {
+    const MAX_BYTES: usize = 4 + MAX_MEMBERS * Member::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let members: Vec<Member> = r.list(MAX_MEMBERS, "members")?;
+        let list = Self::new(members.clone()).map_err(|_| CoreError::Invalid("member list"))?;
+        if list.members != members {
+            return Err(CoreError::Invalid("order"));
+        }
+        Ok(list)
     }
 }
 

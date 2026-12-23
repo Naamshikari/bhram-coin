@@ -2,16 +2,16 @@
 //! it (P4), a block books it (S2), a member builds on it (M5).
 
 use crate::records::{Records, Refusal, Rule};
-use crate::types::{Epoch, Payment, PaymentId, DAY_MS, MAX_MEMBERS};
-use crate::vote::Cover;
-use alloc::{collections::BTreeSet, vec::Vec};
-use bhram_core::encoding::put_list;
+use crate::types::{Epoch, PaymentId, Slip, MAX_MEMBERS};
+use crate::vote::{leaves_out, Cover, Fork, SignedVote, VoteMsg};
+use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
+use bhram_core::encoding::{put_list, put_option};
 use bhram_core::{CoreError, Decode, Encode, GenesisHash, OwnerCommit, PublicKeys, Reader};
 
 /// As it travels. Nothing in it is checked yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Count {
-    pub payment: Payment,
+    pub payment: PaymentId,
     pub epoch: Epoch,
     pub covers: Vec<Cover>,
 }
@@ -23,7 +23,7 @@ impl Encode for Count {
     }
 }
 impl Decode for Count {
-    const MAX_BYTES: usize = Payment::MAX_BYTES + 12 + 2 * MAX_MEMBERS * Cover::MAX_BYTES;
+    const MAX_BYTES: usize = 44 + 2 * MAX_MEMBERS * Cover::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             payment: Decode::decode(r)?,
@@ -37,18 +37,14 @@ impl Decode for Count {
 /// are enough is for [`Records::judge`] and [`payee_accepts`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Opened {
-    pub(crate) id: PaymentId,
-    pub(crate) payment: Payment,
+    pub(crate) slip: Arc<Slip>,
     pub(crate) epoch: Epoch,
     /// Vote key and time, one entry per member.
     pub(crate) votes: Vec<(OwnerCommit, u64)>,
 }
 impl Opened {
-    pub fn id(&self) -> PaymentId {
-        self.id
-    }
-    pub fn payment(&self) -> &Payment {
-        &self.payment
+    pub fn slip(&self) -> &Arc<Slip> {
+        &self.slip
     }
     pub fn epoch(&self) -> Epoch {
         self.epoch
@@ -59,14 +55,16 @@ impl Opened {
 }
 
 impl Count {
-    /// Checks every signature and path. `keys` finds the public keys of
-    /// a vote key; a vote of an unknown key is an error, not skipped.
+    /// Checks every signature and path. `slip` is the payment, checked
+    /// by the rules. `keys` finds the public keys of a vote key; a vote
+    /// of an unknown key is an error, not skipped.
     pub fn open<'k>(
         &self,
+        slip: &Arc<Slip>,
         genesis: &GenesisHash,
         keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
     ) -> bhram_core::Result<Opened> {
-        self.open_with(genesis, |c| {
+        self.open_with(slip, |c| {
             let member = &c.signed.vote.member;
             c.signed
                 .check(genesis, keys(member).ok_or(CoreError::BadPublicKey)?)
@@ -75,14 +73,12 @@ impl Count {
     /// Everything but the signatures, which `check` looks at.
     pub(crate) fn open_with(
         &self,
-        genesis: &GenesisHash,
+        slip: &Arc<Slip>,
         check: impl Fn(&Cover) -> bhram_core::Result<()>,
     ) -> bhram_core::Result<Opened> {
-        self.payment.check_shape()?;
-        if self.payment.network != *genesis {
-            return Err(CoreError::Rule("payment of another network"));
+        if self.payment != slip.id() {
+            return Err(CoreError::Rule("count of another payment"));
         }
-        let id = self.payment.id();
         let mut seen = BTreeSet::new();
         let mut votes = Vec::new();
         for c in &self.covers {
@@ -94,13 +90,12 @@ impl Count {
                 return Err(CoreError::Rule("one member counted twice"));
             }
             // The cheap half first.
-            c.check_paths(&id)?;
+            c.check_paths(&self.payment)?;
             check(c)?;
             votes.push((v.member, v.time));
         }
         Ok(Opened {
-            id,
-            payment: self.payment.clone(),
+            slip: slip.clone(),
             epoch: self.epoch,
             votes,
         })
@@ -121,58 +116,146 @@ pub fn payee_accepts(records: &Records, count: &Opened, now: u64) -> Result<Rule
     let fresh: BTreeSet<OwnerCommit> = count
         .votes
         .iter()
-        .filter(|(_, t)| t.abs_diff(now) <= DAY_MS)
+        .filter(|(_, t)| t.abs_diff(now) <= records.times().day_ms)
         .map(|(m, _)| *m)
         .collect();
+    let slip = &count.slip;
     let before = count.epoch.saturating_sub(1);
-    if records.newest() >= before && !records.permits(before, &count.id, &count.payment) {
+    if records.newest() >= before && !records.permits(before, slip) {
         return Err(NotPaid::Forbidden);
     }
     records
-        .judge(&count.id, &count.payment, count.epoch, &fresh)
+        .judge(slip, count.epoch, &fresh)
         .map_err(NotPaid::Count)
 }
 
-/// S6: two votes of one member for one epoch that echo rivals.
+/// S6: what costs a member his bond. Whoever keeps M1 to M3 can never be
+/// caught by it.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Evidence {
-    pub first: (Payment, Cover),
-    pub second: (Payment, Cover),
+pub enum Evidence {
+    /// G1: votes of one epoch that echo rivals. One vote can do it alone.
+    /// G2: a vote of epoch `e` for the first and one of `e+1` for the
+    /// second, while record `e` does not permit the second.
+    Rivals {
+        first: (PaymentId, Cover),
+        second: (PaymentId, Cover),
+    },
+    /// G3: a report that leaves out what the same member echoed in the
+    /// same epoch.
+    LeftOut {
+        payment: PaymentId,
+        echo: Cover,
+        report: VoteMsg,
+        fork: Option<Fork>,
+    },
 }
 impl Encode for Evidence {
     fn encode(&self, out: &mut Vec<u8>) {
-        for (p, c) in [&self.first, &self.second] {
-            p.encode(out);
-            c.encode(out);
+        match self {
+            Self::Rivals { first, second } => {
+                out.push(0);
+                for (p, c) in [first, second] {
+                    p.encode(out);
+                    c.encode(out);
+                }
+            }
+            Self::LeftOut {
+                payment,
+                echo,
+                report,
+                fork,
+            } => {
+                out.push(1);
+                payment.encode(out);
+                echo.encode(out);
+                report.encode(out);
+                put_option(out, fork);
+            }
         }
     }
 }
 impl Decode for Evidence {
-    const MAX_BYTES: usize = 2 * (Payment::MAX_BYTES + Cover::MAX_BYTES);
+    const MAX_BYTES: usize = 2_048 + 2 * Cover::MAX_BYTES + VoteMsg::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        Ok(Self {
-            first: (Decode::decode(r)?, Decode::decode(r)?),
-            second: (Decode::decode(r)?, Decode::decode(r)?),
+        Ok(match r.u8()? {
+            0 => Self::Rivals {
+                first: (Decode::decode(r)?, Decode::decode(r)?),
+                second: (Decode::decode(r)?, Decode::decode(r)?),
+            },
+            1 => Self::LeftOut {
+                payment: Decode::decode(r)?,
+                echo: Decode::decode(r)?,
+                report: Decode::decode(r)?,
+                fork: r.option()?,
+            },
+            _ => return Err(CoreError::Invalid("evidence")),
         })
     }
 }
 impl Evidence {
-    /// The vote key that loses its bond, and the epoch of the offence.
-    pub fn verify<'k>(
+    /// The vote key that voted.
+    pub fn member(&self) -> OwnerCommit {
+        match self {
+            Self::Rivals { first, .. } => first.1.signed.vote.member,
+            Self::LeftOut { echo, .. } => echo.signed.vote.member,
+        }
+    }
+    /// The member who loses his bond, and the epoch of the offence.
+    /// `slip` finds a payment that the rules have checked; `keys` are the
+    /// keys of [`Evidence::member`].
+    pub fn verify(
         &self,
-        genesis: &GenesisHash,
-        keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
+        records: &Records,
+        slip: impl Fn(&PaymentId) -> Option<Arc<Slip>>,
+        keys: &PublicKeys,
     ) -> bhram_core::Result<(OwnerCommit, Epoch)> {
-        let (a, b) = (&self.first.1.signed.vote, &self.second.1.signed.vote);
-        if a.member != b.member || a.epoch != b.epoch || !self.first.0.is_rival_of(&self.second.0) {
-            return Err(CoreError::Rule("these votes do not conflict"));
+        self.verify_with(records, slip, |v| v.check(records.network(), keys))
+    }
+    pub(crate) fn verify_with(
+        &self,
+        records: &Records,
+        slip: impl Fn(&PaymentId) -> Option<Arc<Slip>>,
+        check: impl Fn(&SignedVote) -> bhram_core::Result<()>,
+    ) -> bhram_core::Result<(OwnerCommit, Epoch)> {
+        const NO: CoreError = CoreError::Rule("these votes are no offence");
+        const UNKNOWN: CoreError = CoreError::Rule("unknown payment");
+        match self {
+            Self::Rivals { first, second } => {
+                let (a, b) = (&first.1.signed.vote, &second.1.signed.vote);
+                let x = slip(&first.0).ok_or(UNKNOWN)?;
+                let y = slip(&second.0).ok_or(UNKNOWN)?;
+                let named = x.id() == first.0 && y.id() == second.0;
+                let same = a.epoch == b.epoch;
+                let next = a.epoch.checked_add(1) == Some(b.epoch)
+                    && records.knows(a.epoch)
+                    && !records.permits(a.epoch, &y);
+                if a.member != b.member || !named || !x.is_rival_of(&y) || !(same || next) {
+                    return Err(NO);
+                }
+                for (id, c) in [first, second] {
+                    c.check_paths(id)?;
+                    check(&c.signed)?;
+                }
+                Ok((a.member, b.epoch))
+            }
+            Self::LeftOut {
+                payment,
+                echo,
+                report,
+                fork,
+            } => {
+                let (a, b) = (&echo.signed.vote, &report.signed.vote);
+                if a.member != b.member || a.epoch != b.epoch || !b.report {
+                    return Err(NO);
+                }
+                echo.check_paths(payment)?;
+                check(&echo.signed)?;
+                let report = report.clone().verify_with(&check)?;
+                if !leaves_out(&report, payment, echo, fork) {
+                    return Err(NO);
+                }
+                Ok((a.member, a.epoch))
+            }
         }
-        let keys = keys(&a.member).ok_or(CoreError::BadPublicKey)?;
-        for (p, c) in [&self.first, &self.second] {
-            p.check_shape()?;
-            c.check_paths(&p.id())?;
-            c.signed.check(genesis, keys)?;
-        }
-        Ok((a.member, a.epoch))
     }
 }
