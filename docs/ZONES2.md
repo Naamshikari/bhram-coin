@@ -41,8 +41,9 @@ An item is deleted when it is taken. A zone is deleted when its last coin has le
   4. The opened tree hashes to the zone's root.
   5. The items, then the payments, computed one after the other, come out as stated. A good payment stated as refused makes the step wrong, and so does hiding the part of the tree that would decide it.
   6. The result has exactly the stated root and fees.
-  7. **A step pays for itself.** Every item brings 0.001 BHRAM and every payment at least that; the main network gets 0.001 for each, the author the rest. So whoever steps needs no coins of his own.
-  8. **The common limit.** All zones together may use 250 KB a second, a tenth of 20 Mbit/s, saved up to 1 MB. The last 232 KB (one largest step) are only for zones that are late: busy zones cannot hold up anybody's way out.
+  7. Every signature in it, and in every payment, is one that somebody needs; a stray one refuses it.
+  8. **A step pays for itself.** Every item brings 0.001 BHRAM and every payment at least that; the main network gets 0.001 for each, the author the rest. So whoever steps needs no coins of his own.
+  9. **The common limit.** All zones together may use 250 KB a second, a tenth of 20 Mbit/s, saved up to 1 MB. The last 232 KB (one largest step) are only for zones that are late: busy zones cannot hold up anybody's way out.
 - **Due** means: two epochs after it came, so at least one whole epoch.
 
 ### Inside a zone
@@ -121,7 +122,7 @@ Price, at the common limit all day long: 21 GB a day before cutting, about 0.7 G
 | Queue filled with junk to delay others | Each item costs two main fees; 64 are taken per step, several steps fit into a block. Delays, does not stop |
 | Witness takes only one overdue item each time | Then everybody else may step too |
 | Several people step at once in a late zone | One wins the block, the others make theirs again. Each one moves the queue |
-| Steps crowd out other things from blocks | The common limit, rule 8 |
+| Steps crowd out other things from blocks | The common limit, rule 9 |
 | Witness steps before others to gain from the order | Possible for one turn. No program in a zone gives anything for it today |
 | Crooked majority of a zone's witnesses with many zones | They can delay for up to two epochs, after which they are passed by |
 | One person is all seven witnesses | He gains nothing by it but the same delay |
@@ -160,7 +161,7 @@ Inside: at least 0.001. ENTER and coins from another zone: 0.001 of the amount g
 | `POST /v1/zones/{id}/step` | the step it needs now, unsigned; only the node's owner |
 
 ### In the wallet (`bhram-wallet`, `wallet_zones.rs`)
-Actions `ZoneOpen`, `ZoneIn`, `ZonePay`, `ZoneOut` (home or into another zone), `ZoneAsk` (past the witnesses) go through `prepare` and `confirm` like all others: signed once, saved, then sent, and sent again byte for byte. `zone_finish` makes a late zone's step; the wallet signs only if the step does nothing else. `Action::tells` holds the sentences to read before confirming. The wallet believes coins only when they hash to the proven root; a node can hide a coin, not invent one. Opening goes round as text: the opener signs first, each witness adds his signature, the last one sends.
+Actions `ZoneOpen`, `ZoneIn`, `ZonePay`, `ZoneOut` (home or into another zone), `ZoneAsk` (past the witnesses) go through `prepare` and `confirm` like all others: signed once, saved, then sent, and sent again byte for byte. `zone_finish` makes a late zone's step; the wallet signs only if the step does nothing else. What to read before confirming comes from the wallet's own words (`says.rs`), the same in every app. The wallet believes coins only when they hash to the proven root; a node can hide a coin, not invent one. Opening goes round as text: the opener signs first, each witness adds his signature, the last one sends.
 
 ### What the person sees
 Move in: *Locked* (main block), then *In the zone* (its next step). Move out or pay: *On its way* (a witness has it), then *Final* (the main block). After two epochs without a step: **"This zone's witnesses are late. Finish it yourself"**, one button (ASK, then a step).
