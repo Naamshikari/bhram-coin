@@ -5,7 +5,8 @@
 //!
 //! `POST /test/drop {"count":n}` makes it swallow the next n answers.
 //! `BHRAM_DEVNET_DAYS_AGO=n` lets its clock start n days in the past;
-//! `POST /test/today {}` jumps to the present. So a test can have an offline
+//! `POST /test/minutes {"count":n}` lets n minutes pass, for private money
+//! that just came in; `POST /test/today {}` jumps to the present. So a test can have an offline
 //! account that is older than seven days.
 use bhram_core::keys::KeyRole;
 use bhram_core::*;
@@ -59,8 +60,13 @@ impl Net {
         if path == "/test/drop" { self.drop = v["count"].as_u64()?; return Some(json!({})); }
         if path == "/test/today" {
             self.mine(false);
-            self.behind = 0;
-            for _ in 0..2 { self.mine(true); }
+            for behind in [60_000, 0] { self.behind = behind; self.mine(true); }
+            return Some(json!({ "height": self.ledger.height() }));
+        }
+        if path == "/test/minutes" {
+            self.mine(false);
+            // Empty blocks keep their distance too.
+            for _ in 0..2 { self.behind = self.behind.saturating_sub(v["count"].as_u64()? * 30_000); self.mine(true); }
             return Some(json!({ "height": self.ledger.height() }));
         }
         let raw = v["raw"].as_str().filter(|_| path == "/v1/tx")?;

@@ -154,6 +154,20 @@ impl PhoneWallet {
         Ok(block_on(w.prepare(action.try_into()?))?.into())
     }
     pub fn confirm(&self, draft: &str) -> Result<WalletPayment> { Ok(block_on(self.w()?.confirm(draft))?.into()) }
+    /// Takes an unfinished payment back and waits until the network decided
+    /// which of the two holds, so that its coins can be used again. Asks the
+    /// node every second, two minutes at most.
+    pub fn cancel_and_wait(&self, payment: &str) -> Result<()> {
+        let id = crate::types::id(payment)?;
+        let undo = { let mut w = self.w()?; let d = block_on(w.prepare(bhram_wallet::Action::Cancel { payment: id }))?; block_on(w.confirm(&d.draft))?.id };
+        for _ in 0..120 {
+            // Between two questions the screens may read the wallet.
+            if let Err(e) = block_on(self.w()?.sync()) { if !matches!(e, WalletError::Offline) { return Err(e.into()); } }
+            if self.w()?.payment(undo)?.status != bhram_wallet::Status::Pending { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        Err(PhoneError::Transfer { text: "The network has not decided yet. Try again in a minute.".into() })
+    }
     pub fn max_sendable(&self) -> Result<u64> { Ok(self.w()?.max_sendable()?) }
     /// The most one private payment can carry.
     pub fn max_private(&self) -> Result<u64> { Ok(self.w()?.max_private()?) }

@@ -94,7 +94,7 @@ class AppModel(
             catch (e: Exception) {
                 if (made == null) throw e
                 // The network does not take this family of chips: smaller notes.
-                w.payments().firstOrNull { it.kind == "offline_register" && it.state == PaymentState.PENDING }?.let { p -> w.confirm(w.prepare(WalletAction.Cancel(p.id)).draft) }
+                w.payments().firstOrNull { it.kind == "offline_register" && it.state == PaymentState.PENDING }?.let { p -> w.cancelAndWait(p.id) }
                 return@run w.confirm(w.prepare(WalletAction.OfflineRegister(null)).draft)
             }
         if (made != null) { chip = made.first; w.useChip(chip) }

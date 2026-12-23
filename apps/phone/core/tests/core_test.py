@@ -199,10 +199,16 @@ class RealLedger(unittest.TestCase):
         # Private: in, across, and seen only by the two.
         self.assertEqual(a.act(A.PRIVATE_IN(40 * coin)).title, "Made private")
         self.assertEqual(a.w.overview().balance.private, 40 * coin)
+        # Private money that just came in rests for a minute.
+        def rest():
+            a.link.post("/test/minutes", '{"count":2}')
+            for p in (a, c): p.w.sync()
+        rest()
         l = a.act(A.PRIVATE_SEND(c.w.info().private_address, 7 * coin, None))
         self.assertEqual((l.title, l.amount, l.private), ("Sent privately", "−7", True))
         c.w.sync(); o = c.w.overview()
         self.assertEqual((o.balance.private, o.lines[0].title, o.lines[0].amount), (7 * coin, "Received privately", "+7"))
+        rest()
         self.assertEqual(c.act(A.PRIVATE_OUT(2 * coin, None)).title, "Made public")
         self.assertEqual(c.w.overview().balance.available, 2 * coin)
 

@@ -107,7 +107,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 return p
             } catch {
                 // The network does not take this family of chips: smaller notes.
-                if let p = try w.payments().first(where: { $0.kind == "offline_register" && $0.state == .pending }) { _ = try w.confirm(draft: w.prepare(action: .cancel(payment: p.id)).draft) }
+                if let p = try w.payments().first(where: { $0.kind == "offline_register" && $0.state == .pending }) { try w.cancelAndWait(payment: p.id) }
                 return try send(nil)
             }
         }, done)
