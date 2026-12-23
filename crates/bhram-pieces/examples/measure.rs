@@ -36,8 +36,12 @@ fn main() {
     println!("a block of 4 MiB, one thread");
     time("cut into 96 columns", || drop(cut(&block)));
     time("seal them", || drop(column_roots(&columns)));
-    time("cut and seal", || drop(seal(&cut(&block))));
-    time("cut and seal 2,000 bytes", || drop(seal(&cut(&block[..2_000]))));
+    time("cut and seal", || {
+        seal(&cut(&block));
+    });
+    time("cut and seal 2,000 bytes", || {
+        seal(&cut(&block[..2_000]));
+    });
     let whole = Seal::of(&columns).unwrap();
     let last: Vec<(u8, &[u8])> = (64..96).map(|c| (c as u8, columns[c].as_slice())).collect();
     time("give it back from the last 32", || {

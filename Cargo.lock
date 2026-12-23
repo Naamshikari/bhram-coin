@@ -656,6 +656,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-keeper"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+ "bhram-pieces",
+ "redb",
+ "tempfile",
+]
+
+[[package]]
 name = "bhram-lang"
 version = "0.2.0"
 dependencies = [
@@ -706,6 +717,7 @@ dependencies = [
  "bhram-consensus",
  "bhram-core",
  "bhram-island",
+ "bhram-keeper",
  "bhram-ledger",
  "bhram-net",
  "bhram-offline",

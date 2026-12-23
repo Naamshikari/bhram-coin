@@ -76,16 +76,16 @@ impl Ledger {
             &[&self.mix.0, &self.epoch.to_le_bytes()],
         ));
         self.seed = Some(seed);
-        let on_duty = self
+        let on_duty: Vec<u64> = self
             .stakes
             .iter()
             .filter(|(_, s)| s.from_epoch <= self.epoch && s.ready.is_none())
-            .map(|(_, s)| s.amount);
-        let base = bhram_pieces::base(on_duty.clone());
-        let members = on_duty.clone().count() as u64;
-        self.duty_stake = on_duty.fold(0, u64::saturating_add);
-        self.open_checking(&seed, members);
+            .map(|(_, s)| s.amount)
+            .collect();
+        let base = bhram_pieces::base(on_duty.iter().copied());
+        self.duty_stake = on_duty.iter().fold(0, |sum, s| sum.saturating_add(*s));
         self.load_base = std::mem::replace(&mut self.load_base_next, base);
+        self.open_checking(&seed, on_duty.len() as u64);
         // An epoch's proofs go once all of them are old enough, that is
         // when the next one opened long enough ago.
         while let Some(next) = self
