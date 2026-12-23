@@ -31,7 +31,7 @@ The proof absorbs the id the transaction would have with an empty proof and no s
 
 **Turnstile.** The pool's balance is counted twice, by the ledger's bucket and by the pool's own record; both refuse an overdraft before anything changes, and they are compared every epoch.
 
-**Keys.** All from the 24 words. The spending key spends. The viewing key finds incoming notes and sees when they are spent, and cannot spend. Notes are encrypted with ML-KEM-768 and X25519 together. The one-byte view tag comes from the ML-KEM secret only, so it saves time without giving anything to someone who breaks X25519. An address is 1,248 bytes (2,517 characters as text): a post-quantum key does not get smaller, so it is for copy-paste and links, not for reading aloud. A wallet restored from the words finds its unspent notes by replaying the chain; whom it paid earlier is not recoverable.
+**Keys.** All from the 24 words. The spending key spends. The viewing key finds incoming notes and sees when they are spent, and cannot spend. Notes are encrypted with ML-KEM-768 and X25519 together. The one-byte view tag comes from the ML-KEM secret only, so it saves time without giving anything to someone who breaks X25519. An address is 1,248 bytes (2,533 characters as text): a post-quantum key does not get smaller, so it is for copy-paste and links, not for reading aloud. It starts with `bhrp2` and a **check number** of 16 bytes, a hash over the owner part and both encryption keys. Someone who carries the address from payee to payer could put their own encryption keys in and make the check number fit again; the payee would then never find the money, and the swapper would read the amount. No format can show that by itself, so both apps show the check number for comparing by another way (`PoolAddress::check_number`). A wallet restored from the words finds its unspent notes by replaying the chain; whom it paid earlier is not recoverable.
 
 **Following the pool.** A wallet needs 2.5 KB of each payment (`Compact`), not the 160 KB with the proof, and keeps about 1 KB per own unspent note, however large the pool grows. The ledger's record holds a running hash over everything served this way; comparing it, proven against a final header, shows whether a node left out, reordered or altered anything, encrypted notes included.
 
@@ -46,6 +46,22 @@ The proof absorbs the id the transaction would have with an empty proof and no s
 3. the app's private history finds earlier own payments by their nullifiers, so the user sees what was already paid before approving it again. Whom it paid cannot be read back.
 
 Keys made just now use `PoolWallet::for_new_keys` or `starting_at`, which have nothing to wait for. Finality is by certificates, so a fork that brings back an expired payment needs more than a third of the validators to fail.
+
+## What every wallet does alike
+
+A payment shows its fee, its end and the root it was made from. If wallets chose these themselves, they would tell wallets, programs and moments apart. So (version 4):
+
+1. **Root.** The first block of each minute makes the tree before it the *anchor* (`state::ANCHOR_MS`), and no other root is accepted. All payments made in one minute show the same root. `PoolWallet::settle` compares the wallet with the chain's record and takes its anchor.
+2. **End.** `Terms::at` sets the next full hour of block time plus 22 hours; the pool refuses an end that is not on a full hour. A restored wallet uses the same rule.
+3. **Fee.** One of four steps. The chain's record names the one to use (`Meta::fee`): a step up after a minute in which three quarters of the places were taken, a step down after one with under a quarter. Whoever wants to keep others out must take all 15 places of every block at the highest step, 9.6 BHRAM a block instead of 0.15. He can still do it, and he makes everybody's fee rise; it costs 64 times as much.
+
+A node keeps one waiting payment per private note. A second one with the same note is refused unless its fee is a higher step; then it takes the first one's place. That is also how a payment is cancelled or hurried.
+
+These rules do not hide the hour, the fee step or the minute, and an unusual wallet can still pick another hour or step.
+
+## What someone else's node can see
+
+With a node of one's own, nobody is asked anything. A wallet that uses a node of someone else asks it about its public address, so that node knows this address belongs to the asker. The app hands in every payment on a connection of its own: over Tor and Nym on its own circuit, through a proxy under its own user name, which Tor also gives its own circuit. The node still sees that a private payment came in, and when; on a plain connection or a plain proxy it also sees the same internet address on both. So only Tor, Nym or an own node separates the two.
 
 ## Choice of proof system
 
@@ -105,7 +121,7 @@ If they differ, one of them is wrong, and nobody knows yet which. Then:
 1. The payment is refused with `ALARM: the two verifiers of the private pool disagree about this proof`. It could not have done harm: both had to accept.
 2. The node reports it and sends a *dispute* (`Dispute::about`, kind 35): the statement and the proof, nothing else, free and unsigned. It is valid only if the verifiers really differ about it, so nobody can stop the pool with a good proof or a bad one.
 3. In the block that carries it the pool stops, at every node alike: no shield, payment or unshield, from the next transaction on. The record (`Stop`: version, height, transaction, which verifier accepted) is part of the state. Public payments, epochs, the supply audit and the other modules go on, and the pool's money stays in its bucket.
-4. The stop holds for the version of the pool that caused it. The corrected program has a higher `VERSION`, and its pool runs again.
+4. The stop holds for the version of the pool that caused it and all before. A new program alone does not end it: the network's rules name each module's version, and a program with another one does not run on this chain. A corrected version comes in by the repair vote of the validators (LAW-KERNEL.md, branch lawkernel). It reads the same table: every note, nullifier and root stays, and no record may go. The program keeps the old version beside the new one, fault included, because blocks from before the repair, the one with the dispute among them, must be judged as they were then. Until such a repair is voted, private money stands still, and going out is closed as well: a proof that lies is how false money would leave.
 
 A node must not stop by itself: it would then refuse blocks that others accept, and a disputed proof sent to half of the network could split it. The price is stated plainly: whoever finds such a proof can stop private payments until the program is corrected. Private money cannot be moved in that time, and it is not lost.
 
@@ -129,10 +145,11 @@ No phone was available. The memory halved with the rate; it is still almost all 
 ## Limits
 
 - Per block: the ledger allows 300 units of proof work and a pool transaction asks for 20, so 15 per block.
-- Minimum fee 0.01 BHRAM. It is our choice, not the owner's; change `MIN_POOL_FEE_MICRO`.
+- Fees: only 0.01, 0.04, 0.16 and 0.64 BHRAM (`body::FEE_STEPS`), see *What every wallet does alike*.
 - Nullifiers are never deleted: 32 bytes of key and overhead each, two per transaction, for ever.
 - At most two notes pay at once. A balance spread over many small notes must first be merged by paying oneself.
-- Roots stay valid for 4,096 blocks that changed the pool. A payment prepared earlier must be made again.
+- Roots stay valid for the last 1,536 minutes in which the pool changed, more than the day a payment may wait.
+- A note that came in can be spent after about a minute, not at once.
 - The prover does not run in constant time and does not wipe its working memory: someone with access to the machine while it runs may learn something.
 - A node must be built with `panic = "unwind"`, or a hostile proof could stop it; the `ledger` feature refuses to compile otherwise.
 - Not shown: that nobody can turn one valid proof into another for the same payment. It would change the transaction id, not the payment, and the nullifiers stop the second one. Wallets should recognise their payment by nullifier.
