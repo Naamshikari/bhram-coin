@@ -5,6 +5,7 @@
 //! beta_0 = 1 and beta_i is the root of beta^2 + beta = beta_{i-1} with bit 0 clear. Then sigma_j(beta_i)
 //! = beta_{i-j} for i >= j and 0 for i < j, so sigma_j(omega(a)) = omega(a >> j): every twiddle factor
 //! is a point.
+use crate::fast::{with, Arith, Kernel};
 use crate::field::K;
 use std::sync::OnceLock;
 
@@ -73,23 +74,57 @@ pub fn basis_at(p: u64, x: K) -> K {
     (0..64).filter(|j| p >> j & 1 == 1).fold(K::ONE, |r, j| r * sigma(j, x))
 }
 
+struct Butterflies<'a>(K, &'a mut [K], &'a mut [K]);
+impl Kernel for Butterflies<'_> {
+    type Out = ();
+    #[inline(always)]
+    fn run<A: Arith>(self, a: A) {
+        for (x, y) in self.1.iter_mut().zip(self.2) {
+            *x += a.k(self.0, *y);
+            *y += *x;
+        }
+    }
+}
+struct Fft<'a>(&'a mut [K], u64);
+impl Kernel for Fft<'_> {
+    type Out = ();
+    #[inline(always)]
+    fn run<A: Arith>(self, a: A) {
+        let (f, base) = (self.0, self.1);
+        let m = f.len().trailing_zeros();
+        for j in (0..m).rev() {
+            let half = 1usize << j;
+            // omega is linear: the twiddle of block i is that of block 0 plus omega(i)
+            let mut t = omega(base >> (j + 1) << 1);
+            for (i, b) in f.chunks_mut(2 * half).enumerate() {
+                let (lo, hi) = b.split_at_mut(half);
+                Butterflies(t, lo, hi).run(a);
+                // from 2 i to 2 i + 2: the bits that change are 1 ..= trailing ones of i, plus one
+                t += cantor_sum(1, (i as u64).trailing_ones() + 1);
+            }
+        }
+    }
+}
+/// beta_from + ... + beta_to.
+#[inline(always)]
+fn cantor_sum(from: u32, to: u32) -> K {
+    static S: OnceLock<[K; 65]> = OnceLock::new();
+    let s = S.get_or_init(|| {
+        let mut s = [K::ZERO; 65];
+        for i in 0..64 {
+            s[i + 1] = s[i] + cantor()[i];
+        }
+        s
+    });
+    s[(to as usize + 1).min(64)] + s[from as usize]
+}
+
 /// Evaluates sum f_p X_p, with f of length 2^m, at the points omega(base + a), a < 2^m, in place:
 /// afterwards f[a] is the value at omega(base + a). `base` must be a multiple of 2^m.
 pub fn fft(f: &mut [K], base: u64) {
     let n = f.len();
     assert!(n.is_power_of_two() && base % n as u64 == 0);
-    let m = n.trailing_zeros();
-    for j in (0..m).rev() {
-        let half = 1usize << j;
-        for start in (0..n).step_by(2 * half) {
-            let t = omega((base + start as u64) >> j);
-            for i in start..start + half {
-                let g = f[i] + crate::fast::mul(t, f[i + half]);
-                f[i] = g;
-                f[i + half] += g;
-            }
-        }
-    }
+    with(Fft(f, base));
 }
 
 /// The inverse of [`fft`]: values at omega(base + a) back to coefficients.
@@ -108,35 +143,6 @@ pub fn ifft(f: &mut [K], base: u64) {
             }
         }
     }
-}
-
-/// Evaluates sum f_p X_p (any length) at the 2^d points omega(base + a), a < 2^d, where `base` is a
-/// multiple of 2^d. The levels above d keep only the half that holds the coset.
-pub fn eval_coset(f: &[K], d: u32, base: u64) -> Vec<K> {
-    assert!(base % (1u64 << d) == 0);
-    let m = (f.len().max(1)).next_power_of_two().trailing_zeros().max(d);
-    let mut g = f.to_vec();
-    g.resize(1 << m, K::ZERO);
-    for j in (d..m).rev() {
-        let half = 1usize << j;
-        // The coset lies in the block of size 2^(j+1) whose start has the bits of base above j.
-        let start = (base >> (j + 1)) << (j + 1);
-        let t = omega(start >> j);
-        let upper = base >> j & 1 == 1;
-        let mut next = vec![K::ZERO; half];
-        for i in 0..half {
-            let low = g[i] + t * g[i + half];
-            next[i] = if upper { low + g[i + half] } else { low };
-        }
-        g = next;
-    }
-    fft(&mut g, base);
-    g
-}
-
-/// A Reed-Solomon codeword: the row of coefficients f evaluated on the first t 2^d points.
-pub fn encode(f: &[K], d: u32, t: u64) -> Vec<K> {
-    (0..t).flat_map(|c| eval_coset(f, d, c << d)).collect()
 }
 
 #[cfg(test)]
@@ -192,20 +198,5 @@ mod tests {
             ifft(&mut g, base);
             assert_eq!(g, f);
         }
-    }
-
-    #[test]
-    fn a_coset_smaller_than_the_row_is_evaluated_rightly() {
-        let f = row(50, 9);
-        for (d, base) in [(2u32, 0u64), (3, 8), (4, 48), (2, 100), (1, 1 << 30)] {
-            let v = eval_coset(&f, d, base);
-            for a in 0..(1u64 << d) {
-                assert_eq!(v[a as usize], direct(&f, omega(base + a)), "d {d} base {base}");
-            }
-        }
-        // a codeword of length 6 * 8 for 50 coefficients: points 0..48
-        let c = encode(&f, 3, 6);
-        assert_eq!(c.len(), 48);
-        assert!((0..48).all(|a| c[a] == direct(&f, omega(a as u64))));
     }
 }

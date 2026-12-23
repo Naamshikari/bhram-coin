@@ -1,16 +1,14 @@
-//! Committing to a long vector of words and proving a linear claim about it, by levels of row folds
-//! (Ligero and Ligerito style, unique decoding). See docs/RECURSION-SPEC.md, section 4.
+//! The shape of the table's proof (levels of row folds, Ligero and Ligerito style, unique decoding), its
+//! error, and the prover's commitments. See docs/RECURSION-SPEC.md, section 4.
 //!
 //! The vector T (2^m words of K) is laid out as a table: row i holds T[i 2^m0 + j], j < 2^m0. Each row is
-//! encoded at rate 2^-r on the points omega(0), omega(1), ..., and the columns are committed. The claim is
-//! <W, T> = c, with W a sum of product-form terms (eq vectors and basis vectors), which the verifier keeps
-//! symbolic. Sum rounds fold the rows into one row f; spot checks of the oracle at random points become
-//! linear claims about f, which is cut into rows and committed again, and so on until the last row is short
-//! enough to send in the clear.
-use crate::basis::{fft, omega};
+//! encoded on the points omega(0), omega(1), ..., and the columns are committed. Sum rounds fold the rows
+//! into one row f; spot checks at random points become linear claims about f, which is cut into rows and
+//! committed again, until the last row is short enough to send in the clear.
+use crate::basis::fft;
+use crate::fast::{par, pieces};
 use crate::field::{F, K};
-use crate::merkle::{self, Digest, Tree};
-use crate::transcript::Transcript;
+use crate::transcript::hash_words;
 
 /// The challenge field has 2^192 elements.
 const LOG_Q: f64 = 192.0;
@@ -48,9 +46,13 @@ impl Shape {
     pub fn left(&self, l: usize) -> u32 {
         self.log_len - self.levels[..=l].iter().map(|v| v.kappa).sum::<u32>()
     }
+    /// Words in a column of level l.
+    pub fn width(&self, l: usize) -> usize {
+        (if l == 0 { 1 } else { 3 }) << self.levels[l].kappa
+    }
     pub fn valid(&self) -> bool {
         !self.levels.is_empty()
-            && self.levels.iter().all(|v| v.kappa >= 1 && v.queries >= 1 && v.grind < 64 && v.strata < 40)
+            && self.levels.iter().all(|v| (1..=7).contains(&v.kappa) && (1..=1024).contains(&v.queries) && v.grind < 64 && v.strata < 40)
             && self.levels.iter().map(|v| v.kappa).sum::<u32>() <= self.log_len
             // rate at most 1/2, and at most 2^40 points
             && (0..self.levels.len()).all(|l| {
@@ -59,7 +61,7 @@ impl Shape {
             })
             // a column with its salt fits one chunk of BLAKE3 (128 words), and never has 4 words
             && (0..self.levels.len()).all(|l| {
-                let w = (if l == 0 { 1 } else { 3 }) << self.levels[l].kappa;
+                let w = self.width(l);
                 w + 4 <= 128 && w != 4
             })
     }
@@ -93,532 +95,114 @@ impl Shape {
     }
 }
 
-/// One factor a + c * bit per variable, bit 0 first: the vector whose entry p is coef * prod_b (a_b + c_b p_b).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Term {
-    pub coef: F,
-    pub factors: Vec<(F, F)>,
+
+/// A level's table, encoded and committed.
+pub struct Committed {
+    /// Row r of the encoded table is `code[r * points ..]`.
+    code: Vec<K>,
+    points: usize,
+    seed: [u64; 4],
+    level: u64,
+    /// Leaves first; those beyond the code's points are zero.
+    tree: Vec<Vec<[u64; 4]>>,
 }
 
-impl Term {
-    /// eq(r, p) = prod (1 + r_b + p_b).
-    pub fn eq(r: &[F]) -> Term {
-        Term { coef: F::ONE, factors: r.iter().map(|&x| (x + F::ONE, F::ONE)).collect() }
-    }
-    /// The basis vector (X_p(omega(x)))_p over m variables: X_p = prod over set bits of sigma_b, and
-    /// sigma_b(omega(x)) = omega(x >> b).
-    pub fn basis(x: u64, m: u32) -> Term {
-        Term { coef: F::ONE, factors: (0..m).map(|b| (F::ONE, F::from_k(K::ONE + omega(x >> b)))).collect() }
-    }
-    /// Fixes the top variable to th.
-    pub fn fold_top(&mut self, th: F) {
-        let (a, c) = self.factors.pop().expect("a variable to fold");
-        self.coef = self.coef * (a + c * th);
-    }
-    pub fn vector(&self) -> Vec<F> {
-        let mut v = vec![self.coef];
-        for &(a, c) in &self.factors {
-            let hi = a + c;
-            let lo: Vec<F> = v.iter().map(|x| *x * a).collect();
-            let up: Vec<F> = v.iter().map(|x| *x * hi).collect();
-            v = lo;
-            v.extend(up);
-        }
-        v
-    }
-    /// The multilinear extension at a point, bit b at pt[b].
-    pub fn at(&self, pt: &[F]) -> F {
-        assert_eq!(pt.len(), self.factors.len());
-        self.factors.iter().zip(pt).fold(self.coef, |s, (&(a, c), &x)| s * (a + c * x))
-    }
-}
-
-/// eq(th, i) for i < 2^k, where th[0] fixed the top bit of i.
-pub fn eq_table(th: &[F]) -> Vec<F> {
-    let mut r = th.to_vec();
-    r.reverse();
-    Term::eq(&r).vector()
-}
-
-/// Multilinear extension of v at pt (bit b at pt[b]).
-pub fn mle(v: &[F], pt: &[F]) -> F {
-    assert_eq!(v.len(), 1 << pt.len());
-    let mut w = v.to_vec();
-    for &x in pt.iter().rev() {
-        w = fold_top(&w, x);
-    }
-    w[0]
-}
-
-fn fold_top(v: &[F], th: F) -> Vec<F> {
-    let h = v.len() / 2;
-    (0..h).map(|i| v[i] + th * (v[i] + v[i + h])).collect()
-}
-
-/// (e0, e2) of the round polynomial e0 + e1 X + e2 X^2 of sum_p W[p] f[p] over the top variable.
-fn round(w: &[F], f: &[F]) -> [F; 2] {
-    let h = w.len() / 2;
-    let (mut e0, mut e2) = (F::ZERO, F::ZERO);
-    for i in 0..h {
-        e0 += w[i] * f[i];
-        e2 += (w[i] + w[i + h]) * (f[i] + f[i + h]);
-    }
-    [e0, e2]
-}
-
-/// The new claim after a round: g(th), where g(0) + g(1) = claim fixes e1 = claim + e2.
-fn next_claim(claim: F, e: [F; 2], th: F) -> F {
-    let e1 = claim + e[1];
-    e[0] + th * (e1 + th * e[1])
-}
-
-fn absorb_f(t: &mut Transcript, label: u8, v: &[F]) {
-    let w: Vec<K> = v.iter().flat_map(|x| x.0).collect();
-    t.absorb_words(label, &w);
-}
-
-/// Encodes a row of length 2^m: its values at omega(0) .. omega(n - 1), by FFTs on blocks of 2^m points.
-fn encode(row: &[K], n: u64) -> Vec<K> {
-    let len = row.len() as u64;
-    let mut out = Vec::with_capacity(n as usize);
-    let mut blk = 0;
-    while (out.len() as u64) < n {
-        let mut b = row.to_vec();
-        fft(&mut b, blk * len);
-        out.extend(b);
-        blk += 1;
-    }
-    out.truncate(n as usize);
-    out
-}
-
-/// A level's table, encoded and committed. Words of column x: for each row, its value(s) at x.
-struct Committed {
-    /// [x][words]
-    columns: Vec<Vec<u64>>,
-    salts: Vec<Digest>,
-    tree: Tree,
-}
-
-fn salt(seed: &Digest, level: usize, x: usize) -> Digest {
-    let mut h = blake3::Hasher::new();
-    h.update(b"bhram-recursion salt");
-    h.update(seed);
-    h.update(&(level as u64).to_le_bytes());
-    h.update(&(x as u64).to_le_bytes());
-    *h.finalize().as_bytes()
-}
-
-/// `rows` of K words each, all of length 2^m, encoded on the level's points.
-fn commit(rows: &[Vec<K>], v: &Level, seed: &Digest, level: usize) -> Committed {
-    let n = v.points();
-    let enc: Vec<Vec<K>> = rows.iter().map(|row| encode(row, n)).collect();
-    let columns: Vec<Vec<u64>> = (0..n as usize).map(|x| enc.iter().map(|e| e[x].0).collect()).collect();
-    let salts: Vec<Digest> = (0..n as usize).map(|x| salt(seed, level, x)).collect();
-    let mut leaves: Vec<Digest> = columns.iter().zip(&salts).map(|(c, s)| merkle::leaf(s, c)).collect();
-    leaves.resize(1 << v.depth(), [0; 32]);
-    Committed { columns, salts, tree: Tree::new(leaves) }
-}
-
-/// A table over F as K rows: component e of row i is K row 3i + e.
-fn f_rows(f: &[F], kappa: u32) -> Vec<Vec<K>> {
-    let len = f.len() >> kappa;
-    (0..1usize << kappa)
-        .flat_map(|i| (0..3).map(move |e| (i, e)))
-        .map(|(i, e)| f[i * len..(i + 1) * len].iter().map(|x| x.0[e]).collect())
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Opening {
-    /// Distinct query indices, ascending, with their columns and salts.
-    pub columns: Vec<Vec<u64>>,
-    pub salts: Vec<Digest>,
-    pub siblings: Vec<Digest>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LevelProof {
-    pub rounds: Vec<[F; 2]>,
-    /// The root of the next level's oracle, or for the last level the folded row in the clear.
-    pub next: Next,
-    pub nonce: u64,
-    pub opening: Opening,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Next {
-    Root(Digest),
-    Row(Vec<F>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Proof {
-    pub root: Digest,
-    pub levels: Vec<LevelProof>,
-    pub last_rounds: Vec<[F; 2]>,
-}
-
-/// One point in each stratum: stratum j, offset below 2^strata.
-fn queries(t: &mut Transcript, v: &Level) -> Vec<u64> {
-    (0..v.queries as u64).map(|j| (j << v.strata) + t.index(v.strata)).collect()
-}
-
-fn distinct(q: &[u64]) -> Vec<u64> {
-    let mut d = q.to_vec();
-    d.sort_unstable();
-    d.dedup();
-    d
-}
-
-/// The committed table of level 0, kept by the prover until it opens.
-pub struct Commitment {
-    com: Committed,
-    table: Vec<K>,
-    pub root: Digest,
-}
-
-/// Commits to `table` (2^log_len words); the caller absorbs `root` into the transcript at once.
-/// `seed` makes the salts and must be secret.
-pub fn commit_table(shape: &Shape, table: Vec<K>, seed: &Digest) -> Commitment {
-    assert!(shape.valid() && table.len() == 1 << shape.log_len);
-    let v0 = &shape.levels[0];
-    let len0 = 1usize << (shape.log_len - v0.kappa);
-    let rows0: Vec<Vec<K>> = table.chunks(len0).map(<[K]>::to_vec).collect();
-    let com = commit(&rows0, v0, seed, 0);
-    let root = com.tree.root();
-    Commitment { com, table, root }
-}
-
-/// Proves <W, T> = claim, with W the sum of `terms` over log_len variables. The transcript must already
-/// hold the statement; the root is absorbed here first.
-pub fn prove(shape: &Shape, table: &[K], terms: &[Term], claim: F, t: &mut Transcript, seed: &Digest) -> Proof {
-    let c = commit_table(shape, table.to_vec(), seed);
-    t.absorb(b'R', &c.root);
-    open(shape, c, terms, None, claim, t, seed).0
-}
-
-/// Proves <W, T> = claim after the root is in the transcript, with W = `extra` + the sum of `terms`.
-/// Returns the proof and the point (bit b at [b]) at which the verifier needs the extension of `extra`.
-pub fn open(
-    shape: &Shape,
-    c: Commitment,
-    terms: &[Term],
-    extra: Option<Vec<F>>,
-    claim: F,
-    t: &mut Transcript,
-    seed: &Digest,
-) -> (Proof, Vec<F>) {
-    assert!(terms.iter().all(|x| x.factors.len() == shape.log_len as usize));
-    let Commitment { com, table, root } = c;
-    let mut com = com;
-    let mut point = vec![];
-    let mut f: Vec<F> = table.iter().map(|&x| F::from_k(x)).collect();
-    let mut w: Vec<F> = extra.unwrap_or_else(|| vec![F::ZERO; f.len()]);
-    assert_eq!(w.len(), f.len());
-    for x in terms {
-        for (a, b) in w.iter_mut().zip(x.vector()) {
-            *a += b;
-        }
-    }
-    let mut terms = terms.to_vec();
-    let mut claim = claim;
-    let mut levels = vec![];
-    let jl = shape.levels.len() - 1;
-    for (l, v) in shape.levels.iter().enumerate() {
-        let mut rounds = vec![];
-        for _ in 0..v.kappa {
-            let e = round(&w, &f);
-            absorb_f(t, b'r', &e);
-            let th = t.challenge_f();
-            claim = next_claim(claim, e, th);
-            f = fold_top(&f, th);
-            w = fold_top(&w, th);
-            terms.iter_mut().for_each(|x| x.fold_top(th));
-            rounds.push(e);
-            point.push(th);
-        }
-        let m = shape.left(l);
-        let next_com;
-        let next = if l < jl {
-            let c = commit(&f_rows(&f, shape.levels[l + 1].kappa), &shape.levels[l + 1], seed, l + 1);
-            let root = c.tree.root();
-            t.absorb(b'R', &root);
-            next_com = Some(c);
-            Next::Root(root)
+impl Committed {
+    /// `rows`: rows of 2^left words one after the other. `seed` makes the salts and must be secret.
+    pub fn new(rows: &[K], width: usize, v: &Level, seed: &[u64; 4], level: usize) -> Committed {
+        let (len, points) = (rows.len() / width, v.points() as usize);
+        let mut code = vec![K::ZERO; width * points];
+        let work: Vec<(usize, &mut [K])> = code.chunks_mut(len).enumerate().collect();
+        // points is a multiple of len only if the strata are; the last piece of a row may be shorter
+        if points % len == 0 {
+            let per = points / len;
+            par(work, |(i, c)| {
+                c.copy_from_slice(&rows[i / per * len..][..len]);
+                fft(c, ((i % per) * len) as u64);
+            });
         } else {
-            absorb_f(t, b'f', &f);
-            next_com = None;
-            Next::Row(f.clone())
-        };
-        let nonce = t.grind(v.grind);
-        t.take_nonce(nonce);
-        let q = queries(t, v);
-        let d = distinct(&q);
-        let at: Vec<usize> = d.iter().map(|&x| x as usize).collect();
-        let opening = Opening {
-            columns: at.iter().map(|&x| com.columns[x].clone()).collect(),
-            salts: at.iter().map(|&x| com.salts[x]).collect(),
-            siblings: com.tree.open(&at),
-        };
-        {
-            // every level, the last too, merges its spot checks into the claim
-            let g = t.challenge_f();
-            let mut gp = g;
-            for &x in &q {
-                claim += gp * fhat(&f, x);
-                let mut b = Term::basis(x, m);
-                b.coef = gp;
-                for (a, bv) in w.iter_mut().zip(b.vector()) {
-                    *a += bv;
+            drop(work);
+            par(code.chunks_mut(points).enumerate().collect(), |(r, c): (usize, &mut [K])| {
+                for (b, part) in c.chunks_mut(len).enumerate() {
+                    let mut x = rows[r * len..][..len].to_vec();
+                    fft(&mut x, (b * len) as u64);
+                    part.copy_from_slice(&x[..part.len()]);
                 }
-                terms.push(b);
-                gp = gp * g;
+            });
+        }
+        let mut me = Committed { code, points, seed: *seed, level: level as u64, tree: vec![] };
+        let leaves: Vec<Vec<[u64; 4]>> = par(pieces(points, 1 << 10), |r| {
+            let mut m = vec![[0u64; 128]; r.len()];
+            for row in 0..width {
+                for (m, k) in m.iter_mut().zip(&me.code[row * points..][r.clone()]) {
+                    m[4 + row] = k.0;
+                }
+            }
+            r.zip(m).map(|(x, mut m)| {
+                m[..4].copy_from_slice(&me.salt(x));
+                hash_words(&m[..4 + width])
+            }).collect()
+        });
+        let mut leaves = leaves.concat();
+        leaves.resize(1 << v.depth(), [0; 4]);
+        let mut tree = vec![leaves];
+        while tree[tree.len() - 1].len() > 1 {
+            let last = &tree[tree.len() - 1];
+            let up = par(pieces(last.len() / 2, 1 << 12), |r| r.map(|i| node(&last[2 * i], &last[2 * i + 1])).collect::<Vec<_>>());
+            tree.push(up.concat());
+        }
+        me.tree = tree;
+        me
+    }
+    fn salt(&self, x: usize) -> [u64; 4] {
+        let s = &self.seed;
+        hash_words(&[u64::from_le_bytes(*b"bhr-salt"), s[0], s[1], s[2], s[3], self.level, x as u64])
+    }
+    pub fn root(&self) -> [u64; 4] {
+        self.tree[self.tree.len() - 1][0]
+    }
+    pub fn column(&self, x: usize) -> Vec<K> {
+        self.code.chunks(self.points).map(|r| r[x]).collect()
+    }
+    /// What the verifier reads for one query in each stratum: salt, column and path inside the stratum for
+    /// each, then the siblings the tree over the strata lacks.
+    pub fn open(&self, v: &Level, at: &[usize], out: &mut Vec<u64>) {
+        for &x in at {
+            out.extend(self.salt(x));
+            out.extend(self.column(x).iter().map(|k| k.0));
+            for l in 0..v.strata as usize {
+                out.extend(self.tree[l][x >> l ^ 1]);
             }
         }
-        levels.push(LevelProof { rounds, next, nonce, opening });
-        if let Some(c) = next_com {
-            com = c;
-        }
-    }
-    let mut last_rounds = vec![];
-    for _ in 0..shape.left(jl) {
-        let e = round(&w, &f);
-        absorb_f(t, b'r', &e);
-        let th = t.challenge_f();
-        claim = next_claim(claim, e, th);
-        f = fold_top(&f, th);
-        w = fold_top(&w, th);
-        last_rounds.push(e);
-        point.push(th);
-    }
-    debug_assert_eq!(claim, w[0] * f[0]);
-    point.reverse();
-    (Proof { root, levels, last_rounds }, point)
-}
-
-/// sum_p f[p] X_p(omega(x)).
-fn fhat(f: &[F], x: u64) -> F {
-    let m = f.len().trailing_zeros();
-    Term::basis(x, m).vector().iter().zip(f).fold(F::ZERO, |s, (b, c)| s + *b * *c)
-}
-
-/// Why a proof is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    Shape,
-    Grinding,
-    Tree,
-    Final,
-}
-
-/// Checks a proof of <W, T> = claim, the transcript as for [`prove`].
-pub fn verify(shape: &Shape, terms: &[Term], claim: F, t: &mut Transcript, p: &Proof) -> Result<(), Refused> {
-    t.absorb(b'R', &p.root);
-    check(shape, terms, &|_: &[F]| F::ZERO, claim, t, p)
-}
-
-/// The check after the root is in the transcript. `extra` gives the extension at a point of the weights
-/// that are not terms (the matrix claims of the front, which the recursion defers).
-pub fn check(
-    shape: &Shape,
-    terms: &[Term],
-    extra: &dyn Fn(&[F]) -> F,
-    claim: F,
-    t: &mut Transcript,
-    p: &Proof,
-) -> Result<(), Refused> {
-    use Refused::*;
-    let jl = shape.levels.len() - 1;
-    if !shape.valid()
-        || p.levels.len() != shape.levels.len()
-        || p.last_rounds.len() != shape.left(jl) as usize
-        || terms.iter().any(|x| x.factors.len() != shape.log_len as usize)
-    {
-        return Err(Shape);
-    }
-    let mut terms = terms.to_vec();
-    let mut all = vec![];
-    let mut claim = claim;
-    let mut root = p.root;
-    for (l, (v, lp)) in shape.levels.iter().zip(&p.levels).enumerate() {
-        if lp.rounds.len() != v.kappa as usize {
-            return Err(Shape);
-        }
-        let mut th = vec![];
-        for &e in &lp.rounds {
-            absorb_f(t, b'r', &e);
-            let x = t.challenge_f();
-            claim = next_claim(claim, e, x);
-            terms.iter_mut().for_each(|y| y.fold_top(x));
-            th.push(x);
-            all.push(x);
-        }
-        let m = shape.left(l);
-        match (&lp.next, l < jl) {
-            (Next::Root(r), true) => t.absorb(b'R', r),
-            (Next::Row(f), false) if f.len() == 1 << m => absorb_f(t, b'f', f),
-            _ => return Err(Shape),
-        }
-        if !t.works(v.grind, lp.nonce) {
-            return Err(Grinding);
-        }
-        t.take_nonce(lp.nonce);
-        let q = queries(t, v);
-        let d = distinct(&q);
-        let o = &lp.opening;
-        let width = if l == 0 { 1usize << v.kappa } else { 3usize << v.kappa };
-        if o.columns.len() != d.len() || o.salts.len() != d.len() || o.columns.iter().any(|c| c.len() != width) {
-            return Err(Shape);
-        }
-        let leaves: Vec<(usize, Digest)> =
-            d.iter().zip(o.columns.iter().zip(&o.salts)).map(|(&x, (c, s))| (x as usize, merkle::leaf(s, c))).collect();
-        if !merkle::verify(&root, v.depth() as usize, &leaves, &o.siblings) {
-            return Err(Tree);
-        }
-        let eq = eq_table(&th);
-        let folded = |x: u64| -> F {
-            let c = &o.columns[d.binary_search(&x).unwrap()];
-            if l == 0 {
-                eq.iter().zip(c).fold(F::ZERO, |s, (e, &u)| s + e.scale(K(u)))
-            } else {
-                eq.iter().zip(c.chunks(3)).fold(F::ZERO, |s, (e, u)| s + *e * F([K(u[0]), K(u[1]), K(u[2])]))
+        let mut n = at.len();
+        for l in v.strata as usize..self.tree.len() - 1 {
+            if n % 2 == 1 {
+                out.extend(self.tree[l][n]);
             }
-        };
-        let g = t.challenge_f();
-        let mut gp = g;
-        for &x in &q {
-            claim += gp * folded(x);
-            let mut b = Term::basis(x, m);
-            b.coef = gp;
-            terms.push(b);
-            gp = gp * g;
-        }
-        if let Next::Root(r) = &lp.next {
-            root = *r;
+            n = n.div_ceil(2);
         }
     }
-    let Next::Row(f) = &p.levels[jl].next else { return Err(Shape) };
-    let mut pt = vec![];
-    for &e in &p.last_rounds {
-        absorb_f(t, b'r', &e);
-        let x = t.challenge_f();
-        claim = next_claim(claim, e, x);
-        pt.push(x);
-        all.push(x);
-    }
-    // pt[0] fixed the top variable
-    pt.reverse();
-    all.reverse();
-    let w: F = terms.iter().fold(extra(&all), |s, x| s + x.at(&pt));
-    if claim != w * mle(f, &pt) {
-        return Err(Final);
-    }
-    Ok(())
+}
+
+pub fn node(l: &[u64; 4], r: &[u64; 4]) -> [u64; 4] {
+    hash_words(&[l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]])
+}
+
+/// A vector over F as rows over K: component e of row i is K row 3 i + e.
+pub fn f_rows(f: &[F], kappa: u32) -> Vec<K> {
+    f.chunks(f.len() >> kappa).flat_map(|r| (0..3).flat_map(move |e| r.iter().map(move |x| x.0[e]))).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn words(n: usize, seed: u64) -> Vec<K> {
-        let mut x = seed | 1;
-        (0..n)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                K(x)
-            })
-            .collect()
-    }
-    fn small() -> Shape {
-        Shape {
-            log_len: 10,
-            levels: vec![
-                Level { kappa: 3, strata: 5, queries: 20, grind: 2 },
-                Level { kappa: 2, strata: 3, queries: 16, grind: 2 },
-            ],
-        }
-    }
-    fn point(m: u32, s: u64) -> Vec<F> {
-        words(3 * m as usize, s).chunks(3).map(|c| F([c[0], c[1], c[2]])).collect()
-    }
-
-    #[test]
-    fn terms_and_their_vectors_agree() {
-        let r = point(5, 3);
-        let e = Term::eq(&r);
-        let v = e.vector();
-        let p = 13usize;
-        let direct = (0..5).fold(F::ONE, |s, b| s * if p >> b & 1 == 1 { r[b] } else { r[b] + F::ONE });
-        assert_eq!(v[p], direct);
-        let x = point(5, 9);
-        assert_eq!(e.at(&x), mle(&v, &x));
-        let b = Term::basis(77, 5);
-        let bv = b.vector();
-        for (q, val) in bv.iter().enumerate() {
-            assert_eq!(*val, F::from_k(crate::basis::basis_at(q as u64, omega(77))));
-        }
-        let mut f = b.clone();
-        let th = point(1, 5)[0];
-        f.fold_top(th);
-        assert_eq!(f.vector(), fold_top(&bv, th));
-    }
-
-    #[test]
-    fn an_evaluation_is_proved_and_damage_is_refused() {
-        let s = small();
-        let table = words(1 << 10, 5);
-        let r = point(10, 7);
-        let tf: Vec<F> = table.iter().map(|&x| F::from_k(x)).collect();
-        let v = mle(&tf, &r);
-        let terms = vec![Term::eq(&r)];
-        let seed = [9; 32];
-        let p = prove(&s, &table, &terms, v, &mut Transcript::new("t", b"st"), &seed);
-        assert_eq!(verify(&s, &terms, v, &mut Transcript::new("t", b"st"), &p), Ok(()));
-        // a false claim, another statement
-        assert!(verify(&s, &terms, v + F::ONE, &mut Transcript::new("t", b"st"), &p).is_err());
-        assert!(verify(&s, &terms, v, &mut Transcript::new("t", b"other"), &p).is_err());
-        // damage in each part
-        let mut d = p.clone();
-        d.levels[0].rounds[1][0] += F::ONE;
-        assert!(verify(&s, &terms, v, &mut Transcript::new("t", b"st"), &d).is_err());
-        let mut d = p.clone();
-        d.levels[1].opening.columns[0][2] ^= 1;
-        assert_eq!(verify(&s, &terms, v, &mut Transcript::new("t", b"st"), &d), Err(Refused::Tree));
-        let mut d = p.clone();
-        if let Next::Row(f) = &mut d.levels[1].next {
-            f[0] += F::ONE;
-        }
-        assert!(verify(&s, &terms, v, &mut Transcript::new("t", b"st"), &d).is_err());
-        let mut d = p.clone();
-        d.last_rounds[0][1] += F::ONE;
-        assert!(verify(&s, &terms, v, &mut Transcript::new("t", b"st"), &d).is_err());
-    }
-
-    #[test]
-    fn a_table_that_is_not_the_claim_cannot_be_proved_by_the_honest_prover() {
-        // The honest prover on a wrong claim produces a proof the verifier refuses.
-        let s = small();
-        let table = words(1 << 10, 11);
-        let r = point(10, 2);
-        let terms = vec![Term::eq(&r)];
-        let p = prove(&s, &table, &terms, F::ONE, &mut Transcript::new("t", b"x"), &[1; 32]);
-        assert!(verify(&s, &terms, F::ONE, &mut Transcript::new("t", b"x"), &p).is_err());
-    }
-
     #[test]
     fn bits_are_counted() {
-        let s = Shape {
-            log_len: 22,
-            levels: vec![
-                Level { kappa: 6, strata: 11, queries: 160, grind: 20 },
-                Level { kappa: 5, strata: 6, queries: 160, grind: 20 },
-                Level { kappa: 4, strata: 2, queries: 160, grind: 20 },
-            ],
-        };
+        let v = |kappa, strata| Level { kappa, strata, queries: 128, grind: 22 };
+        let s = Shape { log_len: 22, levels: vec![v(6, 12), v(4, 8), v(3, 5)] };
         assert!(s.valid());
         assert!(s.bits() > 128.0, "{}", s.bits());
+        println!("{:.2} bits", s.bits());
     }
 }

@@ -1,5 +1,5 @@
 //! The verifier, written once over a [`Backend`]: with [`Native`] it checks a proof; with
-//! [`crate::gadget::Builder`] the same text builds the circuit that checks it (docs/RECURSION-SPEC.md,
+//! [`crate::gadget::Circuit`] the same text builds the circuit that checks it (docs/RECURSION-SPEC.md,
 //! sections 3 to 9). A proof is a stream of words, read in the order in which this file reads them; its
 //! length follows from the [`System`] alone.
 //!
@@ -185,8 +185,6 @@ impl<B: Backend> Tr<B> {
         let mut m = self.s.to_vec();
         m.push(b.k(K(tag(b'W', 1))));
         m.push(nonce.clone());
-        m.push(b.k(K::ZERO));
-        m.push(b.k(K::ZERO));
         let h = b.hash(&m);
         if bits > 0 {
             b.bits(&h[0], bits, Refused::Grinding)?;
@@ -306,14 +304,17 @@ impl<B: Backend> Acc<B> {
     }
 }
 
-/// The digest that a circuit has as its public words: its own number, what it proves (`d`) and its accumulator.
-pub fn statement<B: Backend>(b: &mut B, id: &B::W, d: &[B::W; 4], acc: &Acc<B>) -> [B::W; 4] {
+/// The digest that a circuit has as its public words: its own number, its layer, what it proves (`d`) and,
+/// for merges, its accumulator.
+pub fn statement<B: Backend>(b: &mut B, id: &B::W, layer: &B::W, d: &[B::W; 4], acc: Option<&Acc<B>>) -> [B::W; 4] {
     let z = b.k(K::ZERO);
     let mut t = Tr::<B>::new([b.k(K(DOM_STATEMENT)), z.clone(), z.clone(), z]);
-    let mut w = vec![id.clone()];
+    let mut w = vec![id.clone(), layer.clone()];
     w.extend_from_slice(d);
-    w.extend(acc.point.iter().flatten().cloned());
-    w.extend(acc.value.iter().cloned());
+    if let Some(a) = acc {
+        w.extend(a.point.iter().flatten().cloned());
+        w.extend(a.value.iter().cloned());
+    }
     t.absorb(b, b'S', &w);
     t.s
 }
@@ -486,7 +487,7 @@ pub fn verify<B: Backend>(b: &mut B, sys: &System, id: &B::W, id_factors: Vec<Fa
     let bits_value = {
         let mut acc = b.f(F::ZERO);
         for n in (0..64u32).rev() {
-            let roots: Vec<K> = (0..64).map(|i| root(K(1 << i), n)).collect();
+            let roots: Vec<K> = (0..64).map(|i| frobenius_root(K(1 << i), n)).collect();
             let inner: E<B> = std::array::from_fn(|c| b.lin(&sums.iter().zip(&roots).map(|(s, r)| (&s[c], *r)).collect::<Vec<_>>()));
             let vn = &v[(n / 32) as usize];
             let mut p = b.fpairs(&[(vn, &inner)]);
@@ -507,8 +508,7 @@ pub fn verify<B: Backend>(b: &mut B, sys: &System, id: &B::W, id_factors: Vec<Fa
     };
 
     // the table: the linear claim, level by level
-    let (claim, queries, x, row, root_left) = levels(b, sys, &mut t, root, value)?;
-    let _ = root_left;
+    let (claim, queries, x, row) = levels(b, sys, &mut t, root, value)?;
 
     // the weights at the point
     let mut w: Vec<E<B>> = vec![];
@@ -578,7 +578,7 @@ pub fn verify<B: Backend>(b: &mut B, sys: &System, id: &B::W, id_factors: Vec<Fa
 }
 
 /// r with r^(2^n) = x.
-pub(crate) fn root(x: K, n: u32) -> K {
+fn frobenius_root(x: K, n: u32) -> K {
     (0..(64 - n) % 64).fold(x, |r, _| r.square())
 }
 
@@ -591,7 +591,7 @@ struct Query<B: Backend> {
     vars: usize,
 }
 
-type Levels<B> = (E<B>, Vec<Query<B>>, Vec<E<B>>, Vec<E<B>>, ());
+type Levels<B> = (E<B>, Vec<Query<B>>, Vec<E<B>>, Vec<E<B>>);
 
 /// Section 4 from step 2: the claim left, the queries' terms, the point (low bits first), the last row.
 fn levels<B: Backend>(b: &mut B, sys: &System, t: &mut Tr<B>, mut root: [B::W; 4], mut claim: E<B>) -> Result<Levels<B>, Refused> {
@@ -627,9 +627,6 @@ fn levels<B: Backend>(b: &mut B, sys: &System, t: &mut Tr<B>, mut root: [B::W; 4
             let col = (0..shape.width(l)).map(|_| b.read()).collect::<Result<Vec<_>, _>>()?;
             let mut m = salt.to_vec();
             m.extend_from_slice(&col);
-            while m.len() % 8 != 0 {
-                m.push(b.k(K::ZERO));
-            }
             let mut cur = b.hash(&m);
             for bit in &ix[..v.strata as usize] {
                 let sib = b.read4()?;
@@ -668,7 +665,7 @@ fn levels<B: Backend>(b: &mut B, sys: &System, t: &mut Tr<B>, mut root: [B::W; 4
     }
     let (claim, th) = rounds(b, t, shape.left(last) as usize, 2, b'r', claim)?;
     all.splice(0..0, th);
-    Ok((claim, queries, all, row, ()))
+    Ok((claim, queries, all, row))
 }
 
 /// The sum over the queries of coef * prod_k (1 + (1 + omega(x >> k)) p_k), three variables at a time: the

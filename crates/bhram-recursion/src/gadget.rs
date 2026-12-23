@@ -1,303 +1,368 @@
 //! Building circuits: hash blocks, words that only the glue uses, and product constraints, together with
-//! their witness. docs/RECURSION-SPEC.md, section 8.
+//! their witness; and [`Circuit`], the backend with which [`crate::verify`] builds the circuit that checks a
+//! proof. docs/RECURSION-SPEC.md, sections 5, 8 and 10.
 use crate::block::{self, CV, IV, IVW, LF, OUT, TB};
 use crate::field::{F, K};
-use crate::front::Circuit as Glue;
+use crate::table::Entry;
+use crate::verify::{Backend, Refused, System, PUBLIC};
+use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Var {
     One,
     Public(u8),
+    /// Word of a hash block.
     Hash(u32, u8),
-    Store(u32),
+    /// A new word: it lives in the first hash block that has it as a message word, or among the glue's words.
+    Free(u32),
 }
 
-/// A linear combination over K.
+/// A linear combination over K, sorted by variable, each once and with a coefficient that is not 0.
 pub type Lc = Vec<(Var, K)>;
 
 pub fn lc(v: Var) -> Lc {
     vec![(v, K::ONE)]
 }
 pub fn constant(k: K) -> Lc {
-    vec![(Var::One, k)]
+    norm(vec![(Var::One, k)])
+}
+fn norm(mut v: Lc) -> Lc {
+    v.sort_unstable_by_key(|x| x.0);
+    v.dedup_by(|b, a| {
+        let same = a.0 == b.0;
+        if same {
+            a.1 += b.1;
+        }
+        same
+    });
+    v.retain(|x| x.1 != K::ZERO);
+    v
 }
 pub fn add(a: &Lc, b: &Lc) -> Lc {
-    a.iter().chain(b).copied().collect()
+    norm(a.iter().chain(b).copied().collect())
 }
 pub fn scale(a: &Lc, k: K) -> Lc {
-    a.iter().map(|&(v, c)| (v, c * k)).collect()
+    norm(a.iter().map(|&(v, c)| (v, c * k)).collect())
 }
-
-/// An element of F as three linear combinations.
-pub type Fe = [Lc; 3];
-
-pub struct Builder {
-    blocks: Vec<[u64; 256]>,
-    store: Vec<u64>,
-    publics: Vec<u64>,
-    rows: Vec<(Vec<(Lc, Lc)>, Lc)>,
-}
-
-pub struct Built {
-    pub log_len: u32,
-    /// The last 2^-store part of the table holds the glue's words.
-    pub store: u32,
-    pub glue: Glue,
-    pub z: Vec<K>,
-}
-
-impl Default for Builder {
-    fn default() -> Self {
-        Self::new()
+/// The value of a combination that is a constant.
+fn known(a: &Lc) -> Option<K> {
+    match a[..] {
+        [] => Some(K::ZERO),
+        [(Var::One, k)] => Some(k),
+        _ => None,
     }
 }
 
+/// A constraint: the sum of the products equals the combination.
+type Row = (Vec<(Lc, Lc)>, Lc);
+
+#[derive(Default)]
+pub struct Builder {
+    blocks: Vec<[u64; 256]>,
+    free: Vec<(u64, Option<(u32, u8)>)>,
+    publics: Vec<u64>,
+    rows: Vec<Row>,
+}
+
+/// A circuit's matrices and a witness.
+pub struct Built {
+    pub entries: Vec<Entry>,
+    pub z: Vec<K>,
+}
+
+/// What a circuit needs of its system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub blocks: usize,
+    pub glue_words: usize,
+    pub constraints: usize,
+}
+
+const fn iv(k: usize) -> K {
+    K(IV[2 * k] as u64 | (IV[2 * k + 1] as u64) << 32)
+}
+const IVS: [K; 4] = [iv(0), iv(1), iv(2), iv(3)];
+
 impl Builder {
     pub fn new() -> Builder {
-        Builder { blocks: vec![], store: vec![], publics: vec![], rows: vec![] }
+        Builder::default()
     }
     pub fn value(&self, v: Var) -> K {
         K(match v {
             Var::One => 1,
             Var::Public(i) => self.publics[i as usize],
             Var::Hash(u, j) => self.blocks[u as usize][j as usize],
-            Var::Store(i) => self.store[i as usize],
+            Var::Free(i) => self.free[i as usize].0,
         })
     }
     pub fn eval(&self, a: &Lc) -> K {
-        a.iter().fold(K::ZERO, |s, &(v, c)| s + c * self.value(v))
+        a.iter().fold(K::ZERO, |s, &(v, c)| s + if c == K::ONE { self.value(v) } else { c * self.value(v) })
     }
-    pub fn eval_f(&self, a: &Fe) -> F {
-        F([self.eval(&a[0]), self.eval(&a[1]), self.eval(&a[2])])
+    fn products(&self, p: &[(Lc, Lc)]) -> K {
+        p.iter().fold(K::ZERO, |s, (a, b)| s + self.eval(a) * self.eval(b))
     }
-    pub fn public(&mut self, v: u64) -> Var {
-        self.publics.push(v);
-        Var::Public(self.publics.len() as u8 - 1)
+    /// The next public word.
+    pub fn public(&mut self, a: &Lc) {
+        self.publics.push(self.eval(a).0);
+        let p = lc(Var::Public(self.publics.len() as u8 - 1));
+        self.equal(&p, a);
     }
     pub fn alloc(&mut self, v: K) -> Var {
-        self.store.push(v.0);
-        Var::Store(self.store.len() as u32 - 1)
+        self.free.push((v.0, None));
+        Var::Free(self.free.len() as u32 - 1)
     }
-    pub fn alloc_f(&mut self, v: F) -> Fe {
-        v.0.map(|k| lc(self.alloc(k)))
-    }
-    pub fn constrain(&mut self, a: Lc, b: Lc, c: Lc) {
-        self.constrain_sum(vec![(a, b)], c);
-    }
-    pub fn assert_zero(&mut self, a: Lc) {
-        self.constrain(a, lc(Var::One), vec![]);
+    pub fn zero(&mut self, a: Lc) {
+        if !a.is_empty() {
+            self.rows.push((vec![], a));
+        }
     }
     pub fn equal(&mut self, a: &Lc, b: &Lc) {
-        self.assert_zero(add(a, b));
+        self.zero(add(a, b));
     }
-    pub fn mul(&mut self, a: &Lc, b: &Lc) -> Var {
-        self.dot(&[(a.clone(), b.clone())])
-    }
-    /// sum of a_i b_i as one new word: one constraint for each eight pairs.
-    pub fn dot(&mut self, pairs: &[(Lc, Lc)]) -> Var {
-        let mut prev: Option<Var> = None;
-        for chunk in pairs.chunks(8) {
-            let v = chunk.iter().fold(K::ZERO, |s, (a, b)| s + self.eval(a) * self.eval(b))
-                + prev.map_or(K::ZERO, |p| self.value(p));
-            let c = self.alloc(v);
-            let mut rhs = lc(c);
-            if let Some(p) = prev {
-                rhs.push((p, K::ONE));
+    /// Pairs without a constant side, and the sum of the others as a combination.
+    fn split(pairs: &[(Lc, Lc)]) -> (Vec<(Lc, Lc)>, Lc) {
+        let (mut real, mut linear) = (vec![], vec![]);
+        for (a, b) in pairs {
+            match (known(a), known(b)) {
+                (Some(k), _) => linear.extend(scale(b, k)),
+                (_, Some(k)) => linear.extend(scale(a, k)),
+                _ => real.push((a.clone(), b.clone())),
             }
-            self.constrain_sum(chunk.to_vec(), rhs);
-            prev = Some(c);
         }
-        prev.expect("at least one pair")
+        (real, norm(linear))
     }
-    /// sum of the products of the pairs equals c.
-    pub fn constrain_sum(&mut self, pairs: Vec<(Lc, Lc)>, c: Lc) {
-        assert!(!pairs.is_empty() && pairs.len() <= 8);
-        debug_assert_eq!(pairs.iter().fold(K::ZERO, |s, (a, b)| s + self.eval(a) * self.eval(b)), self.eval(&c));
-        self.rows.push((pairs, c));
+    /// Constrains sum of pairs = c, by sums of eight.
+    pub fn sum_is(&mut self, pairs: &[(Lc, Lc)], c: &Lc) {
+        let (real, linear) = Self::split(pairs);
+        let mut rest = add(c, &linear);
+        let mut chunks = real.chunks(8).peekable();
+        if chunks.peek().is_none() {
+            return self.zero(rest);
+        }
+        while let Some(p) = chunks.next() {
+            if chunks.peek().is_none() {
+                self.rows.push((p.to_vec(), std::mem::take(&mut rest)));
+            } else {
+                let part = lc(self.alloc(self.products(p)));
+                self.rows.push((p.to_vec(), part.clone()));
+                rest = add(&rest, &part);
+            }
+        }
     }
-    /// One BLAKE3 compression; returns its 8 output words (64 bytes).
-    pub fn compress(&mut self, cv: &[Lc; 4], msg: &[Lc; 8], t: u64, len: u32, flags: u32) -> [Var; 8] {
-        self.compress_swapped(cv, msg, None, t, len, flags)
+    pub fn dot(&mut self, pairs: &[(Lc, Lc)]) -> Lc {
+        let (real, linear) = Self::split(pairs);
+        if real.is_empty() {
+            return linear;
+        }
+        let v = self.products(&real) + self.eval(&linear);
+        let v = lc(self.alloc(v));
+        self.sum_is(&real, &add(&v, &linear));
+        v
     }
-    /// A Merkle node: BLAKE3(cur || sib), or BLAKE3(sib || cur) if the bit (a word that is 0 or 1) is 1.
-    pub fn node(&mut self, cur: &[Lc; 4], sib: &[Lc; 4], bit: &Lc) -> [Var; 4] {
-        let pre: [Lc; 8] = std::array::from_fn(|k| if k < 4 { cur[k].clone() } else { sib[k - 4].clone() });
-        let iv: [Lc; 4] = std::array::from_fn(|k| constant(K(IV[2 * k] as u64 | (IV[2 * k + 1] as u64) << 32)));
-        let out = self.compress_swapped(&iv, &pre, Some(bit), 0, 64, 1 | 2 | 8);
-        std::array::from_fn(|k| out[k])
+    /// A word that is 0 or 1.
+    pub fn bit(&mut self, v: bool) -> Var {
+        let x = self.alloc(K(v as u64));
+        self.rows.push((vec![(lc(x), lc(x))], lc(x)));
+        x
     }
-    /// A compression whose message is `pre`, its halves exchanged if `swap` (a 0/1 word) is 1.
-    pub fn compress_swapped(&mut self, cv: &[Lc; 4], pre: &[Lc; 8], swap: Option<&Lc>, t: u64, len: u32, flags: u32) -> [Var; 8] {
-        let split = |w: K| [w.0 as u32, (w.0 >> 32) as u32];
-        let cvv: Vec<u32> = cv.iter().flat_map(|x| split(self.eval(x))).collect();
+    /// A compression whose message is `pre`, its halves exchanged if `swap`, which must be 0 or 1, is 1.
+    pub fn compress(&mut self, cv: &[Lc; 4], pre: &[Lc; 8], swap: Option<&Lc>, t: u64, len: u32, flags: u32) -> [Lc; 8] {
+        let halves = |w: K| [w.0 as u32, (w.0 >> 32) as u32];
+        let cvv: Vec<u32> = cv.iter().flat_map(|x| halves(self.eval(x))).collect();
         let pv: [u64; 8] = std::array::from_fn(|k| self.eval(&pre[k]).0);
-        let s = swap.map_or(false, |x| self.eval(x) == K::ONE);
-        let w = block::fill_swapped(pv, s, cvv.try_into().unwrap(), t, len, flags);
+        let s = swap.is_some_and(|x| self.eval(x) == K::ONE);
         let u = self.blocks.len() as u32;
-        self.blocks.push(w);
+        self.blocks.push(block::fill_swapped(pv, s, cvv.try_into().unwrap(), t, len, flags));
         let at = |j: usize| lc(Var::Hash(u, j as u8));
         for k in 0..4 {
             self.equal(&at(CV + k), &cv[k]);
         }
-        for k in 0..8 {
-            self.equal(&at(k), &pre[k]);
+        for (k, p) in pre.iter().enumerate() {
+            if let [(Var::Free(i), K::ONE)] = p[..] {
+                let place = &mut self.free[i as usize].1;
+                if place.is_none() {
+                    *place = Some((u, k as u8));
+                    continue;
+                }
+            }
+            self.equal(&at(k), p);
         }
         self.equal(&at(TB), &constant(K(t)));
-        let mut lfw = constant(K(len as u64 | (flags as u64) << 32));
+        let mut lf = constant(K(len as u64 | (flags as u64) << 32));
         if let Some(b) = swap {
-            // the bit is 0 or 1, and sits at bit 63 of the word
-            self.constrain(b.clone(), b.clone(), b.clone());
-            lfw.extend(scale(b, K(1 << 63)));
+            // the bit sits at bit 63 of the word
+            lf = add(&lf, &scale(b, K(1 << 63)));
         }
-        self.equal(&at(LF), &lfw);
+        self.equal(&at(LF), &lf);
         for k in 0..2 {
-            self.equal(&at(IVW + k), &constant(K(IV[2 * k] as u64 | (IV[2 * k + 1] as u64) << 32)));
+            self.equal(&at(IVW + k), &constant(IVS[k]));
         }
-        std::array::from_fn(|k| Var::Hash(u, (OUT + k) as u8))
+        std::array::from_fn(|k| at(OUT + k))
     }
     /// The plain BLAKE3 hash of at most 128 words (one chunk).
-    pub fn hash(&mut self, words: &[Lc]) -> [Var; 4] {
-        assert!(words.len() <= 128);
-        let iv: [Lc; 4] = std::array::from_fn(|k| constant(K(IV[2 * k] as u64 | (IV[2 * k + 1] as u64) << 32)));
-        let blocks = words.len().div_ceil(8).max(1);
-        let mut cv = iv;
-        let mut out = [Var::One; 8];
-        for bi in 0..blocks {
-            let part = &words[(8 * bi).min(words.len())..(8 * bi + 8).min(words.len())];
-            let msg: [Lc; 8] = std::array::from_fn(|k| part.get(k).cloned().unwrap_or_default());
-            let last = bi + 1 == blocks;
-            let flags = (if bi == 0 { 1 } else { 0 }) | if last { 2 | 8 } else { 0 };
-            let len = 8 * part.len() as u32;
-            out = self.compress(&cv, &msg, 0, len, flags);
-            cv = std::array::from_fn(|k| lc(out[k]));
+    pub fn hash(&mut self, words: &[Lc]) -> [Lc; 4] {
+        self.hash_bytes(words, 8 * words.len())
+    }
+    /// The plain BLAKE3 hash of the first `len` bytes of the words, at most 1024; the bytes after them in the
+    /// last word must be 0.
+    pub fn hash_bytes(&mut self, words: &[Lc], len: usize) -> [Lc; 4] {
+        self.keyed(IVS.map(constant), 0, words, len)
+    }
+    /// BLAKE3 keyed hash of the first `len` bytes of the words, as [`Self::hash_bytes`].
+    pub fn keyed_hash(&mut self, key: &[Lc; 4], words: &[Lc], len: usize) -> [Lc; 4] {
+        self.keyed(key.clone(), 16, words, len)
+    }
+    fn keyed(&mut self, mut cv: [Lc; 4], mode: u32, words: &[Lc], len: usize) -> [Lc; 4] {
+        assert!(len <= 1024 && words.len() == len.div_ceil(8));
+        let blocks = len.div_ceil(64).max(1);
+        for i in 0..blocks {
+            let msg: [Lc; 8] = std::array::from_fn(|k| words.get(8 * i + k).cloned().unwrap_or_default());
+            let last = i + 1 == blocks;
+            let flags = mode | (i == 0) as u32 | if last { 2 | 8 } else { 0 };
+            let out = self.compress(&cv, &msg, None, 0, if last { len - 64 * i } else { 64 } as u32, flags);
+            cv = std::array::from_fn(|k| out[k].clone());
         }
-        std::array::from_fn(|k| out[k])
+        cv
     }
-    /// a * b in F: three sums of products. With y^3 = y + 1 and y^4 = y^2 + y, the coefficients are
-    /// c0 + c3, c1 + c3 + c4 and c2 + c4 of the convolution c.
-    pub fn fmul(&mut self, a: &Fe, b: &Fe) -> Fe {
-        let pairs = |list: &[(usize, usize)]| -> Vec<(Lc, Lc)> { list.iter().map(|&(i, j)| (a[i].clone(), b[j].clone())).collect() };
-        // c0 = a0b0, c1 = a0b1 + a1b0, c2 = a0b2 + a1b1 + a2b0, c3 = a1b2 + a2b1, c4 = a2b2
-        let r0 = self.dot(&pairs(&[(0, 0), (1, 2), (2, 1)]));
-        let r1 = self.dot(&pairs(&[(0, 1), (1, 0), (1, 2), (2, 1), (2, 2)]));
-        let r2 = self.dot(&pairs(&[(0, 2), (1, 1), (2, 0), (2, 2)]));
-        [lc(r0), lc(r1), lc(r2)]
+    /// The keyed hash of 64 bytes `cur || sib`, or `sib || cur` if `swap`, which must be 0 or 1, is 1.
+    pub fn keyed_node(&mut self, key: &[Lc; 4], cur: &[Lc; 4], sib: &[Lc; 4], swap: Option<&Lc>) -> [Lc; 4] {
+        let pre: [Lc; 8] = std::array::from_fn(|k| if k < 4 { cur[k].clone() } else { sib[k - 4].clone() });
+        let out = self.compress(key, &pre, swap, 0, 64, 1 | 2 | 8 | 16);
+        std::array::from_fn(|k| out[k].clone())
     }
-    /// The table and the glue: hash blocks from the start, the last 2^-store part of the table for the
-    /// constant, the public words and the stored words, in that order.
-    pub fn finish(self) -> Built {
-        let need = 1 + self.publics.len() + self.store.len();
-        let hash = 256 * self.blocks.len();
-        let mut log_len = 9u32;
-        let store = loop {
-            let len = 1usize << log_len;
-            let fit = (1..=log_len - 8).rev().find(|&k| (len >> k) >= need && len - (len >> k) >= hash);
-            if let Some(k) = fit {
-                break k;
-            }
-            log_len += 1;
-        };
-        let len = 1usize << log_len;
-        let base = len - (len >> store);
-        let at = |v: Var| -> u32 {
-            (match v {
-                Var::One => base,
-                Var::Public(i) => base + 1 + i as usize,
-                Var::Hash(u, j) => 256 * u as usize + j as usize,
-                Var::Store(i) => base + 1 + self.publics.len() + i as usize,
-            }) as u32
-        };
+    pub fn size(&self) -> Size {
+        Size {
+            blocks: self.blocks.len(),
+            glue_words: 1 + PUBLIC + self.free.iter().filter(|x| x.1.is_none()).count(),
+            constraints: self.rows.len(),
+        }
+    }
+    /// The matrices and the witness laid out for `sys`: hash blocks from the start; from word `base` the
+    /// constant, the public words and the glue's words. `None` if the circuit does not fit.
+    pub fn finish(self, sys: &System) -> Option<Built> {
+        let (size, base, len) = (self.size(), sys.base(), 1usize << sys.log_len());
+        let pairs = self.rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
+        if self.publics.len() != PUBLIC || size.glue_words > len - base || 256 * size.blocks > base || size.constraints > 1 << sys.log_c || pairs > sys.pairs {
+            return None;
+        }
         let mut z = vec![K::ZERO; len];
-        for (u, b) in self.blocks.iter().enumerate() {
-            for (j, w) in b.iter().enumerate() {
-                z[256 * u + j] = K(*w);
-            }
+        for (b, z) in self.blocks.iter().zip(z.chunks_mut(256)) {
+            z.iter_mut().zip(b).for_each(|(z, w)| *z = K(*w));
         }
         z[base] = K::ONE;
-        for (i, p) in self.publics.iter().enumerate() {
-            z[base + 1 + i] = K(*p);
-        }
-        for (i, w) in self.store.iter().enumerate() {
-            z[base + 1 + self.publics.len() + i] = K(*w);
-        }
-        let pairs = self.rows.iter().map(|r| r.0.len()).max().unwrap_or(1);
-        let log_c = self.rows.len().max(1).next_power_of_two().trailing_zeros();
-        let mut glue = Glue {
-            log_len,
-            log_constraints: log_c,
-            public: self.publics.len(),
-            base: base as u32,
-            a: vec![vec![]; pairs],
-            b: vec![vec![]; pairs],
-            c: vec![],
+        z[base + 1..].iter_mut().zip(&self.publics).for_each(|(z, p)| *z = K(*p));
+        let mut next = base + 1 + PUBLIC;
+        let places: Vec<u32> = self
+            .free
+            .iter()
+            .map(|(v, place)| match place {
+                Some((u, j)) => 256 * u + *j as u32,
+                None => {
+                    z[next] = K(*v);
+                    next += 1;
+                    next as u32 - 1
+                }
+            })
+            .collect();
+        let at = |v: Var| match v {
+            Var::One => base as u32,
+            Var::Public(i) => base as u32 + 1 + i as u32,
+            Var::Hash(u, j) => 256 * u + j as u32,
+            Var::Free(i) => places[i as usize],
         };
-        for (g, (prs, c)) in self.rows.iter().enumerate() {
-            for (i, (a, b)) in prs.iter().enumerate() {
-                for &(v, k) in a {
-                    glue.a[i].push((g as u32, at(v), k));
-                }
-                for &(v, k) in b {
-                    glue.b[i].push((g as u32, at(v), k));
-                }
-            }
-            for &(v, k) in c {
-                glue.c.push((g as u32, at(v), k));
+        let mut entries = vec![];
+        for (g, (pairs, c)) in self.rows.iter().enumerate() {
+            let mut put = |m: usize, a: &Lc| entries.extend(a.iter().map(|&(v, k)| Entry { m: m as u8, row: g as u32, col: at(v), k }));
+            put(0, c);
+            for (i, (a, b)) in pairs.iter().enumerate() {
+                put(2 * i + 1, a);
+                put(2 * i + 2, b);
             }
         }
-        Built { log_len, store, glue, z }
+        entries.sort_unstable();
+        Some(Built { entries, z })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::circuit::{self, Circuit};
-    use crate::pcs::{Level, Shape};
-    use crate::transcript::{bytes_of, Transcript};
+/// The verifier's backend that builds a circuit, reading the witness's proofs from a stream.
+pub struct Circuit<'a> {
+    pub b: Builder,
+    stream: &'a [u64],
+    bits: HashSet<Var>,
+}
 
-    #[test]
-    fn hashes_and_field_products_as_a_circuit() {
-        let mut b = Builder::new();
-        let words: Vec<u64> = (0..37u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
-        let ins: Vec<Lc> = words.iter().map(|&w| lc(b.alloc(K(w)))).collect();
-        let d = b.hash(&ins);
-        let got: [u64; 4] = d.map(|v| b.value(v).0);
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        assert_eq!(bytes_of(&got), *blake3::hash(&bytes).as_bytes());
-        let e = b.hash(&[]);
-        assert_eq!(bytes_of(&e.map(|v| b.value(v).0)), *blake3::hash(b"").as_bytes());
-        let x = F([K(3), K(5), K(7)]);
-        let y = F([K(11), K(13), K(17)]);
-        let (xa, ya) = (b.alloc_f(x), b.alloc_f(y));
-        let p = b.fmul(&xa, &ya);
-        assert_eq!(b.eval_f(&p), x * y);
-        let pubv = b.value(d[0]).0;
-        let pv = b.public(pubv);
-        b.equal(&lc(pv), &lc(d[0]));
-        // a node with the swap bit set: BLAKE3(sib || cur)
-        let cur: [Lc; 4] = std::array::from_fn(|k| lc(d[k]));
-        let sib: [Lc; 4] = std::array::from_fn(|k| lc(b.alloc(K(k as u64 + 100))));
-        let one = lc(b.alloc(K::ONE));
-        let nd = b.node(&cur, &sib, &one);
-        let mut nb = vec![];
-        for k in 0..4 {
-            nb.extend((100 + k as u64).to_le_bytes());
+impl<'a> Circuit<'a> {
+    pub fn new(stream: &'a [u64]) -> Self {
+        Circuit { b: Builder::new(), stream, bits: HashSet::new() }
+    }
+    pub fn done(&self) -> Result<(), Refused> {
+        if self.stream.is_empty() { Ok(()) } else { Err(Refused::Length) }
+    }
+}
+
+impl Backend for Circuit<'_> {
+    type W = Lc;
+    fn k(&mut self, c: K) -> Lc {
+        constant(c)
+    }
+    fn lin(&mut self, terms: &[(&Lc, K)]) -> Lc {
+        norm(terms.iter().flat_map(|(w, c)| w.iter().map(move |&(v, k)| (v, if *c == K::ONE { k } else { k * *c }))).collect())
+    }
+    fn read(&mut self) -> Result<Lc, Refused> {
+        let (x, rest) = self.stream.split_first().ok_or(Refused::Length)?;
+        self.stream = rest;
+        Ok(lc(self.b.alloc(K(*x))))
+    }
+    fn dot(&mut self, pairs: &[(Lc, Lc)]) -> Lc {
+        self.b.dot(pairs)
+    }
+    fn check(&mut self, pairs: &[(Lc, Lc)], c: &Lc, why: Refused) -> Result<(), Refused> {
+        if self.b.products(pairs) != self.b.eval(c) {
+            return Err(why);
         }
-        nb.extend(bytes_of(&got));
-        assert_eq!(bytes_of(&nd.map(|v| b.value(v).0)), *blake3::hash(&nb).as_bytes());
-        let built = b.finish();
-        let c = Circuit { log_len: built.log_len, store: built.store, triple: crate::block::triple(), glue: built.glue };
-        assert!(c.satisfied(&built.z));
-        let shape = Shape {
-            log_len: built.log_len,
-            levels: vec![
-                Level { kappa: 4, strata: 6, queries: 24, grind: 2 },
-                Level { kappa: 3, strata: 3, queries: 20, grind: 2 },
-            ],
-        };
-        let pr = circuit::prove(&c, &shape, built.z.clone(), &mut Transcript::new("g", b""), &[2; 32]);
-        assert_eq!(circuit::verify(&c, &shape, &[K(pubv)], &mut Transcript::new("g", b""), &pr), Ok(()));
-        assert!(circuit::verify(&c, &shape, &[K(pubv ^ 1)], &mut Transcript::new("g", b""), &pr).is_err());
-        println!("words 2^{}, glue in the last 2^-{}", built.log_len, built.store);
+        self.b.sum_is(pairs, c);
+        Ok(())
+    }
+    fn bits(&mut self, w: &Lc, from: u32, why: Refused) -> Result<Vec<Lc>, Refused> {
+        let v = self.b.eval(w).0;
+        if from > 0 && v.trailing_zeros() < from {
+            return Err(why);
+        }
+        let mut all = w.clone();
+        let mut out = vec![];
+        for i in from..64 {
+            let x = self.b.bit(v >> i & 1 == 1);
+            self.bits.insert(x);
+            all.push((x, K(1 << i)));
+            out.push(lc(x));
+        }
+        self.b.zero(norm(all));
+        Ok(out)
+    }
+    fn quotients(&mut self, n: &[Lc; 3], d: &[[Lc; 3]], why: Refused) -> Result<Vec<[Lc; 3]>, Refused> {
+        let value = |b: &Builder, x: &[Lc; 3]| F([b.eval(&x[0]), b.eval(&x[1]), b.eval(&x[2])]);
+        let nv = value(&self.b, n);
+        // n has an inverse, so it is not 0
+        let inv = nv.inv().ok_or(why)?;
+        let inv = inv.0.map(|k| lc(self.b.alloc(k)));
+        let one = self.f(F::ONE);
+        self.fcheck(&[(n, &inv)], &one, why)?;
+        let mut out = vec![];
+        for d in d {
+            let q = nv * value(&self.b, d).inv().ok_or(why)?;
+            let q = q.0.map(|k| lc(self.b.alloc(k)));
+            self.fcheck(&[(d, &q)], n, why)?;
+            out.push(q);
+        }
+        Ok(out)
+    }
+    fn hash(&mut self, m: &[Lc]) -> [Lc; 4] {
+        self.b.hash(m)
+    }
+    fn node(&mut self, cur: &[Lc; 4], sib: &[Lc; 4], bit: Option<&Lc>) -> [Lc; 4] {
+        assert!(bit.is_none_or(|b| b.len() == 1 && b[0].1 == K::ONE && self.bits.contains(&b[0].0)), "a word from `bits`");
+        let pre: [Lc; 8] = std::array::from_fn(|k| if k < 4 { cur[k].clone() } else { sib[k - 4].clone() });
+        let out = self.b.compress(&IVS.map(constant), &pre, bit, 0, 64, 1 | 2 | 8);
+        std::array::from_fn(|k| out[k].clone())
     }
 }

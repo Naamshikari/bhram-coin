@@ -11,11 +11,12 @@ use crate::field::{F, K};
 pub const MAX_PIECE: usize = 123;
 
 pub fn hash_words(w: &[u64]) -> [u64; 4] {
-    let mut h = blake3::Hasher::new();
-    for x in w {
-        h.update(&x.to_le_bytes());
+    assert!(w.len() <= 128);
+    let mut buf = [0u8; 1024];
+    for (c, x) in buf.chunks_mut(8).zip(w) {
+        c.copy_from_slice(&x.to_le_bytes());
     }
-    words_of(h.finalize().as_bytes())
+    words_of(blake3::hash(&buf[..8 * w.len()]).as_bytes())
 }
 pub fn words_of(d: &[u8; 32]) -> [u64; 4] {
     std::array::from_fn(|i| u64::from_le_bytes(d[8 * i..8 * i + 8].try_into().unwrap()))
@@ -107,7 +108,14 @@ impl Transcript {
     }
     /// Proof of work: the smallest nonce whose check passes.
     pub fn grind(&mut self, bits: u32) -> u64 {
-        (0u64..).find(|&n| self.works(bits, n)).unwrap()
+        let piece = 1u64 << 14;
+        let n = crate::fast::threads() as u64;
+        (0u64..)
+            .find_map(|r| {
+                let work = (r * n..(r + 1) * n).collect();
+                crate::fast::par(work, |p: u64| (p * piece..(p + 1) * piece).find(|&n| self.works(bits, n))).into_iter().flatten().next()
+            })
+            .unwrap()
     }
     /// Word 0 of `BLAKE3(state || tag('W', 1) || nonce)` has at least `bits` trailing zero bits.
     pub fn works(&self, bits: u32, nonce: u64) -> bool {

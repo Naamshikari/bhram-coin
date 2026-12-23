@@ -1,6 +1,6 @@
 # Merging proofs: specification (draft, growing with the code)
 
-Written so that someone who has not seen `crates/bhram-recursion` can write a second verifier that gives the same answer to every byte string. Sections marked *draft* may still change; each change is listed at the end. Byte forms and vectors follow once the encoding of proofs is fixed (section 8).
+Written so that someone who has not seen `crates/bhram-recursion` can write a second verifier that gives the same answer to every byte string. Nothing is final before the vectors (section 13) are out; each change is listed at the end.
 
 Labels: integers little-endian; `||` concatenation.
 
@@ -17,81 +17,135 @@ Labels: integers little-endian; `||` concatenation.
 - Basis polynomials: `X_p = product of sigma_j over the set bits j of p`. A row f of length 2^m is the polynomial `f^(X) = sum_p f[p] X_p`.
 - Encoding at rate 2^-r: the values `f^(omega(x))` for `x < 2^(m+r)`.
 
-## 3. Trees and transcript
+## 3. Hashes and transcript
 
-All hashing is plain BLAKE3 (32-byte output) of whole 64-bit words (8 bytes LE each), at most 128 words (one chunk) per call, so that a circuit runs it as a chain of compressions.
+All hashing inside proofs is plain BLAKE3 (32-byte output = 4 words) of whole 64-bit words (8 bytes LE each), at most 128 words (one chunk) per call.
 
-- `leaf(salt, column) = BLAKE3(salt (4 words) || column)`; `node(l, r) = BLAKE3(l || r)`. A node hashes exactly 8 words; columns never have 4 words, so a leaf never does.
-- An opening of a tree of depth D at distinct ascending indices I comes with siblings. Checking goes level by level from the leaves: walk the present nodes in ascending order; if the node's sibling is the next present node, pair them; otherwise take the next unused sibling digest. Parents go up as the next level's present nodes. Every sibling must be used exactly once, and the last node must equal the root.
-- `pad(bytes)` = one word with the byte length, then the bytes zero-padded to whole words. The transcript starts with the state `s = BLAKE3(pad(domain) || pad(statement))` (4 words).
-- `tag(label, n) = label | n << 8`. Absorbing n words: `s = BLAKE3(s || tag(label, n) || words)`; more than 123 words go in consecutive pieces of 123 (the last shorter), each absorbed so; zero words is one absorb with n = 0.
-- Squeeze: `s = BLAKE3(s || tag('C', 0))`. A challenge in F is `(s0, s1, s2)` of a fresh squeeze. Indices: one squeeze gives four, s0 to s3 in order, each masked to its low bits; an absorb or a challenge in F discards the unused ones.
-- Grinding by g bits: a nonce is valid if word 0 of `BLAKE3(s || tag('W', 1) || nonce)` has at least g trailing zero bits; then absorb `('W', [nonce])`. A prover takes the smallest; a verifier accepts any valid one.
-- A digest or root is absorbed as its 4 words; elements of F as their 3 words each, a vector of them in one absorb.
+- `leaf(salt, column) = BLAKE3(salt (4 words) || column)`; `node(l, r) = BLAKE3(l || r)`. A node hashes exactly 8 words. A column never has 4 words, so a leaf never hashes 8.
+- `tag(label, n) = label | n << 8`, label one ASCII byte. The state `s` is 4 words. Absorbing n words: `s = BLAKE3(s || tag(label, n) || words)`; more than 123 words go in consecutive pieces of 123 (the last may be shorter), each absorbed so with its own n.
+- Squeeze: `s = BLAKE3(s || tag('C', 0))`. A challenge in F is `(s0, s1, s2)` of a fresh squeeze. Indices: one squeeze gives four words, s0 to s3 in order; an absorb or a challenge in F discards the unused ones.
+- An element of F is absorbed as its 3 words, a list of them in one absorb.
+- Domains, as words (8 ASCII bytes, LE): `PRF = "bhr-prf1"`, `FLD = "bhr-fld1"`, `STM = "bhr-stm1"`.
 
-## 4. Commitment and linear claims (draft)
+## 4. Systems and proofs
 
-A *shape* is `log_len` m and levels `(kappa_l, d_l, t_l, g_l)`. `m_l = m - sum_{i<=l} kappa_i`. Level l's code has the `n_l = t_l 2^{d_l}` points omega(0..n_l), at least twice `2^{m_l}`, in t_l *strata* of 2^{d_l} consecutive points; its Merkle tree has `2^{D_l}` leaves, `D_l = ceil(log2 n_l)`, those beyond n_l being 32 zero bytes.
+A *system* is what a verifier must know of a circuit besides its matrices:
 
-Weights are given as *terms*: a coefficient and one factor `(a_b, c_b)` per variable b (bit b of the index), meaning the vector `coef * prod_b (a_b + c_b p_b)`. Folding the top variable at th multiplies coef by `a + c th` and removes that factor. `eq(r)` has factors `(1 + r_b, 1)`; the basis vector at point x over m variables has factors `(1, 1 + omega(x >> b))`.
+- a *shape*: `log_len` m (12 to 30) and levels `(kappa_l, d_l, t_l, g_l)`, l = 0 .. J-1: 2^kappa rows folded, t strata of 2^d points, g bits of grinding. `m_l = m - (kappa_0 + ... + kappa_l)`. The code of level l has `n_l = t_l 2^{d_l} >= 2^{m_l + 1}` points omega(0 .. n_l). Its columns have `w_l` words, `w_0 = 2^kappa_0`, `w_l = 3 * 2^kappa_l` after; `w_l + 4 <= 128`, `w_l != 4`. Its tree has depth `D_l = ceil(log2 n_l)`; leaves from n_l on are 32 zero bytes;
+- `log_c` (1 to 30): 2^log_c glue constraints; `Q` (1 to 8): products in one constraint;
+- `store` (1 to m - 8): the last 2^-store part of the table starts at word `base = 2^m - 2^(m - store)` and holds the glue's words; before it are hash blocks of 256 words.
 
-A *sum round* on vectors w, f over the top variable: the prover sends `(e0, e2)` of the quadratic `g(X) = sum_i (w_lo + X(w_lo + w_hi))(f_lo + X(f_lo + f_hi))`; then `e1 = claim + e2`; draw th; `claim = e0 + e1 th + e2 th^2`; both vectors become `lo + th (lo + hi)`.
+The table z has 2^m words with `z[base] = 1` and `z[base + 1 ..= base + 4]` the public words h.
 
-Proof of `<W, T> = claim`:
-1. Level 0 table: row i holds `T[i 2^{m_0} + j]`. Each row is encoded on the level's points; column x holds the rows' values at x (one word each); its leaf has a 32-byte salt. Absorb the root `('R', root)`.
-2. For each level l:
-   1. kappa_l sum rounds (absorb `('r', e0 || e2)`, then th).
-   2. (Shapes allow columns of at most 124 words, never 4.) If l is not the last: the folded row f is cut into 2^{kappa_{l+1}} rows; each is encoded per word of F (component e of row i is K row 3i + e), committed, and the root absorbed `('R', root)`. If l is last: absorb `('f', f)` (the row in the clear).
-   3. Grind g_l bits.
-   4. One index in each stratum: `x_j = j 2^{d_l} + (index below 2^{d_l})`, j < t_l. Open them (ascending).
-   5. For each query x, in query order, the folded column `V = sum_i eq(th, i) U_i(x)`, with eq over this level's challenges (the first fixed the top bit of i).
-   6. Draw gamma; for the j-th query (j from 1): `claim += gamma^j V_j` and add the basis term at x_j over m_l variables with coefficient gamma^j. The last level does the same.
-3. m_J sum rounds on the last row.
-4. Accept iff `claim = W~(pt) * f~(pt)`, where pt holds all challenges (bit b at pt[b]) and `W~(pt)` is the sum of all terms at pt, plus the extension of any deferred weights.
+**A proof is a list of words**, read from the front in the order in which this text says *read*. Its length follows from the system; refuse any other length. As bytes, a word is 8 bytes LE. Every u64 is a valid word. An element of F is read as 3 words.
 
-## 5. Product constraints (draft)
+Three ways to end a round, given `claim` and what was read, th being the challenge after it:
 
-A circuit: witness of 2^m words z; `z[base] = 1` and `z[base+1..=base+P]` public; 2^c constraints `sum_{i<Q} (A_i z)_g (B_i z)_g = (C z)_g` with sparse matrices over K and 1 <= Q <= 8 pairs.
+- *quadratic round*, label L: read `(e0, e2)`; absorb (L, both); draw th; `e1 = claim + e2`; `claim = e0 + e1 th + e2 th^2`.
+- *cubic round*, label 'z': read `(e0, e2, e3)`; absorb; draw th; `e1 = claim + e2 + e3`; `claim = e0 + e1 th + e2 th^2 + e3 th^3`.
 
-1. Commit z (section 4, step 1), absorb root.
-2. Draw tau in F^c (tau[b] for bit b, drawn in order b = 0, 1, ...).
-3. c cubic rounds on `sum_g eq(tau, g)(sum_i a_ig b_ig + c_g)`, starting from claim 0: send `(e0, e2, e3)`, `e1 = claim + e2 + e3`, absorb `('z', ...)`, draw th, `claim = g(th)`.
-4. Send `a'_0, b'_0, a'_1, ..., b'_{Q-1}, c'`; refuse unless `claim = eq(tau, rho)(sum a'_i b'_i + c')`, rho the round challenges in bit order. Absorb `('o', ...)`.
-5. Draw alpha. The coefficients are `alpha, alpha^2, ..., alpha^{2Q}` for the opened values in order and 1 for c'. The glue's linear value is the sum of coefficient times value; its deferred weights `Gamma = eq(rho, .)^T (sum of coefficient times matrix)`.
+Rounds fix the highest remaining variable first. A *point* is written in bit order: coordinate b belongs to bit b of an index, so the first challenge is the last coordinate. `eq(p, x) = prod_b (1 + p_b + x_b)`.
 
-## 6. Bit constraints in blocks (draft)
+## 5. Check of one proof
 
-The table is 2^b blocks of 256 words; word j of block u is word `256 u + j`. A *form* is a list of `(word j, shift s, mask m)`; its value on a block is the XOR of `shift(W[j], s) & m`, where shift is left by s for s >= 0 and right by -s otherwise. A *triple* gives three forms (A, B, C) for each constraint word j' < 256. Constraint `(i, j')`: bit i of A, AND bit i of B, equals bit i of C. Every block must satisfy it, and the all-zero block does.
+Input: system, circuit number id (one word), public words h, proof. Output: refusal, or two *open claims* about matrices (section 7) and the last transcript state.
 
-The hash region is the table without its last `2^-s` part (s = 0: the whole table); only its blocks must satisfy the triple, and `ind(y)` is 1 on it and 0 elsewhere. The extension of `eq(r, .) ind(.)` at y is `prod_low e_b (prod_top e_b + prod_top r_b y_b)` with `e_b = 1 + r_b + y_b`, the top s coordinates being the high bits.
+`s = BLAKE3(PRF || id || h0 || h1 || h2 || h3)`. Read the root (4 words), absorb 'R'.
 
-Points: `L_i(Z) = sigma_6(Z) / (Z + omega(i))` for i < 64 (1 at omega(i), 0 at the other first 64 points). For a word w, `L(Z)[w] = sum of L_i(Z) over the set bits i of w`. y = j' + 256 u has b + 8 bits.
+**Glue.** 1. Draw `tau` (log_c challenges, tau_0 first). 2. log_c cubic rounds from claim 0; point rho. 3. Read `a'_0, b'_0, ..., a'_{Q-1}, b'_{Q-1}, c'`; refuse (GLUE) unless `claim = eq(tau, rho) (sum a'_i b'_i + c')`. Absorb 'o'. 4. Draw alpha. `glue = alpha a'_0 + alpha^2 b'_0 + alpha^3 a'_1 + ... + alpha^{2Q} b'_{Q-1} + c'`.
 
-1. Draw r in F^(b+8).
-2. The prover sends `R_0..R_62`: the polynomial `P(Z) = sum_y eq(r, y) ind(y) (L(Z)[A_y] L(Z)[B_y] + L(Z)[C_y])` divided by sigma_6, in monomials. Absorb `('q', R)`. Draw z; refuse if `sigma_6(z) = 0`. `claim = sigma_6(z) R(z)`.
-3. b + 8 cubic rounds (as section 5, label 'z') on `sum_y eq(r, y) ind(y)(a_y b_y + c_y)` with `a_y = L(z)[A_y]` and so on; point y* in bit order.
-4. Send `(a', b', c')`; refuse unless `claim = (eq ind)~(r, y*) (a' b' + c')`, the extension above. Absorb `('o', ...)`. Draw alpha. `claim = alpha a' + alpha^2 b' + c'`.
-5. Split y* into its low 8 coordinates y_lo and high b coordinates y_hi. Define for each bit (i', j) of a block `N(i', j) = sum over forms` of the sides' coefficients (alpha, alpha^2, 1) times `eq(y_lo, j') L_i(z)`, for every term `(j, s, m)` of side A, B or C of row j' and every set bit i of m with `i' = i - s` in 0..64.
-6. Eight sum rounds (label 'j') on `sum_j sum_i N(i, j) S_i(j)`, `S_i(j) = sum_u eq(y_hi, u) bit_i(W[256 u + j])`; point l in bit order.
-7. Send `s_0..s_63` (absorb `('s', ...)`); refuse unless `claim = sum_i N~(i, l) s_i`.
-8. Draw two challenges v, v'. Put `v_n = v` for n < 32 and v' otherwise, and `^n` for raising to the power 2^n. The linear claim on the words: value `sum_n v_n^n sum_i x^i s_i^n`, terms `v_n^n eq(p_n)` for n < 64, where `p_n` is (l, y_hi) with every coordinate raised `^n` (l on the low 8 variables).
+**Bits of the hash blocks.** 5. Draw r (m challenges, r_0 first). 6. Read R_0 .. R_62, absorb 'q', draw zeta. `S = sigma_6(zeta)`; refuse (POINT) if S = 0. `claim = S * sum_i R_i zeta^i`. `L_i = S / (zeta + omega(i))`, i < 64. 7. m cubic rounds; point y. 8. Read `(a, b, c)`; refuse (BITS) unless `claim = I (a b + c)`, where with `cut = m - store`, `e_b = 1 + r_b + y_b`: `I = prod_{b < cut} e_b * (prod_{b >= cut} e_b + prod_{b >= cut} r_b y_b)`. Absorb 'o'. 9. Draw alpha'. `claim = alpha' a + alpha'^2 b + c`. 10. Eight quadratic rounds, label 'j'; point l; the claim left is `T`. 11. Read s_0 .. s_63, absorb 's'. 12. Draw v, v'. Put `v_n = v` for n < 32, else v'. `B = sum_{n<64} v_n^(2^n) sum_{i<64} x^i s_i^(2^n)` (x^i the word 1 << i).
 
-## 7. One compression (draft)
+**One linear claim on the table.** 13. Draw mu, then lambda. `claim = glue + mu + mu^2 h0 + mu^3 h1 + mu^4 h2 + mu^5 h3 + lambda B`.
 
-`crates/bhram-recursion/src/block.rs` builds the triple. Two 32-bit values share a word (lane 0 in bits 0..32). Words: 0..8 the message before the swap, p; 8..12 chaining value (cv[2k], cv[2k+1]); 12..20 message; 20 counter; 21 (length, flags; bit 63 the swap bit s, which the compression does not read); 22..24 IV0..IV3; round r: 24 + 32 r .. 48 + 32 r majorities and carries in the order the G functions need them, then 8 words of the state; 248..256 the 64-byte output. Rows in that order: first the 8 swap rows `(s broadcast to all bits, p_k + p_{k+4}, m_k + p_k)` and `(..., m_{k+4} + p_{k+4})` for k < 4, the broadcast being the 64 terms `(21, i - 63, bit i)`; then for a three-way sum x + y + m, the majority row `(x + m, y + m, v + m)` and then the carry row; for two-way, the carry row. Carry row of s + y with carries c: `A = ((s + c) & MAIN) + ends`, `B = ((y + c) & MAIN) + ends`, `C = (c + (c >> 1)) & MAIN`, with MAIN all bits but 31 and 63, and ends = `((c >> 1) & bit 31) + ((c << 63) & bit 63)`. Equality rows `(f + w, f + w, 0)`. 240 rows; rows 240..256 empty. The exact forms are listed in the vectors (section 10, to come).
+**The levels.** For l = 0 .. J-1:
 
-## 8. A whole circuit (draft)
+1. kappa_l quadratic rounds, label 'r', challenges th (in bit order).
+2. If l < J-1: read the next root (4 words), absorb 'R'. Else read the row f (2^{m_l} elements of F), absorb 'f'.
+3. Read a nonce; refuse (GRINDING) unless word 0 of `BLAKE3(s || tag('W', 1) || nonce)` has g_l trailing zero bits. Absorb 'W' (the nonce).
+4. For j < t_l take an index word; its low d_l bits o_j give `x_j = j 2^{d_l} + o_j`.
+5. For each j in order read a salt (4 words), the column U (w_l words) and d_l siblings (4 words each), and go up from `leaf(salt, U)`: at step k the current digest is the left child if bit k of o_j is 0. That gives one digest for each stratum. Then `D_l - d_l` steps join them: at each step, if their number is odd, read one more digest and append it; then pair them in order. The last one must be the root of level l (TREE).
+6. `V_j = sum_i eq(th, i) U_i`, where U_i is word i for l = 0, and the element of words 3i, 3i+1, 3i+2 after.
+7. Draw gamma; `claim += sum_j gamma^{j+1} V_j`.
 
-Commit the table; absorb root; section 5 steps 2 to 5 (the glue's zero check and alpha); section 6; draw mu, then lambda. The linear claim: the glue's linear value plus lambda times the claim of section 6 plus `sum_{i<=P} mu^(i+1) z[base + i]` (z[base] read as 1); terms likewise (`mu^(i+1) eq(bits of base + i)`); deferred weights the glue's Gamma. Then section 4 from step 2. A circuit builder puts hash blocks from the start and the constant, the public words and the other glue words, in this order, at the start of the last part.
+Then m_{J-1} quadratic rounds, label 'r'. Let X be the point of all rounds of this part, m coordinates, bit order. Read `G` (one element of F). Refuse (TABLE) unless `claim = W f~(X_0 .. X_{m_{J-1} - 1})`, f~ the multilinear extension of the last row and W the sum of
 
-## 9. Soundness
+- `mu^{i+1} eq(bits of base + i, X)` for i = 0 .. 4;
+- `lambda sum_{n<64} v_n^(2^n) eq(p^(2^n), X)`, p = (l_0 .. l_7, y_8 .. y_{m-1}), the power taken in each coordinate;
+- for every query (l, j): `gamma_l^{j+1} prod_{b < m_l} (1 + (1 + omega(x_j >> b)) X_b)`;
+- G.
 
-`crates/bhram-recursion/tools/bits.py` and `Shape::rounds()` compute the error of each round, by unique decoding (BCIKS20, Theorem 4.1), as in docs/FOLD-STAGE2.md.
+The open claims (each has weights in the four parts of section 7): 
 
-## 7. To come
+| | columns | rows | m | id | value |
+|---|---|---|---|---|---|
+| glue | eq(X) | eq(rho) | powers of alpha | the circuit's number | G |
+| triple | s_i on bits 0..6, eq(l) on bits 6..14 | L_i on bits 0..6, eq(y_0 .. y_7) on bits 6..14 | powers of alpha' | 0 | T |
 
-Bit constraints for BLAKE3 blocks; the verifier as a circuit; accumulation of the deferred matrix claims; leaf (PRIVATE-SPEC.md 1a); merge, many-child merge, block proof; masks for zero knowledge; byte forms of proofs; vectors.
+## 6. The prover's side of section 5
+
+z satisfies the glue `sum_{i<Q} (A_i z)_g (B_i z)_g = (C z)_g` for every g, and every block before `base` satisfies the triple. Row i of level 0's table is `z[i 2^{m_0} ..]`; the folded row, cut into 2^{kappa_{l+1}} rows of F, each split in three rows of K (component e of row i is row 3i + e), is level l+1's table. A row is encoded on the level's points. Rounds are the sum checks of: `eq(tau, g)(sum a_i b_i + c)`; `eq(r, y) ind(y) (L[A_y] L[B_y] + L[C_y])`, ind = 1 before `base`; `sum_{i'} N(i', j) S_i'(j)`; `<W, z>`. R is `sum_y eq(r, y) ind(y)(L(Z)[A_y] L(Z)[B_y] + L(Z)[C_y])` divided by sigma_6(Z), where `L_i(Z) = sigma_6(Z)/(Z + omega(i))` and `L(Z)[w]` is the sum of L_i(Z) over the set bits i of w. Nothing here binds a verifier.
+
+## 7. The table of all matrices
+
+One table M over K with four indices, low bits first: column (`cols` bits), row (`rows` bits), m (5 bits), id (3 bits). It is given as a list of entries `(m, row, column, k)` for each circuit, sorted, no two at the same place, k != 0.
+
+- Circuit id >= 1: row g is constraint g, the column is the word's index; matrix m = 0 is C, 2i + 1 is A_i, 2i + 2 is B_i.
+- Circuit 0 is the triple of the hash blocks: row `i + 64 j'` is bit i of constraint word j', column `i' + 64 j` bit i' of block word j; entries are 1; m = 0, 1, 2 is C, A, B.
+
+A *form* is a list of `(word j, shift s, mask M)`; its value on a block is the XOR of `shift(W[j], s) & M`, left by s for s >= 0, right by -s otherwise. A row of the triple has three forms A, B, C and demands `A & B = C`.
+
+*Weights of a claim* are a product of one factor for each part:
+
+- columns and rows: `low(bits 0..6) * eq(p, the next bits)`, or only `eq(p, ...)` from bit 0; in both cases times the indicator that all bits beyond are 0;
+- m: `prod_{k<5} (1 + (1 + a^(2^k)) m_k)`, that is a^m (*powers of a*), or `eq(p)`;
+- id: `eq(p)`; for a known number p is its bits.
+
+A claim is true if the sum of M times its weights is its value. *Deciding* claims means computing that sum for each and comparing (MATRIX).
+
+The table's digest is plain BLAKE3 of: "bhr-tab1", cols, rows, number of circuits with circuit 0 (u64 LE each); for each circuit the number of entries (u64 LE), then per entry m (1 byte), row, column (u32 LE), k (u64 LE).
+
+## 8. One compression as a block
+
+`crates/bhram-recursion/src/block.rs` builds the triple. Two 32-bit values share a word (lane 0 in bits 0..32). Words: 0..8 the message before the swap, p; 8..12 chaining value (cv[2k], cv[2k+1]); 12..20 message; 20 counter; 21 (length, flags; bit 63 the swap bit s, which the compression does not read); 22..24 IV0..IV3; round r: 24 + 32 r .. 48 + 32 r majorities and carries in the order the G functions need them, then 8 words of the state; 248..256 the 64-byte output. Rows in that order: first the 8 swap rows `(s broadcast to all bits, p_k + p_{k+4}, m_k + p_k)` and `(..., m_{k+4} + p_{k+4})` for k < 4, the broadcast being the 64 terms `(21, i - 63, bit i)`; then for a three-way sum x + y + m, the majority row `(x + m, y + m, v + m)` and then the carry row; for two-way, the carry row. Carry row of s + y with carries c: `A = ((s + c) & MAIN) + ends`, `B = ((y + c) & MAIN) + ends`, `C = (c + (c >> 1)) & MAIN`, with MAIN all bits but 31 and 63, and ends = `((c >> 1) & bit 31) + ((c << 63) & bit 63)`. Equality rows `(f + w, f + w, 0)`. 240 rows; rows 240..256 empty. A verifier needs only the entries of circuit 0, which come with the vectors.
+
+The glue of each block fixes words 8..12, 20, 21, 22, 23, and 0..8 unless a message word is at home there (it has no other place).
+
+## 9. Folding claims
+
+Input: claims c_0 .. c_{n-1} with values, and the last transcript states of the proofs they come from, in order.
+
+`s = (FLD, 0, 0, 0)`. Absorb 'M': the states' words, then the values' words. Draw beta. `claim = sum_i beta^i value_i`. `cols + rows + 8` quadratic rounds, label 'r'; the point P in the index order of section 7 (columns lowest). Read V. Refuse (FOLD) unless `claim = V sum_i beta^i weights_i~(P)`. The new claim: weights eq(P) in all four parts, value V. It is the *accumulator* (P, V): `3 (cols + rows + 8) + 3` words.
+
+## 10. Statements and circuits
+
+`statement(id, layer, d, acc)`: `s = (STM, 0, 0, 0)`, absorb 'S': id, layer, d (4 words), and for a merge the words of P and V. The state is h. `layer` is the word `x^L` (K, reduced), L the layer.
+
+- **Circuit 1, leaf.** The statement of one payment, kind 1, exactly docs/PRIVATE-SPEC.md sections 1 and 1a: rules 1 to 5, value_in and value_out below 2^49, and d = S1, the keyed hash of the 212 bytes. L = 0, no accumulator.
+- **Circuit 2, merge of two leaves.** Has checked two proofs of circuit 1 (section 5) with h_i = statement(1, 1, d_i), and has folded their 4 claims.
+- **Circuit 3, merge of two merges.** Has checked two proofs of circuits 2 or 3, each its own choice, both with the same layer word; has folded for each child its glue claim, its triple claim, and its accumulator, in this order: 6 claims.
+
+For both merges: `d = node(d_0, d_1)`, layer = x times the children's, h = statement(own number, layer, d, new accumulator). Since x has order 2^64 - 1 in K and a leaf has layer 1, no proof stands below itself.
+
+Circuits 2 and 3 share one system, circuit 1 has its own. `cols` and `rows` are the largest m and log_c of the two, at least 14.
+
+**Parameters.** Leaf: m = 15, one level (6, 5, 128, 22), log_c = 13, Q = 8, store = 2. Merge: m = 22, levels (6, 12, 128, 22), (4, 8, 128, 22), (3, 5, 128, 22), log_c = 19, Q = 8, store = 4.
+
+## 11. Record and last check
+
+A record: id, L, d, accumulator (merges only), proof. Refuse unless id = 1 and L = 0, or id = 2 and L = 1, or id = 3 and 2 <= L < 64; and unless the accumulator and the proof have their exact lengths. Then h = statement(id, x^L, d, acc), section 5, and decide the glue claim, the triple claim and the accumulator (section 7).
+
+The caller holds the 2^L payments and compares d with the root of the binary tree over their digests S1 (`node` at every step, order kept). An accepted record is never a reason to accept a payment (docs/FOLD-STAGE2.md, rule 1).
+
+## 12. Soundness
+
+`Shape::rounds()` and `tools/bits.py` compute the error of each round by unique decoding (BCIKS20, Theorem 4.1), as in docs/FOLD-STAGE2.md. Sum rounds, the skip (degree 126), alpha, beta, mu (degree at most 16) and the squaring step (degree 2^31 in v and in v') are each below 2^-160.
+
+## 13. To come
+
+Masks for zero knowledge (a leaf made as above may leak its witness: it must not leave the payer's machine); proofs for numbers of payments that are not a power of two; the block proof; vectors with the table of all matrices.
 
 ## Changes
 
-- 23 Dec 2026: first draft (sections 1 to 6); sections 6 to 8 on bits, one compression and the whole circuit.
+- 23 Dec 2026: first draft; bits, one compression, whole circuit.
+- 23 Dec 2026, second: the proof is one list of words; every query has its whole path in the stratum; the start binds the circuit's number and four public words; matrices are not evaluated but left as claims; sections 7 and 9 to 11 new.
