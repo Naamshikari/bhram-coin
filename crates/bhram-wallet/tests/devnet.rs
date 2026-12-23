@@ -304,7 +304,13 @@ fn act(w: &mut W, d: &Dev, a: Action) -> Id {
     d.mine();
     block_on(w.sync()).unwrap();
     assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }), "{a:?}");
+    if x.private || matches!(a, Action::PrivateIn { .. }) { settled(w, d); }
     x.id
+}
+/// Private money can be spent once the minute it came in is over.
+fn settled(w: &mut W, d: &Dev) {
+    for _ in 0..2 { d.mine_after(61_000); }
+    block_on(w.sync()).unwrap();
 }
 /// What the ledger itself says this address owns.
 fn truth(d: &Dev, a: &str) -> u64 {
@@ -717,6 +723,9 @@ fn private_money_in_across_and_out() {
 
     // Out again, to A in the open.
     let before = truth(&d, &aa);
+    let soon = block_on(b.prepare(Action::PrivateOut { amount: 5 * B, to: Some(aa.clone()) }));
+    assert!(matches!(&soon, Err(WalletError::NotAllowed(t)) if t.contains("about a minute")), "{soon:?}");
+    settled(&mut b, &d);
     act(&mut b, &d, Action::PrivateOut { amount: 5 * B, to: Some(aa.clone()) });
     assert_eq!((truth(&d, &aa), b.balance().unwrap().private), (before + 5 * B, 15 * B - fee));
     sync(&mut a);
@@ -810,7 +819,9 @@ fn private_payments_that_wait_die_or_are_taken_back() {
     sync(&mut a);
     assert!(matches!(a.payment(c.id).unwrap().status, Status::Final { .. }));
     assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: Some(c.id) });
-    assert_eq!(a.balance().unwrap().private, start - fee);
+    // The second one pays the next higher fee, or no node would take it instead.
+    assert_eq!(a.balance().unwrap().private, start - 4 * fee);
+    settled(&mut a, &d);
 
     // Never sent at all: after its last block it is provably dead.
     let p = block_on(a.prepare(pay(5 * B))).unwrap();
@@ -818,10 +829,10 @@ fn private_payments_that_wait_die_or_are_taken_back() {
     let x = block_on(a.confirm(&p.draft)).unwrap();
     d.0.borrow_mut().down = false;
     d.0.borrow_mut().refuse = true;
-    for _ in 0..241 { d.mine_after(60_000); }
+    wait(&d, DAY);
     sync(&mut a);
     assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: None });
-    assert_eq!(a.balance().unwrap().private, start - fee);
+    assert_eq!(a.balance().unwrap().private, start - 4 * fee);
 }
 
 // ---- offline cash ----

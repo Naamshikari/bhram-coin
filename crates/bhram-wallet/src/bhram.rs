@@ -423,7 +423,7 @@ impl Protocol for Bhram {
             into_pool = *v;
             // An ordinary payment of the change alone has the right inputs.
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
-            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until_ms)?
+            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.base_ms)?
         } else if let Some(call) = p.call {
             (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
@@ -475,7 +475,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until_ms: 99, base: 9, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until_ms: 99, base_ms: 9, base: 9, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]

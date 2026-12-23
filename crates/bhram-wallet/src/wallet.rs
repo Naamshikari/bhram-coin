@@ -842,7 +842,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             Action::Release { to: Some(to), .. } | Action::PrivateOut { to: Some(to), .. } => check(to)?,
             Action::PrivateSend { to, note, .. } => {
-                if !pool::valid_address(to) { return Err(WalletError::BadAddress("a private payment needs a private address (bhrp1...)".into())); }
+                if !pool::valid_address(to) { return Err(WalletError::BadAddress("a private payment needs a private address (bhrp2...)".into())); }
                 if let Some(n) = note { crate::request::clean_note(n)?; }
             }
             Action::Unstake { position } | Action::Withdraw { position } => {
@@ -860,7 +860,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
 
         let max = self.protocol.max_inputs();
-        let set_fee = order.as_ref().map(|o| o.fee);
+        let pool_fee = st.pool.fee();
+        let set_fee = order.as_ref().map(|o| o.fee).or(matches!(action, Action::PrivateIn { .. }).then_some(pool_fee));
         let fees = |n: usize, change: bool| set_fee.map_or_else(|| self.protocol.fee(&action, n, change), Ok);
         let free = st.free_notes();
         let coin = |n: &NoteFact| Coin { value: n.value, id: n.id };
@@ -890,16 +891,16 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             Action::PrivateSend { amount, .. } | Action::PrivateOut { amount, .. } => {
                 private = true;
-                let need = amount.checked_add(pool::FEE).ok_or(WalletError::BadAmount("too large"))?;
-                let notes = pool()?.choose(need, &held)?;
+                let need = amount.checked_add(pool_fee).ok_or(WalletError::BadAmount("too large"))?;
+                let notes = pool()?.choose(need, pool_fee, &held)?;
                 let change = sum(&notes)?.checked_sub(need).ok_or(WalletError::Internal("change"))?;
-                (notes, None, change, pool::FEE)
+                (notes, None, change, pool_fee)
             }
             Action::PrivateCombine {} => {
                 private = true;
                 let notes = pool()?.smallest(&held)?;
-                let change = need(sum(&notes)?, pool::FEE)?;
-                (notes, None, change, pool::FEE)
+                let change = need(sum(&notes)?, pool_fee)?;
+                (notes, None, change, pool_fee)
             }
             Action::Cancel { payment } if st.payments.iter().any(|p| p.id == *payment && p.private && p.status == Status::Pending) => {
                 private = true;
@@ -908,8 +909,9 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 if notes.len() != p.inputs.len() {
                     return Err(WalletError::NotAllowed("refresh first: this payment may already be going through".into()));
                 }
-                let change = need(sum(&notes)?, pool::FEE)?;
-                (notes, None, change, pool::FEE)
+                let fee = st.pool.fee_over(p.fee)?;
+                let change = need(sum(&notes)?, fee)?;
+                (notes, None, change, fee)
             }
             Action::Cancel { payment } => {
                 let p = st.payments.iter().find(|p| p.id == *payment).ok_or(WalletError::UnknownPayment)?;
@@ -1024,7 +1026,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// The same for a private payment, with at most two private notes.
     pub fn max_private(&self) -> Result<u64> {
         let s = self.open_session()?;
-        Ok(s.pool.as_ref().map_or(0, |p| p.max(&s.state.reserved())))
+        Ok(s.pool.as_ref().map_or(0, |p| p.max(&s.state.reserved(), s.state.pool.fee())))
     }
 
     /// Sign, save, send, in that order. Calling it again with the same
@@ -1055,10 +1057,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // With another wallet the call has an end of its own as well.
         let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
             .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
-        let valid_until_ms = d.base_ms.saturating_add(if joint.is_some() { SIGNING_MS }
-            // The pool wants proof that it cannot be taken before the wait
-            // after a restore was over.
-            else if d.private && s.state.restored.is_some() { bhram_core::params::MAX_TX_LIFE_MS } else { LIFE_MS });
+        let valid_until_ms = if d.private || matches!(d.action, Action::PrivateIn { .. }) { pool::end_ms(d.base_ms) }
+            else { d.base_ms.saturating_add(if joint.is_some() { SIGNING_MS } else { LIFE_MS }) };
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
@@ -1076,10 +1076,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 Action::PrivateOut { to, amount } => (Dest::Public(to.as_deref().unwrap_or(s.vault.address())), *amount),
                 _ => (Dest::Own, d.change),
             };
-            pool.sign(&d.notes, &to, value, d.fee, valid_until_ms)?
+            pool.sign(&d.notes, &to, value, d.fee, d.base_ms)?
         } else { self.protocol.sign(&s.keys, &Plan { action: &d.action, notes: &d.notes,
             extra: d.extra.as_ref(), change: d.change, fee: d.fee, income: d.income, turn: d.turn, leads: d.leads, heir_of: &heir_of,
-            valid_until_ms, base: d.base, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
+            valid_until_ms, base: d.base, base_ms: d.base_ms, now_ms: now, order: d.order.as_ref(), call: call.as_ref(),
             device: self.phone.as_ref().filter(|_| matches!(d.action, Action::OfflineRegister { .. })).map(Phone::key)
                 .or_else(|| self.island_signer(&d.action)) })? };
         let input_total = if d.lost.is_some() { 0 } else { d.notes.iter().chain(d.extra.iter()).try_fold(0u64, |a, n| a.checked_add(n.value))

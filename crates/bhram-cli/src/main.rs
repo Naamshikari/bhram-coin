@@ -979,7 +979,8 @@ impl App {
                 PrivateCmd::Address => {
                     self.open()?;
                     let a = self.w.info()?.private_address.ok_or_else(|| Fail::Other("this network has no private pool".into()))?;
-                    self.show(&a, String::clone)?;
+                    let n = bhram_wallet::pool::check_number(&a)?;
+                    self.show(&a, |a| format!("{a}\n\nCheck number, to compare with what the payer sees: {n}"))?;
                 }
                 PrivateCmd::In { amount, go } => self.pay(Action::PrivateIn { amount: coins(&amount)? }, go)?,
                 PrivateCmd::Send { to, amount, note, go } => {

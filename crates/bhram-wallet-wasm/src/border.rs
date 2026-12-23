@@ -409,6 +409,8 @@ impl JsWallet {
     // ---- texts ----
     pub fn parse_amount(&self, text: &str) -> Result<String, JsValue> { Ok(amount::parse(text).map_err(fail)?.to_string()) }
     pub fn valid_address(&self, text: &str) -> bool { Bhram::new(GenesisHash([0; 32])).valid_address(text) }
+    /// Compare it on both screens before a large private payment.
+    pub fn check_number(&self, private_address: &str) -> Result<String, JsValue> { bhram_wallet::pool::check_number(private_address).map_err(fail) }
     pub fn valid_private_address(&self, text: &str) -> bool { bhram_wallet::pool::valid_address(text) }
     pub fn write_request(&self, #[wasm_bindgen(unchecked_param_type = "Request")] r: JsValue) -> Result<String, JsValue> {
         let r: JsRequest = read(&r).map_err(fail)?;
