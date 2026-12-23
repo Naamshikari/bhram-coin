@@ -44,13 +44,17 @@ A payment can go to the network through a neighbour's phone (NEIGHBOUR.md). If n
 - **Shown and claimed like any note**, within the normal three days. Nothing has to be proved by the receiver: when the claim would be paid, the ledger asks the records of the vote (`Records::fate`).
 - **The payment is booked:** the claim is void for ever; value and bond go back to the giver.
 - **It can never become final** (a note went to a rival; or was freed after the week; or the record of the last epoch is made and names it nowhere): the claim is paid.
-- **Undecided, or not known to the records:** value and bond stay and the ledger asks again every hour. *No clock of the note ends this wait.*
+- **Undecided:** value and bond stay and the ledger asks again every hour. *No clock of the note ends this wait.*
 - To give one phone two notes with different conditions, or one without, is a copy. Otherwise a giver could name a payment that came true long ago.
 - Of a copied note only the claim that waits is held back, with its share; the others are paid.
 
 **The times.** A slip through a neighbour lives six epochs, one hour; the vote knows about 70 minutes later at most, long before the 6 h of a claim. If a member has echoed the slip and nobody shows a count, it is *held*: from the record two epochs later at least seven days and 900 records. Then the claim is decided about 7 days and 8 hours after the note was made, if the records come in time. The normal end of a note (78 or 84 h) is far shorter, so its times do not fit; that is why the ledger waits for the decision and not for a time. An honest giver whose slip got stuck has his bond locked for that week.
-**Not known.** The records answer from 1,008 records before the last epoch until 1,008 after it, and for a note that still has a mark also later. A claim is asked about within its three days and then every hour, so the answer comes in this time. If a claim names a payment they do not know, nothing is paid and nothing goes back; the ledger asks once a day. Only a giver and a receiver who work together, or a receiver whose phone did not compare the note with his slip, can get there.
-A giver could lengthen a quarrel for ever by a chain of new payments; the vote closed this on 23 Dec (each note has its own week).
+**A payment nobody knows.** The records answer from 1,008 records (a week) before the last epoch until 1,008 after it; for a note that still has a mark, also later.
+- *When a note is shown:* if the records cannot answer, it is not taken. Too far back means that they never will; too far ahead, that the receiver may come again.
+- *If a claim that was taken gets there*, it ends: value and bond go to the insurance within its cap and the rest is burned. So no claim stays for ever, and two people cannot fill the ledger with questions nobody can answer.
+- *Why nobody gets the money:* the payment may have come true or not. To pay the receiver could pay him twice; to pay the giver could give him his goods for nothing. Either way a pair could plan for it. When both lose, no pair gains.
+- *Why no honest person loses it:* a slip lives an hour and a note is shown within three days, so the records know the payment then and for days after. From there the ledger asks every hour. A payment named nowhere is dead at once, with the record of its last epoch. One that is held stays known while it is held, and each of its notes is freed after its own week; that mark, too, is remembered for days. The question would have to fail for days on end while records go on. If the chain stands still, the records do too, and nothing is forgotten.
+
 **State:** the ledger of this branch has no votes yet and refuses such notes. On the base of `votenode` one function has to be connected (`fate` in `ledger.rs`). At most 16 notes may be spent by the named payment.
 **Island and self-naming notes** do not have this rule, so an app must not give one for a payment whose slip is signed. They do not need it: the bonded note is enough as a way out, and to name a payment's notes in a self-naming note would link it.
 

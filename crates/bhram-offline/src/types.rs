@@ -267,16 +267,20 @@ impl Decode for Promise {
         })
     }
 }
-/// What the vote says about the payment in a [`Promise`], if it knows it.
-/// Only `Waits` ever changes.
+/// What the records of the vote say about the payment in a [`Promise`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
+    /// Its last epoch is so far ahead that no member would vote for it.
+    Early,
     /// Nobody knows yet.
     Waits,
-    /// It came true, so the note is void.
+    /// It came true, so the note is void. Never changes.
     Final,
-    /// It can never come true, so the note is good.
+    /// It can never come true, so the note is good. Never changes.
     Dead,
+    /// The records do not know it, and its last epoch lies further back
+    /// than they reach. It may have come true; nobody will ever know.
+    Gone,
 }
 
 /// Where a hop goes.

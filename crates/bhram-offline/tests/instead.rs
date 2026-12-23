@@ -59,15 +59,14 @@ impl Net {
                     version: *version,
                 })
                 .collect();
-            let fate = v
-                .lock()
-                .unwrap()
-                .fate(&PaymentId(p.payment), p.last, &spends)?;
-            Some(match fate {
-                Seen::Waits => Fate::Waits,
-                Seen::Final => Fate::Final,
-                Seen::Dead => Fate::Dead,
-            })
+            let r = v.lock().unwrap();
+            match r.fate(&PaymentId(p.payment), p.last, &spends) {
+                Some(Seen::Waits) => Fate::Waits,
+                Some(Seen::Final) => Fate::Final,
+                Some(Seen::Dead) => Fate::Dead,
+                None if p.last > r.newest() => Fate::Early,
+                None => Fate::Gone,
+            }
         }));
         Self {
             all: w.host.total(),
@@ -194,7 +193,7 @@ enum Course {
 fn exactly_one_of_the_two_is_paid() {
     use Course::*;
     for course in [Lost, Final, Stuck, ShownLate, Beaten, Quarrel] {
-        for (hours, signed) in [(0, false), (0, true), (3, true), (48, false)] {
+        for (hours, signed) in [(0, false), (0, true), (3, true), (48, false), (72, true)] {
             let mut n = Net::new();
             let shop = Phone::new(2, false);
             let (slip, promise) = n.slip(10, &[1, 2]);
@@ -408,12 +407,13 @@ fn the_phones_hold_to_one_condition() {
     assert!(matches!(take(Some(&promise)).unwrap(), Accepted::New(_)));
 }
 
-/// A payment that came true long ago, so long that the records may have
-/// forgotten its id. A note that names it never pays, and if the vote does
-/// not know the payment, nothing goes back to the giver either. The first
-/// form of the rule called such a payment dead and paid twice.
+/// A payment that came true long ago, so long that the records have
+/// forgotten its id. The first form of the rule called it dead and paid
+/// twice. Named with notes it did not spend, it is known to nobody and the
+/// claim is not taken; with its own notes the record still says who has them,
+/// and the note is void.
 #[test]
-fn an_old_final_payment_is_never_paid_and_the_unknown_moves_nothing() {
+fn an_old_final_payment_is_never_paid_again() {
     let mut n = Net::new();
     let shop = Phone::new(2, false);
     let (old, promise) = n.slip(10, &[1]);
@@ -422,49 +422,117 @@ fn an_old_final_payment_is_never_paid_and_the_unknown_moves_nothing() {
     // The id is remembered for two longest lives of a payment.
     n.wait(3 * 7 * DAY);
     assert!(!n.votes.lock().unwrap().is_spent_by(&p));
-    // The same payment, but with notes it did not spend.
     let wrong = Promise {
         spends: vec![(Hash32([77; 32]), 0)],
         ..promise.clone()
     };
     let note = n.note(1);
     let hop = n.hop(&note, 1, &shop, Some(&wrong));
-    n.show(&note, &hop, Some(&shop)).unwrap();
-    for _ in 0..12 {
-        n.wait(DAY);
-        assert_eq!((n.got(&shop), n.free()), (0, 0));
-        assert_eq!(n.w.host.bucket, 6 * V, "value and bond wait");
-    }
-    // With its true note the record still says who has it: void, and the
-    // giver, who has paid online, gets his note back.
-    let mut n = Net::new();
-    let (old, promise) = n.slip(10, &[1]);
-    let p = old.id();
-    n.epoch(&[(0, p), (1, p), (2, p)], &[]);
-    n.wait(3 * 7 * DAY);
-    let note = n.note(1);
+    let before = n.w.host.records.clone();
+    assert!(n.show(&note, &hop, Some(&shop)).is_err());
+    assert_eq!(n.w.host.records, before);
+    // The giver signs again, which makes him a cheat; his note is void
+    // all the same.
     let hop = n.hop(&note, 1, &shop, Some(&promise));
     n.show(&note, &hop, Some(&shop)).unwrap();
     n.wait(85 * HOUR);
     assert_eq!((n.got(&shop), n.free()), (0, 6 * V));
 }
 
-/// Too far ahead is not known either. The claim is taken and waits; once
-/// the time has come the vote decides as always.
+/// Too far ahead: not taken now, taken when members would vote for it.
 #[test]
-fn a_far_end_waits_and_is_decided_in_time() {
+fn a_far_end_is_not_taken_yet() {
     let mut n = Net::new();
     let shop = Phone::new(2, false);
     let (_, promise) = n.slip(10, &[1]);
     let far = Promise {
-        last: 1_100,
+        last: 1_010,
         ..promise
     };
     let note = n.note(1);
     let hop = n.hop(&note, 1, &shop, Some(&far));
+    assert!(n.show(&note, &hop, Some(&shop)).is_err());
+    n.wait(HOUR);
     n.show(&note, &hop, Some(&shop)).unwrap();
     n.wait(7 * DAY);
     assert_eq!((n.got(&shop), n.free()), (0, 0));
-    n.wait(2 * DAY);
+    n.wait(DAY);
     assert_eq!((n.got(&shop), n.free()), (V, 5 * V));
+}
+
+/// An honest receiver has three days. In all this time, and for days
+/// longer, the records know his payment, whatever became of it.
+#[test]
+fn within_three_days_the_records_always_know() {
+    for echoes in [0, 1, 3] {
+        let mut n = Net::new();
+        let (slip, promise) = n.slip(10, &[1, 2]);
+        let all: Vec<_> = (0..echoes).map(|m| (m, slip.id())).collect();
+        n.epoch(&all, &[]);
+        let ask = n.w.host.votes.clone().unwrap();
+        for _ in 0..6 * 24 * 6 {
+            n.epoch(&[], &[]);
+            assert!(matches!(
+                ask(&promise),
+                Fate::Waits | Fate::Final | Fate::Dead
+            ));
+        }
+    }
+}
+
+/// Two people fill the ledger with a thousand claims whose payment the
+/// records lose out of sight while the claims wait. All of them end; value
+/// and bond are lost, and not one record stays.
+#[test]
+fn a_thousand_claims_nobody_can_answer_leave_nothing() {
+    const N: u64 = 1_000;
+    let mut w = World::new(Params::V1);
+    let giver = Phone::new(1, false);
+    w.join(&giver, bhr(5 * N));
+    w.fund(&giver.owner, bhr(N));
+    w.wait(7 * DAY);
+    let now = Arc::new(Mutex::new(Fate::Waits));
+    let says = now.clone();
+    w.host.votes = Some(Arc::new(move |_| *says.lock().unwrap()));
+    let promise = Promise {
+        payment: Hash32([9; 32]),
+        last: 6,
+        spends: vec![(Hash32([1; 32]), 0)],
+    };
+    let clean = w.host.records.len();
+    for i in 0..N {
+        let call = module::Call::Issue {
+            owner: giver.owner,
+            device: giver.id(),
+            kind: LotKind::Note,
+            value: bhr(1),
+            ladder: ladder_of(1).top(),
+        };
+        w.run(&[giver.owner], &giver.owner, &call).unwrap();
+        let id = module::lot_id(&giver.owner, i + 1);
+        let note = module::lot(&w.host, &id).unwrap().unwrap();
+        let to = OwnerCommit(bhram_core::hash::tagged_hash("t", &[&i.to_le_bytes()]));
+        let at = chain_of(&note, &[], &[]);
+        let t = w.host.time_ms;
+        let hop = steal_instead(
+            &giver,
+            &at,
+            &note,
+            &note,
+            1,
+            to,
+            1,
+            t,
+            Some(promise.clone()),
+        );
+        w.redeem(&note.id, &[hop], None).unwrap();
+    }
+    w.wait(5 * DAY);
+    assert_eq!(w.host.bucket, bhr(6 * N).micro(), "all of them wait");
+    *now.lock().unwrap() = Fate::Gone;
+    w.wait(DAY);
+    assert_eq!(w.host.bucket, 0);
+    assert_eq!(w.host.insurance + w.host.burned, bhr(6 * N).micro());
+    // Only the cursor of the clock is new.
+    assert!(w.host.records.len() <= clean + 1);
 }

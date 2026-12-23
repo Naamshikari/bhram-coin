@@ -52,16 +52,13 @@ pub struct MemHost {
     /// Answers for the vote; without it the network has none.
     pub votes: Option<Votes>,
 }
-pub type Votes = std::sync::Arc<dyn Fn(&Promise) -> Option<Fate> + Send + Sync>;
+pub type Votes = std::sync::Arc<dyn Fn(&Promise) -> Fate + Send + Sync>;
 impl Host for MemHost {
     fn locked(&self) -> bool {
         self.locked
     }
-    fn votes(&self) -> bool {
-        self.votes.is_some()
-    }
     fn fate(&self, p: &Promise) -> Option<Fate> {
-        self.votes.as_ref().and_then(|v| v(p))
+        self.votes.as_ref().map(|v| v(p))
     }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         let mut at = *who;

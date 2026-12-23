@@ -217,8 +217,6 @@ pub const MAX_HOPS: usize = 4;
 pub const MAX_INSTEAD_NOTES: usize = 16;
 /// How often a claim is looked at again whose payment is not decided.
 pub const RELOOK_MS: u64 = HOUR;
-/// The same if the vote does not know the payment at all.
-pub const RELOOK_UNKNOWN_MS: u64 = 24 * HOUR;
 /// Most claims one note can collect, so state stays bounded even if a
 /// note is copied without end.
 pub const MAX_LEAVES: u32 = 1_024;

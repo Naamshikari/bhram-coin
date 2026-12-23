@@ -21,11 +21,13 @@
 //! came true: the claim is void, and an undisputed note goes back to the
 //! issuer. It can never come true: the claim is paid like any other.
 //! Undecided: the money of this claim and the bond stay, however long that
-//! takes, and the vote is asked again every hour. *Not known* is no
-//! decision either: records forget old payments, and one that came true
-//! long ago must never look dead. No clock decides here: a
+//! takes, and the vote is asked again every hour. No clock decides here: a
 //! payment that some members echoed is held for a week or longer, and the
 //! note is over after hours. Other claims on the same note do not wait.
+//! The records forget old payments, and one that came true long ago must
+//! never look dead. A claim that names such a payment is not taken; if one
+//! that was taken gets there, it ends, and value and bond are lost
+//! (docs/OFFLINE.md says why no honest person can lose them).
 //!
 //! Under the emergency lock. Signatures may be forged then, but a hop
 //! also shows a rung of the issuer's ladder, a secret that only he and
@@ -92,11 +94,8 @@ pub trait Host {
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
     /// Does the emergency lock hold (docs/KEYS.md)?
     fn locked(&self) -> bool;
-    /// Does this network decide payments by votes? If not, no claim that
-    /// depends on one is taken.
-    fn votes(&self) -> bool;
-    /// What became of this payment. `None`: not known, because its last
-    /// epoch is too far ahead or too long ago. That decides nothing.
+    /// What became of this payment. `None` if this network does not decide
+    /// payments by votes.
     fn fate(&self, p: &Promise) -> Option<Fate>;
 }
 /// Did the person who holds the rights of this wallet sign?
@@ -326,11 +325,11 @@ pub struct LotState {
 struct Paying {
     share: Amount,
     next: u32,
-    /// Claims so far whose payment is not decided, whether the vote knows
-    /// one of these payments, and whether a claim was void.
+    /// Claims so far whose payment is not decided; whether one was void;
+    /// whether nobody will ever know about one.
     waiting: u32,
-    known: bool,
     void: bool,
+    gone: bool,
 }
 /// The first hop shown of one giver at one place of the history. Encoded
 /// with the lot first: `to` is any 32 bytes the giver likes, and must not
@@ -433,8 +432,8 @@ record!(Paying {
     share,
     next,
     waiting,
-    known,
-    void
+    void,
+    gone
 });
 record!(Seen { lot, to });
 record!(Leaf {
@@ -842,7 +841,10 @@ impl Offline {
         let chain = self.history(h, &note, hops)?;
         let instead = hops.last().and_then(|s| s.hop.to.instead());
         ensure(
-            instead.is_none() || h.votes(),
+            instead.is_none_or(|p| {
+                let fate = h.fate(p);
+                matches!(fate, Some(Fate::Waits | Fate::Final | Fate::Dead))
+            }),
             "this network cannot tell what became of that payment",
         )?;
         let mut payout = chain.holder;
@@ -1193,8 +1195,8 @@ impl Offline {
                 share,
                 next: 0,
                 waiting: 0,
-                known: false,
                 void: false,
+                gone: false,
             });
         }
         if let Some(mut p) = s.paying {
@@ -1209,13 +1211,17 @@ impl Offline {
                     continue;
                 };
                 match leaf.instead.as_ref().map(|x| h.fate(x)) {
-                    Some(undecided @ (None | Some(Fate::Waits))) => {
+                    Some(None | Some(Fate::Early | Fate::Waits)) => {
                         p.waiting = p.waiting.saturating_add(1);
-                        p.known |= undecided.is_some();
                         continue;
                     }
                     Some(Some(Fate::Final)) => {
                         (leaf.live, p.void) = (false, true);
+                        write(h, k, &leaf)?;
+                        continue;
+                    }
+                    Some(Some(Fate::Gone)) => {
+                        (leaf.live, p.gone) = (false, true);
                         write(h, k, &leaf)?;
                         continue;
                     }
@@ -1244,16 +1250,15 @@ impl Offline {
                 return Ok(false);
             }
             s.paying = None;
-            s.closed = s.contested || s.doubt;
+            s.closed = s.contested || s.doubt || p.gone;
+            if p.gone && !s.doubt && !s.bond.is_zero() {
+                let bond = std::mem::replace(&mut s.bond, Amount::ZERO);
+                self.sink(h, bond)?;
+            }
             let keep = p.share.mul_div(u64::from(p.waiting), 1)?;
             if p.waiting > 0 {
                 s.live = p.waiting.saturating_add(if s.doubt { s.late } else { 0 });
-                let again = if p.known {
-                    RELOOK_MS
-                } else {
-                    RELOOK_UNKNOWN_MS
-                };
-                s.settle_ms = now.saturating_add(again);
+                s.settle_ms = now.saturating_add(RELOOK_MS);
                 s.kept = s.closed.then_some(p.share);
                 schedule(h, s.settle_ms, id)?;
             } else {
