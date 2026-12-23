@@ -12,13 +12,11 @@ pub type Peer = [u8; 32];
 /// First byte of every question about pieces, so that a node may have
 /// questions of other kinds beside them.
 const TOPIC: u8 = 0x50;
-/// Epochs in one [`Question::Have`].
-pub(crate) const EPOCHS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Question {
-    /// What do you keep of these epochs, named by their first heights?
-    Have(Vec<u64>),
+    /// What do you keep of this epoch, named by its first height?
+    Have(u64),
     /// Prove cell number `cell` in each of these columns.
     Show {
         lane: Lane,
@@ -44,9 +42,9 @@ impl Encode for Question {
     fn encode(&self, o: &mut Vec<u8>) {
         o.push(TOPIC);
         match self {
-            Self::Have(epochs) => {
+            Self::Have(epoch) => {
                 o.push(0);
-                put_list(o, epochs);
+                epoch.encode(o);
             }
             Self::Show {
                 lane,
@@ -76,13 +74,13 @@ impl Encode for Question {
     }
 }
 impl Decode for Question {
-    const MAX_BYTES: usize = 6 + 8 * EPOCHS;
+    const MAX_BYTES: usize = 36;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         if r.u8()? != TOPIC {
             return Err(CoreError::Invalid("topic"));
         }
         Ok(match r.u8()? {
-            0 => Self::Have(r.list(EPOCHS, "epochs")?),
+            0 => Self::Have(r.u64()?),
             1 => Self::Show {
                 lane: lane(r)?,
                 epoch: r.u64()?,
@@ -101,7 +99,7 @@ impl Decode for Question {
     }
 }
 
-/// Columns kept of one epoch, records and proofs.
+/// Answer to [`Question::Have`]: columns kept, of records and of proofs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Kept(pub [u128; 2]);
 impl Kept {
@@ -126,19 +124,6 @@ impl Decode for Kept {
     }
 }
 
-/// Answer to [`Question::Have`], in the same order.
-pub(crate) struct Lists(pub Vec<Kept>);
-impl Encode for Lists {
-    fn encode(&self, o: &mut Vec<u8>) {
-        put_list(o, &self.0);
-    }
-}
-impl Decode for Lists {
-    const MAX_BYTES: usize = 4 + 32 * EPOCHS;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        r.list(EPOCHS, "epochs").map(Self)
-    }
-}
 /// Answer to [`Question::Show`]: one cell for each column asked, in order.
 pub(crate) struct Shown(pub Vec<CellProof>);
 impl Encode for Shown {
