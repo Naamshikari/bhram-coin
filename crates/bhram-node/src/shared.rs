@@ -516,7 +516,8 @@ mod tests {
         let person = KeyPair::from_seed(&[9; 32], KeyRole::Wallet).unwrap();
         let words = Mnemonic::from_entropy(&[3; 32]).unwrap();
         let key = SpendingKey::from_mnemonic(&words, "", 0);
-        let end = |s: &Shared| s.ledger().time_ms().max(net.genesis.time_ms) + 600_000;
+        let start = net.genesis.time_ms;
+        let end = |s: &Shared| s.ledger().time_ms().max(start) + 600_000;
         let gift = |s: &Shared, n| {
             let gift = Payload::Faucet { to: person.commit(), amount: amt(50_000_000), nonce: n };
             let mut t = Tx::new(id, gift, vec![], vec![], Amount::ZERO, end(s));
