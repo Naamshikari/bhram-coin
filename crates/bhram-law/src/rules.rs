@@ -36,6 +36,9 @@ pub const RETRY_MS: u64 = 7 * DAY_MS;
 pub const LAPSE_MS: u64 = 90 * DAY_MS;
 /// So long after a change, a network that stood still goes back.
 pub const TRIAL_MS: u64 = 30 * DAY_MS;
+/// After rules threw themselves out, support for the next normal change
+/// counts only from this much later. A repair may come sooner.
+pub const COOLING_MS: u64 = 30 * DAY_MS;
 /// Standing still: no block for this long. An idle network makes one a
 /// minute.
 pub const STALL_MS: u64 = 6 * 3600 * 1000;

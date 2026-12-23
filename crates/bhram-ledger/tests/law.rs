@@ -476,6 +476,20 @@ fn rules_that_fail_throw_themselves_out() {
         c.why(&publish(&c, &author, &r)),
         Error::Rules(_)
     ));
+    // Others may follow, but not at once.
+    let until = c.ledger.rules().record.cooling_until_ms;
+    assert!(until > c.ledger.time_ms());
+    let other = change(&c, false, 1, b"other");
+    let tx = publish(&c, &author, &other);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    days(&mut c, 1);
+    let votes: Vec<Tx> = (0..3).map(|i| vote(&c, i, other.hash(), true)).collect();
+    c.block(MIN_BLOCK_MS, &votes);
+    days(&mut c, 20);
+    assert_eq!(c.ledger.rules().proposals[&other.hash()].since_ms, None);
+    days(&mut c, 12);
+    let since = c.ledger.rules().proposals[&other.hash()].since_ms;
+    assert!(since.is_some_and(|t| t >= until));
 }
 
 #[test]

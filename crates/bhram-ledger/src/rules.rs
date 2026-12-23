@@ -11,7 +11,7 @@ use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit};
 use bhram_core::{Reader, TrapClaim, TxHash};
-use bhram_law::rules::{enough, LAPSE_MS, RETRY_MS, STALL_MS, TRIAL_MS};
+use bhram_law::rules::{enough, COOLING_MS, LAPSE_MS, RETRY_MS, STALL_MS, TRIAL_MS};
 use bhram_law::{Books, BucketBook, Change, ModuleRule, Records, Release, RuleChange};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -168,6 +168,8 @@ pub struct RulesRecord {
     pub trial: Option<Trial>,
     /// Changes that threw themselves out, the last ones.
     pub thrown: Vec<Hash32>,
+    /// No support for a normal change counts before this.
+    pub cooling_until_ms: u64,
 }
 impl RulesRecord {
     pub(crate) fn leaf(&self) -> [u8; 32] {
@@ -189,11 +191,12 @@ impl Encode for RulesRecord {
         put_list(o, &self.coming);
         put_option(o, &self.trial);
         put_list(o, &self.thrown);
+        self.cooling_until_ms.encode(o);
     }
 }
 const MOST_MODULES: usize = 64;
 impl Decode for RulesRecord {
-    const MAX_BYTES: usize = 20
+    const MAX_BYTES: usize = 28
         + MOST_MODULES * (1 + ModuleRule::MAX_BYTES)
         + MOST_MODULES * (1 + Stop::MAX_BYTES)
         + 2 * Dated::MAX_BYTES
@@ -207,6 +210,7 @@ impl Decode for RulesRecord {
             coming: r.list(2, "dated rules")?,
             trial: r.option()?,
             thrown: r.list(MAX_THROWN, "thrown rules")?,
+            cooling_until_ms: r.u64()?,
         })
     }
 }
@@ -628,7 +632,8 @@ impl Ledger {
                 self.forget(&hash);
                 continue;
             }
-            p.since_ms = enough(s.wants, s.all).then_some(p.since_ms.unwrap_or(now));
+            let cooling = !p.change.repair && now < self.rules.record.cooling_until_ms;
+            p.since_ms = (!cooling && enough(s.wants, s.all)).then_some(p.since_ms.unwrap_or(now));
             let lane = p.change.lane();
             let coming = &mut self.rules.record.coming;
             let free = coming.iter().all(|d| d.repair != p.change.repair);
@@ -700,6 +705,7 @@ impl Ledger {
             thrown.remove(0);
         }
         thrown.push(hash);
+        self.rules.record.cooling_until_ms = self.time_ms.saturating_add(COOLING_MS);
     }
 
     /// Any error throws the change out before it began.
