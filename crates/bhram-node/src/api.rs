@@ -63,6 +63,8 @@ fn kind(k: TxKind) -> String {
         TxKind::RotateKey => "rotate_key",
         TxKind::Evidence => "evidence",
         TxKind::DutyAnswer => "duty_answer",
+        TxKind::DutyKey => "duty_key",
+        TxKind::ShowProof => "show_proof",
         TxKind::Stake => "stake",
         TxKind::Unstake => "unstake",
         TxKind::Recover => "recover",
@@ -99,6 +101,24 @@ impl NodeApi {
             .map_err(broken)?
             .ok_or(ApiError::NotFound("block"))?;
         Ok((bhram_core::Block::from_bytes(&b.block).map_err(broken)?, b))
+    }
+    /// The same, and for this node's own user also a block that was dropped,
+    /// from pieces. That may take a while.
+    fn any_block(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
+        let s = &self.0;
+        match (self.block_at(h), s.pieces().filter(|_| s.feed.on())) {
+            (Err(ApiError::NotFound(what)), Some(p)) => {
+                let b = p.old_block(s, h).ok_or(ApiError::NotFound(what))?;
+                let stored = bhram_store::StoredBlock {
+                    height: h,
+                    hash: b.hash().0,
+                    block: b.to_bytes(),
+                    commit: None,
+                };
+                Ok((b, stored))
+            }
+            (found, _) => found,
+        }
     }
     fn detail(&self, h: u64, i: u32) -> ApiResult<Detail> {
         self.0
@@ -213,6 +233,14 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
+            pieces: s.pieces().map(|p| {
+                let r = p.report();
+                Pieces {
+                    needed: r.needed,
+                    held: r.needed.saturating_sub(r.missing),
+                    bytes: r.bytes,
+                }
+            }),
             private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
                 height: s.height,
                 dispute: s.dispute.to_string(),
@@ -245,7 +273,7 @@ impl Api for NodeApi {
     }
 
     fn block(&self, height: u64) -> ApiResult<bhram_rpc::Block> {
-        let (b, stored) = self.block_at(height)?;
+        let (b, stored) = self.any_block(height)?;
         let c = stored.commit.as_ref().map(|c| Commit::from_bytes(c)).transpose().map_err(broken)?;
         Ok(bhram_rpc::Block {
             height,
@@ -274,9 +302,9 @@ impl Api for NodeApi {
     fn tx(&self, hash: [u8; 32]) -> ApiResult<bhram_rpc::Tx> {
         let s = &self.0;
         if let Some((h, i)) = s.store.find_tx(&hash).map_err(broken)? {
-            let (b, _) = self.block_at(h).map_err(|e| match e {
+            let (b, _) = self.any_block(h).map_err(|e| match e {
                 ApiError::NotFound(_) => ApiError::Unavailable(format!(
-                    "this payment is final in block {h}, which this node no longer keeps"
+                    "this payment is final in block {h}, which this node no longer keeps and could not put together again"
                 )),
                 e => e,
             })?;
@@ -425,13 +453,13 @@ impl Api for NodeApi {
         };
         let mut positions = Vec::new();
         for st in l.stake_info().into_iter().filter(|x| x.owner == a.0) {
-            let duty = l.challenge(&st.id).map(|c| Duty {
-                epoch: c.epoch,
+            let duty = st.ready.is_none().then(|| Duty {
+                epoch: l.epoch(),
+                asked: l.challenge(&st.id).is_some(),
                 done: st.answered,
-                answer: (!st.answered)
-                    .then(|| self.duty_answer(&c))
-                    .flatten()
-                    .map(hex::encode),
+                key: st.duty.map(|k| k.to_string()),
+                node_key: s.pieces().map(|p| p.key().to_string()),
+                columns: l.duty_load(&st.id).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             });
             positions.push(Position {
                 kind: if st.ready.is_some() {
@@ -801,20 +829,6 @@ impl Api for NodeApi {
             }),
             minimum: Micro(MIN_FEE_MICRO),
         })
-    }
-}
-
-impl NodeApi {
-    fn duty_answer(&self, c: &bhram_ledger::duty::Challenge) -> Option<Vec<u8>> {
-        let first = c.record.first_height;
-        let bodies: Option<Vec<Hash32>> = (first..first.checked_add(c.record.blocks)?)
-            .map(|h| self.block_at(h).ok().map(|(b, _)| b.header.body))
-            .collect();
-        let (b, _) = self.block_at(c.height).ok()?;
-        c.answer(
-            &bhram_core::Block::body_bytes(&b.parent_commit, &b.txs),
-            &bodies?,
-        )
     }
 }
 

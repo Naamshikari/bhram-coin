@@ -4,7 +4,7 @@
 import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Says, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
-import { ARMED_SAYS, NOTES, SAFE, SLIP, add, armed, asHeir, heir, notices, pocket } from "../../tests/fixtures.ts";
+import { ARMED_SAYS, NOTES, SAFE, SLIP, add, armed, asHeir, duty, heir, notices, pocket } from "../../tests/fixtures.ts";
 
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
@@ -69,7 +69,7 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
-  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all, pocket: all, rules: false, pieces: false, slips: false, armed: all },
+  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all, pocket: all, rules: false, pieces: all, slips: false, armed: all },
   hidden: all ? { balance: "812250000", address: "bhrp2" + "5c1e0d7ab93f42868e1470cbfd26a95338b6e7f2d10c4a9b57ee03d1c8f64a27".repeat(40), problem: null, stopped: q.get("stopped") !== null } : null,
   offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
     { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
@@ -103,7 +103,7 @@ const view: View = {
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
   stops: q.get("stopped") ? [{ part: "private", why: "itself", height: 48_190 }] : [],
-  duty: q.get("pays") ? { asked: 1, answered: 1, able: 0 } : null,
+  duty: q.get("pays") ? duty(q.get("duty") ?? "") : null,
   update: { configured: q.get("update") === "1", key: q.get("update") === "1" ? "RWRMOCKKEY" : null, available: null, notes: null, installing: false },
   networkNumber: q.get("net") === "none" ? null : NUMBER, official: null, faucet: true,
 };
@@ -192,7 +192,7 @@ const act = (a: Act, n: bigint): void => {
     case "claim": view.locks = view.locks.filter((l) => l.id !== a.id); break;
     case "safestart": view.safes.push({ ...vault("quiet", true), amount: String(n), recovery: a.recovery, heir: heir(a.heir ? "" : "none", Date.now()) });
       if (view.pocket) Object.assign(view.pocket, { vault: "5a".repeat(32), address: SAFE, first: "0", rules: { ...view.pocket.rules, limit: String(micro(a.limit)) } }); break;
-    case "duty": if (view.duty?.pieces) view.duty.pieces.silent = []; break;
+    case "duty": if (view.duty) { view.duty.silent = view.duty.silent.filter((x) => x !== a.position); view.duty.elsewhere = view.duty.elsewhere.filter((x) => x !== a.position); if (view.duty.pieces) view.duty.pieces.columns = 8; } break;
     case "safefeed": view.safes.forEach((x) => { x.recoveryEmpty = false; }); break;
     case "safeout": case "safemove": case "safein": {
       const x = view.safes.find((y) => y.id === a.vault), step = a.do === "safemove" ? a.step : a.do;

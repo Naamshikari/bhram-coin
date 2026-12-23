@@ -48,8 +48,9 @@ export function rules(kind: string, now: number): NonNullable<Coming["View"]["ru
         : kind === "trial" ? [] : [change(now, {})] };
 }
 export const trapped = (height: number): StopView => ({ part: "private", why: "trap", height, room: "812000000" });
-export const duty = (kind: string): DutyView => ({ asked: 1, answered: 1, able: 0,
-  pieces: { columns: 8, needed: 1144, held: 1144, bytes: 93_000_000, silent: kind === "off" ? ["s1"] : [] } });
+/** `kind`: "off", nobody answers; "moved", another computer does. */
+export const duty = (kind: string): DutyView => ({ asked: 1, answered: kind ? 0 : 1, able: 0, silent: kind === "off" ? ["s1"] : [], elsewhere: kind === "moved" ? ["s1"] : [],
+  pieces: { columns: kind ? 0 : 8, needed: 1144, held: 1144, bytes: 93_000_000 } });
 
 /** docs/SLIPS.md 7.5. In the app they come from the wallet. */
 export const ARMED_SAYS = ["Everyone can see this: who pays, which shop, how much you lock, what you spend, and when. For a private payment, pay the normal way.",
@@ -79,8 +80,7 @@ export const NOTES = "Contracts may hold more kinds of coins.\nFixes the text si
 /** What only parts not joined yet show. */
 export function add(v: View, q: URLSearchParams, now: number): void {
   document.documentElement.dataset["values"] = MARK;
-  Object.assign(v.ready, { rules: true, pieces: true, slips: true });
+  Object.assign(v.ready, { rules: true, slips: true });
   v.rules = rules(q.get("rule") ?? "", now);
-  v.duty = duty(q.get("duty") ?? "");
   if (q.get("trap")) v.stops = [trapped(48_190)];
 }

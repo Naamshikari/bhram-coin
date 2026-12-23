@@ -358,7 +358,7 @@ fn an_island() {
     till.sync().unwrap();
     line.disconnect();
     a.http.disconnect();
-    let ask = till.island_sell("10").unwrap();
+    let (_, ask) = till.island_sell("10").unwrap();
     assert_eq!(a.desk.island_message(&ask.text).unwrap().amount, Some(Micro(10_000_000)));
     let paid = a.desk.island_pay(&ask.text, None).unwrap();
     let mut step = till.island_message(&paid.text).unwrap();

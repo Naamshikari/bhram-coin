@@ -392,7 +392,7 @@ impl Core {
         }
         // Somebody else's node can say nothing about what is kept here.
         self.duty = self.desk_address().filter(|_| self.seen.usable && !remote && self.desk.is_open())
-            .and_then(|a| crate::node::duty(&self.http, &a));
+            .and_then(|a| crate::node::duty(&self.http, &a, self.seen.pieces.as_ref()));
     }
 
     fn desk_address(&self) -> Option<String> {

@@ -3,7 +3,7 @@
 //! it on.
 use super::*;
 use bhram_wallet::policy::{self, Values};
-use bhram_wallet::{armed, savings};
+use bhram_wallet::{armed, savings, says::Says};
 
 /// The name before a payment out of locked money, for the other device.
 const AT_THE_TILL: &str = "BHRAM-ARMED:";

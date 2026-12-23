@@ -68,6 +68,9 @@ impl Ledger {
         if let Payload::EmergencyVote { validator, at_ms } = &tx.payload {
             self.precheck_emergency_vote(validator, *at_ms)?;
         }
+        if let Payload::DutyAnswer { stake, epoch, .. } = &tx.payload {
+            self.precheck_duty(&signers, stake, *epoch)?;
+        }
         let hash = tx.hash();
         // Money the kind itself sets free, money it keeps.
         let (mut freed, mut kept) = (0u64, 0u64);
@@ -121,6 +124,8 @@ impl Ledger {
                 epoch,
                 answer,
             } => self.duty_answer(&signers, stake, *epoch, answer)?,
+            Payload::ShowProof { .. } => self.show_proof(tx)?,
+            Payload::DutyKey { stake, key } => self.duty_key(&signers, stake, *key)?,
             Payload::Evidence(pair) => self.evidence(&pair.0, &pair.1)?,
             Payload::Recover(r) => self.recover(r.owner(), r.new_owner)?,
             Payload::CancelRecovery { owner } => self.cancel_recovery(&signers, owner)?,
@@ -142,12 +147,6 @@ impl Ledger {
             Payload::Faucet { to, amount, nonce } => {
                 self.draw_faucet(*to, *amount, *nonce)?;
                 created.push(self.create_note(NoteId::from_tx(&hash, 0), *amount, *to, None)?);
-                return Ok(TxReceipt {
-                    hash,
-                    spent,
-                    created,
-                    failed: None,
-                });
             }
         }
         if !signers.all_asked() {
@@ -602,6 +601,8 @@ impl Ledger {
                 amount,
                 from_epoch: add(self.epoch, 1)?,
                 ready: None,
+                duty: OwnerCommit::ZERO,
+                unpaid_until: 0,
             },
         );
         self.totals.staked = add(self.totals.staked, amount)?;
@@ -624,6 +625,29 @@ impl Ledger {
         Ok(())
     }
 
+    fn duty_key(&mut self, signers: &Signers, id: &Hash32, key: OwnerCommit) -> Result<()> {
+        let mut s = self.own_stake(signers, id)?;
+        s.duty = key;
+        self.stakes.insert(*id, s);
+        Ok(())
+    }
+
+    /// Free to send, so everything cheap comes before the signature: one
+    /// answer an epoch for a stake, by its own key.
+    fn precheck_duty(&self, signers: &Signers, id: &Hash32, epoch: u64) -> Result<Stake> {
+        let s = self.stakes.get(id).ok_or(Error::UnknownRecord)?;
+        if s.duty.is_zero() || !signers.has(&s.duty) {
+            return Err(Error::NotOwner);
+        }
+        if epoch != self.epoch {
+            return Err(Error::Duty("wrong epoch"));
+        }
+        if self.answered.contains(id) {
+            return Err(Error::Duty("already answered"));
+        }
+        Ok(s.clone())
+    }
+
     fn duty_answer(
         &mut self,
         signers: &Signers,
@@ -631,20 +655,13 @@ impl Ledger {
         epoch: u64,
         answer: &[u8],
     ) -> Result<()> {
-        let s = self.own_stake(signers, id)?;
-        if epoch != self.epoch {
-            return Err(Error::Duty("wrong epoch"));
-        }
-        if self.answered.contains(id) {
-            return Err(Error::Duty("already answered"));
-        }
-        // In the block that opens an epoch the question does not exist
-        // yet: it depends on that block's own hash.
+        let s = self.precheck_duty(signers, id, epoch)?;
         let c = self
-            .seed
-            .and_then(|_| self.challenge(id))
+            .challenge(id)
             .ok_or(Error::Duty("no challenge for this stake now"))?;
-        c.check(answer)?;
+        if let Some(claim) = c.check(answer)? {
+            self.checking.claims.insert(*id, claim);
+        }
         self.answered.insert(*id, s.amount);
         Ok(())
     }

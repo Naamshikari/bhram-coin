@@ -46,7 +46,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct HistoryJ { items: Vec<ItemJ>, next: Option<String> }
 #[derive(Deserialize)] struct ItemJ { kind: String, id: Id, height: u64 }
 #[derive(Deserialize)] struct PositionsJ { positions: Vec<PositionJ>, faucet_turns: u64 }
-#[derive(Deserialize)] struct PositionJ { id: Id, kind: PositionKind, amount: Micro, #[serde(default)] ready_ms: Option<u64>, #[serde(default)] chain: Option<ChainJ> }
+#[derive(Deserialize)] struct PositionJ { id: Id, kind: PositionKind, amount: Micro, #[serde(default)] ready_ms: Option<u64>, #[serde(default)] chain: Option<ChainJ>, #[serde(default)] duty: Option<crate::model::StakeDuty> }
 #[derive(Deserialize)] struct ChainJ { number: u32, first_height: u64 }
 #[derive(Deserialize)] struct SubmittedJ { state: String, reason: Option<String> }
 
@@ -319,7 +319,7 @@ impl<N: Node> Chain for HttpChain<N> {
     async fn positions(&self, address: &str) -> Result<Vec<Position>> {
         Ok(self.positions_raw(address).await?.positions.into_iter().map(|p|
             Position { id: p.id, kind: p.kind, amount: p.amount.0, ready_ms: p.ready_ms, owner: None,
-                leads: p.chain.map(|c| (c.number, c.first_height)) }).collect())
+                leads: p.chain.map(|c| (c.number, c.first_height)), duty: p.duty }).collect())
     }
     async fn faucet_turn(&self, address: &str) -> Result<u64> { Ok(self.positions_raw(address).await?.faucet_turns) }
 

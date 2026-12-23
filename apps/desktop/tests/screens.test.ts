@@ -458,9 +458,6 @@ const pay = async (p: Page, to: string, n: string): Promise<void> => {
 test("parts that are not joined to the app are not there at all", () => open("wallet=open&pays=1&all=1", async (p) => {
   await go(p, "Nodes");
   for (const t of ["New rules", "Parts of the network"]) assert.equal(await p.getByRole("heading", { name: t }).isVisible(), false, t);
-  await go(p, "Staking");
-  await p.getByText("Answered in this round").waitFor();
-  assert.equal(await p.locator(".pieces").count(), 0);
 }));
 
 test("a large first payment waits, is seen, and one press stops it", () => open(NEW, async (p) => {
@@ -642,6 +639,13 @@ test("the duty shows the pieces that are really here and who answers", async () 
     await press(p, "Let this computer answer");
     await p.getByRole("dialog").getByRole("button", { name: "Let it answer" }).click();
     await p.getByText("Nobody answers for one of your stakes").waitFor({ state: "hidden" });
+    await p.getByText("Your stake keeps 8.").waitFor();
+  });
+  await open(`${NEW}&duty=moved`, async (p) => {
+    await go(p, "Staking");
+    await p.getByText("Another computer answers for one of your stakes. If you no longer use that one, the stake earns nothing.").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Let this computer answer" }).isVisible(), true);
+    assert.equal(await p.locator(".pieces").isVisible(), false);
   });
   await open("wallet=open", async (p) => { await go(p, "Staking"); assert.equal(await p.getByText("Keeping the records").isVisible(), false); });
 });

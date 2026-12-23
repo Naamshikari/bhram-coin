@@ -1,5 +1,5 @@
 //! Asking a node, and turning its answers into what the window shows.
-use crate::view::{Micro, NetworkView, NodeView, Phase};
+use crate::view::{DutyView, Micro, NetworkView, NodeView, Part, Phase, PiecesView, StopView, Why};
 use bhram_rpc as rpc;
 use bhram_wallet::host::{Node, Reply, Unreachable};
 use serde::de::DeserializeOwned;
@@ -206,7 +206,7 @@ fn ask_now(place: &Place, agent: &ureq::Agent, path: &str, body: Option<&str>) -
         Place::Far(base) => (format!("{base}{path}"), None),
         Place::Own(d) => {
             let mut n = [0u8; 16];
-            getrandom::fill(&mut n).map_err(|_| Unreachable)?;
+            bhram_random::fill(&mut n).map_err(|_| Unreachable)?;
             let at = (*d.at.lock().unwrap_or_else(PoisonError::into_inner)).ok_or(Unreachable)?;
             (format!("http://{at}{path}"), Some((&d.key, d.key.ask(n, method, path))))
         }
@@ -258,6 +258,8 @@ pub struct Seen {
     /// Owner of each validator and what its bond needs.
     pub needs: Vec<(String, rpc::BondNeed)>,
     pub lock: Option<rpc::LockNotice>,
+    /// Old records at this node.
+    pub pieces: Option<rpc::Pieces>,
 }
 
 /// What `bhram-route` says about Tor or Nym.
@@ -326,6 +328,7 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
         }),
         stops: s.private_pool_stopped.iter().map(|p| StopView { part: Part::Private, why: Why::Itself, height: p.height }).collect(),
         needs,
+        pieces: s.pieces,
         lock: s.lock_notice,
         epoch: http.read("/v1/epoch"),
         usable: !matches!(s.health, rpc::Health::Failed | rpc::Health::DiskFull),
@@ -333,17 +336,32 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
     }
 }
 
-/// What the network asked the stakes of this address for in this round.
-pub fn duty(http: &Http, address: &str) -> Option<DutyView> {
+/// Who answers for the stakes of this address, and what is kept for them.
+/// None without a stake.
+pub fn duty(http: &Http, address: &str, pieces: Option<&rpc::Pieces>) -> Option<DutyView> {
     let p = http.read::<rpc::Positions>(&format!("/v1/address/{address}/positions"))?;
     if p.address != address {
         return None;
     }
-    let asked: Vec<rpc::Duty> = p.positions.into_iter().filter_map(|p| p.duty).collect();
+    let stakes: Vec<(String, rpc::Duty)> = p.positions.into_iter().filter_map(|p| Some((p.id, p.duty?))).collect();
+    if stakes.is_empty() {
+        return None;
+    }
+    let here = |d: &rpc::Duty| d.key.is_some() && d.key == d.node_key;
+    let asked = || stakes.iter().map(|s| &s.1).filter(|d| d.asked);
+    let ids = |which: &dyn Fn(&rpc::Duty) -> bool| stakes.iter().filter(|s| which(&s.1)).map(|s| s.0.clone()).collect();
     Some(DutyView {
-        asked: asked.len(),
-        answered: asked.iter().filter(|d| d.done).count(),
-        able: asked.iter().filter(|d| !d.done && d.answer.is_some()).count(),
+        asked: asked().count(),
+        answered: asked().filter(|d| d.done).count(),
+        able: asked().filter(|d| !d.done && here(d)).count(),
+        silent: ids(&|d| d.key.is_none()),
+        elsewhere: ids(&|d| d.key.is_some() && !here(d)),
+        pieces: pieces.map(|x| PiecesView {
+            columns: stakes.iter().map(|s| &s.1).filter(|d| here(d)).map(|d| d.columns).max().unwrap_or(0),
+            needed: x.needed,
+            held: x.held,
+            bytes: x.bytes,
+        }),
     })
 }
 
@@ -464,17 +482,23 @@ pub mod tests {
     fn a_stopped_part_and_the_duty_are_told_as_the_node_says() {
         let mut s = status("n", rpc::Health::Ok);
         s.private_pool_stopped = Some(rpc::PoolStop { height: 77, dispute: String::new(), accepted: rpc::Checker::First });
-        let stake = |done, answer: Option<&str>| rpc::Position {
-            kind: rpc::PositionKind::Stake, id: String::new(), amount: rpc::Micro(1), ready_epoch: None, ready_ms: None,
-            duty: Some(rpc::Duty { epoch: 3, done, answer: answer.map(Into::into) }), chain: None,
+        s.pieces = Some(rpc::Pieces { needed: 20, held: 19, bytes: 5 });
+        let stake = |id: &str, asked, done, key: Option<&str>| rpc::Position {
+            kind: rpc::PositionKind::Stake, id: id.into(), amount: rpc::Micro(1), ready_epoch: None, ready_ms: None,
+            duty: Some(rpc::Duty { epoch: 3, asked, done, key: key.map(Into::into), node_key: Some("us".into()), columns: 4 }), chain: None,
         };
-        let p = rpc::Positions { address: "me".into(), height: 90, faucet_turns: 0, positions: vec![stake(true, None), stake(false, Some("aa")), stake(false, None)] };
-        let at = serve(vec![("/v1/status", json(&s)), ("/v1/address/me/positions", json(&p)), ("/v1/address/you/positions", json(&p))]);
+        let p = rpc::Positions { address: "me".into(), height: 90, faucet_turns: 0, positions: vec![stake("a", true, true, Some("us")), stake("b", true, false, Some("us")), stake("c", false, false, Some("us")), stake("d", true, false, None), stake("e", true, false, Some("old"))] };
+        let none = rpc::Positions { address: "new".into(), height: 90, faucet_turns: 0, positions: vec![] };
+        let at = serve(vec![("/v1/status", json(&s)), ("/v1/address/me/positions", json(&p)), ("/v1/address/you/positions", json(&p)), ("/v1/address/new/positions", json(&none))]);
         let h = Http::new(&at, None);
-        assert_eq!(look(&h, "n", false).stops, [StopView { part: Part::Private, why: Why::Itself, height: 77 }]);
-        assert_eq!(duty(&h, "me"), Some(DutyView { asked: 3, answered: 1, able: 1 }));
-        assert_eq!(duty(&h, "you"), None, "an answer about somebody else");
-        assert_eq!(duty(&h, "nobody"), None);
+        let seen = look(&h, "n", false);
+        assert_eq!(seen.stops, [StopView { part: Part::Private, why: Why::Itself, height: 77 }]);
+        let x = seen.pieces.as_ref();
+        assert_eq!(duty(&h, "me", x), Some(DutyView { asked: 4, answered: 1, able: 1, silent: vec!["d".into()], elsewhere: vec!["e".into()],
+            pieces: Some(PiecesView { columns: 4, needed: 20, held: 19, bytes: 5 }) }));
+        assert_eq!(duty(&h, "new", x), None, "no stake, no duty");
+        assert_eq!(duty(&h, "you", x), None, "an answer about somebody else");
+        assert_eq!(duty(&h, "nobody", x), None);
     }
 
     #[test]

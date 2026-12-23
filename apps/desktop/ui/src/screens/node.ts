@@ -91,7 +91,7 @@ export function node(ctx: Ctx): Screen {
       show(share, v.node.address !== null);
       text(mineText, "This computer's address");
       help.set(v.node.helping);
-      mine.update(); all.update(); parts.set(v); rules.set(v); records.update(); show(records.el, (v.duty?.asked ?? 0) > 0);
+      mine.update(); all.update(); parts.set(v); rules.set(v); records.update(); show(records.el, v.duty !== null);
       show(hidden, v.ready.nym && !v.node.remote);
       const key = JSON.stringify([v.node.visitors, v.node.hiddenAddresses]);
       if (key !== drawn) {

@@ -85,7 +85,7 @@ impl Runner {
         no_console(&mut c);
         // Known to the two of us only, and new each time.
         let mut b = [0u8; 32];
-        getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+        bhram_random::fill(&mut b).map_err(|e| e.to_string())?;
         let door = Door { key: Key::new(b), at: Arc::default() };
         let mut child = c.spawn().map_err(|e| format!("The node could not be started: {e}"))?;
         if let Some(i) = child.stdin.as_mut() {

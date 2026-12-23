@@ -93,7 +93,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             notes_used: 1, left: self.balance()?.available, paid_before: Vec::new(), notices: Vec::new(), asked: None, says: Default::default(), call: None, same_as_pending, action: action.clone() };
         preview.says = self.words(&action, &preview, &me).await?;
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
-            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, base_ms, at: now, deposit: 0, total: 0, asked: None });
+            change, fee, income: 0, turn: 0, leads: None, duty: Id::default(), lost: Some(lost), base, base_ms, at: now, deposit: 0, total: 0, asked: None });
         Ok(preview)
     }
 

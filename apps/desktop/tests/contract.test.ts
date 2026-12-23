@@ -33,7 +33,7 @@ function struct(file: string, name: string): string[] {
 }
 
 test("every value has the same fields on both sides", () => {
-  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview", "OtherWallet", "NetworkLook", "StopView", "DutyView", "PocketView", "PocketRules", "WaitView", "HeirView", "Notice", "ArmedView"])
+  for (const n of ["View", "NodeView", "NetworkView", "EarnView", "ValidatorView", "NeedView", "LockWarning", "LockView", "BudgetView", "Ready", "PrivateView", "RecoveryView", "Takeover", "ProgramView", "CodeView", "AssetView", "SafeView", "SafeLeaving", "JointOut", "JointView", "Island", "IslandNoteView", "IslandSale", "KeeperView", "IslandSide", "IslandRound", "IslandStep", "OfflineView", "OfflineNote", "OfflineStep", "UpdateView", "Payment", "Preview", "OtherWallet", "NetworkLook", "StopView", "DutyView", "PiecesView", "PocketView", "PocketRules", "WaitView", "HeirView", "Notice", "ArmedView"])
     assert.deepEqual(struct("view", n), fields(n), n);
   const s = struct("settings", "Settings").filter((f) => f !== "helping");
   assert.deepEqual(sorted([...s, "dataDir", "version", "platform"]), fields("Settings"));
@@ -55,7 +55,7 @@ test("fixed words are the same on both sides", () => {
 
 /** Parts of the window that the app cannot feed yet. Whoever joins one moves
  * its shape to api.ts and view.rs and takes its name out here. */
-const COMING = { rules: ["rules", "room"], pieces: ["pieces"], slips: [] as string[] };
+const COMING = { rules: ["rules", "room"], slips: [] as string[] };
 test("a part that is not joined is switched off, and no half of it is in the app", () => {
   const ready = /pub const READY: Ready = Ready \{([\s\S]*?)\n\};/.exec(rust("view"))?.[1] ?? "", coming = read("../ui/src/coming.ts");
   for (const [part, names] of Object.entries(COMING)) {

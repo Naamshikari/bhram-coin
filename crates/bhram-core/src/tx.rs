@@ -134,6 +134,8 @@ pub enum TxKind {
     EmergencyVote,
     BackupTransfer,
     ChainCatchUp,
+    DutyKey,
+    ShowProof,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -158,6 +160,9 @@ impl TxKind {
             Self::EmergencyVote => 14,
             Self::BackupTransfer => 15,
             Self::ChainCatchUp => 16,
+            // 17 to 21 belong to the law kernel and the joined vote.
+            Self::DutyKey => 22,
+            Self::ShowProof => 23,
             Self::Module(kind) => kind,
         }
     }
@@ -211,9 +216,9 @@ pub enum Payload {
     /// order [`Payload::evidence`] puts them. Carries nothing else: no
     /// notes, fee, height limit or signers, so it has one form.
     Evidence(Box<(Vote, Vote)>),
-    /// Answer to the duty challenge of `epoch`, an encoded
-    /// [`crate::BodyProof`]. The ledger requires the owner of `stake` to
-    /// sign.
+    /// Answer to the duty challenge of `epoch`: the pieces of history the
+    /// ledger asked `stake` for. The stake's duty key signs alone, so that
+    /// a node can answer without its owner. No notes, no fee.
     DutyAnswer {
         stake: Hash32,
         epoch: u64,
@@ -269,6 +274,24 @@ pub enum Payload {
         validator: OwnerCommit,
         height: u64,
         value: Hash32,
+    },
+    /// Name the key that answers for a stake from now on; zero for none.
+    /// The ledger requires the stake's owner to sign. The key can do
+    /// nothing else: not move the stake, not choose where its pay goes.
+    DutyKey {
+        stake: Hash32,
+        key: OwnerCommit,
+    },
+    /// An old raw proof that paid checking has picked, beside the
+    /// transaction as [`Tx::proof`], so that every node can repeat the
+    /// checks of it. Carries nothing else and needs no signer: whoever
+    /// builds it builds the same bytes.
+    ShowProof {
+        paper: u16,
+        module: u8,
+        statement: Vec<u8>,
+        /// To the root of its epoch's proofs.
+        path: Vec<Hash32>,
     },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
@@ -382,6 +405,8 @@ impl Payload {
             Self::EmergencyVote { .. } => TxKind::EmergencyVote,
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
             Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
+            Self::DutyKey { .. } => TxKind::DutyKey,
+            Self::ShowProof { .. } => TxKind::ShowProof,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -502,6 +527,21 @@ impl Encode for Payload {
                 height.encode(out);
                 value.encode(out);
             }
+            Self::DutyKey { stake, key } => {
+                stake.encode(out);
+                key.encode(out);
+            }
+            Self::ShowProof {
+                paper,
+                module,
+                statement,
+                path,
+            } => {
+                paper.encode(out);
+                out.push(*module);
+                put_bytes(out, statement);
+                put_list(out, path);
+            }
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -567,6 +607,16 @@ impl Decode for Payload {
                 validator: Decode::decode(r)?,
                 height: r.u64()?,
                 value: Decode::decode(r)?,
+            },
+            22 => Self::DutyKey {
+                stake: Decode::decode(r)?,
+                key: Decode::decode(r)?,
+            },
+            23 => Self::ShowProof {
+                paper: r.u16()?,
+                module: r.u8()?,
+                statement: r.bytes(MAX_STATEMENT_BYTES, "statement")?,
+                path: r.list(64, "path")?,
             },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
@@ -935,7 +985,10 @@ impl Tx {
         let module = matches!(self.payload, Payload::Module { .. });
         match &self.proof {
             ModuleProof::None => {}
-            ModuleProof::Raw(_) => rule(module, "only a module transaction carries a proof")?,
+            ModuleProof::Raw(_) => rule(
+                module || self.kind() == TxKind::ShowProof,
+                "only a module transaction carries a proof",
+            )?,
             ModuleProof::Pruned(_) => {
                 return Err(CoreError::Rule("a pruned proof cannot be checked"))
             }
@@ -945,7 +998,10 @@ impl Tx {
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
                 "a faucet claim carries no notes and no fee",
             )?;
-        } else if matches!(self.kind(), TxKind::Evidence | TxKind::CanaryClaim) {
+        } else if matches!(
+            self.kind(),
+            TxKind::Evidence | TxKind::CanaryClaim | TxKind::ShowProof
+        ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
@@ -956,14 +1012,17 @@ impl Tx {
             )?;
         } else if matches!(
             self.kind(),
-            TxKind::RegisterChain | TxKind::EmergencyVote | TxKind::ChainCatchUp
+            TxKind::RegisterChain
+                | TxKind::EmergencyVote
+                | TxKind::ChainCatchUp
+                | TxKind::DutyAnswer
         ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
                     && self.signers.len() == 1,
-                "a validator notice carries no notes and one signer",
+                "a notice carries no notes and one signer",
             )?;
         } else if let Payload::Module { kind, .. } = &self.payload {
             if !MODULE_KINDS.contains(kind) {
@@ -1009,11 +1068,20 @@ impl Tx {
                 "duty answer must be 1 to 4096 bytes",
             ),
             Payload::Unstake { .. }
+            | Payload::DutyKey { .. }
             | Payload::CancelRecovery { .. }
             | Payload::Module { .. }
             | Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
             | Payload::ChainCatchUp { .. } => Ok(()),
+            Payload::ShowProof {
+                statement, path, ..
+            } => rule(
+                matches!(self.proof, ModuleProof::Raw(_))
+                    && statement.len() <= MAX_STATEMENT_BYTES
+                    && path.len() <= 64,
+                "a shown proof has its proof beside it",
+            ),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
             }
@@ -1062,7 +1130,11 @@ impl Tx {
         }
         let optional = matches!(
             self.kind(),
-            TxKind::Evidence | TxKind::Module(_) | TxKind::CanaryClaim | TxKind::BackupTransfer
+            TxKind::Evidence
+                | TxKind::Module(_)
+                | TxKind::CanaryClaim
+                | TxKind::BackupTransfer
+                | TxKind::ShowProof
         );
         if optional && commits.is_empty() {
             return Ok(());

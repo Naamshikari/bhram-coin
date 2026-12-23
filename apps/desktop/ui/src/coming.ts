@@ -1,6 +1,5 @@
 // What the window needs from parts that are written but not joined to the app
-// yet: new rules and traps (lawkernel), coded pieces (pieces) and the vote on
-// slips (vote). Each has a name in `Ready`
+// yet: new rules and traps (lawkernel) and the vote on slips (vote). Each has a name in `Ready`
 // that is false until then: its screens stay away and no release can be built.
 // When a part is joined, its shape moves to api.ts and its Rust twin to
 // view.rs; tests/contract.test.ts fails if only half of that happens.
@@ -9,9 +8,6 @@ import type { Micro, Part } from "./api.ts";
 export interface Coming {
   View: { rules: RulesView | null };
   StopView: { /** What may still leave this part today. */ room: Micro };
-  DutyView: { pieces: PiecesView | null };
-  /** Let this node answer for a stake, or nobody. It gets no other right. */
-  Act: { do: "duty"; position: string; on: boolean };
   Commands: {
     /** `change` empty: take the vote back. `ready`: this program has these
      * rules and its owner said yes to them. */
@@ -51,18 +47,6 @@ export interface RuleChange {
   /** This program can follow it. */
   known: boolean;
   mine: "none" | "wants" | "ready";
-}
-
-/** Old records are cut into 96 columns each round; any 32 give them back. */
-export interface PiecesView {
-  /** Columns of each round that the stakes keep, 1 to 32. */
-  columns: number;
-  /** Pieces that belong here, and those that are here. */
-  needed: number;
-  held: number;
-  bytes: number;
-  /** Stakes that no node answers for: they earn nothing. */
-  silent: string[];
 }
 
 /** A payment of the new vote: no block, one round, each vote as it came. */

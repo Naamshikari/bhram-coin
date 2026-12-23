@@ -333,7 +333,7 @@ pub const READY: Ready = Ready {
     nym: true,
     pocket: true,
     rules: false,
-    pieces: false,
+    pieces: true,
     slips: false,
     armed: true,
 };
@@ -363,14 +363,31 @@ pub struct StopView {
     pub why: Why,
     pub height: u64,
 }
-/// The staker's duty: show that the old records are here.
+/// The staker's duty: keep old records and show them when asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DutyView {
     /// Stakes that were asked in this round, and those that answered.
     pub asked: usize,
     pub answered: usize,
-    /// Not answered yet, and this node has what they are asked for.
+    /// Not answered yet, and this node will.
     pub able: usize,
+    /// Stakes that no node answers for: they earn nothing.
+    pub silent: Vec<String>,
+    /// Stakes that another node answers for, or one that is gone.
+    pub elsewhere: Vec<String>,
+    /// None until the node has looked.
+    pub pieces: Option<PiecesView>,
+}
+/// Old records are cut into 96 columns each round; any 32 give them back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PiecesView {
+    /// Columns of each round that this node keeps for the largest of the
+    /// stakes it answers for. 0: it answers for none.
+    pub columns: u32,
+    /// Pieces that belong here, and those that are here.
+    pub needed: u32,
+    pub held: u32,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

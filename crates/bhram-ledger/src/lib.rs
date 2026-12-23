@@ -10,6 +10,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod checking;
 mod closing;
 pub mod duty;
 pub mod emergency;
@@ -29,6 +30,8 @@ mod table;
 mod transactions;
 pub mod validators;
 
+/// The code, seals and draws that [`duty`] and [`checking`] rest on.
+pub use bhram_pieces as pieces;
 pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};

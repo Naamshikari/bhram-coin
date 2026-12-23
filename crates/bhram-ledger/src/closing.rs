@@ -1,7 +1,7 @@
 //! What happens when time enters a new epoch: pay the old one, then
 //! choose who votes in the new one.
 
-use crate::duty::{epoch_root, EpochRecord};
+use crate::duty::{EpochRecord, Sealed};
 use crate::emission::{epoch_pool, open_part, share, split};
 use crate::error::Result;
 use crate::light::hashes_root;
@@ -11,7 +11,7 @@ use crate::state::{add, sub, EpochSummary, Ledger, Payout, PayoutReason, Validat
 use crate::table::Table;
 use crate::validators::{Member, ValidatorSet};
 use bhram_core::hash::tagged_hash;
-use bhram_core::{Amount, NoteId, OwnerCommit};
+use bhram_core::{Amount, Hash32, NoteId, OwnerCommit};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -24,19 +24,30 @@ impl Ledger {
 
         // Seal the epoch's blocks for later duty challenges. This block
         // already belongs to the new epoch.
+        let last = self.epochs.iter().next_back().map(|(_, r)| *r);
+        let proofs_checked = self.close_proofs(last.map_or(0, |r| r.proofs_checked.after()));
         let record = EpochRecord {
             epoch: closed,
             first_height: self.epoch_first,
             opened_ms: self.epoch_opened_ms,
-            blocks: self.epoch_bodies.len() as u64,
-            root: epoch_root(&self.epoch_bodies),
+            blocks: self.epoch_hashes.len() as u64,
+            records: Sealed {
+                seal: self.records.seal(),
+                before: last.map_or(0, |r| r.records.after()),
+            },
+            proofs: Sealed {
+                seal: self.proofs.seal(),
+                before: last.map_or(0, |r| r.proofs.after()),
+            },
+            proofs_checked,
             hashes: hashes_root(&self.epoch_hashes),
         };
         if record.blocks > 0 {
             self.epoch_table.insert(record.key(), record);
             self.epochs.insert_mut(record.first_height, record);
         }
-        self.epoch_bodies = Arc::new(Vec::new());
+        self.records = Arc::default();
+        self.proofs = Arc::default();
         self.epoch_hashes = Arc::new(Vec::new());
         self.epoch = add(closed, 1)?;
         self.epoch_first = self.height;
@@ -46,7 +57,7 @@ impl Ledger {
             self.old_min_bond = std::mem::replace(&mut self.min_bond, min);
             self.raised_ms = self.time_ms;
         }
-        self.seed = None;
+        self.open_duty();
 
         self.choose_validators(record.blocks)?;
         self.signed.clear();
@@ -54,6 +65,40 @@ impl Ledger {
         self.answered = Table::new();
         self.audit()?;
         Ok(summary)
+    }
+
+    /// Questions, loads and what is still kept, for the epoch just opened.
+    fn open_duty(&mut self) {
+        // The leader of this block has added its value to the beacon. It
+        // could only withhold the block, not choose among many.
+        let seed = Hash32(tagged_hash(
+            "duty-seed",
+            &[&self.mix.0, &self.epoch.to_le_bytes()],
+        ));
+        self.seed = Some(seed);
+        let on_duty: Vec<u64> = self
+            .stakes
+            .iter()
+            .filter(|(_, s)| s.from_epoch <= self.epoch && s.ready.is_none())
+            .map(|(_, s)| s.amount)
+            .collect();
+        let base = bhram_pieces::base(on_duty.iter().copied());
+        self.duty_stake = on_duty.iter().fold(0, |sum, s| sum.saturating_add(*s));
+        self.load_base = std::mem::replace(&mut self.load_base_next, base);
+        self.open_checking(&seed, on_duty.len() as u64);
+        // An epoch's proofs go once all of them are old enough, that is
+        // when the next one opened long enough ago.
+        while let Some(next) = self
+            .record_at(self.proofs_from)
+            .and_then(|r| r.first_height.checked_add(r.blocks))
+            .filter(|next| *next < self.epoch_first)
+        {
+            let opened = self.record_at(next).map_or(u64::MAX, |r| r.opened_ms);
+            if opened.saturating_add(PROOFS_KEPT_MS) > self.time_ms {
+                break;
+            }
+            self.proofs_from = next;
+        }
     }
 
     fn pay_epoch(&mut self, closed: u64) -> Result<EpochSummary> {
@@ -95,12 +140,18 @@ impl Ledger {
         let vote_pay = split(sub(budget, duty_budget, "pool")?, &votes);
         let mut duty: Vec<(OwnerCommit, u64)> = Vec::new();
         for (id, weight) in self.answered.iter() {
-            if let Some(s) = self.stakes.get(id) {
+            if let Some(s) = self.stakes.get(id).filter(|s| s.unpaid_until <= closed) {
                 duty.push((self.heir(&s.owner), *weight));
             }
         }
-        let weights: Vec<u64> = duty.iter().map(|d| d.1).collect();
-        let duty_pay = split(duty_budget, &weights);
+        // Each stake is paid its share of all stake on duty. What the
+        // silent ones would have had is never issued: if the others got
+        // it, refusing somebody a piece would pay.
+        let mut weights: Vec<u64> = duty.iter().map(|d| d.1).collect();
+        let answered: u64 = weights.iter().sum();
+        weights.push(sub(self.duty_stake, answered, "stake on duty")?);
+        let mut duty_pay = split(duty_budget, &weights);
+        duty_pay.pop();
 
         let new_units = add(vote_pay.iter().sum(), duty_pay.iter().sum())?;
         self.totals.issued = add(self.totals.issued, new_units)?;

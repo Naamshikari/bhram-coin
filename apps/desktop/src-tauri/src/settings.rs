@@ -246,7 +246,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut b = [0u8; 8];
-    getrandom::fill(&mut b).map_err(std::io::Error::other)?;
+    bhram_random::fill(&mut b).map_err(std::io::Error::other)?;
     let name: String = b.iter().map(|b| format!("{b:02x}")).collect();
     let tmp = dir.join(format!(".bhram-{name}.new"));
     let mut o = std::fs::OpenOptions::new();

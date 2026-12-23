@@ -110,6 +110,19 @@ fn payload() -> impl Strategy<Value = Payload> {
             }),
         (commit(), amount()).prop_map(|(owner, amount)| Payload::Stake { owner, amount }),
         hash32().prop_map(|id| Payload::Unstake { id }),
+        (hash32(), commit()).prop_map(|(stake, key)| Payload::DutyKey { stake, key }),
+        (
+            any::<u16>(),
+            any::<u8>(),
+            prop::collection::vec(any::<u8>(), 0..300),
+            prop::collection::vec(hash32(), 0..20)
+        )
+            .prop_map(|(paper, module, statement, path)| Payload::ShowProof {
+                paper,
+                module,
+                statement,
+                path
+            }),
         (
             bhram_core::params::MODULE_KINDS,
             prop::collection::vec(any::<u8>(), 0..300)

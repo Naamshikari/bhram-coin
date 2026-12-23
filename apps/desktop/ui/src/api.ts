@@ -177,13 +177,29 @@ export interface StopView extends Partial<Coming["StopView"]> {
   height: number;
 }
 
-/** The staker's duty: show that the old records are here. */
-export interface DutyView extends Partial<Coming["DutyView"]> {
+/** The staker's duty: keep old records and show them when asked. */
+export interface DutyView {
   /** Stakes that were asked in this round, and those that answered. */
   asked: number;
   answered: number;
-  /** Not answered yet, and this computer has what they are asked for. */
+  /** Not answered yet, and this computer will. */
   able: number;
+  /** Stakes that no node answers for: they earn nothing. */
+  silent: string[];
+  /** Stakes that another node answers for, or one that is gone. */
+  elsewhere: string[];
+  /** null until the node has looked. */
+  pieces: PiecesView | null;
+}
+/** Old records are cut into 96 columns each round; any 32 give them back. */
+export interface PiecesView {
+  /** Columns of each round that this node keeps for the largest of the stakes
+   * it answers for. 0: it answers for none. */
+  columns: number;
+  /** Pieces that belong here, and those that are here. */
+  needed: number;
+  held: number;
+  bytes: number;
 }
 
 export interface PrivateView {
@@ -629,6 +645,8 @@ export type Act =
   | { do: "send"; to: string; amount: string }
   | { do: "stake"; amount: string }
   | { do: "unstake"; position: string }
+  /** Let this node answer for a stake, or nobody. It gets no other right. */
+  | { do: "duty"; position: string; on: boolean }
   | { do: "withdraw"; position: string }
   | { do: "bond"; amount: string }
   | { do: "unbond" }
@@ -657,7 +675,6 @@ export type Act =
   | { do: "safefeed"; vault: string }
   | { do: "heir"; vault: string; heir: string }
   | { do: "heirmove"; vault: string; step: HeirMove }
-  | Coming["Act"]
   | { do: "arm"; to: string; amount: string; lastsMs: number }
   /** The shop gives all of it back. */
   | { do: "armedrelease"; id: string }

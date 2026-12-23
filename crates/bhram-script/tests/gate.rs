@@ -63,10 +63,11 @@ fn gate(n: &Note, u: Unlock, to: &KeyPair, by: &[&KeyPair], time: u64) -> Result
     let tx = spend(&[(n, u)], vec![out(to.commit(), n.value.micro() - FEE)], by);
     check_spends(&tx, std::slice::from_ref(n), &at(time), |c| *c)
 }
+/// Shorter secrets are filled up: 32 bytes is the only length there is.
 fn claim(s: &[u8]) -> Unlock {
-    Unlock::Claim {
-        preimage: s.to_vec(),
-    }
+    let mut preimage = s.to_vec();
+    preimage.resize(32, 0);
+    Unlock::Claim { preimage }
 }
 
 #[test]

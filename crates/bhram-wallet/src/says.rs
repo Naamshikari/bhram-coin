@@ -140,6 +140,9 @@ pub fn says(a: &Action, f: &Facts<'_>) -> Result<Says> {
         Action::PrivateCombine {} => Says::new("Join private coins").text("To", "your own private balance"),
         Action::Stake { amount } => Says::new("Stake").coins("Amount", *amount).warn("Staked coins cannot be spent. They come back after a waiting time once you unstake."),
         Action::Unstake { .. } => Says::new("Unstake").coins("Amount", position()?.amount).to("Back to", f.me).warn("They arrive after a waiting time and earn nothing meanwhile."),
+        Action::Duty { on: true, .. } => Says::new("Let this node answer for your stake").coins("Stake", position()?.amount)
+            .warn("The node you are connected to answers from now on, and nobody else. It cannot move the stake. While it is off, the stake earns nothing."),
+        Action::Duty { on: false, .. } => Says::new("Let nobody answer for your stake").coins("Stake", position()?.amount).warn("It earns nothing until you name a node again."),
         Action::Bond { amount } => Says::new("Post a bond").coins("Amount", *amount)
             .warn("The network destroys the bond if this wallet's voting key signs two versions of a block, which happens when it runs on two computers."),
         Action::Unbond { amount, .. } => Says::new("Take the bond back").coins("Amount", *amount).to("Back to", f.me).warn("You stop validating. The bond arrives after a waiting time."),
@@ -454,7 +457,7 @@ mod tests {
             assets: vec![], changes: vec![], signs_inside: true, promises: vec![], can_change: false, with: vec![], until_ms: None }
     }
     fn record() -> Record {
-        Record { owner: "bhr1owner".into(), recovery: "bhr1cold".into(), amount: 50_000_000, stage: Stage::Quiet, sum: 0, target: "bhr1cold".into(), ready_ms: 0, pocket: None }
+        Record { owner: "bhr1owner".into(), recovery: "bhr1cold".into(), amount: 50_000_000, stage: Stage::Quiet, sum: 0, target: "bhr1cold".into(), ready_ms: 0, into: None, pocket: None }
     }
     #[test]
     fn the_whole_vault_is_worded_and_nothing_unknown_is_signed() {

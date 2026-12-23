@@ -321,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(96..=255u8) {
+    for k in (17..22).chain(24..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -818,4 +818,43 @@ fn evidence_has_one_form() {
     assert_eq!(a.offence_id(), vote(None).offence_id());
     let precommit = Vote::sign(&k, &NET, VoteKind::Precommit, 5, 0, None, None).unwrap();
     assert_ne!(a.offence_id(), precommit.offence_id());
+}
+
+/// Leaf by leaf gives the same root as all at once, for every length, and
+/// survives being written down in between.
+#[test]
+fn a_merkle_frontier_agrees_with_the_tree() {
+    use bhram_core::merkle::MerkleFrontier;
+    let mut f = MerkleFrontier::default();
+    let mut leaves: Vec<[u8; 32]> = Vec::new();
+    assert_eq!(f.root("t"), merkle_root("t", &leaves));
+    for i in 0..300u64 {
+        let leaf = bhram_core::hash::tagged_hash("test", &[&i.to_le_bytes()]);
+        leaves.push(leaf);
+        f.push(&leaf);
+        assert_eq!(f.root("t"), merkle_root("t", &leaves), "{i}");
+        assert_eq!(f.count(), i + 1);
+        f = MerkleFrontier::from_bytes(&f.to_bytes()).unwrap();
+    }
+}
+
+/// Parts of eight leaves, each hashed alone, give the same root and paths.
+#[test]
+fn a_tree_from_parts_is_the_same_tree() {
+    use bhram_core::merkle::{merkle_path_above, merkle_root_of_parts, merkle_top};
+    for count in 1..70usize {
+        let leaves: Vec<[u8; 32]> = (0..count).map(|i| [i as u8; 32]).collect();
+        let tops: Vec<[u8; 32]> = leaves.chunks(8).map(merkle_top).collect();
+        assert_eq!(
+            merkle_root_of_parts("t", count as u64, &tops),
+            merkle_root("t", &leaves)
+        );
+        for at in 0..count {
+            let part = leaves.chunks(8).nth(at / 8).unwrap();
+            let mut path = merkle_path_above(vec![[0; 32]], 0).unwrap();
+            path.extend(merkle_path(part, at % 8).unwrap());
+            path.extend(merkle_path_above(tops.clone(), at / 8).unwrap());
+            assert_eq!(path, merkle_path(&leaves, at).unwrap(), "{at} of {count}");
+        }
+    }
 }

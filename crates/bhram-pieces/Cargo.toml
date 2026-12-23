@@ -1,0 +1,13 @@
+[package]
+name = "bhram-pieces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM pieces: history cut into 96 coded columns, any 32 of which restore it (test network, no value)"
+
+[lints]
+workspace = true
+
+[dependencies]
+bhram-core = { path = "../bhram-core", default-features = false }

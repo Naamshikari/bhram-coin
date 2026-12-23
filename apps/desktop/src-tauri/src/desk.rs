@@ -34,6 +34,8 @@ pub enum Act {
     Send { to: String, amount: String },
     Stake { amount: String },
     Unstake { position: String },
+    /// Let this node answer for a stake, or nobody. It gets no other right.
+    Duty { position: String, on: bool },
     Withdraw { position: String },
     Bond { amount: String },
     Unbond,
@@ -473,6 +475,7 @@ impl<C: Chain> Desk<C> {
             }
             Act::Stake { amount } => Action::Stake { amount: Self::money(amount)? },
             Act::Unstake { position } => Action::Unstake { position: id(position)? },
+            Act::Duty { position, on } => Action::Duty { position: id(position)?, on: *on },
             Act::Withdraw { position } => Action::Withdraw { position: id(position)? },
             Act::Bond { amount } => Action::Bond { amount: Self::money(amount)? },
             Act::Unbond => Action::Unbond { amount: self.wallet.balance().map_err(say)?.bonded, position: None },
@@ -928,7 +931,7 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::IslandLock { amount, .. } => (Kind::Note, *amount, String::new()),
         Action::IslandOpen { .. } | Action::IslandJoin { .. } => (Kind::Island, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
         Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandClaim { .. } | Action::IslandReport { .. } => (Kind::Island, 0, String::new()),
-        Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
+        Action::Duty { .. } | Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {
         Status::Final { height, time_ms } => (PaymentState::Final, *time_ms, Some(*height), None),

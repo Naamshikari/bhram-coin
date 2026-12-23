@@ -26,6 +26,7 @@
 use crate::error::{Error, Result};
 use crate::state::{add, sub, Ledger, Signers};
 use crate::table::Table;
+use bhram_pieces::check::Trace;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, GenesisHash, Hash32, Note, NoteId};
@@ -98,6 +99,25 @@ pub trait Module: Send + Sync {
     /// passes a payment on could otherwise attach waste to it.
     fn takes_proof(&self, _kind: u8) -> bool {
         false
+    }
+
+    /// Is the proof of this kind history, needed to rebuild something the
+    /// ledger holds only a root of? Then the pieces keep it for good with the
+    /// records, not for a while with the other proofs.
+    fn keeps_proof(&self, _kind: u8) -> bool {
+        false
+    }
+
+    /// What the proof beside this transaction proves, as bytes from the
+    /// transaction alone, if members are paid to check it again later. With
+    /// `Some` here, [`Module::trace`] must work. See docs/PIECES.md.
+    fn statement(&self, _tx: &Tx) -> Option<Vec<u8>> {
+        None
+    }
+    /// Check a proof again, whole and without a cache, and say what was
+    /// computed on the way. Decides nothing about money.
+    fn trace(&self, _key: &Hash32, _statement: &[u8], _proof: &[u8]) -> Option<Trace> {
+        None
     }
 
     /// May a transaction of this kind, without inputs and signers, still
@@ -672,6 +692,15 @@ impl Ledger {
             f(cx)
         })?;
         Ok(r)
+    }
+
+    /// See [`Module::keeps_proof`].
+    pub fn keeps_proof(&self, tx: &Tx) -> bool {
+        let bhram_core::Payload::Module { kind, .. } = &tx.payload else {
+            return false;
+        };
+        let m = self.running.iter().find(|m| m.kinds().contains(kind));
+        m.is_some_and(|m| m.keeps_proof(*kind))
     }
 
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {

@@ -9,7 +9,7 @@ import { review } from "./payments.ts";
 
 const round = (d: DutyView): string => d.asked === 0 ? "Not asked in this round"
   : d.answered === d.asked ? "Answered in this round"
-    : d.answered + d.able >= d.asked ? "Asked in this round, not answered yet" : "Asked in this round, but this computer lacks the record";
+    : d.answered + d.able >= d.asked ? "Asked in this round, not answered yet" : "Asked in this round, but this computer does not answer for every stake";
 
 /** For the list on Nodes. */
 export function kept(v: View): string {
@@ -26,20 +26,21 @@ export function dutyPart(view: () => View): { el: HTMLElement; set(v: View): voi
     ["Pieces that belong here", () => count(p()?.needed ?? 0)],
     ["Pieces that are here", () => { const x = p(); return x ? `${count(x.held)}, ${bytes(x.bytes)}` : "—"; }],
   ]);
-  const ring = h("div"), lead = h("p", { class: "quiet" }), unpaid = h("p"), bad = problem(), silent = h("div", { class: "notice" }, unpaid, button("Let this computer answer", "plain", async () => {
-    const id = p()?.silent[0];
+  const ring = h("div"), lead = h("p", { class: "quiet" }), why = h("p"), bad = problem(), alone = h("div", { class: "notice" }, why, button("Let this computer answer", "plain", async () => {
+    const x = d(), id = x?.silent[0] ?? x?.elsewhere[0];
     if (id) review(await call("prepare", { act: { do: "duty", position: id, on: true } }), "Let it answer");
   }, bad));
-  const el = h("div", null, h("h2", null, "Keeping the records"), h("div", { class: "keep" }, h("div", null, lead, more.el, base.el, silent, bad.el), ring));
+  const el = h("div", null, h("h2", null, "Keeping the records"), h("div", { class: "keep" }, h("div", null, lead, more.el, base.el, alone, bad.el), ring));
   let columns = -1;
   return { el, set(v) {
-    const x = v.duty?.pieces ?? null;
-    show(el, v.duty !== null && (v.duty.asked > 0 || x !== null));
-    show(more.el, x !== null); show(ring, x !== null);
-    put(lead, x ? `Old records are cut into 96 columns each round. Any 32 give everything back, so no computer keeps it all. Your stake keeps ${count(x.columns)}.`
-      : "Once a round the network asks each stake for one old record. Who shows it is paid.");
-    if (x && x.columns !== columns) { columns = x.columns; put(ring, piecesRing(columns)); }
-    put(unpaid, x?.silent.length ? "Nobody answers for one of your stakes, so it earns nothing." : ""); show(silent, (x?.silent.length ?? 0) > 0);
+    const x = v.duty?.pieces ?? null, mine = x?.columns ?? 0;
+    show(el, v.duty !== null);
+    show(more.el, x !== null); show(ring, mine > 0);
+    put(lead, `Old records are cut into 96 columns each round. Any 32 give everything back, so no computer keeps it all.${mine ? ` Your stake keeps ${count(mine)}.` : ""}`);
+    if (mine !== columns) { columns = mine; put(ring, piecesRing(columns)); }
+    put(why, v.duty?.silent.length ? "Nobody answers for one of your stakes, so it earns nothing."
+      : v.duty?.elsewhere.length ? "Another computer answers for one of your stakes. If you no longer use that one, the stake earns nothing." : "");
+    show(alone, (v.duty?.silent.length ?? 0) + (v.duty?.elsewhere.length ?? 0) > 0);
     base.update(); more.update();
   } };
 }

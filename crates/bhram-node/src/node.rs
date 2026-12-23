@@ -3,13 +3,14 @@ use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
 use crate::core::Core;
 use crate::keys::Secrets;
+use crate::pieces::{Answers, Pieces};
 use crate::route::{self, Out};
 use crate::shared::{Shared, Taken};
 use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
 use bhram_core::{Decode, Encode, KeyPair};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
-use bhram_net::{Handler, Message, Network, Offence, PeerId};
+use bhram_net::{Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
 use std::collections::{HashMap, HashSet};
@@ -46,15 +47,6 @@ pub fn open_store(dir: &Path, g: &Genesis, cfg: &Config) -> Result<Store, bhram_
         ..StoreOptions::default()
     };
     Store::open(&dir.join(BLOCKS), bhram_core::NETWORK_ID, g.hash().0, opts)
-}
-
-/// Blocks travel inside consensus messages; there are no other
-/// questions between nodes yet.
-struct NoQuestions;
-impl Handler for NoQuestions {
-    fn answer(&self, _: PeerId, _: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
 }
 
 pub struct Running {
@@ -95,6 +87,9 @@ pub async fn start(s: Start) -> Result<Running, String> {
     .await
     .map_err(|e| e.to_string())??;
     let shared = Arc::new(shared);
+    let pieces = Pieces::open(&s.dir, bhram_core::Hash32(id.0), &s.secrets.node)
+        .map_err(|e| e.to_string())?;
+    shared.keep_pieces(pieces);
     let l = shared.ledger();
     tracing::info!(network = bhram_core::NETWORK_ID, genesis = %id, height = l.height(),
         voting = voter.is_some(), "node starting");
@@ -115,7 +110,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
     let (out, route) = route::start(&s.dir, &s.config, visitors.as_ref().map(|v| v.1))?;
     let out = Arc::new(out);
     let net_cfg = s.config.net(id.0, *s.secrets.node, s.dir.join(PEERS))?;
-    let (net, rx) = Network::start(net_cfg, Arc::new(NoQuestions))
+    let (net, rx) = Network::start(net_cfg, Arc::new(Answers(shared.clone())))
         .await
         .map_err(|e| e.to_string())?;
     net.set_status(bhram_net::Status {
@@ -160,6 +155,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
     if shared.feed.on() {
         tokio::spawn(watch_peers(shared.clone(), net.clone(), stopped.clone()));
     }
+    tokio::spawn(duty(shared.clone(), net.clone(), stopped.clone()));
     tokio::spawn(housekeeping(
         shared.clone(),
         net.clone(),
@@ -347,7 +343,38 @@ async fn leader_chains(
     }
 }
 
-/// Repeat what may have been lost; drop old blocks if asked to.
+/// Answers for the stakes that named this node's duty key, once an epoch
+/// each. A few times a minute, because an epoch may be short.
+async fn duty(shared: Arc<Shared>, net: Network, mut stop: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+            _ = stop.changed() => return,
+        }
+        let (shared, net) = (shared.clone(), net.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let Some(p) = shared.pieces() else { return };
+            for tx in p.answers(&shared).into_iter().chain(p.shows(&shared)) {
+                let raw = tx.to_bytes();
+                match shared.take(&raw, false).1 {
+                    Taken::Pending { new } => {
+                        if new {
+                            tracing::info!(kind = ?tx.kind(), "sent for the duty");
+                        }
+                        let _ = net.repeat_tx(&raw);
+                    }
+                    Taken::Final { .. } => {}
+                    why => tracing::warn!(?why, "a duty message was not taken"),
+                }
+            }
+        });
+        if done.await.is_err() {
+            tracing::error!("answering for stakes failed");
+        }
+    }
+}
+
+/// Repeat what may have been lost; look after the pieces of history.
 async fn housekeeping(
     shared: Arc<Shared>,
     net: Network,
@@ -393,14 +420,12 @@ async fn housekeeping(
             })
             .await;
         }
-        if keep > 0 && tick.is_multiple_of(30) {
+        // A minute after the start, then every five.
+        if tick % 30 == 6 {
             let shared = shared.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let from = shared.ledger().height().saturating_sub(keep);
-                match shared.store.prune(from) {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!(blocks = n, "old blocks dropped"),
-                    Err(e) => tracing::warn!(error = %e, "old blocks not dropped"),
+                if let Some(p) = shared.pieces() {
+                    p.look_after(&shared, keep);
                 }
             })
             .await;
