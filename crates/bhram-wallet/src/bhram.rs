@@ -275,6 +275,13 @@ impl Bhram {
         Ok(shared_text(&tx))
     }
 
+    /// Sign what another wallet has signed already. The caller has checked
+    /// what it is.
+    pub(crate) fn sign_too(&self, keys: &Keys, tx: &mut Tx) -> Result<()> {
+        tx.sign(&keys.wallet).map_err(core)?;
+        tx.check(&self.genesis).map_err(core)
+    }
+
     pub fn shared_approve(&self, keys: &Keys, note: &NoteFact, tx: Tx) -> Result<String> {
         self.shared_sign_tx(keys, note, tx)
     }

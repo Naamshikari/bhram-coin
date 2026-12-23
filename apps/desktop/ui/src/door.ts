@@ -9,6 +9,7 @@ import { ticker } from "./live.ts";
 const TAU = Math.PI * 2, at = (r: number, t: number): string => `${(r * Math.sin(t * TAU)).toFixed(2)} ${(-r * Math.cos(t * TAU)).toFixed(2)}`;
 export const clock = (ms: number): string => {
   const q = Math.max(0, Math.ceil(ms / 1000)), two = (n: number): string => String(n).padStart(2, "0");
+  if (q >= 48 * 3600) return `${Math.floor(q / 86_400)} days, ${Math.floor(q / 3600) % 24} h`;
   return `${Math.floor(q / 3600)}:${two(Math.floor(q / 60) % 60)}:${two(q % 60)}`;
 };
 
@@ -35,14 +36,17 @@ export function door(): { el: HTMLElement; set(v: SafeView | null): void; stop()
   const line = h("p", { class: "door-time" }), under = h("p", { class: "door-line" });
   let safe: SafeView | null = null;
   const tick = (): void => {
-    const now = Date.now(), wait = safe?.waitMs || 86_400_000, out = (safe?.leaving ?? []).map((l) => l.readyMs - now).filter((x) => x > 0).sort((a, b) => a - b);
+    const now = Date.now(), wait = safe?.waitMs || 86_400_000, out = (safe?.leaving ? [safe.leaving] : []).map((l) => l.readyMs - now).filter((x) => x > 0).sort((a, b) => a - b);
+    // The dial is a day; for the longer waits only its top is named.
+    const days = Math.round(wait / 86_400_000);
+    [...hours.children].forEach((x, i) => { x.textContent = days > 1 ? (i === 3 ? `${days} days` : "") : String((i + 1) * 6); });
     arcs.replaceChildren(...out.slice(0, 6).map((left, i) => {
       const t = Math.min(0.9999, left / wait), r = 178 - i * 7, big = t > 0.5 ? 1 : 0;
       return s("g", null, s("path", { class: "arc", d: `M${at(r, 0)}A${r} ${r} 0 ${big} 1 ${at(r, t)}` }), s("path", { class: "arc-end", d: `M${at(r + 12, t)}L${at(r - 14, t)}` }));
     }));
     // The wheel stands where the first arc ends, so it turns with the time left.
     wheel.style.transform = `rotate(${(((out[0] ?? 0) / wait) * 360).toFixed(3)}deg)`;
-    const free = !out.length && (safe?.leaving.length ?? 0) > 0;
+    const free = !out.length && safe?.leaving != null;
     text(line, out[0] ? clock(out[0]) : free ? "Open" : "Closed");
     text(under, out[0] ? "until the first coins leave" : free ? "The coins can go now" : "Nothing is leaving");
   };
