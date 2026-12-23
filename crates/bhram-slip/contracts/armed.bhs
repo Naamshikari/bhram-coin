@@ -1,0 +1,111 @@
+language 1;
+
+// Money armed for one shop before the tap. The payer locks it when he
+// walks in. At the till he shows the secrets that add up to the price,
+// and the shop needs no network to check them. The shop can take at most
+// what was shown, nobody else can take anything, and the rest goes back.
+// If the shop does nothing, everything goes back after the end.
+contract Armed {
+  // The secret behind marks[i] is worth 2^i grains.
+  terms { payer: Key, shop: Key, grain: Amount<BHRAM>, marks: List<Hash, 24>, end: Time }
+  holds { pot: Coin<BHRAM> }
+
+  invariant value(pot) > 0.0 BHRAM;
+
+  create(payer: Key, shop: Key, grain: Amount<BHRAM>, marks: List<Hash, 24>, end: Time, pot: Coin<BHRAM>)
+    needs payer != shop
+    needs grain > 0.0 BHRAM and grain <= value(pot)
+    needs len(marks) >= 1
+    needs before(end) and end <= now() + 7 days
+  {
+    keep;
+  }
+
+  // Only the shop, so that a payer who showed two amounts cannot hand in
+  // the smaller one himself. An empty entry is a secret not shown.
+  action collect(shown: List<Bytes<32>, 24>)
+    needs signed(shop) and before(end)
+    needs len(shown) == len(marks)
+    ensures paid(shop) + paid(payer) == old(value(pot))
+  {
+    var grains = 0;
+    for i in 0..len(marks) max 24 {
+      if len(shown[i]) > 0 {
+        check sha3(shown[i]) == marks[i], "this secret is not the payer's";
+        grains += shl(1, i);
+      }
+    }
+    let price = take(pot, grain * grains);
+    pay(price, shop);
+    pay(pot, payer);
+    close;
+  }
+
+  // The customer bought nothing: the shop lets the money go at once.
+  action release()
+    needs signed(shop)
+    ensures paid(payer) == old(value(pot))
+  {
+    pay(pot, payer);
+    close;
+  }
+
+  // Anybody may do it; the money goes to the payer in any case.
+  action give_back()
+    needs after(end)
+    ensures paid(payer) == old(value(pot))
+  {
+    pay(pot, payer);
+    close;
+  }
+}
+
+test "the shop takes what was shown and the rest goes back" {
+  let payer1 = key("payer");
+  let shop1 = key("shop");
+  create(payer1, shop1, 0.01 BHRAM, [sha3("a"), sha3("b"), sha3("c")], now() + 2 hours, 0.07 BHRAM);
+  fails call collect(["a", "", "c"]) by payer1: "signed(shop)";
+  fails call collect(["a", "", "c"]) by key("thief"): "signed(shop)";
+  fails call collect(["a", "x", "c"]) by shop1: "not the payer's";
+  fails call collect(["a", "a", "a"]) by shop1: "not the payer's";
+  fails call collect(["a", ""]) by shop1;
+  call collect(["a", "", "c"]) by shop1;
+  expect paid(shop1) == 0.05 BHRAM;
+  expect paid(payer1) == 0.02 BHRAM;
+  expect close;
+}
+
+test "a silent shop gets nothing after the end" {
+  let payer1 = key("payer");
+  let shop1 = key("shop");
+  create(payer1, shop1, 0.01 BHRAM, [sha3("a")], now() + 2 hours, 0.01 BHRAM);
+  fails call give_back() by payer1;
+  wait 2 hours;
+  fails call collect(["a"]) by shop1;
+  call give_back() by key("anybody");
+  expect paid(payer1) == 0.01 BHRAM;
+  expect close;
+}
+
+test "the shop lets go early" {
+  let payer1 = key("payer");
+  create(payer1, key("shop"), 0.01 BHRAM, [sha3("a")], now() + 2 hours, 0.01 BHRAM);
+  fails call release() by payer1;
+  call release() by key("shop");
+  expect paid(payer1) == 0.01 BHRAM;
+}
+
+test "more than the pot is never paid" {
+  create(key("payer"), key("shop"), 0.01 BHRAM, [sha3("a"), sha3("b")], now() + 2 hours, 0.02 BHRAM);
+  fails call collect(["a", "b"]) by key("shop");
+  call collect(["", "b"]) by key("shop");
+  expect paid(key("shop")) == 0.02 BHRAM;
+}
+
+test "bad terms" {
+  fails create(key("a"), key("a"), 0.01 BHRAM, [sha3("a")], now() + 2 hours, 1.0 BHRAM);
+  fails create(key("a"), key("b"), 0.0 BHRAM, [sha3("a")], now() + 2 hours, 1.0 BHRAM);
+  fails create(key("a"), key("b"), 2.0 BHRAM, [sha3("a")], now() + 2 hours, 1.0 BHRAM);
+  fails create(key("a"), key("b"), 0.01 BHRAM, [], now() + 2 hours, 1.0 BHRAM);
+  fails create(key("a"), key("b"), 0.01 BHRAM, [sha3("a")], now() + 8 days, 1.0 BHRAM);
+}

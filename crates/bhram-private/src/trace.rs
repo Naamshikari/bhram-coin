@@ -64,6 +64,8 @@ impl OutputWitness {
 
 /// The trace while it is being filled, slot by slot.
 pub struct Trace {
+    /// Columns of the circuit it is for.
+    pub width: usize,
     pub values: Vec<F>,
     pub slot: usize,
 }
@@ -78,7 +80,7 @@ fn block_words(block: &[u8; 64]) -> [u32; 16] {
 
 impl Trace {
     pub fn put(&mut self, row: usize, column: usize, v: u32) {
-        let at = (self.slot * ROWS_PER_SLOT + row) * WIDTH + column;
+        let at = (self.slot * ROWS_PER_SLOT + row) * self.width + column;
         if let Some(cell) = self.values.get_mut(at) {
             *cell = F::from_u32(v);
         }
@@ -93,7 +95,7 @@ impl Trace {
         self.put(row, column + 1, word >> 16);
     }
     /// Same value in every row of the slot.
-    fn put_all(&mut self, column: usize, v: u32) {
+    pub fn put_all(&mut self, column: usize, v: u32) {
         for r in 0..ROWS_PER_SLOT {
             self.put(r, column, v);
         }
@@ -176,6 +178,7 @@ impl Trace {
 
 pub fn generate(w: &Witness, tree: u32, value_in: u64, value_out: u64) -> RowMajorMatrix<F> {
     let mut t = Trace {
+        width: WIDTH,
         values: F::zero_vec(ROWS * WIDTH),
         slot: 0,
     };

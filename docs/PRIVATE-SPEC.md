@@ -440,3 +440,163 @@ Beyond these, compare the two verifiers on random damage of the valid proofs; bo
 2. The author expected 4 quotient chunks; there are 8, because the masking raises the degree that is rounded up to a power of two. The program was consistent; the first draft of this text was wrong.
 3. No other difference: the Python transcription accepts and refuses the 67 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs (old parameters) and on 1,500 (rate 1/32, 36 queries, 22 Dec). It also compares the three seeds of section 6 as printed here with those it derives, so a change of parameters cannot leave an old constant in this text: after the change two of them were stale and are now corrected.
 4. The second verifier (`bhram-verify2`, written from this text by someone who had not seen the program; branch verify2, c5796f0) agrees on the 67 vectors. The program in turn gives the second verifier's answer, reason included, on its 8,099 damaged proofs and on its 5 pairs of faults whose order this text had left open (22 Dec 2026). Those orders are now stated in 7.4; the readings the second verifier chose were the program's. Since then a payment needs both (PRIVATE-POOL.md, Two verifiers), and the test `vectors.rs` compares them on all of these.
+
+## 12. Notes with one-time keys: the proof in two halves
+
+For a second verifier of kind 2 (docs/SLIPS.md section 3). No ledger rule uses it before that verifier exists. Everything not named here is as in sections 2 to 8. Do not read `crates/bhram-private/src/{halves,circuit,proof}.rs` or `tools/spec_check.py` before you are done.
+
+### 12.1 Task
+
+| Statement field | type |
+|---|---|
+| root | 32 bytes |
+| numbers `t_0, t_1` | 2 x 32 bytes |
+| taps `C_0, C_1` | 2 x 32 bytes |
+| commitments `cm'_0, cm'_1` | 2 x 32 bytes |
+| value_in, value_out | u64; value_out includes the fee |
+| context | 32 bytes, `tagged("pool-context", payment id)` |
+
+    verify_spend(root, numbers, taps, proof A)                             -> ACCEPT or a reason
+    verify_tap(taps, commitments, value_in, value_out, context, proof B)   -> ACCEPT or a reason
+
+A payment needs both, with the same taps. The keys are `K_tag = derive_key("BHRAM2 bhram-testnet-4 private pool v2 tag")` and `K_tap`, the same with `tap`; `K_note`, `K_node` are those of section 1.
+
+    T(t, b)       = BK(K_tag, t || b)
+    C(b, v, s)    = BK(K_tap, b || v as 8 bytes LE || s (24 bytes))
+    Note(T, v, r) = BK(K_note, T || v as 8 bytes LE || r (24 bytes))
+
+**A, the spend half,** accepts only if the prover knows one `b`, and for each i values `v_i, r_i, s_i` with
+
+1. `cm_i = Note(T(t_i, b), v_i, r_i)`, and `v_i = 0` or `cm_i` is a leaf of the tree of depth 28 with this root;
+2. `C_i = C(b, v_i, s_i)`; 3. `v_i < 2^49`.
+
+**B, the tap half,** only if he knows `b_i, v_i, s_i` and `x_j, v'_j, r'_j` with
+
+4. `C_i = C(b_i, v_i, s_i)`, `cm'_j = Note(x_j, v'_j, r'_j)`, all four values below 2^49;
+5. `v_0 + v_1 + value_in = v'_0 + v'_1 + value_out` as integers.
+
+Together: two different openings of one `C_i` would be a collision of BLAKE3 under one fixed key, so `b_i = b` and the values of B are those of the spent notes. The one `b` is the rule "a payment spends the notes of one account".
+
+What they do not say: *who may spend* (the one-time signature under `t`, SLIPS.md 2.2, does; whoever has seen `t` can prove a worthless note of that number, so a payment also needs a valid count for its slip); that the root is known; that `t_0` and `t_1` differ; anything about the number of the tree, which is only in the context through the payment id. A does not name the payment: it is made before there is one. The payment id covers all of A's public values, so B ties A to the payment.
+
+### 12.2 Tables
+
+Columns 0..311 and rows, slots and half-rounds are those of 4.1 and 4.2.
+
+| | A | B |
+|---|---|---|
+| rows | 2048 | 128 |
+| columns | 334 | 314 |
+| slots | input i has slots 31i..31i+30: TAP, TAG, NOTE, NODE for levels 0..27. Slots 62, 63 are idle | TAP, TAP, NOTE, NOTE |
+| further columns | 312 + j (j < 16): b[j], the limbs of `b`; 328: dir; 329: real; 330 + j (j < 4): val[j], 16-bit limbs of the value | 312, 313: lo, hi |
+| public values | 80: root 0..16, `t_0` 16.., `t_1` 32.., `C_0` 48.., `C_1` 64.. | 84: `C_0` 0..16, `C_1` 16.., `cm'_0` 32.., `cm'_1` 48..; 64, 65: value_in mod 2^25, floor(value_in / 2^25); 66, 67: value_out the same way; 68..84 context |
+
+In B a public value of 2^49 or more is refused first, `VALUE_RANGE`. The context is in no constraint.
+
+**Selectors.** R0 to IN_SLOT as in 4.3, period 32. The others have the period of the table, 1 at these rows, else 0; `(s, r)` is row `32s + r`, I = 31i.
+
+| A | rows |
+|---|---|
+| K_TAP, K_TAG, K_NOTE | (I, 2); (I+1, 2); (I+2, 2) |
+| K_NODE | (I+3+l, 2), l = 0..27 |
+| TAP_R1, TAG_R1, NOTE_R1 | (I, 1); (I+1, 1); (I+2, 1) |
+| T0, T1 | (1, 1); (32, 1) |
+| C0, C1 | (0, 31); (31, 31) |
+| TAG_END | (I+1, 31) |
+| CLIMB | (I+2, 31) and (I+3+l, 31), l = 0..26 |
+| TREE_END | (I+30, 31) |
+| KEEP_B | all except 2047 |
+| KEEP_IN | all except 991 and 2047 |
+
+| B | rows |
+|---|---|
+| K_TAP; K_NOTE | (0, 2), (1, 2); (2, 2), (3, 2) |
+| END0..END3 | (j, 31) |
+| SIGN | value 1 at (0, 1), (1, 1), value -1 at (2, 1), (3, 1) |
+| FIRST, LAST | 0; 127 |
+
+**Constraints of A,** 787, in this order.
+
+1. (602) Section 4.4 A to E, with these changes: in A.2 the two columns are dir = 328 and real = 329; in C.6 the pairs are (K_TAP, K_tap), (K_TAG, K_tag), (K_NOTE, K_note), (K_NODE, K_node), in this order; C.7 is left out.
+2. For x in 0..15 (10 each), with `M(y) = column 280+y`, `dig = column 256+x`:
+   `KEEP_B (b'[x] - b[x])`; `TAP_R1 (M(x) - b[x])`; `TAG_R1 (M(16+x) - b[x])`;
+   `T0 (M(x) - pub[16+x])`; `T1 (M(x) - pub[32+x])`; `C0 (dig - pub[48+x])`; `C1 (dig - pub[64+x])`;
+   `TAG_END (M'(x) - dig)`; `CLIMB ((1 - dir')(M'(x) - dig) + dir' (M'(16+x) - dig))`; `TREE_END (real (pub[x] - dig))`
+3. For j in 0..3: `(TAP_R1 + NOTE_R1) (M(16+j) - val[j])`; `KEEP_IN (val'[j] - val[j])`
+4. (15) for i in 49..63: `NOTE_R1 col_i`
+5. `NOTE_R1 ((1 - real)(M(16) + M(17) + M(18) + M(19)))`; 6. `KEEP_IN (real' - real)`
+
+*`b` stands in one set of columns that never changes, so both notes and both taps have the same. On row 1 the message words stand in their own order. The four limbs in 5 are below 2^16, so their sum is 0 only if all are.*
+
+**Constraints of B,** 653, in this order.
+
+1. (568) Section 4.4 A to E, without A.2; in C.6 the pairs are (K_TAP, K_tap), (K_NOTE, K_note); C.7 is left out.
+2. For x in 0..15, j in 0..3 (j fastest): `ENDj (dig - pub[16j+x])`
+3. (15) for i in 49..63: `R1 col_i`
+4. for (S, V) as in 32 of section 4.4: `FIRST S`; `(1 - LAST)(S' - S) - SIGN V`
+5. with `y = k[0][0] + k[0][1] - 2`: `LAST (pub[64] - pub[66] + lo - 2^25 y)`, `LAST (pub[65] - pub[67] + hi + y)`
+
+**Cells that are free:** in every slot a and c in rows 0, 1; k in rows 0, 1, 2, 31, except k[0][0] and k[0][1] in row 127 of B; in A also dir, except in row 0 of a NODE slot. In the idle slots of A any compression may stand.
+
+### 12.3 Numbers that differ from sections 5 to 7
+
+| | section | payment (kind 1) | A | B |
+|---|---|---|---|---|
+| start of the transcript, `tagged(...)` | 6 | pool-proof-v1 | pool-spend-half-v2 | pool-tap-half-v2 |
+| largest proof, bytes | 7.1 | 174,080 | 174,080 | 153,600 |
+| log2 of rows, `n` | | 11 | 11 | 7 |
+| height, `n + 1` | 7.1 | 12 | 12 | 8 |
+| columns, `w` (fields 4, 5) | 5 | 333 | 334 | 314 |
+| public values absorbed | 7.2 | 102 | 80 | 84 |
+| fold rounds, `f` (fields 12, 13, 15) | 5, 7.2 | 3 | 3 | 2 |
+| final polynomial (field 16) | 5 | 8 | 8 | 4 |
+| queries | 7.2 | 36 | 36 | 40 |
+| work before the queries | 7.2 | 20 | 20 | 12 |
+| bits of a query, `n + 6` | 7.2 | 17 | 17 | 13 |
+| claimed values, `90 + 2(w + 5)` | 7.5 | 766 | 768 | 728 |
+
+Where section 7 has a number that follows from these, put: 2048 -> `2^n`; g(11) -> g(n); g(14) -> g(n+3); g(17), depth 17 -> g(n+6), n+6; `14 - 3r` -> `n + 3 - 3r`; rounds r = 0..f-1; 822 -> the number of constraints less one. Row widths of the trace tree: w + 5. The work of 14 bits before gamma and 8 bits before each fold stays.
+
+Constant seeds of the transcript:
+
+    SPEND STARK (197 bytes)
+      0170332d756e692d737461726b0000000000000000000000000000000000000000000000000000000000000000000000
+      0000000000000000000000000000000c4a323a755f26b09cdc4f200d70c1888bec8392b92b770d43e7e8a36396648c94
+      0000006000000008000000000000000c00000008000000000000000b00000008000000000000014e0000000800000000
+      0000000000000008000000000000001a0000000800000000000000080000000800000000000000010000000800000000
+      0000000080
+    SPEND PCS (269 bytes)
+      0170332d6672692d70637300000000000000000000000000000000000000000000000000000000000000000000000000
+      0000000000000000000000000000000ae89007c9f862a33c27d97509ab550316f85919b3583974361c49be157efb69cf
+      000000a80000000800000000000000030000000800000000000000010000000800000000000000010000000800000000
+      000000010000000800000000000000020000000800000000000000080000000800000000000000010000000800000000
+      000000010000000800000000000000010000000800000000000000010000000800000000000000010000000800000000
+      0000000100000008000000000000000100000008000000000000000180
+    SPEND FRI (161 bytes)
+      0170332d6672690000000000000000000000000000000000000000000000000000000000000000000000000000000000
+      000000000000000000000000000000060571ce9ff06a1ab2d6f98140bc7423a015d43dc4d99b4daf3df769f02b3bb62b
+      0000003c0000000800000000000000050000000800000000000000030000000800000000000000030000000800000000
+      0000000300000008000000000000000380
+
+    TAP STARK (197 bytes)
+      0170332d756e692d737461726b0000000000000000000000000000000000000000000000000000000000000000000000
+      0000000000000000000000000000000c07d7e5b4268ac1ed23ea153a726b1e3567405ba710b70c730c230ce3af51b9dd
+      0000006000000008000000000000000800000008000000000000000700000008000000000000013a0000000800000000
+      000000000000000800000000000000130000000800000000000000080000000800000000000000010000000800000000
+      0000000080
+    TAP PCS (269 bytes)
+      0170332d6672692d70637300000000000000000000000000000000000000000000000000000000000000000000000000
+      0000000000000000000000000000000adc4c0b46e4fcad4b5452cc87e05c261aedc703de6b2d653219f0942352e8f280
+      000000a80000000800000000000000030000000800000000000000010000000800000000000000010000000800000000
+      000000010000000800000000000000020000000800000000000000080000000800000000000000010000000800000000
+      000000010000000800000000000000010000000800000000000000010000000800000000000000010000000800000000
+      0000000100000008000000000000000100000008000000000000000180
+    TAP FRI (149 bytes)
+      0170332d6672690000000000000000000000000000000000000000000000000000000000000000000000000000000000
+      00000000000000000000000000000006f9b84b5deb88b2afd1af777d1ed933e5ac20e60302f2267c74599154226a0893
+      000000300000000800000000000000050000000800000000000000020000000800000000000000030000000800000000
+      0000000380
+
+### 12.4 Test vectors
+
+`docs/private-vectors/halves/vectors.json`: `keys` (K_tag, K_tap); `proofs`, each with `half` (spend or tap), file, statement and expected answer; `damage`, for each half a list of single bytes to change by xor in a named file, with the expected answer. Every valid proof is damaged in about 40 places. `tools/spec_check.py` follows this text and gives the same answers.

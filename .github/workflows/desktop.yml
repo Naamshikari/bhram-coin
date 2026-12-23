@@ -18,7 +18,7 @@ name: Desktop
 
 on:
   push:
-    branches: [main, installers, installers-all]
+    branches: [installers, installers-all]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
