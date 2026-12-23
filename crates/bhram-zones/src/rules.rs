@@ -11,6 +11,8 @@ use bhram_core::{
 use bhram_ledger::module::View;
 use bhram_ledger::{Error, Result};
 use bhram_script::{check_spends, BlockContext};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 /// Payments of a zone name this as their network, so none is valid
 /// anywhere else.
@@ -144,7 +146,19 @@ impl<'a> Rules<'a> {
             height: self.height,
             time_ms: self.time_ms,
         };
-        check_spends(tx, &spent, &now, |who| (self.heir)(who)).map_err(Error::from)?;
+        // As on the main network: a signature nobody needs refuses the
+        // payment, or whoever passes it on could add his own.
+        let asked = RefCell::new(BTreeSet::new());
+        let gate = check_spends(tx, &spent, &now, |who| {
+            let heir = (self.heir)(who);
+            asked.borrow_mut().insert(heir);
+            heir
+        });
+        gate.map_err(Error::from)?;
+        let asked = asked.into_inner();
+        if tx.signer_commits().iter().any(|s| !asked.contains(s)) {
+            return no("a signature nobody asked for");
+        }
         let come = Amount::sum(spent.iter().map(|n| n.value))?;
         let left = exit.map_or(Amount::ZERO, |e| e.amount);
         if come != Amount::sum([tx.total_out()?, left])? {

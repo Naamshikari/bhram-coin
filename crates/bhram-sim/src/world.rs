@@ -66,7 +66,7 @@ pub enum Step {
 impl Plan {
     /// A random plan with cheating and restored weight below a third.
     pub fn random(r: &mut Rng) -> Self {
-        let n = [1, 2, 4, 4, 5, 7, 7, 7, 10][r.below(9) as usize];
+        let n = [1, 2, 4, 4, 5, 6, 7, 7, 7][r.below(9) as usize];
         let f = (n - 1) / 3;
         let byzantine = r.below(f as u64 + 1) as usize;
         let slow = [80, 400, 1_500, 4_000][r.below(4) as usize];
@@ -294,7 +294,7 @@ impl<'a> World<'a> {
                 .enumerate()
                 .map(|(i, k)| GenesisValidator {
                     keys: k.key.public().clone(),
-                    chain: *k.chain(1, 1).public(),
+                    chain: *k.chain(30_000_000, 1).public(),
                     owner: fix.claims[i].commit(),
                 })
                 .collect(),
@@ -477,7 +477,7 @@ impl<'a> World<'a> {
                 owner: owner.commit(),
                 amount: Amount::from_micro(1_000_000_000).expect("amount"),
                 chain: *self.fix.signers[self.plan.n + j]
-                    .chain(1, JOIN_HEIGHT)
+                    .chain(30_000_000, JOIN_HEIGHT)
                     .public(),
             };
             let change = TxOut {

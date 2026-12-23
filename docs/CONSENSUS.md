@@ -89,7 +89,7 @@ What this does not cover:
 
 `bhram-sim [first seed] [how many]` runs the real engine, ledger and
 signatures with a simulated clock, network and disk. Each seed picks 1 to
-10 validators, loss up to 30 %, delays up to 4 s, reordering, partitions,
+7 validators, loss up to 30 %, delays up to 4 s, reordering, partitions,
 crashes in the middle of disk writes, disks set back to old copies,
 validators joining, and cheaters below one third: absent ones, liars, and
 twins (one key running twice). It fails on two final blocks at one height,
@@ -111,7 +111,7 @@ Checks of the simulator itself: ignoring stale backups fails at seed 25,
 writing no log at seed 6, never syncing it at seed 1. With two of four
 validators cheating it does find a fork.
 
-Not covered: more than 10 founding validators, real networks and disks,
+Not covered: more than 7 founding validators, real networks and disks,
 signature forgery, long runs of days.
 
 Sweep results: see the end of this file.

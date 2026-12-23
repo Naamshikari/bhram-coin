@@ -334,6 +334,11 @@ fn all_witnesses_together_cannot_steal() {
         let tx = w.changed(z, &m, |_, d| d.txs = vec![tx]);
         says(w.main.why(&tx), why);
     }
+    // Right, but with a signature nobody asked for.
+    let mut stray = steal.clone();
+    stray.sign(&thief).unwrap();
+    let tx = w.changed(z, &m, |_, d| d.txs = vec![stray]);
+    says(w.main.why(&tx), "nobody asked for");
     // More out than in.
     let mut more = steal.clone();
     more.outputs[0].value = amt(8_999_999);

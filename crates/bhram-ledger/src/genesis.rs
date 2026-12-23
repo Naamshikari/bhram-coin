@@ -9,7 +9,7 @@ use crate::validators::{Member, ValidatorSet};
 use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
-    CoreError, Decode, Encode, GenesisHash, Hash32, LeaderChain, OwnerCommit, PublicKeys, Reader,
+    CoreError, Decode, Encode, GenesisHash, Hash32, KeyRole, LeaderChain, OwnerCommit, PublicKeys, Reader,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +73,18 @@ impl Genesis {
         if self.validators.iter().any(|v| v.chain.first_height != 1) {
             return Err(Error::Genesis("leader chains start at height 1"));
         }
-        if self.validators.is_empty() || self.validators.len() > MAX_VALIDATORS {
-            return Err(Error::Genesis("1 to 100 validators"));
+        // Vote without a bond: seven at most.
+        if self.validators.is_empty() || self.validators.len() > MAX_STARTERS {
+            return Err(Error::Genesis("1 to 7 validators"));
+        }
+        if self.validators.iter().any(|v| v.keys.role() != KeyRole::Validator) {
+            return Err(Error::Genesis("this key cannot vote"));
+        }
+        let number = chain_number(self.time_ms);
+        if self.validators.iter().any(|v| v.chain.number != number) {
+            return Err(Error::Genesis(
+                "leader chains made for another start: make the cards again",
+            ));
         }
         let mut seen: Vec<OwnerCommit> = self.validators.iter().map(|v| v.keys.commit()).collect();
         seen.sort();

@@ -387,7 +387,7 @@ mod tests {
                 .iter()
                 .map(|k| GenesisValidator {
                     keys: k.public().clone(),
-                    chain: LeaderChain { number: 0, first_height: 1, end: Hash32(k.commit().0) },
+                    chain: LeaderChain { number: 30_000_000, first_height: 1, end: Hash32(k.commit().0) },
                     owner: k.commit(),
                 })
                 .collect(),

@@ -80,6 +80,16 @@ pub const CHAIN_LEAD_EPOCHS: u64 = 2;
 pub const CATCH_UP_MIN: u32 = 1 << 14;
 /// Registering a chain is free, so few per block.
 pub const MAX_CHAINS_PER_BLOCK: u32 = 4;
+/// Number of the first leader chains of a network that starts at
+/// `time_ms`: minutes since 1970. A chain's elements follow from the key
+/// and this number, so a network started again shows new ones. Numbers
+/// below that of the network are refused.
+pub fn chain_number(time_ms: u64) -> u32 {
+    u32::try_from(time_ms / 60_000).unwrap_or(u32::MAX)
+}
+/// Starters a genesis file may name.
+pub const MAX_STARTERS: usize = 7;
+
 /// With more than 100 bonded validators the seats are drawn this often.
 /// Rarely on purpose: a cheater below a third needs luck to win a third
 /// of the seats, and every draw is another try.
@@ -94,4 +104,7 @@ pub mod faucet {
     pub const PER_DRAW: u64 = 100 * MICRO_PER_BHRAM;
     pub const PER_ADDRESS: u64 = 1_000 * MICRO_PER_BHRAM;
     pub const PER_BLOCK: u64 = 1_000 * MICRO_PER_BHRAM;
+    /// In the life of a network: 1 % of all there can ever be, so that
+    /// test coins cannot use up what the emission has to give.
+    pub const TOTAL: u64 = super::SUPPLY_CAP_MICRO / 100;
 }

@@ -133,7 +133,22 @@ impl World {
         self.go(tx);
         c
     }
+    /// Without a stated fee: what a preview says it needs.
     pub fn run_tx(&self, by: &[&KeyPair], p: Plan) -> Tx {
+        let tx = self.run_with(by, p.clone());
+        if p.fee.is_some() {
+            return tx;
+        }
+        let who: Vec<_> = by.iter().map(|k| k.commit()).collect();
+        match preview(&self.c.ledger, &tx, &who, self.c.ledger.time_ms()) {
+            Ok(v) if v.price.fee > tx.fee.micro() => {
+                let fee = Some(v.price.fee);
+                self.run_with(by, Plan { fee, ..p })
+            }
+            _ => tx,
+        }
+    }
+    fn run_with(&self, by: &[&KeyPair], p: Plan) -> Tx {
         let mut run = Run {
             version: RUN_VERSION,
             owner: by[0].commit(),

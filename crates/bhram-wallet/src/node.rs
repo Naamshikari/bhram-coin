@@ -33,7 +33,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct ZoneTxJ { state: String, height: Option<u64>, #[serde(default)] time_ms: u64 }
 #[derive(Deserialize)] struct ZoneStepJ { raw: String }
 #[derive(Deserialize)] struct ContractsJ { contracts: Vec<Id>, next: Option<Id> }
-#[derive(Deserialize)] struct TriedJ { changes: Vec<ChangeJ> }
+#[derive(Deserialize)] struct TriedJ { #[serde(with = "crate::amount::micro")] fee: u64, changes: Vec<ChangeJ> }
 #[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
@@ -453,11 +453,12 @@ impl<N: Node> Chain for HttpChain<N> {
             }
         }
     }
-    async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
+    async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Tried> {
         let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": signers }).to_string();
         let t: TriedJ = self.read(self.node.post("/v1/programs/preview", &body).await)?;
-        t.changes.into_iter().filter(|c| signers.contains(&c.account))
-            .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
+        let changes = t.changes.into_iter().filter(|c| signers.contains(&c.account))
+            .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect::<Result<_>>()?;
+        Ok(Tried { fee: t.fee, changes })
     }
     async fn zones(&self) -> Result<Vec<crate::wallet::ZoneRow>> {
         if !self.has(ModuleId::Zones).await? { return Ok(Vec::new()); }
@@ -467,7 +468,7 @@ impl<N: Node> Chain for HttpChain<N> {
             waiting: z.waiting, witnesses: z.witnesses, late: z.open_to_all, kept: z.kept })).collect()
     }
     async fn zone_keep(&self, zone: Id) -> Result<()> {
-        let _: ZoneJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/keep"), "").await)?;
+        let _: ZoneJ = self.read(self.node.post(&format!("/v1/zones/{zone}/keep"), "").await)?;
         Ok(())
     }
     async fn zone_tree(&self, trust: &mut String, zone: Id, address: &str, ids: &[Id]) -> Result<Option<(u64, bhram_zones::Tree)>> {
@@ -477,7 +478,7 @@ impl<N: Node> Chain for HttpChain<N> {
             let Some((height, p)) = self.module_proof(trust, ModuleId::Zones, key).await? else { return Ok(None) };
             let Ok(bhram_zones::Record::Zone(z)) = bhram_zones::Record::from_bytes(&p.value) else { return Err(bad("an unreadable zone")) };
             let body = serde_json::json!({ "address": address, "ids": ids }).to_string();
-            let t: ZoneTreeJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/open"), &body).await)?;
+            let t: ZoneTreeJ = self.read(self.node.post(&format!("/v1/zones/{zone}/open"), &body).await)?;
             let tree = bhram_zones::Tree::from_bytes(&unhex(&t.tree)?).map_err(|_| bad("an unreadable zone"))?;
             if tree.root() == z.root { return Ok(Some((height, tree))); }
         }
@@ -489,7 +490,7 @@ impl<N: Node> Chain for HttpChain<N> {
     }
     async fn zone_pay(&self, zone: Id, raw: &[u8]) -> Submitted {
         let body = serde_json::json!({ "raw": hex::encode(raw) }).to_string();
-        match Self::read::<ZoneTxJ>(self.node.post(&format!("/v1/zones/{zone}/pay"), &body).await) {
+        match self.read::<ZoneTxJ>(self.node.post(&format!("/v1/zones/{zone}/pay"), &body).await) {
             Ok(_) => Submitted::Taken,
             Err(WalletError::Node { code, message }) => Submitted::Rejected { code, message },
             Err(_) => Submitted::NoAnswer,
@@ -497,7 +498,7 @@ impl<N: Node> Chain for HttpChain<N> {
     }
     async fn zone_step(&self, zone: Id, author: &str) -> Result<Vec<u8>> {
         let body = serde_json::json!({ "author": author, "payee": author }).to_string();
-        let s: ZoneStepJ = Self::read(self.node.post(&format!("/v1/zones/{zone}/step"), &body).await)?;
+        let s: ZoneStepJ = self.read(self.node.post(&format!("/v1/zones/{zone}/step"), &body).await)?;
         unhex(&s.raw)
     }
     async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {

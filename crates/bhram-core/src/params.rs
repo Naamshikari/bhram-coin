@@ -37,6 +37,13 @@ pub const HEARTBEAT_MS: u64 = 60_000;
 /// Smallest fee for kinds that pay one: 0.001 BHRAM.
 pub const MIN_FEE_MICRO: u64 = 1_000;
 
+/// Price of a byte that stays in the ledger: 0.00001 BHRAM, on top of the
+/// smallest fee. See [`crate::notes_fee`].
+pub const STATE_BYTE_MICRO: u64 = 10;
+/// So much more than it removes a payment may leave without paying for
+/// it: two plain notes. Paying one person, with change, is within.
+pub const FREE_STATE_BYTES: u64 = 146;
+
 /// Most a payment out of an allowance with a payee list may give away in
 /// fees: 0.1 BHRAM. The spender chooses the fee, and must not be able to
 /// empty the budget that way.
@@ -54,7 +61,10 @@ pub const MAX_TX_OUTPUTS: usize = 64;
 pub const MAX_TX_SIGNERS: usize = 16;
 pub const MAX_MULTI_KEY_MEMBERS: usize = 16;
 pub const MAX_PAYEES: usize = 16;
-pub const MAX_PREIMAGE_BYTES: usize = 64;
+/// A hashlock's secret has exactly this length. If any were allowed here
+/// or on the other chain of a swap, one side could pick a secret that only
+/// it can use.
+pub const PREIMAGE_BYTES: usize = 32;
 /// Size of the pieces a block body is committed in.
 pub const BODY_CHUNK_BYTES: usize = 1024;
 pub const MAX_DUTY_ANSWER_BYTES: usize = 4096;

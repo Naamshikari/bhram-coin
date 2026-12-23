@@ -388,7 +388,7 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
     context      = tagged("pool-context", id)
 
     input        = note id (32) | unlock
-    unlock       = 0 (the owner's key) | 1, preimage length (u32), preimage | 2 (refund) | 3 (draw)      (first number: u8)
+    unlock       = 0 (the owner's key) | 1, preimage length (u32, always 32), preimage | 2 (refund) | 3 (draw)      (first number: u8)
     output       = amount (u64, micro units) | owner (32) | option of lock
     lock         = 0 | unlock_at_ms (u64)
                  | 1 | hash (32) | refund_to (32) | refund_at_ms (u64)

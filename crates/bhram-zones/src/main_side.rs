@@ -198,6 +198,9 @@ impl MainSide {
     fn step(cx: &mut Cx<'_>, tx: &Tx, body: &[u8]) -> Result<()> {
         let s = Step::from_bytes(body)?;
         let d = data_of(tx)?;
+        if !cx.signed(&s.author) {
+            return refuse("a step has the signature of its author");
+        }
         let mut z = Self::zone(cx.store(), &s.zone)?;
         if d.tree.root() != z.root {
             return refuse("not the zone's tree");
@@ -379,6 +382,9 @@ impl Module for MainSide {
                 let id = Hash32(tx.hash().0);
                 let mut witnesses = Vec::new();
                 for w in &o.witnesses {
+                    if !cx.signed(w) {
+                        return refuse("every witness must sign");
+                    }
                     let b = cx.view().bonded(w).ok_or(Error::UnknownValidator)?;
                     witnesses.push(b.name);
                 }

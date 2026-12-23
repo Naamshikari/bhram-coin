@@ -24,7 +24,7 @@
 //! and refuses to start.
 
 use crate::error::{Error, Result};
-use crate::state::{add, sub, Ledger};
+use crate::state::{add, sub, Ledger, Signers};
 use crate::table::Table;
 use bhram_core::encoding::put_bytes;
 use bhram_core::hash::tagged_hash;
@@ -123,7 +123,7 @@ pub trait Module: Send + Sync {
 
     /// Money from another module, already in this one's bucket. `data`
     /// says what it is for; the sender has checked who may send it, and
-    /// `cx.signers()` is empty. An error sends everything back, and it is
+    /// nobody has signed. An error sends everything back, and it is
     /// as if this had never been called. Refused unless a module takes it.
     fn receive(
         &self,
@@ -301,7 +301,7 @@ pub struct Cx<'a> {
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) mine: ModuleState,
     pub(crate) id: ModuleId,
-    pub(crate) signers: Vec<OwnerCommit>,
+    pub(crate) signers: &'a Signers,
     pub(crate) spent: Vec<Note>,
     pub(crate) created: Vec<Note>,
 }
@@ -324,13 +324,15 @@ impl Cx<'_> {
     pub fn genesis_hash(&self) -> GenesisHash {
         self.ledger.genesis_hash
     }
-    /// Who signed this transaction; empty outside one.
-    pub fn signers(&self) -> &[OwnerCommit] {
-        &self.signers
-    }
-    /// Did whoever holds the rights of `who` now sign?
+    /// Did whoever holds the rights of `who` now sign? Ask here for every
+    /// signature the module relies on: one that nobody asked for refuses
+    /// the transaction.
     pub fn signed_by(&self, who: &OwnerCommit) -> bool {
-        self.signers.contains(&self.heir(who))
+        self.signed(&self.heir(who))
+    }
+    /// Did exactly this key sign?
+    pub fn signed(&self, key: &OwnerCommit) -> bool {
+        self.signers.has(key)
     }
     /// See [`Ledger::heir`].
     pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
@@ -419,7 +421,7 @@ impl Cx<'_> {
         let from = self.id;
         let before = self.ledger.clone();
         self.take(amount)?;
-        let done = self.ledger.with_module(to, Vec::new(), &[], |cx| {
+        let done = self.ledger.with_module(to, &Signers::default(), &[], |cx| {
             cx.mine.bucket = add(cx.mine.bucket, amount.micro())?;
             module.receive(cx, from, amount, data)
         });
@@ -501,7 +503,7 @@ impl Ledger {
     fn with_module<R>(
         &mut self,
         id: ModuleId,
-        signers: Vec<OwnerCommit>,
+        signers: &Signers,
         spent: &[Note],
         f: impl FnOnce(&mut Cx<'_>) -> Result<R>,
     ) -> Result<(R, Vec<Note>)> {
@@ -525,7 +527,12 @@ impl Ledger {
 
     /// A module transaction, up to but without the outputs. Returns what
     /// it released to them, what it kept, and the notes the module made.
-    pub(crate) fn module_tx(&mut self, tx: &Tx, spent: &[Note]) -> Result<(u64, u64, Vec<Note>)> {
+    pub(crate) fn module_tx(
+        &mut self,
+        tx: &Tx,
+        signers: &Signers,
+        spent: &[Note],
+    ) -> Result<(u64, u64, Vec<Note>)> {
         let bhram_core::Payload::Module { kind, body } = &tx.payload else {
             return Err(Error::Module("not a module transaction".into()));
         };
@@ -573,7 +580,7 @@ impl Ledger {
         }
         tx.check_signatures()?;
 
-        let (_, created) = self.with_module(id, tx.signer_commits(), spent, |cx| {
+        let (_, created) = self.with_module(id, signers, spent, |cx| {
             cx.mine.bucket = add(cx.mine.bucket, quote.deposit.micro())?;
             module.apply(cx, tx, *kind, body)?;
             cx.mine.bucket = sub(cx.mine.bucket, quote.release.micro(), "module release")?;
@@ -599,7 +606,7 @@ impl Ledger {
         l.height = add(l.height, 1)?;
         l.time_ms = l.time_ms.max(time_ms);
         l.new_block_limits();
-        let (r, _) = l.with_module(id, signers, spent, |cx| {
+        let (r, _) = l.with_module(id, &Signers::new(signers), spent, |cx| {
             cx.mine.bucket = add(cx.mine.bucket, deposit.micro())?;
             f(cx)
         })?;
@@ -609,7 +616,7 @@ impl Ledger {
     pub(crate) fn modules_on_block(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_block(cx))?;
+            let (_, made) = self.with_module(m.id(), &Signers::default(), &[], |cx| m.on_block(cx))?;
             notes.extend(made);
         }
         Ok(notes)
@@ -617,7 +624,7 @@ impl Ledger {
     pub(crate) fn modules_on_epoch(&mut self) -> Result<Vec<Note>> {
         let mut notes = Vec::new();
         for m in self.running.clone().iter() {
-            let (_, made) = self.with_module(m.id(), Vec::new(), &[], |cx| m.on_epoch(cx))?;
+            let (_, made) = self.with_module(m.id(), &Signers::default(), &[], |cx| m.on_epoch(cx))?;
             notes.extend(made);
         }
         Ok(notes)
