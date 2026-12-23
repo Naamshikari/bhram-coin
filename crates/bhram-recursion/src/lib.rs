@@ -8,6 +8,7 @@
 //! Nothing here is used by the pool yet.
 pub mod basis;
 pub mod field;
+pub mod front;
 pub mod merkle;
 pub mod pcs;
 pub mod transcript;

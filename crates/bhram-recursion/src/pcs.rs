@@ -246,19 +246,51 @@ fn distinct(q: &[u64]) -> Vec<u64> {
     d
 }
 
-/// Proves <W, T> = claim, with W the sum of `terms` over log_len variables. The transcript must already
-/// hold the statement; the root is absorbed here first. `seed` makes the salts and must be secret.
-pub fn prove(shape: &Shape, table: &[K], terms: &[Term], claim: F, t: &mut Transcript, seed: &Digest) -> Proof {
+/// The committed table of level 0, kept by the prover until it opens.
+pub struct Commitment {
+    com: Committed,
+    table: Vec<K>,
+    pub root: Digest,
+}
+
+/// Commits to `table` (2^log_len words); the caller absorbs `root` into the transcript at once.
+/// `seed` makes the salts and must be secret.
+pub fn commit_table(shape: &Shape, table: Vec<K>, seed: &Digest) -> Commitment {
     assert!(shape.valid() && table.len() == 1 << shape.log_len);
-    assert!(terms.iter().all(|x| x.factors.len() == shape.log_len as usize));
     let v0 = &shape.levels[0];
     let len0 = 1usize << (shape.log_len - v0.kappa);
     let rows0: Vec<Vec<K>> = table.chunks(len0).map(<[K]>::to_vec).collect();
-    let mut com = commit(&rows0, v0.log_inv_rate, seed, 0);
+    let com = commit(&rows0, v0.log_inv_rate, seed, 0);
     let root = com.tree.root();
-    t.absorb(b'R', &root);
+    Commitment { com, table, root }
+}
+
+/// Proves <W, T> = claim, with W the sum of `terms` over log_len variables. The transcript must already
+/// hold the statement; the root is absorbed here first.
+pub fn prove(shape: &Shape, table: &[K], terms: &[Term], claim: F, t: &mut Transcript, seed: &Digest) -> Proof {
+    let c = commit_table(shape, table.to_vec(), seed);
+    t.absorb(b'R', &c.root);
+    open(shape, c, terms, None, claim, t, seed).0
+}
+
+/// Proves <W, T> = claim after the root is in the transcript, with W = `extra` + the sum of `terms`.
+/// Returns the proof and the point (bit b at [b]) at which the verifier needs the extension of `extra`.
+pub fn open(
+    shape: &Shape,
+    c: Commitment,
+    terms: &[Term],
+    extra: Option<Vec<F>>,
+    claim: F,
+    t: &mut Transcript,
+    seed: &Digest,
+) -> (Proof, Vec<F>) {
+    assert!(terms.iter().all(|x| x.factors.len() == shape.log_len as usize));
+    let Commitment { com, table, root } = c;
+    let mut com = com;
+    let mut point = vec![];
     let mut f: Vec<F> = table.iter().map(|&x| F::from_k(x)).collect();
-    let mut w: Vec<F> = vec![F::ZERO; f.len()];
+    let mut w: Vec<F> = extra.unwrap_or_else(|| vec![F::ZERO; f.len()]);
+    assert_eq!(w.len(), f.len());
     for x in terms {
         for (a, b) in w.iter_mut().zip(x.vector()) {
             *a += b;
@@ -279,6 +311,7 @@ pub fn prove(shape: &Shape, table: &[K], terms: &[Term], claim: F, t: &mut Trans
             w = fold_top(&w, th);
             terms.iter_mut().for_each(|x| x.fold_top(th));
             rounds.push(e);
+            point.push(th);
         }
         let m = shape.left(l);
         let next_com;
@@ -331,9 +364,11 @@ pub fn prove(shape: &Shape, table: &[K], terms: &[Term], claim: F, t: &mut Trans
         f = fold_top(&f, th);
         w = fold_top(&w, th);
         last_rounds.push(e);
+        point.push(th);
     }
     debug_assert_eq!(claim, w[0] * f[0]);
-    Proof { root, levels, last_rounds }
+    point.reverse();
+    (Proof { root, levels, last_rounds }, point)
 }
 
 /// sum_p f[p] X_p(omega(x)).
@@ -352,8 +387,22 @@ pub enum Refused {
     Final,
 }
 
-/// Checks a proof of <W, T> = claim against `root`... the transcript as for [`prove`].
+/// Checks a proof of <W, T> = claim, the transcript as for [`prove`].
 pub fn verify(shape: &Shape, terms: &[Term], claim: F, t: &mut Transcript, p: &Proof) -> Result<(), Refused> {
+    t.absorb(b'R', &p.root);
+    check(shape, terms, &|_: &[F]| F::ZERO, claim, t, p)
+}
+
+/// The check after the root is in the transcript. `extra` gives the extension at a point of the weights
+/// that are not terms (the matrix claims of the front, which the recursion defers).
+pub fn check(
+    shape: &Shape,
+    terms: &[Term],
+    extra: &dyn Fn(&[F]) -> F,
+    claim: F,
+    t: &mut Transcript,
+    p: &Proof,
+) -> Result<(), Refused> {
     use Refused::*;
     let jl = shape.levels.len() - 1;
     if !shape.valid()
@@ -363,8 +412,8 @@ pub fn verify(shape: &Shape, terms: &[Term], claim: F, t: &mut Transcript, p: &P
     {
         return Err(Shape);
     }
-    t.absorb(b'R', &p.root);
     let mut terms = terms.to_vec();
+    let mut all = vec![];
     let mut claim = claim;
     let mut root = p.root;
     for (l, (v, lp)) in shape.levels.iter().zip(&p.levels).enumerate() {
@@ -378,6 +427,7 @@ pub fn verify(shape: &Shape, terms: &[Term], claim: F, t: &mut Transcript, p: &P
             claim = next_claim(claim, e, x);
             terms.iter_mut().for_each(|y| y.fold_top(x));
             th.push(x);
+            all.push(x);
         }
         let m = shape.left(l);
         match (&lp.next, l < jl) {
@@ -437,10 +487,12 @@ pub fn verify(shape: &Shape, terms: &[Term], claim: F, t: &mut Transcript, p: &P
         let x = t.challenge_f();
         claim = next_claim(claim, e, x);
         pt.push(x);
+        all.push(x);
     }
     // pt[0] fixed the top variable
     pt.reverse();
-    let w: F = terms.iter().fold(F::ZERO, |s, x| s + x.at(&pt));
+    all.reverse();
+    let w: F = terms.iter().fold(extra(&all), |s, x| s + x.at(&pt));
     if claim != w * mle(f, &pt) {
         return Err(Final);
     }
