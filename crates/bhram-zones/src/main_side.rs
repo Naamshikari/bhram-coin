@@ -208,7 +208,9 @@ impl MainSide {
             save(cx, &s.zone, z)?;
         }
         for e in done.exits {
-            let next = e.zone.map(|to| Ok::<_, Error>((to, Self::find(cx.store(), &to)?)));
+            let next = e
+                .zone
+                .map(|to| Ok::<_, Error>((to, Self::find(cx.store(), &to)?)));
             match next.transpose()? {
                 Some((to, Some(_))) => {
                     let what = What::Coins {

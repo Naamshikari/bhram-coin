@@ -127,13 +127,12 @@ To make a step without witnesses one needs the zone's whole tree. `Book` builds 
 |---|---|
 | List and state of zones | `MainSide::zone`, `MainSide::status`: reserve, waiting, live witnesses, open to all or not, whose turn |
 | Follow a zone | `Book::new(zone)`, then `follow` for every transaction of every final block since its opening. An error means: start again |
-| My coins there | `Book::notes_of(owner)` |
-| **Move in** | main transaction `Payload::Module { kind: ENTER, body: Enter { zone, to, amount } }`, inputs worth amount + fee + change |
-| **Pay inside** | `Tx::new(network_of(main, zone), Transfer, ..)`, signed; try it with `Book::check`; send it to the witness who has the turn |
-| **Move out** | the same with `Payload::Module { kind: LEAVE, body: Exit { to, amount, zone: None } }` |
+| My coins there | `Book::balance`, `Book::notes_of` |
+| **Move in** | main transaction with payload `move_in(zone, to, amount)`, inputs worth amount + fee + change. Also straight to somebody else's address in the zone |
+| **Pay inside** | `Book::draft(main, me, &Go::Pay { to, amount }, fee, valid_until)`, sign, try with `Book::check`, send to the witness who has the turn |
+| **Move out** | the same with `Go::Leave(Exit { to, amount, zone: None })` |
 | **Pay across**, zone to zone | the same with `zone: Some(other)`. One signature. It waits at the other door until that zone's next step |
-| From the main network into someone's zone | ENTER with his address |
-| Past the witnesses | main transaction ASK with the signed zone payment |
+| Past the witnesses | main transaction with payload `past_the_witnesses(zone, signed)` |
 | Make a step oneself | `Book::make(view, take, payments)`, then sign and send its `payload` and `proof` with at least `least_fee` |
 
 ### Fees

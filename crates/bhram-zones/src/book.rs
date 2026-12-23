@@ -93,9 +93,9 @@ impl Book {
                     items.push(i.ok_or(Error::UnknownRecord)?);
                 }
                 let heir = |who: &OwnerCommit| v.heir(who);
-                let done =
-                    self.rules(v, &heir)
-                        .run(&self.tree, first, &items, &d.asked, &d.txs, true)?;
+                let done = self
+                    .rules(v, &heir)
+                    .run(&self.tree, first, &items, &d.asked, &d.txs, true)?;
                 if done.tree.root() != s.root {
                     return Err(Error::Module("this book went wrong".into()));
                 }
@@ -113,11 +113,7 @@ impl Book {
         }
     }
 
-    fn rules<'a>(
-        &self,
-        v: &View<'_>,
-        heir: &'a dyn Fn(&OwnerCommit) -> OwnerCommit,
-    ) -> Rules<'a> {
+    fn rules<'a>(&self, v: &View<'_>, heir: &'a dyn Fn(&OwnerCommit) -> OwnerCommit) -> Rules<'a> {
         Rules {
             zone: self.zone,
             main: v.genesis_hash(),

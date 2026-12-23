@@ -6,7 +6,7 @@ use crate::module::{ModuleVersion, MAX_PARAMS_BYTES};
 use crate::outside::{outside_day, Source, OUTSIDE_FROM_MS};
 use crate::params::*;
 use crate::validators::{Member, ValidatorSet};
-use bhram_core::encoding::{put_list};
+use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
 use bhram_core::{
     CoreError, Decode, Encode, GenesisHash, Hash32, LeaderChain, OwnerCommit, PublicKeys, Reader,

@@ -86,12 +86,16 @@ impl World {
             assert_eq!(z.root, b.tree().root());
             let inside: u64 = b.tree().notes().iter().map(|n| n.value.micro()).sum();
             let door: u64 = (z.taken..z.came)
-                .map(
-                    |n| match MainSide::item(self.store(), &b.zone, n).unwrap().unwrap().what {
+                .map(|n| {
+                    match MainSide::item(self.store(), &b.zone, n)
+                        .unwrap()
+                        .unwrap()
+                        .what
+                    {
                         What::Coins { amount, .. } => amount.micro(),
                         What::Asked(_) => 0,
-                    },
-                )
+                    }
+                })
                 .sum();
             assert_eq!(z.reserve, inside + door);
         }
@@ -108,14 +112,14 @@ impl World {
         MainSide::zone(self.store(), &self.books[z].zone).unwrap()
     }
     /// A module transaction paid from all notes of `from`.
-    fn paid(&self, from: &KeyPair, kind: u8, body: Vec<u8>, deposit: u64, also: &[&KeyPair]) -> Tx {
+    fn paid(&self, from: &KeyPair, p: Payload, deposit: u64, also: &[&KeyPair]) -> Tx {
         let notes = self.main.ledger.notes_of(&from.commit());
         let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
         let mut by = vec![from];
         by.extend_from_slice(also);
         let left = total - deposit - FEE;
         self.main.signed(
-            Payload::Module { kind, body },
+            p,
             notes.iter().map(|n| n.id).collect(),
             (left > 0)
                 .then_some((from.commit(), left))
@@ -134,7 +138,11 @@ impl World {
             witnesses,
         };
         let by: Vec<&KeyPair> = who.iter().map(|k| k.as_ref()).collect();
-        self.paid(&self.rich, OPEN, o.to_bytes(), reserve, &by)
+        let p = Payload::Module {
+            kind: OPEN,
+            body: o.to_bytes(),
+        };
+        self.paid(&self.rich, p, reserve, &by)
     }
     fn open(&mut self, who: std::ops::Range<usize>, reserve: u64) -> usize {
         let tx = self.open_tx(&self.witnesses[who], reserve);
@@ -143,54 +151,21 @@ impl World {
         self.books.len() - 1
     }
     fn enter(&mut self, z: usize, to: &KeyPair, amount: u64) {
-        let e = Enter {
-            zone: self.books[z].zone,
-            to: to.commit(),
-            amount: amt(amount),
-        };
-        let tx = self.paid(&self.rich, ENTER, e.to_bytes(), amount, &[]);
+        let p = move_in(self.books[z].zone, to.commit(), amt(amount));
+        let tx = self.paid(&self.rich, p, amount, &[]);
         self.block(&[tx]);
     }
-    /// A payment inside: all of `from`, the rest back to it.
-    fn inside(&self, z: usize, from: &KeyPair, p: Payload, pays: &[(OwnerCommit, u64)]) -> Tx {
+    fn signed(&self, z: usize, from: &KeyPair, go: Go) -> Tx {
         let b = &self.books[z];
-        let notes = b.notes_of(&from.commit());
-        let left = match &p {
-            Payload::Module { body, .. } => Exit::from_bytes(body).unwrap().amount.micro(),
-            _ => 0,
-        };
-        let total: u64 = notes.iter().map(|n| n.value.micro()).sum();
-        let paid: u64 = pays.iter().map(|p| p.1).sum();
-        let mut outs = pays.to_vec();
-        let back = total - left - paid - FEE;
-        if back > 0 {
-            outs.push((from.commit(), back));
-        }
-        let mut tx = Tx::new(
-            network_of(&self.main.net(), &b.zone),
-            p,
-            notes
-                .iter()
-                .map(|n| TxIn {
-                    note: n.id,
-                    unlock: Unlock::Key,
-                })
-                .collect(),
-            outs.iter()
-                .map(|(owner, v)| TxOut {
-                    value: amt(*v),
-                    owner: *owner,
-                    lock: None,
-                })
-                .collect(),
-            amt(FEE),
-            0,
-        );
+        let net = self.main.net();
+        let mut tx = b.draft(&net, from.commit(), &go, amt(FEE), 0).unwrap();
         tx.sign(from).unwrap();
         tx
     }
     fn pay(&self, z: usize, from: &KeyPair, to: &KeyPair, amount: u64) -> Tx {
-        self.inside(z, from, Payload::Transfer, &[(to.commit(), amount)])
+        let to = to.commit();
+        let amount = amt(amount);
+        self.signed(z, from, Go::Pay { to, amount })
     }
     fn leave(&self, z: usize, from: &KeyPair, to: &KeyPair, amount: u64, on: Option<usize>) -> Tx {
         let e = Exit {
@@ -198,18 +173,11 @@ impl World {
             amount: amt(amount),
             zone: on.map(|i| self.books[i].zone),
         };
-        let p = Payload::Module {
-            kind: LEAVE,
-            body: e.to_bytes(),
-        };
-        self.inside(z, from, p, &[])
+        self.signed(z, from, Go::Leave(e))
     }
     fn ask(&self, z: usize, tx: Tx) -> Tx {
-        let a = Ask {
-            zone: self.books[z].zone,
-            tx,
-        };
-        self.paid(&self.rich, ASK, a.to_bytes(), 0, &[])
+        let p = past_the_witnesses(self.books[z].zone, tx);
+        self.paid(&self.rich, p, 0, &[])
     }
     /// The key of the witness who has the turn in the next block.
     fn turn(&self, z: usize) -> Arc<KeyPair> {
@@ -588,11 +556,7 @@ fn random_use_keeps_the_books_right() {
         let from = &people[rng.below(5) as usize];
         let to = &people[rng.below(5) as usize];
         let much = 1 + rng.below(700_000);
-        let has: u64 = w.books[z]
-            .notes_of(&from.commit())
-            .iter()
-            .map(|n| n.value.micro())
-            .sum();
+        let has = w.books[z].balance(&from.commit()).unwrap().micro();
         match rng.below(4) {
             0 => w.enter(z, to, 100_000 + much),
             1 if has > much + FEE => {
