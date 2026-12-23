@@ -72,6 +72,41 @@ fn a_payment_past_its_last_block_is_refused() {
     assert_eq!(c.why(&tx), Error::Expired);
 }
 
+/// Drift lost $285 million in 2026 to approvals signed long before.
+#[test]
+fn nothing_signed_is_good_for_ever() {
+    let mut c = Chain::new(1, EPOCH);
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 1);
+    let stake = Payload::Stake {
+        owner: a.commit(),
+        amount: amt(MICRO_PER_BHRAM),
+    };
+    let next = c.ledger.height() + 1;
+    let last = next + bhram_core::params::MAX_TX_LIFE_BLOCKS;
+    for tx in [c.pay(&a, &b, 5), c.act(&a, stake, &[], &[]), c.faucet(&b, amt(5))] {
+        for (until, good) in [(0, false), (last + 1, false), (u64::MAX, false), (last, true)] {
+            let mut tx = tx.clone();
+            tx.valid_until = until;
+            tx.signers.clear();
+            tx.sign(if tx.payload.is_faucet() { &b } else { &a }).unwrap();
+            assert_eq!(c.ledger.check_tx(&tx).is_ok(), good, "{:?} {until}", tx.kind());
+        }
+    }
+    // Two signers have more time, and an end too.
+    let (owner, validator) = (key(3, 5), key(1, 9));
+    c.fund(&owner, 11);
+    let mut tx = c.bond(&owner, &validator, bhram(1_000));
+    let last = c.ledger.height() + 1 + bhram_core::params::MAX_JOINT_LIFE_BLOCKS;
+    for (until, good) in [(0, false), (last + 1, false), (last, true)] {
+        tx.valid_until = until;
+        tx.signers.clear();
+        tx.sign(&owner).unwrap();
+        tx.sign(&validator).unwrap();
+        assert_eq!(c.ledger.check_tx(&tx).is_ok(), good, "bond {until}");
+    }
+}
+
 #[test]
 fn fees_split_50_10_40() {
     let mut c = Chain::new(4, EPOCH);

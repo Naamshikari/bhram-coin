@@ -26,7 +26,7 @@ A signature that never ends can be kept and used later, when nobody means it any
 
 | Signed | Ends | Where |
 |---|---|---|
-| Transaction, every kind with a signer, recovery and backup payment included | `valid_until`: required, at most 86,400 blocks ahead (`MAX_TX_LIFE_BLOCKS`: a day at a block a second, 60 days on an idle chain) | `Tx::check_expiry`, asked by the ledger for every transaction |
+| Transaction, every kind with a signer, recovery and backup payment included | `valid_until`: required, at most 1,440 blocks ahead with one signer (`MAX_TX_LIFE_BLOCKS`: 24 minutes to a day), 86,400 with several (`MAX_JOINT_LIFE_BLOCKS`: a day to 60 days on an idle chain) | `Tx::check_expiry`, asked by the ledger for every transaction |
 | Own payments of the wallet | 240 blocks | `LIFE_BLOCKS` |
 | Private pool payment | 1,440 blocks (branch `private`) | `check_expiry` of the pool |
 | Payment out of a shared note, call signed by several wallets | 82,800 blocks; the call also after 24 hours | `SIGNING_BLOCKS`, `JOINT_LIFE_MS` |

@@ -35,7 +35,7 @@ const LIFE_BLOCKS: u64 = 240;
 /// The same for one that several people sign: collecting signatures takes
 /// their time. The network allows a little more, for wallets that are
 /// not up to date.
-const SIGNING_BLOCKS: u64 = bhram_core::params::MAX_TX_LIFE_BLOCKS - 3_600;
+const SIGNING_BLOCKS: u64 = bhram_core::params::MAX_JOINT_LIFE_BLOCKS - 3_600;
 /// Marks payments out of a shared note, which have no draft.
 const SHARED: &str = "shared-";
 /// Without a fresh answer from a node we still sign if our view of the
@@ -1169,7 +1169,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let id = tx.inputs.first().map(|i| Id(i.note.0)).ok_or(WalletError::BadRequest("it spends nothing"))?;
         let note = self.shared_note(id)?;
         let height = self.open_session()?.state.synced_height;
-        tx.check_expiry(height).map_err(|_| WalletError::NotAllowed("this shared payment does not end in time; start a new one".into()))?;
+        tx.check_joint_expiry(height).map_err(|_| WalletError::NotAllowed("this shared payment does not end in time; start a new one".into()))?;
         if tx.valid_until <= height { return Err(WalletError::NotAllowed("the time of this shared payment is over; start a new one".into())); }
         Ok((note, tx))
     }

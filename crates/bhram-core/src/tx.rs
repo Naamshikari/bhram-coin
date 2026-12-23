@@ -745,11 +745,20 @@ impl Tx {
         self.payload.kind()
     }
     /// Everything somebody signed must end: `valid_until` is set and at
-    /// most [`MAX_TX_LIFE_BLOCKS`] above `height`, the block it would be in
-    /// (or the newest one known, for a wallet). Only a proof of a fault, of
+    /// most [`MAX_TX_LIFE_BLOCKS`] above `height`, the block it would be in,
+    /// or [`MAX_JOINT_LIFE_BLOCKS`] with more than one signer. Only a proof of a fault, of
     /// a break or of a disagreement has none, because nobody signs it and
     /// it stays true.
     pub fn check_expiry(&self, height: u64) -> Result<()> {
+        let joint = self.signers.len() > 1;
+        self.ends_within(height, if joint { MAX_JOINT_LIFE_BLOCKS } else { MAX_TX_LIFE_BLOCKS })
+    }
+    /// The same for one that waits for more signatures, seen from `height`,
+    /// the newest block known.
+    pub fn check_joint_expiry(&self, height: u64) -> Result<()> {
+        self.ends_within(height, MAX_JOINT_LIFE_BLOCKS)
+    }
+    fn ends_within(&self, height: u64, most: u64) -> Result<()> {
         let proof_only = match &self.payload {
             Payload::Evidence(_) | Payload::CanaryClaim(_) => true,
             Payload::Module { .. } => {
@@ -766,7 +775,7 @@ impl Tx {
         if self.valid_until == 0 {
             return Err(CoreError::Rule("a signed transaction must name its last block"));
         }
-        if self.valid_until > height.saturating_add(MAX_TX_LIFE_BLOCKS) {
+        if self.valid_until > height.saturating_add(most) {
             return Err(CoreError::Rule("the last block is too far ahead"));
         }
         Ok(())

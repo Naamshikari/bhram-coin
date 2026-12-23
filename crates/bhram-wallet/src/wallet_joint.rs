@@ -96,7 +96,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let s = self.open_session()?;
         let mut trust = s.state.trust.clone();
         let (height, chain_ms) = self.chain.tip(&mut trust).await?;
-        r.tx.check_expiry(height).map_err(|e| odd(&e.to_string()))?;
+        r.tx.check_joint_expiry(height).map_err(|e| odd(&e.to_string()))?;
         let mine = s.state.signs_for(s.vault.address());
         let payer = name(&r.run.owner);
         let signed: Vec<String> = r.tx.signer_commits().iter().map(name).collect();

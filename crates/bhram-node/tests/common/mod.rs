@@ -216,7 +216,7 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 /// No test network gets this high; valid from its first block on.
-const UNTIL: u64 = 80_000;
+const UNTIL: u64 = 1_400;
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {
