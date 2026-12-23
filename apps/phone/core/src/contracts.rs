@@ -108,7 +108,7 @@ pub fn open_code(file: Vec<u8>, source: bool) -> Result<ContractCode> {
         let text = String::from_utf8(file).map_err(|_| no("this file is not text"))?;
         bhram_lang::compile(&text).map_err(|e| no(&match &e.help { Some(h) => format!("{} ({h})", e.message), None => e.message.clone() }))?.bytes
     } else { file };
-    Ok(ContractCode::of(programs::read_package(package.clone())?, package))
+    Ok(ContractCode::of(bhram_wallet::wallet::read_package(package.clone())?, package))
 }
 /// "least_a" reads as "Least a".
 #[uniffi::export]

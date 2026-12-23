@@ -1,57 +1,28 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let day: UInt64 = 86_400_000
-
-struct MoreTab: View {
-    @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
+struct SettingsView: View {
+    @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
+    @State private var after = 5
     var body: some View {
-        let s = model.shown, safe = s.view?.info.backedUp ?? true
+        let v = model.shown.view, safe = v?.info.backedUp ?? true, taken = v?.recoveries.count ?? 0
         Page {
-            Title("More")
-            VStack(spacing: 0) {
-                Row(title: "Limits", under: "Let someone take a fixed amount, again and again") { nav.open(.budgets) }
-                Row(title: "Backup", under: safe ? "Your 24 words, a split backup, a file" : "Your 24 words are not checked yet", bad: !safe) { nav.open(.backup) }
-                Row(title: "Recovery", under: "Take a wallet over with its backup key", figure: s.view.map { $0.recoveries.isEmpty ? "" : "\($0.recoveries.count)" } ?? "") { nav.open(.recovery) }
-                Row(title: "Node", under: s.node.map { $0.components(separatedBy: "://").last ?? $0 } ?? "None chosen", figure: s.height.map { "\($0)" } ?? "") { nav.open(.node) }
-                Row(title: "Change code", under: "The code that opens the wallet on this phone") { nav.open(.code) }
-                Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(title: "Coins from the network", action: .faucet(amount: 100_000_000), verb: "Take them"))) }
-                Row(title: "About", under: "What protects your coins, and what does not") { nav.open(.about) }
+            Head("Settings", "settings")
+            VStack(alignment: .leading, spacing: 0) {
+                Section_("Wallet")
+                Row(title: "Code", under: "Opens the wallet on this phone") { nav.open(.code) }
+                Row(title: "Backup", under: safe ? "24 words, split backup, encrypted copy" : "Your 24 words are not checked yet", bad: !safe) { nav.open(.backup) }
+                Row(title: "Recovery", under: "Take a wallet over with its backup key if its main key is lost or stolen", figure: taken > 0 ? "\(taken)" : "") { nav.open(.recovery) }
+            }
+            Choice("Lock automatically", [(1, "After 1 minute"), (5, "After 5 minutes"), (15, "After 15 minutes")], $after)
+            VStack(alignment: .leading, spacing: 0) {
+                Section_("This phone"); Fact("Passcode of the phone", Vault.phoneIsLocked ? "set" : "not set"); Fact("Security chip", model.chip != nil ? "signs offline cash" : "not used yet")
+                Section_("Network")
+                Row(title: "Coins from the network", under: "A small amount for everyone, limited per wallet") { nav.open(.confirm(Ask(title: "Coins from the network", what: .act(.faucet(amount: 100_000_000)), verb: "Take them"))) }
+                Section_("About"); Row(title: "BHRAM \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", under: "What protects your coins, and what does not") { nav.open(.about) }
             }
             Buttons { Press("Lock now") { model.lock() } }
-        }
-    }
-}
-
-struct BudgetsView: View {
-    @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var making = false; @State private var to = "", limit = "", total = "", days = "30", watch = ""; @State private var problem: String?
-    var body: some View {
-        if let v = model.shown.view { let me = v.info.address, given = v.budgets.filter { $0.from == me }, got = v.budgets.filter { $0.to == me }; Page {
-            Title("Limits"); Soft("You set coins aside. The other side can take up to a limit in each period; the network enforces it. Good for a subscription, a child or a program that pays for you.")
-            if !given.isEmpty { Section_("You gave"); ForEach(given, id: \.note) { b in Row(title: "To \(short(b.to))", under: "Up to \(money(b.limit)) every \(span(b.periodMs))", figure: money(b.left), go: b.revocable ? {
-                nav.open(.confirm(Ask(title: "Take the limit back", action: .takeBack(note: b.note), note: "What is left returns to your balance.", verb: "Take back"))) } : nil) } }
-            if !got.isEmpty { Section_("You may take"); ForEach(got, id: \.note) { b in Row(title: "From \(short(b.from))", under: b.availableNow > 0 ? "Available now" : "Next in \(until(b.nextPeriodMs))", figure: money(b.availableNow), go: b.availableNow > 0 ? {
-                nav.open(.confirm(Ask(title: "Take from a limit", action: .drawBudget(note: b.note, amount: b.availableNow, to: nil), facts: [["From", short(b.from)]], verb: "Take"))) } : nil) } }
-            if making {
-                Section_("New limit"); Field("For", $to, lines: 2); Amount(value: $limit, label: "Limit in each period"); Field("Period in days", $days, keys: .numberPad); Amount(value: $total, label: "Set aside in total"); Problem(problem)
-                Buttons { Press("Review", .primary, go: review); Press("Close", .quiet) { making = false } }
-            } else { Buttons { Press("New limit", .primary) { making = true; problem = nil } } }
-            Section_("A limit for you"); Field("Address of the giver", $watch, hint: "Limits they set for you then appear here.", lines: 2); if !making { Problem(problem) }
-            Press("Look for it") { let a = watch.trimmingCharacters(in: .whitespaces); model.run({ try $0.watch(address: a) }) { r in switch r { case .success: watch = ""; problem = nil; model.refreshSoon(); case .failure(let e): problem = words(e) } } }
-        } }
-    }
-    private func review() {
-        let (t, l, s) = (to, limit, total)
-        model.run({ w -> (String, UInt64, UInt64) in let q = try w.readRequest(text: t); if q.private { throw Told("A limit needs a public address.") }; return (q.to, try parseAmount(text: l), try parseAmount(text: s)) }) { r in
-            switch r {
-            case .failure(let e): problem = words(e)
-            case .success(let (a, l, s)):
-                guard let d = UInt64(days), (1...3650).contains(d) else { problem = "Choose 1 to 3650 days."; return }
-                guard l <= s else { problem = "The limit is larger than what you set aside."; return }
-                nav.open(.confirm(Ask(title: "New limit", action: .setBudget(budget: Budget(to: a, limit: l, periodMs: d * day, revocable: true, expiresAtMs: nil, payees: []), amount: s), facts: [["For", short(a)], ["Limit", "\(money(l)) every \(span(d * day))"]], note: "You can take back what is left at any time.", verb: "Set limit")))
-            }
-        }
+        }.onAppear { after = home.lockAfter }.onChange(of: after) { _, m in home.lockAfter = m }
     }
 }
 
@@ -87,19 +58,6 @@ struct BackupView: View {
     }
 }
 
-struct NodeView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var to = ""; @State private var problem: String?; @State private var busy = false
-    var body: some View {
-        let s = model.shown
-        Page {
-            Title("Node"); Soft("The computer that tells this phone about the network. This phone checks every block and every coin itself: a node can stay silent, it cannot lie to you about your money. It does learn your address and your internet address. Best is your own.")
-            if let h = s.height { Fact("Newest checked block", "\(h)") }; if let n = s.view?.info.network { Fact("Network", n) }
-            Field("Address", $to, hint: "https://, or http:// for a computer in your home", keys: .URL); Problem(problem ?? s.trouble)
-            Buttons { Press(busy ? "One moment" : "Use this node", .primary) { busy = true; model.useNode(to) { r in busy = false; switch r { case .success(let a): to = a; problem = nil; UserDefaults.standard.set(a, forKey: "node"); case .failure(let e): problem = words(e) } } }.disabled(busy) }
-        }.onAppear { to = s.node ?? "" }
-    }
-}
 struct CodeView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     @State private var old = "", new = "", again = ""; @State private var problem: String?
@@ -125,10 +83,10 @@ struct Alarm: View {
     var body: some View {
         if let t, t.state != .nothing {
             let to = t.newOwner.map(short) ?? ""
-            VStack(alignment: .leading, spacing: 8) {
+            Loud {
                 if t.state == .inForce { Problem("This wallet has a new owner. Its rights passed to \(to). The keys here open nothing any more.") }
                 else { Problem("Someone is taking this wallet over. On \(t.atMs.map(date) ?? "") everything in it passes to \(to). If this is not you, stop it now, then move your coins to a new wallet: whoever did this has your 24 words."); Press("Stop it", .primary, go: stop) }
-            }.padding(.horizontal, 20).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(C.field)
+            }
         }
     }
 }
@@ -137,9 +95,9 @@ struct RecoveryPage: View {
     @State private var phrase = "", from = ""; @State private var problem: String?; @State private var busy = false; @State private var p: PaymentPreview?
     private func under(_ r: Takeover) -> String { switch r.state { case .nothing: return "Not on the network yet, or stopped"; case .waiting: return "Yours on \(r.atMs.map(date) ?? "")"; case .inForce: return r.mine && r.left > 0 ? "Yours. Touch to bring the coins here" : "Yours" } }
     var body: some View { Page {
-        Title("Recovery"); Soft("Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")
+        Head("Recovery", "recovery", "Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")
         ForEach(model.shown.view?.recoveries ?? [], id: \.address) { r in Row(title: short(r.address), under: under(r), figure: r.left > 0 ? money(r.left) : "", go: r.mine && r.left > 0 ? {
-            nav.open(.confirm(Ask(title: "Bring the coins here", action: .collect(from: r.address), facts: [["From", short(r.address)]], verb: "Bring them here"))) } : nil) }
+            nav.open(.confirm(Ask(title: "Bring the coins here", what: .act(.collect(from: r.address)), facts: [["From", short(r.address)]], verb: "Bring them here"))) } : nil) }
         Section_("Take a wallet over")
         if let d = p {
             Soft("In seven days every right of that wallet passes to this one: its coins, stakes, limits and locks. Until then its own keys still work, and whoever has them can stop this."); Fact("Network fee", money(d.fee)); Problem(problem)

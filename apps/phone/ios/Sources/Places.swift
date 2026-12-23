@@ -41,7 +41,7 @@ struct ZonesView: View { var body: some View { Page {
 
 struct LimitsView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var making = false; @State private var to = "", limit = "", total = "", ends = "", only = "", watch = ""; @State private var period = day; @State private var problem: String?
+    @State private var making = false; @State private var to = "", limit = "", total = "", ends = "", only = ""; @State private var period = day; @State private var problem: String?
     var body: some View {
         if let v = model.shown.view { let me = v.info.address, given = v.budgets.filter { $0.from == me }, got = v.budgets.filter { $0.to == me }; Page {
             Head("Limits", "budgets", "Let an AI agent, another program or a person pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it.")
