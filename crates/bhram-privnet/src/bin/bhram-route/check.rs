@@ -117,6 +117,12 @@ async fn nym(to: Option<Target>) -> Result<(), Bad> {
     wallet(c, to, Some(host(door)), since).await
 }
 
+/// A blocked network often answers nothing at all.
+async fn in_time(work: impl std::future::Future<Output = Result<(), Bad>>) -> Result<(), Bad> {
+    let most = Duration::from_secs(600);
+    tokio::time::timeout(most, work).await.unwrap_or_else(|_| Err("not done within 10 minutes; the network may be blocked here".into()))
+}
+
 pub async fn run(ask: Option<&str>) -> ExitCode {
     let to = match ask {
         None | Some("tor" | "nym") => None,
@@ -135,10 +141,10 @@ pub async fn run(ask: Option<&str>) -> ExitCode {
     };
     let mut results: Vec<(Route, Result<(), Bad>)> = vec![];
     if want(Route::Tor) {
-        results.push((Route::Tor, tor(to.clone()).await));
+        results.push((Route::Tor, in_time(tor(to.clone())).await));
     }
     if want(Route::Nym) {
-        results.push((Route::Nym, nym(to.clone()).await));
+        results.push((Route::Nym, in_time(nym(to.clone())).await));
     }
     println!();
     let mut good = true;
