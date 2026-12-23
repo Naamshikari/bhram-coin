@@ -17,7 +17,7 @@ Neither Tor (Arti 0.49) nor Nym protects its layers against a future quantum com
 * It contains no way to reach a node except Tor and Nym, so there is nothing it could fall back to.
 
 ## How the parts use it
-**Desktop app** (Settings, Connection). With Tor or Nym chosen, the person names a node by its onion or Nym address. The app starts `bhram-route` in place of its own node, on the same local port, and the wallet asks it as it would ask a node. The own node is off, because its peers would see this computer. While the route is not up the app says so, with percent or reason, and payments wait.
+**Desktop app** (Settings, Connection). With Tor or Nym chosen, the person names a node by its onion or Nym address. The app starts `bhram-route` in place of its own node, on a local port the system picks, and the wallet asks it as it would ask a node. Each start has a new random key, handed over through standard input: a question without its mark is refused, so no web page and no other program can use the route, and an answer without it is not believed. The own node is off, because its peers would see this computer. While the route is not up the app says so, with percent or reason, and payments wait.
 
 **A node** (`config.toml`):
 ```toml
