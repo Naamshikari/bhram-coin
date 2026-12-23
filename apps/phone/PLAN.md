@@ -38,6 +38,8 @@ Google's and Apple's tools cannot be installed where this was written. The steps
 
 The code is a second lock inside the wallet file: Argon2id with 64 MiB, and after three wrong codes a wait of 5 s that doubles up to an hour and survives a restart. If the screen lock is removed, the chip destroys the key: the coins come back with the 24 words, offline cash on that phone does not.
 
+Several wallets can be on one phone. The present one lies in the folder `now`, each other in a folder `aside-<time>` with its address beside it, readable; its offline cash and its chip key go with it. If the chip has lost the file key, bringing a wallet back moves the unreadable files to `lost-<time>`.
+
 ## Chip keys
 - The 24-word keys cannot live in a chip: it only knows keys it made itself. The chip key signs hand-overs of offline cash together with the phone's own key.
 - iPhone: ML-DSA-65 from iOS 26, P-256 before. Evidence: App Attest over the enclave key.
@@ -71,6 +73,10 @@ Once a note is offered, the receiver's phone puts a 48-byte question where every
 - A phone pays and is paid on an island. It cannot be a keeper or open one: no counter that a restore leaves alone.
 - A phone can stake, but earns nothing without a node of the same wallet on a computer.
 - Tor is inside the apps (`core/src/route.rs`, `bhram-privnet`), for onion addresses only. It has never run on a phone. Nym is not: its libraries and the private pool's cannot be in one program.
+- Not on a phone by nature: a node of one's own, a validator, a keeper's seat. Each page says why. A bond can be ended from the phone.
+- Automatic locking ends at one hour. The desktop's "Never" is left out: a phone is lost more easily.
+- Neither app looks for updates by itself.
+- Not in the apps yet: the vote, neighbour phones and self-naming notes. They follow when the ledger and the shared wallet have them.
 - English only.
 
 ## Tests
