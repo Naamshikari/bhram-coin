@@ -1,9 +1,9 @@
 //! The whole way of a new note, with real proofs: asked for, paid in,
 //! found, prepared, paid at the tap, checked by the payee, booked by the
-//! vote, proven, found again by both. A stand-in answers for the second
-//! verifier, which does not exist yet.
+//! vote, proven, found again by both.
 use super::*;
 use crate::onetime::{pay, Now, Paid, Prepared, Request};
+use crate::second::{lie, Accepted};
 use crate::state::{meta, on_block, MemoryStore, Meta, ANCHOR_MS};
 use crate::{PoolWallet, SpendingKey};
 use bhram_core::{GenesisHash, Mnemonic};
@@ -35,12 +35,6 @@ fn key(account: u32) -> SpendingKey {
 }
 fn amt(v: u64) -> Amount {
     Amount::from_micro(v).unwrap()
-}
-fn same_as_first(s: &Statement2, a: &[u8], b: &[u8]) -> bool {
-    halves::explain(s, &Proof(a.to_vec()), &Proof(b.to_vec())).is_ok()
-}
-fn no(_: &Statement2, _: &[u8], _: &[u8]) -> bool {
-    false
 }
 fn minute(store: &mut MemoryStore) -> Meta {
     let m = meta(store).unwrap();
@@ -161,16 +155,12 @@ fn from_one_wallet_to_the_other() {
     let before = meta(&store).unwrap();
     book(&mut store, &paid.pay, counted(&paid.pay), &NET.0, &RULES).unwrap();
     assert_eq!(meta(&store).unwrap(), before);
-    assert!(
-        prove(&store, &paid.pay, &paid.evidence).is_err(),
-        "switched off"
-    );
-    let proven = prove_with(&store, &paid.pay, &paid.evidence, same_as_first).unwrap();
+    let proven = prove(&store, &paid.pay, &paid.evidence).unwrap();
     enter(&mut store, &proven).unwrap();
     assert_eq!(meta(&store).unwrap().balance, 990_000);
     // Once.
     assert!(enter(&mut store, &proven).is_err());
-    assert!(prove_with(&store, &paid.pay, &paid.evidence, same_as_first).is_err());
+    assert!(prove(&store, &paid.pay, &paid.evidence).is_err());
     let again = book(&mut store, &paid.pay, counted(&paid.pay), &NET.0, &RULES);
     assert_eq!(again, Err(PoolError::Spent));
 
@@ -201,7 +191,7 @@ fn from_one_wallet_to_the_other() {
     let p = prepare(&wb, &ben, 100_000);
     let on = go(&ben, &p, &Request::new(&ana, &[77; 16]), 100_000);
     book(&mut store, &on.pay, counted(&on.pay), &NET.0, &RULES).unwrap();
-    let proven = prove_with(&store, &on.pay, &on.evidence, same_as_first).unwrap();
+    let proven = prove(&store, &on.pay, &on.evidence).unwrap();
     enter(&mut store, &proven).unwrap();
 }
 
@@ -223,7 +213,7 @@ fn the_ledger_refuses_what_does_not_hold() {
     assert!(book(&mut s, good, other, &NET.0, &RULES).is_err());
     assert_eq!(s, store);
     // Not booked: no proof is looked at.
-    assert!(prove_with(&store, good, e, same_as_first).is_err());
+    assert!(prove(&store, good, e).is_err());
 
     // Final by vote but never sound: booked, and no notes ever.
     type Change = fn(&mut Pay);
@@ -240,7 +230,7 @@ fn the_ledger_refuses_what_does_not_hold() {
         change(&mut p);
         book(&mut s, &p, counted(&p), &NET.0, &RULES).unwrap();
         assert_eq!(awaited(&s, &p.draft().id()), Some(false), "{i}");
-        assert!(prove_with(&s, &p, e, same_as_first).is_err(), "{i}");
+        assert!(prove(&s, &p, e).is_err(), "{i}");
         assert_eq!(meta(&s).unwrap(), meta(&store).unwrap());
     }
 
@@ -250,20 +240,17 @@ fn the_ledger_refuses_what_does_not_hold() {
     let mut p = good.clone();
     p.sealed.swap(0, 1);
     assert_eq!(p.draft().id(), good.draft().id());
-    assert!(prove_with(&s, &p, e, same_as_first).is_err());
-    // A bad proof, a verifier that differs, one that panics.
+    assert!(prove(&s, &p, e).is_err());
+    // A bad proof, and verifiers that differ.
     let mut bad = e.clone();
     bad.tap.0[5_000] ^= 1;
-    assert_eq!(
-        prove_with(&s, good, &bad, same_as_first).unwrap_err(),
-        PoolError::BadProof
-    );
-    let split = prove_with(&s, good, e, no).unwrap_err();
+    assert_eq!(prove(&s, good, &bad).unwrap_err(), PoolError::BadProof);
+    let split = lie::during(|| prove(&s, good, e)).unwrap_err();
     assert_eq!(split, PoolError::Disagreement(Accepted::First));
-    let split = prove_with(&s, good, &bad, |_, _, _| true).unwrap_err();
+    let mut bad = e.clone();
+    bad.spend.0[5_000] ^= 1;
+    let split = lie::during(|| prove(&s, good, &bad)).unwrap_err();
     assert_eq!(split, PoolError::Disagreement(Accepted::Second));
-    let split = prove_with(&s, good, e, |_, _, _| panic!("hostile")).unwrap_err();
-    assert_eq!(split, PoolError::Disagreement(Accepted::First));
     // After all that the good proof still counts, also when the root has
     // left the window.
     for _ in 0..state::ROOT_WINDOW + 2 {
@@ -284,7 +271,7 @@ fn the_ledger_refuses_what_does_not_hold() {
         good.payment.tree,
         &good.payment.root
     ));
-    prove_with(&s, good, e, same_as_first).unwrap();
+    prove(&s, good, e).unwrap();
 }
 
 /// Slips for notes that never were: booked at worst, and the pool pays
@@ -310,10 +297,7 @@ fn invented_notes_take_nothing_from_the_pool() {
     assert!(p.vote_form(&e).is_some());
     let before = meta(&store).unwrap();
     book(&mut store, &p, counted(&p), &NET.0, &RULES).unwrap();
-    assert_eq!(
-        prove_with(&store, &p, &e, same_as_first).unwrap_err(),
-        PoolError::BadProof
-    );
+    assert_eq!(prove(&store, &p, &e).unwrap_err(), PoolError::BadProof);
     assert_eq!(meta(&store).unwrap(), before);
     // Ana's note is untouched by it, and her signatures fit nothing else.
     assert!(p.vote_form(&real.evidence).is_none());

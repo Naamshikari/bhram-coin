@@ -69,6 +69,7 @@ fn public(w: &SpendWitness, out: &[OutputWitness; 2], value_in: u64, value_out: 
     let n = &w.notes[0];
     Statement2 {
         root: climb(w.commitment(0), n.position, &n.path),
+        tree: 7,
         numbers: [w.notes[0].number, w.notes[1].number],
         taps: [w.tap(0), w.tap(1)],
         commitments: [out[0].commitment(), out[1].commitment()],
@@ -457,10 +458,10 @@ mod proofs {
     #[test]
     fn time_size_and_bits() {
         fn bits<A: Circuit>() {
-            let (_, johnson, _) = security::<A>();
+            let (unique, johnson, _) = security::<A>();
             let p: Params = A::PARAMS;
             let [batch, fold, query, sum] = security_2020(&p);
-            println!("{}: {johnson} proven; 2020: batch {batch:.1} fold {fold:.1} query {query:.1} sum {sum:.1}", p.tag);
+            println!("{}: {unique} unique decoding, {johnson} Johnson; 2020: batch {batch:.1} fold {fold:.1} query {query:.1} sum {sum:.1}", p.tag);
             assert!(johnson >= 100 && sum >= 100.0);
         }
         bits::<SpendHalf>();
@@ -622,6 +623,7 @@ mod proofs {
         let number = |k: &str| v[k].as_str().unwrap().parse().unwrap();
         Statement2 {
             root: digest(&v["root"]),
+            tree: v["tree"].as_u64().unwrap_or(0) as u32,
             numbers: two("numbers"),
             taps: two("taps"),
             commitments: two("commitments"),
@@ -672,6 +674,50 @@ mod proofs {
                 assert_eq!(answer(half, &s, &p), d["expect"], "{d}");
             }
         }
+    }
+
+    /// 3,064 changed bytes with the answers of the second verifier's
+    /// author: this program gives the same reason for each.
+    #[test]
+    fn the_second_ones_damage_gets_the_same_answers() {
+        let text = |f: &str| std::fs::read(dir().join(f)).unwrap();
+        let index: Value = serde_json::from_slice(&text("vectors.json")).unwrap();
+        let list: Value = serde_json::from_slice(&text("verify2-damage.json")).unwrap();
+        let (mut count, mut differ) = (0, vec![]);
+        for v in index["proofs"].as_array().unwrap() {
+            let file = v["file"].as_str().unwrap();
+            let Some(rows) = list[file].as_array() else {
+                continue;
+            };
+            let (half, s) = (v["half"].as_str().unwrap(), read(&v["statement"]));
+            let good = text(file);
+            for r in rows {
+                let mut bad = good.clone();
+                bad[r[0].as_u64().unwrap() as usize] ^= r[1].as_u64().unwrap() as u8;
+                let mine = answer(half, &s, &bad);
+                if mine != r[2] {
+                    differ.push(format!("{file} {r}: {mine}"));
+                }
+                count += 1;
+            }
+        }
+        println!("{count} changed bytes, {} other answers", differ.len());
+        assert_eq!(count, 3_064);
+        assert_eq!(differ, Vec::<String>::new());
+    }
+
+    /// Reasons that hang on the order of 7.1, and of the halves.
+    #[test]
+    fn the_order_of_refusals() {
+        let (c, a, b) = sample();
+        let mut s = c.s.clone();
+        s.value_out = 1 << 49;
+        let long = Proof(vec![0; 1 << 18]);
+        assert_eq!(explain_tap(&s, &long), Err(Reason::ValueRange));
+        assert_eq!(explain_tap(&c.s, &long), Err(Reason::Size));
+        // The spend half speaks first.
+        assert_eq!(explain(&s, &long, b), Err(Reason::Size));
+        assert_eq!(explain(&s, a, b), Err(Reason::ValueRange));
     }
 
     #[test]

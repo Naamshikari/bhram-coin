@@ -6,7 +6,7 @@
 | Part | State |
 |---|---|
 | Note keys, slip, payee's check, payer's pen, packer's debt | code and tests in the crate; connected to nothing, because the vote does not exist yet |
-| Proof for the new notes | circuit in two halves in `bhram-private/src/halves.rs`, text for a second verifier in PRIVATE-SPEC.md section 12. **No ledger rule uses it** before a second verifier exists. The proof of today is unchanged |
+| Proof for the new notes | circuit in two halves in `bhram-private/src/halves.rs`, text for a second verifier in PRIVATE-SPEC.md section 12. Second verifier: `bhram-verify2`. **The ledger does not take it yet** (3b). The proof of today is unchanged |
 | Armed money, public | a BHRAM Script contract for today's network, with the wallet's and the shop's half |
 | Armed money inside the pool | not designed beyond section 7.5 |
 | Pocket | exact bound, member, payee and settlement in code; the locking and settling transactions are only specified |
@@ -120,7 +120,8 @@ The exact text is PRIVATE-SPEC.md section 12. In short:
 2. **Proven** when anybody brings the proof, then or later: both verifiers on both halves; then the new notes enter the tree and the fee leaves the pool. The root is looked up in step 1, so the proof may come after the root has left the window.
 
 A payment without a good proof stays booked and makes nothing. A payment for another chain, under other rules, with an unknown root or a wrong fee is booked (if members were careless enough to vote for it) and marked as one that can never make notes.
-**Off until the second verifier exists:** `pay::SECOND` is `None`, `prove` refuses everything, and the pool does not name kind 36. To switch on: that verifier; the count from the vote; `MAX_MODULE_PROOF_BYTES` from 212,992 to 328,936; a dispute transaction for kind 2 (today's covers kind 1 only); the kind in the pool's list and a new pool version.
+**Both verifiers** decide, in the wallet and in the ledger, as for the old proof (`second::verify_halves`). The second one was written by somebody else from PRIVATE-SPEC.md section 12 alone.
+**Still switched off:** the pool does not name kind 36. Missing are the count from the vote; `MAX_MODULE_PROOF_BYTES` from 212,992 to 328,936; a dispute transaction for kind 2 (today's covers kind 1 only), so that a disagreement of the verifiers stops the pool; then the kind in the pool's list and a new pool version.
 
 **Wallet** (`onetime.rs`): `Request` (tag, salt, address) is what a payee gives; `PoolWallet::prepare` makes the first half; `pay` makes the second and signs with the pen, last of all. **A viewing key alone does not see the new notes**: a note's number comes from its signing keys. Two notes on one tag: the wallet counts the dearer one only.
 
@@ -281,12 +282,12 @@ Payee: checks the terms in a final block, the owner's signature, and signatures 
 
 ## 9. What was tested, what is open
 The tests are listed in the crate (`tests/slip.rs`, `tests/armed.rs`, `tests/pocket.rs`, and beside the modules). They cover: every byte of a slip and signature changed; the pen after a crash and with a broken disk; every refusal of the payee; proof and count in both orders; packer over his share, silent, late; the contract's own five tests; 300 random pots where wallet, shop and contract must agree to the unit; the pocket bound over all 64-bit numbers and every way of signing with 6 members.
-**Run.** The slip, armed and pocket tests pass (PC, 22 Dec). Of the circuit (cloud computer, release build, 23 Dec): all 19 tests pass. They change every cell of both tables and find that each of the 787 and 653 constraints is needed. The text of PRIVATE-SPEC.md section 12, followed by a separate Python program of the same author, gives the same answer as the program on all 172 vectors. Measured there: first half 2.6 s and 157 KB, tap half 0.13 s and 136 KB, checking both 15 ms, at least 101.8 and 103.1 bits by the bound of 2020. Not run: a phone, the contract on a running network, the contract under `bhram-script prove`. Nobody else has written a second verifier yet.
+**Run.** The slip, armed and pocket tests pass (PC, 22 Dec). Of the circuit (cloud computer, release build, 23 Dec): all 19 tests pass. They change every cell of both tables and find that each of the 787 and 653 constraints is needed. The text of PRIVATE-SPEC.md section 12, followed by a separate Python program of the same author, gives the same answer as the program on all 172 vectors. Measured there: first half 2.6 s and 157 KB, tap half 0.13 s and 136 KB, checking both 15 ms, 101.8 and 103.1 bits by the bound of 2020 (by unique decoding alone 54.4 and 50.2: B is weaker there, PRIVATE-SPEC.md 12.4). Not run: a phone, the contract on a running network, the contract under `bhram-script prove`.
 
 Open, in this order:
 1. The vote (branch `vote`). A slip is worth nothing without it.
 2. Machine check of the slip rules together with the vote. BETTER.md asks for it before this is switched on.
-3. A second verifier from PRIVATE-SPEC.md section 12, by somebody who has not seen the first; then the ledger rule for the new notes; then an outside review.
+3. What 3b lists before kind 36 is switched on; then an outside review.
 4. Second belt for the fold, before members stop reading raw proofs.
 5. Late price, room and grace as numbers, from the measured speed of checking.
 6. Question to a quorum after a restore.

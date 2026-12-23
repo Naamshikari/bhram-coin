@@ -7,7 +7,8 @@ use crate::air::{compression, key_words, short_at, Lagrange, Ring, Short};
 use crate::field::{g, E, F};
 use crate::hashes::{key, key2};
 use crate::proof::Dims;
-use crate::{check, limbs, Reason, MAX_PROOF_BYTES, VALUE_LIMIT};
+use crate::trace::Log;
+use crate::{check, limbs, Reason, Statement, MAX_PROOF_BYTES, STATEMENT_BYTES, VALUE_LIMIT};
 
 pub const SPEND_CONSTRAINTS: usize = 787;
 pub const TAP_CONSTRAINTS: usize = 653;
@@ -44,12 +45,50 @@ const TAP: Dims = Dims {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HalvesStatement {
     pub root: [u8; 32],
+    /// Only bound through the context; no check of a half reads it.
+    pub tree: u32,
     pub numbers: [[u8; 32]; 2],
     pub taps: [[u8; 32]; 2],
     pub commitments: [[u8; 32]; 2],
     pub value_in: u64,
     pub value_out: u64,
     pub context: [u8; 32],
+}
+/// The 212 bytes of section 1a, kind 2, then the two taps.
+pub const HALVES_STATEMENT_BYTES: usize = STATEMENT_BYTES + 64;
+impl HalvesStatement {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Statement {
+            root: self.root,
+            tree: self.tree,
+            nullifiers: self.numbers,
+            commitments: self.commitments,
+            value_in: self.value_in,
+            value_out: self.value_out,
+            context: self.context,
+        }
+        .to_bytes();
+        for d in &self.taps {
+            o.extend_from_slice(d);
+        }
+        o
+    }
+    /// `None` unless it is exactly 276 bytes.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let (s, taps) = b.split_at_checked(STATEMENT_BYTES)?;
+        let s = Statement::from_bytes(s)?;
+        let (a, b) = taps.split_first_chunk::<32>()?;
+        Some(HalvesStatement {
+            root: s.root,
+            tree: s.tree,
+            numbers: s.nullifiers,
+            taps: [*a, b.try_into().ok()?],
+            commitments: s.commitments,
+            value_in: s.value_in,
+            value_out: s.value_out,
+            context: s.context,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +102,7 @@ pub enum Half {
 /// first; the answer names the half that failed.
 pub fn verify_halves(st: &HalvesStatement, spend: &[u8], tap: &[u8]) -> Result<(), (Half, Reason)> {
     verify_spend(&st.root, &st.numbers, &st.taps, spend).map_err(|r| (Half::Spend, r))?;
-    verify_tap(&st.taps, &st.commitments, st.value_in, st.value_out, &st.context, tap).map_err(|r| (Half::Tap, r))
+    verify_tap(st, tap).map_err(|r| (Half::Tap, r))
 }
 
 /// The spend half alone. It says nothing about any payment.
@@ -73,6 +112,15 @@ pub fn verify_spend(
     taps: &[[u8; 32]; 2],
     proof: &[u8],
 ) -> Result<(), Reason> {
+    spend_logged(root, numbers, taps, proof, &mut Log::off())
+}
+pub(crate) fn spend_logged(
+    root: &[u8; 32],
+    numbers: &[[u8; 32]; 2],
+    taps: &[[u8; 32]; 2],
+    proof: &[u8],
+    log: &mut Log,
+) -> Result<(), Reason> {
     if proof.len() > SPEND.max_bytes {
         return Err(Reason::Size);
     }
@@ -81,7 +129,7 @@ pub fn verify_spend(
         limbs(d, &mut pubv);
     }
     let pubv: [F; 80] = pubv.try_into().map_err(|_| Reason::Shape)?;
-    check(&SPEND, &pubv, proof, &|p, zeta| {
+    check(&SPEND, &pubv, proof, log, &|p, zeta| {
         let cur = p.trace_zeta.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let next = p.trace_next.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let (short, sel) = spend_sel(zeta).ok_or(Reason::BadChallenge)?;
@@ -90,14 +138,12 @@ pub fn verify_spend(
 }
 
 /// The tap half alone. It says nothing about where the taps come from.
-pub fn verify_tap(
-    taps: &[[u8; 32]; 2],
-    commitments: &[[u8; 32]; 2],
-    value_in: u64,
-    value_out: u64,
-    context: &[u8; 32],
-    proof: &[u8],
-) -> Result<(), Reason> {
+pub fn verify_tap(st: &HalvesStatement, proof: &[u8]) -> Result<(), Reason> {
+    tap_logged(st, proof, &mut Log::off())
+}
+pub(crate) fn tap_logged(st: &HalvesStatement, proof: &[u8], log: &mut Log) -> Result<(), Reason> {
+    let HalvesStatement { taps, commitments, value_in, value_out, context, .. } = st;
+    let (value_in, value_out) = (*value_in, *value_out);
     // Section 12.2: the values come first, before the size.
     if value_in >= VALUE_LIMIT || value_out >= VALUE_LIMIT {
         return Err(Reason::ValueRange);
@@ -115,7 +161,7 @@ pub fn verify_tap(
     }
     limbs(context, &mut pubv);
     let pubv: [F; 84] = pubv.try_into().map_err(|_| Reason::Shape)?;
-    check(&TAP, &pubv, proof, &|p, zeta| {
+    check(&TAP, &pubv, proof, log, &|p, zeta| {
         let cur = p.trace_zeta.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let next = p.trace_next.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let (short, sel) = tap_sel(zeta).ok_or(Reason::BadChallenge)?;

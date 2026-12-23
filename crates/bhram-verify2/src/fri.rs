@@ -4,6 +4,7 @@
 use crate::field::{g, rev, E, F, SHIFT};
 use crate::merkle;
 use crate::proof::{Dims, Proof};
+use crate::trace::Log;
 use crate::Reason;
 
 /// One (matrix, point) opening. The combination of section 7.5,
@@ -45,7 +46,7 @@ pub struct Challenges {
     pub queries: Vec<usize>,
 }
 
-pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
+pub(crate) fn check(dims: &Dims, p: &Proof, ch: &Challenges, log: &mut Log) -> Result<(), Reason> {
     let zeta_next = ch.zeta.mul_f(g(dims.n));
     // Powers of gamma for the claimed values, 766 in a proof of kind 1.
     let total = 10 + 2 * (dims.cols + 5) + 80;
@@ -76,6 +77,9 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
         open(ch.zeta, 2, i, qz, qx)?;
     }
 
+    // All values are computed before any is compared with the final
+    // polynomial.
+    let mut finals_agree = true;
     // Leaves of the fold trees, per round: (index, bytes).
     let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); dims.rounds];
 
@@ -102,6 +106,7 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
             f = f.add(o.claimed.sub(opened).mul(den));
         }
 
+        log.e(f);
         let mut i = q;
         for (r, (round, beta)) in p.folds.iter().zip(ch.betas.iter()).enumerate() {
             let h = dims.n + 3 - 3 * r as u32;
@@ -117,6 +122,7 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
             let base = g(h + 3).pow(rev(i, h) as u64);
             let points: [F; 8] = core::array::from_fn(|j| base.mul(g(3).pow(rev(j, 3) as u64)));
             f = interpolate_at(&points, &y, *beta);
+            log.e(f);
 
             let mut bytes = Vec::with_capacity(180);
             for yj in &y {
@@ -135,14 +141,15 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
         for c in p.final_poly.iter().rev() {
             fin = fin.mul_f(xf).add(*c);
         }
-        if fin != f {
-            return Err(Reason::FinalPolynomial);
-        }
+        finals_agree &= fin == f;
+    }
+    if !finals_agree {
+        return Err(Reason::FinalPolynomial);
     }
 
     for (r, (round, leaves)) in p.folds.iter().zip(fold_leaves.iter()).enumerate() {
         let root = p.fold_roots.get(r).ok_or(Reason::Shape)?;
-        merkle::check(root, dims.n + 3 - 3 * r as u32, leaves, &round.hashes, Reason::FoldTree)?;
+        merkle::check(root, dims.n + 3 - 3 * r as u32, leaves, &round.hashes, Reason::FoldTree, log)?;
     }
     Ok(())
 }
