@@ -49,6 +49,9 @@ pub struct MemHost {
     pub heirs: BTreeMap<OwnerCommit, OwnerCommit>,
 }
 impl Host for MemHost {
+    fn locked(&self) -> bool {
+        false
+    }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         let mut at = *who;
         while let Some(next) = self.heirs.get(&at) {

@@ -2,7 +2,8 @@
 //! internet that a bond lock is final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lot_key, Call, Host, Offline, KINDS, VERSION};
+use crate::module::{held, lot_key, Call, Host, Offline, KINDS, VERSION, WITHDRAW};
+use bhram_core::params::MIN_FEE_MICRO;
 use crate::types::{Anchor, ProvenLot};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -67,6 +68,9 @@ impl Host for CxHost<'_, '_> {
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         self.0.heir(who)
     }
+    fn locked(&self) -> bool {
+        self.0.view().locked_since().is_some()
+    }
 }
 
 impl Module for Offline {
@@ -82,6 +86,9 @@ impl Module for Offline {
     }
     fn kinds(&self) -> &[u8] {
         &KINDS
+    }
+    fn survives_lock(&self, kind: u8) -> bool {
+        kind == WITHDRAW
     }
     fn quote(&self, v: &View<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;
@@ -102,8 +109,17 @@ impl Module for Offline {
             ..Quote::default()
         })
     }
-    fn apply(&self, cx: &mut Cx<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<()> {
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<()> {
         let call = Call::parse(kind, body).map_err(up)?;
+        if let (Call::Withdraw { owner, .. }, Some(_)) = (&call, cx.view().locked_since()) {
+            let home = matches!(tx.outputs.as_slice(),
+                [o] if o.owner == cx.heir(owner) && o.lock.is_none());
+            ensure(
+                home && tx.fee.micro() == MIN_FEE_MICRO,
+                "under the lock a deposit goes to its owner, less the smallest fee",
+            )
+            .map_err(up)?;
+        }
         Offline::apply(self, &mut CxHost(cx), &call).map_err(up)
     }
     fn on_block(&self, cx: &mut Cx<'_>) -> bhram_ledger::Result<()> {

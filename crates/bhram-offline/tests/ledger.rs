@@ -129,9 +129,10 @@ fn sum_of(c: &Chain, who: &OwnerCommit) -> u64 {
 
 /// Under the emergency lock no hop can be settled, because anybody might
 /// have forged it. When the note's time is over, value and bond go back to
-/// the offline account of the wallet that made it, and stay there.
+/// the offline account of the wallet that made it. From there anybody can
+/// send them home, and nowhere else; at home the backup key spends them.
 #[test]
-fn the_emergency_lock_stops_claims_and_the_value_stays() {
+fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
     let at_ms = T0 + 170 * HOUR;
     let Issued {
         mut c,
@@ -178,13 +179,94 @@ fn the_emergency_lock_stops_claims_and_the_value_stays() {
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
     let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
     assert_eq!(account.free, bhram(125 + 25));
+    let all = account.free.micro();
+    // Signed with keys that may be forged: refused.
     let out = Call::Withdraw {
         owner: me,
         amount: account.free,
     };
-    let out = call(&c, &wallet, &out, 0, account.free.micro(), &[]);
+    let out = call(&c, &wallet, &out, 0, all, &[]);
     assert!(c.why(&out).to_string().contains("only backup keys"));
+    let home = |amount: u64, to: OwnerCommit, fee: u64| {
+        let out = Call::Withdraw {
+            owner: me,
+            amount: amt(amount),
+        };
+        let payload = Payload::Module {
+            kind: out.kind(),
+            body: out.body(),
+        };
+        c.signed(payload, vec![], vec![(to, amount - fee)], fee, &[])
+    };
+    // To a thief, in part, or with the money burned as a fee.
+    let least = MIN_FEE_MICRO;
+    assert!(c.ledger.check_tx(&home(all, shop.commit(), least)).is_err());
+    assert!(c.ledger.check_tx(&home(all - 1, me, least)).is_err());
+    assert!(c.ledger.check_tx(&home(all, me, all / 2)).is_err());
+    let before = sum_of(&c, &me);
+    let out = home(all, me, least);
+    c.block(2_000, std::slice::from_ref(&out));
+    assert!(c.ledger.check_tx(&out).is_err(), "once");
+    assert_eq!(sum_of(&c, &me), before + all - least);
     c.ledger.audit().unwrap();
+
+    // The backup key moves it on.
+    let words = BackupKeyPair::from_seed(&seed(3, 1), KeyRole::Wallet).unwrap();
+    let notes = c.ledger.notes_of(&me);
+    let inputs = notes
+        .iter()
+        .map(|n| TxIn {
+            note: n.id,
+            unlock: Unlock::Key,
+        })
+        .collect();
+    let to = TxOut {
+        value: amt(sum_of(&c, &me) - least),
+        owner: shop.commit(),
+        lock: None,
+    };
+    let normal = wallet.public().normal_hash();
+    let tx = Tx::backup_transfer(net, normal, &words, inputs, vec![to], amt(least), 0).unwrap();
+    c.block(2_000, &[tx]);
+    assert_eq!(sum_of(&c, &me), 0);
+}
+
+/// Whoever pays a note names any 32 bytes as its receiver, and any 32 bytes
+/// as the note of a proven copy. If they look like the start of a record
+/// that holds money, the recount at the next epoch would fail, and with it
+/// every block from then on.
+#[test]
+fn a_receiver_named_like_a_record_does_not_stop_the_chain() {
+    let Issued {
+        mut c,
+        wallet,
+        phone,
+        helper,
+        lot,
+    } = issued(None);
+    let net = c.net();
+    let start = verify_chain(&Params::V1, &net, &lot, &[], |_| None).unwrap();
+    let payer = testbed::Phone {
+        owner: wallet.commit(),
+        key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
+        chip: None,
+    };
+    let mut name = [7; 32];
+    name[..8].copy_from_slice(b"OFLSTAT1");
+    let to = OwnerCommit(name);
+    let hop = steal_sign(&payer, &start, &lot, &lot, 1, to, 1, c.ledger.time_ms()).hop;
+    let hop = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    let redeem = Call::Redeem {
+        note: lot.id,
+        hops: vec![hop],
+        claim: None,
+    };
+    c.block(2_000, &[call(&c, &helper, &redeem, 0, 0, &[])]);
+    c.ledger.audit().unwrap();
+    let epoch = c.ledger.epoch();
+    while c.ledger.epoch() < epoch + 2 {
+        c.block(HOUR, &[]);
+    }
 }
 
 #[test]

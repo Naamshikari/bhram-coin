@@ -37,7 +37,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, GenesisHash, Hash32, OwnerCommit};
 
 /// Raise with every change of behaviour.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const DEPOSIT: u8 = 40;
 pub const DEVICE: u8 = 41;
 pub const ISSUE: u8 = 42;
@@ -65,6 +65,8 @@ pub trait Host {
     /// Who holds the rights of `who` now: `who`, or the wallet that a
     /// recovery put in its place, followed to the end.
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
+    /// Does the emergency lock hold (docs/KEYS.md)?
+    fn locked(&self) -> bool;
 }
 /// Did the person who holds the rights of this wallet sign?
 fn agrees(h: &impl Host, wallet: &OwnerCommit) -> bool {
@@ -110,7 +112,10 @@ pub enum Call {
         proof: Box<CopyProof>,
         history: Vec<SignedHop>,
     },
-    /// Take out free deposit. `owner` signs.
+    /// Take out free deposit. `owner` signs. Under the emergency lock no
+    /// signature counts and anybody may send this, unsigned, but only for
+    /// all of it, and only to the owner's own address, less the smallest
+    /// fee. There the owner's backup key spends it.
     Withdraw { owner: OwnerCommit, amount: Amount },
 }
 impl Call {
@@ -281,16 +286,19 @@ struct Paying {
     share: Amount,
     next: u32,
 }
-/// The first hop shown of one giver at one place of the history.
+/// The first hop shown of one giver at one place of the history. Encoded
+/// with the lot first: `to` is any 32 bytes the giver likes, and must not
+/// stand where [`Tagged`] has its mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
-    to: OwnerCommit,
     lot: Option<Hash32>,
+    to: OwnerCommit,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Leaf {
-    holder: OwnerCommit,
+    /// First, for the same reason as in [`Seen`].
     index: u8,
+    holder: OwnerCommit,
     payout: OwnerCommit,
     /// Holder claimed it himself.
     claimed: bool,
@@ -368,10 +376,10 @@ record!(LotState {
     cleaned
 });
 record!(Paying { share, next });
-record!(Seen { to, lot });
+record!(Seen { lot, to });
 record!(Leaf {
-    holder,
     index,
+    holder,
     payout,
     claimed,
     live,
@@ -472,7 +480,9 @@ pub fn is_flagged(h: &impl Host, who: &OwnerCommit) -> bool {
     h.get(&flag_key(who)).is_some()
 }
 
-/// A record with a leading mark that no other record starts with.
+/// A record with a leading mark that no other record starts with. Others
+/// may not begin with bytes a user can choose: [`held`] would count them,
+/// disagree with the bucket and stop the ledger.
 struct Tagged<T>(T);
 trait Mark {
     const MARK: [u8; 8];
@@ -601,8 +611,12 @@ impl Offline {
     }
     fn withdraw(&self, h: &mut impl Host, owner: &OwnerCommit, amount: Amount) -> Result<()> {
         ensure(!amount.is_zero(), "nothing to withdraw")?;
-        ensure(agrees(h, owner), "the owner did not sign")?;
+        ensure(h.locked() || agrees(h, owner), "the owner did not sign")?;
         let mut a = account(h, owner)?.ok_or(Error::Rule("no offline account"))?;
+        ensure(
+            !h.locked() || amount == a.free,
+            "under the lock a deposit goes home whole",
+        )?;
         a.free = a.free.checked_sub(amount)?;
         write(h, account_key(owner), &Tagged(a))
     }
@@ -922,7 +936,8 @@ impl Offline {
         let mut changed = false;
         for who in [d.owner, o.device] {
             if !is_flagged(h, &who) {
-                h.put(flag_key(&who), o.note.0.to_vec())?;
+                // Nobody checked that this note ever was: see [`Seen`].
+                h.put(flag_key(&who), [&[0], o.note.0.as_slice()].concat())?;
                 changed = true;
             }
         }
