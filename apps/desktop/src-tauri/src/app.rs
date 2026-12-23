@@ -8,7 +8,6 @@ use crate::runner::{disk_use, Runner};
 use crate::settings::{write_atomic, Loaded, Settings, Store};
 use crate::view::*;
 use crate::link;
-use bhram_rpc::HistoryKind;
 use bhram_wallet::bhram::Bhram;
 use bhram_wallet::host::files::SystemClock;
 use bhram_wallet::host::Clock;
@@ -34,6 +33,7 @@ pub struct Core {
     held: bool,
     /// Set until this copy knows which network it belongs to.
     no_network: Option<String>,
+    genesis: bhram_core::GenesisHash,
     /// Parts the network was made with.
     parts: Vec<bhram_ledger::ModuleId>,
     dir: PathBuf,
@@ -46,6 +46,9 @@ pub struct Core {
     disk: Option<u64>,
     earned: Option<(Vec<bhram_rpc::HistoryItem>, bool)>,
     trouble: Option<String>,
+    /// Signs of the emergency lock. Kept while the network is out of
+    /// reach: that is when they matter most.
+    lock: Option<bhram_rpc::LockNotice>,
     pub updates: UpdateView,
     touched_ms: u64,
     last_tick_ms: u64,
@@ -63,6 +66,23 @@ const GONE: &str = "The node program is missing from this installation. Install 
 
 fn money(dir: &Path, http: &Http, g: bhram_core::GenesisHash) -> Money {
     Desk::new(dir, HttpChain::new(http.clone(), g), Bhram::new(g))
+}
+
+fn need_view(n: &bhram_rpc::BondNeed) -> NeedView {
+    let next = n.next.as_ref();
+    NeedView {
+        minimum: Micro(n.minimum.0),
+        short: Micro(n.short.0),
+        counts_until_ms: n.counts_until_ms,
+        next_minimum: next.map(|x| Micro(x.minimum.0)),
+        next_short: Micro(next.map_or(0, |x| x.short.0)),
+        earliest_ms: next.map(|x| x.earliest_ms),
+        about_ms: next.and_then(|x| x.about_ms),
+        due: n.due.map(|d| match d {
+            bhram_rpc::Due::Now => Due::Now,
+            bhram_rpc::Due::Soon => Due::Soon,
+        }),
+    }
 }
 
 impl Core {
@@ -89,6 +109,7 @@ impl Core {
         let now = SystemClock.now_ms();
         let mut c = Core {
             desk: money(dir, &http, known.hash),
+            genesis: known.hash,
             parts: known.parts,
             settings,
             store,
@@ -104,6 +125,7 @@ impl Core {
             disk: None,
             earned: None,
             trouble: None,
+            lock: None,
             updates,
             touched_ms: now,
             last_tick_ms: now,
@@ -208,6 +230,7 @@ impl Core {
         write_atomic(&self.node_dir.join(link::GENESIS), genesis)
             .map_err(|e| format!("The network file could not be saved: {e}"))?;
         self.desk = money(&self.dir, &self.http, net.hash);
+        self.genesis = net.hash;
         self.parts = net.parts;
         self.no_network = None;
         self.connect();
@@ -246,6 +269,33 @@ impl Core {
         self.seen = Seen::default();
         self.votes_for = link::votes_for(&self.node_dir);
         done
+    }
+
+    /// Vote for the emergency lock at this time, or with 0 take the vote
+    /// back. `word` is what the person typed.
+    pub fn lock_vote(&mut self, password: &str, word: &str, at_ms: u64) -> Result<(), String> {
+        use bhram_core::{Encode, KeyPair, KeyRole, Payload, Tx};
+        if at_ms != 0 && word.trim() != "LOCK" {
+            return Err("Type LOCK in capital letters if you mean it.".into());
+        }
+        if !self.votes_here() {
+            return Err("This computer does not have your voting key.".into());
+        }
+        let hex = self.desk.voting_seed(password)?;
+        let seed = bhram_core::hash::from_hex(&hex, 32).ok().map(zeroize::Zeroizing::new)
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(zeroize::Zeroizing::new)
+            .ok_or("The voting key could not be read.")?;
+        let key = KeyPair::from_seed(&seed, KeyRole::Validator).map_err(|e| e.to_string())?;
+        let vote = Payload::EmergencyVote { validator: key.commit(), at_ms };
+        let mut tx = Tx::new(self.genesis, vote, vec![], vec![], bhram_core::Amount::ZERO, self.seen.node.height.saturating_add(200));
+        tx.sign(&key).map_err(|e| e.to_string())?;
+        let body = format!("{{\"raw\":\"{}\"}}", bhram_core::hash::to_hex(&tx.to_bytes()));
+        let r = pollster::block_on(bhram_wallet::host::Node::post(&self.http, "/v1/tx", &body)).map_err(|_| "This computer is not connected. Nothing was sent.")?;
+        let s: bhram_rpc::Submitted = serde_json::from_slice(&r.body).map_err(|_| "The node did not take the vote.")?;
+        match s.state {
+            bhram_rpc::TxState::Refused => Err(format!("The network refused it: {}.", s.reason.unwrap_or_default())),
+            _ => Ok(()),
+        }
     }
 
     /// Everything that could make a payment harmful, checked here too and
@@ -307,6 +357,9 @@ impl Core {
             }
         }
         self.seen = look(&self.http, link::NETWORK, remote);
+        if self.seen.lock.is_some() || self.seen.node.phase == Phase::Synced {
+            self.lock = self.seen.lock.clone();
+        }
         self.live.follow(!remote, self.votes_for.clone());
         if !remote && (self.disk.is_none() || self.ticks.is_multiple_of(40)) {
             self.disk = Some(disk_use(&self.node_dir));
@@ -333,14 +386,12 @@ impl Core {
         v.wallet.address
     }
 
-    /// Everything of this wallet, newest first: its transactions, and what
-    /// it was paid without one.
+    /// Everything of this wallet, newest first, rewards included.
     fn payments(&self) -> Vec<Payment> {
-        let (mut out, told) = self.desk.payments().unwrap_or_default();
-        let list = self.earned.iter().flat_map(|e| &e.0);
-        out.extend(list.filter(|i| !matches!(i.kind, HistoryKind::ModulePayout) || !told.contains(&i.height)).map(|i| Payment {
+        let mut out = self.desk.payments().unwrap_or_default();
+        out.extend(self.earned.iter().flat_map(|e| &e.0).map(|i| Payment {
             id: i.id.clone(),
-            kind: if matches!(i.kind, HistoryKind::ModulePayout) { Kind::Payout } else { Kind::Reward },
+            kind: Kind::Reward,
             amount: Micro(i.received.0),
             fee: Micro(0),
             other: String::new(),
@@ -386,15 +437,35 @@ impl Core {
             earn.epoch_ends_ms = Some(e.ends_ms);
         }
         if let (Some((list, complete)), Some(earn)) = (&self.earned, &mut v.earn) {
-            earn.earned = complete.then(|| Micro(list.iter().filter(|i| !matches!(i.kind, HistoryKind::ModulePayout)).fold(0u64, |n, i| n.saturating_add(i.received.0))));
+            earn.earned = complete.then(|| Micro(list.iter().fold(0u64, |n, i| n.saturating_add(i.received.0))));
         }
+        v.lock_warning = self.lock.as_ref().map(|n| {
+            let (unclaimed, deposit) = self.desk.at_risk().map_or((None, 0), |(n, d)| (Some(n), d));
+            LockWarning {
+                locks_ms: n.locks_at_ms,
+                asks: n.asks.iter().map(|a| LockAsk { at_ms: a.at_ms, votes: a.votes, weight: Micro(a.weight.0) }).collect(),
+                total: Micro(n.total.0),
+                opened: n.opened.len(),
+                connected: v.node.phase == Phase::Synced,
+                unclaimed,
+                deposit: Micro(deposit),
+            }
+        });
+        let need = v.wallet.address.as_ref().and_then(|a| self.seen.needs.iter().find(|n| n.0 == *a));
         // Without the network's rules there is nothing true to say here.
         v.validator = v.validator.zip(self.seen.epoch.as_ref()).map(|(mut x, e)| {
             x.here = self.votes_here();
+            x.need = need.map(|n| need_view(&n.1));
             x.min_bond = Micro(link::min_bond(self.seen.network.as_ref().map_or(0, |n| n.minted.0)));
             x.wait_ms = Some(link::unbond_ms(e.length_ms));
-            if x.bond.0 > 0 && self.seen.validator.as_ref().is_some_and(|o| o.active) {
-                x.state = ValidatorState::Active;
+            if let Some(o) = self.seen.validator.as_ref().filter(|o| o.active) {
+                if x.bond.0 > 0 {
+                    x.state = ValidatorState::Active;
+                }
+                if x.here {
+                    x.lock_vote = o.lock_vote;
+                    x.lock_at_ms = self.seen.node.last_block_ms.map(|t| bhram_rpc::lock_time(self.lock.as_ref().map_or(&[], |n| &n.asks), t, None));
+                }
             }
             x
         });
@@ -464,12 +535,6 @@ pub fn ask<T: Send + 'static>(
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod network_tests;
-#[cfg(all(test, unix))]
-impl Core {
-    fn genesis_for_tests(&self) -> bhram_core::GenesisHash {
-        link::genesis(&self.node_dir, None).ok().flatten().unwrap_or_default().hash
-    }
-}
 #[cfg(all(test, unix))]
 #[path = "devnet_tests.rs"]
 mod devnet_tests;

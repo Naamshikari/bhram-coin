@@ -1,6 +1,7 @@
 // First run, unlock and restore. Nothing is saved until the words have
 // been written down and checked, so closing the window loses nothing.
 import { call } from "../api.ts";
+import { lockSign } from "../warnings.ts";
 import { edge, h, put, show, text } from "../dom.ts";
 import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem, say } from "../ui.ts";
 
@@ -169,6 +170,7 @@ export function backupDialog(): void {
 export function unlock(ctx: Ctx): Screen {
   const body = h("div");
   const el = frame(body);
+  const warn = h("p", { class: "problem", role: "alert" });
   const locked = (): void => {
     const p = problem();
     const pw = field("Password", { type: "password", autocomplete: "current-password" });
@@ -180,7 +182,7 @@ export function unlock(ctx: Ctx): Screen {
       await ctx.reload(typed);
     }, p, "Unlocking");
     onEnter(pw.el, () => go);
-    put(body, head("Welcome back."), pw.el, p.el,
+    put(body, head("Welcome back."), warn, pw.el, p.el,
       h("div", { class: "actions" }, go, button("Use my 24 words instead", "quiet", () => {
         put(body, ...restoreForm(ctx, locked),
           h("p", { class: "note" }, "The locked wallet file stays on this computer, set aside with today's date."));
@@ -188,7 +190,7 @@ export function unlock(ctx: Ctx): Screen {
     queueMicrotask(() => pw.input.focus());
   };
   locked();
-  return { el };
+  return { el, update(v) { text(warn, lockSign(v)); show(warn, v.lockWarning !== null); } };
 }
 
 /** Split the words into parts. Used after creating and from Settings. */

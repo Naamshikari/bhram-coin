@@ -154,6 +154,19 @@ impl Wallet<'_> {
     }
 }
 
+/// A vote for the emergency lock, or taking it back. It moves no coins
+/// and costs nothing.
+pub fn lock_vote(client: &Client, key: &KeyPair, at_ms: u64) -> Res<Submitted> {
+    let status: bhram_rpc::Status = client.get("/v1/status").map_err(|e| e.to_string())?;
+    let genesis = GenesisHash::from_str(&status.genesis).map_err(|e| e.to_string())?;
+    let vote = Payload::EmergencyVote { validator: key.commit(), at_ms };
+    // Longer than the epoch it counts in helps nobody.
+    let until = status.height.saturating_add(VALID_BLOCKS);
+    let mut tx = Tx::new(genesis, vote, vec![], vec![], Amount::ZERO, until);
+    tx.sign(key).map_err(|e| e.to_string())?;
+    submit_and_wait(client, &tx.to_bytes(), Duration::from_secs(60))
+}
+
 pub fn submit_and_wait(client: &Client, raw: &[u8], max: Duration) -> Res<Submitted> {
     let body = format!("{{\"raw\":\"{}\"}}", hex::encode(raw));
     let end = Instant::now().checked_add(max);

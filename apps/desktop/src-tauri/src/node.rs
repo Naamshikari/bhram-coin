@@ -94,6 +94,9 @@ pub struct Seen {
     pub usable: bool,
     /// The private pool takes no payments any more.
     pub pool_stopped: bool,
+    /// Owner of each validator and what its bond needs.
+    pub needs: Vec<(String, rpc::BondNeed)>,
+    pub lock: Option<rpc::LockNotice>,
 }
 
 pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
@@ -121,6 +124,8 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
     let supply = http.read::<rpc::Supply>("/v1/supply");
     let validators = http.read::<rpc::Validators>("/v1/validators");
     let peers = http.read::<rpc::Peers>("/v1/peers");
+    let needs = validators.iter().flat_map(|v| &v.validators)
+        .filter_map(|v| Some((v.owner.clone(), v.need.clone()?))).collect();
     Seen {
         node: node_view(&s, peers.as_ref(), remote),
         network: supply.zip(validators).map(|(x, v)| NetworkView {
@@ -132,6 +137,8 @@ pub fn look(http: &Http, network: &str, remote: bool) -> Seen {
             cap: Micro(x.cap.0),
         }),
         pool_stopped: s.private_pool_stopped.is_some(),
+        needs,
+        lock: s.lock_notice,
         epoch: http.read("/v1/epoch"),
         usable: !matches!(s.health, rpc::Health::Failed | rpc::Health::DiskFull),
         validator: s.validator,
@@ -161,14 +168,13 @@ fn node_view(s: &rpc::Status, peers: Option<&rpc::Peers>, remote: bool) -> NodeV
     }
 }
 
-/// What was paid without a transaction of this wallet: rewards, and what
-/// modules pay out. (list, complete)
+/// Rewards appear in blocks without a transaction. (list, complete)
 pub fn rewards(http: &Http, address: &str) -> Option<(Vec<rpc::HistoryItem>, bool)> {
     let mut out = Vec::new();
     let mut before = String::new();
     for _ in 0..10 {
         let page = http.read::<rpc::History>(&format!("/v1/address/{address}/history?limit=200{before}"))?;
-        out.extend(page.items.into_iter().filter(|i| !matches!(i.kind, rpc::HistoryKind::Tx)));
+        out.extend(page.items.into_iter().filter(|i| matches!(i.kind, rpc::HistoryKind::VoteReward | rpc::HistoryKind::DutyReward)));
         match page.next {
             None => return Some((out, true)),
             Some(n) if n.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:,".contains(&b)) => before = format!("&before={n}"),
@@ -206,7 +212,7 @@ mod tests {
         rpc::Status {
             network: network.into(), genesis: String::new(), version: "0.2.0".into(), health,
             message: "There is no disk space left.".into(), height: 90, block: String::new(), block_time_ms: 5,
-            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None, private_pool_stopped: None,
+            state_root: String::new(), epoch: 3, peers: 2, claimed_height: 100, first_block: 0, pending_txs: 0, validator: None, private_pool_stopped: None, lock_notice: None,
         }
     }
     fn json<T: serde::Serialize>(v: &T) -> String { serde_json::to_string(v).unwrap() }

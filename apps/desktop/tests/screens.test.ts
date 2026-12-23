@@ -196,6 +196,23 @@ test("a recovery shows whose wallet it is before anything is signed", () => open
   await press(p, "Start the seven days");
 }));
 
+test("on an island nothing is paid without a look at the amount, and strange keepers are not trusted", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Offline"); await press(p, "Island");
+  await p.getByText("Not paid yet: 3 of 5 keepers").waitFor();
+  await p.getByText("Not safe: five signed, but you never approved this island").waitFor();
+  await press(p, "Read a message");
+  await p.getByRole("textbox", { name: "Message" }).fill("bhram-island-ask:AAAA");
+  await press(p, "Continue");
+  await p.getByRole("dialog").getByText("12.5").waitFor();
+  await p.getByRole("button", { name: "Pay", exact: true }).click();
+  await p.getByText("Show them this. It is the money.").waitFor();
+  await press(p, "Done");
+  await press(p, "Find an island");
+  await p.getByLabel("Island number").fill("15");
+  await press(p, "Look");
+  await p.getByText("One person can hold all seven seats").waitFor();
+}));
+
 test("a stopped private pool says so and offers no private payment", () => open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
   await go(p, "Shielded");
   await p.getByText("The private pool is stopped.").waitFor();
@@ -212,6 +229,74 @@ test("coins leaving the vault are seen on every screen and can be stopped", () =
   await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
   await p.locator("dialog").waitFor({ state: "detached" });
 }));
+
+test("a vote for the emergency lock sends people online to claim, on every screen", async () => {
+  await open("wallet=open&pays=1&all=1&lock=vote", async (p) => {
+    await p.getByText("A validator has voted for the network's emergency lock").waitFor();
+    await p.getByText("BHRAM is claiming one payment now. Leave this computer on. Take your offline deposit of 1,900 BHRAM back too").waitFor();
+    await press(p, "Open offline");
+    assert.equal(await p.locator(".alarm").isVisible(), true);
+  });
+  await open("wallet=open&pays=1&all=1&lock=set&node=alone", async (p) => { await p.getByText("Connect this computer to the internet now and leave it on.").waitFor(); });
+  await open("wallet=locked&all=1&lock=vote", async (p) => { await p.getByText("Unlock your wallet now, so that BHRAM can claim them.").waitFor(); });
+});
+
+test("a vote for the emergency lock says what it does, needs the word, and can be taken back", () => open("wallet=open&pays=1&validator=active&here=1&lock=vote", async (p) => {
+  await go(p, "Staking");
+  await p.getByRole("button", { name: "Learn more" }).click();
+  await p.getByText("one validator with 14.3% of the weight. More than 66.7% decide.").waitFor();
+  await press(p, "Vote for the emergency lock");
+  const d = p.getByRole("dialog");
+  await d.getByText("It stops ordinary payments for everybody.").waitFor();
+  await d.getByText("are lost to those who received them").waitFor();
+  await d.getByText("at least 24 hours before it").waitFor();
+  await d.getByLabel("Type LOCK").fill("lock");
+  await d.getByLabel("Password").fill("correct horse");
+  await d.getByRole("button", { name: "Vote" }).click();
+  await d.getByText("Type LOCK in capital letters").waitFor();
+  await d.getByLabel("Type LOCK").fill("LOCK");
+  await d.getByRole("button", { name: "Vote" }).click();
+  await p.getByText("You voted in this round.").waitFor();
+  await press(p, "Take my vote back");
+  await p.getByRole("dialog").getByLabel("Password").fill("correct horse");
+  await p.getByRole("dialog").getByRole("button", { name: "Take it back" }).click();
+  await p.getByText("You took your vote of this round back.").waitFor();
+  assert.equal(await p.getByRole("button", { name: "Vote for the emergency lock" }).isVisible(), false, "once a round");
+}));
+
+test("every vault is watched, a recovered wallet's too, and the alarm outlasts the day", async () => {
+  await open("wallet=open&pays=1&all=1&vaults=2", async (p) => {
+    await p.getByText("3,000 BHRAM leave the vault in 5 hours.").waitFor();
+    await press(p, "Open vault");
+    await p.getByText("Leaving the vault").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), true, "the newest vault is free");
+    await p.getByLabel("Vault", { exact: true }).last().selectOption({ index: 1 });
+    await p.getByText("that you recovered").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), false);
+  });
+  await open("wallet=open&pays=1&all=1&out=ready", async (p) => {
+    await p.locator(".alarm").getByText("The day is over: 250 BHRAM can leave the vault at any moment. If this was not you, stop it now.").waitFor();
+  });
+});
+
+test("a Mac says that it cannot be a keeper and can still pay", () => open("wallet=open&pays=1&all=1&os=macos", async (p) => {
+  await go(p, "Offline");
+  await p.getByRole("button", { name: "Island" }).click();
+  await p.getByText("A Mac cannot be a keeper.").waitFor();
+  assert.equal(await p.getByRole("button", { name: "Make a keeper key" }).count(), 0);
+  assert.equal(await p.getByRole("button", { name: "Find an island" }).isVisible(), true);
+}));
+
+test("a validator is told early that the smallest bond rises, and can add to its bond", async () => {
+  await open("wallet=open&pays=1&validator=active&here=1&bond=soon", async (p) => {
+    await p.locator(".alarm").getByText("The smallest bond rises to 10,000 BHRAM").waitFor();
+    await press(p, "Open validator");
+    await press(p, "Post a bond");
+    await p.getByRole("dialog").getByText("This is added to your bond.").waitFor();
+  });
+  await open("wallet=open&pays=1&validator=active&here=1&bond=now", async (p) => { await p.locator(".alarm").getByText("Your bond is 400 BHRAM too small. It counts until").waitFor(); });
+  await open("wallet=open&pays=1&validator=active&here=1", async (p) => { assert.equal(await p.locator(".alarm").isVisible(), false); });
+});
 
 test("no bond can be posted before this computer can vote", () => open("wallet=open&pays=1", async (p) => {
   await go(p, "Staking");

@@ -1,7 +1,7 @@
 // A stand-in for the Rust side, for previews and screenshots only.
 // Never part of the app: scripts/build.ts adds it only with --mock.
 // Pick a state with the address, e.g. /?wallet=open&node=synced&pays=1
-import type { Act, CodeView, Commands, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
+import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
 
@@ -17,6 +17,9 @@ const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replace
 
 const all = q.get("all") === "1";
 const state = q.get("node") ?? "synced";
+const KEYS = Array.from({ length: 7 }, (_, i) => `${"0123456"[i]}f`.repeat(32));
+const ISLAND: Island = { id: "15".repeat(32), bond: "500000000", cap: "1500000000", locked: "212000000", feePpm: 1000, open: true, approved: true, seats: KEYS.map((keeper, seat) => ({ seat, keeper, taken: true })) };
+const SALE: IslandSale = { id: "8a".repeat(32), amount: "12500000", state: "waiting", votes: 3, island: ISLAND.id, atMs: now - 2 * min, claimBeforeMs: now + 2 * 1440 * min, bondUntilMs: now + 20 * min, endsMs: null, copyProof: false };
 const view: View = {
   wallet: { state: (q.get("wallet") ?? "none") as View["wallet"]["state"], address: ADDRESS },
   balance: q.get("balance") === "none" ? null : { spendable: q.get("pays") ? "2481506250" : "0", held: q.get("pays") ? "52000000" : "0" },
@@ -40,7 +43,12 @@ const view: View = {
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
   earn: { staked: q.get("pays") ? "1000000000" : "0", stakes: q.get("pays") ? [{ id: "s1", amount: "600000000" }, { id: "s2", amount: "400000000" }] : [],
     leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
-  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null, here: q.get("here") === "1" },
+  validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null, here: q.get("here") === "1",
+    need: { minimum: "1000000000", short: q.get("bond") === "now" ? "400000000" : "0", countsUntilMs: q.get("bond") === "now" ? now + 6 * 1440 * min : null,
+      nextMinimum: "10000000000", nextShort: q.get("bond") ? "5000000000" : "0", earliestMs: now + 70 * 1440 * min, aboutMs: now + 120 * 1440 * min, due: q.get("bond") as "now" | "soon" | null },
+    lockVote: q.get("voted") ? now + 50 * 60 * min : null, lockAtMs: q.get("validator") === "active" && q.get("here") ? now + 50 * 60 * min : null },
+  lockWarning: q.get("lock") ? { locksMs: q.get("lock") === "set" ? now + 26 * 60 * min : null, asks: q.get("lock") === "vote" ? [{ atMs: now + 50 * 60 * min, votes: 1, weight: "1000000000" }] : [], total: "7000000000",
+    opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000" } : null,
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
@@ -52,9 +60,13 @@ const view: View = {
     { id: "o2", amount: "10000000", role: "received", state: "bonded", with: OTHER, usableUntilMs: 0, claimBeforeMs: now + 520 * min, settlesMs: null, contested: false },
     { id: "o3", amount: "5000000", role: "received", state: "settling", with: SHOP, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: now + 210 * min, contested: false },
     { id: "o4", amount: "15000000", role: "received", state: "settling", with: OTHER, usableUntilMs: 0, claimBeforeMs: 0, settlesMs: null, contested: true }] } : null,
-  island: all ? { name: "Night market", balance: "46500000", keepers: 7, reachable: 6, needed: 5 } : null,
+  island: all ? { islands: [ISLAND], keeper: q.get("keeper") ? { key: KEYS[2] as string, island: ISLAND.id, seat: 2, notes: 418, usedPermille: 37, bond: ISLAND.bond, earned: "4310000", slashed: false, freeMs: null } : null,
+    notes: [{ id: "6c".repeat(32), island: ISLAND.id, amount: "25000000", bond: "125000000", state: "ready", bondedUntilMs: now + 30 * min, usableUntilMs: now + 700 * min, backMs: now + 3 * 1440 * min },
+      { id: "6d".repeat(32), island: ISLAND.id, amount: "10000000", bond: "0", state: "given", bondedUntilMs: 0, usableUntilMs: now + 100 * min, backMs: now + 2 * 1440 * min }],
+    sales: [SALE, { ...SALE, id: "8b".repeat(32), amount: "4500000", state: "final", votes: 5, bondUntilMs: null }, { ...SALE, id: "8c".repeat(32), amount: "90000000", state: "unknown", votes: 5, bondUntilMs: null }] } : null,
   safeRules: q.get("rules") !== "0",
-  safe: all && q.get("rules") !== "0" ? { id: "5a".repeat(32), amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] } : null,
+  safes: all && q.get("rules") !== "0" ? [{ id: "5a".repeat(32), inherited: null, amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] },
+    ...(q.get("vaults") ? [{ id: "5b".repeat(32), inherited: SHOP, amount: "3000000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ amount: "3000000000", to: SHOP, readyMs: now + 5 * 60 * min }] }] : [])] : [],
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
@@ -78,7 +90,7 @@ const view: View = {
   faucet: true,
 };
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
-  lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
+  lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
 
 const heard: [string, (e: { payload: unknown }) => void][] = [];
 const listeners: ((e: { payload: unknown }) => void)[] = [];
@@ -133,7 +145,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", saferules: "published", safefinish: "contract", safekeep: "contract", budget: "locked", stopbudget: "other", program: "contract", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safestop: "other", saferules: "published", safefinish: "contract", safekeep: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -202,6 +214,11 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, call: null };
   },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
+  lock_vote: (a) => {
+    if (a.atMs !== 0 && a.word !== "LOCK") throw new Error("Type LOCK in capital letters if you mean it.");
+    if (view.validator) view.validator.lockVote = a.atMs;
+    push(); return null;
+  },
   validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
   offline_invite: () => ({ text: "bhrn1request", ...square() }),
   offline_message: (a) => step(a.text),
@@ -216,6 +233,10 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   history: () => ({ items: [], more: false }),
   faucet: () => track(pay({ kind: "faucet", amount: "100000000", other: "", state: "pending" })),
   live_steps: (a) => steps.get(a.payment) ?? [], live_pulse: () => network,
+  island_look: () => ({ ...ISLAND, approved: false }), island_approve: () => null, island_key: () => KEYS[2] as string, island_admit: () => "approval",
+  island_sell: () => ({ text: "bhram-island-ask:AAAA", ...square() }), island_pay: () => ({ text: "bhram-island:BBBB", ...square() }), island_meet: () => ({ text: "bhram-island:CCCC", size: 0, dark: "" }),
+  island_round: () => ({ seats: ISLAND.seats.slice(3), message: { text: "bhram-island:DDDD", ...square() } }), island_accept: () => null,
+  island_message: (a) => a.text.startsWith("bhram-island-ask:") ? { step: "asked", amount: "12500000", sale: null, reply: null } : a.text.startsWith("bhram-island:") ? { step: "sale", amount: SALE.amount, sale: { ...SALE, state: "final", votes: 5 }, reply: null } : (() => { throw new Error("This is not a message for this payment. Copy all of it and try again."); })(),
   program_look: (a) => { const p = view.programs.find((x) => x.id === a.number.trim()); if (!p) throw new Error("That is not a contract number. One has 64 letters and digits."); return p; },
   code_look: () => CODE, code_open: () => CODE,
   node_help: (a) => { view.node.helping = a.on; push(); return null; },

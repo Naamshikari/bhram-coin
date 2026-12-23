@@ -106,7 +106,8 @@ fn seven_validators_through_good_and_bad_days() {
         until("the proof", 30, || net.nodes[1].get("/v1/block/1/proof"));
     let proof = <bhram_ledger::BlockProof as bhram_core::Decode>::from_bytes(
         &hex::decode(&p.raw).unwrap()).unwrap();
-    let (_, root) = root_at(&net.nodes[2], p.height).unwrap();
+    // Node 2 may be a block behind node 1.
+    let (_, root) = until("that height", 30, || root_at(&net.nodes[2], p.height));
     proof.verify(&root.parse().unwrap()).unwrap();
     assert_eq!(proof.hash.to_string(), root_at(&net.nodes[0], 1).unwrap().0);
     // The sum and the test coins drawn so far, both at one block.
@@ -229,6 +230,83 @@ fn bonding_from_the_command_line() {
     });
     let supply: bhram_rpc::Supply = net.nodes[3].get("/v1/supply").unwrap();
     assert!(supply.balanced && supply.issued.0 > 1_100_000_000, "{supply:?}");
+}
+
+/// Seven programs, their voting keys used from the command line. Five of
+/// seven decide, four do not; then the clocks go three days ahead.
+#[test]
+fn five_of_seven_validators_lock_the_network() {
+    let mut net = Net::new(7, 60);
+    net.start_all();
+    until("up", 90, || {
+        net.nodes.iter().all(|n| n.status().is_some_and(|s| s.peers == 6)).then_some(())
+    });
+    let g = net.genesis();
+    let vote = |i: usize, args: &[&str]| {
+        let d = path(&net.nodes[i].dir).to_string();
+        let pass = format!("{d}/passphrase");
+        let mut a = vec!["validator"];
+        a.extend_from_slice(args);
+        a.extend(["--dir", &d, "--passphrase-file", &pass]);
+        let o = bhram(&a);
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        (o.status.success(), said)
+    };
+    let yes = ["lock-vote", "--confirm", "LOCK"];
+    let (ok, said) = vote(0, &yes);
+    assert!(!ok && said.contains("only who has weight this epoch votes"), "first epoch: {said}");
+    let (ok, said) = vote(0, &["lock-vote", "--confirm", "lock"]);
+    assert!(!ok && said.contains("nothing was sent") && said.contains("STOPS ORDINARY PAYMENTS"), "{said}");
+    let epoch = || net.nodes[1].status().unwrap().epoch;
+    let next = |e: u64| until("the next epoch", 150, || (epoch() > e).then_some(()));
+    let notice = |i: usize| net.nodes[i].status().unwrap().lock_notice;
+    // All votes have to be in one epoch of a minute here.
+    let all_vote = |n: usize| loop {
+        let e = epoch();
+        next(e);
+        let e = epoch();
+        let (ok, said) = vote(0, &yes);
+        assert!(ok, "{said}");
+        let rest: Vec<(bool, String)> = std::thread::scope(|s| {
+            let t: Vec<_> = (1..n).map(|i| s.spawn(move || vote(i, &yes))).collect();
+            t.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        if epoch() == e {
+            assert!(rest.iter().all(|r| r.0), "{rest:?}");
+            return;
+        }
+    };
+    all_vote(4);
+    let four = notice(6).unwrap();
+    assert_eq!((four.locks_at_ms, four.asks.len(), four.asks[0].votes), (None, 1, 4), "{four:?}");
+    assert_eq!(four.asks[0].weight.0 * 7, four.total.0 * 4);
+    let (ok, said) = vote(3, &["lock-withdraw"]);
+    assert!(ok, "{said}");
+    if let Some(n) = notice(6) {
+        assert_eq!((n.asks[0].votes, n.locks_at_ms), (3, None));
+        assert_eq!(net.nodes[3].status().unwrap().validator.unwrap().lock_vote, Some(0));
+    }
+    next(epoch());
+    assert_eq!(notice(6), None, "votes lapse with their epoch");
+
+    all_vote(5);
+    let set = until("the decision", 30, || notice(6)?.locks_at_ms);
+    let (ok, said) = vote(0, &["lock-withdraw"]);
+    assert!(!ok, "{said}");
+    let p = Person::new(3);
+    finalise(&net.nodes[1], &p.faucet(&g, 0), 60);
+
+    for n in &mut net.nodes {
+        n.kill();
+        n.env.push(("BHRAM_TEST_CLOCK_OFFSET_MS".into(), (3 * 86_400_000u64).to_string()));
+        n.start();
+    }
+    until("a block after the lock", 180, || {
+        net.nodes.iter().all(|n| n.status().is_some_and(|s| s.block_time_ms >= set)).then_some(())
+    });
+    let coin = p.notes(&net.nodes[1]).remove(0);
+    let r = net.nodes[1].submit(&p.pay(&g, &coin, &Person::new(4), 1_000_000)).unwrap();
+    assert!(r.reason.clone().unwrap_or_default().contains("only backup keys count now"), "{r:?}");
 }
 
 fn with_stdin(args: &[&str], env: &[(&str, &str)], stdin: &str) -> (std::process::Child, std::process::ChildStdin) {

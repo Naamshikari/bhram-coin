@@ -198,7 +198,8 @@ pub struct Order {
 }
 
 /// Everything about the wallet and the chain a call is built from.
-pub struct Facts<'a> { pub me: OwnerCommit, pub now_ms: u64, pub held: &'a BTreeMap<Id, AssetHeld>, pub free: &'a dyn Fn(&Id) -> bool }
+/// `speaks`: the name to sign with inside a contract.
+pub struct Facts<'a> { pub me: OwnerCommit, pub speaks: OwnerCommit, pub now_ms: u64, pub held: &'a BTreeMap<Id, AssetHeld>, pub free: &'a dyn Fn(&Id) -> bool }
 
 /// Asset notes worth at least `units`, the largest first.
 fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
@@ -292,7 +293,7 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
     let notes = pick(f, &need)?;
     let raw: Vec<u8> = args.iter().flat_map(Value::to_bytes).collect();
     let signs = func.effects & effect::SIGNERS != 0;
-    let lend = if signs { vec![f.me] } else { Vec::new() };
+    let lend = if signs { vec![f.speaks] } else { Vec::new() };
     let fee = code.fee(func.cost, raw.len(), notes.len(), if at.is_none() { fees::own_assets(p) } else { 0 });
     let step = match at {
         None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },

@@ -25,10 +25,11 @@ fn qrcode(text: &str) -> Vec<Vec<bool>> {
     let n = c.width();
     c.to_colors().chunks(n.max(1)).map(|r| r.iter().map(|x| *x == qrcode::Color::Dark).collect()).collect()
 }
-pub fn unpack(text: &str) -> Answer<(bool, Vec<Vec<u8>>)> {
+/// (it is the first message, its parts)
+pub fn unpack(ask: &str, say: &str, text: &str) -> Answer<(bool, Vec<Vec<u8>>)> {
     // Line breaks come from mail and chat programs.
     let text: String = text.chars().filter(|c| !c.is_whitespace()).take(MAX_TEXT + 1).collect();
-    let (first, body) = match (text.strip_prefix(ASK), text.strip_prefix(SAY)) {
+    let (first, body) = match (text.strip_prefix(ask), text.strip_prefix(say)) {
         (Some(b), _) => (true, b),
         (_, Some(b)) => (false, b),
         _ => return Err(WRONG.into()),
@@ -125,7 +126,7 @@ impl<C: Chain> Desk<C> {
     }
 
     pub fn offline_message(&mut self, text: &str) -> Answer<OfflineStep> {
-        let (first, parts) = unpack(text)?;
+        let (first, parts) = unpack(ASK, SAY, text)?;
         let mut out = OfflineStep { step: StepKind::Noted, amount: None, with: None, digits: None, claim_before_ms: None, warned: false, reply: vec![] };
         if first {
             let invite = parts.first().ok_or(WRONG)?;
@@ -195,11 +196,11 @@ mod tests {
         let m = pack(SAY, &[vec![1, 2, 3], vec![255; 40]]);
         assert!(m.size > 0 && m.text.starts_with(SAY));
         let broken: String = m.text.chars().enumerate().flat_map(|(i, c)| if i % 20 == 19 { vec!['\n', c] } else { vec![c] }).collect();
-        assert_eq!(unpack(&broken).unwrap(), (false, vec![vec![1, 2, 3], vec![255; 40]]));
-        assert!(unpack(&pack(ASK, &[vec![9]]).text).unwrap().0);
+        assert_eq!(unpack(ASK, SAY, &broken).unwrap(), (false, vec![vec![1, 2, 3], vec![255; 40]]));
+        assert!(unpack(ASK, SAY, &pack(ASK, &[vec![9]]).text).unwrap().0);
         assert_eq!(pack(SAY, &[vec![7; 5000]]).size, 0, "too long for a picture");
         for bad in ["", "bhr1abc", "bhram-say:", "bhram-say:.", "bhram-say:é", "bhram-say:AA.AA.AA.AA.AA", &format!("{SAY}{}", "A".repeat(MAX_TEXT))] {
-            assert!(unpack(bad).is_err(), "{}", &bad[..bad.len().min(20)]);
+            assert!(unpack(ASK, SAY, bad).is_err(), "{}", &bad[..bad.len().min(20)]);
         }
         assert_eq!(digits(481_906), "481 906");
         assert_eq!(digits(7), "000 007");

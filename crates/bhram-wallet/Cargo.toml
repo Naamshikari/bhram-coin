@@ -34,6 +34,9 @@ thiserror = "2"
 unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["derive"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bhram-counter = { path = "../bhram-counter" }
+
 [dev-dependencies]
 bhram-private = { path = "../bhram-private", features = ["ledger"] }
 pollster = "0.4"

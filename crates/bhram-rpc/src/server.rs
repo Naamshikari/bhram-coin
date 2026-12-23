@@ -6,7 +6,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode}
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use lru::LruCache;
 use serde::Deserialize;
 use std::future::Future;
@@ -290,15 +290,27 @@ async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.asset_notes(&addr, after, limit)).await.map(Json)
 }
-async fn preview(State(c): Shared, b: Result<Json<TryRun>, JsonRejection>) -> Reply<Tried> {
-    let b = body(b)?;
+async fn preview(
+    State(c): Shared,
+    Extension(who): Extension<Caller>,
+    b: Result<Json<TryRun>, JsonRejection>,
+) -> Result<Json<Tried>, Response> {
+    let refuse = |f: Failure| f.into_response();
+    let b = body(b).map_err(refuse)?;
     let raw = unhex(&b.raw, MAX_TX_BYTES)
         .filter(|r| !r.is_empty())
-        .ok_or_else(|| bad("raw must be one transaction as hex"))?;
+        .ok_or_else(|| refuse(bad("raw must be one transaction as hex")))?;
     if b.signers.len() > MAX_SIGNERS {
-        return Err(bad("too many signers"));
+        return Err(refuse(bad("too many signers")));
     }
-    call(&c, move |a| a.preview(raw, b.signers)).await.map(Json)
+    // One call can ask for as much work as many: that is what counts. The
+    // request itself was counted already.
+    let copy = raw.clone();
+    let work = call(&c, move |a| a.preview_work(&copy)).await.map_err(refuse)?;
+    if let Some(wait) = who.0.and_then(|ip| c.over_limit(ip, f64::from(work.saturating_sub(1)))) {
+        return Err(slow_down(wait));
+    }
+    call(&c, move |a| a.preview(raw, b.signers)).await.map(Json).map_err(refuse)
 }
 async fn private_feed(State(c): Shared, q: PageQuery) -> Reply<PrivateFeed> {
     let q = query(q)?;
@@ -412,7 +424,23 @@ fn local_origin(origin: &str) -> bool {
         .is_some_and(|h| local_host(&HeaderMap::from_iter([(header::HOST, h)])))
 }
 
-async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
+/// Whose allowance a request uses; nobody's on a local node.
+#[derive(Clone, Copy)]
+struct Caller(Option<IpAddr>);
+
+fn slow_down(wait: u64) -> Response {
+    let mut r = Failure(
+        StatusCode::TOO_MANY_REQUESTS,
+        "SLOW_DOWN",
+        format!("too many requests; try again in {wait} s"),
+    )
+    .into_response();
+    r.headers_mut().insert(header::RETRY_AFTER, wait.into());
+    r
+}
+
+async fn guard(State(c): Shared, mut req: Request<Body>, next: Next) -> Response {
+    req.extensions_mut().insert(Caller(None));
     if c.opts.access == Access::Local {
         if !local_host(req.headers()) {
             return Failure(
@@ -422,17 +450,11 @@ async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
             )
             .into_response();
         }
-    } else if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        if let Some(wait) = c.over_limit(from.ip()) {
-            let mut r = Failure(
-                StatusCode::TOO_MANY_REQUESTS,
-                "SLOW_DOWN",
-                format!("too many requests; try again in {wait} s"),
-            )
-            .into_response();
-            r.headers_mut().insert(header::RETRY_AFTER, wait.into());
-            return r;
+    } else if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>().copied() {
+        if let Some(wait) = c.over_limit(from.ip(), 1.0) {
+            return slow_down(wait);
         }
+        req.extensions_mut().insert(Caller(Some(from.ip())));
     }
     // Browsers name the site that sends; programs name none.
     let stranger = req.headers().get(header::ORIGIN).is_some_and(|o| !c.opts.named(o));
@@ -454,8 +476,10 @@ async fn guard(State(c): Shared, req: Request<Body>, next: Next) -> Response {
     r
 }
 impl Ctx {
-    /// Seconds to wait, if this address asked too often.
-    fn over_limit(&self, ip: IpAddr) -> Option<u64> {
+    /// Take `n` requests off this address's allowance. Seconds to wait, if
+    /// it asked too often. More than fits at once needs a full allowance
+    /// and leaves a debt.
+    fn over_limit(&self, ip: IpAddr, n: f64) -> Option<u64> {
         // One home or server usually holds a whole IPv6 /64.
         let key = match ip {
             IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
@@ -467,10 +491,11 @@ impl Ctx {
         let (level, at) = b.get_or_insert_mut(key, || (l.burst, now));
         *level = (*level + now.duration_since(*at).as_secs_f64() * l.per_sec).min(l.burst);
         *at = now;
-        if *level < 1.0 {
-            return Some(((1.0 - *level) / l.per_sec).ceil().max(1.0) as u64);
+        let needed = n.min((l.burst - 1.0).max(1.0));
+        if *level < needed {
+            return Some(((needed - *level) / l.per_sec).ceil().max(1.0) as u64);
         }
-        *level -= 1.0;
+        *level -= n;
         None
     }
 }

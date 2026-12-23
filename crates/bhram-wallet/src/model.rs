@@ -480,6 +480,9 @@ pub struct State {
     /// Proven notes of assets that contracts created, and their names.
     #[serde(default)] pub assets: BTreeMap<Id, AssetHeld>,
     #[serde(default)] pub asset_names: BTreeMap<Id, AssetName>,
+    /// Contracts of wallets taken over, oldest first, and how far their
+    /// history was read.
+    #[serde(default)] pub theirs: BTreeMap<String, (u64, Vec<Id>)>,
 }
 
 impl State {
@@ -522,6 +525,7 @@ impl State {
             self.trust = other.trust;
             self.chain_ms = other.chain_ms;
             self.taken = other.taken;
+            self.theirs = other.theirs;
         }
         if other.pool.count > self.pool.count { self.pool = other.pool; }
         self.settle();

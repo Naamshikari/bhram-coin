@@ -4,7 +4,7 @@ use crate::view::*;
 use bhram_wallet::bhram::{Bhram, LockView as Terms};
 use bhram_wallet::host::files::{Files, SystemClock};
 use bhram_wallet::host::Clock;
-use bhram_wallet::model::{Chain, NoteFact, PositionKind, Unlock};
+use bhram_wallet::model::{Chain, NoteFact, PositionKind, TxFact, Unlock};
 use bhram_wallet::request::PaymentRequest;
 use bhram_wallet::{amount, Action, Id, Presence, Secret, Status, Template, Wallet, WalletError};
 use pollster::block_on;
@@ -15,6 +15,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[path = "desk_offline.rs"]
 mod offline_side;
+#[path = "desk_island.rs"]
+mod island_side;
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -47,13 +49,27 @@ pub enum Act {
     Collect { from: String },
     StopRecovery,
     Program { act: ProgramAct },
+    Island { act: IslandAct },
     /// Publish the vault's rules, once for the whole network.
     SafeRules,
-    SafeIn { amount: String, recovery: String },
-    SafeOut { amount: String, to: String },
-    SafeFinish,
-    SafeKeep,
-    SafeStop,
+    /// `vault`: its number; empty for a new one.
+    SafeIn { vault: String, amount: String, recovery: String },
+    SafeOut { vault: String, amount: String, to: String },
+    SafeFinish { vault: String },
+    SafeKeep { vault: String },
+    SafeStop { vault: String },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum IslandAct {
+    /// `keepers`: seven keys with spaces between them; `fee` in percent.
+    Open { keepers: String, bond: String, cap: String, fee: String },
+    Join { island: String, seat: u8, approvals: String },
+    Leave,
+    Collect,
+    Lock { island: String, amount: String, fallback: bool, minutes: u32 },
+    Report { sale: String },
 }
 
 /// `code` and `program` are numbers; `values` are written as in BHRAM
@@ -87,11 +103,16 @@ pub struct Desk<C> {
     /// As of the last look at the chain or at this device's notes.
     offline: Option<OfflineView>,
     account: Option<bhram_wallet::offline::OfflineAccount>,
+    islands: Vec<Island>,
+    islands_at: Option<u64>,
+    island_notes: Vec<IslandNoteView>,
+    island_sales: Vec<IslandSale>,
+    keeper: Option<KeeperView>,
     /// Contracts as last proven, at this height, and published code.
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
-    vault: Option<SafeView>,
+    vaults: Vec<SafeView>,
     vault_rules: bool,
     /// Contracts that are not this wallet's vault, and never will be.
     no_vault: BTreeSet<Id>,
@@ -139,8 +160,18 @@ fn id(text: &str) -> Answer<Id> {
 
 impl<C: Chain> Desk<C> {
     pub fn new(dir: &Path, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(Files::new(dir), chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
+        Self::with(dir, Files::new(dir), chain, rules)
+    }
+    fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vaults: Vec::new(), vault_rules: false,
+            islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             no_vault: Default::default(), opened: None }
+    }
+
+    /// With another counter for its keeper.
+    #[cfg(all(test, unix))]
+    pub fn counting(dir: &Path, counter: bhram_counter::Counter, chain: C, rules: Bhram) -> Desk<C> {
+        Self::with(dir, Files::new(dir).with_mark(Box::new(counter)), chain, rules)
     }
 
     pub fn is_open(&self) -> bool {
@@ -258,9 +289,14 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
-        self.vault = None;
+        self.vaults = Vec::new();
         self.vault_rules = false;
         self.no_vault.clear();
+        self.islands = Vec::new();
+        self.islands_at = None;
+        self.island_notes = Vec::new();
+        self.island_sales = Vec::new();
+        self.keeper = None;
         self.opened = None;
         self.wallet.lock();
         self.fresh = None;
@@ -404,7 +440,8 @@ impl<C: Chain> Desk<C> {
             Act::Collect { from } => Action::Collect { from: self.recipient(from)?.address },
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
-            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish | Act::SafeKeep | Act::SafeStop => self.safe_action(act)?,
+            Act::Island { act } => self.island_action(act)?,
+            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish { .. } | Act::SafeKeep { .. } | Act::SafeStop { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -484,7 +521,21 @@ impl<C: Chain> Desk<C> {
         self.recovery_problem = report.recovery_error;
         self.offline_sync();
         self.programs_sync(report.height);
+        self.island_sync(report.height);
         Ok(())
+    }
+
+    /// What the emergency lock would take: how many received payments are
+    /// not claimed yet, and the coins in the offline deposit that can be
+    /// taken out. `None` while the wallet is locked.
+    pub fn at_risk(&self) -> Option<(usize, u64)> {
+        if !self.is_open() {
+            return None;
+        }
+        let notes = self.offline.iter().flat_map(|o| &o.notes)
+            .filter(|n| n.role == NoteRole::Received && n.state == NoteState::Bonded).count();
+        let sales = self.island_sales.iter().filter(|s| island_side::unclaimed(s)).count();
+        Some((notes.saturating_add(sales), self.offline.as_ref().map_or(0, |o| o.free.0)))
     }
 
     /// (link, side length, dark squares as an SVG path)
@@ -608,22 +659,23 @@ impl<C: Chain> Desk<C> {
     }
 
     /// Own payments in any state plus everything proven on the chain, each
-    /// once; and the heights where that already says what a module paid.
-    pub fn payments(&self) -> Answer<(Vec<Payment>, BTreeSet<u64>)> {
+    /// once.
+    pub fn payments(&self) -> Answer<Vec<Payment>> {
         let own = self.wallet.payments().map_err(say)?;
         let mut out: Vec<Payment> = own.iter().map(own_payment).collect();
-        let mut told = BTreeSet::new();
-        for t in self.wallet.history(0, usize::MAX).map_err(say)? {
-            let mine = own.iter().any(|p| p.id == t.id);
-            // Of a call made here only the coins that went in are listed.
-            if t.kind == "private_out" || (t.kind == "program_called" && !mine) {
-                told.insert(t.height);
-            }
-            if mine {
+        let all = self.wallet.history(0, usize::MAX).map_err(say)?;
+        let made = |t: &TxFact| own.iter().any(|p| p.id == t.id);
+        // What a module paid out may be in the line of its transaction
+        // already. Of a call made here only the coins that went in are.
+        let told: BTreeSet<u64> = all.iter()
+            .filter(|t| t.kind == "private_out" || (t.kind == "program_called" && !made(t))).map(|t| t.height).collect();
+        for t in all {
+            if made(&t) || (t.is_payout() && told.contains(&t.height)) {
                 continue;
             }
             let incoming = t.received > t.sent;
             let kind = match t.kind.as_str() {
+                _ if t.is_payout() => Kind::Payout,
                 "faucet" => Kind::Faucet,
                 "stake" => Kind::Staked,
                 "unstake" => Kind::Unstaked,
@@ -660,7 +712,7 @@ impl<C: Chain> Desk<C> {
                 reason: None,
             });
         }
-        Ok((out, told))
+        Ok(out)
     }
 
     /// Fill in the wallet's part of the view.
@@ -697,6 +749,7 @@ impl<C: Chain> Desk<C> {
         v.locks = self.locks(&info.address);
         v.budgets = self.budgets(&info.address);
         self.programs_show(v);
+        v.island = Some(self.island_show());
         let now = SystemClock.now_ms();
         let positions = self.wallet.positions().unwrap_or_default();
         let of = |k: PositionKind| positions.iter().filter(move |p| p.kind == k);
@@ -721,6 +774,9 @@ impl<C: Chain> Desk<C> {
             wait_ms: None,
             ready_ms: None,
             here: false,
+            need: None,
+            lock_vote: None,
+            lock_at_ms: None,
         });
     }
 }
@@ -774,6 +830,9 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
         Action::ProgramStart { .. } | Action::ProgramCall { .. } | Action::ProgramUpgrade { .. } =>
             (Kind::Contract, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
         Action::AssetSend { to, .. } => (Kind::Asset, 0, to.clone()),
+        Action::IslandLock { amount, .. } => (Kind::Note, *amount, String::new()),
+        Action::IslandOpen { .. } | Action::IslandJoin { .. } => (Kind::Island, p.input_total.saturating_sub(p.change.saturating_add(p.fee)), String::new()),
+        Action::IslandLeave { .. } | Action::IslandCollect { .. } | Action::IslandClaim { .. } | Action::IslandReport { .. } => (Kind::Island, 0, String::new()),
         Action::Release { .. } | Action::Combine {} | Action::Cancel { .. } => (Kind::Other, 0, String::new()),
     };
     let (state, time_ms, height, reason) = match &p.status {

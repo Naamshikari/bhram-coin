@@ -1218,6 +1218,39 @@ fn a_shop_makes_its_own_points() {
     d.0.borrow().ledger.audit().unwrap();
 }
 
+/// The vault of a lost wallet, with a thief's request running in it.
+#[test]
+fn a_wallet_taken_over_brings_its_vaults_and_can_stop_a_thief() {
+    let d = Dev::new(1);
+    let ((mut old, oa), (mut new, na), (_, cold)) = (wallet(&d), wallet(&d), wallet(&d));
+    for w in [&mut old, &mut new] { act(w, &d, Action::Faucet { amount: 60 * B }); }
+    let (bytes, package) = example("savings");
+    act(&mut old, &d, Action::ProgramPublish { package: hex(&bytes) });
+    for n in ["10.0 BHRAM", "20.0 BHRAM"] { act(&mut old, &d, start(package, vec![at(&oa), at(&cold), n.into()])); }
+    let both = old.contracts().unwrap();
+    assert_eq!((both.len(), new.contracts().unwrap().len()), (2, 0));
+    recover(&mut new, &d, words(&old));
+    for _ in 0..29 { d.mine_after(6 * HOUR); }
+    // The old words are known to the thief, but no longer count.
+    act(&mut new, &d, send(&oa, B));
+    assert_eq!(sync(&mut new).program_error, None);
+    assert_eq!((new.contracts().unwrap(), new.signs_for().unwrap()), (both.clone(), vec![na.clone(), oa.clone()]));
+    assert!(block_on(old.prepare(call(both[0], "ask", vec!["1.0 BHRAM".into(), at(&oa)]))).is_err());
+
+    let state = |w: &W, n: &str| block_on(w.contract(both[0])).unwrap().state.into_iter().find(|s| s.name == n).unwrap().value.unwrap();
+    act(&mut new, &d, call(both[0], "ask", vec!["5.0 BHRAM".into(), at(&na)]));
+    assert_eq!(state(&new, "asked"), "true");
+    act(&mut new, &d, call(both[0], "take_request_back", vec![]));
+    assert_eq!(state(&new, "asked"), "false");
+    act(&mut new, &d, call(both[0], "rescue", vec![]));
+    assert!(block_on(new.contract(both[0])).is_err(), "it ended");
+    assert!(truth(&d, &cold) >= 20 * B);
+    // A vault of its own is signed with its own name.
+    act(&mut new, &d, start(package, vec![at(&na), at(&cold), "3.0 BHRAM".into()]));
+    assert_eq!(new.contracts().unwrap().len(), 3);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
 #[test]
 fn a_node_cannot_make_a_call_worse_than_shown() {
     let d = Dev::new(1);

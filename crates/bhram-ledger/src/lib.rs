@@ -29,7 +29,7 @@ mod table;
 mod transactions;
 pub mod validators;
 
-pub use emergency::{Emergency, LockProof, LockRecord};
+pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};
 pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};

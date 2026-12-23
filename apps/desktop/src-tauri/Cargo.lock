@@ -330,11 +330,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-counter"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "bhram-desktop"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "bhram-core",
+ "bhram-counter",
  "bhram-lang",
  "bhram-ledger",
  "bhram-programs",
@@ -357,6 +370,14 @@ dependencies = [
  "tempfile",
  "ureq",
  "zeroize",
+]
+
+[[package]]
+name = "bhram-island"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
 ]
 
 [[package]]
@@ -474,6 +495,8 @@ version = "0.2.0"
 dependencies = [
  "argon2",
  "bhram-core",
+ "bhram-counter",
+ "bhram-island",
  "bhram-lang",
  "bhram-ledger",
  "bhram-offline",

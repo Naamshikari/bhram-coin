@@ -118,7 +118,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let told = live.clone();
     // The wallet is made on the thread that owns it and never leaves it.
     let worker = std::thread::Builder::new().name("bhram-worker".into()).spawn(move || {
+        // Seen once, a sign of the emergency lock opens the window: money
+        // that nobody claims in time is lost.
+        let warned = AtomicBool::new(false);
         let push = Box::new(move |v: &view::View| {
+            let sign = v.lock_warning.is_some();
+            if sign != warned.swap(sign, Ordering::SeqCst) && sign {
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || show(&app));
+            }
             let _ = handle.emit("view", v);
         });
         match Core::new(&dir, runner::program(), shipped, updates, push, told) {
@@ -214,6 +222,7 @@ fn main() {
             commands::recovery_prepare,
             commands::confirm,
             commands::validator_key,
+            commands::lock_vote,
             commands::receive_code,
             commands::offline_invite,
             commands::offline_message,
@@ -222,6 +231,16 @@ fn main() {
             commands::offline_stop,
             commands::history,
             commands::faucet,
+            commands::island_look,
+            commands::island_approve,
+            commands::island_key,
+            commands::island_admit,
+            commands::island_sell,
+            commands::island_pay,
+            commands::island_meet,
+            commands::island_round,
+            commands::island_accept,
+            commands::island_message,
             commands::program_look,
             commands::code_look,
             commands::code_open,

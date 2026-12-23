@@ -16,6 +16,7 @@ mod node;
 mod pool;
 mod private_check;
 mod shared;
+mod warnings;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
 use bhram_ledger::{Genesis, GenesisValidator};
@@ -251,6 +252,25 @@ enum ValidatorCmd {
         amount: String,
         #[command(flatten)]
         owner: Owner,
+        #[command(flatten)]
+        pass: Pass,
+    },
+    /// Vote for the network's emergency lock: for the case that somebody
+    /// can forge signatures. From the lock on nobody can pay as before.
+    LockVote {
+        /// Hours until the lock, 25 to 719. Without this the vote joins
+        /// the time most others voted for, or names one two days ahead.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(25..=719))]
+        hours: Option<u64>,
+        /// Do not ask; the word that you would have to type.
+        #[arg(long, value_name = "WORD")]
+        confirm: Option<String>,
+        #[command(flatten)]
+        pass: Pass,
+    },
+    /// Take this validator's vote for the emergency lock back. Possible
+    /// once an epoch, while the lock is not decided.
+    LockWithdraw {
         #[command(flatten)]
         pass: Pass,
     },
@@ -593,10 +613,39 @@ fn status(c: &Client, json: bool) -> Res {
     if let Some(p) = s.private_pool_stopped {
         println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
     }
+    if let Some(n) = &s.lock_notice {
+        println!("lock       {}", warnings::lock_text(n));
+    }
     if let Some(v) = s.validator {
         println!("validator  {}", v.key);
         println!("voting     {}", v.silent_because.unwrap_or_else(|| "yes".into()));
+        match v.lock_vote {
+            Some(0) => println!("lock vote  taken back"),
+            Some(t) => println!("lock vote  for {}", warnings::day(t)),
+            None => {}
+        }
+        if let Some(t) = v.need.as_ref().and_then(warnings::bond_text) {
+            println!("bond       {t}");
+        }
     }
+    Ok(())
+}
+
+const LOCK_WORD: &str = "LOCK";
+const LOCK_WARNING: &str = "\
+THE EMERGENCY LOCK STOPS ORDINARY PAYMENTS FOR EVERYBODY.
+Vote for it only if signatures can be forged or soon will be.
+ - From its time on only backup keys (the 24 words) move money. Ordinary
+   payments, stakes, bonds and contracts stand still.
+ - Offline and island payments that were received and not claimed before
+   are LOST to those who received them.
+ - No transaction ends it; only a new release of the program does.
+More than two thirds of the validators' weight have to vote for the same
+time within one epoch, at least 24 hours before it.";
+
+fn show_votes(c: &Client) -> Res {
+    let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
+    println!("lock       {}", s.lock_notice.as_ref().map_or("no votes".into(), warnings::lock_text));
     Ok(())
 }
 
@@ -667,6 +716,32 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
                 0,
                 None,
             )?)
+        }
+        ValidatorCmd::LockVote { hours, confirm, pass } => {
+            let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
+            let asks = s.lock_notice.as_ref().map(|n| n.asks.as_slice()).unwrap_or_default();
+            let at_ms = bhram_rpc::lock_time(asks, s.block_time_ms, hours);
+            println!("{LOCK_WARNING}");
+            for a in asks {
+                println!("So far {}.", warnings::ask_text(a, s.lock_notice.as_ref().map_or(bhram_rpc::Micro(0), |n| n.total)));
+            }
+            println!("Your vote: the lock from {}. It counts until this epoch ends.", warnings::day(at_ms));
+            let typed = match confirm {
+                Some(w) => w,
+                None => {
+                    println!("Type {LOCK_WORD} to vote.");
+                    stdin_line()?.to_string()
+                }
+            };
+            if typed.trim() != LOCK_WORD {
+                return Err("nothing was sent".into());
+            }
+            report(bonding::lock_vote(c, &voting_key(dir, &pass)?, at_ms)?)?;
+            show_votes(c)
+        }
+        ValidatorCmd::LockWithdraw { pass } => {
+            report(bonding::lock_vote(c, &voting_key(dir, &pass)?, bhram_ledger::emergency::LOCK_WITHDRAWN)?)?;
+            show_votes(c)
         }
         ValidatorCmd::Withdraw { owner } => {
             let owner = bonding::owner_key(owner.words_file.as_deref())?;

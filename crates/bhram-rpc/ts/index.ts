@@ -26,7 +26,13 @@ first_block: number, pending_txs: number, validator: OwnValidator | null,
 /**
  * Set while the private pool is stopped, at every node alike.
  */
-private_pool_stopped: PoolStop | null, };
+private_pool_stopped: PoolStop | null, 
+/**
+ * Set as soon as one validator votes for the emergency lock or
+ * somebody opens a canary. Offline and island money that is not
+ * claimed when the lock comes is lost: go online and claim.
+ */
+lock_notice: LockNotice | null, };
 export type OwnValidator = { key: string, 
 /**
  * In the set that decides the next block.
@@ -35,7 +41,11 @@ active: boolean,
 /**
  * Why this node is not voting, if it is not.
  */
-silent_because: string | null, };
+silent_because: string | null, 
+/**
+ * What its bond needs. Missing if it was never bonded or is banned.
+ */
+need: BondNeed | null, };
 
 /**
  * The two independent checkers of private proofs disagreed about
@@ -144,7 +154,11 @@ weight: Micro, banned: boolean,
  * Its leader chain. More bond has to name the same one. Missing
  * for a past height.
  */
-chain: BondChain | null, };
+chain: BondChain | null, 
+/**
+ * Missing for a past height and for a banned one.
+ */
+need: BondNeed | null, };
 export type PositionKind = "stake" | "bond" | "unbonding";
 export type Position = { kind: PositionKind, 
 /**
