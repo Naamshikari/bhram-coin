@@ -2,32 +2,34 @@
 //! 2^192 elements are three words, constant term first. Adding is XOR in both.
 use core::ops::{Add, AddAssign, Mul, MulAssign};
 
-/// The low terms of the modulus of K: x^64 = x^4 + x^3 + x + 1.
-const LOW: u64 = 0b1_1011;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct K(pub u64);
 
+/// The low 64 bits of the carry-less product: ordinary products of every fourth bit, whose carries stay in
+/// the holes between them (at most 16 terms meet in one place).
+fn low(x: u64, y: u64) -> u64 {
+    const M: [u64; 4] = [0x1111_1111_1111_1111, 0x2222_2222_2222_2222, 0x4444_4444_4444_4444, 0x8888_8888_8888_8888];
+    let (a, b) = (M.map(|m| x & m), M.map(|m| y & m));
+    let mut out = 0;
+    for (k, m) in M.iter().enumerate() {
+        let z = (0..4).fold(0u64, |z, i| z ^ a[i].wrapping_mul(b[(4 + k - i) & 3]));
+        out |= z & m;
+    }
+    out
+}
+
 /// Carry-less product of two words, as (low, high).
 pub(crate) fn clmul(a: u64, b: u64) -> (u64, u64) {
-    let (mut lo, mut hi) = (0u64, 0u64);
-    for i in 0..64 {
-        if b >> i & 1 == 1 {
-            lo ^= a << i;
-            if i > 0 {
-                hi ^= a >> (64 - i);
-            }
-        }
-    }
-    (lo, hi)
+    (low(a, b), low(a.reverse_bits(), b.reverse_bits()).reverse_bits() >> 1)
 }
 
 /// Reduces hi * x^64 + lo.
+#[inline(always)]
 pub(crate) fn reduce(lo: u64, hi: u64) -> u64 {
-    // hi * x^64 = hi * LOW, which has degree below 68; fold the 4 bits above 64 once more.
-    let (l1, h1) = clmul(hi, LOW);
-    let (l2, _) = clmul(h1, LOW);
-    lo ^ l1 ^ l2
+    // hi * x^64 = hi (x^4 + x^3 + x + 1), of degree below 68; the 4 bits above 64 are folded once more.
+    let top = hi ^ (hi >> 63) ^ (hi >> 61) ^ (hi >> 60);
+    lo ^ top ^ (top << 1) ^ (top << 3) ^ (top << 4)
 }
 
 impl K {
@@ -89,13 +91,18 @@ impl F {
     pub fn scale(self, a: K) -> F {
         F(self.0.map(|c| c * a))
     }
+    /// a^2 = a0^2 + a2^2 y + (a1 + a2)^2 y^2.
+    pub fn square(self) -> F {
+        let [a, b, c] = self.0;
+        F([a.square(), c.square(), (b + c).square()])
+    }
     pub fn pow(self, mut e: u128) -> F {
         let (mut r, mut b) = (F::ONE, self);
         while e > 0 {
             if e & 1 == 1 {
                 r = r * b;
             }
-            b = b * b;
+            b = b.square();
             e >>= 1;
         }
         r
@@ -108,7 +115,7 @@ impl F {
         // 2^192 - 2 does not fit a u128: a^(2^192-2) = (a^(2^128))^(2^64-1) * a^(2^128-2).
         let mut a128 = self;
         for _ in 0..128 {
-            a128 = a128 * a128;
+            a128 = a128.square();
         }
         Some(a128.pow((1u128 << 64) - 1) * self.pow(u128::MAX - 1))
     }
@@ -156,6 +163,27 @@ mod tests {
     }
 
     #[test]
+    fn the_product_is_the_schoolbook_one() {
+        let slow = |a: u64, b: u64| (0..64).filter(|i| b >> i & 1 == 1).fold(0u128, |s, i| s ^ (a as u128) << i);
+        let mut w = words(60, 5);
+        w.extend([0, 1, u64::MAX, 1 << 63]);
+        for &a in &w {
+            for &b in &w {
+                let (lo, hi) = clmul(a, b);
+                assert_eq!(lo as u128 | (hi as u128) << 64, slow(a, b));
+                // x^64 folded one bit at a time
+                let mut r = slow(a, b);
+                for i in (64..128).rev() {
+                    if r >> i & 1 == 1 {
+                        r ^= (1 << i) | 0b1_1011u128 << (i - 64);
+                    }
+                }
+                assert_eq!(reduce(lo, hi), r as u64);
+            }
+        }
+    }
+
+    #[test]
     fn k_is_a_field() {
         let w = words(60, 7);
         for c in w.chunks(3) {
@@ -166,7 +194,7 @@ mod tests {
             assert_eq!(a * a.inv().unwrap(), K::ONE);
         }
         // x^64 = x^4 + x^3 + x + 1
-        assert_eq!(K(1 << 63) * K(2), K(LOW));
+        assert_eq!(K(1 << 63) * K(2), K(0b1_1011));
         assert_eq!(K::ZERO.inv(), None);
         // The multiplicative group has order 2^64 - 1.
         assert_eq!(K(2).pow((1u128 << 64) - 1), K::ONE);
@@ -183,6 +211,7 @@ mod tests {
             assert_eq!((a * b) * d, a * (b * d));
             assert_eq!(a * (b + d), a * b + a * d);
             assert_eq!(a * a.inv().unwrap(), F::ONE);
+            assert_eq!(a.square(), a * a);
         }
         // y^3 + y + 1 = 0
         let y = F([K::ZERO, K::ONE, K::ZERO]);
