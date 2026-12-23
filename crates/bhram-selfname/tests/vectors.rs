@@ -287,12 +287,11 @@ fn write_vectors() {
     let about = "the slot tag of another secret";
     save("invalid-tag.proof", &s6, &prove(&s6, trace.values, 6), bad, about);
 
-    let spoiled = spoiled_proof(&s, RowMajorMatrix::new(t.clone(), col::WIDTH));
+    let spoiled = spoiled_proof(&s, RowMajorMatrix::new(t, col::WIDTH));
     let about = "a true statement, but a committed column is not of low degree";
     save("invalid-degree.proof", &s, &spoiled, "FINAL_POLYNOMIAL", about);
-    let twice = prove(&s, [t.clone(), t].concat(), 7);
-    let about = "the trace twice, 16384 rows; every constraint holds";
-    save("invalid-height.proof", &s, &twice, "HEIGHT", about);
+    // Twice the rows would hold every constraint too; that proof is too long
+    // to be looked at. Claimed heights are among the changes below.
 
     let mut put = |what: &str, statement: Option<Statement>, bytes: Vec<u8>, expect: &str| {
         assert_eq!(
@@ -305,12 +304,12 @@ fn write_vectors() {
             v["statement"] = show(s);
         }
         if bytes != base {
-            let c = if bytes.len() > base.len() + 1000 {
+            let c = if bytes.len() > base.len() + 5000 {
                 json!({ "at": base.len(), "remove": 0, "insert": "", "zeros": bytes.len() - base.len() })
             } else {
                 change(&base, &bytes)
             };
-            assert_eq!(apply(&base, &c), bytes);
+            assert!(apply(&base, &c) == bytes);
             v["change"] = c;
         }
         changes.push(v);
