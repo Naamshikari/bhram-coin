@@ -5,6 +5,7 @@ import { amount, split } from "../format.ts";
 import { type Passage, passage } from "../passage.ts";
 import { type Ctx, type Screen, amountField, button, field, head, onEnter, problem } from "../ui.ts";
 import { addressBlock } from "./payments.ts";
+import { gate } from "./pocket.ts";
 
 const STATE_TEXT: Record<Payment["state"], [string, string]> = {
   draft: ["Preparing", "Nothing has left this computer yet."],
@@ -58,9 +59,9 @@ export function send(ctx: Ctx): Screen {
   const confirm = (p: Preview): void => {
     const oops = problem();
     const label = `Send ${amount(p.amount)} BHRAM`;
-    const go = button(label, "primary", async () => {
+    const last = gate(p, label, "Signing", async () => {
       result(await call("confirm", { draft: p.draft }), p.to);
-    }, oops, "Signing");
+    }, oops, () => ctx.go("home"));
     const sum = split(p.amount), have = Number(p.total) + Number(p.left);
     const leaves = have > 0 ? Math.min(100, (Number(p.total) / have) * 100) : 0;
     el.className = "wide sending";
@@ -78,9 +79,9 @@ export function send(ctx: Ctx): Screen {
         h("div", null, h("dt", null, "Left after"), h("dd", null, amount(p.left))),
         h("div", null, h("dt", null, "Fee"), h("dd", null, amount(p.fee))),
         h("div", null, h("dt", null, "Total"), h("dd", null, amount(p.total)))),
-      oops.el,
-      h("div", { class: "actions" }, go, button("Change", "quiet", form)));
-    go.focus();
+      last.el, oops.el,
+      h("div", { class: "actions" }, last.button, button("Change", "quiet", form)));
+    last.button?.focus();
   };
 
   const result = (first: Payment, payee: string): void => {

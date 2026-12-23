@@ -4,6 +4,7 @@
 import type { Act, CodeView, Commands, Island, IslandSale, OfflineStep, Payment, Preview, SafeLeaving, SafeMove, SafeView, Settings, View } from "./api.ts";
 import type { Pulse, Step } from "./live.ts";
 import { NETWORK, PAYMENT } from "./recorded.ts";
+import { NOTES, SLIP, add, notices } from "../../tests/fixtures.ts";
 
 const q = new URLSearchParams(location.search);
 const ADDRESS = "bhr1q7m4x9dzt3v0k5wyr8shp2eun6jlacgfqwd4t8rkz3hy5m0vx7cse2ulk9p";
@@ -66,7 +67,7 @@ const view: View = {
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
     { id: "b2", template: "multi_key", amount: "80000000", claimable: false, atMs: null, refund: false, needed: 2, members: 3, now: "0" },
     { id: "c3", template: "allowance", amount: "900000000", claimable: true, atMs: now + 8 * 1440 * min, refund: false, needed: 0, members: 0, now: "25000000" }] : [],
-  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all },
+  ready: { private: all, offline: all, island: all, zones: all, budgets: true, safe: all, programs: all, recovery: all, nym: all, pocket: false, rules: false, pieces: false, slips: false },
   hidden: all ? { balance: "812250000", address: "bhrp1" + "x4k8wq0z7ndy3v5tmr9e2fjcs6ulahg7pw0kd4x8yq3zvn5rt2mce9sjf6u".repeat(42), problem: null, stopped: q.get("stopped") !== null } : null,
   offline: all ? { opened: q.get("deposit") !== "0", registered: true, free: "1900000000", limit: "25000000", bondTimes: 5, lifeMs: 30 * min, fromMs: now - min, freshUntilMs: q.get("fresh") === "0" ? now - min : now + 1437 * min, flagged: false, notes: [
     { id: "o1", amount: "20000000", role: "ready", state: "draft", with: null, usableUntilMs: now + 24 * min, claimBeforeMs: now + 200 * min, settlesMs: null, contested: false },
@@ -98,9 +99,14 @@ const view: View = {
   zones: all ? [
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
-  update: { configured: q.get("update") === "1", available: null, installing: false },
+  stops: q.get("stopped") ? [{ part: "private", why: "itself", height: 48_190 }] : [],
+  duty: q.get("pays") ? { asked: 1, answered: 1, able: 1, earned: "3250000" } : null,
+  update: { configured: q.get("update") === "1", available: null, notes: null, installing: false },
   faucet: true,
 };
+/** Parts that are not joined yet, with made-up values from the tests. */
+const fresh = q.get("new") === "1";
+if (fresh) add(view, q, now);
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, visitors: [], peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
 
@@ -119,8 +125,8 @@ const tell = (name: string, payload: unknown): void => heard.filter(([n]) => n =
 const play = (id: string, upTo: number): void => {
   const t0 = Date.now(), list: Step[] = [];
   steps.set(id, list);
-  for (const x of PAYMENT) if (x.ms <= upTo) setTimeout(() => {
-    const step = { ...x, ms: t0 + x.ms, ...("height" in x ? { height: BASE + x.height } : {}) } as Step;
+  for (const x of fresh ? SLIP : PAYMENT) if (x.ms <= upTo) setTimeout(() => {
+    const step = { ...x, ms: t0 + x.ms, ...("height" in x && x.height ? { height: BASE + x.height } : {}) } as Step;
     list.push(step); tell("step", { payment: id, step });
   }, x.ms);
 };
@@ -148,7 +154,7 @@ const track = (p: Payment): Payment => {
     p.state = end as Payment["state"]; p.timeMs = Date.now();
     if (end === "refused") p.reason = "The network refused it because these coins were already spent from another computer.";
     push();
-  }, known ? 2147 : 900);
+  }, known ? (fresh ? 660 : 2147) : 900);
   push();
   return structuredClone(p);
 };
@@ -157,7 +163,7 @@ const prepare = (a: Act): Preview => {
   const have = BigInt(view.balance?.spendable ?? "0"), fee = 1000n;
   const kinds = { send: "sent", stake: "staked", unstake: "unstaked", withdraw: "withdrawn", bond: "bonded",
     unbond: "unbonded", lock: "locked", claim: "received", cancel: "other",
-    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
+    hide: "other", sendhidden: "sent", reveal: "other", deposit: "locked", undeposit: "other", register: "other", note: "locked", settle: "other", safein: "locked", safeout: "other", safemove: "contract", saferules: "published", pocket: "contract", heir: "contract", heirmove: "contract", budget: "locked", stopbudget: "other", program: "contract", island: "island", collect: "collected", stoprecovery: "recoverystopped", zone: "other" } as const;
   let to = "to" in a ? a.to.trim().replace(/^bhram:/, "").split("?")[0] ?? "" : "";
   if (a.do === "lock" && !to) to = ADDRESS;
   if ("to" in a && !(a.do === "safemove" && a.step !== "agree") && !(a.do === "safeout" && !to) && a.do !== "sendhidden" && a.do !== "zone" && !/^bhr1[02-9ac-hj-np-z]{40,}$/.test(to)) throw new Error("This is not a BHRAM address. One starts with bhr1. Check for a missing character.");
@@ -171,7 +177,7 @@ const prepare = (a: Act): Preview => {
   const draft = crypto.randomUUID();
   drafts.set(draft, pay({ kind: kinds[a.do], amount: String(n), other: a.do === "send" ? to : "", state: "pending", height: null, jointUntilMs: a.do === "safemove" && a.step === "agree" ? now + 1440 * min : null }));
   const out = "amount" in a ? n + fee : fee;
-  return { draft, to, amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
+  return { draft, to, ...(fresh ? { notices: a.do === "send" ? notices(n, to, Date.now()) : [] } : {}), amount: String(n), fee: String(fee), total: String(out), left: String(have - out), self: a.do === "send" && to === ADDRESS, again: false, call: a.do !== "program" || !["start", "call"].includes(a.act.do) ? null : { name: "Escrow", promises: [], canChange: false, signsInside: true,
     changes: [{ gives: true, amount: "240.000000", symbol: "BHRAM", asset: null }, { gives: false, amount: "12", symbol: "Point", asset: "9b".repeat(32) }] } };
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
@@ -270,7 +276,20 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
   network_start: () => joined(),
   network_join: (a) => { if (!a.invitation.startsWith("bhram-join:")) throw new Error("This is not an invitation for this version of BHRAM. Copy all of it and try again."); return joined(); },
   network_invite: () => "bhram-join:AAAA.BBBB", network_invite_save: () => "/tmp/x", open_data_dir: () => null, touch: () => null,
-  update_check: () => ({ configured: true, available: null, installing: false }), update_install: () => null,
+  update_check: () => ({ configured: true, available: q.get("newer") ? "0.3.0" : null, notes: q.get("newer") ? NOTES : null, installing: false }), update_install: () => null,
+  wait_start: (a) => {
+    const p = drafts.get(a.draft) as Payment, t = Date.now(), day = BigInt(p.amount) > 50_000_000n;
+    view.pocket?.waits.push({ id: a.draft, to: p.other, amount: p.amount, why: day ? "pocket" : "stranger", sinceMs: t, untilMs: t + (day ? 1440 : 30) * min, over: false });
+    push(); return null;
+  },
+  wait_stop: (a) => { if (view.pocket) view.pocket.waits = view.pocket.waits.filter((w) => w.id !== a.id); push(); return null; },
+  wait_send: (a) => { const w = view.pocket?.waits.find((x) => x.id === a.id); if (!w) throw new Error("This payment was stopped."); return { ...prepare({ do: "send", to: w.to, amount: String(Number(w.amount) / 1e6) }), notices: [] }; },
+  rules_vote: (a) => {
+    if (a.password !== "correct horse") throw new Error("That password is not right.");
+    for (const c of view.rules?.changes ?? []) c.mine = a.change === "" ? "none" : c.id === a.change ? (a.ready ? "ready" : "wants") : c.mine;
+    if (view.rules) view.rules.againMs = Date.now() + 300 * min;
+    push(); return null;
+  },
 };
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => {

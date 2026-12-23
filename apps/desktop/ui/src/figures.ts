@@ -54,3 +54,16 @@ export function drums(staked: number[], leaving: number[]): SVGElement {
     s("path", { class: "slab", d: "M46 264h108v7H46ZM36 271h128v9H36ZM24 280h152v11H24Z" }), ...kids,
     s("path", { class: "slab", d: `M62 ${n2(y - 1)}h76l8 -10H54ZM46 ${n2(y - 11)}h108v-9H46Z` }));
 }
+
+/** The 96 columns that each round's records are cut into. The lit ones are
+ * kept here; the red mark stands where enough are together to restore all. */
+export function piecesRing(columns: number): SVGElement {
+  const ALL = 96, ENOUGH = 32;
+  const cell = (i: number): SVGElement => {
+    const row = i % 3, a = (Math.floor(i / 3) / (ALL / 3)) * 360, r = 82 - row * 15;
+    return s("path", { class: i < columns ? "cell on" : "cell", d: `M0 ${-r - 5}l4.500 5-4.500 5-4.500-5Z`, transform: `rotate(${n2(a)})` });
+  };
+  return s("svg", { class: "pieces", viewBox: "-100 -100 200 200", role: "img", "aria-label": `${columns} of ${ALL} columns are kept here. Any ${ENOUGH} restore everything.` },
+    s("circle", { class: "rim", r: 94 }), s("circle", { class: "rim", r: 40 }), ...Array.from({ length: ALL }, (_, i) => cell(i)),
+    s("path", { class: "enough", d: "M0 -99v11", transform: `rotate(${n2((ENOUGH / ALL) * 360 - 3)})` }));
+}

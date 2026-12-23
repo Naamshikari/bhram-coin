@@ -8,6 +8,7 @@ import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnte
 import { door } from "../door.ts";
 import { handOver, takeOver } from "./joint.ts";
 import { addressBlock, ask, review } from "./payments.ts";
+import { heirPart } from "./pocket.ts";
 
 const left = (l: SafeLeaving): string => span(Math.max(60_000, l.readyMs - Date.now()));
 
@@ -112,13 +113,13 @@ export function safe(ctx: Ctx): Screen {
       can("rescue") && s.stage !== "recovery" ? rescue(s) : null,
     ];
   };
-  const wheel = door();
+  const wheel = door(), heir = heirPart();
   const self: Screen = {
     leave: wheel.stop,
     el: h("section", { class: "wide", "aria-label": "Vault" },
       head("Vault", "For savings. They leave only after 24 hours, and until then you can say no, even if a thief has this computer.", "safe"),
       ...(ctx.view().ready.safe ? [h("div", { class: "hero vault" }, h("div", null, h("h2", { class: "small" }, "In the vault"), pick, h("p", { class: "balance" }, whole, part, h("span", { class: "unit" }, "BHRAM")), back, poor,
-        body, rules, bad.el, h("div", { class: "actions" }, fresh, sign)), wheel.el)] : [unconnected()]),
+        body, rules, bad.el, h("div", { class: "actions" }, fresh, sign)), wheel.el), heir.el] : [unconnected()]),
       h("h2", null, "How it protects you"), terms(
         ["Two keys", "This wallet and a recovery wallet that you keep somewhere else. No single key can take everything at once."],
         ["The wait", "It helps only if you look: once a day here, once a week for the recovery key. BHRAM warns you on both whenever coins are leaving."],
@@ -126,7 +127,7 @@ export function safe(ctx: Ctx): Screen {
         ["One key stolen", "Say no. After that only both keys together move the coins, so the thief gets nothing. If you have both, move them to a new vault."],
         ["What it cannot do", "If both keys are stolen, or both are lost, nothing helps. Nor if one is lost and the other stolen."])),
     update(v) {
-      const names = v.safes.map((x) => `${amount(x.amount)} BHRAM${x.isOwner ? "" : ", as recovery"}, ${x.leaving ? "leaving" : x.stage === "quiet" ? "at rest" : x.stage === "closed" ? "closed" : "in dispute"} (${short(x.id)})`), at = pick.value;
+      const names = v.safes.map((x) => `${amount(x.amount)} BHRAM${x.isOwner ? "" : x.isRecovery ? ", as recovery" : ", as heir"}, ${x.leaving ? "leaving" : x.stage === "quiet" ? "at rest" : x.stage === "closed" ? "closed" : "in dispute"} (${short(x.id)})`), at = pick.value;
       if (names.join("|") !== pick.dataset["is"]) {
         pick.dataset["is"] = names.join("|");
         put(pick, ...v.safes.map((x, i) => h("option", { value: x.id }, names[i] ?? "")));
@@ -134,9 +135,9 @@ export function safe(ctx: Ctx): Screen {
       }
       show(pick, v.safes.length > 1);
       const s = chosen(), b = s ? split(s.amount) : null, l = s?.leaving ?? null;
-      wheel.set(s);
+      wheel.set(s); heir.set(s);
       text(whole, b ? b.whole : "0"); text(part, b?.part ? `.${b.part}` : "");
-      text(back, !s ? "" : `${s.isOwner ? `Recovery wallet ${short(s.recovery)}` : `You hold the recovery key. The owner is ${short(s.owner)}`}${s.inherited ? `. Through the wallet ${short(s.inherited)} that you recovered` : ""}`);
+      text(back, !s ? "" : `${s.isOwner ? `Recovery wallet ${short(s.recovery)}` : s.isRecovery ? `You hold the recovery key. The owner is ${short(s.owner)}` : `You are the heir. The owner is ${short(s.owner)}`}${s.inherited ? `. Through the wallet ${short(s.inherited)} that you recovered` : ""}`);
       const broke = s !== null && s.stage !== "closed" && v.balance?.spendable === "0";
       text(poor, broke ? "This wallet has no BHRAM to spend, so it could not pay the small fee for saying no. Send it a little." : ""); show(poor, broke);
       show(rules, !v.safeRules);

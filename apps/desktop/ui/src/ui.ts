@@ -107,6 +107,12 @@ export function toggle(label: string, detail: string, on: boolean, change: (on: 
   };
 }
 
+/** A share of something, 0 to 1. `mark`: where a red line stands. */
+export function meter(share: number, label: string, mark?: number): HTMLElement {
+  const at = (x: number): string => `${(Math.max(0, Math.min(1, x)) * 100).toFixed(1)}%`;
+  return h("div", { class: "meter", role: "img", "aria-label": label }, h("i", { style: `width:${at(share)}` }), mark === undefined ? null : h("b", { style: `left:${at(mark)}` }));
+}
+
 /** Label and value pairs. */
 export function facts(rows: [string, () => string][]): { el: HTMLElement; update(): void } {
   const cells = rows.map(([label, value]) => ({ value, dd: h("dd"), label }));

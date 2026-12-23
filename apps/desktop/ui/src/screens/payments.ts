@@ -5,6 +5,7 @@ import { seal } from "../engrave.ts";
 import { amount, count, fullDate, groups, incoming, paymentTitle, short, split, when } from "../format.ts";
 import { type Problem, button, copy, dialog, problem, say } from "../ui.ts";
 import { handOver } from "./joint.ts";
+import { gate } from "./pocket.ts";
 
 const STATE: Record<Payment["state"], string> = {
   draft: "Not sent yet", pending: "Waiting for approval", final: "Final", refused: "Refused",
@@ -98,17 +99,19 @@ function effects(c: CallView): Node[] {
 /** Second step of every action that is not a plain payment: the exact cost. */
 export function review(title: string, d: Preview, verb: string, note?: string): void {
   const bad = problem();
-  dialog(title, (close) => [
+  dialog(title, (close) => {
+    const last = gate(d, verb, "Signing", async () => {
+      await call("confirm", { draft: d.draft });
+      close(); say("Waiting for approval");
+    }, bad, close);
+    return [
     ...(d.amount === "0" ? [] : [h("p", { class: "big" }, amount(d.amount), h("span", null, " BHRAM"))]),
     ...(note ? [h("p", null, note)] : []),
     ...(d.call ? effects(d.call) : []),
     h("dl", { class: "facts" }, line("Fee", `${amount(d.fee)} BHRAM`), line("Left to spend after", `${amount(d.left)} BHRAM`)),
-    bad.el,
-    h("div", { class: "actions" }, button(verb, "primary", async () => {
-      await call("confirm", { draft: d.draft });
-      close(); say("Waiting for approval");
-    }, bad, "Signing"), button("Cancel", "quiet", close)),
-  ]);
+    last.el, bad.el,
+    h("div", { class: "actions" }, last.button, button("Cancel", "quiet", close))];
+  });
 }
 
 /** Ask for the exact cost, then show it. Used by one-click actions. */

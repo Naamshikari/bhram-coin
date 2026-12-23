@@ -3,6 +3,8 @@ import { h, put, show, text } from "../dom.ts";
 import { amount, bytes, count, nodeLine, people, short, when } from "../format.ts";
 import { sky } from "../sky.ts";
 import { type Ctx, type Screen, button, copy, facts, field, head, onEnter, problem, say, toggle } from "../ui.ts";
+import { kept } from "./duty.ts";
+import { partsPart, rulesPart } from "./rules.ts";
 
 /** The key is long; its ends and the place are what people compare. */
 const brief = (p: string): string => { const [id = "", at = ""] = p.split("@"); return at ? `${short(id)} at ${at}` : short(id); };
@@ -69,15 +71,17 @@ export function node(ctx: Ctx): Screen {
   });
   const doors = h("div"), hidden = h("div", null, h("div", { class: "row" }, h("div", null, h("label", { for: "visitors" }, "Let others reach my node by Tor or Nym"),
     h("p", { class: "hint", id: "visitors-d" }, "Friends can then use your node without seeing where it is, and your node does not see where they are. They can read the chain and send payments, nothing of yours. Nym sends filler all the time, up to 8 MB a minute."), doorBad.el), ways), doors);
+  const records = facts([["Old records kept here", () => kept(ctx.view())]]);
+  const parts = partsPart(), rules = rulesPart(ctx, true);
   let drawn = "?";
   return {
     leave: map.stop,
     el: h("section", { class: "wide", "aria-label": "Nodes" }, head("Nodes",
       "BHRAM has no central server. This computer checks every block itself and talks to others directly, or through an encrypted relay where a router is in the way.", "node"),
-    map.el, line, mine.el,
+    map.el, line, mine.el, records.el,
     help.el,
     h("h2", null, "Connections"), invite, share, peers, h("div", { class: "inline" }, add.el, go), bad.el, hidden,
-    h("h2", null, "The whole network"), all.el),
+    h("h2", null, "The whole network"), all.el, parts.el, rules.el),
     update(v) {
       map.set(v.node);
       text(line, v.node.phase === "failed" ? v.node.message ?? "Stopped" : nodeLine(v.node));
@@ -85,7 +89,7 @@ export function node(ctx: Ctx): Screen {
       show(share, v.node.address !== null);
       text(mineText, "This computer's address");
       help.set(v.node.helping);
-      mine.update(); all.update();
+      mine.update(); all.update(); parts.set(v); rules.set(v); records.update(); show(records.el, (v.duty?.asked ?? 0) > 0);
       show(hidden, v.ready.nym && !v.node.remote);
       const key = JSON.stringify([v.node.visitors, v.node.hiddenAddresses]);
       if (key !== drawn) {

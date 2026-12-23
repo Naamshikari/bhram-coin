@@ -1,6 +1,7 @@
-import { type Settings, call } from "../api.ts";
+import { type Settings, type UpdateView, call } from "../api.ts";
 import { h, show, text } from "../dom.ts";
 import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem, say, toggle } from "../ui.ts";
+import { askInstall, rulesPart } from "./rules.ts";
 import { backupDialog, passwordDialog, revealDialog, splitDialog } from "./start.ts";
 
 const SYSTEM: Record<Settings["platform"], string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
@@ -23,6 +24,8 @@ export function settings(ctx: Ctx): Screen {
     return h("div", { class: "row" }, h("div", null, h("label", { for: id }, label), h("p", { class: "hint", id: `${id}-d` }, detail)), el);
   };
 
+  const rules = rulesPart(ctx, false);
+  let found: UpdateView | null = null;
   const upBad = problem(), bad = problem();
   const trust = "BHRAM checks its answers here, but it sees which addresses are yours and could hold back news.";
   const remote = field("Node to ask", { placeholder: "https://node.example.org" }, `Someone who runs a public BHRAM node. ${trust}`);
@@ -64,11 +67,11 @@ export function settings(ctx: Ctx): Screen {
 
   const upText = h("p", { class: "hint", role: "status" });
   const check = button("Check now", "plain", async () => {
-    const u = await call("update_check", {});
+    const u = found = await call("update_check", {});
     text(upText, u.available ? `Version ${u.available} is ready.` : "This is the newest version.");
     show(install, u.available !== null);
   }, upBad, "Checking");
-  const install = button("Update and restart", "primary", async () => { await call("update_install", {}); }, upBad, "Updating");
+  const install = button("Install", "primary", () => { if (found) askInstall(found, ctx.view()); }, upBad);
   show(install, false);
   const configured = ctx.view().update.configured;
   text(upText, configured ? "Updates are installed only if they carry the publisher's signature."
@@ -76,6 +79,7 @@ export function settings(ctx: Ctx): Screen {
   show(check, configured);
 
   return {
+    update: rules.set,
     el: h("section", { "aria-label": "Settings" }, head("Settings", undefined, "settings"),
       h("h2", null, "Wallet"),
       line("Password", "Protects the wallet file on this computer.", button("Change", "plain", passwordDialog)),
@@ -104,6 +108,7 @@ export function settings(ctx: Ctx): Screen {
         [["100", "Normal"], ["125", "125%"], ["150", "150%"], ["200", "200%"]], (v) => save({ zoom: Number(v) })),
       h("h2", null, "Updates"),
       h("div", { class: "row" }, h("div", null, h("strong", null, `Version ${s.version} for ${SYSTEM[s.platform]}`), upText, upBad.el), h("div", { class: "actions tight" }, check, install)),
+      rules.el,
       h("h2", null, "About"),
       h("p", { class: "quiet" }, `BHRAM keeps your coins on this computer and checks every payment itself. Ordinary payments are public: anyone can see their addresses and amounts. It has not been reviewed by an outside security firm. Network: ${ctx.view().network?.id ?? "not connected"}.`),
       line("Your files", s.dataDir, button("Open folder", "plain", async () => { await call("open_data_dir", {}); }))),

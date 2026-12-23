@@ -1,7 +1,10 @@
 // What really happened to a payment or to the network, one entry at a time.
 // The window draws only these. If the app sends none, nothing is drawn for
 // them: no entry is ever made up here.
+import type { SlipStep } from "./coming.ts";
+
 export type Step = { ms: number } & (
+  | SlipStep
   | { what: "proving" | "proved" }
   | { what: "signed" }
   /** quiet: first through one computer only. */
@@ -9,11 +12,11 @@ export type Step = { ms: number } & (
   /** It came back from someone else, so it is known everywhere. */
   | { what: "open" }
   | { what: "included"; height: number; round: number; proposer: string; validators?: Voter[]; needed?: number }
-  /** stage 1: accepts the block. 2: signs it for good. Missing: only the signature is known. */
+  /** stage 1: accepts the block. 2: signs it for good. Missing: there is only one, as for a slip. */
   | { what: "vote"; who: string; weight: number; mine: boolean; stage?: 1 | 2 }
   | { what: "passed"; weight: number; needed: number; total: number }
   | { what: "again"; round: number }
-  | { what: "final"; height: number; tookMs: number; signers?: Voter[] }
+  | { what: "final"; height?: number; tookMs: number; signers?: Voter[] }
   | { what: "refused"; reason: string });
 export interface Voter { who: string; weight: number }
 

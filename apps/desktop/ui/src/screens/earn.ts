@@ -3,6 +3,7 @@ import { h, put, show, text } from "../dom.ts";
 import { amount, fullDate, span, split } from "../format.ts";
 import { drums } from "../figures.ts";
 import { type Ctx, type Screen, amountField, button, dialog, facts, field, head, onEnter, problem, say } from "../ui.ts";
+import { dutyPart } from "./duty.ts";
 import { ask, review } from "./payments.ts";
 import { bondLine, lockWeights } from "../warnings.ts";
 
@@ -23,7 +24,7 @@ export function earn(ctx: Ctx): Screen {
   const v = (): View => ctx.view();
   const whole = h("span"), part = h("span", { class: "part" }), column = h("div", { class: "column" });
   const mine = h("div");
-  const bad = problem();
+  const bad = problem(), duty = dutyPart(ctx.view);
   bad.el.classList.add("free");
   let last = "";
   const running = h("p", { class: "under" });
@@ -39,7 +40,7 @@ export function earn(ctx: Ctx): Screen {
       h("div", { class: "actions" }, button("Stake", "primary", () => amountDialog("Stake",
         "Staked coins cannot be sent until you unstake them. They are never taken away.", "Stake",
         (a) => ({ do: "stake", amount: a })))),
-      mine, bad.el), column), f.el,
+      mine, bad.el), column), f.el, duty.el,
       h("div", { class: "aside" }, h("div", null, h("h2", null, "Run a validator"),
         h("p", null, "Validators approve payments. It pays more, needs a computer that is always on, and puts a bond at risk.")),
       button("Learn more", "plain", () => ctx.go("validator")))),
@@ -61,7 +62,7 @@ export function earn(ctx: Ctx): Screen {
         ? "This computer is online and counted."
         : x.node.helping ? "This computer is not up to date yet, so it is not counted."
           : "You earn only while “Help run the network” is on. It is off.");
-      f.update();
+      f.update(); duty.set(x);
     },
   };
 }

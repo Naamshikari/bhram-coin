@@ -3,13 +3,14 @@
 import { call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, fullDate, short, span } from "../format.ts";
-import { type Ctx, type Screen, amountField, button, dialog, field, head, onEnter, problem } from "../ui.ts";
+import { type Ctx, type Screen, amountField, button, dialog, field, head, meter, onEnter, problem } from "../ui.ts";
 import { ask, review } from "./payments.ts";
+import { pocketPart } from "./pocket.ts";
 
 const DAY = 86_400_000;
 
-export function budgets(_: Ctx): Screen {
-  const bad = problem(), list = h("div");
+export function budgets(ctx: Ctx): Screen {
+  const bad = problem(), list = h("div"), pocket = pocketPart(ctx.view);
   bad.el.classList.add("free");
   const make = button("New limit", "primary", () => dialog("New limit", (close) => {
     const oops = problem(), name = field("Name", { placeholder: "Travel assistant", maxlength: "40" });
@@ -32,14 +33,16 @@ export function budgets(_: Ctx): Screen {
   }));
   let last = "";
   return {
+    leave: pocket.stop,
     el: h("section", { "aria-label": "Limits" },
       head("Limits", "Let an AI agent or another program pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it.", "budgets"),
-      h("div", { class: "actions first" }, make), h("h2", null, "Your limits"), list, bad.el, h("h2", null, "What a program can do"),
+      pocket.el, h("div", { class: "actions first" }, make), h("h2", null, "Your limits"), list, bad.el, h("h2", null, "What a program can do"),
       h("dl", { class: "terms" },
         h("div", null, h("dt", null, "It needs"), h("dd", null, h("p", null, "Its own BHRAM wallet, and your address to find the limit. Never give it your words or password."))),
         h("div", null, h("dt", null, "It can"), h("dd", null, h("p", null, "Pay up to the limit in each period, without asking you first. Unless you name who it may pay, it can pay anyone, itself included."))),
         h("div", null, h("dt", null, "It cannot"), h("dd", null, h("p", null, "Spend more, reach the rest of your balance, or keep going after you stop it. What it has already paid does not come back."))))),
     update(v) {
+      pocket.set(v);
       const k = JSON.stringify(v.budgets);
       if (k === last) return;
       last = k;
@@ -47,7 +50,7 @@ export function budgets(_: Ctx): Screen {
         // Only a drawing; the sum itself comes from the network's rules.
         const share = b.ended ? 0 : Math.min(100, Number((BigInt(b.left) * 1000n) / (BigInt(b.limit) || 1n)) / 10);
         return h("li", null, h("div", null, h("strong", null, b.name || short(b.to)),
-          h("div", { class: "meter", role: "img", "aria-label": `${Math.round(share)}% of the limit left` }, h("i", { style: `width:${share}%` })),
+          meter(share / 100, `${Math.round(share)}% of the limit left`),
           h("p", null, b.ended ? "Ended. Take back what is left." : `${amount(b.left)} of ${amount(b.limit)} left, renews every ${b.periodMs === DAY ? "day" : span(b.periodMs)}${b.endsMs ? `, until ${fullDate(b.endsMs)}` : ""}${b.payees ? `, pays only ${b.payees === 1 ? "one address" : `${b.payees} addresses`}` : ""}`)),
         h("span", { class: "sum" }, amount(b.total), h("small", null, " set aside")),
         ask(b.ended ? "Take back" : "Stop", () => ({ do: "stopbudget", id: b.id }), b.ended ? "Take back" : "Stop", "It can no longer pay anyone. What is left comes back to your balance.", bad));

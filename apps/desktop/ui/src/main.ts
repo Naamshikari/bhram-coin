@@ -15,6 +15,8 @@ import { hidden } from "./screens/private.ts";
 import { programs } from "./screens/programs.ts";
 import { receive } from "./screens/receive.ts";
 import { alarm, recovery } from "./screens/recovery.ts";
+import { heirSign } from "./screens/pocket.ts";
+import { rulesSign } from "./screens/rules.ts";
 import { leaving, safe } from "./screens/safe.ts";
 import { send } from "./screens/send.ts";
 import { settings as settingsScreen } from "./screens/settings.ts";
@@ -41,7 +43,7 @@ const SCREENS: Record<Route, (c: Ctx) => Screen> = {
  * takeover comes first: it means the words themselves are known. */
 const ALARMS: [(v: View) => string, string, Route][] = [
   [alarm, "Open recovery", "recovery"], [lockSign, "Open offline", "offline"],
-  [leaving, "Open vault", "safe"], [bondSign, "Open validator", "validator"],
+  [leaving, "Open vault", "safe"], [heirSign, "Open vault", "safe"], [rulesSign, "See the rules", "node"], [bondSign, "Open validator", "validator"],
 ];
 
 const app = document.getElementById("app") as HTMLElement;

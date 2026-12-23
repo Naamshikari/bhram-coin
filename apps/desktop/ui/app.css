@@ -218,6 +218,8 @@ ul.code code{overflow-wrap:anywhere;font-size:12.5px}
 .actions.first{margin-top:0}
 ul.locks p.bad{color:var(--bad)}
 .meter{height:2px;background:var(--line-strong);margin:9px 0 7px;max-width:340px}
+.meter{position:relative}
+.meter b{position:absolute;top:-4px;width:1.5px;height:10px;background:#c0393b}
 .meter i{display:block;height:2px;background:var(--gold)}
 .title-row h2,.aside h2{margin:0!important}
 .facts+.aside{border-top:0;margin-top:14px}
@@ -400,9 +402,9 @@ section:not(.wide)>*{max-width:860px}
 .paper{fill:#000}
 .note-sum{font:850 36px Mona;font-stretch:125%;letter-spacing:-.04em;fill:var(--ink)}
 [data-scene=signed] .note-move,[data-scene=proving] .note-move{transform:translate(96px,130px);opacity:1}
-[data-scene=handed] .note-move,[data-scene=block] .note-move,[data-scene=again] .note-move,[data-scene=open] .note-move{transform:translate(200px,130px);opacity:1}
+[data-scene=handed] .note-move,[data-scene=slip] .note-move,[data-scene=block] .note-move,[data-scene=again] .note-move,[data-scene=open] .note-move{transform:translate(200px,130px);opacity:1}
 [data-scene=final] .note-move{transform:translate(779px,130px);opacity:1;transition:transform .85s .1s cubic-bezier(.5,0,.2,1)}
-[data-scene=handed] .way.gone,[data-scene=block] .way.gone,[data-scene=again] .way.gone{stroke-dasharray:14 100}
+[data-scene=handed] .way.gone,[data-scene=slip] .way.gone,[data-scene=block] .way.gone,[data-scene=again] .way.gone{stroke-dasharray:14 100}
 [data-scene=open] .way.gone{stroke-dasharray:50 100}
 [data-scene=final] .way.gone{stroke-dasharray:100 0}
 .at-block,.peers{transform:translate(200px,130px)}
@@ -416,7 +418,8 @@ section:not(.wide)>*{max-width:860px}
 @keyframes fly{from{transform:translate(0,0);opacity:0}}
 .everywhere .peer{fill:var(--metal)}
 [data-scene=block] .peers,[data-scene=again] .peers{opacity:0;transition:opacity .3s}
-[data-scene=open] .peers,[data-scene=final] .peers{opacity:0}
+[data-scene=slip] .peers,[data-scene=open] .peers,[data-scene=final] .peers{opacity:0}
+.passage.slip .block{opacity:0}
 .passage[data-state=refused] .stone{stroke:var(--bad)}
 .passage[data-state=refused] .note-body{opacity:.5}
 .passage[data-state=refused] .far-seal{opacity:.4}
@@ -469,6 +472,23 @@ dialog:has(.handover){width:min(760px,calc(100vw - 32px));margin-top:4vh}
 [data-stage=crossing] .carry{transform:translate(232px,50px)}
 [data-stage=done] .carry{transform:translate(396px,50px)}
 [data-stage=refused] .carry{opacity:.6}
+
+/* ---- what waits, what stands still, what is kept ---- */
+.pocket .edge{width:min(100%,250px)}
+.notices .note,.notices .problem{margin-top:14px}
+.home-list .notice{margin-top:0;margin-bottom:26px}
+.home-list .notice+.notice{border-top:0;margin-top:-26px}
+.home-list .waits{margin-bottom:30px}
+.pieces{display:block;width:min(100%,250px);height:auto}
+.pieces .cell{fill:none;stroke:#7a664c;stroke-width:.7}
+.pieces .cell.on{fill:url(#gold);stroke:none}
+.pieces .rim{fill:none;stroke:var(--metal-2);stroke-width:.6;opacity:.7}
+.pieces .enough{stroke:#c0393b;stroke-width:1.5}
+.keep{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:48px;align-items:center;margin-bottom:12px}
+.change{border-bottom:1px solid var(--line);padding:20px 0}
+.change .meter{max-width:none}
+.change>p{color:var(--soft);max-width:70ch;margin-top:6px}
+.change .said{color:var(--ink);white-space:pre-line;user-select:text}
 
 /* ---- the vault ---- */
 .vault{align-items:start}
@@ -586,7 +606,7 @@ dialog p+.field,dialog .field{margin-top:18px}
 }
 @media (max-width:600px){
   .hero .dial,.column{display:none}.hero.vault,.desk,.sky{grid-template-columns:minmax(0,1fr)}.blank{padding:0}.medal{width:60px;height:60px}.head.struck{gap:16px}
-  ul.notes{grid-template-columns:minmax(0,1fr)}
+  ul.notes,.keep{grid-template-columns:minmax(0,1fr)}.keep .pieces{display:none}
   .sending .bill{grid-template-columns:minmax(0,1fr);padding:26px}.sending .bill .big{font-size:56px;margin-bottom:18px}.sending .bill-seal{width:160px}
   .sending .bill .address{grid-template-columns:repeat(4,1fr)}
   .passage-words{grid-template-columns:1fr}.passage-words p:nth-child(n){text-align:left;padding:0}

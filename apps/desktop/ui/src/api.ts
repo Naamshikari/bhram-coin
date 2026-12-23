@@ -2,6 +2,7 @@
 // All money logic lives in Rust. Amounts arrive as decimal strings of
 // micro units and are only ever formatted here, never added up.
 
+import type { Coming, ComingAct } from "./coming.ts";
 import type { Pulse, Step } from "./live.ts";
 
 export type Micro = string;
@@ -151,6 +152,36 @@ export interface Ready {
   programs: boolean;
   recovery: boolean;
   nym: boolean;
+  /** Pocket, waits and heirs. */
+  pocket: boolean;
+  /** New rules by vote, and traps. */
+  rules: boolean;
+  /** Old records in coded pieces. */
+  pieces: boolean;
+  /** Final by one round of votes, without a block. */
+  slips: boolean;
+}
+
+/** A part of the network that holds money of its own. */
+export type Part = "private" | "offline" | "zones" | "contracts" | "island";
+/** Such a part stands still, on every computer alike. */
+export interface StopView extends Partial<Coming["StopView"]> {
+  part: Part;
+  /** Its trap was opened, its work failed, its books did not add up, or it
+   * asked for it itself. */
+  why: "trap" | "failed" | "count" | "itself";
+  height: number;
+}
+
+/** The staker's duty: show that the old records are here. */
+export interface DutyView extends Partial<Coming["DutyView"]> {
+  /** Stakes that were asked in this round, and those that answered. */
+  asked: number;
+  answered: number;
+  /** This computer has what the others are asked for. */
+  able: number;
+  /** Paid for it so far. null: not known completely. */
+  earned: Micro | null;
 }
 
 export interface PrivateView {
@@ -273,7 +304,7 @@ export interface IslandStep {
 }
 
 /** A vault as the owner's or the recovery wallet sees it. */
-export interface SafeView {
+export interface SafeView extends Partial<Coming["SafeView"]> {
   id: string;
   amount: Micro;
   owner: string;
@@ -433,10 +464,12 @@ export interface UpdateView {
   /** False until the owner has published an update key. */
   configured: boolean;
   available: string | null;
+  /** The publisher's own words about it. */
+  notes: string | null;
   installing: boolean;
 }
 
-export interface View {
+export interface View extends Partial<Coming["View"]> {
   wallet: { state: "none" | "locked" | "open"; address: string | null };
   /** null until the first full check of this wallet's coins. */
   balance: { spendable: Micro; /** In payments not decided yet, change included. */ held: Micro } | null;
@@ -461,6 +494,8 @@ export interface View {
   budgets: BudgetView[];
   zones: ZoneView[];
   lockWarning: LockWarning | null;
+  stops: StopView[];
+  duty: DutyView | null;
   update: UpdateView;
   faucet: boolean;
 }
@@ -510,6 +545,7 @@ export type Act =
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
   | { do: "island"; act: IslandAct }
+  | ComingAct
   | { do: "zone"; from: string; to: string; amount: string };
 
 export type IslandAct =
@@ -534,7 +570,7 @@ export type ProgramAct =
 export interface Handover { text: string; size: number; dark: string }
 
 /** The exact cost. Nothing is signed until this draft is confirmed. */
-export interface Preview {
+export interface Preview extends Partial<Coming["Preview"]> {
   draft: string;
   to: string;
   amount: Micro;
@@ -549,7 +585,8 @@ export interface Preview {
   call: CallView | null;
 }
 
-export interface Commands {
+type ComingCommands = Coming["Commands"];
+export interface Commands extends ComingCommands {
   view: { args: Record<string, never>; result: View };
   settings: { args: Record<string, never>; result: Settings };
   settings_save: {

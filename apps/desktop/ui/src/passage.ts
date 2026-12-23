@@ -4,7 +4,8 @@
 // when it accepts the block, the upper half when it signs for good. The beam
 // above fills with the share of the vote and has a red notch where more than
 // two thirds is reached; then the gate opens. A pillar whose signature never
-// arrived stays dark. Steps that come too fast to see are shown in their real
+// arrived stays dark. A slip has no block: it goes to all validators at once
+// and one signature lights a whole pillar. Steps that come too fast to see are shown in their real
 // order, at most a moment later; words that matter never wait for a picture.
 import type { Payment } from "./api.ts";
 import { h, put, s, show, text } from "./dom.ts";
@@ -101,6 +102,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
     text(mid, state === "refused" ? "Refused"
       : scene === "open" || scene === "final" ? (signed.size ? `${of}, more than two thirds of the vote` : n ? "More than two thirds of the vote agreed" : "Approved")
         : scene === "again" ? "Not enough agreed on that block. The next one is on its way"
+          : scene === "slip" ? (signed.size ? of : `${who} have it`)
           : scene === "block" ? (signed.size ? of : first.size ? `${count(first.size)} of ${count(n)} accept the block` : `In block ${count(height)}`)
             : n > 1 ? `${who}: more than two thirds of the vote must agree` : n === 1 ? "1 validator must agree" : "Waiting for validators");
     text(end, short(to));
@@ -133,6 +135,10 @@ export function passage(id: string, micro: string, from: string, to: string, val
         if (x.validators?.length) build(x.validators);
         text(blockName as unknown as Element, `Block ${count(x.height)}`);
         dark(); go("block"); break;
+      case "slip":
+        needed = x.needed;
+        if (x.members.length) build(x.members);
+        el.classList.add("slip"); dark(); go("slip"); break;
       case "vote":
         first.add(x.who);
         if (x.stage !== 1) signed.set(x.who, x.weight);
@@ -153,7 +159,7 @@ export function passage(id: string, micro: string, from: string, to: string, val
 
   const NAMES: Partial<Record<Step["what"], (x: Step) => string>> = {
     proving: () => "Proof begun", proved: () => "Proof made", signed: () => "Signed", handed: (x) => people((x as { peers: number }).peers),
-    included: () => "In a block", passed: () => "Two thirds", final: () => "Final", again: () => "New round", refused: () => "Refused",
+    slip: () => "Slip out", included: () => "In a block", passed: () => "Two thirds", final: () => "Final", again: () => "New round", refused: () => "Refused",
   };
   const t0 = (): number => all[0]?.ms ?? 0;
   const plot = (now: number): void => {
