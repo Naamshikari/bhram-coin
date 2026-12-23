@@ -43,6 +43,7 @@ pub struct Question {
 
 /// More ways through one action than this are not followed.
 const MAX_PATHS: usize = 600;
+const TOO_MANY: &str = "too many ways";
 
 /// A symbolic value: SMT terms. Numbers, keys and hashes are integers.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,11 +67,30 @@ struct Path {
     /// Asset, receiver, tag, amount.
     paid: Vec<(u8, String, Option<String>, String)>,
     supply: Vec<Option<String>>,
-    /// Map, key, value or gone; the latest last.
-    writes: Vec<(u16, String, Option<Sym>)>,
-    /// First looks at stored entries: map, key, present, value.
-    reads: Vec<(u16, String, String, Sym)>,
+    /// The latest last.
+    writes: Vec<Change>,
+    /// First looks at stored entries.
+    reads: Vec<Read>,
     closed: bool,
+}
+
+#[derive(Clone)]
+struct Change {
+    map: u16,
+    key: String,
+    /// Whether it happened at all: ways that met again may differ.
+    on: String,
+    /// `None`: the entry is gone.
+    value: Option<Sym>,
+}
+#[derive(Clone)]
+struct Read {
+    map: u16,
+    key: String,
+    there: String,
+    value: Sym,
+    /// What is true of the value because of its type.
+    facts: Vec<String>,
 }
 
 struct Prover<'p> {
@@ -82,6 +102,10 @@ struct Prover<'p> {
     out: Vec<Question>,
     action: String,
     paths: usize,
+    /// Let the two ways of an `if`, and the rounds of a loop, meet again
+    /// instead of following each to the end. Fewer questions, each harder,
+    /// so only where the ways would be too many.
+    meet: bool,
 }
 /// Why this way is not followed: refused, or not understood.
 enum End {
@@ -96,21 +120,31 @@ enum Flow {
     Done,
 }
 
-pub(crate) fn questions(p: &Program, rounds: u32) -> Vec<Question> {
+/// `meet`: see [`Prover::meet`]; `false` still falls back to it.
+pub(crate) fn questions(p: &Program, rounds: u32, meet: bool) -> Vec<Question> {
     let mut out = Vec::new();
     for (i, f) in std::iter::once(&p.create).chain(&p.actions).enumerate() {
-        let mut s = Prover {
-            p,
-            rounds,
-            decls: String::new(),
-            n: 0,
-            bounded: false,
-            out: Vec::new(),
-            action: f.name.clone(),
-            paths: 0,
+        let ask = |meet: bool| {
+            let mut s = Prover {
+                p,
+                rounds,
+                decls: String::new(),
+                n: 0,
+                bounded: false,
+                out: Vec::new(),
+                action: f.name.clone(),
+                paths: 0,
+                meet,
+            };
+            let start = s.start(f, i == 0);
+            let done = start.and_then(|path| s.body(f, path));
+            (s, done)
         };
-        let start = s.start(f, i == 0);
-        if let Err(End::Gap(why)) = start.and_then(|path| s.body(f, path)) {
+        let (mut s, mut done) = ask(meet);
+        if !meet && matches!(&done, Err(End::Gap(why)) if why.starts_with(TOO_MANY)) {
+            (s, done) = ask(true);
+        }
+        if let Err(End::Gap(why)) = done {
             // One gap spoils every promise of this action.
             s.out = f
                 .ensures
@@ -343,7 +377,7 @@ impl Prover<'_> {
                 }
             }
             if next.len() + done.len() > MAX_PATHS {
-                return gap("too many ways through this action");
+                return gap(format!("{TOO_MANY} through this action"));
             }
             open = next;
         }
@@ -422,7 +456,12 @@ impl Prover<'_> {
                             let old = self.load(m, &k, &mut path)?;
                             change(&old, &at, value, &mut path.facts)?
                         };
-                        path.writes.push((m, k, Some(new)));
+                        path.writes.push(Change {
+                            map: m,
+                            key: k,
+                            on: "true".into(),
+                            value: Some(new),
+                        });
                     }
                     _ => return gap("base"),
                 }
@@ -438,11 +477,20 @@ impl Prover<'_> {
                 let mut no = path.clone();
                 path.facts.push(c.clone());
                 no.facts.push(format!("(not {c})"));
+                let base = path.facts.len();
                 let mut out = self.block(f, a, path)?;
-                out.extend(self.block(f, b, no)?);
+                let mut other = self.block(f, b, no)?;
+                if self.meet {
+                    if let ([(x, Flow::Next)], [(y, Flow::Next)]) = (&out[..], &other[..]) {
+                        if let Some(one) = self.join(&c, x, y, base) {
+                            return Ok(vec![(one, Flow::Next)]);
+                        }
+                    }
+                }
+                out.append(&mut other);
                 self.paths += 1;
                 if self.paths > 20 * MAX_PATHS {
-                    return gap("too many ways through this action");
+                    return gap(format!("{TOO_MANY} through this action"));
                 }
                 return Ok(out);
             }
@@ -549,11 +597,20 @@ impl Prover<'_> {
             let mut next = Vec::new();
             for mut p in open {
                 let mut stop = p.clone();
+                let base = p.facts.len();
                 stop.facts.push(format!("(<= {n} {k})"));
-                out.push((stop, Flow::Next));
-                p.facts.push(format!("(< {k} {n})"));
+                let on = format!("(< {k} {n})");
+                p.facts.push(on.clone());
                 set(self, &mut p, k)?;
-                for (p, flow) in self.block(f, body, p)? {
+                let ways = self.block(f, body, p)?;
+                if let (true, [(x, Flow::Next)]) = (self.meet, &ways[..]) {
+                    if let Some(one) = self.join(&on, x, &stop, base) {
+                        next.push(one);
+                        continue;
+                    }
+                }
+                out.push((stop, Flow::Next));
+                for (p, flow) in ways {
                     match flow {
                         Flow::Next => next.push(p),
                         flow => out.push((p, flow)),
@@ -561,7 +618,7 @@ impl Prover<'_> {
                 }
             }
             if next.len() + out.len() > MAX_PATHS {
-                return gap("too many ways through a loop");
+                return gap(format!("{TOO_MANY} through a loop"));
             }
             open = next;
         }
@@ -570,6 +627,119 @@ impl Prover<'_> {
             out.push((p, Flow::Next));
         }
         Ok(out)
+    }
+
+    /// Two ways that began as one path of `base` facts and parted at `c`,
+    /// as one way again. What one side needs is asked only if that side
+    /// was taken. `None`: they did things that cannot be said together.
+    fn join(&mut self, c: &str, x: &Path, y: &Path, base: usize) -> Option<Path> {
+        let same = |a: usize, b: usize| a.min(b);
+        let paid = (0..same(x.paid.len(), y.paid.len()))
+            .take_while(|i| x.paid.get(*i) == y.paid.get(*i))
+            .count();
+        // A tag may be used once; said for one side only it would forbid
+        // too much.
+        let tagged = |p: &Path| p.paid.iter().skip(paid).any(|x| x.2.is_some());
+        if tagged(x) || tagged(y) || x.closed || y.closed {
+            return None;
+        }
+        let no = format!("(not {c})");
+        let mut out = x.clone();
+        out.facts.truncate(base);
+        for (p, on) in [(x, c), (y, no.as_str())] {
+            // The first new fact is the condition itself.
+            for f in p.facts.iter().skip(base + 1) {
+                out.facts.push(if f.starts_with("(! ") {
+                    format!("(! (=> {on} {}))", bare(f))
+                } else {
+                    format!("(=> {on} {f})")
+                });
+            }
+        }
+        out.paid.truncate(paid);
+        for (p, on) in [(x, c), (y, no.as_str())] {
+            for (a, to, t, n) in p.paid.iter().skip(paid) {
+                let n = format!("(ite {on} {n} 0)");
+                out.paid.push((*a, to.clone(), t.clone(), n));
+            }
+        }
+        // Both began with the same writes, and only add to them.
+        let old = (0..same(x.writes.len(), y.writes.len()))
+            .take_while(|i| match (x.writes.get(*i), y.writes.get(*i)) {
+                (Some(a), Some(b)) => a.key == b.key && a.on == b.on && a.value == b.value,
+                _ => false,
+            })
+            .count();
+        out.writes.truncate(old);
+        for (p, on) in [(x, c), (y, no.as_str())] {
+            for w in p.writes.iter().skip(old) {
+                let on = format!("(and {on} {})", w.on);
+                out.writes.push(Change { on, ..w.clone() });
+            }
+        }
+        // What was stored at the start does not depend on the way.
+        for r in &y.reads {
+            if !out.reads.iter().any(|k| k.there == r.there) {
+                out.reads.push(r.clone());
+            }
+        }
+        for (i, r) in out.reads.iter().enumerate() {
+            out.facts
+                .extend(r.facts.iter().map(|f| format!("(! {f})")));
+            for k in out.reads.iter().take(i).filter(|k| k.map == r.map) {
+                out.facts.push(format!("(! {})", one_entry(r, k)));
+            }
+        }
+        for i in 0..out.vars.len() {
+            let v = match (x.vars.get(i), y.vars.get(i)) {
+                (Some(Some(a)), Some(Some(b))) => Some(self.named(c, a, b, &mut out.facts)),
+                _ => None,
+            };
+            *out.vars.get_mut(i)? = v;
+        }
+        for i in 0..out.supply.len() {
+            let (Some(Some(a)), Some(Some(b))) = (x.supply.get(i), y.supply.get(i)) else {
+                continue;
+            };
+            if a != b {
+                let v = self.name("Int");
+                out.facts.push(format!("(! (= {v} (ite {c} {a} {b})))"));
+                *out.supply.get_mut(i)? = Some(v);
+            }
+        }
+        Some(out)
+    }
+    /// `if c then a else b`; what differs gets a name, so that terms do
+    /// not double at every turn.
+    fn named(&mut self, c: &str, a: &Sym, b: &Sym, facts: &mut Vec<String>) -> Sym {
+        match (a, b) {
+            (Sym::Num(x), Sym::Num(y)) => Sym::Num(self.pick(c, x, y, "Int", facts)),
+            (Sym::Bool(x), Sym::Bool(y)) => Sym::Bool(self.pick(c, x, y, "Bool", facts)),
+            (Sym::Bytes(x, n), Sym::Bytes(y, m)) => {
+                Sym::Bytes(self.pick(c, x, y, "Int", facts), self.pick(c, n, m, "Int", facts))
+            }
+            (Sym::Many(x), Sym::Many(y)) => Sym::Many(
+                x.iter()
+                    .zip(y)
+                    .map(|(a, b)| self.named(c, a, b, facts))
+                    .collect(),
+            ),
+            (Sym::List(n, x), Sym::List(m, y)) => {
+                let n = self.pick(c, n, m, "Int", facts);
+                let v = x.iter().zip(y);
+                Sym::List(n, v.map(|(a, b)| self.named(c, a, b, facts)).collect())
+            }
+            _ => either(c, a, b),
+        }
+    }
+
+    fn pick(&mut self, c: &str, x: &str, y: &str, sort: &str, facts: &mut Vec<String>) -> String {
+        if x == y {
+            return x.into();
+        }
+        let v = self.name(sort);
+        facts.push(format!("(! (= {v} (ite {c} {x} {y})))"));
+        v
     }
 
     fn call(&mut self, i: usize, args: &[Expr], mut path: Path) -> Res<Vec<(Path, Vec<Sym>)>> {
@@ -992,7 +1162,12 @@ impl Prover<'_> {
                 let k = scalar(k)?;
                 let (there, _) = self.look(imm, &k, path)?;
                 path.facts.push(there);
-                path.writes.push((imm, k, None));
+                path.writes.push(Change {
+                    map: imm,
+                    key: k,
+                    on: "true".into(),
+                    value: None,
+                });
             }
             _ => return gap(format!("{op:?}")),
         }
@@ -1020,9 +1195,9 @@ impl Prover<'_> {
         let known = path
             .reads
             .iter()
-            .find(|r| r.0 == map && r.1 == k)
-            .map(|r| (r.2.clone(), r.3.clone()));
-        let (mut there, mut value) = match known {
+            .find(|r| r.map == map && r.key == k)
+            .cloned();
+        let read = match known {
             Some(x) => x,
             None => {
                 let Some(def) = self.p.maps.get(usize::from(map)) else {
@@ -1036,27 +1211,33 @@ impl Prover<'_> {
                 } else {
                     self.name("Bool")
                 };
-                for (m, k2, t2, v2) in &path.reads {
-                    if *m == map {
-                        facts.push(format!(
-                            "(=> (= {k} {k2}) (and (= {there} {t2}) {}))",
-                            eq(&value, v2)
-                        ));
-                    }
-                }
+                let new = Read {
+                    map,
+                    key: k.into(),
+                    there,
+                    value,
+                    facts: facts.clone(),
+                };
+                facts.extend(
+                    path.reads
+                        .iter()
+                        .filter(|r| r.map == map)
+                        .map(|r| one_entry(&new, r)),
+                );
                 path.facts.extend(facts.iter().map(|f| format!("(! {f})")));
-                path.reads
-                    .push((map, k.into(), there.clone(), value.clone()));
-                (there, value)
+                path.reads.push(new.clone());
+                new
             }
         };
-        for (m, k2, w) in &path.writes {
-            if *m == map {
-                let same = format!("(= {k} {k2})");
-                there = format!("(ite {same} {} {there})", w.is_some());
-                if let Some(w) = w {
-                    value = either(&same, w, &value);
-                }
+        let (mut there, mut value) = (read.there, read.value);
+        for w in path.writes.iter().filter(|w| w.map == map) {
+            let same = match w.on.as_str() {
+                "true" => format!("(= {k} {})", w.key),
+                on => format!("(and {on} (= {k} {}))", w.key),
+            };
+            there = format!("(ite {same} {} {there})", w.value.is_some());
+            if let Some(w) = &w.value {
+                value = either(&same, w, &value);
             }
         }
         Ok((there, value))
@@ -1066,6 +1247,18 @@ impl Prover<'_> {
         path.facts.push(there);
         Ok(v)
     }
+}
+
+/// Two looks at the same entry see the same.
+fn one_entry(a: &Read, b: &Read) -> String {
+    format!(
+        "(=> (= {} {}) (and (= {} {}) {}))",
+        a.key,
+        b.key,
+        a.there,
+        b.there,
+        eq(&a.value, &b.value)
+    )
 }
 
 /// A definition without its mark.

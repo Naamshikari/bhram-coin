@@ -144,7 +144,13 @@ impl Compiled {
     /// Questions for an SMT solver about the promises of the contract,
     /// see [`prove`].
     pub fn questions(&self, rounds: u32) -> Vec<prove::Question> {
-        prove::questions(&self.program, rounds)
+        prove::questions(&self.program, rounds, false)
+    }
+    /// The same with the ways of every `if` and loop meeting again, as is
+    /// otherwise done only where there are too many. For tests of that.
+    #[doc(hidden)]
+    pub fn questions_meeting(&self, rounds: u32) -> Vec<prove::Question> {
+        prove::questions(&self.program, rounds, true)
     }
     /// The same call on the checked source instead of the bytecode, for
     /// comparing the two.

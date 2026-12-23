@@ -29,6 +29,10 @@ fn there() -> bool {
     }
     yes
 }
+/// The same promises, with ways that meet again.
+fn met(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
+    judge(&c.questions_meeting(rounds), |q| z3(q, seconds)).unwrap()
+}
 fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
     judge(&c.questions(rounds), |q| z3(q, seconds)).unwrap()
 }
@@ -40,7 +44,7 @@ fn the_examples_keep_their_promises() {
     }
     let (mut proven, mut open) = (0, vec![]);
     for (name, source) in TEMPLATES {
-        // Many ways through these; the others are quick.
+        // In tests/parts.rs, with rules of their own.
         if matches!(name, "pool" | "lending" | "clearing" | "vault") {
             continue;
         }
@@ -182,12 +186,27 @@ fn a_proof_is_never_contradicted_by_a_run() {
         .and_then(|r| r.parse().ok())
         .unwrap_or(25);
     let (mut proven, mut broken, mut open, mut runs, mut seen) = (0, 0, 0, 0, 0);
+    let mut joined = 0;
     for seed in 0..n {
         let mut r = Rng(seed ^ 0x9200F);
         let source = with_promises(&mut r, true);
         let Ok(c) = compile(&source) else { continue };
         let p = &c.package;
-        let v = verdicts(&c, 4, 2);
+        // Both ways of asking; a run may contradict neither.
+        let mut v = verdicts(&c, 4, 2);
+        let both = met(&c, 4, 2);
+        for (a, b) in v.iter_mut().zip(both) {
+            assert_eq!((&a.0, &a.1), (&b.0, &b.1));
+            let clash = matches!(
+                (&a.2, &b.2),
+                (Verdict::Broken, Verdict::Proven { .. })
+            );
+            assert!(!clash, "seed {seed}: {a:?} {b:?}\n{source}");
+            if matches!(b.2, Verdict::Proven { .. }) {
+                a.2 = b.2;
+                joined += 1;
+            }
+        }
         for (_, _, x) in &v {
             match x {
                 Verdict::Proven { .. } => proven += 1,
@@ -232,7 +251,7 @@ fn a_proof_is_never_contradicted_by_a_run() {
         }
     }
     println!(
-        "{proven} proven, {broken} broken, {open} open; {runs} runs broke a promise {seen} times"
+        "{proven} proven, {broken} broken, {open} open, {joined} proven where ways meet; {runs} runs broke a promise {seen} times"
     );
-    assert!(proven > 20 && broken > 20 && seen > 100);
+    assert!(joined > 20 && proven > 20 && broken > 20 && seen > 100);
 }
