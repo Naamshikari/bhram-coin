@@ -5,7 +5,12 @@ use crate::modules;
 use crate::warnings;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Error as LedgerError, Genesis, Ledger, Parent, ValidatorSet};
+use crate::ballots::Ballots;
+use bhram_consensus::Stored;
+use bhram_ledger::{
+    Beside, Error as LedgerError, Genesis, Ledger, Parent, Receipt, RecordBody, ValidatorSet,
+};
+use std::sync::Arc;
 use bhram_consensus::sync::verify_run;
 use bhram_ledger::Module;
 use bhram_net::Network;
@@ -53,6 +58,7 @@ pub struct Shared {
     /// Cheap to clone: the maps inside are shared.
     ledger: RwLock<Ledger>,
     pool: Mutex<Pool>,
+    ballots: Mutex<Ballots>,
     refused: Mutex<LruCache<TxHash, String>>,
     net: OnceLock<Network>,
     pub feed: crate::events::Feed,
@@ -97,14 +103,22 @@ fn chain(e: impl std::fmt::Display) -> OpenError {
     OpenError::Chain(e.to_string())
 }
 
+/// What a final block needs beside it.
+fn with(body: Option<Arc<RecordBody>>) -> Beside {
+    Beside {
+        body,
+        ..Beside::default()
+    }
+}
+
 /// The state after the newest stored block: a saved state if there is a
 /// good one, then every later block run again.
 pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
     let mut ledger = modules::new_ledger(genesis).map_err(chain)?;
     if let Some((h, bytes)) = store.checkpoint()? {
-        let block = store.block(h)?.map(|b| Block::from_bytes(&b.block));
+        let block = store.block(h)?.map(|b| Stored::read(&b.block));
         match block {
-            Some(Ok(b)) => match Ledger::restore_with(genesis, modules::all(), &bytes, &b.header) {
+            Some(Ok((b, _))) => match Ledger::restore_with(genesis, modules::all(), &bytes, &b.header) {
                 Ok(l) => ledger = l,
                 Err(e) => tracing::warn!(error = %e, "saved state not used, replaying blocks"),
             },
@@ -120,9 +134,9 @@ pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
         let b = store
             .block(h)?
             .ok_or_else(|| chain(format!("block {h} is missing")))?;
-        let b = Block::from_bytes(&b.block).map_err(chain)?;
+        let (b, body) = Stored::read(&b.block).map_err(chain)?;
         ledger
-            .apply_block(&b, Parent::Proven)
+            .apply_block(&b, Parent::Proven, &with(body))
             .map_err(|e| chain(format!("block {h}: {e}")))?;
     }
     Ok(ledger)
@@ -135,7 +149,7 @@ pub fn rebuild(genesis: &Genesis, store: &Store) -> Result<Ledger, OpenError> {
 pub struct Import<'a> {
     ledger: Ledger,
     store: &'a Store,
-    waiting: Vec<Block>,
+    waiting: Vec<(Block, Option<Arc<RecordBody>>)>,
 }
 impl<'a> Import<'a> {
     pub fn new(ledger: Ledger, store: &'a Store) -> Self {
@@ -146,7 +160,7 @@ impl<'a> Import<'a> {
         }
     }
     pub fn push(&mut self, block: &[u8], commit: Option<&[u8]>) -> Result<(), String> {
-        self.waiting.push(Block::from_bytes(block).map_err(|e| e.to_string())?);
+        self.waiting.push(Stored::read(block).map_err(|e| e.to_string())?);
         let Some(commit) = commit else {
             if u64::try_from(self.waiting.len()).is_ok_and(|n| n >= bhram_store::COMMIT_EVERY) {
                 return Err("too many blocks in a row without a certificate".into());
@@ -159,14 +173,14 @@ impl<'a> Import<'a> {
         let set = self
             .ledger
             .validators_at(next)
-            .filter(|_| run.first().is_some_and(|b| b.header.height == next))
+            .filter(|_| run.first().is_some_and(|(b, _)| b.header.height == next))
             .ok_or("the block does not follow the one before")?;
-        let headers: Vec<_> = run.iter().map(|b| b.header.clone()).collect();
+        let headers: Vec<_> = run.iter().map(|(b, _)| b.header.clone()).collect();
         verify_run(&self.ledger.genesis_hash(), &set, &commit, &headers)
             .map_err(|e| e.to_string())?;
-        for b in &run {
+        for (b, body) in &run {
             let own = (b.header.height == commit.height).then_some(&commit);
-            let (next, receipt) = self.ledger.after_block(b, Parent::Proven).map_err(|e| e.to_string())?;
+            let (next, receipt) = self.ledger.after_block(b, Parent::Proven, &with(body.clone())).map_err(|e| e.to_string())?;
             let mut f = record(b, own, &receipt, &self.ledger, &next);
             f.index = modules::index(self.store, b, &next).map_err(|e| e.to_string())?;
             self.store.append(&f).map_err(|e| e.to_string())?;
@@ -189,7 +203,8 @@ impl<'a> Import<'a> {
 pub enum Taken {
     /// Waiting; `new` if it was not here before.
     Pending { new: bool },
-    Final { height: u64 },
+    /// In this block, or by votes and in none yet.
+    Final { height: Option<u64> },
     /// Not possible in the present state. Honest nodes can disagree
     /// about that for a moment.
     Refused(String),
@@ -216,6 +231,7 @@ impl Shared {
             store,
             ledger: RwLock::new(ledger),
             pool: Mutex::default(),
+            ballots: Mutex::default(),
             refused: Mutex::new(LruCache::new(
                 NonZeroUsize::new(20_000).unwrap_or(NonZeroUsize::MIN),
             )),
@@ -243,6 +259,9 @@ impl Shared {
     }
     pub fn pool(&self) -> MutexGuard<'_, Pool> {
         locked(&self.pool)
+    }
+    pub fn ballots(&self) -> MutexGuard<'_, Ballots> {
+        locked(&self.ballots)
     }
     pub fn refusal(&self, h: &TxHash) -> Option<String> {
         locked(&self.refused).get(h).cloned()
@@ -287,7 +306,7 @@ impl Shared {
         let hash = tx.hash();
         let done = |t| (Some(hash), t);
         if let Ok(Some((height, _))) = self.store.find_tx(&hash.0) {
-            return done(Taken::Final { height });
+            return done(Taken::Final { height: Some(height) });
         }
         // Known already, whatever its signatures: the id covers
         // everything but them.
@@ -299,12 +318,15 @@ impl Shared {
             return done(Taken::Refused(why));
         }
         let ledger = self.ledger();
-        match ledger.check_tx(&tx) {
+        if self.ballots().is_paid(&hash).is_some() {
+            return done(Taken::Final { height: None });
+        }
+        match self.check(&ledger, &tx) {
             Ok(()) => {}
             Err(LedgerError::UnknownNote(id)) => {
                 // Final in between: ask again.
                 if let Ok(Some((height, _))) = self.store.find_tx(&hash.0) {
-                    return done(Taken::Final { height });
+                    return done(Taken::Final { height: Some(height) });
                 }
                 let parent_waits = self
                     .pool()
@@ -325,9 +347,18 @@ impl Shared {
                 return done(Taken::Refused(e.to_string()));
             }
         }
+        let voted = (tx.last_epoch > 0).then(|| Arc::new(tx.clone()));
         let added = self.pool().add(tx, quiet);
         done(match added {
             Ok(Added::New | Added::Published) => {
+                if let Some(tx) = voted {
+                    let mut b = self.ballots();
+                    b.add(&tx);
+                    // Not before it left its quiet first leg.
+                    if !quiet {
+                        b.queue.push((tx, false));
+                    }
+                }
                 self.poke();
                 Taken::Pending { new: true }
             }
@@ -337,6 +368,17 @@ impl Shared {
             }
             Err(Refusal::Full) => Taken::Full,
         })
+    }
+
+    /// Every rule that can be asked now. A payment may stand on others that
+    /// are final or waiting here.
+    fn check(&self, l: &Ledger, tx: &Tx) -> Result<(), LedgerError> {
+        let made = |n: &NoteId| self.ballots().made(n);
+        let known = |n: &NoteId| l.note(n);
+        match l.voted(tx, known) {
+            Err(LedgerError::UnknownNote(_)) => l.check_payment(tx, &made, false).map(|_| ()),
+            _ => l.check_tx(tx),
+        }
     }
 
     /// The two verifiers of the private pool disagree about this
@@ -379,7 +421,7 @@ impl Shared {
     }
 
     /// Called right after a block is stored.
-    pub fn became_final(&self, block: &Block, ledger: &Ledger) {
+    pub fn became_final(&self, block: &Block, receipt: &Receipt, ledger: &Ledger) {
         *self
             .ledger
             .write()
@@ -395,10 +437,18 @@ impl Shared {
             for tx in &block.txs {
                 pool.remove(&tx.hash());
             }
+            for t in &receipt.paid {
+                pool.remove(&t.hash);
+            }
+            let ballots = self.ballots();
             // Waiting payments that can no longer happen.
             for e in pool.all() {
-                let late = e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height();
-                let spent = e.tx.inputs.iter().any(|i| ledger.note(&i.note).is_none());
+                let late = (e.tx.valid_until != 0 && e.tx.valid_until <= ledger.height())
+                    || (e.tx.last_epoch > 0 && e.tx.last_epoch < ledger.vote_epoch());
+                let gone_note = |i: &TxIn| {
+                    ledger.note(&i.note).is_none() && ballots.made(&i.note).is_none()
+                };
+                let spent = e.tx.inputs.iter().any(gone_note);
                 let stopped = stop.is_some() && for_private_pool(&e.tx);
                 if late || spent || stopped {
                     pool.remove(&e.hash);

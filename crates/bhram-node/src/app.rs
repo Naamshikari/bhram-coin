@@ -5,12 +5,13 @@ use crate::modules;
 use crate::shared::Shared;
 use bhram_consensus::wal::WalStore;
 use bhram_consensus::wire::Sealed;
-use bhram_consensus::{App, Tip};
+use bhram_consensus::votes::Votes;
+use bhram_consensus::{App, Stored, Tip};
 use bhram_core::encoding::put_list;
 use bhram_core::params::MAX_BLOCK_BYTES;
 use bhram_core::*;
 use std::result::Result;
-use bhram_ledger::{Ledger, Parent, PayoutReason, Receipt, ValidatorSet};
+use bhram_ledger::{Beside, Ledger, Parent, PayoutReason, Receipt, RecordBody, ValidatorSet};
 use bhram_private::module::is_disagreement;
 use bhram_store::{FinalBlock, Hash, Item};
 use std::collections::BTreeMap;
@@ -24,14 +25,17 @@ const CHECKPOINT_EVERY: u64 = 1_000;
 
 pub struct NodeApp {
     pub ledger: Ledger,
+    /// Payments by votes.
+    pub votes: Votes,
     shared: Arc<Shared>,
     /// States after blocks already run at this height.
     ready: BTreeMap<BlockHash, (Ledger, Receipt)>,
 }
 impl NodeApp {
-    pub fn new(shared: Arc<Shared>) -> Self {
+    pub fn new(shared: Arc<Shared>, votes: Votes) -> Self {
         Self {
             ledger: shared.ledger(),
+            votes,
             shared,
             ready: BTreeMap::new(),
         }
@@ -109,7 +113,7 @@ pub fn record(
     let mut f = FinalBlock {
         height: block.header.height,
         hash: block.hash().0,
-        block: block.to_bytes(),
+        block: Stored::block_bytes(block, receipt.body.as_deref()),
         commit: commit.map(Encode::to_bytes),
         next_set: new.filter(|n| Some(n) != old.as_ref()).map(|n| n.to_bytes()),
         ..FinalBlock::default()
@@ -144,6 +148,18 @@ pub fn record(
         push(
             t.hash.0,
             &tx.signer_commits(),
+            Detail {
+                spent: t.spent.clone(),
+                created: t.created.clone(),
+                source: Source::Tx,
+            },
+        );
+    }
+    // What the record booked, numbered after the block's own.
+    for t in &receipt.paid {
+        push(
+            t.hash.0,
+            &[],
             Detail {
                 spent: t.spent.clone(),
                 created: t.created.clone(),
@@ -191,7 +207,7 @@ impl App for NodeApp {
         self.ledger.validators_at(height)
     }
     fn has_work(&self) -> bool {
-        self.shared.pool().has_public()
+        self.shared.pool().has_public() || self.votes.has_work(&self.ledger)
     }
     fn leader_chain(&self, who: &OwnerCommit) -> Option<LeaderChain> {
         self.ledger.leader_chain(who)
@@ -204,7 +220,7 @@ impl App for NodeApp {
     ) -> Result<Option<Sealed>, String> {
         let last = match self.ledger.height() {
             0 => None,
-            h => match self.stored(h).ok_or("the last block is missing")?.1 {
+            h => match self.stored(h).ok_or("the last block is missing")?.commit {
                 Some(c) => Some(c),
                 // Stopped in the middle of a run from a peer; the next
                 // block brings the commit.
@@ -212,12 +228,11 @@ impl App for NodeApp {
             },
         };
         let (kept, sigs) = last.map(|c| c.split()).unzip();
-        let candidates = self.shared.pool().candidates(MAX_BLOCK_BYTES);
-        // No outside beacon is fetched yet; a block without its value is
-        // valid and the draw then rests on the leaders' own values.
+        let others = self.shared.pool().candidates(MAX_BLOCK_BYTES);
+        let (beside, candidates) = self.votes.for_leader(&self.ledger, time_ms, others);
         let (block, refused) = self
             .ledger
-            .build_block(time_ms, proposer, reveal, None, kept, &candidates)
+            .build_block(time_ms, proposer, reveal, kept, &candidates, &beside)
             .map_err(|e| e.to_string())?;
         for (hash, why) in refused {
             // Some only did not fit this block (a per-block limit): they
@@ -232,12 +247,26 @@ impl App for NodeApp {
         }
         Ok(block.map(|block| Sealed { block, sigs }))
     }
-    fn check(&mut self, block: &Block, parent: Parent<'_>) -> bool {
+    fn body(&self, block: &BlockHash) -> Option<Arc<RecordBody>> {
+        self.ready.get(block)?.1.body.clone()
+    }
+    fn check(&mut self, block: &Block, parent: Parent<'_>, body: Option<Arc<RecordBody>>) -> bool {
         let id = block.hash();
         if self.ready.contains_key(&id) {
             return true;
         }
-        match self.ledger.after_block(block, parent) {
+        let known = match parent {
+            Parent::Signed(_) => self.votes.beside(&self.ledger, block),
+            Parent::Proven => Some(Beside {
+                body,
+                ..Beside::default()
+            }),
+        };
+        let Some(beside) = known else {
+            tracing::info!(height = block.header.height, "not all of what this block rests on is here");
+            return false;
+        };
+        match self.ledger.after_block(block, parent, &beside) {
             Ok(next) => {
                 while self.ready.len() >= 8 {
                     self.ready.pop_first();
@@ -258,13 +287,10 @@ impl App for NodeApp {
         }
     }
     fn commit(&mut self, block: &Block, commit: Option<&Commit>) -> Result<(), String> {
-        let (next, receipt) = match self.ready.remove(&block.hash()) {
-            Some(r) => r,
-            None => self
-                .ledger
-                .after_block(block, Parent::Proven)
-                .map_err(|e| format!("a final block does not apply: {e}"))?,
-        };
+        let (next, receipt) = self
+            .ready
+            .remove(&block.hash())
+            .ok_or("a final block that was not checked")?;
         let mut f = record(block, commit, &receipt, &self.ledger, &next);
         f.index = modules::index(&self.shared.store, block, &next).map_err(|e| e.to_string())?;
         if next.height().is_multiple_of(CHECKPOINT_EVERY) {
@@ -276,32 +302,48 @@ impl App for NodeApp {
         })?;
         self.ledger = next;
         self.ready.clear();
-        self.shared.became_final(block, &self.ledger);
+        if let Some(bytes) = block.record.as_ref().and_then(|n| self.votes.left_out(n)) {
+            tracing::warn!("this validator's report was left out of the record; showing it now");
+            self.free(Payload::LateReport(bytes));
+        }
+        self.votes.on_block(&self.ledger, block.record.is_some());
+        self.shared.became_final(block, &receipt, &self.ledger);
         self.shared.feed.finished(block, commit.map(|c| c.round));
         Ok(())
     }
-    fn stored(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
+    fn stored(&self, height: u64) -> Option<Stored> {
         let b = self.shared.store.block(height).ok()??;
-        Some((
-            Arc::new(Block::from_bytes(&b.block).ok()?),
-            match b.commit {
+        let (block, body) = Stored::read(&b.block).ok()?;
+        Some(Stored {
+            block: Arc::new(block),
+            body,
+            commit: match b.commit {
                 Some(c) => Some(Commit::from_bytes(&c).ok()?),
                 None => None,
             },
-        ))
+        })
     }
     fn evidence(&mut self, a: Vote, b: Vote) {
         let Ok(payload) = Payload::evidence(a, b) else {
             return;
         };
+        if self.free(payload) {
+            tracing::warn!("a validator voted twice; the proof goes into the next block");
+        }
+    }
+}
+impl NodeApp {
+    /// A proof that needs no signature and no fee, for the next block.
+    pub fn free(&self, payload: Payload) -> bool {
         let g = self.ledger.genesis_hash();
         let tx = Tx::new(g, payload, vec![], vec![], Amount::ZERO, 0);
-        if self.ledger.check_tx(&tx).is_ok() {
-            tracing::warn!("a validator voted twice; the proof goes into the next block");
-            let raw = tx.to_bytes();
-            let _ = self.shared.pool().add(tx, false);
-            let _ = self.shared.net().map(|n| n.broadcast_tx(&raw));
+        if self.ledger.check_tx(&tx).is_err() {
+            return false;
         }
+        let raw = tx.to_bytes();
+        let _ = self.shared.pool().add(tx, false);
+        let _ = self.shared.net().map(|n| n.broadcast_tx(&raw));
+        true
     }
 }
 

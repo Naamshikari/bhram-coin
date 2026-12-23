@@ -70,7 +70,7 @@ impl Pool {
         // Proof of cheating or of a fault is free and goes first. Of a
         // module's transactions the ledger lets nothing else be free.
         let proves = match tx.kind() {
-            TxKind::Evidence => true,
+            TxKind::Evidence | TxKind::EchoEvidence | TxKind::LateReport => true,
             TxKind::Module(_) => tx.fee.is_zero(),
             _ => false,
         };
@@ -117,15 +117,17 @@ impl Pool {
         Some(e)
     }
 
+    /// Of what goes into a block by itself.
     pub fn has_public(&self) -> bool {
-        self.by_hash.values().any(|e| !e.quiet)
+        self.by_hash.values().any(|e| !e.quiet && e.tx.last_epoch == 0)
     }
     /// Best public ones, about `max` bytes.
     pub fn candidates(&self, max: usize) -> Vec<Tx> {
         let mut size = 0usize;
         let mut out = Vec::new();
         for e in self.order.values().filter_map(|h| self.by_hash.get(h)) {
-            if e.quiet {
+            // What is voted on comes with its count, from the votes.
+            if e.quiet || e.tx.last_epoch > 0 {
                 continue;
             }
             size = size.saturating_add(e.raw.len());

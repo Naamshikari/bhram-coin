@@ -54,7 +54,7 @@ const SCHEMA: u32 = 2;
 pub const COMMIT_EVERY: u64 = 32;
 const PIECE: usize = 256 * 1024;
 /// Largest single block or certificate the store accepts.
-pub const MAX_RECORD: usize = 16 * 1024 * 1024;
+pub const MAX_RECORD: usize = 24 * 1024 * 1024;
 /// Largest ledger checkpoint (guards memory when reading one back).
 pub const MAX_CHECKPOINT: usize = 2 * 1024 * 1024 * 1024;
 /// Checkpoints kept, newest first.

@@ -1,7 +1,7 @@
 //! What the engine needs from the rest of a node.
 
 use crate::wire::Sealed;
-use bhram_core::{Amount, CoreError};
+use bhram_core::{Amount, CoreError, Decode, Encode, Reader};
 use bhram_core::{
     Block, BlockHash, ChainSecret, Commit, GenesisHash, Hash32, HybridSig, KeyPair, LeaderChain,
     OwnerCommit, Payload, SigPurpose, Tx, TxHash, Vote, VoteKind,
@@ -142,6 +142,35 @@ pub struct Stored {
     /// What its record booked, if it has one.
     pub body: Option<Arc<RecordBody>>,
     pub commit: Option<Commit>,
+}
+
+impl Stored {
+    /// Block and body one after the other: what a store keeps.
+    pub fn block_bytes(block: &Block, body: Option<&RecordBody>) -> Vec<u8> {
+        let mut o = block.to_bytes();
+        if let Some(b) = body {
+            b.encode(&mut o);
+        }
+        o
+    }
+    pub fn read(bytes: &[u8]) -> Result<(Block, Option<Arc<RecordBody>>), CoreError> {
+        let r = &mut Reader::new(bytes);
+        let block = Block::decode(r)?;
+        let body = match &block.record {
+            None => None,
+            Some(note) => {
+                let b = RecordBody::decode(r)?;
+                if b.hash() != note.body {
+                    return Err(CoreError::Rule("not the body of this record"));
+                }
+                Some(Arc::new(b))
+            }
+        };
+        if r.remaining() != 0 {
+            return Err(CoreError::Invalid("bytes after a block"));
+        }
+        Ok((block, body))
+    }
 }
 
 /// The ledger as the engine sees it.

@@ -11,6 +11,8 @@ pub const MAX_TX: usize = bhram_core::params::MAX_TX_BYTES;
 /// A full block with the signatures of a full validator set.
 pub const MAX_CONSENSUS: usize = bhram_core::params::MAX_BLOCK_BYTES
     + <bhram_core::Commit as bhram_core::Decode>::MAX_BYTES
+    // What a closing record booked travels with its block.
+    + 16 * 1024 * 1024
     + 64 * 1024;
 pub const MAX_REQUEST: usize = 4 * 1024;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;

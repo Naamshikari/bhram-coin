@@ -1056,6 +1056,14 @@ impl Votes {
             Err(_) => None,
         }
     }
+    /// The own report of an epoch whose record is made without it, for
+    /// `Payload::LateReport`. Ask before [`Votes::on_block`].
+    pub fn left_out(&self, note: &RecordNote) -> Option<Vec<u8>> {
+        let me = self.key.as_ref()?.commit();
+        let v = self.counter.vote_of(note.epoch, &me)?;
+        let left = v.vote().report && !note.reporters.contains(&me);
+        left.then(|| v.signed().to_bytes())
+    }
     /// P4: the counts we were paid with and that no block has yet.
     pub fn show_again(&self, l: &Ledger) -> Vec<Gossip> {
         self.paid
