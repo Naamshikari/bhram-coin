@@ -132,12 +132,12 @@ fn hashlock_pays_the_named_recipient_then_refunds() {
         to.commit(),
         10_000,
         Some(Lock::Hashlock {
-            hash: sha3_256(b"open sesame"),
+            hash: sha3_256(b"open sesame, 32 bytes, no less.."),
             refund_to: from.commit(),
             refund_at_ms: T,
         }),
     );
-    let s = || claim(b"open sesame");
+    let s = || claim(b"open sesame, 32 bytes, no less..");
     assert_eq!(gate(&n, s(), &to, &[&to], T - 1), Ok(()));
     assert_eq!(
         gate(&n, claim(b"open"), &to, &[&to], T - 1),

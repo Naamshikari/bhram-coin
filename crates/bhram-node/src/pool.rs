@@ -1,5 +1,6 @@
 //! Payments waiting for a block. Bounded, one per note, best fee first.
-use bhram_core::{Encode, NoteId, Tx, TxHash, TxKind};
+use bhram_core::hash::tagged_hash;
+use bhram_core::{Encode, NoteId, Payload, Tx, TxHash};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -28,9 +29,31 @@ pub enum Added {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Another waiting payment spends the same coins.
+    /// Another waiting payment spends the same coins, or a notice of the
+    /// same sort by the same validator waits already.
     Conflict,
     Full,
+}
+
+/// The ledger lets only these be free: proofs of a fault or a break,
+/// validators' notices, and test coins. All but the last go before every
+/// payment. Without them the network would stop one day, or not lock when it
+/// has to, and nobody could pay to keep them out: a block takes few of them.
+fn first(tx: &Tx) -> bool {
+    tx.fee.is_zero() && !matches!(tx.payload, Payload::Faucet { .. })
+}
+/// What only one waiting transaction may have: each note it spends and, as
+/// notices cost nothing, one place for each sort of notice and validator.
+fn holds(tx: &Tx) -> Vec<NoteId> {
+    let mut all: Vec<NoteId> = tx.inputs.iter().map(|i| i.note).collect();
+    if first(tx) {
+        let who = match &tx.payload {
+            Payload::Evidence(pair) => Some(pair.0.validator),
+            _ => tx.signer_commits().first().copied(),
+        };
+        all.extend(who.map(|w| NoteId(tagged_hash("pool-notice", &[&[tx.kind().number()], &w.0]))));
+    }
+    all
 }
 
 #[derive(Default)]
@@ -62,19 +85,13 @@ impl Pool {
                 Added::Known
             });
         }
-        if tx.inputs.iter().any(|i| self.by_note.contains_key(&i.note)) {
+        let holds = holds(&tx);
+        if holds.iter().any(|n| self.by_note.contains_key(n)) {
             return Err(Refusal::Conflict);
         }
         let raw = Arc::new(tx.to_bytes());
         let size = u64::try_from(raw.len()).unwrap_or(u64::MAX).max(1);
-        // Proof of cheating or of a fault is free and goes first. Of a
-        // module's transactions the ledger lets nothing else be free.
-        let proves = match tx.kind() {
-            TxKind::Evidence => true,
-            TxKind::Module(_) => tx.fee.is_zero(),
-            _ => false,
-        };
-        let rate = if proves {
+        let rate = if first(&tx) {
             u64::MAX
         } else {
             tx.fee.micro().saturating_mul(1000).checked_div(size).unwrap_or(0)
@@ -89,8 +106,8 @@ impl Pool {
             self.remove(&last);
         }
         self.seq = self.seq.saturating_add(1);
-        for i in &tx.inputs {
-            self.by_note.insert(i.note, hash);
+        for n in holds {
+            self.by_note.insert(n, hash);
         }
         self.bytes = self.bytes.saturating_add(raw.len());
         self.order.insert((std::cmp::Reverse(rate), self.seq), hash);
@@ -109,8 +126,8 @@ impl Pool {
     }
     pub fn remove(&mut self, h: &TxHash) -> Option<Entry> {
         let e = self.by_hash.remove(h)?;
-        for i in &e.tx.inputs {
-            self.by_note.remove(&i.note);
+        for n in holds(&e.tx) {
+            self.by_note.remove(&n);
         }
         self.order.remove(&(std::cmp::Reverse(e.rate), e.seq));
         self.bytes = self.bytes.saturating_sub(e.raw.len());
@@ -188,6 +205,39 @@ mod tests {
         let t = Tx::new(GenesisHash::ZERO, about, vec![], vec![], Amount::ZERO, 0);
         assert_eq!(p.add(t.clone(), false), Ok(Added::New));
         assert_eq!(p.candidates(1 << 20)[0].hash(), t.hash());
+    }
+
+    /// Attack L3. Full blocks may not keep out what the network lives on.
+    #[test]
+    fn notices_go_before_payments_and_one_of_a_sort_waits() {
+        let mut p = Pool::default();
+        for i in 0..40u8 {
+            let mut t = tx(i, 1_000);
+            // A large one.
+            let lock = Lock::MultiKey { threshold: 1, members: vec![OwnerCommit([1; 32]); 160] };
+            let out = TxOut { value: Amount::ZERO, owner: OwnerCommit([1; 32]), lock: Some(lock) };
+            t.outputs = vec![out; 32];
+            assert_eq!(p.add(t, false), Ok(Added::New));
+        }
+        let k = KeyPair::device(&[1; 32], KeyRole::Validator).unwrap();
+        let v = k.commit();
+        let chain = LeaderChain { number: 1, first_height: 9, end: Hash32([3; 32]) };
+        for payload in [
+            Payload::RegisterChain { validator: v, chain },
+            Payload::ChainCatchUp { validator: v, height: 9, value: Hash32([3; 32]) },
+            Payload::EmergencyVote { validator: v, at_ms: 9 },
+        ] {
+            let mut t = Tx::new(GenesisHash::ZERO, payload, vec![], vec![], Amount::ZERO, 0);
+            t.sign(&k).unwrap();
+            assert_eq!(p.add(t.clone(), false), Ok(Added::New));
+            let next = p.candidates(params::MAX_BLOCK_BYTES);
+            assert!(next.iter().any(|x| x.hash() == t.hash()), "{:?}", t.kind());
+        }
+        // Free, so nobody may fill the pool with them.
+        let again = Payload::EmergencyVote { validator: v, at_ms: 10 };
+        let mut t = Tx::new(GenesisHash::ZERO, again, vec![], vec![], Amount::ZERO, 0);
+        t.sign(&k).unwrap();
+        assert_eq!(p.add(t, false), Err(Refusal::Conflict));
     }
 
     #[test]

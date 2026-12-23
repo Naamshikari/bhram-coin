@@ -28,7 +28,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct AssetNotesJ { notes: Vec<AssetNoteJ>, next: Option<Id> }
 #[derive(Deserialize)] struct AssetNoteJ { id: Id }
 #[derive(Deserialize)] struct ContractsJ { contracts: Vec<Id>, next: Option<Id> }
-#[derive(Deserialize)] struct TriedJ { changes: Vec<ChangeJ> }
+#[derive(Deserialize)] struct TriedJ { #[serde(with = "crate::amount::micro")] fee: u64, changes: Vec<ChangeJ> }
 #[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
@@ -439,11 +439,12 @@ impl<N: Node> Chain for HttpChain<N> {
             }
         }
     }
-    async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Vec<(String, Id, i128)>> {
+    async fn try_call(&self, unsigned: &[u8], signers: &[String]) -> Result<Tried> {
         let body = serde_json::json!({ "raw": hex::encode(unsigned), "signers": signers }).to_string();
         let t: TriedJ = Self::read(self.node.post("/v1/programs/preview", &body).await)?;
-        t.changes.into_iter().filter(|c| signers.contains(&c.account))
-            .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect()
+        let changes = t.changes.into_iter().filter(|c| signers.contains(&c.account))
+            .map(|c| Ok((c.account, c.asset, c.units.parse().map_err(|_| bad("an unreadable preview"))?))).collect::<Result<_>>()?;
+        Ok(Tried { fee: t.fee, changes })
     }
     async fn validators_now(&self, trust: &mut String) -> Result<Option<ValidatorSet>> {
         let (height, _) = self.tip(trust).await?;

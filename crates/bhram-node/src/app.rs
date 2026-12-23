@@ -370,7 +370,7 @@ mod tests {
         const BLOCKS: u64 = 2 * COMMIT_EVERY + 1;
         let key = |k: u8, role| KeyPair::from_seed(&[k; 32], role).unwrap();
         let keys: Vec<_> = (1..=n).map(|k| key(k, KeyRole::Validator)).collect();
-        let chain = keys[0].leader_chain(0, 1);
+        let chain = keys[0].leader_chain(30_000_000, 1);
         let g = Genesis {
             time_ms: 1_800_000_000_000,
             epoch_ms: 3_600_000,
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn what_a_module_pays_by_itself_is_listed() {
         let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
-        let chain = k.leader_chain(0, 1);
+        let chain = k.leader_chain(30_000_000, 1);
         let g = Genesis {
             time_ms: 1_800_000_000_000,
             epoch_ms: 3_600_000,

@@ -6,6 +6,8 @@ use bhram_ledger::*;
 use std::sync::Arc;
 
 pub const T0: u64 = 1_800_000_000_000;
+/// Number of the first leader chains of a network that starts then.
+pub const FIRST: u32 = 30_000_000;
 
 pub struct Rng(pub u64);
 impl Rng {
@@ -73,7 +75,7 @@ impl Chain {
             validators: (0..n)
                 .map(|i| GenesisValidator {
                     keys: signers[i as usize].public().clone(),
-                    chain: *secret(&signers[i as usize], 1, 1).public(),
+                    chain: *secret(&signers[i as usize], FIRST, 1).public(),
                     owner: key(2, i).commit(),
                 })
                 .collect(),
@@ -157,7 +159,7 @@ impl Chain {
         // Rounded, so tests can share the work.
         let first = (self.ledger.height() + CHAIN_LEAD_HEIGHTS + 2).next_multiple_of(64);
         let zone = self.genesis.zone.is_some();
-        *secret(k, 1 + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
+        *secret(k, FIRST + u32::from(zone) * ZONE_CHAIN_NUMBERS, first).public()
     }
     /// Six-hour steps until what was asked for by now may leave.
     pub fn until_released(&mut self) {

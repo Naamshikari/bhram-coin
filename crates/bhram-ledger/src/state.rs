@@ -21,7 +21,8 @@ use bhram_core::{
     PublicKeys, Reader, Tx, TxHash,
 };
 use rpds::RedBlackTreeMapSync as Map;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(crate) const STATE_TREE: &str = "state";
@@ -161,6 +162,35 @@ pub(crate) struct Stake {
 pub(crate) struct FaucetUse {
     pub drawn: u64,
     pub count: u64,
+}
+
+/// Who signed a transaction, and which of them somebody asked for.
+/// Signatures are outside the transaction id, so whoever passes a payment
+/// on could add his own; one that nothing needs refuses it.
+#[derive(Default)]
+pub(crate) struct Signers {
+    all: Vec<OwnerCommit>,
+    asked: RefCell<BTreeSet<OwnerCommit>>,
+}
+impl Signers {
+    pub fn new(all: Vec<OwnerCommit>) -> Self {
+        Self {
+            all,
+            asked: RefCell::default(),
+        }
+    }
+    /// Did exactly this key sign?
+    pub fn has(&self, who: &OwnerCommit) -> bool {
+        let signed = self.all.contains(who);
+        if signed {
+            self.asked.borrow_mut().insert(*who);
+        }
+        signed
+    }
+    pub fn all_asked(&self) -> bool {
+        let asked = self.asked.borrow();
+        self.all.iter().all(|s| asked.contains(s))
+    }
 }
 
 /// Money totals. `issued` equals the sum of every other bucket after
@@ -936,13 +966,13 @@ impl Ledger {
     }
 
     /// Commitment to every field except `tip`, which contains it.
-    pub(crate) fn compute_root(&mut self) -> Hash32 {
+    pub(crate) fn compute_root(&self) -> Hash32 {
         merkle_root(STATE_TREE, &self.sections())
     }
 
     /// The state in named parts; notes and modules come first because
     /// they are proved to wallets.
-    fn sections(&mut self) -> Vec<[u8; 32]> {
+    fn sections(&self) -> Vec<[u8; 32]> {
         let mut head = Vec::new();
         self.encode_head(&mut head);
         let mut bodies = Vec::new();
@@ -968,9 +998,9 @@ impl Ledger {
         ]
     }
 
-    fn module_leaves(&mut self) -> Vec<[u8; 32]> {
+    fn module_leaves(&self) -> Vec<[u8; 32]> {
         self.modules
-            .iter_mut()
+            .iter()
             .map(|(id, m)| module_leaf(*id, m.bucket, &m.store.0.root()))
             .collect()
     }
@@ -978,7 +1008,7 @@ impl Ledger {
     /// Path from a section of the state to its root, and how many there
     /// are.
     pub(crate) fn section_path(&self, index: usize) -> Option<(Vec<Hash32>, u64)> {
-        let sections = self.clone().sections();
+        let sections = self.sections();
         let path = merkle_path(&sections, index).ok()?;
         Some((path, sections.len() as u64))
     }
@@ -989,10 +1019,9 @@ impl Ledger {
         let m = self.modules.get(&id)?;
         let value = m.store.get(key)?.to_vec();
         let entry = m.store.0.prove(key)?;
-        let mut copy = self.clone();
-        let leaves = copy.module_leaves();
+        let leaves = self.module_leaves();
         let index = self.modules.keys().position(|k| *k == id)?;
-        let sections = copy.sections();
+        let sections = self.sections();
         Some(ModuleProof {
             module: id,
             key: *key,
@@ -1071,9 +1100,8 @@ impl Ledger {
         let record = self.epoch_of(height)?;
         let at = usize::try_from(height.checked_sub(record.first_height)?).ok()?;
         let leaves: Vec<[u8; 32]> = hashes.iter().map(|h| h.0).collect();
-        let mut copy = self.clone();
-        let entry = copy.epoch_table.prove(&record.key())?;
-        let sections = copy.sections();
+        let entry = self.epoch_table.prove(&record.key())?;
+        let sections = self.sections();
         let proof = BlockProof {
             height,
             hash: *hashes.get(at)?,
@@ -1092,7 +1120,7 @@ impl Ledger {
     pub fn prove_note(&self, id: &NoteId) -> Option<NoteProof> {
         let note = self.note(id)?;
         let entry = self.notes.prove(id)?;
-        let sections = self.clone().sections();
+        let sections = self.sections();
         Some(NoteProof {
             note,
             entry,

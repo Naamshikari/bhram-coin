@@ -66,6 +66,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
         ));
     }
     keys::private_dir(root).map_err(e)?;
+    let time_ms = crate::api::now_ms();
     let mut validators = Vec::new();
     let mut secrets = Vec::new();
     for _ in &made {
@@ -81,13 +82,13 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
             .map_err(|e| e.to_string())?;
         validators.push(GenesisValidator {
             keys: k.public().clone(),
-            chain: *k.leader_chain(0, 1).public(),
+            chain: *k.leader_chain(bhram_ledger::params::chain_number(time_ms), 1).public(),
             owner: owner.commit(),
         });
         secrets.push((s, words));
     }
     let g = Genesis {
-        time_ms: crate::api::now_ms(),
+        time_ms,
         epoch_ms: epoch.saturating_mul(1000),
         validators,
         modules: crate::modules::versions(),
