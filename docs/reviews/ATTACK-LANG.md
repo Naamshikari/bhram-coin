@@ -13,6 +13,38 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 **Result.** No way was found to copy, lose or invent a coin, to run code twice, to borrow a signature, or to make two machines disagree. The machine is sound as far as I could push it. What breaks is around it: what people are told a contract promises, what green tests and proofs mean, two ready contracts, and the price of things that stay for ever.
 
+## Where each finding stands (branch `langfix`, 23 Dec 2026)
+
+@@RUN@@
+
+| # | State | What was done |
+|---|---|---|
+| L1 | repaired in who shows it | `bhram_lang::promises` compiles every promise text again and looks for it in the code, before every end of its action; the wallet shows only what is found, else nothing. Core stays as it was, so no package changes its number. The network still accepts a false text |
+| L2 | repaired | A promise that is too long is refused, never cut; constants are written as their values |
+| L3 | repaired | The network refuses `BHRAM` in any letters; the desktop app shows an asset with the start of its number; `PoolShare`, `LoanShare`. Names like `USDT` stay possible |
+| L4 | repaired | A contract ends and pays although entries are left; anybody clears them later with a new step |
+| L5 | repaired | Time, signatures and payments are refused in invariants |
+| L6, L13 | repaired | `flip`: the stake stays until the time for a guess is over, then anybody can send it back |
+| L7 | repaired | `lending`: a price starts at 1,000,000 or more, with a scale for each contract, and at 1,000 lending stops |
+| L8 | repaired in `ledgerfix` | Every note beyond four more than a run spends pays 1,050 micro. That is a tenth of the price of bytes for contracts, and it is a fee, not a deposit |
+| L9 | **partly**, in `ledgerfix` | Refused work holds back only its own signers and notes first. Somebody with many keys can still do it. The full cure, a refused run that pays its fee, needs the owner's yes |
+| L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
+| L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
+| L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |
+| L14 to L16 | repaired | At most 366 days in `auction` and `escrow`; periods without money lapse; compounding is said |
+| L17, L20 | repaired | A function in a promise is marked as the contract's own rule; the conditions of an action are read back and shown |
+| L18, L19 | repaired | The shown fee counts one note for each other asset; the recount keeps only what it needs |
+| L21 | shown | The wallet says first who can replace the code and after how many days. A notice shorter than a contract's own waits is still possible |
+| L22 | repaired | Lengths and `create` are checked; the text about `retire` is right |
+
+**What this breaks.** Programs module version 2: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
+
+**Still open:** L9 against many keys; L8 is priced low. The new `lending` was written by its critic and needs another pair of eyes.
+
+---
+
+## The findings as they were on c165814
+
 | # | Severity | What | Tried |
 |---|---|---|---|
 | L1 | high | Promises shown to users need no code behind them | RUN |
