@@ -424,6 +424,8 @@ impl Shared {
                 let spent = e.used.iter().any(|u| match u {
                     Used::Note(n) => ledger.note(n).is_none(),
                     Used::Private(n) => private.is_some_and(|s| is_spent(s, n)),
+                    // `check_tx` decides about those.
+                    Used::Notice(_) => false,
                 });
                 let stopped = stop.is_some() && for_private_pool(&e.tx);
                 if late || spent || stopped {

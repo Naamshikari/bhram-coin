@@ -536,6 +536,8 @@ pub struct State {
     #[serde(default, with = "crate::amount::micro")] pub offline_total: u64,
     /// Vaults whose recovery wallet has no coins for fees, says the node.
     #[serde(default)] pub poor: BTreeSet<Id>,
+    /// Own safes with a request into a safe that takes no coins any more.
+    #[serde(default)] pub shut: BTreeSet<Id>,
     /// Contracts whose terms name this wallet, says the node.
     #[serde(default)] pub named: Vec<Id>,
     /// Vaults as last proven, and contracts known to be none.
@@ -596,6 +598,7 @@ impl State {
             self.named = other.named;
             self.vaults = other.vaults;
             self.poor = other.poor;
+            self.shut = other.shut;
             self.no_vaults = other.no_vaults;
         }
         self.locks.merge(other.locks, other.synced_height > height);

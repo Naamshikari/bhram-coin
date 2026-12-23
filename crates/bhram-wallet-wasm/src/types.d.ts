@@ -142,7 +142,8 @@ export interface VaultView {
   /** The recovered wallet the role came from. */ inherited: string | null;
   stage: VaultStage;
   /** Stays after the wait (left_ms 0) until the coins are gone; a no still counts until then. asked_here: this device made the request. */
-  leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean; /** The safe of `to` they go into. */ into?: string } | null;
+  leaving: { amount: Micro; to: string; to_me: boolean; ready_ms: number; left_ms: number; asked_here: boolean; /** The safe of `to` they go into. */ into?: string;
+    /** SHOW LOUDLY: that safe is closed or stopped by now, so the coins would lie at `to`, where a thief with that key can take them. Ask the receiver; "take_back" stops them, "finish" lets them go. */ shut: boolean } | null;
   /** SHOW LOUDLY: coins are leaving and this wallet can say no. */ alarm: boolean;
   /** The recovery wallet cannot pay a fee, so it can neither say no nor fetch. Show it; "feed" mends it. */ recovery_empty: boolean;
   /** Buttons that work now. Never offer "rescue" without asking whether the recovery wallet is still in safe hands. */ can: VaultMove[];

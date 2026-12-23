@@ -35,13 +35,14 @@ pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
 pub const REFUSED_RUNS_PAY: bool = false;
 
 /// Contracts every network has from its first block, because every wallet
-/// uses them: the safe with a pocket and an heir, and the plain vault with
-/// two keys. The compiled packages themselves, not their source: a later
+/// uses them: the safe with a pocket and an heir, the plain vault with two
+/// keys, and money armed for one shop (`crates/bhram-slip/contracts`). The compiled packages themselves, not their source: a later
 /// compiler may write other bytes, and the network's rules must not change
 /// with it. A test compares them with the source.
 pub const POCKET: &[u8] = include_bytes!("../packages/pocket.core");
 pub const SAVINGS: &[u8] = include_bytes!("../packages/savings.core");
-pub const BUILT_IN: [&[u8]; 2] = [POCKET, SAVINGS];
+pub const ARMED: &[u8] = include_bytes!("../packages/armed.core");
+pub const BUILT_IN: [&[u8]; 3] = [POCKET, SAVINGS, ARMED];
 
 /// Work one transaction and one block may ask for. The ledger's limit
 /// for all modules is 300; programs leave half to the others.

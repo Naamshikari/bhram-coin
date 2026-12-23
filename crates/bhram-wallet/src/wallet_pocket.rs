@@ -136,6 +136,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// once in half a year. Call it only after the owner opened the wallet:
     /// the sign of life keeps the heir away.
     ///
+    /// A request into a safe that has been closed since waits for a person.
+    ///
     /// Nothing here pays anybody but the owner's own safe, the recovery
     /// address in it, and what the owner asked for on this device.
     pub async fn chores(&mut self) -> Result<Vec<Payment>> {
@@ -162,7 +164,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         // Anything of ours at this contract that is not decided yet.
         let busy = |c: &str| st.payments.iter().any(|p| p.status == Status::Pending
             && matches!(&p.action, Action::ProgramCall { contract, call, .. } if *contract == vault && call == c));
-        if v.leaving.as_ref().is_some_and(|l| l.asked_here && l.left_ms == 0) && r.stage == Stage::Owner && !busy("finish") { return self.vault_action(&Act::Finish { vault }).map(Some); }
+        if v.leaving.as_ref().is_some_and(|l| l.asked_here && l.left_ms == 0 && !l.shut) && r.stage == Stage::Owner && !busy("finish") { return self.vault_action(&Act::Finish { vault }).map(Some); }
         let fed = st.payments.iter().any(|p| matches!(&p.action, Action::Send { to, amount, .. } if *to == r.recovery && *amount == savings::FEE_COINS)
             && match p.status { Status::Pending => true, Status::Final { time_ms, .. } => time_ms.saturating_add(DAY_MS.saturating_mul(7)) > now, _ => false });
         if v.recovery_empty && !fed && self.max_sendable()? > savings::FEE_COINS { return self.vault_action(&Act::Feed { vault }).map(Some); }

@@ -1,5 +1,5 @@
 //! The symbolic checker against what really happens. Needs `z3`; without
-//! it the tests say so and pass.
+//! it the tests fail, because then nothing is checked.
 mod gen;
 use bhram_lang::prove::{judge, Verdict};
 use bhram_lang::{compile, Compiled, TEMPLATES};
@@ -7,6 +7,8 @@ use bhram_vm::{run, Entry, Env, NoStorage, Trap, Value};
 use gen::{value, with_promises, Rng, KEYS};
 use std::io::Write;
 use std::process::{Command, Stdio};
+
+const ARMED: &str = include_str!("../../bhram-slip/contracts/armed.bhs");
 
 fn z3(q: &str, seconds: u32) -> std::io::Result<String> {
     let mut c = Command::new("z3")
@@ -22,12 +24,13 @@ fn z3(q: &str, seconds: u32) -> std::io::Result<String> {
     assert!(!first.contains("error"), "{first}\n{q}");
     Ok(first)
 }
-fn there() -> bool {
-    let yes = Command::new("z3").arg("--version").output().is_ok();
-    if !yes {
-        println!("z3 is not installed: nothing was checked");
-    }
-    yes
+/// A test that checks nothing must not look like one that passed.
+fn need_z3() {
+    let there = Command::new("z3").arg("--version").output();
+    assert!(
+        there.is_ok_and(|o| o.status.success()),
+        "NOT CHECKED: the solver z3 is not installed here, so no promise was proven"
+    );
 }
 fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Verdict)> {
     judge(&c.questions(rounds), |q| z3(q, seconds)).unwrap()
@@ -35,25 +38,36 @@ fn verdicts(c: &Compiled, rounds: u32, seconds: u32) -> Vec<(String, String, Ver
 
 #[test]
 fn the_examples_keep_their_promises() {
-    if !there() {
-        return;
-    }
-    let (mut proven, mut open) = (0, vec![]);
-    for (name, source) in TEMPLATES {
+    need_z3();
+    let (mut proven, mut few, mut open) = (0, 0, vec![]);
+    // `create` demands two people, but the contract does not say so as an
+    // invariant, and the prover believes only those. For one person who is
+    // both, what is paid would be counted twice.
+    let pot = "  invariant value(pot) > 0.0 BHRAM;\n";
+    assert_eq!(ARMED.matches(pot).count(), 1);
+    assert!(ARMED.contains("    needs payer != shop\n"));
+    let armed = ARMED.replace(pot, &format!("{pot}  invariant payer != shop;\n"));
+    let as_it_is = verdicts(&compile(ARMED).unwrap(), 3, 20);
+    let odd = as_it_is.iter().filter(|v| v.2 == Verdict::Broken);
+    assert_eq!(odd.map(|v| v.0.as_str()).collect::<Vec<_>>(), ["collect"]);
+    for (name, source) in TEMPLATES.into_iter().chain([("armed", armed.as_str())]) {
         // Many ways through these; the others are quick.
         if matches!(name, "pool" | "lending" | "clearing" | "vault") {
             continue;
         }
         let c = compile(source).unwrap();
         for (action, promise, v) in verdicts(&c, 3, 20) {
+            println!("{name}.{action}: {promise}: {v:?}");
             match v {
                 Verdict::Proven { bounded: false } => proven += 1,
+                // Their lists are proven for up to three entries only.
+                Verdict::Proven { bounded: true } if matches!(name, "pocket" | "armed") => few += 1,
                 v => open.push(format!("{name}.{action}: {promise}: {v:?}")),
             }
         }
     }
     assert!(open.is_empty(), "{open:#?}");
-    assert!(proven > 25, "{proven}");
+    assert!(proven > 25 && few > 50, "{proven} {few}");
     // A limit the caller sets is not true by itself: it can be missed,
     // and then the call is refused. The money rules hold for all.
     let pool = compile(TEMPLATES.iter().find(|t| t.0 == "pool").unwrap().1).unwrap();
@@ -69,10 +83,11 @@ fn the_examples_keep_their_promises() {
 
 #[test]
 fn sloppy_contracts_are_caught() {
-    if !there() {
-        return;
-    }
-    let find = |name: &str| TEMPLATES.iter().find(|t| t.0 == name).unwrap().1;
+    need_z3();
+    let find = |name: &str| match name {
+        "armed" => ARMED,
+        _ => TEMPLATES.iter().find(|t| t.0 == name).unwrap().1,
+    };
     for (name, from, to, action) in [
         // The two faults this checker found while the examples were made.
         ("flip", "    needs guest1 != host\n", "", "guess"),
@@ -83,6 +98,12 @@ fn sloppy_contracts_are_caught() {
             "cancel",
         ),
         // Paying the wrong person, too much, too little.
+        (
+            "armed",
+            "needs signed(shop)\n    ensures paid(payer) == old(value(pot))\n  {\n    pay(pot, payer);",
+            "needs signed(shop)\n    ensures paid(payer) == old(value(pot))\n  {\n    pay(pot, shop);",
+            "release",
+        ),
         (
             "pocket",
             "pay(take(money, sum), target, into);",
@@ -130,12 +151,13 @@ fn sloppy_contracts_are_caught() {
         ),
     ] {
         let good = find(name);
-        assert!(good.contains(from), "{name}: {from}");
+        assert_eq!(good.matches(from).count(), 1, "{name}: {from}");
         let bad = compile(&good.replacen(from, to, 1)).unwrap();
         let v = verdicts(&bad, 3, 20);
         let found = v
             .iter()
             .any(|(a, p, v)| a == action && *v == Verdict::Broken && !p.contains("least"));
+        println!("{name}.{action}, {to:?}: caught: {found}");
         // The pool's fee can hide one unit of rounding; then the solver
         // may prove it or give up, but it must not be silent about `add`.
         if action != "buy_b" {
@@ -147,9 +169,7 @@ fn sloppy_contracts_are_caught() {
 /// Same number, other type: another tag, for the solver too.
 #[test]
 fn the_solver_keeps_tags_of_different_types_apart() {
-    if !there() {
-        return;
-    }
+    need_z3();
     let source = "language 1;
 contract Kinds {
   enum Colour { Red, Blue }
@@ -177,13 +197,36 @@ contract Kinds {
     assert_eq!(of("paid(shop, t)"), &Verdict::Broken, "{v:#?}");
 }
 
+/// A shift by a number that is only known when the program runs.
+#[test]
+fn shifts_by_an_unknown_number_are_translated_exactly() {
+    need_z3();
+    let source = "language 1;
+contract Shifts {
+  terms { shop: Key }
+  state { a: Int, b: Int }
+  holds { spare: Coin<BHRAM> }
+  create(shop: Key) { a = 0; b = 0; spare = zero<BHRAM>(); keep; }
+  action go(i: Int)
+    ensures i != 5 or a == 32
+    ensures a >= 1 and b == 0
+    ensures i <= 63
+    ensures a <= 1_000_000
+  { a = shl(1, i); b = shr(a - 1, i); keep; }
+}";
+    let v = verdicts(&compile(source).unwrap(), 3, 20);
+    let of = |words: &str| &v.iter().find(|v| v.1.contains(words)).expect(words).2;
+    for p in ["a == 32", "b == 0", "i <= 63"] {
+        assert_eq!(of(p), &Verdict::Proven { bounded: false }, "{p}: {v:#?}");
+    }
+    assert_eq!(of("1_000_000"), &Verdict::Broken, "{v:#?}");
+}
+
 /// On random programs with random promises: what is proven never fails
 /// when the program runs, and what fails when it runs is not "proven".
 #[test]
 fn a_proof_is_never_contradicted_by_a_run() {
-    if !there() {
-        return;
-    }
+    need_z3();
     let n: u64 = std::env::var("ROUNDS")
         .ok()
         .and_then(|r| r.parse().ok())

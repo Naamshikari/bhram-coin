@@ -773,13 +773,19 @@ impl Prover<'_> {
             }
             Op::Shl | Op::Shr => {
                 let (a, k) = (n(0)?, n(1)?);
-                let Ok(k) = k.parse::<u32>() else {
-                    return gap("a shift by an unknown number");
+                let width = if *ty == Type::Wide { 128u32 } else { 64 };
+                let f = match k.parse::<u32>() {
+                    Ok(k) if k >= width => return Err(End::Refused),
+                    Ok(k) => (1u128 << k).to_string(),
+                    // Two to an unknown power: a table of all there are. A
+                    // larger shift stops the call.
+                    Err(_) => {
+                        path.facts.push(format!("(and (<= 0 {k}) (< {k} {width}))"));
+                        (0..width).rev().fold(String::from("0"), |rest, i| {
+                            format!("(ite (= {k} {i}) {} {rest})", 1u128 << i)
+                        })
+                    }
                 };
-                if k >= if *ty == Type::Wide { 128 } else { 64 } {
-                    return Err(End::Refused);
-                }
-                let f = 1u128 << k;
                 if op == Op::Shl {
                     fits(path, format!("(* {a} {f})"))?
                 } else {
