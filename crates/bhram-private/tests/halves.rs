@@ -6,7 +6,7 @@ use bhram_core::params::SUPPLY_CAP_MICRO;
 use bhram_private::circuit::*;
 use bhram_private::halves::*;
 use bhram_private::hash::{self, Role};
-use bhram_private::proof::{Circuit, Proof, Reason};
+use bhram_private::proof::Circuit;
 use bhram_private::trace::OutputWitness;
 use bhram_slip::note::{self, NoteNumber};
 use common::{bytes, climb, rng};
@@ -439,7 +439,9 @@ fn slips_and_circuit_hash_alike() {
 #[cfg(not(debug_assertions))] // The library checks the trace itself in debug builds.
 mod proofs {
     use super::*;
-    use bhram_private::proof::{prove_circuit, security, security_2020, Params};
+    use bhram_private::proof::{
+        prove_circuit, security, security_2020, Params, Proof, Reason,
+    };
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use std::sync::OnceLock;

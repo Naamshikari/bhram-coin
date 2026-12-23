@@ -116,7 +116,9 @@ pub(crate) mod lie {
         LIE.set(true);
         answer
     }
-    /// On this thread, while `f` runs.
+    /// On this thread, while `f` runs. Its users make real proofs, which
+    /// only the release build does.
+    #[cfg(not(debug_assertions))]
     pub fn during<R>(f: impl FnOnce() -> R) -> R {
         LIE.set(true);
         let r = f();
