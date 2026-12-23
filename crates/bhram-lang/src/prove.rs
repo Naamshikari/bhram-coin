@@ -23,6 +23,7 @@
 //! The network does not rely on any of this. It checks every promise on
 //! every call.
 
+use crate::error::Pos;
 use crate::hir::{Base, Expr, ExprKind, Func, Program, Step, Stmt, StmtKind};
 use bhram_vm::{Asset, Op, Type, Value};
 use std::fmt::Write;
@@ -36,6 +37,10 @@ pub struct Question {
     pub smt: String,
     /// Some loop or list could be longer than was looked at.
     pub bounded: bool,
+    /// Where ways met again: place, side, and a question whose answer
+    /// `sat` says that a call can take that side and reach this end. If no
+    /// end can be reached by a side, what is proven says nothing about it.
+    pub turns: Vec<((u32, u32), bool, String)>,
     /// Something was not understood; the promise is then not proven,
     /// whatever the solver would say.
     pub gap: Option<String>,
@@ -72,6 +77,8 @@ struct Path {
     /// First looks at stored entries.
     reads: Vec<Read>,
     closed: bool,
+    /// Where ways met again, each side, and when it was taken.
+    turns: Vec<(Pos, bool, String)>,
 }
 
 #[derive(Clone)]
@@ -155,6 +162,7 @@ pub(crate) fn questions(p: &Program, rounds: u32, meet: bool) -> Vec<Question> {
                     promise: m.clone(),
                     smt: String::new(),
                     bounded: false,
+                    turns: Vec::new(),
                     gap: Some(why.clone()),
                 })
                 .collect();
@@ -292,6 +300,7 @@ impl Prover<'_> {
             writes: Vec::new(),
             reads: Vec::new(),
             closed: false,
+            turns: Vec::new(),
         };
         let fixed = p.terms.len() + p.state.len() + p.holds.len();
         for (i, t) in f.vars.iter().enumerate().take(fixed + f.params.len()) {
@@ -477,12 +486,13 @@ impl Prover<'_> {
                 let mut no = path.clone();
                 path.facts.push(c.clone());
                 no.facts.push(format!("(not {c})"));
-                let base = path.facts.len();
+                // Before the condition, which is the first new fact.
+                let base = path.facts.len().saturating_sub(1);
                 let mut out = self.block(f, a, path)?;
                 let mut other = self.block(f, b, no)?;
                 if self.meet {
                     if let ([(x, Flow::Next)], [(y, Flow::Next)]) = (&out[..], &other[..]) {
-                        if let Some(one) = self.join(&c, x, y, base) {
+                        if let Some(one) = self.join(&c, x, y, base, s.pos) {
                             return Ok(vec![(one, Flow::Next)]);
                         }
                     }
@@ -506,7 +516,7 @@ impl Prover<'_> {
                 if v.len() < *max as usize {
                     self.bounded = true;
                 }
-                return self.rounds(f, path, n, body, v.len(), |_, p, k| {
+                return self.rounds(f, path, n, body, v.len(), s.pos, |_, p, k| {
                     let Some(x) = v.get(k) else {
                         return gap("element");
                     };
@@ -529,7 +539,7 @@ impl Prover<'_> {
                     self.bounded = true;
                 }
                 path.facts.push(format!("(<= {n} {k})"));
-                return self.rounds(f, path, n, body, k as usize, |_, p, r| {
+                return self.rounds(f, path, n, body, k as usize, s.pos, |_, p, r| {
                     Self::set(p, *i, Sym::Num(format!("(+ {a} {r})")))
                 });
             }
@@ -542,6 +552,19 @@ impl Prover<'_> {
             }
             StmtKind::Keep | StmtKind::Close => {
                 path.closed = matches!(s.kind, StmtKind::Close);
+                let mut here = String::from("(set-logic ALL)\n");
+                here.push_str(&self.decls);
+                for x in &path.facts {
+                    let _ = writeln!(here, "(assert {})", bare(x));
+                }
+                let turns: Vec<_> = path
+                    .turns
+                    .iter()
+                    .map(|(p, side, when)| {
+                        let q = format!("{here}(assert {when})\n(check-sat)\n");
+                        ((p.line, p.col), *side, q)
+                    })
+                    .collect();
                 let n = if path.closed { 0 } else { f.invariants.len() };
                 for (e, m) in f.ensures.iter().chain(f.invariants.iter().take(n)) {
                     let mut p = path.clone();
@@ -571,6 +594,7 @@ impl Prover<'_> {
                         action: self.action.clone(),
                         promise: m.clone(),
                         smt,
+                        turns: turns.clone(),
                         bounded: false,
                         gap: None,
                     });
@@ -589,6 +613,7 @@ impl Prover<'_> {
         n: String,
         body: &[Stmt],
         most: usize,
+        pos: Pos,
         mut set: impl FnMut(&mut Self, &mut Path, usize) -> Res<()>,
     ) -> Res<Vec<(Path, Flow)>> {
         let mut out = Vec::new();
@@ -604,7 +629,7 @@ impl Prover<'_> {
                 set(self, &mut p, k)?;
                 let ways = self.block(f, body, p)?;
                 if let (true, [(x, Flow::Next)]) = (self.meet, &ways[..]) {
-                    if let Some(one) = self.join(&on, x, &stop, base) {
+                    if let Some(one) = self.join(&on, x, &stop, base, pos) {
                         next.push(one);
                         continue;
                     }
@@ -632,7 +657,7 @@ impl Prover<'_> {
     /// Two ways that began as one path of `base` facts and parted at `c`,
     /// as one way again. What one side needs is asked only if that side
     /// was taken. `None`: they did things that cannot be said together.
-    fn join(&mut self, c: &str, x: &Path, y: &Path, base: usize) -> Option<Path> {
+    fn join(&mut self, c: &str, x: &Path, y: &Path, base: usize, pos: Pos) -> Option<Path> {
         let same = |a: usize, b: usize| a.min(b);
         let paid = (0..same(x.paid.len(), y.paid.len()))
             .take_while(|i| x.paid.get(*i) == y.paid.get(*i))
@@ -654,6 +679,16 @@ impl Prover<'_> {
                 } else {
                     format!("(=> {on} {f})")
                 });
+            }
+        }
+        // Which side was taken, and inside of it which.
+        let old = x.turns.iter().zip(&y.turns).take_while(|(a, b)| a == b);
+        let old = old.count();
+        out.turns.truncate(old);
+        for (p, on, yes) in [(x, c, true), (y, no.as_str(), false)] {
+            out.turns.push((pos, yes, on.into()));
+            for (at, side, when) in p.turns.iter().skip(old) {
+                out.turns.push((*at, *side, format!("(and {on} {when})")));
             }
         }
         out.paid.truncate(paid);
@@ -935,6 +970,14 @@ impl Prover<'_> {
                         format!("(=> (> {b} 0) (and (<= 0 {q}) (<= (* {q} {b}) {a}) (< (- {a} (* {q} {b})) {b})))")
                     }
                 });
+                if three {
+                    // A part of x that is no more than all of it: true for
+                    // every number, but hard to find among products.
+                    // tests/parts.rs asks z3 for it alone.
+                    for (x, part) in [(n(0)?, n(1)?), (n(1)?, n(0)?)] {
+                        path.facts.push(format!("(! {})", part_of(&q, &x, &part, &b, up)));
+                    }
+                }
                 if op == Op::Rem {
                     Sym::Num(format!("(- {a} (* {q} {b}))"))
                 } else {
@@ -1259,6 +1302,17 @@ fn one_entry(a: &Read, b: &Read) -> String {
         b.there,
         eq(&a.value, &b.value)
     )
+}
+
+/// For q = x * part / all: with `part <= all` it is at most x, and, when
+/// rounded down, less than x if part is less.
+#[doc(hidden)]
+pub fn part_of(q: &str, x: &str, part: &str, all: &str, up: bool) -> String {
+    let most = format!("(=> (and (> {all} 0) (<= {part} {all})) (<= {q} {x}))");
+    if up {
+        return most;
+    }
+    format!("(and {most} (=> (and (< {part} {all}) (> {x} 0)) (< {q} {x})))")
 }
 
 /// A definition without its mark.
