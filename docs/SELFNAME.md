@@ -97,8 +97,9 @@ Expiry follows the time of arming, which is public. Fixed values and one bond si
 | S6 | restored storage framed an honest payer | three hardware locks (section 5); no bond without hardware | `s6_*`, `sim.rs` |
 | S7 | unbounded work per block, tree filled for good | one queue, reused places, also those of cut bonds | `s7_*` |
 | **S8** | **found here, critical:** S4 was first repaired with 35 pairs. A cheat who paid a shop then needs 2^35 hashes, seconds on a graphics card, to find a friend's request with the same `c`. One opening serves both, the friend claims first, the shop is refused and nobody is named | 77 pairs; fits the same memory at rate 1/16 | `s8_*` |
+| **S9** | **found while connecting:** a bond id and a claimant's address are any 32 bytes their maker likes. Stored as they are, one could pass for a record that holds money; the recount at the next epoch fails and no block is made after it. bhram-offline had this fault, with a receiver's address, and it stopped a test chain | every record starts with a byte that says whether it holds money | `no_id_looks_like_money`, `a_receiver_named_like_a_record_...` in bhram-offline |
 
-Each repair was taken out again, one at a time (25 changes to the code on 22 Dec); every time at least one of these tests failed.
+S1 to S7: each repair was taken out again, one at a time (25 changes to the code on 22 Dec, before the rules moved to ledger records); every time at least one of these tests failed.
 
 S8 leaves a chance of under 1 in 1,000 for a hundred cards of 10^10 hashes a second working for the whole claim time, for one note of at most 100. A quantum search would need about 2^38 steps one after another in 30 hours.
 
@@ -138,7 +139,7 @@ The 32 bytes to be signed are `hardware::Subject::challenge()`. `Durable` is the
 
 **The wallet.**
 1. Bond: `Call::Bond`, amount `rules::bond_amount`. Wait 7 days, then a random time of up to a day.
-2. Arm: read the bond's place and path (`Rules::place`, or the records under `tree::node_key`), `Payer::arm`, then `Arming::from_pool` and `PoolWallet::forward`. The two proofs are made one after the other, so memory stays at that of one. `Fresh` holds what must be new each time; for `refund_owner` take the next account of `SpendingKey::from_mnemonic`.
+2. Arm: read the bond's place and path (`Rules::place`, or the records under `tree::node_key`), `Payer::arm`, then `Arming::from_pool` and `PoolWallet::forward`. The two proofs are made one after the other, so memory stays at that of one. `Fresh` holds what must be new each time; for `refund_owner` take `address().owner()` of the next account of `SpendingKey::from_mnemonic`.
 3. Tap: the payer sends the record and a `bhram_offline::ledger::Certificate` about `records::note_key`. The payee checks with `Payee`, and `KnownValidators` as its `Anchor`.
 4. Claim: `Call::Claim` without inputs, signed by the payee's one-time key. The money appears in the pool's list of payments as a public deposit; every pool wallet of that address finds it.
 5. Flags: `state::cuts_from`, or the records under `records::cut_key`. The secrets go into `Payee::flags`.

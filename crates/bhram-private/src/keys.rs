@@ -127,6 +127,12 @@ impl PoolAddress {
     pub const BYTES: usize = 32 + KEM_PUBLIC + 32;
     const PREFIX: &'static str = "bhrp1";
 
+    /// What a public payment into the pool names, see
+    /// [`crate::state::deposit_public`].
+    pub fn owner(&self) -> Digest {
+        self.owner
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(Self::BYTES);
         v.extend_from_slice(&self.owner);

@@ -159,7 +159,7 @@ impl World {
                 .map(|_| self.dice.roll())
                 .collect(),
             tap_key: Arc::new(KeyPair::from_seed(&self.dice.roll(), KeyRole::Wallet).unwrap()),
-            refund_owner: refund.key.address().owner,
+            refund_owner: refund.key.address().owner(),
         };
         let place = self.rules.place(self.store(), &hash::bond_id(&w.s));
         let when = (rules::epoch_of(self.now()), slot);
@@ -191,7 +191,7 @@ impl World {
         };
         let phone = KnownValidators {
             genesis: self.c.net(),
-            sets: vec![l.validators_at(block.header.height).unwrap().clone()],
+            sets: vec![(*l.validators_at(block.header.height).unwrap()).clone()],
         };
         (cert.to_bytes(), phone)
     }
@@ -222,7 +222,7 @@ impl World {
             note: note.id(),
             req,
             tap: Box::new(tap),
-            into: self.people[to].key.address().owner,
+            into: self.people[to].key.address().owner(),
         };
         let tx = self
             .c
@@ -389,7 +389,7 @@ fn from_the_pool_through_a_tap_and_back_into_the_pool() {
         note: note.id(),
         req: req.clone(),
         tap: tap.clone(),
-        into: w.people[2].key.address().owner,
+        into: w.people[2].key.address().owner(),
     }
     .payload();
     assert!(w.c.ledger.check_tx(&turned).is_err());
