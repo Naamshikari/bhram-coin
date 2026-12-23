@@ -175,12 +175,13 @@ impl MemberList {
     pub fn root(&self) -> Hash32 {
         Hash32(tagged_hash("vote-members", &[&self.to_bytes()]))
     }
-    /// The list after `changes`. `used` holds every vote key ever seen
-    /// and grows by the new ones.
+    /// The list after `changes`. `used` holds every vote key ever seen;
+    /// `new` gets the ones that come in.
     pub(crate) fn changed(
         &self,
         changes: &[Change],
-        used: &mut BTreeSet<OwnerCommit>,
+        used: &BTreeSet<OwnerCommit>,
+        new: &mut BTreeSet<OwnerCommit>,
     ) -> Result<Self, ListError> {
         let mut members = self.members.clone();
         let find = |members: &[Member], bond: &OwnerCommit| {
@@ -192,7 +193,7 @@ impl MemberList {
         for c in changes {
             match c {
                 Change::Join(m) => {
-                    if !used.insert(m.vote_key) {
+                    if used.contains(&m.vote_key) || !new.insert(m.vote_key) {
                         return Err(ListError::OldKey);
                     }
                     members.push(*m);
@@ -209,7 +210,7 @@ impl MemberList {
                 }
                 Change::Key(NewKeyOk(k)) => {
                     let at = find(&members, &k.bond)?;
-                    if !used.insert(k.new) {
+                    if used.contains(&k.new) || !new.insert(k.new) {
                         return Err(ListError::OldKey);
                     }
                     match members.get_mut(at) {
