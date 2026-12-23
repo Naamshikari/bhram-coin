@@ -12,10 +12,12 @@ pub mod fri;
 pub mod hashes;
 pub mod merkle;
 pub mod proof;
+pub mod trace;
 pub mod transcript;
 
 use field::{g, E, F};
 use proof::{Proof, QUERIES, ROUNDS};
+use trace::Log;
 use transcript::{unhex, Transcript, SEED_FRI, SEED_PCS, SEED_STARK};
 
 /// Section 1.
@@ -28,6 +30,42 @@ pub struct Statement {
     pub value_in: u64,
     pub value_out: u64,
     pub context: [u8; 32],
+}
+/// Section 1a.
+pub const STATEMENT_BYTES: usize = 212;
+impl Statement {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(STATEMENT_BYTES);
+        o.extend_from_slice(&self.root);
+        o.extend_from_slice(&self.tree.to_le_bytes());
+        for d in self.nullifiers.iter().chain(&self.commitments) {
+            o.extend_from_slice(d);
+        }
+        o.extend_from_slice(&self.value_in.to_le_bytes());
+        o.extend_from_slice(&self.value_out.to_le_bytes());
+        o.extend_from_slice(&self.context);
+        o
+    }
+    /// `None` unless it is exactly 212 bytes.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let (root, b) = b.split_first_chunk::<32>()?;
+        let (tree, b) = b.split_first_chunk::<4>()?;
+        let (n0, b) = b.split_first_chunk::<32>()?;
+        let (n1, b) = b.split_first_chunk::<32>()?;
+        let (c0, b) = b.split_first_chunk::<32>()?;
+        let (c1, b) = b.split_first_chunk::<32>()?;
+        let (value_in, b) = b.split_first_chunk::<8>()?;
+        let (value_out, b) = b.split_first_chunk::<8>()?;
+        Some(Statement {
+            root: *root,
+            tree: u32::from_le_bytes(*tree),
+            nullifiers: [*n0, *n1],
+            commitments: [*c0, *c1],
+            value_in: u64::from_le_bytes(*value_in),
+            value_out: u64::from_le_bytes(*value_out),
+            context: b.try_into().ok()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +136,12 @@ pub fn public_values(st: &Statement) -> Result<[F; air::PUBLICS], Reason> {
 }
 
 pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
+    check(st, bytes, &mut false, &mut Log::off())
+}
+
+/// Section 7. `formed` becomes true once 7.1 is passed; `log` gets the
+/// items of 7.7.
+fn check(st: &Statement, bytes: &[u8], formed: &mut bool, log: &mut Log) -> Result<(), Reason> {
     // 7.1 Form.
     if bytes.len() > MAX_PROOF_BYTES {
         return Err(Reason::Size);
@@ -106,6 +150,7 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
     let raw = proof::parse(bytes)?;
     let p = proof::shape(&raw)?;
     drop(raw);
+    *formed = true;
 
     // 7.2 Challenges.
     let seed = |s: &str| unhex(s).unwrap_or_default();
@@ -116,9 +161,11 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
         t.absorb_f(*v);
     }
     let alpha = t.challenge_e();
+    log.e(alpha);
     t.absorb(&p.quotient_root);
     t.absorb(&p.mask_root);
     let zeta = t.challenge_e();
+    log.e(zeta);
     let zeta_n = zeta.pow(air::ROWS as u64);
     if zeta_n == E::ONE {
         return Err(Reason::BadChallenge);
@@ -145,6 +192,7 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
         return Err(Reason::Grinding);
     }
     let gamma = t.challenge_e();
+    log.e(gamma);
     t.absorb_seed(&seed(SEED_FRI));
     let mut betas = [E::ZERO; ROUNDS];
     for ((root, w), beta) in p.fold_roots.iter().zip(p.fold_witnesses.iter()).zip(betas.iter_mut()) {
@@ -153,6 +201,7 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
             return Err(Reason::Grinding);
         }
         *beta = t.challenge_e();
+        log.e(*beta);
     }
     for c in p.final_poly.iter() {
         t.absorb_e(*c);
@@ -163,6 +212,7 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
     let mut queries = [0usize; QUERIES];
     for q in queries.iter_mut() {
         *q = t.bits(17) as usize;
+        log.index(*q);
     }
 
     // 7.4 Input trees: mask, trace, quotient.
@@ -178,17 +228,24 @@ pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
             }
             leaves.push((*q, b));
         }
-        merkle::check(root, 17, &leaves, &tree.hashes, Reason::InputTree)?;
+        merkle::check(root, 17, &leaves, &tree.hashes, Reason::InputTree, log)?;
     }
 
     // 7.5 Low degree.
-    fri::check(&p, &fri::Challenges { zeta, gamma, betas, queries })?;
+    fri::check(&p, &fri::Challenges { zeta, gamma, betas, queries }, log)?;
 
     // 7.6 Constraints.
-    constraints_hold(&p, &pubv, alpha, zeta, zeta_n)
+    constraints_hold(&p, &pubv, alpha, zeta, zeta_n, log)
 }
 
-fn constraints_hold(p: &Proof, pubv: &[F; air::PUBLICS], alpha: E, zeta: E, zeta_n: E) -> Result<(), Reason> {
+fn constraints_hold(
+    p: &Proof,
+    pubv: &[F; air::PUBLICS],
+    alpha: E,
+    zeta: E,
+    zeta_n: E,
+    log: &mut Log,
+) -> Result<(), Reason> {
     let cur: [E; air::WIDTH] = p.trace_zeta.clone().try_into().map_err(|_| Reason::Shape)?;
     let next: [E; air::WIDTH] = p.trace_next.clone().try_into().map_err(|_| Reason::Shape)?;
     let sel = air::sel_at(zeta).ok_or(Reason::BadChallenge)?;
@@ -221,7 +278,10 @@ fn constraints_hold(p: &Proof, pubv: &[F; air::PUBLICS], alpha: E, zeta: E, zeta
         }
         q = q.add(qj.mul(lj));
     }
-    if c == q.mul(zeta_n.sub(E::ONE)) {
+    let right = q.mul(zeta_n.sub(E::ONE));
+    log.e(c);
+    log.e(right);
+    if c == right {
         Ok(())
     } else {
         Err(Reason::Constraints)
