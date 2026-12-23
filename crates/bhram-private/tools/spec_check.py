@@ -166,7 +166,7 @@ def seed_fri(p): return seed(b"p3-fri", [
     step(A, "Message", "final_poly", f"Fixed({1 << p.final})", EXT),
     step(A, "Pow", "query_pow", f"Fixed({p.work})", BASE),
     step(A, "Challenge", "query_indices", f"Fixed({p.queries})", f"Bits({p.log + 6})"),
-], [5, p.final] + [3] * p.folds)
+], [5, 3] + [3] * p.folds)
 
 
 class Kind:

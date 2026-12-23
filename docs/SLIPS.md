@@ -270,7 +270,7 @@ Payee: checks the terms in a final block, the owner's signature, and signatures 
 
 ## 9. What was tested, what is open
 The tests are listed in the crate (`tests/slip.rs`, `tests/armed.rs`, `tests/pocket.rs`, and beside the modules). They cover: every byte of a slip and signature changed; the pen after a crash and with a broken disk; every refusal of the payee; proof and count in both orders; packer over his share, silent, late; the contract's own five tests; 300 random pots where wallet, shop and contract must agree to the unit; the pocket bound over all 64-bit numbers and every way of signing with 6 members.
-**Run on 22 Dec 2026, debug build, cloud computer: all 27 tests pass.** Not run: anything on a phone, a speed measurement, the contract on a running network, the contract under `bhram-script prove`.
+**Run.** The slip, armed and pocket tests pass (PC, 22 Dec). Of the circuit (cloud computer, release build, 23 Dec): all 19 tests pass. They change every cell of both tables and find that each of the 787 and 653 constraints is needed. The text of PRIVATE-SPEC.md section 12, followed by a separate Python program of the same author, gives the same answer as the program on all 172 vectors. Measured there: first half 2.6 s and 157 KB, tap half 0.13 s and 136 KB, checking both 15 ms, at least 101.8 and 103.1 bits by the bound of 2020. Not run: a phone, the contract on a running network, the contract under `bhram-script prove`. Nobody else has written a second verifier yet.
 
 Open, in this order:
 1. The vote (branch `vote`). A slip is worth nothing without it.
