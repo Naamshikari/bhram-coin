@@ -195,7 +195,7 @@ impl Ledger {
                 // Nobody is left out by lot: until votes are counted by
                 // region, the network has so many seats and no more.
                 if self.awake() >= MAX_VALIDATORS {
-                    return Err(Error::TooMany("validators"));
+                    return Err(Error::NoSeat);
                 }
                 self.key_owner.insert(validator, validator);
                 Validator {
@@ -228,7 +228,7 @@ impl Ledger {
                 return Err(Error::Votes("enter a new vote key first"));
             }
             if self.awake() >= MAX_VALIDATORS {
-                return Err(Error::TooMany("validators"));
+                return Err(Error::NoSeat);
             }
         }
         v.dormant = false;

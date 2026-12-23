@@ -102,7 +102,7 @@ A block may close one epoch. It then carries a **record note**: `epoch | bitmap 
 
 Between count and record money is final but not in the ledger. The node keeps such payments in an **overlay**: balance = ledger + overlay, rebuilt from the counts on disk.
 
-First version: up to 16 MB per body (about 60,000 payments in ten minutes) can be stored and sent. **Nothing yet keeps a record below that**; open.
+First version: up to 16 MB per body (about 60,000 payments in ten minutes) can be stored and sent. **The limit:** a member votes for at most 6 MB of payments in an epoch; the rest waits for the next. A record books what a quorum echoed, so an honest third at least, and is therefore below 12 MB [D]. That is about 40 payments a second.
 
 **Blocks stand still:** a member reports for `e` only with record `e-1` in hand, so epoch `e` stays open and payments go on. Then payments do not run out either; the theorist confirms this as intended.
 
@@ -111,7 +111,7 @@ First version: up to 16 MB per body (about 60,000 payments in ten minutes) can b
 - **Pay:** each member of the list has an equal part for its report. Unclaimed parts are never issued. A report left out can be shown in any block for three epochs (`LateReport`). A fee cannot stay unissued, so its unclaimed part is burned, and a late report does not get it back.
 - **Exit:** asked for in epoch `r`, the money can leave after record `r+2` and seven days more.
 - **A seat once lost** is not had again with the same vote key: whoever was silent for a day of epochs enters a new key first.
-- More than 100 members: the bond is refused.
+- More than 100 members: the bond is refused, and the refusal says why. **Before 80 members are reached** the region counters of section 4 have to be built and tested: 1 one vote format is there already (heads as a root); 2 sum tree over the list and its openings, in `bhram-vote`; 3 counters drawn by the record's beacon, and the message that asks them; 4 payee's dice after the root; 5 counts by sample in blocks (128 bits); 6 limits `MAX_VALIDATORS`, `RecordNote`, `Commit` to 10,000 and block votes measured. Nothing of it is built.
 
 ## 7. Order for everything else
 | What | Ordered by | Counts from |

@@ -148,7 +148,12 @@ pub fn times(epoch_ms: u64) -> Times {
 pub fn only_pays(tx: &Tx) -> bool {
     matches!(tx.kind(), TxKind::Transfer | TxKind::BackupTransfer)
 }
-/// Bytes of a payment as a record's body has it.
+/// What a payment costs a record: itself, and its marks in the closing.
+pub fn record_bytes(tx: &Tx) -> usize {
+    let marks = 100usize.saturating_mul(tx.inputs.len());
+    bare(tx).to_bytes().len().saturating_add(marks).saturating_add(150)
+}
+/// A payment as a record's body has it.
 fn bare(tx: &Tx) -> Tx {
     let mut tx = tx.clone();
     if only_pays(&tx) {

@@ -11,11 +11,11 @@ use bhram_core::{
     Block, CoreError, Decode, Encode, GenesisHash, KeyPair, Note, NoteId, OwnerCommit, Reader,
     RecordNote, Tx,
 };
-use bhram_ledger::{evidence_bytes, only_pays, Beside, Error as LedgerError, Ledger};
+use bhram_ledger::{evidence_bytes, only_pays, record_bytes, Beside, Error as LedgerError, Ledger};
 use bhram_vote::count::{payee_accepts, Count, Evidence, Opened};
 use bhram_vote::counter::{AddError, Counter};
 use bhram_vote::list::MemberList;
-use bhram_vote::member::{Disk, LogEntry, Member};
+use bhram_vote::member::{Disk, Echo, LogEntry, Member};
 use bhram_vote::records::{BookError, CloseError, Report};
 use bhram_vote::streams::StreamError;
 use bhram_vote::types::{Epoch, PaymentId, Slip, Spend};
@@ -44,6 +44,12 @@ const ASK_MS: u64 = 2_000;
 /// Payments for one note that are kept without anybody having packed
 /// them. Its owner can sign any number.
 const MAX_RIVALS: usize = 4;
+/// Bytes of payments one member votes for in one epoch, as a record has
+/// them; the rest waits for the next one. A record books what a quorum
+/// echoed, so more than a third of all bonds in honest hands: with less
+/// than a third crooked that is at most twice this, below
+/// [`bhram_ledger::MAX_RECORD_BYTES`]. About 40 payments a second.
+pub const MAX_ECHOED: usize = 6 * 1024 * 1024;
 /// Payments asked for and not here yet.
 const MAX_ASKED: usize = 65_536;
 /// A vote may get lost: said again while a payment waits.
@@ -244,6 +250,9 @@ pub struct Votes {
     voted_ms: u64,
     reported_ms: u64,
     dirty: bool,
+    /// Bytes echoed in this epoch, and what waits for the next.
+    echoed: usize,
+    later: Vec<(PaymentId, bool)>,
     out: Out,
 }
 
@@ -284,6 +293,8 @@ impl Votes {
             voted_ms: 0,
             reported_ms: 0,
             dirty: true,
+            echoed: 0,
+            later: Vec::new(),
             out: Out::default(),
         };
         for tx in txs {
@@ -482,11 +493,19 @@ impl Votes {
         let r = l.records();
         let done = |p: &PaymentId| self.paid.contains_key(p) || r.is_spent_by(p);
         let parents = slip.payment().parents.iter().all(done);
+        let size = self.known.get(&slip.id()).map_or(0, |k| record_bytes(&k.tx));
+        if self.member.is_some() && self.echoed.saturating_add(size) > MAX_ECHOED {
+            self.later.push((slip.id(), pack));
+            return;
+        }
         if let Some(m) = &mut self.member {
             // A refusal is no fault of anybody: the engine keeps the slip
             // and tries again when a record or a parent changes that.
-            if m.slip(r, slip.clone(), parents, pack).is_ok() {
+            if let Ok(e) = m.slip(r, slip.clone(), parents, pack) {
                 self.dirty = true;
+                if e == Echo::New {
+                    self.echoed = self.echoed.saturating_add(size);
+                }
             }
         }
     }
@@ -731,7 +750,13 @@ impl Votes {
         let Some(m) = &mut self.member else { return };
         if m.turn(r, now, front) {
             self.dirty = true;
+            self.echoed = 0;
             self.feed(l);
+            for (id, pack) in std::mem::take(&mut self.later) {
+                if let Some(slip) = self.known.get(&id).map(|k| k.slip.clone()) {
+                    self.echo(l, &slip, pack);
+                }
+            }
         }
         // A lost report would hold up the record.
         let again = now.saturating_sub(self.reported_ms) >= AGAIN_MS;
