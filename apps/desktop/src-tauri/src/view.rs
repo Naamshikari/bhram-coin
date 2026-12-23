@@ -580,6 +580,106 @@ pub struct IslandStep {
     pub reply: Option<Handover>,
 }
 
+/// The swaps this wallet has a part in, and whether the rules are on this
+/// network.
+#[cfg(feature = "swap")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapBook {
+    pub rules: bool,
+    pub swaps: Vec<SwapView>,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapView {
+    pub id: String,
+    pub stage: SwapStage,
+    pub steady: String,
+    pub swing: String,
+    pub is_steady: bool,
+    pub is_swing: bool,
+    pub wrote: bool,
+    pub currency: String,
+    pub price: Micro,
+    pub owed: Micro,
+    pub pot: Micro,
+    pub stake: Micro,
+    pub margin: Micro,
+    pub safe_price: Micro,
+    pub safe_fall_bps: u32,
+    pub outcomes: Vec<SwapOutcome>,
+    pub charge: Micro,
+    pub charge_to_steady: bool,
+    pub tip: Micro,
+    pub sources: Vec<SwapSource>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub join_by_ms: u64,
+    pub due: Micro,
+    pub bid: Micro,
+    pub bid_until_ms: u64,
+    pub can: Vec<SwapMove>,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapOutcome {
+    pub percent: i64,
+    pub price: Micro,
+    pub steady: Micro,
+    pub steady_worth: Micro,
+    pub swing: Micro,
+    pub swing_worth: Micro,
+    pub whole: bool,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapSource {
+    pub address: String,
+    pub said: Micro,
+    pub mine: bool,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapPlan {
+    pub currency: String,
+    pub owed: Micro,
+    pub pot: Micro,
+    pub due: Micro,
+    pub other_due: Micro,
+    pub safe_price: Micro,
+    pub safe_fall_bps: u32,
+    pub outcomes: Vec<SwapOutcome>,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SwapStage {
+    Waiting,
+    Running,
+    Ended,
+    Priced,
+}
+#[cfg(feature = "swap")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SwapMove {
+    Join,
+    Cancel,
+    Add,
+    Offer,
+    Spend,
+    Agree,
+    Leave,
+    Say,
+    Fix,
+    NoPrice,
+    Finish,
+}
+
 /// A vault as the owner's or the recovery wallet sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -226,6 +226,10 @@ fn main() {
             commands::joint_text,
             commands::joint_look,
             commands::joint_sign,
+            #[cfg(feature = "swap")]
+            commands::swap_list,
+            #[cfg(feature = "swap")]
+            commands::swap_plan,
             commands::receive_code,
             commands::offline_invite,
             commands::offline_message,

@@ -1680,3 +1680,109 @@ fn a_joint_transaction_is_bound_and_ends() {
     assert_eq!(me.balance().unwrap().available, truth(&d, &a));
     assert_eq!(seen(&mut cold, v).stage, Stage::Quiet);
 }
+
+// ---- the balance swap: only with the feature `swap` ----
+
+#[cfg(feature = "swap")]
+mod swaps {
+    use super::*;
+    use bhram_wallet::swap::{Act, Move, Stage, Start, SwapView};
+
+    #[track_caller]
+    fn go(w: &mut W, d: &Dev, a: Act) {
+        sync(w);
+        let p = block_on(w.prepare_swap(&a)).unwrap_or_else(|e| panic!("{a:?}: {e}"));
+        let x = block_on(w.confirm(&p.draft)).unwrap();
+        assert_eq!(x.node_said, None, "{a:?}");
+        d.mine();
+        sync(w);
+        assert!(matches!(w.payment(x.id).unwrap().status, Status::Final { .. }), "{a:?}");
+    }
+    fn all(w: &mut W) -> Vec<SwapView> { sync(w); block_on(w.swaps()).unwrap() }
+    fn one(w: &mut W) -> SwapView { let v = all(w); assert_eq!(v.len(), 1); v[0].clone() }
+    fn refused(w: &mut W, a: Act) -> String { sync(w); block_on(w.prepare_swap(&a)).unwrap_err().to_string() }
+
+    /// Ann, Bob, three sources, and a running swap of 20 against 30.
+    fn begun(d: &Dev) -> (Vec<(W, String)>, Id) {
+        let mut p: Vec<(W, String)> = (0..5).map(|_| wallet(d)).collect();
+        for (w, _) in &mut p { act(w, d, Action::Faucet { amount: 100 * B }); }
+        let start = Start { steady: true, other: p[1].1.clone(), currency: "USD".into(), price: 2 * B, stake: 20 * B, margin: 30 * B, charge: B, charge_to_steady: false,
+            sources: p[2..].iter().map(|x| x.1.clone()).collect(), tip: B / 10, days: 7, join_minutes: 60 };
+        assert!(!block_on(p[0].0.swap_rules()).unwrap());
+        assert!(refused(&mut p[0].0, Act::Start(start.clone())).contains("knows no such"));
+        go(&mut p[0].0, d, Act::Rules {});
+        assert!(block_on(p[0].0.swap_rules()).unwrap());
+        let mine = Start { other: p[0].1.clone(), ..start.clone() };
+        assert!(refused(&mut p[0].0, Act::Start(mine)).contains("another person"));
+        go(&mut p[0].0, d, Act::Start(start));
+        let v = one(&mut p[1].0);
+        assert_eq!((v.stage, v.is_swing, v.is_steady, v.wrote, v.due, v.can.clone()), (Stage::Waiting, true, false, false, 30 * B + 3 * B / 10, vec![Move::Join]));
+        // Every number of the warning is there before the other side pays.
+        assert_eq!((v.pot, v.owed, v.safe_price, v.safe_fall_bps), (50 * B, 40 * B, 800_000, 6_000));
+        assert_eq!(v.outcomes.iter().map(|o| (o.percent, o.steady_worth / B, o.whole)).collect::<Vec<_>>(), [(-80, 20, false), (-50, 40, true), (-20, 40, true), (50, 39, true), (100, 40, true)]);
+        assert_eq!(one(&mut p[0].0).can, [Move::Cancel]);
+        assert!(one(&mut p[2].0).can.is_empty());
+        go(&mut p[1].0, d, Act::Join { swap: v.swap });
+        assert_eq!((one(&mut p[0].0).stage, one(&mut p[0].0).pot), (Stage::Running, 50 * B));
+        (p, v.swap)
+    }
+
+    #[test]
+    fn from_the_offer_to_the_payout() {
+        let d = Dev::new(1);
+        let (mut p, id) = begun(&d);
+        assert_eq!(one(&mut p[0].0).can, [Move::Agree, Move::LeaveEarly]);
+        assert!(refused(&mut p[0].0, Act::Spend { swap: id, worth: B, to: None }).contains("offers no price"));
+        go(&mut p[1].0, &d, Act::Offer { swap: id, price: 1_600_000, minutes: 60 });
+        go(&mut p[1].0, &d, Act::Add { swap: id, amount: B });
+        let shop = p[2].1.clone();
+        let before = truth(&d, &shop);
+        go(&mut p[0].0, &d, Act::Spend { swap: id, worth: 8 * B, to: Some(shop.clone()) });
+        assert_eq!(truth(&d, &shop) - before, 5 * B);
+        assert_eq!((one(&mut p[0].0).owed, one(&mut p[0].0).pot), (32 * B, 46 * B));
+        assert!(refused(&mut p[2].0, Act::Say { swap: id, price: B }).contains("cannot"));
+        wait(&d, 7 * DAY);
+        assert_eq!((one(&mut p[2].0).stage, one(&mut p[2].0).can.clone()), (Stage::Ended, vec![Move::Say]));
+        go(&mut p[2].0, &d, Act::Say { swap: id, price: B });
+        go(&mut p[3].0, &d, Act::Say { swap: id, price: B });
+        assert!(refused(&mut p[0].0, Act::Fix { swap: id }).contains("still have time"));
+        go(&mut p[4].0, &d, Act::Say { swap: id, price: 9 * B });
+        assert!(refused(&mut p[0].0, Act::Finish { swap: id }).contains("not settled"));
+        go(&mut p[0].0, &d, Act::Fix { swap: id });
+        let v = one(&mut p[1].0);
+        assert_eq!((v.stage, v.price, v.outcomes.len()), (Stage::Priced, B, 0));
+        let (ann, bob) = (truth(&d, &p[0].1), truth(&d, &p[1].1));
+        // Bob pays the fee of the network and gets the rest and Ann's fee.
+        go(&mut p[1].0, &d, Act::Finish { swap: id });
+        assert_eq!(truth(&d, &p[0].1) - ann, 32 * B);
+        assert!(truth(&d, &p[1].1) - bob > 14 * B && truth(&d, &p[1].1) - bob <= 15 * B);
+        assert!(all(&mut p[0].0).is_empty());
+        d.0.borrow().ledger.audit().unwrap();
+    }
+
+    #[test]
+    fn an_offer_taken_back_and_both_agreeing() {
+        let d = Dev::new(1);
+        let (mut p, id) = begun(&d);
+        let (mut a, rest) = { let mut i = p.drain(..); (i.next().unwrap().0, i.collect::<Vec<_>>()) };
+        let mut rest = rest;
+        let b = &mut rest[0].0;
+        sync(&mut a);
+        let q = block_on(a.prepare_swap(&Act::Agree { swap: id, to_steady: 22 * B })).unwrap();
+        let x = block_on(a.confirm(&q.draft)).unwrap();
+        sync(b);
+        let t = block_on(b.joint_sign(&a.joint_text(x.id).unwrap())).unwrap();
+        assert_eq!(block_on(b.joint_send(&t)).unwrap().node_said, None);
+        d.mine();
+        assert!(all(&mut a).is_empty() && all(b).is_empty());
+        // Another one, that nobody joins.
+        let sources = rest[1..].iter().map(|x| x.1.clone()).collect();
+        let s = Start { steady: false, other: rest[0].1.clone(), currency: "EUR".into(), price: B, stake: B, margin: 2 * B, charge: B, charge_to_steady: true, sources, tip: 0, days: 30, join_minutes: 1440 };
+        go(&mut a, &d, Act::Start(s));
+        let v = one(&mut a);
+        assert_eq!((v.is_swing, v.wrote, one(&mut rest[0].0).due), (true, true, B));
+        go(&mut a, &d, Act::Cancel { swap: v.swap });
+        assert!(all(&mut a).is_empty());
+        d.0.borrow().ledger.audit().unwrap();
+    }
+}

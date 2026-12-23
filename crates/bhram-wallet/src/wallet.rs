@@ -93,6 +93,9 @@ mod joint_side;
 pub use joint_side::{JointSigner, JointView};
 #[path = "wallet_vaults.rs"]
 mod vault_side;
+#[cfg(feature = "swap")]
+#[path = "wallet_swap.rs"]
+mod swap_side;
 #[path = "wallet_recovery.rs"]
 mod recovery_side;
 pub use recovery_side::{RecoveryState, RecoveryView};

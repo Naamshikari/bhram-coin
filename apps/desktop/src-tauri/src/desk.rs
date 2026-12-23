@@ -19,6 +19,11 @@ mod offline_side;
 mod island_side;
 #[path = "desk_joint.rs"]
 mod joint_side;
+#[cfg(feature = "swap")]
+#[path = "desk_swap.rs"]
+mod swap_side;
+#[cfg(feature = "swap")]
+pub use swap_side::{SwapAct, SwapTerms};
 #[path = "desk_programs.rs"]
 mod programs_side;
 pub use programs_side::MAX_CODE;
@@ -52,6 +57,8 @@ pub enum Act {
     StopRecovery,
     Program { act: ProgramAct },
     Island { act: IslandAct },
+    #[cfg(feature = "swap")]
+    Swap { act: SwapAct },
     /// Publish the vault's rules, once for the whole network.
     SafeRules,
     /// `vault`: its number; empty for a new one.
@@ -449,6 +456,8 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
+            #[cfg(feature = "swap")]
+            Act::Swap { act } => self.swap_action(act)?,
             Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeMove { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })

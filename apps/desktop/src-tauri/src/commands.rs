@@ -282,6 +282,17 @@ pub fn joint_look(s: St<'_>, text: String) -> Answer<JointView> {
 pub fn joint_sign(s: St<'_>, text: String) -> Answer<JointOut> {
     on(&s, move |c| c.desk.joint_sign(&text))
 }
+#[cfg(feature = "swap")]
+#[tauri::command(async)]
+pub fn swap_list(s: St<'_>) -> Answer<SwapBook> {
+    on(&s, |c| c.desk.swap_list())
+}
+/// What the terms would mean, before anything is signed.
+#[cfg(feature = "swap")]
+#[tauri::command(async)]
+pub fn swap_plan(s: St<'_>, terms: crate::desk::SwapTerms) -> Answer<SwapPlan> {
+    on(&s, move |c| c.desk.swap_plan(&terms))
+}
 #[tauri::command(async)]
 pub fn lock_vote(s: St<'_>, password: Typed, word: String, at_ms: u64) -> Answer<()> {
     on(&s, move |c| c.lock_vote(&password.0, &word, at_ms))

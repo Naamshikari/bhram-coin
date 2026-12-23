@@ -8,5 +8,13 @@ fn main() {
             println!("cargo::warning=no window: {e}");
         }
     }
+    // The window and the app are built by two programs. Both must agree on
+    // whether the balance swap is in; its command is named in the window.
+    let script = window.join("app.js");
+    println!("cargo::rerun-if-changed={}", script.display());
+    let shown = std::fs::read_to_string(&script).ok().map(|s| s.contains("swap_list"));
+    let on = std::env::var_os("CARGO_FEATURE_SWAP").is_some();
+    assert!(shown.is_none_or(|s| s == on), "the window was built with the swap {}, the app with it {}; run `npm run build` with BHRAM_SWAP={}",
+        if on { "off" } else { "on" }, if on { "on" } else { "off" }, u8::from(on));
     tauri_build::build();
 }

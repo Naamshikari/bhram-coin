@@ -12,6 +12,11 @@ publish = false
 [lints.rust]
 unsafe_code = "forbid"
 
+[features]
+# The balance swap and its screen. Off; only `packaging/build.ts --swap`
+# turns it on, for the window and the app together. docs/SWAP.md, section 9.
+swap = ["bhram-wallet/swap", "bhram-lang/swap"]
+
 [build-dependencies]
 tauri-build = { version = "=2.8.1", features = [] }
 

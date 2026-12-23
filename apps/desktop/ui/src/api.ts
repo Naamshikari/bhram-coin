@@ -272,6 +272,79 @@ export interface IslandStep {
   reply: Handover | null;
 }
 
+// ---- the balance swap: only in a build with BHRAM_SWAP=1 (docs/SWAP.md, section 9) ----
+export interface SwapBook {
+  rules: boolean;
+  swaps: SwapView[];
+}
+export interface SwapView {
+  id: string;
+  stage: "waiting" | "running" | "ended" | "priced";
+  steady: string;
+  swing: string;
+  isSteady: boolean;
+  isSwing: boolean;
+  wrote: boolean;
+  currency: string;
+  price: Micro;
+  owed: Micro;
+  pot: Micro;
+  stake: Micro;
+  margin: Micro;
+  safePrice: Micro;
+  safeFallBps: number;
+  outcomes: SwapOutcome[];
+  charge: Micro;
+  chargeToSteady: boolean;
+  tip: Micro;
+  sources: SwapSource[];
+  startMs: number;
+  endMs: number;
+  joinByMs: number;
+  due: Micro;
+  bid: Micro;
+  bidUntilMs: number;
+  can: SwapMove[];
+}
+export interface SwapOutcome {
+  percent: number;
+  price: Micro;
+  steady: Micro;
+  steadyWorth: Micro;
+  swing: Micro;
+  swingWorth: Micro;
+  whole: boolean;
+}
+export interface SwapSource {
+  address: string;
+  said: Micro;
+  mine: boolean;
+}
+export interface SwapPlan {
+  currency: string;
+  owed: Micro;
+  pot: Micro;
+  due: Micro;
+  otherDue: Micro;
+  safePrice: Micro;
+  safeFallBps: number;
+  outcomes: SwapOutcome[];
+}
+export type SwapMove = "join" | "cancel" | "add" | "offer" | "spend" | "agree" | "leave" | "say" | "fix" | "noprice" | "finish";
+/** The terms as typed. */
+export interface SwapTerms {
+  steady: boolean; other: string; currency: string; price: string; stake: string; margin: string;
+  charge: string; chargeToSteady: boolean; sources: string; tip: string; days: number; joinMinutes: number;
+}
+export type SwapAct =
+  | { do: "rules" } | { do: "start"; terms: SwapTerms }
+  | { do: "join" | "cancel" | "leave" | "fix" | "noprice" | "finish"; swap: string }
+  | { do: "add"; swap: string; amount: string }
+  | { do: "offer"; swap: string; price: string; minutes: number }
+  | { do: "spend"; swap: string; worth: string; to: string }
+  | { do: "agree"; swap: string; steady: string }
+  | { do: "say"; swap: string; price: string };
+
 /** A vault as the owner's or the recovery wallet sees it. */
 export interface SafeView {
   id: string;
@@ -510,6 +583,7 @@ export type Act =
   | { do: "stoprecovery" }
   | { do: "program"; act: ProgramAct }
   | { do: "island"; act: IslandAct }
+  | { do: "swap"; act: SwapAct }
   | { do: "zone"; from: string; to: string; amount: string };
 
 export type IslandAct =
@@ -587,6 +661,9 @@ export interface Commands {
   joint_look: { args: { text: string }; result: JointView };
   /** Sign it; if nobody is missing then, it is sent. */
   joint_sign: { args: { text: string }; result: JointOut };
+  swap_list: { args: Record<string, never>; result: SwapBook };
+  /** What the terms would mean, before anything is signed. */
+  swap_plan: { args: { terms: SwapTerms }; result: SwapPlan };
   /** Vote for the emergency lock; `atMs` 0 takes the vote back. */
   lock_vote: { args: { password: string; word: string; atMs: number }; result: null };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };

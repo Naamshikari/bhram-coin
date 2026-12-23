@@ -19,6 +19,8 @@ pub mod programs;
 pub mod request;
 pub mod savings;
 pub mod selftest;
+#[cfg(feature = "swap")]
+pub mod swap;
 pub mod vault;
 pub mod wallet;
 pub mod words;
