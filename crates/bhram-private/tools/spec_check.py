@@ -7,7 +7,7 @@ document is complete and says what the program does. It is NOT the second,
 independent verifier: whoever writes that one must not read this file.
 
     pip install blake3
-    python3 -I spec_check.py ../../../docs/private-vectors
+    python3 -I spec_check.py ../../../docs/private-vectors [write-traces]
 """
 import json, os, re, sys
 from blake3 import blake3
@@ -271,8 +271,16 @@ def check_shape(k, p):
 
 # ---- section 7.4: trees ----
 def fbytes(vs): return b"".join((v * R % P).to_bytes(4, "little") for v in vs)
+class Trace:
+    """7.7: what the checks computed. `items` is None when nobody asks."""
+    items = None
+    formed = False
+def note(*parts):
+    if Trace.items is not None: Trace.items += parts
+def ebytes(x): return fbytes(x)
 def tree_check(root, depth, idx, leaves, hashes, why):
     level = {}
+    note(*[blake3(l).digest() for l in leaves])
     for i, leaf in zip(idx, leaves):
         if level.setdefault(i, leaf) != leaf: raise Refuse(why)
     level = {i: blake3(l).digest() for i, l in level.items()}
@@ -289,6 +297,7 @@ def tree_check(root, depth, idx, leaves, hashes, why):
             up[i] = blake3(kids[0] + kids[1]).digest()
         level = up
     shape(it == len(hashes))
+    note(level[0])
     if level[0] != root: raise Refuse(why)
 
 
@@ -306,13 +315,16 @@ def check(kind, pub, raw):
     depth = kind.log + 6
     p = parse(raw)
     check_shape(kind, p)
+    Trace.formed = True
     t = Transcript(tagged(kind.tag))
     t.seed(seed_stark(kind))
     t.absorb(p["trace"][0])
     for v in pub: t.fe(v)
     alpha = t.ext()
+    note(ebytes(alpha))
     t.absorb(p["quotient"][0]); t.absorb(p["random"][0])
     zeta = t.ext()
+    note(ebytes(zeta))
     if epow(zeta, kind.rows) == ONE: raise Refuse("BAD_CHALLENGE")
     g11 = ROOTS(kind.log)
     znext = escale(zeta, g11)
@@ -327,13 +339,16 @@ def check(kind, pub, raw):
             for _, vals in m: t.exts(vals)
     t.work(p["batch_pow"], 14)
     batch = t.ext()
+    note(ebytes(batch))
     t.seed(seed_fri(kind))
     betas = []
     for c, w in zip(p["folds"], p["fold_pow"]):
-        t.absorb(c[0]); t.work(w, 8); betas.append(t.ext())
+        t.absorb(c[0]); t.work(w, 8); betas.append(t.ext()); note(ebytes(betas[-1]))
     t.exts(p["final"])
     t.work(p["query_pow"], kind.work)
     idx = [t.bits(depth) for _ in range(kind.queries)]
+    note(*[i.to_bytes(4, "little") for i in idx])
+    finals = True
 
     for (rows, (salt, hashes)), root in zip(p["inputs"], (p["random"], p["trace"], p["quotient"])):
         leaves = [b"".join(fbytes(m) + fbytes(s) for m, s in zip(row, sl)) for row, sl in zip(rows, salt)]
@@ -366,6 +381,7 @@ def check(kind, pub, raw):
                         for j in range(5): acc[j] += a[j] * v
                     d = esub(s, tuple(a % P for a in acc))
                     cur = eadd(cur, emul(d, inv[2 * q + (z is znext)]))
+        note(ebytes(cur))
         for r in range(kind.folds):
             sib = list(p["steps"][r][0][q])
             sib.insert(i % 8, cur)
@@ -382,10 +398,12 @@ def check(kind, pub, raw):
                         term = emul(term, esub(betas[r], lift(pts[l])))
                         den = den * (pts[j] - pts[l]) % P
                 cur = eadd(cur, escale(term, pow(den, -1, P)))
+            note(ebytes(cur))
         x_end = pow(g17, rev(i, depth), P)
         want = ZERO
         for c in reversed(p["final"]): want = eadd(escale(want, x_end), c)
-        if want != cur: raise Refuse("FINAL_POLYNOMIAL")
+        finals = finals and want == cur
+    if not finals: raise Refuse("FINAL_POLYNOMIAL")
     for r in range(kind.folds):
         salt, hashes = p["steps"][r][1]
         leaves = [fbytes([c for e in row for c in e] + sl[0]) for (_, row), sl in zip(fold_rows[r], salt)]
@@ -408,7 +426,9 @@ def check(kind, pub, raw):
     acc = ZERO
     for c in kind.rules([E(v) for v in p["local"]], [E(v) for v in p["next"]], selectors_at(kind, zeta), pub):
         acc = eadd(emul(acc, alpha), c.v)
-    if acc != emul(quotient, esub(epow(zeta, kind.rows), ONE)): raise Refuse("CONSTRAINTS")
+    right = emul(quotient, esub(epow(zeta, kind.rows), ONE))
+    note(ebytes(acc), ebytes(right))
+    if acc != right: raise Refuse("CONSTRAINTS")
 
 
 # ---- section 3: public values ----
@@ -689,6 +709,65 @@ def halves(d):
     return bad
 
 
+NUMBERS = {"BAD_CHALLENGE": 1, "SHAPE": 2, "INPUT_TREE": 3, "FINAL_POLYNOMIAL": 4, "FOLD_TREE": 5,
+           "CONSTRAINTS": 6, "GRINDING": 7, "ACCEPT": 255}
+def traced(run):
+    """Items and check number of one proof."""
+    Trace.items, Trace.formed = [], False
+    try:
+        run()
+        why = "ACCEPT"
+    except Refuse as e: why = str(e)
+    items, n = b"".join(Trace.items), NUMBERS[why] if Trace.formed else 0
+    Trace.items = None
+    return items + bytes([n]), n
+def digest(start, key, statement, parts):
+    import hashlib
+    return hashlib.sha3_256(start + key + len(statement).to_bytes(4, "little") + statement + b"".join(parts)).hexdigest()
+def statement_bytes(s):
+    n = lambda v, k: int(v).to_bytes(k, "little")
+    h = bytes.fromhex
+    two = lambda k: b"".join(h(x) for x in s[k])
+    out = h(s["root"]) + n(s.get("tree", 0), 4) + two("numbers" if "numbers" in s else "nullifiers") + two("commitments")
+    out += n(s["value_in"], 8) + n(s["value_out"], 8) + h(s["context"])
+    return out + (two("taps") if "taps" in s else b"")
+
+PAIRS = [("spend-1", "tap-1"), ("spend-2", "tap-2"), ("spend-1", "tap-2"), ("spend-2", "tap-1"),
+         ("tap-1", "spend-1"), ("spend-membership", "tap-1"), ("spend-1", "tap-balance")]
+def traces(d, write):
+    """7.7 against trace.json, 12.5 against halves/trace.json."""
+    key, bad = bytes(range(32)), 0
+    load = lambda *f: open(os.path.join(d, *f), "rb").read()
+    want = json.loads(load("trace.json"))["traces"]
+    for v, w in zip(json.loads(load("vectors.json"))["proofs"], want, strict=True):
+        part, n = traced(lambda: verify(read(v["statement"]), load(v["file"])))
+        got = {"file": v["file"], "check": n, "digest": digest(b"BHRAM2 pool trace v1", key, statement_bytes(v["statement"]), [part])}
+        if got != w:
+            bad += 1
+            print("DISAGREE trace", got, w)
+    proofs = {v["file"]: v for v in json.loads(load("halves", "vectors.json"))["proofs"]}
+    rows = []
+    for a, b in PAIRS:
+        a, b = a + ".proof", b + ".proof"
+        s = proofs[a]["statement"]
+        parts, numbers = [], [None, None]
+        for i, (half, f) in enumerate((("spend", a), ("tap", b))):
+            part, numbers[i] = traced(lambda: verify_half(half, s, load("halves", f)))
+            parts.append(part)
+            if numbers[i] != 255: break
+        st = statement_bytes(s)
+        rows.append({"spend": a, "tap": b, "statement": st.hex(), "checks": numbers,
+                     "digest": digest(b"BHRAM2 pool trace v2", key, st, parts)})
+    got = {"key": key.hex(), "traces": rows}
+    path = os.path.join(d, "halves", "trace.json")
+    if write:
+        with open(path, "w") as f: f.write(json.dumps(got, indent=2) + "\n")
+    elif json.loads(load("halves", "trace.json")) != got:
+        bad += 1
+        print("DISAGREE halves/trace.json")
+    print(f"traces: {len(want)} and {len(rows)}, {bad} disagreements")
+    return bad
+
 def read(s):
     h = bytes.fromhex
     return {"root": h(s["root"]), "tree": s["tree"], "nf": [h(x) for x in s["nullifiers"]],
@@ -734,6 +813,6 @@ def main(d):
         if h_in_text(d, n) != b.hex():
             bad += 1
             print(f"DISAGREE seed {n}: the text prints another constant")
-    return bad + halves(os.path.join(d, "halves"))
+    return bad + halves(os.path.join(d, "halves")) + traces(d, "write-traces" in sys.argv)
 
 if __name__ == "__main__": sys.exit(1 if main(sys.argv[1]) else 0)

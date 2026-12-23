@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use bhram_verify2::selfname::{verify_selfname, SelfnameStatement};
-use bhram_verify2::{verify_spend, verify_tap};
+use bhram_verify2::{HalvesStatement, verify_spend, verify_tap};
 
 fn peak_kb() -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").expect("status");
@@ -26,6 +26,16 @@ fn leb(mut n: usize) -> Vec<u8> {
 fn hostile_lists_take_little_memory() {
     let z = [[0u8; 32]; 2];
     let sn = SelfnameStatement { r: z[0], bond_root: z[0], tag: z[0], epoch: 0, context: z[0] };
+    let st = HalvesStatement {
+        root: z[0],
+        tree: 0,
+        numbers: z,
+        taps: z,
+        commitments: z,
+        value_in: 0,
+        value_out: 0,
+        context: z[0],
+    };
     // Fields 1 to 9 as short as they can be.
     let mut head = Vec::new();
     for _ in 0..2 {
@@ -42,8 +52,8 @@ fn hostile_lists_take_little_memory() {
             b.extend(leb(n));
             b.extend(item.repeat(n));
             assert!(verify_spend(&z[0], &z, &z, &b).is_err());
-            assert!(verify_tap(&z, &z, 0, 0, &z[0], &b).is_err());
             assert!(verify_selfname(&sn, &b).is_err());
+            assert!(verify_tap(&st, &b).is_err());
         }
     }
     // Huge stated lengths.
@@ -51,8 +61,8 @@ fn hostile_lists_take_little_memory() {
         let mut b = leb(n);
         b.resize(150_000, 1);
         assert!(verify_spend(&z[0], &z, &z, &b).is_err());
-        assert!(verify_tap(&z, &z, 0, 0, &z[0], &b).is_err());
         assert!(verify_selfname(&sn, &b).is_err());
+        assert!(verify_tap(&st, &b).is_err());
     }
     let grown = peak_kb() - before;
     eprintln!("peak grew by {grown} kB");

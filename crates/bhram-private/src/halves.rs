@@ -21,8 +21,8 @@
 //! prove a worthless note of that number. A payment is taken only
 //! together with a valid count of votes for its signed slip.
 //!
-//! No ledger rule uses this yet: a second, independent verifier has to
-//! exist first. No outside review of this circuit has taken place.
+//! The second verifier is `bhram_verify2::halves`, written by somebody else
+//! from the text alone. No outside review of this circuit has taken place.
 
 use crate::circuit::col::{A, B, CARRY, M};
 use crate::circuit::*;
@@ -45,6 +45,8 @@ pub const MAX_TAP: usize = TapHalf::PARAMS.max_bytes;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement2 {
     pub root: Digest,
+    /// In neither half; bound through the context.
+    pub tree: u32,
     /// `t` of the two spent notes.
     pub numbers: [Digest; 2],
     pub taps: [Digest; 2],
@@ -53,7 +55,7 @@ pub struct Statement2 {
     /// Fee included.
     pub value_out: u64,
     /// `tagged("pool-context", payment id)`. The payment id covers all
-    /// the fields above and the number of the tree.
+    /// the fields above.
     pub context: Digest,
 }
 
@@ -61,6 +63,7 @@ impl From<&bhram_slip::Payment> for Statement2 {
     fn from(p: &bhram_slip::Payment) -> Self {
         Self {
             root: p.root,
+            tree: p.tree,
             numbers: p.spent.map(|t| t.0),
             taps: p.taps,
             commitments: p.made,
@@ -510,7 +513,8 @@ impl BaseAir<F> for TapHalf {
 }
 impl Circuit for TapHalf {
     /// A short table: less work before the queries and four queries more
-    /// make it twice as fast and no weaker (docs/TAP-PROOF.md, (4)).
+    /// make it twice as fast. By the bound of 2020 it is no weaker than the
+    /// first half; by unique decoding alone it is (PRIVATE-SPEC.md, 12.4).
     const PARAMS: Params = Params {
         tag: "pool-tap-half-v2",
         log_rows: tap::LOG_ROWS,
@@ -639,7 +643,7 @@ pub fn prove_spend(
     let seed = proof::mask_seed(entropy, &trace.values, b"spend half");
     let p = proof::prove_circuit::<SpendHalf>(&public.to_field(), trace, *seed)?;
     // A wrong witness is reported here, not as a refused payment.
-    explain_spend(public, &p)?;
+    crate::second::verify_spend(public, &p)?;
     Ok(p)
 }
 
@@ -649,7 +653,7 @@ pub fn prove_tap(s: &Statement2, w: &TapWitness, entropy: &[u8; 32]) -> Result<P
     let trace = tap_trace(w, s.value_in, s.value_out);
     let seed = proof::mask_seed(entropy, &trace.values, &s.context);
     let p = proof::prove_circuit::<TapHalf>(&public, trace, *seed)?;
-    explain_tap(s, &p)?;
+    crate::second::verify_tap(s, &p)?;
     Ok(p)
 }
 
@@ -662,11 +666,12 @@ pub fn explain_tap(s: &Statement2, p: &Proof) -> Result<(), Reason> {
 }
 
 /// Both halves for one statement: the taps are in it once, so the halves
-/// cannot be about different ones. The short one first, it is cheaper.
-/// This verifier's answer alone.
+/// cannot be about different ones. The spend half first (section 12.1).
+/// This verifier's answer alone; a payment needs
+/// [`crate::second::verify_halves`].
 pub fn explain(s: &Statement2, spend: &Proof, tap: &Proof) -> Result<(), Reason> {
-    explain_tap(s, tap)?;
-    explain_spend(&s.spend_half(), spend)
+    explain_spend(&s.spend_half(), spend)?;
+    explain_tap(s, tap)
 }
 
 /// For the tests, which check constraints without a proof.

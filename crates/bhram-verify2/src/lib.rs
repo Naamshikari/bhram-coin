@@ -14,11 +14,15 @@ pub mod hashes;
 pub mod merkle;
 pub mod proof;
 pub mod selfname;
+pub mod trace;
 pub mod transcript;
 
 use field::{g, E, F};
-pub use halves::{verify_halves, verify_spend, verify_tap, Half, HalvesStatement};
+pub use halves::{
+    verify_halves, verify_spend, verify_tap, Half, HalvesStatement, HALVES_STATEMENT_BYTES,
+};
 use proof::{Dims, Proof};
+use trace::Log;
 use transcript::{unhex, Transcript, SEED_FRI, SEED_PCS, SEED_STARK};
 
 /// Section 1.
@@ -31,6 +35,43 @@ pub struct Statement {
     pub value_in: u64,
     pub value_out: u64,
     pub context: [u8; 32],
+}
+
+/// Section 1a.
+pub const STATEMENT_BYTES: usize = 212;
+impl Statement {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(STATEMENT_BYTES);
+        o.extend_from_slice(&self.root);
+        o.extend_from_slice(&self.tree.to_le_bytes());
+        for d in self.nullifiers.iter().chain(&self.commitments) {
+            o.extend_from_slice(d);
+        }
+        o.extend_from_slice(&self.value_in.to_le_bytes());
+        o.extend_from_slice(&self.value_out.to_le_bytes());
+        o.extend_from_slice(&self.context);
+        o
+    }
+    /// `None` unless it is exactly 212 bytes.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let (root, b) = b.split_first_chunk::<32>()?;
+        let (tree, b) = b.split_first_chunk::<4>()?;
+        let (n0, b) = b.split_first_chunk::<32>()?;
+        let (n1, b) = b.split_first_chunk::<32>()?;
+        let (c0, b) = b.split_first_chunk::<32>()?;
+        let (c1, b) = b.split_first_chunk::<32>()?;
+        let (value_in, b) = b.split_first_chunk::<8>()?;
+        let (value_out, b) = b.split_first_chunk::<8>()?;
+        Some(Statement {
+            root: *root,
+            tree: u32::from_le_bytes(*tree),
+            nullifiers: [*n0, *n1],
+            commitments: [*c0, *c1],
+            value_in: u64::from_le_bytes(*value_in),
+            value_out: u64::from_le_bytes(*value_out),
+            context: b.try_into().ok()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,12 +157,17 @@ pub fn public_values(st: &Statement) -> Result<[F; air::PUBLICS], Reason> {
 }
 
 pub fn verify(st: &Statement, bytes: &[u8]) -> Result<(), Reason> {
+    verify_logged(st, bytes, &mut Log::off())
+}
+
+/// The same, and `log` gets the items of 7.7.
+pub(crate) fn verify_logged(st: &Statement, bytes: &[u8], log: &mut Log) -> Result<(), Reason> {
     // 7.1 Form.
     if bytes.len() > MAX_PROOF_BYTES {
         return Err(Reason::Size);
     }
     let pubv = public_values(st)?;
-    check(&PAYMENT, &pubv, bytes, &|p, zeta| {
+    check(&PAYMENT, &pubv, bytes, log, &|p, zeta| {
         let cur: &[E; air::WIDTH] = p.trace_zeta.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let next: &[E; air::WIDTH] = p.trace_next.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let sel = air::sel_at(zeta).ok_or(Reason::BadChallenge)?;
@@ -134,10 +180,17 @@ type Constraints<'a> = dyn Fn(&Proof, E) -> Result<Vec<E>, Reason> + 'a;
 
 /// Section 7 from the parse on, for any of the three kinds of proof. The
 /// caller has checked size and values.
-pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constraints) -> Result<(), Reason> {
+pub(crate) fn check(
+    dims: &Dims,
+    pubv: &[F],
+    bytes: &[u8],
+    log: &mut Log,
+    constraints: &Constraints,
+) -> Result<(), Reason> {
     let raw = proof::parse(bytes)?;
     let p = proof::shape(&raw, dims)?;
     drop(raw);
+    log.formed();
 
     // 7.2 Challenges.
     let seed = |s: &str| unhex(s).unwrap_or_default();
@@ -149,9 +202,11 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
         t.absorb_f(*v);
     }
     let alpha = t.challenge_e();
+    log.e(alpha);
     t.absorb(&p.quotient_root);
     t.absorb(&p.mask_root);
     let zeta = t.challenge_e();
+    log.e(zeta);
     let zeta_n = zeta.pow(1 << dims.n);
     if zeta_n == E::ONE {
         return Err(Reason::BadChallenge);
@@ -178,6 +233,7 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
         return Err(Reason::Grinding);
     }
     let gamma = t.challenge_e();
+    log.e(gamma);
     t.absorb_seed(&seed(seed_fri));
     let mut betas = Vec::with_capacity(dims.folds.len());
     for (root, w) in p.fold_roots.iter().zip(p.fold_witnesses.iter()) {
@@ -185,7 +241,9 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
         if !t.work(*w, dims.fold_work) {
             return Err(Reason::Grinding);
         }
-        betas.push(t.challenge_e());
+        let beta = t.challenge_e();
+        log.e(beta);
+        betas.push(beta);
     }
     for c in p.final_poly.iter() {
         t.absorb_e(*c);
@@ -194,6 +252,9 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
         return Err(Reason::Grinding);
     }
     let queries: Vec<usize> = (0..dims.queries).map(|_| t.bits(dims.bits()) as usize).collect();
+    for q in &queries {
+        log.index(*q);
+    }
 
     // 7.4 Input trees: mask, trace, quotient.
     let roots = [p.mask_root, p.trace_root, p.quotient_root];
@@ -208,21 +269,21 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
             }
             leaves.push((*q, b));
         }
-        merkle::check(root, dims.bits(), &leaves, &tree.hashes, Reason::InputTree)?;
+        merkle::check(root, dims.bits(), &leaves, &tree.hashes, Reason::InputTree, log)?;
     }
 
     // 7.5 Low degree.
-    fri::check(dims, &p, &fri::Challenges { zeta, gamma, betas, queries })?;
+    fri::check(dims, &p, &fri::Challenges { zeta, gamma, betas, queries }, log)?;
 
     // 7.6 Constraints.
     let c = air::combine(&constraints(&p, zeta)?, alpha);
-    quotient_matches(dims, &p, c, zeta, zeta_n)
+    quotient_matches(dims, &p, c, zeta, zeta_n, log)
 }
 
 /// C = Q (zeta^(2^n) - 1), with
 /// Q = sum_j Q_j prod_{k != j} Z_k(zeta) / Z_k(s_j), s_j = 31 g(n + 3)^j,
 /// Z_k(X) = (X / s_k)^(2^n) - 1.
-fn quotient_matches(dims: &Dims, p: &Proof, c: E, zeta: E, zeta_n: E) -> Result<(), Reason> {
+fn quotient_matches(dims: &Dims, p: &Proof, c: E, zeta: E, zeta_n: E, log: &mut Log) -> Result<(), Reason> {
     let s: Vec<F> = (0..8u64).map(|j| F::new(31).mul(g(dims.n + 3).pow(j))).collect();
     let n = 1u64 << dims.n;
     let z_at_zeta = |kk: usize| -> E {
@@ -247,7 +308,10 @@ fn quotient_matches(dims: &Dims, p: &Proof, c: E, zeta: E, zeta_n: E) -> Result<
         }
         q = q.add(qj.mul(lj));
     }
-    if c == q.mul(zeta_n.sub(E::ONE)) {
+    let right = q.mul(zeta_n.sub(E::ONE));
+    log.e(c);
+    log.e(right);
+    if c == right {
         Ok(())
     } else {
         Err(Reason::Constraints)

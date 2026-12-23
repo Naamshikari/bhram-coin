@@ -3,18 +3,24 @@
 //! opened leaves come in `hashes`, in the order they are needed.
 
 use crate::proof::Digest;
+use crate::trace::Log;
 use crate::Reason;
 
 /// `leaves`: (index, leaf bytes) per query, in query order, with repeats.
 /// `fail` is the reason for a wrong leaf or root; a wrong number of
 /// `hashes` is SHAPE.
-pub fn check(
+pub(crate) fn check(
     root: &Digest,
     depth: u32,
     leaves: &[(usize, Vec<u8>)],
     hashes: &[Digest],
     fail: Reason,
+    log: &mut Log,
 ) -> Result<(), Reason> {
+    let digests: Vec<Digest> = leaves.iter().map(|(_, b)| *blake3::hash(b).as_bytes()).collect();
+    for d in &digests {
+        log.digest(d);
+    }
     // Equal indices must have equal rows and salts.
     for (n, (i, bytes)) in leaves.iter().enumerate() {
         for (j, other) in leaves.iter().take(n) {
@@ -25,9 +31,9 @@ pub fn check(
     }
     // The present nodes of the current level, ascending and distinct.
     let mut level: Vec<(usize, Digest)> = Vec::new();
-    for (i, bytes) in leaves {
+    for ((i, _), digest) in leaves.iter().zip(&digests) {
         if !level.iter().any(|(j, _)| j == i) {
-            level.push((*i, *blake3::hash(bytes).as_bytes()));
+            level.push((*i, *digest));
         }
     }
     level.sort_by_key(|(i, _)| *i);
@@ -56,15 +62,30 @@ pub fn check(
     if supply.next().is_some() {
         return Err(Reason::Shape);
     }
-    match level.as_slice() {
-        [(0, top)] if top == root => Ok(()),
-        _ => Err(fail),
+    let [(0, top)] = level.as_slice() else {
+        return Err(fail);
+    };
+    log.digest(top);
+    if top == root {
+        Ok(())
+    } else {
+        Err(fail)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check(
+        root: &Digest,
+        depth: u32,
+        leaves: &[(usize, Vec<u8>)],
+        hashes: &[Digest],
+        fail: Reason,
+    ) -> Result<(), Reason> {
+        super::check(root, depth, leaves, hashes, fail, &mut Log::off())
+    }
 
     fn node(l: &Digest, r: &Digest) -> Digest {
         let mut b = [0u8; 64];

@@ -175,6 +175,15 @@ for these two tables).
 Memory: the size is checked before the parse, and no length in the bytes reserves
 memory. The worst input found adds about 15 MB (test `halves_memory`).
 
+## Answers to H1 to H7 (23 Dec 2026, from the author of the text)
+
+H1. Yes, first means first. The program does the same. 12.2 now gives the order for both halves.
+H2. Yes: A before B, and the answer names the half. The program looked at B first; it was changed to this order, and the text says it (12.1).
+H3. Now section 12.5, with vectors. Statement: 276 bytes, the taps at the end. Built in this crate (`trace_halves`).
+H4. Right. 1a now says that the taps come from the payment beside the 212 bytes.
+H5, H6, H7. Read as meant; the text now says each of them (12.3).
+Not checked by the verifier's author, strength of B: now section 12.4. By unique decoding alone B has 50.2 bits, the old proof 54.4; by the bound the pool relies on, 103.1 against 101.8. The free cells of both tables are checked cell by cell on the first program's side (`crates/bhram-private/tests/halves.rs`).
+
 # The self-naming note (SELFNAME-SPEC.md, 23 Dec 2026)
 
 `bhram-verify2::selfname::verify_selfname` is written from `docs/SELFNAME-SPEC.md` and

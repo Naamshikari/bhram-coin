@@ -28,6 +28,7 @@ fn statement(v: &Value) -> HalvesStatement {
     let number = |k: &str| text(&v[k]).parse().expect("number");
     HalvesStatement {
         root: h32(&v["root"]),
+        tree: v["tree"].as_u64().unwrap_or(0) as u32,
         numbers: two("numbers"),
         taps: two("taps"),
         commitments: two("commitments"),
@@ -50,7 +51,7 @@ impl Case {
         if self.spend {
             verify_spend(&st.root, &st.numbers, &st.taps, bytes)
         } else {
-            verify_tap(&st.taps, &st.commitments, st.value_in, st.value_out, &st.context, bytes)
+            verify_tap(st, bytes)
         }
     }
 

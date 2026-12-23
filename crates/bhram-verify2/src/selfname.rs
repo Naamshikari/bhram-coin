@@ -6,6 +6,7 @@ use crate::air::{compression, key_words, short_at, Lagrange, Ring, Short};
 use crate::field::{g, E, F};
 use crate::hashes::selfname_key;
 use crate::proof::Dims;
+use crate::trace::Log;
 use crate::{check, limbs, Reason};
 
 pub const CONSTRAINTS: usize = 966;
@@ -68,7 +69,7 @@ pub fn verify_selfname(st: &SelfnameStatement, proof: &[u8]) -> Result<(), Reaso
         return Err(Reason::Size);
     }
     let pubv = public_values(st);
-    check(&DIMS, &pubv, proof, &|p, zeta| {
+    check(&DIMS, &pubv, proof, &mut Log::off(), &|p, zeta| {
         let cur: &[E; WIDTH] = p.trace_zeta.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let next: &[E; WIDTH] = p.trace_next.as_slice().try_into().map_err(|_| Reason::Shape)?;
         let (short, sel) = sel_at(zeta).ok_or(Reason::BadChallenge)?;

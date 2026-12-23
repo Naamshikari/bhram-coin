@@ -10,17 +10,17 @@
 //!    notes enter the tree and the fee leaves the pool. A payment without
 //!    a good proof stays booked for ever and made nothing.
 //!
-//! **Switched off.** [`SECOND`] is the second, independent verifier of
-//! PRIVATE-SPEC.md section 12. As long as it is `None`, [`prove`] refuses
-//! everything, and [`crate::module::PrivatePool`] does not name the kind
-//! [`PAY`], so for the ledger no such transaction exists.
+//! **Switched off:** [`crate::module::PrivatePool`] does not name the kind
+//! [`PAY`], so for the ledger no such transaction exists. Both verifiers
+//! are here; what is missing is the count of the vote, room for the larger
+//! proof, and a dispute for it (docs/SLIPS.md, 3b).
 
 use crate::body::{sealed, Compact, Moves, FEE_STEPS};
 use crate::error::PoolError;
 use crate::halves::{self, Statement2};
 use crate::proof::Proof;
 use crate::sealed::Sealed;
-use crate::second::Accepted;
+use crate::second;
 use crate::state::{self, Store};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Reader};
@@ -31,11 +31,6 @@ use bhram_slip::{Payment, Slip, SlipId};
 /// Private to private, voted on by its slip. No inputs, outputs or
 /// signers; only the fee is public, and the pool pays it.
 pub const PAY: u8 = 36;
-
-/// The second verifier: statement, spend half, tap half.
-pub type SecondVerifier = fn(&Statement2, &[u8], &[u8]) -> bool;
-/// Not here yet. It must come from somebody who has not seen the first.
-pub const SECOND: Option<SecondVerifier> = None;
 
 /// The body of the transaction: all that is public and fixed by the slip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,15 +210,6 @@ impl Proven {
 /// Step 2, first part: both verifiers on both halves. Changes nothing, so
 /// after a bad proof somebody else may bring the good one.
 pub fn prove(store: &impl Store, pay: &Pay, evidence: &Evidence) -> Result<Proven, PoolError> {
-    let second = SECOND.ok_or(PoolError::Rule("the new private notes are not switched on"))?;
-    prove_with(store, pay, evidence, second)
-}
-fn prove_with(
-    store: &impl Store,
-    pay: &Pay,
-    evidence: &Evidence,
-    second: SecondVerifier,
-) -> Result<Proven, PoolError> {
     state::running(store)?;
     let slip = pay.draft().id();
     if awaited(store, &slip) != Some(true) {
@@ -241,20 +227,12 @@ fn prove_with(
         return Err(PoolError::Rule("other sealed notes than the payment names"));
     }
     let s = Statement2::from(&pay.payment);
-    let (spend, tap) = (&evidence.spend, &evidence.tap);
-    let first = halves::explain(&s, spend, tap);
-    // Both always run, so that one that accepts alone is noticed too.
-    let second = std::panic::catch_unwind(|| second(&s, &spend.0, &tap.0)).unwrap_or(false);
-    match (first, second) {
-        (Ok(()), true) => Ok(Proven {
-            slip,
-            payment: pay.compact(),
-            moves,
-        }),
-        (Err(why), false) => Err(why.into()),
-        (Ok(()), false) => Err(PoolError::Disagreement(Accepted::First)),
-        (Err(_), true) => Err(PoolError::Disagreement(Accepted::Second)),
-    }
+    second::verify_halves(&s, &evidence.spend, &evidence.tap)?;
+    Ok(Proven {
+        slip,
+        payment: pay.compact(),
+        moves,
+    })
 }
 
 /// Step 2, second part: the new notes enter the tree, once.

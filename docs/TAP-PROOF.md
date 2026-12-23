@@ -78,13 +78,22 @@ Zero knowledge: each proof is zero-knowledge on its own, with independent masks.
 
 - A, the present parameters at 2^11 rows: 101.8.
 - B at 2^7 rows: its domain is 16 times smaller, so the batching and folding terms are about 8 bits stronger, and the query term decides.
-- The pair: `-log2(2^-101.8 + 2^-b_B + 2^-128)`. With b_B = 106.1, the pair has 101.7 bits.
+
+**Both numbers for both halves, as built** (36 queries and 20 bits of work in A, 40 and 12 in B; counted, not measured):
+
+| | A | B | both |
+|---|---|---|---|
+| bound of 2020, m = 3, all terms added | 101.8 | 103.1 | 101.3 |
+| bound of 2020, best m, all terms added | 101.9 (m = 4) | 106.2 (m = 5) | 101.9 |
+| unique decoding only | **54.4** | **50.2** | 50.1 |
+
+B is the stronger half by the bound of 2020 only. By unique decoding it is the weaker one, by 4.2 bits: four more queries give 3.8 bits, 8 bits less work take 8. The standard for these notes is at least 100 bits by the bound of 2020; both halves meet it. Neither has 100 bits by unique decoding.
 
 ## (4) The smallest B, measured
 
 A table of B's size (2^7 rows x 333 columns, degree-3 constraints), with the pool's proof system and BLAKE3, varying only FRI. One thread on the 2.3 GHz shared machine under a load average near 15; processor time.
 
-| rate | queries | grinding (queries/batch/fold) | prove | proof | check | bits by 2020 |
+| rate | queries | grinding (queries/batch/fold) | prove | proof | check | bits by 2020, best m |
 |---|---|---|---|---|---|---|
 | 1/32 | 36 | 20/14/8 (today's) | 0.13 to 0.21 s | 125 KB | about 1 to 30 ms | 105.2 |
 | **1/32** | **40** | **12/14/8** | **0.08 s** | **135 KB** | 1 to 30 ms | **106.1** |
@@ -97,7 +106,7 @@ At this size the grinding is half the time, so B is fastest with little grinding
 
 The control: the same table at 2^11 rows took 1.67 s, against 1.5 s for the real pool proof, so the stand-in is fair. The real B has the pool's constraint set, not this table's; its cost should be within these figures.
 
-**Proposed B:** rate 1/32, 40 queries, grinding 12/14/8. About 0.08 s on this machine, likely 0.03 to 0.05 s on a recent laptop or phone; 135 KB; 106 bits.
+**Proposed B:** rate 1/32, 40 queries, grinding 12/14/8. About 0.08 s on this machine, likely 0.03 to 0.05 s on a recent laptop or phone; 135 KB; 106 bits by the bound of 2020 at the best m (103.1 at m = 3), 50.2 by unique decoding.
 
 ## The second in total, for the payee
 
