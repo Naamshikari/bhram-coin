@@ -8,5 +8,5 @@ import VoteProof.Examples
 import VoteProof.Progress
 import VoteProof.Pocket
 import VoteProof.Zone
-import VoteProof.Law
+import VoteProof.LawHonest
 import VoteProof.Exec
