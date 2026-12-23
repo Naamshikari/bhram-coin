@@ -527,6 +527,9 @@ pub struct State {
     /// Vaults as last proven, and contracts known to be none.
     #[serde(default)] pub vaults: BTreeMap<Id, crate::savings::Record>,
     #[serde(default)] pub no_vaults: BTreeSet<Id>,
+    /// Vaults to look at although their terms do not name this wallet: it
+    /// is their heir.
+    #[serde(default)] pub followed: BTreeSet<Id>,
 }
 
 impl State {
@@ -557,6 +560,7 @@ impl State {
         self.backed_up |= other.backed_up;
         let height = self.synced_height;
         self.watched.extend(other.watched);
+        self.followed.extend(other.followed);
         for (a, t) in other.takes { self.takes.entry(a).or_insert(t); }
         // Only the wait of this very device counts; the longer one.
         if let (Some(a), Some(b)) = (&mut self.restored, other.restored) { if b.until_ms > a.until_ms || b.over { *a = b; } }

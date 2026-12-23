@@ -65,7 +65,7 @@ impl State {
             // A vault takes one request at a time, and saying no to a thief
             // must never wait. Coins put into somebody else's are a payment.
             Action::ProgramCall { contract, call, .. } => self.vaults.get(contract)
-                .is_none_or(|v| call == "deposit" && !self.signs_for(me).contains(&v.owner)),
+                .is_none_or(|v| call == "spend" || call == "deposit" && !self.signs_for(me).contains(&v.owner)),
             _ => false,
         }
     }
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn only_what_could_pay_twice_waits() {
         let st = State { vaults: BTreeMap::from([(Id([1; 32]), crate::savings::Record { owner: "me".into(), recovery: "r".into(), amount: 1,
-            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), ready_ms: 1 })]), ..State::default() };
+            stage: crate::savings::Stage::Owner, sum: 1, target: "t".into(), ready_ms: 1, pocket: None })]), ..State::default() };
         let call = |n: u8| Action::ProgramCall { contract: Id([n; 32]), call: "refuse".into(), values: vec![], budget: None, slip_bps: 0, with: vec![] };
         let send = |to: &str| Action::Send { to: to.into(), amount: 1, note: None };
         let out = |to: Option<&str>| Action::PrivateOut { amount: 1, to: to.map(Into::into) };

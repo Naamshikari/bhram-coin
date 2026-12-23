@@ -16,11 +16,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         st.named = named;
         // Every wallet that owns one signed its start, so the history has it too.
-        let ids: std::collections::BTreeSet<Id> = st.vaults.keys().chain(&st.named).chain(st.history.iter().flat_map(|t| &t.contracts))
+        let ids: std::collections::BTreeSet<Id> = st.vaults.keys().chain(&st.named).chain(&st.followed).chain(st.history.iter().flat_map(|t| &t.contracts))
             .chain(st.theirs.values().flat_map(|t| &t.1)).filter(|i| !st.no_vaults.contains(i)).copied().collect();
         if ids.is_empty() { return Ok(()); }
         let mine = st.signs_for(me);
-        let rules = savings::code()?.id;
         for i in ids {
             let record = chain.program_record(trust, i).await?;
             let Some(r) = record else {
@@ -30,7 +29,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             let c = programs::contract(&r)?;
             // The vault's code allows no change, so no other contract can
             // turn into one later.
-            if c.package.0 == rules.0 { st.vaults.insert(i, savings::read(&c)?); } else { st.no_vaults.insert(i); }
+            if savings::known(Id(c.package.0)) { st.vaults.insert(i, savings::read(&c)?); } else { st.no_vaults.insert(i); }
         }
         // A recovery wallet without coins cannot pay the fee of its no.
         let ask: Vec<(Id, String)> = st.vaults.iter().filter(|(_, v)| v.stage != Stage::Closed && (mine.contains(&v.owner) || mine.contains(&v.recovery)))
@@ -69,9 +68,12 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Whether the vault's code is published on this network.
-    pub async fn vault_rules(&self) -> Result<bool> {
+    pub async fn vault_rules(&self) -> Result<bool> { self.published(savings::code()?.id).await }
+    /// The same for the contract with the pocket.
+    pub async fn pocket_rules(&self) -> Result<bool> { self.published(savings::pocket_code()?.id).await }
+    async fn published(&self, code: Id) -> Result<bool> {
         let mut trust = self.open_session()?.state.trust.clone();
-        Ok(self.chain.program_record(&mut trust, programs::package_key(savings::code()?.id)).await?.is_some())
+        Ok(self.chain.program_record(&mut trust, programs::package_key(code)).await?.is_some())
     }
 
     /// The contract call for something a person wants with a vault.
@@ -94,6 +96,14 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                     Ok(Action::ProgramStart { package: code.id, assets: Vec::new(), values: vec![who(&me)?, who(recovery)?, coins(*amount)?],
                         budget: None, with: Vec::new() })
                 }
+                Act::StartPocket { amount, recovery, limit, heir } => {
+                    if mine.contains(recovery) { return no("the recovery address has to belong to another wallet, kept somewhere else"); }
+                    if *limit > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }
+                    Ok(Action::ProgramStart { package: savings::pocket_code()?.id, assets: Vec::new(),
+                        values: vec![who(&me)?, who(recovery)?, who(heir.as_deref().unwrap_or(&me))?, format!("{} BHRAM", programs::format_units(*limit, 6)), coins(*amount)?],
+                        budget: None, with: Vec::new() })
+                }
+                Act::PocketRules {} => Ok(Action::ProgramPublish { package: hex::encode(&savings::pocket_code()?.bytes) }),
                 _ => Ok(Action::ProgramPublish { package: hex::encode(&code.bytes) }),
             };
         };
@@ -110,6 +120,18 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 if *amount > v.amount { return no("the vault does not hold that much"); }
                 (Move::Ask, "ask", vec![coins(*amount)?, who(to.as_deref().unwrap_or(&me))?])
             }
+            Act::Spend { amount, to, .. } => {
+                if v.pocket.as_ref().is_none_or(|p| *amount > p.left) { return no("that is more than the pocket pays at once now; ask for it, then it leaves after 24 hours"); }
+                (Move::Spend, "spend", vec![coins(*amount)?, who(to)?])
+            }
+            Act::SetLimit { limit, .. } => {
+                if *limit > amount::CAP_MICRO { return Err(WalletError::BadAmount("more than can ever exist")); }
+                (Move::SetLimit, "set_limit", vec![format!("{} BHRAM", programs::format_units(*limit, 6))])
+            }
+            Act::SetHeir { heir, .. } => (Move::SetHeir, "set_heir", vec![who(heir.as_deref().unwrap_or(&v.owner))?]),
+            Act::Alive { .. } => (Move::Alive, "alive", vec![]),
+            Act::Inherit { .. } => (Move::Inherit, "inherit", vec![]),
+            Act::FinishInherit { .. } => (Move::FinishInherit, "finish_inherit", vec![]),
             Act::TakeBack { .. } => (Move::TakeBack, "take_request_back", vec![]),
             Act::Rescue { .. } => (Move::Rescue, "rescue", vec![]),
             Act::RefuseFetch { .. } => (Move::RefuseFetch, "refuse_fetch", vec![]),
@@ -128,6 +150,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 (_, Move::Finish) if v.leaving.is_some() => "the wait is not over yet",
                 (_, Move::Finish) => "nothing was asked for",
                 (_, Move::Ask | Move::Fetch) if v.leaving.is_some() => "another request is running already",
+                (_, Move::Inherit) => "it is not a year since the owner last signed",
                 (_, Move::PutIn) => "it takes no coins while everything is leaving",
                 _ => "this wallet cannot do that with the vault now",
             });

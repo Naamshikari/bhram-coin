@@ -142,7 +142,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         };
         let f = match r.contract { None => &code.package.create, Some(_) => code.package.actions.get(usize::from(r.action)).ok_or_else(|| odd("the contract has no such action"))? };
         let v = c.as_ref().zip(r.contract).map(|(c, i)| code.contract(i, c)).transpose()?;
-        let vault = match &c { Some(c) if crate::savings::code()?.id == code.id => Some(crate::savings::read(c)?), _ => None };
+        let vault = match &c { Some(c) if crate::savings::known(code.id) => Some(crate::savings::read(c)?), _ => None };
         let refused_now = match self.chain.try_call(&r.tx.to_bytes(), &keys).await {
             Ok(_) => None,
             Err(WalletError::Node { message, .. }) => Some(message),

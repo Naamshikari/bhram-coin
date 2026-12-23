@@ -26,7 +26,7 @@ pub mod mnemonic;
 pub mod params;
 pub mod tx;
 
-pub use address::Address;
+pub use address::{contract_from_text, contract_text, Address};
 pub use amount::Amount;
 pub use backup::{BackupKeyPair, BackupPublic, BackupSig};
 pub use block::{

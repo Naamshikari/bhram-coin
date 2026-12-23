@@ -50,6 +50,13 @@ impl Rules {
     pub fn at(&self, now_ms: u64) -> Values {
         match self.next { Some((v, from)) if from <= now_ms => v, _ => self.values }
     }
+    /// The same rules with the limit the network holds.
+    pub fn with_limit(&self, limit: u64) -> Self {
+        let mut r = *self;
+        r.values.limit = limit;
+        if let Some(n) = &mut r.next { n.0.limit = limit; }
+        r
+    }
     /// What is still waiting, and from when it counts.
     pub fn waiting(&self, now_ms: u64) -> Option<(Values, u64)> { self.next.filter(|n| n.1 > now_ms) }
     /// Takes the place of a change that is still waiting. Setting the
@@ -221,10 +228,14 @@ fn new_vault<'a>(action: &'a Action, f: &Facts) -> Option<Option<&'a str>> {
         _ => None,
     }
 }
+/// Coins into a contract that has an address people pay to.
+fn pays_in(a: &Action) -> bool { matches!(a, Action::ProgramCall { call, .. } if call == "deposit") }
 /// The one receiver, for a list of what waits.
 pub fn receiver(action: &Action) -> Option<String> {
     match action {
         Action::ProgramStart { values, .. } => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
+        Action::ProgramCall { call, values, .. } if (call == "spend" || call == "ask") && values.len() == 2 => values.get(1).map(|r| r.trim_start_matches('@').to_string()),
+        Action::ProgramCall { contract, .. } if pays_in(action) => bhram_core::contract_text(&contract.0).ok(),
         a => match outlay(a, 0, &[]).0.as_slice() { [one] => Some(one.clone()), _ => None },
     }
 }
@@ -275,7 +286,7 @@ pub fn check(action: &Action, total: u64, f: &Facts, rules: &Rules) -> Vec<Notic
     let to = if ask { asked_for(action).filter(|a| !known_as_home(&f.home, a)).into_iter().collect() } else { to };
     let strangers: Vec<&String> = to.iter().filter(|a| !is_known(f, a)).collect();
     if !strangers.is_empty() {
-        let who = if matches!(action, Action::ProgramStart { .. } | Action::ProgramCall { .. }) && !ask { "contract" } else { "address" };
+        let who = if matches!(action, Action::ProgramStart { .. } | Action::ProgramCall { .. }) && !ask && !pays_in(action) { "contract" } else { "address" };
         // All strangers of a day together, or ten small payments would do
         // what one large one may not.
         let day = sum(today(f).filter(|p| p.waited_ms == 0 && !is_known(f, &p.to))).saturating_add(amount);
@@ -319,24 +330,16 @@ fn asked_for(action: &Action) -> Option<String> {
     values.get(1).map(|v| v.trim_start_matches('@').to_string())
 }
 
-/// The vault as its contract says it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Vault {
-    pub money: u64,
-    pub limit: u64,
-    /// Paid out of it at once in the last 24 hours.
-    pub used: u64,
-    pub seen_ms: u64,
-}
-impl Vault {
-    pub fn left(&self) -> u64 { self.limit.saturating_sub(self.used).min(self.money) }
-    pub fn needs_life_sign(&self, now_ms: u64) -> bool { self.seen_ms.saturating_add(LIFE_SIGN_MS) <= now_ms }
-}
-
 /// For the line "Somebody with this phone and its key can take at most ...
-/// now". `free`: ordinary and private money.
-pub fn within_reach(free: u64, offline: u64, vault: Option<&Vault>) -> u64 {
-    free.saturating_add(offline).saturating_add(vault.map_or(0, Vault::left))
+/// now". `free`: ordinary and private money. `left`: of the vault's pocket.
+pub fn within_reach(free: u64, offline: u64, left: u64) -> u64 { free.saturating_add(offline).saturating_add(left) }
+
+/// Ordinary money a wallet with a pocket contract keeps for fees.
+pub const KEEP: u64 = 2_000_000;
+/// What goes into the pocket contract by itself: all but `KEEP`, once that
+/// is worth a fee.
+pub fn to_pocket(free: u64) -> Option<u64> {
+    free.checked_sub(KEEP).filter(|over| *over >= KEEP / 2)
 }
 
 /// Ordinary money that should go into the vault: what is over the pocket,
@@ -503,12 +506,10 @@ mod tests {
 
     #[test]
     fn what_a_thief_reaches_and_what_belongs_in_the_vault() {
-        let v = Vault { money: 900 * B, limit: 50 * B, used: 20 * B, seen_ms: NOW };
-        assert_eq!(within_reach(10 * B, 5 * B, Some(&v)), 45 * B);
-        assert_eq!(within_reach(10 * B, 5 * B, Some(&Vault { money: B, ..v })), 16 * B);
+        assert_eq!(within_reach(10 * B, 5 * B, 30 * B), 45 * B);
+        assert_eq!((to_pocket(2 * B), to_pocket(3 * B - 1), to_pocket(3 * B), to_pocket(0)), (None, None, Some(B), None));
         assert_eq!((to_vault(54 * B, 0, 50 * B), to_vault(55 * B, 0, 50 * B), to_vault(40 * B, 30 * B, 50 * B)), (None, Some(5 * B), Some(20 * B)));
         assert_eq!(to_vault(3 * B, 90 * B, 50 * B), None, "too little ordinary money to be worth a fee");
-        assert!(!v.needs_life_sign(NOW + LIFE_SIGN_MS - 1) && v.needs_life_sign(NOW + LIFE_SIGN_MS));
     }
 
     /// The same waits as in the contract the network runs.
