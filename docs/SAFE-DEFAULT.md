@@ -149,6 +149,7 @@ The plain vault with two keys (`Act::Start`) stays for those who want it.
 ## 7. State of the work, 23 Dec 2026
 
 Run and seen: the 12 tests of the contract; the random walk against a separate description, in Rust and through the playground module; seven deliberate faults in the contract, each noticed; the unit tests of the wallet (55); four tests of the wallet on a toy chain (`confirm` refuses during the wait, a stop in another window holds, two drafts or two windows do not get two pockets, looser only after a day).
-Written, compiled, not seen running yet: three tests of the safe on the test ledger (`the_network_holds_the_limit...`, `an_heir_gets...`, `the_second_words...`), the older payment and network tests with the rules switched on, the command line and the browser in use, the contract's own ledger test.
+Three tests of the safe on the test ledger: the network refuses more than the limit also for a copy of the wallet without rules, and payments find their way; the heir after a year; the second words bring everything back.
+Written, compiled, not seen running yet: the older payment and network tests with the rules switched on, the command line and the browser in use, the contract's own ledger test.
 Not built: the screens of the desktop app, the notice to a phone that is asleep, a payment from safe to safe in one step, private money inside a safe. Nobody outside has reviewed the code, and nobody has tried the texts on ordinary people.
 The owner keeps 50 and 10 BHRAM as starting numbers; everybody can change them.
