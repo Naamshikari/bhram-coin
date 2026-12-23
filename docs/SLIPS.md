@@ -32,7 +32,7 @@ The payee makes one-time keys for the note he will get, and gives the payer only
 
 **`b` is guarded like a viewing key.** It cannot spend. But whoever has it, for example from a backup or because he makes proofs for others, can try it on every number that appears and so link the spent notes of the account to their tags. The prover needs it, so the first half is made on the owner's own devices, never by a hired computer.
 
-The payer puts the salt into the sealed note. So a wallet restored from its 24 words opens its notes, finds the salts, and has all its keys again. A counter would start from zero after a restore and give a tag out twice; the second note on it would be lost (section 6, row 5).
+The payer puts the salt into the sealed note, as the first 16 bytes of the note's blinding `r`; the other 8 are random. `r` need not be secret from the payee, because `T` is already a random secret of the two. So a wallet restored from its 24 words opens its notes, finds the salts, and has all its keys again. A counter would start from zero after a restore and give a tag out twice; the second note on it would be lost (section 6, row 5).
 
 One key for each **version** 0 to 3 of the note. A note freed by the record gets the next version and is signed with the next key. After version 3 there is no key left: a note whose owner quarrelled four times is dead. That is his own doing, and the wallet says so.
 
@@ -58,14 +58,15 @@ Work for a member: about 263 one-block hashes for each signature, two signatures
 ### 2.3 The payment (the payee, the packer and the folders read it)
 | Field | Bytes |
 |---|---|
-| rules, tree | 4 + 4 |
+| hash of the genesis document, hash of the rules | 32 + 32 |
+| tree | 4 |
 | anchor root | 32 |
 | note numbers `t_0, t_1` | 64 |
 | tap commitments `C_0, C_1` | 64 |
 | new note commitments | 64 |
 | hashes of the two sealed notes | 64 |
 | fee | 8 |
-| **together** | **304** |
+| **together** | **364** |
 
 `payment id = BK(K_payment, those bytes)`. The second half of the proof is made for it. The first half is made before the payment is known and does not name it; the id covers all that the first half says. Beside it travel the two halves (about 293 KB, TAP-PROOF.md) and the sealed notes.
 Shielding and unshielding are not payments of this kind; they go through blocks.
@@ -112,6 +113,16 @@ The exact text is PRIVATE-SPEC.md section 12. In short:
 **One owner per payment (W3)** is forced by A: `b` belongs to the account and stands once in the table. The wallet always did it this way, so nothing changes for users. (Two people who share a secret on purpose count as one owner, as with a shared key.)
 
 **Notes on fixed addresses.** To pay somebody who cannot make a tag at that moment, the payer uses today's note and nullifier. Members then have no key in the nullifier and must read the whole proof: the slow way, as today.
+
+## 3b. The ledger rule (switched off)
+`crates/bhram-private/src/pay.rs`, transaction kind 36, agreed with branch `votenode`. The body is the payment (364), last epoch (8), two versions (1 each) and the two sealed notes. Beside it, outside the id: both signatures and both proof halves, about 293 KB. The vote's id for it is the slip id, not the transaction hash.
+1. **Booked** as soon as a valid count exists. The numbers are spent. This is never refused, and **no money moves, not even the fee**: a slip does not show whether its notes exist, and a fee for invented notes would come out of everybody else's money.
+2. **Proven** when anybody brings the proof, then or later: both verifiers on both halves; then the new notes enter the tree and the fee leaves the pool. The root is looked up in step 1, so the proof may come after the root has left the window.
+
+A payment without a good proof stays booked and makes nothing. A payment for another chain, under other rules, with an unknown root or a wrong fee is booked (if members were careless enough to vote for it) and marked as one that can never make notes.
+**Off until the second verifier exists:** `pay::SECOND` is `None`, `prove` refuses everything, and the pool does not name kind 36. To switch on: that verifier; the count from the vote; `MAX_MODULE_PROOF_BYTES` from 212,992 to 328,936; a dispute transaction for kind 2 (today's covers kind 1 only); the kind in the pool's list and a new pool version.
+
+**Wallet** (`onetime.rs`): `Request` (tag, salt, address) is what a payee gives; `PoolWallet::prepare` makes the first half; `pay` makes the second and signs with the pen, last of all. **A viewing key alone does not see the new notes**: a note's number comes from its signing keys. Two notes on one tag: the wallet counts the dearer one only.
 
 ## 4. States
 
@@ -177,7 +188,7 @@ The fee of a payment that never shows up is unknown, because the slip does not c
 | 1 | Quarrel with a stranger's note, once its number is seen | no slip without his one-time key |
 | 2 | Pay twice | Lemma 1 of the vote. The two slips are signed evidence against the payer |
 | 3 | Two crooks make a "final" payment without value | the proof fails, no anchor takes it, an honest payee never says "paid". It costs the packer his share |
-| 4 | Proof valid for the payee, not for the folder | both must run the same check on the same 304 bytes. One function, called twice. Until the fold has its second belt, every member still reads raw proofs (BUILD-PLAN stage 8) and only speed is won, not volume |
+| 4 | Proof valid for the payee, not for the folder | both must run the same check on the same 364 bytes. One function, called twice. Until the fold has its second belt, every member still reads raw proofs (BUILD-PLAN stage 8) and only speed is won, not volume |
 | 5 | Payer pays twice on one tag, or two payers get the same tag | the payee counts one note for a tag; a second payer's note is refused (`TagUsed`). The app never shows the same tag twice |
 | 6 | Payer changes payment or time limit after the vote | both are inside the slip id |
 | 7 | Payee prepares two payments with one digest | the salt is the signer's |

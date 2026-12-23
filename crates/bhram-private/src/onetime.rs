@@ -186,7 +186,7 @@ impl PoolWallet {
             numbers: [w.notes[0].number, w.notes[1].number],
             taps: [w.tap(0), w.tap(1)],
         };
-        let masks = Zeroizing::new(draw(&mut rng));
+        let masks: Zeroizing<[u8; 32]> = Zeroizing::new(draw(&mut rng));
         Ok(Prepared {
             tree: first.tree,
             proof: prove_spend(&public, &w, &masks)?,
@@ -280,7 +280,7 @@ pub fn pay<B: Book>(
         spent: [0, 1].map(|i: usize| (prepared.spent[i].0, prepared.spent[i].1)),
         outputs: [out_a, out_b],
     };
-    let masks = Zeroizing::new(draw(&mut rng));
+    let masks: Zeroizing<[u8; 32]> = Zeroizing::new(draw(&mut rng));
     let tap = prove_tap(&Statement2::from(&payment), &w, &masks)?;
     let pay = Pay {
         payment,
