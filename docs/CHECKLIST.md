@@ -97,3 +97,8 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 - The rewritten `lending` contract needs a second reader. The self-naming note needs a second verifier by another author.
 
 - [ ] Contracts `lending`, `clearing` and `vault` have too many paths for the z3 test (tests/prove skips them): prove their money rules in parts (each action by itself) or in Lean, before the installers.
+
+## 23 Dec, 02:30
+- Second verifier for the self-naming note: text ready (docs/SELFNAME-SPEC.md on selfname, 65 vectors); author must be the one of `verify-halves` or new, and must not read crates/bhram-selfname/src/{circuit,trace,proof}.rs or tools/spec_check.py.
+- The app must tell receivers of self-naming notes to keep their proofs until the release that ends an emergency lock (claims of doubled notes are not stored).
+- Open to the owner: emergency-lock rule for unclaimed offline money (one receiver is paid; with two nothing goes back to the payer); claim time 3 days; penalty of one note; fee of a refused call.
